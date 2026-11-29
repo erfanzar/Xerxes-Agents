@@ -154,6 +154,41 @@ const BONSAI_DEFAULTS = {
  * the last Bonsai card catches any other Bonsai id.
  */
 export const MODEL_CARDS: readonly ModelCard[] = Object.freeze([
+  // Bonsai 2.5 27B, the agentic release (2026-11-24): same Qwen3.8-27B hybrid
+  // attention and ternary format as Bonsai 2, the same published sampling, and
+  // a 262K window. Listed before Bonsai 2 so local setup picks it when both fit
+  // (ties keep card order). No MLX or LM Studio build yet: those engines keep
+  // offering Bonsai 2.
+  Object.freeze({
+    ...BONSAI_DEFAULTS,
+    id: 'ternary-bonsai-2.5-27b',
+    label: 'Ternary local-model 2.5 27B',
+    // Served as Ternary-Bonsai-2.5-27B-*.gguf, ternary-bonsai-2.5-27b or bonsai-2-5-27b.
+    match: /bonsai[-_. ]?2[._-]5[-_. ]?27b/i,
+    sampling: Object.freeze({
+      source: "Prism's model card",
+      thinking: Object.freeze({ temperature: 1, topP: 0.95, topK: 20, minP: 0, presencePenalty: 0, repetitionPenalty: 1 }),
+      instruct: BONSAI_2_INSTRUCT,
+    }),
+    maxOutputTokens: 32_768,
+    nativeContext: 262_144,
+    // Q2_0 is the packing stock llama.cpp runs, from b11556 (Prism's card: older
+    // builds load it without a warning and produce garbage). PQ2_0, the packing
+    // Prism benchmarks on Metal, and PTQ1_0 need Prism's fork. The version string
+    // is only read from builds that report no build number.
+    llamaServer: Object.freeze({
+      fileName: 'Ternary-Bonsai-2.5-27B-Q2_0.gguf',
+      minMemoryBytes: 20 * GIB,
+      ctxSize: 16_384,
+      published: Object.freeze({
+        repo: 'prism-ml/Ternary-Bonsai-2.5-27B-GGUF',
+        revision: '28a7093cc25bc151cc2b284c5570f12ce343fdcf',
+        sha256: '84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa',
+        bytes: 7_673_194_848,
+      }),
+      minLlamaCpp: Object.freeze({ build: 11_556, version: '0.7.0' }),
+    }),
+  }),
   Object.freeze({
     ...BONSAI_DEFAULTS,
     id: 'ternary-bonsai-2-27b',

@@ -248,13 +248,13 @@ function engineHarness(hardware: HardwareProfile, options: { catalog?: readonly 
 const body = (h: EngineHarness): Record<string, any> => JSON.parse(h.out.at(-1) ?? '{}')
 
 describe('xerxes local picks engines in the order llama-server, mlx, LM Studio', () => {
-  test('with llama-server installed it is used, and the 27B downloads from the pinned Hugging Face file', async () => {
+  test('with llama-server installed it is used, and the 27B (Bonsai 2.5) downloads from the pinned Hugging Face file', async () => {
     const h = engineHarness(mac24)
     expect(await runLocalCommand(['setup', '--json'], h.ports)).toBe(1)
     expect(h.err.join('')).toContain('Engine: llama-server')
-    expect(h.err.join('')).toContain('Model: ternary-bonsai-2-27b')
+    expect(h.err.join('')).toContain('Model: ternary-bonsai-2.5-27b')
     // The fake serves other bytes, so the pinned size refuses them and nothing starts.
-    expect(h.fetched).toEqual([BUILTIN_MODELS.find(entry => entry.id === 'ternary-bonsai-2-27b')!.source!.url])
+    expect(h.fetched).toEqual([BUILTIN_MODELS.find(entry => entry.id === 'ternary-bonsai-2.5-27b')!.source!.url])
     expect(body(h).error).toMatchObject({ code: 'SIZE_MISMATCH' })
     expect(h.starts['llama-server']).toEqual([])
     expect(h.profiles).toEqual([])
@@ -286,7 +286,7 @@ describe('xerxes local picks engines in the order llama-server, mlx, LM Studio',
     h.versions.llama = 'version: 11236 (deadbee)'
     expect(await runLocalCommand(['setup', '--json'], h.ports)).toBe(1)
     expect(body(h).error.code).toBe('ENGINE_TOO_OLD')
-    expect(body(h).error.message).toContain('b11555')
+    expect(body(h).error.message).toContain('b11556')
     expect(body(h).error.message).toContain('gibberish')
     expect(h.fetched).toEqual([])
 

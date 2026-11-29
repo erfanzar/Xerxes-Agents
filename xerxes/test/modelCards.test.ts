@@ -56,7 +56,7 @@ test('each Bonsai id resolves to one card, and every consumer reads that card', 
 
 test('model cards display local-model labels while keeping model and download identities', () => {
   expect(MODEL_CARDS.map(card => card.label)).toEqual([
-    'Ternary local-model 2 27B', 'local-model 2 9B', 'local-model 2 4B',
+    'Ternary local-model 2.5 27B', 'Ternary local-model 2 27B', 'local-model 2 9B', 'local-model 2 4B',
     'local-model 2 2B', 'local-model (no published card)',
   ])
   const card = modelCard('prism-ml/Ternary-Bonsai-2-27B-mlx-2bit')
@@ -86,13 +86,16 @@ test('a model without a card is unchanged: no sampling, no output cap, the windo
 
 test('the most specific card wins: the 27B is never read as the 2B or the family', () => {
   expect(modelCard('bonsai-2-27b').id).toBe('ternary-bonsai-2-27b')
+  // 2.5 and 2 are separate cards: neither id is read as the other.
+  for (const id of ['Ternary-Bonsai-2.5-27B-Q2_0.gguf', 'ternary-bonsai-2.5-27b', 'bonsai-2-5-27b']) expect(modelCard(id).id).toBe('ternary-bonsai-2.5-27b')
+  for (const id of ['Ternary-Bonsai-2-27B-Q2_0.gguf', 'ternary-bonsai-2-27b']) expect(modelCard(id).id).toBe('ternary-bonsai-2-27b')
   expect(modelCard('bonsai-2-2b').id).toBe('bonsai-2-2b')
   // Only the last card is a catch-all.
   expect(MODEL_CARDS.filter(card => card.match?.test('bonsai-anything')).map(card => card.id)).toEqual(['bonsai'])
 })
 
 test('the local catalog is built from the cards that have a llama-server build', () => {
-  expect(BUILTIN_MODELS.map(entry => entry.id)).toEqual(['bonsai-9b', 'ternary-bonsai-2-27b'])
+  expect(BUILTIN_MODELS.map(entry => entry.id)).toEqual(['bonsai-9b', 'ternary-bonsai-2.5-27b', 'ternary-bonsai-2-27b'])
   const big = BUILTIN_MODELS.find(entry => entry.id === 'ternary-bonsai-2-27b')
   const card = modelCard('ternary-bonsai-2-27b')
   expect(big).toMatchObject({
@@ -105,7 +108,7 @@ test('the local catalog is built from the cards that have a llama-server build',
   })
   // A configured download source still has to name a card with a build.
   expect(() => parseLocalConfig({ local: { models: { 'bonsai-2-4b': { url: 'https://example.com/a.gguf', sha256: 'a'.repeat(64) } } } }, {}))
-    .toThrow(/unknown model id \(known: bonsai-9b, ternary-bonsai-2-27b\)/)
+    .toThrow(/unknown model id \(known: bonsai-9b, ternary-bonsai-2\.5-27b, ternary-bonsai-2-27b\)/)
 })
 
 test('settings still win over the card', () => {

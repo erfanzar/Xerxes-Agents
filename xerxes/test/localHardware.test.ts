@@ -108,9 +108,10 @@ describe('selectModel', () => {
     const apple = (gib: number) => hw({ totalMemBytes: gib * GIB, appleSilicon: true, gpu: { vendor: 'apple' } })
     const at16 = selectModel(apple(16), catalog)
     expect(at16.ok && at16.entry.id).toBe('bonsai-9b')
-    // The 27B needs 20 GiB usable: a 24 GB Mac after the reserve.
+    // The 27B needs 20 GiB usable: a 24 GB Mac after the reserve. Of the two
+    // 27Bs that fit, Bonsai 2.5 (listed first) is the one chosen.
     const at24 = selectModel(apple(24), catalog)
-    expect(at24.ok && at24.entry.id).toBe('ternary-bonsai-2-27b')
+    expect(at24.ok && at24.entry.id).toBe('ternary-bonsai-2.5-27b')
     const at23 = selectModel(apple(23), catalog)
     expect(at23.ok && at23.entry.id).toBe('bonsai-9b')
     expect(selectModel(apple(15), catalog).ok).toBe(false)
@@ -122,7 +123,7 @@ describe('selectModel', () => {
     expect(refused.ok).toBe(false)
     expect(refused.basis).toBe('vram')
     const roomy = selectModel(hw({ totalMemBytes: 16 * GIB, gpu: { vendor: 'nvidia', vramBytes: 24 * GIB } }), catalog)
-    expect(roomy.ok && roomy.entry.id).toBe('ternary-bonsai-2-27b')
+    expect(roomy.ok && roomy.entry.id).toBe('ternary-bonsai-2.5-27b')
   })
 
   test('other machines use system RAM and below 12 GiB suggest a cloud profile', () => {
@@ -150,7 +151,17 @@ describe('catalog', () => {
     for (const file of big?.mlx?.files ?? []) expect(file.sha256).toMatch(/^[0-9a-f]{64}$/)
     // A model without a published build has no source until the user configures one.
     expect(BUILTIN_MODELS.find((m) => m.id === 'bonsai-9b')?.source).toBeUndefined()
-    expect(BUILTIN_MODELS.map((m) => m.minMemoryBytes)).toEqual([12 * GIB, 20 * GIB])
+    expect(BUILTIN_MODELS.map((m) => m.minMemoryBytes)).toEqual([12 * GIB, 20 * GIB, 20 * GIB])
+    const latest = BUILTIN_MODELS.find((m) => m.id === 'ternary-bonsai-2.5-27b')
+    expect(latest?.source).toEqual({
+      url: 'https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-Q2_0.gguf',
+      sha256: '84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa',
+      bytes: 7_673_194_848,
+    })
+    // Prism's card: stock llama.cpp before b11556 loads Q2_0 and produces garbage.
+    expect(latest?.minLlamaCpp).toEqual({ build: 11_556, version: '0.7.0' })
+    // No MLX build is pinned yet, so the mlx engine keeps offering Bonsai 2.
+    expect(latest?.mlx).toBeUndefined()
   })
 
   test('config sources merge onto matching entries only', () => {
