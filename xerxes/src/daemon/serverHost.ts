@@ -104,6 +104,8 @@ export interface DaemonServerHost {
   hasPendingAcpInteraction(sessionId: string): boolean;
   interactionAudience(owner: DaemonTransportConnection | undefined, connection: DaemonTransportConnection): DaemonTransportConnection;
   isAntigravitySession(session: DaemonSession): boolean;
+  /** Why an external agent may not start in the current run mode (Hybrid), or undefined. */
+  externalAgentRefusal(agentId: string): Promise<string | undefined>;
   isHubOwnerHuman(hub: VerifiedHubContext | undefined): boolean;
   mcpStatusRecord(session?: DaemonSession): Record<string, unknown>;
   notifySessionStateChanged(sessionId: string): void;

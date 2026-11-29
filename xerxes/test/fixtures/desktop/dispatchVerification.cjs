@@ -155,6 +155,9 @@ async function verify() {
   await until(`!document.querySelector('.wsmenu') && document.activeElement === (${project})`)
   const modelTrigger = shown('.t3-model-trigger')
   await click(modelTrigger)
+  // The picker opens on the agent in use; the cross-agent list is one click away.
+  await until(`(${button('Xerxes')})?.getAttribute('aria-pressed') === 'true'`)
+  await click(button('All models'))
   await until(`(${button('All models')})?.getAttribute('aria-pressed') === 'true' && document.querySelectorAll('.t3-mpop__group').length === 5`)
   await until(`document.querySelector('.t3-mpop__list').textContent.includes('Connect to Codex')`)
   await wait(180)
@@ -173,6 +176,7 @@ async function verify() {
   escape()
   await until(`!(${shown('.t3-mpop')}) && document.activeElement === (${modelTrigger})`)
   await click(modelTrigger)
+  await click(button('All models'))
   await until(`(${button('All models')})?.getAttribute('aria-pressed') === 'true' && document.querySelector('.t3-mpop__search-in')?.value === ''`)
   await win.webContents.insertText('antigravity fast')
   await until(`document.querySelectorAll('.t3-mpop__row').length === 1`)

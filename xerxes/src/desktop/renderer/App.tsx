@@ -88,7 +88,7 @@ import { T3Sidebar, brandProviderOf, type T3SidebarRow } from './T3Sidebar.js'
 import { ThreadDetailsCard } from './ThreadDetailsCard.js'
 import { TerminalDrawer, loadTerminalDrawerHeight } from './TerminalDrawer.js'
 import { RightPanelLauncher } from './RightPanelLauncher.js'
-import { T3ModelPicker } from './T3ModelPicker.js'
+import { modelChipName, T3ModelPicker } from './T3ModelPicker.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
 import { T3Icon } from './T3Icons.js'
 import { ActionDialog } from './ActionDialog.js'
@@ -2445,7 +2445,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           <AcpRuntimePicker snap={snap} compact={vscode} />
           {externalAcp ? <><AcpModelPicker snap={snap} compact={vscode} /><AcpThinkingPicker snap={snap} compact={vscode} /><AcpModePicker snap={snap} compact={vscode} /><AcpExtraConfigPickers snap={snap} compact={vscode} /></> : <>
             <div className="chipanchor composer__model">
-              <button type="button" className={`cchip composer__text${snap.model ? '' : ' is-custom'}`} title="Choose model" onClick={() => store.toggleModelMenu()}>{snap.model ? bareModelName(snap.model) : 'Choose model'}</button>
+              <button type="button" className={`cchip composer__text${snap.model ? '' : ' is-custom'}`} title="Choose model" onClick={() => store.toggleModelMenu()}>{modelChipName(snap.model, snap.models)}</button>
               <PickerLayer>{snap.modelMenuOpen && <ModelMenu snap={snap} onClose={() => store.closeModelMenu()} />}{snap.pickerOpen && <ModelPicker snap={snap} onClose={() => store.closePicker()} />}{snap.reasoningPickerOpen && <ReasoningPicker snap={snap} onClose={() => store.closeReasoningPicker()} />}</PickerLayer>
             </div>
             {snap.reasoningLevels.length > 0 && <button className="cchip composer__text composer__effort" title="Reasoning effort (click to change)" onClick={() => store.toggleReasoningPicker()}>{capitalizeWord(snap.reasoningEffort || 'default')}</button>}

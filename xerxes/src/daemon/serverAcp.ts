@@ -429,7 +429,8 @@ export async function handleAcpRpc(
       const resumeSessionId = optTrim(params.resume_session_id) ?? optTrim(params.external_session_id) ?? optTrim(matched?.external_session_id);
       const initialModeId = optTrim(params.mode_id) ?? optTrim(params.mode) ?? optTrim(matched?.current_mode);
 
-      const res = await host.acpBridgeHost.connect({
+      const refused = await host.externalAgentRefusal(agentId);
+      const res = refused ? { ok: false as const, error: refused } : await host.acpBridgeHost.connect({
         sessionId: target.id, agentId, cwd,
         ...(additionalDirectories?.length ? { additionalDirectories } : {}), ...(agentFlag ? { agent: agentFlag } : {}),
         ...(command ? { command } : {}), ...(args ? { args } : {}), ...(ideMcpPort !== undefined ? { ideMcpPort } : {}),
@@ -556,7 +557,8 @@ export async function handleAcpImportSession(
 
     let connected = false, connectWarning: string | undefined, connectedBinding: AcpSessionBinding | undefined;
     if (params.connect !== false) {
-      const res = await host.acpBridgeHost.connect({ sessionId: session.id, agentId: runtimeId, cwd, resumeSessionId: externalSessionId, ...(command ? { command } : {}) });
+      const refused = await host.externalAgentRefusal(runtimeId);
+      const res = refused ? { ok: false as const, error: refused } : await host.acpBridgeHost.connect({ sessionId: session.id, agentId: runtimeId, cwd, resumeSessionId: externalSessionId, ...(command ? { command } : {}) });
       if (res.ok) {
         connected = true;
         connectedBinding = await restoreBindingPreferences(host, session.id, res.binding, loaded?.model, loaded?.thoughtLevel, undefined, true);

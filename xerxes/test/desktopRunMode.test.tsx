@@ -12,6 +12,11 @@ import { Store } from '../src/desktop/renderer/store.js'
 import { FakeDesktopBridge, expectMarkupContainsAll, withDesktopWindow, type DesktopBridgeResponder } from './support/desktopHarness.js'
 
 const hybrid = { ok: true, mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, local_only: false, restart_pending: false, locked_by: [] }
+// Hybrid led by the local model, with a cloud advisor.
+const hybridLocal = {
+  ok: true, mode: 'hybrid', lead: 'local', worker: { profile: 'bonsai-local', model: 'ternary-bonsai-2-27b', local: true },
+  advisor: { profile: 'claude-code', model: 'claude-code/opus' }, local_only: false, restart_pending: false, locked_by: [],
+}
 const localStatus = {
   ready: true, engine: { name: 'llama-server', label: 'llama.cpp', found: true, version: '0.9.0', new_enough: true },
   model: { id: 'ternary-bonsai-2-27b', label: 'Ternary local-model 2 27B', bytes: 7_626_008_928, downloaded: false },
@@ -34,7 +39,13 @@ function connectedStore(respond: DesktopBridgeResponder) {
 }
 
 test('run mode, local status and setup jobs are read from the wire without inventing values', () => {
-  expect(runModeView(hybrid)).toEqual({ mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, restartPending: false, lockedBy: [] })
+  // A runtime from before the lead choice reports none: its Hybrid was led from the cloud.
+  expect(runModeView(hybrid)).toEqual({
+    mode: 'hybrid', worker: { profile: 'claude-code', model: 'claude-code/opus', local: false }, lead: 'cloud', advisor: null, privacy: { askScope: 'request', cloudResults: 'summary' }, restartPending: false, lockedBy: [],
+  })
+  expect(runModeView(hybridLocal)).toMatchObject({ mode: 'hybrid', lead: 'local', worker: { profile: 'bonsai-local', local: true }, advisor: { profile: 'claude-code', model: 'claude-code/opus' } })
+  // Outside Hybrid there is no lead, and an advisor reported anyway is not shown as one.
+  expect(runModeView({ ...hybridLocal, mode: 'private' })).toMatchObject({ lead: null, advisor: null })
   expect(runModeView({ ok: true, mode: 'remote', restart_required: true })).toMatchObject({ mode: null, worker: null, restartPending: true })
   expect(localStatusView(localStatus)).toMatchObject({ engine: { label: 'llama.cpp', newEnough: true }, model: { bytes: 7_626_008_928, downloaded: false } })
   expect(localStatusView(undefined)).toBeNull()
@@ -77,12 +88,48 @@ test('the Models page leads with the three modes and says what Hybrid needs: loc
   const { store } = connectedStore(m => m === 'run_mode.get' ? hybrid : m === 'local.status' ? { ok: true, status: localStatus, job: null } : m === 'provider_list' ? { ok: true, profiles } : { ok: true })
   await Promise.all([store.loadRunMode(), store.loadLocalSetup(), store.loadProviders()])
   const machine = localMachineLabel(), html = renderToStaticMarkup(createElement(RunModeSection, { snap: store.getSnapshot() }))
-  expectMarkupContainsAll(html, ['Private', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Your files stay here.', `On ${machine}`, 'does the file work', 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
+  expectMarkupContainsAll(html, ['Private', 'Hybrid', 'Cloud', 'Nothing leaves during a run.', 'Your files stay here.', 'Local model', `on ${machine}, does the file work`, 'Ternary local-model 2 27B', 'llama.cpp 0.9.0', 'Download 7.6 GB and set up local model', 'Cloud lead', 'cannot read your files', 'Claude Code', `A local model on ${machine} does all the work.`, 'Light and balanced agents run on the local model and answer directly', 'aria-checked="true"'])
   expect(html).not.toContain('Bonsai'); expect(html).not.toContain('Prism')
   expect(html.match(/In use/g)).toHaveLength(1)
+  // Led from the cloud: its card is chosen, the cloud panel is the lead, and Privacy is about what it gets back.
+  expectMarkupContainsAll(html, ['Who leads', 'never reads your files', 'What the lead gets from the local model', 'Hybrid does not start them'])
+  expect(html).toMatch(/aria-checked="true" class="modecard is-current"[^]*?Cloud model leads/)
+  expect(html).toMatch(/aria-checked="true"[^>]*>Short summaries</)
   const unknown = connectedStore(() => ({ ok: false, error: 'Unknown method: run_mode.get' })).store
   await unknown.loadRunMode()
   expect(renderToStaticMarkup(createElement(RunModeSection, { snap: unknown.getSnapshot() }))).toBe('')
+})
+
+test('Hybrid led by the local model shows it leading, the cloud model as its advisor, and every agent here', async () => {
+  const { store } = connectedStore(method => method === 'run_mode.get' ? hybridLocal : method === 'local.status' ? { ok: true, status: localStatus, job: null } : method === 'provider_list' ? { ok: true, profiles } : { ok: true })
+  await Promise.all([store.loadRunMode(), store.loadLocalSetup(), store.loadProviders()])
+  const machine = localMachineLabel()
+  const html = renderToStaticMarkup(createElement(RunModeSection, { snap: store.getSnapshot() }))
+  for (const words of ['Who leads', 'Local model leads', 'Cloud model leads', `on ${machine}, leads and does the work`, 'Cloud advisor', 'answers when the local model asks and you allow it', 'Advisor', 'Every agent runs on the local model.', 'Claude Code', `A local model on ${machine} leads`, 'Before asking the cloud', 'Ask once per task']) {
+    expect(html).toContain(words)
+  }
+  expect(html).toMatch(/aria-checked="true" class="modecard is-current"[^]*?Local model leads/)
+  // Ask every time is the default.
+  expect(html).toMatch(/aria-checked="true"[^>]*>Ask every time</)
+  expect(html).not.toContain('Cloud lead')
+  expect(html).not.toContain('Bonsai')
+})
+
+test('the lead goes with Hybrid only, to run_mode.set and to setup', async () => {
+  const { store, bridge } = connectedStore(method => method === 'run_mode.set' ? hybridLocal : { ok: true, job: { id: 'j1', state: 'running', step: 'Starting' } })
+  await store.setRunMode('hybrid', { lead: 'local', workerProfile: 'claude-code' })
+  await store.setRunMode('private', { lead: 'local' })
+  expect(bridge.calls.filter(call => call.method === 'run_mode.set').map(call => call.params)).toEqual([
+    { mode: 'hybrid', worker_profile: 'claude-code', lead: 'local' },
+    { mode: 'private' },
+  ])
+  expect(store.getSnapshot().runMode).toMatchObject({ lead: 'local', advisor: { profile: 'claude-code' } })
+  await store.startLocalSetup('hybrid', 'claude-code', 'local')
+  await store.startLocalSetup('private', undefined, 'cloud')
+  expect(bridge.calls.filter(call => call.method === 'local.setup').map(call => call.params)).toEqual([
+    { then_mode: 'hybrid', then_worker_profile: 'claude-code', then_lead: 'local' },
+    { then_mode: 'private' },
+  ])
 })
 
 test('an already downloaded model offers to start local model without changing the model ID', async () => {

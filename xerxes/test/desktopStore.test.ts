@@ -1012,6 +1012,20 @@ describe('Store workspace folds', () => {
     expect(snap().reasoningLevels.map(r => r.effort)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']); expect(snap().reasoningLoading).toBe(false)
   })
 
+  test('a thinking level the new model lacks is dropped; one it offers is kept', async () => {
+    let reply: Record<string, unknown> = { ok: true, current: 'on', default: 'on', levels: [{ effort: 'off' }, { effort: 'on' }] }
+    bridge.respondWith((m, p) => m === 'reasoning_levels' ? reply : defaultResp(m, p))
+    const load = async (): Promise<void> => { store.loadReasoningLevels({ silent: true }); await tick() }
+    await load(); expect(snap().reasoningEffort).toBe('on')
+    // Bonsai's "On" means nothing to Opus, and the daemon names no current level.
+    reply = { ok: true, default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    await load(); expect(snap().reasoningEffort).toBe('')
+    reply = { ok: true, current: 'max', default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    await load()
+    reply = { ok: true, default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    await load(); expect(snap().reasoningEffort).toBe('max')
+  })
+
   test('refreshBranch tracks live git checkouts via git.branch and falls back to git.status on older daemons', async () => {
     store.syncBranch('vnext-into-main'); expect(snap().branch).toBe('vnext-into-main')
     bridge.respondWith((m, p) => m === 'git.branch' ? { ok: true, branch: 'main' } : defaultResp(m, p))

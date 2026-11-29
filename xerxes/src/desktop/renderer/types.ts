@@ -233,10 +233,16 @@ export interface QueueItem {
 export interface LogEntry { readonly id: number; readonly turn: number; readonly type: string; readonly summary: string }
 export interface FailedTurn { readonly error: string; readonly turn: number; readonly lastUser: string }
 
-export interface ModelChoice { readonly id: string; readonly provider: string; readonly label?: string; readonly hint?: string }
+export interface ModelChoice {
+  readonly id: string; readonly provider: string; readonly label?: string; readonly hint?: string
+  /** The model an alias stands for, by the provider's own name (Claude Code's `default` is "Opus 5.5"); set only when the provider says. */
+  readonly resolvedName?: string
+}
 
 export interface CachedModel {
   readonly contextLimit?: number; readonly contextSource?: 'catalog' | 'override' | 'provider' | 'unknown'
+  /** The provider's own name for the model, and the model an alias stands for, when the provider says. */
+  readonly label?: string; readonly resolvedName?: string
   readonly id: string; readonly maxOutputTokens?: number
   readonly outputSource?: 'catalog' | 'override' | 'provider' | 'unknown'; readonly overridden: boolean
 }
@@ -249,9 +255,28 @@ export interface ProviderRow {
 
 export type RunModeName = 'private' | 'hybrid' | 'cloud'
 
+/** Who leads a Hybrid task: the local model on this machine, or a cloud model. */
+export type HybridLeadName = 'local' | 'cloud'
+
+/**
+ * Hybrid's privacy choices. `askScope`: with the local model leading, a yes on
+ * the escalation card lasts one request or the rest of the task. `cloudResults`:
+ * with a cloud lead, it gets short summaries from local agents, or only that
+ * their work finished.
+ */
+export interface RunModePrivacyView {
+  readonly askScope: 'request' | 'task'
+  readonly cloudResults: 'summary' | 'withhold'
+}
+
 export interface RunModeView {
   readonly mode: RunModeName | null
+  /** The main agent: Bonsai in Private and in Hybrid led locally, the cloud lead or model otherwise. */
   readonly worker: { readonly profile: string; readonly model: string; readonly local: boolean } | null
+  /** Who leads in Hybrid, the cloud advisor Bonsai may ask (with your OK) when it leads, and Hybrid's privacy choices. */
+  readonly lead: HybridLeadName | null
+  readonly advisor: { readonly profile: string; readonly model: string } | null
+  readonly privacy: RunModePrivacyView
   readonly restartPending: boolean; readonly lockedBy: readonly string[]
 }
 

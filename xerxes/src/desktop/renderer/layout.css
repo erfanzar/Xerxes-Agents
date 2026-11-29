@@ -599,6 +599,9 @@
 }
 :root:not(#layout) .atelier .modal__main :is(.modal__title,.hubphone>h3){font:600 calc(var(--ui-large) + 2px)/1.3 var(--sans);margin:0 auto 4px;letter-spacing:-.01em}
 :root:not(#layout) .atelier :is(.modal__main .field>label,.modal__main>section>.row__t){display:block;font:500 var(--ui-font)/1.3 var(--sans);margin:0 0 8px;padding:0}
+:root:not(#layout) .atelier .modal__main .modecards--two{grid-template-columns:repeat(2,minmax(0,1fr))}
+:root:not(#layout) .atelier .modal__main :is(.runmode__lead,.runmode__privacy){margin-top:16px}
+:root:not(#layout) .atelier .modal__main .runmode__lead .tiercard__label{margin:0 0 8px}
 @media (max-width:900px){:root:not(#layout) .atelier .modal__main :is(.modecards,.tiercard__fields){grid-template-columns:minmax(0,1fr)}}
 :root:not(#layout) :where(.atelier .modal__main) :is(.btn--ghost,.chipbtn):hover:not(:disabled),:root:not(#layout) :where(.atelier .modal__side) .mtab.is-on{background:var(--x-selected);color:var(--x-title)}
 :root:not(#layout):not(#tool-ux){ --tx-accent:var(--x-accent); --tx-accent-bg:color-mix(in srgb,var(--x-accent) 9%,transparent); --tx-accent-edge:color-mix(in srgb,var(--x-accent) 24%,var(--x-hairline)); --tx-violet:var(--tx-accent); --tx-violet-bg:var(--tx-accent-bg); --tx-violet-edge:var(--tx-accent-edge); --tx-emerald:var(--x-done); --tx-emerald-bg:color-mix(in srgb,var(--x-done) 10%,transparent); --tx-emerald-edge:color-mix(in srgb,var(--x-done) 26%,var(--x-hairline)); --tx-green:var(--tx-emerald); --tx-rose:var(--x-failed); --tx-rose-bg:color-mix(in srgb,var(--x-failed) 10%,transparent); --tx-rose-edge:color-mix(in srgb,var(--x-failed) 26%,var(--x-hairline)); --tx-red:var(--tx-rose); --tx-cyan:var(--x-activity); --tx-cyan-bg:color-mix(in srgb,var(--x-activity) 10%,transparent); --tx-amber:var(--x-needs); --tx-amber-bg:color-mix(in srgb,var(--x-needs) 11%,transparent); }

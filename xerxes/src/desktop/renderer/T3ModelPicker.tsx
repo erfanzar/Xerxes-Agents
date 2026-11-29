@@ -16,7 +16,8 @@ import { loadStoredStrings, saveStoredStrings, useFixedPlacement } from './picke
 import { T3Icon } from './T3Icons.js'
 import type { AgentBrandProvider } from './XerxesSprites.js'
 import { isCompanionAgent, store, type AcpExternalAgentInfo, type AcpExternalModelOption, type PickerProfile, type Snapshot } from './store.js'
-import type { PermissionMode } from './types.js'
+import type { ModelChoice, PermissionMode } from './types.js'
+import { XerxesModePane, xerxesListsModels } from './XerxesModePane.js'
 
 export { RuntimeBrandIcon }
 const FAVORITES_KEY = 'xerxes.desktop.favoriteModels.v1'
@@ -51,7 +52,24 @@ export function preferredFavoriteEffort(favs: readonly string[], r: string, m: s
   const pre = `${r.trim()}:${m.trim()}:`, ok = avail.length ? new Set(avail) : null
   for (const k of favs) { if (k.startsWith(pre)) { const id = k.slice(pre.length); if (id && (!ok || ok.has(id))) return id } }
 }
-export const compactModelTriggerName = (raw: string): string => { const c = bareModelName(raw).trim(); return !c ? 'Choose model' : c.replace(/^(?:Gemini|Claude|OpenAI)\s+/i, '').trim() || c }
+/** Shortens "Claude Sonnet 4.6" -> "Sonnet 4.6"; "Claude Code" is a product, not a model family, and stays whole. */
+export const compactModelTriggerName = (raw: string): string => { const c = bareModelName(raw).trim(); return !c ? 'Choose model' : c.replace(/^(?:Gemini|Claude(?!\s+Code\b)|OpenAI)\s+/i, '').trim() || c }
+
+/**
+ * The name the composer shows for the session's model: the model an alias
+ * resolves to when the provider says (Claude Code's `default` is "Opus 5.5"),
+ * else the provider's own name for it, else the id without its provider
+ * prefix. A bare alias like `default` says nothing on its own, so until the
+ * catalog arrives it shows the provider instead ("Claude Code").
+ */
+export function modelChipName(model: string, models: readonly Pick<ModelChoice, 'id' | 'label' | 'resolvedName'>[]): string {
+  if (!model) return 'Choose model'
+  const matched = models.find(choice => choice.id === model)
+  const named = matched?.resolvedName?.trim() || matched?.label?.trim()
+  if (named) return named
+  const bare = bareModelName(model), slash = model.lastIndexOf('/')
+  return bare.toLowerCase() === 'default' && slash > 0 ? model.slice(0, slash).split(/[-_]/).filter(Boolean).map(cap).join(' ') : bare
+}
 export const reasoningLevelLabel = (e: string): string => REASONING_LABELS[e.trim().toLowerCase()] ?? cap(e.trim())
 const permLabel = (m: string): string => PERM_LABELS[m] ?? (m ? cap(m.replace(/[-_]/g, ' ')) : 'Full access')
 
@@ -75,14 +93,15 @@ const pickerFields = [
   'sessionKey', 'cwd', 'storageScope', 'acpAgents', 'acpBinding', 'acpConnecting', 'acpError', 'connection', 'currentId', 'daemonWarning', 'delegationMode',
   'model', 'models', 'modelsError', 'modelsLoading', 'permissionMode', 'pickerOpen', 'planMode', 'reasoningDefault',
   'reasoningEffort', 'reasoningLevels', 'reasoningLoading', 'reasoningNote', 'runtimeUpdate', 'savedAcpBinding', 'turnActive',
-  'harnessMode', 'harnessModePending', 'harnessModeError',
+  'harnessMode', 'harnessModePending', 'harnessModeError', 'providers', 'providerModels', 'runMode', 'runModeSaving',
 ] as const satisfies readonly (keyof Snapshot)[]
 
 export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = false, defaultOpenExtraConfigId = null }: {
   readonly snap: Pick<Snapshot, typeof pickerFields[number]>; readonly defaultOpen?: boolean; readonly defaultOpenExtraConfigId?: string | null
 }): ReactElement {
   const [open, setOpen] = useState(defaultOpen || Boolean(snap.pickerOpen)), [search, setSearch] = useState(''), [cursorKey, setCursorKey] = useState('')
-  const [effectiveRail, setSelectedRail] = useState('all'), [favorites, setFavorites] = useState<readonly string[]>(() => loadStoredStrings(FAVORITES_KEY))
+  // The agent in use first: Xerxes opens on its modes, an external agent on its own models.
+  const [effectiveRail, setSelectedRail] = useState(() => (isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : snap.savedAcpBinding?.transport !== 'native' ? snap.savedAcpBinding : null)?.agent_id ?? 'xerxes'), [favorites, setFavorites] = useState<readonly string[]>(() => loadStoredStrings(FAVORITES_KEY))
   const [favoriteEfforts, setFavoriteEfforts] = useState<readonly string[]>(loadFavoriteThinkingEfforts)
   const [footerPanel, setFooterPanel] = useState<'permissions' | 'harness' | null>(null)
   const harnessTrigger = useRef<HTMLButtonElement>(null), harnessChoices = useRef<HTMLDivElement>(null), harnessId = useId()
@@ -137,10 +156,16 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 
   useEffect(() => { if (online && !displayExt) store.loadReasoningLevels({ silent: true }) }, [online, Boolean(displayExt), snap.currentId, snap.model])
   const openPicker = (): void => {
-    setSelectedRail('all'); setSearch(''); setFooterPanel(null); setCustomOpen(false); setOpen(true)
+    // The agent in use first: Xerxes opens on its modes, an external agent on its own models.
+    setSelectedRail(activeRuntimeId); setSearch(''); setFooterPanel(null); setCustomOpen(false); setOpen(true)
     if (online) {
       void store.refreshAcpAgents({ silent: true, includeModels: true })
-      if (!displayExt) store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
+      if (!displayExt) {
+        store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
+        // The mode pane names the local model and Hybrid's advisor, which may not be the main profile.
+        if (snap.providers.length === 0) void store.loadProviders()
+        if (snap.runMode?.advisor) store.loadProviderModels(snap.runMode.advisor.profile)
+      }
     }
   }
   useEffect(() => {
@@ -305,8 +330,20 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     if (await store.connectAcpAgent('custom-acp', args.length ? { command, args } : { command })) { setCustomOpen(false); setSelectedRail('custom-acp') }
   }
 
-  const matchedNative = !displayExt && snap.model ? (profiles.find(p => p.active)?.models ?? snap.models).find(m => m.id === snap.model) : undefined
-  const fullModelLabel = displayExt ? activeAcpModelLabel(displayExt) : matchedNative?.label?.trim() || (snap.model ? bareModelName(snap.model) : 'Choose model')
+  const fullModelLabel = displayExt ? activeAcpModelLabel(displayExt) : modelChipName(snap.model, profiles.find(p => p.active)?.models ?? snap.models)
+  // Xerxes's mode, shown on the trigger so the chip says how the next task runs.
+  const runMode = snap.runMode
+  const modeLabel = !displayExt && runMode?.mode ? { private: 'Private', hybrid: 'Hybrid', cloud: 'Cloud' }[runMode.mode] : ''
+  // The names the mode pane shows: the local model, and Hybrid's cloud model (its advisor or its lead).
+  const localProfile = snap.providers.find(p => p.local === true)
+  const localModelName = runMode?.worker?.local ? modelChipName(snap.model, snap.models) : localProfile?.model ? bareModelName(localProfile.model) : 'The local model'
+  const hybridCloudName = runMode?.lead === 'local' && runMode.advisor
+    ? modelChipName(runMode.advisor.model, snap.providerModels[runMode.advisor.profile] ?? [])
+    : runMode?.worker && !runMode.worker.local ? modelChipName(snap.model, snap.models) : ''
+  // Under Xerxes the model list appears only where a cloud model is picked; every other rail lists its models.
+  const showModelList = effectiveRail !== 'xerxes' || xerxesListsModels(snap)
+  // An external agent runs outside Xerxes and sends your files to its own provider, so Private and Hybrid keep it off.
+  const externalBlocked = !connecting && browsingDisconnected && railAgent !== undefined && (runMode?.mode === 'private' || runMode?.mode === 'hybrid')
   const shortModelLabel = compactModelTriggerName(fullModelLabel), activeEffort = snap.reasoningEffort || snap.reasoningDefault
   const activeThoughtLabel = displayExt ? (displayExt.current_model_unavailable ? 'Unavailable' : activeAcpThoughtLevelLabel(displayExt)) : snap.reasoningLevels.length > 0 && activeEffort ? reasoningLevelLabel(activeEffort) : null
   const thinkingLevels: ReadonlyArray<{ readonly id: string; readonly label: string; readonly active: boolean; readonly description?: string }> = ext
@@ -333,9 +370,10 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   return (
     <div className="chipanchor t3-model-anchor composer__runtime">
       <button ref={triggerRef} type="button" className={`t3-model-trigger${open ? ' is-open' : ''}${connecting ? ' is-connecting' : ''}`} data-t3-model-trigger="true" data-provider={activeProvider}
-        aria-haspopup="dialog" aria-expanded={open} aria-label={`Model: ${fullModelLabel}${activeThoughtLabel ? `, ${activeThoughtLabel}` : ''}`}
-        title={`${fullModelLabel}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''} · ${footerLabel}`} onClick={toggle}>
+        aria-haspopup="dialog" aria-expanded={open} aria-label={`Model: ${fullModelLabel}${modeLabel ? `, ${modeLabel}` : ''}${activeThoughtLabel ? `, ${activeThoughtLabel}` : ''}`}
+        title={`${modeLabel ? `${modeLabel} · ` : ''}${fullModelLabel}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''} · ${footerLabel}`} onClick={toggle}>
         <RuntimeBrandIcon provider={activeProvider} size={15} className="t3-model-trigger__glyph" />
+        {modeLabel && !connecting && <span className="t3-model-trigger__effort t3-model-trigger__mode">{modeLabel}</span>}
         <span className="t3-model-trigger__name">{connecting ? 'Connecting…' : shortModelLabel}</span>
         {activeThoughtLabel && !connecting && <span className="t3-model-trigger__effort">{activeThoughtLabel}</span>}
       </button>
@@ -343,7 +381,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
       <PickerLayer>{open && <>
         <div className="backdrop backdrop--clear" onClick={close} />
         <div ref={popupRef} className="t3-mpop" data-t3-model-picker="true" data-codex-picker={ext?.provider === 'codex' || undefined} role="dialog" aria-label="Model and reasoning picker" onKeyDown={handlePopupKeyDown}>
-          <div className="t3-mpop__rail" role="toolbar" aria-orientation="vertical" aria-label="Providers">
+          <div className="t3-mpop__rail" role="toolbar" aria-orientation="vertical" aria-label="Agent">
             <button type="button" className={`t3-mpop__rail-btn${all && !customOpen ? ' is-selected' : ''}`} aria-pressed={all && !customOpen} title="All models" aria-label="All models" onClick={() => selectRailProvider('all')}><T3Icon name="layers" size={16} /></button>
             <button type="button" className={`t3-mpop__rail-btn${effectiveRail === 'favorites' ? ' is-selected' : ''}`} aria-pressed={effectiveRail === 'favorites'} title="Favorites" aria-label="Favorites" onClick={() => selectRailProvider('favorites')}><T3Icon name="star" size={16} /></button>
             <div className="t3-mpop__rail-sep" aria-hidden="true" />
@@ -377,18 +415,27 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
                     {ext && effectiveRail === 'xerxes' && !loading && !warnings.length && <small>Native runtime</small>}
                     {codexMismatch && (snap.runtimeUpdate === 'waiting' ? <small role="status">Update queued</small> : snap.runtimeUpdate === 'checking' || snap.runtimeUpdate === 'restarting' ? <small role="status">Updating runtime…</small> : <button type="button" className="t3-mpop__link" title="Codex models may be missing. Restart the workspace runtime when idle to load the app’s version." disabled={!online || connecting || snap.turnActive} onClick={() => void store.restartDaemon(false)}>Update runtime</button>)}
                   </div>
-                  <label className="t3-mpop__search">
+                  {effectiveRail === 'xerxes' && !connecting && <XerxesModePane snap={snap} localName={localModelName} cloudName={hybridCloudName} />}
+                  {showModelList && !externalBlocked && (<label className="t3-mpop__search">
                     <T3Icon name="search" size={13} className="t3-mpop__search-ico" />
                     <input ref={searchRef} className="t3-mpop__search-in" type="search" role="combobox" aria-expanded={open} aria-controls={`${listId}-list`} aria-autocomplete="list" aria-activedescendant={activeCursor >= 0 ? `${listId}-opt-${activeCursor}` : undefined} spellCheck={false} placeholder="Search models…" aria-label="Search models" value={search} onChange={e => { setCursorKey(''); setSearch(e.target.value) }} />
                     {search && <button type="button" className="t3-mpop__search-clear" aria-label="Clear model search" onClick={() => { setSearch(''); setCursorKey(''); searchRef.current?.focus() }}><T3Icon name="close" size={11} /></button>}
-                  </label>
+                  </label>)}
                   {discoveryErr && <div className="t3-mpop__discovery"><span className="t3-mpop__empty-title">Could not load models</span><button type="button" className="t3-mpop__link" onClick={retry}>Try again</button><p className="t3-mpop__error" role="alert">{discoveryErr}</p></div>}
                   {(selectionError || snap.acpError) && <div className="t3-mpop__issue" role="alert">{selectionError || snap.acpError}</div>}
                   {all && needsReconnect && displayExt && <button type="button" className="t3-mpop__link" disabled={!online || snap.turnActive || connecting} onClick={() => void store.reconnectSavedAcp()}>Reconnect {displayExt.name}</button>}
-                  <div className="t3-mpop__list" id={`${listId}-list`} role="listbox" aria-label="Models">
+                  {showModelList && (<div className="t3-mpop__list" id={`${listId}-list`} role="listbox" aria-label="Models">
                     {connecting ? <div className="t3-mpop__empty">{railAgent && !railAgent.available ? `Installing & connecting to ${railAgent.name}…` : `Connecting to ${railAgent?.name ?? 'runtime'}…`}</div>
                       : needsReconnect && effectiveRail === activeRuntimeId && displayExt ? (
                         <div className="t3-mpop__connect-box"><p>{snap.acpError || 'Reconnect this conversation to load the latest models.'}</p><button type="button" className="t3-mpop__primary" disabled={!online || snap.turnActive} onClick={() => void store.reconnectSavedAcp()}>Reconnect {displayExt.name}</button></div>
+                      ) : externalBlocked && railAgent ? (
+                        // Private and Hybrid promise your files stay here; an external agent sends them to its own provider.
+                        <div className="t3-mpop__connect-box" data-external-blocked="true">
+                          <RuntimeBrandIcon provider={railAgent.provider} size={24} />
+                          <strong>{railAgent.name}</strong>
+                          <p>{`${railAgent.name} runs its own agent outside Xerxes, so your files go to its model provider. It isn't available while Xerxes is in ${modeLabel}; switch Xerxes to Cloud to use it.`}</p>
+                          <button type="button" className="t3-mpop__secondary" onClick={() => store.openSettings('models')}>Open mode settings</button>
+                        </div>
                       ) : browsingDisconnected && railAgent ? (
                         <div className="t3-mpop__connect-box">
                           <p>{railAgent.available ? (railAgent.id === 'codex' ? `${runtimeSubtitle(railAgent)} is available on this host` : 'Available on this host') : isCompanionAgent(railAgent.id) ? `${railAgent.name} CLI is not installed yet on this host. Xerxes will install it automatically when you switch.` : railAgent.installHint || 'Not installed on PATH'}</p>
@@ -429,7 +476,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
                           })}
                         </div>
                       ))}
-                  </div>
+                  </div>)}
                 </div>
 
                 <div className="t3-mpop__effort" data-model-picker-effort="true">

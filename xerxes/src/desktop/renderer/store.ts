@@ -97,7 +97,9 @@ import type {
   ProviderRow,
   ProviderTypeRow,
   LocalSetupView,
+  HybridLeadName,
   RunModeName,
+  RunModePrivacyView,
   RunModeView,
   QueueItem,
   SessionRow,
@@ -688,7 +690,8 @@ function cachedModelsFromResult(result: Record<string, unknown>): CachedModel[] 
     const r = recOf(value), id = r ? str(r.id).trim() : ''
     if (!r || !id) continue
     const cl = num(r.context_limit), mo = num(r.max_output_tokens), cs = capabilitySource(r.context_source), os = capabilitySource(r.output_source)
-    byId.set(id, { id, ...(cl === null ? {} : { contextLimit: cl }), ...(cs === undefined ? {} : { contextSource: cs }), ...(mo === null ? {} : { maxOutputTokens: mo }), ...(os === undefined ? {} : { outputSource: os }), overridden: r.overridden === true })
+    const label = str(r.display_name), resolvedName = resolvedModelName(r)
+    byId.set(id, { id, ...(label ? { label } : {}), ...(resolvedName ? { resolvedName } : {}), ...(cl === null ? {} : { contextLimit: cl }), ...(cs === undefined ? {} : { contextSource: cs }), ...(mo === null ? {} : { maxOutputTokens: mo }), ...(os === undefined ? {} : { outputSource: os }), overridden: r.overridden === true })
   }
   for (const id of Array.isArray(result.models) ? result.models.map(v => str(v).trim()).filter(Boolean) : []) {
     if (!byId.has(id)) byId.set(id, { id, overridden: false })
@@ -794,9 +797,20 @@ function toChoices(ids: readonly string[], catalog?: unknown, group = ''): Model
     for (const item of catalog) { const r = recOf(item); if (r && typeof r.id === 'string') entries.set(r.id, r) }
   }
   return ids.filter(Boolean).map(id => {
-    const entry = entries.get(id), label = str(entry?.display_name), hint = str(entry?.description)
-    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}) }
+    const entry = entries.get(id), label = str(entry?.display_name), hint = str(entry?.description), resolvedName = resolvedModelName(entry)
+    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}), ...(resolvedName ? { resolvedName } : {}) }
   })
+}
+
+/**
+ * The name of the model a catalog entry resolves to, when the provider says
+ * what it resolves to: Claude Code describes `default` as "Opus 5.5 · Best for
+ * everyday, complex tasks", and the part before the dot is the model.
+ */
+export function resolvedModelName(entry: Readonly<Record<string, unknown>> | undefined): string {
+  if (!entry || !str(entry.resolved_model)) return ''
+  const lead = str(entry.description).split(' · ')[0]?.trim() ?? ''
+  return lead && lead.length <= 32 && lead !== str(entry.description).trim() ? lead : ''
 }
 
 function skillSuggestionOf(value: unknown): SkillSuggestion | null {
@@ -1792,7 +1806,11 @@ export class Store {
         this.notify()
         return result
       }
-    }).then(() => { void this.refreshGoal(); void this.refreshSessions(); void this.loadRunMode() }, error => this.wentOffline(error))
+    }).then(() => {
+      void this.refreshGoal(); void this.refreshSessions(); void this.loadRunMode()
+      // The composer names the model: an alias like Claude Code's `default` needs the catalog to say which model it is.
+      this.loadModels(false, { quiet: true })
+    }, error => this.wentOffline(error))
   }
 
   private refreshingContexts = false
@@ -2622,18 +2640,20 @@ export class Store {
     return true
   }
 
-  loadModels(force = false): void {
+  loadModels(force = false, options: { readonly quiet?: boolean } = {}): void {
     if ((!force && this.frame.models.length) || this.frame.modelsLoading) return
     this.patch({ modelsLoading: true, modelsError: null })
     void this.bridge.call('fetch_models', { for_model_selection: true }).then(result => {
       if (result.ok === false) {
         const message = str(result.error) || 'model discovery failed'
         this.patch({ modelsLoading: false, modelsError: message })
+        // A load nobody asked for (the composer naming the model at start) keeps the reason for the picker.
+        if (options.quiet) return
         this.builder.push('notification', { severity: 'error', message }); this.notify(); return
       }
       const ids = Array.isArray(result.models) ? (result.models as unknown[]).map(str).filter(Boolean) : []
       this.patch({ models: toChoices(ids, result.catalog, str(result.profile_label)), modelsLoading: false, modelsError: null })
-    }).catch(error => { this.patch({ modelsLoading: false, modelsError: desktopError(error) }); this.fail(error) })
+    }).catch(error => { this.patch({ modelsLoading: false, modelsError: desktopError(error) }); if (!options.quiet) this.fail(error) })
   }
 
   loadProviderModels(profileName: string, force = false): void {
@@ -2996,7 +3016,10 @@ export class Store {
       }
       const levels = (Array.isArray(result.levels) ? result.levels : []).flatMap(e => { const r = recOf(e), eff = r ? str(r.effort) : ''; return r && eff ? [{ effort: eff, description: str(r.description) }] : [] })
       const current = str(result.current)
-      this.patch({ ...(!silent ? { reasoningLoading: false } : {}), reasoningLevels: levels, reasoningDefault: str(result.default), reasoningNote: str(result.note), ...(current ? { reasoningEffort: current } : {}) })
+      // A level the new model lacks (Bonsai's "On" after a switch to Opus) is the old model's; drop it.
+      const previous = this.frame.reasoningEffort
+      const stale = !current && previous !== '' && levels.length > 0 && !levels.some(level => level.effort === previous)
+      this.patch({ ...(!silent ? { reasoningLoading: false } : {}), reasoningLevels: levels, reasoningDefault: str(result.default), reasoningNote: str(result.note), ...(current ? { reasoningEffort: current } : stale ? { reasoningEffort: '' } : {}) })
     }).catch(error => { if (isCurrent() && !silent) { this.patch({ reasoningLoading: false }); this.fail(error) } })
   }
 
@@ -3398,11 +3421,21 @@ export class Store {
     } catch (error) { const m = desktopError(error); this.patch({ runModeError: /unknown method/i.test(m) ? '' : m }) }
   }
 
-  async setRunMode(mode: RunModeName, options: { workerProfile?: string } = {}): Promise<{ ok: boolean; code?: string }> {
+  /** In Hybrid, `workerProfile` names the cloud model: the advisor when the local model leads, else the lead. */
+  async setRunMode(mode: RunModeName, options: { workerProfile?: string; lead?: HybridLeadName; privacy?: Partial<RunModePrivacyView> } = {}): Promise<{ ok: boolean; code?: string }> {
     if (this.frame.runModeSaving || this.frame.turnActive) return { ok: false, code: 'busy' }
     this.patch({ runModeSaving: true, runModeError: '' })
     try {
-      const result = await this.bridge.call('run_mode.set', { mode, ...(options.workerProfile === undefined ? {} : { worker_profile: options.workerProfile }) })
+      const privacy = options.privacy === undefined ? undefined : {
+        ...(options.privacy.askScope === undefined ? {} : { ask_scope: options.privacy.askScope }),
+        ...(options.privacy.cloudResults === undefined ? {} : { cloud_results: options.privacy.cloudResults }),
+      }
+      const result = await this.bridge.call('run_mode.set', {
+        mode,
+        ...(options.workerProfile === undefined ? {} : { worker_profile: options.workerProfile }),
+        ...(mode === 'hybrid' && options.lead !== undefined ? { lead: options.lead } : {}),
+        ...(privacy === undefined ? {} : { privacy }),
+      })
       if (result.ok === false) {
         const code = str(result.code)
         if (code !== 'needs_local_setup' && code !== 'needs_cloud_profile') this.patch({ runModeError: str(result.error) || 'The mode could not be changed.' })
@@ -3429,9 +3462,14 @@ export class Store {
     } catch (error) { this.patch({ localSetup: { ...this.frame.localSetup, error: desktopError(error), loading: false } }) }
   }
 
-  async startLocalSetup(thenMode?: 'private' | 'hybrid', lead?: string): Promise<void> {
+  /** For Hybrid, `cloudProfile` is its cloud model (advisor or lead) and `lead` who leads, applied once setup succeeds. */
+  async startLocalSetup(thenMode?: 'private' | 'hybrid', cloudProfile?: string, lead?: HybridLeadName): Promise<void> {
     try {
-      const params = thenMode === undefined ? {} : { then_mode: thenMode, ...(thenMode === 'hybrid' && lead ? { then_worker_profile: lead } : {}) }
+      const params = thenMode === undefined ? {} : {
+        then_mode: thenMode,
+        ...(thenMode === 'hybrid' && cloudProfile ? { then_worker_profile: cloudProfile } : {}),
+        ...(thenMode === 'hybrid' && lead ? { then_lead: lead } : {}),
+      }
       const result = await this.bridge.call('local.setup', params), job = localSetupJobView(result.job)
       this.patch({ localSetup: { ...this.frame.localSetup, ...(job ? { job } : {}), error: result.ok === false ? str(result.error) || 'Setup could not start.' : '' } })
     } catch (error) { this.patch({ localSetup: { ...this.frame.localSetup, error: desktopError(error) } }) }

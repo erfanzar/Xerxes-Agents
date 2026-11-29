@@ -79,7 +79,7 @@ import type { ProviderFlowPrompt, ProviderFlowTransition, ProviderModelDiscovery
 import type { SignInReadiness, SignInReadinessProbe } from "./providerReadiness.js";
 import type { DaemonProviderRelays, RelayClientFactory } from "./providerRelays.js";
 import type { LocalProviderSelection, RemoteProviderBindings } from "./remoteProviderBindings.js";
-import type { RunMode, RunModeState, RuntimeSettingsFile } from "./runMode.js";
+import type { HybridLead, RunMode, RunModePrivacy, RunModeState, RuntimeSettingsFile } from "./runMode.js";
 import type { PersonalizationStore } from "../memory/personalization.js";
 import type { DaemonEvent, DaemonRuntime, DaemonSession, PersonalTurn, SavedDaemonSession, SubmitTurnOptions } from "./runtime.js";
 import {
@@ -542,7 +542,7 @@ export class DaemonServer {
   private readonly remoteProviderBindings: RemoteProviderBindings | undefined;
   private readonly providerReadiness: SignInReadinessProbe | undefined;
   private readonly localSetupJobs: LocalSetupJobs | undefined;
-  private localSetupIntent: { readonly connection: DaemonTransportConnection; readonly mode: RunMode; readonly workerProfile?: string } | undefined;
+  private localSetupIntent: { readonly connection: DaemonTransportConnection; readonly mode: RunMode; readonly workerProfile?: string; readonly lead?: HybridLead } | undefined;
   private readonly modeSettings: DaemonServerOptions["modeSettings"];
   private agentSettingsStore: AgentSettingsStore | undefined;
   private readonly agentSettingsDefaults: unknown;
@@ -785,7 +785,11 @@ export class DaemonServer {
         const intent = this.localSetupIntent;
         this.localSetupIntent = undefined;
         if (!intent) return;
-        const applied = await this.setRunMode(intent.connection, { mode: intent.mode, ...(intent.workerProfile === undefined ? {} : { worker_profile: intent.workerProfile }) });
+        const applied = await this.setRunMode(intent.connection, {
+          mode: intent.mode,
+          ...(intent.workerProfile === undefined ? {} : { worker_profile: intent.workerProfile }),
+          ...(intent.lead === undefined ? {} : { lead: intent.lead }),
+        });
         if (applied.ok !== true) throw new Error(optionalString(applied.error) ?? "the mode could not be applied");
       },
     });
@@ -1057,6 +1061,7 @@ export class DaemonServer {
       hasPendingAcpInteraction: (id) => self.hasPendingAcpInteraction(id),
       interactionAudience: (o, c) => self.interactionAudience(o, c),
       isAntigravitySession: (s) => self.isAntigravitySession(s),
+      externalAgentRefusal: (agentId) => self.externalAgentRefusal(agentId),
       isHubOwnerHuman: (h) => self.isHubOwnerHuman(h),
       mcpStatusRecord: (s) => self.mcpStatusRecord(s),
       notifySessionStateChanged: (id) => self.notifySessionStateChanged(id),
@@ -3540,24 +3545,34 @@ export class DaemonServer {
       return r.ok ? { ok: true, status: mD_localSetup().localStatusPayload(r.status), job: mD_localSetup().localSetupJobPayload(r.job) } : { ok: false, code: r.code, error: r.error, job: mD_localSetup().localSetupJobPayload(r.job) };
     }
     if (method === "local.setup.cancel") return { ok: true, cancelled: jobs.cancel() };
-    const { isLocalProfile, parseRunMode } = await import("./runMode.js");
+    const { isLocalProfile, parseHybridLead, parseRunMode } = await import("./runMode.js");
     let then: RunMode | undefined;
     if (params.then_mode !== undefined) {
       try { then = parseRunMode(params.then_mode); } catch (e) { return { ok: false, code: "invalid_request", error: errorMessage(e) }; }
       if (then === "cloud") return { ok: false, code: "invalid_request", error: "Cloud mode does not run on this machine." };
     }
-    let lead: string | undefined;
+    // The cloud model someone picked for Hybrid while local-model was not set up
+    // yet (its advisor, or its lead), and who leads, applied with the mode once
+    // setup succeeds instead of being asked for again.
+    let cloud: string | undefined;
     if (params.then_worker_profile !== undefined) {
       if (then !== "hybrid") return { ok: false, code: "invalid_request", error: "then_worker_profile applies to then_mode hybrid only." };
       if (typeof params.then_worker_profile !== "string" || !params.then_worker_profile.trim()) return { ok: false, code: "invalid_request", error: "then_worker_profile must be a profile name." };
       const profile = this.profileStore.get(params.then_worker_profile);
       if (!profile) return { ok: false, code: "unknown_profile", error: `No provider profile named ${params.then_worker_profile}` };
-      if (isLocalProfile(profile)) return { ok: false, code: "wrong_location", error: `${profile.name} runs on this machine; Hybrid is led with a cloud provider.` };
-      lead = profile.name;
+      if (isLocalProfile(profile)) return { ok: false, code: "wrong_location", error: `${profile.name} runs on this machine; Hybrid's advisor or lead is a cloud provider.` };
+      cloud = profile.name;
+    }
+    let thenLead: HybridLead | undefined;
+    if (params.then_lead !== undefined) {
+      if (then !== "hybrid") return { ok: false, code: "invalid_request", error: "then_lead applies to then_mode hybrid only." };
+      try { thenLead = parseHybridLead(params.then_lead); } catch (e) { return { ok: false, code: "invalid_request", error: errorMessage(e) }; }
     }
     const started = jobs.start();
     if (!started.ok) return { ok: false, code: started.code, error: "A local setup is already running.", job: mD_localSetup().localSetupJobPayload(started.job) };
-    this.localSetupIntent = then === undefined ? undefined : { connection, mode: then, ...(lead === undefined ? {} : { workerProfile: lead }) };
+    this.localSetupIntent = then === undefined ? undefined : {
+      connection, mode: then, ...(cloud === undefined ? {} : { workerProfile: cloud }), ...(thenLead === undefined ? {} : { lead: thenLead }),
+    };
     return { ok: true, job: mD_localSetup().localSetupJobPayload(started.job) };
   }
 
@@ -7623,28 +7638,91 @@ export class DaemonServer {
   private async runModeState(): Promise<RunModeState> {
     const { readRunMode } = await import("./runMode.js");
     const settings = this.modeSettings, chosen = this.profileStore.chosenActive();
-    return readRunMode({ saved: settings?.file.read() ?? {}, loaded: settings?.loaded ?? {}, env: settings?.env ?? process.env, worker: chosen === undefined ? undefined : this.profileStore.get(chosen) });
+    return readRunMode({
+      saved: settings?.file.read() ?? {}, loaded: settings?.loaded ?? {}, env: settings?.env ?? process.env,
+      worker: chosen === undefined ? undefined : this.profileStore.get(chosen), profile: name => this.profileStore.get(name),
+    });
+  }
+
+  /**
+   * Why an external agent may not start, or undefined when it may. Hybrid
+   * promises your files stay on this machine; an external agent (Claude Code,
+   * Codex, Antigravity, a custom command) runs its own model calls outside
+   * Xerxes, so Hybrid refuses it as soon as Hybrid is chosen, before a restart.
+   * Private refuses it in the bridge itself, from fully local mode.
+   */
+  async externalAgentRefusal(agentId: string): Promise<string | undefined> {
+    if ((await this.runModeState()).mode !== "hybrid") return undefined;
+    return `Hybrid keeps your files on this machine, so it does not start the external agent ${agentId}: that agent sends its work to its own model provider. Switch Xerxes to Cloud to use it.`;
   }
 
   private async setRunMode(connection: DaemonTransportConnection, params: Record<string, unknown>): Promise<JsonRpcPayload> {
     const settings = this.modeSettings;
     if (!settings) return { ok: false, code: "unsupported", error: "This runtime cannot change its mode." };
-    const { applyRunMode, isLocalProfile, parseRunMode, runModePayload, runModeTiers } = await import("./runMode.js");
+    const { applyRunMode, DEFAULT_HYBRID_LEAD, isLocalProfile, parseHybridLead, parseRunMode, runModePayload, runModeTiers } = await import("./runMode.js");
     let mode: RunMode;
     try { mode = parseRunMode(params.mode); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+    // In Hybrid, `lead` says who leads (local by default) and `worker_profile`
+    // names its cloud model: the advisor when local-model leads, the lead otherwise.
+    let lead: HybridLead | undefined;
+    if (mode === "hybrid") {
+      try { lead = params.lead === undefined ? DEFAULT_HYBRID_LEAD : parseHybridLead(params.lead); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+    } else if (params.lead !== undefined) return { ok: false, code: "invalid_request", error: "lead applies to Hybrid only." };
+    // Hybrid's privacy choices, saved with the mode; each may be left out to keep its current value.
+    let privacy: Partial<RunModePrivacy> = {};
+    if (params.privacy !== undefined) {
+      const raw = params.privacy;
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, code: "invalid_request", error: "privacy must be an object." };
+      const fields = raw as Record<string, unknown>;
+      if (fields.ask_scope !== undefined && fields.ask_scope !== "request" && fields.ask_scope !== "task") return { ok: false, code: "invalid_request", error: "privacy.ask_scope must be request or task." };
+      if (fields.cloud_results !== undefined && fields.cloud_results !== "summary" && fields.cloud_results !== "withhold") return { ok: false, code: "invalid_request", error: "privacy.cloud_results must be summary or withhold." };
+      privacy = {
+        ...(fields.ask_scope === undefined ? {} : { askScope: fields.ask_scope as RunModePrivacy["askScope"] }),
+        ...(fields.cloud_results === undefined ? {} : { cloudResults: fields.cloud_results as RunModePrivacy["cloudResults"] }),
+      };
+    }
     const { LOCAL_PROFILE_NAME } = await import("../local/command.js");
-    const mainIsLocal = mode === "private", local = this.profileStore.get(LOCAL_PROFILE_NAME);
+    // Private and Hybrid led locally run local-model itself; Hybrid led from the cloud and Cloud are led by a cloud model.
+    const mainIsLocal = mode === "private" || lead === "local", local = this.profileStore.get(LOCAL_PROFILE_NAME);
     if (mode !== "cloud" && !local) return { ok: false, code: "needs_local_setup", error: "Set up local-model on this machine first." };
     const chosen = this.profileStore.chosenActive(), current = chosen === undefined ? undefined : this.profileStore.get(chosen);
-    const workerName = optionalString(params.worker_profile) ?? (current && isLocalProfile(current) === mainIsLocal ? current.name : undefined) ?? (mainIsLocal ? LOCAL_PROFILE_NAME : undefined);
+    const before = await this.runModeState();
+    const requested = optionalString(params.worker_profile);
+    let workerName: string | undefined;
+    let advisor: { readonly profile: string; readonly model: string } | undefined;
+    if (lead === "local") {
+      // Here worker_profile names the cloud advisor; the main agent is local-model.
+      workerName = LOCAL_PROFILE_NAME;
+      const advisorName = requested ?? before.advisor?.profile ?? (current && !isLocalProfile(current) ? current.name : undefined);
+      if (!advisorName) return { ok: false, code: "needs_cloud_profile", error: "Choose the cloud model that advises." };
+      const advisorProfile = this.profileStore.get(advisorName);
+      if (!advisorProfile) return { ok: false, code: "unknown_profile", error: `No provider profile named ${advisorName}` };
+      if (isLocalProfile(advisorProfile)) return { ok: false, code: "wrong_location", error: `${advisorName} runs on this machine; the advisor is a cloud provider.` };
+      // A sign-in profile without a saved model advises with the first one it reports.
+      let model = advisorProfile.model.trim();
+      if (!model) {
+        const found = await this.fetchModels({ profile_name: advisorName });
+        model = Array.isArray(found.models) ? String(found.models[0] ?? "").trim() : "";
+        if (!model) return { ok: false, code: "worker_not_selected", error: `${advisorName} reports no model to advise with.` };
+      }
+      advisor = { profile: advisorName, model };
+    } else {
+      workerName = requested
+        ?? (current && isLocalProfile(current) === mainIsLocal ? current.name : undefined)
+        // Leaving Hybrid led locally, its cloud advisor takes the lead.
+        ?? (!mainIsLocal ? before.advisor?.profile : undefined)
+        ?? (mainIsLocal ? LOCAL_PROFILE_NAME : undefined);
+    }
     if (!workerName) return { ok: false, code: "needs_cloud_profile", error: mode === "hybrid" ? "Choose the cloud model that leads." : "Choose the cloud provider that does the work." };
     const worker = this.profileStore.get(workerName);
     if (!worker) return { ok: false, code: "unknown_profile", error: `No provider profile named ${workerName}` };
     if (isLocalProfile(worker) !== mainIsLocal) {
-      return { ok: false, code: "wrong_location", error: mainIsLocal ? `${workerName} is a cloud provider; Private mode does the work on this machine.` : `${workerName} runs on this machine; ${mode === "hybrid" ? "Hybrid is led" : "Cloud mode does the work"} with a cloud provider.` };
+      return { ok: false, code: "wrong_location", error: mainIsLocal
+        ? `${workerName} is a cloud provider; ${mode === "private" ? "Private mode does the work" : "local-model leads Hybrid"} on this machine.`
+        : `${workerName} runs on this machine; ${mode === "hybrid" ? "Hybrid led from the cloud needs" : "Cloud mode does the work with"} a cloud provider.` };
     }
     let next: Record<string, unknown>;
-    try { next = applyRunMode(settings.file.read(), mode); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
+    try { next = applyRunMode(settings.file.read(), mode, lead === undefined ? undefined : { lead, ...(advisor === undefined ? {} : { advisor }) }, privacy); } catch (error) { return { ok: false, code: "invalid_request", error: errorMessage(error) }; }
     if (workerName !== chosen) {
       const selected = await this.selectProvider(connection, workerName);
       if (selected.ok !== true) return { ...selected, code: "worker_not_selected" };
