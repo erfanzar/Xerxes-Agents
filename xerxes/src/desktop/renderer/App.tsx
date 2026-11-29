@@ -4480,6 +4480,9 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           )}
           {!hasExternalAcpSession && snap.providerRelay && <RelayBadge relay={snap.providerRelay} />}
           <T3ModelPicker snap={snap} />
+          {/* The classic toolbar's local/cloud split and context ring, which this layout had dropped. */}
+          {!externalAcp && <ModelSplitChip snap={snap} onOpen={() => open('usage')} />}
+          <ContextRing snap={snap} onOpen={() => open('usage')} />
           <Dictation compact sessionKey={snap.sessionKey} onText={text => { setDraft(value => (value ? value + ' ' : '') + text) }} />
         </div>
       ) : (
