@@ -10475,6 +10475,14 @@ export class DaemonServer {
             `The compaction summary failed (${outcome.stamp.summary_error ?? "unknown error"}), so older tool outputs were shortened instead. The full history is archived and searchable with session_search.`,
             "warning",
           );
+        } else if (outcome.stamp.fallback === "shed-thinking") {
+          this.emitSlash(
+            notify,
+            outcome.stamp.summary_error === undefined
+              ? "Made room by dropping the model's thinking from earlier turns; no summary was needed. The full history is archived and searchable with session_search."
+              : `The compaction summary failed (${outcome.stamp.summary_error}), so the model's thinking from earlier turns was dropped instead. The full history is archived and searchable with session_search.`,
+            outcome.stamp.summary_error === undefined ? "info" : "warning",
+          );
         }
         if (outcome.stamp.archive_error !== undefined) {
           // The user never asked for auto-compaction, so a silently

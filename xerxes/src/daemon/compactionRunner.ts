@@ -27,7 +27,7 @@ import {
   type LlmClient,
 } from "../llms/client.js";
 import { classifyError, ErrorKind } from "../runtime/errorClassifier.js";
-import { catalogReasoningLevels, fallbackReasoningLevels } from "../llms/reasoningLevels.js";
+import { cardReasoningLevels, catalogReasoningLevels, fallbackReasoningLevels, REASONING_OFF } from "../llms/reasoningLevels.js";
 import { detectProvider, isProviderName, type ProviderName } from "../llms/providerRegistry.js";
 import { ConfigurationError } from "../core/errors.js";
 
@@ -123,9 +123,14 @@ export function compactionCompletionPort(
   return async (request) => {
     throwIfCancelled(signal)
     const hintProvider = compactionHintProvider(model, provider);
-    const levels = catalogReasoningLevels(model, hintProvider) ?? fallbackReasoningLevels(hintProvider);
+    const levels = catalogReasoningLevels(model, hintProvider) ?? cardReasoningLevels(model) ?? fallbackReasoningLevels(hintProvider);
+    // A summary needs no long reasoning: the lowest effort on a ladder, and
+    // the switch off on an on/off model. Left unset, a Bonsai chat template
+    // thinks at its highest effort, and on a laptop the summary took minutes
+    // per request and ran past its deadline.
     const thinking = levels.shape === 'effort' && levels.levels.some(level => level.effort === 'low')
-      ? { effort: 'low' } : undefined;
+      ? { effort: 'low' }
+      : levels.shape !== 'inherent' && levels.canDisable === true ? { effort: REASONING_OFF } : undefined;
     const completionSignal = combinedCompletionSignal(timeoutMs, signal)
     const complete = async (maxTokens: number) => {
       const requestPayload = {
@@ -325,8 +330,13 @@ export interface CompactionStamp {
   readonly archive_error?: string;
   readonly archive_path?: string;
   readonly compacted_at: string;
-  /** Present when the model summary failed and older tool outputs were shed instead. */
-  readonly fallback?: "shed-tool-results";
+  /**
+   * `shed-tool-results`: the model summary failed and older tool outputs were
+   * shed instead (earlier turns' thinking with them). `shed-thinking`: only the
+   * model's thinking from earlier turns was dropped — up front because that
+   * freed enough room, or after a failed summary (`summary_error` is then set).
+   */
+  readonly fallback?: "shed-tool-results" | "shed-thinking";
   /** Why the model summary failed, when the fallback ran. */
   readonly summary_error?: string;
   readonly messages_summarized: number;
@@ -350,11 +360,17 @@ export interface CompactMessagesRequest {
   readonly reason: string;
   readonly summaryBudgets?: readonly number[];
   /**
-   * When every summary attempt fails, shed the oldest tool outputs (the
-   * newest stay verbatim) down to half of `maxContextTokens` instead of
-   * failing. Requires `archivePath` and `maxContextTokens`: the original is
-   * archived first, so nothing is lost and `session_search` can read it back.
-   * Automatic paths set this; an explicit `/compact` reports the failure.
+   * Allow the deterministic steps, which archive the original first (so
+   * nothing is lost and `session_search` can read it back) and need
+   * `archivePath`:
+   * - before any summary, drop the model's thinking from turns before the
+   *   latest user message; when that frees at least
+   *   {@link THINKING_SHED_MIN_SHARE} of the transcript, no summary is written;
+   * - when every summary attempt fails, shed the oldest tool outputs (the
+   *   newest stay verbatim) down to half of `maxContextTokens` (also needed)
+   *   instead of failing.
+   * Automatic paths set this; an explicit `/compact` always summarizes and
+   * reports a failure.
    */
   readonly deterministicFallback?: boolean;
   /** Leave the transcript alone below this many tokens; omit to always attempt. */
@@ -397,6 +413,8 @@ export async function compactMessagesIfNeeded(
   ) {
     return { compacted: false, reason: "below-threshold" };
   }
+  const thinkingShed = await shedEarlierThinking(request, original, tokensBefore);
+  if (thinkingShed !== undefined) return thinkingShed;
   let lastError: unknown;
   // Context-overflow retries shrink the summary budget; timeout recovery stays
   // inside the agent's failed segment. Compaction is atomic —
@@ -488,6 +506,78 @@ function withArchiveNote(messages: readonly ContextMessage[]): readonly ContextM
   return changed ? noted : messages;
 }
 
+/**
+ * Share of the transcript that dropping earlier turns' thinking must free to
+ * stand in for a summary. Compaction starts near the 60% mark, so a quarter
+ * leaves the next turn near 45% and not about to compact again.
+ */
+export const THINKING_SHED_MIN_SHARE = 0.25;
+
+/**
+ * The messages without the model's thinking on assistant messages before the
+ * latest user message; the same array when there is none to drop.
+ *
+ * Thinking from the turn in progress stays: a model working through tool
+ * calls reads its own reasoning back (interleaved thinking, Anthropic's signed
+ * blocks). Earlier turns' thinking is what chat templates that preserve it
+ * (Ternary Bonsai's, by default) keep resending until the window fills.
+ */
+export function withoutEarlierTurnThinking(messages: readonly ContextMessage[]): readonly ContextMessage[] {
+  const latestUser = messages.findLastIndex(message => message.role === "user");
+  if (latestUser <= 0) return messages;
+  let changed = false;
+  const kept = messages.map((message, index) => {
+    if (index >= latestUser || message.role !== "assistant" || (message.thinking === undefined && message.thinking_signature === undefined)) {
+      return message;
+    }
+    changed = true;
+    const { thinking: _thinking, thinking_signature: _signature, ...rest } = message;
+    return rest;
+  });
+  return changed ? kept : messages;
+}
+
+/** Drop earlier turns' thinking instead of summarizing, when that frees enough room (see deterministicFallback). */
+async function shedEarlierThinking(
+  request: CompactMessagesRequest,
+  original: readonly ContextMessage[],
+  tokensBefore: number,
+): Promise<CompactionOutcome | undefined> {
+  if (!request.deterministicFallback || request.archivePath === undefined) return undefined;
+  const lighter = withoutEarlierTurnThinking(original);
+  if (lighter === original) return undefined;
+  const tokensAfter = estimateContextTokens(lighter, { model: request.model });
+  if (tokensAfter > tokensBefore * (1 - THINKING_SHED_MIN_SHARE)) return undefined;
+  const archive = await archivePreCompaction(request.archivePath, {
+    archived_at: new Date().toISOString(),
+    messages: original.map(message => {
+      const outcome = getTurnOutcome(message);
+      return outcome ? { ...message, turn_outcome: outcome } : message;
+    }),
+    model: request.model,
+    reason: `${request.reason}:shed-thinking`,
+    // No summary: every message is kept, only earlier turns' thinking is dropped.
+    retained_messages: lighter.length,
+    tokens_after: tokensAfter,
+    tokens_before: tokensBefore,
+  });
+  if (archive.error !== undefined) return { compacted: false, reason: "failed", error: archive.error };
+  return {
+    compacted: true,
+    messages: [...lighter],
+    originalCount: original.length,
+    stamp: {
+      ...(archive.path === undefined ? {} : { archive_path: archive.path }),
+      compacted_at: new Date().toISOString(),
+      fallback: "shed-thinking",
+      messages_summarized: 0,
+      reason: request.reason,
+      tokens_after: tokensAfter,
+      tokens_before: tokensBefore,
+    },
+  };
+}
+
 /** Newest tool results the deterministic fallback never sheds. */
 const FALLBACK_KEEP_RECENT_TOOL_RESULTS = 8;
 
@@ -501,12 +591,15 @@ async function shedFallback(
     return undefined;
   }
   const count = (messages: readonly ContextMessage[]) => estimateContextTokens(messages, { model: request.model });
-  const shed = shedToolResults(original, {
+  // Start from the copy without earlier turns' thinking: it is the cheapest
+  // room to free, and a short thread may have no old tool outputs to shed.
+  const base = withoutEarlierTurnThinking(original);
+  const shed = shedToolResults(base, {
     budgetTokens: Math.floor(request.maxContextTokens / 2),
     keepRecent: FALLBACK_KEEP_RECENT_TOOL_RESULTS,
     count,
   });
-  if (shed.shedCount === 0) return undefined;
+  if (shed.shedCount === 0 && base === original) return undefined;
   const tokensAfter = count(shed.messages);
   if (tokensAfter >= tokensBefore) return undefined;
   const archive = await archivePreCompaction(request.archivePath, {
@@ -530,7 +623,9 @@ async function shedFallback(
     stamp: {
       ...(archive.path === undefined ? {} : { archive_path: archive.path }),
       compacted_at: new Date().toISOString(),
-      fallback: "shed-tool-results",
+      // Name what actually freed the room: a short thread may have had only
+      // earlier thinking to drop, no old tool outputs.
+      fallback: shed.shedCount > 0 ? "shed-tool-results" : "shed-thinking",
       messages_summarized: 0,
       reason: request.reason,
       summary_error: summaryError,
