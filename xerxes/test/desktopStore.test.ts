@@ -1810,6 +1810,30 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().reasoningLoading).toBe(false)
   })
 
+  test('a thinking level the new model lacks is dropped; one it offers is kept', async () => {
+    const original = (bridge as unknown as { respond: Responder }).respond
+    let reply: Record<string, unknown> = { ok: true, current: 'on', default: 'on', levels: [{ effort: 'off' }, { effort: 'on' }] }
+    ;(bridge as unknown as { respond: Responder }).respond = (method: string, params: Record<string, unknown>) =>
+      method === 'reasoning_levels' ? reply : original(method, params)
+    store.loadReasoningLevels({ silent: true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(store.getSnapshot().reasoningEffort).toBe('on')
+
+    // Bonsai's "On" means nothing to Opus, and the daemon names no current level.
+    reply = { ok: true, default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    store.loadReasoningLevels({ silent: true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(store.getSnapshot().reasoningEffort).toBe('')
+
+    reply = { ok: true, current: 'max', default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    store.loadReasoningLevels({ silent: true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    reply = { ok: true, default: 'high', levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }] }
+    store.loadReasoningLevels({ silent: true })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(store.getSnapshot().reasoningEffort).toBe('max')
+  })
+
   test('refreshBranch tracks live git checkouts via git.branch and falls back to git.status on older daemons', async () => {
     const original = (bridge as unknown as { respond: Responder }).respond
     store.syncBranch('vnext-into-main')

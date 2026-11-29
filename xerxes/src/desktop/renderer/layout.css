@@ -1091,6 +1091,9 @@
 :root:not(#layout) .atelier .modal__main .tiercard__head .chipbtn{margin-left:auto;margin-right:-8px}
 /* Models & Providers: run modes as three equal cards; the account login as one line. */
 :root:not(#layout) .atelier .modal__main .modecards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+:root:not(#layout) .atelier .modal__main .modecards--two{grid-template-columns:repeat(2,minmax(0,1fr))}
+:root:not(#layout) .atelier .modal__main :is(.runmode__lead,.runmode__privacy){margin-top:16px}
+:root:not(#layout) .atelier .modal__main .runmode__lead .tiercard__label{margin:0 0 8px}
 :root:not(#layout) .atelier .modal__main .modecard{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;font:400 calc(var(--ui-small) + 0.5px)/1.45 var(--sans)}
 :root:not(#layout) .atelier .modal__main .localpanel{margin-top:8px}
 :root:not(#layout) .atelier .modal__main .provider-accounts__login{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

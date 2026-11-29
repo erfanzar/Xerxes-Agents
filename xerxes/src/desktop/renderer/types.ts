@@ -452,10 +452,20 @@ export interface ModelChoice {
   readonly label?: string
   /** The provider's own one-line description. */
   readonly hint?: string
+  /**
+   * The model an alias stands for, by the provider's own name for it: Claude
+   * Code's `default` is "Opus 5.5". Set only when the provider reports what
+   * the id resolves to.
+   */
+  readonly resolvedName?: string
 }
 
 export interface CachedModel {
   readonly contextLimit?: number
+  /** The provider's own name for the model, when it gives one. */
+  readonly label?: string
+  /** The model an alias stands for (Claude Code's `default` is "Opus 5.5"), when the provider says. */
+  readonly resolvedName?: string
   readonly contextSource?: 'catalog' | 'override' | 'provider' | 'unknown'
   readonly id: string
   readonly maxOutputTokens?: number
@@ -483,11 +493,31 @@ export interface ProviderRow {
 /** Private, Hybrid or Cloud: how new tasks run (`run_mode.get`). */
 export type RunModeName = 'private' | 'hybrid' | 'cloud'
 
+/** Who leads a Hybrid task: the local model on this machine, or a cloud model. */
+export type HybridLeadName = 'local' | 'cloud'
+
+/**
+ * Hybrid's privacy choices. `askScope`: with the local model leading, a yes on
+ * the escalation card lasts one request or the rest of the task. `cloudResults`:
+ * with a cloud lead, it gets short summaries from local agents, or only that
+ * their work finished.
+ */
+export interface RunModePrivacyView {
+  readonly askScope: 'request' | 'task'
+  readonly cloudResults: 'summary' | 'withhold'
+}
+
 export interface RunModeView {
   /** Null until a main profile is chosen, or when the settings match no mode. */
   readonly mode: RunModeName | null
-  /** The main agent: Bonsai in Private, the cloud lead in Hybrid, the cloud model in Cloud. */
+  /** The main agent: Bonsai in Private and in Hybrid led locally, the cloud lead or model otherwise. */
   readonly worker: { readonly profile: string; readonly model: string; readonly local: boolean } | null
+  /** Who leads in Hybrid; null in the other modes. */
+  readonly lead: HybridLeadName | null
+  /** The cloud advisor Bonsai may ask, with your OK, when it leads Hybrid; null otherwise. */
+  readonly advisor: { readonly profile: string; readonly model: string } | null
+  /** Hybrid's privacy choices (`run_mode.get` `privacy`). */
+  readonly privacy: RunModePrivacyView
   /** Saved, but the runtime applies it only after a restart. */
   readonly restartPending: boolean
   /** Environment variables that override the saved mode. */

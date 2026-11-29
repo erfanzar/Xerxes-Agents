@@ -499,25 +499,44 @@ run. Each mode is a combination of settings the runtime already has:
 | Mode | Main agent | Subagents (Agent intelligence tiers) | Settings |
 | --- | --- | --- | --- |
 | Private | local-model on this machine | all on local-model | `runtime.local_only: true` |
-| Hybrid | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | `runtime.data_boundary: hybrid` with `boundary: { private_paths: ["**"], cloud_results: summary, approve_outbound: off }` |
+| Hybrid, local lead (the default) | local-model on this machine, with a cloud advisor | all on local-model | `runtime.advisor: { profile, model }` naming the cloud model |
+| Hybrid, cloud lead | a cloud model that plans, splits the work and checks it | light and balanced on local-model with thinking off; smart on the lead | `runtime.data_boundary: hybrid` with `boundary: { private_paths: ["**"], cloud_results: summary, approve_outbound: off }` |
 | Cloud | a cloud model | all on the main model | none |
 
 - **The main agent** is the active provider profile. Nothing runs until one is chosen: the built-in
   Claude Code profile is listed, but it is not used until you pick it.
-- **Hybrid in practice:** the [data boundary](#data-boundary) keeps every workspace file away from
+- **Who leads Hybrid** is chosen under the mode cards, or in the model menu under Xerxes: **Local
+  model leads** (the default) or **Cloud model leads**. Switching keeps the same cloud model, which
+  advises in one and leads in the other.
+- **Hybrid privacy:** led locally, ask before every cloud request (the default) or once per task
+  (`runtime.escalation.ask_scope: task`, kept across modes); led from the cloud, the lead gets local
+  agents' replies as short summaries (the default) or only that their work finished
+  (`boundary.cloud_results: withhold`, kept while the cloud leads).
+- **External agents** (Claude Code, Codex, Antigravity, a custom `/acp` command) run their own
+  model calls outside Xerxes, so Private and Hybrid refuse them; use Cloud to run one. The model
+  menu shows them in its agent rail with that reason.
+- **Hybrid led locally:** local-model does the work here and reads your files; the cloud model is
+  reached only as the advisor, through the escalation card (Send to cloud, Allow for this task,
+  Keep it local), which names how much would leave
+  ([asking before the cloud](#local-model-and-the-local-cascade)). On two short tasks run three
+  times each (survey averages, a failing unit test), it passed all six in about 1.5 to 2 minutes
+  with nothing sent to the cloud; led from the cloud the same tasks took 3 to 5 minutes and sent
+  the lead about as many tokens as Cloud mode. Tasks the local model cannot finish are where the
+  advisor is for; that was not measured.
+- **Hybrid led from the cloud:** the [data boundary](#data-boundary) keeps every workspace file away from
   the cloud lead, so it hands the file work to local-model agents on this machine and gets back their
   replies cut to 8 KB. In a test on five spreadsheet and document tasks it got 4 right, with no input
   file lines reaching the cloud except quoted answers; local-model alone got 2, Claude alone 5. A step on
   local-model takes seconds to minutes, so a Hybrid task takes minutes where Cloud takes seconds, and work
   that needs reading free text (invoices in many layouts) can still fail.
 - **Choosing a mode** also sets the Agent intelligence tiers in the table; adjust them afterwards
-  under Agent intelligence. The cloud advisor is no longer part of a mode: choosing one clears
-  `runtime.advisor.profile` (set it yourself to use the advisor).
+  under Agent intelligence. Hybrid led locally sets `runtime.advisor.profile` and `model`; every
+  other mode clears them, and keeps the advisor's limits (`max_calls`, `max_usd`).
 - **Setting up local-model from the app** runs the same steps as `xerxes local setup`, in the
   runtime, with live progress. It can be cancelled; a partial download resumes next time.
   Choosing Private or Hybrid before local-model is set up offers the setup first.
-- **Restart:** fully local mode and the data boundary are read when the runtime starts. After a
-  change to either, the app restarts the runtime once no work is running.
+- **Restart:** fully local mode, the advisor and the data boundary are read when the runtime
+  starts. After a change to any of them, the app restarts the runtime once no work is running.
 - **Environment:** `XERXES_LOCAL_ONLY` and `XERXES_DATA_BOUNDARY` override the saved settings, and
   the app says so.
 - **Seeing where a task ran:** every provider round is charged to its task: the main agent's,
@@ -525,9 +544,10 @@ run. Each mode is a combination of settings the runtime already has:
   shows the split ("35% on this Mac"), and **Usage** opens with the task model by model: role, on
   this Mac or in the cloud, calls, tokens and cloud cost. The terminal UI's `/usage` prints the
   same lines. Shares are by tokens processed.
-- **RPC:** `run_mode.get` and `run_mode.set` (`mode`, and optionally `worker_profile`: the main
-  profile, which is the lead in Hybrid); `local.status`, `local.setup` (optionally `then_mode`:
-  `private` or `hybrid`, and with Hybrid `then_worker_profile`, the lead picked before setup) and
+- **RPC:** `run_mode.get` and `run_mode.set` (`mode`; with Hybrid `lead`, `local` by default or
+  `cloud`; optionally `worker_profile`: the main profile, and in Hybrid its cloud model, the
+  advisor or the lead); `local.status`, `local.setup` (optionally `then_mode`: `private` or
+  `hybrid`, and with Hybrid `then_worker_profile` and `then_lead`, picked before setup) and
   `local.setup.cancel`, with progress as `local_setup` events.
 
 ## Data boundary

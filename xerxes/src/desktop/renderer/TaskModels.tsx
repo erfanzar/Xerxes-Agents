@@ -118,7 +118,8 @@ export function ModelSplitChipView({ task, hybrid, onOpen }: { task: TaskModels 
   const percent = percentLabel(split)
   const spend = cloudSpend(split)
   const machine = localMachineLabel()
-  const text = split.cloudTokens === 0 ? `All on ${machine}` : split.localTokens === 0 ? 'All in the cloud' : `${percent}% on ${machine}`
+  // "Local" pairs with "cloud"; the title still says where local is.
+  const text = split.cloudTokens === 0 ? 'All local' : split.localTokens === 0 ? 'All in the cloud' : `${percent}% local`
   const title = [
     split.cloudTokens === 0
       ? `This task ran entirely on ${machine}.`

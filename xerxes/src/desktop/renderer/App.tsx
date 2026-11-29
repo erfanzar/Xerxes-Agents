@@ -89,7 +89,7 @@ import { T3Sidebar, brandProviderOf, type T3SidebarRow } from './T3Sidebar.js'
 import { ThreadDetailsCard } from './ThreadDetailsCard.js'
 import { TerminalDrawer, loadTerminalDrawerHeight } from './TerminalDrawer.js'
 import { RightPanelLauncher } from './RightPanelLauncher.js'
-import { T3ModelPicker } from './T3ModelPicker.js'
+import { modelChipName, T3ModelPicker } from './T3ModelPicker.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
 import { T3Icon } from './T3Icons.js'
 import { ActionDialog } from './ActionDialog.js'
@@ -4566,7 +4566,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
                   className={`cchip composer__text${snap.model ? '' : ' is-custom'}`}
                   title="Choose model"
                   onClick={() => store.toggleModelMenu()}
-                >{snap.model ? bareModelName(snap.model) : 'Choose model'}</button>
+                >{modelChipName(snap.model, snap.models)}</button>
                 <PickerLayer>
                 {snap.modelMenuOpen && <ModelMenu snap={snap} onClose={() => store.closeModelMenu()} />}
                 {snap.pickerOpen && <ModelPicker snap={snap} onClose={() => store.closePicker()} />}

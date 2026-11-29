@@ -15,7 +15,7 @@ import {
 } from '../src/daemon/outboundGate.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { AdvisorBudget, type AdvisorConfig } from '../src/runtime/advisorBudget.js'
-import { parseEscalationAskBeforeCloud, parseEscalationConfig } from '../src/runtime/escalationPolicy.js'
+import { parseEscalationAskBeforeCloud, parseEscalationAskScope, parseEscalationConfig } from '../src/runtime/escalationPolicy.js'
 import type { OutboundRequestSummary } from '../src/security/boundaryTypes.js'
 import { registerAdvisorTool, type AdvisorClient } from '../src/tools/advisorTool.js'
 
@@ -160,4 +160,20 @@ test('a local model calling AskAdvisor waits for the card: kept local, the cloud
   const sent = await run('send')
   expect(sent.result).toContain('Use XlsxWriter.')
   expect(cloudCalls).toBe(1)
+})
+
+test('"Ask once per task" makes the first send cover the rest of that task', async () => {
+  expect(parseEscalationAskScope({})).toBe('request')
+  expect(parseEscalationAskScope({ escalation: { ask_scope: 'task' } })).toBe('task')
+  expect(() => parseEscalationAskScope({ escalation: { ask_scope: 'forever' } })).toThrow('escalation.ask_scope')
+  // The ladder's own parser accepts the key rather than calling it unknown.
+  expect(parseEscalationConfig({ escalation: { mode: 'on', ask_scope: 'task' } }, {}).mode).toBe('on')
+  const card = approver('send', 'send')
+  const advisor = gate({ runtime: { escalation: { ask_scope: 'task' } }, approveEscalation: card.approve })
+  expect((await advisor.check(summary('task-a'), undefined)).allow).toBe(true)
+  expect((await advisor.check(summary('task-a'), undefined)).allow).toBe(true)
+  expect(card.asked.map(s => s.sessionId)).toEqual(['task-a'])
+  // Another task asks again.
+  expect((await advisor.check(summary('task-b'), undefined)).allow).toBe(true)
+  expect(card.asked.map(s => s.sessionId)).toEqual(['task-a', 'task-b'])
 })

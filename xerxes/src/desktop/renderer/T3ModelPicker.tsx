@@ -46,8 +46,9 @@ import { PickerLayer, bareModelName, DELEGATION_CHOICES } from './Overlays.js'
 import { T3Icon } from './T3Icons.js'
 import { openImportChatModal } from './ImportChatModal.js'
 import type { AgentBrandProvider } from './XerxesSprites.js'
+import { XerxesModePane, xerxesListsModels } from './XerxesModePane.js'
 import { store, type AcpExternalAgentInfo, type Snapshot } from './store.js'
-import type { PermissionMode } from './types.js'
+import type { ModelChoice, PermissionMode } from './types.js'
 
 export { RuntimeBrandIcon }
 
@@ -143,13 +144,36 @@ export function preferredFavoriteEffort(
   return undefined
 }
 
-/** Shortens "Gemini 4 Neon" -> "4 Neon", "Claude Sonnet 4.6" -> "Sonnet 4.6" for the compact trigger & thinking header. */
+/**
+ * The name the composer shows for the session's model: the model an alias
+ * resolves to when the provider says (Claude Code's `default` is "Opus 5.5"),
+ * else the provider's own name for it, else the id without its provider
+ * prefix. A bare alias like `default` says nothing on its own, so until the
+ * catalog arrives it shows the provider instead ("Claude Code").
+ */
+export function modelChipName(model: string, models: readonly Pick<ModelChoice, "id" | "label" | "resolvedName">[]): string {
+  if (!model) return 'Choose model'
+  const matched = models.find(choice => choice.id === model)
+  const named = matched?.resolvedName?.trim() || matched?.label?.trim()
+  if (named) return named
+  const bare = bareModelName(model)
+  const slash = model.lastIndexOf('/')
+  if (bare.toLowerCase() === 'default' && slash > 0) {
+    return model.slice(0, slash).split(/[-_]/).filter(Boolean).map(capitalize).join(' ')
+  }
+  return bare
+}
+
+/**
+ * Shortens "Gemini 4 Neon" -> "4 Neon", "Claude Sonnet 4.6" -> "Sonnet 4.6" for the compact trigger & thinking header.
+ * "Claude Code" is a product, not a model family, and stays whole.
+ */
 export function compactModelTriggerName(raw: string): string {
   const clean = bareModelName(raw).trim()
   if (!clean) return 'Choose model'
   const stripped = clean
     .replace(/^Gemini\s+/i, '')
-    .replace(/^Claude\s+/i, '')
+    .replace(/^Claude\s+(?!Code\b)/i, '')
     .replace(/^OpenAI\s+/i, '')
     .trim()
   return stripped || clean
@@ -292,6 +316,9 @@ export function T3ModelPicker({
       if (!externalBinding) {
         if (snap.models.length === 0) void store.loadModels()
         store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
+        // The mode pane names the local model and Hybrid's advisor, which may not be the main profile.
+        if (snap.providers.length === 0) void store.loadProviders()
+        if (snap.runMode?.advisor) store.loadProviderModels(snap.runMode.advisor.profile)
       }
     }
   }
@@ -528,17 +555,27 @@ export function T3ModelPicker({
   }
 
   // Trigger display strings (Image 2 bottom-right: `[Icon] 4 Neon  Extra`)
-  const matchedNativeModel = !displayExternal && snap.model
-    ? snap.models.find(m => m.id === snap.model)
-    : undefined
   const fullModelLabel = displayExternal
     ? activeAcpModelLabel(displayExternal)
-    : matchedNativeModel?.label?.trim()
-      ? matchedNativeModel.label.trim()
-      : snap.model
-        ? bareModelName(snap.model)
-        : 'Choose model'
+    : modelChipName(snap.model, snap.models)
   const shortModelLabel = compactModelTriggerName(fullModelLabel)
+  // Xerxes's mode, shown on the trigger so the chip says how the next task runs.
+  const runMode = snap.runMode
+  const modeLabel = !displayExternal && runMode?.mode ? { private: 'Private', hybrid: 'Hybrid', cloud: 'Cloud' }[runMode.mode] : ''
+  // The names the mode pane shows: the local model, and Hybrid's cloud model (its advisor or its lead).
+  const localProfile = snap.providers.find(provider => provider.local === true)
+  const localModelName = runMode?.worker?.local
+    ? modelChipName(snap.model, snap.models)
+    : localProfile?.model ? bareModelName(localProfile.model) : 'The local model'
+  const hybridCloudName = runMode?.lead === 'local' && runMode.advisor
+    ? modelChipName(runMode.advisor.model, snap.providerModels[runMode.advisor.profile] ?? [])
+    : runMode?.worker && !runMode.worker.local ? modelChipName(snap.model, snap.models) : ''
+  // Under Xerxes the model list appears only where a cloud model is picked; an external agent always lists its own.
+  const showModelList = effectiveRail !== 'xerxes' || xerxesListsModels(snap)
+  // An external agent runs outside Xerxes, so Private and Hybrid keep it off.
+  const xerxesKeepsExternalOff = runMode?.mode === 'private' || runMode?.mode === 'hybrid'
+  // A blocked agent has nothing to search, so its pane shows only why.
+  const externalBlocked = !connecting && isBrowsingDisconnectedExternal && selectedRailAgent !== undefined && xerxesKeepsExternalOff
   const activeNativeEffort = snap.reasoningEffort || snap.reasoningDefault
   const activeThoughtLabel = displayExternal
     ? activeAcpThoughtLevelLabel(displayExternal)
@@ -618,11 +655,12 @@ export function T3ModelPicker({
         data-provider={activeProvider}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`Model: ${fullModelLabel}${activeThoughtLabel ? `, ${activeThoughtLabel}` : ''}`}
-        title={`${fullModelLabel}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''} · ${footerLabel}`}
+        aria-label={`Model: ${fullModelLabel}${modeLabel ? `, ${modeLabel}` : ''}${activeThoughtLabel ? `, ${activeThoughtLabel}` : ''}`}
+        title={`${modeLabel ? `${modeLabel} · ` : ''}${fullModelLabel}${activeThoughtLabel ? ` · ${activeThoughtLabel}` : ''} · ${footerLabel}`}
         onClick={toggle}
       >
         <RuntimeBrandIcon provider={activeProvider} size={15} className="t3-model-trigger__glyph" />
+        {modeLabel && !connecting && <span className="t3-model-trigger__effort t3-model-trigger__mode">{modeLabel}</span>}
         <span className="t3-model-trigger__name">{connecting ? 'Connecting…' : shortModelLabel}</span>
         {activeThoughtLabel && !connecting && (
           <span className="t3-model-trigger__effort">{activeThoughtLabel}</span>
@@ -642,7 +680,7 @@ export function T3ModelPicker({
               onKeyDown={handlePopupKeyDown}
             >
               {/* Left Vertical Provider Rail (44px) */}
-              <div className="t3-mpop__rail" role="toolbar" aria-orientation="vertical" aria-label="Providers">
+              <div className="t3-mpop__rail" role="toolbar" aria-orientation="vertical" aria-label="Agent">
                 <button
                   type="button"
                   className={`t3-mpop__rail-btn${effectiveRail === 'favorites' ? ' is-selected' : ''}`}
@@ -725,6 +763,12 @@ export function T3ModelPicker({
                   <div className="t3-mpop__cols">
                     {/* Middle Column: Search + Models List */}
                     <div className="t3-mpop__models">
+                      {/* Xerxes's own choices first: its mode, who leads, and the model each role runs. */}
+                      {effectiveRail === 'xerxes' && !connecting && (
+                        <XerxesModePane snap={snap} localName={localModelName} cloudName={hybridCloudName} />
+                      )}
+                      {showModelList && (<>
+                      {!externalBlocked && (
                       <label className="t3-mpop__search">
                         <T3Icon name="search" size={13} className="t3-mpop__search-ico" />
                         <input
@@ -753,6 +797,7 @@ export function T3ModelPicker({
                           </button>
                         )}
                       </label>
+                      )}
 
                       <div className="t3-mpop__list" id={`${listId}-list`} role="listbox" aria-label="Models">
                         {connecting ? (
@@ -760,6 +805,18 @@ export function T3ModelPicker({
                             {selectedRailAgent && !selectedRailAgent.available
                               ? `Installing & connecting to ${selectedRailAgent.name}…`
                               : `Connecting to ${selectedRailAgent?.name ?? 'runtime'}…`}
+                          </div>
+                        ) : externalBlocked && selectedRailAgent ? (
+                          // Private and Hybrid promise your files stay here; an external agent sends them to its own provider.
+                          <div className="t3-mpop__connect-box" data-external-blocked="true">
+                            <RuntimeBrandIcon provider={selectedRailAgent.provider} size={24} />
+                            <strong>{selectedRailAgent.name}</strong>
+                            <p>
+                              {`${selectedRailAgent.name} runs its own agent outside Xerxes, so your files go to its model provider. It isn't available while Xerxes is in ${modeLabel}; switch Xerxes to Cloud to use it.`}
+                            </p>
+                            <button type="button" className="t3-mpop__secondary" onClick={() => store.openSettings('models')}>
+                              Open mode settings
+                            </button>
                           </div>
                         ) : isBrowsingDisconnectedExternal && selectedRailAgent ? (
                           <div className="t3-mpop__connect-box">
@@ -902,6 +959,7 @@ export function T3ModelPicker({
                           })
                         )}
                       </div>
+                      </>)}
                     </div>
 
                     {/* Right Column: Thinking Level + Model Options */}

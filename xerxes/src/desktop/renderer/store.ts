@@ -89,7 +89,9 @@ import type {
   ProviderRow,
   ProviderTypeRow,
   LocalSetupView,
+  HybridLeadName,
   RunModeName,
+  RunModePrivacyView,
   RunModeView,
   QueueItem,
   SessionRow,
@@ -1661,8 +1663,12 @@ function cachedModelsFromResult(result: Record<string, unknown>): CachedModel[] 
     const maxOutputTokens = num(record.max_output_tokens)
     const contextSource = capabilitySource(record.context_source)
     const outputSource = capabilitySource(record.output_source)
+    const label = str(record.display_name)
+    const resolvedName = resolvedModelName(record)
     byId.set(id, {
       id,
+      ...(label ? { label } : {}),
+      ...(resolvedName ? { resolvedName } : {}),
       ...(contextLimit === null ? {} : { contextLimit }),
       ...(contextSource === undefined ? {} : { contextSource }),
       ...(maxOutputTokens === null ? {} : { maxOutputTokens }),
@@ -1869,8 +1875,20 @@ function toChoices(ids: readonly string[], catalog?: unknown, group = ''): Model
     const entry = entries.get(id)
     const label = str(entry?.display_name)
     const hint = str(entry?.description)
-    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}) }
+    const resolvedName = resolvedModelName(entry)
+    return { id, provider: group || providerOf(id), ...(label ? { label } : {}), ...(hint ? { hint } : {}), ...(resolvedName ? { resolvedName } : {}) }
   })
+}
+
+/**
+ * The name of the model a catalog entry resolves to, when the provider says
+ * what it resolves to: Claude Code describes `default` as "Opus 5.5 · Best for
+ * everyday, complex tasks", and the part before the dot is the model.
+ */
+export function resolvedModelName(entry: Readonly<Record<string, unknown>> | undefined): string {
+  if (!entry || !str(entry.resolved_model)) return ''
+  const lead = str(entry.description).split(' · ')[0]?.trim() ?? ''
+  return lead && lead.length <= 32 && lead !== str(entry.description).trim() ? lead : ''
 }
 
 function skillSuggestionOf(value: unknown): SkillSuggestion | null {
@@ -3742,6 +3760,9 @@ export class Store {
         void this.refreshSessions()
         // The composer shows where a Hybrid task ran, so the mode is needed before Settings opens.
         void this.loadRunMode()
+        // And it names the model: an alias like Claude Code's `default` needs the catalog to say
+        // which model it is, so load it now rather than when the picker first opens.
+        this.loadModels(false, { quiet: true })
       },
       error => this.wentOffline(error),
     )
@@ -4802,7 +4823,7 @@ export class Store {
    * only to a transcript notification — rendered behind the popover that
    * triggered it, where the person waiting cannot see it.
    */
-  loadModels(force = false): void {
+  loadModels(force = false, options: { readonly quiet?: boolean } = {}): void {
     if (!force && this.frame.models.length) return
     if (this.frame.modelsLoading) return
     this.patch({ modelsLoading: true, modelsError: null })
@@ -4814,6 +4835,9 @@ export class Store {
           // state as 'zero models' — say which one happened.
           const message = str(result.error) || 'model discovery failed'
           this.patch({ modelsLoading: false, modelsError: message })
+          // A load nobody asked for (the composer naming the model at start)
+          // keeps the reason for the picker instead of posting it in the chat.
+          if (options.quiet) return
           this.builder.push('notification', { severity: 'error', message })
           this.notify()
           return
@@ -4823,7 +4847,7 @@ export class Store {
       })
       .catch(error => {
         this.patch({ modelsLoading: false, modelsError: desktopError(error) })
-        this.fail(error)
+        if (!options.quiet) this.fail(error)
       })
   }
 
@@ -5617,12 +5641,15 @@ export class Store {
           })
         : []
       const current = str(result.current)
+      // A level the new model lacks (Bonsai's "On" after a switch to Opus) is the old model's; drop it.
+      const previous = this.frame.reasoningEffort
+      const stale = !current && previous !== '' && levels.length > 0 && !levels.some(level => level.effort === previous)
       this.patch({
         ...(!silent ? { reasoningLoading: false } : {}),
         reasoningLevels: levels,
         reasoningDefault: str(result.default),
         reasoningNote: str(result.note),
-        ...(current ? { reasoningEffort: current } : {}),
+        ...(current ? { reasoningEffort: current } : stale ? { reasoningEffort: '' } : {}),
       })
     }).catch(error => {
       if (!isCurrent()) return
@@ -6543,13 +6570,20 @@ export class Store {
    * caller shows what to do. Fully local mode and the data boundary apply after
    * an idle restart, started here.
    */
-  async setRunMode(mode: RunModeName, options: { workerProfile?: string } = {}): Promise<{ ok: boolean; code?: string }> {
+  /** In Hybrid, `workerProfile` names the cloud model: the advisor when the local model leads, else the lead. */
+  async setRunMode(mode: RunModeName, options: { workerProfile?: string; lead?: HybridLeadName; privacy?: Partial<RunModePrivacyView> } = {}): Promise<{ ok: boolean; code?: string }> {
     if (this.frame.runModeSaving || this.frame.turnActive) return { ok: false, code: 'busy' }
     this.patch({ runModeSaving: true, runModeError: '' })
     try {
+      const privacy = options.privacy === undefined ? undefined : {
+        ...(options.privacy.askScope === undefined ? {} : { ask_scope: options.privacy.askScope }),
+        ...(options.privacy.cloudResults === undefined ? {} : { cloud_results: options.privacy.cloudResults }),
+      }
       const result = await this.bridge.call('run_mode.set', {
         mode,
         ...(options.workerProfile === undefined ? {} : { worker_profile: options.workerProfile }),
+        ...(mode === 'hybrid' && options.lead !== undefined ? { lead: options.lead } : {}),
+        ...(privacy === undefined ? {} : { privacy }),
       })
       if (result.ok === false) {
         const code = str(result.code)
@@ -6593,9 +6627,14 @@ export class Store {
    * Hybrid by `lead` when one was picked before setup. Progress arrives as
    * `local_setup` events.
    */
-  async startLocalSetup(thenMode?: 'private' | 'hybrid', lead?: string): Promise<void> {
+  /** For Hybrid, `cloudProfile` is its cloud model (advisor or lead) and `lead` who leads, applied once setup succeeds. */
+  async startLocalSetup(thenMode?: 'private' | 'hybrid', cloudProfile?: string, lead?: HybridLeadName): Promise<void> {
     try {
-      const params = thenMode === undefined ? {} : { then_mode: thenMode, ...(thenMode === 'hybrid' && lead ? { then_worker_profile: lead } : {}) }
+      const params = thenMode === undefined ? {} : {
+        then_mode: thenMode,
+        ...(thenMode === 'hybrid' && cloudProfile ? { then_worker_profile: cloudProfile } : {}),
+        ...(thenMode === 'hybrid' && lead ? { then_lead: lead } : {}),
+      }
       const result = await this.bridge.call('local.setup', params)
       const job = localSetupJobView(result.job)
       this.patch({ localSetup: { ...this.frame.localSetup, ...(job ? { job } : {}), error: result.ok === false ? str(result.error) || 'Setup could not start.' : '' } })

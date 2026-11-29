@@ -143,7 +143,9 @@ test('Hybrid shows the split in the composer and the full breakdown in Usage', (
   const here = process.platform === 'darwin' ? 'this Mac' : 'this computer'
   const task = { models: hybridTask.models!, advisor: hybridTask.advisor! }
   const chip = renderToStaticMarkup(createElement(ModelSplitChipView, { task, hybrid: true, onOpen: () => {} }))
-  expect(chip).toContain(`97% on ${here}`)
+  // "Local" pairs with "cloud"; the title still says where local is.
+  expect(chip).toContain(`>97% local<`)
+  expect(chip).toContain(`97% of tokens on ${here}`)
   expect(chip).toContain('data-where="local"')
   expect(chip).toContain('data-where="cloud"')
   expect(chip).toContain('Advisor · claude-code/default (cloud)')
@@ -156,7 +158,7 @@ test('Hybrid shows the split in the composer and the full breakdown in Usage', (
   // Outside Hybrid, a task that stayed on one side shows no chip; before any call, nothing at all.
   const localOnly = { models: [hybridTask.models![0]!] }
   expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: false, onOpen: () => {} }))).toBe('')
-  expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: true, onOpen: () => {} }))).toContain(`All on ${here}`)
+  expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: localOnly, hybrid: true, onOpen: () => {} }))).toContain('All local')
   expect(renderToStaticMarkup(createElement(ModelSplitChipView, { task: { models: [] }, hybrid: true, onOpen: () => {} }))).toBe('')
   expect(renderToStaticMarkup(createElement(TaskModelsView, { task: { models: [] }, hybrid: true }))).toContain('No model calls in this task yet.')
 })

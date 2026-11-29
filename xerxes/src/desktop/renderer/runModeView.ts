@@ -37,7 +37,7 @@ export interface RunModeChoice {
 export function runModeChoices(machine = localMachineLabel()): ReadonlyArray<RunModeChoice> {
   return [
     { mode: 'private', label: 'Private', summary: `A local model on ${machine} does all the work.`, boundary: 'Nothing leaves during a run.' },
-    { mode: 'hybrid', label: 'Hybrid', summary: `A cloud model plans and checks; a local model does the file work on ${machine}.`, boundary: 'Your files stay here. Plans and short summaries go to the cloud.' },
+    { mode: 'hybrid', label: 'Hybrid', summary: `A local model on ${machine} leads; a cloud model helps when you allow it, or leads if you choose.`, boundary: 'Your files stay here. Only what you approve, or short summaries, goes to the cloud.' },
     { mode: 'cloud', label: 'Cloud', summary: 'A cloud model does the work.', boundary: 'Task context may leave.' },
   ]
 }
@@ -60,9 +60,17 @@ function count(value: unknown): number | null {
 export function runModeView(result: Readonly<Record<string, unknown>>): RunModeView {
   const mode = result.mode === 'private' || result.mode === 'hybrid' || result.mode === 'cloud' ? result.mode : null
   const worker = record(result.worker)
+  const advisor = record(result.advisor)
+  const privacy = record(result.privacy)
+  // A runtime from before the lead choice reports none: its Hybrid was always led from the cloud.
+  const lead = mode !== 'hybrid' ? null : result.lead === 'local' ? 'local' : 'cloud'
   return {
     mode,
     worker: text(worker.profile) === null ? null : { profile: text(worker.profile)!, model: text(worker.model) ?? '', local: worker.local === true },
+    lead,
+    advisor: lead === 'local' && text(advisor.profile) !== null ? { profile: text(advisor.profile)!, model: text(advisor.model) ?? '' } : null,
+    // Unknown or missing values read as Hybrid's defaults.
+    privacy: { askScope: privacy.ask_scope === 'task' ? 'task' : 'request', cloudResults: privacy.cloud_results === 'withhold' ? 'withhold' : 'summary' },
     restartPending: result.restart_pending === true || result.restart_required === true,
     lockedBy: Array.isArray(result.locked_by) ? result.locked_by.filter((name): name is string => typeof name === 'string') : [],
   }

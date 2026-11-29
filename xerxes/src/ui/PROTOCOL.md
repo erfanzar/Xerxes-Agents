@@ -2864,33 +2864,51 @@ Private, Hybrid and Cloud are combinations of existing settings, so these method
 add no new runtime state. A daemon started without the host ports answers each
 with `{ ok: false, code: "unsupported" }`.
 
-- `run_mode.get` `{}` → `{ ok, mode, worker, local_only, restart_pending,
-  locked_by }`. `mode` is `private` (local main profile, fully local mode on),
-  `hybrid` (cloud main profile leading, `data_boundary: hybrid`) or `cloud` (cloud
-  main profile), and null until a main profile is chosen or when the settings
-  match no mode. `worker` is the main profile `{ profile, model, local }`.
+- `run_mode.get` `{}` → `{ ok, mode, worker, lead, advisor, privacy, local_only,
+  restart_pending, locked_by }`. `mode` is `private` (local main profile, fully
+  local mode on), `hybrid` or `cloud` (cloud main profile), and null until a main
+  profile is chosen or when the settings match no mode. Hybrid has a `lead`:
+  `local` (local main profile with a cloud `runtime.advisor`, which it asks only
+  through the escalation card) or `cloud` (cloud main profile leading,
+  `data_boundary: hybrid`); `lead` is null in the other modes. `advisor` is
+  `{ profile, model }` when the lead is local, else null. `privacy` is Hybrid's
+  `{ ask_scope, cloud_results }`: `ask_scope` (`request`, the default, or `task`:
+  the first "Send to cloud" on a task covers its later requests) is saved in
+  `runtime.escalation.ask_scope` and kept across modes; `cloud_results` (`summary`,
+  the default, or `withhold`: a cloud lead learns only that a local agent's work
+  finished) is saved in Hybrid's boundary while the cloud leads. `worker` is the main
+  profile `{ profile, model, local }`.
   `restart_pending` says the saved settings differ from the ones the daemon started
   with; `locked_by` lists environment variables that override them.
-- `run_mode.set` `{ mode, worker_profile? }` → the same fields plus
-  `restart_required`. Without `worker_profile` it keeps the current main profile
-  when it fits the mode, else uses `bonsai-local` for Private; Hybrid and Cloud
-  need a cloud profile. Private and Hybrid need `bonsai-local`. Refusals carry a
+- `run_mode.set` `{ mode, worker_profile?, lead?, privacy? }` → the same fields plus
+  `restart_required`. `lead` (`local`, the default, or `cloud`) applies to Hybrid
+  only. In Hybrid `worker_profile` names its cloud model: the advisor when the lead
+  is local (the main profile is then `bonsai-local`; a profile without a saved model
+  advises with the first one it reports), the lead when it is cloud. Without it
+  Hybrid keeps the current advisor or cloud main profile, so switching `lead` moves
+  the same cloud model between advising and leading. Elsewhere, without
+  `worker_profile` it keeps the current main profile when it fits the mode, else
+  uses `bonsai-local` for Private; Cloud needs a cloud profile. Private and Hybrid
+  need `bonsai-local`. `privacy` (`{ ask_scope?, cloud_results? }`) changes either
+  choice and leaves the other as saved; an unknown value is `invalid_request`.
+  Refusals carry a
   `code`: `needs_local_setup`, `needs_cloud_profile`, `wrong_location`,
   `unknown_profile`, `invalid_request` or `worker_not_selected`. The main profile is
   selected as by `provider_select` (emitting `InitDone`); the settings are written to
   the `runtime` section of `daemon/config.json`, and the Agent intelligence tiers
-  are saved as `agent.settings.save` would (all on local-model in Private; light and
-  balanced on local-model with `reasoning_effort: off` and smart on the lead in Hybrid;
-  none in Cloud).
+  are saved as `agent.settings.save` would (all on local-model in Private and in Hybrid
+  led locally; light and balanced on local-model with `reasoning_effort: off` in both,
+  and smart on the lead in Hybrid led from the cloud; none in Cloud).
 - `local.status` `{}` → `{ ok, status, job }`: `xerxes local doctor --json` as one
   shape, `status: { ready, engine: { name, label, found, version, new_enough },
   model: { id, label, bytes, downloaded }, server: { running, port, context_length },
   memory_bytes, blocker }`, and the current or last setup job.
-- `local.setup` `{ then_mode?, then_worker_profile? }` → `{ ok, job }` at once; the
-  setup itself runs `xerxes local setup --json` in the daemon. `then_mode` (`private`
-  or `hybrid`) is applied as `run_mode.set` when it succeeds. `then_worker_profile`,
-  with `then_mode: "hybrid"` only, is the cloud lead picked before local-model existed; it
-  is applied as that `run_mode.set`'s `worker_profile`. An unknown profile returns
+- `local.setup` `{ then_mode?, then_worker_profile?, then_lead? }` → `{ ok, job }` at
+  once; the setup itself runs `xerxes local setup --json` in the daemon. `then_mode`
+  (`private` or `hybrid`) is applied as `run_mode.set` when it succeeds.
+  `then_worker_profile` and `then_lead`, with `then_mode: "hybrid"` only, are the cloud
+  model (advisor or lead) and the lead picked before local-model existed; they are
+  applied as that `run_mode.set`'s `worker_profile` and `lead`. An unknown profile returns
   `unknown_profile`, a local one `wrong_location`. A second request while one runs
   returns `{ ok: false, code: "busy", job }`.
 - `local.setup.cancel` `{}` → `{ ok, cancelled }`.
@@ -2978,6 +2996,8 @@ lifecycle ACP RPCs bypass the foreground turn queue (`acp.agents`,
   `connected: false` with empty arrays when native Xerxes is active.
 - `acp.connect` `{ session_id?, session_key?, agent_id, cwd?, command?, args?, mode_id?, resume_session_id?, fresh? }`
   → `{ ok: true, binding: AcpSessionBinding }` or `{ ok: false, error: string, install_hint?: string }`.
+  An external agent runs its own model calls outside Xerxes, so it is refused
+  (`ok: false` with the reason) in Private mode and once Hybrid is chosen.
   Passing `agent_id: "xerxes"` disconnects any active external agent and
   returns the native Xerxes binding. When `resume_session_id` is supplied (or a
   reopened session's `session.metadata.acp_binding` matches `agent_id` + `cwd`

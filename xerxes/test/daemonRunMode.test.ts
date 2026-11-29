@@ -88,10 +88,10 @@ test('Hybrid needs Bonsai and a cloud lead; then the lead runs the task, the bou
   await withDaemon({ 'bonsai-local': bonsai, openrouter }, {}, async (call, { configPath, store }) => {
     store.setActive('bonsai-local')
     // Bonsai is chosen, so no cloud model is there to lead yet.
-    expect(await call('run_mode.set', { mode: 'hybrid' })).toMatchObject({ ok: false, code: 'needs_cloud_profile' })
-    expect(await call('run_mode.set', { mode: 'hybrid', worker_profile: 'bonsai-local' })).toMatchObject({ ok: false, code: 'wrong_location' })
-    const set = await call('run_mode.set', { mode: 'hybrid', worker_profile: 'openrouter' })
-    expect(set).toMatchObject({ ok: true, mode: 'hybrid', restart_required: true, worker: { profile: 'openrouter', local: false } })
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud' })).toMatchObject({ ok: false, code: 'needs_cloud_profile' })
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'bonsai-local' })).toMatchObject({ ok: false, code: 'wrong_location' })
+    const set = await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'openrouter' })
+    expect(set).toMatchObject({ ok: true, mode: 'hybrid', lead: 'cloud', advisor: null, restart_required: true, worker: { profile: 'openrouter', local: false } })
     expect(store.chosenActive()).toBe('openrouter')
     // The task the request came from moves to the lead, as with provider_select.
     expect(((await call('session.status', {})).session as Record<string, unknown>).model).toBe('deepseek/deepseek-v4.1-flash')
@@ -106,11 +106,57 @@ test('Hybrid needs Bonsai and a cloud lead; then the lead runs the task, the bou
   })
 })
 
+test('Hybrid is led by Bonsai unless asked otherwise: the cloud model advises, and leads switch both ways', async () => {
+  await withDaemon({ 'bonsai-local': bonsai, openrouter }, {}, async (call, { configPath, store }) => {
+    store.setActive('bonsai-local')
+    // Bonsai leads by default, but an advisor is still needed.
+    expect(await call('run_mode.set', { mode: 'hybrid' })).toMatchObject({ ok: false, code: 'needs_cloud_profile', error: 'Choose the cloud model that advises.' })
+    expect(await call('run_mode.set', { mode: 'hybrid', worker_profile: 'bonsai-local' })).toMatchObject({ ok: false, code: 'wrong_location' })
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'sideways' })).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(await call('run_mode.set', { mode: 'private', lead: 'local' })).toMatchObject({ ok: false, code: 'invalid_request' })
+
+    const local = await call('run_mode.set', { mode: 'hybrid', worker_profile: 'openrouter' })
+    expect(local).toMatchObject({
+      ok: true, mode: 'hybrid', lead: 'local', restart_required: true,
+      worker: { profile: 'bonsai-local', local: true },
+      advisor: { profile: 'openrouter', model: 'deepseek/deepseek-v4.1-flash' },
+    })
+    expect(store.chosenActive()).toBe('bonsai-local')
+    // Only the advisor is saved: no boundary, and no fully local mode, which would refuse it.
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ runtime: { advisor: { profile: 'openrouter', model: 'deepseek/deepseek-v4.1-flash' } } })
+    // Every agent tier stays on Bonsai; the cloud is reached only through the advisor.
+    expect((await call('agent.settings.get', {})).settings).toMatchObject({
+      balanced: { provider_profile: 'bonsai-local', reasoning_effort: 'off' },
+      smart: { provider_profile: 'bonsai-local' },
+    })
+
+    // Handing the lead to the cloud needs no name: the advisor leads.
+    const cloud = await call('run_mode.set', { mode: 'hybrid', lead: 'cloud' })
+    expect(cloud).toMatchObject({ ok: true, lead: 'cloud', advisor: null, worker: { profile: 'openrouter', local: false } })
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ runtime: { data_boundary: 'hybrid', boundary: { private_paths: ['**'], cloud_results: 'summary', approve_outbound: 'off' } } })
+    // And back: the cloud lead becomes the advisor again.
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'local' })).toMatchObject({ ok: true, lead: 'local', worker: { profile: 'bonsai-local' }, advisor: { profile: 'openrouter' } })
+    expect(await call('run_mode.get', {})).toMatchObject({ mode: 'hybrid', lead: 'local', advisor: { profile: 'openrouter' }, privacy: { ask_scope: 'request', cloud_results: 'summary' } })
+
+    // Privacy goes with the mode, and only known values are accepted.
+    expect(await call('run_mode.set', { mode: 'hybrid', privacy: { ask_scope: 'forever' } })).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(await call('run_mode.set', { mode: 'hybrid', privacy: 'task' })).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(await call('run_mode.set', { mode: 'hybrid', privacy: { ask_scope: 'task' } })).toMatchObject({ ok: true, lead: 'local', privacy: { ask_scope: 'task' } })
+    expect(JSON.parse(await readFile(configPath, 'utf8')).runtime.escalation).toEqual({ ask_scope: 'task' })
+    expect(await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', privacy: { cloud_results: 'withhold' } })).toMatchObject({ ok: true, lead: 'cloud', privacy: { ask_scope: 'task', cloud_results: 'withhold' } })
+
+    // An external agent runs its own model calls outside Xerxes: Hybrid does not start it.
+    const refused = await call('acp.connect', { agent_id: 'claude-code' })
+    expect(refused.ok).toBe(false)
+    expect(String(refused.error)).toContain('Hybrid keeps your files on this machine')
+  })
+})
+
 test('a cloud lead that reports no model is refused with the reason, and nothing is saved', async () => {
   // A cloud profile whose endpoint refuses connections: it reports no models.
   const unreachable = { name: 'unreachable', provider: 'openai', base_url: 'http://127.0.0.1:9/v1', api_key: 'k', model: '', data_trust: 'cloud', model_capabilities: {}, sampling: {} }
   await withDaemon({ 'bonsai-local': bonsai, unreachable }, {}, async (call, { configPath, store }) => {
-    const refused = await call('run_mode.set', { mode: 'hybrid', worker_profile: 'unreachable' })
+    const refused = await call('run_mode.set', { mode: 'hybrid', lead: 'cloud', worker_profile: 'unreachable' })
     expect(refused).toMatchObject({ ok: false, code: 'worker_not_selected' })
     expect(String(refused.error)).toContain('Check its sign-in')
     expect(store.get('unreachable')?.model).toBe('')
@@ -183,7 +229,9 @@ test('a cloud lead picked for Hybrid before Bonsai was set up is applied when se
     expect(await call('local.setup', { then_mode: 'private', then_worker_profile: 'openrouter' })).toMatchObject({ ok: false, code: 'invalid_request' })
     expect(await call('local.setup', { then_mode: 'hybrid', then_worker_profile: 42 })).toMatchObject({ ok: false, code: 'invalid_request' })
     expect(await call('local.setup', { then_mode: 'hybrid', then_worker_profile: 'nobody' })).toMatchObject({ ok: false, code: 'unknown_profile' })
-    expect(await call('local.setup', { then_mode: 'hybrid', then_worker_profile: 'openrouter' })).toMatchObject({ ok: true, job: { state: 'running' } })
+    expect(await call('local.setup', { then_mode: 'private', then_lead: 'cloud' })).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(await call('local.setup', { then_mode: 'hybrid', then_lead: 'sideways' })).toMatchObject({ ok: false, code: 'invalid_request' })
+    expect(await call('local.setup', { then_mode: 'hybrid', then_lead: 'cloud', then_worker_profile: 'openrouter' })).toMatchObject({ ok: true, job: { state: 'running' } })
     const deadline = Date.now() + 5000
     let job: Record<string, unknown> | undefined
     while (Date.now() < deadline) {
@@ -192,7 +240,7 @@ test('a cloud lead picked for Hybrid before Bonsai was set up is applied when se
       await Bun.sleep(10)
     }
     expect(job).toMatchObject({ state: 'done' })
-    expect(await call('run_mode.get', {})).toMatchObject({ mode: 'hybrid', worker: { profile: 'openrouter', local: false } })
+    expect(await call('run_mode.get', {})).toMatchObject({ mode: 'hybrid', lead: 'cloud', worker: { profile: 'openrouter', local: false } })
   })
 })
 

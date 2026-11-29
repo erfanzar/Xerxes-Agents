@@ -7,7 +7,7 @@ import { createLlmClient } from '../llms/client.js'
 import { profileSessionOptions } from '../auth/profileSessionOptions.js'
 import { recordModelUsage } from '../runtime/modelUsageLedger.js'
 import { AdvisorBudget, parseAdvisorConfig } from '../runtime/advisorBudget.js'
-import { ESCALATION_ASK_ENV, parseEscalationAskBeforeCloud } from '../runtime/escalationPolicy.js'
+import { ESCALATION_ASK_ENV, parseEscalationAskBeforeCloud, parseEscalationAskScope } from '../runtime/escalationPolicy.js'
 import type { DataTrust, OutboundGate, OutboundRequestSummary } from '../security/boundaryTypes.js'
 import { DataBoundary, deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
 import { DisclosureLog } from '../security/disclosureLog.js'
@@ -69,7 +69,8 @@ export function createAdvisorGate(options: AdvisorGateOptions): OutboundGate {
           if (options.approveEscalation === undefined || task === undefined) return { allow: false, reason: ESCALATION_CANNOT_ASK }
           const answer = await options.approveEscalation(summary, signal)
           if (answer === 'keep_local') return { allow: false, reason: 'you chose to keep this task local' }
-          if (answer === 'allow_task') allowedTasks.add(task)
+          // "Ask once per task" (escalation.ask_scope: task) makes any yes last the task.
+          if (answer === 'allow_task' || parseEscalationAskScope(options.runtime) === 'task') allowedTasks.add(task)
         }
         escalationApproved = true
       }

@@ -390,6 +390,45 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(reasoningLevelLabel('xhigh')).toBe('Extra high')
     expect(reasoningLevelLabel('max')).toBe('Max')
 
+    // Claude Code's `default` alias: the trigger names the model it resolves to, not "default".
+    const aliasHtml = renderToStaticMarkup(createElement(T3ModelPicker, { snap: makeSnapshot({
+      model: 'claude-code/default',
+      models: [{ id: 'claude-code/default', label: 'Default (recommended)', provider: 'Claude Code', hint: 'Opus 5.5 · Best for everyday, complex tasks', resolvedName: 'Opus 5.5' }],
+    }) }))
+    expect(aliasHtml).toContain('aria-label="Model: Opus 5.5')
+    expect(aliasHtml).not.toMatch(/>default</)
+
+    // Under the Xerxes agent the menu leads with its modes; who leads Hybrid comes next, and the
+    // model list appears only where a cloud model is picked.
+    const runMode = (mode: 'private' | 'hybrid' | 'cloud', lead: 'local' | 'cloud' | null) => ({
+      mode, lead,
+      worker: lead === 'cloud' || mode === 'cloud' ? { profile: 'claude-code', model: 'claude-code/default', local: false } : { profile: 'bonsai-local', model: 'ternary-bonsai-2.5-27b', local: true },
+      advisor: lead === 'local' ? { profile: 'claude-code', model: 'claude-code/default' } : null,
+      privacy: { askScope: 'request' as const, cloudResults: 'summary' as const },
+      restartPending: false, lockedBy: [],
+    })
+    const localLed = renderToStaticMarkup(createElement(T3ModelPicker, { defaultOpen: true, snap: makeSnapshot({
+      model: 'ternary-bonsai-2.5-27b',
+      runMode: runMode('hybrid', 'local'),
+      providerModels: { 'claude-code': [{ id: 'claude-code/default', overridden: false, label: 'Default (recommended)', resolvedName: 'Opus 5.5' }] },
+    }) }))
+    for (const words of ['data-xerxes-modes="true"', 'aria-label="Mode"', '>Private<', '>Hybrid<', '>Cloud<', 'Who leads', 'Local model leads', 'Cloud model leads', 'Asks Opus 5.5 only when it is stuck', 'for new tasks']) {
+      expect(localLed).toContain(words)
+    }
+    expect(localLed).toMatch(/aria-checked="true"[^>]*><span class="t3-mpop__mode-text"><span>Local model leads/)
+    // Nothing to pick while the local model leads: no cloud model list.
+    expect(localLed).not.toContain('placeholder="Search models..."')
+    // The chip says how the next task runs.
+    expect(localLed).toContain('aria-label="Model: ternary-bonsai-2.5-27b, Hybrid')
+    const cloudMode = renderToStaticMarkup(createElement(T3ModelPicker, { defaultOpen: true, snap: makeSnapshot({
+      model: 'claude-code/default',
+      models: [{ id: 'claude-code/default', provider: 'Claude Code', label: 'Default (recommended)', resolvedName: 'Opus 5.5' }],
+      runMode: runMode('cloud', null),
+    }) }))
+    expect(cloudMode).toMatch(/aria-checked="true"[^>]*><span class="t3-mpop__mode-text"><span>Cloud</)
+    expect(cloudMode).toContain('placeholder="Search models..."')
+    expect(cloudMode).not.toContain('Who leads')
+
     const snap = makeSnapshot({
       model: 'claude-sonnet-4-6',
       reasoningEffort: 'xhigh',

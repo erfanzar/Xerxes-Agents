@@ -13,8 +13,10 @@ const claude: RunModeProfile = { name: 'claude-code', model: 'claude-code/opus',
 const openrouter: RunModeProfile = { name: 'openrouter', model: 'deepseek/deepseek-v4.1-flash', base_url: 'https://openrouter.ai/api/v1' }
 const hybridRuntime = { data_boundary: 'hybrid', boundary: { ...HYBRID_BOUNDARY } }
 
+const profiles = new Map([bonsai, claude, openrouter].map(profile => [profile.name, profile]))
+
 function read(saved: Record<string, unknown>, worker: RunModeProfile | undefined, loaded: Record<string, unknown> = saved, env: Record<string, string> = {}) {
-  return readRunMode({ saved, loaded, env, worker })
+  return readRunMode({ saved, loaded, env, worker, profile: name => profiles.get(name) })
 }
 
 test('the mode follows the main profile, fully local mode and the Hybrid boundary', () => {
@@ -22,8 +24,18 @@ test('the mode follows the main profile, fully local mode and the Hybrid boundar
   expect(read({ local_only: true }, bonsai)).toMatchObject({ mode: 'private', localOnly: true, worker: { profile: 'bonsai-local', local: true } })
   expect(read(hybridRuntime, claude)).toMatchObject({ mode: 'hybrid', worker: { profile: 'claude-code', local: false } })
   expect(read({}, openrouter)).toMatchObject({ mode: 'cloud', worker: { local: false } })
-  // The old Hybrid (Bonsai leading, a cloud advisor) is no longer a mode: the person picks again.
-  expect(read({ advisor: { profile: 'claude-code' } }, bonsai).mode).toBeNull()
+  expect(read(hybridRuntime, claude)).toMatchObject({ lead: 'cloud', advisor: null })
+  // Bonsai leading with a cloud advisor is Hybrid led locally; the advisor's own model wins over its profile's.
+  expect(read({ advisor: { profile: 'claude-code' } }, bonsai)).toMatchObject({ mode: 'hybrid', lead: 'local', advisor: { profile: 'claude-code', model: 'claude-code/opus' }, worker: { profile: 'bonsai-local', local: true } })
+  expect(read({ advisor: { profile: 'openrouter', model: 'x/y' } }, bonsai).advisor).toEqual({ profile: 'openrouter', model: 'x/y' })
+  // A local advisor, a missing one, or Bonsai alone without fully local mode is no mode: the person picks again.
+  expect(read({ advisor: { profile: 'bonsai-local' } }, bonsai).mode).toBeNull()
+  expect(read({ advisor: { profile: 'gone' } }, bonsai).mode).toBeNull()
+  expect(read({}, bonsai).mode).toBeNull()
+  // Fully local mode wins: Private never has an advisor.
+  expect(read({ local_only: true, advisor: { profile: 'claude-code' } }, bonsai)).toMatchObject({ mode: 'private', lead: null, advisor: null })
+  // The advisor is read at start, so naming one needs a restart.
+  expect(read({ advisor: { profile: 'claude-code' } }, bonsai, {}).restartPending).toBe(true)
 })
 
 test('a saved change the daemon has not started with is reported as needing a restart', () => {
@@ -48,6 +60,12 @@ test('a mode change writes only its own settings and keeps the rest', () => {
   expect(applyRunMode(hybrid, 'cloud')).toEqual({ model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' } })
   expect(applyRunMode({ data_boundary: 'private' }, 'cloud')).toEqual({ data_boundary: 'private' })
   expect(applyRunMode({ advisor: { profile: 'claude-code' } }, 'cloud')).toEqual({})
+  // Hybrid led locally names the advisor, keeps its limits, and takes the cloud lead's boundary off.
+  const local = applyRunMode(hybrid, 'hybrid', { lead: 'local', advisor: { profile: 'claude-code', model: 'claude-code/opus' } })
+  expect(local).toEqual({ model_card: 'x', advisor: { max_calls: 3, profile: 'claude-code', model: 'claude-code/opus' }, escalation: { mode: 'on' } })
+  expect(() => applyRunMode({}, 'hybrid', { lead: 'local' })).toThrow('needs a cloud advisor')
+  // Leaving it clears the advisor again.
+  expect(applyRunMode(local, 'private')).toEqual({ model_card: 'x', advisor: { max_calls: 3 }, escalation: { mode: 'on' }, local_only: true })
 })
 
 test('each mode places subagents: Bonsai answering directly for light and balanced work, smart on the lead in Hybrid', () => {
@@ -78,4 +96,21 @@ test('the settings file keeps other sections, starts empty when missing and is o
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('Hybrid privacy: how long a yes lasts, and what a cloud lead gets back, are saved and kept', () => {
+  expect(read({}, bonsai).privacy).toEqual({ askScope: 'request', cloudResults: 'summary' })
+  // Led locally: the ask scope goes in the escalation settings and survives a change of mode.
+  const local = applyRunMode({}, 'hybrid', { lead: 'local', advisor: { profile: 'claude-code', model: 'claude-code/opus' } }, { askScope: 'task' })
+  expect(local.escalation).toEqual({ ask_scope: 'task' })
+  expect(read(local, bonsai).privacy.askScope).toBe('task')
+  expect(applyRunMode(local, 'private').escalation).toEqual({ ask_scope: 'task' })
+  // The advisor's gate reads it at start, so a change needs a restart.
+  expect(read(local, bonsai, {}).restartPending).toBe(true)
+  // Led from the cloud: the stricter choice is saved in Hybrid's boundary and kept when Hybrid is applied again.
+  const strict = applyRunMode({}, 'hybrid', { lead: 'cloud' }, { cloudResults: 'withhold' })
+  expect((strict.boundary as Record<string, unknown>).cloud_results).toBe('withhold')
+  expect(read(strict, claude).privacy.cloudResults).toBe('withhold')
+  expect((applyRunMode(strict, 'hybrid').boundary as Record<string, unknown>).cloud_results).toBe('withhold')
+  expect((applyRunMode(strict, 'hybrid', { lead: 'cloud' }, { cloudResults: 'summary' }).boundary as Record<string, unknown>).cloud_results).toBe('summary')
 })

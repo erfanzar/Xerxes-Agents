@@ -35,10 +35,29 @@ export interface EscalationConfig {
   readonly maxUsd: number
 }
 
-const KNOWN_KEYS = new Set(['mode', 'max_local_retries', 'max_model_changes', 'max_advisor_calls', 'max_usd', 'ask_before_cloud'])
+const KNOWN_KEYS = new Set(['mode', 'max_local_retries', 'max_model_changes', 'max_advisor_calls', 'max_usd', 'ask_before_cloud', 'ask_scope'])
 
 const TRUE_WORDS = new Set(['1', 'true', 'yes', 'on'])
 const FALSE_WORDS = new Set(['0', 'false', 'no', 'off'])
+
+/** How long a yes on the escalation card lasts: one request (the default), or the rest of the task. */
+export type EscalationAskScope = 'request' | 'task'
+export const ESCALATION_ASK_SCOPES: readonly EscalationAskScope[] = ['request', 'task']
+
+/**
+ * `runtime.escalation.ask_scope`: with `task`, the first "Send to cloud" on a
+ * task also covers its later requests, as "Allow for this task" does; with
+ * `request` (the default) each one asks.
+ */
+export function parseEscalationAskScope(runtime: Record<string, unknown>): EscalationAskScope {
+  const raw = runtime['escalation']
+  if (raw === undefined || raw === null) return 'request'
+  if (!isRecord(raw)) throw new ValidationError('escalation', 'must be an object', raw)
+  const value = raw['ask_scope']
+  if (value === undefined || value === null) return 'request'
+  if (typeof value === 'string' && (ESCALATION_ASK_SCOPES as readonly string[]).includes(value)) return value as EscalationAskScope
+  throw new ValidationError('escalation.ask_scope', `must be one of ${ESCALATION_ASK_SCOPES.join(', ')}`, value)
+}
 
 /**
  * Whether escalating to a cloud model asks the person first. On unless
