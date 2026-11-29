@@ -2422,7 +2422,10 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
             : snap.sideQuestionStreaming ? <button type="button" className="cchip composer__text composer__aside is-on" title="Open side question (⌘;)" onClick={() => open('btw')}>Ask aside</button> : null}
           <span className="composer__flex" />{steerBtn}
           {!hasExternalAcpSession && snap.providerRelay && <RelayBadge relay={snap.providerRelay} />}
-          <T3ModelPicker snap={snap} />{mic}
+          <T3ModelPicker snap={snap} />
+          {/* The classic toolbar's local/cloud split and context ring, which this layout had dropped. */}
+          {!externalAcp && <ModelSplitChip snap={snap} onOpen={() => open('usage')} />}
+          <ContextRing snap={snap} onOpen={() => open('usage')} />{mic}
         </div>
       ) : (
         <div className="composer__toolbar">

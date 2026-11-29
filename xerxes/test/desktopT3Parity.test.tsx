@@ -218,6 +218,14 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expectMarkupContainsAll(laptopHtml, ['aria-label="Toggle thread details"', 'data-thread-details-toggle="true" aria-pressed="false"'])
     expectNone(laptopHtml, ['data-thread-details-card="true"', 'data-context-strip="true"'])
     expectNoHex(laptopHtml)
+    // The context ring sits beside the model trigger, as in the classic toolbar.
+    expect(laptopHtml).toContain('composer__ring')
+    // The local/cloud split bar loads its figures after mount, so SSR cannot show
+    // it; the T3 toolbar must still mount it (it was dropped once with the ring).
+    const app = readFileSync(join(import.meta.dir, '../src/desktop/renderer/App.tsx'), 'utf8')
+    const t3Toolbar = app.slice(app.indexOf('t3-composer-toolbar'), app.indexOf('{mic}', app.indexOf('t3-composer-toolbar')))
+    expect(t3Toolbar).toContain('<ModelSplitChip snap={snap}')
+    expect(t3Toolbar).toContain('<ContextRing snap={snap}')
 
     const globalRef = globalThis as { window?: unknown }
     const savedWindow = globalRef.window
