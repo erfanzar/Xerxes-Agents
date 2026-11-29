@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 
 const NO_ENGINE_HELP =
   'No local engine was found. Install one, in the order Xerxes prefers them: llama.cpp (`brew install llama.cpp`, ' +
-  'v0.7.0 or newer for Ternary local-model 2 27B), mlx-lm on Apple silicon (`uv tool install mlx-lm`, 0.32.2 or newer), ' +
+  'v0.7.0 or newer for Ternary local-model 2 27B, build b11556 or newer for 2.5), mlx-lm on Apple silicon (`uv tool install mlx-lm`, 0.32.2 or newer), ' +
   'or LM Studio (https://lmstudio.ai). Then run `xerxes local setup` again.'
 const ENGINE_LABELS: Record<LocalEngine, string> = { 'llama-server': 'llama.cpp', mlx: 'MLX', lmstudio: 'LM Studio' }
 const PERCENT = /:\s(\d{1,3})% \(/

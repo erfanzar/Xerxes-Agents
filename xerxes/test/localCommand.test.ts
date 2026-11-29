@@ -62,7 +62,7 @@ describe('runLocalCommand', () => {
   })
   test('help and engine guidance use local-model while the saved profile and model IDs stay compatible', async () => {
     const h = harness(hw16); expect(await run(['--help'], h.ports)).toBe(0)
-    for (const s of ['Run a local-model on this machine', 'Ternary local-model 2 27B downloads', 'bonsai-9b | ternary-bonsai-2-27b']) expect(h.out.join('')).toContain(s)
+    for (const s of ['Run a local-model on this machine', 'Ternary local-model 2.5 27B (the default 27B) downloads', 'bonsai-9b | ternary-bonsai-2-27b | ternary-bonsai-2.5-27b']) expect(h.out.join('')).toContain(s)
     expect(LOCAL_PROFILE_NAME).toBe('bonsai-local'); expect(NO_ENGINE_HELP).toContain('Ternary local-model 2 27B'); expect(NO_ENGINE_HELP).not.toContain('Bonsai')
   })
   test('unknown command and unknown option exit 2', async () => {

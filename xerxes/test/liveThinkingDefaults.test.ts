@@ -65,9 +65,10 @@ test('a new Bonsai task follows the profile default as it is now, and Off reache
     const pickedOn = await turn('on')
     expect(pickedOn).toBeDefined()
     expect(pickedOn?.effort).not.toBe('off')
-    // And the reverse: a task that picked Off stays off when the default is On.
+    // And the reverse: a task that picked Off stays off when the default is On
+    // (an explicit Off travels as 'none', which the client reads as off too).
     profile.now = { thinking: true, reasoningEffort: 'on' }
-    expect(await turn('off')).toEqual({ effort: 'off' })
+    expect(await turn('off')).toEqual({ effort: 'none' })
   })
 })
 

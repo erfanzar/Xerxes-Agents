@@ -22,7 +22,7 @@ import { BINARY_INSTALL_HELP, MLX_INSTALL_HELP, ServerError, type LocalServer, t
 export const LOCAL_PROFILE_NAME = 'bonsai-local'
 export const NO_ENGINE_HELP =
   'No local engine was found. Install one, in the order Xerxes prefers them: llama.cpp (`brew install llama.cpp`, ' +
-  'v0.7.0 or newer for Ternary local-model 2 27B), mlx-lm on Apple silicon (`uv tool install mlx-lm`, 0.32.2 or newer), ' +
+  'v0.7.0 or newer for Ternary local-model 2 27B, build b11556 or newer for 2.5), mlx-lm on Apple silicon (`uv tool install mlx-lm`, 0.32.2 or newer), ' +
   'or LM Studio (https://lmstudio.ai). Then run `xerxes local setup` again.'
 
 export const LOCAL_USAGE = [
@@ -31,7 +31,7 @@ export const LOCAL_USAGE = [
   'Commands:',
   `  setup   Probe hardware, pick a model, download/verify (llama-server/mlx) or load (lmstudio --parallel 1), start engine, save "${LOCAL_PROFILE_NAME}" profile.`,
   '            --engine <name>      llama-server | mlx | lmstudio (default: first installed; mlx on Apple silicon)',
-  '            --model <id>         bonsai-9b | ternary-bonsai-2-27b (default: largest that fits)',
+  '            --model <id>         bonsai-9b | ternary-bonsai-2-27b | ternary-bonsai-2.5-27b (default: largest that fits; 2.5 among the 27Bs)',
   '            --model-file <path>  llama-server: use an existing .gguf instead of downloading',
   '            --model-key <key>    lmstudio: load this LM Studio model key (see `lms ls`)',
   '            --ctx-size <n>       context window to load (default: sized from free memory)',
@@ -41,9 +41,10 @@ export const LOCAL_USAGE = [
   '  stop    Stop what Xerxes started (llama-server, mlx_lm.server, or the LM Studio load/server).',
   '  status  Show whether the engine is running and healthy (exit 0 running, 1 not). --json',
   '  doctor  Report hardware, chosen model, engine binary/version, model and server health. --json', '',
-  "Ternary local-model 2 27B downloads from Prism's Hugging Face repos at a pinned commit (Q2_0 GGUF for llama.cpp >= v0.7.0/b11555; 2-bit MLX for mlx-lm >= 0.32.2).",
+  "Ternary local-model 2.5 27B (the default 27B) downloads from Prism's Hugging Face repo at a pinned commit (Q2_0 GGUF for llama.cpp >= b11556).",
+  'Ternary local-model 2 27B also has a pinned Q2_0 GGUF (llama.cpp >= v0.7.0/b11555) and the 2-bit MLX pack (mlx-lm >= 0.32.2), which mlx and LM Studio set up.',
   'Other models need ~/.xerxes/daemon/config.json: { "runtime": { "local": { "models": { "bonsai-9b": { "url": "https://…", "sha256": "…" } } } } }',
-  'Settings under runtime.local: engine, llama_server_path, mlx_server_path, lms_path, models_dir, port (default 11581), ctx_size (up to 262144 for 27B).', '',
+  'Settings under runtime.local: engine, llama_server_path, mlx_server_path, lms_path, models_dir, port (default 11581), ctx_size (up to 262144 for both Ternary 27Bs).', '',
 ].join('\n')
 
 export interface SaveLocalProfileInput {
