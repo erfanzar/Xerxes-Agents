@@ -56,8 +56,11 @@ function parseInput(inputs: JsonObject): AdvisorInput {
 const clip = (text: string, max: number): string =>
   text.length <= max ? text : max <= CLIP_MARKER.length ? text.slice(0, Math.max(0, max)) : text.slice(0, max - CLIP_MARKER.length) + CLIP_MARKER
 const nonNegative = (v: number): number => (Number.isFinite(v) && v >= 0 ? v : 0)
-const notConsulted = (reason: string): string => `Advisor not consulted: ${reason}. Continue locally.`
-const failed = (reason: string): string => `Advisor failed: ${clip(reason, 300)}. No answer was received; continue locally.`
+/** How AskAdvisor's reply begins when no advice came back; the cascade reads these as unanswered. */
+export const ADVISOR_NOT_CONSULTED_PREFIX = 'Advisor not consulted:'
+export const ADVISOR_FAILED_PREFIX = 'Advisor failed:'
+const notConsulted = (reason: string): string => `${ADVISOR_NOT_CONSULTED_PREFIX} ${reason}. Continue locally.`
+const failed = (reason: string): string => `${ADVISOR_FAILED_PREFIX} ${clip(reason, 300)}. No answer was received; continue locally.`
 
 function buildUserText(input: AdvisorInput, available: number): { readonly user: string; readonly clipped: boolean } {
   const head = `Request type: ${input.kind}\n\nQuestion:\n`, contextHead = '\n\nContext:\n'

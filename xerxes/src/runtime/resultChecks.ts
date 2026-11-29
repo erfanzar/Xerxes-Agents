@@ -271,7 +271,6 @@ const CONFLICT_RES: readonly (readonly [RegExp, 'start' | 'sep' | 'base' | 'end'
 function checkConflictMarkers(text: string, display: string, extension: string): CheckFinding[] {
   if (!text) return []
   const isMarkdown = extension === '.md' || extension === '.mdx' || extension === '.markdown'
-  const isProse = isMarkdown || extension === '.rst' || extension === '.txt' || extension === '.adoc'
   const hits: Array<{ readonly line: number; readonly kind: 'start' | 'sep' | 'base' | 'end'; readonly preview: string }> = []
   let closeFence: RegExp | undefined
   const rawLines = text.split('\n')
@@ -287,7 +286,10 @@ function checkConflictMarkers(text: string, display: string, extension: string):
       if (re.test(line)) { hits.push({ line: i + 1, kind, preview: kind === 'sep' ? '=======' : clipText(line.trimEnd(), 36) }); break }
     }
   }
-  if (!hits.length || (isProse && !hits.some(h => h.kind === 'start' || h.kind === 'end'))) return []
+  // Git always writes `<<<<<<<` and `>>>>>>>` around a conflict. A lone
+  // `=======` or `|||||||` is a heading underline, a docstring rule or a
+  // separator in a report (.rst, .txt, .py, .html, .csv), not a merge.
+  if (!hits.some(h => h.kind === 'start' || h.kind === 'end')) return []
   const shown = hits.slice(0, MAX_LISTED).map(h => `line ${h.line} (${h.preview})`).join(', ')
   return [{ code: 'conflict_markers', severity: 'error', path: display, message: `Unresolved Git merge conflict marker${hits.length === 1 ? '' : 's'} at ${shown}${listMore(MAX_LISTED, hits.length)}.` }]
 }

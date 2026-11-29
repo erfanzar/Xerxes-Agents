@@ -35,7 +35,7 @@ import { createHybridPlacement } from '../daemon/hybridPlanTool.js'
 import type { DaemonInteractionBoard } from '../daemon/interactions.js'
 import { assertLegacyDaemonReleased } from '../daemon/legacyDaemon.js'
 import { daemonMonitorWebhookHub } from '../daemon/monitorWebhooks.js'
-import { outboundApprovalPort } from '../daemon/outboundGate.js'
+import { escalationApprovalPort, outboundApprovalPort } from '../daemon/outboundGate.js'
 import { daemonPaths, isBuildScopedDaemonSocket, xerxesHome } from '../daemon/paths.js'
 import { createProductionInteractionBoard } from '../daemon/productionInteractions.js'
 import { createSignInReadinessProbe } from '../daemon/providerReadiness.js'
@@ -407,7 +407,16 @@ export function prepareDaemonRuntimeState(
         })
       },
     })
-    const advisorRegistered = registerConfiguredAdvisor(tools, { runtime: mergedRuntime, profiles: profileStore, workspaceRoot: wsRoot, reportError: m => console.error(m) })
+    // A cloud advisor is an escalation, so the person is asked first
+    // (escalation.ask_before_cloud), in the same question card as AskUserQuestion.
+    const advisorRegistered = registerConfiguredAdvisor(tools, {
+      runtime: mergedRuntime, profiles: profileStore, workspaceRoot: wsRoot,
+      ...(interactions ? {
+        approveOutbound: outboundApprovalPort((sid, q, sig) => interactions.ask(sid, q, sig)),
+        approveEscalation: escalationApprovalPort((sid, q, sig) => interactions.ask(sid, q, sig)),
+      } : {}),
+      reportError: m => console.error(m),
+    })
     registerClaudeWorkflowTools(tools, {
       ...(agentDefinitions.size ? { agentDefinitions: [...agentDefinitions.values()] } : {}), ...(resources.skillRegistry ? { skillRegistry: resources.skillRegistry } : {}),
       planGenerator: {

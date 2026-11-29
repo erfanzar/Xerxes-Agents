@@ -24,7 +24,8 @@ export interface PermissionGateOptions {
   readonly blockPlanDelegation?: boolean
   readonly planAcceptAll?: boolean
   readonly boundary?: { toolDisposition(call: Pick<ToolCall, 'function'>, agentId?: string): PermissionDisposition | undefined }
-  readonly runSafety?: { toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined }
+  /** Asked in `auto` mode. Passed under `accept-all` only in Private mode, where a file tool's write to a locked input asks. */
+  readonly runSafety?: { toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined; writesLockedPath?(call: Pick<ToolCall, 'function'>): boolean }
 }
 
 export interface ToolPolicy { check(toolName: string, agentId?: string): PolicyAction }
@@ -37,6 +38,9 @@ export interface PermissionBroker {
 export const SAFE_TOOLS = new Set([
   'ReadFile', 'FileOutlineTool', 'LSPTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader',
   'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch', 'SystemInfo', 'skills_list', 'skill_view', 'SkillTool',
+  // AskAdvisor changes nothing here; what it sends to a cloud advisor is asked
+  // for by its own escalation card (escalation.ask_before_cloud) instead of a tool card first.
+  'AskAdvisor',
   'TodoWriteTool', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
   'agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status', 'TaskListTool', 'TaskGetTool',
   'TaskOutputTool', 'AwaitAgents', 'CheckAgentMessages', 'PeekAgent', 'ToolSearchTool', 'AskUserQuestionTool',
@@ -104,7 +108,9 @@ export function permissionDisposition(
   if (mode === 'plan' && options?.planAcceptAll && (isAlwaysApprovalBypassable || isCreatorMutation)) return 'deny'
   if (isCreatorMutation || (!bypass && isAlwaysApprovalBypassable)) return 'prompt'
 
-  if (mode === 'accept-all') return 'allow'
+  // Accept all still never overwrites a Private run's inputs unseen: the
+  // sandbox already refuses a command that would, and a file tool asks.
+  if (mode === 'accept-all') return options?.runSafety?.writesLockedPath?.(call) === true ? 'prompt' : 'allow'
   if (mode === 'manual') return 'prompt'
   if (mode === 'auto' && options?.runSafety?.toolDisposition(call) === 'allow') return 'allow'
   if (SAFE_TOOLS.has(name) && !isDataProcessorWrite(name, inputs) && !isMutatingApiRequest(name, inputs)) return 'allow'

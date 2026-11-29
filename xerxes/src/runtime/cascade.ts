@@ -4,6 +4,7 @@
 import { errorMessage, isRecord, stringArray } from '../core/parse.js'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
 import type { AgentState, StreamEvent } from '../streaming/events.js'
+import { ADVISOR_FAILED_PREFIX, ADVISOR_NOT_CONSULTED_PREFIX } from '../tools/advisorTool.js'
 import { runTurn, type TurnDependencies, type TurnRequest } from '../streaming/loop.js'
 import { messageText, type MessageContent } from '../types/messages.js'
 import {
@@ -177,7 +178,17 @@ export async function cascadeNext(check: CascadeCheck, hooks: CascadeHooks, sign
   if (findings.length && escalation?.action === 'ask_advisor' && escalation.advisorRequest && hooks.consultAdvisor) {
     const req: AdvisorRequest = rollback === undefined ? escalation.advisorRequest : { question: escalation.advisorRequest.question, context: `${escalation.advisorRequest.context}\n\n${rollback.notice}` }
     try {
-      return { ...rb, advisor: { answered: true }, feedback: advisorAnswerFeedback(findings, await hooks.consultAdvisor(req, signal), rollback?.notice) }
+      const answer = await hooks.consultAdvisor(req, signal)
+      // Not consulted (the person kept the task local, the boundary refused,
+      // the budget is spent) or failed: no advice came back, so the model is
+      // told so rather than shown the refusal as a stronger model's answer.
+      if (answer.startsWith(ADVISOR_NOT_CONSULTED_PREFIX) || answer.startsWith(ADVISOR_FAILED_PREFIX)) {
+        return {
+          ...rb, advisor: { answered: false, error: answer.trim() },
+          feedback: appendRollbackNotice(`${renderFindings(findings)}\n${answer.trim()}\nFix these problems yourself, then run a check that proves the fix before you report the task as done.`, rollback),
+        }
+      }
+      return { ...rb, advisor: { answered: true }, feedback: advisorAnswerFeedback(findings, answer, rollback?.notice) }
     } catch (error) {
       if (signal.aborted) throw error
       return {

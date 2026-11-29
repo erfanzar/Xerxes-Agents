@@ -1369,6 +1369,7 @@ export async function* runTurn(
       const reviewing = roundToolCalls.some(c => c.function.name === 'ExitPlanModeTool')
       const decisions: ToolDecision[] = []
       const schemaByName = visibleTools?.length ? new Map(visibleTools.map(t => [t.function.name, t.function.parameters])) : undefined
+      denialBudget.beginRound()
       for (const call of roundToolCalls) {
         if (!call) continue
         if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
@@ -2316,7 +2317,7 @@ function capabilitiesFor(
 }
 
 function permissionGateOptions(dependencies: TurnDependencies, mode: PermissionMode): PermissionGateOptions | undefined {
-  const runSafety = mode === 'auto' ? dependencies.runSafety : undefined
+  const runSafety = mode === 'auto' || (mode === 'accept-all' && localOnlyActive()) ? dependencies.runSafety : undefined
   if (dependencies.dataBoundary === undefined && runSafety === undefined) return undefined
   return {
     ...(dependencies.dataBoundary === undefined ? {} : { boundary: dependencies.dataBoundary }),

@@ -31,6 +31,8 @@ export interface RunSafetyOptions {
 export interface RunOutput { readonly path: string; readonly size: number; readonly modifiedAt: number }
 export interface RunSafetyPort {
   toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined
+  /** A file tool writing an input or a protected folder; asked under `accept-all` in Private mode. */
+  writesLockedPath?(call: Pick<ToolCall, 'function'>): boolean
   commandSandbox(): BoundCommandSandbox | undefined
   approved(call: Pick<ToolCall, 'function'>): void
 }
@@ -205,6 +207,24 @@ export class RunSafety implements RunSafetyPort {
     if (existsSync(target)) return false
     this.#writable.add(target)
     return true
+  }
+
+  /**
+   * A file tool's write to one of the run's inputs or into a protected folder:
+   * the files the sandbox keeps read-only for commands. False when the folder
+   * was too large for the run to know its inputs.
+   */
+  writesLockedPath(call: Pick<ToolCall, 'function'>): boolean {
+    if (!this.#complete) return false
+    const { name, arguments: inputs } = call.function
+    const key = name === 'CSVProcessor' || name === 'JSONProcessor'
+      ? (inputs.operation === (name === 'CSVProcessor' ? 'write' : 'save') ? 'file_path' : undefined)
+      : name === 'NotebookEditTool' ? 'notebook_path' : FILE_WRITERS[name]
+    const path = key === undefined ? undefined : inputs[key]
+    if (typeof path !== 'string') return false
+    const target = this.#target(path)
+    const inside = (folder: string) => target === folder || target.startsWith(folder + sep)
+    return this.#inputs.has(target) || this.#protectedFolders.some(inside)
   }
 
   toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined {
