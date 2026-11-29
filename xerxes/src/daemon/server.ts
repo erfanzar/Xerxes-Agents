@@ -6269,6 +6269,12 @@ export class DaemonServer {
       if (notify) {
         this.emitCompactionLog(notify, `${verb} ${outcome.originalCount - outcome.messages.length} message(s): ${outcome.stamp.tokens_before} → ${outcome.stamp.tokens_after} tokens.`, outcome.stamp.tokens_before, outcome.stamp.tokens_after, reason === "auto-compact");
         if (outcome.stamp.fallback === "shed-tool-results") this.emitSlash(notify, `The compaction summary failed (${outcome.stamp.summary_error ?? "unknown error"}), so older tool outputs were shortened instead. The full history is archived and searchable with session_search.`, "warning");
+        else if (outcome.stamp.fallback === "shed-thinking") {
+          this.emitSlash(notify, outcome.stamp.summary_error === undefined
+            ? "Made room by dropping the model's thinking from earlier turns; no summary was needed. The full history is archived and searchable with session_search."
+            : `The compaction summary failed (${outcome.stamp.summary_error}), so the model's thinking from earlier turns was dropped instead. The full history is archived and searchable with session_search.`,
+          outcome.stamp.summary_error === undefined ? "info" : "warning");
+        }
         if (outcome.stamp.archive_error !== undefined) this.emitSlash(notify, `Pre-compaction transcript could not be archived: ${outcome.stamp.archive_error}`, "warning");
         else if (archivePath === undefined && session.messages.length > 0) this.emitSlash(notify, "Note: no pre-compaction archive was available, so the replaced history cannot be recovered if the summary went wrong.", "warning");
       }

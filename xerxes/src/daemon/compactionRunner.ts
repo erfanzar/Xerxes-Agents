@@ -32,9 +32,17 @@ const FINISHED_REASONS = new Set(['stop', 'completed', 'end_turn'])
 
 export interface LazyCompactionPort { close(): Promise<void>; readonly port: CompactionCompletionPort }
 
+export type CompactionFallback = 'shed-tool-results' | 'shed-thinking'
+
 export interface CompactionStamp {
   readonly archive_error?: string; readonly archive_path?: string; readonly compacted_at: string
-  readonly fallback?: 'shed-tool-results'; readonly summary_error?: string
+  /**
+   * `shed-tool-results`: the model summary failed and older tool outputs were
+   * shed instead (earlier turns' thinking with them). `shed-thinking`: only the
+   * model's thinking from earlier turns was dropped, up front because that
+   * freed enough room, or after a failed summary (`summary_error` is then set).
+   */
+  readonly fallback?: CompactionFallback; readonly summary_error?: string
   readonly messages_summarized: number; readonly reason: string; readonly tokens_after: number; readonly tokens_before: number
 }
 
@@ -80,8 +88,12 @@ export function compactionCompletionPort(
       import('../llms/client.js'), import('../llms/reasoningLevels.js'), import('../llms/modelsDev.js'), import('../llms/providerRegistry.js'),
     ])
     const hint = resolveHintProvider(model, provider, registry.detectProvider, registry.isProviderName)
-    const levels = reasoning.catalogReasoningLevels(model, hint) ?? reasoning.fallbackReasoningLevels(hint)
-    const thinking = levels.shape === 'effort' && levels.levels.some(l => l.effort === 'low') ? { effort: 'low' } : undefined
+    const levels = reasoning.catalogReasoningLevels(model, hint) ?? reasoning.cardReasoningLevels(model) ?? reasoning.fallbackReasoningLevels(hint)
+    // A summary needs no long reasoning: the lowest effort on a ladder, and the
+    // switch off on an on/off model. Left unset, a Bonsai chat template thinks
+    // at its highest effort, and on a laptop the summary ran past its deadline.
+    const thinking = levels.shape === 'effort' && levels.levels.some(l => l.effort === 'low') ? { effort: 'low' }
+      : levels.shape !== 'inherent' && levels.canDisable === true ? { effort: reasoning.REASONING_OFF } : undefined
     const deadline = isFiniteDeadline(timeoutMs) ? AbortSignal.timeout(timeoutMs) : undefined
     const completionSignal = !deadline ? signal : signal ? AbortSignal.any([deadline, signal]) : deadline
     const complete = async (maxTokens: number) => {
@@ -128,6 +140,17 @@ export async function compactMessagesIfNeeded(request: CompactMessagesRequest): 
   const count = (ms: readonly ContextMessage[]) => estimateContextTokens(ms, { model: request.model })
   const tokensBefore = count(original)
   if (request.thresholdTokens !== undefined && tokensBefore < request.thresholdTokens) return { compacted: false, reason: 'below-threshold' }
+  // Automatic paths first drop earlier turns' thinking; when that frees enough room, no summary is written.
+  if (request.deterministicFallback && request.archivePath !== undefined) {
+    const lighter = withoutEarlierTurnThinking(original)
+    const tokensAfter = lighter === original ? tokensBefore : count(lighter)
+    if (lighter !== original && tokensAfter <= tokensBefore * (1 - THINKING_SHED_MIN_SHARE)) {
+      return commitCompaction(request, original, [...lighter], {
+        archiveReason: `${request.reason}:shed-thinking`, fallback: 'shed-thinking',
+        messagesSummarized: 0, retainedMessages: lighter.length, tokensBefore, tokensAfter,
+      })
+    }
+  }
   let lastError: unknown
   const budgets = request.summaryBudgets ?? COMPACTION_SUMMARY_BUDGETS
   // A single budget (the mid-turn path) still gets exactly one retry on a transient or truncated failure.
@@ -166,16 +189,50 @@ export async function compactMessagesIfNeeded(request: CompactMessagesRequest): 
   const summaryError = errMsg(lastError)
   if (request.deterministicFallback && request.archivePath !== undefined && request.maxContextTokens !== undefined) {
     const { shedToolResults } = await import('../context/toolResultPruner.js')
-    const shed = shedToolResults(original, { budgetTokens: Math.floor(request.maxContextTokens / 2), keepRecent: FALLBACK_KEEP_RECENT_TOOL_RESULTS, count })
-    const tokensAfter = shed.shedCount > 0 ? count(shed.messages) : tokensBefore
-    if (shed.shedCount > 0 && tokensAfter < tokensBefore) {
-      return commitCompaction(request, original, shed.messages, {
-        archiveReason: `${request.reason}:shed-fallback`, fallback: 'shed-tool-results',
+    // Start from the copy without earlier turns' thinking: it is the cheapest
+    // room to free, and a short thread may have no old tool outputs to shed.
+    const base = withoutEarlierTurnThinking(original)
+    const shed = shedToolResults(base, { budgetTokens: Math.floor(request.maxContextTokens / 2), keepRecent: FALLBACK_KEEP_RECENT_TOOL_RESULTS, count })
+    const freed = shed.shedCount > 0 || base !== original
+    const tokensAfter = freed ? count(shed.messages) : tokensBefore
+    if (freed && tokensAfter < tokensBefore) {
+      return commitCompaction(request, original, [...shed.messages], {
+        // Name what actually freed the room: a short thread may have had only earlier thinking to drop.
+        archiveReason: `${request.reason}:shed-fallback`, fallback: shed.shedCount > 0 ? 'shed-tool-results' : 'shed-thinking',
         messagesSummarized: 0, retainedMessages: shed.messages.length, summaryError, tokensBefore, tokensAfter,
       })
     }
   }
   return { compacted: false, reason: 'failed', error: summaryError }
+}
+
+/**
+ * Share of the transcript that dropping earlier turns' thinking must free to
+ * stand in for a summary. Compaction starts near the 60% mark, so a quarter
+ * leaves the next turn near 45% and not about to compact again.
+ */
+export const THINKING_SHED_MIN_SHARE = 0.25
+
+/**
+ * The messages without the model's thinking on assistant messages before the
+ * latest user message; the same array when there is none to drop.
+ *
+ * Thinking from the turn in progress stays: a model working through tool
+ * calls reads its own reasoning back (interleaved thinking, Anthropic's signed
+ * blocks). Earlier turns' thinking is what chat templates that preserve it
+ * (Ternary Bonsai's, by default) keep resending until the window fills.
+ */
+export function withoutEarlierTurnThinking(messages: readonly ContextMessage[]): readonly ContextMessage[] {
+  const latestUser = messages.findLastIndex(m => m.role === 'user')
+  if (latestUser <= 0) return messages
+  let changed = false
+  const kept = messages.map((m, i) => {
+    if (i >= latestUser || m.role !== 'assistant' || (m.thinking === undefined && m.thinking_signature === undefined && m.thinking_blocks === undefined)) return m
+    changed = true
+    const { thinking: _thinking, thinking_signature: _signature, thinking_blocks: _blocks, ...rest } = m
+    return rest
+  })
+  return changed ? kept : messages
 }
 
 export const precompactArchivePath = (transcriptPath: string): string => `${transcriptPath.replace(/\.json(?:\.zst)?$/u, '')}.precompact.jsonl`
@@ -186,7 +243,7 @@ async function commitCompaction(
   original: readonly ContextMessage[],
   messages: ContextMessage[],
   meta: {
-    readonly archiveReason: string; readonly fallback?: 'shed-tool-results'; readonly messagesSummarized: number
+    readonly archiveReason: string; readonly fallback?: CompactionFallback; readonly messagesSummarized: number
     readonly retainedMessages?: number; readonly summaryError?: string; readonly tokensAfter: number; readonly tokensBefore: number
   },
 ): Promise<CompactionOutcome> {
