@@ -14,7 +14,9 @@
  *   approval. A call that asks to run unsandboxed goes through approval.
  *
  * This only ever turns a prompt into an allow, and only in `auto` mode; the
- * permission layer still decides everything else.
+ * permission layer still decides everything else. The one exception is Private
+ * mode under `accept-all`: there the sandbox already keeps commands off the
+ * inputs, and a file tool's write to an input asks rather than overwriting it.
  */
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises'
@@ -209,6 +211,22 @@ export class RunSafety implements RunSafetyPort {
   }
 
   /**
+   * True for a file tool's write to one of the run's inputs or into a protected
+   * folder: the files the sandbox keeps read-only for commands. False when the
+   * folder was too large for the run to know its inputs.
+   */
+  writesLockedPath(call: Pick<ToolCall, 'function'>): boolean {
+    if (!this.#complete) return false
+    const { name, arguments: inputs } = call.function
+    const key = name === 'CSVProcessor' ? (inputs.operation === 'write' ? 'file_path' : undefined) : FILE_WRITERS[name]
+    const path = key === undefined ? undefined : inputs[key]
+    if (typeof path !== 'string') return false
+    const target = this.#target(path)
+    const inside = (folder: string) => target === folder || target.startsWith(folder + sep)
+    return this.#inputs.has(target) || this.#protectedFolders.some(inside)
+  }
+
+  /**
    * `allow` for a call the floor makes safe without asking; undefined for no
    * opinion. Only the `auto` permission mode asks this.
    */
@@ -273,6 +291,8 @@ export class RunSafety implements RunSafetyPort {
 /** What the turn loop asks of a run's safety floor. */
 export interface RunSafetyPort {
   toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined
+  /** A file tool writing an input or a protected folder; asked under `accept-all` in Private mode. */
+  writesLockedPath?(call: Pick<ToolCall, 'function'>): boolean
   commandSandbox(): BoundCommandSandbox | undefined
   /** The user approved this call; a write to an input releases that input. */
   approved(call: Pick<ToolCall, 'function'>): void

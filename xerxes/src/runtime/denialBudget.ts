@@ -47,6 +47,10 @@ export class DenialBudget {
   private consecutiveDenials = 0
   private consecutiveSameToolPolicyDenials = 0
   private lastDenialRecord: DenialRecord | undefined
+  /** Model rounds seen, once the loop reports them; unset, every refusal counts on its own. */
+  private round: number | undefined
+  /** The round that last charged the same-tool streak. */
+  private sameToolChargedRound: number | undefined
 
   /**
    * `undefined` means "no opinion" and takes the default; an explicit `null` or
@@ -91,13 +95,24 @@ export class DenialBudget {
     return this.lastDenialRecord
   }
 
+  /**
+   * Start a model round. Same-tool policy refusals then count once per round:
+   * calls issued together were all sent before the model saw any refusal, so
+   * only asking again after one is repeating the blocked tool. A Hybrid lead
+   * that opens five private inputs at once has not looped; it gets a round to
+   * change course.
+   */
+  beginRound(): void {
+    this.round = (this.round ?? 0) + 1
+  }
+
   /** Charge one refusal and return the new consecutive total. */
   record(kind: DenialKind, toolName: string): number {
     if (kind === 'policy_denied') {
-      this.consecutiveSameToolPolicyDenials =
-        this.lastDenialRecord?.kind === 'policy_denied' && this.lastDenialRecord.toolName === toolName
-          ? this.consecutiveSameToolPolicyDenials + 1
-          : 1
+      const repeat = this.lastDenialRecord?.kind === 'policy_denied' && this.lastDenialRecord.toolName === toolName
+      if (!repeat) this.consecutiveSameToolPolicyDenials = 1
+      else if (this.round === undefined || this.sameToolChargedRound !== this.round) this.consecutiveSameToolPolicyDenials += 1
+      this.sameToolChargedRound = this.round
     } else {
       this.consecutiveSameToolPolicyDenials = 0
     }

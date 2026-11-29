@@ -64,9 +64,12 @@ export interface PermissionGateOptions {
    * The run's safety floor (see `runtime/runSafety.ts`). Asked only in `auto`
    * mode, after every rule that can deny or prompt: `allow` admits a write to a
    * new file in the output folder, or a command that will run in the sandbox.
+   * The host passes it under `accept-all` only in Private mode, where a write
+   * to a locked input asks instead of going through unseen.
    */
   readonly runSafety?: {
     toolDisposition(call: Pick<ToolCall, 'function'>): 'allow' | undefined
+    writesLockedPath?(call: Pick<ToolCall, 'function'>): boolean
   }
 }
 
@@ -80,6 +83,10 @@ export interface PermissionBroker {
 
 export const SAFE_TOOLS = new Set([
   'ReadFile', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'SystemInfo',
+  // AskAdvisor changes nothing here; what it sends to a cloud advisor is asked
+  // for by its own escalation card (escalation.ask_before_cloud), the one
+  // question for both a model's call and the cascade's, instead of a tool card first.
+  'AskAdvisor',
   'skills_list', 'skill_view', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
   'agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status', 'TaskListTool', 'TaskGetTool',
   'TaskOutputTool', 'AwaitAgents', 'CheckAgentMessages', 'PeekAgent', 'ToolSearchTool', 'AskUserQuestionTool',
@@ -182,7 +189,9 @@ export function permissionDisposition(
     return 'prompt'
   }
   if (mode === 'accept-all') {
-    return 'allow'
+    // Accept all still never overwrites a Private run's inputs unseen: the
+    // sandbox already refuses a command that would, and a file tool asks.
+    return options?.runSafety?.writesLockedPath?.(call) === true ? 'prompt' : 'allow'
   }
   if (mode === 'manual') {
     return 'prompt'

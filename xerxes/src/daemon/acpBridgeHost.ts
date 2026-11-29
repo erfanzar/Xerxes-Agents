@@ -72,6 +72,7 @@ import {
   type EnsureCodexCliHost,
   type EnsureCodexCliResult,
 } from '../runtime/companionInstall.js'
+import { localOnlyActive, localOnlyRefusal } from '../runtime/localOnly.js'
 
 export type AcpDefaultCreateElicitationHandler = (
   sessionId: string,
@@ -695,6 +696,13 @@ export class DaemonAcpBridgeHost {
     }
     if (!agentId) {
       return { ok: false, error: 'agent_id is required.' }
+    }
+    // Private mode promises that only this machine is reachable. An external
+    // runtime (Claude Code, Codex, Antigravity, or a custom command whose
+    // destination is unknown) runs its own model calls outside Xerxes, so it is
+    // refused before anything starts.
+    if (localOnlyActive()) {
+      return { ok: false, error: localOnlyRefusal(`the external agent ${agentId}, which sends its work to its own model provider`).message }
     }
 
     const connectGen = this.bumpConnectGeneration(sessionId)

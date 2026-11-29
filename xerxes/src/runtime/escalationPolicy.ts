@@ -19,6 +19,8 @@ import { renderFindings, type CheckFinding } from './resultChecks.js'
 
 /** Environment variable that overrides `runtime.escalation.mode`. */
 export const ESCALATION_ENV = 'XERXES_ESCALATION'
+/** Environment variable that overrides `runtime.escalation.ask_before_cloud`. */
+export const ESCALATION_ASK_ENV = 'XERXES_ESCALATION_ASK'
 
 export const ESCALATION_DEFAULT_MAX_LOCAL_RETRIES = 2
 export const ESCALATION_DEFAULT_MAX_MODEL_CHANGES = 1
@@ -33,7 +35,35 @@ export interface EscalationConfig {
   readonly maxUsd: number
 }
 
-const KNOWN_KEYS = new Set(['mode', 'max_local_retries', 'max_model_changes', 'max_advisor_calls', 'max_usd'])
+const KNOWN_KEYS = new Set(['mode', 'max_local_retries', 'max_model_changes', 'max_advisor_calls', 'max_usd', 'ask_before_cloud'])
+
+const TRUE_WORDS = new Set(['1', 'true', 'yes', 'on'])
+const FALSE_WORDS = new Set(['0', 'false', 'no', 'off'])
+
+/**
+ * Whether escalating to a cloud model asks the person first. On unless
+ * `runtime.escalation.ask_before_cloud: false` or `XERXES_ESCALATION_ASK=0`
+ * turns it off (the env var wins). A run that cannot ask (a one-shot run, ACP,
+ * the SDK) then keeps the work local instead of sending it unasked.
+ */
+export function parseEscalationAskBeforeCloud(
+  runtime: Record<string, unknown>,
+  env: Record<string, string | undefined>,
+): boolean {
+  const fromEnv = env[ESCALATION_ASK_ENV]?.trim().toLowerCase()
+  if (fromEnv) {
+    if (TRUE_WORDS.has(fromEnv)) return true
+    if (FALSE_WORDS.has(fromEnv)) return false
+    throw new ValidationError(ESCALATION_ASK_ENV, 'must be one of 1, true, yes, on, 0, false, no, off', env[ESCALATION_ASK_ENV])
+  }
+  const raw = runtime['escalation']
+  if (raw === undefined || raw === null) return true
+  if (!isRecord(raw)) throw new ValidationError('escalation', 'must be an object', raw)
+  const value = raw['ask_before_cloud']
+  if (value === undefined || value === null) return true
+  if (typeof value !== 'boolean') throw new ValidationError('escalation.ask_before_cloud', 'must be true or false', value)
+  return value
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

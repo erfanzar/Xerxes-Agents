@@ -13,6 +13,7 @@
 
 import type { ToolExecutor } from '../executors/toolRegistry.js'
 import type { AgentState, StreamEvent } from '../streaming/events.js'
+import { ADVISOR_FAILED_PREFIX, ADVISOR_NOT_CONSULTED_PREFIX } from '../tools/advisorTool.js'
 import { runTurn, type TurnDependencies, type TurnRequest } from '../streaming/loop.js'
 import { messageText, type MessageContent } from '../types/messages.js'
 import {
@@ -368,6 +369,19 @@ export async function cascadeNext(check: CascadeCheck, hooks: CascadeHooks, sign
       }
     try {
       const answer = await hooks.consultAdvisor(advisorRequest, signal)
+      // Not consulted (the person kept the task local, the boundary refused,
+      // the budget is spent) or failed: no advice came back, so the model is
+      // told so rather than shown the refusal as a stronger model's answer.
+      if (answer.startsWith(ADVISOR_NOT_CONSULTED_PREFIX) || answer.startsWith(ADVISOR_FAILED_PREFIX)) {
+        return {
+          ...rollbackSlice,
+          advisor: { answered: false, error: answer.trim() },
+          feedback: appendRollbackNotice(
+            `${renderFindings(findings)}\n${answer.trim()}\nFix these problems yourself, then run a check that proves the fix before you report the task as done.`,
+            rollback,
+          ),
+        }
+      }
       return {
         ...rollbackSlice,
         advisor: { answered: true },

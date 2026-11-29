@@ -180,6 +180,32 @@ test('when the ladder reaches the advisor, the runner consults it itself and pas
   }
 })
 
+test('when the person keeps the task local, the model is told so instead of shown a refusal as advice', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'xerxes-cascade-kept-local-'))
+  try {
+    const model = scriptedModel(['csv', 'done', 'workbook', 'done'])
+    let asked = 0
+    const runner = runnerFor(root, model.llm, {
+      escalationForSession: factory({ escalation: { mode: 'on', max_local_retries: 0 } }, { advisor: true }),
+      // What AskAdvisor returns when the escalation card is answered "Keep it local".
+      consultAdvisor: async () => {
+        asked += 1
+        return 'Advisor not consulted: you chose to keep this task local. Continue locally.'
+      },
+    })
+    const target = daemonSession(root)
+    for await (const _event of runner.run(target, 'Make a workbook.', new AbortController().signal)) { /* drain */ }
+    expect(asked).toBe(1)
+    const harness = harnessMessages(target)
+    expect(harness).toHaveLength(1)
+    expect(harness[0]).toContain('you chose to keep this task local')
+    expect(harness[0]).toContain('Fix these problems yourself')
+    expect(harness[0]).not.toContain('A stronger model')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('a cascade that does not improve stops instead of looping', async () => {
   const root = await mkdtemp(join(tmpdir(), 'xerxes-cascade-stop-'))
   try {

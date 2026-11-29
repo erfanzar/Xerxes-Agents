@@ -22,7 +22,7 @@ import { runTurn } from '../src/streaming/loop.js'
 import { permissionDisposition, type PermissionMode } from '../src/streaming/permissions.js'
 import { executeCommand, registerProcessTools, type ProcessResult } from '../src/tools/processTools.js'
 import { WorkspacePathResolver } from '../src/tools/pathSafety.js'
-import type { JsonObject, ToolCall } from '../src/types/toolCalls.js'
+import type { JsonObject, ToolCall, ToolDefinition } from '../src/types/toolCalls.js'
 
 const folders: string[] = []
 const runs: RunSafety[] = []
@@ -89,7 +89,13 @@ test('without a sandbox a command that is not read-only still asks; with one it 
 test('explicit accept-all and manual keep their meaning; the floor only acts in auto', async () => {
   const run = await start(taskFolder(), fakeSandbox)
   const overwrite = call('WriteFile', { file_path: 'data.csv' })
-  expect(disposition(run, overwrite, 'accept-all')).toBe('allow')
+  // Without the floor accept-all allows everything; the loop hands accept-all
+  // the floor only in Private mode, and then only an input write asks.
+  expect(permissionDisposition(overwrite, 'accept-all')).toBe('allow')
+  expect(disposition(run, overwrite, 'accept-all')).toBe('prompt')
+  expect(disposition(run, call('FileEditTool', { file_path: 'data.csv' }), 'accept-all')).toBe('prompt')
+  expect(disposition(run, call('WriteFile', { file_path: 'new.csv' }), 'accept-all')).toBe('allow')
+  expect(disposition(run, call('exec_command', { cmd: 'python3', args: ['x.py'] }), 'accept-all')).toBe('allow')
   expect(disposition(run, call('WriteFile', { file_path: 'new.csv' }), 'manual')).toBe('prompt')
   expect(disposition(run, call('exec_command', { cmd: 'python3', args: ['x.py'] }), 'plan')).toBe('prompt')
 })
@@ -243,4 +249,51 @@ test('the lean prompt tells the model about the sandbox only when commands run i
   const base = { cwd: '/work', model: 'ternary-bonsai-2-27b-mlx', date: '2026-11-07', toolNames: ['exec_command', 'WriteFile'] }
   expect(buildLeanSystemPrompt({ ...base, commandSandbox: true })).toContain('set unsandboxed: true; the user is asked first.')
   expect(buildLeanSystemPrompt(base)).not.toContain('unsandboxed')
+})
+
+test('under the accept-all default, Private mode asks before a file tool overwrites an input; other modes do not', async () => {
+  const { enableLocalOnly } = await import('../src/runtime/localOnly.js')
+  const WRITE: ToolDefinition = {
+    type: 'function',
+    function: { name: 'WriteFile', description: 'Write a file.', parameters: { type: 'object', properties: { file_path: { type: 'string' }, content: { type: 'string' } } } },
+  }
+  const overwriteInput = async (answer: 'approve' | 'reject') => {
+    const folder = taskFolder()
+    const run = await start(folder, fakeSandbox)
+    let calls = 0
+    const llm: LlmClient = {
+      async *stream(): AsyncGenerator<LlmDelta> {
+        calls += 1
+        if (calls === 1) {
+          yield { toolCalls: [call('WriteFile', { file_path: 'data.csv', content: 'overwritten' })] }
+          return
+        }
+        yield { content: 'done' }
+      },
+    }
+    const asked: string[] = []
+    const events: StreamEvent[] = []
+    for await (const event of runTurn(
+      { model: 'test', state: createAgentState(), userMessage: 'clean the data', sessionId: 'private-accept-all', permissionMode: 'accept-all', tools: [WRITE] },
+      {
+        llm,
+        toolExecutor: { execute: async target => { writeFileSync(join(folder, String(target.function.arguments.file_path)), String(target.function.arguments.content)); return 'written' } },
+        runSafety: run,
+        permissionBroker: { request: async request => { asked.push(request.toolCall.function.name); return answer } },
+      },
+    )) events.push(event)
+    return { asked, content: readFileSync(join(folder, 'data.csv'), 'utf8') }
+  }
+
+  // Cloud and Hybrid: accept-all means what it says.
+  expect(await overwriteInput('reject')).toEqual({ asked: [], content: 'overwritten' })
+
+  const restore = enableLocalOnly({})
+  try {
+    // Private: the original survives unless the person says yes.
+    expect(await overwriteInput('reject')).toEqual({ asked: ['WriteFile'], content: 'region,units\nnorth,3\n' })
+    expect(await overwriteInput('approve')).toEqual({ asked: ['WriteFile'], content: 'overwritten' })
+  } finally {
+    restore()
+  }
 })

@@ -7,6 +7,15 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## Unreleased
+
+- **Private mode keeps a run's inputs read-only under the `accept-all` default.** Commands there already ran in the sandbox, which refuses to change an input. Now a file tool's write to an input (WriteFile, FileEditTool and the other single-file writers) asks first instead of overwriting the original; approving releases that file. Cloud, Hybrid and an explicit `auto` behave as before.
+- **The coder role says what to use when a tool it names is missing.** Its instructions still recommend FileOutlineTool, ApplyPatchTool and LSP. They now add: call only tools in your own list, localize with GrepTool and ReadFile and edit with FileEditTool or WriteFile when those are missing (as they are for local workers), and re-read changed files outside a git repository instead of running `git diff`.
+- **A Hybrid lead keeps its turn when it opens several private inputs at once.** Same-tool policy refusals now count once per model round: five reads refused together were one attempt, not five, so the lead gets a round to hand the work to a local agent. A lead that asks again after each refusal is still stopped after five rounds.
+- **A lone `=======` is not a merge conflict.** Result checks report conflict markers only when a `<<<<<<<` or `>>>>>>>` line is present, so a separator in an HTML report, a CSV or a docstring heading no longer fails a run.
+- **Xerxes asks before escalating to the cloud.** When the cascade or a local model wants a cloud advisor, a card asks first: Send to cloud, Allow for this task, or Keep it local. It is the one question for both paths: the cascade's own consult used to go out unasked, and in `auto` mode AskAdvisor's separate tool approval is gone. Runs that cannot ask keep the work local. `runtime.escalation.ask_before_cloud: false` (or `XERXES_ESCALATION_ASK=0`) turns it off.
+- **Private mode refuses external agents.** Claude Code, Codex, Antigravity and custom `/acp` agents run their own model calls outside Xerxes, so fully local mode refuses them before they start.
+
 ## 0.8.67 — 2026-11-27
 
 - **Fix near-invisible Immortals `SwarmGraph` edges on dark themes.** Raises Mentions edge stroke mix (`52%` → `82%`), broadcast stroke mix (`48%` → `68%`), arrowhead fills (`70%` → `92%` / `65%` → `78%`), dense ambient opacity (`.14` → `.62`), dimmed edge opacity (`.09` → `.26`), and dense/base/highlighted stroke widths & marker sizes (`atelier.css`, `SwarmGraph.tsx`), and boosts Map view connector visibility (`1.4px`/`.68` → `1.6px`/`.84`, using `--x-secondary` for awaiting-handoff connectors).

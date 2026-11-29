@@ -172,12 +172,16 @@ function abortRejection(signal: AbortSignal, register: (listener: () => void) =>
   })
 }
 
+/** How AskAdvisor's reply begins when no advice came back; the cascade reads these as unanswered. */
+export const ADVISOR_NOT_CONSULTED_PREFIX = 'Advisor not consulted:'
+export const ADVISOR_FAILED_PREFIX = 'Advisor failed:'
+
 function notConsulted(reason: string): string {
-  return `Advisor not consulted: ${reason}. Continue locally.`
+  return `${ADVISOR_NOT_CONSULTED_PREFIX} ${reason}. Continue locally.`
 }
 
 function failed(reason: string): string {
-  return `Advisor failed: ${clip(reason, 300)}. No answer was received; continue locally.`
+  return `${ADVISOR_FAILED_PREFIX} ${clip(reason, 300)}. No answer was received; continue locally.`
 }
 
 async function consult(

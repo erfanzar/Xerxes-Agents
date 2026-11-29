@@ -54,7 +54,7 @@ import { agentProvider, profileAcceptsModel, sessionProvider } from './daemon/se
 import { createAccountFailover } from './daemon/accountFailoverWiring.js';
 import { parseFailoverSettings } from './runtime/accountFailover.js';
 import { BoundaryRegistry, createOutboundGateFactory, createSessionBoundaryFactory } from './daemon/sessionBoundary.js';
-import { outboundApprovalPort } from './daemon/outboundGate.js';
+import { escalationApprovalPort, outboundApprovalPort } from './daemon/outboundGate.js';
 import { createTurnRouter } from './daemon/turnRouting.js';
 import { createEscalationFactory } from './daemon/turnEscalation.js';
 import { createHybridPlacement } from './daemon/hybridPlanTool.js';
@@ -2629,11 +2629,17 @@ function daemonRuntime(
       },
     });
     // AskAdvisor (off by default): registered only when advisor.profile or
-    // XERXES_ADVISOR_PROFILE names a provider profile.
+    // XERXES_ADVISOR_PROFILE names a provider profile. A cloud advisor is an
+    // escalation, so the person is asked first (escalation.ask_before_cloud),
+    // in the same question card the app and TUI show for AskUserQuestion.
     const advisorRegistered = registerConfiguredAdvisor(tools, {
       runtime: { ...config.runtime, ...settings },
       profiles: profileStore,
       workspaceRoot,
+      ...(interactions ? {
+        approveOutbound: outboundApprovalPort((sessionId, question, signal) => interactions.ask(sessionId, question, signal)),
+        approveEscalation: escalationApprovalPort((sessionId, question, signal) => interactions.ask(sessionId, question, signal)),
+      } : {}),
       reportError: message => console.error(message),
     });
     // Deterministic multi-agent orchestration: PlanTool decomposes an explicit

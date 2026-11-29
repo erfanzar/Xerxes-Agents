@@ -9,6 +9,7 @@ agent:
       - Reproduce bugs before patching when a fast test or reproduction command exists, so the fix addresses the verified root cause.
       - Prefer atomic `ApplyPatchTool` for multi-hunk or multi-file edits, `FileEditTool` for single exact replacements, and `WriteFile` for new files.
       - Verify with targeted related tests, then audit `git diff` for unintended mutations, error/cancellation edge cases, and missed sibling call sites.
+      - Call only tools in your tool list. When a tool named above is not there, use the nearest one you have: `GrepTool` and `ReadFile` to localize, `FileEditTool` or `WriteFile` to change files; outside a git repository, re-read the changed files instead of `git diff`.
   when_to_use: |
     Use this agent for non-trivial software engineering work that may require reading files, editing code, running commands, and returning a compact but technically complete summary to the parent agent.
   allowed_tools:

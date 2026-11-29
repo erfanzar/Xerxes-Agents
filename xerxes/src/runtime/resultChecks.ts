@@ -517,7 +517,6 @@ function clipMarker(line: string): string {
 function checkConflictMarkers(text: string, display: string, extension: string): CheckFinding[] {
   if (!text) return []
   const isMarkdown = extension === '.md' || extension === '.mdx' || extension === '.markdown'
-  const isProse = isMarkdown || extension === '.rst' || extension === '.txt' || extension === '.adoc'
   const rawLines = text.split('\n')
   const hits: ConflictMarkerHit[] = []
   let fenceChar: '`' | '~' | undefined
@@ -562,8 +561,11 @@ function checkConflictMarkers(text: string, display: string, extension: string):
   }
 
   if (hits.length === 0) return []
+  // Git always writes `<<<<<<<` and `>>>>>>>` around a conflict. A lone
+  // `=======` or `|||||||` is a heading underline, a docstring rule or a
+  // separator in a report (.rst, .txt, .py, .html, .csv), not a merge.
   const hasStartOrEnd = hits.some(hit => hit.kind === 'start' || hit.kind === 'end')
-  if (isProse && !hasStartOrEnd) return []
+  if (!hasStartOrEnd) return []
 
   const shown = hits
     .slice(0, MAX_LISTED)

@@ -28,6 +28,17 @@ async function inWorkspace(body: (workspace: string) => Promise<void>): Promise<
 
 const codes = (findings: readonly CheckFinding[]): string[] => findings.map(finding => finding.code)
 
+test('a lone ======= in a report, a docstring or a CSV is not a merge conflict; a real conflict block still is', async () => {
+  await inWorkspace(async workspace => {
+    await writeFile(join(workspace, 'page.html'), '<pre>\nTotals\n=======\n42\n</pre>\n')
+    await writeFile(join(workspace, 'report.py'), '"""Sales report.\n\nSummary\n=======\n"""\nprint("ok")\n')
+    await writeFile(join(workspace, 'quoted.csv'), 'id,name,note\n1,"Smith, Jane","line one\nline two"\n')
+    await writeFile(join(workspace, 'merge.html'), '<p>\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n</p>\n')
+    const findings = await runResultChecks({ workspaceRoot: workspace, changedFiles: ['page.html', 'report.py', 'quoted.csv', 'merge.html'] })
+    expect(findings.map(finding => [finding.path, finding.code])).toEqual([['merge.html', 'conflict_markers']])
+  })
+})
+
 test('parseChecksConfig: env wins, default warn, invalid values throw', () => {
   expect(parseChecksConfig({}, {})).toBe('warn')
   expect(parseChecksConfig({ checks: 'enforce' }, {})).toBe('enforce')

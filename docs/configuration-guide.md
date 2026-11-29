@@ -733,6 +733,18 @@ With either engine:
   3. The ladder stops when nothing improves twice in a row, when the advisor is not allowed, or
      when its budget is spent.
 
+  **Asking before the cloud.** A cloud advisor is an escalation: by default
+  (`runtime.escalation.ask_before_cloud: true`) nothing goes to it until you say so. Whether the
+  cascade or the model itself asks for advice, the app and the TUI show one card naming the
+  advisor and how much would be sent: **Send to cloud** (this request), **Allow for this task**
+  (no more cards for this conversation) or **Keep it local**. Keeping it local tells the model no
+  advice came and to fix the problem itself; a dismissed card or a cancelled turn counts the same.
+  In `auto` mode the card replaces AskAdvisor's tool approval, so there is one question, not two.
+  A run that cannot show a card (a one-shot run, ACP, the SDK) keeps the work local and names the
+  setting. `ask_before_cloud: false` or `XERXES_ESCALATION_ASK=0` sends without asking; a data
+  boundary's own `approve_outbound` then still applies. An advisor on this machine is never asked
+  about. Tested in `test/escalationAsk.test.ts` and `test/turnEscalation.test.ts`.
+
   Without a setting, the cascade is on for local models and local-model, and when
   `advisor.auto_on_check_fail` is true. `runtime.escalation.mode` or `XERXES_ESCALATION` (`on`
   or `off`) decides otherwise. On a local provider, model-written titles and long-turn
@@ -803,7 +815,13 @@ daemon, one-shot runs, `--resume` and `xerxes acp` read it at start.
   in every permission mode, so inputs are read-only too. `unsandboxed: true` is refused, and with
   no sandbox available (no bubblewrap on Linux, or a folder over 2,000 files) commands are refused.
   Terminals (`pty_open`) are off.
+- **File tools:** under `accept-all`, the default, a write to an input or into `.git` or
+  `node_modules` asks first instead of overwriting it, and approving releases that file; `auto`
+  already asked (`test/runSafety.test.ts`).
 - **Remote MCP servers** over HTTP are refused; a loopback one still needs `allowPrivateNetwork`.
+- **External agents** (`/acp`: Claude Code, Codex, Antigravity, or a custom command) are refused
+  before they start: each runs its own model calls outside Xerxes, so Xerxes cannot keep them on
+  this machine (`test/privateModeExternalRuntimes.test.ts`).
 - **Tested:** `test/localOnly.test.ts` starts the real one-shot CLI and daemon with this setting,
   lists models and runs a turn, and fails if anything tried to reach another machine through
   `fetch`, a WebSocket, a socket, DNS, or a `claude`, `curl` or git remote command.

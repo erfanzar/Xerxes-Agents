@@ -100,3 +100,41 @@ export function outboundApprovalPort(ask: AskPort): (summary: OutboundRequestSum
     return answer.trim() === OUTBOUND_SEND
   }
 }
+
+export const ESCALATION_SEND = 'Send to cloud'
+export const ESCALATION_ALLOW_TASK = 'Allow for this task'
+export const ESCALATION_KEEP_LOCAL = 'Keep it local'
+
+/** The person's answer to an escalation card. */
+export type EscalationAnswer = 'send' | 'allow_task' | 'keep_local'
+
+/** Asks before work moves from the local model to a cloud model. */
+export type EscalationApprover = (summary: OutboundRequestSummary, signal?: AbortSignal) => Promise<EscalationAnswer>
+
+/**
+ * Card for escalating to the cloud: send this once, allow it for the rest of
+ * the task, or keep the task local. Anything but an explicit send or allow (a
+ * dismissed card, an aborted turn, no turn to ask in) keeps it local.
+ */
+export function escalationApprovalPort(ask: AskPort): EscalationApprover {
+  return async (summary, signal) => {
+    if (!summary.sessionId) return 'keep_local'
+    const kib = (summary.bytes / 1024).toFixed(1)
+    let answer: string
+    try {
+      answer = await ask(summary.sessionId, {
+        question: `Escalate to the cloud? The local model wants help from ${summary.provider}/${summary.model}, a cloud model: ${kib} KiB of this task would leave this machine. Nothing is sent unless you allow it.`,
+        options: [ESCALATION_SEND, ESCALATION_ALLOW_TASK, ESCALATION_KEEP_LOCAL],
+        allowFreeform: false,
+      }, signal)
+    } catch {
+      // No active turn to show the card in: nobody said yes.
+      return 'keep_local'
+    }
+    switch (answer.trim()) {
+      case ESCALATION_SEND: return 'send'
+      case ESCALATION_ALLOW_TASK: return 'allow_task'
+      default: return 'keep_local'
+    }
+  }
+}

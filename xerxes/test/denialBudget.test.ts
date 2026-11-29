@@ -27,6 +27,26 @@ test('refusals accumulate until the budget is exhausted', () => {
   expect(budget.remaining).toBe(0)
 })
 
+test('same-tool policy refusals count once per round once rounds are reported', () => {
+  const budget = new DenialBudget()
+  budget.beginRound()
+  // Five reads issued together, before the model saw any refusal: one attempt.
+  for (let call = 0; call < 5; call += 1) budget.record('policy_denied', 'ReadFile')
+  expect(budget.sameToolPolicyStreak).toBe(1)
+  expect(budget.exhausted).toBeFalse()
+  // Asking again in each later round is repeating it.
+  for (let round = 2; round <= 5; round += 1) {
+    budget.beginRound()
+    budget.record('policy_denied', 'ReadFile')
+  }
+  expect(budget.sameToolPolicyStreak).toBe(5)
+  expect(budget.exhausted).toBeTrue()
+  // Without rounds every refusal counts, as before.
+  const unrounded = new DenialBudget()
+  for (let call = 0; call < 5; call += 1) unrounded.record('policy_denied', 'ReadFile')
+  expect(unrounded.exhausted).toBeTrue()
+})
+
 test('a successful tool clears the streak so intermittent denials never exhaust it', () => {
   const budget = new DenialBudget(2)
   budget.record('policy_denied', 'Bash')

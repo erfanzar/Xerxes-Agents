@@ -545,10 +545,11 @@ export interface TurnDependencies {
     reason?(call: Pick<ToolCall, 'function'>, agentId?: string): string | undefined
   }
   /**
-   * The run's safety floor (`runtime/runSafety.ts`). Used only in `auto` mode:
-   * it allows writes of new files in the output folder and sandboxed commands
+   * The run's safety floor (`runtime/runSafety.ts`). Used in `auto` mode: it
+   * allows writes of new files in the output folder and sandboxed commands
    * without asking, gives exec_command its sandbox, and is told when the user
-   * approves a write to an input file.
+   * approves a write to an input file. In Private mode it also gives commands
+   * their sandbox and, under `accept-all`, asks before a file tool writes an input.
    */
   readonly runSafety?: RunSafetyPort
   /**
@@ -1527,6 +1528,7 @@ export async function* runTurn(
       // Nothing is recorded yet — the transcript is written in phase B, in
       // model-emitted order, so a parallel round replays byte-identically.
       const decisions: ToolDecision[] = []
+      denialBudget.beginRound()
       for (const call of roundToolCalls) {
         if (!call) continue
         if (signal?.aborted) {
@@ -2742,10 +2744,12 @@ function capabilitiesFor(
 
 /**
  * The permission gate's ports for one call: the data boundary whenever the host
- * supplied one, and the run's safety floor in `auto` mode only.
+ * supplied one, and the run's safety floor in `auto` mode, or under `accept-all`
+ * in Private mode, where it keeps file tools off the inputs as the sandbox
+ * keeps commands off them.
  */
 function permissionGateOptions(dependencies: TurnDependencies, mode: PermissionMode): PermissionGateOptions | undefined {
-  const runSafety = mode === 'auto' ? dependencies.runSafety : undefined
+  const runSafety = mode === 'auto' || (mode === 'accept-all' && localOnlyActive()) ? dependencies.runSafety : undefined
   if (dependencies.dataBoundary === undefined && runSafety === undefined) return undefined
   return {
     ...(dependencies.dataBoundary === undefined ? {} : { boundary: dependencies.dataBoundary }),

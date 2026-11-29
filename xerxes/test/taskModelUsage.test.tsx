@@ -184,6 +184,8 @@ test('an advisor call through the configured provider is charged to its task as 
     expect(registerConfiguredAdvisor(tools, {
       runtime: { advisor: { profile: 'stub-cloud' } }, env: {}, workspaceRoot: directory,
       profiles: { get: name => name === 'stub-cloud' ? advisorProfile as never : undefined },
+      // A cloud advisor is an escalation: the person says yes on the card first.
+      approveEscalation: async () => 'send',
     })).toBe(true)
     const answer = await tools.execute({ id: 'a1', type: 'function', function: { name: 'AskAdvisor', arguments: { question: 'How do I match the rows?', context: 'two CSV files', kind: 'plan' } } }, { metadata: {}, sessionId: 'task-7' })
     expect(answer).toContain('Join on the invoice id.')
