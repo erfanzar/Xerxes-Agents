@@ -5510,9 +5510,18 @@ export class DaemonServer {
     return this.reasoningLevels(session?.model, name ? this.profileStore.get(name) : undefined);
   }
 
+  /**
+   * The model's levels, with the default an unset effort actually runs at:
+   * the profile's sampling (`thinking`, `reasoning_effort`) feeds the turn the
+   * same way, so the picker reads what the model will do.
+   */
   private async reasoningLevels(modelOverride?: string, profileOverride?: ProviderProfile, signal?: AbortSignal): Promise<ReasoningLevelSet> {
-    const model = modelOverride?.trim() || stringValue(this.runtime.status().model) || "";
     const profile = profileOverride ?? this.profileStore.active();
+    return mLlmsReasoningLevels().withConfiguredDefault(await this.reportedReasoningLevels(modelOverride, profile, signal), profile?.sampling);
+  }
+
+  private async reportedReasoningLevels(modelOverride: string | undefined, profile: ProviderProfile | undefined, signal?: AbortSignal): Promise<ReasoningLevelSet> {
+    const model = modelOverride?.trim() || stringValue(this.runtime.status().model) || "";
     const providerName = resolveProviderSafely(model, profile);
     if (providerName === "claude-code" && /^claude[-_]code\//i.test(model)) {
       const { claudeCodeCatalog, claudeCodeReasoningLevels } = await import("../llms/claudeCodeCatalog.js");

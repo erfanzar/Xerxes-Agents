@@ -43,7 +43,7 @@ import { RemoteProviderBindings } from '../daemon/remoteProviderBindings.js'
 import { runtimeSettingsFile } from '../daemon/runMode.js'
 import { InMemoryDaemonRuntime, type DaemonSession } from '../daemon/runtime.js'
 import { nativeHarnessMode } from '../daemon/harnessMode.js'
-import { runtimeConnection, runtimePermissionMode } from '../daemon/runtimeConnection.js'
+import { runtimeConnection, runtimePermissionMode, thinkingDefaults } from '../daemon/runtimeConnection.js'
 import { compactionCompletionPort, DaemonServer } from '../daemon/server.js'
 import { BoundaryRegistry, createOutboundGateFactory, createSessionBoundaryFactory } from '../daemon/sessionBoundary.js'
 import { agentProvider, profileAcceptsModel, sessionProvider } from '../daemon/sessionProvider.js'
@@ -298,6 +298,8 @@ export function prepareDaemonRuntimeState(
       createLlmForModel: (c: string) => hooks.profileClients.fallback(profile, c, globalResponsesApi),
       providerOverrides: { provider: profile.provider, base_url: profile.base_url },
       contextLimit: resolvedProfileContextLimit(profile, model), maxOutputTokens: (c: string) => resolvedProfileMaxOutputTokens(profile, c),
+      // Read per turn, not at daemon start: the thinking picker saves its choice to this profile.
+      thinkingDefaults: thinkingDefaults(mergedRuntime, profile),
     })
     const activeWorkspace = () => getActiveSession<{ cwd: string }>()?.cwd ?? wsRoot
     const tools = hooks.createToolRegistry(deferredEnabled(mergedRuntime))

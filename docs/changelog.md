@@ -9,6 +9,7 @@ describe the earlier implementation and are not current setup instructions.
 
 ## Unreleased
 
+- **Bonsai's thinking does what the picker says.** It starts On, which is what its chat template does when nothing is sent, and the picker now reads On instead of a placeholder Off. Picking Off now sends the template's off switch (`chat_template_kwargs.enable_thinking: false`); before, a Bonsai on llama.cpp kept thinking at its highest effort with Off showing. A default saved from the picker applies to new tasks without a restart, and a task's own choice wins over it.
 - **Private mode keeps a run's inputs read-only under the `accept-all` default.** Commands there already ran in the sandbox, which refuses to change an input. Now a file tool's write to an input (WriteFile, FileEditTool and the other single-file writers) asks first instead of overwriting the original; approving releases that file. Cloud, Hybrid and an explicit `auto` behave as before.
 - **A Hybrid lead keeps its turn when it opens several private inputs at once.** Same-tool policy refusals now count once per model round: five reads refused together were one attempt, not five, so the lead gets a round to hand the work to a local agent. A lead that asks again after each refusal is still stopped after five rounds.
 - **A lone `=======` is not a merge conflict.** Result checks report conflict markers only when a `<<<<<<<` or `>>>>>>>` line is present, so a separator in an HTML report, a CSV or a docstring heading no longer fails a run.

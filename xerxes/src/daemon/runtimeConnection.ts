@@ -43,9 +43,8 @@ export function runtimeConnection(
   const topK = num(rt.top_k) ?? num(prof?.sampling.top_k) ?? defaults.top_k
   const topP = num(rt.top_p) ?? num(prof?.sampling.top_p)
   const responsesApi = prof?.responses_api ?? bool(rt.responses_api)
-  const thinking = bool(rt.thinking) ?? bool(prof?.sampling.thinking)
+  const { thinking, reasoningEffort } = thinkingDefaults(rt, prof)
   const thinkingBudget = num(rt.thinking_budget) ?? num(prof?.sampling.thinking_budget)
-  const reasoningEffort = str(rt.reasoning_effort) || str(prof?.sampling.reasoning_effort)
   const serviceTier = str(rt.service_tier) || str(prof?.sampling.service_tier)
   return {
     model, permissionMode: runtimePermissionMode(str(rt.permission_mode)) ?? DEFAULT_PERMISSION_MODE,
@@ -57,6 +56,22 @@ export function runtimeConnection(
     ...(thinking === undefined ? {} : { thinking }), ...(thinkingBudget === undefined ? {} : { thinkingBudget }),
     ...(topK === undefined ? {} : { topK }), ...(topP === undefined ? {} : { topP }),
   }
+}
+
+/**
+ * The thinking defaults a turn starts from: daemon settings first, then the
+ * profile's sampling. The runner reads them once at start; a turn also reads
+ * them from its own profile as it is now (`resolveSessionProvider`), so a
+ * default saved from the thinking picker reaches new tasks without a restart
+ * and matches what the picker shows.
+ */
+export function thinkingDefaults(
+  runtime: Readonly<Record<string, unknown>>,
+  profile: Pick<ProviderProfile, 'sampling'> | undefined,
+): { readonly thinking?: boolean; readonly reasoningEffort?: string } {
+  const thinking = bool(runtime.thinking) ?? bool(profile?.sampling.thinking)
+  const reasoningEffort = str(runtime.reasoning_effort) || str(profile?.sampling.reasoning_effort)
+  return { ...(thinking === undefined ? {} : { thinking }), ...(reasoningEffort ? { reasoningEffort } : {}) }
 }
 
 export function openAiOutputTokens(model: string, overrides: Readonly<Record<string, unknown>>): boolean {
