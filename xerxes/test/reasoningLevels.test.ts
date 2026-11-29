@@ -6,12 +6,14 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { reportedReasoning } from '../src/daemon/modelDiscovery.js'
 import { reasoningFromModelsDev } from '../src/llms/modelsDev.js'
 import {
+  cardReasoningLevels,
   catalogReasoningLevels,
   fallbackReasoningLevels,
   liveReasoningLevels,
   providerReasoningLevels,
   resolveEffort,
   selectableEfforts,
+  withConfiguredDefault,
 } from '../src/llms/reasoningLevels.js'
 import { clearModelsDev, seedModelsDev } from './fixtures/modelsDev.js'
 
@@ -81,4 +83,29 @@ test('provenance says where the levels came from', () => {
   expect(catalogReasoningLevels('gpt-5', 'openai')?.provenance).toBe('bundled_catalog')
   expect(fallbackReasoningLevels('kimi').provenance).toBe('provider_fallback')
   expect(providerReasoningLevels([{ effort: 'high' }], 'high').provenance).toBe('provider_reported')
+})
+
+test('Bonsai\'s thinking switch starts on, because its chat template thinks unless told not to', () => {
+  const bonsai = cardReasoningLevels('ternary-bonsai-2-27b')!
+  expect(bonsai.shape).toBe('toggle')
+  expect(selectableEfforts(bonsai)).toEqual(['off', 'on'])
+  expect(bonsai.defaultEffort).toBe('on')
+  // A model without published thinking settings gets no switch at all.
+  expect(cardReasoningLevels('openai/gpt-5')).toBeUndefined()
+})
+
+test('the profile\'s sampling sets the default an unset effort runs at, when the model offers it', () => {
+  const toggle = liveReasoningLevels({ supported: true, canDisable: true, efforts: [] }, 'catalog')!
+  expect(withConfiguredDefault(toggle, { thinking: true }).defaultEffort).toBe('on')
+  expect(withConfiguredDefault(toggle, { thinking: false }).defaultEffort).toBe('off')
+  // `local setup` writes both; the effort word wins when it is one the model offers.
+  expect(withConfiguredDefault(toggle, { thinking: true, reasoning_effort: 'on' }).defaultEffort).toBe('on')
+  // A Bonsai profile that turned thinking off reads Off, not the card's On.
+  expect(withConfiguredDefault(cardReasoningLevels('ternary-bonsai-2-27b')!, { thinking: false }).defaultEffort).toBe('off')
+  const gpt5 = catalogReasoningLevels('openai/gpt-5', 'openai')!
+  expect(withConfiguredDefault(gpt5, { reasoning_effort: 'HIGH' }).defaultEffort).toBe('high')
+  // Nothing the model offers, or nothing configured: the set is unchanged.
+  expect(withConfiguredDefault(gpt5, { reasoning_effort: 'xhigh' })).toBe(gpt5)
+  expect(withConfiguredDefault(gpt5, { thinking: false })).toBe(gpt5)
+  expect(withConfiguredDefault(gpt5, undefined)).toBe(gpt5)
 })

@@ -70,7 +70,7 @@ import { runCascadingTurn, type CascadeHooks, type CascadeStep } from './runtime
 import { deriveDataTrust, parseDataBoundaryConfig } from './security/dataBoundary.js';
 import { RemoteProviderBindings } from "./daemon/remoteProviderBindings.js";
 import { DEFAULT_PERMISSION_MODE, type PermissionBroker, type PermissionMode } from "./streaming/permissions.js";
-import { openAiOutputTokens, runtimeConnection, runtimePermissionMode, type RuntimeConnection } from "./daemon/runtimeConnection.js";
+import { openAiOutputTokens, runtimeConnection, runtimePermissionMode, thinkingDefaults, type RuntimeConnection } from "./daemon/runtimeConnection.js";
 import { resolveMaxOutputTokens } from "./llms/outputTokens.js";
 import { InMemoryDaemonRuntime, type DaemonSession } from "./daemon/runtime.js";
 import { daemonBuildIdForEntry } from "./daemon/sourceBuild.js";
@@ -2719,6 +2719,9 @@ function daemonRuntime(
           providerOverrides: { provider: profile.provider, base_url: profile.base_url },
           contextLimit: resolvedProfileContextLimit(profile, model),
           maxOutputTokens: candidate => resolvedProfileMaxOutputTokens(profile, candidate),
+          // Read now, not at daemon start: the thinking picker saves its
+          // choice to this profile as the default for new tasks.
+          thinkingDefaults: thinkingDefaults(config.runtime, profile),
         };
       },
       ...(contextLimit === undefined ? {} : { contextLimit }),

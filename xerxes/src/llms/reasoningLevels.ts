@@ -134,11 +134,39 @@ export function catalogReasoningLevels(
  * A model whose card publishes separate thinking and thinking-off sampling
  * (Bonsai) has a thinking switch even when its local server reports nothing:
  * on/off, sent as its chat-template flag. Undefined for other models.
+ *
+ * The switch starts on: these chat templates think unless told not to, so an
+ * unset effort already runs with thinking. Reporting "off" for it made the
+ * picker read Off while the model reasoned.
  */
 export function cardReasoningLevels(model: string): ReasoningLevelSet | undefined {
   const sampling = modelCard(model).sampling
   if (!sampling?.thinking || !sampling.instruct) return undefined
-  return liveReasoningLevels({ supported: true, canDisable: true, efforts: [] }, 'catalog')
+  const toggle = liveReasoningLevels({ supported: true, canDisable: true, efforts: [] }, 'catalog')
+  return toggle ? { ...toggle, defaultEffort: REASONING_ON } : undefined
+}
+
+/**
+ * The set with its default taken from the profile's own sampling, which is
+ * what an unset effort runs with: `reasoning_effort` when the model offers it,
+ * else `thinking: true` / `false` as the on/off switch. A value the model does
+ * not offer leaves the set as it was.
+ */
+export function withConfiguredDefault(
+  set: ReasoningLevelSet,
+  sampling: Readonly<Record<string, unknown>> | undefined,
+): ReasoningLevelSet {
+  if (!sampling) return set
+  const selectable = selectableEfforts(set)
+  const effort = typeof sampling.reasoning_effort === 'string' ? resolveEffort(set, sampling.reasoning_effort) : undefined
+  const configured = effort !== undefined && selectable.includes(effort)
+    ? effort
+    : sampling.thinking === true && selectable.includes(REASONING_ON)
+      ? REASONING_ON
+      : sampling.thinking === false && selectable.includes(REASONING_OFF)
+        ? REASONING_OFF
+        : undefined
+  return configured === undefined || configured === set.defaultEffort ? set : { ...set, defaultEffort: configured }
 }
 
 /** Every value the user may select, including the Xerxes-side off switch. */

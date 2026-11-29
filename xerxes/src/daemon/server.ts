@@ -155,6 +155,7 @@ import {
   reasoningShapeNote,
   resolveEffort,
   selectableEfforts,
+  withConfiguredDefault,
   type ReasoningLevelSet,
 } from "../llms/reasoningLevels.js";
 import {
@@ -8757,10 +8758,19 @@ export class DaemonServer {
     return this.reasoningLevels(session?.model, profileName ? this.profileStore.get(profileName) : undefined);
   }
 
+  /**
+   * The model's levels, with the default an unset effort actually runs at:
+   * the profile's sampling (`thinking`, `reasoning_effort`) feeds the turn the
+   * same way, so the picker reads what the model will do.
+   */
   private async reasoningLevels(modelOverride?: string, profileOverride?: ProviderProfile, signal?: AbortSignal): Promise<ReasoningLevelSet> {
+    const profile = profileOverride ?? this.profileStore.active();
+    return withConfiguredDefault(await this.reportedReasoningLevels(modelOverride, profile, signal), profile?.sampling);
+  }
+
+  private async reportedReasoningLevels(modelOverride: string | undefined, profile: ProviderProfile | undefined, signal?: AbortSignal): Promise<ReasoningLevelSet> {
     const status = this.runtime.status();
     const model = modelOverride?.trim() || stringValue(status.model) || "";
-    const profile = profileOverride ?? this.profileStore.active();
     const providerName = resolveProviderSafely(model, profile);
 
     // Only a Claude Code model asks Claude Code; the built-in `claude-code` profile is

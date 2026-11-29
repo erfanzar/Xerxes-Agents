@@ -91,11 +91,9 @@ export function runtimeConnection(
   // an explicit runtime setting is never shadowed by a stored profile. Both
   // sources feed the turn runner only as defaults; ultra mode and prompt
   // keywords can still override them per turn.
-  const thinking = booleanSetting(runtime.thinking) ?? booleanSetting(useProfile?.sampling.thinking)
+  const { thinking, reasoningEffort } = thinkingDefaults(runtime, useProfile)
   const thinkingBudget = numberSetting(runtime.thinking_budget)
     ?? numberSetting(useProfile?.sampling.thinking_budget)
-  const reasoningEffort = stringSetting(runtime.reasoning_effort)
-    || stringSetting(useProfile?.sampling.reasoning_effort)
   const serviceTier = stringSetting(runtime.service_tier)
     || stringSetting(useProfile?.sampling.service_tier)
   return {
@@ -115,6 +113,25 @@ export function runtimeConnection(
     ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
     ...(topK !== undefined ? { topK } : {}),
     ...(topP !== undefined ? { topP } : {}),
+  }
+}
+
+/**
+ * The thinking defaults a turn starts from: daemon settings first, then the
+ * profile's sampling. The runner reads them once at start; a turn also reads
+ * them from its own profile as it is now (`resolveSessionProvider`), so a
+ * default saved from the thinking picker reaches new tasks without a restart
+ * and matches what the picker shows.
+ */
+export function thinkingDefaults(
+  runtime: Readonly<Record<string, unknown>>,
+  profile: Pick<ProviderProfile, 'sampling'> | undefined,
+): { readonly thinking?: boolean; readonly reasoningEffort?: string } {
+  const thinking = booleanSetting(runtime.thinking) ?? booleanSetting(profile?.sampling.thinking)
+  const reasoningEffort = stringSetting(runtime.reasoning_effort) || stringSetting(profile?.sampling.reasoning_effort)
+  return {
+    ...(thinking === undefined ? {} : { thinking }),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   }
 }
 

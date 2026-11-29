@@ -80,6 +80,7 @@ import {
 import { EditFeedback } from '../runtime/editFeedback.js'
 import { withActiveSession } from '../runtime/sessionContext.js'
 import { resolveTurnThinking } from '../runtime/thinkingLevels.js'
+import { cardReasoningLevels, REASONING_OFF } from '../llms/reasoningLevels.js'
 import { captureUserWorkflowMemory } from '../runtime/workflowMemory.js'
 import { createAgentState, type AgentState, type StreamEvent, type ToolResult } from '../streaming/events.js'
 import { runTurn, type ContextReducer } from '../streaming/loop.js'
@@ -106,6 +107,12 @@ import {
 } from './subagentCoordinator.js'
 import type { DaemonSubagentEventSource } from './subagentEvents.js'
 import { recordModelUsage } from '../runtime/modelUsageLedger.js'
+
+/** An effort word that means no thinking. */
+function isOffEffort(effort: string | undefined): boolean {
+  const clean = effort?.trim().toLowerCase()
+  return clean === REASONING_OFF || clean === 'none' || clean === 'disabled'
+}
 
 export interface TurnReflectionInput {
   readonly session: DaemonSession
@@ -189,7 +196,15 @@ export interface AgentTurnRunnerOptions {
   /** Optional tier receiving completed assistant turns for recall on later work. */
   readonly memory?: Memory
   readonly memoryMinChars?: number
-  readonly resolveSessionProvider?: (session: DaemonSession, model: string) => { llm: LlmClient; createLlmForModel?: (model: string) => LlmClient; providerOverrides?: ProviderOverrides; contextLimit?: number | undefined; maxOutputTokens?: (model: string) => number | undefined }
+  readonly resolveSessionProvider?: (session: DaemonSession, model: string) => {
+    llm: LlmClient
+    createLlmForModel?: (model: string) => LlmClient
+    providerOverrides?: ProviderOverrides
+    contextLimit?: number | undefined
+    maxOutputTokens?: (model: string) => number | undefined
+    /** The session profile's thinking defaults as they are now; they replace the runner's start-time `thinking`/`reasoningEffort`. */
+    thinkingDefaults?: { readonly thinking?: boolean; readonly reasoningEffort?: string }
+  }
   /** Same-family account failover (Codex↔Codex, Claude↔Claude): before a turn near the limit, and after a quota error. */
   readonly accountFailover?: (session: DaemonSession, model: string, reason: 'preflight' | 'quota') => Promise<{ readonly from: string; readonly to: string; readonly reason: string } | undefined>
   readonly llm: LlmClient
@@ -541,7 +556,21 @@ export class AgentTurnRunner implements TurnRunner {
     const providerDefaults = requiresLocal ? undefined : this.options
     const contextLimit = requiresLocal ? undefined : routedProvider?.contextLimit ?? this.options.contextLimit
     const sessionEffort = requiresLocal && !session.reasoningPinned ? undefined : session.reasoningEffort
-    const defaultEffort = sessionEffort ?? providerDefaults?.reasoningEffort
+    // The session profile's defaults as they are now win over the runner's
+    // start-time copy: a default saved from the thinking picker applies to the
+    // next new task, as the picker then shows, without a daemon restart.
+    const liveThinking: { readonly thinking?: boolean; readonly reasoningEffort?: string } | undefined =
+      !requiresLocal && routedProvider !== undefined && 'thinkingDefaults' in routedProvider
+        ? routedProvider.thinkingDefaults as { readonly thinking?: boolean; readonly reasoningEffort?: string } | undefined
+        : undefined
+    const defaultEffort = sessionEffort ?? (liveThinking ? liveThinking.reasoningEffort : providerDefaults?.reasoningEffort)
+    // The session's own choice wins whole: an On picked for this task is not
+    // switched off by a profile default of Off, and the reverse.
+    const defaultThinking = sessionEffort !== undefined
+      ? !isOffEffort(sessionEffort)
+      : liveThinking ? liveThinking.thinking : providerDefaults?.thinking
+    // Off as the effective setting, whichever source said it.
+    const thinkingOff = defaultThinking === false || isOffEffort(defaultEffort)
     const displayText = controls.displayText?.trim() || text
     // The session is the source of truth between turns: undo, retry, compact,
     // and idle steers mutate session.messages directly, so cached state must
@@ -886,7 +915,7 @@ export class AgentTurnRunner implements TurnRunner {
     // in-memory flag so both absent and false mean "no ultra override".
     const thinking = resolveTurnThinking({
       defaults: {
-        ...(providerDefaults?.thinking !== undefined ? { enabled: providerDefaults.thinking } : {}),
+        ...(defaultThinking !== undefined ? { enabled: defaultThinking } : {}),
         ...(providerDefaults?.thinkingBudget !== undefined ? { budgetTokens: providerDefaults.thinkingBudget } : {}),
         // The session's own effort wins over the runner default, so two open
         // sessions can run at different efforts and a resumed one continues at
@@ -982,9 +1011,14 @@ export class AgentTurnRunner implements TurnRunner {
         })
         // An explicit off effort must cross the relay, otherwise absence
         // would correctly mean "use the local profile's thinking default".
-        // Claude Code likewise thinks by default, so off has to be said.
+        // Claude Code likewise thinks by default, so off has to be said. So
+        // does a model whose card publishes a thinking switch (Bonsai): its
+        // chat template thinks unless told not to, and with nothing sent the
+        // picker read Off while the model reasoned at its highest effort.
         const thinkingRequest = thinking ? { budgetTokens: thinking.budgetTokens, effort: thinking.effort }
-          : (requiresLocal || /^claude[-_]code\//i.test(attemptModel)) && sessionEffort ? { effort: 'none' } : undefined
+          : (requiresLocal || /^claude[-_]code\//i.test(attemptModel)) && sessionEffort ? { effort: 'none' }
+          : thinkingOff && cardReasoningLevels(attemptModel) !== undefined ? { effort: REASONING_OFF }
+          : undefined
         const calibration = promptCalibration(contextCalibrationRatio(session.metadata, attemptModel))
         let projectedPrompt: number | undefined
         // Set when a quota error moved the session to a sibling account; announced with the retry.
