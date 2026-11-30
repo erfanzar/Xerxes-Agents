@@ -185,3 +185,33 @@ test('profile mutation at execution validation is rejected before creating the s
     expect(client.calls).toBe(0)
   } finally { await runtime.manager.shutdown() }
 })
+
+test('a child on a profile route gets its local engine back after a failed GPU backend', async () => {
+  let calls = 0
+  let recoveries = 0
+  const client: LlmClient = {
+    async *stream(): AsyncGenerator<{ content: string }> {
+      calls++
+      if (calls === 1) throw new Error('500: Compute error.')
+      yield { content: 'converted after the restart' }
+    },
+  }
+  const runtime = createNativeSubagentHost({
+    ...hostOptions(client, () => ROUTE_A),
+    resolveProviderProfile: () => ({
+      llm: client,
+      recoverEngine: async () => {
+        recoveries++
+        return 'llama-server ran out of GPU memory; Xerxes restarted it.'
+      },
+    }),
+  })
+  try {
+    const task = await runtime.managerPort.spawn({ agent: { id: 'default', model: 'child-model', providerProfile: PROFILE }, promptProfile: 'default', sourceAgentId: 'engine-session', message: 'render the page' })
+    await runtime.managerPort.wait([task.id], 5_000)
+    const finished = runtime.managerPort.listHandles().find(item => item.id === task.id)
+    expect(recoveries).toBe(1)
+    expect(calls).toBe(2)
+    expect(finished?.status).toBe('completed')
+  } finally { await runtime.manager.shutdown() }
+})

@@ -55,9 +55,12 @@ export interface RecoverableEngine {
  */
 export type RecoverEngine = () => Promise<string | undefined>
 
-/** LM Studio's replies when the model is gone, and an engine out of memory. */
+/**
+ * LM Studio's replies when the model is gone, an engine out of memory, and
+ * llama-server's "Compute error." once its GPU backend has failed.
+ */
 const ENGINE_GONE =
-  /model (?:has )?crashed|model (?:was |is |has been )?unloaded|no models? (?:are )?loaded|model\b.{0,80}\bnot (?:been )?loaded|failed to load (?:the )?model|out of memory|insufficient memory/i
+  /model (?:has )?crashed|model (?:was |is |has been )?unloaded|no models? (?:are )?loaded|model\b.{0,80}\bnot (?:been )?loaded|failed to load (?:the )?model|out of memory|insufficient memory|\bcompute error\b/i
 
 /** Whether a failed model request looks like the engine lost its model. */
 export function isEngineFailure(error: unknown): boolean {

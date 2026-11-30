@@ -105,6 +105,8 @@ describe('createLocalServer', () => {
       '11581',
       '--ctx-size',
       '8192',
+      '--parallel',
+      '1',
       '--jinja',
     ])
     expect(status).toMatchObject({ running: true, healthy: true, pid: 4242, port: 11581 })

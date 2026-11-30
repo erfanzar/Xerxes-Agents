@@ -81,3 +81,24 @@ test('routing identity distinguishes providers and transport while honoring inli
   expect(providerRouteIdentity('fixture', { provider: 'openai-codex', baseUrl: 'https://inline.invalid/v1' })).not.toBe(original)
   expect(providerRouteIdentity('fixture', { provider: 'openai', baseUrl: 'https://inline.invalid/v1', responsesApi: true })).not.toBe(original)
 })
+
+test('a child profile on a local engine carries that engine\'s recovery hook, and only then', () => {
+  const local: ProviderProfile = { name: 'bonsai-local', provider: 'openai', api_key: 'local', base_url: 'http://127.0.0.1:11581/v1', model: 'ternary-bonsai-2.5-27b', sampling: {} }
+  const cloud: ProviderProfile = { name: 'cloud', provider: 'openai', api_key: 'fixture-key', base_url: 'https://cloud.invalid/v1', model: 'fixture', sampling: {} }
+  const asked: unknown[] = []
+  const hook = async () => 'restarted'
+  const resolver = agentProviderResolver(
+    { get: name => name === local.name ? local : name === cloud.name ? cloud : undefined },
+    () => ({ async *stream() { yield { content: 'ready' } } }),
+    route => {
+      asked.push(route)
+      return route.baseUrl?.startsWith('http://127.0.0.1') ? hook : undefined
+    },
+  )
+  expect(resolver('bonsai-local', 'ternary-bonsai-2.5-27b').recoverEngine).toBe(hook)
+  expect('recoverEngine' in resolver('cloud', 'fixture')).toBe(false)
+  expect(asked).toEqual([
+    { baseUrl: 'http://127.0.0.1:11581/v1', model: 'ternary-bonsai-2.5-27b' },
+    { baseUrl: 'https://cloud.invalid/v1', model: 'fixture' },
+  ])
+})

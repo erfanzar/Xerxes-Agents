@@ -11,7 +11,7 @@ import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
 import type { LlmClient, LlmDelta } from '../src/llms/client.js'
 import { engineRecoveryFor, isEngineFailure, type RecoverableEngine } from '../src/local/engineRecovery.js'
 import { createLmStudioEngine, type LmStudioPorts, type LmsRunResult } from '../src/local/lmstudio.js'
-import { createLocalServer, type ServerPorts } from '../src/local/server.js'
+import { backendFailure, createLocalServer, type ServerPorts } from '../src/local/server.js'
 import { createAgentState, type StreamEvent } from '../src/streaming/events.js'
 import { runTurn } from '../src/streaming/loop.js'
 
@@ -20,6 +20,8 @@ test('an engine failure is a dropped or refused connection, or LM Studio saying 
   expect(isEngineFailure(new Error('The model has crashed without additional information. (Exit code: null)'))).toBe(true)
   expect(isEngineFailure(new Error('No models loaded. Please load a model in the developer page or use the `lms load` command.'))).toBe(true)
   expect(isEngineFailure(new Error('Model ternary-bonsai-2-27b-mlx is not loaded'))).toBe(true)
+  // llama-server once its GPU backend has failed (Metal out of memory).
+  expect(isEngineFailure(new Error('500: Compute error.'))).toBe(true)
   expect(isEngineFailure(Object.assign(new Error('invalid api key'), { status: 401 }))).toBe(false)
   expect(isEngineFailure(new Error('maximum context length exceeded'))).toBe(false)
 })
@@ -94,6 +96,52 @@ test('llama-server recovery restarts a server that exited, with the same model, 
     expect(result.recovered && result.message).toContain('32768-token window')
     expect(server.spawned).toHaveLength(2)
     expect(server.spawned[1]).toEqual(expect.arrayContaining(['-m', '/models/bonsai.gguf', '--port', '11581', '--ctx-size', '32768']))
+  } finally {
+    await rm(stateDir, { recursive: true, force: true })
+  }
+})
+
+/** llama-server's log when Metal ran out of memory mid-request, as seen on a 24 GB Mac. */
+const METAL_OOM_LOG = [
+  'I slot print_timing: id  3 | task 47132 |       total time =    7982.33 ms /   164 tokens',
+  'I slot launch_slot_: id  3 | task 47252 | processing task, is_child = 0',
+  'E ggml_metal_synchronize: error: command buffer 0 failed with status 5',
+  'E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)',
+  'E ggml_metal_graph_compute: backend is in error state from a previous command buffer failure - recreate the backend to recover',
+  'E graph_compute: ggml_backend_sched_graph_compute_async failed with error -1',
+  'E process_ubatch: failed to compute graph, compute status: -1',
+  'E srv        decode: Compute error. off = 0, n_batch = 2048, ret = -3',
+  'E srv  update_slots: decode() failed: Compute error.',
+].join('\n')
+
+test('a failed GPU backend is read from the log only when no reply came after it', () => {
+  expect(backendFailure(METAL_OOM_LOG)).toBe('out-of-memory')
+  expect(backendFailure(METAL_OOM_LOG.replace(/.*Insufficient Memory.*\n/, ''))).toBe('failed')
+  expect(backendFailure(`${METAL_OOM_LOG}\nI slot print_timing: id  0 | task 9 |       total time =   10.00 ms /   4 tokens`)).toBeUndefined()
+  expect(backendFailure('I slot print_timing: id  0 | task 9 | total time = 10.00 ms')).toBeUndefined()
+  expect(backendFailure('')).toBeUndefined()
+})
+
+test('llama-server recovery restarts a live server whose GPU backend failed, and only then', async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'xerxes-llama-recover-'))
+  try {
+    const server = fakeLlamaServer()
+    const engine = createLocalServer(server.ports, { binaryPath: '/bin/llama-server', stateDir, pollMs: 1, graceMs: 1 })
+    await engine.start({ modelPath: '/models/bonsai.gguf', port: 11581, ctxSize: 32_768 })
+    const log = join(stateDir, 'llama-server.log')
+
+    // Answering again after an error: alive and fine, so left alone.
+    await writeFile(log, `${METAL_OOM_LOG}\nI slot print_timing: id  0 | task 9 | total time = 10.00 ms`)
+    expect(await engine.recover({ port: 11581, model: 'bonsai' })).toEqual({ recovered: false, reason: 'still-running' })
+    expect(server.spawned).toHaveLength(1)
+
+    await writeFile(log, METAL_OOM_LOG)
+    const result = await engine.recover({ port: 11581, model: 'bonsai' })
+    expect(result.recovered).toBe(true)
+    expect(result.recovered && result.message).toContain('ran out of GPU memory')
+    expect(result.recovered && result.message).toContain('32768-token window')
+    expect(server.spawned).toHaveLength(2)
+    expect(server.spawned[1]).toEqual(expect.arrayContaining(['-m', '/models/bonsai.gguf', '--port', '11581', '--ctx-size', '32768', '--parallel', '1']))
   } finally {
     await rm(stateDir, { recursive: true, force: true })
   }

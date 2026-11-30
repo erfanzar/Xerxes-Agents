@@ -7,15 +7,21 @@ import { createHash } from 'node:crypto'
 import { getProviderConfig, resolveProvider } from '../llms/providerRegistry.js'
 import { wireCapability } from '../llms/modelsDev.js'
 import { codexBaseUrl } from '../auth/codexAuth.js'
+import type { RecoverEngine } from '../local/engineRecovery.js'
 import type { NativeSubagentHostOptions } from './subagentHost.js'
 import { unavailableAgentProfile } from '../runtime/modelInventory.js'
 
 type AgentProfiles = Pick<ProfileStore, 'get'> & Partial<Pick<ProfileStore, 'list'>>
 
-/** Select a child transport without changing the active parent profile. */
+/**
+ * Select a child transport without changing the active parent profile. With
+ * `recoverEngineFor`, a child whose profile points at a local engine Xerxes
+ * started gets that engine back after a crash, as the main turn does.
+ */
 export function agentProviderResolver(
   profiles: AgentProfiles,
   createClient: typeof createLlmClient = createLlmClient,
+  recoverEngineFor?: (route: { readonly baseUrl: string | undefined; readonly model: string }) => RecoverEngine | undefined,
 ): NonNullable<NativeSubagentHostOptions['resolveProviderProfile']> {
   return (name, model, expectedRoute) => {
     const profile = profiles.get(name)
@@ -24,10 +30,12 @@ export function agentProviderResolver(
     if (expectedRoute !== undefined && route !== expectedRoute) {
       throw new Error('Agent provider route changed; restore the original provider configuration or dispatch new work')
     }
+    const recoverEngine = recoverEngineFor?.({ baseUrl: profile.base_url || undefined, model })
     return {
       llm: createClient(model, { api_key: profile.api_key, base_url: profile.base_url, provider: profile.provider }, profileSessionOptions(profile)),
       contextLimit: candidate => resolvedProfileContextLimit(profile, candidate),
       maxOutputTokens: candidate => resolvedProfileMaxOutputTokens(profile, candidate),
+      ...(recoverEngine === undefined ? {} : { recoverEngine }),
     }
   }
 }

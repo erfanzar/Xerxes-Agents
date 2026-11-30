@@ -26,6 +26,7 @@ import type { ContextMessage } from '../context/compressor.js'
 import { ValidationError } from '../core/errors.js'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
 import type { LlmClient } from '../llms/client.js'
+import type { RecoverEngine } from '../local/engineRecovery.js'
 import { withCapturedModelCallScopes, type ModelCallScope } from '../llms/callBudget.js'
 import { effectiveContextLimit } from '../llms/providerRegistry.js'
 import type {
@@ -146,8 +147,13 @@ export interface NativeSubagentHostOptions {
   readonly skillRegistry?: SkillRegistry
   readonly validateProviderSelection?: (profile: string, model: string, effort?: string, signal?: AbortSignal) => Promise<void>
   readonly validateInheritedSelection?: (model: string, effort?: string, signal?: AbortSignal) => Promise<void>
-  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'>
+  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'recoverEngine'>
   readonly llm: LlmClient
+  /**
+   * Reload the local engine behind `llm` when it fails mid-task (see
+   * `local/engineRecovery.ts`); set only for a child's own profile route.
+   */
+  readonly recoverEngine?: RecoverEngine
   /** Explicit runtime/profile request cap. */
   readonly maxTokens?: number
   /** Per-child model fallback used when maxTokens is not configured. */
@@ -1434,7 +1440,7 @@ async function runNativeSubagent(
   }
   request.cancelSignal.throwIfAborted()
   if (sourceClient) {
-    const { maxTokens: _max, maxOutputTokens: _output, contextLimit: _context, temperature: _temperature, topK: _topK, topP: _topP, ...shared } = options
+    const { maxTokens: _max, maxOutputTokens: _output, contextLimit: _context, temperature: _temperature, topK: _topK, topP: _topP, recoverEngine: _recover, ...shared } = options
     options = { ...shared, ...sourceClient }
   }
   if (!sourceClient && !providerProfile) {
@@ -1456,7 +1462,7 @@ async function runNativeSubagent(
     }
     if (!options.resolveProviderProfile) throw new Error('This host cannot route per-agent provider profiles')
     const selected = options.resolveProviderProfile(providerProfile, model, expectedRoute)
-    const { maxTokens: _max, maxOutputTokens: _output, contextLimit: _context, temperature: _temperature, topK: _topK, topP: _topP, ...shared } = options
+    const { maxTokens: _max, maxOutputTokens: _output, contextLimit: _context, temperature: _temperature, topK: _topK, topP: _topP, recoverEngine: _recover, ...shared } = options
     options = { ...shared, ...selected }
   }
   // The profile this child's rounds are charged to: its own, or the task's it inherits.
@@ -1596,6 +1602,9 @@ async function runNativeSubagent(
           ),
         } : {}),
         llm: options.llm,
+        // A child on Xerxes's own local engine gets it back after a crash or a
+        // failed GPU backend, as the main turn does, instead of failing its task.
+        ...(options.recoverEngine === undefined ? {} : { recoverEngine: options.recoverEngine }),
         ...(permissionBroker === undefined ? {} : { permissionBroker }),
         ...(boundary ? { dataBoundary: subagentBoundaryPort(boundary, childTrust, request.task.id) } : {}),
         ...(runSafety ? { runSafety } : {}),

@@ -2571,7 +2571,7 @@ function daemonRuntime(
       ...(host.validateProviderSelection ? { validateProviderSelection: host.validateProviderSelection } : {}),
       // Children get the lean prompt by the same rule as the main turn.
       promptProfileFor: (model: string) => parsePromptProfileConfig({ ...config.runtime, ...settings }, process.env, undefined, childPromptRoute(profileStore, model)),
-      resolveProviderProfile: agentProviderResolver(profileStore),
+      resolveProviderProfile: agentProviderResolver(profileStore, createLlmClient, systemEngineRecoveryFor(config.runtime, process.env)),
       resolveProviderRoute: agentProviderRouteResolver(profileStore),
       ...(nativeConnection ? { inheritedProviderRoute: providerRouteIdentity(connection.model, connection) } : {}),
       ...(host.runHistory ? { runHistory: host.runHistory } : {}),
@@ -3303,7 +3303,7 @@ async function acpServer(
     // Children get the lean prompt by the same rule as the main turn.
     promptProfileFor: (model: string) => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, model)),
     worktreeForWorkspace: nativeSubagentWorktrees,
-    resolveProviderProfile: agentProviderResolver(profileStore),
+    resolveProviderProfile: agentProviderResolver(profileStore, createLlmClient, systemEngineRecoveryFor(config.runtime, process.env)),
     resolveProviderRoute: agentProviderRouteResolver(profileStore),
     inheritedProviderRoute: providerRouteIdentity(connection.model, connection),
     validateProviderSelection: profileSelectionValidator(profileStore),
@@ -3678,7 +3678,7 @@ async function runOneShot(
     // Children get the lean prompt by the same rule as the main turn.
     promptProfileFor: (model: string) => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, model)),
     worktreeForWorkspace: nativeSubagentWorktrees,
-    resolveProviderProfile: agentProviderResolver(profileStore),
+    resolveProviderProfile: agentProviderResolver(profileStore, createLlmClient, systemEngineRecoveryFor(config.runtime, process.env)),
     resolveProviderRoute: agentProviderRouteResolver(profileStore),
     inheritedProviderRoute: providerRouteIdentity(connection.model, connection),
     validateProviderSelection: profileSelectionValidator(profileStore),
