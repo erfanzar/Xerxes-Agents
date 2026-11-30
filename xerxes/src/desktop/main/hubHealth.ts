@@ -32,7 +32,7 @@ const MAX_BODY_BYTES = 64 * 1024
 
 export interface HubHealthPort {
   /** The saved Hub, or undefined when none is set up. */
-  readHub(): { readonly target: string; readonly origin: string } | undefined
+  readHub(): { readonly target: string | null; readonly origin: string } | undefined
   /** GET `url`; rejects when the Hub does not answer. */
   get(url: string, timeoutMs: number): Promise<{ readonly status: number; readonly body: string }>
   readDismissed(): HubHealthDismissed

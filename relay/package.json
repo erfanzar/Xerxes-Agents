@@ -1,0 +1,16 @@
+{
+  "name": "@xerxes/rc-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-knowledge end-to-end encrypted Cloudflare Worker + Durable Object relay for Xerxes Remote Control.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build:mobile": "bun run --cwd ../xerxes build:mobile",
+    "dev": "wrangler dev",
+    "deploy": "bun run build:mobile && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

@@ -2,18 +2,18 @@
 // Licensed under the Apache License, Version 2.0.
 
 /**
- * Small markdown renderer for chat replies on the phone.
+ * Full-featured safe markdown renderer for chat replies on the phone.
  *
- * It builds React elements only (no HTML parsing, no dangerouslySetInnerHTML),
- * so model-written text can never inject markup. Links open only for http(s)
- * and mailto targets; anything else renders as plain text.
+ * Builds React elements only (no HTML parsing, no dangerouslySetInnerHTML),
+ * so model-written text can never inject markup. Supports nested inline
+ * formatting (code/links inside bold/italic/strikethrough), safe http(s)/mailto
+ * links, clean non-clickable file:// labels, bare autolinks, headings, tables,
+ * GFM alerts, checklists, nested lists, blockquotes, carousels, and fenced code.
  */
 
 import type { ReactElement } from 'react'
 import { Fragment, memo } from 'react'
 
-// Emphasis needs a boundary on both sides, so globs and paths (`src/**/*.ts`, `a*b*c`) and snake_case stay literal.
-const INLINE_RE = /(`[^`\n]+`)|((?<![\w*/\\])\*\*(?=[^\s*])[^*\n]*[^\s*]\*\*(?![\w*])|(?<![\w])__(?=[^\s_])[^_\n]*[^\s_]__(?![\w]))|((?<![\w*/\\])\*(?=[^\s*])(?:[^*\n]*[^\s*])?\*(?![\w*])|(?<![\w])_(?=[^\s_])(?:[^_\n]*[^\s_])?_(?![\w]))|(~~(?=[^\s~])(?:[^~\n]*[^\s~])?~~)|(\[[^\]\n]+\]\([^)\s]*\))/g
 const GFM_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
 const GFM_ALERT_LABELS: Readonly<Record<'note' | 'tip' | 'important' | 'warning' | 'caution', string>> = {
   note: 'Note',
@@ -47,34 +47,291 @@ const QUOTE = /^\s*>\s?(.*)$/
 const TABLE_DIVIDER = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
 const CHECK = /^\[([ xX])\]\s*(.*)$/
 
+const MAX_INLINE_DEPTH = 8
+const ESCAPABLE = new Set(['\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '~', '|'])
+const AUTOLINK_RE = /^https?:\/\/[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*/i
+const WORD_CHAR = /\w/
+
 function safeHref(href: string): string | undefined {
   return /^(https?:\/\/|mailto:)/i.test(href) ? href : undefined
 }
 
-/** Split one run of text into code / bold / italic / link / plain spans. */
-export function inlinePieces(text: string): ReactElement[] {
-  const pieces: ReactElement[] = []
-  let last = 0
-  let key = 0
-  for (const match of text.matchAll(INLINE_RE)) {
-    const start = match.index ?? 0
-    if (start > last) pieces.push(<Fragment key={key++}>{text.slice(last, start)}</Fragment>)
-    const [raw, code, bold, italic, strike, link] = match
-    if (code) pieces.push(<code key={key++}>{code.slice(1, -1)}</code>)
-    else if (bold) pieces.push(<strong key={key++}>{bold.slice(2, -2)}</strong>)
-    else if (italic) pieces.push(<em key={key++}>{italic.slice(1, -1)}</em>)
-    else if (strike) pieces.push(<del key={key++}>{strike.slice(2, -2)}</del>)
-    else if (link) {
-      const parsed = /^\[([^\]]+)\]\(([^)\s]*)\)$/.exec(link)
-      const label = parsed?.[1] ?? raw
-      const href = safeHref(parsed?.[2] ?? '')
-      pieces.push(href === undefined
-        ? <Fragment key={key++}>{label}</Fragment>
-        : <a key={key++} href={href} target="_blank" rel="noopener noreferrer">{label}</a>)
+function isFileHref(href: string): boolean {
+  return /^file:\/\//i.test(href)
+}
+
+/** Find matching closing backtick run of exact length `ticks`, starting from `start`. */
+function findCodeClose(text: string, start: number, ticks: number): number {
+  let i = start
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let run = 0
+      while (i + run < text.length && text[i + run] === '`') run += 1
+      if (run === ticks) return i
+      i += run
+      continue
     }
-    last = start + raw.length
+    i += 1
   }
-  if (last < text.length) pieces.push(<Fragment key={key++}>{text.slice(last)}</Fragment>)
+  return -1
+}
+
+/** Parse `[label](target)` starting at `[` index `start`, supporting nested `[...]` and code spans. */
+function parseLinkAt(text: string, start: number): { readonly label: string; readonly href: string; readonly end: number } | undefined {
+  let i = start + 1
+  let bracketDepth = 1
+  while (i < text.length && bracketDepth > 0) {
+    const ch = text[i]!
+    if (ch === '\\' && i + 1 < text.length) { i += 2; continue }
+    if (ch === '`') {
+      let ticks = 0
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1
+      const close = findCodeClose(text, i + ticks, ticks)
+      if (close >= 0) { i = close + ticks; continue }
+      i += ticks
+      continue
+    }
+    if (ch === '[') bracketDepth += 1
+    else if (ch === ']') bracketDepth -= 1
+    i += 1
+  }
+  if (bracketDepth !== 0) return undefined
+  const labelEnd = i - 1
+  if (text[i] !== '(') return undefined
+  const hrefStart = i + 1
+  let j = hrefStart
+  let parenDepth = 1
+  while (j < text.length && parenDepth > 0) {
+    const ch = text[j]!
+    if (ch === '\\' && j + 1 < text.length) { j += 2; continue }
+    if (ch === '\n' || /\s/.test(ch)) {
+      // Allow optional title after whitespace (`[x](url "title")`) or bail if unclosed
+      break
+    }
+    if (ch === '(') parenDepth += 1
+    else if (ch === ')') parenDepth -= 1
+    if (parenDepth > 0) j += 1
+  }
+  const href = text.slice(hrefStart, j)
+  if (parenDepth === 0) {
+    return { label: text.slice(start + 1, labelEnd), href, end: j + 1 }
+  }
+  // Skip optional link title inside quotes until closing `)` on same line
+  let k = j
+  while (k < text.length && text[k] !== '\n') {
+    if (text[k] === ')') {
+      return { label: text.slice(start + 1, labelEnd), href, end: k + 1 }
+    }
+    k += 1
+  }
+  return undefined
+}
+
+/**
+ * Find the closing delimiter (`**`, `__`, `*`, `_`, `~~`, `***`, `___`) skipping
+ * inline code spans and backslash escapes so `**`~/.cache/uv`**` and nested links match cleanly.
+ */
+function findDelimClose(text: string, start: number, delim: string, singleWordSafe: boolean): number {
+  const len = delim.length
+  const marker = delim[0]!
+  let i = start
+  while (i + len <= text.length) {
+    const ch = text[i]!
+    if (ch === '\\' && i + 1 < text.length) { i += 2; continue }
+    if (ch === '`') {
+      let ticks = 0
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1
+      const close = findCodeClose(text, i + ticks, ticks)
+      if (close >= 0) { i = close + ticks; continue }
+      i += ticks
+      continue
+    }
+    if (text.startsWith(delim, i)) {
+      const prev = i > start ? text[i - 1]! : ''
+      const after = text[i + len] ?? ''
+      const notSpaceBefore = prev !== '' && !/\s/.test(prev)
+      const notExtraSame = after !== marker
+      const wordOk = !singleWordSafe || !(after !== '' && WORD_CHAR.test(after))
+      // For single `*`, don't treat `**` as closing `*` unless part of `***`
+      if (notSpaceBefore && notExtraSame && wordOk) {
+        if (len === 1 && prev === marker) {
+          i += 1
+          continue
+        }
+        return i
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+/** Trim trailing sentence punctuation from a bare autolink URL. */
+function trimAutolink(raw: string): string {
+  let url = raw
+  while (url.length > 0 && /[.,;:!?]$/.test(url)) url = url.slice(0, -1)
+  return url
+}
+
+/** Split one run of text into recursive code / bold / italic / strike / link / plain spans. */
+export function inlinePieces(text: string, depth = 0): ReactElement[] {
+  if (depth >= MAX_INLINE_DEPTH || text === '') {
+    return text === '' ? [] : [<Fragment key={0}>{text}</Fragment>]
+  }
+  const pieces: ReactElement[] = []
+  let plain = ''
+  let key = 0
+  const flush = (): void => {
+    if (plain !== '') {
+      pieces.push(<Fragment key={key++}>{plain}</Fragment>)
+      plain = ''
+    }
+  }
+
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]!
+
+    // 1. Backslash escape
+    if (ch === '\\' && i + 1 < text.length && ESCAPABLE.has(text[i + 1]!)) {
+      plain += text[i + 1]!
+      i += 2
+      continue
+    }
+
+    // 2. Inline code span (`...` or ``...``) — literal, highest precedence
+    if (ch === '`') {
+      let ticks = 0
+      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1
+      const close = findCodeClose(text, i + ticks, ticks)
+      if (close >= 0) {
+        flush()
+        let content = text.slice(i + ticks, close)
+        if (content.length >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim() !== '') {
+          content = content.slice(1, -1)
+        }
+        pieces.push(<code key={key++}>{content}</code>)
+        i = close + ticks
+        continue
+      }
+      plain += text.slice(i, i + ticks)
+      i += ticks
+      continue
+    }
+
+    // 3. Markdown link `[label](href)` (recursively parses label; hides raw file:// URLs)
+    if (ch === '[') {
+      const parsed = parseLinkAt(text, i)
+      if (parsed && parsed.label.length > 0) {
+        flush()
+        const children = inlinePieces(parsed.label, depth + 1)
+        const href = safeHref(parsed.href)
+        if (href !== undefined) {
+          pieces.push(<a key={key++} href={href} target="_blank" rel="noopener noreferrer">{children}</a>)
+        } else if (isFileHref(parsed.href)) {
+          pieces.push(<span key={key++} className="md-file-ref">{children}</span>)
+        } else {
+          pieces.push(<Fragment key={key++}>{children}</Fragment>)
+        }
+        i = parsed.end
+        continue
+      }
+    }
+
+    // 4. Angle-bracket autolink `<https://...>`
+    if (ch === '<') {
+      const close = text.indexOf('>', i + 1)
+      if (close > i + 1) {
+        const inner = text.slice(i + 1, close)
+        const href = !/\s/.test(inner) ? safeHref(inner) : undefined
+        if (href !== undefined) {
+          flush()
+          pieces.push(<a key={key++} href={href} target="_blank" rel="noopener noreferrer">{inner}</a>)
+          i = close + 1
+          continue
+        }
+      }
+    }
+
+    // 5. Bare http(s):// autolink
+    if ((ch === 'h' || ch === 'H') && (i === 0 || !WORD_CHAR.test(text[i - 1]!)) && /^https?:\/\//i.test(text.slice(i, i + 8))) {
+      const match = AUTOLINK_RE.exec(text.slice(i))
+      if (match) {
+        const url = trimAutolink(match[0]!)
+        const href = safeHref(url)
+        if (href !== undefined) {
+          flush()
+          pieces.push(<a key={key++} href={href} target="_blank" rel="noopener noreferrer">{url}</a>)
+          i += url.length
+          continue
+        }
+      }
+    }
+
+    // 6. Strikethrough `~~...~~`
+    if (ch === '~' && text[i + 1] === '~' && text[i + 2] !== undefined && !/\s/.test(text[i + 2]!)) {
+      const close = findDelimClose(text, i + 2, '~~', false)
+      if (close > i + 2) {
+        flush()
+        pieces.push(<del key={key++}>{inlinePieces(text.slice(i + 2, close), depth + 1)}</del>)
+        i = close + 2
+        continue
+      }
+    }
+
+    // 7. Bold-italic `***...***` / `___...___`
+    if ((ch === '*' || ch === '_') && text.startsWith(ch.repeat(3), i)) {
+      const prev = i > 0 ? text[i - 1]! : ''
+      const next = text[i + 3] ?? ''
+      const boundaryOk = prev === '' || !(prev === ch || WORD_CHAR.test(prev) || (ch === '*' && (prev === '/' || prev === '\\')))
+      if (boundaryOk && next !== '' && !/\s/.test(next) && next !== ch) {
+        const close = findDelimClose(text, i + 3, ch.repeat(3), true)
+        if (close > i + 3) {
+          flush()
+          pieces.push(<strong key={key++}><em>{inlinePieces(text.slice(i + 3, close), depth + 1)}</em></strong>)
+          i = close + 3
+          continue
+        }
+      }
+    }
+
+    // 8. Bold `**...**` / `__...__` (recurses into nested code, links, italics)
+    if ((ch === '*' || ch === '_') && text[i + 1] === ch && text[i + 2] !== ch) {
+      const prev = i > 0 ? text[i - 1]! : ''
+      const next = text[i + 2] ?? ''
+      const boundaryOk = prev === '' || !(prev === ch || WORD_CHAR.test(prev) || (ch === '*' && (prev === '/' || prev === '\\')))
+      if (boundaryOk && next !== '' && !/\s/.test(next)) {
+        const close = findDelimClose(text, i + 2, ch + ch, true)
+        if (close > i + 2) {
+          flush()
+          pieces.push(<strong key={key++}>{inlinePieces(text.slice(i + 2, close), depth + 1)}</strong>)
+          i = close + 2
+          continue
+        }
+      }
+    }
+
+    // 9. Italic `*...*` / `_..._` (strict word boundaries so globs and snake_case stay literal)
+    if ((ch === '*' || ch === '_') && text[i + 1] !== ch) {
+      const prev = i > 0 ? text[i - 1]! : ''
+      const next = text[i + 1] ?? ''
+      const boundaryOk = prev === '' || !(prev === ch || WORD_CHAR.test(prev) || (ch === '*' && (prev === '/' || prev === '\\')))
+      if (boundaryOk && next !== '' && !/\s/.test(next)) {
+        const close = findDelimClose(text, i + 1, ch, true)
+        if (close > i + 1) {
+          flush()
+          pieces.push(<em key={key++}>{inlinePieces(text.slice(i + 1, close), depth + 1)}</em>)
+          i = close + 1
+          continue
+        }
+      }
+    }
+
+    plain += ch
+    i += 1
+  }
+
+  flush()
   return pieces
 }
 
@@ -124,7 +381,27 @@ function ListView({ nodes }: { nodes: readonly ListNode[] }): ReactElement {
 }
 
 function splitRow(line: string): string[] {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  const cells: string[] = []
+  let current = ''
+  let inCode = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      current += '|'
+      i += 1
+      continue
+    }
+    if (ch === '`') inCode = !inCode
+    if (ch === '|' && !inCode) {
+      cells.push(current.trim())
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  cells.push(current.trim())
+  return cells
 }
 
 function parseTableAlign(divider: string): ReadonlyArray<'left' | 'center' | 'right' | undefined> {
@@ -147,6 +424,36 @@ function startsBlock(line: string, next: string | undefined): boolean {
   return fenceOpen(line) !== undefined || HEADING.test(line) || HR.test(line) || LIST.test(line) || QUOTE.test(line) || isTableStart(line, next)
 }
 
+const CAROUSEL_SLIDE = /^\s*<!--\s*slide\s*-->\s*$/i
+
+function splitCarousel(lines: readonly string[]): string[] {
+  const slides: string[] = []
+  let current: string[] = []
+  let nestedMarker: string | undefined
+  const push = (): void => {
+    const text = current.join('\n').trim()
+    if (text !== '') slides.push(text)
+    current = []
+  }
+  for (const line of lines) {
+    if (nestedMarker !== undefined) {
+      current.push(line)
+      if (closesFence(line, nestedMarker)) nestedMarker = undefined
+      continue
+    }
+    const inner = fenceOpen(line)
+    if (inner !== undefined) {
+      nestedMarker = inner.marker
+      current.push(line)
+      continue
+    }
+    if (CAROUSEL_SLIDE.test(line)) { push(); continue }
+    current.push(line)
+  }
+  push()
+  return slides
+}
+
 const MAX_QUOTE_DEPTH = 6
 
 /** Fold markdown into display blocks: headings, lists, code, tables, quotes, paragraphs. */
@@ -165,6 +472,23 @@ export function markdownBlocks(markdown: string, depth = 0): ReactElement[] {
       let j = i + 1
       while (j < lines.length && !closesFence(lines[j]!, fence.marker)) body.push(lines[j++]!)
       const language = fence.language
+      if (language.toLowerCase() === 'carousel' && depth < MAX_QUOTE_DEPTH) {
+        const slides = splitCarousel(body)
+        if (slides.length > 0) {
+          out.push(
+            <div key={key++} className="md-carousel" role="region" aria-label={`Slides (${slides.length})`}>
+              {slides.map((slide, s) => (
+                <div key={s} className="md-carousel-slide">
+                  <p className="md-carousel-label">Slide {s + 1} of {slides.length}</p>
+                  {markdownBlocks(slide, depth + 1)}
+                </div>
+              ))}
+            </div>,
+          )
+          i = j + 1
+          continue
+        }
+      }
       out.push(
         <pre key={key++} className="md-code" data-lang={language === '' ? undefined : language}>
           <code>{body.join('\n')}</code>
@@ -253,21 +577,21 @@ export function markdownBlocks(markdown: string, depth = 0): ReactElement[] {
           j += 1
           continue
         }
-        // A blank line between items keeps one list.
-        if (current.trim() === '' && j + 1 < lines.length && LIST.test(lines[j + 1]!) && !HR.test(lines[j + 1]!)) { j += 1; continue }
         break
       }
-      out.push(<ListView key={key++} nodes={nest(items)} />)
+      out.push(<Fragment key={key++}><ListView nodes={nest(items)} /></Fragment>)
       i = j
       continue
     }
 
-    const paragraph: string[] = [line.trim()]
+    const paragraph: string[] = [line]
     let j = i + 1
-    while (j < lines.length && lines[j]!.trim() !== '' && !startsBlock(lines[j]!, lines[j + 1])) paragraph.push(lines[j++]!.trim())
+    while (j < lines.length && lines[j]!.trim() !== '' && !startsBlock(lines[j]!, lines[j + 1])) paragraph.push(lines[j++]!)
     out.push(
       <p key={key++}>
-        {paragraph.map((text, index) => <Fragment key={index}>{index > 0 ? <br /> : null}{inlinePieces(text)}</Fragment>)}
+        {paragraph.map((entry, index) => (
+          <Fragment key={index}>{index > 0 ? <br /> : null}{inlinePieces(entry)}</Fragment>
+        ))}
       </p>,
     )
     i = j
@@ -275,7 +599,6 @@ export function markdownBlocks(markdown: string, depth = 0): ReactElement[] {
   return out
 }
 
-/** A chat reply rendered as markdown inside a `.md` container. */
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }): ReactElement {
-  return <div className={className === undefined ? 'md' : `md ${className}`}>{markdownBlocks(text)}</div>
+  return <div className={className ? `md ${className}` : 'md'}>{markdownBlocks(text)}</div>
 })

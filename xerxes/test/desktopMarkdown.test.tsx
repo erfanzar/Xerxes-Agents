@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { markdownBlocks, Markdown } from '../src/desktop/renderer/markdown.js'
+import { markdownBlocks, Markdown, splitCarouselSlides } from '../src/desktop/renderer/markdown.js'
 
 const render = (text: string): string => renderToStaticMarkup(createElement(Markdown, { text }))
 /** Visible text of rendered markup: highlighted code wraps tokens in spans. */
@@ -215,4 +215,34 @@ test('GFM inline syntax, nested lists, table column alignments, and hard breaks 
   expect(html).toContain('<th style="text-align:center">Count</th>')
   expect(html).toContain('<th style="text-align:right">Share</th>')
   expect(html).toContain('<td style="text-align:right">98%</td>')
+})
+
+test('carousel fences split slides on <!-- slide --> and render images/markdown without raw HTML', () => {
+  const md = [
+    '````carousel',
+    '![01 — Sessions](/tmp/01-sessions.png)',
+    '<!-- slide -->',
+    '```ts',
+    '// <!-- slide --> inside code must stay in the same slide',
+    'const slide = 2',
+    '```',
+    '<!-- slide -->',
+    '<script>alert(1)</script> **Safe slide**',
+    '````',
+  ].join('\n')
+
+  const slides = splitCarouselSlides(md.split('\n').slice(1, -1).join('\n'))
+  expect(slides).toHaveLength(3)
+  expect(slides[1]).toContain('const slide = 2')
+
+  const html = render(md)
+  expect(html).toContain('class="md__carousel"')
+  expect(html).toContain('aria-roledescription="carousel"')
+  expect(html).toContain('01 — Sessions')
+  expect(html).toContain('1 / 3')
+  expect(html).toContain('aria-label="Previous slide"')
+  expect(html).toContain('aria-label="Next slide"')
+  expect(html).toContain('Loading image: 01 — Sessions')
+  expect(html).not.toContain('data-lang="carousel"')
+  expect(html).not.toContain('<script>')
 })

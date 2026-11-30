@@ -61,7 +61,7 @@ export function UsageTab(): ReactElement {
   const repeated = new Set(models.map(model => model.model).filter((name, index, all) => all.indexOf(name) !== index))
 
   return (
-    <section aria-labelledby="usage-title">
+    <section className="usage-page" aria-labelledby="usage-title">
       <div className="page-head">
         <h1 id="usage-title" className="page-title">Usage</h1>
         <div className="page-actions">
@@ -106,14 +106,14 @@ export function UsageTab(): ReactElement {
         <>
           <h2 className="section-title">Plans and keys</h2>
           <p className="block-meta">A plan shared by several workspaces is listed once.</p>
-          <ul className="cards">{report.profiles.map(profile => <ProfileCard key={profile.profile} profile={profile} now={stamp} />)}</ul>
+          <ul className="cards usage-cards">{report.profiles.map(profile => <ProfileCard key={profile.profile} profile={profile} now={stamp} />)}</ul>
         </>
       ) : null}
 
       {report !== undefined && (report.models?.length ?? 0) > 0 ? (
         <>
           <h2 className="section-title">By model</h2>
-          <ul className="cards">
+          <ul className="cards usage-cards">
             {models.map(model => (
               <li key={`${model.profile ?? ''}/${model.model}`} className="card card-plain">
                 <div className="usage-model-head">

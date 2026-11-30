@@ -90,7 +90,11 @@ export function TalkButton({ voice, onTranscript }: { voice: VoiceControl | unde
         onPointerCancel={cancel}
         onKeyDown={onKeyDown}
       >
-        {label}
+        <svg className="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="5.8" y="2" width="4.4" height="7.4" rx="2.2" />
+          <path d="M3.6 7.5a4.4 4.4 0 0 0 8.8 0M8 11.9V14M5.8 14h4.4" />
+        </svg>
+        <span className="talk-label">{label}</span>
       </button>
       {error === undefined ? null : <span role="alert" className="field-error">{error}</span>}
       {error === undefined && notice !== undefined ? <span role="status" className="field-status">{notice}</span> : null}

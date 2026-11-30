@@ -18,6 +18,12 @@ import { isAbsolute, join } from 'node:path'
 import * as vscode from 'vscode'
 
 import { DaemonRpc } from '../desktop/main/daemon.js'
+import {
+  APPEARANCE_PUSH_CHANNEL,
+  normalizeVscodeAppearance,
+  type VscodeAppearance,
+  type VscodeAppearancePatch,
+} from '../desktop/vscodeAppearanceShared.js'
 import { pickTargetHost, type TargetHostCandidate } from './hostTarget.js'
 import type { PushFrame, ResultFrame } from './messages.js'
 import { otherCopies } from './otherCopies.js'
@@ -35,8 +41,8 @@ interface MountedHost extends TargetHostCandidate {
 }
 const hosts = new Set<MountedHost>()
 const pendingTimers = new Set<ReturnType<typeof setTimeout>>()
-/** Overflow-menu surfaces; keep in step with SHEETS in scripts/buildVscode.ts. */
-const SHEETS = ['activity', 'usage'] as const
+/** Workspace surfaces exposed as commands; keep in step with SHEETS / EXTRA_SHEETS in scripts/buildVscode.ts. */
+const SHEETS = ['artifacts', 'activity', 'usage', 'subagents', 'swarm', 'extensions', 'agents', 'schedules', 'outputs', 'snapshots', 'background'] as const
 
 export function activate(extension: vscode.ExtensionContext): void {
   context = extension
@@ -71,19 +77,50 @@ export function activate(extension: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('xerxes.toggleStyle', () => setStyle(nextStyle(currentStyle()))),
     // Settings UI, settings.json, the palette or another window: every open view follows.
     vscode.workspace.onDidChangeConfiguration(event => {
-      if (!event.affectsConfiguration('xerxes.style')) return
-      const style = currentStyle()
-      for (const entry of hosts) void entry.webview.postMessage({ kind: 'push', channel: 'desktop:style', value: style } satisfies PushFrame)
+      if (event.affectsConfiguration('xerxes.style')) {
+        const style = currentStyle()
+        for (const entry of hosts) void entry.webview.postMessage({ kind: 'push', channel: 'desktop:style', value: style } satisfies PushFrame)
+      }
+      if (APPEARANCE_CONFIG_KEYS.some(key => event.affectsConfiguration(key))) {
+        const appearance = currentAppearance()
+        for (const entry of hosts) void entry.webview.postMessage({ kind: 'push', channel: APPEARANCE_PUSH_CHANNEL, value: appearance } satisfies PushFrame)
+      }
     }),
   )
 }
 
 type VscodeStyle = 'vibes' | 'neo'
 
+const APPEARANCE_CONFIG_KEYS = [
+  'xerxes.style',
+  'xerxes.theme',
+  'xerxes.fontSize',
+  'xerxes.sidebarLayout',
+  'xerxes.uiScale',
+  'xerxes.sessionDensity',
+  'xerxes.terminalFont',
+  'xerxes.colorTheme',
+] as const
+
 /** Xerxes: Style. Vibes unless the person chose Neo; a saved Classic or Shading (retired) opens as Vibes. */
 function currentStyle(): VscodeStyle {
   const value = vscode.workspace.getConfiguration('xerxes').get<string>('style')
   return value === 'neo' ? 'neo' : 'vibes'
+}
+
+/** Read all Xerxes Appearance preferences from VS Code settings. */
+function currentAppearance(): VscodeAppearance {
+  const config = vscode.workspace.getConfiguration('xerxes')
+  return normalizeVscodeAppearance({
+    style: config.get<string>('style'),
+    theme: config.get<string>('theme'),
+    font: config.get<string>('fontSize'),
+    sidebarLayout: config.get<string>('sidebarLayout'),
+    uiScale: config.get<number>('uiScale'),
+    sessionDensity: config.get<string>('sessionDensity'),
+    terminalFont: config.get<string>('terminalFont'),
+    palette: config.get<string>('colorTheme'),
+  })
 }
 
 function nextStyle(style: VscodeStyle): VscodeStyle {
@@ -94,6 +131,29 @@ function nextStyle(style: VscodeStyle): VscodeStyle {
 async function setStyle(style: VscodeStyle): Promise<boolean> {
   await vscode.workspace.getConfiguration('xerxes').update('style', style, vscode.ConfigurationTarget.Global)
   return true
+}
+
+/** Save one or more Appearance preferences in VS Code user settings; every open view follows. */
+async function setAppearance(patch: VscodeAppearancePatch): Promise<boolean> {
+  const config = vscode.workspace.getConfiguration('xerxes')
+  const target = vscode.ConfigurationTarget.Global
+  if (patch.style !== undefined) await config.update('style', patch.style, target)
+  if (patch.theme !== undefined) await config.update('theme', patch.theme, target)
+  if (patch.font !== undefined) await config.update('fontSize', patch.font, target)
+  if (patch.sidebarLayout !== undefined) await config.update('sidebarLayout', patch.sidebarLayout, target)
+  if (patch.uiScale !== undefined) await config.update('uiScale', patch.uiScale, target)
+  if (patch.sessionDensity !== undefined) await config.update('sessionDensity', patch.sessionDensity, target)
+  if (patch.terminalFont !== undefined) await config.update('terminalFont', patch.terminalFont, target)
+  if (patch.palette !== undefined) await config.update('colorTheme', patch.palette, target)
+  return true
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
 }
 
 export function deactivate(): void {
@@ -219,6 +279,7 @@ function mount(
     async openWithSystem(path) { return await vscode.env.openExternal(vscode.Uri.file(path)) ? '' : 'the system did not open it' },
     async revealInOS(path) { await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(path)) },
     setStyle,
+    setAppearance,
   }
   const post = (frame: ResultFrame | PushFrame): void => { void webview.postMessage(frame) }
   const host = new PanelHost(ports, post, projectDir => new DaemonRpc({ projectDir }), options)
@@ -253,9 +314,15 @@ function html(webview: vscode.Webview, surface: 'view' | 'panel'): string {
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
   const source = webview.cspSource
   // Stamped before first paint so the view never flashes an unstyled page.
-  const style = currentStyle()
+  const appearance = currentAppearance()
+  const explicitThemeAttrs = appearance.theme === 'system'
+    ? ''
+    : ` data-user-theme="${appearance.theme}" data-theme="${appearance.theme}"`
+  const terminalFontAttr = appearance.terminalFont
+    ? ` data-terminal-font-choice="${escapeHtmlAttr(appearance.terminalFont)}"`
+    : ''
   return `<!doctype html>
-<html lang="en" data-layout="claude" data-host="vscode" data-surface="${surface}" data-style-choice="${style}" data-style="${style}">
+<html lang="en" data-layout="claude" data-host="vscode" data-surface="${surface}" data-style-choice="${appearance.style}" data-style="${appearance.style}" data-theme-choice="${appearance.theme}"${explicitThemeAttrs} data-font="${appearance.font}" data-sidebar-layout="${appearance.sidebarLayout}" data-ui-scale="${appearance.uiScale}" data-session-density="${appearance.sessionDensity}"${terminalFontAttr} data-palette-choice="${appearance.palette}">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -274,13 +341,13 @@ function html(webview: vscode.Webview, surface: 'view' | 'panel'): string {
     <link rel="stylesheet" href="${asset('renderer/neo.css')}" />
     <!-- Loaded LAST so VS Code theme tokens, High Contrast, flat sheets, and 1-box composer win. -->
     <link rel="stylesheet" href="${asset('vscode.css')}" />
-    <!-- VS Code pads every webview body (0 20px); the view is edge to edge. -->
-    <style>html, body { margin: 0; padding: 0; overflow: hidden; }</style>
+    <!-- VS Code pads every webview body (0 20px); the view is edge to edge and zoom-safe. -->
+    <style>html, body, #root { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }</style>
   </head>
   <body>
     <div id="root"></div>
     <script src="${asset('webview.js')}"></script>
-    <script type="module" src="${asset('chat.js')}"></script>
+    <script defer src="${asset('chat.js')}"></script>
   </body>
 </html>`
 }

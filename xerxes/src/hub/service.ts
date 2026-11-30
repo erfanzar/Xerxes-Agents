@@ -18,6 +18,7 @@ import { HubLessonSync } from './lessonSync.js'
 import type { HubPaths } from './paths.js'
 import type { HubEventSink, UpstreamEvent } from './ports.js'
 import { HubProtocolError, type HubMethod } from './protocol.js'
+import { HubRelayConnector, type HubRelayConnectorOptions } from './relayConnector.js'
 import { HubRuntimePool, type PoolWorkspace, type HubRuntimePoolOptions, type PoolHealth } from './runtimePool.js'
 import { HubServer, type HubMethodHandler, type HubServerOptions } from './server.js'
 import type { HubSigner } from './signer.js'
@@ -70,6 +71,8 @@ export interface HubServiceOptions {
   readonly exposure?: HubExposureConfig
   /** Explicitly configured tunnel (Tailscale Serve, Cloudflare). Never started implicitly. */
   readonly tunnel?: HubTunnelRequest
+  /** Explicitly configured E2EE Cloudflare Worker relay. Never started implicitly. */
+  readonly relay?: Pick<HubRelayConnectorOptions, 'relayOrigin' | 'roomId' | 'hostSecret' | 'roomKey' | 'createSocket' | 'localFetch' | 'onReady' | 'onDisconnect'>
   /** Directory holding the built phone bundle. */
   readonly staticRoot?: string
   readonly registry?: WorkspaceRegistry
@@ -146,6 +149,8 @@ export interface HubService {
   readonly lessonSync: HubLessonSync | undefined
   /** Present only when the supervisor is configured and the Hub has an identity subsystem. */
   readonly supervisor: HubSupervisor | undefined
+  /** Present only when the Hub was started with an E2EE Cloudflare Worker relay. */
+  readonly relayConnector: HubRelayConnector | undefined
 }
 
 /** Locate the built phone bundle next to the source tree or next to a bundled CLI. */
@@ -217,6 +222,7 @@ export function createHubService(options: HubServiceOptions): HubService {
   let slack: HubSlackIntegration | undefined
   let lessonSync: HubLessonSync | undefined
   let tunnel: HubTunnelHandle | undefined
+  let relayConnector: HubRelayConnector | undefined
   let settled: Promise<void> = Promise.resolve()
   let stopping: Promise<void> | undefined
   interface KnownEntry { readonly id: string; readonly label: string; readonly projectDir: string; readonly machine: boolean }
@@ -298,6 +304,7 @@ export function createHubService(options: HubServiceOptions): HubService {
     clearInterval(registryTimer); registryTimer = undefined
     await attempt(() => registrySync)
     if (options.voiceModels === undefined) await attempt(() => voiceModels.close())
+    await attempt(() => relayConnector?.close())
     await attempt(() => server?.stop())
     await attempt(() => tunnel?.close())
     await attempt(() => lessonSync?.close())
@@ -320,6 +327,7 @@ export function createHubService(options: HubServiceOptions): HubService {
     get store() { return store },
     get lessonSync() { return lessonSync },
     get supervisor() { return supervisor },
+    get relayConnector() { return relayConnector },
 
     workspaceHealth() {
       const machines = new Map((pool?.machines() ?? []).map(machine => [machine.id, machine]))
@@ -575,6 +583,17 @@ export function createHubService(options: HubServiceOptions): HubService {
         supervisor?.attachSink({ send: (principalIds, type, payload) => { hubServer.sendEventToPrincipals(principalIds, type, payload) } })
         const listening = server.start()
         let publicOrigin: string | undefined
+        if (options.relay !== undefined) {
+          const hostAddr = listening.hostname.includes(':') ? `[${listening.hostname}]` : listening.hostname
+          const localHubOrigin = `${exposure.tls ? 'https' : 'http'}://${hostAddr}:${listening.port}`
+          relayConnector = new HubRelayConnector({
+            ...options.relay,
+            localHubOrigin,
+            onError: (error, context) => report(error, `relay ${context}`),
+          })
+          relayConnector.start()
+          publicOrigin = options.relay.relayOrigin
+        }
         if (options.tunnel !== undefined) {
           const target = `http://${listening.hostname.includes(':') ? `[${listening.hostname}]` : listening.hostname}:${listening.port}`
           tunnel = options.tunnel.kind === 'tailscale'

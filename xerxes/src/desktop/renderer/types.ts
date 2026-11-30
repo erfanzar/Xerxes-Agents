@@ -17,6 +17,7 @@ import type { MacPermissionAction, MacPermissionsState } from '../macPermissions
 import type { HubHealthAction, HubHealthState } from '../hubHealthShared.js'
 import type { ChatImageRequestWire, ChatImageResult } from '../chatMediaShared.js'
 import type { FileAction, FileActionResult } from '../fileActionShared.js'
+import type { VscodeAppearance, VscodeAppearancePatch } from '../vscodeAppearanceShared.js'
 
 /** A daemon event push after bridge sanitization. Payload is frozen. */
 export interface DaemonEvent {
@@ -76,6 +77,8 @@ export interface XerxesBridge {
   showSourceControl?(): Promise<boolean>
   setStyle?(style: 'vibes' | 'neo'): Promise<boolean>
   onStyle?(handler: (style: 'vibes' | 'neo') => void): () => void
+  setAppearance?(patch: VscodeAppearancePatch): Promise<boolean>
+  onAppearance?(handler: (appearance: VscodeAppearance) => void): () => void
   call<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>
   onEvent(handler: (event: DaemonEvent) => void): () => void
   /** Present the folder picker; open independently of the current workspace. */

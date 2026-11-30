@@ -1090,6 +1090,22 @@ export class BlockBuilder {
     return id
   }
 
+  /** Attach hydrated data-URL images onto an already-pushed user bubble (e.g. large photos sent from Phone). */
+  setUserImages(blockId: number, images: readonly string[]): boolean {
+    if (images.length === 0) return false
+    const index = this.blocks.findIndex(block => block.id === blockId && block.kind === 'user')
+    if (index < 0) return false
+    const existing = this.blocks[index]
+    if (!existing || existing.kind !== 'user') return false
+    this.blocks = [
+      ...this.blocks.slice(0, index),
+      { ...existing, images },
+      ...this.blocks.slice(index + 1),
+    ]
+    this.invalidateSnapshot()
+    return true
+  }
+
   /** Remove one specific block by its minted id (e.g. a promoted queued-steer bubble). */
   removeBlockById(blockId: number): boolean {
     const index = this.blocks.findIndex(block => block.id === blockId)

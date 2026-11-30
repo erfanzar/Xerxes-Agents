@@ -50,7 +50,12 @@ export function Sheet({ title, onClose, children, tall = false, fullScreen = fal
       <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={`sheet${tall ? ' sheet-tall' : ''}${fullScreen ? ' sheet-fullscreen' : ''}`} onKeyDown={onKeyDown}>
         <header className="sheet-head">
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="btn btn-quiet" aria-label="Close dialog" onClick={onClose}>Close</button>
+          <button type="button" className="btn btn-quiet sheet-close" aria-label="Close dialog" onClick={onClose}>
+            <svg className="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" />
+            </svg>
+            <span className="visually-hidden">Close</span>
+          </button>
         </header>
         <div className="sheet-body">{children}</div>
       </div>

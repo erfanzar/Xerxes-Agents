@@ -49,10 +49,21 @@ async function version(): Promise<string> {
   return manifest.version
 }
 
-/** The app's surfaces without a native VS Code home, opened from the view's overflow menu. Keep in step with SHEETS in src/vscode/extension.ts. */
-const SHEETS: ReadonlyArray<readonly [string, string]> = [['activity', 'Activity'], ['usage', 'Usage']]
-/** Title-bar codicons for those surfaces. */
-const SHEET_ICONS: Readonly<Record<string, string>> = { activity: '$(pulse)', usage: '$(graph)' }
+/** Primary workspace surfaces on the view's title bar. Keep in step with SHEETS in src/vscode/extension.ts. */
+const SHEETS: ReadonlyArray<readonly [string, string]> = [['artifacts', 'Artifacts'], ['activity', 'Activity'], ['usage', 'Usage']]
+/** Additional workspace surfaces reachable from the Command Palette and header panels menu. */
+const EXTRA_SHEETS: ReadonlyArray<readonly [string, string]> = [
+  ['subagents', 'Subagents'],
+  ['swarm', 'Immortals Board'],
+  ['extensions', 'Skills & Tools'],
+  ['agents', 'Agents'],
+  ['schedules', 'Scheduled Jobs'],
+  ['outputs', 'Outputs'],
+  ['snapshots', 'Snapshots'],
+  ['background', 'Background'],
+]
+/** Title-bar codicons for primary surfaces. */
+const SHEET_ICONS: Readonly<Record<string, string>> = { artifacts: '$(layers)', activity: '$(pulse)', usage: '$(graph)' }
 
 /** The extension manifest VS Code and the Marketplace read. */
 function manifest(extensionVersion: string): Record<string, unknown> {
@@ -92,6 +103,7 @@ function manifest(extensionVersion: string): Record<string, unknown> {
         { command: 'xerxes.exportTranscript', title: 'Export Transcript', category: 'Xerxes', icon: '$(export)' },
         { command: 'xerxes.toggleStyle', title: 'Switch Style (Vibes / Neo)', category: 'Xerxes', icon: '$(color-mode)' },
         ...SHEETS.map(([name, title]) => ({ command: `xerxes.panel.${name}`, title, category: 'Xerxes', icon: SHEET_ICONS[name] })),
+        ...EXTRA_SHEETS.map(([name, title]) => ({ command: `xerxes.panel.${name}`, title, category: 'Xerxes' })),
       ],
       configuration: {
         title: 'Xerxes',
@@ -101,13 +113,88 @@ function manifest(extensionVersion: string): Record<string, unknown> {
             // classic and shading stay listed so a saved value is still valid; both open as Vibes.
             enum: ['vibes', 'neo', 'classic', 'shading'],
             enumDescriptions: [
-              "Claude Code's layout: neutral greys, a sans font and a blue accent.",
-              'The same layout as a terminal console: one monospace font, square corners and a purple accent.',
+              'Pure obsidian and paper surfaces, frosted composer, and cobalt blue accents.',
+              'Terminal-console layout with monospace typography, crisp square corners, and cobalt accents.',
               'Retired. Opens as Vibes.',
               'Retired. Opens as Vibes.',
             ],
             default: 'vibes',
             description: 'How the Xerxes view looks. High-contrast themes always keep VS Code\'s colours.',
+          },
+          'xerxes.theme': {
+            type: 'string',
+            enum: ['system', 'dark', 'light'],
+            enumDescriptions: [
+              'Follow VS Code\'s active light or dark theme.',
+              'Always use dark mode (or a colour theme\'s dark variant).',
+              'Always use light mode (or a colour theme\'s light variant).',
+            ],
+            default: 'system',
+            description: 'Follow VS Code\'s appearance or lock light or dark mode.',
+          },
+          'xerxes.fontSize': {
+            type: 'string',
+            enum: ['11', '12', '13', '15', '17'],
+            enumDescriptions: ['XS (11px)', 'S (12px)', 'M (13px)', 'L (15px)', 'XL (17px)'],
+            default: '12',
+            description: 'Interface text size for chrome, messages, and code readability across Xerxes.',
+          },
+          'xerxes.sidebarLayout': {
+            type: 'string',
+            enum: ['folders', 'inbox'],
+            enumDescriptions: [
+              'Projects — groups tasks by project folder.',
+              'Inbox — flat chronological feed with Active and Settled shelves.',
+            ],
+            default: 'inbox',
+            description: 'How tasks are organized in the Xerxes task switcher.',
+          },
+          'xerxes.uiScale': {
+            type: 'number',
+            enum: [90, 100, 110, 125, 150, 175],
+            default: 100,
+            description: 'UI zoom scale (%) for the Xerxes panel.',
+          },
+          'xerxes.sessionDensity': {
+            type: 'string',
+            enum: ['compact', 'comfortable', 'detailed'],
+            default: 'comfortable',
+            description: 'How much detail each task row shows in the Xerxes task list.',
+          },
+          'xerxes.terminalFont': {
+            type: 'string',
+            default: '',
+            description: 'An installed font (e.g. MesloLGS NF) for command output and code blocks in Xerxes. Leave blank to inherit VS Code\'s editor font.',
+          },
+          'xerxes.colorTheme': {
+            type: 'string',
+            enum: [
+              'xerxes',
+              'obsidian',
+              'rose',
+              'grove',
+              'ocean',
+              'copper',
+              'iris',
+              'claude',
+              'nous',
+              'github',
+              'catppuccin',
+              'everforest',
+              'solarized',
+              'nous-alt',
+              'midnight',
+              'ember',
+              'mono',
+              'slate',
+              'cyberpunk',
+              'toxic-forest',
+              'electric-night',
+              'afterglow',
+              'mahogany',
+            ],
+            default: 'obsidian',
+            description: 'Colour theme for Xerxes surfaces. Obsidian is the default; Xerxes follows VS Code\'s own colours; high-contrast themes always keep VS Code\'s colours.',
           },
         },
       },
@@ -227,9 +314,11 @@ async function build(target: string): Promise<string> {
   })
   if (!webview.success) { for (const log of webview.logs) console.error(log); throw new Error('webview bridge build failed') }
   // The chat view: the renderer's conversation pieces in a VS Code layout.
+  // Built as a classic IIFE (like webview.js) so VS Code / fork webviews load
+  // it without CORS-preflight module-script failures over vscode-resource URLs.
   const chat = await Bun.build({
     entrypoints: [join(packageDirectory, 'src', 'vscode', 'ui', 'main.tsx')],
-    outdir: join(out, 'media'), naming: 'chat.[ext]', target: 'browser', format: 'esm', minify: true,
+    outdir: join(out, 'media'), naming: 'chat.[ext]', target: 'browser', format: 'iife', minify: true,
     define: await rendererDefines(),
   })
   if (!chat.success) { for (const log of chat.logs) console.error(log); throw new Error('chat view build failed') }

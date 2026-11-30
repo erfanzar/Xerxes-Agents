@@ -7,7 +7,7 @@ import type { ConnectionStatus } from './bridge.js'
 import { foldSummaryEvent, presenceChips, type HistoryPage, type PresenceEntry, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from './hubParsers.js'
 import {
   AUTOPILOT_ALL_ID, taskKey, type AutopilotRow, type AutopilotView, type DeviceView, type MachineView, type PresenceChip, type SupervisorChoice, type SupervisorConfigStatus, type SupervisorConfigView, type SupervisorOptions,
-  type TaskSummary, type WatchRow, type WatchView, type WorkspaceView,
+  type TaskOptions, type TaskSummary, type WatchRow, type WatchView, type WorkspaceDiffResult, type WorkspaceView,
 } from './hubTypes.js'
 import { EMPTY_TAIL, foldAll, foldSessionEvent, type Block, type PendingInteraction, type SessionTail } from './sessionFold.js'
 import type { AgentRow, AgentStep, TaskStatus, TodoItem } from './taskTypes.js'
@@ -71,14 +71,34 @@ export interface AgentDetailState {
   readonly error?: string
 }
 
+/** Live model/effort/mode choices of the open task (`hub.task.options`). */
+export interface TaskOptionsState {
+  readonly phase: LoadPhase
+  readonly options?: TaskOptions
+  readonly error?: string
+  readonly unsupported?: boolean
+}
+
+/** Workspace git diff for the open task (`hub.workspace.diff`). */
+export interface WorkspaceDiffState {
+  readonly phase: LoadPhase
+  readonly result?: WorkspaceDiffResult
+  readonly error?: string
+  readonly unsupported?: boolean
+}
+
 export const IDLE_AGENTS: AgentsState = Object.freeze({ phase: 'idle' as const, rows: [] })
 export const IDLE_AGENT_DETAIL: AgentDetailState = Object.freeze({ phase: 'idle' as const, steps: [], truncated: false })
+export const IDLE_TASK_OPTIONS: TaskOptionsState = Object.freeze({ phase: 'idle' as const })
+export const IDLE_WORKSPACE_DIFF: WorkspaceDiffState = Object.freeze({ phase: 'idle' as const })
 
 export interface SelectedSession {
   readonly workspaceId: string
   readonly sessionId: string
   readonly agents: AgentsState
   readonly agentDetail: AgentDetailState
+  readonly options: TaskOptionsState
+  readonly diff: WorkspaceDiffState
   /**
    * True once the waiting interactions of this task were looked for (history
    * page or journal recovery). With a pending count and nothing recovered the
@@ -97,6 +117,7 @@ export interface SelectedSession {
   readonly olderError?: string
   readonly model: ConfigField
   readonly effort: ConfigField
+  readonly mode: ConfigField
   readonly goal: ConfigField & { readonly revision?: number }
   readonly decisions: Readonly<Record<string, DecisionState>>
   readonly send: SendState
@@ -396,6 +417,8 @@ export type HubAction =
   }
   | { readonly type: 'agents'; readonly workspaceId: string; readonly sessionId: string; readonly state: AgentsState }
   | { readonly type: 'agentDetail'; readonly workspaceId: string; readonly sessionId: string; readonly state: AgentDetailState }
+  | { readonly type: 'taskOptions'; readonly workspaceId: string; readonly sessionId: string; readonly state: TaskOptionsState }
+  | { readonly type: 'workspaceDiff'; readonly workspaceId: string; readonly sessionId: string; readonly state: WorkspaceDiffState }
   | { readonly type: 'sessionReady'; readonly workspaceId: string; readonly sessionId: string }
   /** The stream was reset (gap, expired cursor): refetch history, never replay the journal. */
   | { readonly type: 'sessionReset'; readonly workspaceId: string; readonly sessionId: string }
@@ -406,7 +429,7 @@ export type HubAction =
   /** With `workspaceId`/`sessionId` the answer is ignored unless that task is still the one open. */
   | { readonly type: 'decision'; readonly interactionId: string; readonly state: DecisionState | undefined; readonly workspaceId?: string; readonly sessionId?: string }
   | { readonly type: 'send'; readonly state: SendState; readonly workspaceId?: string; readonly sessionId?: string }
-  | { readonly type: 'config'; readonly field: 'model' | 'effort' | 'goal'; readonly value: Partial<ConfigField> & { readonly revision?: number }; readonly workspaceId?: string; readonly sessionId?: string }
+  | { readonly type: 'config'; readonly field: 'model' | 'effort' | 'mode' | 'goal'; readonly value: Partial<ConfigField> & { readonly revision?: number }; readonly workspaceId?: string; readonly sessionId?: string }
   | { readonly type: 'usage'; readonly state: UsageState }
   /** `error: undefined` explicitly clears the banner; an absent key leaves it alone. */
   | { readonly type: 'supervisor'; readonly patch: Partial<Omit<SupervisorState, 'error'>> & { readonly error?: string | undefined } }
@@ -463,6 +486,8 @@ function freshSelected(workspaceId: string, sessionId: string): SelectedSession 
     sessionId,
     agents: IDLE_AGENTS,
     agentDetail: IDLE_AGENT_DETAIL,
+    options: IDLE_TASK_OPTIONS,
+    diff: IDLE_WORKSPACE_DIFF,
     phase: 'loading',
     tail: EMPTY_TAIL,
     older: [],
@@ -471,6 +496,7 @@ function freshSelected(workspaceId: string, sessionId: string): SelectedSession 
     loadingOlder: false,
     model: INITIAL_CONFIG,
     effort: INITIAL_CONFIG,
+    mode: INITIAL_CONFIG,
     goal: INITIAL_CONFIG,
     decisions: {},
     send: { phase: 'idle' },
@@ -490,8 +516,11 @@ function syncConfig(selected: SelectedSession): SelectedSession {
   }
   const model = sync(selected.model, effective.model)
   const effort = sync(selected.effort, effective.effort)
+  const mode = sync(selected.mode, effective.mode)
   const goal = sync(selected.goal, effective.goal)
-  return model === selected.model && effort === selected.effort && goal === selected.goal ? selected : { ...selected, model, effort, goal }
+  return model === selected.model && effort === selected.effort && mode === selected.mode && goal === selected.goal
+    ? selected
+    : { ...selected, model, effort, mode, goal }
 }
 
 function applyEvents(state: HubState, events: readonly HubEvent[], foldTail: boolean): HubState {
@@ -558,6 +587,15 @@ function coveredBy(block: { readonly kind: 'assistant' | 'thinking'; readonly te
 /** Shortest streamed fragment matched by containment while the turn still works. */
 const SUFFIX_MATCH_MIN = 80
 
+/** Strip daemon inline-image omission markers so live and history user turns match cleanly. */
+function normalizeUserBlockText(text: string): string {
+  return text
+    .split('\n')
+    .filter(line => !/^\[image omitted:\s*\d+(?:\.\d+)?\s*(?:B|KB|MB)\]$/i.test(line.trim()))
+    .join('\n')
+    .trim()
+}
+
 /** History replaces its whole overlapping window, including blocks whose contents changed. */
 function reconcileHistory(selected: SelectedSession, page: HistoryPage, throughIds: readonly string[]): SelectedSession {
   const pageIds = new Set(page.actionIds)
@@ -571,7 +609,15 @@ function reconcileHistory(selected: SelectedSession, page: HistoryPage, throughI
   let covered = -1
   selected.tail.blocks.forEach((block, index) => {
     if (block.kind === 'tool' && tools.has(block.callId)) covered = index
-    else if (block.kind === 'user' && through.has(block.id) && page.blocks.some(item => item.kind === 'user' && item.text === block.text && item.images === block.images)) covered = index
+    else if (
+      block.kind === 'user'
+      && through.has(block.id)
+      && page.blocks.some(item =>
+        item.kind === 'user'
+        && normalizeUserBlockText(item.text) === normalizeUserBlockText(block.text)
+        && (item.images === block.images || block.images === 0 || (item.images > 0 && block.images > 0)),
+      )
+    ) covered = index
     // Streamed text (text_part / think_part) is replaced by the stored message once history has it.
     else if ((block.kind === 'assistant' || block.kind === 'thinking') && through.has(block.id) && coveredBy(block, history, ended)) covered = index
   })
@@ -596,7 +642,12 @@ function reconcileHistory(selected: SelectedSession, page: HistoryPage, throughI
     ...rest, phase: 'ready',
     older: bounded(history, OLDER_BLOCKS_LIMIT),
     historyActionIds: bounded([...prefixIds, ...page.actionIds], OLDER_BLOCKS_LIMIT),
-    tail: { ...selected.tail, blocks: live, ...(historyTodos ? { todos: page.todos!, todosCallId: page.todosCallId! } : {}) },
+    tail: {
+      ...selected.tail,
+      blocks: live,
+      ...(page.acp !== undefined ? { acp: page.acp } : {}),
+      ...(historyTodos ? { todos: page.todos!, todosCallId: page.todosCallId! } : {}),
+    },
     hasOlder: keepCursor ? selected.hasOlder : page.hasMore,
     ...(cursor === undefined ? {} : { olderCursor: cursor }),
   }
@@ -693,6 +744,31 @@ export function reduceHub(state: HubState, action: HubAction): HubState {
       // An answer for an agent that is no longer the open one is dropped (the controller opens a new one with `loading`).
       if (action.state.phase !== 'loading' && action.state.phase !== 'idle' && action.state.agentId !== selected.agentDetail.agentId) return state
       return { ...state, selected: { ...selected, agentDetail: action.state } }
+    }
+    case 'taskOptions': {
+      const selected = state.selected
+      if (!selected || selected.workspaceId !== action.workspaceId || selected.sessionId !== action.sessionId) return state
+      const opts = action.state.options
+      if (!opts) return { ...state, selected: { ...selected, options: action.state } }
+      const nextEffective = {
+        ...selected.tail.effective,
+        ...(opts.effective.model ? { model: opts.effective.model } : {}),
+        ...(opts.effective.effort ? { effort: opts.effective.effort } : {}),
+        ...(opts.effective.mode ? { mode: opts.effective.mode } : {}),
+        ...(opts.effective.goal !== undefined ? { goal: opts.effective.goal } : {}),
+      }
+      const nextTail: SessionTail = {
+        ...selected.tail,
+        effective: nextEffective,
+        ...(opts.effective.title ? { title: opts.effective.title } : {}),
+        ...(opts.acp ? { acp: opts.acp } : {}),
+      }
+      return { ...state, selected: syncConfig({ ...selected, options: action.state, tail: nextTail }) }
+    }
+    case 'workspaceDiff': {
+      const selected = state.selected
+      if (!selected || selected.workspaceId !== action.workspaceId || selected.sessionId !== action.sessionId) return state
+      return { ...state, selected: { ...selected, diff: action.state } }
     }
     case 'historyLoaded': {
       const selected = state.selected

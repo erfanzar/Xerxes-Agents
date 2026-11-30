@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import type { ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 
 import { plural } from '../../client/format.js'
 import type { Block } from '../../client/sessionFold.js'
@@ -27,24 +27,78 @@ export function toolViewOf(block: ToolBlock): ToolView {
   }
 }
 
+function AssistantBlock({ text, streaming }: { readonly text: string; readonly streaming: boolean }): ReactElement {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => { if (timer.current !== undefined) clearTimeout(timer.current) }, [])
+  const copy = (): void => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true)
+      if (timer.current !== undefined) clearTimeout(timer.current)
+      timer.current = setTimeout(() => setCopied(false), 1800)
+    }).catch(() => undefined)
+  }
+  return (
+    <>
+      <p className={streaming ? 'block-who' : 'block-who is-self'}>
+        <span className="msg-avatar" aria-hidden="true" />
+        <span>Xerxes</span>
+        {streaming ? <span className="block-meta"> · writing…</span> : null}
+      </p>
+      <Markdown text={text} className="block-md" />
+      {streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
+      {!streaming && text.trim() !== '' ? (
+        <div className="block-foot">
+          <button
+            type="button"
+            className="btn btn-quiet block-copy"
+            aria-label={copied ? 'Copied reply' : 'Copy reply'}
+            onClick={copy}
+          >
+            {copied ? (
+              <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
+              </svg>
+            ) : (
+              <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" />
+                <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+              </svg>
+            )}
+            <span className="visually-hidden">{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function BlockView({ block }: { block: Block }): ReactElement {
   switch (block.kind) {
-    case 'user':
+    case 'user': {
+      const urls = block.imageUrls ?? []
+      const unshown = Math.max(0, block.images - urls.length)
       return (
         <>
-          <p className="block-who">{block.steer ? 'Steer' : 'You'}{block.author === undefined ? '' : ` · ${block.author}`}</p>
-          <p className="block-text">{block.text}</p>
-          {block.images > 0 ? <p className="block-meta">{plural(block.images, 'image')} attached</p> : null}
+          <p className={block.steer || block.author !== undefined ? 'block-who' : 'block-who is-self'}>
+            {block.steer ? 'Steer' : 'You'}{block.author === undefined ? '' : ` · ${block.author}`}
+          </p>
+          {urls.length > 0 ? (
+            <div className="block-images" aria-label="Attached images">
+              {urls.map((url, index) => (
+                <a key={index} href={url} target="_blank" rel="noreferrer" className="block-image-link" title="Open image">
+                  <img src={url} alt={`Attached image ${index + 1}`} loading="lazy" />
+                </a>
+              ))}
+            </div>
+          ) : null}
+          {block.text ? <p className="block-text">{block.text}</p> : null}
+          {unshown > 0 ? <p className="block-meta">{plural(unshown, 'image')} attached</p> : null}
         </>
       )
+    }
     case 'assistant':
-      return (
-        <>
-          <p className="block-who">Xerxes{block.streaming ? <span className="block-meta"> · writing…</span> : null}</p>
-          <Markdown text={block.text} className="block-md" />
-          {block.streaming ? <span className="stream-caret" aria-hidden="true" /> : null}
-        </>
-      )
+      return <AssistantBlock text={block.text} streaming={block.streaming} />
     case 'thinking':
       return (
         <details className="fold">

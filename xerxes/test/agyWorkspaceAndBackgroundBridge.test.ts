@@ -20,6 +20,7 @@ import type { LlmClient, LlmDelta } from '../src/llms/client.js'
 import type { JsonRpcPayload } from '../src/protocol/jsonRpc.js'
 import { paramsHash, signHubAuth, type HubAuthClaims } from '../src/security/hubAuthEnvelope.js'
 import { enrollHub } from '../src/security/hubIdentityVerifier.js'
+import { transcriptContent } from '../src/desktop/renderer/transcriptContent.js'
 
 const encoder = new TextEncoder()
 
@@ -951,6 +952,784 @@ describe('Antigravity background tasks & inflight tool context', () => {
       expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('<attached_files>')
       expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('secret-note-content')
       expect(activeHarness).toBeDefined()
+    } finally {
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('allows Hub owner human full pure-vanilla phone control on Antigravity (submit, live steer, queued steer, permission, question, cancel) while refusing non-owners and agents', async () => {
+    const root = await makeTempDir('xerxes-agy-owner-phone-')
+    const fakeHome = await makeTempDir('xerxes-agy-owner-home-')
+    await writeFile(join(root, 'notes.txt'), 'secret-owner-note\n')
+
+    const extSessionId = 'agy-owner-sess-1'
+    const receivedPromptFrames: Array<Record<string, unknown>> = []
+    const agentReceivedResponses: Array<Record<string, unknown>> = []
+    let turnNumber = 0
+    let pendingPromptId: number | undefined
+    let activeHarness: InMemoryAcpHarness | undefined
+
+    const agentInfo: AcpExternalAgentInfo = {
+      id: 'antigravity',
+      name: 'Antigravity',
+      provider: 'antigravity',
+      transport: 'acp',
+      description: 'Antigravity ACP test stub',
+      command: 'agy',
+      args: ['acp'],
+      available: true,
+      binaryPath: '/usr/local/bin/agy',
+    }
+
+    const bridgeHost = new DaemonAcpBridgeHost({
+      discoverAgents: () => [agentInfo],
+      createAcpClient: opts => {
+        activeHarness = createInMemoryAcpTransport((frame, harness) => {
+          if (frame.method === 'initialize') {
+            harness.pushAgentFrame({
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'antigravity', version: '1.5.0' },
+                agentCapabilities: {
+                  loadSession: true,
+                  promptCapabilities: { image: false, embeddedContext: false },
+                },
+              },
+            })
+            return
+          }
+          if (frame.method === 'session/new') {
+            harness.pushAgentFrame({
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: {
+                sessionId: extSessionId,
+                modes: {
+                  currentModeId: 'default',
+                  availableModes: [{ id: 'default', name: 'Default' }],
+                },
+                models: {
+                  currentModelId: 'gemini-3-pro',
+                  availableModels: [{ modelId: 'gemini-3-pro', name: 'Gemini 3 Pro' }],
+                },
+              },
+            })
+            return
+          }
+          if (frame.method === 'session/set_mode' || frame.method === 'session/set_config_option') {
+            harness.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: {} })
+            return
+          }
+          if (frame.method === 'session/prompt') {
+            const params = (frame.params ?? {}) as Record<string, unknown>
+            receivedPromptFrames.push(params)
+            turnNumber += 1
+            if (turnNumber === 1) {
+              // Turn 1 stays active long enough for live steer + permission + question + queued steer.
+              pendingPromptId = frame.id as number
+              harness.pushAgentFrame({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  sessionId: extSessionId,
+                  update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on it…' } },
+                },
+              })
+              return
+            }
+            if (turnNumber === 2) {
+              // Concurrent live steer prompt on agy 1.5.0: accept and ask permission + question.
+              const livePromptId = frame.id as number
+              harness.pushAgentFrame({
+                jsonrpc: '2.0',
+                id: 710,
+                method: 'session/request_permission',
+                params: {
+                  sessionId: extSessionId,
+                  toolCall: { toolCallId: 'tc-owner-perm-1', title: 'Run tests', kind: 'execute' },
+                  options: [
+                    { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+                    { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+                  ],
+                },
+              })
+              // Resolve the original prompt after handover and keep livePromptId pending until answered.
+              if (pendingPromptId !== undefined) {
+                harness.pushAgentFrame({ jsonrpc: '2.0', id: pendingPromptId, result: { stopReason: 'cancelled' } })
+              }
+              pendingPromptId = livePromptId
+              return
+            }
+            if (turnNumber === 3) {
+              // Turn 3 (queued steer continuation): reply and settle immediately.
+              harness.pushAgentFrame({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  sessionId: extSessionId,
+                  update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Queued follow-up done.' } },
+                },
+              })
+              harness.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+              return
+            }
+            // Turn 4 (cancel test): remain open until cancelled.
+            pendingPromptId = frame.id as number
+            return
+          }
+          if (frame.method === 'session/cancel') {
+            if (pendingPromptId !== undefined) {
+              const id = pendingPromptId
+              pendingPromptId = undefined
+              harness.pushAgentFrame({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } })
+            }
+            return
+          }
+          if (frame.id === 710 && frame.result !== undefined) {
+            agentReceivedResponses.push({ id: 710, result: frame.result })
+            harness.pushAgentFrame({
+              jsonrpc: '2.0',
+              id: 711,
+              method: 'elicitation/create',
+              params: {
+                sessionId: extSessionId,
+                mode: 'form',
+                message: 'Pick rollout strategy',
+                requestedSchema: {
+                  type: 'object',
+                  properties: { strategy: { type: 'string', enum: ['canary', 'full'] } },
+                },
+              },
+            })
+            return
+          }
+          if (frame.id === 711 && frame.result !== undefined) {
+            agentReceivedResponses.push({ id: 711, result: frame.result })
+            if (pendingPromptId !== undefined) {
+              const id = pendingPromptId
+              pendingPromptId = undefined
+              harness.pushAgentFrame({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+            }
+          }
+        })
+        return new AcpStdioClient({ ...opts, transport: activeHarness.transport })
+      },
+    })
+
+    const runtime = new InMemoryDaemonRuntime(
+      new AgentTurnRunner({ llm: makeUnusedNativeLlm(), model: '' }),
+      { currentProjectDirectory: root, model: '', sessionDirectory: join(root, 'sessions') },
+    )
+    const hubKeys = generateKeyPairSync('ed25519')
+    const hubEnrollments = join(root, 'hub-enrollments.json')
+    enrollHub(hubEnrollments, {
+      hub_id: 'hub-1',
+      public_key_pem: hubKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      project_dirs: [root],
+    })
+    const socketPath = join(root, 'owner-phone.sock')
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      acpBridgeHost: bridgeHost,
+      agyBrainBridge: new AgyBrainBridge({ homeDir: fakeHome }),
+      hubEnrollmentPath: hubEnrollments,
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      const init = await client.call('initialize', { session_key: 'op-s1', project_dir: root })
+      const sessionId = String(init.session_id)
+      const connect = await client.call('acp.connect', { session_id: sessionId, agent_id: 'antigravity', mode_id: 'default' })
+      expect(connect.ok).toBe(true)
+
+      const signCall = (
+        method: string,
+        params: JsonRpcPayload,
+        opts: {
+          readonly kind?: 'user' | 'agent'
+          readonly owner?: boolean
+          readonly id?: string
+          readonly name?: string
+          readonly scopes?: readonly string[]
+        } = {},
+      ) => {
+        const kind = opts.kind ?? 'user'
+        const claims: HubAuthClaims = {
+          hub_id: 'hub-1',
+          principal_id: opts.id ?? (kind === 'agent' ? 'xerxes' : 'erfan'),
+          principal_kind: kind,
+          ...(kind === 'user' ? { user_id: opts.id ?? 'user-erfan', device_id: 'erfan-iphone' } : {}),
+          ...(opts.owner !== undefined ? { hub_owner: opts.owner } : {}),
+          display_name: opts.name ?? (kind === 'agent' ? 'XERXES' : 'Erfan'),
+          workspace_id: 'ws-1',
+          session_id: sessionId,
+          method,
+          params_hash: paramsHash(params),
+          request_id: randomUUID(),
+          nonce: randomUUID(),
+          issued_at: Date.now(),
+          expires_at: Date.now() + 60_000,
+          scopes: opts.scopes ?? ['session.read', 'session.submit', 'session.steer', 'session.cancel', 'permission.respond', 'question.respond'],
+        }
+        return client.call(method, { ...params, hub_auth: signHubAuth(claims, hubKeys.privateKey) as unknown as JsonRpcPayload })
+      }
+
+      // 0. Forged agent claiming hub_owner: true is STILL refused (contextFrom strips hub_owner for agents).
+      const forgedAgent = await signCall(
+        'turn.submit',
+        { session_key: 'op-s1', text: 'forged agent turn' },
+        { kind: 'agent', owner: true, scopes: ['session.read', 'session.submit'] },
+      )
+      expect(forgedAgent).toMatchObject({ ok: false, code: 'antigravity-local-only' })
+
+      // 1. Hub owner human submits Turn 1 from phone: pure verbatim text, zero shared-session banner.
+      const submitRes = await signCall(
+        'turn.submit',
+        { session_key: 'op-s1', text: 'Refactor the retry loop', submission_id: 'phone-1' },
+        { owner: true },
+      )
+      expect(submitRes).toMatchObject({ ok: true, disposition: 'started', submission_id: 'phone-1' })
+
+      const turn1Begin = await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'turn_begin',
+      )
+      expect((turn1Begin.params?.payload as Record<string, unknown>).user_input).toBe('Refactor the retry loop')
+      expect((turn1Begin.params?.payload as Record<string, unknown>).author).toBeUndefined()
+      expect(receivedPromptFrames).toHaveLength(1)
+      expect(receivedPromptFrames[0]!.prompt).toEqual([{ type: 'text', text: 'Refactor the retry loop' }])
+
+      // 2. Hub owner live-steers mid-turn from phone with `@notes.txt`: goes live verbatim!
+      const liveSteerRes = await signCall(
+        'turn.steer',
+        { session_key: 'op-s1', text: 'Check @notes.txt too' },
+        { owner: true },
+      )
+      expect(liveSteerRes).toMatchObject({ ok: true, disposition: 'live_steer' })
+      expect(receivedPromptFrames).toHaveLength(2)
+      expect(receivedPromptFrames[1]!.prompt).toEqual([{ type: 'text', text: 'Check @notes.txt too' }])
+      expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('<attached_files>')
+      expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('[steer from')
+
+      // 3. Permission request arrives -> Hub owner approves from phone; non-owner is still refused.
+      const approvalEvent = await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'approval_request',
+      )
+      const approvalId = String((approvalEvent.params?.payload as Record<string, unknown>).request_id)
+      const guestPerm = await signCall(
+        'permission_response',
+        { request_id: approvalId, response: 'approve' },
+        { id: 'bob', name: 'Bob', owner: false, scopes: ['permission.respond'] },
+      )
+      expect(guestPerm).toMatchObject({ ok: false, code: 'antigravity-local-only' })
+
+      // Queue a follow-up steer from Hub owner while interaction is pending (falls back to durable queue).
+      const queuedSteerRes = await signCall(
+        'turn.steer',
+        { session_key: 'op-s1', text: 'Follow up after done' },
+        { owner: true },
+      )
+      expect(queuedSteerRes).toMatchObject({ ok: true, disposition: 'queued_steer' })
+
+      const ownerPerm = await signCall(
+        'permission_response',
+        { request_id: approvalId, response: 'approve' },
+        { owner: true, scopes: ['permission.respond'] },
+      )
+      expect(ownerPerm).toMatchObject({ ok: true })
+      expect(agentReceivedResponses).toHaveLength(1)
+
+      // 4. Question arrives -> Hub owner answers from phone -> Turn 2 settles and Turn 3 (queued steer) runs pure vanilla!
+      const questionEvent = await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'question_request',
+      )
+      const questionId = String((questionEvent.params?.payload as Record<string, unknown>).id)
+      client.frames.length = 0
+      const ownerQuestion = await signCall(
+        'question_response',
+        { request_id: questionId, answers: { strategy: 'canary' } },
+        { owner: true, scopes: ['question.respond'] },
+      )
+      expect(ownerQuestion).toMatchObject({ ok: true })
+      expect(agentReceivedResponses).toHaveLength(2)
+
+      const deadline = Date.now() + 5000
+      while (receivedPromptFrames.length < 3 && Date.now() < deadline) {
+        await Bun.sleep(15)
+      }
+      expect(receivedPromptFrames).toHaveLength(3)
+      expect(receivedPromptFrames[2]!.prompt).toEqual([{ type: 'text', text: 'Follow up after done' }])
+      expect(JSON.stringify(receivedPromptFrames[2])).not.toContain('[steer from')
+      expect(JSON.stringify(receivedPromptFrames[2])).not.toContain('Erfan')
+      const turn3Begin = await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'turn_begin',
+      )
+      expect((turn3Begin.params?.payload as Record<string, unknown>).user_input).toBe('Follow up after done')
+      await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'turn_end',
+      )
+
+      // 5. Hub owner starts Turn 4 and cancels it from phone cleanly.
+      const turn4Submit = await signCall(
+        'turn.submit',
+        { session_key: 'op-s1', text: 'Long running task' },
+        { owner: true },
+      )
+      expect(turn4Submit).toMatchObject({ ok: true, disposition: 'started' })
+      const deadline4 = Date.now() + 5000
+      while (receivedPromptFrames.length < 4 && Date.now() < deadline4) {
+        await Bun.sleep(15)
+      }
+      const ownerCancel = await signCall('turn.cancel', { session_key: 'op-s1' }, { owner: true })
+      expect(ownerCancel).toMatchObject({ ok: true })
+
+      // Hub owner never triggered a "shared with another participant" notice on their own Antigravity session,
+      // and the earlier refused guest permission call never flipped the Antigravity session to shared.
+      const sharedNotices = client.frames.filter(
+        f => f.method === 'event' && f.params?.type === 'notification'
+          && String((f.params?.payload as Record<string, unknown> | undefined)?.message ?? '').includes('shared with another participant'),
+      )
+      expect(sharedNotices).toHaveLength(0)
+      const agySession = runtime.sessionStatus('op-s1')
+      expect((agySession?.metadata.xerxes_collaboration as { shared?: boolean } | undefined)?.shared).toBe(false)
+
+      // Refused non-owner submit on Antigravity must NOT mark the session shared either.
+      const guestSubmit = await signCall(
+        'turn.submit',
+        { session_key: 'op-s1', text: 'guest trying to drive agy' },
+        { id: 'bob', name: 'Bob', owner: false, scopes: ['session.submit'] },
+      )
+      expect(guestSubmit).toMatchObject({ ok: false, code: 'antigravity-local-only' })
+      expect((runtime.sessionStatus('op-s1')?.metadata.xerxes_collaboration as { shared?: boolean } | undefined)?.shared).toBe(false)
+    } finally {
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('keeps non-Antigravity external ACP (Claude Code) phone submits and steers 100% pure vanilla without [steer from ...] or display prefixes', async () => {
+    const root = await makeTempDir('xerxes-cc-phone-')
+    await writeFile(join(root, 'notes.txt'), 'secret-cc-note\n')
+
+    const extSessionId = 'cc-phone-sess-1'
+    const receivedPromptFrames: Array<Record<string, unknown>> = []
+    let turnNumber = 0
+    let releaseTurn1: (() => void) | undefined
+
+    const claudeAgent: AcpExternalAgentInfo = {
+      id: 'claude-code',
+      name: 'Claude Code',
+      provider: 'claude-code',
+      transport: 'acp',
+      description: 'Claude Code ACP test stub',
+      command: 'claude-code-acp',
+      args: [],
+      available: true,
+      binaryPath: '/usr/local/bin/claude-code-acp',
+    }
+
+    const bridgeHost = new DaemonAcpBridgeHost({
+      discoverAgents: () => [claudeAgent],
+      createAcpClient: opts => {
+        const harness = createInMemoryAcpTransport((frame, h) => {
+          if (frame.method === 'initialize') {
+            h.pushAgentFrame({
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'claude-code', version: '1.0.0' },
+                agentCapabilities: { promptCapabilities: { image: false, embeddedContext: false } },
+              },
+            })
+            return
+          }
+          if (frame.method === 'session/new') {
+            h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { sessionId: extSessionId } })
+            return
+          }
+          if (frame.method === 'session/prompt') {
+            receivedPromptFrames.push((frame.params ?? {}) as Record<string, unknown>)
+            turnNumber += 1
+            if (turnNumber === 1) {
+              const id = frame.id
+              releaseTurn1 = () => {
+                h.pushAgentFrame({
+                  jsonrpc: '2.0',
+                  method: 'session/update',
+                  params: {
+                    sessionId: extSessionId,
+                    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Turn 1 done.' } },
+                  },
+                })
+                h.pushAgentFrame({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+              }
+              return
+            }
+            h.pushAgentFrame({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: extSessionId,
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Turn ${turnNumber} done.` } },
+              },
+            })
+            h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+          }
+        })
+        return new AcpStdioClient({ ...opts, transport: harness.transport })
+      },
+    })
+
+    const runtime = new InMemoryDaemonRuntime(
+      new AgentTurnRunner({ llm: makeUnusedNativeLlm(), model: '' }),
+      { currentProjectDirectory: root, model: '', sessionDirectory: join(root, 'sessions') },
+    )
+    const hubKeys = generateKeyPairSync('ed25519')
+    const hubEnrollments = join(root, 'hub-enrollments.json')
+    enrollHub(hubEnrollments, {
+      hub_id: 'hub-1',
+      public_key_pem: hubKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      project_dirs: [root],
+    })
+    const socketPath = join(root, 'cc-phone.sock')
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      acpBridgeHost: bridgeHost,
+      hubEnrollmentPath: hubEnrollments,
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      const init = await client.call('initialize', { session_key: 'cc-s1', project_dir: root })
+      const sessionId = String(init.session_id)
+      expect((await client.call('acp.connect', { session_id: sessionId, agent_id: 'claude-code' })).ok).toBe(true)
+
+      const phoneCall = (method: string, params: JsonRpcPayload) => {
+        const claims: HubAuthClaims = {
+          hub_id: 'hub-1',
+          principal_id: 'erfan',
+          principal_kind: 'user',
+          user_id: 'user-erfan',
+          device_id: 'erfan-iphone',
+          hub_owner: true,
+          display_name: 'Erfan',
+          workspace_id: 'ws-1',
+          session_id: sessionId,
+          method,
+          params_hash: paramsHash(params),
+          request_id: randomUUID(),
+          nonce: randomUUID(),
+          issued_at: Date.now(),
+          expires_at: Date.now() + 60_000,
+          scopes: ['session.read', 'session.submit', 'session.steer', 'session.cancel'],
+        }
+        return client.call(method, { ...params, hub_auth: signHubAuth(claims, hubKeys.privateKey) as unknown as JsonRpcPayload })
+      }
+
+      // 1. Phone submits Turn 1.
+      const sub = await phoneCall('turn.submit', { session_key: 'cc-s1', text: 'Fix login flow' })
+      expect(sub).toMatchObject({ ok: true, disposition: 'started' })
+      const deadline1 = Date.now() + 5000
+      while (receivedPromptFrames.length < 1 && Date.now() < deadline1) await Bun.sleep(10)
+      expect(receivedPromptFrames[0]!.prompt).toEqual([{ type: 'text', text: 'Fix login flow' }])
+
+      // 2. Phone steers while Turn 1 is busy (Claude Code queues follow-up): must arrive pure vanilla!
+      const steer = await phoneCall('turn.steer', { session_key: 'cc-s1', text: 'Keep @notes.txt untouched' })
+      expect(steer).toMatchObject({ ok: true, disposition: 'queued_steer' })
+      client.frames.length = 0
+      releaseTurn1?.()
+
+      const deadline2 = Date.now() + 5000
+      while (receivedPromptFrames.length < 2 && Date.now() < deadline2) await Bun.sleep(15)
+      expect(receivedPromptFrames).toHaveLength(2)
+      expect(receivedPromptFrames[1]!.prompt).toEqual([{ type: 'text', text: 'Keep @notes.txt untouched' }])
+      expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('[steer from')
+      expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('<attached_files>')
+      expect(JSON.stringify(receivedPromptFrames[1])).not.toContain('Erfan')
+      const turn2Begin = await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'turn_begin',
+      )
+      expect((turn2Begin.params?.payload as Record<string, unknown>).user_input).toBe('Keep @notes.txt untouched')
+      await client.waitForEvent(
+        f => f.method === 'event' && f.params?.type === 'turn_end',
+      )
+      // Wait briefly for steer continuation teardown to settle back to idle.
+      await Bun.sleep(40)
+
+      // 3. A steer-only caller (lacking session.submit) CANNOT escalate to start a new turn on an idle ACP session.
+      const steerOnlyClaims: HubAuthClaims = {
+        hub_id: 'hub-1',
+        principal_id: 'erfan',
+        principal_kind: 'user',
+        user_id: 'user-erfan',
+        device_id: 'erfan-steer-only-watch',
+        hub_owner: true,
+        display_name: 'Erfan',
+        workspace_id: 'ws-1',
+        session_id: sessionId,
+        method: 'turn.steer',
+        params_hash: paramsHash({ session_key: 'cc-s1', text: 'must not start' }),
+        request_id: randomUUID(),
+        nonce: randomUUID(),
+        issued_at: Date.now(),
+        expires_at: Date.now() + 60_000,
+        scopes: ['session.steer'],
+      }
+      const steerOnlyRes = await client.call('turn.steer', {
+        session_key: 'cc-s1',
+        text: 'must not start',
+        hub_auth: signHubAuth(steerOnlyClaims, hubKeys.privateKey) as unknown as JsonRpcPayload,
+      })
+      expect(steerOnlyRes.ok).toBe(false)
+      expect(receivedPromptFrames).toHaveLength(2)
+
+      // 4. Phone caller holding session.submit sends turn.steer right after Turn 2 settled (idle race):
+      // dispatches Turn 3 verbatim AND repeating with the same submission_id returns duplicate: true (not conflict).
+      const idleSteer = await phoneCall('turn.steer', {
+        session_key: 'cc-s1',
+        text: 'Run the smoke test',
+        submission_id: 'idle-steer-1',
+      })
+      expect(idleSteer).toMatchObject({ ok: true, disposition: 'started', submission_id: 'idle-steer-1' })
+      const idleSteerRetry = await phoneCall('turn.steer', {
+        session_key: 'cc-s1',
+        text: 'Run the smoke test',
+        submission_id: 'idle-steer-1',
+      })
+      expect(idleSteerRetry).toMatchObject({ ok: true, duplicate: true, submission_id: 'idle-steer-1' })
+      const deadline3 = Date.now() + 5000
+      while (receivedPromptFrames.length < 3 && Date.now() < deadline3) await Bun.sleep(15)
+      expect(receivedPromptFrames).toHaveLength(3)
+      expect(receivedPromptFrames[2]!.prompt).toEqual([{ type: 'text', text: 'Run the smoke test' }])
+      await Bun.sleep(40)
+
+      // 5. Security: Hub owner driving Claude Code from phone does not mark the session shared,
+      // yet an invited non-owner guest joining later MUST still flip `shared = true` (disabling ALWAYS grants).
+      expect((runtime.sessionStatus('cc-s1')?.metadata.xerxes_collaboration as { shared?: boolean } | undefined)?.shared).toBe(false)
+      const guestParams: JsonRpcPayload = { session_key: 'cc-s1', text: 'Guest follow-up' }
+      const guestClaims: HubAuthClaims = {
+        hub_id: 'hub-1',
+        principal_id: 'bob',
+        principal_kind: 'user',
+        user_id: 'user-bob',
+        device_id: 'bob-phone',
+        display_name: 'Bob',
+        workspace_id: 'ws-1',
+        session_id: sessionId,
+        method: 'turn.submit',
+        params_hash: paramsHash(guestParams),
+        request_id: randomUUID(),
+        nonce: randomUUID(),
+        issued_at: Date.now(),
+        expires_at: Date.now() + 60_000,
+        scopes: ['session.submit'],
+      }
+      const guestRes = await client.call('turn.submit', {
+        ...guestParams,
+        hub_auth: signHubAuth(guestClaims, hubKeys.privateKey) as unknown as JsonRpcPayload,
+      })
+      expect(guestRes).toMatchObject({ ok: true, disposition: 'started' })
+      expect((runtime.sessionStatus('cc-s1')?.metadata.xerxes_collaboration as { shared?: boolean } | undefined)?.shared).toBe(true)
+    } finally {
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('supports Hub-owner acp.reconnect resume on disconnected Antigravity sessions, exposes acp status in session.history, and preserves user images on turn_begin, history, and transcriptContent', async () => {
+    const root = await makeTempDir('xerxes-agy-reconnect-img-')
+    const fakeHome = await makeTempDir('xerxes-agy-reconnect-home-')
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+    // 1. Desktop transcriptContent must preserve image_url parts even when displayText is stored alongside them.
+    const preserved = transcriptContent({
+      role: 'user',
+      displayText: 'Check this screenshot',
+      content: [
+        { type: 'text', text: 'Check this screenshot' },
+        { type: 'image_url', image_url: { url: `data:image/png;base64,${pngBase64}` } },
+      ],
+    })
+    expect(Array.isArray(preserved)).toBe(true)
+    expect(preserved).toEqual([
+      { type: 'text', text: 'Check this screenshot' },
+      { type: 'image_url', image_url: { url: `data:image/png;base64,${pngBase64}` } },
+    ])
+
+    let connectCount = 0
+    let resumedSessionIds: string[] = []
+    const extSessionId = 'agy-resume-sess-99'
+
+    const agentInfo: AcpExternalAgentInfo = {
+      id: 'antigravity',
+      name: 'Antigravity',
+      provider: 'antigravity',
+      transport: 'acp',
+      description: 'Antigravity ACP test stub',
+      command: 'agy',
+      args: ['acp'],
+      available: true,
+      binaryPath: '/usr/local/bin/agy',
+    }
+
+    const bridgeHost = new DaemonAcpBridgeHost({
+      discoverAgents: () => [agentInfo],
+      createAcpClient: opts => {
+        const harness = createInMemoryAcpTransport((frame, h) => {
+          if (frame.method === 'initialize') {
+            h.pushAgentFrame({
+              jsonrpc: '2.0',
+              id: frame.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'antigravity', version: '1.5.0' },
+                agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: false } },
+              },
+            })
+            return
+          }
+          if (frame.method === 'session/load') {
+            connectCount += 1
+            const loadedId = String((frame.params as Record<string, unknown>)?.sessionId ?? '')
+            resumedSessionIds.push(loadedId)
+            h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { sessionId: loadedId } })
+            return
+          }
+          if (frame.method === 'session/new') {
+            connectCount += 1
+            h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { sessionId: extSessionId } })
+            return
+          }
+          if (frame.method === 'session/prompt') {
+            h.pushAgentFrame({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: extSessionId,
+                update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Saw your photo!' } },
+              },
+            })
+            h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } })
+          }
+        })
+        return new AcpStdioClient({ ...opts, transport: harness.transport })
+      },
+    })
+
+    const runtime = new InMemoryDaemonRuntime(
+      new AgentTurnRunner({ llm: makeUnusedNativeLlm(), model: '' }),
+      { currentProjectDirectory: root, model: '', sessionDirectory: join(root, 'sessions') },
+    )
+    const hubKeys = generateKeyPairSync('ed25519')
+    const hubEnrollments = join(root, 'hub-enrollments.json')
+    enrollHub(hubEnrollments, {
+      hub_id: 'hub-1',
+      public_key_pem: hubKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      project_dirs: [root],
+    })
+    const socketPath = join(root, 'reconnect-img.sock')
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      acpBridgeHost: bridgeHost,
+      agyBrainBridge: new AgyBrainBridge({ homeDir: fakeHome }),
+      hubEnrollmentPath: hubEnrollments,
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      const init = await client.call('initialize', { session_key: 'rec-s1', project_dir: root })
+      const sessionId = String(init.session_id)
+      // Simulate a session whose saved Antigravity binding persisted across a daemon restart (disconnected).
+      const sess = runtime.sessionStatus('rec-s1')!
+      sess.metadata.acp_binding = {
+        agent_id: 'antigravity',
+        name: 'Antigravity',
+        provider: 'antigravity',
+        transport: 'acp',
+        cwd: root,
+        external_session_id: extSessionId,
+        connected: false,
+      }
+
+      const histBefore = await client.call('session.history', { session_key: 'rec-s1', history_limit: 5 })
+      expect(histBefore.acp).toEqual({ agent_id: 'antigravity', name: 'Antigravity', connected: false })
+
+      const signCall = (method: string, params: JsonRpcPayload, opts: { readonly owner?: boolean; readonly kind?: 'user' | 'agent' } = {}) => {
+        const kind = opts.kind ?? 'user'
+        const claims: HubAuthClaims = {
+          hub_id: 'hub-1',
+          principal_id: kind === 'agent' ? 'xerxes' : opts.owner ? 'erfan' : 'bob',
+          principal_kind: kind,
+          ...(kind === 'user' ? { user_id: opts.owner ? 'user-erfan' : 'user-bob', device_id: 'phone-1' } : {}),
+          ...(opts.owner ? { hub_owner: true } : {}),
+          display_name: opts.owner ? 'Erfan' : 'Bob',
+          workspace_id: 'ws-1',
+          session_id: sessionId,
+          method,
+          params_hash: paramsHash(params),
+          request_id: randomUUID(),
+          nonce: randomUUID(),
+          issued_at: Date.now(),
+          expires_at: Date.now() + 60_000,
+          scopes: ['session.read', 'session.submit'],
+        }
+        return client.call(method, { ...params, hub_auth: signHubAuth(claims, hubKeys.privateKey) as unknown as JsonRpcPayload })
+      }
+
+      // Non-owner and agent cannot reconnect Antigravity.
+      expect(await signCall('acp.reconnect', { session_key: 'rec-s1' }, { owner: false })).toMatchObject({ ok: false, code: 'antigravity-local-only' })
+      expect(await signCall('acp.reconnect', { session_key: 'rec-s1' }, { kind: 'agent', owner: true })).toMatchObject({ ok: false, code: 'antigravity-local-only' })
+
+      // Hub owner reconnects & resumes the exact Antigravity session in one RPC.
+      const reconnected = await signCall('acp.reconnect', { session_key: 'rec-s1' }, { owner: true })
+      expect(reconnected).toMatchObject({ ok: true, connected: true, agent_id: 'antigravity', name: 'Antigravity' })
+      expect(connectCount).toBe(1)
+      expect(resumedSessionIds).toEqual([extSessionId])
+
+      const histAfter = await client.call('session.history', { session_key: 'rec-s1', history_limit: 5 })
+      expect(histAfter.acp).toEqual({ agent_id: 'antigravity', name: 'Antigravity', connected: true })
+
+      // Hub owner sends a photo from phone: turn_begin carries inline image URL + image_count AND history keeps it!
+      client.frames.length = 0
+      const submitted = await signCall('turn.submit', {
+        session_key: 'rec-s1',
+        text: 'Look at this image',
+        images: [{ media_type: 'image/png', data: pngBase64 }],
+      }, { owner: true })
+      expect(submitted).toMatchObject({ ok: true, disposition: 'started' })
+
+      const beginEvent = await client.waitForEvent(f => f.method === 'event' && f.params?.type === 'turn_begin')
+      const beginPayload = beginEvent.params?.payload as Record<string, unknown>
+      expect(beginPayload.image_count).toBe(1)
+      expect(beginPayload.images).toEqual([`data:image/png;base64,${pngBase64}`])
+
+      await client.waitForEvent(f => f.method === 'event' && f.params?.type === 'turn_end')
+      const histWithPhoto = await client.call('session.history', { session_key: 'rec-s1', history_limit: 5 })
+      const actions = (histWithPhoto.history as { actions: Array<{ messages: Array<Record<string, unknown>> }> }).actions
+      const userMsg = actions.flatMap(a => a.messages).find(m => m.role === 'user')!
+      expect(Array.isArray(userMsg.content)).toBe(true)
+      expect(JSON.stringify(userMsg.content)).toContain(`data:image/png;base64,${pngBase64}`)
     } finally {
       client.close()
       await server.stop()

@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useId, useRef, useState, type ChangeEvent, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactElement } from 'react'
 
 import { IMAGE_LIMITS, browserImageEngine, checkImageFile, fitsWireBudget, prepareImage, type PreparedImage } from '../../client/imagePrep.js'
 import type { ComposerMode } from '../../client/taskView.js'
@@ -54,6 +54,35 @@ export function Composer({ draftKey, mode, running, canSend, sendMessage, onEdit
   const typing = useRef(false)
   const latest = useRef(text)
   const sending = useRef(false)
+  const attachRef = useRef<HTMLDetailsElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    const closeAttach = (event: Event): void => {
+      const menu = attachRef.current
+      if (!menu?.open) return
+      if (event instanceof KeyboardEvent && event.key === 'Escape') {
+        menu.open = false
+        return
+      }
+      if (event.target instanceof Node && !menu.contains(event.target)) {
+        menu.open = false
+      }
+    }
+    document.addEventListener('pointerdown', closeAttach)
+    document.addEventListener('keydown', closeAttach)
+    return () => {
+      document.removeEventListener('pointerdown', closeAttach)
+      document.removeEventListener('keydown', closeAttach)
+    }
+  }, [])
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 148)}px`
+  }, [text])
 
   const update = (value: string): void => {
     latest.current = value
@@ -73,6 +102,7 @@ export function Composer({ draftKey, mode, running, canSend, sendMessage, onEdit
   }
 
   const addFiles = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
+    if (attachRef.current) attachRef.current.open = false
     const files = [...(event.target.files ?? [])]
     event.target.value = ''
     setProblem(undefined)
@@ -154,13 +184,15 @@ export function Composer({ draftKey, mode, running, canSend, sendMessage, onEdit
   const verb = mode === 'steer' ? 'Steer' : 'Send'
   const hasError = problem !== undefined || sendMessage !== undefined
   return (
-    <form className="composer" aria-label="Message" onSubmit={event => { event.preventDefault(); void send() }}>
+    <form className="composer" data-mode={mode} aria-label="Message" onSubmit={event => { event.preventDefault(); void send() }}>
       {images.length === 0 && preparing.length === 0 ? null : (
         <ul className="attachments" aria-label="Attached images">
           {images.map((image, index) => (
             <li key={image.id} className="attachment">
-              <img src={image.previewUrl} alt={`Attached image ${image.width} by ${image.height}`} width={56} height={56} />
-              <button type="button" className="btn btn-quiet" aria-label={`Remove attached image ${index + 1}`} onClick={() => removeImage(image.id)}>Remove</button>
+              <img src={image.previewUrl} alt={`Attached image ${image.width} by ${image.height}`} width={52} height={52} />
+              <button type="button" className="attachment-remove" aria-label={`Remove attached image ${index + 1}`} onClick={() => removeImage(image.id)}>
+                <span aria-hidden="true">×</span>
+              </button>
             </li>
           ))}
           {preparing.map(item => (
@@ -173,49 +205,67 @@ export function Composer({ draftKey, mode, running, canSend, sendMessage, onEdit
       {images.length > 0 && !controller.imagesSupported ? <p className="notice">This Hub does not accept images yet. Remove them to send your message.</p> : null}
       {problem === undefined ? null : <p id={errorId} role="alert" className="field-error">{problem}</p>}
       {sendMessage === undefined ? null : <p id={problem === undefined ? errorId : undefined} role="alert" className="field-error">{sendMessage}</p>}
-      <label className="field">
-        <span className="visually-hidden">{mode === 'steer' ? 'Steer the task' : 'Message to the task'}</span>
-        <textarea
-          rows={2}
-          value={text}
-          aria-invalid={hasError ? true : undefined}
-          aria-describedby={hasError ? errorId : undefined}
-          placeholder={mode === 'steer' ? 'Steer this task…' : 'Message Xerxes…'}
-          onChange={event => update(event.target.value)}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              void send()
-            }
-          }}
-          onBlur={stoppedTyping}
-        />
-      </label>
-      <div className="composer-row">
-        <div className="composer-tools">
-          <label className="btn btn-quiet">
-            <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h1.3l1-1.3h3.4l1 1.3H12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" />
-              <circle cx="8" cy="8.5" r="2.2" />
+      <div className="composer-bar">
+        <details ref={attachRef} className="composer-attach">
+          <summary className="composer-plus" aria-label="Attach photo">
+            <svg className="btn-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" />
             </svg>
-            <span>Camera</span>
-            <input type="file" accept="image/*" capture="environment" className="visually-hidden" disabled={!canSend || images.length + preparing.length >= IMAGE_LIMITS.maxImages} onChange={event => { void addFiles(event) }} />
-          </label>
-          <label className="btn btn-quiet">
-            <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" />
-              <circle cx="5.8" cy="6.4" r="1" />
-              <path d="M2.6 11.2l3.1-2.8 2.4 2.1 2-1.8 3.3 2.8" />
-            </svg>
-            <span>Photos</span>
-            <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="visually-hidden" disabled={!canSend || images.length + preparing.length >= IMAGE_LIMITS.maxImages} onChange={event => { void addFiles(event) }} />
-          </label>
-          <TalkButton voice={services.voice} onTranscript={spoken => update(withTranscript(latest.current, spoken))} />
-        </div>
+          </summary>
+          <div className="composer-attach-menu">
+            <label className="composer-attach-item">
+              <svg className="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h1.3l1-1.3h3.4l1 1.3H12a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-6Z" />
+                <circle cx="8" cy="8.5" r="2.2" />
+              </svg>
+              <span>Camera</span>
+              <input type="file" accept="image/*" capture="environment" className="visually-hidden" disabled={!canSend || images.length + preparing.length >= IMAGE_LIMITS.maxImages} onChange={event => { void addFiles(event) }} />
+            </label>
+            <label className="composer-attach-item">
+              <svg className="btn-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2.2" y="3" width="11.6" height="10" rx="1.8" />
+                <circle cx="5.8" cy="6.4" r="1" />
+                <path d="M2.6 11.2l3.1-2.8 2.4 2.1 2-1.8 3.3 2.8" />
+              </svg>
+              <span>Photos</span>
+              <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple className="visually-hidden" disabled={!canSend || images.length + preparing.length >= IMAGE_LIMITS.maxImages} onChange={event => { void addFiles(event) }} />
+            </label>
+          </div>
+        </details>
+        <label className="field composer-field">
+          <span className="visually-hidden">{mode === 'steer' ? 'Steer the task' : 'Message to the task'}</span>
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={text}
+            aria-invalid={hasError ? true : undefined}
+            aria-describedby={hasError ? errorId : undefined}
+            placeholder={mode === 'steer' ? 'Steer this task…' : 'Message Xerxes…'}
+            onChange={event => update(event.target.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return
+              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault()
+                void send()
+              }
+            }}
+            onBlur={stoppedTyping}
+          />
+        </label>
         <div className="composer-submit">
-          {running ? <button type="button" className="btn btn-danger" disabled={!canSend || busy} onClick={() => { void stop() }}>Stop</button> : null}
-          <button type="submit" className="btn btn-primary" disabled={!canSend || busy || empty || preparing.length > 0}>{busy ? 'Sending…' : verb}</button>
+          <TalkButton voice={services.voice} onTranscript={spoken => update(withTranscript(latest.current, spoken))} />
+          {running ? (
+            <button type="button" className="btn btn-danger composer-stop" disabled={!canSend || busy} onClick={() => { void stop() }}>
+              <span className="stop-glyph" aria-hidden="true" />
+              <span>Stop</span>
+            </button>
+          ) : null}
+          <button type="submit" className="btn btn-primary" disabled={!canSend || busy || empty || preparing.length > 0}>
+            <svg className="composer-arrow" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" />
+            </svg>
+            <span className={mode === 'steer' ? 'composer-verb' : 'visually-hidden'}>{busy ? 'Sending…' : verb}</span>
+          </button>
         </div>
       </div>
     </form>

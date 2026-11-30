@@ -51,6 +51,11 @@ describe('Hub command router images', () => {
     const result = await t.router.execute(alice, command('turn.submit', 'only-image', { images: [{ media_type: 'image/png', data: PNG }] }))
     expect(result.state).toBe('accepted')
     expect(t.mutations()[0]?.params).toMatchObject({ text: '', images: [{ media_type: 'image/png', data: PNG }] })
+    // Empty or whitespace-only text alongside an image is also valid for both submit and steer.
+    const emptyTextSubmit = await t.router.execute(alice, command('turn.submit', 'empty-text-image', { text: '', images: [{ media_type: 'image/png', data: PNG }] }))
+    expect(emptyTextSubmit.state).toBe('accepted')
+    const whitespaceSteer = await t.router.execute(alice, command('turn.steer', 'ws-text-image', { text: '   ', images: [{ media_type: 'image/png', data: PNG }] }))
+    expect(whitespaceSteer.state).toBe('accepted')
     await expect(t.router.execute(alice, command('turn.submit', 'empty', {}))).rejects.toMatchObject({ code: 'invalid_request' })
     await expect(t.router.execute(alice, command('turn.submit', 'empty-list', { images: [] }))).rejects.toMatchObject({ code: 'invalid_request' })
   })

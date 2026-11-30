@@ -12,9 +12,11 @@ import { webviewTransport, type WebviewApi } from './webviewTransport.js'
 
 declare function acquireVsCodeApi(): WebviewApi
 
-// VS Code scales webviews with its own zoom (View → Appearance → Zoom); CSS
-// zoom on the page shrank the layout inside the view instead of rescaling it.
-const transport = webviewTransport(acquireVsCodeApi(), window, () => {})
+// Apply UI scale zoom to the root element (vscode.css uses 100% sizing instead
+// of 100vw/100vh so CSS zoom scales edge-to-edge without gaps or clipping).
+const transport = webviewTransport(acquireVsCodeApi(), window, factor => {
+  document.documentElement.style.zoom = factor === 1 ? '' : String(factor)
+})
 ;(window as unknown as { xerxes: ReturnType<typeof createBridge> }).xerxes = createBridge(transport)
 // "Send selection to Xerxes": text from the editor lands in the composer the
 // same way the welcome screen's prompts do.

@@ -223,9 +223,17 @@ export function XerxesTab(): ReactElement {
   const live = state.connection.state === 'live'
   const latest = useRef(text)
   const sending = useRef(false)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const pending = useRef<{ readonly text: string; readonly id: string } | undefined>(undefined)
   const [dismissedError, setDismissedError] = useState<string | undefined>(undefined)
   const errorId = useId()
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 148)}px`
+  }, [text])
   const update = (value: string): void => {
     latest.current = value
     setText(value)
@@ -268,10 +276,13 @@ export function XerxesTab(): ReactElement {
   const shownError = supervisor.error !== undefined && supervisor.error !== dismissedError && !supervisor.busy ? supervisor.error : undefined
 
   return (
-    <section aria-labelledby="xerxes-title">
+    <section className="xerxes-page" aria-labelledby="xerxes-title">
       <CallPill />
       <div className="page-head">
-        <h1 id="xerxes-title" className="page-title page-title-compact">{supervisorHeading(config.config)}</h1>
+        <div className="page-title-group">
+          <h1 id="xerxes-title" className="page-title page-title-compact">{supervisorHeading(config.config)}</h1>
+          <p className="xerxes-safety-note">Permissions stay human-only; risky actions always need the owner’s Confirm.</p>
+        </div>
         <div className="page-actions">
           {supervisor.working === true ? (
             <span className="chip xerxes-live-badge" role="status">
@@ -284,7 +295,6 @@ export function XerxesTab(): ReactElement {
           ) : null}
         </div>
       </div>
-      <p className="xerxes-safety-note">Permissions stay human-only; risky actions always need the owner’s Confirm.</p>
       {safetySheet && isHubOwner(state) ? <Sheet title="Superagent safety" onClose={() => setSafetySheet(false)}>
         <SuperagentControlPanel client={controller.superagentControl} online={live} />
       </Sheet> : null}
@@ -337,28 +347,28 @@ export function XerxesTab(): ReactElement {
           {showThread ? <AutopilotThreadBody /> : null}
           {showThread ? null : <>
             {supervisor.phase === 'loading' || supervisor.phase === 'idle' ? <p role="status" aria-busy="true">{live ? 'Opening…' : 'Waiting for connection…'}</p> : null}
-            {supervisor.messages.length === 0 && supervisor.phase === 'ready' ? (
-              <div className="xerxes-hero">
-                <span className="xerxes-hero-logo" aria-hidden="true" />
-                <h2>Ask XERXES across every workspace</h2>
-                <p>Monitor, steer, or start tasks across connected machines. Risky actions always wait for your Confirm.</p>
-                <div className="prompt-chips" role="group" aria-label="Suggested prompts">
-                  {QUICK_PROMPTS.map(prompt => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      className="btn prompt-chip"
-                      disabled={!live || supervisor.busy || unconfigured}
-                      onClick={() => { void send(prompt) }}
-                    >
-                      <span>{prompt}</span>
-                      <span className="prompt-arrow" aria-hidden="true">↗</span>
-                    </button>
-                  ))}
+            <div ref={conversation} className="xerxes-body">
+              {supervisor.messages.length === 0 && supervisor.phase === 'ready' ? (
+                <div className="xerxes-hero">
+                  <span className="xerxes-hero-logo" aria-hidden="true" />
+                  <h2>Ask XERXES across every workspace</h2>
+                  <p>Monitor, steer, or start tasks across connected machines. Risky actions always wait for your Confirm.</p>
+                  <div className="prompt-chips" role="group" aria-label="Suggested prompts">
+                    {QUICK_PROMPTS.map(prompt => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        className="btn prompt-chip"
+                        disabled={!live || supervisor.busy || unconfigured}
+                        onClick={() => { void send(prompt) }}
+                      >
+                        <span>{prompt}</span>
+                        <span className="prompt-arrow" aria-hidden="true">↗</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : null}
-            <div ref={conversation}>
+              ) : null}
               <ol className="blocks" aria-label="Conversation">
                 {withRecords(supervisor.messages, sharedCards.records).map(message => <ThreadMessage key={message.id} message={message} now={now} />)}
               </ol>
@@ -376,38 +386,38 @@ export function XerxesTab(): ReactElement {
             </div>
             {shownError !== undefined && supervisor.phase === 'ready' ? <p id={errorId} role="alert" className="field-error">{shownError}</p> : null}
             <VoiceStatus voice={voice} />
-            <form className="composer" aria-label="Message to XERXES" onSubmit={event => { event.preventDefault(); void send() }}>
-              <label className="field">
-                <span className="visually-hidden">Message to XERXES</span>
-                <textarea
-                  rows={2}
-                  value={text}
-                  placeholder="Ask XERXES…"
-                  disabled={supervisor.phase !== 'ready'}
-                  aria-invalid={shownError !== undefined ? true : undefined}
-                  aria-describedby={shownError !== undefined ? errorId : undefined}
-                  onChange={event => { update(event.target.value); setFromVoice(false) }}
-                  onKeyDown={event => {
-                    if (event.nativeEvent.isComposing) return
-                    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                      event.preventDefault()
-                      void send()
-                    }
-                  }}
-                />
-              </label>
-              <div className="composer-row">
-                <div className="composer-tools">
+            <form className="composer" data-mode="supervisor" aria-label="Message to XERXES" onSubmit={event => { event.preventDefault(); void send() }}>
+              <div className="composer-bar">
+                <label className="field composer-field">
+                  <span className="visually-hidden">Message to XERXES</span>
+                  <textarea
+                    ref={inputRef}
+                    rows={1}
+                    value={text}
+                    placeholder="Ask XERXES…"
+                    disabled={supervisor.phase !== 'ready'}
+                    aria-invalid={shownError !== undefined ? true : undefined}
+                    aria-describedby={shownError !== undefined ? errorId : undefined}
+                    onChange={event => { update(event.target.value); setFromVoice(false) }}
+                    onKeyDown={event => {
+                      if (event.nativeEvent.isComposing) return
+                      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+                        event.preventDefault()
+                        void send()
+                      }
+                    }}
+                  />
+                </label>
+                <div className="composer-submit">
                   <TalkButton voice={voice} onTranscript={spoken => { update(withTranscript(latest.current, spoken)); setFromVoice(true) }} />
                   <ComposerVoiceButton />
-                </div>
-                <div className="composer-submit">
                   {supervisor.working === true ? (
-                    <button type="button" className="btn btn-danger" disabled={!live || stopping} onClick={() => { void stopSupervisor() }}>
-                      {stopping ? 'Stopping…' : 'Stop'}
+                    <button type="button" className="btn btn-danger composer-stop" disabled={!live || stopping} onClick={() => { void stopSupervisor() }}>
+                      <span className="stop-glyph" aria-hidden="true" />
+                      <span>{stopping ? 'Stopping…' : 'Stop'}</span>
                     </button>
                   ) : null}
-                  <button type="submit" className="btn btn-primary" disabled={supervisor.phase !== 'ready' || !live || supervisor.busy || text.trim() === ''}>{supervisor.busy ? 'Sending…' : 'Send'}</button>
+                  <button type="submit" className="btn btn-primary composer-pill-send" disabled={supervisor.phase !== 'ready' || !live || supervisor.busy || text.trim() === ''}>{supervisor.busy ? 'Sending…' : 'Send'}</button>
                 </div>
               </div>
             </form>

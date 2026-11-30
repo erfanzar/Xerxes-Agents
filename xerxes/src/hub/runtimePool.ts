@@ -92,8 +92,10 @@ export interface PoolDerivedWorkspace {
 /** Internal RPC ceiling, not an authorization substitute. No shell/slash/provider/config/shutdown passthrough. */
 export const HUB_DAEMON_METHODS = [
   'runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search',
-  'usage.report', 'subagent.inspect', 'superagent.observe', 'session.open', 'turn.submit', 'turn.steer', 'turn.cancel',
-  'permission_response', 'question_response', 'session.goal', 'set_model', 'subagent.steer',
+  'usage.report', 'subagent.inspect', 'superagent.observe', 'reasoning_levels', 'fetch_models', 'workspace.diff',
+  'session.open', 'turn.submit', 'turn.steer', 'turn.cancel', 'permission_response', 'question_response',
+  'session.goal', 'set_model', 'set_reasoning', 'set_mode', 'subagent.steer', 'subagent.interrupt',
+  'session.title', 'session.delete', 'acp.reconnect',
 ] as const
 export type HubDaemonMethod = (typeof HUB_DAEMON_METHODS)[number]
 /** Session-less methods that run the Hub's XERXES supervisor model on a daemon's own provider profiles. */
@@ -130,7 +132,10 @@ function cleanDirectory(value: unknown): string | undefined {
   return trimmed === '' || trimmed === '/' ? undefined : trimmed
 }
 const METHODS: ReadonlySet<string> = new Set(HUB_DAEMON_METHODS)
-const READS: ReadonlySet<string> = new Set(['runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search', 'usage.report', 'subagent.inspect', 'superagent.observe'])
+const READS: ReadonlySet<string> = new Set([
+  'runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search',
+  'usage.report', 'subagent.inspect', 'superagent.observe', 'reasoning_levels', 'fetch_models', 'workspace.diff',
+])
 const UNSCOPED: ReadonlySet<string> = new Set(['runtime.status', 'session.active_list', 'session.list', 'session.search', 'superagent.observe'])
 const SUMMARIES: ReadonlySet<string> = new Set(['session.active_list', 'session.status', 'session.open', 'session.list'])
 /** Opening a session only attaches a lane; everything else outside READS changes daemon state. */

@@ -134,7 +134,7 @@ export function ConnectHub({ unavailable = false, onOpenSettings }: {
         <p className="studio-muted">XERXES is only available in the Xerxes desktop app.</p>
       ) : (
         <>
-          <p className="studio-muted">XERXES lives on your Hub. Enter the Hub&apos;s SSH address once in Settings and this app signs in by itself. Nothing is shown until a Hub is connected.</p>
+          <p className="studio-muted">XERXES lives on your Hub. Run one on this computer or connect a remote Hub in Settings and this app signs in by itself. Nothing is shown until a Hub is connected.</p>
           <button type="button" className="btn btn--solid" onClick={onOpenSettings}>Open Hub &amp; phone settings</button>
         </>
       )}
@@ -655,7 +655,7 @@ export function SupervisorPage(): ReactElement {
     const status = await cockpitCall(api, 'status')
     if (token !== run.current) return
     if (!status.ok) { setGate({ phase: 'failed', message: status.message, denied: false }); return }
-    if (status.status.target === null) { setGate({ phase: 'no_hub' }); return }
+    if (status.status.origin === null) { setGate({ phase: 'no_hub' }); return }
     setGate({ phase: 'signing_in' })
     const result = await cockpitCall(api, 'signin', fresh ? { fresh: true } : {})
     if (token !== run.current) return

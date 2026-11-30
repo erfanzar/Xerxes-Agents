@@ -7,6 +7,7 @@ import { createDraftStore, type DraftStore } from '../client/drafts.js'
 import { createHubController } from '../client/hubController.js'
 import { HubConnection, hubWebSocketUrl } from '../client/hubConnection.js'
 import { createHubStore } from '../client/hubStore.js'
+import { RelayClient, browserRelayStorage, clearRelayConfig, loadRelayConfig, saveRelayConfig } from '../client/relayClient.js'
 import { createHubHttp } from './api.js'
 import { createScrollMemory, type AppServices } from './context.js'
 import { MobileApp } from './MobileApp.js'
@@ -53,17 +54,39 @@ function boot(): void {
   const onPairRoute = parseRoute(window.location.pathname).name === 'pair'
   const read = onPairRoute ? readPairRoute(window, browserPairStorage(), Date.now()) : ({ kind: 'missing' } as const)
 
-  const http = createHubHttp((input, init) => fetch(input, init))
+  const relayStorage = browserRelayStorage()
+  let relayConfig = loadRelayConfig(relayStorage, window.location.origin)
+  if (read.kind === 'found') {
+    if (read.fragment.relay !== undefined) {
+      relayConfig = {
+        origin: window.location.origin,
+        roomId: read.fragment.relay.roomId,
+        roomKey: read.fragment.relay.roomKey,
+      }
+      saveRelayConfig(relayStorage, relayConfig)
+    } else if (relayConfig !== undefined) {
+      // Scanning a direct (non-relay) pairing link on the same origin exits relay mode.
+      relayConfig = undefined
+      clearRelayConfig(relayStorage)
+    }
+  }
+  const relay = relayConfig === undefined
+    ? undefined
+    : new RelayClient({ config: relayConfig, storage: relayStorage })
+
+  const http = createHubHttp(relay === undefined ? (input, init) => fetch(input, init) : relay.fetch)
   const store = createHubStore(undefined, { coalesceMs: 50 })
   const connection = new HubConnection({
     url: hubWebSocketUrl(window.location),
     heartbeatMs: HEARTBEAT_MS,
+    ...(relay === undefined ? {} : { socketFactory: relay.socketFactory }),
     ensureSession: async () => {
       const outcome = await http.refresh()
       // 'pending' (202) means the owner has not confirmed this device: not signed in yet, not revoked.
       return outcome.status === 'ok' ? 'ok' : outcome.status === 'denied' ? 'denied' : 'unavailable'
     },
   })
+  relay?.setVisible(isVisible())
   connection.setVisible(isVisible())
   // The Hub router forwards { media_type, data } images on submit and steer; the daemon validates them.
   const controller = createHubController({ connection, store, imagesSupported: true })
@@ -86,7 +109,8 @@ function boot(): void {
   // connection (an unauthenticated probe would be refused) and runs once; it never opens the microphone.
   let voiceProbeStarted = false
   function startVoiceProbe(): void {
-    if (voiceProbeStarted) return
+    // Provider-backed voice WebSockets and Hub-cached voice models require direct Hub access.
+    if (voiceProbeStarted || relay !== undefined) return
     voiceProbeStarted = true
     let probed = false
     const run = (): void => {
@@ -177,11 +201,21 @@ function boot(): void {
       reloadIfIdle()
     })
     window.addEventListener('load', () => {
-      void navigator.serviceWorker.register('/sw.js', { scope: '/' })
+      void navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' })
         .then(found => { registration = found })
         .catch(() => {
           // The app works without the worker; it only adds offline shell and push.
         })
+    })
+    document.addEventListener('focusout', () => {
+      if (reloadWanted) window.setTimeout(reloadIfIdle, 250)
+    })
+    // A Hub restart drops and re-establishes the socket; check for a newer shell when back live.
+    let wasConnected = false
+    store.subscribe(() => {
+      const liveNow = store.getSnapshot().connection.state === 'live'
+      if (liveNow && !wasConnected) checkForUpdate()
+      wasConnected = liveNow
     })
     window.setInterval(() => { if (isVisible()) checkForUpdate() }, UPDATE_CHECK_MS)
   }
@@ -201,6 +235,8 @@ function boot(): void {
   // One iOS foreground fires visibilitychange and pageshow together; window focus is left out
   // (on a desktop browser every window switch fired a full resync).
   const resume = createResumeGate(Date.now, (): void => {
+    relay?.setVisible(true)
+    void relay?.verifyLink().catch(() => undefined)
     connection.resume()
     void http.ensureFresh().catch(() => undefined)
     checkForUpdate()
@@ -208,7 +244,9 @@ function boot(): void {
   })
   const onForeground = (): void => { if (isVisible()) resume.trigger() }
   document.addEventListener('visibilitychange', () => {
-    connection.setVisible(isVisible())
+    const visible = isVisible()
+    relay?.setVisible(visible)
+    connection.setVisible(visible)
     onForeground()
   })
   window.addEventListener('pageshow', onForeground)

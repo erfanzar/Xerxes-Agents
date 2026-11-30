@@ -3661,6 +3661,9 @@ svg.app-icon--spinner{animation:none!important}
 .hubphone__link-field{margin:0}
 .hubphone__copy-row{display:flex;gap:var(--s-2);align-items:center}
 .hubphone__copy-row input{flex:1;min-width:0}
+.hubphone__mode-row{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);flex-wrap:wrap}
+.hubphone__hint{margin:0;font:var(--t-caption);line-height:1.45}
+.hubphone__hint code{font-family:var(--mono);font-size:.92em}
 .modelchooser{display:flex;flex-direction:column;gap:var(--s-2);border:1px solid var(--x-hairline);border-radius:var(--r-sm);padding:var(--s-4)}
 
 /* ── Chat media: inline images, the image lightbox, chat links ──────

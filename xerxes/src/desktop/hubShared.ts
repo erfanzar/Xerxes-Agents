@@ -60,10 +60,35 @@ export function checkComparisonCode(value: unknown): InputCheck<string> {
     : { ok: false, message: 'That code is not valid.' }
 }
 
+export type HubMode = 'local' | 'remote'
+export type PairTransport = 'direct' | 'relay'
+
 export function checkDeviceId(value: unknown): InputCheck<string> {
   return typeof value === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,99}$/.test(value.trim())
     ? { ok: true, value: value.trim() }
     : { ok: false, message: 'That device id is not valid.' }
+}
+
+/**
+ * E2EE Cloudflare Worker relay origin (`https://xerxes-rc.<you>.workers.dev`).
+ * Bare origin only: https:// (or plain http:// for localhost during testing),
+ * never credentials, path, query, fragment or wildcards.
+ */
+export function checkRelayOrigin(value: unknown): InputCheck<string> {
+  if (typeof value !== 'string') return { ok: false, message: 'The relay address must be text.' }
+  const trimmed = value.trim()
+  if (trimmed === '') return { ok: false, message: 'Enter your Cloudflare Worker URL, for example https://xerxes-rc.yourname.workers.dev.' }
+  if (trimmed.length > 320) return { ok: false, message: 'That relay address is too long.' }
+  if (trimmed.startsWith('-')) return { ok: false, message: 'A relay address cannot start with a dash.' }
+  if (/\s/.test(trimmed)) return { ok: false, message: 'A relay address cannot contain spaces.' }
+  let origin: string
+  try {
+    origin = parseHubOrigin(trimmed)
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : 'That relay address is not valid.' }
+  }
+  if (origin.includes('*')) return { ok: false, message: 'Wildcard relay addresses are not allowed.' }
+  return { ok: true, value: origin }
 }
 
 // ── Hub address ─────────────────────────────────────────────────────────
@@ -194,17 +219,51 @@ export interface CockpitFailure {
 export type CockpitResult<T extends object = Record<string, unknown>> = ({ readonly ok: true } & T) | CockpitFailure
 
 export interface CockpitStatus {
-  /** `user@host` or alias the Hub is reached through; null until one is saved. */
+  /** `'local'` runs the Hub on this computer; `'remote'` reaches a Hub host over SSH. */
+  readonly mode?: HubMode
+  /** `user@host` or alias the Hub is reached through; null until one is saved or in local mode. */
   readonly target: string | null
-  /** The Hub's web origin, learned from `hub info`. */
+  /** The Hub's web origin (`http://127.0.0.1:<port>` in local mode, `https://...` in remote mode). */
   readonly origin: string | null
   readonly wsUrl: string | null
   readonly fingerprint: string | null
   readonly hubVersion: string | null
-  /** The Hub machine id this Mac was linked as. */
+  /** The Hub machine id this computer was linked as. */
   readonly linkedMachineId: string | null
   /** The desktop holds a Hub session (a refresh cookie), not that it is still valid. */
   readonly hasSession: boolean
+  /** Configured E2EE Cloudflare Worker relay origin, when enabled on this Hub. */
+  readonly relayOrigin?: string | null
+  /** Configured Tailscale / direct HTTPS origin for phone pairing, when enabled. */
+  readonly tailscaleOrigin?: string | null
+}
+
+export function isHubConfigured(status: CockpitStatus | undefined): boolean {
+  if (status === undefined || status.origin === null) return false
+  return status.mode === 'local' || status.target !== null
+}
+
+export interface CockpitRelayStatus {
+  readonly enabled: boolean
+  readonly relayOrigin: string | null
+  readonly roomId: string | null
+  readonly tailscaleOrigin: string | null
+  readonly dualMode: boolean
+}
+
+export interface CockpitLocalStatus {
+  readonly running: boolean
+  readonly pid: number | null
+  readonly httpReady: boolean
+  readonly workspaceCount: number
+}
+
+export interface CockpitTailscaleResult {
+  readonly enabled: boolean
+  readonly tailscaleOrigin: string | null
+  readonly active: boolean
+  readonly approvalUrl: string | null
+  readonly note: string | null
 }
 
 export interface CockpitProject {
@@ -253,11 +312,31 @@ export interface CockpitDevice {
 export interface CockpitReplyMap {
   readonly status: { readonly status: CockpitStatus }
   readonly save: { readonly status: CockpitStatus }
+  readonly setupLocal: {
+    readonly status: CockpitStatus
+    readonly relay: CockpitRelayStatus
+    readonly running: boolean
+    readonly enrolled: boolean
+    readonly machines: readonly CockpitMachine[]
+    readonly machinesError: string | null
+    readonly tailscaleApprovalUrl?: string | null
+    readonly tailscaleNote?: string | null
+  }
+  readonly localStatus: { readonly local: CockpitLocalStatus }
+  readonly localStart: { readonly local: CockpitLocalStatus; readonly status: CockpitStatus }
+  readonly localStop: { readonly local: CockpitLocalStatus }
+  readonly tailscaleEnable: { readonly tailscale: CockpitTailscaleResult; readonly relay: CockpitRelayStatus; readonly status: CockpitStatus; readonly restarted: boolean }
+  readonly tailscaleDisable: { readonly tailscale: CockpitTailscaleResult; readonly relay: CockpitRelayStatus; readonly status: CockpitStatus; readonly restarted: boolean }
+  readonly relayStatus: { readonly relay: CockpitRelayStatus; readonly status: CockpitStatus }
+  readonly relayEnable: { readonly relay: CockpitRelayStatus; readonly status: CockpitStatus; readonly restarted: boolean }
+  readonly relayDisable: { readonly relay: CockpitRelayStatus; readonly status: CockpitStatus; readonly restarted: boolean }
+  readonly relayRotate: { readonly relay: CockpitRelayStatus; readonly status: CockpitStatus; readonly restarted: boolean }
   readonly forget: { readonly status: CockpitStatus }
   readonly link: { readonly link: CockpitLink; readonly machines: readonly CockpitMachine[]; readonly machinesError: string | null; readonly status: CockpitStatus }
   readonly pair: { readonly pairing: CockpitPairing }
   readonly confirm: { readonly deviceId: string }
   readonly machines: { readonly machines: readonly CockpitMachine[] }
+  readonly syncSsh: { readonly machines: readonly CockpitMachine[]; readonly syncedCount: number; readonly totalSaved: number; readonly skippedCount: number }
   readonly devices: { readonly devices: readonly CockpitDevice[] }
   readonly revokeDevice: { readonly deviceId: string }
   readonly signin: { readonly origin: string; readonly wsUrl: string }
@@ -284,7 +363,10 @@ export const COCKPIT_SOCKET_EVENT = 'hub.cockpit.socket'
 export const COCKPIT_PROGRESS_EVENT = 'hub.cockpit.progress'
 
 export const COCKPIT_ACTIONS = [
-  'status', 'save', 'forget', 'link', 'pair', 'confirm', 'machines', 'devices', 'revokeDevice', 'signin',
+  'status', 'save', 'setupLocal', 'localStatus', 'localStart', 'localStop',
+  'tailscaleEnable', 'tailscaleDisable',
+  'relayStatus', 'relayEnable', 'relayDisable', 'relayRotate',
+  'forget', 'link', 'pair', 'confirm', 'machines', 'syncSsh', 'devices', 'revokeDevice', 'signin',
   'socket.open', 'socket.send', 'socket.close',
 ] as const
 export type CockpitAction = (typeof COCKPIT_ACTIONS)[number]

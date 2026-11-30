@@ -126,10 +126,10 @@ export function fetchDecision(input: {
   let url: URL
   try { url = new URL(input.url) } catch { return 'network' }
   if (url.origin !== input.origin) return 'network'
-  // The API, the socket and every identity route are never touched by the worker.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/voice-models/')) return 'network'
-  if (input.shell.has(url.pathname)) return 'shell'
+  // The API, the socket, the E2EE relay and every identity route are never touched by the worker.
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/relay/') || url.pathname.startsWith('/voice-models/')) return 'network'
   if (input.mode === 'navigate') return 'navigation'
+  if (input.shell.has(url.pathname)) return 'shell'
   return 'network'
 }
 

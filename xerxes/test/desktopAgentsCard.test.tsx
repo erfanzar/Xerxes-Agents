@@ -162,3 +162,37 @@ test('a running batch spins its header icon with the agents in it, and a finishe
   expect(spin).toContain(".acard__row[data-tone='working'] .acard__glyph svg")
   expect(spin).toContain('animation:studio-spin')
 })
+
+test('working verifier sprites use the working token instead of green --x-done, and snapshot summaries replace Starting', () => {
+  const members = new Map<string, AgentMember>()
+  const fleet: SessionRow[] = [
+    {
+      id: 'agy-sub-1',
+      key: 'agy-sub-1',
+      title: 'ACP Security Auditor',
+      status: 'running',
+      age: '',
+      current: false,
+      kind: 'subagent',
+      turns: 0,
+      messages: 0,
+      cwd: '',
+      untitled: false,
+      agentDetails: {
+        summary: 'read_file: Read server.ts',
+        error: '',
+        model: 'gemini-4-neon-xhigh',
+        filesRead: [],
+        filesWritten: [],
+      },
+    },
+  ]
+  expect(syncAgentMembers(members, fleet)).toBe(true)
+  expect(members.get('agy-sub-1')?.activity).toBe('read_file: Read server.ts')
+  const html = renderToStaticMarkup(createElement(AgentsCard, { members: [...members.values()] }))
+  expect(html).toContain('read_file: Read server.ts')
+  expect(html).not.toContain('>Starting<')
+  expect(html).toContain('data-simurgh-role="verifier"')
+  expect(html).toContain('var(--x-working')
+  expect(html).not.toContain('stroke="var(--x-done')
+})

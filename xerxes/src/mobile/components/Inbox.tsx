@@ -21,6 +21,18 @@ const FILTERS: readonly (readonly [InboxStatusFilter, string])[] = [
   ['idle', 'Idle'],
 ]
 
+function workspaceGlyph(label: string): string {
+  const parts = label.split(/[\s·/_-]+/).filter(Boolean)
+  if (parts.length >= 2) return `${parts[0]![0] ?? ''}${parts[1]![0] ?? ''}`.toUpperCase()
+  return label.trim().slice(0, 2).toUpperCase() || 'W'
+}
+
+function isSettledTask(task: TaskSummary, available: boolean): boolean {
+  if (!available) return false
+  if (task.pendingCount > 0) return false
+  return task.status === 'idle' || task.status === 'unknown'
+}
+
 function TaskCard({ task }: { task: TaskSummary }): ReactElement {
   const state = useHubState()
   const now = useNow()
@@ -28,20 +40,27 @@ function TaskCard({ task }: { task: TaskSummary }): ReactElement {
   const view = viewForTask(state, task)
   const chips = presenceFor(state, task.workspaceId, task.id)
   const needsYou = available && (task.pendingCount > 0 || task.status === 'needs_you')
+  const wsName = workspaceLabel(state, task.workspaceId)
   const body = (
     <>
       <span className="card-top">
-        <span className="card-workspace">{workspaceLabel(state, task.workspaceId)}</span>
+        <span className="card-ws-group">
+          <span className="ws-glyph" aria-hidden="true">{workspaceGlyph(wsName)}</span>
+          <span className="card-workspace">{wsName}</span>
+        </span>
         <span className="card-time-group">
+          <StatusBadge view={view} />
+          <span className="card-dot" aria-hidden="true">·</span>
           <time dateTime={task.updatedAt}>{relativeTime(task.updatedAt, now)}</time>
-          {available ? <span className="card-chevron" aria-hidden="true">›</span> : null}
         </span>
       </span>
       <h3 className="card-title">{task.title}</h3>
-      {task.goalSummary === '' ? null : <p className="card-goal">{task.goalSummary}</p>}
       <span className="card-bottom">
-        <StatusBadge view={view} />
-        {task.agents.active > 0 ? <span className="card-agents">{plural(task.agents.active, 'agent')} active</span> : null}
+        <span className="card-sub">
+          {task.goalSummary === '' ? null : <span className="card-goal">{task.goalSummary}</span>}
+          {task.agents.active > 0 ? <span className="card-agents">{plural(task.agents.active, 'agent')} active</span> : null}
+        </span>
+        {available ? <span className="card-chevron" aria-hidden="true">›</span> : null}
       </span>
       {chips.length === 0 ? null : (
         <ul className="chips" aria-label="People on this task">
@@ -197,31 +216,33 @@ export function InboxTab(): ReactElement {
   }
 
   return (
-    <section aria-labelledby="inbox-title">
+    <section className="inbox-page" aria-labelledby="inbox-title">
       <div className="page-head">
-        <h1 id="inbox-title" className="page-title">Inbox</h1>
+        <div className="page-title-group">
+          <h1 id="inbox-title" className="page-title">Inbox</h1>
+          <p className="summary inbox-summary">
+            {counts.needsYou > 0 ? <strong>{plural(counts.needsYou, 'task')} {counts.needsYou === 1 ? 'needs' : 'need'} you</strong> : 'All caught up'}
+            {counts.working > 0 ? ` · ${counts.working} working` : ''}
+            {counts.failed > 0 ? ` · ${counts.failed} failed` : ''}
+          </p>
+        </div>
         <div className="page-actions">
-          <button type="button" className="btn" disabled={!live || refreshing} onClick={() => { void refresh() }}>
-            <svg className="btn-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <button type="button" className="btn btn-pill-icon" disabled={!live || refreshing} onClick={() => { void refresh() }}>
+            <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8" />
             </svg>
-            <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+            <span className="btn-label-wide">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
           {canStartTask ? (
-            <button type="button" className="btn btn-primary" aria-haspopup="dialog" onClick={() => setNewTaskOpen(true)}>
-              <svg className="btn-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <button type="button" className="btn btn-primary btn-pill-icon" aria-haspopup="dialog" onClick={() => setNewTaskOpen(true)}>
+              <svg className="btn-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
                 <path d="M8 3.2v9.6M3.2 8h9.6" />
               </svg>
-              <span>New task</span>
+              <span className="btn-label-wide">New task</span>
             </button>
           ) : null}
         </div>
       </div>
-      <p className="summary inbox-summary">
-        {counts.needsYou > 0 ? <strong>{plural(counts.needsYou, 'task')} {counts.needsYou === 1 ? 'needs' : 'need'} you</strong> : 'All caught up'}
-        {counts.working > 0 ? ` · ${counts.working} working` : ''}
-        {counts.failed > 0 ? ` · ${counts.failed} failed` : ''}
-      </p>
 
       {offline.length === 0 ? null : (
         <ul className="notes inbox-alerts" aria-label="Unavailable workspaces">
@@ -299,12 +320,41 @@ export function InboxTab(): ReactElement {
             </div>
           )
       ) : null}
-      {groupTasksByMachine(state, tasks).map(group => (
-        <section key={group.key} aria-label={group.label === undefined ? undefined : `Machine ${group.label}`}>
-          {group.label === undefined ? null : <h2 className="section-title">{group.label}</h2>}
-          <ul className="cards">{group.tasks.map(task => <TaskCard key={`${task.workspaceId}/${task.id}`} task={task} />)}</ul>
-        </section>
-      ))}
+      {groupTasksByMachine(state, tasks).map(group => {
+        const foldSettled = status === 'all' && needle === ''
+        const active = foldSettled
+          ? group.tasks.filter(task => !isSettledTask(task, workspaceAvailable(state.workspaces[task.workspaceId])))
+          : group.tasks
+        const settled = foldSettled
+          ? group.tasks.filter(task => isSettledTask(task, workspaceAvailable(state.workspaces[task.workspaceId])))
+          : []
+        const splitSettled = active.length > 0 && settled.length > 0
+        return (
+          <section key={group.key} className="machine-group" aria-label={group.label === undefined ? undefined : `Machine ${group.label}`}>
+            {group.label === undefined ? null : (
+              <h2 className="section-title">
+                <span>{group.label}</span>
+                <span className="section-count">{group.tasks.length}</span>
+              </h2>
+            )}
+            <ul className="cards inbox-cards">
+              {(splitSettled ? active : group.tasks).map(task => <TaskCard key={`${task.workspaceId}/${task.id}`} task={task} />)}
+            </ul>
+            {splitSettled ? (
+              <details className="inbox-settled">
+                <summary className="inbox-settled-head">
+                  <span>Settled ({settled.length})</span>
+                  <span className="inbox-settled-line" aria-hidden="true" />
+                  <svg className="inbox-settled-chev" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4.2 6.2L8 10l3.8-3.8" />
+                  </svg>
+                </summary>
+                <ul className="cards inbox-cards">{settled.map(task => <TaskCard key={`${task.workspaceId}/${task.id}`} task={task} />)}</ul>
+              </details>
+            ) : null}
+          </section>
+        )
+      })}
       {newTaskOpen && canStartTask ? (
         <NewTaskSheet workspaceIds={writableWorkspaces} initialWorkspaceId={defaultNewWs} onClose={() => setNewTaskOpen(false)} />
       ) : null}

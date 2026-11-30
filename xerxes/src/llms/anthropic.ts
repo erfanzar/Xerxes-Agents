@@ -757,7 +757,7 @@ function anthropicHeaders(apiKey: string, version: string, accept: string): Reco
   return {
     Accept: accept,
     'Content-Type': 'application/json',
-    'User-Agent': 'xerxes-agents/0.8.67',
+    'User-Agent': 'xerxes-agents/0.8.68',
     'anthropic-version': version,
     'x-api-key': apiKey,
   }

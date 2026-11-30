@@ -285,6 +285,81 @@ export class WorkspaceRegistry {
   }
 
   /**
+   * Register ONE SSH machine (a `discover` entry) for a remote daemon reached directly by the Hub
+   * over SSH, idempotently by `sshAlias`. Updates label and `remoteSocketPath` in place without
+   * dropping existing fallback routes. Retries on a concurrent registry write.
+   */
+  async upsertSshMachine(machine: { readonly label: string; readonly sshAlias: string; readonly remoteSocketPath: string }): Promise<{ readonly snapshot: HubWorkspaceRegistrySnapshot; readonly id: string; readonly created: boolean }> {
+    const settings = input({
+      label: machine.label,
+      endpoint: { kind: 'ssh', sshAlias: machine.sshAlias, remoteProjectDir: '/', remoteSocketPath: machine.remoteSocketPath },
+      projectDir: '/',
+      connection: { autoConnect: true, discover: true },
+      consent: { bootstrap: false, update: false },
+    })
+    const sshAlias = settings.endpoint.kind === 'ssh' ? settings.endpoint.sshAlias : machine.sshAlias
+    const remoteSocketPath = settings.endpoint.kind === 'ssh' ? settings.endpoint.remoteSocketPath : machine.remoteSocketPath
+    for (let attempt = 0; ; attempt += 1) {
+      const current = await this.load()
+      let id = ''
+      let created = false
+      try {
+        const snapshot = await this.mutate(current.revision, snap => {
+          const existing = snap.workspaces.find(row => row.connection.discover === true && row.endpoint.kind === 'ssh' && row.endpoint.sshAlias === sshAlias)
+          if (existing && existing.endpoint.kind === 'ssh') {
+            id = existing.id; created = false
+            if (existing.label === settings.label && existing.endpoint.remoteSocketPath === remoteSocketPath && existing.connection.autoConnect === true) {
+              return snap.workspaces
+            }
+            return snap.workspaces.map(row => row.id === id
+              ? entry({
+                ...row,
+                label: settings.label,
+                endpoint: { kind: 'ssh', sshAlias, remoteProjectDir: '/', ...(remoteSocketPath === undefined ? {} : { remoteSocketPath }) },
+                connection: { autoConnect: true, discover: true },
+                updatedAt: this.now(),
+              })
+              : row)
+          }
+          id = this.options.generateId?.() ?? crypto.randomUUID(); created = true
+          const now = this.now()
+          return [...snap.workspaces, entry({ ...settings, id, createdAt: now, updatedAt: now })]
+        })
+        return { snapshot, id, created }
+      } catch (error) {
+        if (error instanceof HubRegistryConflictError && attempt < 4) continue
+        throw error
+      }
+    }
+  }
+
+  /**
+   * Update an existing local `discover` machine entry to point at a new socket path (for example
+   * when a desktop app reconnects an SSH tunnel onto a fresh local forward socket).
+   */
+  async replaceLocalMachineSocket(machineId: string, socketPath: string, label?: string): Promise<HubWorkspaceRegistrySnapshot> {
+    const validatedSocket = unixSocket(socketPath)
+    for (let attempt = 0; ; attempt += 1) {
+      const current = await this.load()
+      try {
+        return await this.mutate(current.revision, snap => {
+          const machine = snap.workspaces.find(row => row.id === machineId)
+          if (!machine) throw new HubRegistryError('not_found', 'Unknown Hub machine id')
+          if (machine.connection.discover !== true || machine.endpoint.kind !== 'local') return invalid()
+          const nextLabel = label === undefined ? machine.label : text(label, 200)
+          if (machine.endpoint.socketPath === validatedSocket && machine.label === nextLabel) return snap.workspaces
+          return snap.workspaces.map(row => row.id === machineId
+            ? entry({ ...row, label: nextLabel, endpoint: { kind: 'local', socketPath: validatedSocket }, updatedAt: this.now() })
+            : row)
+        })
+      } catch (error) {
+        if (error instanceof HubRegistryConflictError && attempt < 4) continue
+        throw error
+      }
+    }
+  }
+
+  /**
    * Add a fallback route to a machine entry, idempotently by endpoint. A route that is the machine's own
    * endpoint is ignored. Retries on a concurrent registry write. The daemon behind the route is checked by
    * the runtime pool (same runtime identity) before it carries any traffic.

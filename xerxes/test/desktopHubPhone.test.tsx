@@ -192,3 +192,131 @@ test('paired devices list, custom device label, and open web app action render w
   expect(html).not.toContain('<svg')
   expect(html).not.toContain('https://hub.example.ts.net"')
 })
+
+test('local Hub setup view offers optional Cloudflare Worker URL without type="url" or SSH input', () => {
+  const html = render({
+    selectedMode: 'local',
+    onSelectMode: noop,
+    relayUrl: 'https://xerxes-rc.example.workers.dev',
+    onRelayUrl: noop,
+    onSetupLocal: noop,
+  })
+  expect(html).toContain('This computer')
+  expect(html).toContain('Remote server (SSH)')
+  expect(html).toContain('E2EE Cloudflare Worker URL (optional)')
+  expect(html).toContain('Start local Hub')
+  expect(html).not.toContain('Hub SSH address')
+  expect(html).not.toContain('type="url"')
+  expect(html).not.toContain('<svg')
+})
+
+test('connected local Hub with E2EE Relay and Dual-mode remote Hub render relay controls and transport toggle', () => {
+  const localRelayHtml = render({
+    selectedMode: 'local',
+    onSelectMode: noop,
+    status: {
+      mode: 'local',
+      target: null,
+      origin: 'http://127.0.0.1:8737',
+      wsUrl: 'ws://127.0.0.1:8737/api/hub/v1/ws',
+      fingerprint: 'SHA256:local',
+      hubVersion: '1.2.3',
+      linkedMachineId: 'm_local',
+      hasSession: true,
+      relayOrigin: 'https://xerxes-rc.example.workers.dev',
+      tailscaleOrigin: null,
+    },
+    localStatus: { running: true, pid: 99, httpReady: true, workspaceCount: 1 },
+    onLocalStop: noop,
+    relayUrl: 'https://xerxes-rc.example.workers.dev',
+    onRelayUrl: noop,
+    onRelayEnable: noop,
+    onRelayDisable: noop,
+    onRelayRotate: noop,
+    relay: {
+      phase: 'ready',
+      status: {
+        enabled: true,
+        relayOrigin: 'https://xerxes-rc.example.workers.dev',
+        roomId: 'room-xyz',
+        tailscaleOrigin: null,
+        dualMode: false,
+      },
+    },
+  })
+  expect(localRelayHtml).toContain('127.0.0.1:8737')
+  expect(localRelayHtml).toContain('Stop Hub')
+  expect(localRelayHtml).toContain('E2EE Cloudflare Relay')
+  expect(localRelayHtml).toContain('Room room-xyz')
+  expect(localRelayHtml).toContain('Via E2EE Relay')
+  expect(localRelayHtml).toContain('Rotate E2EE keys')
+  expect(localRelayHtml).not.toContain('<svg')
+
+  const dualHtml = render({
+    status: { ...saved, mode: 'remote', relayOrigin: 'https://xerxes-rc.example.workers.dev', tailscaleOrigin: saved.origin },
+    address: saved.target!,
+    onSelectMode: noop,
+    relayUrl: 'https://xerxes-rc.example.workers.dev',
+    onRelayUrl: noop,
+    onRelayEnable: noop,
+    onRelayDisable: noop,
+    onRelayRotate: noop,
+    pairTransport: 'relay',
+    onPairTransport: noop,
+    relay: {
+      phase: 'ready',
+      status: {
+        enabled: true,
+        relayOrigin: 'https://xerxes-rc.example.workers.dev',
+        roomId: 'room-dual',
+        tailscaleOrigin: saved.origin,
+        dualMode: true,
+      },
+    },
+  })
+  expect(dualHtml).toContain('Dual mode')
+  expect(dualHtml).toContain('>Tailscale<')
+  expect(dualHtml).toContain('>E2EE Relay<')
+  expect(dualHtml).not.toContain('<svg')
+})
+
+test('local Hub without Relay or Tailscale disables phone pairing until a transport is configured', () => {
+  const html = render({
+    selectedMode: 'local',
+    onSelectMode: noop,
+    status: {
+      mode: 'local',
+      target: null,
+      origin: 'http://127.0.0.1:8737',
+      wsUrl: 'ws://127.0.0.1:8737/api/hub/v1/ws',
+      fingerprint: 'SHA256:local',
+      hubVersion: '1.2.3',
+      linkedMachineId: 'm_local',
+      hasSession: true,
+      relayOrigin: null,
+      tailscaleOrigin: null,
+    },
+    localStatus: { running: false, pid: null, httpReady: false, workspaceCount: 0 },
+    onLocalStart: noop,
+  })
+  expect(html).toContain('>Stopped<')
+  expect(html).toContain('>Start Hub<')
+  expect(html).toContain('Click Enable Tailscale above or add an E2EE Cloudflare Worker relay')
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Pair a phone</)
+
+  const tsApprovalHtml = render({
+    selectedMode: 'local',
+    onSelectMode: noop,
+    status: {
+      mode: 'local', target: null, origin: 'http://127.0.0.1:8737', wsUrl: 'ws://127.0.0.1:8737/api/hub/v1/ws',
+      fingerprint: 'SHA256:local', hubVersion: '1.2.3', linkedMachineId: 'm_local', hasSession: true,
+      relayOrigin: null, tailscaleOrigin: 'https://mac.tail1.ts.net',
+    },
+    onTailscaleDisable: noop,
+    onOpenWeb: noop,
+    tailscaleApprovalUrl: 'https://login.tailscale.com/f/serve?node=abc',
+    tailscaleNote: 'Tailscale Serve needs a one-time approval in your browser.',
+  })
+  expect(tsApprovalHtml).toContain('Disable Tailscale')
+  expect(tsApprovalHtml).toContain('Approve Tailscale Serve')
+})

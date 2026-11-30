@@ -35,12 +35,15 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, enabled = tru
       })
     }
     const focusable = () => Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex="0"]')).filter(element => element.getClientRects().length > 0)
-    ;(ref.current.matches('input,textarea') ? ref.current : focusable()[0] ?? root).focus()
+    // Focus explicit input/textarea targets immediately; for container dialogs
+    // (Settings, sheets, lightbox) focus the dialog root instead of spotlighting
+    // the top-right close button with a focus ring on open.
+    ;(ref.current.matches('input,textarea') ? ref.current : root).focus()
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || focusOwners.at(-1) !== owner) return
       const elements = focusable(), first = elements[0], last = elements.at(-1)
       if (!first) { event.preventDefault(); root.focus(); return }
-      if (!root.contains(document.activeElement) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+      if (!root.contains(document.activeElement) || (event.shiftKey && (document.activeElement === first || document.activeElement === root)) || (!event.shiftKey && document.activeElement === last)) {
         event.preventDefault()
         ;(event.shiftKey ? last : first)?.focus()
       }

@@ -61,7 +61,13 @@ const EXPECTED: Record<HubCommandAction, readonly [HubScope, string]> = {
   'permission.answer': ['permission.delegated', 'permission_response'],
   'goal.set': ['goal.write', 'session.goal'],
   'model.set': ['session.configure', 'set_model'],
+  'effort.set': ['session.configure', 'set_reasoning'],
+  'mode.set': ['session.configure', 'set_mode'],
   'subagent.message': ['session.steer', 'subagent.steer'],
+  'subagent.interrupt': ['session.cancel', 'subagent.interrupt'],
+  'session.title': ['session.configure', 'session.title'],
+  'session.delete': ['session.configure', 'session.delete'],
+  'acp.reconnect': ['session.submit', 'acp.reconnect'],
 }
 const VALID_ARGS: Record<HubCommandAction, Record<string, unknown>> = {
   'session.open': {},
@@ -74,7 +80,13 @@ const VALID_ARGS: Record<HubCommandAction, Record<string, unknown>> = {
   'permission.answer': { request_id: 'p1', response: 'approve' },
   'goal.set': { input: 'ship it' },
   'model.set': { model: 'm1' },
+  'effort.set': { effort: 'high' },
+  'mode.set': { mode: 'plan' },
   'subagent.message': { task: 't1', message: 'hi' },
+  'subagent.interrupt': { task: 't1' },
+  'session.title': { title: 'Renamed task' },
+  'session.delete': {},
+  'acp.reconnect': {},
 }
 const command = (action: HubCommandAction, id: string) => ({
   workspace_id: 'w1', ...(action === 'session.open' ? {} : { session_id: 's1' }), command_id: id, action, args: VALID_ARGS[action],
@@ -376,5 +388,33 @@ describe('Hub command router', () => {
     const t = await setup()
     t.identity.add(agentPrincipal('worker'), [workspaceGrant('worker', 'w1', 'viewer')])
     await expect(t.router.execute(t.identity.context('worker'), submit('c1'))).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  test('signs hub_owner: true only for the single Hub owner human, never for non-owners or agents', async () => {
+    const t = await setup()
+    await t.router.execute(t.identity.context('owner'), submit('owner-1', 'hello'))
+    await t.router.execute(t.identity.context('alice'), submit('alice-1', 'hello'))
+    await t.router.execute(t.identity.context('robot'), submit('robot-1', 'hello'))
+    const [ownerCall, aliceCall, robotCall] = t.mutations()
+    const claimsOf = (call: typeof ownerCall) => (call!.params.hub_auth as { claims: Record<string, unknown> }).claims
+    expect(claimsOf(ownerCall).hub_owner).toBe(true)
+    expect(claimsOf(aliceCall).hub_owner).toBeUndefined()
+    expect(claimsOf(robotCall).hub_owner).toBeUndefined()
+  })
+
+  test('turn.steer signs session.submit alongside session.steer only for humans who already hold session.submit', async () => {
+    const t = await setup()
+    t.identity.add(
+      { kind: 'user', id: 'steerer', displayName: 'Steer Only', deviceId: 'dev-steer', hubOwner: false },
+      [{ principalId: 'steerer', resource: { type: 'workspace', workspaceId: 'w1' }, effect: 'allow', scopes: ['session.read', 'session.steer'] }],
+    )
+    await t.router.execute(t.identity.context('owner'), command('turn.steer', 'st-owner'))
+    await t.router.execute(t.identity.context('steerer'), command('turn.steer', 'st-guest'))
+    await t.router.execute(t.identity.context('robot'), command('turn.steer', 'st-agent'))
+    const [ownerSteer, guestSteer, agentSteer] = t.mutations()
+    const scopesOf = (call: typeof ownerSteer) => (call!.params.hub_auth as { claims: { scopes: string[] } }).claims.scopes
+    expect(scopesOf(ownerSteer)).toEqual(['session.steer', 'session.submit'])
+    expect(scopesOf(guestSteer)).toEqual(['session.steer'])
+    expect(scopesOf(agentSteer)).toEqual(['session.steer'])
   })
 })

@@ -44,18 +44,42 @@ function withoutSteerPrefix(text: string): string {
 /** The daemon's user-facing text can differ from the expanded provider input. */
 export function transcriptContent(message: Record<string, unknown>): unknown {
   if (message.role === 'user') {
+    let shownOverride: string | undefined
     for (const shown of [message.text, message.displayText]) {
-      if (typeof shown === 'string' && shown.trim()) return shownUserText(shown)
+      if (typeof shown === 'string' && shown.trim()) {
+        shownOverride = shownUserText(shown)
+        break
+      }
     }
-  }
-  if (message.role === 'user' && typeof message.content === 'string') {
-    return withoutSteerPrefix(shownUserText(message.content))
-  }
-  if (message.role === 'user' && Array.isArray(message.content)) {
-    // A steer that carried a screenshot is stored as parts; its text part
-    // holds the same framing prefix as a plain-text steer.
-    return message.content.map(part => part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
-      ? { ...part, text: withoutSteerPrefix(shownUserText((part as { text: string }).text)) } : part)
+    if (Array.isArray(message.content)) {
+      const hasMedia = message.content.some(
+        part => part && typeof part === 'object' && (part as { type?: unknown }).type !== 'text',
+      )
+      if (hasMedia) {
+        let replacedText = false
+        const mapped = message.content.map(part => {
+          if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+            if (shownOverride !== undefined && !replacedText) {
+              replacedText = true
+              return { ...part, text: shownOverride }
+            }
+            return { ...part, text: withoutSteerPrefix(shownUserText((part as { text: string }).text)) }
+          }
+          return part
+        })
+        if (shownOverride !== undefined && !replacedText) {
+          return [{ type: 'text', text: shownOverride }, ...mapped]
+        }
+        return mapped
+      }
+      if (shownOverride !== undefined) return shownOverride
+      return message.content.map(part => part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+        ? { ...part, text: withoutSteerPrefix(shownUserText((part as { text: string }).text)) } : part)
+    }
+    if (shownOverride !== undefined) return shownOverride
+    if (typeof message.content === 'string') {
+      return withoutSteerPrefix(shownUserText(message.content))
+    }
   }
   return message.content
 }

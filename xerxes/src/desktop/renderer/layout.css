@@ -647,6 +647,7 @@
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body h2{margin:24px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--x-hairline);font-family:var(--sans);font-size:calc(var(--ui-large) + 3.5px);line-height:1.35;font-weight:600;letter-spacing:-.01em;color:var(--x-title)}
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body h3{margin:18px 0 7px;font-family:var(--sans);font-size:calc(var(--ui-large) + 1.5px);line-height:1.4;font-weight:600;color:var(--x-title)}
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body p{margin:0 0 12px}
+:root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body .md__carousel-stage>p:last-child{margin-bottom:0}
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body :is(ul,ol){margin:0 0 12px}
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body strong{color:var(--x-title);font-weight:600}
 :root:not(#layout):not(#artifact-ux) .atelier .rsec--detail .artdoc__body blockquote{margin:12px 0;padding:8px 14px;border-left:2px solid var(--tx-accent-edge);border-radius:0 min(var(--r-sm,6px),6px) min(var(--r-sm,6px),6px) 0;background:color-mix(in srgb,var(--x-sunken) 60%,transparent);color:var(--x-secondary)}

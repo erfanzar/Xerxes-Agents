@@ -3,6 +3,7 @@
 
 import { createHash } from 'node:crypto'
 
+import { encodeRelayPairFragment } from '../../client/relayProtocol.js'
 import { ROLE_SCOPES, isHubRole, type HubRole } from '../../security/principal.js'
 import type { HubActor } from '../protocol.js'
 import { LOCAL_ADMIN_ACTOR, auditAction } from './audit.js'
@@ -76,6 +77,11 @@ export interface CreatePairingInput {
   /** Default true. Pass `false` explicitly to skip owner confirmation. */
   readonly confirm?: boolean
   readonly ttlMs?: number
+  /** When set, encodes a compact E2EE relay fragment (`#r1.<roomId>.<roomKey>.<pairingId>.<code>`). */
+  readonly relay?: {
+    readonly roomId: string
+    readonly roomKey: string
+  }
 }
 
 export function buildTicketUrl(ctx: Pick<IdentityContext, 'publicOrigin' | 'signerFingerprint'>, path: '/pair' | '/invite', payload: Readonly<Record<string, string>>): string {
@@ -125,7 +131,9 @@ export function createPairing(ctx: IdentityContext, input: CreatePairingInput, a
     )
     auditAction(ctx, { actor, action: `identity.pairing.create:${pairingId}`, params: { userId: user.id, role: input.role ?? null, confirm } })
   })
-  const url = buildTicketUrl(ctx, '/pair', { hub_id: fingerprintId(ctx), pairing_id: pairingId, code })
+  const url = input.relay === undefined
+    ? buildTicketUrl(ctx, '/pair', { hub_id: fingerprintId(ctx), pairing_id: pairingId, code })
+    : `${ctx.publicOrigin}/pair#${encodeRelayPairFragment({ roomId: input.relay.roomId, roomKey: input.relay.roomKey, pairingId, code })}`
   const qr = tryRenderQr(url)
   return { pairingId, url, comparisonCode, expiresAt, confirmRequired: confirm, fingerprint: ctx.signerFingerprint, ...qr }
 }

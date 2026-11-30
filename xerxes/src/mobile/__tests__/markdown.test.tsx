@@ -77,4 +77,17 @@ describe('phone markdown', () => {
     expect(out).toContain('<th style="text-align:right">Value</th>')
     expect(out).toContain('<td style="text-align:right">42</td>')
   })
+
+  it('parses nested code and file:// links inside bold, plus bold-italic and bare autolinks', () => {
+    const out = html([
+      '- **`~/.cache/uv`**: 23.6 GiB',
+      '- **[`xerxes/dist/`](file:///Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/dist)**: 18.4 GiB',
+      '- ***urgent*** see https://example.com/docs.',
+    ].join('\n'))
+    expect(out).toContain('<strong><code>~/.cache/uv</code></strong>')
+    expect(out).toContain('<strong><span class="md-file-ref"><code>xerxes/dist/</code></span></strong>')
+    expect(out).not.toContain('file:///Users')
+    expect(out).toContain('<strong><em>urgent</em></strong>')
+    expect(out).toContain('<a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">https://example.com/docs</a>.')
+  })
 })

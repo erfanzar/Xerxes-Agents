@@ -6,7 +6,9 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DaemonServer } from "../src/daemon/server.js";
+import { AcpTurnTranscriptRecorder, DaemonServer, projectedHistoryPage } from "../src/daemon/server.js";
+import type { DaemonSession } from "../src/daemon/runtime.js";
+import { summarizeTranscriptRepair } from "../src/session/resumeRepair.js";
 
 /** Just enough of a net.Socket for sendSocketFrame's write/end/destroy paths. */
 class FakeSocket {
@@ -166,4 +168,73 @@ test("frames under the cap still flow normally through write and queue", async (
   } finally {
     await dispose();
   }
+});
+
+test("AcpTurnTranscriptRecorder keeps parallel interleaved tool results paired with their declaring assistant turn", () => {
+  const recorder = new AcpTurnTranscriptRecorder();
+  recorder.addUser("Run two tools and narrate in parallel");
+  recorder.addThought("Launching both tools.");
+  recorder.addToolCall("t1", "exec_command", '{"cmd":"one"}');
+  recorder.addToolCall("t2", "exec_command", '{"cmd":"two"}');
+  // t1 finishes first, then the agent thinks and launches t3 before t2 completes.
+  recorder.addToolResult(
+    { role: "tool", tool_call_id: "t1", name: "exec_command", content: "out-1", duration_ms: 10 },
+    { toolCallId: "t1", name: "exec_command", inputs: { cmd: "one" }, result: "out-1", permitted: true, durationMs: 10 },
+  );
+  recorder.addThought("Waiting for t2 while starting t3.");
+  recorder.addToolCall("t3", "exec_command", '{"cmd":"three"}');
+  // Late t2 result arrives after the second assistant step was opened.
+  recorder.addToolResult(
+    { role: "tool", tool_call_id: "t2", name: "exec_command", content: "out-2", duration_ms: 40 },
+    { toolCallId: "t2", name: "exec_command", inputs: { cmd: "two" }, result: "out-2", permitted: true, durationMs: 40 },
+  );
+  recorder.addToolResult(
+    { role: "tool", tool_call_id: "t3", name: "exec_command", content: "out-3", duration_ms: 20 },
+    { toolCallId: "t3", name: "exec_command", inputs: { cmd: "three" }, result: "out-3", permitted: true, durationMs: 20 },
+  );
+  recorder.addText("All three finished.");
+
+  const session = { messages: [], toolExecutions: [], thinkingContent: [] } as unknown as DaemonSession;
+  expect(recorder.commitTo(session)).toBe(true);
+  const repair = summarizeTranscriptRepair(session.messages);
+  expect(repair.malformedMessagesDropped).toBe(0);
+  expect(repair.stats.orphanedToolRepliesDropped).toBe(0);
+  expect(repair.stats.replaySentinelsInserted).toBe(0);
+});
+
+test("projectedHistoryPage bounds massive diffs, object tool arguments, and content blocks below the socket cap", () => {
+  const huge = "x".repeat(600_000);
+  const session = {
+    id: "sess-huge",
+    messages: [
+      { role: "user", content: "edit huge files" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "FileEditTool", arguments: { content: huge } } },
+        ],
+      },
+      { role: "tool", tool_call_id: "c1", content: huge },
+    ],
+    toolExecutions: [
+      {
+        toolCallId: "c1",
+        name: "FileEditTool",
+        inputs: { content: huge },
+        result: huge,
+        diff: { path: "big.py", old_text: huge, new_text: huge },
+        diffs: Array.from({ length: 12 }, (_, i) => ({ path: `f${i}.py`, old_text: huge, new_text: huge })),
+        content_blocks: Array.from({ length: 20 }, () => ({ type: "text", text: huge })),
+        permitted: true,
+        durationMs: 50,
+      },
+    ],
+    thinkingContent: [],
+  } as unknown as DaemonSession;
+
+  const page = projectedHistoryPage(session, 100);
+  const wireBytes = Buffer.byteLength(JSON.stringify(page), "utf8");
+  expect(page.actions.length).toBeGreaterThan(0);
+  expect(wireBytes).toBeLessThan(4 * 1024 * 1024);
 });

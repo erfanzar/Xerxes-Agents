@@ -19,11 +19,11 @@
 
 import {
   COCKPIT_ACTIONS, COCKPIT_MAX_FRAME_BYTES, COCKPIT_PROGRESS_EVENT, COCKPIT_SOCKET_EVENT,
-  checkComparisonCode, checkDeviceId, checkDeviceLabel, checkHubTarget, checkPairingId, hubWebSocketUrlFor, parseHubOrigin, parsePairingTicket, socketIdOk,
-  type CockpitAction, type CockpitFailure, type CockpitFailureCode, type CockpitMachine, type CockpitResult, type CockpitStatus, type HubSocketEvent,
+  checkComparisonCode, checkDeviceId, checkDeviceLabel, checkHubTarget, checkPairingId, checkRelayOrigin, hubWebSocketUrlFor, parseHubOrigin, parsePairingTicket, socketIdOk,
+  type CockpitAction, type CockpitFailure, type CockpitFailureCode, type CockpitMachine, type CockpitRelayStatus, type CockpitResult, type CockpitStatus, type HubMode, type HubSocketEvent, type PairTransport,
 } from '../hubShared.js'
 import {
-  isFailure, jsonOf, parseConfirm, parseDevices, parseHubInfo, parseLink, parseMachines, parsePairing, parseRevokeDevice,
+  describeCliFailure, isFailure, jsonOf, parseCliJson, parseConfirm, parseDevices, parseHubInfo, parseLink, parseLocalInit, parseLocalStatus, parseMachines, parsePairing, parseRelayStatus, parseRevokeDevice, parseSyncSsh, parseTailscaleToggle,
   type CliRunner,
 } from './hubCli.js'
 import { CookieJar, HUB_REFRESH_COOKIE, HUB_SESSION_COOKIE } from './hubCookies.js'
@@ -32,11 +32,18 @@ import type { HubSocket, HubSocketConnector } from './hubSocket.js'
 
 /** What is remembered about the Hub between launches. Nothing here is a credential. */
 export interface StoredHub {
-  readonly target: string
+  /** `'local'` runs the Hub on this computer; `'remote'` (default) reaches a Hub over SSH. */
+  readonly mode?: HubMode
+  /** `user@host` or SSH alias in remote mode; null in local mode. */
+  readonly target: string | null
   readonly origin: string
   readonly fingerprint: string | null
   readonly hubVersion: string | null
   readonly linkedMachineId: string | null
+  /** Configured E2EE Cloudflare Worker relay origin, when enabled. */
+  readonly relayOrigin?: string | null
+  /** Configured Tailscale / direct HTTPS origin for phone pairing, when enabled. */
+  readonly tailscaleOrigin?: string | null
 }
 
 export interface HubCockpitStorage {
@@ -61,6 +68,8 @@ export interface HubCockpitDeps {
   readonly log?: (message: string) => void
   /** Bound on waiting for the saved session; defaults to SESSION_RESTORE_WAIT_MS. */
   readonly restoreWaitMs?: number
+  /** Notified whenever a Hub is saved or set up locally, so open SSH workspaces can share immediately. */
+  readonly onHubConfigured?: () => void
 }
 
 export interface HubCockpit {
@@ -168,7 +177,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     })
   }
 
+  const modeOf = (hub: StoredHub): HubMode => (hub.mode === 'local' ? 'local' : 'remote')
+
   const statusOf = (): CockpitStatus => ({
+    ...(settings === undefined ? {} : { mode: modeOf(settings) }),
     target: settings?.target ?? null,
     origin: settings?.origin ?? null,
     wsUrl: settings === undefined ? null : hubWebSocketUrlFor(settings.origin),
@@ -176,6 +188,8 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     hubVersion: settings?.hubVersion ?? null,
     linkedMachineId: settings?.linkedMachineId ?? null,
     hasSession: jar.has(HUB_REFRESH_COOKIE, now()) || jar.has(HUB_SESSION_COOKIE, now()),
+    ...(settings?.relayOrigin === undefined ? {} : { relayOrigin: settings.relayOrigin }),
+    ...(settings?.tailscaleOrigin === undefined ? {} : { tailscaleOrigin: settings.tailscaleOrigin }),
   })
 
   const keep = (next: StoredHub | undefined): CockpitFailure | undefined => {
@@ -205,14 +219,27 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
   }
 
   const needTarget = (): StoredHub | CockpitFailure =>
-    settings ?? fail('no_target', 'Save the Hub SSH address in Settings → Hub & phone first.')
+    settings ?? fail('no_target', 'Save the Hub SSH address or start a local Hub in Settings → Hub & phone first.')
 
-  async function machinesOf(target: string): Promise<{ readonly machines: readonly CockpitMachine[] } | CockpitFailure> {
-    const outcome = await deps.runner.run(['remote', target, 'machines', 'list', '--json'], { timeoutMs: INFO_TIMEOUT_MS })
+  const prefixOf = (hub: StoredHub): readonly string[] | CockpitFailure => {
+    if (modeOf(hub) === 'local') return []
+    if (hub.target === null) return fail('no_target', 'Save the Hub SSH address in Settings → Hub & phone first.')
+    return ['remote', hub.target]
+  }
+
+  async function machinesOf(current: StoredHub): Promise<{ readonly machines: readonly CockpitMachine[] } | CockpitFailure> {
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    const outcome = await deps.runner.run([...prefix, 'machines', 'list', '--json'], { timeoutMs: INFO_TIMEOUT_MS })
     const json = jsonOf(outcome, 'list the Hub machines')
     if (!json.ok) return json
     const machines = parseMachines(json.json)
     return isFailure(machines) ? machines : { machines }
+  }
+
+  async function restartBestEffort(prefix: readonly string[]): Promise<boolean> {
+    const outcome = await deps.runner.run([...prefix, 'restart'], { timeoutMs: PAIR_TIMEOUT_MS })
+    return outcome.spawnError === undefined && !outcome.timedOut && outcome.exitCode === 0
   }
 
   // ── actions ───────────────────────────────────────────────────────
@@ -239,10 +266,13 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
         return fail('no_origin', error instanceof Error ? error.message : 'The Hub web address is not usable.')
       }
       const previous = settings
-      const sameHub = previous !== undefined && previous.target === target && previous.origin === origin
+      const sameHub = previous !== undefined && modeOf(previous) === 'remote' && previous.target === target && previous.origin === origin
       const stored: StoredHub = {
+        mode: 'remote',
         target, origin, fingerprint: info.fingerprint, hubVersion: info.version,
         linkedMachineId: sameHub ? previous.linkedMachineId : null,
+        ...(info.relayOrigin === undefined ? {} : { relayOrigin: info.relayOrigin }),
+        tailscaleOrigin: origin,
       }
       const failed = keep(stored)
       if (failed) return failed
@@ -252,7 +282,263 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
         jar.clear()
         persistSession()
       }
+      deps.onHubConfigured?.()
       return { ok: true as const, status: statusOf() }
+    })
+  }
+
+  async function setupLocal(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, ['relayOrigin', 'ownerName', 'machineLabel', 'port'])
+    if (isFailure(params)) return params
+    let relayOrigin: string | undefined
+    if (params.relayOrigin !== undefined && params.relayOrigin !== null) {
+      if (typeof params.relayOrigin !== 'string') return fail('invalid_input', 'The relay address must be text.')
+      if (params.relayOrigin.trim() !== '') {
+        const checked = checkRelayOrigin(params.relayOrigin)
+        if (!checked.ok) return fail('invalid_input', checked.message)
+        relayOrigin = checked.value
+      }
+    }
+    let ownerName: string | undefined
+    if (params.ownerName !== undefined && params.ownerName !== null) {
+      if (typeof params.ownerName !== 'string') return fail('invalid_input', 'Owner name must be text.')
+      const trimmed = params.ownerName.trim()
+      if (trimmed !== '') {
+        if (trimmed.length > 60 || trimmed.startsWith('-') || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+          return fail('invalid_input', 'Use 1 to 60 characters for the owner name.')
+        }
+        ownerName = trimmed
+      }
+    }
+    let machineLabel: string | undefined
+    if (params.machineLabel !== undefined && params.machineLabel !== null) {
+      const checked = checkDeviceLabel(params.machineLabel)
+      if (!checked.ok) return fail('invalid_input', checked.message)
+      machineLabel = checked.value
+    }
+    let port: number | undefined
+    if (params.port !== undefined && params.port !== null) {
+      if (typeof params.port !== 'number' || !Number.isInteger(params.port) || params.port < 1 || params.port > 65535) {
+        return fail('invalid_input', 'The Hub port must be an integer between 1 and 65535.')
+      }
+      port = params.port
+    }
+    return exclusive('setupLocal', async () => {
+      const args = [
+        'local-init',
+        ...(relayOrigin === undefined ? [] : ['--relay', relayOrigin]),
+        ...(ownerName === undefined ? [] : ['--name', ownerName]),
+        ...(machineLabel === undefined ? [] : ['--machine', machineLabel]),
+        ...(port === undefined ? [] : ['--port', String(port)]),
+        '--json',
+      ]
+      const outcome = await deps.runner.run(args, { timeoutMs: LINK_TIMEOUT_MS })
+      const json = jsonOf(outcome, 'start the local Hub')
+      if (!json.ok) return json
+      const initialized = parseLocalInit(json.json)
+      if (isFailure(initialized)) return initialized
+      const previous = settings
+      const sameHub = previous !== undefined && modeOf(previous) === 'local' && previous.origin === initialized.localOrigin
+      const stored: StoredHub = {
+        mode: 'local',
+        target: null,
+        origin: initialized.localOrigin,
+        fingerprint: initialized.fingerprint,
+        hubVersion: initialized.version,
+        linkedMachineId: initialized.machineId,
+        relayOrigin: initialized.relayOrigin,
+        tailscaleOrigin: initialized.publicOrigin,
+      }
+      const failed = keep(stored)
+      if (failed) return failed
+      if (!sameHub) {
+        closeAllSockets()
+        jar.clear()
+        persistSession()
+      }
+      deps.onHubConfigured?.()
+      const listed = await machinesOf(stored)
+      const relay: CockpitRelayStatus = {
+        enabled: initialized.relayOrigin !== null,
+        relayOrigin: initialized.relayOrigin,
+        roomId: initialized.roomId,
+        tailscaleOrigin: initialized.publicOrigin,
+        dualMode: initialized.dualMode,
+      }
+      return {
+        ok: true as const,
+        status: statusOf(),
+        relay,
+        running: initialized.running,
+        enrolled: initialized.enrolled,
+        machines: isFailure(listed) ? [] : listed.machines,
+        machinesError: isFailure(listed) ? listed.message : null,
+        ...(initialized.tailscaleApprovalUrl === undefined ? {} : { tailscaleApprovalUrl: initialized.tailscaleApprovalUrl }),
+        ...(initialized.tailscaleServeError === undefined ? {} : { tailscaleNote: initialized.tailscaleServeError }),
+      }
+    })
+  }
+
+  async function tailscaleToggle(enable: boolean, raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    if (modeOf(current) !== 'local') return fail('invalid_input', 'Tailscale Serve controls are only available in This computer mode.')
+    return exclusive('tailscale', async () => {
+      const outcome = await deps.runner.run(['tailscale', enable ? 'enable' : 'disable', '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const json = jsonOf(outcome, enable ? 'enable Tailscale Serve' : 'disable Tailscale Serve')
+      if (!json.ok) return json
+      const tailscale = parseTailscaleToggle(json.json)
+      if (isFailure(tailscale)) return tailscale
+      const restarted = await restartBestEffort([])
+      if (settings === current) {
+        const failed = keep({ ...current, tailscaleOrigin: tailscale.tailscaleOrigin })
+        if (failed) return failed
+      }
+      const relayOrigin = settings?.relayOrigin ?? null
+      const relay: CockpitRelayStatus = {
+        enabled: relayOrigin !== null,
+        relayOrigin,
+        roomId: null,
+        tailscaleOrigin: tailscale.tailscaleOrigin,
+        dualMode: relayOrigin !== null && tailscale.tailscaleOrigin !== null,
+      }
+      return { ok: true as const, tailscale, relay, status: statusOf(), restarted }
+    })
+  }
+
+  async function localStatus(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const outcome = await deps.runner.run(['status', '--json'], { timeoutMs: INFO_TIMEOUT_MS })
+    if (outcome.spawnError !== undefined || outcome.timedOut) return describeCliFailure(outcome, 'check the local Hub status')
+    const parsedJson = parseCliJson(outcome.stdout)
+    if (parsedJson === undefined) return describeCliFailure(outcome, 'check the local Hub status')
+    const local = parseLocalStatus(parsedJson)
+    return isFailure(local) ? local : { ok: true, local }
+  }
+
+  async function localStart(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    if (modeOf(current) !== 'local') return fail('invalid_input', 'Starting the local Hub is only available in This computer mode.')
+    return exclusive('localService', async () => {
+      const outcome = await deps.runner.run(['start', '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const json = jsonOf(outcome, 'start the local Hub')
+      if (!json.ok) return json
+      const local = parseLocalStatus(json.json)
+      return isFailure(local) ? local : { ok: true as const, local, status: statusOf() }
+    })
+  }
+
+  async function localStop(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    if (modeOf(current) !== 'local') return fail('invalid_input', 'Stopping the local Hub is only available in This computer mode.')
+    return exclusive('localService', async () => {
+      closeAllSockets()
+      const outcome = await deps.runner.run(['stop', '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const json = jsonOf(outcome, 'stop the local Hub')
+      if (!json.ok) return json
+      const local = parseLocalStatus(json.json)
+      return isFailure(local) ? local : { ok: true as const, local }
+    })
+  }
+
+  async function relayStatus(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    const outcome = await deps.runner.run([...prefix, 'relay', 'status', '--json'], { timeoutMs: INFO_TIMEOUT_MS })
+    const json = jsonOf(outcome, 'read the E2EE relay status')
+    if (!json.ok) return json
+    const relay = parseRelayStatus(json.json, current.tailscaleOrigin ?? (modeOf(current) === 'remote' ? current.origin : null))
+    if (isFailure(relay)) return relay
+    if (settings === current && (current.relayOrigin !== relay.relayOrigin || current.tailscaleOrigin !== relay.tailscaleOrigin)) {
+      keep({ ...current, relayOrigin: relay.relayOrigin, tailscaleOrigin: relay.tailscaleOrigin })
+    }
+    return { ok: true, relay, status: statusOf() }
+  }
+
+  async function relayEnable(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, ['relayOrigin', 'rotate'])
+    if (isFailure(params)) return params
+    const checked = checkRelayOrigin(params.relayOrigin)
+    if (!checked.ok) return fail('invalid_input', checked.message)
+    if (params.rotate !== undefined && typeof params.rotate !== 'boolean') {
+      return fail('invalid_input', 'rotate must be true or false.')
+    }
+    const current = needTarget()
+    if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    return exclusive('relay', async () => {
+      const outcome = await deps.runner.run(
+        [...prefix, 'relay', 'enable', checked.value, ...(params.rotate === true ? ['--rotate'] : []), '--json'],
+        { timeoutMs: PAIR_TIMEOUT_MS },
+      )
+      const json = jsonOf(outcome, 'enable the E2EE relay')
+      if (!json.ok) return json
+      const relay = parseRelayStatus(json.json, current.tailscaleOrigin ?? (modeOf(current) === 'remote' ? current.origin : null))
+      if (isFailure(relay)) return relay
+      const restarted = await restartBestEffort(prefix)
+      if (settings === current) {
+        const failed = keep({ ...current, relayOrigin: relay.relayOrigin, tailscaleOrigin: relay.tailscaleOrigin })
+        if (failed) return failed
+      }
+      return { ok: true as const, relay, status: statusOf(), restarted }
+    })
+  }
+
+  async function relayDisable(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    return exclusive('relay', async () => {
+      const outcome = await deps.runner.run([...prefix, 'relay', 'disable', '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const json = jsonOf(outcome, 'disable the E2EE relay')
+      if (!json.ok) return json
+      const relay = parseRelayStatus(json.json, current.tailscaleOrigin ?? (modeOf(current) === 'remote' ? current.origin : null))
+      if (isFailure(relay)) return relay
+      const restarted = await restartBestEffort(prefix)
+      if (settings === current) {
+        const failed = keep({ ...current, relayOrigin: null, tailscaleOrigin: relay.tailscaleOrigin })
+        if (failed) return failed
+      }
+      return { ok: true as const, relay, status: statusOf(), restarted }
+    })
+  }
+
+  async function relayRotate(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    return exclusive('relay', async () => {
+      const outcome = await deps.runner.run([...prefix, 'relay', 'rotate', '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const json = jsonOf(outcome, 'rotate the E2EE relay keys')
+      if (!json.ok) return json
+      const relay = parseRelayStatus(json.json, current.tailscaleOrigin ?? (modeOf(current) === 'remote' ? current.origin : null))
+      if (isFailure(relay)) return relay
+      const restarted = await restartBestEffort(prefix)
+      if (settings === current) {
+        const failed = keep({ ...current, relayOrigin: relay.relayOrigin })
+        if (failed) return failed
+      }
+      return { ok: true as const, relay, status: statusOf(), restarted }
     })
   }
 
@@ -270,11 +556,43 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
   async function link(raw: unknown, senderId: number): Promise<CockpitResult> {
     const params = paramsOf(raw, ['target'])
     if (isFailure(params)) return params
+    if (params.target === undefined && settings !== undefined && modeOf(settings) === 'local') {
+      const currentLocal = settings
+      return exclusive('link', async () => {
+        const outcome = await deps.runner.run(['local-init', '--json'], {
+          timeoutMs: LINK_TIMEOUT_MS,
+          onStderrLine: line => deps.emit(senderId, COCKPIT_PROGRESS_EVENT, { op: 'link', line: oneLine(line) }),
+        })
+        const json = jsonOf(outcome, 'link this computer to the local Hub')
+        if (!json.ok) return json
+        const initialized = parseLocalInit(json.json)
+        if (isFailure(initialized)) return initialized
+        const updated: StoredHub = {
+          ...currentLocal,
+          origin: initialized.localOrigin,
+          fingerprint: initialized.fingerprint ?? currentLocal.fingerprint,
+          hubVersion: initialized.version ?? currentLocal.hubVersion,
+          linkedMachineId: initialized.machineId,
+          relayOrigin: initialized.relayOrigin,
+          tailscaleOrigin: initialized.publicOrigin,
+        }
+        const failed = keep(updated)
+        if (failed) return failed
+        const listed = await machinesOf(updated)
+        return {
+          ok: true as const,
+          link: { machineId: initialized.machineId ?? '', remoteSocket: '', servicePath: null },
+          machines: isFailure(listed) ? [] : listed.machines,
+          machinesError: isFailure(listed) ? listed.message : null,
+          status: statusOf(),
+        }
+      })
+    }
     const checked = checkHubTarget(params.target)
     if (!checked.ok) return fail('invalid_input', checked.message)
     const current = needTarget()
     if (isFailure(current)) return current
-    if (current.target !== checked.value) return fail('no_target', 'Save this Hub SSH address first, then link this Mac.')
+    if (modeOf(current) !== 'remote' || current.target !== checked.value) return fail('no_target', 'Save this Hub SSH address first, then link this Mac.')
     const target = current.target
     return exclusive('link', async () => {
       const outcome = await deps.runner.run(['link', target, '--json'], {
@@ -285,9 +603,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       if (!json.ok) return json
       const linked = parseLink(json.json)
       if (isFailure(linked)) return linked
-      const failed = keep({ ...current, linkedMachineId: linked.machineId })
+      const updated: StoredHub = { ...current, linkedMachineId: linked.machineId }
+      const failed = keep(updated)
       if (failed) return failed
-      const listed = await machinesOf(target)
+      const listed = await machinesOf(updated)
       return {
         ok: true as const,
         link: linked,
@@ -299,14 +618,30 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
   }
 
   async function pair(raw: unknown): Promise<CockpitResult> {
-    const params = paramsOf(raw, ['label'])
+    const params = paramsOf(raw, ['label', 'via'])
     if (isFailure(params)) return params
     const label = checkDeviceLabel(params.label === undefined ? 'Phone' : params.label)
     if (!label.ok) return fail('invalid_input', label.message)
+    let via: PairTransport | undefined
+    if (params.via !== undefined) {
+      if (params.via !== 'direct' && params.via !== 'relay') {
+        return fail('invalid_input', 'Pairing transport must be direct or relay.')
+      }
+      via = params.via
+    }
     const current = needTarget()
     if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
     return exclusive('pair', async () => {
-      const outcome = await deps.runner.run(['remote', current.target, 'pair', '--label', label.value, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const args = [
+        ...prefix,
+        'pair',
+        '--label', label.value,
+        ...(via === 'relay' ? ['--relay'] : via === 'direct' ? ['--direct'] : []),
+        '--json',
+      ]
+      const outcome = await deps.runner.run(args, { timeoutMs: PAIR_TIMEOUT_MS })
       const json = jsonOf(outcome, 'create a pairing link')
       if (!json.ok) return json
       const pairing = parsePairing(json.json)
@@ -323,8 +658,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     if (!code.ok) return fail('invalid_input', code.message)
     const current = needTarget()
     if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
     return exclusive('confirm', async () => {
-      const outcome = await deps.runner.run(['remote', current.target, 'pair', 'confirm', id.value, code.value, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const outcome = await deps.runner.run([...prefix, 'pair', 'confirm', id.value, code.value, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
       const json = jsonOf(outcome, 'confirm the phone')
       if (!json.ok) return json
       const confirmed = parseConfirm(json.json)
@@ -337,8 +674,31 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     if (isFailure(params)) return params
     const current = needTarget()
     if (isFailure(current)) return current
-    const listed = await machinesOf(current.target)
+    const listed = await machinesOf(current)
     return isFailure(listed) ? listed : { ok: true, machines: listed.machines }
+  }
+
+  async function syncSsh(raw: unknown): Promise<CockpitResult> {
+    const params = paramsOf(raw, [])
+    if (isFailure(params)) return params
+    const current = needTarget()
+    if (isFailure(current)) return current
+    if (modeOf(current) !== 'local') return fail('invalid_input', 'Syncing saved SSH hosts is only available in This computer mode.')
+    return exclusive('syncSsh', async () => {
+      const outcome = await deps.runner.run(['machines', 'sync-ssh', '--json'], { timeoutMs: PAIR_TIMEOUT_MS * 2 })
+      const json = jsonOf(outcome, 'sync saved SSH machines')
+      if (!json.ok) return json
+      const parsed = parseSyncSsh(json.json)
+      if (isFailure(parsed)) return parsed
+      const listed = await machinesOf(current)
+      return {
+        ok: true as const,
+        machines: isFailure(listed) ? [] : listed.machines,
+        syncedCount: parsed.syncedCount,
+        totalSaved: parsed.totalSaved,
+        skippedCount: parsed.skippedCount,
+      }
+    })
   }
 
   async function devices(raw: unknown): Promise<CockpitResult> {
@@ -349,7 +709,9 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     }
     const current = needTarget()
     if (isFailure(current)) return current
-    const args = ['remote', current.target, 'devices', 'list', ...(params.includeRevoked === true ? ['--all'] : []), '--json']
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
+    const args = [...prefix, 'devices', 'list', ...(params.includeRevoked === true ? ['--all'] : []), '--json']
     const outcome = await deps.runner.run(args, { timeoutMs: INFO_TIMEOUT_MS })
     const json = jsonOf(outcome, 'list paired devices')
     if (!json.ok) return json
@@ -364,8 +726,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
     if (!id.ok) return fail('invalid_input', id.message)
     const current = needTarget()
     if (isFailure(current)) return current
+    const prefix = prefixOf(current)
+    if (isFailure(prefix)) return prefix
     return exclusive(`revoke:${id.value}`, async () => {
-      const outcome = await deps.runner.run(['remote', current.target, 'devices', 'revoke', id.value, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+      const outcome = await deps.runner.run([...prefix, 'devices', 'revoke', id.value, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
       const json = jsonOf(outcome, 'revoke the device')
       if (!json.ok) return json
       const parsed = parseRevokeDevice(json.json)
@@ -402,7 +766,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
   }
 
   async function pairDesktop(current: StoredHub): Promise<CockpitResult> {
-    const outcome = await deps.runner.run(['remote', current.target, 'pair', '--no-confirm', '--label', DESKTOP_DEVICE_LABEL, '--json'], { timeoutMs: PAIR_TIMEOUT_MS })
+    const args = modeOf(current) === 'local'
+      ? ['pair', '--no-confirm', '--direct', '--origin', current.origin, '--label', DESKTOP_DEVICE_LABEL, '--json']
+      : ['remote', current.target!, 'pair', '--no-confirm', '--label', DESKTOP_DEVICE_LABEL, '--json']
+    const outcome = await deps.runner.run(args, { timeoutMs: PAIR_TIMEOUT_MS })
     const json = jsonOf(outcome, 'sign this desktop in to the Hub')
     if (!json.ok) return json
     const pairing = parsePairing(json.json)
@@ -566,11 +933,22 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
           return isFailure(checked) ? checked : { ok: true, status: statusOf() }
         }
         case 'save': return save(params)
+        case 'setupLocal': return setupLocal(params)
+        case 'localStatus': return localStatus(params)
+        case 'localStart': return localStart(params)
+        case 'localStop': return localStop(params)
+        case 'tailscaleEnable': return tailscaleToggle(true, params)
+        case 'tailscaleDisable': return tailscaleToggle(false, params)
+        case 'relayStatus': return relayStatus(params)
+        case 'relayEnable': return relayEnable(params)
+        case 'relayDisable': return relayDisable(params)
+        case 'relayRotate': return relayRotate(params)
         case 'forget': return forget(params)
         case 'link': return link(params, senderId)
         case 'pair': return pair(params)
         case 'confirm': return confirm(params)
         case 'machines': return machines(params)
+        case 'syncSsh': return syncSsh(params)
         case 'devices': return devices(params)
         case 'revokeDevice': return revokeDevice(params)
         case 'signin': return signin(params)

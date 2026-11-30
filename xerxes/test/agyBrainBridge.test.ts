@@ -700,6 +700,146 @@ describe('AgyBrainBridge — resolver, swarm projection, inspector, artifacts & 
     bridge.dispose()
   })
 
+  test('resolves SUBAGENT_STATE_ALIVE into completed, failed, and running from transcript, undelivered inbox, and parent error notices', async () => {
+    const tmp = await makeTempDir()
+    const home = join(tmp, 'home')
+    const extId = 'ext-subagent-states'
+    const brainRoot = join(home, '.gemini', 'antigravity-cli', 'brain')
+    const sessionDir = join(brainRoot, extId)
+    const subagentsDir = join(sessionDir, '.system_generated', 'subagents')
+    const messagesDir = join(sessionDir, '.system_generated', 'messages')
+    await mkdir(subagentsDir, { recursive: true })
+    await mkdir(messagesDir, { recursive: true })
+
+    // 1. Finished subagent still marked SUBAGENT_STATE_ALIVE (final PLANNER_RESPONSE with zero tool calls)
+    const doneId = 'subagent-done-001'
+    await mkdir(join(brainRoot, doneId, '.system_generated', 'logs'), { recursive: true })
+    await writeFile(
+      join(subagentsDir, `${doneId}.json`),
+      JSON.stringify({
+        conversationId: doneId,
+        subagentDescriptor: { typeName: 'research', role: 'ACP Security & Vanilla Audit' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8',
+    )
+    await writeFile(
+      join(brainRoot, doneId, '.system_generated', 'logs', 'transcript.jsonl'),
+      [
+        JSON.stringify({
+          step_index: 0,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-11-29T22:20:00Z',
+          model: 'gemini-4-neon-xhigh',
+          tool_calls: [{ name: 'send_message', args: { Recipient: extId, Message: 'Report' } }],
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: 'MODEL',
+          type: 'GENERIC',
+          status: 'DONE',
+          created_at: '2026-11-29T22:20:02Z',
+          content: `Message sent to "${extId}".`,
+        }),
+        JSON.stringify({
+          step_index: 2,
+          source: 'MODEL',
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-11-29T22:20:03Z',
+          model: 'gemini-4-neon-xhigh',
+          content: 'Audit report sent to the caller agent.',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    // 2. Crashed/failed-to-start subagent marked SUBAGENT_STATE_ALIVE with parent system error notice
+    const failedId = 'subagent-failed-002'
+    await mkdir(join(brainRoot, failedId, '.system_generated', 'messages', 'undelivered'), { recursive: true })
+    await writeFile(
+      join(subagentsDir, `${failedId}.json`),
+      JSON.stringify({
+        conversationId: failedId,
+        subagentDescriptor: { typeName: 'acp-isolation-auditor', role: 'ACP Isolation & Auth Auditor' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8',
+    )
+    await writeFile(join(brainRoot, failedId, '.system_generated', 'messages', 'undelivered', 'msg-1'), '', 'utf8')
+    await writeFile(
+      join(messagesDir, 'sys-err-1.json'),
+      JSON.stringify({
+        id: 'sys-err-1',
+        sender: 'system',
+        timestamp: new Date(Date.now() + 2_000).toISOString(),
+        content: `The subagent ACP Isolation & Auth Auditor (acp-isolation-auditor) with id "${failedId}" encountered an error and has either stopped or failed to start execution: failed to construct executor: unknown component`,
+      }),
+      'utf8',
+    )
+
+    // 3. Actively working subagent (last step has pending tool calls)
+    const activeId = 'subagent-active-003'
+    await mkdir(join(brainRoot, activeId, '.system_generated', 'logs'), { recursive: true })
+    await writeFile(
+      join(subagentsDir, `${activeId}.json`),
+      JSON.stringify({
+        conversationId: activeId,
+        subagentDescriptor: { typeName: 'research', role: 'Live Worker' },
+        state: 'SUBAGENT_STATE_ALIVE',
+      }),
+      'utf8',
+    )
+    await writeFile(
+      join(brainRoot, activeId, '.system_generated', 'logs', 'transcript.jsonl'),
+      JSON.stringify({
+        step_index: 0,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-29T22:25:00Z',
+        model: 'gemini-4-neon-xhigh',
+        tool_calls: [{ name: 'read_file', args: { Path: '/repo/src/daemon/server.ts' } }],
+      }) + '\n',
+      'utf8',
+    )
+
+    const bridge = new AgyBrainBridge({ homeDir: home })
+    const loc = bridge.resolveLocation({ externalSessionId: extId })!
+    const rows = bridge.listSubagentSnapshotsSync(loc)
+    const byId = new Map(rows.map(row => [String(row.id), row]))
+
+    expect(byId.get(doneId)).toMatchObject({
+      status: 'completed',
+      summary: 'Audit report sent to the caller agent.',
+    })
+    expect(byId.get(failedId)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('failed to construct executor'),
+    })
+    expect(byId.get(activeId)).toMatchObject({
+      status: 'running',
+      summary: expect.stringContaining('read_file'),
+    })
+
+    // inspectSubagent agrees with listSubagentSnapshotsSync
+    const inspectedDone = await bridge.inspectSubagent(loc, doneId)
+    expect(inspectedDone?.agent.status).toBe('completed')
+    const inspectedFailed = await bridge.inspectSubagent(loc, failedId)
+    expect(inspectedFailed?.agent.status).toBe('failed')
+    expect(String(inspectedFailed?.agent.error)).toContain('failed to construct executor')
+
+    // Waking the finished ALIVE subagent with a new undelivered message flips it back to running
+    await mkdir(join(brainRoot, doneId, '.system_generated', 'messages', 'undelivered'), { recursive: true })
+    await writeFile(join(brainRoot, doneId, '.system_generated', 'messages', 'undelivered', 'wake-1'), '', 'utf8')
+    const wokenRows = bridge.listSubagentSnapshotsSync(loc)
+    expect(wokenRows.find(row => row.id === doneId)?.status).toBe('running')
+
+    bridge.dispose()
+  })
+
   test('handles large (>1 MiB) worker transcript.jsonl safely via tail-bounded read', async () => {
     const tmp = await makeTempDir()
     const home = join(tmp, 'home')

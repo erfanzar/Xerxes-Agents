@@ -1668,6 +1668,51 @@ details[open] > summary::marker { content: "▾\00a0\00a0"; }
 .md__mermaid-view img { max-width: 100%; height: auto; }
 .md__mermaid-note { margin: 0; padding: 8px 12px 0; color: var(--x-meta); font: var(--ui-small) var(--sans); }
 .md__mermaid[data-state='error'] .md__mermaid-note { color: var(--x-failed-text, var(--x-failed)); }
+
+/* Carousel: slide gallery for screenshots, comparisons, and step-by-step snippets. */
+.md__carousel {
+  margin: 12px 0; border: 1px solid var(--x-hairline); border-radius: var(--r-md);
+  background: var(--x-card); overflow: hidden; outline: none;
+}
+.md__carousel:focus-visible { border-color: var(--x-focus); }
+.md__carousel-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 10px 6px 12px; background: var(--x-chrome); border-bottom: 1px solid var(--x-hairline);
+}
+.md__carousel-title {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font: 500 var(--ui-small)/1.3 var(--sans); color: var(--x-title);
+}
+.md__carousel-nav { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.md__carousel-count {
+  margin-right: 4px; font: 500 var(--ui-small)/1 var(--mono);
+  font-variant-numeric: tabular-nums; color: var(--x-meta);
+}
+.md__carousel-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+  padding: 0; border: 1px solid var(--x-hairline); border-radius: var(--r-sm);
+  background: var(--x-card); color: var(--x-secondary); cursor: pointer;
+}
+.md__carousel-btn--prev svg { transform: scaleX(-1); }
+.md__carousel-btn:hover:not(:disabled) { color: var(--x-title); border-color: var(--x-focus); background: var(--x-selected); }
+.md__carousel-btn:disabled { opacity: 0.36; cursor: default; }
+.md__carousel-stage { padding: 14px 16px; min-width: 0; }
+.md__carousel-stage > :first-child { margin-top: 0; }
+.md__carousel-stage > :last-child { margin-bottom: 0; }
+.md__carousel-stage > p:has(> .chatimg:only-child) { display: flex; justify-content: center; margin: 0; }
+.md__carousel-stage .chatimg { margin: 0; }
+.md__carousel-stage .chatimg__img { max-width: 100%; max-height: min(62vh, 540px); border-radius: var(--r-sm, 6px); }
+.md__carousel-dots {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px 12px; border-top: 1px solid var(--x-hairline); background: var(--x-chrome);
+}
+.md__carousel-dot {
+  width: 7px; height: 7px; padding: 0; border: 0; border-radius: 999px;
+  background: var(--x-hairline); cursor: pointer; transition: width 140ms ease, background-color 140ms ease;
+}
+.md__carousel-dot:hover { background: var(--x-meta); }
+.md__carousel-dot.is-active { width: 20px; background: var(--x-title); }
+@media (prefers-reduced-motion: reduce) { .md__carousel-dot { transition: none; } }
 .modelpop__error { margin: 4px 10px 8px; color: var(--x-fail-text, var(--x-failed)); font: var(--ui-small) var(--sans); }
 
 /* Return to the tail after reading back (zero-flow-height sticky dock so toggling

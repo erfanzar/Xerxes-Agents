@@ -185,6 +185,96 @@ describe('Hub server: reads are filtered server-side', () => {
     expect((await guest.ok('hub.usage')).totals).toMatchObject({ input: 0, output: 0 })
     expect(await guest.fails('hub.usage', { workspace_ids: ['w1'] })).toBe('forbidden')
   })
+
+  test('hub.task.options exposes live ACP/native models, efforts, and modes with per-session scope checks', async () => {
+    const f = await startFixture()
+    f.backend.handler = call => {
+      if (call.method === 'session.status') {
+        return {
+          state: 'accepted',
+          result: {
+            ok: true,
+            session: {
+              id: 's1',
+              model: 'gemini-4-neon',
+              title: 'Mobile parity',
+              acp_binding: {
+                agent_id: 'antigravity',
+                name: 'Antigravity',
+                transport: 'acp',
+                connected: true,
+                current_model: 'gemini-4-neon',
+                current_mode: 'default',
+                thought_level: 'high',
+                models: [
+                  { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+                  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+                ],
+                thought_levels: [
+                  { id: 'low', name: 'Low' },
+                  { id: 'high', name: 'High' },
+                ],
+                modes: [
+                  { id: 'default', name: 'Default' },
+                  { id: 'plan', name: 'Plan' },
+                ],
+              },
+            },
+          },
+        }
+      }
+      return undefined
+    }
+    const alice = await f.client('alice')
+    const opts = await alice.ok('hub.task.options', { workspace_id: 'w1', session_id: 's1' })
+    expect(rows(opts.models)).toEqual([
+      { profile: 'antigravity', model: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+      { profile: 'antigravity', model: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
+    ])
+    expect(rows(opts.efforts)).toEqual([
+      { effort: 'low', label: 'Low' },
+      { effort: 'high', label: 'High' },
+    ])
+    expect(rows(opts.modes)).toEqual([
+      { id: 'default', label: 'Default' },
+      { id: 'plan', label: 'Plan' },
+    ])
+    expect(opts.effective).toMatchObject({ model: 'gemini-4-neon', effort: 'high', mode: 'default', plan_mode: false })
+    const guest = await f.client('guest')
+    expect(await guest.fails('hub.task.options', { workspace_id: 'w1', session_id: 's2' })).toBe('forbidden')
+  })
+
+  test('hub.workspace.diff returns bounded git diffs and enforces session.read scope', async () => {
+    const f = await startFixture()
+    f.backend.handler = call => call.method === 'workspace.diff'
+      ? {
+          state: 'accepted',
+          result: {
+            kind: 'ok',
+            diff: {
+              files: 1,
+              insertions: 1,
+              deletions: 0,
+              truncated: false,
+              untracked: ['note.md'],
+              untrackedTruncated: false,
+              lines: [
+                { kind: 'file', text: 'diff --git a/a.ts b/a.ts' },
+                { kind: 'add', text: '+const x = 1' },
+              ],
+            },
+          },
+        }
+      : undefined
+    const alice = await f.client('alice')
+    const diff = await alice.ok('hub.workspace.diff', { workspace_id: 'w1', session_id: 's1' })
+    expect(diff).toMatchObject({
+      kind: 'ok',
+      diff: { files: 1, insertions: 1, deletions: 0, untracked: ['note.md'], truncated: false },
+    })
+    const guest = await f.client('guest')
+    expect(await guest.fails('hub.workspace.diff', { workspace_id: 'w1', session_id: 's2' })).toBe('forbidden')
+  })
 })
 
 describe('Hub server: events', () => {

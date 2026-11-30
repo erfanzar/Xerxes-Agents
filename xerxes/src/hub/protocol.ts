@@ -88,6 +88,10 @@ export const HUB_METHODS = [
   'agents.list',
   /** One subagent's steps (`session.read`), bounded by the frame budget. */
   'agents.inspect',
+  /** Live model, reasoning effort, and mode choices for one task (`session.read`). */
+  'hub.task.options',
+  /** Bounded git diff for a task's workspace (`session.read`). */
+  'hub.workspace.diff',
 ] as const
 export type HubMethod = (typeof HUB_METHODS)[number]
 
@@ -104,7 +108,14 @@ export const HUB_COMMAND_ACTIONS = [
   'permission.answer',
   'goal.set',
   'model.set',
+  'effort.set',
+  'mode.set',
   'subagent.message',
+  'subagent.interrupt',
+  'session.title',
+  'session.delete',
+  /** Reconnect/resume the session's existing saved external ACP runtime (no arbitrary command args). */
+  'acp.reconnect',
 ] as const
 export type HubCommandAction = (typeof HUB_COMMAND_ACTIONS)[number]
 

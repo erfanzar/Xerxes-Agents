@@ -91,8 +91,63 @@ export interface ModelOption {
 
 export interface EffortOption {
   readonly effort: string
+  readonly label?: string
   readonly description?: string
 }
+
+export interface ModeOption {
+  readonly id: string
+  readonly label: string
+  readonly description?: string
+}
+
+/** Live model, reasoning effort, and mode choices for one task (`hub.task.options`). */
+export interface TaskOptions {
+  readonly models: readonly ModelChoice[]
+  readonly efforts: readonly EffortOption[]
+  readonly modes: readonly ModeOption[]
+  readonly effortNote?: string
+  readonly effective: {
+    readonly model?: string
+    readonly effort?: string
+    readonly mode?: string
+    readonly planMode?: boolean
+    readonly goal?: string
+    readonly title?: string
+  }
+  readonly acp?: {
+    readonly agentId: string
+    readonly name: string
+    readonly connected: boolean
+    readonly currentModel?: string
+    readonly currentMode?: string
+    readonly thoughtLevel?: string
+  }
+}
+
+export type WorkspaceDiffLineKind = 'add' | 'context' | 'del' | 'file' | 'hunk' | 'meta'
+
+export interface WorkspaceDiffLine {
+  readonly kind: WorkspaceDiffLineKind
+  readonly text: string
+  readonly oldLine?: number
+  readonly newLine?: number
+}
+
+export interface WorkspaceDiffSummary {
+  readonly files: number
+  readonly insertions: number
+  readonly deletions: number
+  readonly lines: readonly WorkspaceDiffLine[]
+  readonly truncated: boolean
+  readonly untracked: readonly string[]
+  readonly untrackedTruncated: boolean
+}
+
+export type WorkspaceDiffResult =
+  | { readonly kind: 'clean' }
+  | { readonly kind: 'error'; readonly message: string }
+  | { readonly kind: 'ok'; readonly diff: WorkspaceDiffSummary }
 
 /** What the chosen machine offers: provider profiles, then the models and efforts of one profile. */
 export interface SupervisorOptions {

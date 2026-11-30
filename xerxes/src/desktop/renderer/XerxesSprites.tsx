@@ -148,12 +148,9 @@ function resolveRoleStrokeToken(role: SimurghSpriteRole, state: SimurghSpriteSta
       ? { stroke: 'var(--x-title, currentColor)', opacity: 0.86 }
       : { stroke: 'var(--x-meta, currentColor)', opacity: 0.92 }
   }
-  // Working state: clean monochrome developer-tool tinting
+  // Working state: clean monochrome developer-tool tinting (never green `--x-done` while working)
   if (role === 'coordinator') {
     return { stroke: 'var(--x-title, currentColor)', opacity: 1 }
-  }
-  if (role === 'verifier') {
-    return { stroke: 'var(--x-done, currentColor)', opacity: 1 }
   }
   return { stroke: 'var(--x-working, var(--x-title, currentColor))', opacity: 1 }
 }

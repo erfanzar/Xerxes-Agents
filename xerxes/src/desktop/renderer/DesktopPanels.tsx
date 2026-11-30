@@ -367,11 +367,17 @@ export function DesktopSheet({
   snap,
   close,
   activityDetails,
+  target,
+  onBack,
+  onSelectPanel,
 }: {
   activityDetails?: ReactNode
   panel: Exclude<DesktopPanel, null>
   snap: Snapshot
   close: () => void
+  target?: string
+  onBack?: () => void
+  onSelectPanel?: (next: Exclude<DesktopPanel, null>, nextTarget?: string) => void
 }): ReactElement {
   const ref = useRef<HTMLDivElement>(null)
   useDialogFocus(ref)
@@ -431,9 +437,9 @@ export function DesktopSheet({
           </button>
         </header>
         <div className="studio-sheet-content" key={`${panel}:${snap.cwd}:${snap.sessionKey}`}>
-          {panel === 'artifacts' && <ArtifactsPanel snap={snap} />}
-          {panel === 'docs' && <ArtifactsSection sessionKey={snap.sessionKey} online={snap.connection === 'online'} />}
-          {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} swarm={snap.swarm ?? null} onOpenSwarm={() => { close(); store.openSwarmBoard() }} onInspect={() => {}} />}
+          {panel === 'artifacts' && <ArtifactsPanel snap={snap} {...(target ? { target, onBack } : {})} />}
+          {panel === 'docs' && <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(target ? { target: { id: target, count: 0 }, ...(onBack ? { onBack } : {}) } : {})} />}
+          {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} sessionKey={snap.sessionKey} online={snap.connection === 'online'} swarm={snap.swarm ?? null} onOpenSwarm={() => { store.openSwarmBoard(); if (onSelectPanel) onSelectPanel('swarm'); else close() }} onInspect={id => { if (onSelectPanel) onSelectPanel('activity', id) }} />}
           {panel === 'swarm' && <SwarmBoard snap={snap} />}
           {panel === 'btw' && <SideQuestionPanel snap={snap} />}
           {panel === 'agents' && <SpecialistsPanel snap={snap} />}
@@ -445,6 +451,7 @@ export function DesktopSheet({
               <ActivityPanel snap={snap} />
             </>
           )}
+          {panel === 'background' && <ActivityPanel snap={snap} backgroundOnly />}
           {panel === 'snapshots' && <SnapshotsPanel snap={snap} />}
           {panel === 'review' && <GitPanel snap={snap} expanded onReviewSent={close} />}
           {panel === 'terminal' && <TerminalPanel snap={snap} />}
@@ -463,10 +470,10 @@ export function DesktopSheet({
  * (reports, plans, specs) and opens each as a document. Changed files belong
  * to the Changes panel, not here.
  */
-function ArtifactsPanel({ snap }: { snap: Snapshot }): ReactElement {
+function ArtifactsPanel({ snap, target, onBack }: { snap: Snapshot; target?: string; onBack?: () => void }): ReactElement {
   const request = useRequest(snap)
   return <div className="studio-form artifacts-page">
-    <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} />
+    <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(target ? { target: { id: target, count: 0 }, ...(onBack ? { onBack } : {}) } : {})} />
     <Feedback {...request} />
     <button type="button" className="btn btn--ghost artifacts-page__export" disabled={!snap.currentId || request.busy || snap.connection !== 'online'} onClick={() => void request.run(() => store.downloadSessionTranscript(snap.sessionKey))}>Export session transcript</button>
   </div>

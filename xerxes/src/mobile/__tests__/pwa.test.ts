@@ -63,6 +63,7 @@ describe('service worker caching policy', () => {
   it('only serves the listed shell from cache; other GETs go to the network; mutations are untouched', () => {
     const shell = new Set(SHELL)
     expect(fetchDecision({ method: 'GET', url: `${ORIGIN}/assets/main-abc12345.js`, origin: ORIGIN, mode: 'cors', shell })).toBe('shell')
+    expect(fetchDecision({ method: 'GET', url: `${ORIGIN}/index.html`, origin: ORIGIN, mode: 'navigate', shell })).toBe('navigation')
     expect(fetchDecision({ method: 'GET', url: `${ORIGIN}/other.js`, origin: ORIGIN, mode: 'cors', shell })).toBe('network')
     expect(fetchDecision({ method: 'GET', url: `${ORIGIN}/w/a/s/b`, origin: ORIGIN, mode: 'navigate', shell })).toBe('navigation')
     expect(fetchDecision({ method: 'POST', url: `${ORIGIN}/assets/main-abc12345.js`, origin: ORIGIN, mode: 'cors', shell })).toBe('network')

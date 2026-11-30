@@ -664,6 +664,48 @@ const DEFAULT_SNAPSHOT_RETENTION = 200;
 const SEARCH_HYDRATION_SESSION_LIMIT = 200;
 /** Rows one `/search` renders; the RPC returns the same bounded set. */
 const SEARCH_RESULT_LIMIT = 20;
+/** Combined inline data-URL byte cap for live `turn_begin` / `steer_input` events (safely inside Hub's 1 MiB frame cap). */
+const MAX_INLINE_EVENT_IMAGE_BYTES = 768 * 1024;
+
+/**
+ * Keep as many data-URL attachments as fit within the live event byte budget
+ * (greedy order) instead of dropping every attachment when a multi-image turn
+ * exceeds a small threshold.
+ */
+function packInlineEventImages(
+  urls: readonly string[] | undefined,
+  maxBytes = MAX_INLINE_EVENT_IMAGE_BYTES,
+): string[] | undefined {
+  if (!urls || urls.length === 0) return undefined;
+  const kept: string[] = [];
+  let bytes = 0;
+  for (const url of urls) {
+    const size = Buffer.byteLength(url, "utf8");
+    if (bytes + size > maxBytes) continue;
+    kept.push(url);
+    bytes += size;
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+/**
+ * True when `cwd` lives inside an ephemeral OS temp root (`/tmp`, `/var/folders`,
+ * or Windows `AppData\Local\Temp`) AND no longer exists on disk — e.g. left over
+ * from deleted test/repro directories. Real projects and still-existing temp dirs
+ * always return false.
+ */
+function isVanishedEphemeralTempDir(cwd: string | undefined): boolean {
+  if (!cwd) return false;
+  const looksEphemeral =
+    /^\/(?:private\/)?(?:tmp|var\/folders)\//.test(cwd) ||
+    /^[A-Za-z]:\\Users\\[^\\]+\\AppData\\Local\\Temp\\/.test(cwd);
+  if (!looksEphemeral) return false;
+  try {
+    return !existsSync(cwd);
+  } catch {
+    return false;
+  }
+}
 
 /** Resolve when `work` settles or the timer fires, whichever comes first. */
 async function raceWithTimeout(
@@ -1259,7 +1301,7 @@ type AcpRecordedToolResult = {
  * long ACP session never scrambles answers above tools, drops late tool updates,
  * or slices the final answer off a paginated history window.
  */
-class AcpTurnTranscriptRecorder {
+export class AcpTurnTranscriptRecorder {
   private readonly messages: Array<DaemonSession["messages"][number]> = [];
   private readonly toolExecutions: Array<Record<string, unknown>> = [];
   private readonly thinkingEntries: string[] = [];
@@ -1364,8 +1406,34 @@ class AcpTurnTranscriptRecorder {
     this.stepToolCalls.push(call);
   }
 
+  private findAssistantIndexForToolCall(toolCallId: string): number {
+    for (let i = this.messages.length - 1; i >= 0; i -= 1) {
+      const candidate = this.messages[i];
+      if (!candidate || candidate.role !== "assistant" || !Array.isArray(candidate.tool_calls)) {
+        continue;
+      }
+      for (const call of candidate.tool_calls) {
+        if (isRecord(call) && call.id === toolCallId) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private insertToolResultAfterCall(msg: AcpRecordedToolResult): boolean {
+    if (!msg.tool_call_id) return false;
+    const assistantIdx = this.findAssistantIndexForToolCall(msg.tool_call_id);
+    if (assistantIdx < 0) return false;
+    let insertIdx = assistantIdx + 1;
+    while (insertIdx < this.messages.length && this.messages[insertIdx]?.role === "tool") {
+      insertIdx += 1;
+    }
+    this.messages.splice(insertIdx, 0, msg);
+    return true;
+  }
+
   addToolResult(msg: AcpRecordedToolResult, exec: Record<string, unknown>): void {
-    this.stepHasToolResults = true;
     const id = msg.tool_call_id;
     const existingMsg = id ? this.toolResultById.get(id) : undefined;
     const existingExec = id ? this.toolExecutionById.get(id) : undefined;
@@ -1389,8 +1457,13 @@ class AcpTurnTranscriptRecorder {
       this.toolResultById.set(id, msg);
       this.toolExecutionById.set(id, exec);
     }
-    this.stepToolResults.push(msg);
     this.toolExecutions.push(exec);
+    const matchesCurrentStep = Boolean(id && this.stepToolCalls.some((call) => call.id === id));
+    if (!matchesCurrentStep && this.insertToolResultAfterCall(msg)) {
+      return;
+    }
+    this.stepHasToolResults = true;
+    this.stepToolResults.push(msg);
   }
 
   updateTool(
@@ -3139,7 +3212,13 @@ export class DaemonServer {
     const policy = hubMethodPolicy(request.method, request.params);
     if (policy.kind !== 'scope' || policy.scope === 'session.read' || !session) return;
     if (HUB_SESSIONLESS_METHODS.has(request.method)) return;
-    const became = recordParticipant(session.metadata, hub, sessionHasHistory(session) && !peekCollabState(session.metadata));
+    if (!this.isHubOwnerHuman(hub) && this.isAntigravitySession(session)) return;
+    if (this.isHubOwnerHuman(hub) && this.isExternalAcpSession(session)) {
+      const state = collabState(session.metadata);
+      if (state.owner === undefined) state.owner = 'local';
+      return;
+    }
+    const became = recordParticipant(session.metadata, hub, sessionHasHistory(session) && peekCollabState(session.metadata)?.owner === undefined);
     if (became) {
       this.emit(connection, 'notification', { level: 'info', message: 'This session is now shared with another participant.', session_id: session.id });
     }
@@ -3387,9 +3466,18 @@ export class DaemonServer {
         ...(kind ? { kind } : {}),
         ...(projectDirectory ? { projectDirectory } : {}),
       });
+      const activeLiveIds = new Set(this.runtime.listSessions().map((session) => session.id));
+      const visible =
+        globalScope && !query
+          ? listed.filter(
+              (candidate) =>
+                activeLiveIds.has(candidate.id) ||
+                !isVanishedEphemeralTempDir(candidate.cwd),
+            )
+          : listed;
       const matched = query
-        ? listed.filter((candidate) => savedSessionMatches(candidate, query))
-        : listed;
+        ? visible.filter((candidate) => savedSessionMatches(candidate, query))
+        : visible;
       const sessions = query && limit > 0 ? matched.slice(0, limit) : matched;
       return { ok: true, sessions: sessions.map(savedSessionPayload) };
     }
@@ -3424,7 +3512,19 @@ export class DaemonServer {
       if (!session) return { ok: false, error: 'Session is not open' };
       const limit = historyLimit(params.history_limit) ?? 100;
       if (!limit) throw new ValidationError('history_limit', 'history pages need at least one action', limit);
-      return { ok: true, session_id: session.id, history: projectedHistoryPage(await this.historySession(session), limit, params.before) };
+      const liveAcp = this.acpBridgeHost.getBinding(session.id);
+      const savedAcp = !liveAcp ? this.savedExternalAcpBinding(session) : undefined;
+      const acpInfo = liveAcp?.connected
+        ? { agent_id: liveAcp.agent_id, name: liveAcp.name || liveAcp.agent_id, connected: true }
+        : savedAcp
+          ? { agent_id: savedAcp.agent_id, name: savedAcp.name || savedAcp.agent_id, connected: false }
+          : undefined;
+      return {
+        ok: true,
+        session_id: session.id,
+        history: projectedHistoryPage(await this.historySession(session), limit, params.before),
+        ...(acpInfo ? { acp: acpInfo } : {}),
+      };
     }
     if (method === "session.status") {
       const requestedHistory = historyLimit(params.history_limit);
@@ -3529,6 +3629,7 @@ export class DaemonServer {
       method === "acp.agents" ||
       method === "acp.catalog" ||
       method === "acp.connect" ||
+      method === "acp.reconnect" ||
       method === "acp.disconnect" ||
       method === "acp.cancel" ||
       method === "acp.set_model" ||
@@ -3556,10 +3657,14 @@ export class DaemonServer {
       const previousGoalId = getGoal(session.metadata, session.id)?.id;
       const goalInput = optionalString(params.input) ?? optionalString(params.text) ?? '';
       // Antigravity has its own goal mode. Xerxes never starts, changes, or
-      // resumes one for an agy session; show, pause, and clear stay available.
-      const goalBinding = this.acpBridgeHost.getBinding(session.id);
-      if (goalBinding?.connected && isAntigravityBinding(goalBinding)) {
+      // resumes one for an agy session; show, pause, and clear stay available
+      // to the owner (locally or from their paired phone).
+      if (this.isAntigravitySession(session)) {
         const goalKind = parseGoalCommand(goalInput).kind;
+        const hub = this.hubContexts.getStore();
+        if (hub && !this.isHubOwnerHuman(hub) && goalKind !== "show" && goalKind !== "milestone") {
+          return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+        }
         if (goalKind === "create" || goalKind === "edit" || goalKind === "resume") {
           return { ok: false, text: ANTIGRAVITY_GOAL_REFUSAL, error: ANTIGRAVITY_GOAL_REFUSAL };
         }
@@ -3731,6 +3836,10 @@ export class DaemonServer {
           ok: false,
           error: "cannot delete a session with an active turn",
         };
+      }
+      const deleteHub = this.hubContexts.getStore();
+      if (deleteHub && !this.isHubOwnerHuman(deleteHub) && active && this.isAntigravitySession(active)) {
+        return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
       }
       const remove = this.runtime.deleteSavedSession;
       if (!remove) {
@@ -4585,7 +4694,7 @@ export class DaemonServer {
     if (method === "turn.cancel" || method === "cancel") {
       const cancelKey = sessionKey(connection, params);
       const hub = this.hubContexts.getStore();
-      if (hub) {
+      if (hub && !this.isHubOwnerHuman(hub)) {
         const targetSession = this.runtime.sessionStatus(cancelKey);
         if (
           (targetSession && this.isAntigravitySession(targetSession)) ||
@@ -4732,15 +4841,35 @@ export class DaemonServer {
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
       }
-      const isAgy = Boolean(session && this.isAntigravitySession(session));
-      const processed = session && content.trim() && !isAgy
+      const isExternalAcp = Boolean(session && this.isExternalAcpSession(session));
+      const processed = session && content.trim() && !isExternalAcp
         ? await processAtMentions(content, session.cwd)
         : { enhancedMessage: content, mentionedFiles: [] };
       const hubSteer = this.hubContexts.getStore();
+      const submissionId = optionalString(params.submission_id)?.trim();
+      if (
+        session &&
+        isExternalAcp &&
+        (hubSteer !== undefined ||
+          (this.acpBridgeHost.hasActiveBridge(session.id) &&
+            (this.acpBridgeHost.hasActiveTurn(session.id) || this.sessionBusy(key, session))))
+      ) {
+        return this.steerExternalAcpSession({
+          connection,
+          key,
+          session,
+          content,
+          images,
+          clientSteerId,
+          submissionId,
+          params,
+          hub: hubSteer,
+        });
+      }
       if (hubSteer) {
         const outcome = await this.hubSteer({
           connection, key, session, text: processed.enhancedMessage, images, hub: hubSteer,
-          submissionId: optionalString(params.submission_id)?.trim(),
+          submissionId,
         });
         if (outcome.ok === true && outcome.duplicate !== true) {
           this.emit(connection, "steer_input", {
@@ -4750,152 +4879,6 @@ export class DaemonServer {
             ...(clientSteerId ? { client_steer_id: clientSteerId } : {}),
             ...(processed.mentionedFiles.length ? { mentioned_files: processed.mentionedFiles } : {}),
           });
-        }
-        return outcome;
-      }
-      if (
-        session &&
-        this.acpBridgeHost.hasActiveBridge(session.id) &&
-        (this.acpBridgeHost.hasActiveTurn(session.id) || this.sessionBusy(key, session))
-      ) {
-        if (!processed.enhancedMessage.trim() && !images.length) {
-          return { ok: false, error: "No session or steering text to apply" };
-        }
-        if (session.cancelRequested) {
-          return { ok: false, error: "Turn was cancelled" };
-        }
-        const submissionId = optionalString(params.submission_id)?.trim();
-        const digest = submissionDigest(processed.enhancedMessage, "", "steer", images);
-        const allowLiveSteer =
-          params.queue !== true &&
-          this.acpBridgeHost.hasActiveTurn(session.id) &&
-          !this.hasPendingAcpInteraction(session.id) &&
-          (params.live === true ||
-            params.mode === "live" ||
-            this.acpBridgeHost.supportsLiveSteer(session.id));
-        if (allowLiveSteer) {
-          let recordedLiveSteer = false;
-          const recordLiveSteerAccepted = (): void => {
-            if (recordedLiveSteer) return;
-            recordedLiveSteer = true;
-            const steerDisplay = content.trim() || processed.enhancedMessage.trim();
-            if (steerDisplay || images.length) {
-              session.inflightSteers = [
-                ...(session.inflightSteers ?? []),
-                {
-                  text: steerDisplay,
-                  ...(images.length ? { images } : {}),
-                },
-              ];
-              const activeRecorder = this.activeAcpTurnRecorders.get(session.id);
-              if (activeRecorder) {
-                const steerContent = images.length
-                  ? [{ type: "text" as const, text: steerDisplay }, ...imageUrlContentParts(images)]
-                  : steerDisplay;
-                activeRecorder.addUser(steerContent, images.length ? steerDisplay : undefined);
-              }
-            }
-            this.emit(connection, "steer_input", {
-              session_id: session.id,
-              content,
-              ...(images.length ? { image_count: images.length } : {}),
-              ...(clientSteerId ? { client_steer_id: clientSteerId } : {}),
-              ...(processed.mentionedFiles.length
-                ? { mentioned_files: processed.mentionedFiles }
-                : {}),
-            });
-            const steerAccepts = (conn: DaemonTransportConnection): boolean =>
-              conn === connection ||
-              this.runtime.sessionStatus(conn.activeSessionKey)?.id === session.id;
-            this.broadcastEvent(
-              "steer_applied",
-              {
-                session_id: session.id,
-                contents: [content],
-                count: 1,
-              },
-              steerAccepts,
-              [connection, ...this.sessionObservers],
-              session.cwd,
-            );
-          };
-          const liveOutcome = await this.acpBridgeHost.steerPrompt({
-            sessionId: session.id,
-            text: processed.enhancedMessage,
-            ...(images.length ? { images } : {}),
-            onAccepted: recordLiveSteerAccepted,
-            onFallbackQueue: async () => {
-              if (session.cancelRequested) return;
-              await this.queueDurableSteer({
-                session,
-                text: processed.enhancedMessage,
-                images,
-                hub: undefined,
-                submissionId,
-                digest,
-              });
-              this.emit(connection, "notification", {
-                session_id: session.id,
-                level: "info",
-                message: "Live steer could not interrupt the active step — queued to run next.",
-              });
-              if (
-                !this.sessionBusy(key, session) &&
-                !this.acpBridgeHost.hasActiveTurn(session.id) &&
-                !this.acpOutOfTurnWakeups.has(session.id) &&
-                !session.cancelRequested
-              ) {
-                this.scheduleSteerContinuation(
-                  key,
-                  (event) => this.emit(connection, event.type, event.payload),
-                  connection,
-                );
-              }
-            },
-          });
-          if (liveOutcome.ok) {
-            recordLiveSteerAccepted();
-            return {
-              ok: true,
-              disposition: "live_steer",
-              ...(submissionId ? { submission_id: submissionId } : {}),
-              ...(session.activeTurnId ? { turn_id: session.activeTurnId } : {}),
-            };
-          }
-          if (session.cancelRequested) {
-            return { ok: false, error: "Turn was cancelled" };
-          }
-        }
-        const outcome = await this.queueDurableSteer({
-          session,
-          text: processed.enhancedMessage,
-          images,
-          hub: undefined,
-          submissionId,
-          digest,
-        });
-        if (outcome.ok === true) {
-          this.emit(connection, "steer_input", {
-            session_id: session.id,
-            content,
-            ...(images.length ? { image_count: images.length } : {}),
-            ...(clientSteerId ? { client_steer_id: clientSteerId } : {}),
-            ...(processed.mentionedFiles.length
-              ? { mentioned_files: processed.mentionedFiles }
-              : {}),
-          });
-          if (
-            !this.sessionBusy(key, session) &&
-            !this.acpBridgeHost.hasActiveTurn(session.id) &&
-            !this.acpOutOfTurnWakeups.has(session.id) &&
-            !session.cancelRequested
-          ) {
-            this.scheduleSteerContinuation(
-              key,
-              (event) => this.emit(connection, event.type, event.payload),
-              connection,
-            );
-          }
         }
         return outcome;
       }
@@ -5007,6 +4990,25 @@ export class DaemonServer {
       // Resolve the ladder against the requested session's model. The daemon
       // default can differ after another tab/provider changes configuration.
       const activeSession = this.runtime.sessionStatus(sessionKey(connection, params));
+      const liveAcp = activeSession ? this.acpBridgeHost.getBinding(activeSession.id) : null;
+      if (liveAcp && liveAcp.connected && liveAcp.transport !== "native") {
+        const thoughtLevels = liveAcp.thought_levels ?? [];
+        return {
+          ok: true,
+          current: liveAcp.thought_level ?? "",
+          default: null,
+          levels: thoughtLevels.map((level) => ({
+            effort: level.id,
+            ...(level.name && level.name !== level.id ? { label: level.name } : {}),
+            ...(level.description ? { description: level.description } : {}),
+          })),
+          note: thoughtLevels.length > 0
+            ? undefined
+            : `${liveAcp.name || liveAcp.agent_id} does not expose selectable reasoning levels for this model.`,
+          shape: thoughtLevels.length > 0 ? "discrete" : "inherent",
+          source: "acp",
+        };
+      }
       const set = await this.sessionReasoningLevels(activeSession);
       if (!set) return { ok: true, current: this.sessionReasoningEffort(activeSession), default: null, levels: [],
         shape: 'unknown', source: 'unavailable', note: 'Local reasoning capabilities are unavailable. Reopen this SSH task and authorize its local provider using an updated local TUI and daemon.' };
@@ -8157,7 +8159,7 @@ export class DaemonServer {
           this.emitSlash(connection, "Usage: `/steer <hint>`.", "warning");
           return { ok: false, error: "steer text is required" };
         }
-        const processed = session && !this.isAntigravitySession(session)
+        const processed = session && !this.isExternalAcpSession(session)
           ? await processAtMentions(args, session.cwd)
           : { enhancedMessage: args, mentionedFiles: [] };
         if (
@@ -10579,9 +10581,18 @@ export class DaemonServer {
     // whenever the turn has one, even when shorter: a mid-turn compaction
     // shrinks the live window, and the archive stitches the rest.
     const live = this.runtime.liveTurnMessages?.(session);
-    const current = live ? live as DaemonSession['messages'] : session.messages;
+    const baseMessages = live ? live as DaemonSession['messages'] : session.messages;
+    const inflightAcp = session.activeTurnId
+      ? (this.activeAcpTurnRecorders.get(session.id) ?? this.acpOutOfTurnWakeups.get(session.id)?.recorder)?.snapshot(80)
+      : undefined;
+    const current = inflightAcp?.messages.length
+      ? ([...baseMessages, ...inflightAcp.messages] as DaemonSession['messages'])
+      : baseMessages;
+    const toolExecutions = inflightAcp?.toolExecutions.length
+      ? [...session.toolExecutions, ...(inflightAcp.toolExecutions as unknown as DaemonSession['toolExecutions'])]
+      : session.toolExecutions;
     const messages = archived ? archived.stitch(current) : [...current];
-    return { ...session, messages, thinkingContent: messages.length === session.messages.length ? session.thinkingContent : [] };
+    return { ...session, messages, toolExecutions, thinkingContent: messages.length === session.messages.length ? session.thinkingContent : [] };
   }
 
   private resolvedAutoCompactThreshold(): number {
@@ -11231,6 +11242,10 @@ export class DaemonServer {
         this.emitSlash(connection, "No active session yet.", "warning");
       }
       return { ok: false, error: "no active session" };
+    }
+    const titleHub = this.hubContexts.getStore();
+    if (titleHub && !this.isHubOwnerHuman(titleHub) && this.isAntigravitySession(session)) {
+      return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     }
     if (title) {
       session.metadata.title = title;
@@ -12655,7 +12670,7 @@ export class DaemonServer {
     if (hub && info) {
       const mismatch = this.interactionSessionMismatch(hub, info.sessionId);
       if (mismatch) return mismatch;
-      if (this.isAntigravitySessionId(info.sessionId)) {
+      if (this.isAntigravitySessionId(info.sessionId) && !this.isHubOwnerHuman(hub)) {
         return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
       }
       this.noteInteractionParticipant(hub, info.sessionId);
@@ -12704,7 +12719,13 @@ export class DaemonServer {
   /** Answering a card makes the answerer a participant; a participant other than the owner shares the session. */
   private noteInteractionParticipant(hub: VerifiedHubContext, sessionId: string): void {
     const session = this.runtime.listSessions().find(row => row.id === sessionId);
-    if (session) recordParticipant(session.metadata, hub, sessionHasHistory(session) && !peekCollabState(session.metadata));
+    if (!session) return;
+    if (this.isHubOwnerHuman(hub) && this.isExternalAcpSession(session)) {
+      const state = collabState(session.metadata);
+      if (state.owner === undefined) state.owner = 'local';
+      return;
+    }
+    recordParticipant(session.metadata, hub, sessionHasHistory(session) && peekCollabState(session.metadata)?.owner === undefined);
   }
 
   /** Bind a hub answer to the session its signed envelope names. */
@@ -12767,11 +12788,12 @@ export class DaemonServer {
     readonly digest: string;
   }): Promise<JsonRpcPayload> {
     const { session, hub, submissionId } = input;
-    if (hub && this.isAntigravitySession(session)) {
+    if (hub && !this.isHubOwnerHuman(hub) && this.isAntigravitySession(session)) {
       return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     }
     const state = collabState(session.metadata);
     const actor = hub ? actorFromContext(hub, "steer", submissionId ? { submission_id: submissionId } : {}) : undefined;
+    const userAuthored = !hub || this.isHubOwnerHuman(hub);
     let entry: SteerEntry;
     try {
       entry = enqueueSteer(state, {
@@ -12780,6 +12802,7 @@ export class DaemonServer {
         display_name: hub?.display_name ?? "user",
         principal_id: hub?.principal_id ?? "local",
         ...(actor ? { actor } : {}),
+        ...(userAuthored ? { user_authored: true } : {}),
         ...(submissionId ? { submission_id: submissionId } : {}),
       });
     } catch (error) {
@@ -12800,6 +12823,239 @@ export class DaemonServer {
     // Persist before acknowledging: a queued steer must survive a daemon restart.
     await this.runtime.flushSessions();
     return outcome;
+  }
+
+  /**
+   * Unified pure-vanilla steering path for ALL external ACP sessions (Antigravity,
+   * Claude Code, Codex, custom ACP), shared identically between Desktop and Hub/Phone.
+   * Never rewrites prompt text with `[steer from ...]` or `<attached_files>`.
+   */
+  private async steerExternalAcpSession(input: {
+    readonly connection: DaemonTransportConnection;
+    readonly key: string;
+    readonly session: DaemonSession;
+    readonly content: string;
+    readonly images: readonly TurnImage[];
+    readonly clientSteerId: string | undefined;
+    readonly submissionId: string | undefined;
+    readonly params: JsonRpcPayload;
+    readonly hub: VerifiedHubContext | undefined;
+  }): Promise<JsonRpcPayload> {
+    const { connection, key, session, content, images, clientSteerId, submissionId, params, hub } = input;
+    if (hub && !this.isHubOwnerHuman(hub) && this.isAntigravitySession(session)) {
+      return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+    }
+    if (!content.trim() && !images.length) {
+      return { ok: false, error: "No session or steering text to apply" };
+    }
+    if (session.cancelRequested) {
+      return { ok: false, error: "Turn was cancelled" };
+    }
+    const principalId = hub?.principal_id ?? "local";
+    const digest = submissionDigest(content, "", "steer", images);
+    if (submissionId) {
+      const state = collabState(session.metadata);
+      const found = lookupSubmission(state, principalId, submissionId, digest);
+      if (found.kind === "duplicate") return { ...found.outcome, duplicate: true };
+      if (found.kind === "conflict") return { ok: false, code: "submission-conflict", error: "submission-conflict" };
+    }
+    const hasBridge = this.acpBridgeHost.hasActiveBridge(session.id);
+    const isBusy = this.acpBridgeHost.hasActiveTurn(session.id) || this.sessionBusy(key, session);
+    const steerAccepts = (conn: DaemonTransportConnection): boolean =>
+      conn === connection ||
+      this.runtime.sessionStatus(conn.activeSessionKey)?.id === session.id;
+    const steerEventImages = images.length
+      ? imageUrlContentParts(images).map((part) => part.image_url.url)
+      : undefined;
+    const inlineSteerImages = packInlineEventImages(steerEventImages);
+    const emitSteerInput = (): void => {
+      // Acceptance echo goes to the sending connection (and the event journal for Hub clients).
+      // Other observers (e.g. Desktop when steering from iPhone) hear about it once via `steer_applied`.
+      this.emit(connection, "steer_input", {
+        session_id: session.id,
+        content,
+        ...(images.length ? { image_count: images.length } : {}),
+        ...(inlineSteerImages ? { images: inlineSteerImages } : {}),
+        ...(clientSteerId ? { client_steer_id: clientSteerId } : {}),
+      });
+    };
+    if (hasBridge && isBusy) {
+      const allowLiveSteer =
+        params.queue !== true &&
+        this.acpBridgeHost.hasActiveTurn(session.id) &&
+        !this.hasPendingAcpInteraction(session.id) &&
+        (params.live === true ||
+          params.mode === "live" ||
+          this.acpBridgeHost.supportsLiveSteer(session.id));
+      if (allowLiveSteer) {
+        let recordedLiveSteer = false;
+        const recordLiveSteerAccepted = (): void => {
+          if (recordedLiveSteer) return;
+          recordedLiveSteer = true;
+          const steerDisplay = content.trim();
+          if (steerDisplay || images.length) {
+            session.inflightSteers = [
+              ...(session.inflightSteers ?? []),
+              {
+                text: steerDisplay,
+                ...(images.length ? { images } : {}),
+              },
+            ];
+            const activeRecorder = this.activeAcpTurnRecorders.get(session.id);
+            if (activeRecorder) {
+              const steerContent = images.length
+                ? [{ type: "text" as const, text: steerDisplay }, ...imageUrlContentParts(images)]
+                : steerDisplay;
+              activeRecorder.addUser(steerContent, images.length ? steerDisplay : undefined);
+            }
+          }
+          emitSteerInput();
+          this.broadcastEvent(
+            "steer_applied",
+            {
+              session_id: session.id,
+              contents: [content],
+              count: 1,
+              ...(images.length ? { image_count: images.length } : {}),
+              ...(inlineSteerImages ? { images: inlineSteerImages } : {}),
+            },
+            steerAccepts,
+            [connection, ...this.sessionObservers],
+            session.cwd,
+          );
+        };
+        const emitToObservers = (event: DaemonEvent): void => {
+          this.broadcastEvent(
+            event.type,
+            event.payload,
+            steerAccepts,
+            [connection, ...this.sessionObservers],
+            session.cwd,
+          );
+        };
+        const liveOutcome = await this.acpBridgeHost.steerPrompt({
+          sessionId: session.id,
+          text: content,
+          ...(images.length ? { images } : {}),
+          onAccepted: recordLiveSteerAccepted,
+          onFallbackQueue: async () => {
+            if (session.cancelRequested) return;
+            // Late concurrent rejection (>120ms after live_steer was already acknowledged):
+            // pass submissionId: undefined so we never push a second SubmissionRecord
+            // behind the already-recorded live_steer entry.
+            const queued = await this.queueDurableSteer({
+              session,
+              text: content,
+              images,
+              hub,
+              submissionId: undefined,
+              digest,
+            });
+            if (queued.ok !== true) return;
+            this.broadcastEvent(
+              "notification",
+              {
+                session_id: session.id,
+                level: "info",
+                message: "Live steer could not interrupt the active step — queued to run next.",
+              },
+              steerAccepts,
+              [connection, ...this.sessionObservers],
+              session.cwd,
+            );
+            if (
+              !this.sessionBusy(key, session) &&
+              !this.acpBridgeHost.hasActiveTurn(session.id) &&
+              !this.acpOutOfTurnWakeups.has(session.id) &&
+              !session.cancelRequested
+            ) {
+              this.scheduleSteerContinuation(key, emitToObservers, connection);
+            }
+          },
+        });
+        if (liveOutcome.ok) {
+          recordLiveSteerAccepted();
+          const outcome: JsonRpcPayload = {
+            ok: true,
+            disposition: "live_steer",
+            ...(submissionId ? { submission_id: submissionId } : {}),
+            ...(session.activeTurnId ? { turn_id: session.activeTurnId } : {}),
+          };
+          if (submissionId) recordSubmission(collabState(session.metadata), principalId, submissionId, digest, outcome);
+          return outcome;
+        }
+        if (session.cancelRequested) {
+          return { ok: false, error: "Turn was cancelled" };
+        }
+      }
+      const outcome = await this.queueDurableSteer({
+        session,
+        text: content,
+        images,
+        hub,
+        submissionId,
+        digest,
+      });
+      if (outcome.ok === true) {
+        emitSteerInput();
+        if (
+          !this.sessionBusy(key, session) &&
+          !this.acpBridgeHost.hasActiveTurn(session.id) &&
+          !this.acpOutOfTurnWakeups.has(session.id) &&
+          !session.cancelRequested
+        ) {
+          this.scheduleSteerContinuation(
+            key,
+            (event) =>
+              this.broadcastEvent(
+                event.type,
+                event.payload,
+                steerAccepts,
+                [connection, ...this.sessionObservers],
+                session.cwd,
+              ),
+            connection,
+          );
+        }
+      }
+      return outcome;
+    }
+    if (!hasBridge) {
+      const saved = this.savedExternalAcpBinding(session);
+      const runtimeName = saved?.name || saved?.agent_id || "External ACP";
+      return {
+        ok: false,
+        error: `${runtimeName} is disconnected for this session — reconnect ${runtimeName} before sending.`,
+      };
+    }
+    // Bridge is connected and the previous turn already settled before the phone's
+    // steer arrived: ONLY when the human caller explicitly holds `session.submit`
+    // (never for steer-only roles/devices or agents), submit the verbatim text as
+    // the next turn using the same submission digest so retries stay idempotent.
+    if (hub?.principal_kind === "user" && hub.scopes.includes("session.submit")) {
+      const trimmed = content.trim();
+      if (!trimmed) {
+        return { ok: false, error: "text is required" };
+      }
+      connection.activeSessionKey = key;
+      return this.collaborativeSubmit({
+        connection,
+        key,
+        text: trimmed,
+        displayText: trimmed,
+        images,
+        submissionId,
+        submissionDigestOverride: digest,
+        ifBusy: "steer",
+        hub,
+      });
+    }
+    return { ok: false, error: "Session is not active for steering" };
+  }
+
+  /** True only when the verified Hub context belongs to the single Hub owner human (never an invited guest or autonomous agent). */
+  private isHubOwnerHuman(hub: VerifiedHubContext | undefined): boolean {
+    return hub !== undefined && hub.principal_kind === "user" && hub.hub_owner === true;
   }
 
   /** Persisted external ACP binding stamped on a session's metadata (survives daemon restarts). */
@@ -12844,18 +13100,19 @@ export class DaemonServer {
     readonly displayText: string;
     readonly images: readonly TurnImage[];
     readonly submissionId: string | undefined;
+    readonly submissionDigestOverride?: string;
     readonly ifBusy: "refuse" | "steer";
     readonly hub?: VerifiedHubContext;
   }): Promise<JsonRpcPayload> {
     const { connection, key, text, images, submissionId, ifBusy, hub } = input;
     const session = this.runtime.sessionStatus(key);
     if (!session) return { ok: false, error: "no active session" };
-    if (hub && this.isAntigravitySession(session)) {
+    if (hub && !this.isHubOwnerHuman(hub) && this.isAntigravitySession(session)) {
       return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     }
     const state = collabState(session.metadata);
     const principalId = hub?.principal_id ?? "local";
-    const digest = submissionDigest(text, input.displayText, ifBusy, images);
+    const digest = input.submissionDigestOverride ?? submissionDigest(text, input.displayText, ifBusy, images);
     if (submissionId) {
       const found = lookupSubmission(state, principalId, submissionId, digest);
       if (found.kind === "duplicate") return { ...found.outcome, duplicate: true };
@@ -12867,10 +13124,12 @@ export class DaemonServer {
       if (ifBusy !== "steer") return { ok: false, code: "turn-active", error: "a turn is already active for this session" };
       return this.queueDurableSteer({ session, text, images, hub, submissionId, digest });
     }
-    const actor = hub ? actorFromContext(hub, "submit", submissionId ? { submission_id: submissionId } : {}) : undefined;
+    const isExternalAcp = this.isExternalAcpSession(session);
+    const actor = hub && !isExternalAcp ? actorFromContext(hub, "submit", submissionId ? { submission_id: submissionId } : {}) : undefined;
     const outcome: JsonRpcPayload = { ok: true, ...(submissionId ? { submission_id: submissionId } : {}), disposition: "started" };
     if (submissionId) recordSubmission(state, principalId, submissionId, digest, outcome);
     const origin = hub?.principal_kind === "agent" ? "agent" as const : undefined;
+    const userAuthored = !hub || this.isHubOwnerHuman(hub);
     void this.submitTrackedTurn(
       key,
       text,
@@ -12881,8 +13140,9 @@ export class DaemonServer {
         ...(images.length ? { images } : {}),
         announceSuppressedTurn: true,
         ...(origin ? { origin } : {}),
-        // Only a local caller counts as the person typing; a Hub principal never does.
-        ...(hub ? {} : { userAuthored: true }),
+        // Local callers and the verified Hub owner human count as the person typing;
+        // invited Hub guests and autonomous agents never do.
+        ...(userAuthored ? { userAuthored: true } : {}),
         ...(actor ? { actor } : {}),
       },
     ).catch((error) => {
@@ -12907,7 +13167,7 @@ export class DaemonServer {
   }): Promise<JsonRpcPayload> {
     const { key, session, text, images, hub, submissionId } = input;
     if (!session || (!text.trim() && !images.length)) return { ok: false, error: "No session or steering text to apply" };
-    if (this.isAntigravitySession(session)) {
+    if (!this.isHubOwnerHuman(hub) && this.isAntigravitySession(session)) {
       return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     }
     const state = collabState(session.metadata);
@@ -12969,6 +13229,21 @@ export class DaemonServer {
       const entries = state ? queuedSteers(state) : [];
       const first = entries[0];
       if (!state || !first) return;
+      // Do not mark queued steers "applied" or drop their images if the external
+      // ACP bridge disconnected mid-turn; leave them queued until reconnected.
+      const savedExternalAcp = this.savedExternalAcpBinding(live);
+      if (savedExternalAcp && !this.acpBridgeHost.hasActiveBridge(live.id)) {
+        const runtimeName = savedExternalAcp.name || savedExternalAcp.agent_id;
+        emit({
+          type: "notification",
+          payload: {
+            level: "error",
+            message: `${runtimeName} is disconnected for this session — reconnect ${runtimeName} before queued follow-ups can run.`,
+            session_id: live.id,
+          },
+        });
+        return;
+      }
       // ONE continuation carries every waiting steer, in queue order.
       settleSteers(state, new Set(entries.map(entry => entry.steer_id)), "applied");
       this.publishSteerStatus(live, entries);
@@ -12984,17 +13259,19 @@ export class DaemonServer {
       for (const entry of entries) this.queuedSteerImages.delete(entry.steer_id);
       // Any agent-authored steer keeps the whole continuation non-human.
       const agent = entries.some(entry => entry.actor?.principal_kind === "agent");
-      const liveBinding = this.acpBridgeHost.getBinding(live.id);
-      const verbatim = Boolean(liveBinding?.connected && isAntigravityBinding(liveBinding));
+      const externalAcp = this.isExternalAcpSession(live);
+      const userAuthored = entries.every(entry => !entry.actor || entry.user_authored === true);
       await this.submitTrackedTurn(key,
-        verbatim
+        externalAcp
           ? entries.map(entry => entry.text).join("\n\n")
           : entries.map(entry => `[steer from ${steerLabel(entry.display_name)}]\n${entry.text}`).join("\n\n"), emit, owner, {
-        ...(entries.every(entry => !entry.actor) ? { userAuthored: true } : {}),
-        displayText: entries.map(entry => (entry.display_name && entry.display_name.trim().toLowerCase() !== "user" ? `${steerLabel(entry.display_name)}: ${entry.text}` : entry.text)).join("\n"),
+        ...(userAuthored ? { userAuthored: true } : {}),
+        displayText: externalAcp
+          ? entries.map(entry => entry.text).join("\n")
+          : entries.map(entry => (entry.display_name && entry.display_name.trim().toLowerCase() !== "user" ? `${steerLabel(entry.display_name)}: ${entry.text}` : entry.text)).join("\n"),
         ...(images.length ? { images } : {}),
         ...(agent ? { origin: "agent" as const } : {}),
-        ...(first.actor ? { actor: { ...first.actor, action_kind: "continuation" as const } } : {}),
+        ...(first.actor && !externalAcp ? { actor: { ...first.actor, action_kind: "continuation" as const } } : {}),
       }, true);
     }, "background")).catch(error => {
       emit({ type: "notification", payload: { level: "error", message: `Steer continuation stopped: ${errorMessage(error)}`, session_id: session.id } });
@@ -13066,7 +13343,7 @@ export class DaemonServer {
     if (hub && questionInfo) {
       const mismatch = this.interactionSessionMismatch(hub, questionInfo.sessionId);
       if (mismatch) return mismatch;
-      if (this.isAntigravitySessionId(questionInfo.sessionId)) {
+      if (this.isAntigravitySessionId(questionInfo.sessionId) && !this.isHubOwnerHuman(hub)) {
         return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
       }
       this.noteInteractionParticipant(hub, questionInfo.sessionId);
@@ -13378,6 +13655,39 @@ export class DaemonServer {
     // to be attached to, so a mode change aimed at one tab could land on another.
     targetSessionKey = connection.activeSessionKey,
   ): Promise<JsonRpcPayload> {
+    const existing = this.runtime.sessionStatus(targetSessionKey);
+    const liveAcp = existing ? this.acpBridgeHost.getBinding(existing.id) : null;
+    if (existing && liveAcp && liveAcp.connected && liveAcp.transport !== "native") {
+      const hub = this.hubContexts.getStore();
+      if (hub && !this.isHubOwnerHuman(hub) && isAntigravityBinding(liveAcp)) {
+        return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+      }
+      const trimmed = mode.trim();
+      const lower = trimmed.toLowerCase();
+      const matched = (liveAcp.modes ?? []).find(
+        (entry) =>
+          entry.id.toLowerCase() === lower ||
+          (entry.name && entry.name.toLowerCase() === lower),
+      );
+      const targetModeId = matched?.id ?? trimmed;
+      if (!targetModeId) {
+        return { ok: false, error: "mode is required" };
+      }
+      const result = await this.acpBridgeHost.setMode(existing.id, targetModeId);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+      existing.metadata.acp_binding = result.binding;
+      await this.runtime.flushSessions();
+      this.emitAcpStatus(existing.id, result.binding, existing.cwd);
+      this.emitStatus(connection, existing, { scoped: true });
+      const effectiveMode = result.binding.current_mode ?? targetModeId;
+      return {
+        ok: true,
+        mode: effectiveMode,
+        plan_mode: effectiveMode.toLowerCase() === "plan",
+      };
+    }
     const session = await this.runtime.setSessionMode(
       targetSessionKey,
       mode,
@@ -13404,11 +13714,35 @@ export class DaemonServer {
     // the same name: skip matching the relayed route and use this host's profile.
     hostCredentials = false,
   ): Promise<JsonRpcPayload> {
+    const current = this.runtime.sessionStatus(targetSessionKey);
+    if (!current) return { ok: false, error: 'no active session' };
+    const liveAcp = this.acpBridgeHost.getBinding(current.id);
+    if (liveAcp && liveAcp.connected && liveAcp.transport !== "native") {
+      const hub = this.hubContexts.getStore();
+      if (hub && !this.isHubOwnerHuman(hub) && isAntigravityBinding(liveAcp)) {
+        return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+      }
+      const trimmed = model.trim();
+      const lower = trimmed.toLowerCase();
+      const matched = (liveAcp.models ?? []).find(
+        (entry) =>
+          entry.id.toLowerCase() === lower ||
+          (entry.name && entry.name.toLowerCase() === lower),
+      );
+      const targetModelId = matched?.id ?? trimmed;
+      const result = await this.acpBridgeHost.setModel(current.id, targetModelId);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+      current.metadata.acp_binding = result.binding;
+      await this.runtime.flushSessions();
+      this.emitAcpStatus(current.id, result.binding, current.cwd);
+      this.emitStatus(connection, current, { scoped: true });
+      return { ok: true, model: result.binding.current_model ?? targetModelId };
+    }
     if (this.runtime.setSessionModel === undefined) {
       return { ok: false, error: "this runtime does not support session model selection" };
     }
-    const current = this.runtime.sessionStatus(targetSessionKey);
-    if (!current) return { ok: false, error: 'no active session' };
     if (hostCredentials && !providerName) return { ok: false, error: 'Choose this host\'s provider profile to run on its own credentials.' };
     if (Object.hasOwn(current.metadata, LOCAL_PROVIDER_BINDING) && !hostCredentials) {
       const approved = localProviderSelections(current.metadata);
@@ -13480,6 +13814,49 @@ export class DaemonServer {
     const active = this.runtime.sessionStatus(targetSessionKey);
     if (!active) {
       return { ok: false, error: "no active session" };
+    }
+    const liveAcp = this.acpBridgeHost.getBinding(active.id);
+    if (liveAcp && liveAcp.connected && liveAcp.transport !== "native") {
+      const hub = this.hubContexts.getStore();
+      if (hub && !this.isHubOwnerHuman(hub) && isAntigravityBinding(liveAcp)) {
+        return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+      }
+      const configId = liveAcp.thought_level_config_id;
+      const thoughtLevels = liveAcp.thought_levels ?? [];
+      if (!configId) {
+        return {
+          ok: false,
+          error: `${liveAcp.name || liveAcp.agent_id} does not expose selectable reasoning levels for this model.`,
+          levels: [],
+        };
+      }
+      const lower = requested.trim().toLowerCase();
+      const matched = thoughtLevels.find(
+        (entry) =>
+          entry.id.toLowerCase() === lower ||
+          (entry.name && entry.name.toLowerCase() === lower),
+      );
+      if (thoughtLevels.length > 0 && !matched) {
+        return {
+          ok: false,
+          error: `Thinking level must be one of: ${thoughtLevels.map((l) => l.name || l.id).join(", ")}.`,
+          levels: thoughtLevels.map((l) => l.id),
+        };
+      }
+      const targetLevelId = matched?.id ?? requested.trim();
+      const result = await this.acpBridgeHost.setConfigOption(active.id, configId, targetLevelId);
+      if (!result.ok) {
+        return { ok: false, error: result.error };
+      }
+      active.metadata.acp_binding = result.binding;
+      await this.runtime.flushSessions();
+      this.emitAcpStatus(active.id, result.binding, active.cwd);
+      this.emitStatus(connection, active, { scoped: true });
+      return {
+        ok: true,
+        reasoning_effort: result.binding.thought_level ?? targetLevelId,
+        levels: (result.binding.thought_levels ?? thoughtLevels).map((l) => l.id),
+      };
     }
     const profileName = this.sessionProfileName(active);
     const profile = profileName ? this.profileStore.get(profileName) : undefined;
@@ -15822,6 +16199,43 @@ export class DaemonServer {
     const isReadOnly = method === "acp.agents" || method === "acp.catalog";
     const target = await this.resolveSwarmTarget(connection, params, !isReadOnly && method === "acp.connect");
 
+    if (method === "acp.reconnect") {
+      if (!target?.session) {
+        return { ok: false, error: "no active session" };
+      }
+      const liveBinding = this.acpBridgeHost.getBinding(target.id);
+      const savedBinding = this.savedExternalAcpBinding(target.session);
+      const candidate = liveBinding ?? savedBinding;
+      if (!candidate || candidate.agent_id === "xerxes" || candidate.transport === "native") {
+        return { ok: false, error: "This session is not linked to an external runtime." };
+      }
+      const hub = this.hubContexts.getStore();
+      if (hub && !this.isHubOwnerHuman(hub) && isAntigravityBinding(candidate)) {
+        return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+      }
+      if (liveBinding?.connected) {
+        return {
+          ok: true,
+          connected: true,
+          agent_id: liveBinding.agent_id,
+          name: liveBinding.name || liveBinding.agent_id,
+          binding: liveBinding as unknown as JsonRpcPayload,
+        };
+      }
+      // Strictly resume the existing saved binding — never accept arbitrary command/args from Hub callers.
+      const reconnected = await this.handleAcpRpc(connection, "acp.connect", {
+        session_id: target.id,
+        agent_id: candidate.agent_id,
+      });
+      if (reconnected.ok !== true) return reconnected;
+      return {
+        ...reconnected,
+        connected: true,
+        agent_id: candidate.agent_id,
+        name: candidate.name || candidate.agent_id,
+      };
+    }
+
     if (method === "acp.agents") {
       if (target) {
         this.refreshAcpRuntimeFeaturesForSession(target.session ?? target.id);
@@ -17721,25 +18135,32 @@ export class DaemonServer {
         : "auto");
 
     // The user's text goes to the external runtime as typed. Xerxes adds no
-    // workspace context, instructions, or expanded command bodies of its own.
+    // workspace context, instructions, inline `<attached_files>` rewrites, or
+    // expanded command bodies of its own. Only when the runtime advertises ACP
+    // `embeddedContext` do we attach structured `resource` blocks alongside the
+    // untouched prompt text.
     const effectiveText = text;
     const activeAcpBinding = this.acpBridgeHost.getBinding(session.id);
-    const isAntigravity = Boolean(activeAcpBinding?.connected && isAntigravityBinding(activeAcpBinding));
     const embeddedContextSupported = activeAcpBinding?.capabilities?.prompt.embedded_context === true;
-    const processedMentions = !isAntigravity || embeddedContextSupported
+    const processedMentions = embeddedContextSupported
       ? await processAtMentions(effectiveText, session.cwd)
       : { enhancedMessage: effectiveText, mentionedFiles: [], resources: [] };
     const mentionResources = processedMentions.mentionedFiles.length > 0
       ? resourcesFromProcessedMentions(processedMentions)
       : [];
     const acpResources: readonly AcpPromptResourceInput[] = mentionResources;
-    const fallbackInlineText = isAntigravity ? undefined : processedMentions.enhancedMessage;
 
+    const turnEventImages = options.images?.length
+      ? imageUrlContentParts(options.images).map((part) => part.image_url.url)
+      : undefined;
+    const inlineTurnImages = packInlineEventImages(turnEventImages);
     emit({
       type: "turn_begin",
       payload: {
         session_id: session.id,
         user_input: displayText,
+        ...(options.images?.length ? { image_count: options.images.length } : {}),
+        ...(inlineTurnImages ? { images: inlineTurnImages } : {}),
         ...(options.origin ? { origin: options.origin } : {}),
       },
     });
@@ -17751,12 +18172,7 @@ export class DaemonServer {
       const result = await this.acpBridgeHost.runPrompt({
         sessionId: session.id,
         text: effectiveText,
-        ...(acpResources.length > 0
-          ? {
-              resources: acpResources,
-              ...(fallbackInlineText !== undefined ? { fallbackInlineText } : {}),
-            }
-          : {}),
+        ...(acpResources.length > 0 ? { resources: acpResources } : {}),
         ...(options.images?.length ? { images: options.images } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         permissionMode: effectivePermissionMode,
@@ -20197,18 +20613,97 @@ function projectTranscriptForPayload(
   return { imagesOmitted, messages: projected };
 }
 
+const MAX_REPLAY_EXEC_STRING_BYTES = 16 * 1024;
+const MAX_REPLAY_EXEC_DIFF_TEXT_BYTES = 32 * 1024;
+const MAX_REPLAY_EXEC_DIFFS = 8;
+const MAX_REPLAY_EXEC_CONTENT_BLOCKS = 16;
+const MAX_REPLAY_EXEC_INPUTS_BYTES = 64 * 1024;
+
+function compactReplayValue(value: unknown, maxStringBytes: number, depth = 0): unknown {
+  if (typeof value === "string") {
+    return Buffer.byteLength(value, "utf8") > maxStringBytes
+      ? truncateHistoryWireText(value, maxStringBytes)
+      : value;
+  }
+  if (depth >= 4 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 32).map((item) => compactReplayValue(item, maxStringBytes, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = compactReplayValue(entry, maxStringBytes, depth + 1);
+  }
+  return out;
+}
+
+function compactReplayDiff(diff: unknown): unknown {
+  if (!isRecord(diff)) return diff;
+  const next: Record<string, unknown> = { ...diff };
+  for (const field of ["old_text", "new_text", "before", "after", "patch", "unified"] as const) {
+    const raw = next[field];
+    if (typeof raw === "string" && Buffer.byteLength(raw, "utf8") > MAX_REPLAY_EXEC_DIFF_TEXT_BYTES) {
+      next[field] = truncateHistoryWireText(raw, MAX_REPLAY_EXEC_DIFF_TEXT_BYTES);
+    }
+  }
+  return next;
+}
+
+function compactReplayContentBlock(block: unknown): unknown {
+  if (!isRecord(block)) return block;
+  const next: Record<string, unknown> = { ...block };
+  for (const field of ["text", "content", "uri", "data"] as const) {
+    const raw = next[field];
+    if (typeof raw === "string" && Buffer.byteLength(raw, "utf8") > MAX_REPLAY_EXEC_DIFF_TEXT_BYTES) {
+      next[field] = raw.startsWith("data:")
+        ? transcriptImagePlaceholder(Buffer.byteLength(raw, "utf8"))
+        : truncateHistoryWireText(raw, MAX_REPLAY_EXEC_DIFF_TEXT_BYTES);
+    }
+  }
+  if (isRecord(next.resource)) {
+    next.resource = compactReplayContentBlock(next.resource);
+  }
+  return next;
+}
+
 /**
  * The wire twin of a stored tool execution, for transcript replay: the call's
- * identity and timing without the result body. Clients rebuilding a reopened
- * transcript need verb/args/duration; full results would bloat the frame the
- * same way inline images did before `projectTranscriptForPayload`.
+ * identity and timing without the result body, with large inputs, diffs, and
+ * content blocks bounded so long sessions can never exceed the 16 MiB frame cap.
  */
-function replayExecutionPayload(exec: unknown): unknown {
+function replayExecutionPayload(exec: unknown, minimal = false): unknown {
   if (!exec || typeof exec !== "object" || Array.isArray(exec)) return exec;
-  const { result: _result, permitted: _permitted, ...rest } =
+  const { result: _result, permitted: _permitted, ...rawRest } =
     exec as Record<string, unknown>;
   void _result;
   void _permitted;
+  const rest: Record<string, unknown> = { ...rawRest };
+  if (minimal) {
+    delete rest.diff;
+    delete rest.diffs;
+    delete rest.content_blocks;
+    if (rest.inputs !== undefined) {
+      rest.inputs = compactReplayValue(rest.inputs, 1024);
+    }
+    return rest;
+  }
+  if (rest.inputs !== undefined) {
+    const compacted = compactReplayValue(rest.inputs, MAX_REPLAY_EXEC_STRING_BYTES);
+    const bytes = Buffer.byteLength(JSON.stringify(compacted), "utf8");
+    rest.inputs = bytes > MAX_REPLAY_EXEC_INPUTS_BYTES
+      ? { _truncated: `${Math.max(1, Math.round(bytes / 1024))} KB` }
+      : compacted;
+  }
+  if (rest.diff !== undefined) {
+    rest.diff = compactReplayDiff(rest.diff);
+  }
+  if (Array.isArray(rest.diffs)) {
+    rest.diffs = rest.diffs.slice(0, MAX_REPLAY_EXEC_DIFFS).map(compactReplayDiff);
+  }
+  if (Array.isArray(rest.content_blocks)) {
+    rest.content_blocks = rest.content_blocks
+      .slice(0, MAX_REPLAY_EXEC_CONTENT_BLOCKS)
+      .map(compactReplayContentBlock);
+  }
   return rest;
 }
 
@@ -20264,8 +20759,11 @@ export async function gitBranch(dir: string): Promise<string | null> {
 }
 
 const MAX_HISTORY_TOOL_RESULT_WIRE_BYTES = 64 * 1024;
-const MAX_HISTORY_TOOL_ARGS_WIRE_BYTES = 128 * 1024;
+const MAX_HISTORY_TOOL_ARGS_WIRE_BYTES = 64 * 1024;
+const MAX_HISTORY_TEXT_WIRE_BYTES = 256 * 1024;
+const MAX_HISTORY_THINKING_WIRE_BYTES = 64 * 1024;
 const MAX_HISTORY_PAGE_WIRE_BYTES = 4 * 1024 * 1024;
+const MAX_INFLIGHT_CHRONOLOGY_WIRE_BYTES = 2 * 1024 * 1024;
 
 function truncateHistoryWireText(text: string, maxBytes: number): string {
   const totalBytes = Buffer.byteLength(text, "utf8");
@@ -20277,18 +20775,26 @@ function truncateHistoryWireText(text: string, maxBytes: number): string {
   return `${text.slice(0, headChars)}\n… [truncated ${omittedKb} KB in history preview] …\n${text.slice(-tailChars)}`;
 }
 
-function compactHistoryWireMessage(message: DaemonTranscriptMessage): DaemonTranscriptMessage {
+function compactHistoryWireMessage(
+  message: DaemonTranscriptMessage,
+  textLimit = MAX_HISTORY_TEXT_WIRE_BYTES,
+): DaemonTranscriptMessage {
   const isTool = message.role === "tool";
+  const contentLimit = isTool ? Math.min(textLimit, MAX_HISTORY_TOOL_RESULT_WIRE_BYTES) : textLimit;
   let nextContent = message.content;
-  if (isTool && typeof nextContent === "string" && Buffer.byteLength(nextContent, "utf8") > MAX_HISTORY_TOOL_RESULT_WIRE_BYTES) {
-    nextContent = truncateHistoryWireText(nextContent, MAX_HISTORY_TOOL_RESULT_WIRE_BYTES);
-  } else if (isTool && Array.isArray(nextContent)) {
+  if (typeof nextContent === "string" && Buffer.byteLength(nextContent, "utf8") > contentLimit) {
+    nextContent = truncateHistoryWireText(nextContent, contentLimit);
+  } else if (Array.isArray(nextContent)) {
     nextContent = nextContent.map(part => {
-      if (isRecord(part) && part.type === "text" && typeof part.text === "string" && Buffer.byteLength(part.text, "utf8") > MAX_HISTORY_TOOL_RESULT_WIRE_BYTES) {
-        return { ...part, text: truncateHistoryWireText(part.text, MAX_HISTORY_TOOL_RESULT_WIRE_BYTES) };
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string" && Buffer.byteLength(part.text, "utf8") > contentLimit) {
+        return { ...part, text: truncateHistoryWireText(part.text, contentLimit) };
       }
       return part;
     });
+  }
+  let nextThinking = message.thinking;
+  if (typeof nextThinking === "string" && Buffer.byteLength(nextThinking, "utf8") > MAX_HISTORY_THINKING_WIRE_BYTES) {
+    nextThinking = truncateHistoryWireText(nextThinking, MAX_HISTORY_THINKING_WIRE_BYTES);
   }
   let nextToolCalls = message.tool_calls;
   if (Array.isArray(nextToolCalls)) {
@@ -20298,27 +20804,41 @@ function compactHistoryWireMessage(message: DaemonTranscriptMessage): DaemonTran
       if (typeof args === "string" && Buffer.byteLength(args, "utf8") > MAX_HISTORY_TOOL_ARGS_WIRE_BYTES) {
         return { ...call, function: { ...call.function, arguments: truncateHistoryWireText(args, MAX_HISTORY_TOOL_ARGS_WIRE_BYTES) } };
       }
+      if (args !== undefined && typeof args !== "string") {
+        const serialized = JSON.stringify(args);
+        if (Buffer.byteLength(serialized, "utf8") > MAX_HISTORY_TOOL_ARGS_WIRE_BYTES) {
+          return { ...call, function: { ...call.function, arguments: truncateHistoryWireText(serialized, MAX_HISTORY_TOOL_ARGS_WIRE_BYTES) } };
+        }
+      }
       return call;
     });
   }
-  if (nextContent === message.content && nextToolCalls === message.tool_calls) return message;
+  if (nextContent === message.content && nextThinking === message.thinking && nextToolCalls === message.tool_calls) return message;
   return {
     ...message,
     content: nextContent,
+    ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
     ...(nextToolCalls !== undefined ? { tool_calls: nextToolCalls } : {}),
   };
 }
 
-function projectedHistoryPage(session: DaemonSession, limit: number, before?: unknown) {
+export function projectedHistoryPage(session: DaemonSession, limit: number, before?: unknown) {
   const page = sessionHistoryPage(session, limit, before);
   const projection = projectTranscriptForPayload(page.actions.flatMap(action => action.messages));
   let offset = 0;
   const projectedActions = page.actions.map(action => {
     const messages = projection.messages
       .slice(offset, offset + action.messages.length)
-      .map(compactHistoryWireMessage);
+      .map(message => compactHistoryWireMessage(message));
     offset += action.messages.length;
-    return { ...action, messages, executions: action.executions.map(replayExecutionPayload) };
+    const thinking = Array.isArray(action.thinking)
+      ? action.thinking.map(item =>
+          typeof item === "string" && Buffer.byteLength(item, "utf8") > MAX_HISTORY_THINKING_WIRE_BYTES
+            ? truncateHistoryWireText(item, MAX_HISTORY_THINKING_WIRE_BYTES)
+            : item,
+        )
+      : action.thinking;
+    return { ...action, messages, thinking, executions: action.executions.map(exec => replayExecutionPayload(exec)) };
   });
   // Keep every history page well below the 16 MiB socket output cap so large
   // remote sessions never stall SSH or trigger an infinite reconnect loop.
@@ -20333,7 +20853,15 @@ function projectedHistoryPage(session: DaemonSession, limit: number, before?: un
     totalWireBytes += actionBytes;
   }
   const finalStart = page.start + keptStart;
-  const finalActions = keptStart > 0 ? projectedActions.slice(keptStart) : projectedActions;
+  let finalActions = keptStart > 0 ? projectedActions.slice(keptStart) : projectedActions;
+  if (finalActions.length === 1 && totalWireBytes > MAX_HISTORY_PAGE_WIRE_BYTES) {
+    const only = finalActions[0]!;
+    finalActions = [{
+      ...only,
+      messages: only.messages.map(message => compactHistoryWireMessage(message, 32 * 1024)),
+      executions: only.executions.map(exec => replayExecutionPayload(exec, true)),
+    }];
+  }
   const finalHasMore = finalStart > 0;
   const finalBefore = finalHasMore
     ? (keptStart > 0 ? encodeHistoryCursor(session.id, finalStart, page.actions[keptStart]!) : page.before)
@@ -20344,6 +20872,47 @@ function projectedHistoryPage(session: DaemonSession, limit: number, before?: un
     before: finalBefore,
     total_actions: page.total_actions,
   };
+}
+
+function compactInflightChronology(
+  chronology: {
+    readonly messages: Array<DaemonSession["messages"][number]>;
+    readonly toolExecutions: Array<Record<string, unknown>>;
+  } | undefined,
+): {
+  readonly messages: Array<DaemonSession["messages"][number]>;
+  readonly toolExecutions: Array<unknown>;
+} | undefined {
+  if (!chronology) return undefined;
+  const projected = projectTranscriptForPayload(chronology.messages).messages.map(message =>
+    compactHistoryWireMessage(message, 64 * 1024),
+  );
+  const keptMessages: Array<DaemonSession["messages"][number]> = [];
+  let messageBytes = 0;
+  for (let i = projected.length - 1; i >= 0; i -= 1) {
+    const msg = projected[i]!;
+    const bytes = Buffer.byteLength(JSON.stringify(msg), "utf8");
+    if (messageBytes + bytes > MAX_INFLIGHT_CHRONOLOGY_WIRE_BYTES && keptMessages.length > 0) {
+      break;
+    }
+    keptMessages.push(msg);
+    messageBytes += bytes;
+  }
+  keptMessages.reverse();
+  const rawExecs = chronology.toolExecutions.slice(-60).map(exec => replayExecutionPayload(exec));
+  const keptExecs: unknown[] = [];
+  let execBytes = 0;
+  for (let i = rawExecs.length - 1; i >= 0; i -= 1) {
+    const exec = rawExecs[i];
+    const bytes = Buffer.byteLength(JSON.stringify(exec), "utf8");
+    if (execBytes + bytes > MAX_INFLIGHT_CHRONOLOGY_WIRE_BYTES && keptExecs.length > 0) {
+      break;
+    }
+    keptExecs.push(exec);
+    execBytes += bytes;
+  }
+  keptExecs.reverse();
+  return { messages: keptMessages, toolExecutions: keptExecs };
 }
 
 function sessionPayload(
@@ -20408,41 +20977,50 @@ function sessionPayload(
     // per-turn reasoning, so a reopened transcript renders the same
     // think → tool rows the live stream did instead of dropping the activity.
     ...(requestedHistory === undefined ? {
-      tool_executions: session.toolExecutions.slice(-200).map(replayExecutionPayload),
+      tool_executions: session.toolExecutions.slice(-200).map(exec => replayExecutionPayload(exec)),
       thinking_content: session.thinkingContent.slice(-32),
     } : {}),
     ...(transcript.imagesOmitted > 0
       ? { transcript_images_omitted: transcript.imagesOmitted }
       : {}),
     ...(session.activeTurnId
-      ? {
-          inflight: {
-            user: session.inflightUser ?? "",
-            assistant: session.inflightAssistant ?? "",
-            streaming: true,
-            // Additive reattach fields: turn-start continuity plus the work
-            // so far, since runner-managed sessions only synchronize
-            // session.messages at turn end.
-            ...(session.inflightSteers?.length
-              ? { steers: session.inflightSteers.map((entry) => entry.text).filter(Boolean) }
-              : {}),
-            ...(session.inflightStartedAt
-              ? { started_at: session.inflightStartedAt / 1000 }
-              : {}),
-            ...(session.inflightThinking
-              ? { thinking: session.inflightThinking }
-              : {}),
-            ...(session.inflightTools?.length
-              ? { tools: session.inflightTools.map((tool) => ({ ...tool })) }
-              : {}),
-            ...(inflightChronology?.messages.length
-              ? { messages: inflightChronology.messages }
-              : {}),
-            ...(inflightChronology?.toolExecutions.length
-              ? { executions: inflightChronology.toolExecutions.map(replayExecutionPayload) }
-              : {}),
-          },
-        }
+      ? (() => {
+          const compactInflight = compactInflightChronology(inflightChronology);
+          const inflightTools = session.inflightTools?.length
+            ? session.inflightTools.slice(requestedHistory === 0 ? -12 : -60).map((tool) => ({ ...tool }))
+            : [];
+          const inflightAssistant = session.inflightAssistant
+            ? truncateHistoryWireText(session.inflightAssistant, MAX_HISTORY_TEXT_WIRE_BYTES)
+            : "";
+          return {
+            inflight: {
+              user: session.inflightUser ?? "",
+              assistant: inflightAssistant,
+              streaming: true,
+              // Additive reattach fields: turn-start continuity plus the work
+              // so far, since runner-managed sessions only synchronize
+              // session.messages at turn end.
+              ...(session.inflightSteers?.length
+                ? { steers: session.inflightSteers.map((entry) => entry.text).filter(Boolean) }
+                : {}),
+              ...(session.inflightStartedAt
+                ? { started_at: session.inflightStartedAt / 1000 }
+                : {}),
+              ...(session.inflightThinking
+                ? { thinking: session.inflightThinking }
+                : {}),
+              ...(inflightTools.length
+                ? { tools: inflightTools }
+                : {}),
+              ...(compactInflight?.messages.length
+                ? { messages: compactInflight.messages }
+                : {}),
+              ...(compactInflight?.toolExecutions.length
+                ? { executions: compactInflight.toolExecutions }
+                : {}),
+            },
+          };
+        })()
       : {}),
     turn_count: session.turnCount,
     input_tokens: session.totalInputTokens,
@@ -22350,7 +22928,7 @@ const ANTIGRAVITY_COMPOSED_TURN_REFUSAL =
   "Antigravity only receives messages you type. This turn was started by Xerxes, not typed by you (goal round, scheduled run or /loop, restart resume, board wake, or /init), so it was not sent. Disconnect Antigravity (/acp disconnect) to run it on a Xerxes provider.";
 
 const ANTIGRAVITY_REMOTE_REFUSAL =
-  "This session runs on Antigravity with the owner's Google sign-in, so it only takes messages typed on the owner's computer. Hub and remote access cannot drive it.";
+  "This session runs on Antigravity with the owner's Google sign-in, so only the owner can drive it (locally or from their paired phone). Other Hub users and automated agents cannot drive it.";
 
 const AGY_BOARD_ACTION_REFUSAL =
   "This Antigravity control is not available from Xerxes: it would send agy instructions written by Xerxes rather than you. Ask Antigravity directly in the chat instead.";

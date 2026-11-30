@@ -955,12 +955,14 @@ test("daemon context limits layer live provider metadata over models.dev", async
 });
 
 test("session.list scopes history to the active project and exposes additive subagent hierarchy fields", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "xerxes-bun-session-list-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "xerxes-bun-session-list-")));
   const projectDirectory = join(directory, "project-a");
   const otherProjectDirectory = join(directory, "project-b");
   const sessionDirectory = join(directory, "sessions");
   const socketPath = join(directory, "daemon.sock");
   await mkdir(sessionDirectory, { recursive: true });
+  await mkdir(projectDirectory, { recursive: true });
+  await mkdir(otherProjectDirectory, { recursive: true });
 
   const writeTranscript = async (
     sessionId: string,
@@ -3696,7 +3698,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
       ok: true,
       daemon_protocol: 35,
       daemon_build_id: expect.any(String),
-      daemon_version: "0.8.67",
+      daemon_version: "0.8.68",
       provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 },
     });

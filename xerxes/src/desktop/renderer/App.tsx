@@ -2305,13 +2305,6 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     )
   }, [hiddenGroupCount, allGroups.length, ref, expandWindow])
 
-  if (offline && blocks.length === 0 && !question) {
-    return <div className="stream" ref={ref}><Offline cwd={snap.cwd} error={snap.error} /></div>
-  }
-
-  // The failed card and pending question own the tail of the feed even when
-  // the transcript itself is still empty — an empty welcome must not bury
-  // the thing asking for a decision.
   const [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null)
   const [rewindRestorePrompt, setRewindRestorePrompt] = useState(true)
   const [rewindBusy, setRewindBusy] = useState(false)
@@ -2330,6 +2323,14 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     () => ({ disabled: snap.turnActive || snap.connection !== 'online', onRequest: openRewindDialog }),
     [snap.turnActive, snap.connection, openRewindDialog],
   )
+
+  if (offline && blocks.length === 0 && !question) {
+    return <div className="stream" ref={ref}><Offline cwd={snap.cwd} error={snap.error} /></div>
+  }
+
+  // The failed card and pending question own the tail of the feed even when
+  // the transcript itself is still empty — an empty welcome must not bury
+  // the thing asking for a decision.
   const confirmRewind = async (): Promise<void> => {
     if (!rewindTarget || rewindBusy) return
     setRewindBusy(true)
@@ -2497,11 +2498,14 @@ function Welcome({ snap }: { snap: Snapshot }): ReactElement {
   const dels = snap.changes.reduce((sum, file) => sum + file.dels, 0)
   const place = workspaceLabel(here)
 
-  // VS Code: a compact start, like its other chat views; no wordmark.
+  // VS Code: compact welcome sharing Desktop's hero polish and meta chips.
   if (isVscodeHost()) return <div className="welcome welcome--compact">
-    <XerxesLogoMark size={44} className="welcome__logo welcome__logo--compact" alt="Xerxes Agents" />
+    <XerxesLogoMark size={48} className="welcome__logo welcome__logo--compact" alt="Xerxes Agents" />
     <h1 className="welcome__compact-title">What should Xerxes do{place ? <> in <b>{place}</b></> : ''}?</h1>
-    {dirty > 0 && <p className="welcome__dirty">{dirty} uncommitted {dirty === 1 ? 'file' : 'files'} <b>+{adds}</b> <i>−{dels}</i></p>}
+    {(snap.branch || dirty > 0) && <div className="t3-hero__meta welcome__compact-meta">
+      {snap.branch && <span className="t3-hero__chip"><Icon name="branch" size={12} />{snap.branch}</span>}
+      {dirty > 0 && <span className="t3-hero__chip"><span className="add">+{adds}</span><span className="del">−{dels}</span><span>{dirty} {dirty === 1 ? 'file' : 'files'}</span></span>}
+    </div>}
     {resumable.length > 0 && <section className="welcome__resume" aria-label="Recent tasks here">
       <h2>Recent</h2>
       {resumable.map(row => <button type="button" className="resumerow" key={row.id} onClick={() => void store.openSession(row.id)}>
@@ -4440,7 +4444,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
             >{vibes ? <T3Icon name="arrowUp" size={16} /> : <Icon name="arrowUp" size={16} />}</button>}
       </div>
       </div>
-      {vibes && !vscode ? (
+      {vibes ? (
         <div className="composer__toolbar t3-composer-toolbar">
           <button
             type="button"
@@ -4456,7 +4460,18 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           >
             <T3Icon name="paperclip" size={16} />
           </button>
-          {snap.sideQuestionStreaming && (
+          {vscode ? (
+            <button
+              type="button"
+              className={`cchip composer__icon composer__aside-icon${snap.sideQuestionOpen || snap.sideQuestionStreaming ? ' is-on' : ''}`}
+              disabled={snap.connection !== 'online'}
+              title="Ask an ephemeral side question without interrupting or polluting this chat (⌘; or /btw)"
+              aria-label="Ask side question"
+              onClick={() => open('btw')}
+            >
+              <Icon name="chat" size={14} />
+            </button>
+          ) : snap.sideQuestionStreaming ? (
             <button
               type="button"
               className="cchip composer__text composer__aside is-on"
@@ -4465,7 +4480,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
             >
               Ask aside
             </button>
-          )}
+          ) : null}
           <span className="composer__flex" />
           {snap.turnActive && (draft.trim() || images.length > 0) && (
             <button
@@ -4480,7 +4495,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           )}
           {!hasExternalAcpSession && snap.providerRelay && <RelayBadge relay={snap.providerRelay} />}
           <T3ModelPicker snap={snap} />
-          <Dictation compact sessionKey={snap.sessionKey} onText={text => { setDraft(value => (value ? value + ' ' : '') + text) }} />
+          {!vscode && <Dictation compact sessionKey={snap.sessionKey} onText={text => { setDraft(value => (value ? value + ' ' : '') + text) }} />}
         </div>
       ) : (
         <div className="composer__toolbar">

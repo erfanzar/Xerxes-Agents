@@ -15,6 +15,7 @@ interface Fake {
 }
 
 function fake(options: {
+  mode?: 'local' | 'remote' | undefined
   target?: string | undefined
   attach?: CliOutcome
   trust?: CliOutcome
@@ -30,6 +31,7 @@ function fake(options: {
     },
   }
   const deps: HubShareDeps = {
+    ...('mode' in options ? { mode: () => options.mode } : {}),
     target: () => ('target' in options ? options.target : 'xerxes@hub'),
     async ssh(args) {
       ssh.push([...args])
@@ -138,4 +140,22 @@ test('two connections to one host share one relay; the second takes over only af
 test('labels become safe socket names', () => {
   expect(shareSlug('TPU workspace / EasyDeL')).toBe('tpu-workspace-easydel')
   expect(shareSlug('***')).toBe('remote')
+})
+
+test('local Hub mode attaches a connected SSH workspace socket directly and trusts locally with zero ssh spawns', async () => {
+  const f = fake({
+    mode: 'local',
+    target: undefined,
+    attach: { exitCode: 0, stdout: JSON.stringify({ machine_id: 'm-tpu', runtime_id: 'rt-tpu', attached: 'machine', added: true }), stderr: '', timedOut: false },
+  })
+  const handle = shareRemoteWorkspace(f.deps, { label: 'TPU-workspace', localSocket: '/tmp/xd-tpu/rpc.sock' })
+  expect(await handle.ready).toEqual({ state: 'shared', machineId: 'm-tpu', attached: 'machine', trusted: true })
+  expect(f.ssh).toEqual([])
+  expect(f.spawned).toEqual([])
+  expect(f.cli).toEqual([
+    ['machines', 'attach', '--socket', '/tmp/xd-tpu/rpc.sock', '--label', 'TPU-workspace', '--json'],
+    ['trust', '--local', '--socket', '/tmp/xd-tpu/rpc.sock', '--json'],
+  ])
+  await handle.close()
+  expect(f.ssh).toEqual([])
 })

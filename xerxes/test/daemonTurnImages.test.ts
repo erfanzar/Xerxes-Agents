@@ -291,9 +291,9 @@ test("session payloads omit oversized inline images but keep provider-facing par
     await client.next(eventFrame("init_done"));
     await client.next(eventFrame("status_update"));
 
-    // A payload above the per-message inline budget (a ~250KB decoded image
-    // becomes a ~333KB base64 data URL) plus a tiny one that fits.
-    const hugeBytes = new Uint8Array(250_000);
+    // A payload above the per-message inline budget (~1.13x the cap after base64)
+    // plus a tiny one that fits.
+    const hugeBytes = new Uint8Array(Math.ceil(MAX_TRANSCRIPT_INLINE_IMAGE_BYTES * 0.85));
     hugeBytes.set(PNG_BYTES);
     const hugeB64 = Buffer.from(hugeBytes).toString("base64");
     const session = runtime.sessionStatus("image-echo");
@@ -521,6 +521,65 @@ test("a whole-projection ceiling keeps many legal per-turn images from wedging s
       const parts = message.content as Array<{ image_url?: { url?: string } }>;
       expect(parts[1]?.image_url?.url).toBe(heavyUrl);
     }
+  } finally {
+    client.close();
+    await server.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a single message carrying 3 ~140 KB screenshots keeps all 3 inline images without omitting #2 and #3", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-three-shots-"));
+  const socketPath = join(directory, "daemon.sock");
+  const runtime = new InMemoryDaemonRuntime(undefined, {
+    currentProjectDirectory: directory,
+    model: "vision-model",
+    sessionDirectory: join(directory, "sessions"),
+  });
+  const server = new DaemonServer({ socketPath, runtime });
+  await server.start();
+  const client = await SocketTestClient.connect(socketPath);
+  try {
+    client.send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { session_key: "three-shots", project_dir: directory },
+    });
+    await client.next((frame) => frame.id === 1);
+    await client.next(eventFrame("init_done"));
+    await client.next(eventFrame("status_update"));
+
+    // 3 realistic mobile screenshots (~105 KB binary -> ~140 KB base64 each, ~420 KB total)
+    const shotBytes = new Uint8Array(105_000);
+    shotBytes.set(PNG_BYTES);
+    const shotUrl = `data:image/png;base64,${Buffer.from(shotBytes).toString("base64")}`;
+    const session = runtime.sessionStatus("three-shots");
+    if (!session) throw new Error("expected live session");
+    session.messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: "all three screenshots" },
+        { type: "image_url", image_url: { url: shotUrl } },
+        { type: "image_url", image_url: { url: shotUrl } },
+        { type: "image_url", image_url: { url: shotUrl } },
+      ],
+      text: "all three screenshots",
+    });
+
+    client.send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "session.open",
+      params: { session_key: "three-shots" },
+    });
+    const opened = await client.next((frame) => frame.id === 2);
+    const echoed = opened.result?.session as Record<string, unknown>;
+    expect(echoed.transcript_images_omitted).toBeUndefined();
+    const transcript = echoed.transcript as Array<Record<string, unknown>>;
+    const parts = transcript[0]?.content as Array<{ type?: string; image_url?: { url?: string } }>;
+    const inlineImages = parts.filter((part) => part.type === "image_url");
+    expect(inlineImages).toHaveLength(3);
   } finally {
     client.close();
     await server.stop();

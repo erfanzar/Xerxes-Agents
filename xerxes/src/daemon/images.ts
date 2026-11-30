@@ -23,7 +23,7 @@ export const MAX_TURN_IMAGES = 16;
  * per-message budget with compact text placeholders; turn submission and the
  * provider-facing messages always keep the full images.
  */
-export const MAX_TRANSCRIPT_INLINE_IMAGE_BYTES = 256 * 1024;
+export const MAX_TRANSCRIPT_INLINE_IMAGE_BYTES = 1024 * 1024;
 /**
  * Whole-projection data-URL ceiling across an entire transcript echo.
  *

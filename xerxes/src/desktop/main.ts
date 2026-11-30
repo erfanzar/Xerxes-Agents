@@ -253,6 +253,8 @@ let hubShareDeps: HubShareDeps | null = null
 const hubShareDepsOf = (): HubShareDeps => (hubShareDeps ??= createNodeShareDeps({ home: xerxesHome(), cli: createCliRunner(process.env, homedir()) }))
 // One relay per host label across every window and view (see createShareRegistry).
 const shareWithHub = createShareRegistry(input => shareRemoteWorkspace(hubShareDepsOf(), input))
+/** Open remote SSH views that can re-share immediately if the user configures a Hub later. */
+const activeHubShares = new Set<() => void>()
 
 function loadWorkspace(): string | null {
   // Legacy fallback for installations without a saved window layout.
@@ -652,10 +654,17 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   let remoteError = ''
   // The connected SSH workspace, relayed to the Hub while this window holds it.
   let hubShare: HubShareHandle | null = null
-  const stopHubShare = () => { void hubShare?.close(); hubShare = null }
+  let hubShareRefresher: (() => void) | null = null
+  const stopHubShare = () => {
+    if (hubShareRefresher) { activeHubShares.delete(hubShareRefresher); hubShareRefresher = null }
+    void hubShare?.close()
+    hubShare = null
+  }
   const startHubShare = (label: string, socketPath: string) => {
     stopHubShare()
     hubShare = shareWithHub({ label, localSocket: socketPath })
+    hubShareRefresher = () => { startHubShare(label, socketPath) }
+    activeHubShares.add(hubShareRefresher)
   }
   let providerForwarding: DesktopProviderForwarding | null = null
   let localProviderDaemon: DaemonRpc | null = null
@@ -1666,6 +1675,7 @@ void app.whenReady().then(async () => {
       if (contents && !contents.isDestroyed()) contents.send(channel, payload)
     },
     log: message => console.warn(message),
+    onHubConfigured: () => { for (const refresh of [...activeHubShares]) refresh() },
   })
   registerHubCockpitIpc(ipcMain, hubCockpit, {
     onDestroyed: (senderId, callback) => {

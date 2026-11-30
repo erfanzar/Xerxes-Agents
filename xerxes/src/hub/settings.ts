@@ -4,6 +4,7 @@
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { normalizeRelayOrigin } from '../client/relayProtocol.js'
 import { normalizeOrigin } from './identity/core.js'
 import type { HubPaths } from './paths.js'
 
@@ -14,6 +15,7 @@ import type { HubPaths } from './paths.js'
  */
 export interface HubSettings {
   readonly publicOrigin?: string
+  readonly relayOrigin?: string
   readonly host?: string
   readonly port?: number
 }
@@ -23,7 +25,7 @@ export class HubSettingsError extends Error {
 }
 
 export const HUB_SETTINGS_FILENAME = 'settings.json'
-const KEYS: ReadonlySet<string> = new Set(['version', 'public_origin', 'host', 'port'])
+const KEYS: ReadonlySet<string> = new Set(['version', 'public_origin', 'relay_origin', 'host', 'port'])
 
 export function hubSettingsPath(paths: Pick<HubPaths, 'stateDir'>): string {
   return join(paths.stateDir, HUB_SETTINGS_FILENAME)
@@ -39,12 +41,22 @@ function validate(value: unknown, where: string): HubSettings {
     publicOrigin = typeof row.public_origin === 'string' ? normalizeOrigin(row.public_origin) : undefined
     if (publicOrigin === undefined) throw new HubSettingsError(`${where}: public_origin must be an exact origin such as https://hub.example.ts.net`)
   }
+  let relayOrigin: string | undefined
+  if (row.relay_origin !== undefined) {
+    if (typeof row.relay_origin !== 'string') throw new HubSettingsError(`${where}: relay_origin must be an exact https origin such as https://rc.example.workers.dev`)
+    try {
+      relayOrigin = normalizeRelayOrigin(row.relay_origin)
+    } catch {
+      throw new HubSettingsError(`${where}: relay_origin must be an exact https origin such as https://rc.example.workers.dev`)
+    }
+  }
   if (row.port !== undefined && (typeof row.port !== 'number' || !Number.isInteger(row.port) || row.port < 1 || row.port > 65535)) {
     throw new HubSettingsError(`${where}: port must be an integer from 1 to 65535`)
   }
   if (row.host !== undefined && (typeof row.host !== 'string' || !/^[^\s]{1,255}$/.test(row.host))) throw new HubSettingsError(`${where}: host must be a host name or address`)
   return {
     ...(publicOrigin === undefined ? {} : { publicOrigin }),
+    ...(relayOrigin === undefined ? {} : { relayOrigin }),
     ...(typeof row.host === 'string' ? { host: row.host } : {}),
     ...(typeof row.port === 'number' ? { port: row.port } : {}),
   }
@@ -68,6 +80,7 @@ export async function saveHubSettings(paths: Pick<HubPaths, 'stateDir'>, setting
   const wire = {
     version: 1,
     ...(settings.publicOrigin === undefined ? {} : { public_origin: settings.publicOrigin }),
+    ...(settings.relayOrigin === undefined ? {} : { relay_origin: settings.relayOrigin }),
     ...(settings.host === undefined ? {} : { host: settings.host }),
     ...(settings.port === undefined ? {} : { port: settings.port }),
   }
@@ -86,6 +99,7 @@ export function settingsEnvironment(environment: Record<string, string | undefin
   return {
     ...environment,
     ...(settings.publicOrigin !== undefined && unset('XERXES_HUB_PUBLIC_ORIGINS') ? { XERXES_HUB_PUBLIC_ORIGINS: settings.publicOrigin } : {}),
+    ...(settings.relayOrigin !== undefined && unset('XERXES_HUB_RELAY_ORIGIN') ? { XERXES_HUB_RELAY_ORIGIN: settings.relayOrigin } : {}),
     ...(settings.host !== undefined && unset('XERXES_HUB_HOST') ? { XERXES_HUB_HOST: settings.host } : {}),
     ...(settings.port !== undefined && unset('XERXES_HUB_PORT') ? { XERXES_HUB_PORT: String(settings.port) } : {}),
   }

@@ -221,10 +221,19 @@ For a task already waiting on a person, a separate background metadata-only
 replay recovers pending questions/approvals, without replaying any conversation
 or tool blocks into the view; live resolutions take precedence.
 
+## Task options & workspace diff
+
+Both methods require `session.read` on the task and refuse unknown keys.
+
+- `hub.task.options {workspace_id, session_id}` -> `{models, efforts, modes, effort_note?, effective, acp?}`.
+  Returns the live selectable models, reasoning efforts, and modes for the task (either from its live/saved external ACP binding — Antigravity, Claude Code, Codex, custom ACP — or from the native daemon's `fetch_models` and `reasoning_levels`), along with current effective settings.
+- `hub.workspace.diff {workspace_id, session_id, path?}` -> `{kind:'clean'}` | `{kind:'error', message}` | `{kind:'ok', diff:{files, insertions, deletions, lines, truncated, untracked, untracked_truncated}}`.
+  Returns the task workspace's bounded git diff, shrinking `lines` if needed so it always fits inside the normal frame budget.
+
 ## Commands
 
 `hub.command {workspace_id, session_id?, command_id, action, args, expected_revision?}`
-runs one allowlisted action (`HUB_COMMAND_ACTIONS`). `command_id` is the
+runs one allowlisted action (`HUB_COMMAND_ACTIONS`: `session.open`, `turn.submit`, `turn.steer`, `turn.cancel`, `permission.respond`, `question.respond`, `question.answer`, `permission.answer`, `goal.set`, `model.set`, `effort.set`, `mode.set`, `subagent.message`, `subagent.interrupt`, `session.title`, `session.delete`, `acp.reconnect`). `mode.set` and `session.delete` are human-only on the daemon verifier (refused for agent principals). `command_id` is the
 idempotency key: repeating it returns the recorded outcome. The result `state`
 is `accepted`, `rejected`, `pending_confirmation` (supervisor intents), or
 `unknown` when the outcome could not be established (for example SSH dropped
@@ -820,3 +829,28 @@ Hub key with `hub info --json` over ssh and pins it on the local daemon with
 `ControlPath=none`, every argument shell-quoted) and relays stdout, stderr and the exit
 code. The remote Xerxes is `$HOME/.xerxes/bin/xerxes` when executable (written by
 `hub setup`), else `xerxes`; `--remote-xerxes` overrides.
+
+## Zero-knowledge E2EE Cloudflare Worker relay (`xerxes-e2ee-v1`)
+
+For single-machine Remote Control without a dedicated Hub server, SSH, or Tailscale,
+`xerxes rc --relay <https-origin>` (or `xerxes hub run` with `XERXES_HUB_RELAY_ORIGIN` /
+`relay_origin` in `settings.json`) keeps `HubServer` bound strictly to `127.0.0.1` and
+connects outbound via `HubRelayConnector` (`xerxes/src/hub/relayConnector.ts`) to a
+Cloudflare Worker + SQLite Durable Object (`relay/src/index.ts`, shared room logic in
+`xerxes/src/hub/relayRoomCore.ts`).
+
+- **Host ownership pinning.** Host sockets authenticate to `/relay/v1/host/:roomId` with
+  `Authorization: Bearer <hostSecret>`. The Durable Object persists `SHA-256(hostSecret)`
+  on first connect and refuses mismatched host secrets with `403`.
+- **QR fragment key handoff.** Pairing links use `#r1.<roomId>.<roomKey>.<pairingId>.<code>`.
+  The fragment is never transmitted to the Worker and is cleared from `window.location`
+  at boot (`xerxes/src/mobile/pairing.ts`, `xerxes/src/mobile/main.tsx`).
+- **Forward-secret AKE & framing.** Each phone connection to `/relay/v1/client/:roomId`
+  runs an ephemeral **ECDH P-256** + pre-shared 256-bit `roomKey` + **HKDF-SHA-256**
+  handshake (`hello` with pre-ECDH `HMAC-SHA-256`, `hello_ack` with `sVerify`, `finish`
+  with `cVerify`), then exchanges strictly monotonic **AES-256-GCM** binary frames
+  (`[version=1][type=1][uint64be seq][ciphertext+tag]`, AAD bound to `(roomId, dir, seq)`).
+- **Zero-knowledge tunneling.** Hub identity HTTP calls (`RELAY_ALLOWLISTED_HTTP_PATHS`
+  only), `__Host-xerxes_session` / `__Host-xerxes_refresh` cookies, and `/api/hub/v1/ws`
+  Hub v1 frames travel exclusively inside the encrypted tunnel; the Worker never observes
+  plaintext credentials or messages.

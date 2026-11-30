@@ -8,7 +8,7 @@ import { createHubHealth, readHealthz, registerHubHealthIpc, hubHealthChannels, 
 import { asHubHealthState, hubNoticeKind, type HubHealthDismissed, type HubHealthState } from '../src/desktop/hubHealthShared.js'
 import { HubHealthNoticeView, hubHealthStateOf } from '../src/desktop/renderer/HubHealthNotice.js'
 
-function fakePort(options: { hub?: { target: string; origin: string }; answer?: () => Promise<{ status: number; body: string }> } = {}) {
+function fakePort(options: { hub?: { target: string | null; origin: string }; answer?: () => Promise<{ status: number; body: string }> } = {}) {
   let clock = 1_000_000
   let dismissed: HubHealthDismissed = { not_configured: false, unreachable: false }
   const urls: string[] = []
@@ -126,4 +126,18 @@ test('states that cross the bridge are validated', () => {
   expect(asHubHealthState({ ...state({}), dismissed: {} })).toBeUndefined()
   expect(hubHealthStateOf({ ok: true, state: state({}) })).toEqual(state({}))
   expect(hubHealthStateOf({ ok: false, code: 'failed', message: 'x' })).toBeUndefined()
+})
+
+test('local Hub mode (target: null) checks loopback /healthz and renders notice cleanly when unreachable', async () => {
+  const localHub = { target: null, origin: 'http://127.0.0.1:8737' }
+  const healthy = fakePort({ hub: localHub })
+  const online = await createHubHealth(healthy.port).check()
+  expect(online).toMatchObject({ kind: 'online', target: null, origin: 'http://127.0.0.1:8737' })
+  expect(healthy.urls).toEqual(['http://127.0.0.1:8737/healthz'])
+  expect(asHubHealthState(online)).toEqual(online)
+
+  const html = view(state({ target: null, origin: 'http://127.0.0.1:8737', detail: 'connect ECONNREFUSED' }))
+  expect(html).toContain('The Hub is not reachable.')
+  expect(html).toContain('http://127.0.0.1:8737')
+  expect(html).not.toContain('Hub host:')
 })

@@ -4,9 +4,11 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
+import { reduceHub } from '../../client/hubStore.js'
 import type { PendingInteraction } from '../../client/sessionFold.js'
 import type { AgentRow } from '../../client/taskTypes.js'
 import { AgentsPanel, TodoCard, agentsButtonLabel } from '../components/Agents.js'
+import { BlockList } from '../components/BlockList.js'
 import { remainingAfterSend, withTranscript } from '../components/Composer.js'
 import { diffCounts, diffLines, diffRows } from '../components/diffLines.js'
 import { InlineInteractions } from '../components/Interactions.js'
@@ -20,7 +22,7 @@ import { reconnectOf } from '../MobileApp.js'
 import { rememberInboxFilter, rememberedInboxFilter } from '../components/Inbox.js'
 import { ModelChooser } from '../components/ModelChooser.js'
 import { ServicesProvider } from '../context.js'
-import { liveState, stubController, withSupervisorConfig } from './helpers.js'
+import { liveState, stubController, summary, withSupervisorConfig } from './helpers.js'
 import { makeServices, render } from './renderHelpers.js'
 import { createTranscriptScroll } from '../transcriptScroll.js'
 
@@ -257,19 +259,30 @@ describe('keyboard inset', () => {
     expect(keyboardInset(800, null)).toBe(0)
   })
 
-  it('writes --keyboard-inset on resize and removes it on detach', () => {
+  it('writes --keyboard-inset, --visual-height, and data-keyboard on resize and cleans up on detach', () => {
     const listeners = new Map<string, () => void>()
     const viewport = { height: 800, offsetTop: 0, addEventListener: (type: string, fn: () => void) => { listeners.set(type, fn) }, removeEventListener: (type: string) => { listeners.delete(type) } }
     const props = new Map<string, string>()
-    const root = { style: { setProperty: (k: string, v: string) => { props.set(k, v) }, removeProperty: (k: string) => { props.delete(k); return '' } } }
+    const attrs = new Map<string, string>()
+    const root = {
+      style: { setProperty: (k: string, v: string) => { props.set(k, v) }, removeProperty: (k: string) => { props.delete(k); return '' } },
+      setAttribute: (k: string, v: string) => { attrs.set(k, v) },
+      removeAttribute: (k: string) => { attrs.delete(k) },
+    }
     const detach = trackKeyboardInset({ innerHeight: 800, visualViewport: viewport as never }, root as never)
     expect(props.get('--keyboard-inset')).toBe('0px')
+    expect(props.get('--visual-height')).toBe('800px')
+    expect(attrs.has('data-keyboard')).toBe(false)
     viewport.height = 460
     listeners.get('resize')!()
     expect(props.get('--keyboard-inset')).toBe('340px')
+    expect(props.get('--visual-height')).toBe('460px')
+    expect(attrs.get('data-keyboard')).toBe('open')
     detach()
     expect(listeners.size).toBe(0)
     expect(props.has('--keyboard-inset')).toBe(false)
+    expect(props.has('--visual-height')).toBe(false)
+    expect(attrs.has('data-keyboard')).toBe(false)
   })
 })
 
@@ -301,6 +314,12 @@ describe('markdown fixes', () => {
     expect(out).toContain('<pre class="md-code" data-lang="ts"><code>const x = 1</code></pre>')
     expect(out).toContain('<p>after</p>')
     expect(html('````\n```\ninner\n````\nafter')).toContain('<code>```\ninner</code>')
+    const carousel = html('````carousel\nFirst **slide**\n<!-- slide -->\n```ts\nconst x = 1\n```\n````')
+    expect(carousel).toContain('class="md-carousel"')
+    expect(carousel).toContain('Slide 1 of 2')
+    expect(carousel).toContain('<strong>slide</strong>')
+    expect(carousel).toContain('Slide 2 of 2')
+    expect(carousel).toContain('data-lang="ts"')
   })
 })
 
@@ -360,5 +379,45 @@ describe('connection retry', () => {
     reconnectOf({ resync: async () => { calls.push('resync') } })?.()
     expect(calls).toEqual(['now', 'resync'])
     expect(reconnectOf({})).toBeUndefined()
+  })
+})
+
+describe('user chat images and external ACP reconnect bar', () => {
+  const pngUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+  it('renders visible image thumbnails for user blocks carrying imageUrls and counts only omitted images', () => {
+    const html = plain(renderToStaticMarkup(
+      <BlockList
+        prefix="t"
+        blocks={[
+          { kind: 'user', id: 'u1', text: 'Here are the screenshots', images: 2, imageUrls: [pngUrl], steer: false },
+        ]}
+      />,
+    ))
+    expect(html).toContain('class="block-images"')
+    expect(html).toContain(`<img src="${pngUrl}" alt="Attached image 1" loading="lazy"/>`)
+    expect(html).toContain('Here are the screenshots')
+    expect(html).toContain('1 image attached')
+  })
+
+  it('shows a Reconnect Antigravity bar in TaskTab only when the external ACP binding is disconnected', () => {
+    const base = reduceHub(liveState([summary({ id: 's1' })]), { type: 'select', workspaceId: 'w1', sessionId: 's1' })
+    const selected = base.selected!
+    const controller = stubController({ reconnectAcp: async () => ({ ok: true }) })
+    const disconnected = {
+      ...base,
+      selected: { ...selected, tail: { ...selected.tail, acp: { agentId: 'antigravity', name: 'Antigravity', connected: false } } },
+    }
+    const connected = {
+      ...base,
+      selected: { ...selected, tail: { ...selected.tail, acp: { agentId: 'antigravity', name: 'Antigravity', connected: true } } },
+    }
+    const disconnectedHtml = plain(render(disconnected, `/w/${selected.workspaceId}/s/${selected.sessionId}`, { controller }))
+    expect(disconnectedHtml).toContain('Antigravity is disconnected')
+    expect(disconnectedHtml).toContain('>Reconnect Antigravity<')
+
+    const connectedHtml = plain(render(connected, `/w/${selected.workspaceId}/s/${selected.sessionId}`, { controller }))
+    expect(connectedHtml).not.toContain('Antigravity is disconnected')
+    expect(connectedHtml).not.toContain('>Reconnect Antigravity<')
   })
 })

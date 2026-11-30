@@ -12,7 +12,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { checkHubTarget, parseHubOrigin } from '../hubShared.js'
+import { checkHubTarget, checkRelayOrigin, parseHubOrigin } from '../hubShared.js'
 import type { HubCockpitStorage, StoredHub } from './hubCockpit.js'
 
 /**
@@ -34,6 +34,20 @@ function text(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= max ? value : null
 }
 
+function optionalRelayOrigin(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  const checked = checkRelayOrigin(value)
+  return checked.ok ? checked.value : null
+}
+
+function optionalOrigin(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'string') return null
+  try { return parseHubOrigin(value) } catch { return null }
+}
+
 /** Reads the address file. Anything that does not validate is treated as "no Hub saved". */
 export function parseStoredHub(raw: string): StoredHub | undefined {
   let value: unknown
@@ -44,20 +58,40 @@ export function parseStoredHub(raw: string): StoredHub | undefined {
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const item = value as Record<string, unknown>
-  const target = checkHubTarget(item.target)
-  if (!target.ok || typeof item.origin !== 'string') return undefined
+  if (typeof item.origin !== 'string') return undefined
   let origin: string
   try {
     origin = parseHubOrigin(item.origin)
   } catch {
     return undefined
   }
+  const relayOrigin = optionalRelayOrigin(item.relay_origin)
+  const tailscaleOrigin = optionalOrigin(item.tailscale_origin)
+  if (item.mode === 'local') {
+    if (item.target !== undefined && item.target !== null) return undefined
+    return {
+      mode: 'local',
+      target: null,
+      origin,
+      fingerprint: text(item.fingerprint, 200),
+      hubVersion: text(item.hub_version, 64),
+      linkedMachineId: text(item.linked_machine_id, 200),
+      ...(relayOrigin === undefined ? {} : { relayOrigin }),
+      ...(tailscaleOrigin === undefined ? {} : { tailscaleOrigin }),
+    }
+  }
+  if (item.mode !== undefined && item.mode !== 'remote') return undefined
+  const target = checkHubTarget(item.target)
+  if (!target.ok) return undefined
   return {
+    ...(item.mode === 'remote' ? { mode: 'remote' as const } : {}),
     target: target.value,
     origin,
     fingerprint: text(item.fingerprint, 200),
     hubVersion: text(item.hub_version, 64),
     linkedMachineId: text(item.linked_machine_id, 200),
+    ...(relayOrigin === undefined ? {} : { relayOrigin }),
+    ...(tailscaleOrigin === undefined ? {} : { tailscaleOrigin }),
   }
 }
 
@@ -84,11 +118,14 @@ export function createHubStorage(directory: string, box: SecretBox): HubCockpitS
       }
       writePrivate(settingsPath, JSON.stringify({
         version: 1,
+        mode: value.mode ?? 'remote',
         target: value.target,
         origin: value.origin,
         fingerprint: value.fingerprint,
         hub_version: value.hubVersion,
         linked_machine_id: value.linkedMachineId,
+        ...(value.relayOrigin === undefined ? {} : { relay_origin: value.relayOrigin }),
+        ...(value.tailscaleOrigin === undefined ? {} : { tailscale_origin: value.tailscaleOrigin }),
       }, null, 2))
     },
     async loadSession() {

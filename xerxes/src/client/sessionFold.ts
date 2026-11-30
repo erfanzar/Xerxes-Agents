@@ -33,7 +33,7 @@ export interface ToolDiff {
 }
 
 export type Block = HistoryIdentity & (
-  | { readonly kind: 'user'; readonly id: string; readonly text: string; readonly images: number; readonly author?: string; readonly steer: boolean }
+  | { readonly kind: 'user'; readonly id: string; readonly text: string; readonly images: number; readonly imageUrls?: readonly string[]; readonly author?: string; readonly steer: boolean }
   | { readonly kind: 'assistant'; readonly id: string; readonly text: string; readonly streaming: boolean }
   | { readonly kind: 'thinking'; readonly id: string; readonly text: string; readonly streaming: boolean }
   | {
@@ -76,6 +76,15 @@ export interface Resolution {
   readonly by?: string
 }
 
+export interface AcpStatus {
+  readonly agentId: string
+  readonly name: string
+  readonly connected: boolean
+  readonly currentModel?: string
+  readonly currentMode?: string
+  readonly thoughtLevel?: string
+}
+
 export interface SessionTail {
   readonly blocks: readonly Block[]
   /** Older blocks were dropped from the tail; `hub.history` can fetch them. */
@@ -87,6 +96,8 @@ export interface SessionTail {
   readonly title?: string
   readonly queuedSteers: number
   readonly effective: { readonly model?: string; readonly effort?: string; readonly goal?: string; readonly mode?: string }
+  /** External ACP binding status when this session is pinned to Antigravity, Claude Code, Codex, or custom ACP. */
+  readonly acp?: AcpStatus
   /** The latest TodoWriteTool / todo_write call's list, live or from history. */
   readonly todos?: readonly TodoItem[]
   /** The tool call that produced `todos`, so a newer live list is not replaced by an older history one. */
@@ -124,17 +135,45 @@ export function withoutTurnContext(text: string): string {
   return text.replace(/^\s*<turn-context>[\s\S]*?<\/turn-context>\s*/, '')
 }
 
-/** Text and image count of a `turn_begin.user_input` (string or Part[]). */
-export function userInputOf(value: unknown): { readonly text: string; readonly images: number } {
-  if (typeof value === 'string') return { text: clip(withoutTurnContext(value), TEXT_LIMIT), images: 0 }
+const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/
+const IMAGE_OMITTED_PLACEHOLDER = /^\[image omitted:\s*\d+(?:\.\d+)?\s*(?:B|KB|MB)\]$/i
+
+/** True for daemon-generated inline image omission placeholders (`[image omitted: 146 KB]`). */
+export function isImageOmittedPlaceholder(text: string): boolean {
+  return IMAGE_OMITTED_PLACEHOLDER.test(text.trim())
+}
+
+export function safeImageDataUrls(value: unknown): readonly string[] {
+  const out: string[] = []
+  for (const item of arr(value)) {
+    if (typeof item === 'string' && SAFE_IMAGE_DATA_URL.test(item)) out.push(item)
+  }
+  return out
+}
+
+/** Text, image count, and safe inline image data URLs of a `turn_begin.user_input` (string or Part[]). */
+export function userInputOf(value: unknown): { readonly text: string; readonly images: number; readonly imageUrls: readonly string[] } {
+  if (typeof value === 'string') return { text: clip(withoutTurnContext(value), TEXT_LIMIT), images: 0, imageUrls: [] }
   let images = 0
   const parts: string[] = []
+  const imageUrls: string[] = []
   for (const part of arr(value)) {
     const item = rec(part)
-    if (item.type === 'text' && typeof item.text === 'string') parts.push(item.text)
-    else if (item.type === 'image_url') images += 1
+    if (item.type === 'text' && typeof item.text === 'string') {
+      // Daemon wire projections replace over-budget image parts with `[image omitted: N KB]`;
+      // count them as attached images instead of echoing raw placeholder tags into user bubbles.
+      if (IMAGE_OMITTED_PLACEHOLDER.test(item.text.trim())) {
+        images += 1
+      } else {
+        parts.push(item.text)
+      }
+    } else if (item.type === 'image_url') {
+      images += 1
+      const url = str(rec(item.image_url).url)
+      if (url && SAFE_IMAGE_DATA_URL.test(url)) imageUrls.push(url)
+    }
   }
-  return { text: clip(withoutTurnContext(parts.join('\n')), TEXT_LIMIT), images }
+  return { text: clip(withoutTurnContext(parts.join('\n')), TEXT_LIMIT), images, imageUrls }
 }
 
 const ARG_KEYS = ['command', 'cmd', 'path', 'file_path', 'pattern', 'query', 'url', 'text'] as const
@@ -373,13 +412,26 @@ export function foldSessionEvent(tail: SessionTail, input: FoldInput): SessionTa
   const base: SessionTail = activity === tail.activity ? tail : { ...tail, activity }
   switch (type) {
     case 'turn_begin': {
-      const { text, images } = userInputOf(payload.user_input)
+      const parsed = userInputOf(payload.user_input ?? payload.text)
+      const payloadUrls = safeImageDataUrls(payload.images)
+      const imageUrls = parsed.imageUrls.length > 0 ? parsed.imageUrls : payloadUrls
+      const count = Math.max(parsed.images, imageUrls.length, num(payload.image_count) ?? 0)
       const author = actorName(input.actor)
-      const added = pushBlock(settleStreaming(base.blocks), { kind: 'user', id: input.id, text, images, steer: false, ...(author ? { author } : {}) })
+      const added = pushBlock(settleStreaming(base.blocks), {
+        kind: 'user', id: input.id, text: parsed.text, images: count,
+        ...(imageUrls.length > 0 ? { imageUrls } : {}),
+        steer: false, ...(author ? { author } : {}),
+      })
       return { ...base, blocks: added.blocks, truncated: base.truncated || added.dropped, status: 'working' }
     }
     case 'steer_input': {
-      const added = pushBlock(base.blocks, { kind: 'user', id: input.id, text: clip(str(payload.content) ?? '', TEXT_LIMIT), images: 0, steer: true, ...(actorName(input.actor) ? { author: actorName(input.actor)! } : {}) })
+      const imageUrls = safeImageDataUrls(payload.images)
+      const count = Math.max(imageUrls.length, num(payload.image_count) ?? 0)
+      const added = pushBlock(base.blocks, {
+        kind: 'user', id: input.id, text: clip(str(payload.content) ?? '', TEXT_LIMIT), images: count,
+        ...(imageUrls.length > 0 ? { imageUrls } : {}),
+        steer: true, ...(actorName(input.actor) ? { author: actorName(input.actor)! } : {}),
+      })
       return { ...base, blocks: added.blocks, truncated: base.truncated || added.dropped, queuedSteers: base.queuedSteers + 1 }
     }
     case 'steer_applied': return { ...base, queuedSteers: 0 }
@@ -423,11 +475,56 @@ export function foldSessionEvent(tail: SessionTail, input: FoldInput): SessionTa
       const added = pushBlock(settleStreaming(base.blocks), { kind: 'notice', id: input.id, text: clip(str(payload.message) ?? str(payload.error) ?? 'Something went wrong.', 600), error: true })
       return { ...base, blocks: added.blocks, truncated: base.truncated || added.dropped, status: 'failed' }
     }
+    case 'acp_status': {
+      const binding = payload.binding
+      if (binding === null) {
+        const { acp: _cleared, ...rest } = base
+        return rest
+      }
+      if (isRecord(binding)) {
+        const agentId = str(binding.agent_id)
+        const transport = str(binding.transport)
+        if (agentId && agentId !== 'xerxes' && transport !== 'native') {
+          const name = str(binding.name) ?? agentId
+          const connected = binding.connected === true
+          const currentModel = str(binding.current_model)
+          const currentMode = str(binding.current_mode)
+          const thoughtLevel = str(binding.thought_level)
+          return {
+            ...base,
+            acp: {
+              agentId,
+              name,
+              connected,
+              ...(currentModel ? { currentModel } : {}),
+              ...(currentMode ? { currentMode } : {}),
+              ...(thoughtLevel ? { thoughtLevel } : {}),
+            },
+            effective: {
+              ...base.effective,
+              ...(currentModel ? { model: currentModel } : {}),
+              ...(thoughtLevel ? { effort: thoughtLevel } : {}),
+              ...(currentMode ? { mode: currentMode } : {}),
+            },
+          }
+        }
+      }
+      return base
+    }
     case 'notification': {
       const text = str(payload.message) ?? str(payload.body) ?? str(payload.title)
       if (!text) return base
       const added = pushBlock(base.blocks, { kind: 'notice', id: input.id, text: clip(text, 600), error: payload.level === 'error' || payload.severity === 'error' })
-      return { ...base, blocks: added.blocks, truncated: base.truncated || added.dropped }
+      const disconnectedMatch = /^(.+?) is disconnected for this session\b/i.exec(text.trim())
+      const inferredAcp: AcpStatus | undefined = disconnectedMatch && base.acp === undefined
+        ? { agentId: disconnectedMatch[1]!.toLowerCase().replace(/\s+/g, '-'), name: disconnectedMatch[1]!, connected: false }
+        : undefined
+      return {
+        ...base,
+        blocks: added.blocks,
+        truncated: base.truncated || added.dropped,
+        ...(inferredAcp ? { acp: inferredAcp } : {}),
+      }
     }
     case 'session_title': return str(payload.title) ? { ...base, title: str(payload.title)! } : base
     case 'status_update': case 'session_updated': case 'session_summary': case 'init_done': {
@@ -436,7 +533,7 @@ export function foldSessionEvent(tail: SessionTail, input: FoldInput): SessionTa
       const goal = str(goalRecord.objective) ?? str(goalRecord.summary) ?? (typeof summary.goal === 'string' ? summary.goal : undefined)
       const model = str(summary.model)
       const effort = str(summary.reasoning_effort) ?? str(summary.effort)
-      const mode = str(summary.mode)
+      const mode = summary.plan_mode === true ? 'plan' : str(summary.mode)
       const title = str(summary.title)
       const next: SessionTail = {
         ...base,

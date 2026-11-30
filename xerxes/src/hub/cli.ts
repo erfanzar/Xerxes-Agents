@@ -5,7 +5,7 @@ import { basename, resolve } from 'node:path'
 import { ProfileStore } from '../bridge/profiles.js'
 import { profileSessionOptions } from '../auth/profileSessionOptions.js'
 import { createLlmClient } from '../llms/client.js'
-import { exposureConfigFromEnvironment } from './exposure.js'
+import { DEFAULT_HUB_PORT, exposureConfigFromEnvironment } from './exposure.js'
 import { createHubIdentity } from './identity/index.js'
 import { runHubIdentityCli } from './identity/cli.js'
 import { createHubService, type HubService } from './service.js'
@@ -24,21 +24,45 @@ import { WorkspaceRegistry } from './workspaceRegistry.js'
 import { HubDaemonClient } from './daemonClient.js'
 import { daemonPaths } from '../daemon/paths.js'
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { homedir, hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
-import { realSleep, spawnCommand } from './commandRunner.js'
-import { resolveTailscaleCli, runHubSetup } from './hubSetup.js'
+import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
+import { realSleep, spawnCommand, type CommandRunner } from './commandRunner.js'
+import { openSshTunnel } from './sshTunnel.js'
+import { parseTailscaleStatus, resolveTailscaleCli, runHubSetup } from './hubSetup.js'
 import { runHubLink, runHubRemote, runHubTrust, runLinkTunnel, slug } from './hubLink.js'
+import { runRcCli } from './rc.js'
+import { loadOrCreateRelayCredentials, loadRelayCredentials } from './relayState.js'
 import { version as packageVersion } from '../../package.json' with { type: 'json' }
-import { loadHubSettings, settingsEnvironment } from './settings.js'
+import { loadHubSettings, saveHubSettings, settingsEnvironment } from './settings.js'
 
 export const HUB_HELP = `Usage: xerxes hub [command]
 
-  setup [--name <owner>] [--port <n>] [--no-service] [--no-pair]
-                                   On the Hub machine: Tailscale HTTPS, owner, background
-                                   service and a phone pairing link. Safe to run again.
+  setup [--name <owner>] [--port <n>] [--relay <https://...>] [--tailscale] [--local]
+        [--no-service] [--no-pair]
+                                   On the Hub machine: Tailscale HTTPS, E2EE Cloudflare relay
+                                   (or both together), owner, background service and phone
+                                   pairing link. Pass --local to also register & enroll this
+                                   machine's local daemon. Safe to run again.
+  local-init [--relay <https://...>] [--tailscale | --no-tailscale] [--name <owner>]
+             [--machine <label>] [--port <n>] [--socket <path>] [--no-start] [--json]
+                                   Idempotently bootstrap a Hub on this computer (owner, local
+                                   daemon enrollment, auto Tailscale Serve and/or E2EE relay,
+                                   and detached Hub start) without requiring SSH.
+  tailscale enable | disable [--json]
+                                   Enable or disable Tailscale Serve HTTPS proxying for this
+                                   local Hub (leaves E2EE Cloudflare relay untouched).
+  relay status [--json]            Show E2EE Cloudflare Worker relay status for this Hub
+  relay enable <https://...> [--rotate] [--json]
+                                   Attach an E2EE Cloudflare Worker relay to this Hub (works
+                                   standalone OR alongside Tailscale in dual mode)
+  relay disable [--json]           Detach the E2EE relay (leaves Tailscale untouched)
+  relay rotate [--json]            Generate a new E2EE room id and key (invalidates old phones)
+  rc [--relay <https://...>] [--no-confirm] [--no-pair] [--rotate] [--local-relay]
+                                   Zero-server, zero-Tailscale Remote Control over an E2EE
+                                   Cloudflare Worker relay (alias of \`xerxes rc\`).
   link <user@hub-host> [--machine <name>] [--remote-xerxes <cmd>] [--socket <daemon-socket>]
        [--no-service] [--json]
                                    On a workspace machine: keep an SSH tunnel to the Hub as a
@@ -47,10 +71,11 @@ export const HUB_HELP = `Usage: xerxes hub [command]
                                    machine's daemon for every project. Safe to run again.
   remote <user@hub-host> [--remote-xerxes <cmd>] <hub-args...>
                                    Run "xerxes hub <hub-args...>" on the Hub host over ssh
-  trust <user@hub-host> --socket <daemon-socket> [--json]
+  trust (<user@hub-host> | --local) --socket <daemon-socket> [--json]
                                    Pin the Hub's signing key on the daemon behind that socket
   info [--json]                    Hub id, key fingerprint, public key and public origin
   machines list [--json]           Machines and the projects the Hub found on them
+  machines sync-ssh [--json]       Discover running daemons on saved SSH machines (~/.xerxes/machines.json)
   machines add-local <label> --socket <path> [--json]
                                    Register one machine (its projects are discovered)
   machines add-route <id> --alias <ssh-alias> --remote-socket <path> [--json]
@@ -139,6 +164,212 @@ export interface HubCliOptions {
   readonly stderr?: (line: string) => void
   /** Explicit offline model cache for embedding hosts/tests. */
   readonly voiceModels?: HubVoiceModelStore
+  /** Optional command runner override for deterministic CLI tests. */
+  readonly runCommand?: CommandRunner
+  /** Optional local daemon key-enroller override for deterministic CLI tests. */
+  readonly enrollLocal?: (input: { readonly socketPath: string; readonly hubId: string; readonly publicKeyPem: string }) => Promise<void>
+  /** Optional SSH tunnel opener override for deterministic CLI tests. */
+  readonly openTunnel?: typeof openSshTunnel
+}
+
+const REMOTE_DAEMON_SOCKET_PROBE = 'ls -t "$HOME/.xerxes/daemon/"global-*.sock 2>/dev/null | while IFS= read -r p; do [ -S "$p" ] && printf "%s\\n" "$p" && break; done'
+const SSH_PROBE_OPTIONS = [
+  '-o', 'BatchMode=yes',
+  '-o', 'ConnectTimeout=6',
+  '-o', 'StrictHostKeyChecking=yes',
+  '-o', 'ControlMaster=no',
+  '-o', 'ControlPath=none',
+  '-o', 'ForwardAgent=no',
+  '-o', 'ForwardX11=no',
+  '-o', 'PermitLocalCommand=no',
+] as const
+
+interface SavedSshMachine {
+  readonly label: string
+  readonly target: string
+}
+
+export interface SyncedSshMachine {
+  readonly machine_id: string
+  readonly label: string
+  readonly target: string
+  readonly remote_socket: string
+  readonly created: boolean
+  readonly enrolled: boolean
+}
+
+export interface SkippedSshMachine {
+  readonly label: string
+  readonly target: string
+  readonly reason: string
+}
+
+export interface SyncSshMachinesResult {
+  readonly total_saved: number
+  readonly synced_count: number
+  readonly synced: readonly SyncedSshMachine[]
+  readonly skipped: readonly SkippedSshMachine[]
+}
+
+async function readSavedSshMachines(machinesPath: string): Promise<SavedSshMachine[]> {
+  let raw: string
+  try { raw = await readFile(machinesPath, 'utf8') } catch { return [] }
+  if (Buffer.byteLength(raw) > 1024 * 1024) return []
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return [] }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+  const list = (parsed as { machines?: unknown }).machines
+  if (!Array.isArray(list)) return []
+  const seen = new Set<string>()
+  const unique: SavedSshMachine[] = []
+  for (const row of list.slice(0, 100)) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    const rec = row as Record<string, unknown>
+    const alias = typeof rec.alias === 'string' ? rec.alias.trim() : ''
+    const target = typeof rec.target === 'string' ? rec.target.trim() : ''
+    if (!alias || !target || !isSshTarget(target) || seen.has(target)) continue
+    seen.add(target)
+    unique.push({ label: alias.slice(0, 200), target })
+  }
+  return unique
+}
+
+function parseRemoteSocketStdout(stdout: string): string | undefined {
+  const lines = stdout.split('\n').map(line => line.trim()).filter(Boolean)
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const candidate = lines[index]!
+    if (candidate.startsWith('/') && candidate.endsWith('.sock') && !/[\s:\0\r\n]/.test(candidate) && candidate.length <= 4096) {
+      return candidate
+    }
+  }
+  return undefined
+}
+
+async function syncSavedSshMachines(input: {
+  readonly paths: HubPaths
+  readonly registry: WorkspaceRegistry
+  readonly run: CommandRunner
+  readonly enrollLocal: (args: { readonly socketPath: string; readonly hubId: string; readonly publicKeyPem: string }) => Promise<void>
+  readonly openTunnel: typeof openSshTunnel
+}): Promise<SyncSshMachinesResult> {
+  const saved = await readSavedSshMachines(input.paths.machinesPath)
+  if (saved.length === 0) return { total_saved: 0, synced_count: 0, synced: [], skipped: [] }
+  const ssh = Bun.which('ssh') ?? '/usr/bin/ssh'
+  const signer = await loadOrCreateHubSigner({ paths: input.paths })
+  const probes = await Promise.all(saved.map(async machine => {
+    try {
+      const result = await input.run([ssh, ...SSH_PROBE_OPTIONS, '--', sshDestination(machine.target), REMOTE_DAEMON_SOCKET_PROBE], { timeoutMs: 10_000 })
+      if (result.timedOut) return { machine, socket: undefined, reason: 'timed out over SSH' }
+      if (result.code !== 0) {
+        const detail = result.stderr.split('\n').map(line => line.trim()).find(Boolean)?.slice(0, 160)
+        return { machine, socket: undefined, reason: detail || `SSH exited ${result.code}` }
+      }
+      const socket = parseRemoteSocketStdout(result.stdout)
+      if (socket === undefined) return { machine, socket: undefined, reason: 'no running Xerxes daemon socket found' }
+      return { machine, socket, reason: undefined }
+    } catch (error) {
+      return { machine, socket: undefined, reason: error instanceof Error ? error.message.slice(0, 160) : String(error) }
+    }
+  }))
+  const synced: SyncedSshMachine[] = []
+  const skipped: SkippedSshMachine[] = []
+  for (const probe of probes) {
+    if (probe.socket === undefined) {
+      skipped.push({ label: probe.machine.label, target: probe.machine.target, reason: probe.reason ?? 'unreachable' })
+      continue
+    }
+    const savedMachine = await input.registry.upsertSshMachine({
+      label: probe.machine.label,
+      sshAlias: probe.machine.target,
+      remoteSocketPath: probe.socket,
+    })
+    let enrolled = false
+    try {
+      const tunnel = await input.openTunnel({ sshAlias: probe.machine.target, remoteSocketPath: probe.socket, startupTimeoutMs: 8_000 })
+      try {
+        await input.enrollLocal({ socketPath: tunnel.socketPath, hubId: signer.hubId, publicKeyPem: signer.publicKeyPem })
+        enrolled = true
+      } finally {
+        await Promise.resolve(tunnel.close()).catch(() => undefined)
+      }
+    } catch {
+      // Remote daemon may be an older version or temporarily busy; keep machine attached (read-only).
+    }
+    synced.push({
+      machine_id: savedMachine.id,
+      label: probe.machine.label,
+      target: probe.machine.target,
+      remote_socket: probe.socket,
+      created: savedMachine.created,
+      enrolled,
+    })
+  }
+  return { total_saved: saved.length, synced_count: synced.length, synced, skipped }
+}
+
+const TAILSCALE_LOGIN_LINK = /https:\/\/login\.tailscale\.com\/\S+/
+
+function isTailscaleOrigin(origin: string | null | undefined): origin is string {
+  if (!origin) return false
+  try { return /\.ts\.net$/i.test(new URL(origin).hostname) } catch { return false }
+}
+
+interface TailscaleEnsureResult {
+  readonly origin: string | null
+  readonly active: boolean
+  readonly approvalUrl?: string
+  readonly error?: string
+}
+
+/**
+ * Best-effort local Tailscale discovery + `tailscale serve --bg --https=443` proxy
+ * setup. Never blocks indefinitely: if Tailscale requires a one-time browser approval,
+ * returns `approvalUrl` so CLI/Desktop can surface a clickable button.
+ */
+async function ensureLocalTailscaleServe(input: {
+  readonly port: number
+  readonly existingOrigin: string | null
+  readonly autoDetect: boolean
+  readonly run: CommandRunner
+}): Promise<TailscaleEnsureResult> {
+  const tailscale = resolveTailscaleCli(process.platform)
+  let origin = input.existingOrigin
+  if (origin === null && input.autoDetect) {
+    try {
+      const status = await input.run([tailscale, 'status', '--json'], { timeoutMs: 5_000 })
+      if (status.code === 0 && !status.timedOut && status.stdout.trim() !== '') {
+        const parsed = parseTailscaleStatus(status.stdout)
+        if (parsed.backendState === 'Running' && parsed.dnsName) {
+          origin = `https://${parsed.dnsName}`
+        }
+      }
+    } catch {
+      return { origin: null, active: false }
+    }
+  }
+  if (!isTailscaleOrigin(origin)) {
+    return { origin, active: false }
+  }
+  const target = `http://127.0.0.1:${input.port}`
+  try {
+    const serve = await input.run([tailscale, 'serve', '--bg', '--https=443', target], { timeoutMs: 15_000 })
+    const output = `${serve.stdout}\n${serve.stderr}`.trim()
+    if (serve.code === 0 && !serve.timedOut && !/not enabled/i.test(output)) {
+      return { origin, active: true }
+    }
+    const approvalUrl = TAILSCALE_LOGIN_LINK.exec(output)?.[0]
+    const first = output.split('\n').map(line => line.trim()).find(Boolean)
+    return {
+      origin,
+      active: false,
+      ...(approvalUrl === undefined ? {} : { approvalUrl }),
+      error: approvalUrl !== undefined
+        ? 'Tailscale Serve needs a one-time approval in your browser.'
+        : (first ?? 'Tailscale Serve could not be started.'),
+    }
+  } catch (error) {
+    return { origin, active: false, error: error instanceof Error ? error.message : String(error) }
+  }
 }
 
 export function formatHubStatus(status: HubStatus): string {
@@ -258,19 +489,26 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
   if (IDENTITY_COMMANDS.has(command)) {
     return runHubIdentityCli(args, { paths, environment: baseEnvironment, out, err })
   }
+  if (command === 'rc') {
+    return runRcCli(rest, { paths, environment: baseEnvironment, stdout: out, stderr: err })
+  }
   try {
     const executable = options.lifecycle?.executable ?? process.execPath
     const scriptPath = resolve(options.lifecycle?.scriptPath ?? process.argv[1] ?? 'xerxes')
     if (command === 'setup') {
-      const parsed = parseFlags(rest, new Set(['name', 'port']))
+      const parsed = parseFlags(rest, new Set(['name', 'port', 'relay', 'socket', 'machine']))
       if (parsed.positional.length) throw new Error(`Unexpected argument: ${parsed.positional[0]}`)
       const portText = parsed.values.get('port')?.at(-1)
       const port = portText === undefined ? undefined : Number(portText)
       if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('--port must be an integer from 1 to 65535')
       const name = parsed.values.get('name')?.at(-1)
+      const relayOrigin = parsed.values.get('relay')?.at(-1)
+      const useTailscale = parsed.flags.has('tailscale') ? true : relayOrigin === undefined
       await runHubSetup({
         paths, environment: baseEnvironment, executable, scriptPath,
         ...(name === undefined ? {} : { ownerName: name }), ...(port === undefined ? {} : { port }),
+        ...(relayOrigin === undefined ? {} : { relayOrigin }),
+        tailscale: useTailscale,
         service: !parsed.flags.has('no-service'), pair: !parsed.flags.has('no-pair'),
       }, {
         platform: process.platform, home: homedir(), run: spawnCommand, sleep: realSleep, uid: process.getuid?.() ?? 0, user: userInfo().username,
@@ -281,7 +519,283 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
         ...(process.stdin.isTTY ? { ask: askLine } : {}),
         out, err,
       })
+      if (parsed.flags.has('local')) {
+        const localSocket = resolve(parsed.values.get('socket')?.at(-1) ?? daemonPaths(process.cwd(), baseEnvironment).socketPath)
+        const machineLabel = parsed.values.get('machine')?.at(-1)?.trim() || hostname().split('.')[0] || 'This machine'
+        const registry = new WorkspaceRegistry(paths.workspacesPath)
+        const savedMachine = await registry.upsertMachine({ label: machineLabel, socketPath: localSocket })
+        out(`Registered local machine "${machineLabel}" (${savedMachine.id}) -> ${localSocket}.`)
+        if (existsSync(localSocket)) {
+          const signer = await loadOrCreateHubSigner({ paths })
+          await enrollOnLocalDaemon({ socketPath: localSocket, hubId: signer.hubId, publicKeyPem: signer.publicKeyPem })
+          out(`Enrolled Hub ${signer.hubId} on local daemon for all projects.`)
+        } else {
+          out(`Note: local daemon socket ${localSocket} is not running yet; start Xerxes and run \`xerxes hub workspaces enroll\` or re-run with --local once running.`)
+        }
+      }
       return 0
+    }
+    if (command === 'local-init') {
+      const parsed = parseFlags(rest, new Set(['relay', 'name', 'machine', 'port', 'socket']))
+      if (parsed.positional.length) throw new Error(`Unexpected argument: ${parsed.positional[0]}`)
+      const json = parsed.flags.has('json')
+      const portText = parsed.values.get('port')?.at(-1)
+      const port = portText === undefined ? undefined : Number(portText)
+      if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('--port must be an integer from 1 to 65535')
+      const saved = await loadHubSettings(paths)
+      const relayArg = parsed.values.get('relay')?.at(-1)
+      const rotate = parsed.flags.has('rotate')
+      const newCreds = relayArg === undefined ? undefined : await loadOrCreateRelayCredentials(paths, relayArg, { rotate })
+      const preEnv = settingsEnvironment(options.lifecycle?.environment ?? process.env, {
+        ...saved,
+        ...(port === undefined ? {} : { port }),
+        ...(newCreds === undefined ? {} : { relayOrigin: newCreds.relayOrigin }),
+      })
+      const envPortText = preEnv.XERXES_HUB_PORT?.trim()
+      const effectivePort = port ?? saved.port ?? (envPortText && /^\d{1,5}$/.test(envPortText) ? Number(envPortText) : DEFAULT_HUB_PORT)
+      const localOrigin = `http://127.0.0.1:${effectivePort}`
+      const existingTailscaleOrigin = preEnv.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean) ?? saved.publicOrigin ?? null
+      const skipStart = parsed.flags.has('no-start')
+      const wantNoTailscale = parsed.flags.has('no-tailscale')
+      const wantExplicitTailscale = parsed.flags.has('tailscale')
+      let tailscaleOrigin: string | null = existingTailscaleOrigin
+      let tailscaleServeActive = false
+      let tailscaleApprovalUrl: string | undefined
+      let tailscaleServeError: string | undefined
+      if (!skipStart && !wantNoTailscale) {
+        const autoDetect = wantExplicitTailscale || (existingTailscaleOrigin === null && relayArg === undefined && !saved.relayOrigin)
+        if (autoDetect || isTailscaleOrigin(existingTailscaleOrigin)) {
+          const ts = await ensureLocalTailscaleServe({
+            port: effectivePort,
+            existingOrigin: existingTailscaleOrigin,
+            autoDetect,
+            run: options.runCommand ?? spawnCommand,
+          })
+          if (ts.origin !== null && (ts.active || existingTailscaleOrigin !== null || wantExplicitTailscale)) {
+            tailscaleOrigin = ts.origin
+          }
+          tailscaleServeActive = ts.active
+          tailscaleApprovalUrl = ts.approvalUrl
+          tailscaleServeError = ts.error
+        }
+      }
+      const nextSettings = {
+        ...saved,
+        ...(port === undefined ? {} : { port }),
+        ...(newCreds === undefined ? {} : { relayOrigin: newCreds.relayOrigin }),
+        ...(tailscaleOrigin !== null && saved.publicOrigin !== tailscaleOrigin && isTailscaleOrigin(tailscaleOrigin)
+          ? { publicOrigin: tailscaleOrigin }
+          : {}),
+      }
+      const settingsChanged = nextSettings.port !== saved.port
+        || nextSettings.relayOrigin !== saved.relayOrigin
+        || nextSettings.publicOrigin !== saved.publicOrigin
+        || rotate
+      if (nextSettings.port !== saved.port || nextSettings.relayOrigin !== saved.relayOrigin || nextSettings.publicOrigin !== saved.publicOrigin) {
+        await saveHubSettings(paths, nextSettings)
+      }
+      const nextEnvironment = settingsEnvironment(options.lifecycle?.environment ?? process.env, nextSettings)
+      const activeRelayOrigin = nextEnvironment.XERXES_HUB_RELAY_ORIGIN?.trim() || nextSettings.relayOrigin || null
+      const signer = await loadOrCreateHubSigner({ paths })
+      const identityPublicOrigin = tailscaleOrigin ?? activeRelayOrigin ?? undefined
+      const identity = await createHubIdentity({
+        paths,
+        signerFingerprint: signer.fingerprint,
+        ...(identityPublicOrigin === undefined ? {} : { publicOrigin: identityPublicOrigin }),
+        revocationPollMs: 0,
+      })
+      try {
+        if (identity.admin.ownerUserId() === undefined) {
+          const ownerName = parsed.values.get('name')?.at(-1)?.trim() || userInfo().username || 'Owner'
+          identity.admin.bootstrapOwner({ name: ownerName })
+        }
+      } finally {
+        identity.close()
+      }
+      const localSocket = resolve(parsed.values.get('socket')?.at(-1) ?? daemonPaths(process.cwd(), nextEnvironment).socketPath)
+      const machineLabel = parsed.values.get('machine')?.at(-1)?.trim() || hostname().split('.')[0] || 'This machine'
+      const registry = new WorkspaceRegistry(paths.workspacesPath)
+      const savedMachine = await registry.upsertMachine({ label: machineLabel, socketPath: localSocket })
+      const enrollLocal = options.enrollLocal ?? enrollOnLocalDaemon
+      let enrolled = false
+      let enrollError: string | undefined
+      if (existsSync(localSocket)) {
+        try {
+          await enrollLocal({ socketPath: localSocket, hubId: signer.hubId, publicKeyPem: signer.publicKeyPem })
+          enrolled = true
+        } catch (error) {
+          enrollError = error instanceof Error ? error.message : String(error)
+        }
+      }
+      let syncedSshMachines = 0
+      if (!skipStart && !parsed.flags.has('no-ssh') && existsSync(paths.machinesPath)) {
+        const sshSync = await syncSavedSshMachines({
+          paths,
+          registry,
+          run: options.runCommand ?? spawnCommand,
+          enrollLocal,
+          openTunnel: options.openTunnel ?? openSshTunnel,
+        }).catch(() => undefined)
+        syncedSshMachines = sshSync?.synced_count ?? 0
+      }
+      const nextLifecycle = { ...lifecycle, environment: nextEnvironment }
+      let running = (await getHubStatus(nextLifecycle)) !== null
+      if (!skipStart) {
+        if (running && settingsChanged) {
+          await restartHub(nextLifecycle)
+        } else if (!running) {
+          await startHub(nextLifecycle)
+        }
+        running = (await getHubStatus(nextLifecycle)) !== null
+      }
+      const finalCreds = activeRelayOrigin ? await loadRelayCredentials(paths) : undefined
+      const payload = {
+        hub_id: signer.hubId,
+        fingerprint: signer.fingerprint,
+        version: packageVersion,
+        local_origin: localOrigin,
+        port: effectivePort,
+        public_origin: tailscaleOrigin,
+        relay_origin: activeRelayOrigin,
+        room_id: finalCreds?.roomId ?? null,
+        dual_mode: activeRelayOrigin !== null && tailscaleOrigin !== null,
+        machine_id: savedMachine.id,
+        enrolled,
+        synced_ssh_machines: syncedSshMachines,
+        tailscale_serve_active: tailscaleServeActive,
+        ...(enrollError === undefined ? {} : { enroll_error: enrollError }),
+        ...(tailscaleApprovalUrl === undefined ? {} : { tailscale_approval_url: tailscaleApprovalUrl }),
+        ...(tailscaleServeError === undefined ? {} : { tailscale_serve_error: tailscaleServeError }),
+        running,
+      }
+      if (json) out(JSON.stringify(payload))
+      else {
+        out([
+          `Local Hub ${payload.hub_id} (${payload.running ? 'running' : 'stopped'}) at ${payload.local_origin}`,
+          `Machine: ${machineLabel} (${payload.machine_id})${payload.enrolled ? ' · enrolled' : ''}`,
+          ...(syncedSshMachines > 0 ? [`Remote SSH machines synced: ${syncedSshMachines}`] : []),
+          ...(payload.relay_origin ? [`E2EE Relay: ${payload.relay_origin} (room ${payload.room_id ?? 'pending'})`] : []),
+          ...(payload.public_origin ? [`Tailscale origin: ${payload.public_origin}${tailscaleServeActive ? ' (Serve active)' : ''}`] : []),
+          ...(tailscaleApprovalUrl ? [`Approve Tailscale Serve once: ${tailscaleApprovalUrl}`] : []),
+          ...(tailscaleServeError && !tailscaleApprovalUrl ? [`Tailscale Serve note: ${tailscaleServeError}`] : []),
+        ].join('\n'))
+      }
+      return 0
+    }
+    if (command === 'tailscale') {
+      const [action = 'status', ...parameters] = rest
+      const parsed = parseFlags(parameters, new Set())
+      const json = parsed.flags.has('json')
+      const saved = await loadHubSettings(paths)
+      const envPortText = baseEnvironment.XERXES_HUB_PORT?.trim()
+      const effectivePort = saved.port ?? (envPortText && /^\d{1,5}$/.test(envPortText) ? Number(envPortText) : DEFAULT_HUB_PORT)
+      const runner = options.runCommand ?? spawnCommand
+      if (action === 'enable' && parsed.positional.length === 0) {
+        const result = await ensureLocalTailscaleServe({
+          port: effectivePort,
+          existingOrigin: null,
+          autoDetect: true,
+          run: runner,
+        })
+        if (result.origin === null) {
+          const message = result.error ?? 'Tailscale is not installed or not signed in on this computer.'
+          if (json) out(JSON.stringify({ error: message }))
+          else err(message)
+          return 1
+        }
+        await saveHubSettings(paths, { ...saved, publicOrigin: result.origin })
+        const payload = {
+          enabled: true,
+          tailscale_origin: result.origin,
+          active: result.active,
+          relay_origin: saved.relayOrigin ?? null,
+          dual_mode: saved.relayOrigin !== undefined,
+          ...(result.approvalUrl === undefined ? {} : { approval_url: result.approvalUrl }),
+          ...(result.error === undefined ? {} : { error: result.error }),
+        }
+        if (json) out(JSON.stringify(payload))
+        else {
+          out(`Tailscale origin: ${result.origin}${result.active ? ' (Serve active)' : ''}`)
+          if (result.approvalUrl) out(`Approve Tailscale Serve once: ${result.approvalUrl}`)
+          else if (result.error) out(`Note: ${result.error}`)
+        }
+        return 0
+      }
+      if (action === 'disable' && parsed.positional.length === 0) {
+        const tailscale = resolveTailscaleCli(process.platform)
+        await runner([tailscale, 'serve', '--https=443', 'off'], { timeoutMs: 10_000 }).catch(() => undefined)
+        const { publicOrigin: _removed, ...restSettings } = saved
+        await saveHubSettings(paths, restSettings)
+        const payload = {
+          enabled: false,
+          tailscale_origin: null,
+          active: false,
+          relay_origin: saved.relayOrigin ?? null,
+          dual_mode: false,
+        }
+        if (json) out(JSON.stringify(payload))
+        else out('Disabled Tailscale Serve for this Hub (E2EE relay settings were not changed).')
+        return 0
+      }
+      throw new Error('usage: xerxes hub tailscale enable | disable [--json]')
+    }
+    if (command === 'relay') {
+      const [action = 'status', ...parameters] = rest
+      const parsed = parseFlags(parameters, new Set())
+      const json = parsed.flags.has('json')
+      const saved = await loadHubSettings(paths)
+      if (action === 'status' && parsed.positional.length === 0) {
+        const creds = await loadRelayCredentials(paths)
+        const activeOrigin = baseEnvironment.XERXES_HUB_RELAY_ORIGIN?.trim() || saved.relayOrigin || null
+        const tailscaleOrigin = baseEnvironment.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean) ?? saved.publicOrigin ?? null
+        const payload = {
+          enabled: activeOrigin !== null,
+          relay_origin: activeOrigin,
+          room_id: creds?.roomId ?? null,
+          tailscale_origin: tailscaleOrigin,
+          dual_mode: activeOrigin !== null && tailscaleOrigin !== null,
+        }
+        if (json) out(JSON.stringify(payload))
+        else {
+          out([
+            `E2EE Relay: ${payload.enabled ? `enabled (${payload.relay_origin})` : 'disabled'}`,
+            ...(payload.room_id ? [`Room: ${payload.room_id}`] : []),
+            `Tailscale / direct origin: ${payload.tailscale_origin ?? 'not configured'}`,
+            ...(payload.dual_mode ? ['Mode: dual (both Tailscale and E2EE Cloudflare relay active)'] : []),
+          ].join('\n'))
+        }
+        return 0
+      }
+      if (action === 'enable' && parsed.positional.length === 1) {
+        const creds = await loadOrCreateRelayCredentials(paths, parsed.positional[0]!, { rotate: parsed.flags.has('rotate') })
+        await saveHubSettings(paths, { ...saved, relayOrigin: creds.relayOrigin })
+        const payload = { enabled: true, relay_origin: creds.relayOrigin, room_id: creds.roomId, tailscale_origin: saved.publicOrigin ?? null }
+        if (json) out(JSON.stringify(payload))
+        else {
+          out(`Enabled E2EE relay ${creds.relayOrigin} (room ${creds.roomId}).`)
+          if (saved.publicOrigin) out(`Dual mode: Tailscale (${saved.publicOrigin}) remains active too.`)
+          out('Restart a running Hub (`xerxes hub restart`) to apply, then run `xerxes hub pair --relay`.')
+        }
+        return 0
+      }
+      if (action === 'disable' && parsed.positional.length === 0) {
+        const { relayOrigin: _removed, ...restSettings } = saved
+        await saveHubSettings(paths, restSettings)
+        const payload = { enabled: false, tailscale_origin: saved.publicOrigin ?? null }
+        if (json) out(JSON.stringify(payload))
+        else out('Disabled E2EE relay in settings.json (Tailscale settings were not changed). Restart a running Hub (`xerxes hub restart`) to apply.')
+        return 0
+      }
+      if (action === 'rotate' && parsed.positional.length === 0) {
+        const targetOrigin = saved.relayOrigin ?? (await loadRelayCredentials(paths))?.relayOrigin
+        if (!targetOrigin) throw new Error('No E2EE relay is configured yet. Run `xerxes hub relay enable https://...` first.')
+        const creds = await loadOrCreateRelayCredentials(paths, targetOrigin, { rotate: true })
+        const payload = { rotated: true, relay_origin: creds.relayOrigin, room_id: creds.roomId }
+        if (json) out(JSON.stringify(payload))
+        else out(`Rotated E2EE relay credentials (new room ${creds.roomId}). Restart the Hub and re-pair phones with \`xerxes hub pair --relay\`.`)
+        return 0
+      }
+      throw new Error('usage: xerxes hub relay status | enable <https://...> [--rotate] | disable | rotate [--json]')
     }
     if (command === 'link') {
       const parsed = parseFlags(rest, new Set(['project', 'machine', 'remote-xerxes', 'socket']))
@@ -312,10 +826,19 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
     if (command === 'trust') {
       const parsed = parseFlags(rest, new Set(['socket', 'remote-xerxes']))
       const socket = parsed.values.get('socket')?.at(-1)
-      if (parsed.positional.length !== 1 || !socket) throw new Error('usage: xerxes hub trust &lt;user@hub-host> --socket <daemon-socket> [--json]')
+      const enrollLocal = options.enrollLocal ?? enrollOnLocalDaemon
+      if (parsed.flags.has('local') && parsed.positional.length === 0 && socket) {
+        const socketPath = resolve(socket)
+        if (!existsSync(socketPath)) throw new Error(`No Xerxes daemon is listening at ${socketPath}.`)
+        const signer = await loadOrCreateHubSigner({ paths })
+        await enrollLocal({ socketPath, hubId: signer.hubId, publicKeyPem: signer.publicKeyPem })
+        out(parsed.flags.has('json') ? JSON.stringify({ hub_id: signer.hubId, enrolled: true }) : `Hub ${signer.hubId} is trusted by the daemon at ${socketPath}.`)
+        return 0
+      }
+      if (parsed.positional.length !== 1 || !socket) throw new Error('usage: xerxes hub trust (<user@hub-host> | --local) --socket <daemon-socket> [--json]')
       const remoteXerxes = parsed.values.get('remote-xerxes')?.at(-1)
       const result = await runHubTrust({ target: parsed.positional[0]!, socketPath: resolve(socket), ...(remoteXerxes === undefined ? {} : { remoteXerxes }) }, {
-        ssh: Bun.which('ssh') ?? '/usr/bin/ssh', run: spawnCommand, socketExists: existsSync, enrollLocal: enrollOnLocalDaemon,
+        ssh: Bun.which('ssh') ?? '/usr/bin/ssh', run: options.runCommand ?? spawnCommand, socketExists: existsSync, enrollLocal,
       })
       out(parsed.flags.has('json') ? JSON.stringify({ hub_id: result.hubId, enrolled: true }) : `Hub ${result.hubId} is trusted by the daemon at ${resolve(socket)}.`)
       return 0
@@ -385,9 +908,22 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
       if (parsed.positional.length) throw new Error(`Unexpected argument: ${parsed.positional[0]}`)
       const signer = await loadOrCreateHubSigner({ paths })
       const origin = baseEnvironment.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean) ?? null
-      const info = { hub_id: signer.hubId, fingerprint: signer.fingerprint, public_key_pem: signer.publicKeyPem, public_origin: origin, version: packageVersion }
+      const relayOrigin = baseEnvironment.XERXES_HUB_RELAY_ORIGIN?.trim() || null
+      const info = {
+        hub_id: signer.hubId,
+        fingerprint: signer.fingerprint,
+        public_key_pem: signer.publicKeyPem,
+        public_origin: origin,
+        ...(relayOrigin === null ? {} : { relay_origin: relayOrigin }),
+        version: packageVersion,
+      }
       if (parsed.flags.has('json')) out(JSON.stringify(info))
-      else out([`Hub ${info.hub_id} · Xerxes ${info.version}`, `Key fingerprint: ${info.fingerprint}`, `Public origin: ${origin ?? 'not set (run `xerxes hub setup`)'}`].join('\n'))
+      else out([
+        `Hub ${info.hub_id} · Xerxes ${info.version}`,
+        `Key fingerprint: ${info.fingerprint}`,
+        `Public origin: ${origin ?? 'not set (run `xerxes hub setup`)'}`,
+        ...(relayOrigin === null ? [] : [`E2EE relay origin: ${relayOrigin}`]),
+      ].join('\n'))
       return 0
     }
     if (command === 'machines') {
@@ -418,6 +954,27 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
         out(json ? JSON.stringify({ machine_id: parsed.positional[0], routes: machine?.routes ?? [] }) : 'Route removed.')
         return 0
       }
+      if (action === 'sync-ssh' && parsed.positional.length === 0) {
+        const result = await syncSavedSshMachines({
+          paths,
+          registry,
+          run: options.runCommand ?? spawnCommand,
+          enrollLocal: options.enrollLocal ?? enrollOnLocalDaemon,
+          openTunnel: options.openTunnel ?? openSshTunnel,
+        })
+        if (json) {
+          out(JSON.stringify(result))
+        } else if (result.total_saved === 0) {
+          out('No saved SSH machines found in machines.json.')
+        } else {
+          out([
+            `Synced ${result.synced_count}/${result.total_saved} saved SSH machine(s):`,
+            ...result.synced.map(row => `  + ${row.label} (${row.target}) -> ${row.remote_socket}${row.enrolled ? ' · enrolled' : ' · read-only'}`),
+            ...result.skipped.map(row => `  - ${row.label} (${row.target}) · skipped: ${row.reason}`),
+          ].join('\n'))
+        }
+        return 0
+      }
       if (action === 'attach' && parsed.positional.length === 0) {
         const socket = one('socket'), label = one('label')
         if (!socket || !label) throw new Error('usage: xerxes hub machines attach --socket <path> --label <label> [--json]')
@@ -438,6 +995,20 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
           const saved = await registry.addRoute(match.machine_id, { via: 'mac', endpoint: { kind: 'local', socketPath } })
           const result = { machine_id: match.machine_id, runtime_id: runtimeId, attached: 'route', added: saved.added }
           out(json ? JSON.stringify(result) : `Shared as a relayed route of machine ${match.machine_id}.`)
+          return 0
+        }
+        const staleSameLabel = snapshot.workspaces.find(row =>
+          row.connection.discover === true
+          && row.endpoint.kind === 'local'
+          && row.label === label
+          && row.endpoint.socketPath !== undefined
+          && row.endpoint.socketPath !== socketPath
+          && !existsSync(row.endpoint.socketPath),
+        )
+        if (staleSameLabel !== undefined) {
+          await registry.replaceLocalMachineSocket(staleSameLabel.id, socketPath, label)
+          const result = { machine_id: staleSameLabel.id, runtime_id: runtimeId, attached: 'machine', added: false }
+          out(json ? JSON.stringify(result) : `Updated machine ${staleSameLabel.id} to its new relayed socket.`)
           return 0
         }
         const saved = await registry.upsertMachine({ label, socketPath })
@@ -512,12 +1083,25 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
       try {
         const signer = await loadOrCreateHubSigner({ paths })
         const environment = baseEnvironment
-        const publicOrigin = environment.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean)
+        const configuredRelayOrigin = (environment.XERXES_HUB_RELAY_ORIGIN ?? environment.XERXES_RELAY_URL)?.trim()
+        const relayCredentials = configuredRelayOrigin ? await loadOrCreateRelayCredentials(paths, configuredRelayOrigin) : undefined
+        const publicOrigin = environment.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean) ?? relayCredentials?.relayOrigin
+        const exposureConfig = exposureConfigFromEnvironment(environment)
+        const mergedPublicOrigins = [...new Set([
+          ...(exposureConfig.publicOrigins ?? []),
+          ...(relayCredentials !== undefined && relayCredentials.relayOrigin.startsWith('https://') ? [relayCredentials.relayOrigin] : []),
+        ])]
+        const extraOrigins = mergedPublicOrigins.filter(origin => origin !== publicOrigin)
+        const hubExposure = {
+          ...exposureConfig,
+          ...(mergedPublicOrigins.length > 0 ? { publicOrigins: mergedPublicOrigins } : {}),
+        }
         const vapidSubject = environment.XERXES_HUB_VAPID_SUBJECT?.trim()
         const identity = await createHubIdentity({
           paths,
           signerFingerprint: signer.fingerprint,
           ...(publicOrigin === undefined ? {} : { publicOrigin }),
+          ...(extraOrigins.length > 0 ? { extraOrigins } : {}),
           ...(vapidSubject ? { vapidSubject } : {}),
           onListenerError: error => err(`Hub identity listener failed: ${error instanceof Error ? error.message : String(error)}`),
         })
@@ -561,7 +1145,15 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
             paths, signer, identity, lifecycle: handle,
             voiceModelsEnvironment: environment,
             prefetchVoiceModels: true,
-            exposure: exposureConfigFromEnvironment(environment),
+            exposure: hubExposure,
+            ...(relayCredentials === undefined ? {} : {
+              relay: {
+                relayOrigin: relayCredentials.relayOrigin,
+                roomId: relayCredentials.roomId,
+                hostSecret: relayCredentials.hostSecret,
+                roomKey: relayCredentials.roomKey,
+              },
+            }),
             supervisor: supervisorConfigFromEnvironment(environment),
             ...(slack === undefined ? {} : { slack }),
             ...(voice === undefined ? {} : { voice }),
@@ -598,14 +1190,33 @@ export async function runHubCli(args: readonly string[], options: HubCliOptions 
       out(JSON.stringify({ event: 'hub.stopped' }))
       return 0
     }
-    if ((command === 'start' || command === 'restart') && !rest.length) {
+    if ((command === 'start' || command === 'restart') && (!rest.length || (rest.length === 1 && rest[0] === '--json'))) {
       const result = await (command === 'start' ? startHub(lifecycle) : restartHub(lifecycle))
-      out(`${result.alreadyRunning ? 'Hub already running.' : 'Hub started.'}\n${formatHubStatus(result.status)}`)
-      if (result.logPath) out(`Log: ${result.logPath}`)
+      // Keep Tailscale Serve proxying whenever a local Hub has a saved *.ts.net origin.
+      if (options.lifecycle?.spawn === undefined) {
+        const saved = await loadHubSettings(paths)
+        const tsOrigin = baseEnvironment.XERXES_HUB_PUBLIC_ORIGINS?.split(',').map(part => part.trim()).find(Boolean) ?? saved.publicOrigin ?? null
+        if (isTailscaleOrigin(tsOrigin)) {
+          const envPortText = baseEnvironment.XERXES_HUB_PORT?.trim()
+          const effectivePort = saved.port ?? (envPortText && /^\d{1,5}$/.test(envPortText) ? Number(envPortText) : DEFAULT_HUB_PORT)
+          await ensureLocalTailscaleServe({ port: effectivePort, existingOrigin: tsOrigin, autoDetect: false, run: options.runCommand ?? spawnCommand }).catch(() => undefined)
+        }
+      }
+      if (rest[0] === '--json') {
+        out(JSON.stringify({ ok: true, already_running: result.alreadyRunning, running: true, ...result.status }))
+      } else {
+        out(`${result.alreadyRunning ? 'Hub already running.' : 'Hub started.'}\n${formatHubStatus(result.status)}`)
+        if (result.logPath) out(`Log: ${result.logPath}`)
+      }
       return 0
     }
-    if (command === 'stop' && !rest.length) {
-      out((await stopHub(lifecycle)).stopped ? 'Hub stopped. Workspace daemons were not stopped.' : 'Hub is not running; no process was signalled.')
+    if (command === 'stop' && (!rest.length || (rest.length === 1 && rest[0] === '--json'))) {
+      const result = await stopHub(lifecycle)
+      if (rest[0] === '--json') {
+        out(JSON.stringify({ ok: true, stopped: result.stopped, running: false }))
+      } else {
+        out(result.stopped ? 'Hub stopped. Workspace daemons were not stopped.' : 'Hub is not running; no process was signalled.')
+      }
       return 0
     }
     if (command === 'status' && (!rest.length || (rest.length === 1 && rest[0] === '--json'))) {

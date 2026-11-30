@@ -31,7 +31,9 @@ export interface ShareProcess {
 }
 
 export interface HubShareDeps {
-  /** The saved Hub SSH target (`user@host` or alias), or undefined when no Hub is set up. */
+  /** Saved Hub mode (`'local'` runs on this computer, `'remote'` over SSH). Optional for tests. */
+  readonly mode?: () => 'local' | 'remote' | undefined
+  /** The saved Hub SSH target (`user@host` or alias), or undefined when no Hub is set up or in local mode. */
   readonly target: () => string | undefined
   /** Run `ssh <args>` to completion. */
   readonly ssh: (args: readonly string[], timeoutMs: number) => Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }>
@@ -79,13 +81,19 @@ export function shareTunnelArgs(target: string, remoteSocket: string, localSocke
 export function createNodeShareDeps(options: { readonly home: string; readonly cli: CliRunner; readonly env?: Readonly<Record<string, string | undefined>>; readonly log?: (message: string) => void }): HubShareDeps {
   const env = options.env ?? process.env
   const ssh = env.XERXES_SSH?.trim() || '/usr/bin/ssh'
+  const readHub = () => {
+    if (env.XERXES_HUB_SHARE?.trim().toLowerCase() === 'off') return undefined
+    const path = join(options.home, HUB_SETTINGS_FILE)
+    if (!existsSync(path)) return undefined
+    try { return parseStoredHub(readFileSync(path, 'utf8')) } catch { return undefined }
+  }
   return {
-    target: () => {
-      if (env.XERXES_HUB_SHARE?.trim().toLowerCase() === 'off') return undefined
-      const path = join(options.home, HUB_SETTINGS_FILE)
-      if (!existsSync(path)) return undefined
-      try { return parseStoredHub(readFileSync(path, 'utf8'))?.target } catch { return undefined }
+    mode: () => {
+      const hub = readHub()
+      if (hub === undefined) return undefined
+      return hub.mode === 'local' ? 'local' : hub.target ? 'remote' : undefined
     },
+    target: () => readHub()?.target ?? undefined,
     ssh: (args, timeoutMs) => new Promise(resolve => {
       execFile(ssh, [...args], { timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : null
@@ -157,12 +165,26 @@ export function shareRemoteWorkspace(deps: HubShareDeps, input: ShareInput): Hub
   let closed = false
   let child: ShareProcess | undefined
   let remoteSocket: string | undefined
+  const mode = deps.mode?.()
   const target = deps.target()?.trim()
 
   const run = async (): Promise<HubShareOutcome> => {
+    if (!checkSocket(input.localSocket)) return { state: 'failed', reason: 'the local forward socket path is not usable' }
+    if (mode === 'local') {
+      // Local Hub runs right on this computer: attach the forwarded local socket directly, no `ssh -R` needed.
+      const attached = await deps.cli.run(['machines', 'attach', '--socket', input.localSocket, '--label', input.label, '--json'], { timeoutMs: 60_000 })
+      const json = attached.exitCode === 0 ? parseCliJson(attached.stdout) : undefined
+      const machineId = typeof json?.machine_id === 'string' ? json.machine_id : undefined
+      if (machineId === undefined || (json?.attached !== 'route' && json?.attached !== 'machine')) {
+        return { state: 'failed', reason: `the local Hub did not attach it: ${clean(attached.stderr || attached.stdout || attached.spawnError || '')}` }
+      }
+      const trust = await deps.cli.run(['trust', '--local', '--socket', input.localSocket, '--json'], { timeoutMs: 60_000 })
+      const trusted = trust.exitCode === 0 && parseCliJson(trust.stdout)?.enrolled === true
+      if (!trusted) deps.log(`Hub share: ${input.label} is shared with the local Hub but its daemon does not trust the Hub key yet (${clean(trust.stderr || trust.stdout || trust.spawnError || '')}); the Hub can only read it.`)
+      return { state: 'shared', machineId, attached: json.attached, trusted }
+    }
     if (!target) return { state: 'skipped', reason: 'no Hub is set up in this app' }
     if (!/^[A-Za-z0-9_.@][A-Za-z0-9_.@:[\]-]{0,252}$/.test(target)) return { state: 'skipped', reason: 'the saved Hub address is not a plain SSH target' }
-    if (!checkSocket(input.localSocket)) return { state: 'failed', reason: 'the local forward socket path is not usable' }
     const prepared = await deps.ssh([...BASE, '--', target, 'mkdir -p "$HOME/.xerxes/tunnels" && chmod 700 "$HOME/.xerxes/tunnels" && printf "%s\\n" "$HOME"'], 30_000)
     if (prepared.code !== 0) return { state: 'failed', reason: `could not reach the Hub host: ${clean(prepared.stderr || prepared.stdout)}` }
     const home = prepared.stdout.trim().split('\n').at(-1)?.trim() ?? ''

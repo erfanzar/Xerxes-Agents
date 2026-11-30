@@ -3,6 +3,7 @@
 
 import { isHubRole } from '../../security/principal.js'
 import { hubPaths, type HubPaths } from '../paths.js'
+import { loadRelayCredentials } from '../relayState.js'
 import { loadOrCreateHubSigner } from '../signer.js'
 import { HubIdentityError } from './core.js'
 import { createHubIdentity } from './index.js'
@@ -95,7 +96,23 @@ export async function runHubIdentityCli(args: readonly string[], options: HubIde
   }
   const paths = options.paths ?? hubPaths(environment)
   const signer = await loadOrCreateHubSigner({ paths })
-  const origin = firstOrigin(environment, flag(parsed, 'origin'))
+  const explicitOrigin = flag(parsed, 'origin')
+  const directOrigin = firstOrigin(environment, explicitOrigin)
+  const wantRelay = parsed.flags.has('relay')
+  const wantDirect = parsed.flags.has('direct')
+  if (wantRelay && wantDirect) {
+    err('Cannot combine --relay and --direct.')
+    return 1
+  }
+  // Auto-select E2EE relay on Relay-only Hubs (no direct/Tailscale public origin configured),
+  // while keeping direct/Tailscale as the default whenever both are configured unless --relay is passed.
+  const relayCreds = wantDirect ? undefined : await loadRelayCredentials(paths)
+  const useRelay = wantRelay || (group === 'pair' && action === undefined && directOrigin === undefined && relayCreds !== undefined)
+  if (wantRelay && relayCreds === undefined) {
+    err('No saved E2EE relay credentials found. Run `xerxes hub relay enable https://...` or `xerxes rc --relay https://...` first.')
+    return 1
+  }
+  const origin = useRelay ? (explicitOrigin ?? relayCreds!.relayOrigin) : directOrigin
   const identity = await createHubIdentity({
     paths,
     signerFingerprint: signer.fingerprint,
@@ -132,6 +149,7 @@ export async function runHubIdentityCli(args: readonly string[], options: HubIde
         ...(label === undefined ? {} : { label }),
         ...(role === undefined ? {} : { role }),
         ...(parsed.flags.has('no-confirm') ? { confirm: false } : {}),
+        ...(useRelay && relayCreds !== undefined ? { relay: { roomId: relayCreds.roomId, roomKey: relayCreds.roomKey } } : {}),
       })
       if (parsed.flags.has('json')) {
         out(JSON.stringify({

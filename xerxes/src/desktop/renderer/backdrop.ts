@@ -277,9 +277,29 @@ export function applyBackdrop(backdrop: Backdrop, root: HTMLElement = document.d
       PAINTED.add(name)
     }
   }
-  // The user's light/dark choice (or the system's) picks a palette's variant.
-  const chosen = root.getAttribute('data-user-theme')
-  const wanted: 'light' | 'dark' = chosen === 'light' || chosen === 'dark' ? chosen : window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+  // High-contrast VS Code themes always keep VS Code's own contrast colours.
+  if (root.getAttribute?.('data-host') === 'vscode' && root.hasAttribute?.('data-high-contrast')) {
+    root.removeAttribute('data-palette')
+    root.removeAttribute('data-backdrop')
+    trackBackdropImage(undefined)
+    const bodyClasses = typeof document !== 'undefined' ? document.body?.classList : undefined
+    const hcLight = Boolean(bodyClasses?.contains('vscode-high-contrast-light') || bodyClasses?.contains('vscode-light'))
+    root.setAttribute('data-theme', hcLight ? 'light' : 'dark')
+    return
+  }
+  // The user's light/dark choice (or VS Code's / the system's) picks a palette's variant.
+  const chosen = root.getAttribute?.('data-user-theme')
+  const hostDefault = (): 'light' | 'dark' => {
+    if (root.getAttribute?.('data-host') === 'vscode' && typeof document !== 'undefined' && document.body?.classList) {
+      return document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light')
+        ? 'light'
+        : 'dark'
+    }
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark'
+  }
+  const wanted: 'light' | 'dark' = chosen === 'light' || chosen === 'dark' ? chosen : hostDefault()
   const variant = palette ? paletteVariant(palette, wanted) : undefined
   if (palette) root.setAttribute('data-palette', palette.name)
   else root.removeAttribute('data-palette')

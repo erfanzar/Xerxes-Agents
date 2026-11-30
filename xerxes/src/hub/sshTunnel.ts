@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
 import { writeSshConnectionConfig } from '../security/sshConnectionConfig.js'
 import { HubOperatorError } from './ports.js'
 import type { HubTunnel, SshPort, SshProcess } from './ports.js'
@@ -44,7 +45,8 @@ function failure(stderr: string, consent: boolean): Error {
  * before marking a workspace online. No implicit remote command/bootstrap.
  */
 export async function openSshTunnel(options: SshTunnelOptions): Promise<HubTunnel> {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(options.sshAlias)) throw new HubOperatorError('Use a saved SSH alias, not a destination, option or shell command.')
+  if (!isSshTarget(options.sshAlias)) throw new HubOperatorError('Use a saved SSH alias, not a destination, option or shell command.')
+  const destination = sshDestination(options.sshAlias)
   if (!options.remoteSocketPath) throw new HubOperatorError(options.bootstrapConsent
     ? 'No remote daemon socket is registered. Run the explicitly consented bootstrap on the host and register its socket path.'
     : 'No remote daemon socket is registered and remote-bootstrap consent is absent. Start Xerxes on the host and register its socket path, or grant explicit bootstrap consent.')
@@ -117,11 +119,11 @@ export async function openSshTunnel(options: SshTunnelOptions): Promise<HubTunne
     const hardened = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no',
       '-o', 'ForwardX11Trusted=no', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'PermitLocalCommand=no']
     spawn(['-F', config, ...hardened, '-M', '-S', controlPath, '-o', 'ControlPersist=no', '-o', 'ForkAfterAuthentication=no',
-      '-o', 'ClearAllForwardings=yes', '-N', '-T', '--', options.sshAlias], false)
+      '-o', 'ClearAllForwardings=yes', '-N', '-T', '--', destination], false)
     const deadline = Date.now() + (options.startupTimeoutMs ?? 15_000)
     await waitFor(controlPath, deadline)
     spawn(['-F', '/dev/null', ...hardened, '-S', controlPath, '-o', 'ControlMaster=no', '-O', 'forward',
-      '-L', `${socketPath}:${options.remoteSocketPath}`, '--', options.sshAlias], true)
+      '-L', `${socketPath}:${options.remoteSocketPath}`, '--', destination], true)
     await waitFor(socketPath, deadline)
     if (closed || options.signal?.aborted) throw failureError ?? new Error('SSH connection cancelled')
     startup = false

@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { parseRelayPairFragment } from '../client/relayProtocol.js'
 import type { HubHttp } from './api.js'
 
 /**
@@ -16,6 +17,11 @@ export interface PairFragment {
   readonly code: string
   /** Short code the owner compares with the desktop, when the QR carries one. */
   readonly comparison?: string
+  /** Present on E2EE Cloudflare Worker relay QR links (`#r1.<roomId>.<roomKey>.<pairingId>.<code>`). */
+  readonly relay?: {
+    readonly roomId: string
+    readonly roomKey: string
+  }
 }
 
 export type PairingRead =
@@ -117,6 +123,14 @@ function decodeBase64UrlJson(text: string): Readonly<Record<string, unknown>> | 
  */
 export function parsePairFragment(hash: string): PairFragment | undefined {
   const body = hash.startsWith('#') ? hash.slice(1) : hash
+  const relayTicket = parseRelayPairFragment(body)
+  if (relayTicket !== undefined) {
+    return {
+      pairingId: relayTicket.pairingId,
+      code: relayTicket.code,
+      relay: { roomId: relayTicket.roomId, roomKey: relayTicket.roomKey },
+    }
+  }
   const ticket = decodeBase64UrlJson(body)
   if (ticket !== undefined) {
     const id = ticket.pairing_id

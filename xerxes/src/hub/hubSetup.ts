@@ -10,9 +10,11 @@ import { DEFAULT_HUB_PORT } from './exposure.js'
 import { createHubIdentity } from './identity/index.js'
 import type { HubPaths } from './paths.js'
 import { isRecord } from './protocol.js'
+import { loadOrCreateRelayCredentials, type RelayCredentials } from './relayState.js'
 import { installUserService, type UserServiceContext, type UserServiceSpec } from './serviceUnits.js'
 import { loadHubSettings, saveHubSettings } from './settings.js'
 import { loadOrCreateHubSigner } from './signer.js'
+import { normalizeRelayOrigin } from '../client/relayProtocol.js'
 
 /**
  * `xerxes hub setup`: everything needed on the Hub machine, in order, and safe
@@ -48,14 +50,26 @@ export interface HubSetupOptions {
   readonly pair?: boolean
   readonly serveWaitMs?: number
   readonly healthWaitMs?: number
+  /**
+   * Optional Cloudflare Worker E2EE relay origin (`https://...`).
+   * When set without `tailscale: true`, setup skips Tailscale entirely and runs
+   * the Hub strictly via the zero-knowledge E2EE relay. Pass `tailscale: true`
+   * alongside `relayOrigin` to enable BOTH Tailscale Serve and the E2EE relay
+   * on the same Hub (dual mode).
+   */
+  readonly relayOrigin?: string
+  /** Enable Tailscale Serve. Defaults to `true` when `relayOrigin` is omitted, `false` otherwise. */
+  readonly tailscale?: boolean
 }
 
 export interface HubSetupResult {
   readonly origin: string
+  readonly relayOrigin?: string
   readonly port: number
   readonly ownerId: string
   readonly servicePath?: string
   readonly pairingId?: string
+  readonly relayPairingId?: string
 }
 
 export const HUB_SERVICE_NAME = 'xerxes-hub'
@@ -182,19 +196,64 @@ export async function runHubSetup(options: HubSetupOptions, deps: HubSetupDeps):
   const out = deps.out
   const saved = await loadHubSettings(options.paths)
   const port = options.port ?? envPort(options.environment) ?? saved.port ?? DEFAULT_HUB_PORT
+  const useRelay = options.relayOrigin !== undefined
+  const useTailscale = options.tailscale ?? !useRelay
+  if (!useTailscale && !useRelay) {
+    throw new HubSetupError('At least one transport (Tailscale or --relay) must be enabled.')
+  }
 
-  out('1/5 Tailscale')
-  const origin = await tailscaleOrigin(deps)
-  out(`    This machine is ${origin.slice('https://'.length)} on your tailnet.`)
+  let tailscaleUrl: string | undefined
+  if (useTailscale) {
+    out('1/5 Tailscale')
+    tailscaleUrl = await tailscaleOrigin(deps)
+    out(`    This machine is ${tailscaleUrl.slice('https://'.length)} on your tailnet.`)
 
-  out('2/5 HTTPS address')
-  await ensureServe(port, options.serveWaitMs ?? 10 * 60_000, deps)
-  out(`    ${origin} forwards to the Hub on 127.0.0.1:${port}. It is reachable only inside your tailnet.`)
-  await saveHubSettings(options.paths, { ...saved, publicOrigin: origin, host: '127.0.0.1', port })
+    out('2/5 HTTPS address')
+    await ensureServe(port, options.serveWaitMs ?? 10 * 60_000, deps)
+    out(`    ${tailscaleUrl} forwards to the Hub on 127.0.0.1:${port}. It is reachable only inside your tailnet.`)
+  }
+
+  let relayCreds: RelayCredentials | undefined
+  if (useRelay) {
+    let normalizedRelay: string
+    try {
+      normalizedRelay = normalizeRelayOrigin(options.relayOrigin!)
+    } catch (error) {
+      throw new HubSetupError(error instanceof Error ? error.message : String(error))
+    }
+    if (!useTailscale) {
+      out('1/5 E2EE Cloudflare Worker relay')
+      out(`    Using ${normalizedRelay} (no Tailscale required).`)
+      out('2/5 Room & E2EE key')
+    } else {
+      out('    Also enabling E2EE Cloudflare Worker relay (dual mode).')
+    }
+    relayCreds = await loadOrCreateRelayCredentials(options.paths, normalizedRelay)
+    out(`    Relay room ${relayCreds.roomId} ready at ${relayCreds.relayOrigin}.`)
+  }
+
+  const nextSettings = {
+    ...saved,
+    host: '127.0.0.1',
+    port,
+    ...(tailscaleUrl === undefined ? {} : { publicOrigin: tailscaleUrl }),
+    ...(relayCreds === undefined ? {} : { relayOrigin: relayCreds.relayOrigin }),
+  }
+  await saveHubSettings(options.paths, nextSettings)
+  const primaryOrigin = tailscaleUrl ?? relayCreds!.relayOrigin
+  const extraOrigins = tailscaleUrl !== undefined && relayCreds !== undefined && relayCreds.relayOrigin !== tailscaleUrl
+    ? [relayCreds.relayOrigin]
+    : []
 
   out('3/5 Owner')
   const signer = await loadOrCreateHubSigner({ paths: options.paths })
-  const identity = await createHubIdentity({ paths: options.paths, signerFingerprint: signer.fingerprint, publicOrigin: origin, revocationPollMs: 0 })
+  const identity = await createHubIdentity({
+    paths: options.paths,
+    signerFingerprint: signer.fingerprint,
+    publicOrigin: primaryOrigin,
+    ...(extraOrigins.length > 0 ? { extraOrigins } : {}),
+    revocationPollMs: 0,
+  })
   try {
     let ownerId = identity.admin.ownerUserId()
     if (ownerId === undefined) {
@@ -224,15 +283,56 @@ export async function runHubSetup(options: HubSetupOptions, deps: HubSetupDeps):
 
     out('5/5 Phone')
     if (options.pair === false) {
-      out('    Skipped. Pair a phone later with `xerxes hub pair`.')
-      return { origin, port, ownerId, ...(servicePath === undefined ? {} : { servicePath }) }
+      out('    Skipped. Pair a phone later with `xerxes hub pair` (or `xerxes hub pair --relay`).')
+      return {
+        origin: primaryOrigin,
+        ...(relayCreds === undefined ? {} : { relayOrigin: relayCreds.relayOrigin }),
+        port,
+        ownerId,
+        ...(servicePath === undefined ? {} : { servicePath }),
+      }
     }
     if (!healthy) out('    The Hub is not answering yet; the link below works once it is running.')
-    const created = identity.admin.createPairing({ userId: ownerId, label: 'Phone' })
-    out('    On the phone (with Tailscale connected), open this link in Safari or Chrome. It works once, for 2 minutes:')
+
+    // Primary pairing link (Tailscale in Tailscale/Dual mode; E2EE relay in Relay-only mode).
+    const primaryIsRelay = tailscaleUrl === undefined && relayCreds !== undefined
+    const created = identity.admin.createPairing({
+      userId: ownerId,
+      label: 'Phone',
+      ...(tailscaleUrl === undefined && relayCreds !== undefined ? { relay: { roomId: relayCreds.roomId, roomKey: relayCreds.roomKey } } : {}),
+    })
+    out(primaryIsRelay
+      ? '    On the phone (no Tailscale needed — E2EE via Cloudflare relay), open this link in Safari or Chrome. It works once, for 2 minutes:'
+      : '    On the phone (with Tailscale connected), open this link in Safari or Chrome. It works once, for 2 minutes:')
     out(`      ${created.url}`)
     if (created.qrTerminal !== null) out(created.qrTerminal)
     out(`    The phone will show a 6-digit code. It must be ${created.comparisonCode}.`)
+
+    // In Dual mode (both Tailscale and E2EE relay), also show how to pair without Tailscale.
+    let relayPairingId: string | undefined
+    if (tailscaleUrl !== undefined && relayCreds !== undefined) {
+      const relayIdentity = await createHubIdentity({
+        paths: options.paths,
+        signerFingerprint: signer.fingerprint,
+        publicOrigin: relayCreds.relayOrigin,
+        revocationPollMs: 0,
+      })
+      try {
+        const relayPair = relayIdentity.admin.createPairing({
+          userId: ownerId,
+          label: 'Phone (Relay)',
+          relay: { roomId: relayCreds.roomId, roomKey: relayCreds.roomKey },
+        })
+        relayPairingId = relayPair.pairingId
+        out('    Or pair without Tailscale (E2EE Cloudflare relay, works once for 2 minutes):')
+        out(`      ${relayPair.url}`)
+        if (relayPair.qrTerminal !== null) out(relayPair.qrTerminal)
+        out(`    Relay comparison code: ${relayPair.comparisonCode} (confirm with \`xerxes hub pair confirm ${relayPair.pairingId} <code>\`)`)
+      } finally {
+        relayIdentity.close()
+      }
+    }
+
     let confirmed = false
     if (created.confirmRequired && deps.ask !== undefined) {
       for (let attempt = 0; attempt < 5 && !confirmed; attempt += 1) {
@@ -248,7 +348,15 @@ export async function runHubSetup(options: HubSetupOptions, deps: HubSetupDeps):
       }
     }
     if (created.confirmRequired && !confirmed) out(`    Confirm it later with: xerxes hub pair confirm ${created.pairingId} <code>`)
-    return { origin, port, ownerId, pairingId: created.pairingId, ...(servicePath === undefined ? {} : { servicePath }) }
+    return {
+      origin: primaryOrigin,
+      ...(relayCreds === undefined ? {} : { relayOrigin: relayCreds.relayOrigin }),
+      port,
+      ownerId,
+      pairingId: created.pairingId,
+      ...(relayPairingId === undefined ? {} : { relayPairingId }),
+      ...(servicePath === undefined ? {} : { servicePath }),
+    }
   } finally {
     identity.close()
   }

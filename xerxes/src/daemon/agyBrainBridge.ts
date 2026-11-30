@@ -189,11 +189,26 @@ interface TranscriptAnalysis {
   readonly lastCreatedAt?: string
   readonly lastError?: string
   readonly lastModel?: string
+  readonly lastStepError?: string
+  readonly lastStepStatus?: string
+  readonly lastStepToolCallCount: number
+  readonly lastStepType?: string
   readonly lastUserPrompt?: string
   readonly messages: readonly SwarmInspectMessage[]
   readonly outputTokens: number
   readonly toolCount: number
   readonly totalMessages: number
+}
+
+interface SubagentSystemErrorInfo {
+  readonly error: string
+  readonly timestampMs: number
+}
+
+interface CachedSubagentErrorsEntry {
+  readonly dirMtimeMs: number
+  readonly entryCount: number
+  readonly errorsByConvId: ReadonlyMap<string, SubagentSystemErrorInfo>
 }
 
 interface CachedTranscriptEntry {
@@ -968,8 +983,10 @@ function analyzeTranscriptSteps(
   let lastCreatedAt: string | undefined
   let firstCreatedAt: string | undefined
   let lastStep: ParsedTranscriptStep | undefined
+  let lastChronologicalStep: ParsedTranscriptStep | undefined
 
   for (const step of steps) {
+    lastChronologicalStep = step
     if (step.createdAt) {
       if (!firstCreatedAt) firstCreatedAt = step.createdAt
       lastCreatedAt = step.createdAt
@@ -1135,6 +1152,10 @@ function analyzeTranscriptSteps(
     ...(lastNonSystemError ? { lastError: lastNonSystemError } : {}),
     ...(firstCreatedAt ? { firstCreatedAt } : {}),
     ...(lastCreatedAt ? { lastCreatedAt } : {}),
+    ...(lastChronologicalStep?.type ? { lastStepType: lastChronologicalStep.type } : {}),
+    ...(lastChronologicalStep?.status ? { lastStepStatus: lastChronologicalStep.status } : {}),
+    lastStepToolCallCount: lastChronologicalStep?.toolCalls.length ?? 0,
+    ...(lastChronologicalStep?.error ? { lastStepError: clipText(lastChronologicalStep.error.replace(/\s+/g, ' ').trim(), 240) } : {}),
   }
 }
 
@@ -1248,6 +1269,95 @@ function mapSubagentState(rawState: string | undefined): 'running' | 'completed'
   return 'completed'
 }
 
+const SUBAGENT_SYSTEM_ERROR_RE =
+  /subagent\b[^"]*?\bwith id "([A-Za-z0-9._-]+)" encountered an error[^:]*:\s*([\s\S]+)/i
+const MAX_SYSTEM_ERROR_MESSAGE_BYTES = 16 * 1024
+
+function latestUndeliveredMessageMtimeMsSync(brainRoot: string, conversationId: string): number | undefined {
+  if (!EXTERNAL_SESSION_ID_PATTERN.test(conversationId)) return undefined
+  const undeliveredDir = join(brainRoot, conversationId, '.system_generated', 'messages', 'undelivered')
+  let entries: string[]
+  try {
+    entries = readdirSync(undeliveredDir)
+  } catch {
+    return undefined
+  }
+  let latestMs: number | undefined
+  for (const name of entries) {
+    if (!name || name.startsWith('.')) continue
+    try {
+      const stats = statSync(join(undeliveredDir, name))
+      if (!stats.isFile()) continue
+      if (latestMs === undefined || stats.mtimeMs > latestMs) {
+        latestMs = stats.mtimeMs
+      }
+    } catch {
+      continue
+    }
+  }
+  return latestMs
+}
+
+/**
+ * Antigravity records `SUBAGENT_STATE_ALIVE` in `.system_generated/subagents/*.json` for
+ * every unkilled subagent — even after its turn finished cleanly (idle) or failed to start.
+ * Cross-check the child transcript tail, undelivered wakeup queue, and parent `system`
+ * failure messages so completed and failed subagents do not appear stuck as running.
+ */
+function resolveAgySubagentStatus(input: {
+  readonly rawState: string | undefined
+  readonly analysis: TranscriptAnalysis | undefined
+  readonly undeliveredMtimeMs: number | undefined
+  readonly systemError: SubagentSystemErrorInfo | undefined
+}): { readonly status: 'running' | 'completed' | 'failed' | 'cancelled'; readonly error?: string } {
+  const base = mapSubagentState(input.rawState)
+  if (base !== 'running') {
+    return { status: base }
+  }
+
+  const lastTranscriptMs = parseIsoEpochMs(input.analysis?.lastCreatedAt)
+
+  if (input.systemError) {
+    const recoveredByTranscript =
+      lastTranscriptMs !== null && lastTranscriptMs > input.systemError.timestampMs + 1_000
+    const recoveredByNewMessage =
+      input.undeliveredMtimeMs !== undefined && input.undeliveredMtimeMs > input.systemError.timestampMs + 5_000
+    if (!recoveredByTranscript && !recoveredByNewMessage) {
+      return { status: 'failed', error: input.systemError.error }
+    }
+  }
+
+  if (
+    input.undeliveredMtimeMs !== undefined &&
+    (lastTranscriptMs === null || input.undeliveredMtimeMs >= lastTranscriptMs - 1_000)
+  ) {
+    return { status: 'running' }
+  }
+
+  const lastType = input.analysis?.lastStepType
+  if (!lastType) {
+    return { status: 'running' }
+  }
+
+  const lastStatus = (input.analysis?.lastStepStatus ?? 'DONE').toUpperCase()
+  if (lastStatus === 'RUNNING' || lastStatus === 'PENDING' || lastStatus === 'IN_PROGRESS') {
+    return { status: 'running' }
+  }
+
+  if (lastType === 'PLANNER_RESPONSE' && (input.analysis?.lastStepToolCallCount ?? 0) === 0) {
+    if (lastStatus === 'ERROR' || input.analysis?.lastStepError) {
+      const err = input.analysis?.lastStepError ?? input.analysis?.lastError
+      return err ? { status: 'failed', error: err } : { status: 'failed' }
+    }
+    if (lastStatus === 'CANCELLED' || lastStatus === 'CANCELED') {
+      return { status: 'cancelled' }
+    }
+    return { status: 'completed' }
+  }
+
+  return { status: 'running' }
+}
+
 function buildSubagentDaemonMessages(steps: readonly ParsedTranscriptStep[]): {
   readonly messages: DaemonSession['messages']
   readonly thinkingContent: string[]
@@ -1354,6 +1464,7 @@ export class AgyBrainBridge {
   private readonly options: AgyBrainBridgeOptions
   private readonly transcriptCache = new Map<string, CachedTranscriptEntry>()
   private readonly backgroundTasksCache = new Map<string, CachedBackgroundTasksEntry>()
+  private readonly subagentErrorsCache = new Map<string, CachedSubagentErrorsEntry>()
   private readonly stepsCache = new Map<string, { readonly mtimeMs: number; readonly size: number; readonly items: readonly AgyTranscriptStepItem[] }>()
   private readonly watches = new Map<string, WatchedSessionState>()
   private readonly pinnedArtifactsBySession = new Map<string, Set<string>>()
@@ -1661,6 +1772,7 @@ export class AgyBrainBridge {
     }
     this.transcriptCache.clear()
     this.backgroundTasksCache.clear()
+    this.subagentErrorsCache.clear()
   }
 
   // ── Artifacts ─────────────────────────────────────────────────────────────
@@ -1909,6 +2021,65 @@ export class AgyBrainBridge {
   // ── Non-Swarm Subagents ───────────────────────────────────────────────────
 
   /**
+   * Read-only scan of small `sender: "system"` error notices in `.system_generated/messages/`
+   * so subagents that failed to start or crashed (while still marked `SUBAGENT_STATE_ALIVE`)
+   * surface as `failed` with their real error message. Cached by directory mtime + entry count.
+   */
+  private readSubagentSystemErrorsSync(messagesDir: string): ReadonlyMap<string, SubagentSystemErrorInfo> {
+    let dirMtimeMs: number
+    let entries: string[]
+    try {
+      dirMtimeMs = statSync(messagesDir).mtimeMs
+      entries = readdirSync(messagesDir)
+    } catch {
+      return new Map()
+    }
+    const cached = this.subagentErrorsCache.get(messagesDir)
+    if (cached && cached.dirMtimeMs === dirMtimeMs && cached.entryCount === entries.length) {
+      return cached.errorsByConvId
+    }
+
+    const errorsByConvId = new Map<string, SubagentSystemErrorInfo>()
+    for (const name of entries) {
+      if (!name.endsWith('.json') || name === 'read.json') continue
+      const fullPath = join(messagesDir, name)
+      let fileStat: ReturnType<typeof statSync>
+      try {
+        fileStat = statSync(fullPath)
+      } catch {
+        continue
+      }
+      if (!fileStat.isFile() || fileStat.size === 0 || fileStat.size > MAX_SYSTEM_ERROR_MESSAGE_BYTES) {
+        continue
+      }
+      const record = readJsonFileSafeSync(fullPath)
+      if (!record || readString(record.sender)?.toLowerCase() !== 'system') continue
+      const content = typeof record.content === 'string' ? record.content : ''
+      if (!content) continue
+      const match = SUBAGENT_SYSTEM_ERROR_RE.exec(content)
+      if (!match) continue
+      const convId = match[1]?.trim()
+      const errDetail = match[2]?.replace(/\s+/g, ' ').trim()
+      if (!convId || !errDetail) continue
+      const timestampMs = parseIsoEpochMs(readString(record.timestamp)) ?? fileStat.mtimeMs
+      const prev = errorsByConvId.get(convId)
+      if (!prev || timestampMs >= prev.timestampMs) {
+        errorsByConvId.set(convId, {
+          error: clipText(errDetail, 240),
+          timestampMs,
+        })
+      }
+    }
+
+    if (this.subagentErrorsCache.size >= 64 && !this.subagentErrorsCache.has(messagesDir)) {
+      const oldest = this.subagentErrorsCache.keys().next().value
+      if (oldest !== undefined) this.subagentErrorsCache.delete(oldest)
+    }
+    this.subagentErrorsCache.set(messagesDir, { dirMtimeMs, entryCount: entries.length, errorsByConvId })
+    return errorsByConvId
+  }
+
+  /**
    * Synchronously project non-swarm Antigravity subagents from `.system_generated/subagents/*.json`
    * (excluding `Swarm Worker (...)` entries which belong in the Immortals Board).
    */
@@ -1922,6 +2093,7 @@ export class AgyBrainBridge {
     if (entries.length === 0) return []
 
     const swarmConvIds = this.readSwarmConversationIdsSync(location)
+    const systemErrors = this.readSubagentSystemErrorsSync(location.messagesDir)
     const rows: JsonRpcPayload[] = []
 
     for (const filename of entries.sort()) {
@@ -1940,13 +2112,21 @@ export class AgyBrainBridge {
         continue
       }
 
-      const status = mapSubagentState(readString(record.state))
+      const rawState = readString(record.state)
+      const rawStatus = mapSubagentState(rawState)
       const analysis = this.readTranscriptAnalysisSync(
         location.brainRoot,
         convId,
-        status === 'running' ? 'working' : 'waiting',
+        rawStatus === 'running' ? 'working' : 'waiting',
         MAX_ACTIVITY_TRANSCRIPT_BYTES,
       )
+      const resolved = resolveAgySubagentStatus({
+        rawState,
+        analysis,
+        undeliveredMtimeMs: rawStatus === 'running' ? latestUndeliveredMessageMtimeMsSync(location.brainRoot, convId) : undefined,
+        systemError: systemErrors.get(convId),
+      })
+      const status = resolved.status
       let fileMtimeIso: string | undefined
       try {
         fileMtimeIso = statSync(fullPath).mtime.toISOString()
@@ -1955,8 +2135,9 @@ export class AgyBrainBridge {
       }
 
       const title = role || typeName || convId.slice(0, 8)
-      const summary = analysis?.currentActivity
+      const summary = (status === 'running' ? analysis?.currentActivity : undefined)
         ?? (analysis?.lastAssistantText ? clipText(analysis.lastAssistantText.replace(/\s+/g, ' '), 180) : undefined)
+      const errorText = resolved.error ?? analysis?.lastError
       const row: JsonRpcPayload = {
         id: convId,
         status,
@@ -1966,7 +2147,7 @@ export class AgyBrainBridge {
         history_session_id: convId,
         ...(analysis?.lastModel ? { model: analysis.lastModel } : {}),
         ...(summary ? { summary } : {}),
-        ...(analysis?.lastError ? { error: analysis.lastError } : {}),
+        ...(errorText ? { error: errorText } : {}),
         ...(analysis?.firstCreatedAt || fileMtimeIso
           ? { created_at: analysis?.firstCreatedAt ?? fileMtimeIso }
           : {}),
@@ -2001,17 +2182,27 @@ export class AgyBrainBridge {
     if (SWARM_WORKER_ROLE_PATTERN.test(role)) return undefined
 
     const typeName = readString(descriptor?.typeName) ?? 'subagent'
-    const status = mapSubagentState(readString(record.state))
+    const rawState = readString(record.state)
+    const rawStatus = mapSubagentState(rawState)
     const transcriptPath = join(location.brainRoot, convId, '.system_generated', 'logs', 'transcript.jsonl')
     const raw = await readTailBoundedUtf8(transcriptPath, MAX_INSPECT_TRANSCRIPT_BYTES)
     const steps = raw ? parseTranscriptSteps(raw) : []
-    const analysis = analyzeTranscriptSteps(steps, status === 'running' ? 'working' : 'waiting')
+    const analysis = analyzeTranscriptSteps(steps, rawStatus === 'running' ? 'working' : 'waiting')
+    const systemErrors = this.readSubagentSystemErrorsSync(location.messagesDir)
+    const resolved = resolveAgySubagentStatus({
+      rawState,
+      analysis: steps.length > 0 ? analysis : undefined,
+      undeliveredMtimeMs: rawStatus === 'running' ? latestUndeliveredMessageMtimeMsSync(location.brainRoot, convId) : undefined,
+      systemError: systemErrors.get(convId),
+    })
+    const status = resolved.status
 
     const title = role || typeName || convId.slice(0, 8)
     const prompt = (analysis.lastUserPrompt ?? '').slice(0, 16_000)
     const output = (analysis.lastAssistantText ?? '').slice(0, 16_000)
-    const summary = analysis.currentActivity
+    const summary = (status === 'running' ? analysis.currentActivity : undefined)
       ?? (output ? clipText(output.replace(/\s+/g, ' '), 180) : undefined)
+    const errorText = resolved.error ?? analysis.lastError
 
     const agent: JsonRpcPayload = {
       id: convId,
@@ -2022,7 +2213,7 @@ export class AgyBrainBridge {
       history_session_id: convId,
       ...(analysis.lastModel ? { model: analysis.lastModel } : {}),
       ...(summary ? { summary } : {}),
-      ...(analysis.lastError ? { error: analysis.lastError } : {}),
+      ...(errorText ? { error: errorText } : {}),
       ...(analysis.firstCreatedAt ? { created_at: analysis.firstCreatedAt } : {}),
       ...(analysis.lastCreatedAt ? { updated_at: analysis.lastCreatedAt } : {}),
       api_calls: analysis.apiCalls,

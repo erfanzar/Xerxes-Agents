@@ -7,7 +7,7 @@ import { newCommandId } from './bridge.js'
 import { HubRequestError, type HubConnection, type SubscriptionHandle, type Timers } from './hubConnection.js'
 import {
   parseAgentDetail, parseAgentList, parseAutopilotRow, parseAutopilotView, parseConfirmation, parseHistoryPage, parseMachines, parsePresence, parseSummaries, parseSupervisorConfig, parseSupervisorMessage, parseSupervisorStep,
-  parseSupervisorOptions, parseWatchRow, parseWatchView, parseWorkspaces, snapshotSessions, type SupervisorConfirmation,
+  parseSupervisorOptions, parseTaskOptions, parseWatchRow, parseWatchView, parseWorkspaceDiff, parseWorkspaces, snapshotSessions, type SupervisorConfirmation,
 } from './hubParsers.js'
 import { IDLE_AGENT_DETAIL, canMutate, isHubOwner, watchKey, type DecisionKind, type HubStore } from './hubStore.js'
 import { taskKey, type DeviceView, type WorkspaceView } from './hubTypes.js'
@@ -58,7 +58,15 @@ export interface HubController {
   decide(interactionId: string, decision: DecisionKind): Promise<void>
   answerQuestion(interactionId: string, answers: Readonly<Record<string, string>>): Promise<void>
   setModel(profile: string | undefined, model: string): Promise<void>
+  setEffort?(effort: string): Promise<void>
+  setMode?(mode: string): Promise<void>
   setGoal(objective: string): Promise<void>
+  loadTaskOptions?(): Promise<void>
+  loadWorkspaceDiff?(path?: string): Promise<void>
+  steerAgent?(agentId: string, message: string): Promise<{ readonly ok: boolean; readonly message?: string }>
+  interruptAgent?(agentId: string): Promise<{ readonly ok: boolean; readonly message?: string }>
+  renameTask?(title: string): Promise<{ readonly ok: boolean; readonly message?: string }>
+  deleteTask?(): Promise<{ readonly ok: boolean; readonly message?: string }>
   loadUsage(): Promise<void>
   setPresence(state: PresenceState): void
   supervisorOpen(): Promise<void>
@@ -87,6 +95,8 @@ export interface HubController {
   autopilotThreadRespond(confirmationId: string, decision: 'confirm' | 'cancel'): Promise<void>
   /** Opens a new task session on an online workspace and optionally submits the opening prompt. */
   createTask?(workspaceId: string, prompt?: string): Promise<{ readonly ok: true; readonly workspaceId: string; readonly sessionId: string } | { readonly ok: false; readonly message: string }>
+  /** Reconnects/resumes the open task's saved external ACP runtime (Antigravity, Claude Code, Codex, custom ACP). */
+  reconnectAcp?(): Promise<{ readonly ok: boolean; readonly message?: string }>
   /** Loads paired devices (`hub.devices.list`) into `state.devices`. */
   loadDevices?(includeRevoked?: boolean): Promise<void>
   /** Revokes one paired device (`hub.devices.revoke`). */
@@ -507,6 +517,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
       if (presenceState !== 'typing') presenceState = 'viewing'
       sendPresence(workspaceId, sessionId, presenceState)
       void loadAgents()
+      void loadTaskOptions()
     } catch (error) {
       if (currentToken(token)) store.dispatch({ type: 'sessionError', workspaceId, sessionId, message: failureMessage(error) })
     } finally {
@@ -719,7 +730,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
       store.dispatch({ type: 'send', state: { phase: 'failed', message: IMAGES_UNSUPPORTED } })
       return undefined
     }
-    return { text, images: imageArgs(images) }
+    return { ...(text.trim() === '' ? {} : { text }), images: imageArgs(images) }
   }
 
   async function submit(text: string, images: readonly PreparedImage[]): Promise<boolean> {
@@ -746,6 +757,191 @@ export function createHubController(options: HubControllerOptions): HubControlle
     return (await run('turn.cancel', {}))?.state === 'accepted'
   }
 
+  async function reconnectAcp(): Promise<{ readonly ok: boolean; readonly message?: string }> {
+    const current = selected()
+    if (!current) return { ok: false, message: 'No task is open.' }
+    if (!canMutate(store.getSnapshot(), current.workspaceId)) {
+      return { ok: false, message: 'This workspace is offline or view-only.' }
+    }
+    const result = await connection.command({
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      action: 'acp.reconnect',
+      args: {},
+    })
+    if (result.state === 'accepted') {
+      void refreshLatest()
+      void loadTaskOptions()
+      return { ok: true }
+    }
+    return { ok: false, message: result.error?.message ?? 'Could not reconnect runtime.' }
+  }
+
+  async function loadTaskOptions(): Promise<void> {
+    const current = selected()
+    if (!current || !live()) return
+    const { workspaceId, sessionId } = current
+    const token = openToken
+    const previous = current.options.options
+    store.dispatch({
+      type: 'taskOptions',
+      workspaceId,
+      sessionId,
+      state: { phase: 'loading', ...(previous ? { options: previous } : {}) },
+    })
+    try {
+      const raw = await call('hub.task.options', { workspace_id: workspaceId, session_id: sessionId })
+      if (token !== openToken) return
+      const parsed = parseTaskOptions(raw)
+      store.dispatch({ type: 'taskOptions', workspaceId, sessionId, state: { phase: 'ready', options: parsed } })
+    } catch (error) {
+      if (token !== openToken) return
+      if (error instanceof HubRequestError && (error.code === 'unsupported' || error.code === 'unknown_method' || (error.code === 'invalid_request' && /unknown hub method/.test(error.message)))) {
+        store.dispatch({
+          type: 'taskOptions',
+          workspaceId,
+          sessionId,
+          state: { phase: 'ready', unsupported: true, ...(previous ? { options: previous } : {}) },
+        })
+        return
+      }
+      store.dispatch({
+        type: 'taskOptions',
+        workspaceId,
+        sessionId,
+        state: { phase: 'error', error: failureMessage(error), ...(previous ? { options: previous } : {}) },
+      })
+    }
+  }
+
+  async function loadWorkspaceDiff(path?: string): Promise<void> {
+    const current = selected()
+    if (!current || !live()) return
+    const { workspaceId, sessionId } = current
+    const token = openToken
+    const previous = current.diff.result
+    store.dispatch({
+      type: 'workspaceDiff',
+      workspaceId,
+      sessionId,
+      state: { phase: 'loading', ...(previous ? { result: previous } : {}) },
+    })
+    try {
+      const raw = await call('hub.workspace.diff', {
+        workspace_id: workspaceId,
+        session_id: sessionId,
+        ...(path === undefined ? {} : { path }),
+      })
+      if (token !== openToken) return
+      store.dispatch({
+        type: 'workspaceDiff',
+        workspaceId,
+        sessionId,
+        state: { phase: 'ready', result: parseWorkspaceDiff(raw) },
+      })
+    } catch (error) {
+      if (token !== openToken) return
+      if (error instanceof HubRequestError && (error.code === 'unsupported' || error.code === 'unknown_method' || (error.code === 'invalid_request' && /unknown hub method/.test(error.message)))) {
+        store.dispatch({
+          type: 'workspaceDiff',
+          workspaceId,
+          sessionId,
+          state: { phase: 'ready', unsupported: true },
+        })
+        return
+      }
+      store.dispatch({
+        type: 'workspaceDiff',
+        workspaceId,
+        sessionId,
+        state: { phase: 'error', error: failureMessage(error), ...(previous ? { result: previous } : {}) },
+      })
+    }
+  }
+
+  async function steerAgent(agentId: string, message: string): Promise<{ readonly ok: boolean; readonly message?: string }> {
+    const current = selected()
+    if (!current) return { ok: false, message: 'No task is open.' }
+    if (!canMutate(store.getSnapshot(), current.workspaceId)) {
+      return { ok: false, message: 'This workspace is offline or view-only.' }
+    }
+    const trimmed = message.trim()
+    if (!trimmed) return { ok: false, message: 'Enter a message for this agent.' }
+    const result = await connection.command({
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      action: 'subagent.message',
+      args: { task: agentId, message: trimmed },
+    })
+    if (result.state === 'accepted') {
+      void inspectAgent(agentId)
+      return { ok: true }
+    }
+    return { ok: false, message: result.error?.message ?? 'Could not message this agent.' }
+  }
+
+  async function interruptAgent(agentId: string): Promise<{ readonly ok: boolean; readonly message?: string }> {
+    const current = selected()
+    if (!current) return { ok: false, message: 'No task is open.' }
+    if (!canMutate(store.getSnapshot(), current.workspaceId)) {
+      return { ok: false, message: 'This workspace is offline or view-only.' }
+    }
+    const result = await connection.command({
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      action: 'subagent.interrupt',
+      args: { task: agentId },
+    })
+    if (result.state === 'accepted') {
+      void loadAgents()
+      void inspectAgent(agentId)
+      return { ok: true }
+    }
+    return { ok: false, message: result.error?.message ?? 'Could not stop this agent.' }
+  }
+
+  async function renameTask(title: string): Promise<{ readonly ok: boolean; readonly message?: string }> {
+    const current = selected()
+    if (!current) return { ok: false, message: 'No task is open.' }
+    if (!canMutate(store.getSnapshot(), current.workspaceId)) {
+      return { ok: false, message: 'This workspace is offline or view-only.' }
+    }
+    const trimmed = title.trim()
+    if (!trimmed) return { ok: false, message: 'Enter a task title.' }
+    const result = await connection.command({
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      action: 'session.title',
+      args: { title: trimmed },
+    })
+    if (result.state === 'accepted') {
+      void loadTaskOptions()
+      void refreshInbox()
+      return { ok: true }
+    }
+    return { ok: false, message: result.error?.message ?? 'Could not rename this task.' }
+  }
+
+  async function deleteTask(): Promise<{ readonly ok: boolean; readonly message?: string }> {
+    const current = selected()
+    if (!current) return { ok: false, message: 'No task is open.' }
+    if (!canMutate(store.getSnapshot(), current.workspaceId)) {
+      return { ok: false, message: 'This workspace is offline or view-only.' }
+    }
+    const result = await connection.command({
+      workspaceId: current.workspaceId,
+      sessionId: current.sessionId,
+      action: 'session.delete',
+      args: {},
+    })
+    if (result.state === 'accepted') {
+      closeSession()
+      void refreshInbox()
+      return { ok: true }
+    }
+    return { ok: false, message: result.error?.message ?? 'Could not delete this task.' }
+  }
+
   async function respond(interactionId: string, decision: DecisionKind, action: 'permission.respond' | 'question.respond', args: Record<string, unknown>): Promise<void> {
     const current = selected()
     if (!current) return
@@ -770,7 +966,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
   const answerQuestion = (interactionId: string, answers: Readonly<Record<string, string>>): Promise<void> =>
     respond(interactionId, 'once', 'question.respond', { request_id: interactionId, answers })
 
-  async function configure(field: 'model' | 'goal', requested: string, action: 'model.set' | 'goal.set', args: Record<string, unknown>, expectedRevision?: number): Promise<void> {
+  async function configure(field: 'model' | 'effort' | 'mode' | 'goal', requested: string, action: 'model.set' | 'effort.set' | 'mode.set' | 'goal.set', args: Record<string, unknown>, expectedRevision?: number): Promise<void> {
     const current = selected()
     if (!current) return
     const scope = { workspaceId: current.workspaceId, sessionId: current.sessionId }
@@ -781,13 +977,20 @@ export function createHubController(options: HubControllerOptions): HubControlle
       args,
       ...(expectedRevision === undefined ? {} : { expectedRevision }),
     })
-    if (result.state === 'accepted') store.dispatch({ type: 'config', field, value: { phase: 'accepted' }, ...scope })
+    if (result.state === 'accepted') {
+      store.dispatch({ type: 'config', field, value: { phase: 'accepted' }, ...scope })
+      void loadTaskOptions()
+    }
     else if (result.state === 'unknown') store.dispatch({ type: 'config', field, value: { phase: 'unknown', message: UNKNOWN_OUTCOME }, ...scope })
     else store.dispatch({ type: 'config', field, value: { phase: 'rejected', message: result.error?.message ?? 'The change was not accepted.' }, ...scope })
   }
 
   const setModel = (profile: string | undefined, model: string): Promise<void> =>
     configure('model', model, 'model.set', { model, ...(profile === undefined ? {} : { provider_profile: profile }) })
+  const setEffort = (effort: string): Promise<void> =>
+    configure('effort', effort, 'effort.set', { effort })
+  const setMode = (mode: string): Promise<void> =>
+    configure('mode', mode, 'mode.set', { mode })
   const setGoal = (objective: string): Promise<void> => configure('goal', objective, 'goal.set', { input: objective }, selected()?.goal.revision)
 
   // ── usage, presence ────────────────────────────────────────────────
@@ -1385,6 +1588,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
     else if (current && sessionSub) {
       void refreshLatest()
       void loadAgents()
+      void loadTaskOptions()
       // The Hub forgot this device's presence with the old socket: say again where it is.
       if (presenceState !== 'idle') sendPresence(current.workspaceId, current.sessionId, presenceState)
     }
@@ -1506,8 +1710,10 @@ export function createHubController(options: HubControllerOptions): HubControlle
     imagesSupported, superagentControl,
     start, dispose, refreshInbox, openSession, closeSession, loadOlder, loadAgents, inspectAgent, closeAgent, resync,
     reconnectNow: () => { connection.reconnectNow() },
-    submit, steer, stopTurn, decide, answerQuestion,
-    setModel, setGoal, createTask, loadDevices, revokeDevice, loadUsage, setPresence, supervisorOpen, supervisorSend, supervisorRespond, supervisorCancel,
+    submit, steer, stopTurn, reconnectAcp, decide, answerQuestion,
+    setModel, setEffort, setMode, setGoal, loadTaskOptions, loadWorkspaceDiff,
+    steerAgent, interruptAgent, renameTask, deleteTask,
+    createTask, loadDevices, revokeDevice, loadUsage, setPresence, supervisorOpen, supervisorSend, supervisorRespond, supervisorCancel,
     machinesList, supervisorConfigGet, supervisorConfigOptions, supervisorConfigSet, loadAutopilot, setAutopilot,
     autopilotThreadOpen, autopilotThreadRespond, loadWatches, setWatch,
   }

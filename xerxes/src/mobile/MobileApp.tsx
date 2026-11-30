@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { connectionBanner, inboxCounts, workspaceAvailable } from '../client/hubStore.js'
 import { AppLink } from './components/AppLink.js'
 import { AppCallHost } from './components/CallControls.js'
+import { DesktopRail } from './components/DesktopRail.js'
 import { HubStatusSheet } from './components/HubStatusSheet.js'
 import { browserVoiceCallService } from './voice/call/browser.js'
 import { InboxTab } from './components/Inbox.js'
@@ -130,10 +131,10 @@ function Shell(): ReactElement {
     <div className="app">
       <a className="skip-link" href="#main">Skip to main content</a>
       <header className="app-head" role="banner">
-        <span className="app-brand">
+        <AppLink route={{ name: 'inbox' }} className="app-brand">
           <span className="app-logo" aria-hidden="true" />
           <span className="app-name">Xerxes</span>
-        </span>
+        </AppLink>
         {/* Status changes are announced here; streamed content never is. */}
         <div role="status" aria-live="polite" className={banner === undefined ? 'banner is-empty' : `banner banner-${banner.tone}`}>
           {banner?.text ?? ''}
@@ -150,7 +151,7 @@ function Shell(): ReactElement {
             onClick={() => setHubSheet(true)}
           >
             <span className={live ? 'head-dot is-active' : 'head-dot'} aria-hidden="true" />
-            <span>{totalWorkspaces > 0 ? `${onlineWorkspaces}/${totalWorkspaces} online` : 'Hub'}</span>
+            <span>{totalWorkspaces > 0 ? `${onlineWorkspaces}/${totalWorkspaces}` : 'Hub'}</span>
           </button>
         ) : null}
       </header>
@@ -159,25 +160,28 @@ function Shell(): ReactElement {
         {revoked ? (
           <SignedOut reason={state.connection.state === 'revoked' ? state.connection.reason : ''} />
         ) : route.name === 'inbox' ? <InboxTab />
-          : route.name === 'task' ? <TaskTab workspaceId={route.workspaceId} sessionId={route.sessionId} />
+          : route.name === 'task' ? <TaskTab workspaceId={route.workspaceId} sessionId={route.sessionId} onOpenHub={() => setHubSheet(true)} />
             : route.name === 'xerxes' ? <XerxesTab />
               : <UsageTab />}
       </main>
       {hubSheet && !revoked ? <HubStatusSheet onClose={() => setHubSheet(false)} /> : null}
-      <nav aria-label="Main" className="tabs">
-        <ul>
-          {tabs.map(tab => (
-            <li key={tab.name}>
-              <AppLink route={tab.route} className="tab" current={route.name === tab.name}>
-                <TabIcon name={tab.name} />
-                <span className="tab-label">{tab.label}</span>
-                {tab.name === 'inbox' && counts.needsYou > 0 ? <span className="badge badge-attention">{counts.needsYou}<span className="visually-hidden"> need you</span></span> : null}
-                {tab.name === 'xerxes' && state.supervisor.working === true ? <span className="tab-dot" aria-hidden="true" /> : null}
-              </AppLink>
-            </li>
-          ))}
-        </ul>
-      </nav>
+      <div className="app-sidebar">
+        <nav aria-label="Main" className="tabs">
+          <ul>
+            {tabs.map(tab => (
+              <li key={tab.name}>
+                <AppLink route={tab.route} className="tab" current={route.name === tab.name}>
+                  <TabIcon name={tab.name} />
+                  <span className="tab-label">{tab.label}</span>
+                  {tab.name === 'inbox' && counts.needsYou > 0 ? <span className="badge badge-attention">{counts.needsYou}<span className="visually-hidden"> need you</span></span> : null}
+                  {tab.name === 'xerxes' && state.supervisor.working === true ? <span className="tab-dot" aria-hidden="true" /> : null}
+                </AppLink>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        {!revoked ? <DesktopRail /> : null}
+      </div>
     </div>
   )
 }

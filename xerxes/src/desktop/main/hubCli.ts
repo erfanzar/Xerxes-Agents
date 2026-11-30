@@ -14,8 +14,8 @@ import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 
 import {
-  checkComparisonCode, checkDeviceId, checkPairingId, qrDataUrl,
-  type CockpitDevice, type CockpitFailure, type CockpitFailureCode, type CockpitLink, type CockpitMachine, type CockpitPairing, type CockpitProject,
+  checkComparisonCode, checkDeviceId, checkPairingId, checkRelayOrigin, parseHubOrigin, qrDataUrl,
+  type CockpitDevice, type CockpitFailure, type CockpitFailureCode, type CockpitLink, type CockpitLocalStatus, type CockpitMachine, type CockpitPairing, type CockpitProject, type CockpitRelayStatus, type CockpitTailscaleResult,
 } from '../hubShared.js'
 import { bunBinaryOf, daemonEntryOf, type Env } from './spawn.js'
 
@@ -182,6 +182,7 @@ export interface HubInfo {
   readonly fingerprint: string | null
   readonly publicOrigin: string | null
   readonly version: string | null
+  readonly relayOrigin?: string | null
 }
 
 export function parseHubInfo(json: JsonObject): HubInfo | CockpitFailure {
@@ -190,12 +191,133 @@ export function parseHubInfo(json: JsonObject): HubInfo | CockpitFailure {
   const fingerprint = text(json.fingerprint, 200)
   const hubId = text(json.hub_id, 200)
   if (fingerprint === undefined && hubId === undefined) return failure('bad_output', 'That did not look like a Xerxes Hub answer. Check the address.')
+  let relayOrigin: string | undefined
+  if (typeof json.relay_origin === 'string' && json.relay_origin.trim() !== '') {
+    const checked = checkRelayOrigin(json.relay_origin)
+    if (checked.ok) relayOrigin = checked.value
+  }
   return {
     hubId: hubId ?? null,
     fingerprint: fingerprint ?? null,
     publicOrigin: typeof origin === 'string' && origin.trim() !== '' ? origin.trim() : null,
     version: text(json.version, 64) ?? null,
+    ...(relayOrigin === undefined ? {} : { relayOrigin }),
   }
+}
+
+function tailscaleApprovalUrl(value: unknown): string | null {
+  const raw = text(value, 512)
+  if (raw === undefined) return null
+  try {
+    const url = new URL(raw)
+    if (url.protocol === 'https:' && url.hostname === 'login.tailscale.com') return url.toString()
+  } catch { /* ignore */ }
+  return null
+}
+
+export interface LocalInitInfo {
+  readonly hubId: string | null
+  readonly fingerprint: string | null
+  readonly version: string | null
+  readonly localOrigin: string
+  readonly publicOrigin: string | null
+  readonly relayOrigin: string | null
+  readonly roomId: string | null
+  readonly dualMode: boolean
+  readonly machineId: string | null
+  readonly enrolled: boolean
+  readonly running: boolean
+  readonly tailscaleApprovalUrl?: string | null
+  readonly tailscaleServeError?: string | null
+}
+
+export function parseLocalInit(json: JsonObject): LocalInitInfo | CockpitFailure {
+  const localRaw = text(json.local_origin, 320)
+  if (localRaw === undefined) return failure('bad_output', 'The local Hub did not report its loopback address.')
+  let localOrigin: string
+  try {
+    localOrigin = parseHubOrigin(localRaw)
+  } catch (error) {
+    return failure('bad_output', error instanceof Error ? error.message : 'The local Hub address is not valid.')
+  }
+  let publicOrigin: string | null = null
+  if (typeof json.public_origin === 'string' && json.public_origin.trim() !== '') {
+    try { publicOrigin = parseHubOrigin(json.public_origin) } catch { publicOrigin = null }
+  }
+  let relayOrigin: string | null = null
+  if (typeof json.relay_origin === 'string' && json.relay_origin.trim() !== '') {
+    const checked = checkRelayOrigin(json.relay_origin)
+    if (checked.ok) relayOrigin = checked.value
+  }
+  const roomId = text(json.room_id, 128) ?? null
+  const approval = tailscaleApprovalUrl(json.tailscale_approval_url)
+  const serveError = text(json.tailscale_serve_error, 300)
+  return {
+    hubId: text(json.hub_id, 200) ?? null,
+    fingerprint: text(json.fingerprint, 200) ?? null,
+    version: text(json.version, 64) ?? null,
+    localOrigin,
+    publicOrigin,
+    relayOrigin,
+    roomId,
+    dualMode: typeof json.dual_mode === 'boolean' ? json.dual_mode : (relayOrigin !== null && publicOrigin !== null),
+    machineId: text(json.machine_id, 200) ?? null,
+    enrolled: json.enrolled === true,
+    running: json.running === true,
+    ...(approval === null ? {} : { tailscaleApprovalUrl: approval }),
+    ...(serveError === undefined ? {} : { tailscaleServeError: oneLine(serveError) }),
+  }
+}
+
+export function parseTailscaleToggle(json: JsonObject): CockpitTailscaleResult | CockpitFailure {
+  if (typeof json.enabled !== 'boolean') {
+    return failure('bad_output', 'The Hub answered the Tailscale request with something this app cannot read.')
+  }
+  let tailscaleOrigin: string | null = null
+  if (typeof json.tailscale_origin === 'string' && json.tailscale_origin.trim() !== '') {
+    try { tailscaleOrigin = parseHubOrigin(json.tailscale_origin) } catch { tailscaleOrigin = null }
+  }
+  return {
+    enabled: json.enabled,
+    tailscaleOrigin,
+    active: json.active === true,
+    approvalUrl: tailscaleApprovalUrl(json.approval_url),
+    note: typeof json.error === 'string' && oneLine(json.error) !== '' ? oneLine(json.error) : null,
+  }
+}
+
+export function parseRelayStatus(json: JsonObject, fallbackTailscaleOrigin: string | null = null): CockpitRelayStatus | CockpitFailure {
+  const rotated = json.rotated === true
+  if (typeof json.enabled !== 'boolean' && !rotated) {
+    return failure('bad_output', 'The Hub answered the relay request with something this app cannot read.')
+  }
+  const enabled = rotated ? true : json.enabled === true
+  let relayOrigin: string | null = null
+  if (typeof json.relay_origin === 'string' && json.relay_origin.trim() !== '') {
+    const checked = checkRelayOrigin(json.relay_origin)
+    if (checked.ok) relayOrigin = checked.value
+  }
+  let tailscaleOrigin: string | null = fallbackTailscaleOrigin
+  if (json.tailscale_origin === null) {
+    tailscaleOrigin = null
+  } else if (typeof json.tailscale_origin === 'string' && json.tailscale_origin.trim() !== '') {
+    try { tailscaleOrigin = parseHubOrigin(json.tailscale_origin) } catch { tailscaleOrigin = null }
+  }
+  const roomId = text(json.room_id, 128) ?? null
+  const dualMode = typeof json.dual_mode === 'boolean'
+    ? json.dual_mode
+    : (enabled && relayOrigin !== null && tailscaleOrigin !== null)
+  return { enabled, relayOrigin, roomId, tailscaleOrigin, dualMode }
+}
+
+export function parseLocalStatus(json: JsonObject): CockpitLocalStatus | CockpitFailure {
+  if (typeof json.running !== 'boolean') {
+    return failure('bad_output', 'The local Hub answered its status check with something this app cannot read.')
+  }
+  const pid = typeof json.pid === 'number' && Number.isInteger(json.pid) && json.pid > 0 ? json.pid : null
+  const httpReady = isObject(json.listeners) && json.listeners.http === true
+  const workspaceCount = Array.isArray(json.workspaces) ? json.workspaces.length : 0
+  return { running: json.running, pid, httpReady, workspaceCount }
 }
 
 export function parsePairing(json: JsonObject): CockpitPairing | CockpitFailure {
@@ -273,6 +395,26 @@ export function parseDevices(json: JsonObject): readonly CockpitDevice[] | Cockp
     })
   }
   return devices
+}
+
+export interface SyncSshInfo {
+  readonly syncedCount: number
+  readonly totalSaved: number
+  readonly skippedCount: number
+}
+
+export function parseSyncSsh(json: JsonObject): SyncSshInfo | CockpitFailure {
+  const syncedCount = typeof json.synced_count === 'number' && Number.isInteger(json.synced_count) && json.synced_count >= 0
+    ? json.synced_count
+    : Array.isArray(json.synced) ? json.synced.length : undefined
+  const totalSaved = typeof json.total_saved === 'number' && Number.isInteger(json.total_saved) && json.total_saved >= 0
+    ? json.total_saved
+    : undefined
+  if (syncedCount === undefined || totalSaved === undefined) {
+    return failure('bad_output', 'The Hub answered the SSH sync request with something this app cannot read.')
+  }
+  const skippedCount = Array.isArray(json.skipped) ? json.skipped.length : Math.max(0, totalSaved - syncedCount)
+  return { syncedCount, totalSaved, skippedCount }
 }
 
 export function parseRevokeDevice(json: JsonObject): { readonly deviceId: string } | CockpitFailure {

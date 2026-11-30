@@ -735,6 +735,8 @@ export class HubServer {
       case 'hub.presence.update': return this.updatePresence(conn, params)
       case 'agents.list': return this.agentsList(conn, params).then(result => ({ result }))
       case 'agents.inspect': return this.agentsInspect(conn, params).then(result => ({ result }))
+      case 'hub.task.options': return this.taskOptions(conn, params).then(result => ({ result }))
+      case 'hub.workspace.diff': return this.workspaceDiff(conn, params).then(result => ({ result }))
       default:
         throw new HubProtocolError('unsupported', `${frame.method} is not available on this endpoint`)
     }
@@ -1088,18 +1090,241 @@ export class HubServer {
         this.options.onError?.(error, 'pending interactions')
       }
     }
-    // Shrink the page rather than ever sending an oversized frame.
+    // Shrink the page rather than ever sending an oversized frame. When the
+    // page carries inline image data URLs, allow up to the image history frame
+    // budget (comfortably below maxFrameBytes) so screenshots remain visible on
+    // mobile, and compact only oldest/largest inline images if a single action
+    // still exceeds the ceiling.
+    const IMAGE_HISTORY_FRAME_BYTES = HUB_LIMITS.maxFrameBytes - 256 * 1024
     for (;;) {
       const outcome = await this.options.backend.call(workspaceId, 'session.history', { session_key: key, history_limit: limit, ...(before === undefined ? {} : { before }) })
       if (outcome.state !== 'accepted') throw new HubProtocolError('unavailable', outcome.error.message)
+      const acp = isRecord(outcome.result.acp) ? outcome.result.acp : undefined
       const result = {
         history: outcome.result.history ?? null, session_id: sessionId,
+        ...(acp === undefined ? {} : { acp }),
         ...(pending === undefined ? {} : { pending_interactions: pending.frames, pending_complete: pending.complete }),
       }
-      if (utf8ByteLength(JSON.stringify(result)) <= HUB_LIMITS.normalFrameBytes) return result
-      if (limit === 1) throw new HubProtocolError('frame_too_large', 'a single history page exceeds the Hub frame budget')
+      const bytes = utf8ByteLength(JSON.stringify(result))
+      if (bytes <= HUB_LIMITS.normalFrameBytes) return result
+      const hasInlineImages = historyHasInlineImages(result.history)
+      if (hasInlineImages && bytes <= IMAGE_HISTORY_FRAME_BYTES) return result
+      if (hasInlineImages) {
+        // Prefer compacting oldest inline image data URLs first so recent text/tool
+        // history stays intact instead of shrinking the page down to 1 action.
+        const compacted = { ...result, history: compactHistoryImagesForBudget(result.history, IMAGE_HISTORY_FRAME_BYTES) }
+        if (utf8ByteLength(JSON.stringify(compacted)) <= IMAGE_HISTORY_FRAME_BYTES) return compacted
+      }
+      if (limit === 1) {
+        throw new HubProtocolError('frame_too_large', 'a single history page exceeds the Hub frame budget')
+      }
       limit = Math.max(1, Math.floor(limit / 2))
     }
+  }
+
+  private async taskOptions(conn: Conn, params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    this.exactKeys(params, ['workspace_id', 'session_id'])
+    const workspaceId = readId(params.workspace_id, 'workspace_id')
+    const sessionId = readId(params.session_id, 'session_id')
+    this.require(conn, { workspaceId, sessionId }, 'session.read')
+    if (!this.options.workspaces.list().some(row => row.id === workspaceId)) throw new HubProtocolError('not_found', 'unknown workspace')
+    const key = await resolveSessionKey(this.options.backend, workspaceId, sessionId)
+    if (key === undefined) throw new HubProtocolError('not_found', 'the session is not active in this workspace')
+    const statusRes = await this.options.backend.call(workspaceId, 'session.status', { session_key: key, history_limit: 0 })
+    if (statusRes.state !== 'accepted') throw new HubProtocolError('unavailable', statusRes.error.message)
+    const session = isRecord(statusRes.result.session) ? statusRes.result.session : {}
+    const liveAcp = isRecord(session.acp_binding) ? session.acp_binding : undefined
+    const savedAcp = !liveAcp && isRecord(session.saved_acp_binding) ? session.saved_acp_binding : undefined
+    const acpBinding = liveAcp ?? savedAcp
+    const isExternalAcp = acpBinding !== undefined
+      && typeof acpBinding.agent_id === 'string'
+      && acpBinding.agent_id !== ''
+      && acpBinding.agent_id !== 'xerxes'
+      && acpBinding.transport !== 'native'
+    const goalText = typeof session.goal === 'string'
+      ? session.goal
+      : isRecord(session.goal) && typeof session.goal.objective === 'string'
+        ? session.goal.objective
+        : undefined
+    const titleText = typeof session.title === 'string' && session.title ? session.title : undefined
+
+    if (isExternalAcp && acpBinding) {
+      const agentId = String(acpBinding.agent_id)
+      const name = typeof acpBinding.name === 'string' && acpBinding.name ? acpBinding.name : agentId
+      const connected = acpBinding.connected === true
+      const rawModels = Array.isArray(acpBinding.models) ? acpBinding.models : []
+      const models = rawModels.flatMap(entry => {
+        if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) return []
+        const label = typeof entry.name === 'string' && entry.name ? entry.name : entry.id
+        return [{ profile: agentId, model: entry.id, label }]
+      }).slice(0, 200)
+      const rawEfforts = Array.isArray(acpBinding.thought_levels) ? acpBinding.thought_levels : []
+      const efforts = rawEfforts.flatMap(entry => {
+        if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) return []
+        const label = typeof entry.name === 'string' && entry.name ? entry.name : entry.id
+        const desc = typeof entry.description === 'string' && entry.description ? entry.description : undefined
+        return [{ effort: entry.id, label, ...(desc === undefined ? {} : { description: desc }) }]
+      }).slice(0, 40)
+      const rawModes = Array.isArray(acpBinding.modes) ? acpBinding.modes : []
+      const modes = rawModes.flatMap(entry => {
+        if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id) return []
+        const label = typeof entry.name === 'string' && entry.name ? entry.name : entry.id
+        const desc = typeof entry.description === 'string' && entry.description ? entry.description : undefined
+        return [{ id: entry.id, label, ...(desc === undefined ? {} : { description: desc }) }]
+      }).slice(0, 40)
+      const currentModel = typeof acpBinding.current_model === 'string' && acpBinding.current_model
+        ? acpBinding.current_model
+        : typeof session.model === 'string' && session.model
+          ? session.model
+          : undefined
+      const currentEffort = typeof acpBinding.thought_level === 'string' && acpBinding.thought_level ? acpBinding.thought_level : undefined
+      const currentMode = typeof acpBinding.current_mode === 'string' && acpBinding.current_mode ? acpBinding.current_mode : undefined
+      return {
+        models,
+        efforts,
+        modes,
+        ...(efforts.length === 0 ? { effort_note: `${name} does not expose selectable reasoning levels for this model.` } : {}),
+        effective: {
+          ...(currentModel === undefined ? {} : { model: currentModel }),
+          ...(currentEffort === undefined ? {} : { effort: currentEffort }),
+          ...(currentMode === undefined ? {} : { mode: currentMode, plan_mode: currentMode.toLowerCase() === 'plan' }),
+          ...(goalText === undefined ? {} : { goal: goalText }),
+          ...(titleText === undefined ? {} : { title: titleText }),
+        },
+        acp: {
+          agent_id: agentId,
+          name,
+          connected,
+          ...(currentModel === undefined ? {} : { current_model: currentModel }),
+          ...(currentMode === undefined ? {} : { current_mode: currentMode }),
+          ...(currentEffort === undefined ? {} : { thought_level: currentEffort }),
+        },
+      }
+    }
+
+    const profileName = typeof session.profile_name === 'string' && session.profile_name ? session.profile_name : undefined
+    const [reasoningRes, modelsRes] = await Promise.all([
+      this.options.backend.call(workspaceId, 'reasoning_levels', { session_key: key }).catch(() => ({ state: 'rejected' as const, error: { code: 'unavailable', message: 'unavailable' } })),
+      this.options.backend.call(workspaceId, 'fetch_models', { session_key: key, ...(profileName ? { profile_name: profileName } : {}) }).catch(() => ({ state: 'rejected' as const, error: { code: 'unavailable', message: 'unavailable' } })),
+    ])
+
+    const resolvedProfile = (modelsRes.state === 'accepted' && typeof modelsRes.result.profile === 'string' && modelsRes.result.profile)
+      ? modelsRes.result.profile
+      : (profileName ?? 'default')
+    const catalogLabels = new Map<string, string>()
+    if (modelsRes.state === 'accepted' && Array.isArray(modelsRes.result.catalog)) {
+      for (const item of modelsRes.result.catalog) {
+        if (!isRecord(item)) continue
+        const id = typeof item.id === 'string' ? item.id : typeof item.model === 'string' ? item.model : undefined
+        const label = typeof item.display_name === 'string' ? item.display_name : typeof item.label === 'string' ? item.label : undefined
+        if (id && label) catalogLabels.set(id, label)
+      }
+    }
+    const seenModels = new Set<string>()
+    const models: Array<{ readonly profile: string; readonly model: string; readonly label: string }> = []
+    const pushModel = (id: string): void => {
+      if (!id || seenModels.has(id) || models.length >= 200) return
+      seenModels.add(id)
+      models.push({ profile: resolvedProfile, model: id, label: catalogLabels.get(id) ?? id })
+    }
+    if (modelsRes.state === 'accepted' && Array.isArray(modelsRes.result.models)) {
+      for (const entry of modelsRes.result.models) {
+        if (typeof entry === 'string') pushModel(entry)
+        else if (isRecord(entry) && typeof entry.id === 'string') pushModel(entry.id)
+      }
+    }
+    const currentModel = typeof session.model === 'string' && session.model ? session.model : undefined
+    if (currentModel) pushModel(currentModel)
+
+    const efforts: Array<{ readonly effort: string; readonly label: string; readonly description?: string }> = []
+    let effortNote: string | undefined
+    let currentEffort = typeof session.reasoning_effort === 'string' && session.reasoning_effort ? session.reasoning_effort : undefined
+    if (reasoningRes.state === 'accepted') {
+      if (typeof reasoningRes.result.current === 'string' && reasoningRes.result.current) currentEffort = reasoningRes.result.current
+      if (typeof reasoningRes.result.note === 'string' && reasoningRes.result.note) effortNote = reasoningRes.result.note
+      if (Array.isArray(reasoningRes.result.levels)) {
+        for (const item of reasoningRes.result.levels) {
+          if (typeof item === 'string' && item) {
+            efforts.push({ effort: item, label: item })
+          } else if (isRecord(item) && typeof item.effort === 'string' && item.effort) {
+            const label = typeof item.label === 'string' && item.label ? item.label : item.effort
+            const desc = typeof item.description === 'string' && item.description ? item.description : undefined
+            efforts.push({ effort: item.effort, label, ...(desc === undefined ? {} : { description: desc }) })
+          }
+        }
+      }
+    }
+
+    const planMode = session.plan_mode === true
+    const currentMode = planMode ? 'plan' : (typeof session.mode === 'string' && session.mode ? session.mode : 'code')
+    const modes = [
+      { id: 'code', label: 'Code', description: 'Run tools and edit files' },
+      { id: 'plan', label: 'Plan', description: 'Inspect and plan before editing' },
+    ]
+    return {
+      models,
+      efforts,
+      modes,
+      ...(effortNote === undefined ? {} : { effort_note: effortNote }),
+      effective: {
+        ...(currentModel === undefined ? {} : { model: currentModel }),
+        ...(currentEffort === undefined ? {} : { effort: currentEffort }),
+        mode: currentMode,
+        plan_mode: planMode,
+        ...(goalText === undefined ? {} : { goal: goalText }),
+        ...(titleText === undefined ? {} : { title: titleText }),
+      },
+    }
+  }
+
+  private async workspaceDiff(conn: Conn, params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+    this.exactKeys(params, ['workspace_id', 'session_id', 'path'])
+    const workspaceId = readId(params.workspace_id, 'workspace_id')
+    const sessionId = readId(params.session_id, 'session_id')
+    let filePath: string | undefined
+    if (params.path !== undefined) {
+      if (typeof params.path !== 'string' || params.path.length === 0 || params.path.length > 512 || /[\0\r\n]/.test(params.path)) {
+        throw new HubProtocolError('invalid_request', 'path must be a short workspace-relative file path')
+      }
+      filePath = params.path
+    }
+    this.require(conn, { workspaceId, sessionId }, 'session.read')
+    if (!this.options.workspaces.list().some(row => row.id === workspaceId)) throw new HubProtocolError('not_found', 'unknown workspace')
+    const key = await resolveSessionKey(this.options.backend, workspaceId, sessionId)
+    if (key === undefined) throw new HubProtocolError('not_found', 'the session is not active in this workspace')
+    const outcome = await this.options.backend.call(workspaceId, 'workspace.diff', {
+      session_key: key,
+      untracked_limit: 50,
+      ...(filePath === undefined ? {} : { path: filePath }),
+    })
+    if (outcome.state !== 'accepted') throw new HubProtocolError('unavailable', outcome.error.message)
+    const kind = outcome.result.kind
+    if (kind === 'clean') return { kind: 'clean' }
+    if (kind === 'error') {
+      return { kind: 'error', message: typeof outcome.result.message === 'string' ? outcome.result.message : 'Could not collect git diff.' }
+    }
+    const rawDiff = isRecord(outcome.result.diff) ? outcome.result.diff : {}
+    const allLines = Array.isArray(rawDiff.lines) ? rawDiff.lines : []
+    const untracked = Array.isArray(rawDiff.untracked)
+      ? rawDiff.untracked.filter((item): item is string => typeof item === 'string').slice(0, 50)
+      : []
+    const base = {
+      files: typeof rawDiff.files === 'number' ? rawDiff.files : 0,
+      insertions: typeof rawDiff.insertions === 'number' ? rawDiff.insertions : 0,
+      deletions: typeof rawDiff.deletions === 'number' ? rawDiff.deletions : 0,
+      untracked,
+      untracked_truncated: rawDiff.untrackedTruncated === true,
+    }
+    const budget = HUB_LIMITS.normalFrameBytes - 4096
+    let kept = allLines
+    let truncated = rawDiff.truncated === true
+    let payload: Record<string, unknown> = { kind: 'ok', diff: { ...base, lines: kept, truncated } }
+    while (kept.length > 0 && utf8ByteLength(JSON.stringify(payload)) > budget) {
+      kept = kept.slice(0, Math.floor(kept.length / 2))
+      truncated = true
+      payload = { kind: 'ok', diff: { ...base, lines: kept, truncated } }
+    }
+    return payload
   }
 
   private async usage(conn: Conn, params: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -1281,4 +1506,48 @@ export class HubServer {
 
 async function isDirectory(path: string): Promise<boolean> {
   try { return (await import('node:fs/promises').then(fs => fs.stat(path))).isDirectory() } catch { return false }
+}
+
+function historyHasInlineImages(history: unknown): boolean {
+  if (!isRecord(history) || !Array.isArray(history.actions)) return false
+  for (const action of history.actions) {
+    if (!isRecord(action) || !Array.isArray(action.messages)) continue
+    for (const message of action.messages) {
+      if (!isRecord(message) || !Array.isArray(message.content)) continue
+      for (const part of message.content) {
+        if (isRecord(part) && part.type === 'image_url' && isRecord(part.image_url) && typeof part.image_url.url === 'string' && part.image_url.url.startsWith('data:image/')) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+/** Drop oldest/largest inline data-URL images in a single-action history copy until it fits the Hub frame budget. */
+function compactHistoryImagesForBudget(history: unknown, maxBytes: number): unknown {
+  if (!isRecord(history) || !Array.isArray(history.actions)) return history
+  const clone = structuredClone(history) as Record<string, unknown>
+  const actions = clone.actions as unknown[]
+  const slots: Array<{ readonly list: unknown[]; readonly index: number; readonly bytes: number }> = []
+  for (const action of actions) {
+    if (!isRecord(action) || !Array.isArray(action.messages)) continue
+    for (const message of action.messages) {
+      if (!isRecord(message) || !Array.isArray(message.content)) continue
+      const parts = message.content as unknown[]
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i]
+        if (isRecord(part) && part.type === 'image_url' && isRecord(part.image_url) && typeof part.image_url.url === 'string' && part.image_url.url.startsWith('data:image/')) {
+          slots.push({ list: parts, index: i, bytes: utf8ByteLength(part.image_url.url) })
+        }
+      }
+    }
+  }
+  let currentBytes = utf8ByteLength(JSON.stringify(clone))
+  for (const slot of slots) {
+    if (currentBytes <= maxBytes) break
+    slot.list[slot.index] = { type: 'image_url', image_url: { url: '' } }
+    currentBytes -= slot.bytes
+  }
+  return clone
 }

@@ -687,6 +687,66 @@ describe('Renderer Performance — Visibility Pausing, Pollers, Backdrop & Widge
     }
   })
 
+  test('VS Code host stays unpaused when unfocused alongside the editor, pausing only when hidden and resuming immediately on reveal', () => {
+    const attrs = new Map<string, string>([['data-host', 'vscode']])
+    let hidden = false
+    const docListeners = new Map<string, Set<() => void>>()
+    const winListeners = new Map<string, Set<() => void>>()
+    const fakeDoc = {
+      get visibilityState() { return hidden ? 'hidden' : 'visible' },
+      get hidden() { return hidden },
+      // Sidebar webview does not own keyboard focus while user edits code.
+      hasFocus: () => false,
+      documentElement: {
+        dataset: { host: 'vscode' },
+        getAttribute: (name: string) => attrs.get(name) ?? null,
+        setAttribute: (name: string, val: string) => { attrs.set(name, val) },
+        removeAttribute: (name: string) => { attrs.delete(name) },
+        hasAttribute: (name: string) => attrs.has(name),
+      },
+      querySelectorAll: () => [],
+      addEventListener: (type: string, fn: () => void) => {
+        const set = docListeners.get(type) ?? new Set()
+        set.add(fn)
+        docListeners.set(type, set)
+      },
+      removeEventListener: (type: string, fn: () => void) => { docListeners.get(type)?.delete(fn) },
+    } as unknown as Document
+
+    const fakeWin = {
+      addEventListener: (type: string, fn: () => void) => {
+        const set = winListeners.get(type) ?? new Set()
+        set.add(fn)
+        winListeners.set(type, set)
+      },
+      removeEventListener: (type: string, fn: () => void) => { winListeners.get(type)?.delete(fn) },
+    } as unknown as Window
+
+    const teardown = installPerfPauseListeners(fakeWin, fakeDoc)
+    try {
+      // Unfocused VS Code sidebar stays active (spinners & clocks run).
+      expect(isPerfPaused(fakeDoc)).toBe(false)
+      expect(pageIsInactive(fakeDoc)).toBe(false)
+      expect(attrs.has('data-perf-paused')).toBe(false)
+      expect(attrs.has('data-window-unfocused')).toBe(false)
+      expect(winListeners.has('blur')).toBe(false)
+
+      // Switching away from the Xerxes sidebar hides the webview -> pauses.
+      hidden = true
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(isPerfPaused(fakeDoc)).toBe(true)
+      expect(attrs.get('data-perf-paused')).toBe('true')
+
+      // Switching back reveals the sidebar -> immediately resumes even while unfocused.
+      hidden = false
+      for (const fn of docListeners.get('visibilitychange') ?? []) fn()
+      expect(isPerfPaused(fakeDoc)).toBe(false)
+      expect(attrs.has('data-perf-paused')).toBe(false)
+    } finally {
+      teardown()
+    }
+  })
+
   test('listPoll skips polls while hidden/unfocused and catches up cleanly on resume()', async () => {
     let paused = true
     let calls = 0

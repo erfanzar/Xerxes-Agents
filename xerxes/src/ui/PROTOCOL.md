@@ -2719,6 +2719,7 @@ the interaction's own session instead of the connection's.
 the error `hub_auth refused: ...` (code `-32001`):
 `turn.submit`/`prompt` → `session.submit`; `turn.steer`/`steer`/`subagent.steer` →
 `session.steer`; `turn.cancel`/`cancel`/`subagent.interrupt` → `session.cancel`;
+`acp.reconnect` → `session.submit` (reconnects/resumes only the session's existing saved external ACP binding; on Antigravity, Hub-owner human only);
 `permission_response` → `permission.respond`; `question_response` → `question.respond`;
 `set_model` → `session.configure`; `session.goal` mutations → `goal.write` (a bare
 `/goal` or `milestone` read needs `session.read`); reads (`session.open`,
@@ -2746,7 +2747,8 @@ subscription was created with.
 
 **Authorship.** The daemon records authorship only from the verified context, never
 from params. A `VerifiedHubContext` is
-`{ hub_id, workspace_id, principal_kind, principal_id, user_id?, device_id?, display_name, requested_by?, confirmed_by?, scopes, human_action_id?, request_id, session_id? }`.
+`{ hub_id, workspace_id, principal_kind, principal_id, user_id?, device_id?, hub_owner?, display_name, requested_by?, confirmed_by?, scopes, human_action_id?, request_id, session_id? }`.
+`hub_owner: true` is only ever set for a verified `principal_kind: "user"` envelope explicitly signed as the single Hub owner (never for `agent` principals). On Antigravity sessions, the verified Hub owner human may drive the session (`turn.submit`, `turn.steer`, `turn.cancel`, `permission_response`, `question_response`) just like local Desktop input, while non-owner Hub users and automated agents remain refused (`antigravity-local-only`).
 User messages and steers it produces carry the provider-omitted transcript field
 
 ```ts
@@ -2786,14 +2788,20 @@ monitor/process/schedule tools) refuse it. `turn_begin` additively carries
 
 Idempotency is namespaced by session + principal + `submission_id` and stored in
 `session.metadata.xerxes_collaboration` (saved with the session). `turn.steer` from a hub
-principal takes the same optional `submission_id` and returns `disposition:"queued_steer"`
-when a turn is busy, or `"appended"` when idle (an idle steer never starts work).
+principal takes the same optional `submission_id` and returns `disposition:"live_steer"`
+(when an external ACP accepts concurrent live steering), `disposition:"queued_steer"` when
+a turn is busy, `"appended"` when idle on a native session (an idle steer never starts
+native work), or `"started"` on an idle connected external ACP session **only** when the
+human caller also holds the `session.submit` scope.
 
 **Durable steer queue.** Queued steers are a FIFO whose order (`queue_sequence`) the
 daemon assigns, persisted in `session.metadata.xerxes_collaboration` so they survive a
-daemon restart (images are not persisted; a recovered steer keeps its text). They are
-applied at the next provider/tool boundary and rendered to the model as
-`[steer from <display_name>]` (legacy unattributed steers keep `[steer from user]`).
+daemon restart (images are not persisted; a recovered steer keeps its text). On native
+Xerxes sessions they are applied at the next provider/tool boundary and rendered to the
+model as `[steer from <display_name>]` (legacy unattributed steers keep `[steer from user]`).
+On external ACP sessions (Antigravity, Claude Code, Codex, custom ACP), `turn.steer` uses
+the same live-steer and queued continuation path as local Desktop input and forwards the
+caller's verbatim text without `[steer from <display_name>]` wrapping or `@file` rewriting.
 If the turn settles first, ONE serialized continuation runs with the waiting steers
 (non-human if any author is an agent). An explicit `turn.cancel` marks the remaining
 queued steers `cancelled` instead of restarting work, and adds
@@ -2996,6 +3004,7 @@ lifecycle ACP RPCs bypass the foreground turn queue (`acp.agents`,
   `thought_levels`, `thought_level_config_id`, `available_commands` (including
   `input_hint`, `kind`, `source`), and `discovered_skills` onto `binding`.
 - `acp.disconnect` `{ session_id?, session_key? }` → `{ ok: true, disconnected: boolean, binding: null }`.
+- `acp.reconnect` `{ session_id?, session_key? }` → reconnects/resumes the session's existing saved external ACP binding (no arbitrary command/args parameters; Hub-owner human only on Antigravity) → `{ ok: true, connected: true, agent_id, name, binding }` or `{ ok: false, error }`.
   Calls `session/close` (short timeout) when advertised before tearing down the
   external subprocess.
 - `acp.cancel` `{ session_id?, session_key? }` → `{ ok: true, cancelled: boolean }`.

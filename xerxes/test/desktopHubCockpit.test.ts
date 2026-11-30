@@ -4,13 +4,14 @@
 import { expect, test } from 'bun:test'
 
 import { createBridge } from '../src/desktop/bridgeApi.js'
-import { checkComparisonCode, checkDeviceLabel, checkHubTarget, qrDataUrl } from '../src/desktop/hubShared.js'
+import { checkComparisonCode, checkDeviceLabel, checkHubTarget, checkRelayOrigin, qrDataUrl } from '../src/desktop/hubShared.js'
 import {
-  describeCliFailure, jsonOf, parseCliJson, parseConfirm, parseHubInfo, parseLink, parseMachines, parsePairing,
+  describeCliFailure, jsonOf, parseCliJson, parseConfirm, parseHubInfo, parseLink, parseLocalInit, parseLocalStatus, parseMachines, parsePairing, parseRelayStatus,
   type CliOutcome, type CliRunner,
 } from '../src/desktop/main/hubCli.js'
 import { createHubCockpit, type HubCockpit, type HubCockpitStorage, type StoredHub } from '../src/desktop/main/hubCockpit.js'
 import { registerHubCockpitIpc, cockpitChannels } from '../src/desktop/main/hubCockpitIpc.js'
+import { parseStoredHub } from '../src/desktop/main/hubStorage.js'
 import { CookieJar } from '../src/desktop/main/hubCookies.js'
 import type { HubHttp, HubHttpRequest } from '../src/desktop/main/hubHttp.js'
 import type { HubSocketHandlers, HubSocketTarget } from '../src/desktop/main/hubSocket.js'
@@ -487,4 +488,252 @@ test('the renderer socket adapter ignores the URL, routes events by id and repor
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(log.at(-1)).toBe('close:1006:nope')
   sockets.dispose()
+})
+
+// ── local Hub mode & E2EE Cloudflare Worker relay ───────────────────────
+
+test('checkRelayOrigin accepts bare https origins (and loopback http) and refuses paths, creds and wildcards', () => {
+  expect(checkRelayOrigin('https://xerxes-rc.example.workers.dev')).toEqual({ ok: true, value: 'https://xerxes-rc.example.workers.dev' })
+  expect(checkRelayOrigin('xerxes-rc.example.workers.dev')).toEqual({ ok: true, value: 'https://xerxes-rc.example.workers.dev' })
+  expect(checkRelayOrigin('http://127.0.0.1:8787')).toEqual({ ok: true, value: 'http://127.0.0.1:8787' })
+  for (const bad of ['', '   ', '-flag', 'http://public.example.com', 'https://a.workers.dev/path', 'https://u:p@a.workers.dev', 'https://*.workers.dev', 'https://a.workers.dev?x=1', 42, null]) {
+    expect(checkRelayOrigin(bad).ok).toBe(false)
+  }
+})
+
+test('parseStoredHub supports both legacy remote configs and local Hub configs', () => {
+  const legacyRemote = parseStoredHub(JSON.stringify({
+    version: 1, target: TARGET, origin: ORIGIN, fingerprint: 'fp', hub_version: '1.0', linked_machine_id: 'm1',
+  }))
+  expect(legacyRemote).toEqual({ target: TARGET, origin: ORIGIN, fingerprint: 'fp', hubVersion: '1.0', linkedMachineId: 'm1' })
+
+  const local = parseStoredHub(JSON.stringify({
+    version: 1, mode: 'local', target: null, origin: 'http://127.0.0.1:8737',
+    fingerprint: 'fp', hub_version: '1.0', linked_machine_id: 'm_local',
+    relay_origin: 'https://xerxes-rc.example.workers.dev', tailscale_origin: null,
+  }))
+  expect(local).toEqual({
+    mode: 'local', target: null, origin: 'http://127.0.0.1:8737',
+    fingerprint: 'fp', hubVersion: '1.0', linkedMachineId: 'm_local',
+    relayOrigin: 'https://xerxes-rc.example.workers.dev', tailscaleOrigin: null,
+  })
+
+  // Local mode rejects a stray SSH target; unknown modes are refused.
+  expect(parseStoredHub(JSON.stringify({ mode: 'local', target: TARGET, origin: 'http://127.0.0.1:8737' }))).toBeUndefined()
+  expect(parseStoredHub(JSON.stringify({ mode: 'weird', target: TARGET, origin: ORIGIN }))).toBeUndefined()
+})
+
+test('parseLocalInit, parseRelayStatus and parseLocalStatus validate local & relay CLI payloads', () => {
+  const init = parseLocalInit({
+    hub_id: 'h1', fingerprint: 'fp', version: '1.0',
+    local_origin: 'http://127.0.0.1:8737', public_origin: null,
+    relay_origin: 'https://rc.example.workers.dev', room_id: 'room-1',
+    dual_mode: false, machine_id: 'm_local', enrolled: true, running: true,
+  })
+  expect(init).toMatchObject({ localOrigin: 'http://127.0.0.1:8737', relayOrigin: 'https://rc.example.workers.dev', roomId: 'room-1', dualMode: false, machineId: 'm_local', enrolled: true, running: true })
+
+  expect(parseRelayStatus({ enabled: true, relay_origin: 'https://rc.example.workers.dev', room_id: 'room-1', tailscale_origin: ORIGIN, dual_mode: true })).toEqual({
+    enabled: true, relayOrigin: 'https://rc.example.workers.dev', roomId: 'room-1', tailscaleOrigin: ORIGIN, dualMode: true,
+  })
+  expect(parseLocalStatus({ running: true, pid: 1234, listeners: { control: true, http: true }, workspaces: [{ id: 'w1', health: 'online' }] })).toEqual({
+    running: true, pid: 1234, httpReady: true, workspaceCount: 1,
+  })
+  expect(parseLocalStatus({ running: false })).toEqual({ running: false, pid: null, httpReady: false, workspaceCount: 0 })
+})
+
+test('local mode runs Hub commands locally (zero SSH), pairs over E2EE relay, and signs Desktop in over loopback', async () => {
+  const localOrigin = 'http://127.0.0.1:8737'
+  const relayOrigin = 'https://xerxes-rc.example.workers.dev'
+  const localTicketUrl = `${localOrigin}/pair#${Buffer.from(JSON.stringify({ hub_id: 'h1', pairing_id: 'pair-local', code: 'localcode' })).toString('base64url')}`
+  const r = rig(args => {
+    const key = args.join(' ')
+    if (args[0] === 'local-init') {
+      return done({
+        hub_id: 'h1', fingerprint: 'fp-local', version: '1.0',
+        local_origin: localOrigin, public_origin: null,
+        relay_origin: relayOrigin, room_id: 'room-abc',
+        dual_mode: false, machine_id: 'm_local', enrolled: true, running: true,
+      })
+    }
+    if (key === 'machines list --json') {
+      return done({ machines: [{ id: 'm_local', label: 'My Mac', endpoint_kind: 'local', discover: true, projects: [] }] })
+    }
+    if (key === 'status --json') {
+      return done({ running: false }, { exitCode: 1 })
+    }
+    if (key === 'start --json') {
+      return done({ ok: true, running: true, pid: 4321, listeners: { control: true, http: true }, workspaces: [] })
+    }
+    if (key === 'stop --json') {
+      return done({ ok: true, stopped: true, running: false })
+    }
+    if (args[0] === 'pair' && args.includes('--no-confirm')) {
+      return done({ pairing_id: 'pair-local', url: localTicketUrl, comparison_code: '111-222', expires_at: 'later', confirm_required: false, qr_svg: null })
+    }
+    if (args[0] === 'pair' && args.includes('--relay')) {
+      return done({ pairing_id: 'pair-r1', url: `${relayOrigin}/#r1.room-abc.key.pair-r1.code`, comparison_code: '555-666', expires_at: 'later', confirm_required: true, qr_svg: SVG })
+    }
+    if (key.startsWith('pair confirm ')) return done({ device_id: 'dev-phone' })
+    if (key.startsWith('devices list')) return done({ devices: [] })
+    return done('', { exitCode: 2, stderr: `unexpected: ${key}` })
+  })
+
+  const setup = await call(r.cockpit, 'setupLocal', { relayOrigin })
+  expect(setup.ok).toBe(true)
+  expect(r.runs[0]).toEqual(['local-init', '--relay', relayOrigin, '--json'])
+  expect(r.runs[1]).toEqual(['machines', 'list', '--json'])
+  expect(setup.status).toMatchObject({ mode: 'local', target: null, origin: localOrigin, wsUrl: 'ws://127.0.0.1:8737/api/hub/v1/ws', relayOrigin, linkedMachineId: 'm_local' })
+  expect(setup.relay).toMatchObject({ enabled: true, relayOrigin, roomId: 'room-abc', dualMode: false })
+
+  // localStatus tolerates exit code 1 with {"running":false}
+  expect(await call(r.cockpit, 'localStatus')).toEqual({ ok: true, local: { running: false, pid: null, httpReady: false, workspaceCount: 0 } })
+  expect(await call(r.cockpit, 'localStart')).toMatchObject({ ok: true, local: { running: true, pid: 4321, httpReady: true } })
+
+  // Desktop sign-in uses direct loopback origin even on a Relay-only local Hub
+  const signedIn = await call(r.cockpit, 'signin')
+  expect(signedIn).toEqual({ ok: true, origin: localOrigin, wsUrl: 'ws://127.0.0.1:8737/api/hub/v1/ws' })
+  expect(r.runs).toContainEqual(['pair', '--no-confirm', '--direct', '--origin', localOrigin, '--label', 'Desktop', '--json'])
+  expect(r.requests[0]!.url).toBe(`${localOrigin}/api/hub/v1/pair/consume`)
+
+  // Phone pairing passes --relay and runs locally without `remote`
+  const paired = await call(r.cockpit, 'pair', { label: 'iPhone', via: 'relay' })
+  expect(paired.ok).toBe(true)
+  expect(r.runs).toContainEqual(['pair', '--label', 'iPhone', '--relay', '--json'])
+
+  expect(await call(r.cockpit, 'confirm', { pairingId: 'pair-r1', code: '555-666' })).toEqual({ ok: true, deviceId: 'dev-phone' })
+  expect(r.runs.at(-1)).toEqual(['pair', 'confirm', 'pair-r1', '555-666', '--json'])
+
+  // Stopping the local Hub succeeds without SSH
+  expect(await call(r.cockpit, 'localStop')).toEqual({ ok: true, local: { running: false, pid: null, httpReady: false, workspaceCount: 0 } })
+  // No command ever invoked `remote`
+  expect(r.runs.every(argv => argv[0] !== 'remote')).toBe(true)
+})
+
+test('remote SSH Hub manages E2EE Cloudflare Relay in Dual mode and restarts to apply changes', async () => {
+  const relayOrigin = 'https://xerxes-rc.example.workers.dev'
+  const r = rig(args => {
+    const key = args.join(' ')
+    if (key === `remote ${TARGET} relay status --json`) {
+      return done({ enabled: false, relay_origin: null, room_id: null, tailscale_origin: ORIGIN, dual_mode: false })
+    }
+    if (key === `remote ${TARGET} relay enable ${relayOrigin} --json`) {
+      return done({ enabled: true, relay_origin: relayOrigin, room_id: 'room-1', tailscale_origin: ORIGIN })
+    }
+    if (key === `remote ${TARGET} relay rotate --json`) {
+      return done({ rotated: true, relay_origin: relayOrigin, room_id: 'room-2' })
+    }
+    if (key === `remote ${TARGET} relay disable --json`) {
+      return done({ enabled: false, tailscale_origin: ORIGIN })
+    }
+    if (key === `remote ${TARGET} restart`) {
+      return done('Hub started.\n')
+    }
+    if (key.includes(' pair ')) {
+      return done({ pairing_id: 'pair-dual', url: `${relayOrigin}/#r1.room-2.k.p.c`, comparison_code: '777-888', expires_at: 'later', confirm_required: true, qr_svg: SVG })
+    }
+    return done('', { exitCode: 2, stderr: `unexpected: ${key}` })
+  }, undefined, saved)
+
+  const initial = await call(r.cockpit, 'relayStatus')
+  expect(initial).toMatchObject({ ok: true, relay: { enabled: false, dualMode: false, tailscaleOrigin: ORIGIN } })
+
+  const enabled = await call(r.cockpit, 'relayEnable', { relayOrigin })
+  expect(enabled).toMatchObject({ ok: true, restarted: true, relay: { enabled: true, relayOrigin, roomId: 'room-1', dualMode: true }, status: { relayOrigin } })
+
+  const rotated = await call(r.cockpit, 'relayRotate')
+  expect(rotated).toMatchObject({ ok: true, restarted: true, relay: { enabled: true, roomId: 'room-2', dualMode: true } })
+
+  // Dual-mode phone pairing supports explicit via: 'direct' and via: 'relay'
+  expect((await call(r.cockpit, 'pair', { label: 'Phone', via: 'direct' })).ok).toBe(true)
+  expect(r.runs.at(-1)).toEqual(['remote', TARGET, 'pair', '--label', 'Phone', '--direct', '--json'])
+  expect((await call(r.cockpit, 'pair', { label: 'Phone', via: 'relay' })).ok).toBe(true)
+  expect(r.runs.at(-1)).toEqual(['remote', TARGET, 'pair', '--label', 'Phone', '--relay', '--json'])
+  expect((await call(r.cockpit, 'pair', { label: 'Phone', via: 'carrier-pigeon' })).code).toBe('invalid_input')
+
+  const disabled = await call(r.cockpit, 'relayDisable')
+  expect(disabled).toMatchObject({ ok: true, restarted: true, relay: { enabled: false, dualMode: false, tailscaleOrigin: ORIGIN }, status: { relayOrigin: null } })
+})
+
+test('local mode toggles Tailscale Serve via tailscaleEnable and tailscaleDisable and validates approval URLs', async () => {
+  const localSaved: StoredHub = { mode: 'local', target: null, origin: 'http://127.0.0.1:8737', fingerprint: 'fp', hubVersion: '1', linkedMachineId: 'm1' }
+  const r = rig(args => {
+    const key = args.join(' ')
+    if (key === 'tailscale enable --json') {
+      return done({
+        enabled: true,
+        tailscale_origin: 'https://mac.tail1.ts.net',
+        active: false,
+        approval_url: 'https://login.tailscale.com/f/serve?node=n1',
+        error: 'Tailscale Serve needs a one-time approval in your browser.',
+      })
+    }
+    if (key === 'tailscale disable --json') {
+      return done({ enabled: false, tailscale_origin: null, active: false })
+    }
+    if (key === 'restart') return done('Hub started.\n')
+    return done('', { exitCode: 2, stderr: `unexpected: ${key}` })
+  }, undefined, localSaved)
+
+  const enabled = await call(r.cockpit, 'tailscaleEnable')
+  expect(enabled).toMatchObject({
+    ok: true,
+    restarted: true,
+    tailscale: {
+      enabled: true,
+      tailscaleOrigin: 'https://mac.tail1.ts.net',
+      active: false,
+      approvalUrl: 'https://login.tailscale.com/f/serve?node=n1',
+    },
+    status: { tailscaleOrigin: 'https://mac.tail1.ts.net' },
+  })
+
+  const disabled = await call(r.cockpit, 'tailscaleDisable')
+  expect(disabled).toMatchObject({
+    ok: true,
+    restarted: true,
+    tailscale: { enabled: false, tailscaleOrigin: null, active: false },
+    status: { tailscaleOrigin: null },
+  })
+})
+
+test('local mode syncs saved SSH hosts via syncSsh and refuses syncSsh in remote mode', async () => {
+  const localSaved: StoredHub = { mode: 'local', target: null, origin: 'http://127.0.0.1:8737', fingerprint: 'fp', hubVersion: '1', linkedMachineId: 'm1' }
+  const r = rig(args => {
+    const key = args.join(' ')
+    if (key === 'machines sync-ssh --json') {
+      return done({
+        total_saved: 3,
+        synced_count: 2,
+        synced: [
+          { machine_id: 'm-tpu', label: 'TPU', target: 'tpu-1', remote_socket: '/home/u/.xerxes/daemon/global-a.sock', created: true, enrolled: true },
+          { machine_id: 'm-gpu', label: 'GPU', target: 'gpu-1', remote_socket: '/home/u/.xerxes/daemon/global-b.sock', created: false, enrolled: true },
+        ],
+        skipped: [{ label: 'offline-box', target: 'offline-1', reason: 'timed out over SSH' }],
+      })
+    }
+    if (key === 'machines list --json') {
+      return done({
+        machines: [
+          { id: 'm1', label: 'My Mac', endpoint_kind: 'local', discover: true, projects: [] },
+          { id: 'm-tpu', label: 'TPU', endpoint_kind: 'ssh', discover: true, projects: [] },
+        ],
+      })
+    }
+    return done('', { exitCode: 2, stderr: `unexpected: ${key}` })
+  }, undefined, localSaved)
+
+  const synced = await call(r.cockpit, 'syncSsh')
+  expect(synced).toMatchObject({
+    ok: true,
+    syncedCount: 2,
+    totalSaved: 3,
+    skippedCount: 1,
+    machines: [
+      { id: 'm1', label: 'My Mac', endpointKind: 'local' },
+      { id: 'm-tpu', label: 'TPU', endpointKind: 'ssh' },
+    ],
+  })
+
+  const remoteRig = rig(() => done(''), undefined, saved)
+  expect((await call(remoteRig.cockpit, 'syncSsh')).code).toBe('invalid_input')
 })

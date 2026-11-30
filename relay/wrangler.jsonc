@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "xerxes-rc-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  // Serves the built Xerxes Mobile PWA (`bun run --cwd xerxes build:mobile`).
+  // Immutable/static asset paths serve directly from Cloudflare's edge; every
+  // HTML/SPA route, /relay/*, /api/*, and /healthz runs through the Worker so
+  // strict CSP, X-Frame-Options, Referrer-Policy, and Durable Object routing apply.
+  "assets": {
+    "directory": "../xerxes/dist/mobile",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/icons/*",
+      "!/voice-ort/*",
+      "!/sw.js",
+      "!/manifest.webmanifest",
+      "!/voice-worklet.js",
+      "!/voice-call-worker.js",
+      "!/voice-vad-worker.js"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RELAY_ROOM",
+        "class_name": "RelayRoom"
+      }
+    ]
+  },
+  // SQLite-backed Durable Objects work on the Cloudflare Workers Free Plan.
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["RelayRoom"]
+    }
+  ]
+}

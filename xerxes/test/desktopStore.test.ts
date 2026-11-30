@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.8.67',
+  daemon_version: '0.8.68',
   daemon_build_id: 'current-build',
 }
 
@@ -750,7 +750,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.67' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.68' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 
@@ -3187,5 +3187,84 @@ test('same-session reconnect refolds edits finished while disconnected from page
       ['/repo/a.ts', 2, 2],
       ['/repo/b.ts', 1, 0],
     ])
+  } finally { delete (globalThis as { window?: unknown }).window }
+})
+
+test('Store steps down history_limit on socket output limit errors and deduplicates repeated resume repair notices', async () => {
+  const initLimits: number[] = []
+  const historyLimits: number[] = []
+  const bridge = new FakeBridge((method, params) => {
+    if (method === 'initialize') {
+      const limit = Number(params.history_limit)
+      initLimits.push(limit)
+      bridge.push('notification', {
+        category: 'slash',
+        type: 'result',
+        severity: 'warning',
+        body: 'Resume repaired this transcript: dropped 337 orphaned tool replies, inserted 337 interrupted-call placeholders.',
+      })
+      if (limit > 25) {
+        throw new Error('rpc -32000: response exceeds socket output limit; request less (for session lists pass history_limit: 0)')
+      }
+      return {
+        ...initializeResult,
+        session: {
+          ...initializeResult.session,
+          history: {
+            actions: [{ id: 'a2', messages: [{ role: 'assistant', content: 'Recovered with smaller page' }], executions: [], thinking: [] }],
+            has_more: true,
+            before: 'cursor-1',
+          },
+        },
+      }
+    }
+    if (method === 'session.history') {
+      const limit = Number(params.history_limit)
+      historyLimits.push(limit)
+      if (limit > 5) {
+        throw new Error('rpc -32000: response exceeds socket output limit')
+      }
+      return {
+        ok: true,
+        history: {
+          actions: [{ id: 'a1', messages: [{ role: 'user', content: 'Older message' }], executions: [], thinking: [] }],
+          has_more: false,
+          before: null,
+        },
+      }
+    }
+    return { ok: true, sessions: [] }
+  })
+  const store = new Store()
+  withWindow(bridge)
+  try {
+    store.start(bridge)
+    await Bun.sleep(20)
+    expect(initLimits).toEqual([100, 25])
+    expect(store.getSnapshot().connection).toBe('online')
+    expect(store.getSnapshot().error).toBeNull()
+    expect(store.getSnapshot().blocks.some(block => block.kind === 'agent' && block.text === 'Recovered with smaller page')).toBe(true)
+
+    await store.loadOlderHistory()
+    expect(historyLimits).toEqual([100, 25, 5])
+    expect(store.getSnapshot().blocks.some(block => block.kind === 'user' && block.text === 'Older message')).toBe(true)
+
+    // Repeated resume-repair notifications never stack twice in the transcript.
+    bridge.push('notification', {
+      category: 'slash',
+      type: 'result',
+      severity: 'warning',
+      body: 'Resume repaired this transcript: dropped 337 orphaned tool replies, inserted 337 interrupted-call placeholders.',
+    })
+    bridge.push('notification', {
+      category: 'slash',
+      type: 'result',
+      severity: 'warning',
+      body: 'Resume repaired this transcript: dropped 337 orphaned tool replies, inserted 337 interrupted-call placeholders.',
+    })
+    const repairNotices = store.getSnapshot().blocks.filter(
+      block => block.kind === 'notice' && block.text.startsWith('Resume repaired this transcript:'),
+    )
+    expect(repairNotices).toHaveLength(1)
   } finally { delete (globalThis as { window?: unknown }).window }
 })

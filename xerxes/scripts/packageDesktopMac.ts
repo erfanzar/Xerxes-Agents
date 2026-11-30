@@ -9,6 +9,7 @@
  * all see Xerxes Agents rather than Electron.
  */
 
+import { existsSync } from 'node:fs'
 import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -121,6 +122,10 @@ async function packageDesktopMac(): Promise<void> {
   // These assets are loaded from disk, so the CLI bundler cannot include them.
   // Keep missing build outputs fatal rather than shipping a partially working app.
   await copyDesktopRuntimeAssets(outputDirectory, runtimeDirectory)
+  const mobileBundle = join(outputDirectory, 'mobile')
+  if (existsSync(mobileBundle)) {
+    await cp(mobileBundle, join(runtimeDirectory, 'mobile'), { recursive: true })
+  }
 
   // Finder launches do not inherit a shell PATH. Ship the build runtime alongside the CLI.
   await cp(process.execPath, join(resources, 'bun'))

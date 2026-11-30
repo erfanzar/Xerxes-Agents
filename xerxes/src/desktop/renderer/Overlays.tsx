@@ -19,6 +19,14 @@ import { chooseStyle } from './appearanceSync.js'
 import { applySessionDensity, applyTerminalFont, applyUiScale, loadSessionDensity, loadTerminalFont, loadUiScale, parseTerminalFont, SESSION_DENSITIES, UI_SCALES, type SessionDensity } from './displayPrefs.js'
 import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
 import { loadPalette, PALETTES, paletteVariant, savePalette, type Palette } from './palettes.js'
+import {
+  VSCODE_APPEARANCE_DEFAULTS,
+  normalizeVscodeFontSize,
+  normalizeVscodePalette,
+  normalizeVscodeSessionDensity,
+  normalizeVscodeUiScale,
+  type VscodeUiScale,
+} from '../vscodeAppearanceShared.js'
 import { applyBackdrop, backdropFromImage, BACKDROP_PRESETS, BUNDLED_BACKGROUNDS, DEFAULT_BLUR, DEFAULT_CHAT_OPACITY, DEFAULT_PANEL_OPACITY, loadBackdrop, saveBackdrop, transparencySupported, type Backdrop } from './backdrop.js'
 import { desktopError } from './desktopRpc.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
@@ -37,6 +45,7 @@ import { AgentIntelligenceCard } from './AgentIntelligenceCard.js'
 import { MemoryGuardSetting } from './MemoryGuardSetting.js'
 import { CompactionSetting } from './CompactionSetting.js'
 import { Icon, type IconName } from './Icon.js'
+import { useDesktopNavigation } from './DesktopPanels.js'
 import { isVscodeHost } from './host.js'
 import { HubPhoneCard } from './HubPhonePanel.js'
 import { MacPermissionsCard } from './MacPermissionsPanel.js'
@@ -92,10 +101,15 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   useDialogFocus(ref, snap.settingsOpen)
   // Settings modal: quiet search bar (focused via / or ⌘F) + grouped left rail.
   const [tabFilter, setTabFilter] = useState('')
+  const [scrolledSection, setScrolledSection] = useState<SettingsTab | null>(null)
   const vscode = isVscodeHost()
   useEffect(() => {
     if (!snap.settingsOpen) setTabFilter('')
+    if (!snap.settingsOpen) setScrolledSection(null)
   }, [snap.settingsOpen])
+  useEffect(() => {
+    setScrolledSection(null)
+  }, [snap.settingsTab])
   useEffect(() => {
     if (!snap.settingsOpen || typeof document === 'undefined') return
     const onKey = (event: KeyboardEvent): void => {
@@ -140,25 +154,78 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const closeOnBackdrop = (event: React.MouseEvent<HTMLDivElement>): void => {
     if (event.target === event.currentTarget) store.closeSettings()
   }
-  // VS Code: one page with what a coding panel needs — models and providers,
-  // how hard agents think, then approvals. No section tabs; the rest belongs
-  // to the desktop app, while still honoring snap.settingsTab via section scroll.
-  if (vscode) return (
-    <div className="backdrop" onMouseDown={closeOnBackdrop}>
-      <div className="modal modal--single" ref={ref} role="dialog" aria-modal="true" aria-label="Settings" data-active-tab={snap.settingsTab}>
-        <header className="modal__head">
-          <strong>Settings</strong>
-          <button type="button" className="chipbtn" aria-label="Close settings" onClick={() => store.closeSettings()}><Icon name="close" size={13} /></button>
-        </header>
-        <div className="modal__main" ref={mainRef}>
-          <div data-settings-section="general"><StyleField /></div>
-          <div data-settings-section="models"><ModelsCard snap={snap} /></div>
-          <div data-settings-section="intelligence"><AgentIntelligenceCard snap={snap} /></div>
-          <div data-settings-section="permissions"><PermissionsCard snap={snap} /></div>
+  // VS Code: one page with what a coding panel needs — appearance, models and
+  // providers, how hard agents think, then approvals. No desktop sidebar tabs;
+  // quick-jump pills scroll the single page and honor snap.settingsTab.
+  if (vscode) {
+    const sections = [
+      { id: 'general' as const, label: 'Appearance' },
+      { id: 'models' as const, label: 'Models' },
+      { id: 'intelligence' as const, label: 'Intelligence' },
+      { id: 'permissions' as const, label: 'Permissions' },
+    ]
+    const activeSection: SettingsTab = scrolledSection
+      ?? (sections.some(item => item.id === snap.settingsTab) ? snap.settingsTab : 'general')
+    const jumpTo = (id: SettingsTab): void => {
+      setScrolledSection(id)
+      store.setSettingsTab(id)
+      const target = mainRef.current?.querySelector<HTMLElement>(`[data-settings-section="${id}"]`)
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
+    const handleScroll = (): void => {
+      const container = mainRef.current
+      if (!container) return
+      const top = container.getBoundingClientRect().top
+      let current: SettingsTab = 'general'
+      for (const section of sections) {
+        const el = container.querySelector<HTMLElement>(`[data-settings-section="${section.id}"]`)
+        if (el && el.getBoundingClientRect().top - top <= 48) {
+          current = section.id
+        }
+      }
+      setScrolledSection(prev => (prev === current ? prev : current))
+    }
+    return (
+      <div className="backdrop" onMouseDown={closeOnBackdrop}>
+        <div className="modal modal--single" ref={ref} role="dialog" aria-modal="true" aria-label="Settings" data-active-tab={activeSection}>
+          <header className="modal__head">
+            <span className="xv-settings-head__title">Settings</span>
+            <button type="button" className="settings-topbar__close" aria-label="Close settings" onClick={() => store.closeSettings()}><Icon name="close" size={14} /></button>
+          </header>
+          <nav className="xv-settings-jump" aria-label="Jump to settings section">
+            {sections.map(section => (
+              <button
+                key={section.id}
+                type="button"
+                className={`xv-settings-jump__pill${activeSection === section.id ? ' is-on' : ''}`}
+                aria-current={activeSection === section.id ? 'location' : undefined}
+                onClick={() => jumpTo(section.id)}
+              >
+                {section.label}
+              </button>
+            ))}
+          </nav>
+          <div className="modal__main" ref={mainRef} onScroll={handleScroll}>
+            <div className="xv-settings-body">
+              <section className="xv-settings-section" data-settings-section="general">
+                <h2 className="modal__title">Appearance</h2>
+                <VscodeAppearanceSection />
+              </section>
+              <section className="xv-settings-section" data-settings-section="models">
+                <ModelsCard snap={snap} />
+              </section>
+              <section className="xv-settings-section" data-settings-section="intelligence">
+                <AgentIntelligenceCard snap={snap} />
+              </section>
+              <section className="xv-settings-section" data-settings-section="permissions">
+                <PermissionsCard snap={snap} />
+              </section>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
-  )
+    )
+  }
   const activeTab: SettingsTab = SETTINGS_TABS.some(tab => tab.id === snap.settingsTab) ? snap.settingsTab : 'general'
   const activeTabMeta = SETTINGS_TABS.find(tab => tab.id === activeTab) ?? SETTINGS_TABS[0]!
   const filterQuery = tabFilter.trim().toLowerCase()
@@ -257,37 +324,75 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   )
 }
 
+function resolveVscodeActivePalette(root: HTMLElement): Palette | undefined {
+  const name = normalizeVscodePalette(root.getAttribute?.('data-palette-choice') ?? root.getAttribute?.('data-palette'))
+  if (!name || name === 'xerxes') return undefined
+  return PALETTES.find(entry => entry.name === name)
+}
+
 function useThemeChoice(): [string, (next: string) => void] {
+  const vscode = isVscodeHost()
   // data-user-theme records an explicit pick; without it the main.tsx media
-  // listener owns the theme. 'System' must RESOLVE to a concrete theme —
-  // removing the attribute would silently fall back to the dark token set.
-  const readChoice = (): string =>
-    typeof document === 'undefined'
-      ? 'system'
-      : document.documentElement.getAttribute('data-user-theme') ?? 'system'
+  // listener (or VS Code's body theme class) owns the theme. 'System' must
+  // RESOLVE to a concrete theme — removing the attribute would silently fall
+  // back to the dark token set.
+  const readChoice = (): string => {
+    if (typeof document === 'undefined') return 'system'
+    const root = document.documentElement
+    const explicit = root.getAttribute?.('data-user-theme')
+    if (explicit === 'dark' || explicit === 'light') return explicit
+    if (vscode) {
+      const stamped = root.getAttribute?.('data-theme-choice') ?? root.dataset?.themeChoice
+      if (stamped === 'dark' || stamped === 'light') return stamped
+    }
+    return 'system'
+  }
   const [choice, setChoice] = useState(readChoice)
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    const observer = new MutationObserver(() => setChoice(readChoice()))
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-user-theme', 'data-theme-choice'] })
+    return () => observer.disconnect()
+  }, [])
   const set = (next: string): void => {
     if (typeof document === 'undefined') return
+    const normalized = next === 'dark' || next === 'light' ? next : 'system'
+    const root = document.documentElement
+    if (vscode) {
+      root.setAttribute?.('data-theme-choice', normalized)
+      if (normalized === 'system') {
+        root.removeAttribute?.('data-user-theme')
+        const classes = document.body?.classList
+        const hostLight = Boolean(classes?.contains('vscode-light') || classes?.contains('vscode-high-contrast-light'))
+        root.setAttribute?.('data-theme', hostLight ? 'light' : 'dark')
+      } else {
+        root.setAttribute?.('data-user-theme', normalized)
+        root.setAttribute?.('data-theme', normalized)
+      }
+      applyBackdrop({ kind: 'none' }, root, resolveVscodeActivePalette(root))
+      void window.xerxes?.setAppearance?.({ theme: normalized })
+      setChoice(normalized)
+      return
+    }
     // Picking light or dark by hand takes precedence over a background's
     // derived mode. With a palette the background stays: the mode only picks
     // the palette's variant.
     // Under Neo a background lends only its colours (data-backdrop-colors); a
     // hand-picked mode overrides it exactly as it does in Classic.
-    const root = document.documentElement
     if ((root.hasAttribute('data-backdrop') || root.hasAttribute('data-backdrop-colors')) && !loadPalette()) { applyBackdrop({ kind: 'none' }); saveBackdrop({ kind: 'none' }) }
-    if (next === 'system') {
+    if (normalized === 'system') {
       document.documentElement.removeAttribute('data-user-theme')
       document.documentElement.setAttribute(
         'data-theme',
         window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
       )
     } else {
-      document.documentElement.setAttribute('data-user-theme', next)
-      document.documentElement.setAttribute('data-theme', next)
+      document.documentElement.setAttribute('data-user-theme', normalized)
+      document.documentElement.setAttribute('data-theme', normalized)
     }
     applyBackdrop(loadBackdrop())
-    saveAppearance({ theme: next === 'dark' || next === 'light' ? next : 'system' })
-    setChoice(next)
+    saveAppearance({ theme: normalized })
+    setChoice(normalized)
   }
   return [choice, set]
 }
@@ -407,10 +512,10 @@ function BackdropCard({ label, description, paint, on, onPick }: { label: string
  */
 /** Whether the page is in the Neo style, following a switch made anywhere (Settings, ⌘K, another window). */
 function useNeoStyle(): boolean {
-  const read = (): boolean => typeof document !== 'undefined' && document.documentElement.getAttribute('data-style') === 'neo'
+  const read = (): boolean => typeof document !== 'undefined' && (document.documentElement.getAttribute?.('data-style') ?? document.documentElement.dataset?.style) === 'neo'
   const [neo, setNeo] = useState(read)
   useEffect(() => {
-    if (typeof MutationObserver === 'undefined') return
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
     const observer = new MutationObserver(() => setNeo(read()))
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-style'] })
     return () => observer.disconnect()
@@ -566,24 +671,57 @@ function PalettePreview({ palette, mode }: { palette: Palette | undefined; mode:
  * background's, when none is chosen.
  */
 function PaletteField(): ReactElement {
+  const vscode = isVscodeHost()
   const neo = useNeoStyle()
-  const [current, setCurrent] = useState(() => typeof document === 'undefined' ? undefined : loadPalette()?.name)
-  const mode: 'light' | 'dark' = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark'
+  const readPalette = (): string | undefined => {
+    if (typeof document === 'undefined') return undefined
+    if (vscode) {
+      const raw = document.documentElement.getAttribute?.('data-palette-choice') ?? document.documentElement.dataset?.paletteChoice ?? document.documentElement.getAttribute?.('data-palette')
+      const normalized = normalizeVscodePalette(raw) ?? VSCODE_APPEARANCE_DEFAULTS.palette
+      return normalized !== 'xerxes' ? normalized : undefined
+    }
+    return loadPalette()?.name
+  }
+  const readMode = (): 'light' | 'dark' =>
+    typeof document !== 'undefined' && (document.documentElement.getAttribute?.('data-theme') ?? document.documentElement.dataset?.theme) === 'light' ? 'light' : 'dark'
+  const [current, setCurrent] = useState<string | undefined>(readPalette)
+  const [mode, setMode] = useState<'light' | 'dark'>(readMode)
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    const observer = new MutationObserver(() => {
+      setMode(readMode())
+      if (vscode) setCurrent(readPalette())
+    })
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-palette-choice'] })
+    return () => observer.disconnect()
+  }, [vscode])
   const choose = (name: string | undefined): void => {
+    if (vscode && typeof document !== 'undefined') {
+      const normalized = normalizeVscodePalette(name ?? 'xerxes') ?? 'xerxes'
+      const root = document.documentElement
+      root.setAttribute?.('data-palette-choice', normalized)
+      const picked = normalized === 'xerxes' ? undefined : PALETTES.find(entry => entry.name === normalized)
+      applyBackdrop({ kind: 'none' }, root, picked)
+      void window.xerxes?.setAppearance?.({ palette: normalized })
+      setCurrent(picked?.name)
+      return
+    }
     savePalette(name)
     applyBackdrop(loadBackdrop())
     setCurrent(name)
   }
   const options: ReadonlyArray<{ name: string | undefined; label: string; description: string; palette: Palette | undefined }> = [
-    { name: undefined, label: 'Xerxes', description: 'Built-in colours, or the background\'s', palette: undefined },
+    { name: undefined, label: 'Xerxes', description: vscode ? 'VS Code\'s own colours' : 'Built-in colours, or the background\'s', palette: undefined },
     ...PALETTES.map(palette => ({ name: palette.name, label: palette.label, description: palette.description, palette })),
   ]
   return (
     <div className="field palette-field">
       <label id="palette-label">Colour theme</label>
-      <p className="field__note">{neo
-        ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Xerxes keeps Neo\'s default cobalt accents.'
-        : 'With a background, the theme tints the glass over it; Light / Dark picks the theme\'s variant.'}</p>
+      <p className="field__note">{vscode
+        ? 'Applies to Xerxes surfaces in VS Code; Light / Dark picks the theme\'s variant. Xerxes follows your VS Code theme (high-contrast themes always keep VS Code\'s colours).'
+        : neo
+          ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Xerxes keeps Neo\'s default cobalt accents.'
+          : 'With a background, the theme tints the glass over it; Light / Dark picks the theme\'s variant.'}</p>
       <div className="palette-grid" role="radiogroup" aria-labelledby="palette-label">
         {options.map(option => (
           <button type="button" key={option.label} role="radio" aria-checked={current === option.name} className={`palette-card${current === option.name ? ' is-on' : ''}`} onClick={() => choose(option.name)}>
@@ -599,16 +737,77 @@ function PaletteField(): ReactElement {
 
 /** UI scale, terminal font, sidebar view and sidebar density (per machine). */
 function DisplayFields(): ReactElement {
-  const [scale, setScale] = useState(() => typeof document === 'undefined' ? 100 : loadUiScale())
-  const [density, setDensity] = useState<SessionDensity>(() => typeof document === 'undefined' ? 'comfortable' : loadSessionDensity())
+  const vscode = isVscodeHost()
+  const readScale = (): number => {
+    if (typeof document === 'undefined') return 100
+    if (vscode) {
+      return normalizeVscodeUiScale(document.documentElement.getAttribute?.('data-ui-scale') ?? document.documentElement.dataset?.uiScale) ?? 100
+    }
+    return loadUiScale()
+  }
+  const readDensity = (): SessionDensity => {
+    if (typeof document === 'undefined') return 'comfortable'
+    if (vscode) {
+      return normalizeVscodeSessionDensity(document.documentElement.getAttribute?.('data-session-density') ?? document.documentElement.dataset?.sessionDensity) ?? 'comfortable'
+    }
+    return loadSessionDensity()
+  }
+  const readTerminalFont = (): string => {
+    if (typeof document === 'undefined') return ''
+    if (vscode) {
+      return document.documentElement.getAttribute?.('data-terminal-font-choice') ?? document.documentElement.dataset?.terminalFontChoice ?? ''
+    }
+    return loadTerminalFont() ?? ''
+  }
+  const [scale, setScale] = useState(readScale)
+  const [density, setDensity] = useState<SessionDensity>(readDensity)
   const { state: inboxState } = useThreadInbox()
-  const [font, setFont] = useState(() => typeof document === 'undefined' ? '' : loadTerminalFont() ?? '')
+  const [font, setFont] = useState(readTerminalFont)
   const [fontError, setFontError] = useState('')
+  useEffect(() => {
+    if (!vscode || typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    const observer = new MutationObserver(() => {
+      setScale(readScale())
+      setDensity(readDensity())
+      setFont(readTerminalFont())
+    })
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-ui-scale', 'data-session-density', 'data-terminal-font-choice'],
+    })
+    return () => observer.disconnect()
+  }, [vscode])
   const saveFont = (value: string): void => {
     try {
-      applyTerminalFont(parseTerminalFont(value))
+      const parsed = parseTerminalFont(value)
+      applyTerminalFont(parsed, !vscode)
+      if (vscode && typeof document !== 'undefined') {
+        if (parsed) document.documentElement.setAttribute?.('data-terminal-font-choice', parsed)
+        else document.documentElement.removeAttribute?.('data-terminal-font-choice')
+        void window.xerxes?.setAppearance?.({ terminalFont: parsed ?? '' })
+      }
       setFontError('')
     } catch (error) { setFontError(error instanceof Error ? error.message : String(error)) }
+  }
+  const pickLayout = (mode: SidebarViewMode): void => {
+    setSidebarViewMode(mode)
+    if (vscode && typeof document !== 'undefined') {
+      document.documentElement.setAttribute?.('data-sidebar-layout', mode)
+      void window.xerxes?.setAppearance?.({ sidebarLayout: mode })
+    }
+  }
+  const pickScale = (value: VscodeUiScale): void => {
+    applyUiScale(value, !vscode)
+    if (vscode && typeof document !== 'undefined') {
+      document.documentElement.setAttribute?.('data-ui-scale', String(value))
+      void window.xerxes?.setAppearance?.({ uiScale: value })
+    }
+    setScale(value)
+  }
+  const pickDensity = (value: SessionDensity): void => {
+    applySessionDensity(value, !vscode)
+    if (vscode) void window.xerxes?.setAppearance?.({ sessionDensity: value })
+    setDensity(value)
   }
   const modKey = isMacPlatform() ? '⌘' : 'Ctrl'
   return (
@@ -616,7 +815,9 @@ function DisplayFields(): ReactElement {
       <div className="row settings-row-control">
         <div className="row__main">
           <label id="sidebar-layout" className="row__t">Sidebar layout</label>
-          <p className="row__s">Projects groups threads by machine and project folder. Inbox shows a flat chronological feed with Pinned, Active, Snoozed and Settled shelves.</p>
+          <p className="row__s">{vscode
+            ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.'
+            : 'Projects groups threads by machine and project folder. Inbox shows a flat chronological feed with Pinned, Active, Snoozed and Settled shelves.'}</p>
         </div>
         <div className="seg" role="radiogroup" aria-labelledby="sidebar-layout">
           {(['folders', 'inbox'] as const satisfies readonly SidebarViewMode[]).map(mode => (
@@ -626,7 +827,7 @@ function DisplayFields(): ReactElement {
               role="radio"
               aria-checked={inboxState.viewMode === mode}
               className={inboxState.viewMode === mode ? 'is-on' : ''}
-              onClick={() => setSidebarViewMode(mode)}
+              onClick={() => pickLayout(mode)}
             >
               {mode === 'folders' ? 'Projects' : 'Inbox'}
             </button>
@@ -636,25 +837,31 @@ function DisplayFields(): ReactElement {
       <div className="row settings-row-control">
         <div className="row__main">
           <label id="ui-scale" className="row__t">UI scale</label>
-          <p className="row__s">Zooms the whole window. {modKey} with +, − and 0 also works. Current: {scale}%.</p>
+          <p className="row__s">{vscode
+            ? `Scales the Xerxes panel independently of VS Code's window zoom. Current: ${scale}%.`
+            : `Zooms the whole window. ${modKey} with +, − and 0 also works. Current: ${scale}%.`}</p>
         </div>
         <div className="seg" role="radiogroup" aria-labelledby="ui-scale">
-          {UI_SCALES.map(value => <button type="button" key={value} role="radio" aria-checked={scale === value} className={scale === value ? 'is-on' : ''} onClick={() => { applyUiScale(value); setScale(value) }}>{value}%</button>)}
+          {UI_SCALES.map(value => <button type="button" key={value} role="radio" aria-checked={scale === value} className={scale === value ? 'is-on' : ''} onClick={() => pickScale(value)}>{value}%</button>)}
         </div>
       </div>
       <div className="row settings-row-control">
         <div className="row__main">
           <label id="session-density" className="row__t">Session list density</label>
-          <p className="row__s">How much each chat row in the sidebar shows.</p>
+          <p className="row__s">{vscode
+            ? 'How much each task row in the task switcher shows.'
+            : 'How much each chat row in the sidebar shows.'}</p>
         </div>
         <div className="seg" role="radiogroup" aria-labelledby="session-density">
-          {SESSION_DENSITIES.map(value => <button type="button" key={value} role="radio" aria-checked={density === value} className={density === value ? 'is-on' : ''} onClick={() => { applySessionDensity(value); setDensity(value) }}>{value[0]!.toUpperCase() + value.slice(1)}</button>)}
+          {SESSION_DENSITIES.map(value => <button type="button" key={value} role="radio" aria-checked={density === value} className={density === value ? 'is-on' : ''} onClick={() => pickDensity(value)}>{value[0]!.toUpperCase() + value.slice(1)}</button>)}
         </div>
       </div>
       <div className="row settings-row-stack terminal-font-field">
         <div className="row__main">
           <label htmlFor="terminal-font" className="row__t">Terminal font</label>
-          <p className="row__s">An installed font for the built-in terminals. Nerd Fonts render Powerlevel10k and shell icons; leave blank for the default.</p>
+          <p className="row__s">{vscode
+            ? 'An installed font for command output and code blocks. Nerd Fonts render Powerlevel10k and shell icons; leave blank to follow VS Code\'s editor font.'
+            : 'An installed font for the built-in terminals. Nerd Fonts render Powerlevel10k and shell icons; leave blank for the default.'}</p>
         </div>
         <form className="terminal-font-field__row" onSubmit={event => { event.preventDefault(); saveFont(font) }}>
           <input
@@ -671,6 +878,62 @@ function DisplayFields(): ReactElement {
         </form>
         {fontError ? <p id="terminal-font-error" className="backdrop-note backdrop-note--error" role="alert">{fontError}</p>
           : <p className="terminal-font-field__preview"><span>Glyph preview</span><code style={{ fontFamily: font ? `${font}, var(--mono)` : 'var(--mono)' }}>{'~/project  main ❯ \ue0b0 \uf113'}</code></p>}
+      </div>
+    </>
+  )
+}
+
+/** Full Appearance controls for the VS Code extension, synced to VS Code settings. */
+function VscodeAppearanceSection(): ReactElement {
+  const [theme, setTheme] = useThemeChoice()
+  const readFont = (): string => {
+    if (typeof document === 'undefined') return VSCODE_APPEARANCE_DEFAULTS.font
+    return normalizeVscodeFontSize(document.documentElement.getAttribute?.('data-font') ?? document.documentElement.dataset?.font) ?? VSCODE_APPEARANCE_DEFAULTS.font
+  }
+  const [fontSize, setFontSize] = useState(readFont)
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+    const observer = new MutationObserver(() => setFontSize(readFont()))
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-font'] })
+    return () => observer.disconnect()
+  }, [])
+  const applyFont = (size: string): void => {
+    const font = normalizeVscodeFontSize(size)
+    if (!font) return
+    if (typeof document !== 'undefined') document.documentElement.setAttribute?.('data-font', font)
+    void window.xerxes?.setAppearance?.({ font })
+    setFontSize(font)
+  }
+  return (
+    <>
+      <div className="rowlist settings-group">
+        <StyleField />
+        <div className="row settings-row-control">
+          <div className="row__main">
+            <label id="theme-label" className="row__t">Theme</label>
+            <p className="row__s">Follow VS Code&apos;s theme or lock light or dark mode.</p>
+          </div>
+          <div className="seg" role="radiogroup" aria-labelledby="theme-label">
+            <button type="button" role="radio" aria-checked={theme === 'system'} className={theme === 'system' ? 'is-on' : ''} onClick={() => setTheme('system')}>System</button>
+            <button type="button" role="radio" aria-checked={theme === 'dark'} className={theme === 'dark' ? 'is-on' : ''} onClick={() => setTheme('dark')}>Dark</button>
+            <button type="button" role="radio" aria-checked={theme === 'light'} className={theme === 'light' ? 'is-on' : ''} onClick={() => setTheme('light')}>Light</button>
+          </div>
+        </div>
+        <div className="row settings-row-control">
+          <div className="row__main">
+            <label id="ui-font-size" className="row__t">Interface text size</label>
+            <p className="row__s">Scales chrome, messages, and code readability across the workspace.</p>
+          </div>
+          <div className="seg" role="radiogroup" aria-labelledby="ui-font-size">
+            {FONT_SIZES.map(size => (
+              <button type="button" key={size} role="radio" aria-checked={fontSize === size} title={`${size}px`} className={fontSize === size ? 'is-on' : ''} onClick={() => applyFont(size)}>{FONT_LABELS[size]}</button>
+            ))}
+          </div>
+        </div>
+        <DisplayFields />
+      </div>
+      <div className="rowlist settings-group settings-group--padded">
+        <PaletteField />
       </div>
     </>
   )
@@ -2103,6 +2366,10 @@ interface PaletteAction {
 
 export function CommandPalette({ snap }: { snap: Snapshot }): ReactElement | null {
   if (!snap.paletteOpen) return null
+  return <CommandPaletteOpen snap={snap} />
+}
+
+function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
   const [needle, setNeedle] = useState('')
   const [cursor, setCursor] = useState(0)
   const ref = useRef<HTMLInputElement>(null)
@@ -2111,6 +2378,7 @@ export function CommandPalette({ snap }: { snap: Snapshot }): ReactElement | nul
   useDialogFocus(ref)
 
   const mac = isMacPlatform()
+  const navigate = useDesktopNavigation()
   const actions: PaletteAction[] = useMemo(() => {
     // 'new' and session rows join below, gated on turn/connection state.
     const list: PaletteAction[] = [
@@ -2142,13 +2410,27 @@ export function CommandPalette({ snap }: { snap: Snapshot }): ReactElement | nul
       })(),
       { id: 'settings', icon: 'settings', label: 'Settings…', hint: mac ? '⌘,' : 'Ctrl+,', run: () => store.openSettings() },
       { id: 'models-settings', icon: 'spark', label: 'Models & Providers settings…', run: () => store.openSettings('models') },
+      { id: 'intelligence-settings', icon: 'spark', label: 'Agent intelligence settings…', run: () => store.openSettings('intelligence') },
       { id: 'permissions', icon: 'shield', label: 'Permissions settings…', run: () => store.openSettings('permissions') },
-      { id: 'channels', icon: 'cloud', label: 'Channels settings…', run: () => store.openSettings('channels') },
-      { id: 'terminals', icon: 'terminal', label: 'Terminals…', run: () => store.openSettings('terminals') },
-      { id: 't3-terminal-drawer', icon: 'terminal', label: 'Toggle bottom terminal drawer', hint: mac ? '⌘J' : 'Ctrl+J', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-terminal-drawer' })) },
-      { id: 't3-thread-details', icon: 'info', label: 'Toggle thread details card', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-thread-details' })) },
-      { id: 't3-right-panel', icon: 'sidebar', label: 'Toggle right panel', hint: mac ? '⌘\\' : 'Ctrl+\\', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-right-panel' })) },
-      { id: 't3-sidebar-mode', icon: 'folder', label: 'Toggle sidebar view (Inbox / Folders)', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-sidebar-view' })) },
+      ...(isVscodeHost() ? [
+        { id: 'panel:artifacts', icon: 'stack', label: 'Artifacts', hint: 'Reports, plans & widgets', run: () => navigate('artifacts') } satisfies PaletteAction,
+        { id: 'panel:activity', icon: 'activity', label: 'Activity', hint: 'Live runs & tools', run: () => navigate('activity') } satisfies PaletteAction,
+        { id: 'panel:subagents', icon: 'agents', label: 'Subagents', hint: 'Running & finished subagents', run: () => navigate('subagents') } satisfies PaletteAction,
+        { id: 'panel:swarm', icon: 'tree', label: 'Immortals Board', hint: 'Multi-agent swarm', run: () => navigate('swarm') } satisfies PaletteAction,
+        { id: 'panel:extensions', icon: 'tools', label: 'Skills & tools', hint: 'Skills, instructions & customize', run: () => navigate('extensions') } satisfies PaletteAction,
+        { id: 'panel:agents', icon: 'agent', label: 'Agents & specialists', hint: 'Presets & specialists', run: () => navigate('agents') } satisfies PaletteAction,
+        { id: 'panel:schedules', icon: 'clock', label: 'Scheduled jobs', hint: 'Recurring schedules & timers', run: () => navigate('schedules') } satisfies PaletteAction,
+        { id: 'panel:outputs', icon: 'file', label: 'Outputs', hint: 'Generated files & exports', run: () => navigate('outputs') } satisfies PaletteAction,
+        { id: 'panel:snapshots', icon: 'archive', label: 'Snapshots', hint: 'Workspace checkpoints', run: () => navigate('snapshots') } satisfies PaletteAction,
+        { id: 'panel:usage', icon: 'spark', label: 'Usage', hint: 'Tokens, costs & quotas', run: () => navigate('usage') } satisfies PaletteAction,
+      ] : [
+        { id: 'channels', icon: 'cloud', label: 'Channels settings…', run: () => store.openSettings('channels') } satisfies PaletteAction,
+        { id: 'terminals', icon: 'terminal', label: 'Terminals…', run: () => store.openSettings('terminals') } satisfies PaletteAction,
+        { id: 't3-terminal-drawer', icon: 'terminal', label: 'Toggle bottom terminal drawer', hint: mac ? '⌘J' : 'Ctrl+J', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-terminal-drawer' })) } satisfies PaletteAction,
+        { id: 't3-thread-details', icon: 'info', label: 'Toggle thread details card', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-thread-details' })) } satisfies PaletteAction,
+        { id: 't3-right-panel', icon: 'sidebar', label: 'Toggle right panel', hint: mac ? '⌘\\' : 'Ctrl+\\', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-right-panel' })) } satisfies PaletteAction,
+        { id: 't3-sidebar-mode', icon: 'folder', label: 'Toggle sidebar view (Inbox / Folders)', run: () => window.dispatchEvent(new CustomEvent('xerxes:t3-action', { detail: 'toggle-sidebar-view' })) } satisfies PaletteAction,
+      ]),
       { id: 'session-search', icon: 'search', label: 'Search sessions & messages…', hint: mac ? '⇧⌘F' : 'Ctrl+Shift+F', run: () => store.openSessionSearch() },
     ]
     for (const provider of snap.providers) {
@@ -2223,7 +2505,7 @@ export function CommandPalette({ snap }: { snap: Snapshot }): ReactElement | nul
       })
     }
     return list
-  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands])
+  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, navigate])
 
   const lower = needle.trim().toLowerCase()
   const filtered = actions.filter(action =>

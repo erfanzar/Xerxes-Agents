@@ -21,6 +21,8 @@ export interface HubAuthClaims {
   readonly principal_kind: 'user' | 'agent'
   readonly user_id?: string
   readonly device_id?: string
+  /** True only when the Hub signed this envelope for its single owner human. */
+  readonly hub_owner?: boolean
   readonly display_name: string
   /** For agent principals: the human who asked and the human who confirmed (attribution only). */
   readonly requested_by?: string
@@ -124,5 +126,6 @@ function parseEnvelope(value: unknown): HubAuthEnvelope | undefined {
   for (const field of ['user_id', 'device_id', 'requested_by', 'confirmed_by', 'session_id', 'human_action_id'] as const) {
     if (c[field] !== undefined && typeof c[field] !== 'string') return undefined
   }
+  if (c.hub_owner !== undefined && typeof c.hub_owner !== 'boolean') return undefined
   return { v: HUB_AUTH_VERSION, claims: c as unknown as HubAuthClaims, signature: record.signature }
 }

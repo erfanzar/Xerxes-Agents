@@ -109,13 +109,13 @@ function sameMember(left: AgentMember, right: AgentMember): boolean {
     && left.toolUses === right.toolUses && (left.recentTools ?? []).join('\n') === (right.recentTools ?? []).join('\n')
 }
 
-/** What a working agent is doing now: its running tool, else what it last wrote or thought. */
+/** What a working agent is doing now: its running tool, else what it last wrote, thought, or reported. */
 export function agentActivity(details: NonNullable<SessionRow['agentDetails']>): string | undefined {
   const running = details.toolCalls?.findLast(call => call.state === 'working')
   if (running) return toolPhrase(readableCall(running))
   if (details.notes?.length) return 'Writing'
   if (details.thinking?.length) return 'Thinking'
-  return undefined
+  return firstLine(details.summary)
 }
 
 /** The last few tool uses a row can expand to, like Claude Code's "+N more tool uses". */

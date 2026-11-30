@@ -69,13 +69,17 @@ export function imageSourceOf(raw: string): ImageSource {
 const CACHE_LIMIT = 24
 const cache = new Map<string, ChatImageResult>()
 
+function chatImageCacheKey(path: string, scope: ChatMediaScopeValue): string {
+  return `${scope.sessionKey ?? ''}\0${scope.cwd ?? ''}\0${path}`
+}
+
 /** Read a file image through the host. Never rejects: a failure is a result with its reason. */
 export async function loadChatImage(
   path: string,
   scope: ChatMediaScopeValue,
   bridge: Pick<XerxesBridge, 'imageData'> | undefined = typeof window === 'undefined' ? undefined : window.xerxes,
 ): Promise<ChatImageResult> {
-  const key = `${scope.sessionKey ?? ''}\0${scope.cwd ?? ''}\0${path}`
+  const key = chatImageCacheKey(path, scope)
   const hit = cache.get(key)
   if (hit) return hit
   if (!bridge?.imageData) return { ok: false, error: 'this version of the app cannot read image files' }
@@ -147,10 +151,19 @@ function Shown({ url, alt }: { url: string; alt: string }): ReactElement {
 /** A file image: read through the host once it nears the viewport. */
 function FileImage({ path, alt }: { path: string; alt: string }): ReactElement {
   const given = useContext(ChatMediaScope)
+  const effectiveScope = given ?? scopeFromStore()
+  const cachedHit = cache.get(chatImageCacheKey(path, effectiveScope))
   const anchor = useRef<HTMLSpanElement>(null)
-  const [visible, setVisible] = useState(false)
-  const [loaded, setLoaded] = useState<{ readonly path: string; readonly result: ChatImageResult } | null>(null)
+  const [visible, setVisible] = useState(Boolean(cachedHit))
+  const [loaded, setLoaded] = useState<{ readonly path: string; readonly result: ChatImageResult } | null>(
+    cachedHit ? { path, result: cachedHit } : null,
+  )
   useEffect(() => {
+    if (cachedHit) {
+      setVisible(true)
+      setLoaded({ path, result: cachedHit })
+      return
+    }
     if (visible) return
     const node = anchor.current
     if (!node || typeof IntersectionObserver === 'undefined') { setVisible(true); return }
@@ -159,15 +172,16 @@ function FileImage({ path, alt }: { path: string; alt: string }): ReactElement {
     }, { rootMargin: '400px' })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [visible])
+  }, [visible, path, cachedHit])
   useEffect(() => {
-    if (!visible) return
+    if (!visible || cachedHit) return
     let live = true
     void loadChatImage(path, given ?? scopeFromStore()).then(result => { if (live) setLoaded({ path, result }) })
     return () => { live = false }
-  }, [visible, path, given?.cwd, given?.sessionKey])
-  if (loaded?.path !== path) return <span ref={anchor} className="chatimg__loading" title={path}>Loading image{alt ? `: ${alt}` : ''}…</span>
-  return loaded.result.ok ? <Shown url={loaded.result.url} alt={alt} /> : <Unavailable reason={loaded.result.error} />
+  }, [visible, path, cachedHit, given?.cwd, given?.sessionKey])
+  const resolved = loaded?.path === path ? loaded.result : cachedHit
+  if (!resolved) return <span ref={anchor} className="chatimg__loading" title={path}>Loading image{alt ? `: ${alt}` : ''}…</span>
+  return resolved.ok ? <Shown url={resolved.url} alt={alt} /> : <Unavailable reason={resolved.error} />
 }
 
 /** One image reference from a reply or a tool step. */

@@ -43,6 +43,8 @@ export interface SteerEntry {
   readonly image_count: number
   /** Absent for a steer from a local (non-hub) caller, which has no verified identity. */
   readonly actor?: XerxesActor
+  /** True when the steer was typed directly by the local user or verified Hub owner human. */
+  readonly user_authored?: boolean
   readonly display_name: string
   status: SteerStatus
   readonly queued_at: string
@@ -195,6 +197,7 @@ export interface SteerInputRecord {
   readonly image_count: number
   /** Verified author; absent for a local caller. */
   readonly actor?: XerxesActor
+  readonly user_authored?: boolean
   readonly display_name: string
   readonly principal_id: string
   readonly submission_id?: string
@@ -213,6 +216,7 @@ export function enqueueSteer(state: CollabState, input: SteerInputRecord): Steer
     text: input.text,
     image_count: input.image_count,
     ...(input.actor ? { actor: input.actor } : {}),
+    ...(input.user_authored === true ? { user_authored: true } : {}),
     display_name: input.display_name,
     status: 'queued',
     queued_at: (input.now ?? new Date()).toISOString(),

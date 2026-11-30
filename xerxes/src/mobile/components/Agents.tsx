@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 
 import { plural, relativeTime } from '../../client/format.js'
 import type { AgentRow, AgentStep, TodoItem } from '../../client/taskTypes.js'
@@ -94,10 +94,13 @@ export interface AgentsPanelProps {
   readonly agents: AgentListView
   readonly detail: AgentDetailView
   readonly now: number
+  readonly canMutate?: boolean | undefined
   readonly onOpen: (agentId: string) => void
   readonly onBack: () => void
   readonly onRetryList: () => void
   readonly onRetryDetail: (agentId: string) => void
+  readonly onSteerAgent?: ((agentId: string, message: string) => Promise<{ readonly ok: boolean; readonly message?: string }>) | undefined
+  readonly onInterruptAgent?: ((agentId: string) => Promise<{ readonly ok: boolean; readonly message?: string }>) | undefined
 }
 
 function AgentList({ agents, now, onOpen, onRetryList }: Pick<AgentsPanelProps, 'agents' | 'now' | 'onOpen' | 'onRetryList'>): ReactElement {
@@ -132,8 +135,52 @@ function AgentList({ agents, now, onOpen, onRetryList }: Pick<AgentsPanelProps, 
   )
 }
 
-function AgentDetail({ detail, now, onBack, onRetryDetail }: Pick<AgentsPanelProps, 'detail' | 'now' | 'onBack' | 'onRetryDetail'>): ReactElement {
+function AgentDetail({
+  detail,
+  now,
+  canMutate,
+  onBack,
+  onRetryDetail,
+  onSteerAgent,
+  onInterruptAgent,
+}: Pick<AgentsPanelProps, 'detail' | 'now' | 'canMutate' | 'onBack' | 'onRetryDetail' | 'onSteerAgent' | 'onInterruptAgent'>): ReactElement {
   const agent = detail.agent
+  const [steerDraft, setSteerDraft] = useState('')
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionMsg, setActionMsg] = useState<{ readonly error: boolean; readonly text: string } | undefined>(undefined)
+  const active = agent !== undefined && agentStatus(agent.status).active
+  const canControl = active && canMutate === true && detail.agentId !== undefined
+
+  const handleSteer = async (): Promise<void> => {
+    if (!canControl || !onSteerAgent || actionBusy || !steerDraft.trim()) return
+    setActionBusy(true)
+    setActionMsg(undefined)
+    try {
+      const res = await onSteerAgent(detail.agentId!, steerDraft.trim())
+      if (res.ok) {
+        setSteerDraft('')
+        setActionMsg({ error: false, text: 'Message sent to agent.' })
+      } else {
+        setActionMsg({ error: true, text: res.message ?? 'Could not message agent.' })
+      }
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleStop = async (): Promise<void> => {
+    if (!canControl || !onInterruptAgent || actionBusy) return
+    setActionBusy(true)
+    setActionMsg(undefined)
+    try {
+      const res = await onInterruptAgent(detail.agentId!)
+      if (res.ok) setActionMsg({ error: false, text: 'Stop requested.' })
+      else setActionMsg({ error: true, text: res.message ?? 'Could not stop agent.' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
   return (
     <div className="agent-detail">
       <button type="button" className="btn btn-quiet" onClick={onBack}>‹ All agents</button>
@@ -146,6 +193,31 @@ function AgentDetail({ detail, now, onBack, onRetryDetail }: Pick<AgentsPanelPro
           {agent.error === undefined ? null : <p role="alert" className="field-error">{agent.error}</p>}
         </header>
       )}
+      {canControl && (onSteerAgent !== undefined || onInterruptAgent !== undefined) ? (
+        <div className="agent-actions">
+          {onSteerAgent !== undefined ? (
+            <form className="agent-steer-form" onSubmit={event => { event.preventDefault(); void handleSteer() }}>
+              <input
+                type="text"
+                value={steerDraft}
+                placeholder="Message this agent…"
+                aria-label="Message this agent"
+                onChange={event => setSteerDraft(event.target.value)}
+                disabled={actionBusy}
+              />
+              <button type="submit" className="btn btn-primary" disabled={actionBusy || steerDraft.trim() === ''}>Send</button>
+            </form>
+          ) : null}
+          {onInterruptAgent !== undefined ? (
+            <button type="button" className="btn btn-danger" disabled={actionBusy} onClick={() => { void handleStop() }}>
+              Stop agent
+            </button>
+          ) : null}
+          {actionMsg !== undefined ? (
+            <p role={actionMsg.error ? 'alert' : 'status'} className={actionMsg.error ? 'field-error' : 'block-meta'}>{actionMsg.text}</p>
+          ) : null}
+        </div>
+      ) : null}
       {detail.phase === 'error' ? (
         <div role="alert" className="notice is-error">
           <p>Could not load this agent: {detail.error ?? 'unknown error'}</p>

@@ -133,6 +133,44 @@ Ed25519 signing key on a local workspace's daemon (through its local `hub.enroll
 and prints the key fingerprint. A daemon refuses every signed Hub command until the Hub
 is enrolled for that project.
 
+### Zero-server E2EE Remote Control (`xerxes rc`) and Multi-Mode Hub
+
+All three transport modes — **Tailscale Serve**, **E2EE Cloudflare Worker relay**, and **Dual mode (both simultaneously on one multi-machine Hub)** — share the same local Hub state (`<XERXES_HOME>/hub/hub.sqlite`, `identity.sqlite`, `workspaces.json`, shared lessons, Supervisor/Autopilot/Watch):
+
+1. Deploy the zero-knowledge Worker once to Cloudflare's free tier (no custom domain needed):
+
+```sh
+bun run --cwd xerxes build:mobile
+cd relay && bunx wrangler deploy
+```
+
+2. Pick the mode that fits your setup:
+
+- **Single-machine foreground RC (no VPS, no Tailscale):**
+  ```sh
+  xerxes rc --relay https://xerxes-rc-relay.<you>.workers.dev
+  ```
+- **Always-on Hub service via E2EE relay only (no Tailscale, supports `xerxes hub link` for multiple machines):**
+  ```sh
+  xerxes hub setup --relay https://xerxes-rc-relay.<you>.workers.dev --local
+  ```
+- **Classic Tailscale Hub (unchanged; add `--local` to also link this machine's daemon):**
+  ```sh
+  xerxes hub setup [--local]
+  ```
+- **Desktop app (`Settings → Hub & phone`):** switch between **This computer** (runs `xerxes hub local-init` locally with optional E2EE Cloudflare Worker relay, Start/Stop controls, automatic local daemon enrollment, and loopback sign-in for the XERXES tab) and **Remote server (SSH)** (existing SSH Hub workflow plus in-app E2EE relay enable/disable/key rotation and a Tailscale / E2EE Relay pairing toggle in Dual mode).
+- **Dual mode (BOTH Tailscale Serve AND E2EE Cloudflare Worker relay on the same multi-machine Hub):**
+  ```sh
+  xerxes hub setup --tailscale --relay https://xerxes-rc-relay.<you>.workers.dev
+  # or add the E2EE relay to an existing Tailscale Hub at any time:
+  xerxes hub relay enable https://xerxes-rc-relay.<you>.workers.dev
+  xerxes hub restart
+  xerxes hub pair          # Tailscale QR
+  xerxes hub pair --relay  # E2EE Cloudflare relay QR
+  ```
+
+Nothing sensitive is stored on Cloudflare (only `SHA-256(hostSecret)` per room for anti-hijack ownership pinning). The `roomKey` stays in the QR URL fragment (`#r1.<roomId>.<roomKey>.<pairingId>.<code>`), and every Hub identity call and WebSocket frame is end-to-end encrypted with ephemeral ECDH P-256 + HKDF-SHA-256 + AES-256-GCM. All lessons (`~/.xerxes/hub/hub.sqlite` `shared_lessons` + daemon governed memory), transcripts, and credentials stay on your own machines.
+
 ### Owner, phones and other people
 
 ```sh

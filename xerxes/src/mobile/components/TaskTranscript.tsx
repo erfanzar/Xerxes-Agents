@@ -1,9 +1,11 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react'
 
 import type { SelectedSession } from '../../client/hubStore.js'
+import { toolPhrase, type TaskActivity } from '../../client/taskTypes.js'
+import { AgentOrb } from '../../desktop/renderer/AgentOrb.js'
 import { useServices } from '../context.js'
 import { createTranscriptScroll } from '../transcriptScroll.js'
 import { BlockList } from './BlockList.js'
@@ -76,12 +78,48 @@ export function JumpToLatest({ visible, waiting = 0, onJump }: { visible: boolea
   )
 }
 
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  const mins = Math.floor(seconds / 60)
+  const rem = seconds % 60
+  return `${mins}m ${rem}s`
+}
+
+function workingPhrase(activity: TaskActivity): string {
+  switch (activity.kind) {
+    case 'thinking': return 'Thinking…'
+    case 'tool': return `${toolPhrase(activity.name)}…`
+    case 'agents': return activity.waiting > 1 ? `Waiting on ${activity.waiting} agents…` : 'Waiting on agent…'
+    case 'none': return 'Working…'
+  }
+}
+
+/** Desktop-matching live working footer row with pulsing 2x2 dot grid and elapsed timer. */
+function LiveWorkingRow({ label }: { readonly label: string }): ReactElement {
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    setElapsed(0)
+    const timer = setInterval(() => {
+      setElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <div className="live-working" role="status" aria-live="polite">
+      <AgentOrb state="working" size={14} live />
+      <span className="live-working-label">{label}</span>
+      {elapsed > 0 ? <span className="live-working-time">{formatElapsed(elapsed)}</span> : null}
+    </div>
+  )
+}
+
 /**
  * The task conversation. `children` render after the last block (the todo
  * list and the questions/permissions waiting for an answer), so opening the
  * task at the bottom shows them right above the composer.
  */
-export function TaskTranscript({ selected, children }: { selected: SelectedSession; children?: ReactNode }): ReactElement {
+export function TaskTranscript({ selected, working = false, children }: { selected: SelectedSession; working?: boolean; children?: ReactNode }): ReactElement {
   const { controller, store } = useServices()
   const root = useRef<HTMLDivElement>(null)
   const loading = useRef(false)
@@ -100,12 +138,14 @@ export function TaskTranscript({ selected, children }: { selected: SelectedSessi
   const follow = useFollowScroll(
     root,
     selected.phase === 'ready',
-    [selected.older, selected.tail.blocks, selected.tail.pending, selected.tail.todos],
+    [selected.older, selected.tail.blocks, selected.tail.pending, selected.tail.todos, working],
     nearTop => { if (nearTop) void loadOlder(true) },
   )
   prepend.current = follow.beforePrepend
 
   const blocks = [...selected.older, ...selected.tail.blocks]
+  const activityLabel = workingPhrase(selected.tail.activity)
+  const showWorking = working && selected.tail.pending.length === 0
   return (
     <div ref={root} className="task-transcript" aria-label="Task conversation" aria-busy={selected.phase === 'loading'}>
       {selected.hasOlder && selected.phase === 'ready' ? (
@@ -116,8 +156,9 @@ export function TaskTranscript({ selected, children }: { selected: SelectedSessi
           </button>
         </div>
       ) : null}
-      {selected.phase === 'ready' && blocks.length === 0 ? <p className="empty">Nothing recorded for this task yet.</p> : null}
+      {selected.phase === 'ready' && blocks.length === 0 && !showWorking ? <p className="empty">Nothing recorded for this task yet.</p> : null}
       <BlockList blocks={blocks} prefix="task" />
+      {showWorking ? <LiveWorkingRow label={activityLabel} /> : null}
       {children}
       <JumpToLatest visible={follow.away} waiting={selected.tail.pending.length} onJump={follow.toBottom} />
     </div>

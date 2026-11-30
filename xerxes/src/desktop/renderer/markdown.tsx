@@ -56,6 +56,152 @@ function RunButton({ code }: { code: string }): ReactElement | null {
   )
 }
 
+const CAROUSEL_SLIDE_RE = /^\s*<!--\s*slide\s*-->\s*$/i
+
+/** Split a `carousel` fenced block into non-empty slides on `<!-- slide -->`, ignoring markers inside nested fences. */
+export function splitCarouselSlides(source: string): string[] {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n')
+  const slides: string[] = []
+  let current: string[] = []
+  let nestedFence: { char: string; length: number } | null = null
+
+  const pushSlide = (): void => {
+    const trimmed = current.join('\n').trim()
+    if (trimmed) slides.push(trimmed)
+    current = []
+  }
+
+  for (const line of lines) {
+    if (nestedFence) {
+      current.push(line)
+      const closeMatch = FENCE_CLOSE_RE.exec(line)
+      if (closeMatch && closeMatch[1]![0] === nestedFence.char && closeMatch[1]!.length >= nestedFence.length) {
+        nestedFence = null
+      }
+      continue
+    }
+    const fence = FENCE_RE.exec(line)
+    if (fence) {
+      nestedFence = { char: fence[1]![0]!, length: fence[1]!.length }
+      current.push(line)
+      continue
+    }
+    if (CAROUSEL_SLIDE_RE.test(line)) {
+      pushSlide()
+      continue
+    }
+    current.push(line)
+  }
+  pushSlide()
+  return slides
+}
+
+function carouselSlideCaption(slide: string): string | undefined {
+  const lines = slide.split('\n').map(line => line.trim()).filter(Boolean)
+  if (lines.length !== 1) return undefined
+  const match = IMAGE_RE.exec(lines[0]!)
+  const alt = match?.[1]?.trim()
+  return alt || undefined
+}
+
+const CarouselBlock = memo(function CarouselBlock({
+  slides,
+  keyPrefix,
+  streaming,
+  depth,
+}: {
+  slides: readonly string[]
+  keyPrefix: string
+  streaming: boolean
+  depth: number
+}): ReactElement {
+  const [index, setIndex] = useState(0)
+  const total = slides.length
+  const safeIndex = Math.min(index, Math.max(0, total - 1))
+  const activeSlide = slides[safeIndex] ?? ''
+  const caption = carouselSlideCaption(activeSlide)
+  const canPrev = safeIndex > 0
+  const canNext = safeIndex < total - 1
+  const go = (next: number): void => {
+    setIndex(Math.max(0, Math.min(total - 1, next)))
+  }
+
+  return (
+    <section
+      className="md__carousel"
+      role="region"
+      aria-roledescription="carousel"
+      aria-label={caption ? `Slide ${safeIndex + 1} of ${total}: ${caption}` : `Slides (${safeIndex + 1} of ${total})`}
+      tabIndex={0}
+      onKeyDown={event => {
+        if (event.key === 'ArrowLeft' && canPrev) {
+          event.preventDefault()
+          go(safeIndex - 1)
+        } else if (event.key === 'ArrowRight' && canNext) {
+          event.preventDefault()
+          go(safeIndex + 1)
+        }
+      }}
+    >
+      <div className="md__carousel-bar">
+        <span className="md__carousel-title" title={caption}>{caption ?? 'Slides'}</span>
+        <span className="md__carousel-nav">
+          <span className="md__carousel-count" aria-live="polite">{safeIndex + 1} / {total}</span>
+          {total > 1 && (
+            <>
+              <button
+                type="button"
+                className="md__carousel-btn md__carousel-btn--prev"
+                disabled={!canPrev}
+                aria-label="Previous slide"
+                title="Previous slide (←)"
+                onClick={() => go(safeIndex - 1)}
+              >
+                <Icon name="chevron" size={12} />
+              </button>
+              <button
+                type="button"
+                className="md__carousel-btn"
+                disabled={!canNext}
+                aria-label="Next slide"
+                title="Next slide (→)"
+                onClick={() => go(safeIndex + 1)}
+              >
+                <Icon name="chevron" size={12} />
+              </button>
+            </>
+          )}
+        </span>
+      </div>
+      <div className="md__carousel-stage">
+        {depth < MAX_QUOTE_DEPTH
+          ? markdownBlocks(activeSlide, `${keyPrefix}-s${safeIndex}`, false, streaming, depth + 1)
+          : <p>{inlinePieces(activeSlide)}</p>}
+      </div>
+      {total > 1 && (
+        <div className="md__carousel-dots" role="tablist" aria-label="Choose slide">
+          {slides.map((slide, slideIdx) => {
+            const slideLabel = carouselSlideCaption(slide)
+            const active = slideIdx === safeIndex
+            return (
+              <button
+                key={slideIdx}
+                type="button"
+                role="tab"
+                className={`md__carousel-dot${active ? ' is-active' : ''}`}
+                aria-selected={active}
+                aria-label={slideLabel ? `Slide ${slideIdx + 1}: ${slideLabel}` : `Slide ${slideIdx + 1} of ${total}`}
+                title={slideLabel ?? `Slide ${slideIdx + 1}`}
+                onClick={() => go(slideIdx)}
+              />
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+})
+
 const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language: string }): ReactElement {
   return (
     <figure className="md__codewrap">
@@ -575,6 +721,15 @@ export function markdownBlocks(markdown: string, prefix = 'md', cacheable = true
       const lang = language.toLowerCase()
       const closed = j < lines.length
       if (lang === 'mermaid') out.push(<MermaidBlock key={`${prefix}-c${key++}`} source={code} />)
+      else if (lang === 'carousel') {
+        const slides = splitCarouselSlides(code)
+        if (slides.length > 0) {
+          const carouselKey = `${prefix}-car${key++}`
+          out.push(<CarouselBlock key={carouselKey} slides={slides} keyPrefix={carouselKey} streaming={streaming} depth={depth} />)
+        } else {
+          out.push(<CodeBlock key={`${prefix}-c${key++}`} code={code} language={language} />)
+        }
+      }
       else if (lang === 'math' || lang === 'latex' || lang === 'tex') out.push(<MathView key={`${prefix}-c${key++}`} tex={code} display />)
       else if (closed && (lang === 'widget' || lang === 'html-widget' || lang === '3d')) {
         const widgetTitle = parseFenceTitle(fenceInfo)

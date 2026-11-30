@@ -2082,11 +2082,17 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       const message = session.messages[index];
       if (message) this.messageJournal(session.id, session.cwd)(message, index);
     }
+    const eventImages = options.images?.length ? imageUrlContentParts(options.images).map((part) => part.image_url.url) : undefined;
+    const inlineEventImages = eventImages && eventImages.reduce((sum, url) => sum + Buffer.byteLength(url, "utf8"), 0) <= 180 * 1024
+      ? eventImages
+      : undefined;
     emitSessionEvent({
       type: "turn_begin",
       payload: {
         turn_id: session.activeTurnId,
         text: displayText,
+        ...(options.images?.length ? { image_count: options.images.length } : {}),
+        ...(inlineEventImages ? { images: inlineEventImages } : {}),
         // A harness-written prompt (goal round, monitor, schedule) is shown
         // as a marker, not as something the user said.
         ...(options.goalRound !== undefined ? { origin: "goal", goal_round: options.goalRound }

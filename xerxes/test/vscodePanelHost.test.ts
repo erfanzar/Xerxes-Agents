@@ -4,6 +4,8 @@
 import { expect, test } from 'bun:test'
 
 import { createBridge } from '../src/desktop/bridgeApi.js'
+import { PALETTES } from '../src/desktop/renderer/palettes.js'
+import { VSCODE_PALETTE_NAMES, type VscodeAppearancePatch } from '../src/desktop/vscodeAppearanceShared.js'
 import { PanelHost, type PanelDaemon, type PanelPorts } from '../src/vscode/panelHost.js'
 import { webviewTransport } from '../src/vscode/webviewTransport.js'
 import type { PushFrame, ResultFrame } from '../src/vscode/messages.js'
@@ -112,6 +114,11 @@ test('desktop-only features answer plainly: updates come from VS Code, SSH goes 
   await expect(bridge.voice('check')).rejects.toThrow('not available in VS Code')
   expect(await bridge.getLoginItem()).toBe(false)
   expect(await bridge.isOccluded()).toBe(false)
+  expect(await bridge.freshPreset()).toBeNull()
+  expect(await bridge.accounts('list')).toEqual({ ok: true, accounts: [], can_sync: false, destination: null })
+  expect(await bridge.projectIcon('/work/repo')).toBeNull()
+  expect(await bridge.testNotification()).toBe(false)
+  expect(await bridge.openNotificationSettings()).toBe(false)
 })
 
 test('needs-input and finished tasks notify only while the panel is hidden, and only when notifications are on', async () => {
@@ -185,4 +192,41 @@ test('a failure opening a file in VS Code reaches the view as an error', async (
   const env = ports({ openFile: async () => { throw new Error('File not found: gone.ts') } })
   const { bridge } = wire(post => new PanelHost(env.value, post, () => fakeDaemon().daemon))
   await expect(bridge.openInEditor('gone.ts')).rejects.toThrow('File not found: gone.ts')
+})
+
+test('Appearance settings bridge validates, persists, and keeps all 22 Desktop colour themes in lockstep', async () => {
+  expect<string[]>([...VSCODE_PALETTE_NAMES]).toEqual(['xerxes', ...PALETTES.map(palette => palette.name)])
+
+  const saved: VscodeAppearancePatch[] = []
+  const env = ports({
+    setAppearance: async patch => { saved.push(patch); return true },
+  })
+  const { bridge } = wire(post => new PanelHost(env.value, post, () => fakeDaemon().daemon))
+
+  expect(await bridge.setAppearance({
+    style: 'neo',
+    theme: 'dark',
+    font: '15',
+    sidebarLayout: 'inbox',
+    uiScale: 110,
+    sessionDensity: 'detailed',
+    terminalFont: 'MesloLGS NF, monospace',
+    palette: 'catppuccin',
+  })).toBe(true)
+  expect(saved).toEqual([{
+    style: 'neo',
+    theme: 'dark',
+    font: '15',
+    sidebarLayout: 'inbox',
+    uiScale: 110,
+    sessionDensity: 'detailed',
+    terminalFont: 'MesloLGS NF, monospace',
+    palette: 'catppuccin',
+  }])
+
+  // Invalid keys or values fail closed on the bridge.
+  await expect(bridge.setAppearance({ palette: 'does-not-exist' })).rejects.toThrow('invalid colour theme')
+  await expect(bridge.setAppearance({ uiScale: 999 })).rejects.toThrow('invalid UI scale')
+  await expect(bridge.setAppearance({ terminalFont: 'bad; color: red' })).rejects.toThrow('invalid terminal font')
+  await expect(bridge.setAppearance({ bogusKey: true })).rejects.toThrow('unknown appearance setting')
 })

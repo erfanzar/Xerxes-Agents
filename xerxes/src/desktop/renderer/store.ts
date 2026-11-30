@@ -3719,7 +3719,11 @@ export class Store {
 
   private initializeLive(workspace: string): void {
     this.patch({ cwd: workspace })
-    void Promise.all([this.bridge.getResumeSession?.(), this.bridge.startsFresh?.(), this.bridge.freshPreset?.()]).then(async ([explicitId, fresh, preset]) => {
+    void Promise.all([
+      this.bridge.getResumeSession?.(),
+      this.bridge.startsFresh?.(),
+      this.bridge.freshPreset?.().catch(() => null),
+    ]).then(async ([explicitId, fresh, preset]) => {
       const id = explicitId || (workspace && !fresh ? selectedSession((this.frame.storageScope ?? '') + workspace) : null)
       if (id) this.patch({ navigating: 'session' })
       // A fresh view opened for Creator mode (while another task ran) starts on that preset.
@@ -4473,11 +4477,9 @@ export class Store {
       // 'connecting' painted "Reconnecting…" over the previous task's
       // transcript, with a Retry button that retryConnection() ignores.
       this.patch({ connection: 'connecting', navigating: 'session' })
-      const result = await this.bridge.call('initialize', {
-        history_limit: 100,
+      const result = await this.callInitialize({
         session_key: `${this.sessionKey}-r${id.slice(-8)}`,
         resume_session_id: id,
-        ...clientHandshake(),
       })
       if (version !== this.sessionNavigationVersion) {
         if (result.ok !== false) this.sessionNavigationNeedsRestore = true
@@ -7019,7 +7021,7 @@ export class Store {
         this.builder.prepend(this.legacyHistory.splice(-100))
         this.patch({ historyMore: this.legacyHistory.length > 0 })
       } else {
-        const result = await this.bridge.call('session.history', { session_key: key, before: this.historyBefore, history_limit: 100 })
+        const result = await this.callHistoryPage(key, this.historyBefore)
         if (generation !== this.historyGeneration || key !== this.sessionKey) return
         if (result.ok !== true) throw new Error(str(result.error) || 'Could not load older history')
         const page = readHistoryPage(result.history)
@@ -7048,12 +7050,50 @@ export class Store {
     }
   }
 
+  private async callInitialize(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const limits = [100, 25, 5, 1, 0] as const
+    let lastError: unknown
+    for (let i = 0; i < limits.length; i += 1) {
+      const history_limit = limits[i]!
+      try {
+        return await this.bridge.call('initialize', {
+          history_limit,
+          ...params,
+          ...clientHandshake(),
+        })
+      } catch (error) {
+        lastError = error
+        const msg = error instanceof Error ? error.message : String(error)
+        if (!/response exceeds socket output limit/i.test(msg) || i === limits.length - 1) {
+          throw error
+        }
+      }
+    }
+    throw lastError
+  }
+
+  private async callHistoryPage(sessionKey: string, before: string | null): Promise<Record<string, unknown>> {
+    const limits = [100, 25, 5, 1] as const
+    let lastError: unknown
+    for (let i = 0; i < limits.length; i += 1) {
+      const history_limit = limits[i]!
+      try {
+        return await this.bridge.call('session.history', { session_key: sessionKey, before, history_limit })
+      } catch (error) {
+        lastError = error
+        const msg = error instanceof Error ? error.message : String(error)
+        if (!/response exceeds socket output limit/i.test(msg) || i === limits.length - 1) {
+          throw error
+        }
+      }
+    }
+    throw lastError
+  }
+
   private async initialize(extra: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const result = await this.bridge.call('initialize', {
-      history_limit: 100,
+    const result = await this.callInitialize({
       session_key: this.sessionKey,
       ...extra,
-      ...clientHandshake(),
     })
     if (result.ok === false) throw new Error(str(result.error) || 'Session initialization was rejected')
     return this.applyInitializedSession(result, extra)
@@ -7987,7 +8027,12 @@ export class Store {
           // A prompt the harness wrote (goal round, monitor, schedule) is not
           // something the user said, so it is not shown.
           if (!alreadyShown && !harnessOriginOf(payload.origin) && !alreadyAtTail && !alreadyQueuedNearTail) {
-            this.builder.pushUser(displayUser)
+            const turnImages = safeDataImageUrls(payload.images)
+            const blockId = this.builder.pushUser(displayUser, false, turnImages)
+            const expectedImages = typeof payload.image_count === 'number' && payload.image_count > 0 ? payload.image_count : 0
+            if (expectedImages > turnImages.length) {
+              void this.hydrateRemoteUserImages(blockId, displayUser)
+            }
           }
         }
         this.preparingSubmissions.delete(this.sessionKey)
@@ -8056,6 +8101,10 @@ export class Store {
             })
           }
           const body = str(payload.body) || str(payload.message)
+          if (body.startsWith('Resume repaired this transcript:')) {
+            const tail = this.builder.snapshot(this.frame.turnActive).at(-1)
+            if (tail && tail.kind === 'notice' && tail.text === body) break
+          }
           const severity = String(payload.severity ?? payload.level ?? 'info').toLowerCase()
           if (body && (severity.includes('error') || severity.includes('fatal'))) this.preparingSubmissions.delete(this.sessionKey)
           if (body && (severity.includes('error') || severity.includes('fatal')) && this.frame.turnActive) {
@@ -8282,7 +8331,19 @@ export class Store {
           }
           // A steer from the phone, the Hub or another client: its acceptance echo went only to the
           // sender, so this is the first time this window hears of it. Show it where the model saw it.
-          if (!ours && text) { this.builder.pushUser(text); shownOther = true }
+          if (!ours && text) {
+            const tail = this.getSnapshot().blocks.at(-1)
+            const alreadyTail = Boolean(tail && tail.kind === 'user' && tail.text.trim() === text)
+            if (!alreadyTail) {
+              const appliedImages = safeDataImageUrls(payload.images)
+              const blockId = this.builder.pushUser(text, false, appliedImages)
+              shownOther = true
+              const expectedImages = typeof payload.image_count === 'number' && payload.image_count > 0 ? payload.image_count : 0
+              if (expectedImages > appliedImages.length) {
+                void this.hydrateRemoteUserImages(blockId, text)
+              }
+            }
+          }
         }
         if (queue !== this.queue) { this.queue = queue; this.patch({ queue }) }
         else if (shownOther) { this.frameDirty = true; this.materializeFrame(); this.emit(true) }
@@ -9044,6 +9105,52 @@ export class Store {
     }
   }
 
+  /**
+   * Hydrate inline image data URLs for a remote (Hub/Phone) user turn or steer whose
+   * images exceeded the live event-journal size budget (180 KiB) by reading the latest
+   * history action from the local daemon over the high-bandwidth socket.
+   */
+  private async hydrateRemoteUserImages(blockId: number, expectedText: string): Promise<void> {
+    const key = this.sessionKey
+    const sessionId = this.frame.currentId
+    if (!key) return
+    try {
+      const res = await this.bridge.call('session.history', { session_key: key, history_limit: 1 })
+      if (this.sessionKey !== key || (sessionId && this.frame.currentId !== sessionId)) return
+      const history = res.history as { actions?: Array<{ messages?: Array<Record<string, unknown>> }> } | undefined
+      const actions = Array.isArray(history?.actions) ? history.actions : []
+      for (let ai = actions.length - 1; ai >= 0; ai -= 1) {
+        const messages = Array.isArray(actions[ai]?.messages) ? actions[ai]!.messages! : []
+        for (let mi = messages.length - 1; mi >= 0; mi -= 1) {
+          const msg = messages[mi]
+          if (!msg || msg.role !== 'user' || !Array.isArray(msg.content)) continue
+          const urls: string[] = []
+          const texts: string[] = []
+          for (const part of msg.content) {
+            if (!part || typeof part !== 'object') continue
+            const p = part as Record<string, unknown>
+            if (p.type === 'text' && typeof p.text === 'string') texts.push(p.text.trim())
+            if (p.type === 'image_url' && p.image_url && typeof p.image_url === 'object') {
+              const url = (p.image_url as { url?: unknown }).url
+              if (typeof url === 'string' && SAFE_DESKTOP_IMAGE_DATA_URL.test(url)) urls.push(url)
+            }
+          }
+          if (urls.length === 0) continue
+          const msgText = (typeof msg.displayText === 'string' && msg.displayText.trim()) || texts.join('\n').trim()
+          if (expectedText.trim() && msgText && msgText !== expectedText.trim() && !msgText.endsWith(expectedText.trim())) continue
+          if (this.builder.setUserImages(blockId, urls)) {
+            this.frameDirty = true
+            this.materializeFrame()
+            this.emit(true)
+          }
+          return
+        }
+      }
+    } catch {
+      // Best-effort hydration; reload still shows full history.
+    }
+  }
+
   private emit(immediate = false): void {
     if (immediate) {
       this.cancelScheduledEmit()
@@ -9085,6 +9192,13 @@ export class Store {
       }
     }, wait)
   }
+}
+
+const SAFE_DESKTOP_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/
+
+function safeDataImageUrls(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && SAFE_DESKTOP_IMAGE_DATA_URL.test(item))
 }
 
 /** Shape the store actually needs from the bridge (matches types.ts). */

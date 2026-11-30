@@ -132,8 +132,9 @@ function images(value: unknown): Record<string, unknown>[] | undefined {
 function textAndImages(args: Record<string, unknown>): { readonly text: string; readonly images?: Record<string, unknown>[] } {
   const attached = images(args.images)
   const hasImages = attached !== undefined && attached.length > 0
-  // An image alone is a valid turn or steer, the same rule as the desktop composer.
-  const body = args.text === undefined && hasImages ? '' : text(args.text, 'text', MAX_TEXT)
+  // An image alone (omitted, empty, or whitespace-only text) is a valid turn or steer, matching Desktop.
+  const emptyText = args.text === undefined || (typeof args.text === 'string' && args.text.trim().length === 0)
+  const body = emptyText && hasImages ? '' : text(args.text, 'text', MAX_TEXT)
   return { text: body, ...(hasImages ? { images: attached } : {}) }
 }
 
@@ -232,11 +233,53 @@ export const COMMAND_SPECS: Readonly<Record<HubCommandAction, CommandSpec>> = Ob
       }
     },
   },
+  'effort.set': {
+    scope: 'session.configure', method: 'set_reasoning', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, ['effort'], ['effort'])
+      return { reasoning_effort: text(args.effort, 'effort', 64) }
+    },
+  },
+  'mode.set': {
+    scope: 'session.configure', method: 'set_mode', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, ['mode'], ['mode'])
+      return { mode: text(args.mode, 'mode', 64) }
+    },
+  },
   'subagent.message': {
     scope: 'session.steer', method: 'subagent.steer', needsSession: true, interaction: false,
     build: args => {
       shape(args, ['task', 'message'], ['task', 'message'])
       return { task: text(args.task, 'task', MAX_ID), message: text(args.message, 'message', 8000) }
+    },
+  },
+  'subagent.interrupt': {
+    scope: 'session.cancel', method: 'subagent.interrupt', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, ['task'], ['task'])
+      return { task: text(args.task, 'task', MAX_ID) }
+    },
+  },
+  'session.title': {
+    scope: 'session.configure', method: 'session.title', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, ['title'], ['title'])
+      return { title: text(args.title, 'title', 200) }
+    },
+  },
+  'session.delete': {
+    scope: 'session.configure', method: 'session.delete', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, [], [])
+      return {}
+    },
+  },
+  'acp.reconnect': {
+    scope: 'session.submit', method: 'acp.reconnect', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, [], [])
+      return {}
     },
   },
 })
@@ -338,8 +381,13 @@ export async function resolveSessionKey(backend: Pick<CommandBackend, 'call'>, w
 
 function sanitizeResult(action: HubCommandAction, result: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
-  for (const key of ['duplicate', 'delivered', 'cancelled'] as const) {
+  for (const key of ['duplicate', 'delivered', 'cancelled', 'connected'] as const) {
     if (typeof result[key] === 'boolean') out[key] = result[key]
+  }
+  if (action === 'acp.reconnect') {
+    for (const key of ['agent_id', 'name'] as const) {
+      if (typeof result[key] === 'string') out[key] = result[key]
+    }
   }
   if (action === 'session.open') {
     const session = result.session
@@ -430,6 +478,11 @@ export class HubCommandRouter {
         throw new HubProtocolError('forbidden', `not permitted: ${request.action} also requires session.read`)
       }
       signedScopes.push('session.read')
+    } else if (spec.method === 'turn.steer' && context.principal.kind === 'user'
+      && hasScope(context.principal, grants, target, 'session.submit', this.clock())) {
+      // Allow an idle-race turn.steer on a connected external ACP session to launch a turn
+      // ONLY when the human caller already holds session.submit (never for steer-only roles/devices).
+      signedScopes.push('session.submit')
     }
     const forwarded = spec.build(request.args, namespacedId(context.principal.id, request))
     if (request.expectedRevision !== undefined) {
@@ -519,7 +572,9 @@ export class HubCommandRouter {
       hub_id: this.options.signer.hubId,
       principal_id: principal.id,
       principal_kind: principal.kind,
-      ...(principal.kind === 'user' ? { user_id: principal.id, device_id: principal.deviceId } : {}),
+      ...(principal.kind === 'user'
+        ? { user_id: principal.id, device_id: principal.deviceId, ...(principal.hubOwner === true ? { hub_owner: true } : {}) }
+        : {}),
       display_name: principal.displayName || principal.id,
       ...(requestedBy === undefined ? {} : { requested_by: requestedBy }),
       ...(context.actor.confirmed_by === undefined ? {} : { confirmed_by: context.actor.confirmed_by }),

@@ -2,10 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { SettingsModal } from '../src/desktop/renderer/Overlays.js'
+import { CommandPalette, SettingsModal } from '../src/desktop/renderer/Overlays.js'
 import type { Snapshot } from '../src/desktop/renderer/store.js'
 import type { SessionRow } from '../src/desktop/renderer/types.js'
 import { historyRows, navigateInVscode, VscodeChat } from '../src/vscode/ui/VscodeApp.js'
@@ -197,4 +199,147 @@ test('an attached image shows whole above the message bubble, not inside it', ()
   const bubbleEnd = html.indexOf('</div></div>', bubble)
   expect(html.slice(bubble, bubbleEnd)).not.toContain('<img')
   expect(html.slice(bubble)).not.toContain(png)
+})
+
+test('VS Code settings wraps sections in classed containers immune to layout.css div:not([class]) flex rule', () => {
+  ;(globalThis as { document?: unknown }).document = {
+    documentElement: { dataset: { host: 'vscode', style: 'vibes' }, getAttribute: (name: string) => (name === 'data-style' ? 'vibes' : name === 'data-host' ? 'vscode' : null) },
+  }
+  const html = renderToStaticMarkup(createElement(SettingsModal, { snap: snapshot({ settingsOpen: true, settingsTab: 'intelligence' }) }))
+  // Regression guard: unclassed <div data-settings-section="..."> matched layout.css's
+  // .modal__main>:is(div:not([class])) horizontal flex rule and shoved cards off-screen.
+  expect(html).not.toMatch(/<div\s+data-settings-section=/)
+  expect(html).toContain('class="xv-settings-body"')
+  expect(html).toContain('class="xv-settings-section" data-settings-section="general"')
+  expect(html).toContain('class="xv-settings-section" data-settings-section="models"')
+  expect(html).toContain('class="xv-settings-section" data-settings-section="intelligence"')
+  expect(html).toContain('class="xv-settings-section" data-settings-section="permissions"')
+  expect(html).toContain('class="rowlist settings-group"')
+  expect(html).toContain('class="xv-settings-jump"')
+  expect(html).toContain('class="settings-topbar__close"')
+  expect(html).toContain('aria-current="location">Intelligence</button>')
+})
+
+test('VS Code Vibes composer uses Desktop unified toolbar with T3ModelPicker and compact Ask-aside icon (no Dictation)', () => {
+  ;(globalThis as { document?: unknown }).document = {
+    documentElement: {
+      dataset: { host: 'vscode', style: 'vibes' },
+      getAttribute: (name: string) => (name === 'data-style' ? 'vibes' : name === 'data-host' ? 'vscode' : null),
+    },
+  }
+  const html = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({
+    currentId: 's1', currentTitle: 'Check composer', model: 'gpt-6.2-astra',
+  }) }))
+  expect(html).toContain('t3-composer-toolbar')
+  expect(html).toContain('t3-model-trigger')
+  expect(html).toContain('composer__aside-icon')
+  expect(html).not.toContain('aria-label="Dictate"')
+  expect(html).not.toContain('dictation__btn')
+})
+
+test('VS Code command palette hides Desktop-only layout and integration actions', () => {
+  ;(globalThis as { document?: unknown }).document = {
+    documentElement: {
+      dataset: { host: 'vscode', style: 'vibes' },
+      getAttribute: (name: string) => (name === 'data-style' ? 'vibes' : name === 'data-host' ? 'vscode' : null),
+    },
+  }
+  const html = renderToStaticMarkup(createElement(CommandPalette, { snap: snapshot({ paletteOpen: true }) }))
+  expect(html).toContain('Agent intelligence settings')
+  expect(html).toContain('Models &amp; Providers settings')
+  expect(html).toContain('Permissions settings')
+  expect(html).toContain('Artifacts')
+  expect(html).toContain('Subagents')
+  expect(html).toContain('Immortals Board')
+  expect(html).toContain('Skills &amp; tools')
+  expect(html).toContain('Scheduled jobs')
+  expect(html).not.toContain('Toggle bottom terminal drawer')
+  expect(html).not.toContain('Toggle right panel')
+  expect(html).not.toContain('Channels settings')
+  expect(html).not.toContain('Terminals settings')
+  expect(html).not.toContain('Toggle thread details card')
+  expect(html).not.toContain('Switch sidebar to Inbox')
+})
+
+test('vscode.css preserves narrow-pane layout, unified Vibes/Neo composer, and responsive Settings rules', () => {
+  const css = readFileSync(join(import.meta.dir, '../src/vscode/ui/vscode.css'), 'utf8')
+  // Prevent send button from wrapping underneath the textarea.
+  expect(css).toContain('.composer-wrap>.composer-dock>.composer{display:flex;flex-direction:row;flex-wrap:nowrap;')
+  expect(css).toContain('.composer__input{flex:1 1 auto;width:auto;min-width:0;')
+  expect(css).toContain('.composer__input:is(:focus,:focus-visible){outline:none !important}')
+  // Unified Desktop Vibes composer grid + calm focus border.
+  expect(css).toContain("data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock){")
+  expect(css).toContain('grid-template-columns:minmax(0,1fr) auto;')
+  // Neo aligned prompt glyph & square composer.
+  expect(css).toContain(".composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{content:'❯';grid-column:auto;grid-row:auto;")
+  // Rounded logo clipping + responsive Settings & ModelPicker stacking.
+  expect(css).toContain('.welcome__logo--compact{width:48px;height:48px;border-radius:12px;overflow:hidden;')
+  expect(css).toContain('@container (max-width:560px){')
+  expect(css).toContain('.xv-settings-jump{flex:none;display:flex;flex-wrap:wrap;')
+  expect(css).toContain('@media (max-width:540px){')
+  expect(css).toContain('.t3-mpop__cols{flex-direction:column;overflow-y:auto}')
+  expect(css).toContain('.atelier.xv .setup-backdrop{position:fixed;inset:0;z-index:160;')
+})
+
+test('extension loads chat.js as a classic defer IIFE script (no CORS module-script trap) and Stream renders offline cleanly', () => {
+  const extSrc = readFileSync(join(import.meta.dir, '../src/vscode/extension.ts'), 'utf8')
+  const buildSrc = readFileSync(join(import.meta.dir, '../scripts/buildVscode.ts'), 'utf8')
+  expect(extSrc).toContain(`<script defer src="\${asset('chat.js')}"></script>`)
+  expect(extSrc).not.toContain(`type="module" src="\${asset('chat.js')}"`)
+  expect(buildSrc).toContain("naming: 'chat.[ext]', target: 'browser', format: 'iife'")
+
+  // Verify Stream renders both connecting and offline cleanly (regression for hooks-after-early-return React error #300).
+  const connecting = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ connection: 'connecting' }) }))
+  const offline = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ connection: 'offline', error: 'Runtime stopped' }) }))
+  expect(connecting).toContain('Connecting…')
+  expect(offline).toContain('Not connected')
+})
+
+test('VS Code Settings exposes full Appearance controls (Theme, text size, Sidebar layout, UI scale, density, Terminal font, and all 23 Colour themes)', () => {
+  ;(globalThis as { document?: unknown }).document = {
+    documentElement: {
+      dataset: { host: 'vscode', styleChoice: 'vibes', themeChoice: 'system', font: '13', uiScale: '100', sessionDensity: 'comfortable', paletteChoice: 'xerxes' },
+      getAttribute: (name: string) => ({
+        'data-host': 'vscode',
+        'data-style': 'vibes',
+        'data-style-choice': 'vibes',
+        'data-theme': 'dark',
+        'data-theme-choice': 'system',
+        'data-font': '13',
+        'data-ui-scale': '100',
+        'data-session-density': 'comfortable',
+        'data-palette-choice': 'xerxes',
+      }[name] ?? null),
+    },
+  }
+  const html = renderToStaticMarkup(createElement(SettingsModal, { snap: snapshot({ settingsOpen: true }) }))
+  for (const heading of ['Style', 'Theme', 'Interface text size', 'Sidebar layout', 'UI scale', 'Session list density', 'Terminal font', 'Glyph preview', 'Colour theme']) {
+    expect(html).toContain(heading)
+  }
+  for (const label of ['Vibes', 'Neo', 'System', 'Dark', 'Light', 'XS', 'S', 'M', 'L', 'XL', 'Projects', 'Inbox', '90%', '100%', '110%', '125%', '150%', '175%', 'Compact', 'Comfortable', 'Detailed']) {
+    expect(html).toContain(`>${label}</button>`)
+  }
+  for (const themeName of ['Xerxes', 'Obsidian', 'Rose', 'Grove', 'Ocean', 'Copper', 'Iris', 'Claude', 'Nous', 'GitHub', 'Catppuccin', 'Everforest', 'Solarized', 'Nous Alt', 'Midnight', 'Ember', 'Mono', 'Slate', 'Cyberpunk', 'Toxic Forest', 'Electric Night', 'Afterglow', 'Mahogany']) {
+    expect(html).toContain(`>${themeName}</span>`)
+  }
+  // main.tsx must install visibility-only perf pause listeners so spinners stay active when unfocused.
+  const mainSrc = readFileSync(join(import.meta.dir, '../src/vscode/ui/main.tsx'), 'utf8')
+  expect(mainSrc).toContain('installPerfPauseListeners(window, document)')
+})
+
+test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable + Obsidian and exposes Artifacts & panels', () => {
+  const buildSrc = readFileSync(join(import.meta.dir, '../scripts/buildVscode.ts'), 'utf8')
+  expect(buildSrc).toContain("['artifacts', 'Artifacts']")
+  expect(buildSrc).toContain("artifacts: '$(layers)'")
+  expect(buildSrc).toContain("default: 'obsidian'")
+  expect(buildSrc).toContain("default: '12'")
+  expect(buildSrc).toContain("default: 'inbox'")
+
+  const chatHtml = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ currentId: 's1', currentTitle: 'Demo' }) }))
+  expect(chatHtml).toContain('aria-label="Artifacts"')
+  expect(chatHtml).toContain('aria-label="Workspace panels"')
+
+  const artifactsSheet = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ currentId: 's1' }), initialSheet: 'artifacts' }))
+  expect(artifactsSheet).toContain('aria-label="Artifacts"')
+  expect(artifactsSheet).toContain('class="studio-sheet"')
 })

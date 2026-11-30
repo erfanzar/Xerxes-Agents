@@ -161,19 +161,27 @@ test('method scopes are enforced and an agent principal can never use a human-on
   expect(hubAuthorizationFailure(user, 'permission_response', {})).toBeUndefined()
   expect(hubAuthorizationFailure(user, 'question_response', {})).toBeUndefined()
   expect(hubAuthorizationFailure(user, 'set_model', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'set_reasoning', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'set_mode', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'session.title', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'session.delete', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'workspace.diff', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'reasoning_levels', {})).toBeUndefined()
+  expect(hubAuthorizationFailure(user, 'fetch_models', {})).toBeUndefined()
   expect(hubAuthorizationFailure(user, 'session.goal', { input: 'ship it' })).toBeUndefined()
   expect(hubMethodPolicy('session.goal', { input: 'ship it' })).toEqual({ kind: 'scope', scope: 'goal.write' })
   expect(hubMethodPolicy('session.goal', { input: '' })).toEqual({ kind: 'scope', scope: 'session.read' })
   const viewer = context({ scopes: ['session.read'] })
   expect(hubAuthorizationFailure(viewer, 'turn.submit', {})).toContain('session.submit')
   expect(hubAuthorizationFailure(viewer, 'permission_response', {})).toContain('permission.respond')
-  // Routes outside the allowlist are refused for everyone: slash/shell, permission mode, enrollment, goal decisions.
-  for (const method of ['slash', 'set_mode', 'set_plan_mode', 'goal.decision', 'hub.enroll', 'plugins.secret.set', 'provider_save', 'shutdown']) {
+  expect(hubAuthorizationFailure(viewer, 'workspace.diff', {})).toBeUndefined()
+  // Routes outside the allowlist are refused for everyone: slash/shell, plan-mode shortcut, enrollment, goal decisions.
+  for (const method of ['slash', 'set_plan_mode', 'goal.decision', 'hub.enroll', 'plugins.secret.set', 'provider_save', 'shutdown']) {
     expect(hubAuthorizationFailure(user, method, {})).toContain('not accepted')
   }
-  // Agent: even a forged claim of human-only scopes is refused structurally.
-  const agent = context({ principal_kind: 'agent', scopes: ['session.submit', 'permission.respond', 'question.respond', 'approvals.manage'] })
-  for (const method of ['permission_response', 'question_response', 'learning.review']) {
+  // Agent: even a forged claim of human-only scopes or human-only writes is refused structurally.
+  const agent = context({ principal_kind: 'agent', scopes: ['session.submit', 'session.configure', 'permission.respond', 'question.respond', 'approvals.manage'] })
+  for (const method of ['permission_response', 'question_response', 'learning.review', 'set_mode', 'session.delete']) {
     expect(hubAuthorizationFailure(agent, method, {})).toContain('human-only')
   }
   expect(hubAuthorizationFailure(agent, 'slash', { command: '!rm -rf /' })).toContain('not accepted')
@@ -227,4 +235,30 @@ test('an agent envelope has its claimed scopes clamped to the agent ceiling', as
     scopes: ['session.submit', 'permission.respond', 'grants.manage'],
   }), request(root))
   expect(result).toMatchObject({ ok: true, context: { principal_kind: 'agent', requested_by: 'alice', confirmed_by: 'bob', scopes: ['session.submit'] } })
+})
+
+test('hub_owner is propagated only for signed user envelopes and stripped for agent envelopes', async () => {
+  const { root, file } = await workspace()
+  const { privateKey, pem } = keys()
+  enrollHub(file, { hub_id: 'hub-1', public_key_pem: pem, project_dirs: [root] })
+  const v = verifier(file)
+
+  const ownerRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { hub_owner: true }), request(root))
+  expect(ownerRes).toMatchObject({ ok: true, context: { principal_kind: 'user', hub_owner: true } })
+
+  const guestRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, { hub_owner: false }), request(root))
+  expect(guestRes.ok).toBe(true)
+  if (guestRes.ok) expect(guestRes.context.hub_owner).toBeUndefined()
+
+  // Even if an agent envelope sets hub_owner: true, the verifier strips it structurally.
+  const agentRes = v.verify(envelope(privateKey, 'turn.submit', { text: 'hi' }, {
+    principal_kind: 'agent', principal_id: 'xerxes', display_name: 'XERXES', hub_owner: true,
+  }), request(root))
+  expect(agentRes.ok).toBe(true)
+  if (agentRes.ok) expect(agentRes.context.hub_owner).toBeUndefined()
+
+  // Non-boolean hub_owner values are malformed.
+  const raw = envelope(privateKey, 'turn.submit', { text: 'hi' })
+  const malformed = { ...raw, claims: { ...raw.claims, hub_owner: 'yes' } }
+  expect(v.verify(malformed, request(root))).toMatchObject({ ok: false, reason: 'malformed' })
 })

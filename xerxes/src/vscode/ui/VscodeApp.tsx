@@ -24,15 +24,17 @@ import {
   transportBadgeLabel,
 } from '../../desktop/renderer/AcpRuntimePicker.js'
 import { ActivityPanel, DesktopNavigation, DesktopSheet, type DesktopPanel } from '../../desktop/renderer/DesktopPanels.js'
+import { currentSessionDensity, subscribeSessionDensity } from '../../desktop/renderer/displayPrefs.js'
 import { ErrorBoundary } from '../../desktop/renderer/ErrorBoundary.js'
 import { FindBar } from '../../desktop/renderer/FindBar.js'
-import { Icon } from '../../desktop/renderer/Icon.js'
+import { Icon, type IconName } from '../../desktop/renderer/Icon.js'
 import { CommandPalette, SettingsModal } from '../../desktop/renderer/Overlays.js'
 import { SessionSearch } from '../../desktop/renderer/SearchPanel.js'
 import { FirstRunSetup } from '../../desktop/renderer/Setup.js'
 import { Shortcuts } from '../../desktop/renderer/Shortcuts.js'
 import { store, type Snapshot } from '../../desktop/renderer/store.js'
 import { swarmMemberCounts } from '../../desktop/renderer/swarmState.js'
+import { useThreadInbox } from '../../desktop/renderer/threadInbox.js'
 import type { SessionRow } from '../../desktop/renderer/types.js'
 import { sidebarOrder } from '../../desktop/renderer/workspaceGroups.js'
 import { ChangesTab, PlanTab } from '../../desktop/renderer/Workspaces.js'
@@ -55,8 +57,40 @@ function useWideView(min: number): boolean {
   return wide
 }
 
-/** Overflow-menu commands the extension pushes (`panel:<name>`) → the sheet they open. */
-export const SHEETS: ReadonlySet<string> = new Set(['activity', 'usage', 'swarm', 'extensions'])
+/** Commands the extension pushes (`panel:<name>`) → the sheet they open. */
+export const SHEETS: ReadonlySet<string> = new Set([
+  'artifacts',
+  'docs',
+  'activity',
+  'usage',
+  'subagents',
+  'swarm',
+  'extensions',
+  'agents',
+  'schedules',
+  'outputs',
+  'snapshots',
+  'background',
+])
+
+const VSCODE_PANEL_ITEMS: ReadonlyArray<{
+  readonly panel: Sheet
+  readonly label: string
+  readonly desc: string
+  readonly icon: IconName
+}> = [
+  { panel: 'artifacts', label: 'Artifacts', desc: 'Reports, plans, specs & interactive widgets', icon: 'stack' },
+  { panel: 'activity', label: 'Activity', desc: 'Live runs, tool timeline & background work', icon: 'activity' },
+  { panel: 'subagents', label: 'Subagents', desc: 'Running & completed subagents', icon: 'agents' },
+  { panel: 'swarm', label: 'Immortals Board', desc: 'Multi-agent swarm board & graph', icon: 'tree' },
+  { panel: 'extensions', label: 'Skills & tools', desc: 'Skills, instructions & runtime customize', icon: 'tools' },
+  { panel: 'agents', label: 'Agents', desc: 'Specialists & agent presets', icon: 'agent' },
+  { panel: 'schedules', label: 'Scheduled jobs', desc: 'Recurring jobs & timers', icon: 'clock' },
+  { panel: 'outputs', label: 'Outputs', desc: 'Generated task files & exports', icon: 'file' },
+  { panel: 'snapshots', label: 'Snapshots', desc: 'Saved workspace checkpoints', icon: 'archive' },
+  { panel: 'background', label: 'Background', desc: 'Background tasks & logs', icon: 'hourglass' },
+  { panel: 'usage', label: 'Usage', desc: 'Tokens, costs & quotas', icon: 'spark' },
+]
 
 /** Next highlighted index for the task history list; stays at 0 when empty (never -1). */
 export function nextHistoryCursor(current: number, rowCount: number, delta: 1 | -1): number {
@@ -94,30 +128,42 @@ function RuntimeUpdate({ snap }: { snap: Snapshot }): ReactElement {
 /** Presentational over the snapshot, like the desktop Shell. */
 export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; initialSheet?: Sheet | null }): ReactElement {
   const [sheet, setSheet] = useState<Sheet | null>(initialSheet)
+  const [sheetTarget, setSheetTarget] = useState<string | undefined>(undefined)
   const [history, setHistory] = useState(false)
+  const [panelsOpen, setPanelsOpen] = useState(false)
   const btwOpen = Boolean(snap.sideQuestionOpen)
+
+  const openSheet = (next: Sheet | null, target?: string): void => {
+    setSheet(next)
+    setSheetTarget(next ? target : undefined)
+    if (next) {
+      setHistory(false)
+      setPanelsOpen(false)
+    }
+  }
 
   // A full window or a wide editor tab has room to keep activity in view.
   const activityColumn = useWideView(ACTIVITY_COLUMN_MIN_WIDTH) && !snap.noWorkspace
   const navigate = (panel: DesktopPanel, path?: string): void => {
     if ((panel as string | null) === 'btw') {
       setHistory(false)
+      setPanelsOpen(false)
       store.openSideQuestion()
       return
     }
     if (panel === 'activity' && activityColumn) { document.querySelector('.xv-activity')?.scrollTo({ top: 0 }); return }
-    void navigateInVscode(window.xerxes, setSheet, panel, path)
+    void navigateInVscode(window.xerxes, openSheet, panel, path)
   }
-  useEffect(() => { setSheet(null); setHistory(false) }, [snap.cwd, snap.sessionKey])
-  useEffect(() => { if (snap.swarmOpen) { setHistory(false); setSheet('swarm') } }, [snap.swarmOpenRevision])
-  useEffect(() => { if (snap.sideQuestionOpen) setHistory(false) }, [snap.sideQuestionOpen, snap.sideQuestionOpenRevision])
+  useEffect(() => { setSheet(null); setSheetTarget(undefined); setHistory(false); setPanelsOpen(false) }, [snap.cwd, snap.sessionKey])
+  useEffect(() => { if (snap.swarmOpen) openSheet('swarm') }, [snap.swarmOpenRevision])
+  useEffect(() => { if (snap.sideQuestionOpen) { setHistory(false); setPanelsOpen(false) } }, [snap.sideQuestionOpen, snap.sideQuestionOpenRevision])
   useEffect(() => window.xerxes.onMenuCommand?.(command => {
-    if (command === 'history') setHistory(open => !open)
+    if (command === 'history') { setPanelsOpen(false); setHistory(open => !open) }
     else if (command === 'btw' || command === 'panel:btw') {
       if (store.getSnapshot().sideQuestionOpen) store.closeSideQuestion()
-      else { setHistory(false); store.openSideQuestion() }
+      else { setHistory(false); setPanelsOpen(false); store.openSideQuestion() }
     }
-    else if (command.startsWith('panel:') && SHEETS.has(command.slice(6))) setSheet(command.slice(6) as Sheet)
+    else if (command.startsWith('panel:') && SHEETS.has(command.slice(6))) openSheet(command.slice(6) as Sheet)
   }), [])
   return (
     <DesktopNavigation.Provider value={navigate}>
@@ -126,9 +172,11 @@ export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; init
         <Header
           snap={snap}
           history={history}
-          setHistory={setHistory}
-          openSwarm={() => setSheet('swarm')}
-          openAcpSheet={() => { setHistory(false); setSheet('extensions') }}
+          setHistory={open => { if (open) setPanelsOpen(false); setHistory(open) }}
+          panelsOpen={panelsOpen}
+          setPanelsOpen={open => { if (open) setHistory(false); setPanelsOpen(open) }}
+          openSheet={next => openSheet(next)}
+          openBtw={() => { setHistory(false); setPanelsOpen(false); store.openSideQuestion() }}
         />
         <div className="xv-body">
           {snap.noWorkspace ? <NoFolder /> : <ErrorBoundary label="This conversation"><main className="chat xv-chat">
@@ -152,12 +200,21 @@ export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; init
         {snap.taskModalOpen && <TaskModal snap={snap} />}
         {snap.paletteOpen && <CommandPalette snap={snap} />}
         {snap.searchOpen && <SessionSearch snap={snap} />}
-        {sheet && <DesktopSheet panel={sheet} snap={snap} close={() => { setSheet(null); store.closeSwarmBoard() }} activityDetails={<ActivityDetails snap={snap} />} />}
+        {sheet && (
+          <DesktopSheet
+            panel={sheet}
+            snap={snap}
+            {...(sheetTarget ? { target: sheetTarget, onBack: () => setSheetTarget(undefined) } : {})}
+            onSelectPanel={(next, nextTarget) => openSheet(next, nextTarget)}
+            close={() => { openSheet(null); store.closeSwarmBoard() }}
+            activityDetails={<ActivityDetails snap={snap} />}
+          />
+        )}
         {(snap.workspaceBusy || snap.workspaceError) && <div className="workspace-notice" role={snap.workspaceError ? 'alert' : 'status'}>
           <span>{snap.workspaceError || 'Opening workspace…'}</span>
           {snap.workspaceError && <button type="button" aria-label="Dismiss workspace error" onClick={() => store.clearWorkspaceError()}><Icon name="close" size={13} /></button>}
         </div>}
-        <GlobalKeys snap={snap} closeSurface={btwOpen ? () => store.closeSideQuestion() : sheet || history ? () => { setSheet(null); setHistory(false); store.closeSwarmBoard() } : null} />
+        <GlobalKeys snap={snap} closeSurface={btwOpen ? () => store.closeSideQuestion() : sheet || history || panelsOpen ? () => { openSheet(null); setHistory(false); setPanelsOpen(false); store.closeSwarmBoard() } : null} />
       </div>
     </DesktopNavigation.Provider>
   )
@@ -171,7 +228,7 @@ export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; init
  */
 export async function navigateInVscode(
   bridge: Pick<Window['xerxes'], 'openInEditor' | 'openDiff' | 'pickFiles' | 'showSourceControl'>,
-  openSheet: (sheet: Sheet | null) => void,
+  openSheet: (sheet: Sheet | null, target?: string) => void,
   panel: DesktopPanel,
   path?: string,
 ): Promise<void> {
@@ -182,28 +239,33 @@ export async function navigateInVscode(
     if (paths.length) window.dispatchEvent(new CustomEvent('xerxes:add-context', { detail: paths.map(file => '@' + JSON.stringify(file)).join(' ') }))
   }
   else if (panel === 'review') await (path ? bridge.openDiff?.(path) : bridge.showSourceControl?.())
-  else openSheet(panel)
+  else openSheet(panel, path)
 }
 
 /**
  * The title is the history menu, as in Claude Code: click it to switch to
- * an earlier task in this folder. Session edits and a pending decision are
- * the only other things worth the room.
+ * an earlier task in this folder. Artifacts, workspace panels, session edits
+ * and a pending decision sit calmly on the right.
  */
 function Header({
   snap,
   history,
   setHistory,
-  openSwarm,
-  openAcpSheet,
+  panelsOpen,
+  setPanelsOpen,
+  openSheet,
+  openBtw,
 }: {
   snap: Snapshot
   history: boolean
   setHistory: (open: boolean) => void
-  openSwarm: () => void
-  openAcpSheet: () => void
+  panelsOpen: boolean
+  setPanelsOpen: (open: boolean) => void
+  openSheet: (panel: Sheet) => void
+  openBtw: () => void
 }): ReactElement {
   const titleRef = useRef<HTMLButtonElement>(null)
+  const panelsBtnRef = useRef<HTMLButtonElement>(null)
   const totals = useMemo(() => snap.changes.reduce((sum, file) => ({ adds: sum.adds + file.adds, dels: sum.dels + file.dels }), { adds: 0, dels: 0 }), [snap.changes])
   const title = snap.currentTitle || (snap.connection === 'online' ? 'New task' : snap.connection === 'connecting' ? 'Connecting…' : 'Not connected')
   const needsInput = snap.approval !== null || snap.question !== null
@@ -228,7 +290,7 @@ function Header({
           aria-haspopup="dialog"
           title={`${snap.acpBinding.name} (${transportBadgeLabel(snap.acpBinding.transport)})${summary ? ` · ${summary}` : ''} · click to inspect runtime & customize`}
           aria-label={`External runtime: ${snap.acpBinding.name}${summary ? ` · ${summary}` : ''}`}
-          onClick={openAcpSheet}
+          onClick={() => openSheet('extensions')}
         >
           <RuntimeBrandIcon provider={snap.acpBinding.provider} size={11} />
           <span className="xv-pill__label">{snap.acpBinding.name}{pillMeta ? ` · ${pillMeta}` : ''}</span>
@@ -242,7 +304,7 @@ function Header({
         data-working={swarmCounts.working > 0 ? 'true' : undefined}
         title="Open Immortals Board"
         aria-label="Open Immortals Board"
-        onClick={openSwarm}
+        onClick={() => openSheet('swarm')}
       >
         <Icon name="tree" size={11} />
         <span className="xv-pill__label">Immortals{swarmCounts.working > 0 ? ` · ${swarmCounts.working}` : ''}</span>
@@ -253,9 +315,78 @@ function Header({
       <span className="add">+{totals.adds}</span> <span className="del">−{totals.dels}</span>
     </button>}
     {snap.tab !== 'activity' && <button type="button" className="xv-icon" title="Back to the conversation" aria-label="Back to the conversation" onClick={() => store.setTab('activity')}><Icon name="chat" size={15} /></button>}
+    {!snap.noWorkspace && (
+      <>
+        <button type="button" className="xv-icon" title="Artifacts" aria-label="Artifacts" onClick={() => openSheet('artifacts')}><Icon name="stack" size={14} /></button>
+        <button type="button" ref={panelsBtnRef} className="xv-icon" aria-haspopup="menu" aria-expanded={panelsOpen} title="Workspace panels (Artifacts, Subagents, Immortals, Skills, Schedules…)" aria-label="Workspace panels" onClick={() => setPanelsOpen(!panelsOpen)}><Icon name="dots" size={15} /></button>
+      </>
+    )}
     <span className="xv-dot" data-state={snap.connection} title={snap.connection === 'online' ? 'Runtime connected' : snap.connection === 'connecting' ? 'Connecting to the runtime' : snap.error || 'Runtime offline'} />
     {history && <History snap={snap} close={() => setHistory(false)} returnFocus={() => titleRef.current?.focus()} />}
+    {panelsOpen && (
+      <PanelsMenu
+        close={() => setPanelsOpen(false)}
+        returnFocus={() => panelsBtnRef.current?.focus()}
+        onPick={panel => { setPanelsOpen(false); openSheet(panel) }}
+        onPickBtw={() => { setPanelsOpen(false); openBtw() }}
+      />
+    )}
   </header>
+}
+
+/** Quick-launcher popover for Artifacts, Subagents, Immortals, Skills, Schedules, Outputs, Snapshots & Usage. */
+function PanelsMenu({
+  close,
+  returnFocus,
+  onPick,
+  onPickBtw,
+}: {
+  close: () => void
+  returnFocus?: () => void
+  onPick: (panel: Sheet) => void
+  onPickBtw: () => void
+}): ReactElement {
+  const menuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const dismiss = (event: MouseEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target) && !(event.target as Element).closest?.('[aria-label="Workspace panels"]')) close()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+        returnFocus?.()
+      }
+    }
+    document.addEventListener('mousedown', dismiss)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('mousedown', dismiss)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [close, returnFocus])
+  return (
+    <div className="xv-panels" ref={menuRef} role="menu" aria-label="Workspace panels">
+      {VSCODE_PANEL_ITEMS.map(item => (
+        <button key={item.panel} type="button" role="menuitem" className="xv-panels__row" onClick={() => onPick(item.panel)}>
+          <span className="xv-panels__icon" aria-hidden="true"><Icon name={item.icon} size={14} /></span>
+          <span className="xv-panels__text">
+            <span className="xv-panels__label">{item.label}</span>
+            <span className="xv-panels__desc">{item.desc}</span>
+          </span>
+        </button>
+      ))}
+      <div className="xv-panels__sep" role="separator" />
+      <button type="button" role="menuitem" className="xv-panels__row" onClick={onPickBtw}>
+        <span className="xv-panels__icon" aria-hidden="true"><Icon name="chat" size={14} /></span>
+        <span className="xv-panels__text">
+          <span className="xv-panels__label">Side question (/btw)</span>
+          <span className="xv-panels__desc">Ask an aside without interrupting the turn</span>
+        </span>
+      </button>
+    </div>
+  )
 }
 
 /** Earlier tasks in this folder, newest first, filterable. */
@@ -273,15 +404,46 @@ function History({ snap, close, returnFocus }: { snap: Snapshot; close: () => vo
     return () => document.removeEventListener('mousedown', dismiss)
   }, [close])
   const titleOf = (row: SessionRow): string => historyTitle(snap, row)
-  const rows = useMemo(() => historyRows(snap, needle), [snap.live, snap.sessions, snap.cwd, snap.snippets, snap.currentId, snap.currentTitle, snap.sessionKey, snap.turnActive, snap.turnCount, needle])
+  const { state: inboxState } = useThreadInbox()
+  const density = useSyncExternalStore(subscribeSessionDensity, currentSessionDensity, () => 'comfortable' as const)
+  const baseRows = useMemo(() => historyRows(snap, needle), [snap.live, snap.sessions, snap.cwd, snap.snippets, snap.currentId, snap.currentTitle, snap.sessionKey, snap.turnActive, snap.turnCount, needle])
+  const { rows, activeCount } = useMemo(() => {
+    if (inboxState.viewMode !== 'inbox') return { rows: baseRows, activeCount: 0 }
+    const active: SessionRow[] = []
+    const settled: SessionRow[] = []
+    for (const row of baseRows) {
+      if (row.status === 'working' || row.status === 'running' || row.id === snap.currentId) active.push(row)
+      else settled.push(row)
+    }
+    return { rows: [...active, ...settled], activeCount: active.length }
+  }, [baseRows, inboxState.viewMode, snap.currentId])
   const pick = (row: SessionRow | undefined): void => {
     if (!row) return
     close()
     if (row.id !== snap.currentId) void store.openSession(row.id, row)
   }
   const activeOptionId = rows[cursor] ? `${listId}-opt-${cursor}` : undefined
+  const renderRow = (row: SessionRow, index: number): ReactElement => {
+    const live = row.status === 'working' || row.status === 'running'
+    const meta = density === 'detailed'
+      ? [
+          row.turns > 0 ? `${row.turns} ${row.turns === 1 ? 'turn' : 'turns'}` : 'New',
+          row.id === snap.currentId ? 'Current' : live ? 'Active' : row.age || 'Idle',
+        ].filter(Boolean).join(' · ')
+      : ''
+    return <button type="button" id={`${listId}-opt-${index}`} key={row.id} role="option" aria-selected={index === cursor} aria-current={row.id === snap.currentId || undefined}
+      className={`xv-history__row${index === cursor ? ' is-on' : ''}${density === 'detailed' ? ' xv-history__row--detailed' : ''}`} onMouseEnter={() => setCursor(index)} onClick={() => pick(row)}>
+      <span className="xv-history__main">
+        <span className="xv-history__title">{titleOf(row)}</span>
+        {meta && <span className="xv-history__meta">{meta}</span>}
+      </span>
+      {live ? <span className="xv-history__live">working</span> : <span className="xv-history__age">{row.age}</span>}
+    </button>
+  }
   return <div
     className="xv-history"
+    data-density={density}
+    data-layout-mode={inboxState.viewMode}
     ref={panel}
     role="dialog"
     aria-label="Task history"
@@ -322,11 +484,14 @@ function History({ snap, close, returnFocus }: { snap: Snapshot; close: () => vo
     <button type="button" className="xv-history__new" onClick={() => { close(); store.newChat() }}><Icon name="plus" size={13} /> New task</button>
     <div id={listId} className="xv-history__list" role="listbox" aria-label="Tasks">
       {rows.length === 0 && <p className="xv-history__empty">{needle ? 'No tasks match.' : 'No earlier tasks in this folder.'}</p>}
-      {rows.map((row, index) => <button type="button" id={`${listId}-opt-${index}`} key={row.id} role="option" aria-selected={index === cursor} aria-current={row.id === snap.currentId || undefined}
-        className={`xv-history__row${index === cursor ? ' is-on' : ''}`} onMouseEnter={() => setCursor(index)} onClick={() => pick(row)}>
-        <span className="xv-history__title">{titleOf(row)}</span>
-        {row.status === 'working' || row.status === 'running' ? <span className="xv-history__live">working</span> : <span className="xv-history__age">{row.age}</span>}
-      </button>)}
+      {inboxState.viewMode === 'inbox' && rows.length > 0 ? (
+        <>
+          {activeCount > 0 && <div className="xv-history__shelf">Active</div>}
+          {rows.slice(0, activeCount).map((row, index) => renderRow(row, index))}
+          {activeCount < rows.length && <div className="xv-history__shelf">Settled</div>}
+          {rows.slice(activeCount).map((row, index) => renderRow(row, activeCount + index))}
+        </>
+      ) : rows.map((row, index) => renderRow(row, index))}
     </div>
   </div>
 }

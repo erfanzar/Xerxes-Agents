@@ -61,6 +61,8 @@ export interface VerifiedHubContext {
   readonly principal_id: string
   readonly user_id?: string
   readonly device_id?: string
+  /** True only for a verified user principal explicitly signed as the Hub owner. Never set for agents. */
+  readonly hub_owner?: true
   readonly display_name: string
   readonly requested_by?: string
   readonly confirmed_by?: string
@@ -241,6 +243,7 @@ function contextFrom(claims: HubAuthClaims): VerifiedHubContext {
     principal_id: claims.principal_id,
     ...(claims.user_id === undefined ? {} : { user_id: claims.user_id }),
     ...(claims.device_id === undefined ? {} : { device_id: claims.device_id }),
+    ...(claims.principal_kind === 'user' && claims.hub_owner === true ? { hub_owner: true as const } : {}),
     display_name: claims.display_name,
     ...(claims.requested_by === undefined ? {} : { requested_by: claims.requested_by }),
     ...(claims.confirmed_by === undefined ? {} : { confirmed_by: claims.confirmed_by }),
@@ -260,8 +263,10 @@ export type HubMethodPolicy =
   | { readonly kind: 'refused'; readonly reason: string }
 
 const READ_METHODS = new Set([
-  'session.open', 'session.history', 'session.active_list', 'session.list', 'goal.inspect', 'superagent.observe',
-  'learning.list', 'lessons.shared.list', 'runtime.status', 'subagent.inspect', 'events.subscribe', 'events.read', 'events.unsubscribe',
+  'session.open', 'session.status', 'session.history', 'session.active_list', 'session.list', 'goal.inspect',
+  'superagent.observe', 'learning.list', 'lessons.shared.list', 'runtime.status', 'subagent.inspect',
+  'reasoning_levels', 'fetch_models', 'workspace.diff', 'acp.agents',
+  'events.subscribe', 'events.read', 'events.unsubscribe',
 ])
 
 const WRITE_METHODS: Readonly<Record<string, HubScope>> = {
@@ -273,13 +278,24 @@ const WRITE_METHODS: Readonly<Record<string, HubScope>> = {
   'turn.cancel': 'session.cancel',
   cancel: 'session.cancel',
   'subagent.interrupt': 'session.cancel',
+  'acp.reconnect': 'session.submit',
   permission_response: 'permission.respond',
   question_response: 'question.respond',
   set_model: 'session.configure',
+  set_reasoning: 'session.configure',
+  set_mode: 'session.configure',
+  'session.title': 'session.configure',
+  'session.delete': 'session.configure',
   // Reviewing what Xerxes learned is a human-only act.
   'learning.review': 'approvals.manage',
   'lessons.shared.apply': 'lessons.sync',
 }
+
+/** Write methods that require an authenticated human principal (never an agent). */
+const HUMAN_ONLY_WRITE_METHODS: ReadonlySet<string> = new Set([
+  'set_mode',
+  'session.delete',
+])
 
 /**
  * Session-less methods that run a model on this daemon's local provider
@@ -330,7 +346,7 @@ export function hubAuthorizationFailure(
       ? undefined
       : `${method} is a human-only route for agent principals unless the owner delegated permission.delegated`
   }
-  if (context.principal_kind === 'agent' && HUMAN_ONLY_SCOPES.has(policy.scope)) {
+  if (context.principal_kind === 'agent' && (HUMAN_ONLY_SCOPES.has(policy.scope) || HUMAN_ONLY_WRITE_METHODS.has(method))) {
     return `${method} is a human-only route; agent principals can never use it`
   }
   if (!context.scopes.includes(policy.scope)) return `${method} requires the ${policy.scope} scope`

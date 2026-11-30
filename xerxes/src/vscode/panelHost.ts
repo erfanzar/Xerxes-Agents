@@ -13,9 +13,10 @@ import * as nodePath from 'node:path'
 import { notificationFor } from '../desktop/main/notify.js'
 import { readLocalChatImage } from '../desktop/main/chatMedia.js'
 import { isAllowedRendererDaemonMethod } from '../desktop/main/windowRoutes.js'
-import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, chatImageRequestOf, externalUrlOf } from '../desktop/chatMediaShared.js'
+import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatImageRequestOf, externalUrlOf } from '../desktop/chatMediaShared.js'
 import { FILE_ACTION_CHANNEL, fileActionRequestOf } from '../desktop/fileActionShared.js'
 import { performFileAction } from '../desktop/main/fileActions.js'
+import { SET_APPEARANCE_CHANNEL, validateVscodeAppearancePatch, type VscodeAppearancePatch } from '../desktop/vscodeAppearanceShared.js'
 import { invokeFrame, type PushFrame, type ResultFrame } from './messages.js'
 
 /** The runtime connection (desktop/main/daemon.ts DaemonRpc satisfies it). */
@@ -55,6 +56,8 @@ export interface PanelPorts {
   showSourceControl(): Promise<boolean>
   /** Save the Xerxes: Style setting (VS Code user settings); every Xerxes view follows it. */
   setStyle(style: 'vibes' | 'neo'): Promise<boolean>
+  /** Save one or more Xerxes Appearance settings (VS Code user settings); every Xerxes view follows them. */
+  setAppearance?(patch: VscodeAppearancePatch): Promise<boolean>
   /** Whether the panel is visible now (notifications only fire while it is not). */
   visible(): boolean
   /** Open an already validated http, https or mailto link (`vscode.env.openExternal`). */
@@ -169,6 +172,10 @@ export class PanelHost {
       case 'desktop:workspaces': return [...this.ports.workspaceFolders()]
       case 'desktop:resume': return this.session
       case 'desktop:starts-fresh': { const fresh = this.fresh; this.fresh = false; return fresh }
+      case 'desktop:fresh-preset': return null
+      case 'desktop:activate-toast': return undefined
+      case 'desktop:remove-workspace':
+      case 'desktop:restore-workspace': return [...this.ports.workspaceFolders()]
       // The window's folder is the workspace; a remote one runs under Remote-SSH,
       // so to the renderer this is always the local scope of that host.
       case 'desktop:context-scope': return 'local'
@@ -203,6 +210,8 @@ export class PanelHost {
         return this.ports.backgroundData(name)
       }
       case 'native:notifications:set': this.notifications = args[0] === true; return this.notifications
+      case 'native:notifications:test': return false
+      case 'native:notifications:open-settings': return false
       // VS Code itself starts with the system; extensions do not register login items.
       case 'native:login-item:get': return false
       case 'native:login-item:set': return false
@@ -215,6 +224,24 @@ export class PanelHost {
       case 'desktop:app-update': return { phase: 'idle' }
       case 'desktop:voice': throw new Error('Dictation is not available in VS Code yet.')
       case 'desktop:remote': return this.remote(args[0])
+      case 'desktop:accounts': {
+        const action = args[0]
+        if (action === 'list') return { ok: true, accounts: [], can_sync: false, destination: null }
+        if (action === 'agy-status') {
+          return {
+            ok: true,
+            agyInstalled: false,
+            sources: [],
+            recommendedMode: null,
+            canSync: false,
+            destination: null,
+            syncedDestination: null,
+            syncedMode: null,
+          }
+        }
+        throw new Error('Provider sign-in accounts are managed in Xerxes Desktop or the CLI.')
+      }
+      case PROJECT_ICON_CHANNEL: return null
       case 'host:open-file': return this.ports.openFile(checkedEditorPath(args[0]), checkedEditorLine(args[1]))
       case 'host:open-diff': return this.ports.openDiff(checkedEditorPath(args[0]))
       case 'host:pick-files': return this.ports.pickFiles()
@@ -245,6 +272,12 @@ export class PanelHost {
         if (style === 'classic' || style === 'shading') return this.ports.setStyle('vibes')
         if (style !== 'vibes' && style !== 'neo') throw new Error('Unknown style: choose vibes or neo.')
         return this.ports.setStyle(style)
+      }
+      case SET_APPEARANCE_CHANNEL: {
+        const patch = validateVscodeAppearancePatch(args[0])
+        if (this.ports.setAppearance) return this.ports.setAppearance(patch)
+        if (patch.style !== undefined) return this.ports.setStyle(patch.style)
+        return true
       }
       default: throw new Error(`Unknown channel ${channel}`)
     }

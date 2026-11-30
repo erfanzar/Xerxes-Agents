@@ -209,6 +209,13 @@ describe('Shading iOS correctness', () => {
     expect(DARK.get('--sans')).toBe("-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, system-ui, sans-serif")
     expect(DARK.get('--mono')).toBe("ui-monospace, 'SF Mono', Menlo, monospace")
   })
+
+  it('pulses the 2x2 status dot lights in sequence instead of rotating the grid', () => {
+    const grid = declarations(RULES.find(rule => rule.selector === '.xerxes-dot-grid.xerxes-mark-spin')?.body ?? '')
+    expect(grid.get('animation')).toBe('none')
+    const dots = declarations(RULES.find(rule => rule.selector === '.xerxes-dot-grid.xerxes-mark-spin > .xerxes-dot-grid__dot')?.body ?? '')
+    expect(dots.get('animation')).toContain('xerxes-dot-pulse')
+  })
 })
 
 describe('Shading class coverage', () => {

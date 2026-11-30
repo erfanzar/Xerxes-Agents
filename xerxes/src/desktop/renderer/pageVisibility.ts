@@ -17,12 +17,24 @@ export function pageIsBackground(doc: Document | undefined = typeof document !==
     || Boolean(doc.documentElement?.hasAttribute?.('data-occluded'))
 }
 
+function isVscodeDocument(doc: Document | undefined): boolean {
+  const root = doc?.documentElement
+  if (!root) return false
+  return root.getAttribute?.('data-host') === 'vscode' || root.dataset?.host === 'vscode'
+}
+
 /**
  * Whether the window is currently unfocused (blurred or marked
  * `data-window-unfocused` by `main.tsx`).
+ *
+ * VS Code's sidebar webview stays visible alongside the editor while the
+ * editor owns keyboard focus, so blur / `!doc.hasFocus()` must NOT pause
+ * spinners, status marks, or elapsed clocks there — only hiding the view
+ * (`pageIsBackground`) pauses VS Code.
  */
 export function pageIsUnfocused(doc: Document | undefined = typeof document !== 'undefined' ? document : undefined): boolean {
   if (!doc) return false
+  if (isVscodeDocument(doc)) return false
   if (doc.documentElement?.hasAttribute?.('data-window-unfocused')) return true
   if (typeof doc.hasFocus === 'function' && !doc.hasFocus()) return true
   return false
@@ -117,6 +129,8 @@ export function installPerfPauseListeners(
   doc: Document | undefined = typeof document !== 'undefined' ? document : undefined,
 ): () => void {
   if (!doc) return () => {}
+  const vscode = isVscodeDocument(doc)
+  if (vscode) doc.documentElement?.removeAttribute?.('data-window-unfocused')
   const sync = (): void => {
     syncPerfPaused(doc)
   }
@@ -125,6 +139,7 @@ export function installPerfPauseListeners(
     sync()
   }
   const onBlur = (): void => {
+    if (vscode) return
     // Clicking inside an embedded iframe (interactive HTML artifact, PDF preview)
     // fires window.blur on the host document even while the app window keeps focus.
     if (
@@ -139,20 +154,20 @@ export function installPerfPauseListeners(
   }
   doc.addEventListener?.('visibilitychange', sync)
   win?.addEventListener?.('focus', onFocus)
-  win?.addEventListener?.('blur', onBlur)
+  if (!vscode) win?.addEventListener?.('blur', onBlur)
   let observer: MutationObserver | null = null
   if (typeof MutationObserver !== 'undefined' && doc.documentElement) {
     observer = new MutationObserver(sync)
     observer.observe(doc.documentElement, {
       attributes: true,
-      attributeFilter: ['data-occluded', 'data-window-unfocused'],
+      attributeFilter: vscode ? ['data-occluded'] : ['data-occluded', 'data-window-unfocused'],
     })
   }
   sync()
   return () => {
     doc.removeEventListener?.('visibilitychange', sync)
     win?.removeEventListener?.('focus', onFocus)
-    win?.removeEventListener?.('blur', onBlur)
+    if (!vscode) win?.removeEventListener?.('blur', onBlur)
     observer?.disconnect()
   }
 }

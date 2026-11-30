@@ -306,6 +306,7 @@ const HELP_GROUPS: readonly {
       ["xerxes telemetry record|list|benchmark|inject", "record events, benchmark, or inject failures"],
       ["xerxes status [--directory <dir>]", "show subsystem health snapshot"],
       ["xerxes hub [run|start|stop|restart|status|workspaces]", "manage the independent workspace Hub"],
+      ["xerxes rc [--relay <https://...>] [--no-confirm]", "remote control this machine from your phone via E2EE Cloudflare relay"],
       ["xerxes channels list", "show supported channel gateways"],
       ["xerxes sandbox status", "report local sandbox availability"],
     ],
@@ -528,6 +529,9 @@ if (argument === "--help" || argument === "-h") {
 } else if (argument === "hub") {
   const { runHubCli } = await import("./hub/cli.js");
   process.exit(await runHubCli(argumentsAfterCommand));
+} else if (argument === "rc") {
+  const { runRcCli } = await import("./hub/rc.js");
+  process.exit(await runRcCli(argumentsAfterCommand));
 } else if (argument === "skill") {
   process.exit(await runBundledSkillCli(argumentsAfterCommand));
 } else if (argument === "provider-account-login") {

@@ -4,11 +4,11 @@
 import { isRecord, type HubEvent, type WorkspaceHealth } from '../hub/protocol.js'
 import { asActor } from './hubConnection.js'
 import type {
-  AutopilotPerson, AutopilotRow, AutopilotView, EffortOption, MachineView, ModelChoice, ModelOption, PresenceChip, ProfileOption, SupervisorChoice, SupervisorConfigStatus, SupervisorConfigView,
-  SupervisorOptions, TaskSummary, WatchAnomaly, WatchAnomalyKind, WatchRow, WatchStats, WatchTests, WatchView, WorkspaceView,
+  AutopilotPerson, AutopilotRow, AutopilotView, EffortOption, MachineView, ModeOption, ModelChoice, ModelOption, PresenceChip, ProfileOption, SupervisorChoice, SupervisorConfigStatus, SupervisorConfigView,
+  SupervisorOptions, TaskOptions, TaskSummary, WatchAnomaly, WatchAnomalyKind, WatchRow, WatchStats, WatchTests, WatchView, WorkspaceDiffLine, WorkspaceDiffLineKind, WorkspaceDiffResult, WorkspaceView,
 } from './hubTypes.js'
 import { arr, clip, isoOr, num, rec, str } from './parse.js'
-import { todosOf, toolDetails, toolOutput, toolSummary, userInputOf, withoutTurnContext, type Block, type FoldInput } from './sessionFold.js'
+import { isImageOmittedPlaceholder, todosOf, toolDetails, toolOutput, toolSummary, userInputOf, withoutTurnContext, type AcpStatus, type Block, type FoldInput } from './sessionFold.js'
 import { NO_ACTIVITY, activityAfter, taskStatusOf, type AgentRow, type AgentStep, type TaskActivity, type TodoItem } from './taskTypes.js'
 
 /**
@@ -215,7 +215,7 @@ export function snapshotSessions(result: Readonly<Record<string, unknown>>, work
   return []
 }
 
-function partsText(content: unknown): { readonly text: string; readonly images: number } {
+function partsText(content: unknown): { readonly text: string; readonly images: number; readonly imageUrls: readonly string[] } {
   return userInputOf(content)
 }
 
@@ -229,6 +229,8 @@ export interface HistoryPage {
   readonly actionIds: readonly string[]
   readonly cursor?: string | number
   readonly hasMore: boolean
+  /** External ACP binding status for this session, when pinned to Antigravity / Claude Code / Codex / custom ACP. */
+  readonly acp?: AcpStatus
   /** The newest todo list set by a TodoWriteTool / todo_write call on this page. */
   readonly todos?: readonly TodoItem[]
   readonly todosCallId?: string
@@ -265,13 +267,19 @@ export function parseHistoryPage(result: Readonly<Record<string, unknown>>): His
         if (id) results.set(id, message)
         continue
       }
-      const { text, images } = partsText(message.content)
+      const { text, images, imageUrls } = partsText(message.content)
       // History is already frame-bounded; unlike the live preview, conversation text is not clipped.
       const fullText = typeof message.content === 'string' ? message.content : arr(message.content).flatMap(part => {
         const p = rec(part)
-        return p.type === 'text' && typeof p.text === 'string' ? [p.text] : []
+        return p.type === 'text' && typeof p.text === 'string' && !isImageOmittedPlaceholder(p.text) ? [p.text] : []
       }).join('\n')
-      if (message.role === 'user') blocks.push({ kind: 'user', ...identity(), text: withoutTurnContext(fullText), images, steer: false })
+      if (message.role === 'user') {
+        blocks.push({
+          kind: 'user', ...identity(), text: withoutTurnContext(fullText), images,
+          ...(imageUrls.length > 0 ? { imageUrls } : {}),
+          steer: false,
+        })
+      }
       else if (message.role === 'assistant' && text) blocks.push({ kind: 'assistant', ...identity(), text: fullText, streaming: false })
       for (const rawCall of arr(message.tool_calls)) {
         const call = rec(rawCall)
@@ -305,8 +313,14 @@ export function parseHistoryPage(result: Readonly<Record<string, unknown>>): His
   }
   const before = history.before
   const cursor = typeof before === 'string' && before.length > 0 ? before : typeof before === 'number' && Number.isFinite(before) ? before : undefined
+  const rawAcp = rec(result.acp)
+  const acpAgentId = str(rawAcp.agent_id)
+  const acp: AcpStatus | undefined = acpAgentId && acpAgentId !== 'xerxes'
+    ? { agentId: acpAgentId, name: str(rawAcp.name) ?? acpAgentId, connected: rawAcp.connected === true }
+    : undefined
   return {
     blocks, actionIds, ...(cursor === undefined ? {} : { cursor }), hasMore: history.has_more === true && cursor !== undefined,
+    ...(acp !== undefined ? { acp } : {}),
     ...(todos ? { todos: todos.items, todosCallId: todos.callId } : {}),
   }
 }
@@ -794,6 +808,120 @@ export function parseAgentDetail(result: Readonly<Record<string, unknown>>): { r
     return step ? [step] : []
   })
   return { agent, steps, truncated: result.truncated === true || arr(result.steps).length > AGENT_STEP_LIMIT }
+}
+
+const DIFF_LINE_KINDS: ReadonlySet<string> = new Set<WorkspaceDiffLineKind>(['add', 'context', 'del', 'file', 'hunk', 'meta'])
+
+/** Parse `hub.task.options`: models, reasoning efforts, modes, effective values, and ACP status. */
+export function parseTaskOptions(result: Readonly<Record<string, unknown>>): TaskOptions {
+  const models: ModelChoice[] = []
+  for (const item of arr(result.models)) {
+    const m = rec(item)
+    const model = str(m.model) ?? str(m.id)
+    if (!model) continue
+    const profile = str(m.profile) ?? str(m.provider_profile) ?? 'default'
+    models.push({ profile, model, label: str(m.label) ?? str(m.name) ?? model })
+  }
+  const efforts: EffortOption[] = []
+  for (const item of arr(result.efforts)) {
+    if (typeof item === 'string' && item) {
+      efforts.push({ effort: item, label: item })
+      continue
+    }
+    const e = rec(item)
+    const effort = str(e.effort) ?? str(e.id)
+    if (!effort) continue
+    const label = str(e.label) ?? str(e.name)
+    const description = str(e.description)
+    efforts.push({
+      effort,
+      ...(label ? { label } : {}),
+      ...(description ? { description } : {}),
+    })
+  }
+  const modes: ModeOption[] = []
+  for (const item of arr(result.modes)) {
+    const m = rec(item)
+    const id = str(m.id)
+    if (!id) continue
+    const label = str(m.label) ?? str(m.name) ?? id
+    const description = str(m.description)
+    modes.push({ id, label, ...(description ? { description } : {}) })
+  }
+  const eff = rec(result.effective)
+  const effModel = str(eff.model)
+  const effEffort = str(eff.effort)
+  const effMode = str(eff.mode)
+  const effGoal = typeof eff.goal === 'string' ? eff.goal : undefined
+  const effTitle = str(eff.title)
+  const acpRaw = rec(result.acp)
+  const acpAgentId = str(acpRaw.agent_id)
+  const acpModel = str(acpRaw.current_model)
+  const acpMode = str(acpRaw.current_mode)
+  const acpThought = str(acpRaw.thought_level)
+  const effortNote = str(result.effort_note)
+  return {
+    models,
+    efforts,
+    modes,
+    ...(effortNote ? { effortNote } : {}),
+    effective: {
+      ...(effModel ? { model: effModel } : {}),
+      ...(effEffort ? { effort: effEffort } : {}),
+      ...(effMode ? { mode: effMode } : {}),
+      ...(typeof eff.plan_mode === 'boolean' ? { planMode: eff.plan_mode } : {}),
+      ...(effGoal !== undefined ? { goal: effGoal } : {}),
+      ...(effTitle ? { title: effTitle } : {}),
+    },
+    ...(acpAgentId
+      ? {
+          acp: {
+            agentId: acpAgentId,
+            name: str(acpRaw.name) ?? acpAgentId,
+            connected: acpRaw.connected === true,
+            ...(acpModel ? { currentModel: acpModel } : {}),
+            ...(acpMode ? { currentMode: acpMode } : {}),
+            ...(acpThought ? { thoughtLevel: acpThought } : {}),
+          },
+        }
+      : {}),
+  }
+}
+
+/** Parse `hub.workspace.diff`: bounded unified diff lines and untracked files. */
+export function parseWorkspaceDiff(result: Readonly<Record<string, unknown>>): WorkspaceDiffResult {
+  if (result.kind === 'clean') return { kind: 'clean' }
+  if (result.kind === 'error') {
+    return { kind: 'error', message: str(result.message) ?? 'Could not read workspace changes.' }
+  }
+  const raw = rec(result.diff)
+  const lines: WorkspaceDiffLine[] = []
+  for (const item of arr(raw.lines)) {
+    const row = rec(item)
+    const kind = typeof row.kind === 'string' && DIFF_LINE_KINDS.has(row.kind) ? (row.kind as WorkspaceDiffLineKind) : undefined
+    if (!kind || typeof row.text !== 'string') continue
+    const oldLine = num(row.oldLine)
+    const newLine = num(row.newLine)
+    lines.push({
+      kind,
+      text: row.text,
+      ...(oldLine !== undefined ? { oldLine } : {}),
+      ...(newLine !== undefined ? { newLine } : {}),
+    })
+  }
+  const untracked = arr(raw.untracked).filter((item): item is string => typeof item === 'string')
+  return {
+    kind: 'ok',
+    diff: {
+      files: num(raw.files) ?? 0,
+      insertions: num(raw.insertions) ?? 0,
+      deletions: num(raw.deletions) ?? 0,
+      lines,
+      truncated: raw.truncated === true,
+      untracked,
+      untrackedTruncated: raw.untracked_truncated === true || raw.untrackedTruncated === true,
+    },
+  }
 }
 
 export type { TaskActivity }

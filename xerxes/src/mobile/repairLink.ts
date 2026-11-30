@@ -27,7 +27,10 @@ export function checkPairLink(raw: string, origin: string): PairLinkCheck {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return NOT_A_LINK
   if (url.username || url.password) return NOT_A_LINK
   if (url.origin !== origin) {
-    return { ok: false, message: `That code is for a different Hub (${url.host}). Scan the code shown by this Hub’s desktop.` }
+    return {
+      ok: false,
+      message: `That code is for a different Hub (${url.host}). To switch to it, scan this QR code with your phone’s Camera app and add the new page to your Home Screen.`,
+    }
   }
   if (url.pathname !== '/pair') return NOT_A_LINK
   if (parsePairFragment(url.hash) === undefined) {

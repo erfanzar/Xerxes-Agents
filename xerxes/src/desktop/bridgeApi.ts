@@ -26,6 +26,13 @@ import {
   type ChatImageResult,
 } from './chatMediaShared.js'
 import { FILE_ACTION_CHANNEL, asFileActionResult, fileActionRequestOf, type FileActionResult } from './fileActionShared.js'
+import {
+  APPEARANCE_PUSH_CHANNEL,
+  SET_APPEARANCE_CHANNEL,
+  normalizeVscodeAppearance,
+  validateVscodeAppearancePatch,
+  type VscodeAppearance,
+} from './vscodeAppearanceShared.js'
 
 /** How the bridge reaches its host: request/response by channel, and pushed events. */
 export interface BridgeTransport {
@@ -489,6 +496,21 @@ export function createBridge(transport: BridgeTransport) {
     return transport.on('desktop:style', value => {
       if (value === 'neo') handler('neo')
       else if (value === 'vibes' || value === 'classic' || value === 'shading') handler('vibes')
+    })
+  },
+  /** VS Code: save one or more Appearance settings in VS Code user settings; every Xerxes view follows. */
+  setAppearance(patch: unknown): Promise<boolean> {
+    let clean
+    try { clean = validateVscodeAppearancePatch(patch) } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new TypeError('invalid appearance patch'))
+    }
+    return transport.invoke(SET_APPEARANCE_CHANNEL, clean) as Promise<boolean>
+  },
+  /** VS Code: any Xerxes Appearance setting changed (Settings UI, settings.json, or another view). */
+  onAppearance(handler: (appearance: VscodeAppearance) => void): () => void {
+    return transport.on(APPEARANCE_PUSH_CHANNEL, value => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return
+      handler(normalizeVscodeAppearance(value))
     })
   },
 
