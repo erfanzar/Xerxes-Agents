@@ -276,7 +276,7 @@ async function createHeadlessWorkspace(input: {
     const subagentHost = createNativeSubagentHost({
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}),
       skillRegistry, promptProfileFor: m => parsePromptProfileConfig(config.runtime, process.env, undefined, childPromptRoute(profileStore, m)),
-      worktreeForWorkspace: nativeSubagentWorktrees, resolveProviderProfile: agentProviderResolver(profileStore), resolveProviderRoute: agentProviderRouteResolver(profileStore),
+      worktreeForWorkspace: nativeSubagentWorktrees, resolveProviderProfile: agentProviderResolver(profileStore, undefined, systemEngineRecoveryFor(config.runtime, process.env)), resolveProviderRoute: agentProviderRouteResolver(profileStore),
       inheritedProviderRoute: providerRouteIdentity(connection.model, connection), validateProviderSelection: profileSelectionValidator(profileStore), validateInheritedSelection: inheritedSelectionValidator(connection),
       agentDefinitions: definitions, contextLimit: c => resolvedProfileContextLimit(profileStore.active(), c), cwd: workspaceRoot, eventBus: new DaemonSubagentEventBus(),
       ...(skillRegistry.markdownIndex() ? { skills: skillRegistry.markdownIndex() } : {}), llm,

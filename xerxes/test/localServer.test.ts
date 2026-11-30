@@ -50,7 +50,7 @@ describe('createLocalServer', () => {
   test('spawns the exact argv, writes state, and returns once /health is 200', async () => {
     const f = fake(), status = await createLocalServer(f.ports, { stateDir: dir }).start(start)
     expect(f.spawned).toHaveLength(1)
-    expect(f.spawned[0]?.argv).toEqual(['/opt/bin/llama-server', '-m', '/models/bonsai-9b.gguf', '--host', '127.0.0.1', '--port', '11581', '--ctx-size', '8192', '--jinja'])
+    expect(f.spawned[0]?.argv).toEqual(['/opt/bin/llama-server', '-m', '/models/bonsai-9b.gguf', '--host', '127.0.0.1', '--port', '11581', '--ctx-size', '8192', '--parallel', '1', '--jinja'])
     expect(status).toMatchObject({ running: true, healthy: true, pid: 4242, port: 11581 })
     const state = JSON.parse(await readFile(join(dir, 'server.json'), 'utf8'))
     expect(state).toMatchObject({ pid: 4242, port: 11581, model: '/models/bonsai-9b.gguf', logPath: join(dir, 'llama-server.log') })

@@ -7,6 +7,7 @@ import { resolvedProfileContextLimit, resolvedProfileMaxOutputTokens, type Profi
 import type { createLlmClient, LlmClient } from '../llms/client.js'
 import { wireCapability } from '../llms/modelsDev.js'
 import { getProviderConfig, resolveProvider } from '../llms/providerRegistry.js'
+import type { RecoverEngine } from '../local/engineRecovery.js'
 import { unavailableAgentProfile } from '../runtime/modelInventory.js'
 import type { NativeSubagentHostOptions } from './subagentHost.js'
 
@@ -36,14 +37,20 @@ function lazyClient(model: string, profile: ProviderProfile): LlmClient {
   }
 }
 
-export function agentProviderResolver(profiles: AgentProfiles, createClient?: typeof createLlmClient): NonNullable<NativeSubagentHostOptions['resolveProviderProfile']> {
+/** With `recoverEngineFor`, a child whose profile points at a local engine Xerxes started gets that engine back after a crash, as the main turn does. */
+export function agentProviderResolver(
+  profiles: AgentProfiles, createClient?: typeof createLlmClient,
+  recoverEngineFor?: (route: { readonly baseUrl: string | undefined; readonly model: string }) => RecoverEngine | undefined,
+): NonNullable<NativeSubagentHostOptions['resolveProviderProfile']> {
   return (name, model, expectedRoute) => {
     const { profile, route } = lookupRoute(profiles, name, model)
     if (expectedRoute !== undefined && route !== expectedRoute) throw new Error('Agent provider route changed; restore the original provider configuration or dispatch new work')
+    const recoverEngine = recoverEngineFor?.({ baseUrl: profile.base_url || undefined, model })
     return {
       llm: createClient ? createClient(model, { api_key: profile.api_key, base_url: profile.base_url, provider: profile.provider }, profileSessionOptions(profile)) : lazyClient(model, profile),
       contextLimit: c => resolvedProfileContextLimit(profile, c),
       maxOutputTokens: c => resolvedProfileMaxOutputTokens(profile, c),
+      ...(recoverEngine === undefined ? {} : { recoverEngine }),
     }
   }
 }

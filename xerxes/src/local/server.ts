@@ -53,6 +53,7 @@ export interface LocalServer {
   readonly engine: ManagedEngine
   findBinary(): Promise<string | undefined>; version(): Promise<string | undefined>
   start(options: StartOptions): Promise<ServerStatus>; stop(): Promise<StopResult>
+  /** Restarts an engine Xerxes started that exited, or that is alive but whose log shows its GPU backend failed after its last reply. */
   status(): Promise<ServerStatus>; recover(target: EngineTarget): Promise<EngineRecovery>
 }
 export interface LocalServerOptions {
@@ -78,7 +79,9 @@ interface EngineSpec {
 const ENGINES: Readonly<Record<ManagedEngine, EngineSpec>> = {
   'llama-server': {
     label: 'llama-server', binary: 'llama-server', stateFile: 'server.json', logFile: 'llama-server.log', installHelp: BINARY_INSTALL_HELP,
-    argv: (bin, s) => [bin, '-m', s.modelPath, '--host', '127.0.0.1', '--port', String(s.port), '--ctx-size', String(s.ctxSize), '--jinja'],
+    // One slot, as LM Studio and mlx_lm.server run here and as Prism's Bonsai cards ask: left alone,
+    // llama.cpp opens four, so a lead's parallel child agents decode at once on one GPU.
+    argv: (bin, s) => [bin, '-m', s.modelPath, '--host', '127.0.0.1', '--port', String(s.port), '--ctx-size', String(s.ctxSize), '--parallel', '1', '--jinja'],
     versionArgv: bin => [bin, '--version'],
   },
   mlx: {
@@ -93,6 +96,26 @@ const isState = (v: unknown): v is LocalServerState =>
   typeof v.startedAt === 'string' && typeof v.logPath === 'string' && typeof v.bin === 'string' &&
   (v.ctxSize === undefined || posInt(v.ctxSize) !== undefined)
 
+/** Enough of llama-server's log to hold one failed request's error lines. */
+const BACKEND_LOG_TAIL_BYTES = 16_384
+
+/** llama.cpp's lines when a GPU backend has failed ("recreate the backend to recover"). */
+const BACKEND_FAILED = /backend is in error state|failed to compute graph|decode\(\) failed: Compute error/g
+const GPU_OUT_OF_MEMORY = /Insufficient Memory|OutOfMemory|out of memory/i
+
+/**
+ * Whether llama-server's log tail shows its GPU backend failed after its last
+ * reply (it prints timings only while it answers), and whether it ran out of
+ * GPU memory. Undefined when the server answered since, or never failed.
+ */
+export function backendFailure(logTail: string): 'out-of-memory' | 'failed' | undefined {
+  let lastFailure = -1
+  for (const match of logTail.matchAll(BACKEND_FAILED)) lastFailure = match.index
+  if (lastFailure < 0 || logTail.lastIndexOf('print_timing') > lastFailure) return undefined
+  return GPU_OUT_OF_MEMORY.test(logTail) ? 'out-of-memory' : 'failed'
+}
+
+/** Last bytes of a log file; empty string when the log is missing. */
 export async function readLogTail(path: string, bytes = LOG_TAIL_BYTES): Promise<string> {
   let handle
   try { handle = await open(path, 'r') } catch { return '' }
@@ -211,7 +234,21 @@ export function createLocalServer(ports: ServerPorts, options: LocalServerOption
     const state = await readState()
     if (state === undefined || state.ctxSize === undefined) return { recovered: false, reason: 'not-managed' }
     if (state.port !== target.port) return { recovered: false, reason: 'other-endpoint' }
-    if ((await ownership(state)) === 'running') return { recovered: false, reason: 'still-running' }
+    if ((await ownership(state)) === 'running') {
+      // A live process may be loading or busy and is left alone, unless its
+      // own log says its GPU backend failed after its last reply: llama.cpp
+      // then answers every request with "Compute error" until it restarts.
+      const failure = engine === 'llama-server' ? backendFailure(await readLogTail(state.logPath, BACKEND_LOG_TAIL_BYTES)) : undefined
+      if (failure === undefined) return { recovered: false, reason: 'still-running' }
+      await stop()
+      await start({ modelPath: state.model, port: state.port, ctxSize: state.ctxSize })
+      return {
+        recovered: true,
+        message: failure === 'out-of-memory'
+          ? `${spec.label} ran out of GPU memory and stopped answering (another app or model server may be using the GPU). Xerxes restarted it with its ${state.ctxSize}-token window and is retrying the step once.`
+          : `${spec.label}'s GPU backend failed and it stopped answering. Xerxes restarted it with its ${state.ctxSize}-token window and is retrying the step once.`,
+      }
+    }
     await start({ modelPath: state.model, port: state.port, ctxSize: state.ctxSize })
     return { recovered: true, message: `${spec.label} had stopped (it may have run out of memory). Xerxes restarted it with its ${state.ctxSize}-token window and is retrying the step once.` }
   }

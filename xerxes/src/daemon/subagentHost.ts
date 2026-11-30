@@ -26,6 +26,7 @@ import type { ContextMessage } from '../context/compressor.js'
 import { ValidationError } from '../core/errors.js'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
 import type { LlmClient } from '../llms/client.js'
+import type { RecoverEngine } from '../local/engineRecovery.js'
 import { withCapturedModelCallScopes, type ModelCallScope } from '../llms/callBudget.js'
 import { effectiveContextLimit } from '../llms/providerRegistry.js'
 import type {
@@ -102,8 +103,10 @@ export interface NativeSubagentHostOptions {
   readonly skillRegistry?: SkillRegistry
   readonly validateProviderSelection?: (profile: string, model: string, effort?: string, signal?: AbortSignal) => Promise<void>
   readonly validateInheritedSelection?: (model: string, effort?: string, signal?: AbortSignal) => Promise<void>
-  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'>
+  readonly resolveProviderProfile?: (profile: string, model: string, expectedRoute?: string) => Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'recoverEngine'>
   readonly llm: LlmClient
+  /** Reload the local engine behind `llm` when it fails mid-task (see `local/engineRecovery.ts`); set only for a child's own profile route. */
+  readonly recoverEngine?: RecoverEngine
   readonly maxTokens?: number
   readonly maxOutputTokens?: (model: string) => number | undefined
   readonly model: string
@@ -989,9 +992,10 @@ function assertExpectedRoute(expected: string | undefined, current: string | und
 
 function applyProviderOverlay(
   options: NativeSubagentHostOptions,
-  overlay: Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP'>,
+  overlay: Pick<NativeSubagentHostOptions, 'llm' | 'contextLimit' | 'maxTokens' | 'maxOutputTokens' | 'temperature' | 'topK' | 'topP' | 'recoverEngine'>,
 ): NativeSubagentHostOptions {
-  const { maxTokens: _m, maxOutputTokens: _o, contextLimit: _c, temperature: _t, topK: _k, topP: _p, ...shared } = options
+  // The parent's engine recovery belongs to the parent's route; a child keeps only its own profile's.
+  const { maxTokens: _m, maxOutputTokens: _o, contextLimit: _c, temperature: _t, topK: _k, topP: _p, recoverEngine: _r, ...shared } = options
   return { ...shared, ...overlay }
 }
 
@@ -1143,6 +1147,9 @@ async function runNativeSubagent(
           ),
         } : {}),
         llm: options.llm,
+        // A child on Xerxes's own local engine gets it back after a crash or a
+        // failed GPU backend, as the main turn does, instead of failing its task.
+        ...(options.recoverEngine === undefined ? {} : { recoverEngine: options.recoverEngine }),
         ...(permissionBroker === undefined ? {} : { permissionBroker }),
         ...(boundary ? { dataBoundary: subagentBoundaryPort(boundary, childTrust, request.task.id) } : {}),
         ...(runSafety ? { runSafety } : {}),

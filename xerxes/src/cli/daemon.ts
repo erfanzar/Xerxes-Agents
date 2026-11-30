@@ -386,7 +386,7 @@ export function prepareDaemonRuntimeState(
       validateInheritedSelection: nativeConnection ? inheritedSelectionValidator(connection) : async () => { throw new Error('Configure a remote provider or authorize a local provider connection before delegating work') },
       ...(host.validateProviderSelection ? { validateProviderSelection: host.validateProviderSelection } : {}),
       promptProfileFor: m => parsePromptProfileConfig(mergedRuntime, process.env, undefined, childPromptRoute(profileStore, m)),
-      resolveProviderProfile: agentProviderResolver(profileStore), resolveProviderRoute: agentProviderRouteResolver(profileStore),
+      resolveProviderProfile: agentProviderResolver(profileStore, undefined, systemEngineRecoveryFor(config.runtime, process.env)), resolveProviderRoute: agentProviderRouteResolver(profileStore),
       ...(nativeConnection ? { inheritedProviderRoute: providerRouteIdentity(connection.model, connection) } : {}),
       ...(host.runHistory ? { runHistory: host.runHistory } : {}), agentDefinitions, contextLimit: m => resolvedProfileContextLimit(profileStore.active(), m),
       cwd: wsRoot, durableTaskBridge: hooks.createDurableBridge(), eventBus: subagentEvents,
