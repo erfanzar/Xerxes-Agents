@@ -190,7 +190,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
         <div className="modal modal--single" ref={ref} role="dialog" aria-modal="true" aria-label="Settings" data-active-tab={activeSection}>
           <header className="modal__head">
             <span className="xv-settings-head__title">Settings</span>
-            <button type="button" className="settings-topbar__close" aria-label="Close settings" onClick={() => store.closeSettings()}><Icon name="close" size={14} /></button>
+            <button type="button" className="settings-topbar__close" aria-label="Close settings" onClick={() => store.closeSettings()}><T3Icon name="close" size={14} /></button>
           </header>
           <nav className="xv-settings-jump" aria-label="Jump to settings section">
             {sections.map(section => (
@@ -248,11 +248,11 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
         <nav className="modal__side" aria-label="Settings sections">
           <div className="settings-side__top">
             <button type="button" className="settings-back" aria-label="Close settings" onClick={() => store.closeSettings()}>
-              <span className="settings-back__icon"><Icon name="arrow" size={13} /></span>
+              <span className="settings-back__icon"><T3Icon name="arrowRight" size={14} /></span>
               <span>Back</span>
             </button>
             <label className="settings-search">
-              <Icon name="search" size={14} />
+              <T3Icon name="search" size={14} />
               <input
                 ref={searchInputRef}
                 type="search"
@@ -263,7 +263,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
               />
               {tabFilter ? (
                 <button type="button" className="settings-search__clear" aria-label="Clear settings search" onClick={() => { setTabFilter(''); searchInputRef.current?.focus() }}>
-                  <Icon name="close" size={11} />
+                  <T3Icon name="close" size={12} />
                 </button>
               ) : (
                 <kbd className="settings-search__kbd" aria-hidden="true">/</kbd>
@@ -302,7 +302,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
               <span className="settings-topbar__current">{activeTabMeta.label}</span>
             </nav>
             <button type="button" className="settings-topbar__close" aria-label="Close settings dialog" onClick={() => store.closeSettings()}>
-              <Icon name="close" size={15} />
+              <T3Icon name="close" size={15} />
             </button>
           </header>
           <div className="settings-page-body">
@@ -614,7 +614,7 @@ function BackdropField(): ReactElement {
 }
 
 const STYLE_NOTES: Record<StyleChoice, string> = {
-  vibes: 'Pure obsidian and paper surfaces, Inbox sidebar, frosted glass composer, and cobalt blue accents',
+  vibes: 'Quiet tonal charcoal and crisp paper planes, hairline dividers, pill controls, and calm cobalt accents',
   neo: 'Terminal-console layout with monospace typography, crisp corners, and high-contrast cobalt accents',
 }
 

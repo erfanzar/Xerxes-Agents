@@ -113,7 +113,7 @@ function manifest(extensionVersion: string): Record<string, unknown> {
             // classic and shading stay listed so a saved value is still valid; both open as Vibes.
             enum: ['vibes', 'neo', 'classic', 'shading'],
             enumDescriptions: [
-              'Pure obsidian and paper surfaces, frosted composer, and cobalt blue accents.',
+              'Quiet tonal charcoal and paper surfaces, borderless Inbox sidebar, concentric composer, and crisp status dots.',
               'Terminal-console layout with monospace typography, crisp square corners, and cobalt accents.',
               'Retired. Opens as Vibes.',
               'Retired. Opens as Vibes.',
@@ -170,6 +170,8 @@ function manifest(extensionVersion: string): Record<string, unknown> {
             type: 'string',
             enum: [
               'xerxes',
+              'paseo',
+              'zinc',
               'obsidian',
               'rose',
               'grove',
@@ -200,15 +202,15 @@ function manifest(extensionVersion: string): Record<string, unknown> {
       },
       menus: {
         'editor/context': [{ command: 'xerxes.sendSelection', when: 'editorHasSelection', group: 'xerxes@1' }],
-        // Primary actions stay on the title bar; History is already the `.xv-title`
-        // header button directly below the title bar, and remains in the Command Palette.
+        // Keep the VS Code title bar calm: only New Task and Settings stay pinned
+        // on the right; Workspace views live in the in-webview navigation bar and
+        // secondary session actions sit cleanly in VS Code's `…` overflow menu.
         'view/title': [
           { command: 'xerxes.newTask', when: 'view == xerxes.chat', group: 'navigation@1' },
-          { command: 'xerxes.search', when: 'view == xerxes.chat', group: 'navigation@2' },
-          ...SHEETS.map(([name], index) => ({ command: `xerxes.panel.${name}`, when: 'view == xerxes.chat', group: `navigation@${3 + index}` })),
-          { command: 'xerxes.exportTranscript', when: 'view == xerxes.chat', group: `navigation@${3 + SHEETS.length}` },
-          // Switch Style stays in the command palette and Settings, not the title bar.
-          { command: 'xerxes.settings', when: 'view == xerxes.chat', group: `navigation@${4 + SHEETS.length}` },
+          { command: 'xerxes.settings', when: 'view == xerxes.chat', group: 'navigation@2' },
+          { command: 'xerxes.search', when: 'view == xerxes.chat', group: '1_actions@1' },
+          { command: 'xerxes.exportTranscript', when: 'view == xerxes.chat', group: '1_actions@2' },
+          { command: 'xerxes.palette', when: 'view == xerxes.chat', group: '1_actions@3' },
         ],
       },
       keybindings: [

@@ -1012,7 +1012,7 @@ export const SwarmGraph = memo(function SwarmGraph({
           : mentionsLayout
             ? Math.min(mentionsLayout.width, 440)
             : 0
-        const needsHorizontalScroll = svgMinWidth > 0 && stageWidth < svgMinWidth
+        const needsHorizontalScroll = hasContent && svgMinWidth > 0 && stageWidth < svgMinWidth
         return (
       <div
         className="swarm-graph__stage"

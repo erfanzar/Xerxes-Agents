@@ -61,25 +61,34 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
   return false
 }
 
+export type SurfaceGroupId = 'workspace' | 'orchestration' | 'runtime'
+
 export interface SurfaceLauncherItem {
   readonly panel: RailPanel
   readonly label: string
   readonly shortcut: string
+  readonly group: SurfaceGroupId
 }
 
+export const SURFACE_GROUPS: readonly { readonly id: SurfaceGroupId; readonly label: string }[] = [
+  { id: 'workspace', label: 'Workspace' },
+  { id: 'orchestration', label: 'Orchestration' },
+  { id: 'runtime', label: 'Artifacts & runtime' },
+]
+
 export const XERXES_SURFACES: readonly SurfaceLauncherItem[] = [
-  { panel: 'browser', label: 'Browser', shortcut: 'B' },
-  { panel: 'terminal', label: 'Terminal', shortcut: 'T' },
-  { panel: 'files', label: 'Files', shortcut: 'F' },
-  { panel: 'review', label: 'Changes', shortcut: 'D' },
-  { panel: 'btw', label: 'Side question', shortcut: 'S' },
-  { panel: 'subagents', label: 'Subagents', shortcut: 'A' },
-  { panel: 'swarm', label: 'Immortals', shortcut: 'I' },
-  { panel: 'docs', label: 'Artifacts', shortcut: 'R' },
-  { panel: 'background', label: 'Background', shortcut: 'G' },
-  { panel: 'outputs', label: 'Outputs', shortcut: 'O' },
-  { panel: 'activity', label: 'Activity', shortcut: 'V' },
-  { panel: 'usage', label: 'Usage', shortcut: 'U' },
+  { panel: 'files', label: 'Files', shortcut: 'F', group: 'workspace' },
+  { panel: 'review', label: 'Changes', shortcut: 'D', group: 'workspace' },
+  { panel: 'terminal', label: 'Terminal', shortcut: 'T', group: 'workspace' },
+  { panel: 'browser', label: 'Browser', shortcut: 'B', group: 'workspace' },
+  { panel: 'activity', label: 'Activity', shortcut: 'V', group: 'orchestration' },
+  { panel: 'subagents', label: 'Subagents', shortcut: 'A', group: 'orchestration' },
+  { panel: 'swarm', label: 'Immortals', shortcut: 'I', group: 'orchestration' },
+  { panel: 'btw', label: 'Side question', shortcut: 'S', group: 'orchestration' },
+  { panel: 'docs', label: 'Artifacts', shortcut: 'R', group: 'runtime' },
+  { panel: 'background', label: 'Background', shortcut: 'G', group: 'runtime' },
+  { panel: 'outputs', label: 'Outputs', shortcut: 'O', group: 'runtime' },
+  { panel: 'usage', label: 'Usage', shortcut: 'U', group: 'runtime' },
 ]
 
 export function RightPanelLauncher({
@@ -168,26 +177,41 @@ export function RightPanelLauncher({
 
       <div className="t3-surface-launcher__body">
         <div className="t3-surface-launcher__inner">
-          <h2 className="t3-surface-launcher__title">Open a surface</h2>
+          <div className="t3-surface-launcher__intro">
+            <h2 className="t3-surface-launcher__title">Open a surface</h2>
+            <p className="t3-surface-launcher__sub">Press a key or pick a workspace view.</p>
+          </div>
           <div className="t3-surface-launcher__list" role="menu" aria-label="Available surfaces">
-            {items.map(item => {
-              const meta = badgeFor(item.panel)
+            {SURFACE_GROUPS.map(group => {
+              const groupItems = items.filter(item => item.group === group.id)
+              if (groupItems.length === 0) return null
               return (
-                <button
-                  key={item.panel}
-                  type="button"
-                  role="menuitem"
-                  className="t3-surface-launcher__row"
-                  data-surface={item.panel}
-                  onClick={() => onPick(item.panel)}
-                >
-                  <span className="t3-surface-launcher__ico" aria-hidden="true">
-                    <T3Icon name={railT3IconOf(item.panel)} size={15} />
-                  </span>
-                  <span className="t3-surface-launcher__label">{item.label}</span>
-                  {meta && <span className="t3-surface-launcher__meta">{meta}</span>}
-                  <kbd className="t3-surface-launcher__kbd">{item.shortcut}</kbd>
-                </button>
+                <div key={group.id} className="t3-surface-launcher__group" role="group" aria-label={group.label}>
+                  <span className="t3-surface-launcher__group-title">{group.label}</span>
+                  <div className="t3-surface-launcher__rows">
+                    {groupItems.map(item => {
+                      const meta = badgeFor(item.panel)
+                      const isLive = Boolean(meta && (meta.includes('working') || meta.includes('active')))
+                      return (
+                        <button
+                          key={item.panel}
+                          type="button"
+                          role="menuitem"
+                          className="t3-surface-launcher__row"
+                          data-surface={item.panel}
+                          onClick={() => onPick(item.panel)}
+                        >
+                          <span className="t3-surface-launcher__ico" aria-hidden="true">
+                            <T3Icon name={railT3IconOf(item.panel)} size={15} />
+                          </span>
+                          <span className="t3-surface-launcher__label">{item.label}</span>
+                          {meta && <span className="t3-surface-launcher__meta" data-live={isLive || undefined}>{meta}</span>}
+                          <kbd className="t3-surface-launcher__kbd">{item.shortcut}</kbd>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
               )
             })}
           </div>

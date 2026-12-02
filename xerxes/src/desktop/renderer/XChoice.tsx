@@ -3,7 +3,7 @@
 
 import { useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 
-import { Icon } from './Icon.js'
+import { T3Icon } from './T3Icons.js'
 
 /**
  * The XERXES controls' own pickers, in place of native dropdowns: chips for a
@@ -132,9 +132,9 @@ export function ListChoice<T extends string>({ label, ariaLabelledBy, value, opt
               disabled={disabled || option.disabled === true}
               onClick={() => { if (!on) onChange(option.value) }}
             >
-              <span className="xlist__check" aria-hidden="true">{on ? <Icon name="check" size={12} /> : null}</span>
               <span className="xlist__label">{option.label}</span>
               {option.hint === undefined || option.hint === '' ? null : <span className="xlist__hint">{option.hint}</span>}
+              {on ? <span className="xlist__check" aria-hidden="true"><T3Icon name="check" size={13} /></span> : null}
             </button>
           )
         })}

@@ -1590,7 +1590,7 @@ export function Sidebar({ snap, page }: { snap: Snapshot; page: DesktopPageName 
               <button
                 className="wgroup__cap"
                 aria-expanded={!folded}
-                title={`${[section.cwd, reason].filter(Boolean).join(' · ')} — ${folded ? 'show' : 'hide'} its tasks`}
+                title={`${[section.cwd, reason].filter(Boolean).join(' · ')} (${folded ? 'show' : 'hide'} tasks)`}
                 onClick={() => toggleCollapsed(section.key)}
               >
                 {section.kind === 'here' && <span className="wgroup__mark" data-here={section.cwd === snap.cwd || undefined} aria-hidden="true" />}
@@ -1646,7 +1646,7 @@ export function Sidebar({ snap, page }: { snap: Snapshot; page: DesktopPageName 
             which reads as "this workspace is empty" rather than "your
             query matched nothing". */}
         {groups.length === 0 && (
-          <div className="side__empty">{needle ? <>No task matches “{filter.trim()}”. <button className="linkish" onClick={() => setFilter('')}>Clear filter</button></> : snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? 'Remote tasks appear after connecting' : 'Your tasks will appear here' : online ? 'No tasks yet — they are stored inside the workspace folder' : connectionFailureKind(snap.error) === 'transport' ? 'Connecting to the runtime…' : 'Workspace needs attention'}</div>
+          <div className="side__empty">{needle ? <>No task matches “{filter.trim()}”. <button className="linkish" onClick={() => setFilter('')}>Clear filter</button></> : snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? 'Remote tasks appear after connecting' : 'Your tasks will appear here' : online ? 'No tasks yet. Tasks are stored inside the workspace folder.' : connectionFailureKind(snap.error) === 'transport' ? 'Connecting to the runtime…' : 'Workspace needs attention'}</div>
         )}
         <button className="addws" onClick={() => store.chooseWorkspace()} title="Choose another folder to open as a workspace">
           <Icon name="plus" size={12} /> Add folder…
@@ -1878,7 +1878,7 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
                   <button
                     type="button"
                     className="t3-breadcrumb__project"
-                    title={`${snap.cwd} — switch project`}
+                    title={`${snap.cwd} (switch project)`}
                     onClick={() => store.openWorkspaceMenu()}
                   >
                     <ProjectMonogram name={projectLabel} seed={snap.cwd} size={16} />
@@ -2517,8 +2517,8 @@ function Welcome({ snap }: { snap: Snapshot }): ReactElement {
   </div>
 
   return <div className="welcome">
-    <XerxesLogoMark size={64} className="welcome__logo" alt="Xerxes Agents" />
-    <h1 className="welcome__wordmark">XERXES</h1>
+    <XerxesLogoMark size={40} className="welcome__logo" alt="Xerxes Agents" />
+    <h1 className="welcome__wordmark">Xerxes</h1>
 
     {place ? (
       <p className="welcome__where">
@@ -2528,7 +2528,7 @@ function Welcome({ snap }: { snap: Snapshot }): ReactElement {
           <span className="welcome__dirty">{dirty} uncommitted {dirty === 1 ? 'file' : 'files'} <b>+{adds}</b> <i>−{dels}</i></span>
         </>}
       </p>
-    ) : <p>A place to think, build, and finish.</p>}
+    ) : <p>Choose a project or start a task below.</p>}
 
     {/* Your own work outranks our suggestions — but only if you have any.
         A genuinely fresh folder still needs somewhere to start, so the
@@ -2559,8 +2559,6 @@ function Welcome({ snap }: { snap: Snapshot }): ReactElement {
         </button>
       ))}</div>
     )}
-
-    {resumable.length > 0 && <p className="welcome__start">Or describe something new below.</p>}
   </div>
 }
 
@@ -2575,9 +2573,9 @@ function WorkspaceGate(): ReactElement {
     <main className="chat">
       <div className="wsgate">
         <div className="wsgate__mark">
-          <XerxesLogoMark size={48} className="welcome__logo" alt="Xerxes" />
+          <XerxesLogoMark size={40} className="welcome__logo" alt="Xerxes" />
         </div>
-        <h1>Welcome to Xerxes.</h1>
+        <h1>Welcome to Xerxes</h1>
         <p>
           Choose the folder you want to work in. Next, connect a model provider and start your first task. Your existing files stay in place.
         </p>
@@ -3219,7 +3217,7 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
       <div className="approval__head">
         <span className="approval__dot" aria-hidden="true" />
         <span className="approval__title" title={approval.toolName || approval.action || undefined}>{approvalTitle(approval.toolName || approval.action || '')}</span>
-        <button className="approval__dismiss" title="Hide until you decide — the request stays pending" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button>
+        <button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button>
       </div>
       {subtitle && <p className="approval__reason">{subtitle}</p>}
       <ApprovalBody approval={approval} hideToolSummary={hideBodySummary} />
@@ -3828,7 +3826,7 @@ export function QuestionCard({
                     rows={1}
                     className="vq__other-input"
                     aria-label="Other answer"
-                    placeholder={item.placeholder || (item.options.length > 0 ? 'Other — type a custom answer…' : 'Type your answer…')}
+                    placeholder={item.placeholder || (item.options.length > 0 ? 'Other: type a custom answer…' : 'Type your answer…')}
                     spellCheck={false}
                     value={other}
                     onChange={e => {
@@ -4587,7 +4585,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
               </div>
               {snap.reasoningLevels.length > 0 && <button
                 className="cchip composer__text composer__effort"
-                title="Reasoning effort — click to change"
+                title="Reasoning effort (click to change)"
                 onClick={() => store.toggleReasoningPicker()}
               >{capitalizeWord(snap.reasoningEffort || 'default')}</button>}
               <ModelSplitChip snap={snap} onOpen={() => open('usage')} />
@@ -4615,7 +4613,7 @@ function ContextRing({ snap, onOpen }: { snap: Snapshot; onOpen: () => void }): 
   const max = snap.contextMax ?? 0
   const share = max > 0 ? Math.min(1, used / max) : 0
   const r = 7, circumference = 2 * Math.PI * r
-  const label = max > 0 ? `Context ${Math.round(share * 100)}% · ${used.toLocaleString()} of ${max.toLocaleString()} tokens — open usage` : 'Context usage — open usage'
+  const label = max > 0 ? `Context ${Math.round(share * 100)}% · ${used.toLocaleString()} of ${max.toLocaleString()} tokens (open usage)` : 'Context usage (open usage)'
   return <button className={`cchip composer__icon composer__ring${share >= 0.8 ? ' is-high' : ''}`} title={label} aria-label={label} onClick={onOpen}>
     <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
       <circle cx="9" cy="9" r={r} className="composer__ring-track" />
@@ -4681,7 +4679,7 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
     if (trimmed) void store.createWorktree(trimmed)
   }
   return <div className={`repobar${vibes ? ' t3-context-strip' : ''}`} data-context-strip={vibes ? 'true' : undefined}>
-    <button type="button" className="repobar__where" title={`${snap.cwd} — switch project`} onClick={() => vibes ? store.openWorkspaceMenu() : open('workspace')}>
+    <button type="button" className="repobar__where" title={`${snap.cwd} (switch project)`} onClick={() => vibes ? store.openWorkspaceMenu() : open('workspace')}>
       {vibes && <ProjectMonogram name={folder} seed={snap.cwd} size={14} />}
       <span className="repobar__folder">{folder}</span>
       {branchName && (
@@ -4723,7 +4721,7 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
       </div>
     )}
     <span className="composer__flex" />
-    {changed && <button type="button" className="repobar__diff" title={`${repo.files} changed file${repo.files === 1 ? '' : 's'} — open Git`} onClick={() => open('review')}>
+    {changed && <button type="button" className="repobar__diff" title={`${repo.files} changed file${repo.files === 1 ? '' : 's'} (open Git)`} onClick={() => open('review')}>
       {lines
         ? <><span className="repobar__added">+{lines.added}</span><span className="repobar__removed">−{lines.removed}</span></>
         : <span>{repo.files} file{repo.files === 1 ? '' : 's'}</span>}
@@ -4880,27 +4878,13 @@ function buildChangedFileTree(
 function ChangedFileIcon({ name }: { readonly name: string }): ReactElement {
   const dot = name.lastIndexOf('.')
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
-  if (ext === 'tsx' || ext === 'jsx') {
-    return (
-      <span className="t3-file-ico t3-file-ico--tsx" aria-hidden="true">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-          <circle cx="8" cy="8" r="1.4" fill="currentColor" />
-          <ellipse cx="8" cy="8" rx="6.2" ry="2.4" stroke="currentColor" strokeWidth="1.15" />
-          <ellipse cx="8" cy="8" rx="6.2" ry="2.4" stroke="currentColor" strokeWidth="1.15" transform="rotate(60 8 8)" />
-          <ellipse cx="8" cy="8" rx="6.2" ry="2.4" stroke="currentColor" strokeWidth="1.15" transform="rotate(120 8 8)" />
-        </svg>
-      </span>
-    )
+  if (ext === 'sh' || ext === 'zsh' || ext === 'bash') {
+    return <span className="t3-file-ico" aria-hidden="true"><T3Icon name="terminal" size={14} /></span>
   }
-  if (ext === 'css' || ext === 'scss' || ext === 'less') return <span className="t3-file-badge t3-file-badge--css" aria-hidden="true">css</span>
-  if (ext === 'ts' || ext === 'mts' || ext === 'cts') return <span className="t3-file-badge t3-file-badge--ts" aria-hidden="true">ts</span>
-  if (ext === 'js' || ext === 'mjs' || ext === 'cjs') return <span className="t3-file-badge t3-file-badge--js" aria-hidden="true">js</span>
-  if (ext === 'json' || ext === 'jsonc') return <span className="t3-file-badge t3-file-badge--json" aria-hidden="true">{'{}'}</span>
-  if (ext === 'md' || ext === 'mdx') return <span className="t3-file-badge t3-file-badge--md" aria-hidden="true">md</span>
-  if (ext === 'py' || ext === 'pyi') return <span className="t3-file-badge t3-file-badge--py" aria-hidden="true">py</span>
-  if (ext === 'sh' || ext === 'zsh' || ext === 'bash') return <span className="t3-file-badge t3-file-badge--sh" aria-hidden="true">sh</span>
-  if (ext === 'yml' || ext === 'yaml' || ext === 'toml' || ext === 'ini') return <span className="t3-file-badge t3-file-badge--cfg" aria-hidden="true">cfg</span>
-  return <span className="t3-file-ico" aria-hidden="true"><Icon name="file" size={13} /></span>
+  if (ext === 'md' || ext === 'mdx' || ext === 'txt') {
+    return <span className="t3-file-ico" aria-hidden="true"><T3Icon name="fileText" size={14} /></span>
+  }
+  return <span className="t3-file-ico" aria-hidden="true"><T3Icon name="codeEditor" size={14} /></span>
 }
 
 /**
@@ -4952,7 +4936,7 @@ export function FilesChangedCard({
           type="button"
           className="t3-changed-file__row"
           style={{ paddingLeft: `${indentPx}px` }}
-          title={`${entry.relPath} — open the diff`}
+          title={`${entry.relPath} (open diff)`}
           onClick={() => store.openChange(entry.file.path)}
         >
           <ChangedFileIcon name={entry.name} />
@@ -5038,7 +5022,7 @@ export function FilesChangedCard({
     </header>
     <ul className="fileschanged__list">
       {files.map(file => <li key={file.path}>
-        <button type="button" className="fileschanged__row" title={`${file.path} — open the diff`} onClick={() => store.openChange(file.path)}>
+        <button type="button" className="fileschanged__row" title={`${file.path} (open diff)`} onClick={() => store.openChange(file.path)}>
           <Icon name="file" size={13} />
           <span className="fileschanged__path">{relativizeChangedPath(file.path, cwd)}</span>
           {file.isNew && <span className="fileschanged__new">new</span>}
@@ -5089,40 +5073,40 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
             <span className="composer-task-summary__text">{next?.content ?? 'All tasks completed'}</span>
             <span className="composer-task-summary__status">{statusSummary}</span>
           </button>
-          <button
-            type="button"
-            className={`composer-task-summary__toggle${stepsExpanded ? ' is-open' : ''}`}
-            aria-expanded={stepsExpanded}
-            aria-label={stepsExpanded ? 'Hide steps' : 'Show steps'}
-            title={stepsExpanded ? 'Hide steps' : 'Show steps'}
-            onClick={() => setExpandedPref(!(expandedPref ?? remaining > 0))}
-          >
-            <Icon name="chevron" size={12} />
-          </button>
+            <button
+              type="button"
+              className={`composer-task-summary__toggle${stepsExpanded ? ' is-open' : ''}`}
+              aria-expanded={stepsExpanded}
+              aria-label={stepsExpanded ? 'Hide steps' : 'Show steps'}
+              title={stepsExpanded ? 'Hide steps' : 'Show steps'}
+              onClick={() => setExpandedPref(!(expandedPref ?? remaining > 0))}
+            >
+              <T3Icon name="chevronRight" size={12} />
+            </button>
+          </div>
+          {stepsExpanded && (
+            <ol className="composer-task-summary__steps" aria-label="Steps">
+              {todos.map((item, index) => (
+                <li key={`${item.id}:${index}`} data-state={item.status}>
+                  <span className="composer-task-summary__mark" aria-hidden="true">
+                    {item.status === 'completed'
+                      ? <T3Icon name="check" size={11} />
+                      : item.status === 'in_progress'
+                        ? <AgentOrb size={16} state={snap.turnActive ? orbStateOf(snap) : 'breathing'} live={snap.turnActive} />
+                        : null}
+                  </span>
+                  <span className="composer-task-summary__step-text">{item.content}</span>
+                  <span className="sr-only">
+                    {item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'in progress' : 'pending'}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
-        {stepsExpanded && (
-          <ol className="composer-task-summary__steps" aria-label="Steps">
-            {todos.map((item, index) => (
-              <li key={`${item.id}:${index}`} data-state={item.status}>
-                <span className="composer-task-summary__mark" aria-hidden="true">
-                  {item.status === 'completed'
-                    ? <Icon name="check" size={11} />
-                    : item.status === 'in_progress'
-                      ? <AgentOrb size={16} state={snap.turnActive ? orbStateOf(snap) : 'breathing'} live={snap.turnActive} />
-                      : null}
-                </span>
-                <span className="composer-task-summary__step-text">{item.content}</span>
-                <span className="sr-only">
-                  {item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'in progress' : 'pending'}
-                </span>
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
-    )}
-    {snap.queue.length > 0 && <div className="composer-queue"><div className="composer-queue__heading">Queued messages <span>{snap.queue.length}</span></div><div className="composer-queue__list">{snap.queue.map(item => <div className="composer-queue__message" key={item.id}><p>{item.text}</p><div className="composer-queue__actions">{snap.turnActive && <button type="button" className="composer-queue__steer" title="Stop the running step and send this message now" onClick={() => void store.promoteQueued(item.id)}>Steer now</button>}<button type="button" className="composer-queue__drop" aria-label="Hide queued message from view" title="Hide from view only — this does not cancel the queued message" onClick={() => store.dropQueued(item.id)}><Icon name="close" size={14} /></button></div></div>)}</div></div>}
-  </section>
+      )}
+      {snap.queue.length > 0 && <div className="composer-queue"><div className="composer-queue__heading">Queued messages <span>{snap.queue.length}</span></div><div className="composer-queue__list">{snap.queue.map(item => <div className="composer-queue__message" key={item.id}><p>{item.text}</p><div className="composer-queue__actions">{snap.turnActive && <button type="button" className="composer-queue__steer" title="Stop the running step and send this message now" onClick={() => void store.promoteQueued(item.id)}>Steer now</button>}<button type="button" className="composer-queue__drop" aria-label="Hide queued message from view" title="Hide from view only. This does not cancel the queued message." onClick={() => store.dropQueued(item.id)}><T3Icon name="close" size={13} /></button></div></div>)}</div></div>}
+    </section>
 }
 
 /** The session's to-dos as an Activity card (Claude layout: no Plan tab). */
@@ -5134,7 +5118,7 @@ function RailTodos({ snap }: { snap: Snapshot }): ReactElement | null {
     <header className="railcard__head"><span className="railcard__title">To-dos</span><span className="railcard__meta">{done}/{todos.length}</span></header>
     <ol className="railtodos">
       {todos.map((item, index) => <li key={`${item.id}:${index}`} data-state={item.status}>
-        <span className="railtodos__mark" aria-hidden="true">{item.status === 'completed' ? <Icon name="check" size={12} /> : item.status === 'in_progress' ? <AgentOrb size={20} state={snap.turnActive ? orbStateOf(snap) : 'breathing'} live={snap.turnActive} /> : null}</span>
+        <span className="railtodos__mark" aria-hidden="true">{item.status === 'completed' ? <T3Icon name="check" size={12} /> : item.status === 'in_progress' ? <AgentOrb size={20} state={snap.turnActive ? orbStateOf(snap) : 'breathing'} live={snap.turnActive} /> : null}</span>
         <span className="railtodos__text">{item.content}</span>
         <span className="sr-only">{item.status === 'completed' ? 'completed' : item.status === 'in_progress' ? 'in progress' : 'pending'}</span>
       </li>)}
@@ -5175,73 +5159,19 @@ export function ActivityDetails({ snap, selectedAgent = '' }: { snap: Snapshot; 
   return (
     <aside className="activity-details">
       {openAgent && <AgentDetailsCard key={openAgent.id} row={openAgent} rows={fleet} sessionKey={snap.sessionKey} />}
-      {/* Zone 1 — always populated, always first. The rail used to open on
-          ten collapsed sections, so it looked identical whether the agent
-          was idle, running three subagents, or had failed. */}
+      {/* Zone 1 — Live mission status & context. */}
       <RailStatus snap={railSnap} />
 
-      {externalBinding && (
-        <section className="railcard railcard--environment" aria-label="Environment" data-provider={externalBinding.provider}>
-          <header className="railcard__head">
-            <span className="railcard__title">Environment</span>
-            <span className="railcard__meta">
-              {transportBadgeLabel(externalBinding.transport)}
-              {externalBinding.agent_version
-                ? ` · ${externalBinding.agent_version.startsWith('v') ? externalBinding.agent_version : `v${externalBinding.agent_version}`}`
-                : ''}
-            </span>
-          </header>
-          <div className="rail-env">
-            <div className="rail-env__row">
-              <RuntimeBrandIcon provider={externalBinding.provider} size={14} />
-              <span className="rail-env__label">{externalBinding.name}</span>
-              {externalBinding.external_session_id && (
-                <span className="rail-env__meta" title={externalBinding.external_session_id}>
-                  {externalBinding.external_session_id.slice(0, 8)}
-                </span>
-              )}
-            </div>
-            <button
-              type="button"
-              className="rail-env__row rail-env__row--btn"
-              title={`Inspect ${externalBinding.name} skills, commands and capabilities`}
-              onClick={() => navigate('extensions')}
-            >
-              <Icon name="tools" size={14} />
-              <span className="rail-env__label">
-                {acpCatalog && (acpCatalog.skills.length > 0 || acpCatalog.commands.length > 0)
-                  ? `${acpCatalog.skills.length} ${acpCatalog.skills.length === 1 ? 'skill' : 'skills'} · ${acpCatalog.commands.length} ${acpCatalog.commands.length === 1 ? 'command' : 'commands'}`
-                  : 'Runtime features'}
-              </span>
-              <span className="rail-env__meta">Customize</span>
-            </button>
-            {capabilityBadges.length > 0 && (
-              <div className="rail-env__caps" aria-label="Runtime capabilities">
-                {capabilityBadges.map(badge => (
-                  <span key={badge} className="rail-env__cap">{badge}</span>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Zone 2 — only what is true right now. Each of these is absent
-          unless it has something to say. */}
+      {/* Zone 2 — All non-agent session cards stay above long agent & execution lists. */}
       <RailTodos snap={snap} />
       {goal ? (
         <section className="railcard railcard--goal" aria-label="Goal">
-          {/* A card like Agents and Touched. As a bare caption over loose
-              text it had no boundary, and its buttons ran into the next card. */}
           <header className="railcard__head"><span className="railcard__title">Goal</span><span className="railcard__meta" data-phase={goal.phase}>{goal.phase}{goal.activation === 'armed' ? ' · armed' : ''}</span></header>
           <div className="goalcard">
             <GoalObjective text={goal.objective} />
             <GoalInspectorDisclosure snap={snap} />
             {goal.rounds ? <div className="goalcard__rounds">Rounds: {goal.rounds}</div> : null}
             <div className="goalcard__btns">
-              {/* The daemon only pauses an active goal and only resumes a
-                  paused/blocked one — phase-gate the button instead of
-                  offering a verb that always fails. */}
               {goal.phase === 'active' && (
                 <button className="chipbtn" onClick={() => void store.submit('/goal pause')}>pause</button>
               )}
@@ -5273,13 +5203,57 @@ export function ActivityDetails({ snap, selectedAgent = '' }: { snap: Snapshot; 
         )
       })() : null}
 
+      <RailFiles files={snap.changes} onOpen={path => store.openChange(path)} />
+
+      {externalBinding && (
+        <section className="railcard railcard--environment" aria-label="Environment" data-provider={externalBinding.provider}>
+          <header className="railcard__head">
+            <span className="railcard__title">Environment</span>
+            <span className="railcard__meta">
+              {transportBadgeLabel(externalBinding.transport)}
+              {externalBinding.agent_version
+                ? ` · ${externalBinding.agent_version.startsWith('v') ? externalBinding.agent_version : `v${externalBinding.agent_version}`}`
+                : ''}
+            </span>
+          </header>
+          <div className="rail-env">
+            <div className="rail-env__row">
+              <RuntimeBrandIcon provider={externalBinding.provider} size={14} />
+              <span className="rail-env__label">{externalBinding.name}</span>
+              {externalBinding.external_session_id && (
+                <span className="rail-env__meta" title={externalBinding.external_session_id}>
+                  {externalBinding.external_session_id.slice(0, 8)}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="rail-env__row rail-env__row--btn"
+              title={`Inspect ${externalBinding.name} skills, commands and capabilities`}
+              onClick={() => navigate('extensions')}
+            >
+              <T3Icon name="wrench" size={14} />
+              <span className="rail-env__label">
+                {acpCatalog && (acpCatalog.skills.length > 0 || acpCatalog.commands.length > 0)
+                  ? `${acpCatalog.skills.length} ${acpCatalog.skills.length === 1 ? 'skill' : 'skills'} · ${acpCatalog.commands.length} ${acpCatalog.commands.length === 1 ? 'command' : 'commands'}`
+                  : 'Runtime features'}
+              </span>
+              <span className="rail-env__meta">Customize</span>
+            </button>
+            {capabilityBadges.length > 0 && (
+              <div className="rail-env__caps" aria-label="Runtime capabilities">
+                {capabilityBadges.map(badge => (
+                  <span key={badge} className="rail-env__cap">{badge}</span>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Zone 3 — Workflows & Agents sit directly above executed background tasks (`ActivityPanel`). */}
       <RailWorkflows rows={fleet} onInspect={id => navigate('activity', id)} />
       <RailAgents rows={fleet.filter(row => !row.agentDetails?.group)} onInspect={id => navigate('activity', id)} />
-
-      {/* The rows, not a summary line. A rail that only says "5 files" is
-          a number you still have to go and decode; the diffs and the undo
-          stay in the session-edits tab, one click away. */}
-      <RailFiles files={snap.changes} onOpen={path => store.openChange(path)} />
     </aside>
   )
 }

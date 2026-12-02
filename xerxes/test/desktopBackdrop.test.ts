@@ -176,13 +176,13 @@ test('background and theme card descriptions wrap instead of being cut off', asy
   expect(rule).not.toContain('ellipsis')
 })
 
-test('Vibes keeps Claude greys only without a background or colour theme, and dialogs follow either', async () => {
-  // Hard-coded greys (#1f1f1f Settings, #303030 menus, …) beat the derived tokens, so a purple
-  // background left Settings, menus and buttons flat grey.
+test('Vibes uses semantic tokens (any fixed-hex override gated off backgrounds and palettes), and dialogs follow either', async () => {
+  // Hard-coded hexes beat derived backdrop/palette tokens, so vibes.css derives surfaces from
+  // --x-chrome/--x-screen/--x-card/--x-popover and gates any remaining fixed-hex rule.
   const css = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
   const rules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].map(match => ({ selector: match[1]!.trim(), body: match[2]! }))
   const fixed = rules.filter(rule => /^:root\[data-style='vibes'\]/.test(rule.selector) && /(^|;)\s*(background|border-color|border-left-color|border-right-color):#[0-9a-f]{3,8}/i.test(rule.body))
-  expect(fixed.length).toBeGreaterThan(10)
+  expect(fixed.length).toBeLessThanOrEqual(4)
   for (const rule of fixed) {
     for (const part of rule.selector.split(/,\s*(?=:root)/)) {
       expect(part).toContain(':not([data-backdrop]):not([data-palette])')

@@ -907,7 +907,7 @@ export function T3ModelPicker({
                     {/* Right Column: Thinking Level + Model Options */}
                     <div className="t3-mpop__effort" data-model-picker-effort="true">
                       <div className="t3-mpop__col-head">
-                        <span>Thinking Level</span>
+                        <span>Thinking level</span>
                         <span className="t3-mpop__col-model" title={fullModelLabel}>{shortModelLabel}</span>
                       </div>
 

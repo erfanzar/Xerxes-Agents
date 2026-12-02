@@ -30,6 +30,8 @@ export type VscodeSessionDensity = typeof VSCODE_SESSION_DENSITIES[number]
 
 export const VSCODE_PALETTE_NAMES = [
   'xerxes',
+  'paseo',
+  'zinc',
   'obsidian',
   'rose',
   'grove',

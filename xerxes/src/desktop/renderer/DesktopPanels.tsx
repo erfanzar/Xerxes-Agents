@@ -229,7 +229,7 @@ export function DesktopPage({ panel, snap }: { panel: Exclude<DesktopPageName, '
     {/* A full-page destination had no way out of itself: no close button,
         and the tab bar is hidden while it is open, so Escape was the only
         thing left to try — and Escape cancelled the running turn. */}
-    <header className="desktop-page__bar"><h2 className="visually-hidden">{pageTitle}</h2><p className="studio-muted">{pageNote}</p><button type="button" className="desktop-page__close" aria-label="Back to the conversation" title="Back to the conversation (Esc)" onClick={() => close(null)}><Icon name="close" size={13} /></button></header>
+    <header className="desktop-page__bar"><h2 className="visually-hidden">{pageTitle}</h2><p className="studio-muted">{pageNote}</p><button type="button" className="desktop-page__close" aria-label="Back to the conversation" title="Back to the conversation (Esc)" onClick={() => close(null)}><T3Icon name="close" size={14} /></button></header>
     <div className="studio-sheet-content" key={`${panel}:${snap.cwd}:${snap.sessionKey}:${externalBinding?.agent_id ?? 'native'}`}>{panel === 'agents' ? <SpecialistsPanel snap={snap} /> : panel === 'artifacts' ? <ArtifactsPanel snap={snap} /> : panel === 'schedules' ? <SchedulesPanel snap={snap} /> : <ExtensionsPanel snap={snap} />}</div>
   </section>
 }
@@ -249,7 +249,12 @@ export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: 
     window.addEventListener('keydown', escape, true)
     return () => { document.removeEventListener('mousedown', away); window.removeEventListener('keydown', escape, true) }
   }, [open])
-  const panels = hideSwarm ? RAIL_PANELS.filter(value => value !== 'swarm') : RAIL_PANELS
+  const panelSet = new Set(hideSwarm ? RAIL_PANELS.filter(value => value !== 'swarm') : RAIL_PANELS)
+  const menuGroups: readonly { readonly label: string; readonly items: readonly RailPanel[] }[] = [
+    { label: 'Workspace', items: (['files', 'review', 'terminal', 'browser'] as const).filter(value => panelSet.has(value)) },
+    { label: 'Orchestration', items: (['activity', 'subagents', 'swarm', 'btw'] as const).filter(value => panelSet.has(value)) },
+    { label: 'Artifacts & runtime', items: (['docs', 'background', 'outputs', 'usage'] as const).filter(value => panelSet.has(value)) },
+  ]
   return <div className="rail-add" ref={root} onKeyDown={event => {
     if (!open) return
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
@@ -263,7 +268,22 @@ export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: 
     <button type="button" className="rail-add__trigger" aria-label="Open a view" title="Open a view" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {vibes ? <T3Icon name="plus" size={15} /> : <Icon name="plus" size={14} />}
     </button>
-    {open && <div className="rail-add__menu" role="menu" aria-label="Views">{panels.map(value => <button type="button" key={value} role="menuitem" className="rail-add__item" onClick={() => { setOpen(false); onPick(value) }}>{vibes ? <T3Icon name={railT3IconOf(value)} size={14} /> : <Icon name={railIconOf(value, vibes)} size={14} />}<span>{railTabName(value)}</span></button>)}</div>}
+    {open && (
+      <div className="rail-add__menu" role="menu" aria-label="Views">
+        {menuGroups.map((group, groupIndex) => group.items.length > 0 && (
+          <div key={group.label} className="rail-add__group" role="group" aria-label={group.label}>
+            {groupIndex > 0 && <div className="rail-add__sep" aria-hidden="true" />}
+            <span className="rail-add__group-label">{group.label}</span>
+            {group.items.map(value => (
+              <button type="button" key={value} role="menuitem" className="rail-add__item" onClick={() => { setOpen(false); onPick(value) }}>
+                {vibes ? <T3Icon name={railT3IconOf(value)} size={14} /> : <Icon name={railIconOf(value, vibes)} size={14} />}
+                <span>{railTabName(value)}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    )}
   </div>
 }
 
@@ -475,7 +495,9 @@ function ArtifactsPanel({ snap, target, onBack }: { snap: Snapshot; target?: str
   return <div className="studio-form artifacts-page">
     <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(target ? { target: { id: target, count: 0 }, ...(onBack ? { onBack } : {}) } : {})} />
     <Feedback {...request} />
-    <button type="button" className="btn btn--ghost artifacts-page__export" disabled={!snap.currentId || request.busy || snap.connection !== 'online'} onClick={() => void request.run(() => store.downloadSessionTranscript(snap.sessionKey))}>Export session transcript</button>
+    <div className="artifacts-page__footer">
+      <button type="button" className="btn btn--ghost artifacts-page__export" disabled={!snap.currentId || request.busy || snap.connection !== 'online'} onClick={() => void request.run(() => store.downloadSessionTranscript(snap.sessionKey))}><Icon name="download" size={13} /> Export session transcript</button>
+    </div>
   </div>
 }
 
@@ -552,15 +574,16 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
       }}
     >
       <Feedback {...request} />
-      <section className="agents-hero" aria-label="Specialist overview">
-        <div className="agents-hero__copy">
-          <span className="agents-hero__eyebrow">Specialist roster</span>
-          <h2>Bring in the right mind.</h2>
-          <p>Project-scoped agents with focused instructions for recurring reviews, audits, and domain tasks.</p>
-          <div className="agents-hero__facts"><span><strong>{loaded ? rows.length : '—'}</strong> workspace specialists</span><span>Project-scoped instructions</span><span>Delegate from any conversation</span></div>
+      <header className="agents-head" aria-label="Specialist overview">
+        <div className="agents-head__copy">
+          <h2>Specialists</h2>
+          <p>Project-scoped agents with focused instructions for reviews, audits, and recurring tasks.</p>
         </div>
-        <div className="agents-hero__mark" aria-hidden="true"><span className="agents-hero__orbit" /><SimurghMark size={104} /></div>
-      </section>
+        <span className="agents-head__meta">
+          <SimurghMark size={18} />
+          <span>{loaded ? `${rows.length} ${rows.length === 1 ? 'specialist' : 'specialists'}` : 'Loading…'}</span>
+        </span>
+      </header>
       <div className="agents-workspace"><span title={snap.cwd}>{snap.cwd.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')}</span><button type="button" className="btn" disabled={request.busy} onClick={() => store.chooseWorkspace()}>Change workspace…</button></div>
       {mode === 'generate' ? (
         <form className="studio-form" onSubmit={event => { event.preventDefault(); if (!request.busy && description.trim()) void generate() }}>
@@ -2093,7 +2116,7 @@ export function extractAcpBackgroundRowsFromBlocks(
 }
 
 export const AGY_SCHEDULE_READ_ONLY_NOTICE =
-  'Antigravity manages this background task directly — ask Antigravity in chat to stop it.'
+  'Antigravity manages this background task directly. Ask Antigravity in chat to stop it.'
 
 export function ScheduleActivity({
   row,
@@ -2279,7 +2302,7 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
     <Feedback {...request} />
     {displayRows.length > 0
       ? <section className="railcard activity-tasks" aria-label="Background tasks"><BackgroundActivity rows={displayRows} renderRow={renderRow} /></section>
-      : loaded && <div className="activity-idle" role="status"><Icon name="hourglass" size={22} /><strong>No background work</strong><p>Shells, timers and watchers the agent starts in the background appear here with their live output.</p></div>}
+      : loaded && <div className="activity-idle" role="status"><T3Icon name="timer" size={20} /><strong>No background work</strong><p>Shells, timers and watchers the agent starts in the background appear here with their live output.</p></div>}
   </div>
   return (
     <div className="studio-form activity-panel">
@@ -2289,8 +2312,8 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
           <BackgroundActivity rows={displayRows} renderRow={renderRow} />
         </section>
       )}
-      {loaded && !displayRows.length && !snap.fleet.length && (
-        <div className="activity-idle" role="status"><Icon name="activity" size={22} /><strong>{snap.turnActive ? "Working on your request" : "No active work"}</strong><p>{snap.turnActive ? "Tools and background jobs appear here as they start." : "Agents and background jobs appear here when they run."}</p></div>
+      {loaded && !displayRows.length && !snap.fleet.length && !snap.changes.length && (
+        <div className="activity-idle" role="status"><T3Icon name="activity" size={20} /><strong>{snap.turnActive ? "Working on your request" : "No active work"}</strong><p>{snap.turnActive ? "Tools and background jobs appear here as they start." : "Agents and background jobs appear here when they run."}</p></div>
       )}
       {/* Zone 3 — one drawer. These were six sibling sections, each
           collapsed, each competing for attention with the live status
@@ -2298,20 +2321,22 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
           one closed row is the honest amount of space for that. */}
       <details className="railcard rail-drawer">
         <summary>
-          <Icon name="chevron" size={13} />
+          <T3Icon name="chevronRight" size={13} />
           <span>Terminals, monitors and diagnostics</span>
         </summary>
         <div className="rail-drawer__body">
-          <button type="button" className="activity-terminal" onClick={() => store.setTab('log')}><Icon name="note" size={16} /> Event log</button>
-          <button type="button" className="activity-terminal" disabled={!snap.currentId} onClick={() => void store.exportSessionTranscript(snap.sessionKey)}><Icon name="download" size={16} /> Export session log</button>
-          <button type="button" className="activity-terminal"
-            onClick={() => {
-              store.loadTerminals()
-              setTerminals((value) => !value)
-            }}
-          >
-            <Icon name="terminal" size={16} /> Open terminals
-          </button>
+          <div className="rail-drawer__actions">
+            <button type="button" className="activity-terminal" onClick={() => store.setTab('log')}><T3Icon name="fileText" size={14} /><span>Event log</span></button>
+            <button type="button" className="activity-terminal" disabled={!snap.currentId} onClick={() => void store.exportSessionTranscript(snap.sessionKey)}><T3Icon name="download" size={14} /><span>Export session log</span></button>
+            <button type="button" className="activity-terminal"
+              onClick={() => {
+                store.loadTerminals()
+                setTerminals((value) => !value)
+              }}
+            >
+              <T3Icon name="terminalSquare" size={14} /><span>Open terminals</span>
+            </button>
+          </div>
           {terminals && <TerminalsCard snap={snap} />}
           <details className="activity-context"><summary>Conversation usage</summary>
           <div className="studio-item">
@@ -2613,8 +2638,8 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
           <span>Back to {selectedName}</span>
         </button>
       )}
-      <div className="file-browser__location" title={snap.cwd}><Icon name="folder" size={16} /><strong>{needle.includes("/") ? needle : snap.cwd.split('/').filter(Boolean).at(-1) || 'Workspace'}</strong></div>
-      <label className="file-browser__search"><Icon name="search" size={15} />
+      <div className="file-browser__location" title={snap.cwd}><T3Icon name="folder" size={15} /><strong>{needle.includes("/") ? needle : snap.cwd.split('/').filter(Boolean).at(-1) || 'Workspace'}</strong></div>
+      <label className="file-browser__search"><T3Icon name="search" size={14} />
         <input type="search" aria-label="Filter workspace files by path" value={needle} onChange={(event) => setNeedle(event.target.value)} placeholder="Find a file…" />
         {needle && (
           <button
@@ -2624,20 +2649,20 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
             title="Clear filter"
             onClick={() => setNeedle('')}
           >
-            <Icon name="close" size={11} />
+            <T3Icon name="close" size={12} />
           </button>
         )}
       </label>
       <div className="file-browser__entries">
         {!debouncedNeedle && changes.length > 0 && <div className="file-browser__changed" role="group" aria-label="Changed files">
           <button type="button" className="file-browser__changed-head" aria-expanded={changedOpen} onClick={() => setChangedOpen(value => !value)}>
-            <Icon name="caretDown" size={10} /><span>Changed files</span><span className="file-browser__changed-count">{changes.length}</span>
+            <T3Icon name="chevronDown" size={11} /><span>Changed files</span><span className="file-browser__changed-count">{changes.length}</span>
           </button>
           {changedOpen && changes.map(change => {
             const path = workspaceFilePath(change.path, snap.cwd)
             const name = change.path.split('/').filter(Boolean).at(-1) ?? change.path
             return <button type="button" key={change.path} className="file-browser__entry file-browser__changed-row" data-change={change.isNew ? 'added' : 'modified'} aria-current={selected === path ? 'true' : undefined} title={change.path} onClick={() => pick(path)}>
-              <Icon name="file" size={13} /><span>{name}</span><span className="file-browser__badge" aria-label={change.isNew ? 'Added' : 'Modified'}>{change.isNew ? 'A' : 'M'}</span>
+              <T3Icon name="fileText" size={13} /><span>{name}</span><span className="file-browser__badge" aria-label={change.isNew ? 'Added' : 'Modified'}>{change.isNew ? 'A' : 'M'}</span>
             </button>
           })}
         </div>}
@@ -2646,20 +2671,20 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
       </div>
       </div>
       {selected && <div className="file-browser__document"><div className="file-browser__selection file-browser__pathbar">
-        <button type="button" className="file-browser__treebtn" aria-label="Toggle file tree" title="Show or hide the file tree" aria-pressed={treeToggled} onClick={() => setTreeToggled(value => !value)}><Icon name="sidebar" size={14} /></button>
+        <button type="button" className="file-browser__treebtn" aria-label="Toggle file tree" title="Show or hide the file tree" aria-pressed={treeToggled} onClick={() => setTreeToggled(value => !value)}><T3Icon name="panelLeft" size={14} /></button>
         <p title={selected}><span className="file-browser__dir">{(() => { const dir = selected.replace(/^\.\//, '').split('/').slice(0, -1).join('/'); return dir ? dir + '/' : '' })()}</span><strong>{selectedName}</strong>{dirty && <span className="file-browser__dirty" title="Unsaved changes"> ●</span>}</p>
         {dirty && <><button type="button" className="file-browser__save" disabled={save.state === 'saving'} title={isMacPlatform() ? 'Save (⌘S)' : 'Save (Ctrl+S)'} onClick={() => void saveFile()}>{save.state === 'saving' ? 'Saving…' : 'Save'}</button><button type="button" title="Discard your changes" onClick={() => { if (file) setDraft(file.content); setSave({ state: 'idle' }); setPendingSwitchPath(null) }}>Revert</button></>}
         {!dirty && save.state === 'saved' && <span className="file-browser__saved" role="status">Saved</span>}
         {editable && /\.pyi?$/.test(selected) && !rich && <button type="button" className="file-browser__format" disabled={formatting} title="Format with Ruff (⇧⌥F)" onClick={() => void formatFile()}>{formatting ? 'Formatting…' : 'Format'}</button>}
         {view && <button type="button" className="file-browser__mode" aria-pressed={source} disabled={dirty && serverRendered} onClick={() => setSourceOf(source ? '' : selected)}>{source ? 'Preview' : 'Source'}</button>}
         <span className="file-browser__more" ref={moreRef}>
-          <button type="button" aria-label="File actions" title="File actions" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}><Icon name="dots" size={14} /></button>
+          <button type="button" aria-label="File actions" title="File actions" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}><T3Icon name="dots" size={14} /></button>
           {menuOpen && <span className="file-browser__menu" role="menu">
             {menuFileActions}
             <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent('xerxes:add-context', { detail: '@' + JSON.stringify(selected.replace(/^@/, '')) })); if (!dirty) close() }}>Add to message</button>
           </span>}
         </span>
-        <button type="button" className="file-browser__close" aria-label="Close file" title="Close file" onClick={() => setSelected('')}><Icon name="close" size={13} /></button>
+        <button type="button" className="file-browser__close" aria-label="Close file" title="Close file" onClick={() => setSelected('')}><T3Icon name="close" size={14} /></button>
       </div>
       {pendingSwitchPath !== null && (
         <div className="file-browser__notice" role="alertdialog" aria-label="Unsaved file changes">

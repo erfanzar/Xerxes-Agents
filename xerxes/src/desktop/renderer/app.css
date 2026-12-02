@@ -142,7 +142,7 @@ html[data-theme='light'] {
 }
 
 /* Optional font-size steps chosen in Settings → General. */
-:root{--ui-font:12px;--ui-small:11px;--ui-large:13px}
+:root{--ui-font:13px;--ui-small:12px;--ui-large:14px}
 :root[data-font='11']{--ui-font:11px;--ui-small:10px;--ui-large:12px}
 :root[data-font='12']{--ui-font:12px;--ui-small:11px;--ui-large:13px}
 :root[data-font='13']{--ui-font:13px;--ui-small:12px;--ui-large:14px}
@@ -1747,8 +1747,8 @@ details[open] > summary::marker { content: "▾\00a0\00a0"; }
 .shortcuts { width: min(620px, 100%); max-height: min(720px, calc(100vh - 80px)); overflow: auto; }
 .shortcuts__group { margin: 18px 0; }
 .shortcuts__group h3 {
-  margin: 0 0 8px; font-size: var(--ui-font); font-weight: 600; color: var(--x-meta);
-  text-transform: uppercase; letter-spacing: 0.06em;
+  margin: 0 0 8px; font-size: var(--ui-font); font-weight: 500; color: var(--x-secondary);
+  text-transform: none; letter-spacing: 0;
 }
 .shortcuts__group dl { display: grid; gap: 6px; margin: 0; }
 .shortcuts__group dl > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; align-items: baseline; }

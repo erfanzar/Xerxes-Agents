@@ -78,6 +78,9 @@ export type T3IconName =
   | 'workflow'
   | 'image'
   | 'download'
+  | 'dots'
+  | 'wrench'
+  | 'cpu'
 
 /** Cohesive stroke icon mapping for every Right Panel surface. */
 export function railT3IconOf(panel: RailPanel): T3IconName {
@@ -114,7 +117,7 @@ export function T3Icon({
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.8}
+      strokeWidth={1.55}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -130,31 +133,38 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'panelLeft':
       return (
         <>
-          <rect width="18" height="18" x="3" y="3" rx="2.5" />
-          <path d="M9 3v18" />
+          <rect width="18" height="18" x="3" y="3" rx="3" />
+          <path d="M9.5 3v18" />
+          <path d="M5.75 8.5h1.5" />
+          <path d="M5.75 12h1.5" />
         </>
       )
     case 'panelBottom':
       return (
         <>
-          <rect width="18" height="18" x="3" y="3" rx="2.5" />
-          <path d="M3 15h18" />
+          <rect width="18" height="18" x="3" y="3" rx="3" />
+          <path d="M3 13.5h18" />
+          <path d="m7.25 16 1.75 1.25-1.75 1.25" />
+          <path d="M11 18.5h3" />
         </>
       )
     case 'panelRight':
       return (
         <>
-          <rect width="18" height="18" x="3" y="3" rx="2.5" />
-          <path d="M15 3v18" />
+          <rect width="18" height="18" x="3" y="3" rx="3" />
+          <path d="M14.5 3v18" />
+          <path d="M17 8.5h1.5" />
+          <path d="M17 12h1.5" />
         </>
       )
     case 'squareMenu':
       return (
         <>
-          <rect width="18" height="18" x="3" y="3" rx="2.5" />
-          <path d="M7 8h10" />
-          <path d="M7 12h10" />
-          <path d="M7 16h10" />
+          <rect width="18" height="18" x="3" y="3" rx="3" />
+          <path d="M7.25 8.5h4.75" />
+          <circle cx="15.75" cy="8.5" r="1" fill="currentColor" stroke="none" />
+          <path d="M7.25 12.25h9.5" />
+          <path d="M7.25 15.75h6.5" />
         </>
       )
     case 'squarePen':
@@ -199,12 +209,8 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'alarmClock':
       return (
         <>
-          <circle cx="12" cy="13" r="8" />
-          <path d="M12 9v4l2 2" />
-          <path d="M5 3 2 6" />
-          <path d="m22 6-3-3" />
-          <path d="M6.38 18.7 4 21" />
-          <path d="M17.64 18.67 20 21" />
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7.5v4.75l3.25 2" />
         </>
       )
     case 'check':
@@ -322,18 +328,20 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'fileDiff':
       return (
         <>
-          <rect width="16" height="18" x="4" y="3" rx="2" />
-          <path d="M9 10h6" />
-          <path d="M12 7v6" />
-          <path d="M9 17h6" />
+          <path d="M14.5 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7.5Z" />
+          <path d="M14 2.5V8h5.5" />
+          <path d="M9.5 13h5" />
+          <path d="M12 10.5v5" />
+          <path d="M9.5 18h5" />
         </>
       )
     case 'barChart':
       return (
         <>
-          <line x1="18" x2="18" y1="20" y2="10" />
-          <line x1="12" x2="12" y1="20" y2="4" />
-          <line x1="6" x2="6" y1="20" y2="14" />
+          <path d="M3.5 19.5h17" />
+          <path d="M7.5 16v-4.5" />
+          <path d="M12 16V5.5" />
+          <path d="M16.5 16V9" />
         </>
       )
     case 'arrowUp':
@@ -391,7 +399,9 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'sparkles':
       return (
         <>
-          <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+          <path d="M10.5 3.25 12.1 8.4 17.25 10 12.1 11.6 10.5 16.75 8.9 11.6 3.75 10 8.9 8.4Z" />
+          <path d="M18.5 14v4" />
+          <path d="M16.5 16h4" />
         </>
       )
     case 'terminal':
@@ -479,9 +489,10 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'workflow':
       return (
         <>
-          <rect width="7" height="7" x="3" y="3" rx="1.5" />
-          <path d="M7 10v4a2 2 0 0 0 2 2h5" />
-          <rect width="7" height="7" x="14" y="14" rx="1.5" />
+          <rect x="3.5" y="3.5" width="7" height="7" rx="1.75" />
+          <rect x="3.5" y="13.5" width="7" height="7" rx="1.75" />
+          <rect x="13.5" y="13.5" width="7" height="7" rx="1.75" />
+          <path d="M17 3.25 20.75 7 17 10.75 13.25 7Z" />
         </>
       )
     case 'globe':
@@ -527,43 +538,47 @@ function glyphOf(name: T3IconName): ReactElement {
     case 'bot':
       return (
         <>
-          <path d="M12 8V4H8" />
-          <rect width="16" height="12" x="4" y="8" rx="2.5" />
-          <path d="M2 14h2" />
-          <path d="M20 14h2" />
-          <path d="M15 13v2" />
-          <path d="M9 13v2" />
+          <circle cx="11" cy="8.5" r="3.25" />
+          <path d="M4.5 19.25a6.5 6.5 0 0 1 13 0" />
+          <path d="M18.5 3.75v4" />
+          <path d="M16.5 5.75h4" />
         </>
       )
     case 'network':
       return (
         <>
-          <rect x="9" y="2.5" width="6" height="5.5" rx="1.2" />
-          <rect x="2.5" y="16" width="6" height="5.5" rx="1.2" />
-          <rect x="15.5" y="16" width="6" height="5.5" rx="1.2" />
-          <path d="M12 8v4" />
-          <path d="M5.5 16v-2.5a1.5 1.5 0 0 1 1.5-1.5h10a1.5 1.5 0 0 1 1.5 1.5V16" />
+          <circle cx="12" cy="5.5" r="2.25" />
+          <circle cx="5.5" cy="17.5" r="2.25" />
+          <circle cx="18.5" cy="17.5" r="2.25" />
+          <path d="M10.8 7.5 6.7 15.5" />
+          <path d="M13.2 7.5 17.3 15.5" />
+          <path d="M7.75 17.5h8.5" />
         </>
       )
     case 'layers':
       return (
         <>
-          <path d="m12 2 9 5-9 5-9-5 9-5Z" />
-          <path d="m3 12 9 5 9-5" />
-          <path d="m3 17 9 5 9-5" />
+          <path d="m12 2.5 9 4.75-9 4.75-9-4.75 9-4.75Z" />
+          <path d="m3 12 9 4.75 9-4.75" />
+          <path d="m3 16.75 9 4.75 9-4.75" />
         </>
       )
     case 'timer':
       return (
         <>
-          <line x1="10" x2="14" y1="2.5" y2="2.5" />
-          <line x1="12" x2="15" y1="14" y2="11" />
-          <circle cx="12" cy="14" r="7.5" />
+          <path d="M10 2.75h4" />
+          <path d="M12 2.75V6" />
+          <circle cx="12" cy="13.5" r="7.5" />
+          <path d="M12 13.5 15.25 10.25" />
         </>
       )
     case 'activity':
       return (
-        <path d="M22 12h-4l-3 8-6-16-3 8H2" />
+        <>
+          <path d="M4.64 18.25a8.5 8.5 0 1 1 14.72 0" />
+          <path d="m12 14 3.75-3.75" />
+          <circle cx="12" cy="14" r="1.35" fill="currentColor" stroke="none" />
+        </>
       )
     case 'checkCircle':
       return (
@@ -615,6 +630,26 @@ function glyphOf(name: T3IconName): ReactElement {
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <polyline points="7 10 12 15 17 10" />
           <line x1="12" x2="12" y1="15" y2="3" />
+        </>
+      )
+    case 'dots':
+      return (
+        <>
+          <circle cx="6" cy="12" r="1.25" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none" />
+          <circle cx="18" cy="12" r="1.25" fill="currentColor" stroke="none" />
+        </>
+      )
+    case 'wrench':
+      return (
+        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+      )
+    case 'cpu':
+      return (
+        <>
+          <rect x="6" y="6" width="12" height="12" rx="2" />
+          <rect x="9.5" y="9.5" width="5" height="5" rx="0.75" />
+          <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
         </>
       )
   }

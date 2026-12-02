@@ -745,7 +745,7 @@ export function T3Sidebar({
     }
 
     const isNested = variant === 'folder'
-    const showNestedSubline = isNested && row.current && Boolean(rowBranch || rowProvider)
+    const showNestedSubline = isNested && row.current && Boolean(rowBranch)
 
     return (
       <div
@@ -1779,7 +1779,7 @@ export function T3Sidebar({
             onClick={() => onOpen(page === 'xerxes' ? null : 'xerxes')}
           >
             <T3Icon name="sparkles" size={14} />
-            <span>XERXES</span>
+            <span>Supervisor</span>
           </button>
           <button
             type="button"

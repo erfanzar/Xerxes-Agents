@@ -2040,11 +2040,75 @@ export function applyInflightTurn(
   let hydratedUser: string | undefined
   const existingBlocks = builder.snapshot(true)
   const existingToolIds = new Set<string>()
-  for (const block of existingBlocks) {
+  const existingToolBlockIndex = new Map<string, number>()
+  for (let i = 0; i < existingBlocks.length; i += 1) {
+    const block = existingBlocks[i]!
     if (block.kind === 'tools') {
-      for (const item of block.items) if (item.id) existingToolIds.add(item.id)
+      for (const item of block.items) {
+        if (item.id) {
+          existingToolIds.add(item.id)
+          if (!existingToolBlockIndex.has(item.id)) existingToolBlockIndex.set(item.id, i)
+        }
+      }
     }
   }
+
+  /**
+   * Locate where the current in-flight turn already begins inside `existingBlocks`
+   * (for example after `adoptHistory` loaded `historySession` which already
+   * stitched live/ACP in-flight messages). Scanning only `.slice(-8)` breaks on
+   * multi-tool turns (>8 thinking/tool blocks), duplicating the user bubble right
+   * in the middle of the turn.
+   */
+  const findActiveTurnAnchor = (
+    firstUser: string,
+    candidateToolIds: readonly string[],
+    candidateAgentTexts: ReadonlySet<string>,
+    candidateThinkingTexts: ReadonlySet<string>,
+  ): number => {
+    let earliestMatchedToolIdx = -1
+    for (const id of candidateToolIds) {
+      const idx = existingToolBlockIndex.get(id)
+      if (idx !== undefined && (earliestMatchedToolIdx === -1 || idx < earliestMatchedToolIdx)) {
+        earliestMatchedToolIdx = idx
+      }
+    }
+    if (earliestMatchedToolIdx >= 0) {
+      if (firstUser) {
+        for (let i = earliestMatchedToolIdx - 1; i >= 0; i -= 1) {
+          const block = existingBlocks[i]!
+          if (block.kind === 'user' && block.text.trim() === firstUser) return i
+        }
+      }
+      for (let i = earliestMatchedToolIdx - 1; i >= 0; i -= 1) {
+        if (existingBlocks[i]!.kind === 'user') return i
+      }
+      return earliestMatchedToolIdx
+    }
+    if (!firstUser) return -1
+    let lastUserIdx = -1
+    for (let i = existingBlocks.length - 1; i >= 0; i -= 1) {
+      if (existingBlocks[i]!.kind === 'user') {
+        lastUserIdx = i
+        break
+      }
+    }
+    const lastUserBlock = lastUserIdx >= 0 ? existingBlocks[lastUserIdx] : undefined
+    if (!lastUserBlock || lastUserBlock.kind !== 'user' || lastUserBlock.text.trim() !== firstUser) return -1
+    const tailAfterUser = existingBlocks.slice(lastUserIdx + 1)
+    const tailAgents = tailAfterUser.filter(block => block.kind === 'agent')
+    if (tailAgents.length === 0) return lastUserIdx
+    // If an earlier completed turn ended with the exact same user text and a
+    // different assistant reply, do not treat that finished turn as this one.
+    if (
+      tailAgents.every(block => candidateAgentTexts.has(block.text.trim()))
+      || tailAfterUser.some(block => block.kind === 'thinking' && candidateThinkingTexts.has(block.text.trim()))
+    ) {
+      return lastUserIdx
+    }
+    return -1
+  }
+
   // Prefer the daemon's chronological step-by-step in-flight messages when present
   // so mid-turn live steers stay at the exact point they were sent (never dumped
   // below a reply that already answered them).
@@ -2053,16 +2117,52 @@ export function applyInflightTurn(
       executions: Array.isArray(record.executions) ? record.executions : [],
       live: true,
     })
+    let firstChronoUser = ''
+    const chronoToolIds: string[] = []
+    const chronoAgentTexts = new Set<string>()
+    const chronoThinkingTexts = new Set<string>()
+    for (const block of chronological) {
+      if (block.kind === 'user' && !firstChronoUser) {
+        const clean = withoutTurnContext(block.text).trim()
+        if (clean) firstChronoUser = clean
+      } else if (block.kind === 'tools') {
+        for (const item of block.items) if (item.id) chronoToolIds.push(item.id)
+      } else if (block.kind === 'agent' && block.text.trim()) {
+        chronoAgentTexts.add(block.text.trim())
+      } else if (block.kind === 'thinking' && block.text.trim()) {
+        chronoThinkingTexts.add(block.text.trim())
+      }
+    }
+    const turnAnchor = findActiveTurnAnchor(firstChronoUser, chronoToolIds, chronoAgentTexts, chronoThinkingTexts)
+    const existingTurnTail = turnAnchor >= 0 ? existingBlocks.slice(turnAnchor) : []
+    const existingTurnUsers = existingTurnTail
+      .filter(block => block.kind === 'user')
+      .map(block => block.text.trim())
+    const existingTurnThinking = new Set(
+      existingTurnTail.filter(block => block.kind === 'thinking').map(block => block.text.trim()),
+    )
+    const existingTurnAgents = new Set(
+      existingTurnTail.filter(block => block.kind === 'agent').map(block => block.text.trim()),
+    )
+    let matchedUserCursor = 0
+
     for (const block of chronological) {
       if (block.kind === 'user') {
         const cleanUser = withoutTurnContext(block.text).trim()
         if (!cleanUser) continue
         if (!hydratedUser) hydratedUser = cleanUser
-        if (!builder.snapshot(true).slice(-8).some(item => item.kind === 'user' && item.text === cleanUser)) {
+        const nextMatch = existingTurnUsers.indexOf(cleanUser, matchedUserCursor)
+        if (nextMatch >= 0) {
+          matchedUserCursor = nextMatch + 1
+        } else {
           builder.pushUser(cleanUser, block.contextSummary === true, block.images)
         }
       } else if (block.kind === 'thinking') {
-        if (block.text.trim()) builder.push('think_part', { think: block.text })
+        const cleanThink = block.text.trim()
+        if (cleanThink && !existingTurnThinking.has(cleanThink)) {
+          existingTurnThinking.add(cleanThink)
+          builder.push('think_part', { think: block.text })
+        }
       } else if (block.kind === 'tools') {
         for (const item of block.items) {
           if (item.id && existingToolIds.has(item.id)) continue
@@ -2088,7 +2188,11 @@ export function applyInflightTurn(
           }
         }
       } else if (block.kind === 'agent') {
-        if (block.text) builder.push('text_part', { text: block.text })
+        const cleanAgent = block.text.trim()
+        if (block.text && !existingTurnAgents.has(cleanAgent)) {
+          existingTurnAgents.add(cleanAgent)
+          builder.push('text_part', { text: block.text })
+        }
       }
     }
     return {
@@ -2096,19 +2200,45 @@ export function applyInflightTurn(
       ...(startedAtMs !== null ? { startedAtMs } : {}),
     }
   }
-  if (rawUser && !isLegacyHarnessPrompt(rawUser)) {
-    const cleanUser = withoutTurnContext(rawUser)
-    if (cleanUser) {
-      hydratedUser = cleanUser
-      if (!existingBlocks.slice(-8).some(block => block.kind === 'user' && block.text === cleanUser)) {
-        builder.pushUser(cleanUser)
-      }
+  const cleanRawUser = rawUser && !isLegacyHarnessPrompt(rawUser) ? withoutTurnContext(rawUser).trim() : ''
+  const legacyToolIds = tools
+    .map((rawTool, toolIndex) => {
+      if (!rawTool || typeof rawTool !== 'object' || Array.isArray(rawTool)) return ''
+      const tool = rawTool as Record<string, unknown>
+      if (!str(tool.name).trim()) return ''
+      return str(tool.id).trim() || `inflight-${toolIndex}`
+    })
+    .filter(Boolean)
+  const legacyTurnAnchor = findActiveTurnAnchor(
+    cleanRawUser,
+    legacyToolIds,
+    new Set(assistant.trim() ? [assistant.trim()] : []),
+    new Set(thinking.trim() ? [thinking.trim()] : []),
+  )
+  const legacyTurnTail = legacyTurnAnchor >= 0 ? existingBlocks.slice(legacyTurnAnchor) : []
+  const legacyTurnUsers = legacyTurnTail
+    .filter(block => block.kind === 'user')
+    .map(block => block.text.trim())
+  const legacyTurnThinking = new Set(
+    legacyTurnTail.filter(block => block.kind === 'thinking').map(block => block.text.trim()),
+  )
+  const legacyTurnAgents = new Set(
+    legacyTurnTail.filter(block => block.kind === 'agent').map(block => block.text.trim()),
+  )
+  let legacyUserCursor = 0
+
+  if (cleanRawUser) {
+    hydratedUser = cleanRawUser
+    const nextMatch = legacyTurnUsers.indexOf(cleanRawUser, legacyUserCursor)
+    if (nextMatch >= 0) {
+      legacyUserCursor = nextMatch + 1
+    } else {
+      builder.pushUser(cleanRawUser)
     }
   }
-  if (thinking) {
-    if (!builder.snapshot(true).slice(-4).some(block => block.kind === 'thinking' && block.text === thinking)) {
-      builder.push('think_part', { think: thinking })
-    }
+  if (thinking.trim() && !legacyTurnThinking.has(thinking.trim())) {
+    legacyTurnThinking.add(thinking.trim())
+    builder.push('think_part', { think: thinking })
   }
   for (const [toolIndex, rawTool] of tools.entries()) {
     if (!rawTool || typeof rawTool !== 'object' || Array.isArray(rawTool)) continue
@@ -2156,10 +2286,9 @@ export function applyInflightTurn(
       })
     }
   }
-  if (assistant) {
-    if (!builder.snapshot(true).slice(-4).some(block => block.kind === 'agent' && block.text === assistant)) {
-      builder.push('text_part', { text: assistant })
-    }
+  if (assistant && !legacyTurnAgents.has(assistant.trim())) {
+    legacyTurnAgents.add(assistant.trim())
+    builder.push('text_part', { text: assistant })
   }
   const steers = Array.isArray(record.steers)
     ? record.steers.filter((value): value is string => typeof value === 'string')
@@ -2167,8 +2296,10 @@ export function applyInflightTurn(
   for (const rawSteer of steers) {
     const cleanSteer = withoutTurnContext(rawSteer).trim()
     if (!cleanSteer) continue
-    const recent = builder.snapshot(true).slice(-4)
-    if (!recent.some(block => block.kind === 'user' && block.text === cleanSteer)) {
+    const nextMatch = legacyTurnUsers.indexOf(cleanSteer, legacyUserCursor)
+    if (nextMatch >= 0) {
+      legacyUserCursor = nextMatch + 1
+    } else {
       builder.pushUser(cleanSteer)
     }
   }
@@ -7016,22 +7147,68 @@ export class Store {
     const generation = this.historyGeneration
     const key = this.sessionKey
     this.patch({ historyLoading: true, historyError: null })
+    const formatHistoryError = (error: unknown): string => desktopError(error).replace(/^Validation error for [^:]+:\s*/i, '')
+    const isStaleHistoryCursor = (message: string): boolean => /history changed|invalid history cursor/i.test(message)
+    const resyncCurrentHistory = async (): Promise<boolean> => {
+      if (this.frame.turnActive) return false
+      const latest = await this.callHistoryPage(key, null)
+      if (generation !== this.historyGeneration || key !== this.sessionKey || this.frame.turnActive) return true
+      if (latest.ok !== true) throw new Error(str(latest.error) || 'Could not reload session history')
+      const fresh = readHistoryPage(latest.history)
+      if (!fresh) throw new Error('Could not reload session history')
+      this.historyBlockIds.clear()
+      this.historyActions = [...fresh.actions]
+      this.historySeen = new Set(fresh.actions.map(action => action.id))
+      this.historyBefore = fresh.before
+      this.builder.reset(historyBlocks(fresh, this.historyBlockIds))
+      let hasMore = fresh.has_more
+      if (fresh.has_more && fresh.before) {
+        const olderResult = await this.callHistoryPage(key, fresh.before)
+        if (generation !== this.historyGeneration || key !== this.sessionKey) return true
+        if (olderResult.ok === true) {
+          const olderPage = readHistoryPage(olderResult.history)
+          if (olderPage && olderPage.before !== this.historyBefore && !olderPage.actions.some(action => this.historySeen.has(action.id))) {
+            this.builder.prepend(historyBlocks(olderPage, this.historyBlockIds))
+            this.historyActions = [...olderPage.actions, ...this.historyActions]
+            for (const action of olderPage.actions) this.historySeen.add(action.id)
+            this.historyBefore = olderPage.before
+            hasMore = olderPage.has_more
+          }
+        }
+      }
+      this.patch({ historyMore: hasMore, historyError: null })
+      return true
+    }
     try {
       if (this.legacyHistory.length) {
         this.builder.prepend(this.legacyHistory.splice(-100))
         this.patch({ historyMore: this.legacyHistory.length > 0 })
       } else {
-        const result = await this.callHistoryPage(key, this.historyBefore)
-        if (generation !== this.historyGeneration || key !== this.sessionKey) return
-        if (result.ok !== true) throw new Error(str(result.error) || 'Could not load older history')
-        const page = readHistoryPage(result.history)
-        if (!page || page.before === this.historyBefore) throw new Error('History page did not advance')
-        if (page.actions.some(action => this.historySeen.has(action.id))) throw new Error('History changed. Reopen this session to load its current history.')
-        this.builder.prepend(historyBlocks(page, this.historyBlockIds))
-        this.historyActions = [...page.actions, ...this.historyActions]
-        for (const action of page.actions) this.historySeen.add(action.id)
-        this.historyBefore = page.before
-        this.patch({ historyMore: page.has_more })
+        let staleCursor = false
+        try {
+          const result = await this.callHistoryPage(key, this.historyBefore)
+          if (generation !== this.historyGeneration || key !== this.sessionKey) return
+          if (result.ok !== true) throw new Error(str(result.error) || 'Could not load older history')
+          const page = readHistoryPage(result.history)
+          if (!page || page.before === this.historyBefore) throw new Error('History page did not advance')
+          if (page.actions.some(action => this.historySeen.has(action.id))) {
+            staleCursor = true
+          } else {
+            this.builder.prepend(historyBlocks(page, this.historyBlockIds))
+            this.historyActions = [...page.actions, ...this.historyActions]
+            for (const action of page.actions) this.historySeen.add(action.id)
+            this.historyBefore = page.before
+            this.patch({ historyMore: page.has_more })
+          }
+        } catch (error) {
+          if (generation !== this.historyGeneration || key !== this.sessionKey) return
+          if (!isStaleHistoryCursor(formatHistoryError(error))) throw error
+          staleCursor = true
+        }
+        if (staleCursor) {
+          const recovered = await resyncCurrentHistory()
+          if (!recovered) throw new Error('History updated while a turn is active. Try again once the turn finishes.')
+        }
       }
       if (!this.lastUser) {
         const blocks = this.builder.snapshot(this.frame.turnActive)
@@ -7044,7 +7221,7 @@ export class Store {
         }
       }
     } catch (error) {
-      if (generation === this.historyGeneration && key === this.sessionKey) this.patch({ historyError: error instanceof Error ? error.message : String(error) })
+      if (generation === this.historyGeneration && key === this.sessionKey) this.patch({ historyError: formatHistoryError(error) })
     } finally {
       if (generation === this.historyGeneration && key === this.sessionKey) this.patch({ historyLoading: false })
     }
@@ -7078,7 +7255,7 @@ export class Store {
     for (let i = 0; i < limits.length; i += 1) {
       const history_limit = limits[i]!
       try {
-        return await this.bridge.call('session.history', { session_key: sessionKey, before, history_limit })
+        return await this.bridge.call('session.history', { session_key: sessionKey, ...(before !== null ? { before } : {}), history_limit })
       } catch (error) {
         lastError = error
         const msg = error instanceof Error ? error.message : String(error)

@@ -272,8 +272,8 @@ test('vscode.css preserves narrow-pane layout, unified Vibes/Neo composer, and r
   expect(css).toContain('grid-template-columns:minmax(0,1fr) auto;')
   // Neo aligned prompt glyph & square composer.
   expect(css).toContain(".composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{content:'❯';grid-column:auto;grid-row:auto;")
-  // Rounded logo clipping + responsive Settings & ModelPicker stacking.
-  expect(css).toContain('.welcome__logo--compact{width:48px;height:48px;border-radius:12px;overflow:hidden;')
+  // Clean flat logo clipping + responsive Settings & ModelPicker stacking.
+  expect(css).toContain('.welcome__logo--compact{width:38px;height:38px;border-radius:10px;overflow:hidden;')
   expect(css).toContain('@container (max-width:560px){')
   expect(css).toContain('.xv-settings-jump{flex:none;display:flex;flex-wrap:wrap;')
   expect(css).toContain('@media (max-width:540px){')
@@ -295,7 +295,7 @@ test('extension loads chat.js as a classic defer IIFE script (no CORS module-scr
   expect(offline).toContain('Not connected')
 })
 
-test('VS Code Settings exposes full Appearance controls (Theme, text size, Sidebar layout, UI scale, density, Terminal font, and all 23 Colour themes)', () => {
+test('VS Code Settings exposes full Appearance controls (Theme, text size, Sidebar layout, UI scale, density, Terminal font, and all 25 Colour themes)', () => {
   ;(globalThis as { document?: unknown }).document = {
     documentElement: {
       dataset: { host: 'vscode', styleChoice: 'vibes', themeChoice: 'system', font: '13', uiScale: '100', sessionDensity: 'comfortable', paletteChoice: 'xerxes' },
@@ -319,7 +319,7 @@ test('VS Code Settings exposes full Appearance controls (Theme, text size, Sideb
   for (const label of ['Vibes', 'Neo', 'System', 'Dark', 'Light', 'XS', 'S', 'M', 'L', 'XL', 'Projects', 'Inbox', '90%', '100%', '110%', '125%', '150%', '175%', 'Compact', 'Comfortable', 'Detailed']) {
     expect(html).toContain(`>${label}</button>`)
   }
-  for (const themeName of ['Xerxes', 'Obsidian', 'Rose', 'Grove', 'Ocean', 'Copper', 'Iris', 'Claude', 'Nous', 'GitHub', 'Catppuccin', 'Everforest', 'Solarized', 'Nous Alt', 'Midnight', 'Ember', 'Mono', 'Slate', 'Cyberpunk', 'Toxic Forest', 'Electric Night', 'Afterglow', 'Mahogany']) {
+  for (const themeName of ['Xerxes', 'Paseo', 'Zinc', 'Obsidian', 'Rose', 'Grove', 'Ocean', 'Copper', 'Iris', 'Claude', 'Nous', 'GitHub', 'Catppuccin', 'Everforest', 'Solarized', 'Nous Alt', 'Midnight', 'Ember', 'Mono', 'Slate', 'Cyberpunk', 'Toxic Forest', 'Electric Night', 'Afterglow', 'Mahogany']) {
     expect(html).toContain(`>${themeName}</span>`)
   }
   // main.tsx must install visibility-only perf pause listeners so spinners stay active when unfocused.
@@ -327,7 +327,7 @@ test('VS Code Settings exposes full Appearance controls (Theme, text size, Sideb
   expect(mainSrc).toContain('installPerfPauseListeners(window, document)')
 })
 
-test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable + Obsidian and exposes Artifacts & panels', () => {
+test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable + Obsidian and uses a left-aligned workspace nav bar', () => {
   const buildSrc = readFileSync(join(import.meta.dir, '../scripts/buildVscode.ts'), 'utf8')
   expect(buildSrc).toContain("['artifacts', 'Artifacts']")
   expect(buildSrc).toContain("artifacts: '$(layers)'")
@@ -336,10 +336,18 @@ test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable
   expect(buildSrc).toContain("default: 'inbox'")
 
   const chatHtml = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ currentId: 's1', currentTitle: 'Demo' }) }))
+  // Header stays clean without static right-side icon buttons; views live in `.xv-nav`.
+  const headerHtml = chatHtml.slice(chatHtml.indexOf('<header'), chatHtml.indexOf('</header>'))
+  expect(headerHtml).not.toContain('aria-label="Artifacts"')
+  expect(headerHtml).not.toContain('aria-label="Workspace panels"')
+  expect(chatHtml).toContain('class="xv-nav"')
   expect(chatHtml).toContain('aria-label="Artifacts"')
+  expect(chatHtml).toContain('aria-label="Activity"')
   expect(chatHtml).toContain('aria-label="Workspace panels"')
 
   const artifactsSheet = renderToStaticMarkup(createElement(VscodeChat, { snap: snapshot({ currentId: 's1' }), initialSheet: 'artifacts' }))
+  expect(artifactsSheet).toContain('class="xv-sheet-host"')
   expect(artifactsSheet).toContain('aria-label="Artifacts"')
   expect(artifactsSheet).toContain('class="studio-sheet"')
+  expect(artifactsSheet).toContain('class="artifacts-page__footer"')
 })

@@ -22,6 +22,7 @@ import { XerxesLogoMark } from './BrandMark.js'
 import { WatchPanel, WatchStrip } from './WatchPanel.js'
 import { elapsedOf } from './duration.js'
 import { Icon } from './Icon.js'
+import { T3Icon } from './T3Icons.js'
 import { ModelChooser } from './ModelChooser.js'
 import { SupervisorControls, type ControlsTab, type ControlsTabEntry } from './SupervisorControls.js'
 import { LiveSteps, ThreadMessages } from './SupervisorThread.js'
@@ -231,11 +232,8 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   useEffect(() => { if (slack === undefined) setSlackOpen(false) }, [slack])
   const safetyAvailable = props.controlClient !== undefined && isHubOwner(state)
   const unconfigured = config.status === 'unconfigured'
-  // An unconfigured XERXES keeps its chooser in the page; everything else opens the controls dialog.
-  const inlineChooser = unconfigured && supervisor.phase !== 'unsupported'
-  const inlineChooserRef = useRef<HTMLDivElement>(null)
   const controlsTab: ControlsTab | undefined = safetyOpen && safetyAvailable ? 'safety' : showAutopilot ? 'autopilot' : showWatch ? 'watch'
-    : props.chooserOpen && !inlineChooser && supervisor.phase !== 'unsupported' ? 'model' : undefined
+    : props.chooserOpen && supervisor.phase !== 'unsupported' ? 'model' : undefined
   const controlTabs: ControlsTabEntry[] = [
     ...(autopilotAvailable ? [{ id: 'autopilot' as const, label: 'Autopilot', hint: autopilotChip?.replace(/^Autopilot /, '') ?? 'Off' }] : []),
     ...(watchAvailable ? [{ id: 'watch' as const, label: 'Watch', hint: watchChip ?? 'Nothing watched' }] : []),
@@ -248,25 +246,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     if (props.watchOpen) props.onWatchChange?.(false)
     if (props.chooserOpen) props.onChooserChange(false)
   }
-  const focusInlineChooser = (): void => {
-    closeControls()
-    setSlackOpen(false)
-    props.onChooserShown()
-    const focus = (): void => {
-      const container = inlineChooserRef.current
-      if (!container) return
-      container.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
-      const target = container.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? container
-      target.focus?.()
-    }
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
-    else focus()
-  }
   const openTab = (tab: ControlsTab): void => {
-    if (tab === 'model' && inlineChooser) {
-      focusInlineChooser()
-      return
-    }
     if (tab === 'model' && supervisor.phase === 'unsupported') return
     setSafetyOpen(tab === 'safety')
     if (tab !== 'autopilot' && props.autopilotOpen) props.onAutopilotChange?.(false)
@@ -364,9 +344,9 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             name="Model"
             value={modelChipText(config)}
             tone={modelTone(config)}
-            expanded={controlsTab === 'model' || inlineChooser}
+            expanded={controlsTab === 'model'}
             disabled={supervisor.phase === 'unsupported'}
-            title={inlineChooser ? 'Model: No model chosen · jump to model setup' : `Model: ${modelChipText(config)}`}
+            title={unconfigured ? 'Choose a model for XERXES' : `Model: ${modelChipText(config)}`}
             onClick={() => openTab('model')}
           />
           {safetyAvailable ? <ControlPill name="Safety" value="Owner controls" tone="off" expanded={controlsTab === 'safety'} onClick={() => openTab('safety')} /> : null}
@@ -376,7 +356,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           <span className={`supervisor__dot${live ? ' is-live' : ''}`} aria-hidden="true" />
           <span className="supervisor__hubname">{hubLabel}</span>
         </span>
-        <button type="button" className="xicon" aria-label="Hub settings" title="Hub settings" onClick={onOpenSettings}><Icon name="settings" size={15} /></button>
+        <button type="button" className="xicon" aria-label="Hub settings" title="Hub settings" onClick={onOpenSettings}><T3Icon name="settingsGear" size={15} /></button>
       </header>
       {controlsTab === undefined ? null : (
         <SupervisorControls
@@ -414,22 +394,10 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           )}
         </SupervisorControls>
       )}
-      {!showSlack && (note || inlineChooser || (!watch.unsupported && watch.rows.some(row => row.enabled))) ? (
+      {!showSlack && (note || (!watch.unsupported && watch.rows.some(row => row.enabled))) ? (
         <div className="supervisor__panel">
           {note ? <p role="status" className="notice">{note}</p> : null}
           {watch.unsupported || supervisor.phase === 'unsupported' ? null : <WatchStrip rows={watch.rows} now={now} />}
-          {inlineChooser ? (
-            // No model yet: the chat cannot work without one, so the chooser stays in the page.
-            <div ref={inlineChooserRef} tabIndex={-1}>
-              <ModelChooser
-                machines={state.machines}
-                config={config}
-                onOptions={props.onOptions}
-                onSave={props.onSaveModel}
-                onOpen={props.onChooserShown}
-              />
-            </div>
-          ) : null}
         </div>
       ) : null}
       <div className="supervisor__stage">
@@ -455,6 +423,18 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                     <AgentOrb size={36} state="connecting" live />
                     <span>{live ? 'Opening XERXES…' : 'Waiting for the Hub…'}</span>
                   </p>
+                ) : null}
+                {ready && supervisor.messages.length === 0 && !pending && unconfigured ? (
+                  <div className="xempty">
+                    <span className="xempty__mark" aria-hidden="true"><XerxesLogoMark size={52} className="xempty__logo" decorative /></span>
+                    <h2>Choose a model for XERXES</h2>
+                    <p>XERXES has no model yet. Pick a machine, provider profile, and model to start chatting.</p>
+                    <div className="xempty__try">
+                      <button type="button" className="xsuggest xsuggest--primary" onClick={() => openTab('model')}>
+                        <span>Choose model</span>
+                      </button>
+                    </div>
+                  </div>
                 ) : null}
                 {ready && supervisor.messages.length === 0 && !pending && !unconfigured ? (
                   <div className="xempty">
@@ -536,7 +516,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             <button
               type="button"
               className={`cchip composer__text supervisor__model-btn${unconfigured ? ' is-custom' : ''}`}
-              title={inlineChooser ? 'Choose a model for XERXES in the setup panel above' : "Change XERXES's model"}
+              title={unconfigured ? 'Choose a model for XERXES' : "Change XERXES's model"}
               onClick={() => openTab('model')}
             >
               <span>{modelChipText(config)}</span>

@@ -21,7 +21,7 @@ import type { ReactElement } from 'react'
 import type { ToolItem } from './types.js'
 
 import { store, type Snapshot } from './store.js'
-import { Icon } from './Icon.js'
+import { T3Icon } from './T3Icons.js'
 import { toolOrbState, toolPhrase } from './activityPhrase.js'
 import { SessionDiagnostics } from './SessionDiagnostics.js'
 import { elapsedOf } from './duration.js'
@@ -95,6 +95,8 @@ export function RailStatus({ snap }: { snap: Snapshot }): ReactElement {
     ? Math.min(1, snap.contextTokens / snap.contextMax)
     : null
   const stoppable = snap.turnActive || snap.submissionPending
+  const showCost = snap.costBasis !== 'subscription' && snap.costUsd != null && snap.costUsd > 0 && !stoppable
+  const shortModel = snap.model ? (snap.model.includes('/') ? snap.model.split('/').pop() ?? snap.model : snap.model) : ''
   return (
     <section className="railcard railcard--status railstatus" data-tone={state.tone} aria-label="Task status">
       <div className="railstatus__head">
@@ -109,15 +111,18 @@ export function RailStatus({ snap }: { snap: Snapshot }): ReactElement {
         />
         <strong>{state.label}</strong>
         {stoppable && <ElapsedClock active={snap.turnActive} since={snap.turnStartedAt} baseSeconds={snap.turnSeconds} format={elapsedOf} className="railstatus__clock" />}
-        {snap.costBasis !== 'subscription' && snap.costUsd != null && snap.costUsd > 0 && !stoppable && (
-          <span className="railstatus__cost">${snap.costUsd.toFixed(snap.costUsd < 0.01 ? 4 : 2)}</span>
+        {showCost && (
+          <span className="railstatus__cost">${snap.costUsd!.toFixed(snap.costUsd! < 0.01 ? 4 : 2)}</span>
+        )}
+        {!stoppable && !showCost && shortModel && (
+          <span className="railstatus__model" title={snap.model}>{shortModel}</span>
         )}
         {stoppable && <button className="railstatus__stop" onClick={() => store.cancel()}>Stop</button>}
       </div>
 
       {action && (
         <p className="railstatus__action" title={action.detail || action.verb}>
-          <Icon name="tools" size={13} />
+          <T3Icon name="terminal" size={13} />
           <span>{action.verb}</span>
         </p>
       )}
@@ -125,7 +130,7 @@ export function RailStatus({ snap }: { snap: Snapshot }): ReactElement {
       {(todos.length > 0 || context !== null) && (
         <dl className="railstatus__facts">
           {todos.length > 0 && (
-            <div>
+            <div className="railstatus__fact railstatus__fact--todos">
               {/* "To-dos", never "Steps": the statistics below count model
                   and tool steps under that name, and the two sat one above
                   the other reading "Steps 0 of 6" and "Steps 5607". */}
@@ -134,15 +139,17 @@ export function RailStatus({ snap }: { snap: Snapshot }): ReactElement {
             </div>
           )}
           {context !== null && (
-            <div>
+            <div className="railstatus__fact railstatus__fact--meter">
               {/* Labelled on its own row. Sitting unlabelled under "To-dos"
                   the bar read as step progress, which it never was. */}
               <dt>Context</dt>
               <dd>
+                <span className="railstatus__meter-val">
+                  {compact.format(snap.contextTokens ?? 0)} / {compact.format(snap.contextMax ?? 0)}
+                </span>
                 <span className="railstatus__track" role="img" aria-label={`${Math.round(context * 100)} percent of the context window used`}>
                   <span className="railstatus__fill" data-full={context > 0.85 || undefined} style={{ width: `${Math.round(context * 100)}%` }} />
                 </span>
-                {compact.format(snap.contextTokens ?? 0)} / {compact.format(snap.contextMax ?? 0)}
               </dd>
             </div>
           )}

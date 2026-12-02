@@ -706,8 +706,8 @@
 :root:not(#layout):not(#artifact-ux) .atelier .artifact-toast{position:fixed;top:60px;right:20px;bottom:auto;z-index:var(--z-toast,90);display:flex;align-items:center;gap:8px;max-width:min(420px,calc(100vw - 40px));min-height:38px;padding:6px 8px 6px 11px;border:1px solid var(--x-hairline);border-radius:min(var(--r-md,10px),10px);background:var(--x-popover,var(--x-card));box-shadow:0 8px 24px rgba(0,0,0,.26)}
 :root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__icon{display:inline-flex;align-items:center;justify-content:center;flex:none;color:var(--x-secondary)}
 :root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__text{display:flex;flex-direction:column;gap:1px;flex:1 1 auto;min-width:0;font:400 var(--ui-small)/1.25 var(--sans);color:var(--x-meta)}
-:root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__eyebrow{font:500 calc(var(--ui-small) - 0.5px)/1.2 var(--sans);color:var(--x-meta)}
-:root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 calc(var(--ui-font) + 0.5px)/1.3 var(--sans);color:var(--x-title)}
+:root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__meta{font:400 var(--ui-small)/1.25 var(--sans);color:var(--x-meta)}
+:root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 var(--ui-font)/1.3 var(--sans);color:var(--x-title)}
 :root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__close{display:inline-grid;place-items:center;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:min(var(--r-sm,6px),6px);background:transparent;color:var(--x-meta);cursor:pointer}
 :root:not(#layout):not(#artifact-ux) .atelier .artifact-toast__close:hover{background:var(--x-chip);color:var(--x-title)}
 /* ── Files tree: type-coloured icons, change colours on names, M/A badges, dots on folders ── */
@@ -750,7 +750,7 @@
 :root:not(#layout) .atelier .desktop-rail:is([data-fit='compact'],[data-fit='narrow']) .rsec__bar>.rsec__spacer{display:none}
 :root:not(#layout) .atelier .desktop-rail[data-fit='narrow'] .term__tool>span{display:none}
 :root:not(#layout) .atelier .rail-add__menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;display:flex;flex-direction:column;min-width:180px;padding:4px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-popover,var(--x-card));box-shadow:0 8px 28px rgba(0,0,0,.28)}
-:root:not(#layout) .atelier .desktop-rail>header .rail-add__menu>button.rail-add__item{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;height:28px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--x-title);font:400 calc(var(--ui-font) + 0.5px)/1 var(--sans);text-align:left;cursor:pointer}
+:root:not(#layout) .atelier .desktop-rail>header .rail-add__menu button.rail-add__item{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;height:28px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--x-title);font:400 calc(var(--ui-font) + 0.5px)/1 var(--sans);text-align:left;cursor:pointer}
 :root:not(#layout) .atelier .rail-add__item:hover,:root:not(#layout) .atelier .rail-add__item:focus-visible{background:var(--x-chip)}
 /* Plan card, as Claude Code shows it: "Ready to code?", the plan itself (a folded preview that unfolds
    in place), "Would you like to proceed?" and its three numbered answers. */

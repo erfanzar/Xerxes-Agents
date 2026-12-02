@@ -57,8 +57,7 @@
 :root[data-style='neo']:not([data-host='vscode']):not(#neo) .atelier .chat__head{border-bottom:1px solid var(--x-hairline)}
 :root[data-style='neo']:not([data-host='vscode']):not(#neo) .atelier .desktop-rail{border:0;border-left:1px solid var(--x-hairline)}
 :root[data-style='neo']:not(#neo) .atelier :is(.vq__opt,.vq__other-toggle)[aria-checked='true']>.vq__radio{border:0;background:var(--x-on-accent);box-shadow:inset 0 0 0 4px var(--x-accent)}
-:root[data-style='neo']:not(#neo) .panel-divider:hover,
-:root[data-style='neo']:not(#neo) .panel-divider:focus-visible{background:var(--x-accent)}
+:root[data-style='neo']:not(#neo) .panel-divider:is(:hover,:focus-visible,[data-dragging='true']){background:var(--x-accent)}
 /* ── Overlays: solid, square, one long soft drop ──────────────────── */
 :root[data-style='neo']:not(#neo) .atelier :is(.modal,.menu,.modelpicker,.modelpop,.palette,.hints,.ctxpop,.fleetpop,.studio-sheet),
 :root[data-style='neo']:not(#neo) .runtime-popover{background:var(--x-popover);border:1px solid var(--x-separator);box-shadow:var(--neo-float);-webkit-backdrop-filter:none;backdrop-filter:none}
@@ -155,6 +154,8 @@
 :root[data-style='neo'][data-host='vscode']:not(#neo) .atelier.xv .composer__toolbar .cchip:hover{background:var(--mac-control);color:var(--x-title)}
 /* ── Welcome: a heavy, tight mono wordmark on a faint grid, with a cursor ── */
 :root[data-style='neo']:not(#neo) .atelier .welcome{background-image:linear-gradient(var(--neo-grid) 1px,transparent 1px),linear-gradient(90deg,var(--neo-grid) 1px,transparent 1px);background-size:32px 32px;background-position:center center}
+:root[data-style='neo']:not(#neo) .atelier .t3-wordmark__brand{font-size:var(--ui-font);letter-spacing:-.03em}
+:root[data-style='neo']:not(#neo) .atelier .t3-wordmark__sub{font-size:var(--ui-small);letter-spacing:-.02em}
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark,
 :root[data-style='neo']:not(#neo) .atelier .sidebar-wordmark{font-family:var(--mono);font-weight:800;letter-spacing:-.06em;line-height:.94}
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark::after{content:'_';color:var(--x-accent)}

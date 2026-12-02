@@ -84,7 +84,7 @@ export function PanelDivider({ label, value, min, max, reverse = false, onChange
 }): ReactElement {
   const [drag, setDrag] = useState<{ x: number; value: number } | null>(null)
   const change = (next: number): void => onChange(Math.max(min, Math.min(max, next)))
-  return <div className="panel-divider" role="separator" aria-label={label} aria-orientation="vertical" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
+  return <div className="panel-divider" data-dragging={drag ? 'true' : undefined} role="separator" aria-label={label} aria-orientation="vertical" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} tabIndex={0}
     onPointerDown={event => { event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); setDrag({ x: event.clientX, value }); event.preventDefault() }}
     onPointerMove={event => { if (drag) change(drag.value + (event.clientX - drag.x) * (reverse ? -1 : 1)) }}
     onPointerUp={() => setDrag(null)} onLostPointerCapture={() => setDrag(null)}

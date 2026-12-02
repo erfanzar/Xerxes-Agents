@@ -856,4 +856,36 @@ describe('SwarmGraph React component rendering', () => {
     expect(atelierCss).toContain(".swarm-graph__edge[data-dense='true']{opacity:.62}")
     expect(atelierCss).toContain('.swarm-graph__edge path{stroke:color-mix(in srgb,var(--x-secondary) 82%,transparent);stroke-linecap:round;')
   })
+
+  test('empty Immortals Graph stays centered horizontally and vertically at narrow panel widths', async () => {
+    const emptyStatus: SwarmStatusSnapshot = {
+      active: false,
+      session_id: 'sess-empty',
+      title: 'Immortals',
+      board: 'local',
+      open_board: '[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)',
+      head: 0,
+      overview: null,
+      channels: [],
+      members: [],
+    }
+    const html = renderToStaticMarkup(
+      createElement(SwarmGraph, {
+        status: emptyStatus,
+        messages: [],
+      }),
+    )
+    expect(html).toContain('Immortals Graph ready')
+    expect(html).toContain('class="swarm-graph__stage"')
+    expect(html).not.toContain('justify-content:flex-start')
+
+    const graphTsx = await Bun.file(new URL('../src/desktop/renderer/SwarmGraph.tsx', import.meta.url)).text()
+    expect(graphTsx).toContain('const needsHorizontalScroll = hasContent && svgMinWidth > 0 && stageWidth < svgMinWidth')
+
+    const atelierCss = await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()
+    expect(atelierCss).toContain('.swarm-graph__empty{margin:auto;width:100%;max-width:360px;')
+
+    const vscodeCss = await Bun.file(new URL('../src/vscode/ui/vscode.css', import.meta.url)).text()
+    expect(vscodeCss).toContain('.studio-sheet>.studio-sheet-content>.swarm-board{flex:1 1 auto;min-height:0;height:100%;max-height:100%;overflow:hidden}')
+  })
 })

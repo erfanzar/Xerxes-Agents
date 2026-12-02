@@ -72,7 +72,7 @@ export function CopyButton({ text, label = 'Copy', icon = false, write }: { text
         })
       }}
       aria-label={state === 'copied' ? 'Copied' : label}
-      title={state === 'failed' ? 'Copy failed — select and press ⌘C' : label}
+      title={state === 'failed' ? 'Copy failed. Select and press ⌘C.' : label}
     >
       {icon
         ? <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'warning' : 'copy'} size={15} />

@@ -632,6 +632,52 @@ describe('Production audit regressions — Desktop Store', () => {
     expect(blocks.filter(b => b.kind === 'tools').flatMap(b => (b.kind === 'tools' ? b.items : []))).toHaveLength(1)
   })
 
+  test('applyInflightTurn never duplicates user or thinking blocks when history already contains >8 in-flight tool blocks', () => {
+    const builder = new BlockBuilder()
+    // Simulate adoptHistory loading 13 tool actions + thinking blocks already
+    // stitched into session.history by daemon historySession().
+    builder.pushUser('fix model card')
+    const inflightMessages: Array<Record<string, unknown>> = [{ role: 'user', content: 'fix model card' }]
+    const inflightExecs: Array<Record<string, unknown>> = []
+    for (let i = 0; i < 13; i += 1) {
+      const id = `call-${i}`
+      builder.push('think_part', { think: `step ${i}` })
+      builder.push('tool_call', { id, tool_call_id: id, name: 'RunCommandTool', arguments: `{"cmd":"step ${i}"}` })
+      builder.push('tool_result', { id, tool_call_id: id, name: 'RunCommandTool', return_value: 'ok' })
+      builder.finalize()
+      inflightMessages.push({
+        role: 'assistant',
+        content: '',
+        thinking: `step ${i}`,
+        tool_calls: [{ id, type: 'function', function: { name: 'RunCommandTool', arguments: `{"cmd":"step ${i}"}` } }],
+      })
+      inflightMessages.push({ role: 'tool', tool_call_id: id, content: 'ok' })
+      inflightExecs.push({ tool_call_id: id, name: 'RunCommandTool', return_value: 'ok' })
+    }
+    // Re-hydrating session.inflight on top must NOT duplicate the user bubble or thinking blocks.
+    applyInflightTurn(builder, {
+      user: 'fix model card',
+      messages: inflightMessages,
+      executions: inflightExecs,
+    })
+    const blocks = builder.snapshot(true)
+    expect(blocks.filter(b => b.kind === 'user').map(b => b.text)).toEqual(['fix model card'])
+    expect(blocks.filter(b => b.kind === 'thinking')).toHaveLength(13)
+    expect(blocks.filter(b => b.kind === 'tools').flatMap(b => (b.kind === 'tools' ? b.items : []))).toHaveLength(13)
+
+    // Consecutive turns with identical user text still push the new turn when history ended on a prior reply.
+    const repeatBuilder = new BlockBuilder()
+    repeatBuilder.pushUser('ok')
+    repeatBuilder.push('text_part', { text: 'Previous reply.' })
+    repeatBuilder.finalize()
+    applyInflightTurn(repeatBuilder, {
+      user: 'ok',
+      messages: [{ role: 'user', content: 'ok' }],
+      executions: [],
+    })
+    expect(repeatBuilder.snapshot(true).filter(b => b.kind === 'user').map(b => b.text)).toEqual(['ok', 'ok'])
+  })
+
   test('turn_begin dedupes pre-rAF optimistic submit, multi-steer continuation, and rolls back denied edits', async () => {
     const bridge = makeStoreBridge()
     await withStoreWindow(bridge, async () => {

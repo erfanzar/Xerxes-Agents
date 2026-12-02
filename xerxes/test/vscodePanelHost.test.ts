@@ -171,19 +171,23 @@ test('the Style switch saves Vibes or Neo through VS Code settings and rejects a
   expect(env.editor).toEqual(['style:vibes', 'style:neo'])
 })
 
-test('every Xerxes view action is an icon on the title bar, none hidden in the overflow menu', async () => {
+test('VS Code view title bar pins only New Task and Settings on navigation; secondary actions live in overflow', async () => {
   const source = await Bun.file(new URL('../scripts/buildVscode.ts', import.meta.url)).text()
   const start = source.indexOf("'view/title': [")
-  // The array closes on its own line; `([name],` inside SHEETS.map is not its end.
   const menu = source.slice(start, source.indexOf('\n        ],', start))
-  expect(menu).not.toMatch(/group: '(?!navigation)/)
-  for (const command of ['xerxes.search', 'xerxes.exportTranscript', 'xerxes.settings']) {
+  // Only New Task and Settings stay pinned as right-side navigation icons so the title bar never crowds.
+  const navMatches = [...menu.matchAll(/command:\s*'([^']+)'[^}]*group:\s*'navigation@\d+'/g)].map(match => match[1])
+  expect(navMatches).toEqual(['xerxes.newTask', 'xerxes.settings'])
+  // Secondary session actions stay reachable inside VS Code's `…` overflow menu.
+  for (const command of ['xerxes.search', 'xerxes.exportTranscript', 'xerxes.palette']) {
     expect(menu).toContain(`command: '${command}'`)
-    expect(source).toMatch(new RegExp(`command: '${command.replace('.', '\\.')}'[^}]*icon: '\\$\\(`))
+    expect(menu).toMatch(new RegExp(`command: '${command.replace('.', '\\.')}'[^}]*group: '1_actions@`))
   }
   // The style switch lives in the command palette and Settings only.
   expect(menu).not.toContain("command: 'xerxes.toggleStyle'")
   expect(source).toContain("command: 'xerxes.toggleStyle', title: 'Switch Style (Vibes / Neo)'")
+  // Panel commands remain registered for Command Palette & keybindings.
+  expect(source).toContain("artifacts: '$(layers)'")
   expect(source).toContain("activity: '$(pulse)'")
   expect(source).toContain("usage: '$(graph)'")
 })

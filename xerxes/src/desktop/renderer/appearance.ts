@@ -33,8 +33,8 @@ export const DEFAULT_THEME: ThemeChoice = 'dark'
 export interface Appearance { readonly theme: ThemeChoice; readonly font: FontSize; readonly style: StyleChoice }
 /** Sizes are px; the labels are what the control shows. */
 export const FONT_LABELS: Record<FontSize, string> = { '11': 'XS', '12': 'S', '13': 'M', '15': 'L', '17': 'XL' }
-/** A fresh install's interface text size (XS). */
-export const DEFAULT_FONT_SIZE: FontSize = '11'
+/** A fresh install's interface text size (M, 13px floor for crisp above-the-fold legibility). */
+export const DEFAULT_FONT_SIZE: FontSize = '13'
 
 export function parseAppearance(value: unknown): Appearance {
   const record = value && typeof value === 'object' ? value as Record<string, unknown> : {}

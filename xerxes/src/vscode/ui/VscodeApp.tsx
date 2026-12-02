@@ -73,23 +73,22 @@ export const SHEETS: ReadonlySet<string> = new Set([
   'background',
 ])
 
-const VSCODE_PANEL_ITEMS: ReadonlyArray<{
+const VSCODE_MORE_PANEL_ITEMS: ReadonlyArray<{
   readonly panel: Sheet
   readonly label: string
+  readonly shortLabel: string
   readonly desc: string
   readonly icon: IconName
 }> = [
-  { panel: 'artifacts', label: 'Artifacts', desc: 'Reports, plans, specs & interactive widgets', icon: 'stack' },
-  { panel: 'activity', label: 'Activity', desc: 'Live runs, tool timeline & background work', icon: 'activity' },
-  { panel: 'subagents', label: 'Subagents', desc: 'Running & completed subagents', icon: 'agents' },
-  { panel: 'swarm', label: 'Immortals Board', desc: 'Multi-agent swarm board & graph', icon: 'tree' },
-  { panel: 'extensions', label: 'Skills & tools', desc: 'Skills, instructions & runtime customize', icon: 'tools' },
-  { panel: 'agents', label: 'Agents', desc: 'Specialists & agent presets', icon: 'agent' },
-  { panel: 'schedules', label: 'Scheduled jobs', desc: 'Recurring jobs & timers', icon: 'clock' },
-  { panel: 'outputs', label: 'Outputs', desc: 'Generated task files & exports', icon: 'file' },
-  { panel: 'snapshots', label: 'Snapshots', desc: 'Saved workspace checkpoints', icon: 'archive' },
-  { panel: 'background', label: 'Background', desc: 'Background tasks & logs', icon: 'hourglass' },
-  { panel: 'usage', label: 'Usage', desc: 'Tokens, costs & quotas', icon: 'spark' },
+  { panel: 'subagents', label: 'Subagents', shortLabel: 'Subagents', desc: 'Running & completed subagents', icon: 'agents' },
+  { panel: 'swarm', label: 'Immortals Board', shortLabel: 'Immortals', desc: 'Multi-agent swarm board & graph', icon: 'tree' },
+  { panel: 'extensions', label: 'Skills & tools', shortLabel: 'Skills', desc: 'Skills, instructions & runtime customize', icon: 'tools' },
+  { panel: 'agents', label: 'Agents', shortLabel: 'Agents', desc: 'Specialists & agent presets', icon: 'agent' },
+  { panel: 'schedules', label: 'Scheduled jobs', shortLabel: 'Schedules', desc: 'Recurring jobs & timers', icon: 'clock' },
+  { panel: 'outputs', label: 'Outputs', shortLabel: 'Outputs', desc: 'Generated task files & exports', icon: 'file' },
+  { panel: 'snapshots', label: 'Snapshots', shortLabel: 'Snapshots', desc: 'Saved workspace checkpoints', icon: 'archive' },
+  { panel: 'background', label: 'Background', shortLabel: 'Background', desc: 'Background tasks & logs', icon: 'hourglass' },
+  { panel: 'usage', label: 'Usage', shortLabel: 'Usage', desc: 'Tokens, costs & quotas', icon: 'spark' },
 ]
 
 /** Next highlighted index for the task history list; stays at 0 when empty (never -1). */
@@ -173,25 +172,49 @@ export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; init
           snap={snap}
           history={history}
           setHistory={open => { if (open) setPanelsOpen(false); setHistory(open) }}
-          panelsOpen={panelsOpen}
-          setPanelsOpen={open => { if (open) setHistory(false); setPanelsOpen(open) }}
           openSheet={next => openSheet(next)}
-          openBtw={() => { setHistory(false); setPanelsOpen(false); store.openSideQuestion() }}
         />
-        <div className="xv-body">
-          {snap.noWorkspace ? <NoFolder /> : <ErrorBoundary label="This conversation"><main className="chat xv-chat">
-            {snap.connection !== 'online' && snap.blocks.length > 0 && <ConnectionBanner snap={snap} />}
-            {snap.connection === 'online' && snap.daemonWarning && <RuntimeUpdate snap={snap} />}
-            {snap.tab === 'changes' ? <div className="workspace"><ChangesTab snap={snap} /></div>
-              : snap.tab === 'plan' ? <div className="workspace"><PlanTab snap={snap} /></div>
-              : <Stream snap={snap} />}
-            {btwOpen && <SideQuestionCard snap={snap} />}
-            <Composer snap={snap} />
-          </main></ErrorBoundary>}
-          {activityColumn && <ErrorBoundary label="Activity"><aside className="xv-activity desktop-rail" aria-label="Activity">
-            <ActivityDetails snap={snap} />
-            <ActivityPanel snap={snap} />
-          </aside></ErrorBoundary>}
+        {!snap.noWorkspace && (
+          <WorkspaceNav
+            sheet={sheet}
+            activityColumn={activityColumn}
+            panelsOpen={panelsOpen}
+            setPanelsOpen={open => { if (open) setHistory(false); setPanelsOpen(open) }}
+            openSheet={next => {
+              if (next === null) store.closeSwarmBoard()
+              openSheet(next)
+            }}
+            openBtw={() => { setHistory(false); setPanelsOpen(false); openSheet(null); store.openSideQuestion() }}
+          />
+        )}
+        <div className={`xv-stage${snap.noWorkspace ? '' : ' xv-stage--with-nav'}`}>
+          <div className="xv-body" hidden={Boolean(sheet)} aria-hidden={Boolean(sheet) || undefined}>
+            {snap.noWorkspace ? <NoFolder /> : <ErrorBoundary label="This conversation"><main className="chat xv-chat">
+              {snap.connection !== 'online' && snap.blocks.length > 0 && <ConnectionBanner snap={snap} />}
+              {snap.connection === 'online' && snap.daemonWarning && <RuntimeUpdate snap={snap} />}
+              {snap.tab === 'changes' ? <div className="workspace"><ChangesTab snap={snap} /></div>
+                : snap.tab === 'plan' ? <div className="workspace"><PlanTab snap={snap} /></div>
+                : <Stream snap={snap} />}
+              {btwOpen && <SideQuestionCard snap={snap} />}
+              <Composer snap={snap} />
+            </main></ErrorBoundary>}
+            {activityColumn && <ErrorBoundary label="Activity"><aside className="xv-activity desktop-rail" aria-label="Activity">
+              <ActivityDetails snap={snap} />
+              <ActivityPanel snap={snap} />
+            </aside></ErrorBoundary>}
+          </div>
+          {sheet && (
+            <div className="xv-sheet-host">
+              <DesktopSheet
+                panel={sheet}
+                snap={snap}
+                {...(sheetTarget ? { target: sheetTarget, onBack: () => setSheetTarget(undefined) } : {})}
+                onSelectPanel={(next, nextTarget) => openSheet(next, nextTarget)}
+                close={() => { openSheet(null); store.closeSwarmBoard() }}
+                activityDetails={<ActivityDetails snap={snap} />}
+              />
+            </div>
+          )}
         </div>
         <FindBar />
         <Shortcuts />
@@ -200,16 +223,6 @@ export function VscodeChat({ snap, initialSheet = null }: { snap: Snapshot; init
         {snap.taskModalOpen && <TaskModal snap={snap} />}
         {snap.paletteOpen && <CommandPalette snap={snap} />}
         {snap.searchOpen && <SessionSearch snap={snap} />}
-        {sheet && (
-          <DesktopSheet
-            panel={sheet}
-            snap={snap}
-            {...(sheetTarget ? { target: sheetTarget, onBack: () => setSheetTarget(undefined) } : {})}
-            onSelectPanel={(next, nextTarget) => openSheet(next, nextTarget)}
-            close={() => { openSheet(null); store.closeSwarmBoard() }}
-            activityDetails={<ActivityDetails snap={snap} />}
-          />
-        )}
         {(snap.workspaceBusy || snap.workspaceError) && <div className="workspace-notice" role={snap.workspaceError ? 'alert' : 'status'}>
           <span>{snap.workspaceError || 'Opening workspace…'}</span>
           {snap.workspaceError && <button type="button" aria-label="Dismiss workspace error" onClick={() => store.clearWorkspaceError()}><Icon name="close" size={13} /></button>}
@@ -244,33 +257,27 @@ export async function navigateInVscode(
 
 /**
  * The title is the history menu, as in Claude Code: click it to switch to
- * an earlier task in this folder. Artifacts, workspace panels, session edits
- * and a pending decision sit calmly on the right.
+ * an earlier task in this folder. Only live session state pills and the
+ * connection dot sit calmly on the right; workspace views live in the
+ * left-aligned navigation bar directly below.
  */
 function Header({
   snap,
   history,
   setHistory,
-  panelsOpen,
-  setPanelsOpen,
   openSheet,
-  openBtw,
 }: {
   snap: Snapshot
   history: boolean
   setHistory: (open: boolean) => void
-  panelsOpen: boolean
-  setPanelsOpen: (open: boolean) => void
   openSheet: (panel: Sheet) => void
-  openBtw: () => void
 }): ReactElement {
   const titleRef = useRef<HTMLButtonElement>(null)
-  const panelsBtnRef = useRef<HTMLButtonElement>(null)
   const totals = useMemo(() => snap.changes.reduce((sum, file) => ({ adds: sum.adds + file.adds, dels: sum.dels + file.dels }), { adds: 0, dels: 0 }), [snap.changes])
   const title = snap.currentTitle || (snap.connection === 'online' ? 'New task' : snap.connection === 'connecting' ? 'Connecting…' : 'Not connected')
   const needsInput = snap.approval !== null || snap.question !== null
   const swarmCounts = snap.swarm?.active ? swarmMemberCounts(snap.swarm.members) : null
-  return <header className="xv-head">
+  return <header className={`xv-head${snap.noWorkspace ? ' xv-head--solo' : ''}`}>
     <button type="button" ref={titleRef} className="xv-title" aria-haspopup="dialog" aria-expanded={history} title="Switch task" onClick={() => setHistory(!history)}>
       <span className="xv-title__text">{title}</span>
       <Icon name="caretDown" size={12} />
@@ -315,32 +322,134 @@ function Header({
       <span className="add">+{totals.adds}</span> <span className="del">−{totals.dels}</span>
     </button>}
     {snap.tab !== 'activity' && <button type="button" className="xv-icon" title="Back to the conversation" aria-label="Back to the conversation" onClick={() => store.setTab('activity')}><Icon name="chat" size={15} /></button>}
-    {!snap.noWorkspace && (
-      <>
-        <button type="button" className="xv-icon" title="Artifacts" aria-label="Artifacts" onClick={() => openSheet('artifacts')}><Icon name="stack" size={14} /></button>
-        <button type="button" ref={panelsBtnRef} className="xv-icon" aria-haspopup="menu" aria-expanded={panelsOpen} title="Workspace panels (Artifacts, Subagents, Immortals, Skills, Schedules…)" aria-label="Workspace panels" onClick={() => setPanelsOpen(!panelsOpen)}><Icon name="dots" size={15} /></button>
-      </>
-    )}
     <span className="xv-dot" data-state={snap.connection} title={snap.connection === 'online' ? 'Runtime connected' : snap.connection === 'connecting' ? 'Connecting to the runtime' : snap.error || 'Runtime offline'} />
     {history && <History snap={snap} close={() => setHistory(false)} returnFocus={() => titleRef.current?.focus()} />}
-    {panelsOpen && (
-      <PanelsMenu
-        close={() => setPanelsOpen(false)}
-        returnFocus={() => panelsBtnRef.current?.focus()}
-        onPick={panel => { setPanelsOpen(false); openSheet(panel) }}
-        onPickBtw={() => { setPanelsOpen(false); openBtw() }}
-      />
-    )}
   </header>
 }
 
-/** Quick-launcher popover for Artifacts, Subagents, Immortals, Skills, Schedules, Outputs, Snapshots & Usage. */
+/**
+ * Calm left-aligned workspace navigation bar right below the task title.
+ * Replaces crowded right-hand icon buttons with clear text tabs (`Chat`,
+ * `Artifacts`, `Activity`, and a contextual `More ▾` picker for all other
+ * workspace panels).
+ */
+function WorkspaceNav({
+  sheet,
+  activityColumn,
+  panelsOpen,
+  setPanelsOpen,
+  openSheet,
+  openBtw,
+}: {
+  sheet: Sheet | null
+  activityColumn: boolean
+  panelsOpen: boolean
+  setPanelsOpen: (open: boolean) => void
+  openSheet: (panel: Sheet | null) => void
+  openBtw: () => void
+}): ReactElement {
+  const navRef = useRef<HTMLDivElement>(null)
+  const moreBtnRef = useRef<HTMLButtonElement>(null)
+  const isArtifacts = sheet === 'artifacts' || sheet === 'docs'
+  const isActivity = sheet === 'activity'
+  const activeMore = sheet && !isArtifacts && !isActivity
+    ? VSCODE_MORE_PANEL_ITEMS.find(item => item.panel === sheet) ?? null
+    : null
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+    const tabs = [...(navRef.current?.querySelectorAll<HTMLButtonElement>('.xv-nav__tab') ?? [])]
+    if (tabs.length < 2) return
+    const index = tabs.findIndex(tab => tab === document.activeElement)
+    if (index < 0) return
+    event.preventDefault()
+    const next = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? tabs.length - 1
+        : (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length
+    tabs[next]?.focus()
+  }
+
+  return (
+    <nav className="xv-nav" ref={navRef} aria-label="Workspace views">
+      <div className="xv-nav__tabs" role="tablist" aria-label="Workspace views" onKeyDown={onTabKeyDown}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sheet === null}
+          className={`xv-nav__tab${sheet === null ? ' is-on' : ''}`}
+          onClick={() => openSheet(null)}
+        >
+          <Icon name="chat" size={13} />
+          <span>Chat</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-label="Artifacts"
+          aria-selected={isArtifacts}
+          className={`xv-nav__tab${isArtifacts ? ' is-on' : ''}`}
+          onClick={() => openSheet('artifacts')}
+        >
+          <Icon name="stack" size={13} />
+          <span>Artifacts</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-label="Activity"
+          aria-selected={isActivity}
+          className={`xv-nav__tab${isActivity ? ' is-on' : ''}`}
+          onClick={() => {
+            if (activityColumn) {
+              openSheet(null)
+              document.querySelector('.xv-activity')?.scrollTo({ top: 0 })
+            } else {
+              openSheet('activity')
+            }
+          }}
+        >
+          <Icon name="activity" size={13} />
+          <span>Activity</span>
+        </button>
+        <button
+          type="button"
+          ref={moreBtnRef}
+          aria-haspopup="menu"
+          aria-expanded={panelsOpen}
+          aria-label="Workspace panels"
+          title="Subagents, Immortals Board, Skills & tools, Usage, and more"
+          className={`xv-nav__tab xv-nav__tab--more${activeMore ? ' is-on' : ''}${panelsOpen ? ' is-open' : ''}`}
+          onClick={() => setPanelsOpen(!panelsOpen)}
+        >
+          {activeMore && <Icon name={activeMore.icon} size={13} />}
+          <span className="xv-nav__more-label">{activeMore ? activeMore.shortLabel : 'More'}</span>
+          <Icon name="caretDown" size={11} />
+        </button>
+      </div>
+      {panelsOpen && (
+        <PanelsMenu
+          activePanel={sheet}
+          close={() => setPanelsOpen(false)}
+          returnFocus={() => moreBtnRef.current?.focus()}
+          onPick={panel => { setPanelsOpen(false); openSheet(panel) }}
+          onPickBtw={() => { setPanelsOpen(false); openBtw() }}
+        />
+      )}
+    </nav>
+  )
+}
+
+/** Quick-launcher popover for Subagents, Immortals, Skills, Agents, Schedules, Outputs, Snapshots, Background & Usage. */
 function PanelsMenu({
+  activePanel,
   close,
   returnFocus,
   onPick,
   onPickBtw,
 }: {
+  activePanel: Sheet | null
   close: () => void
   returnFocus?: () => void
   onPick: (panel: Sheet) => void
@@ -368,8 +477,15 @@ function PanelsMenu({
   }, [close, returnFocus])
   return (
     <div className="xv-panels" ref={menuRef} role="menu" aria-label="Workspace panels">
-      {VSCODE_PANEL_ITEMS.map(item => (
-        <button key={item.panel} type="button" role="menuitem" className="xv-panels__row" onClick={() => onPick(item.panel)}>
+      {VSCODE_MORE_PANEL_ITEMS.map(item => (
+        <button
+          key={item.panel}
+          type="button"
+          role="menuitem"
+          aria-current={activePanel === item.panel ? 'page' : undefined}
+          className={`xv-panels__row${activePanel === item.panel ? ' is-on' : ''}`}
+          onClick={() => onPick(item.panel)}
+        >
           <span className="xv-panels__icon" aria-hidden="true"><Icon name={item.icon} size={14} /></span>
           <span className="xv-panels__text">
             <span className="xv-panels__label">{item.label}</span>

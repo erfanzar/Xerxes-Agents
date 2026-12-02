@@ -19,7 +19,17 @@ import { useState, type ReactElement } from 'react'
 
 import { agentKindLabel, agentState } from './AgentRoster.js'
 import type { DiffFile, SessionRow } from './types.js'
-import { Icon } from './Icon.js'
+import { T3Icon, type T3IconName } from './T3Icons.js'
+
+function railAgentRoleIcon(row: SessionRow): T3IconName {
+  const haystack = `${row.title} ${row.agentDetails?.baseAgent ?? ''}`.toLowerCase()
+  if (/(research|explor|search|investigat|study|read|audit)/.test(haystack)) return 'compass'
+  if (/(verif|test|check|review|lint|qa|guard|security)/.test(haystack)) return 'shieldCheck'
+  if (/(plan|architect|design|strateg)/.test(haystack)) return 'sparkles'
+  if (/(monitor|watch|stall)/.test(haystack)) return 'activity'
+  if (/(swarm|coord|orchestr|immortal)/.test(haystack)) return 'network'
+  return 'bot'
+}
 
 /** Beyond this the rail stops being a glance; the rest is one click away. */
 const VISIBLE = 6
@@ -60,7 +70,8 @@ export function RailAgents({ rows, onInspect }: {
         const state = agentState(row.status)
         const kind = agentKindLabel(row.agentDetails)
         return (
-          <button className="railrow" key={row.id} data-state={state.tone} onClick={() => onInspect(row.id)} title={`Inspect ${row.title}${kind ? ` (${kind})` : ''}`}>
+          <button className="railrow" data-kind="agent" key={row.id} data-state={state.tone} onClick={() => onInspect(row.id)} title={`Inspect ${row.title}${kind ? ` (${kind})` : ''}`}>
+            <span className="railrow__ico" aria-hidden="true"><T3Icon name={railAgentRoleIcon(row)} size={14} /></span>
             <span className="railrow__name agentname agentname--stack"><span className="agentname__t">{row.title}</span>{kind && <span className="agentname__kind">({kind})</span>}</span>
             {/* Always present, coloured by tone. Omitting it for the happy
                 path left a gap-toothed right edge; the colour is what
@@ -71,7 +82,7 @@ export function RailAgents({ rows, onInspect }: {
       })}
       {ordered.length > shown.length && (
         <button className="raillist__more" aria-expanded={false} onClick={() => setExpanded(true)}>
-          {ordered.length - shown.length} more<Icon name="chevron" size={12} />
+          {ordered.length - shown.length} more<T3Icon name="chevronDown" size={12} />
         </button>
       )}
       {expanded && ordered.length > VISIBLE && (
@@ -144,7 +155,7 @@ export function RailWorkflows({ rows, onInspect }: {
             })}>
               <span className="railflow__text"><span className="railflow__name">{run.label}</span>
               <span className="railrow__meta">{[working ? `${working} working` : '', done ? `${done} done` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(' · ')}</span></span>
-              <Icon name="chevron" size={12} />
+              <T3Icon name="chevronRight" size={12} />
             </button>
             {open && run.phases.map(phase => (
               <div className="railflow__phase" key={phase.name || 'agents'}>
@@ -153,7 +164,8 @@ export function RailWorkflows({ rows, onInspect }: {
                   const state = agentState(row.status)
                   const kind = agentKindLabel(row.agentDetails)
                   return (
-                    <button className="railrow" key={row.id} data-state={state.tone} onClick={() => onInspect(row.id)} title={`Inspect ${row.title}${kind ? ` (${kind})` : ''}`}>
+                    <button className="railrow" data-kind="agent" key={row.id} data-state={state.tone} onClick={() => onInspect(row.id)} title={`Inspect ${row.title}${kind ? ` (${kind})` : ''}`}>
+                      <span className="railrow__ico" aria-hidden="true"><T3Icon name={railAgentRoleIcon(row)} size={14} /></span>
                       <span className="railrow__name agentname agentname--stack"><span className="agentname__t">{row.title}</span>{kind && <span className="agentname__kind">({kind})</span>}</span>
                       <span className="railrow__meta">{state.label.toLowerCase()}</span>
                     </button>
@@ -197,6 +209,7 @@ export function RailFiles({ files, onOpen }: {
         return (
           <button
             className="railrow"
+            data-kind="file"
             key={file.path}
             onClick={() => onOpen(file.path)}
             title={`${file.path} — show this file's edits`}
@@ -206,6 +219,7 @@ export function RailFiles({ files, onOpen }: {
             // reader user never sees.
             aria-label={`${file.path}, ${file.adds} added, ${file.dels} removed — show this file's edits`}
           >
+            <span className="railrow__ico" aria-hidden="true"><T3Icon name="fileText" size={13} /></span>
             <span className="railrow__name railrow__name--path">
               {parent && <span className="railrow__dir">{parent}/</span>}
               {name}
@@ -219,7 +233,7 @@ export function RailFiles({ files, onOpen }: {
           Session edits, which read as a dead button from inside the rail. */}
       {ordered.length > shown.length && (
         <button className="raillist__more" aria-expanded={false} onClick={() => setExpanded(true)}>
-          {ordered.length - shown.length} more<Icon name="chevron" size={12} />
+          {ordered.length - shown.length} more<T3Icon name="chevronDown" size={12} />
         </button>
       )}
       {expanded && ordered.length > VISIBLE && (

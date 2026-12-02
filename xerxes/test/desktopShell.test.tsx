@@ -1122,7 +1122,8 @@ test("agents page exposes its project scope and workspace switch", () => {
   expect(html).toContain("Change workspace…")
   expect(html).toContain('aria-label="Agents"')
   expect(html).toContain('class="specialists"')
-  expect(html).toContain('Bring in the right mind.')
+  expect(html).toContain('<h2>Specialists</h2>')
+  expect(html).not.toContain('agents-hero__eyebrow')
   expect(html).toContain('simurgh-mark')
 })
 
@@ -1149,7 +1150,7 @@ test('navigation remains available while a turn starts, streams, fails, or compl
 
 test('welcome offers draft starters while navigation retains accessible button names', () => {
   const html = render(snapshot({}))
-  expect(html).toContain('<h1 class="welcome__wordmark">XERXES</h1>')
+  expect(html).toContain('<h1 class="welcome__wordmark">Xerxes</h1>')
   expect(html).toContain('Research a question')
   expect(html).toContain('Make a plan')
   expect(html).toContain('Build something')

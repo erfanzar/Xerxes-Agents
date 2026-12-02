@@ -129,7 +129,7 @@ export function runtimeTooltip(agent: AcpExternalAgentInfo): string {
     return [agent.name, agent.version ? `v${agent.version}` : '', pathText].filter(Boolean).join(' · ')
   }
   const cleanHint = agent.installHint?.replace(/`/g, '').trim()
-  return cleanHint ? `${agent.name} · Not installed — ${cleanHint}` : `${agent.name} · Not installed`
+  return cleanHint ? `${agent.name} · Not installed (${cleanHint})` : `${agent.name} · Not installed`
 }
 
 /** Split an optional space-separated argument string, preserving simple single/double quoted tokens. */
@@ -518,8 +518,8 @@ export function AcpRuntimePicker({
         aria-label={`Agent runtime: ${activeLabel}${binding ? ` (${transportBadgeLabel(binding.transport)})` : ' (Native)'}`}
         title={
           binding
-            ? `Running via ${binding.name} (${transportBadgeLabel(binding.transport)}) — click to switch runtime`
-            : 'Agent runtime: Xerxes (Native) — click to switch to Claude Code, Antigravity, or custom ACP'
+            ? `Running via ${binding.name} (${transportBadgeLabel(binding.transport)}). Click to switch runtime.`
+            : 'Agent runtime: Xerxes (Native). Click to switch to Claude Code, Antigravity, or custom ACP.'
         }
         onClick={toggle}
       >
@@ -772,7 +772,7 @@ export function AcpModelPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${binding.name} model: ${label}`}
-        title={`${binding.name} model: ${label} — click to switch`}
+        title={`${binding.name} model: ${label} (click to switch)`}
         disabled={busy}
         onClick={toggle}
       >
@@ -953,7 +953,7 @@ export function AcpThinkingPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${binding.name} thinking level: ${label}`}
-        title={`${binding.name} thinking level: ${label} — click to switch`}
+        title={`${binding.name} thinking level: ${label} (click to switch)`}
         disabled={busy}
         onClick={toggle}
       >
@@ -1122,7 +1122,7 @@ export function AcpModePicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${binding.name} mode: ${label}`}
-        title={`${binding.name} mode: ${label} — click to switch`}
+        title={`${binding.name} mode: ${label} (click to switch)`}
         disabled={busy}
         onClick={toggle}
       >
@@ -1301,7 +1301,7 @@ export function AcpConfigOptionPicker({
           aria-label={`${option.name}: ${label}`}
           className={`cchip composer__text acp-config-chip acp-config-chip--toggle${enabled ? ' is-on' : ''}`}
           data-provider={binding.provider}
-          title={`${option.name}: ${label}${option.description ? ` — ${option.description}` : ''} — click to toggle`}
+          title={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to toggle`}
           disabled={busy || !online}
           onClick={() => void toggleBool()}
         >
@@ -1360,7 +1360,7 @@ export function AcpConfigOptionPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${option.name}: ${label}`}
-        title={`${option.name}: ${label}${option.description ? ` — ${option.description}` : ''} — click to switch`}
+        title={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to switch`}
         disabled={busy}
         onClick={toggle}
       >

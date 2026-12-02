@@ -334,8 +334,8 @@ export function ArtifactToast({ sessionId, showingArtifacts }: { sessionId: stri
   >
     <span className="artifact-toast__icon" aria-hidden="true"><Icon name="file" size={14} /></span>
     <span className="artifact-toast__text">
-      <span className="artifact-toast__eyebrow">{toast.action === 'created' ? 'New artifact' : `Updated · v${toast.version}`}</span>
       <strong className="artifact-toast__title" title={toast.title}>{toast.title}</strong>
+      <span className="artifact-toast__meta">{toast.action === 'created' ? 'New artifact' : `Updated · v${toast.version}`}</span>
     </span>
     <button type="button" className="artifact-card__open" onClick={() => { open('docs', toast.id); setToast(null) }}>
       <span>Open</span>

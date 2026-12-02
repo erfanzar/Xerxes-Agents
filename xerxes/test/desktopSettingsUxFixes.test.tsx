@@ -358,10 +358,10 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     expect(deliveriesSrc).toContain('confirmLabel={dialogConfirmLabel}')
   })
 
-  test('Fix 7: SupervisorPage unconfigured model chips focus the inline chooser instead of silently no-oping', () => {
+  test('Fix 7: SupervisorPage unconfigured model chips open the Model controls dialog instead of silently no-oping', () => {
     const supervisorSrc = readFileSync(join(rendererDir, 'SupervisorPage.tsx'), 'utf8')
-    expect(supervisorSrc).toContain('if (tab === \'model\' && inlineChooser)')
-    expect(supervisorSrc).toContain('focusInlineChooser()')
+    expect(supervisorSrc).toContain("props.chooserOpen && supervisor.phase !== 'unsupported' ? 'model' : undefined")
+    expect(supervisorSrc).toContain("if (tab === 'model' && !props.chooserOpen) props.onChooserChange(true)")
 
     const noop = (): void => {}
     const unconfiguredState: HubState = {
@@ -384,8 +384,24 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
       onOptions: noop,
       onSaveModel: async () => true,
     }))
-    expect(html).toContain('jump to model setup')
-    expect(html).toContain('Choose a model for XERXES in the setup panel above')
+    expect(html).toContain('title="Choose a model for XERXES"')
+    expect(html).toContain('>Choose model<')
+
+    const openModalHtml = renderToStaticMarkup(createElement(SupervisorView, {
+      state: unconfiguredState,
+      hubLabel: 'hub.test',
+      now: Date.now(),
+      onSend: async () => true,
+      onRespond: noop,
+      onReopen: noop,
+      onOpenSettings: noop,
+      chooserOpen: true,
+      onChooserChange: noop,
+      onChooserShown: noop,
+      onOptions: noop,
+      onSaveModel: async () => true,
+    }))
+    expect(openModalHtml).toContain('aria-label="XERXES model"')
 
     // Unsupported hub disables model chips cleanly
     const unsupportedState: HubState = {

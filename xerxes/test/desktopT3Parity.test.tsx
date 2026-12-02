@@ -349,7 +349,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'aria-label="Toggle terminal drawer"',
       'aria-label="Toggle right panel"',
       'welcome__wordmark',
-      '>XERXES<',
+      '>Xerxes<',
       './logo-128.png',
       'Pick up where you left off',
       'data-t3-model-trigger="true"',
@@ -407,7 +407,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'aria-label="Favorites"',
       'placeholder="Search models..."',
       '⌘1',
-      'Thinking Level',
+      'Thinking level',
       'Extra high',
       'High',
       'Max',
@@ -579,16 +579,17 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(html.match(HEX_RE) ?? []).toEqual([])
   })
 
-  test('built-in two-mode themes ship in PALETTES and vibes.css defines obsidian/paper tokens', async () => {
+  test('built-in two-mode themes ship in PALETTES and vibes.css defines Paseo tonal surface ladder tokens', async () => {
     const names = PALETTES.map(palette => palette.name)
-    for (const id of ['obsidian', 'rose', 'grove', 'ocean', 'copper', 'iris']) {
+    for (const id of ['paseo', 'zinc', 'obsidian', 'rose', 'grove', 'ocean', 'copper', 'iris']) {
       expect(names).toContain(id)
     }
     const css = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
-    expect(css).toContain('--x-screen:#000000')
+    expect(css).toContain('--x-screen:#17191a;--x-chrome:#131516')
     expect(css).toContain('--x-accent:#346bf1')
-    expect(css).toContain('--x-screen:#fcfcfc')
+    expect(css).toContain('--x-screen:#ffffff;--x-chrome:#f4f4f5')
     expect(css).toContain('--x-accent:#1b4ed8')
+    expect(css).toContain('--x-dot-done:#35c264')
     expect(css).toContain('height:52px;min-height:52px')
     expect(css).toContain('@keyframes t3-live-shine')
     expect(css).toContain('.t3-term-drawer{')

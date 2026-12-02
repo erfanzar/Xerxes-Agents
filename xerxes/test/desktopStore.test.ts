@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.8.68',
+  daemon_version: '0.8.69',
   daemon_build_id: 'current-build',
 }
 
@@ -750,7 +750,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.68' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.69' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 
@@ -3266,5 +3266,71 @@ test('Store steps down history_limit on socket output limit errors and deduplica
       block => block.kind === 'notice' && block.text.startsWith('Resume repaired this transcript:'),
     )
     expect(repairNotices).toHaveLength(1)
+  } finally { delete (globalThis as { window?: unknown }).window }
+})
+
+test('loadOlderHistory auto-resyncs stale History changed cursors and strips raw IPC/RPC prefixes on failure', async () => {
+  const action = (id: string, text: string) => ({
+    id,
+    messages: [{ role: 'user', content: text }],
+    executions: [],
+    thinking: [],
+  })
+  const calls: Array<{ before?: unknown }> = []
+  let failFresh = false
+  const bridge = new FakeBridge((method, params) => {
+    if (method === 'initialize') {
+      return {
+        ...initializeResult,
+        session: {
+          ...initializeResult.session,
+          history: { actions: [action('2:message', 'Latest message')], has_more: true, before: 'stale-cursor', total_actions: 2 },
+        },
+      }
+    }
+    if (method === 'session.history') {
+      calls.push({ before: params.before })
+      if (params.before === 'stale-cursor') {
+        throw new Error("Error invoking remote method 'daemon:call': Error: rpc -32000: Validation error for before: History changed. Reopen this session to load its current history.")
+      }
+      if (params.before === undefined) {
+        if (failFresh) {
+          throw new Error("Error invoking remote method 'daemon:call': Error: rpc -32000: Validation error for before: Temporary upstream history outage")
+        }
+        return {
+          ok: true,
+          history: { actions: [action('2:message', 'Fresh latest message')], has_more: true, before: 'fresh-cursor', total_actions: 2 },
+        }
+      }
+      if (params.before === 'fresh-cursor') {
+        return {
+          ok: true,
+          history: { actions: [action('1:message', 'Recovered earlier message')], has_more: false, before: null, total_actions: 2 },
+        }
+      }
+    }
+    return { ok: true, sessions: [] }
+  })
+  const store = new Store()
+  withWindow(bridge)
+  try {
+    store.start(bridge)
+    await Bun.sleep(20)
+    expect(store.getSnapshot().historyMore).toBe(true)
+
+    await store.loadOlderHistory()
+    expect(calls).toEqual([{ before: 'stale-cursor' }, { before: undefined }, { before: 'fresh-cursor' }])
+    expect(store.getSnapshot().historyError).toBeNull()
+    expect(store.getSnapshot().historyMore).toBe(false)
+    expect(store.getSnapshot().blocks.map(b => b.kind === 'user' ? b.text : '')).toEqual([
+      'Recovered earlier message',
+      'Fresh latest message',
+    ])
+
+    // When recovery itself fails, raw Electron IPC / RPC / Validation prefixes are stripped.
+    await store.openSession('session-2')
+    failFresh = true
+    await store.loadOlderHistory()
+    expect(store.getSnapshot().historyError).toBe('Temporary upstream history outage')
   } finally { delete (globalThis as { window?: unknown }).window }
 })

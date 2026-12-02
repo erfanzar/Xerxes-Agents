@@ -99,15 +99,38 @@ test('the model chip states: unconfigured, offline, loading, unavailable, no eff
   expect(modelChipText({ ...configured, config: { ...configured.config!, effort: null } })).toBe('model-a')
 })
 
-test('an unconfigured XERXES shows the chooser inline, disables the composer and never mentions env vars', () => {
+test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via modal, disables the composer and never mentions env vars', () => {
   const state = ready({ supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true } })
-  const html = view(state)
-  expect(html).toContain('aria-label="XERXES model"')
-  expect(html).toContain('XERXES has no model yet')
-  expect(html).toContain('Choose a model first')
-  expect(html).toMatch(/<button[^>]*aria-label="Send to XERXES"[^>]*disabled=""/)
-  expect(html).not.toContain('XERXES_HUB_SUPERVISOR')
-  expect(html).not.toContain('>Close<')
+  const closedHtml = view(state)
+  // Logs and empty state are never buried under a permanent inline form.
+  expect(closedHtml).not.toContain('aria-label="XERXES model"')
+  expect(closedHtml).not.toContain('class="supervisor__panel"')
+  expect(closedHtml).toContain('XERXES has no model yet')
+  expect(closedHtml).toContain('>Choose model<')
+  expect(closedHtml).toContain('Choose a model first')
+  expect(closedHtml).toMatch(/<button[^>]*aria-label="Send to XERXES"[^>]*disabled=""/)
+  expect(closedHtml).not.toContain('XERXES_HUB_SUPERVISOR')
+  // Opening the Model tab opens the controls dialog even while unconfigured.
+  const openHtml = view(state, { chooserOpen: true })
+  expect(openHtml).toContain('aria-label="XERXES model"')
+  expect(openHtml).toContain('XERXES has no model yet')
+  expect(openHtml).toContain('>Close<')
+  // Raw health tokens are humanized and online machines sort ahead of offline ones.
+  const machinesHtml = view(ready({
+    machines: {
+      phase: 'ready',
+      list: [
+        { id: 'off', label: 'Offline Box', health: 'offline', readOnly: false, modelsSupported: false, workspaceIds: [] },
+        { id: 'attn', label: 'MacBook', health: 'needs_operator', readOnly: false, modelsSupported: true, workspaceIds: [] },
+        { id: 'ok', label: 'Live TPU', health: 'online', readOnly: false, modelsSupported: true, workspaceIds: [] },
+      ],
+    },
+    supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true },
+  }), { chooserOpen: true })
+  expect(machinesHtml).not.toContain('needs_operator')
+  expect(machinesHtml).toContain('Needs attention')
+  expect(machinesHtml.indexOf('Live TPU')).toBeLessThan(machinesHtml.indexOf('MacBook'))
+  expect(machinesHtml.indexOf('MacBook')).toBeLessThan(machinesHtml.indexOf('Offline Box'))
 })
 
 test('while XERXES works the page shows the task view\'s Thinking row with a clock', () => {

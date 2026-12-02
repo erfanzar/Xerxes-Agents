@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { parseGoalInspection, type GoalInspection } from '../../ui/lib/goalInspection.js'
 import { desktopCall, desktopError } from './desktopRpc.js'
 import type { Snapshot } from './store.js'
+import { T3Icon } from './T3Icons.js'
 
 type Decision = { session_id: string; goal_id: string; revision: number; criterion_id: string; description: string }
 export function GoalInspector({ snap }: { snap: Snapshot }): ReactElement {
@@ -114,5 +115,5 @@ export function GoalInspector({ snap }: { snap: Snapshot }): ReactElement {
 }
 export function GoalInspectorDisclosure({snap}:{snap:Snapshot}):ReactElement{
   const [open,setOpen]=useState(false)
-  return <details className="goal-inspection" onToggle={e=>setOpen(e.currentTarget.open)}><summary>Criteria & evidence</summary>{open&&<GoalInspector key={snap.currentId} snap={snap}/>}</details>
+  return <details className="goal-inspection" onToggle={e=>setOpen(e.currentTarget.open)}><summary><T3Icon name="chevronRight" size={12} className="goal-inspection__chev" /><span>Criteria & evidence</span></summary>{open&&<GoalInspector key={snap.currentId} snap={snap}/>}</details>
 }

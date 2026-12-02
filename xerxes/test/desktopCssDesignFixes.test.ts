@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { DEFAULT_FONT_SIZE } from '../src/desktop/renderer/appearance.js'
 import { PALETTES } from '../src/desktop/renderer/palettes.js'
 
 const rendererDir = join(import.meta.dir, '../src/desktop/renderer')
@@ -277,10 +278,10 @@ describe('Desktop CSS & design system fixes', () => {
   })
 
   test('data-font (--ui-small / --ui-font / --ui-large) scaling and peer CSS hooks are wired', () => {
-    expect(vibesCss).toContain('.t3-thread__title{font:500 var(--ui-large)/1.3 var(--sans)')
+    expect(vibesCss).toContain('.t3-thread__title{font:400 var(--ui-large)/1.3 var(--sans)')
     expect(vibesCss).toContain('.t3-breadcrumb__project{')
     expect(vibesCss).toContain('font:400 var(--ui-large)/1 var(--sans)')
-    expect(vibesCss).toContain('.menu .menu__item{min-height:28px;padding:0 10px;font:400 var(--ui-large)/1.2 var(--sans)}')
+    expect(vibesCss).toContain('.menu .menu__item{min-height:30px;padding:0 10px;font:400 var(--ui-large)/1.2 var(--sans)}')
     expect(layoutCss).toContain('.modal__main :is(.modal__title,.hubphone>h3){font:600 calc(var(--ui-large) + 2px)/1.3 var(--sans)')
 
     // Peer contracts (#23, #24, #29)
@@ -292,5 +293,37 @@ describe('Desktop CSS & design system fixes', () => {
     expect(vibesCss).toContain('.t3-mpop__row.is-focused{background:var(--mac-control);color:var(--x-title)}')
     expect(vibesCss).toContain('.t3-breadcrumb__actions{width:24px;height:24px;min-width:24px}')
     expect(vibesCss).toContain('.vq__other-toggle{')
+  })
+
+  test('sidebar hides permanent scrollbar track while preserving the 4-dot resize grip', () => {
+    expect(vibesCss).toContain('.t3-side__list{display:flex;flex-direction:column;gap:8px;padding:4px 8px 6px;min-height:0;flex:1 1 auto;overflow-y:auto;scrollbar-width:none}')
+    expect(vibesCss).toContain('.t3-side__list::-webkit-scrollbar{display:none}')
+    expect(vibesCss).toContain('repeating-linear-gradient(to bottom,var(--x-meta) 0 2px,transparent 2px 5px)')
+    expect(vibesCss).toContain(':is(.stream,.modal__side,.desktop-rail .studio-sheet-content)::-webkit-scrollbar-thumb{background-color:transparent}')
+  })
+
+  test('desktop typography, palette-owned links, flat inline surfaces, and direct workspace headers stay enforced', () => {
+    // Default chrome starts at 13px (M) with at most 2 font families (no 3rd Didot serif).
+    expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
+    expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px}')
+    expect(atelierCss).not.toContain('Didot')
+
+    // Zero marketing hero banner on Specialists and zero decorative eyebrow kickers.
+    expect(atelierCss).not.toContain('.agents-hero__eyebrow')
+    expect(atelierCss).toContain('.agents-head{')
+    expect(vibesCss).not.toContain('.t3-file-badge--')
+
+    // Markdown links inherit active palette tokens rather than hardcoded cobalt hexes.
+    expect(vibesCss).toContain(".atelier .md :is(a,a.md__link){color:var(--x-accent-text,var(--x-accent));")
+    expect(vibesCss).not.toContain('.atelier .md :is(a,a.md__link){color:#60a5fa')
+
+    // Resting page-level destructive buttons stay neutral outline; confirmation dialogs own crimson fill.
+    expect(vibesCss).toContain(".atelier .btn--danger{background:transparent;color:var(--x-secondary);border-color:var(--x-hairline)}")
+    expect(vibesCss).toContain(".atelier .action-dialog .btn--danger{background:var(--x-stop-bg);color:var(--x-stop-fg);border-color:transparent}")
+
+    // Inline surfaces drop heavy shadows and calibrate interactive transitions onto --ease-out.
+    expect(vibesCss).toContain('--ease-out:cubic-bezier(0.22,1,0.36,1)')
+    expect(vibesCss).toContain(".atelier .vq__card{border-radius:14px;box-shadow:none}")
+    expect(vibesCss).toContain(".atelier .welcome__logo{width:40px;height:40px;border-radius:10px;object-fit:cover;box-shadow:none;")
   })
 })

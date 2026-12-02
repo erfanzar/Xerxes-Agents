@@ -54,6 +54,65 @@ test('long goals and eight agents retain all content without zero-turn noise', (
   // have after the fact, not while eight agents are running.
   expect(html).toContain('<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">')
   expect(html).not.toContain('0 turns')
+  // All non-agent sections (Status, To-dos, Goal, Touched, Environment) stay above Agents.
+  expect(html.indexOf('aria-label="Goal"')).toBeLessThan(html.indexOf('aria-label="Agents"'))
+})
+
+test('ActivityDetails renders all non-agent cards above Workflows and Agents', () => {
+  const store = new Store()
+  const snap = {
+    ...store.getSnapshot(),
+    todos: [{ id: '1', content: 'Verify layout', status: 'in_progress' as const }],
+    goal: 'Objective: Ship clean rail ordering\nStatus: active',
+    swarm: {
+      active: true,
+      title: 'Immortals',
+      members: [{ name: 'worker-1', role: 'worker' as const, state: 'working' as const, model: 'test' }],
+      messages: [],
+      artifacts: [],
+      nextSeq: 1,
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    changes: [{ path: 'src/desktop/renderer/App.tsx', adds: 10, dels: 4, status: 'M', diff: '' }],
+    acpBinding: {
+      session_id: 'sess-1',
+      provider: 'antigravity',
+      agent_id: 'antigravity',
+      name: 'Antigravity',
+      transport: 'acp' as const,
+      cwd: '/repo',
+      connected: true,
+      external_session_id: 'abcdef123456',
+      capabilities: {
+        prompt: { image: true, audio: false, embedded_context: true },
+        session: { resume: true, load: false, list: false, close: false, additional_directories: false },
+        mcp: { http: false, sse: false },
+        auth_methods: [],
+        meta: {},
+      },
+    },
+    fleet: [
+      { id: 'wf-1', key: 'wf-1', title: 'Workflow worker', status: 'working', age: '', current: false, kind: 'subagent' as const, turns: 1, messages: 1, cwd: '/repo', untitled: false, agentDetails: { group: { id: 'g1', label: 'Review run', phase: 'Audit' } } },
+      { id: 'ag-1', key: 'ag-1', title: 'Standalone worker', status: 'working', age: '', current: false, kind: 'subagent' as const, turns: 1, messages: 1, cwd: '/repo', untitled: false },
+    ],
+  }
+  const html = renderToStaticMarkup(createElement(ActivityDetails, { snap }))
+  const statusIdx = html.indexOf('aria-label="Task status"')
+  const todosIdx = html.indexOf('aria-label="To-dos"')
+  const goalIdx = html.indexOf('aria-label="Goal"')
+  const swarmIdx = html.indexOf('aria-label="Immortals"')
+  const touchedIdx = html.indexOf('aria-label="Files this task changed"')
+  const envIdx = html.indexOf('aria-label="Environment"')
+  const workflowsIdx = html.indexOf('aria-label="Workflows"')
+  const agentsIdx = html.indexOf('aria-label="Agents"')
+  expect(statusIdx).toBeGreaterThan(-1)
+  expect(todosIdx).toBeGreaterThan(statusIdx)
+  expect(goalIdx).toBeGreaterThan(todosIdx)
+  expect(swarmIdx).toBeGreaterThan(goalIdx)
+  expect(touchedIdx).toBeGreaterThan(swarmIdx)
+  expect(envIdx).toBeGreaterThan(touchedIdx)
+  expect(workflowsIdx).toBeGreaterThan(envIdx)
+  expect(agentsIdx).toBeGreaterThan(workflowsIdx)
 })
 
 test('appearance preferences validate stored choices independently of session state', async () => {
@@ -61,8 +120,8 @@ test('appearance preferences validate stored choices independently of session st
   expect(parseAppearance({ theme: 'light', font: '13' })).toEqual({ theme: 'light', font: '13', style: 'vibes' })
   // Classic was retired: a saved Classic opens as Vibes.
   expect(parseAppearance({ theme: 'light', font: '13', style: 'classic' })).toEqual({ theme: 'light', font: '13', style: 'vibes' })
-  // Unreadable choices fall back to a fresh install's defaults (XS text, Vibes, Dark).
-  expect(parseAppearance({ theme: 'invalid', font: 90, style: 'retro' })).toEqual({ theme: 'dark', font: '11', style: 'vibes' })
+  // Unreadable choices fall back to a fresh install's defaults (M 13px text, Vibes, Dark).
+  expect(parseAppearance({ theme: 'invalid', font: 90, style: 'retro' })).toEqual({ theme: 'dark', font: '13', style: 'vibes' })
 })
 
 test('background history is collapsed while active and unknown states remain visible', () => {

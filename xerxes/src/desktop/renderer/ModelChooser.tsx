@@ -5,6 +5,8 @@ import { useEffect, useId, useState, type ReactElement } from 'react'
 
 import type { SupervisorConfigInput, SupervisorOptionsInput } from '../../client/hubController.js'
 import type { MachinesState, SupervisorConfigState } from '../../client/hubStore.js'
+import { XerxesLogoMark } from './BrandMark.js'
+import { healthText } from './HubPhonePanel.js'
 import { localMachineLabel } from './runModeView.js'
 import { ChipChoice, ListChoice } from './XChoice.js'
 
@@ -84,29 +86,51 @@ export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onCl
     if (await onSave({ machineId, profile, model, effort: effort === '' ? null : effort })) onClose?.()
   }
 
+  const sortedMachines = [...machines.list].sort((a, b) => {
+    const rank = (m: (typeof machines.list)[number]): number => {
+      if (m.id === machineId) return 0
+      if (m.modelsSupported && m.health === 'online') return 1
+      if (m.modelsSupported) return 2
+      return 3
+    }
+    return rank(a) - rank(b)
+  })
+
+  const machineHint = (machine: (typeof machines.list)[number]): string => {
+    if (machine.health === 'online') return machine.modelsSupported ? '' : 'No models'
+    return healthText(machine.health)
+  }
+
   return (
-    <form className="modelchooser" aria-label="XERXES model" aria-busy={loading} onSubmit={event => { event.preventDefault(); void save() }}>
+    <form className={`modelchooser${embedded === true ? ' modelchooser--embedded' : ''}`} aria-label="XERXES model" aria-busy={loading} onSubmit={event => { event.preventDefault(); void save() }}>
       {embedded === true ? null : (
-        <div className="hubphone__row">
-          <strong>XERXES model</strong>
-          {onClose ? <button type="button" className="btn" onClick={onClose}>Close</button> : null}
+        <div className="modelchooser__head">
+          <div className="modelchooser__title-row">
+            <XerxesLogoMark size={20} className="modelchooser__logo" decorative />
+            <strong>XERXES model</strong>
+            {onClose ? <button type="button" className="btn" onClick={onClose}>Close</button> : null}
+          </div>
+          {config.status === 'unconfigured' ? <p className="studio-muted">XERXES has no model yet. Choose a machine, provider profile, and model.</p> : null}
         </div>
       )}
-      {config.status === 'unconfigured' ? <p className="studio-muted">XERXES has no model yet. Choose a machine, a provider profile and a model.</p> : null}
+      {embedded === true && config.status === 'unconfigured' ? <p className="studio-muted">XERXES has no model yet. Choose a machine, provider profile, and model.</p> : null}
       {!editable ? <p role="status" className="studio-muted">Only the Hub owner can change XERXES&apos;s model. This is what it uses now.</p> : null}
       {machines.error ? <p role="alert" className="action-card__error">{machines.error}</p> : null}
       {machines.phase === 'ready' && machines.list.length === 0 ? <p role="status" className="notice">No machine is linked to this Hub yet. Use “Link {localMachineLabel()}” in Settings → Hub &amp; phone.</p> : null}
 
-      <div className="xfield">
-        <span id={machineLabelId} className="xfield__label">Machine</span>
+      <div className="xfield modelchooser__step" data-done={machineId !== '' ? '' : undefined}>
+        <div className="modelchooser__step-head">
+          <span className="modelchooser__step-num" aria-hidden="true">1</span>
+          <span id={machineLabelId} className="xfield__label">Machine</span>
+        </div>
         <ListChoice
           label="Machine"
           ariaLabelledBy={machineLabelId}
           value={machineId}
-          options={machines.list.map(machine => ({
+          options={sortedMachines.map(machine => ({
             value: machine.id,
             label: machine.label,
-            hint: [machine.health === 'online' ? '' : machine.health, machine.modelsSupported ? '' : 'cannot run models'].filter(Boolean).join(' · '),
+            hint: machineHint(machine),
             disabled: !machine.modelsSupported && machine.id !== machineId,
           }))}
           disabled={!editable}
@@ -114,33 +138,52 @@ export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onCl
           onChange={chooseMachine}
         />
       </div>
-      <div className="xfield">
-        <span id={profileLabelId} className="xfield__label">Provider profile</span>
-        <ListChoice
-          label="Provider profile"
-          ariaLabelledBy={profileLabelId}
-          value={profile}
-          options={(forMachine?.profiles ?? []).map(item => ({ value: item.name, label: item.label, hint: item.provider }))}
-          disabled={!editable || machineId === ''}
-          empty={machineId === '' ? 'Choose a machine first.' : loading ? 'Asking the machine…' : 'This machine has no provider profile.'}
-          onChange={chooseProfile}
-        />
+
+      <div className="xfield modelchooser__step" data-locked={machineId === '' ? '' : undefined} data-done={profile !== '' ? '' : undefined}>
+        <div className="modelchooser__step-head">
+          <span className="modelchooser__step-num" aria-hidden="true">2</span>
+          <span id={profileLabelId} className="xfield__label">Provider profile</span>
+          {machineId === '' ? <span className="modelchooser__step-hint">Choose a machine first</span> : null}
+        </div>
+        {machineId === '' ? null : (
+          <ListChoice
+            label="Provider profile"
+            ariaLabelledBy={profileLabelId}
+            value={profile}
+            options={(forMachine?.profiles ?? []).map(item => ({ value: item.name, label: item.label, hint: item.provider }))}
+            disabled={!editable || machineId === ''}
+            empty={loading ? 'Asking the machine…' : config.options.phase === 'error' ? 'Could not load profiles from this machine.' : 'This machine has no provider profile.'}
+            onChange={chooseProfile}
+          />
+        )}
       </div>
-      <div className="xfield">
-        <span id={modelLabelId} className="xfield__label">Model</span>
-        <ListChoice
-          label="Model"
-          ariaLabelledBy={modelLabelId}
-          value={model}
-          options={(forProfile?.models ?? []).map(item => ({ value: item.id, label: item.label === '' ? item.id : item.label, hint: item.label === '' || item.label === item.id ? '' : item.id }))}
-          disabled={!editable || profile === ''}
-          empty={profile === '' ? 'Choose a profile first.' : loading ? 'Asking the machine…' : 'This profile lists no models.'}
-          onChange={chooseModel}
-        />
+
+      <div className="xfield modelchooser__step" data-locked={profile === '' ? '' : undefined} data-done={model !== '' ? '' : undefined}>
+        <div className="modelchooser__step-head">
+          <span className="modelchooser__step-num" aria-hidden="true">3</span>
+          <span id={modelLabelId} className="xfield__label">Model</span>
+          {profile === '' ? <span className="modelchooser__step-hint">Choose a profile first</span> : null}
+        </div>
+        {profile === '' ? null : (
+          <ListChoice
+            label="Model"
+            ariaLabelledBy={modelLabelId}
+            value={model}
+            options={(forProfile?.models ?? []).map(item => ({ value: item.id, label: item.label === '' ? item.id : item.label, hint: item.label === '' || item.label === item.id ? '' : item.id }))}
+            disabled={!editable || profile === ''}
+            empty={loading ? 'Asking the machine…' : config.options.phase === 'error' ? 'Could not load models from this machine.' : 'This profile lists no models.'}
+            onChange={chooseModel}
+          />
+        )}
       </div>
-      <div className="xfield">
-        <span id={effortLabelId} className="xfield__label">Thinking effort</span>
-        {model === '' ? <p className="xlist__empty">Choose a model first.</p> : (
+
+      <div className="xfield modelchooser__step" data-locked={model === '' ? '' : undefined}>
+        <div className="modelchooser__step-head">
+          <span className="modelchooser__step-num" aria-hidden="true">4</span>
+          <span id={effortLabelId} className="xfield__label">Thinking effort</span>
+          {model === '' ? <span className="modelchooser__step-hint">Choose a model first</span> : null}
+        </div>
+        {model === '' ? null : (
           <ChipChoice
             label="Thinking effort"
             ariaLabelledBy={effortLabelId}
@@ -158,7 +201,7 @@ export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onCl
       {loading ? <p role="status" className="studio-muted">Asking the machine what it offers…</p> : null}
       {config.options.phase === 'error' ? <p role="alert" className="action-card__error">{config.options.error ?? 'Could not load the choices.'}</p> : null}
       {config.saveError ? <p role="alert" className="action-card__error">{config.saveError}</p> : null}
-      <div className="hubphone__row">
+      <div className="hubphone__row modelchooser__foot">
         <button type="submit" className="btn btn--solid" disabled={!editable || !ready || config.saving}>{config.saving ? 'Saving…' : 'Save'}</button>
       </div>
     </form>

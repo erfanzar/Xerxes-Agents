@@ -17,6 +17,7 @@ import type { ReactElement } from 'react'
 
 import type { Snapshot } from './store.js'
 import { durationOf } from './duration.js'
+import { T3Icon } from './T3Icons.js'
 
 const metricDurationOf = durationOf
 
@@ -58,10 +59,32 @@ export function sessionMetrics(snap: Snapshot): [string, string][] {
   return metrics
 }
 
-/** This task's numbers, always shown, in the same rows as the context meter. */
+/**
+ * Single quiet inline vitals summary row that expands into the full session
+ * statistics breakdown — zero boxed KPI tiles, omitting unreported zero-second
+ * timings so external ACP sessions stay honest and clean.
+ */
 export function SessionDiagnostics({ snap }: { snap: Snapshot }): ReactElement {
   const metrics = sessionMetrics(snap)
-  return <dl className="session-diagnostics session-diagnostics__values" aria-label="Session statistics">
-    {metrics.map(([label, value]) => <div key={label} data-wide={label === 'Model' || label === 'Branch' || undefined}><dt>{label}</dt><dd>{value}</dd></div>)}
-  </dl>
+  const metricMap = new Map(metrics)
+  const totalSteps = snap.llmSteps + snap.toolSteps
+  const summaryParts: string[] = []
+  if (snap.turnCount > 0) summaryParts.push(`Turns ${snap.turnCount.toLocaleString()}`)
+  if (totalSteps > 0) summaryParts.push(`Steps ${totalSteps.toLocaleString()}`)
+  const modelTime = metricMap.get('Model time')
+  if (snap.llmDurationMs > 0 && modelTime && modelTime !== '0s') summaryParts.push(modelTime)
+  const cacheHit = metricMap.get('Cache hit')
+  if (cacheHit !== undefined) summaryParts.push(`Cache ${cacheHit}`)
+  const summaryText = summaryParts.length > 0 ? summaryParts.join(' · ') : 'Session metrics'
+  return (
+    <details className="session-diagnostics__fold">
+      <summary className="session-diagnostics__toggle">
+        <span className="session-diagnostics__summary">{summaryText}</span>
+        <T3Icon name="chevronRight" size={12} className="session-diagnostics__chev" />
+      </summary>
+      <dl className="session-diagnostics session-diagnostics__values" aria-label="Session statistics">
+        {metrics.map(([label, value]) => <div key={label} data-wide={label === 'Model' || label === 'Branch' || undefined}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+    </details>
+  )
 }

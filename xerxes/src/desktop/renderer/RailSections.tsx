@@ -504,7 +504,13 @@ export function ArtifactsSection({
     {listError === 'outdated'
       ? <p className="rsec__empty" role="status">This workspace runtime is older than the app and can't list artifacts yet. They appear here after the runtime restarts on the new build.</p>
       : (listError || error) && <p className="studio-error" role="alert">{listError || error}</p>}
-    {loaded && !listError && rows.length === 0 && <p className="rsec__empty">No artifacts yet. Reports, plans and documents the agent saves with the artifact tool appear here.</p>}
+    {loaded && !listError && rows.length === 0 && (
+      <div className="rsec__empty rsec__empty--artifacts">
+        <span className="rsec__empty-icon" aria-hidden="true"><T3Icon name="layers" size={18} /></span>
+        <p className="rsec__empty-title">No artifacts yet</p>
+        <p className="rsec__empty-sub">Reports, plans, and interactive documents the agent saves appear here.</p>
+      </div>
+    )}
     {rows.length > 0 && shown.length === 0 && needle.trim() && (
       <div className="rsec__empty rsec__empty--filter" role="status">
         <span>No matching artifacts</span>

@@ -1842,7 +1842,7 @@ describe('Antigravity ACP (agy acp) Native UI Rendering, Approvals, Thinking & C
     const vibesCss = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
     expect(vibesCss).toContain('.composer__input{')
     expect(vibesCss).toContain('z-index:1')
-    expect(vibesCss).toContain('box-shadow:0 16px 16px -10px rgb(0 0 0 / 32%)')
+    expect(vibesCss).toContain('border-radius:0 0 18px 18px;box-shadow:none')
     expect(vibesCss).not.toContain('>.composer__toolbar{grid-row:3;grid-column:1 / -1;padding:0 14px 10px 14px;border-radius:0 0 var(--v-r-card) var(--v-r-card);box-shadow:0 12px 28px')
     expect(vibesCss).toContain('--x-stop-bg:#b82937')
     expect(vibesCss).toContain('.composer__send--stop{background:var(--x-stop-bg)')
