@@ -481,6 +481,8 @@ export interface ProviderRow {
   readonly ready?: boolean
   /** Runs on the workspace host itself (data trust local): a Private or Hybrid worker. */
   readonly local?: boolean
+  /** Route OpenAI-compatible requests to `/responses` instead of `/chat/completions`. */
+  readonly responsesApi?: boolean
 }
 
 /** Private, Hybrid or Cloud: how new tasks run (`run_mode.get`). */

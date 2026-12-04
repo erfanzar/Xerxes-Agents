@@ -46,6 +46,7 @@ export async function localKeyedProfiles(profilesFile: string): Promise<Record<s
       base_url: profile.base_url,
       api_key: profile.api_key,
       model: profile.model,
+      ...(typeof profile.responses_api === 'boolean' ? { responses_api: profile.responses_api } : {}),
       ...(profile.sampling && typeof profile.sampling === 'object' ? { sampling: profile.sampling } : {}),
     }]
   })

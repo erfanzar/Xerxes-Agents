@@ -4,11 +4,15 @@ import type { ProviderProfile } from '../bridge/profiles.js'
 import type { LlmClientFactoryOptions } from '../llms/client.js'
 import { ProviderAccountRegistry } from './providerAccountRegistry.js'
 
-/** Account identity belongs to the client factory, never to provider wire overrides. */
+/** Account identity and per-profile transport flags belong to the client factory, never to ambient defaults. */
 export function profileSessionOptions(
-  profile: Pick<ProviderProfile, 'oauth_account_id' | 'isolated_auth'> | undefined,
+  profile: Pick<ProviderProfile, 'oauth_account_id' | 'isolated_auth' | 'responses_api'> | undefined,
   accounts: Pick<ProviderAccountRegistry, 'sessionOptions'> = new ProviderAccountRegistry(),
 ): LlmClientFactoryOptions {
-  if (profile?.oauth_account_id) return accounts.sessionOptions(profile.oauth_account_id)
-  return profile?.isolated_auth ? { isolatedAuth: true } : {}
+  const base = profile?.oauth_account_id
+    ? accounts.sessionOptions(profile.oauth_account_id)
+    : profile?.isolated_auth
+      ? { isolatedAuth: true }
+      : {}
+  return profile?.responses_api === undefined ? base : { ...base, responsesApi: profile.responses_api }
 }

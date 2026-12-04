@@ -277,6 +277,32 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     )
     expect(customHtml).toMatch(/<details class="provform__custom" open="">/)
     expect(customHtml).toContain('Required for custom or OpenAI-compatible endpoints.')
+    expect(customHtml).toContain('aria-label="Use Responses API"')
+
+    // Editing a profile with responsesApi=true keeps Customized settings open and switch checked
+    const responsesHtml = renderToStaticMarkup(
+      createElement(ProviderForm, {
+        snap: makeSnapshot({
+          providerTypes: [{ name: 'openai', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'OPENAI_API_KEY' }],
+        }),
+        editing: { name: 'my-responses', provider: 'openai', model: 'nemotron', active: true, baseUrl: '', responsesApi: true },
+        onCancel: () => {},
+      }),
+    )
+    expect(responsesHtml).toMatch(/<details class="provform__custom" open="">/)
+    expect(responsesHtml).toContain('aria-checked="true" aria-label="Use Responses API"')
+
+    // Dedicated non-Responses providers hide the toggle
+    const anthropicHtml = renderToStaticMarkup(
+      createElement(ProviderForm, {
+        snap: makeSnapshot({
+          providerTypes: [{ name: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKeyEnv: 'ANTHROPIC_API_KEY' }],
+        }),
+        editing: { name: 'claude', provider: 'anthropic', model: 'claude-sonnet-4-6', active: false, baseUrl: '' },
+        onCancel: () => {},
+      }),
+    )
+    expect(anthropicHtml).not.toContain('Use Responses API')
 
     // Known provider with default baseUrl keeps Customized settings collapsed when no override is set
     const knownHtml = renderToStaticMarkup(

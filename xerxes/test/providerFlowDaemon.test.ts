@@ -318,9 +318,87 @@ test("provider_types exposes the registry catalog; provider_save defaults endpoi
       params: { name: "mine", provider: "custom", model: "qwen3.8-max" },
     });
     expect((await client.next((frame) => frame.id === 4)).result?.ok).toBe(false);
+
+    // Per-profile responses_api persists, validates type, and appears in provider_list.
+    client.send({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "provider_save",
+      params: { name: "resp", provider: "openai", base_url: "https://example.invalid/v1", model: "nemotron-3.5", responses_api: "yes" },
+    });
+    expect((await client.next((frame) => frame.id === 5)).result).toMatchObject({ ok: false, error: "responses_api must be a boolean" });
+
+    client.send({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "provider_save",
+      params: { name: "resp", provider: "openai", base_url: "https://example.invalid/v1", model: "nemotron-3.5", responses_api: true },
+    });
+    expect((await client.next((frame) => frame.id === 6)).result).toMatchObject({
+      ok: true,
+      profile: { name: "resp", responses_api: true },
+    });
+    expect(profileStore.get("resp")?.responses_api).toBe(true);
+
+    client.send({ jsonrpc: "2.0", id: 7, method: "provider_list", params: {} });
+    const listed = (await client.next((frame) => frame.id === 7)).result?.profiles as Array<Record<string, unknown>>;
+    expect(listed.find(row => row.name === "resp")?.responses_api).toBe(true);
   } finally {
     client.close();
     await server.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("custom-host openai-codex profile discovers models over /models without touching ChatGPT Codex OAuth", async () => {
+  const seenAuth: Array<string | null> = [];
+  const seenPaths: string[] = [];
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      seenPaths.push(url.pathname + url.search);
+      seenAuth.push(request.headers.get("authorization"));
+      return Response.json({
+        data: [{ id: "nemotron-3.5-super-vl-120b-a12b", display_name: "Nemotron 3.5 Super VL 120B A12B" }],
+      });
+    },
+  });
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-custom-codex-models-"));
+  const socketPath = join(directory, "daemon.sock");
+  const profileStore = new ProfileStore(join(directory, "profiles.json"));
+  profileStore.save({
+    name: "custom-resp",
+    provider: "openai-codex",
+    baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+    apiKey: "sk-local-responses",
+    model: "nemotron-3.5-super-vl-120b-a12b",
+  });
+  const server = new DaemonServer({
+    socketPath,
+    profileStore,
+    runtime: new InMemoryDaemonRuntime(undefined, {
+      currentProjectDirectory: directory,
+      sessionDirectory: join(directory, "sessions"),
+    }),
+  });
+  await server.start();
+  const client = await SocketTestClient.connect(socketPath);
+  try {
+    client.send({ jsonrpc: "2.0", id: 1, method: "fetch_models", params: { profile_name: "custom-resp" } });
+    const result = (await client.next((frame) => frame.id === 1)).result;
+    expect(result).toMatchObject({
+      ok: true,
+      source: "remote",
+      models: ["nemotron-3.5-super-vl-120b-a12b"],
+    });
+    expect(seenPaths).toEqual(["/v1/models"]);
+    expect(seenAuth).toEqual(["Bearer sk-local-responses"]);
+  } finally {
+    client.close();
+    await server.stop();
+    await upstream.stop(true);
     await rm(directory, { recursive: true, force: true });
   }
 });

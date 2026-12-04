@@ -18,7 +18,7 @@ import {
 import { CredentialStorage } from '../src/auth/storage.js'
 import { compactionCompletionPort } from '../src/daemon/compactionRunner.js'
 import { OAuthToken } from '../src/mcp/oauth.js'
-import { createLlmClient } from '../src/llms/client.js'
+import { clearCodexZstdFallback, createLlmClient, ResponsesApiClient } from '../src/llms/client.js'
 import { detectProvider, getApiKey, resolveProvider } from '../src/llms/providerRegistry.js'
 import { CODEX_PROFILE_NAME, ProfileStore } from '../src/bridge/profiles.js'
 import {
@@ -927,4 +927,143 @@ test('enabling thinking on a toggle provider sends no reasoning_effort field', a
   }
 
   expect(body).not.toHaveProperty('reasoning_effort')
+})
+
+test('openai-codex with a custom host uses plain JSON Responses API without leaking Codex OAuth or zstd', async () => {
+  let seenUrl = ''
+  let seenHeaders: Record<string, string> = {}
+  let seenBody: unknown
+  const client = createLlmClient('nemotron-3.5-super-vl-120b-a12b', {
+    provider: 'openai-codex',
+    base_url: 'https://custom-gateway.invalid/v1',
+    api_key: 'sk-custom-key',
+  }, {
+    fetchImplementation: (async (url: string, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>
+      seenBody = init?.body
+      return new Response(
+        'data: {"type":"response.output_text.delta","delta":"hello"}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as never,
+  })
+
+  let output = ''
+  for await (const delta of client.stream({
+    model: 'nemotron-3.5-super-vl-120b-a12b',
+    messages: [
+      { role: 'system', content: 'Custom system prompt.' },
+      { role: 'user', content: 'hi' },
+    ],
+    maxTokens: 128,
+  })) {
+    if (delta.content) output += delta.content
+  }
+
+  expect(output).toBe('hello')
+  expect(seenUrl).toBe('https://custom-gateway.invalid/v1/responses')
+  expect(seenHeaders.Authorization).toBe('Bearer sk-custom-key')
+  expect(seenHeaders['chatgpt-account-id']).toBeUndefined()
+  expect(seenHeaders['content-encoding']).toBeUndefined()
+  expect(typeof seenBody).toBe('string')
+  const parsed = JSON.parse(String(seenBody)) as Record<string, unknown>
+  expect(parsed.instructions).toBe('Custom system prompt.')
+  expect(parsed.max_output_tokens).toBe(128)
+  expect(parsed).not.toHaveProperty('prompt_cache_key')
+})
+
+test('openai-codex with a custom host and no API key sends no Authorization header', async () => {
+  let seenHeaders: Record<string, string> = {}
+  const client = createLlmClient('nemotron-3.5-super-vl-120b-a12b', {
+    provider: 'openai-codex',
+    base_url: 'http://127.0.0.1:11434/v1',
+    api_key: '',
+  }, {
+    fetchImplementation: (async (_url: string, init?: RequestInit) => {
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>
+      return new Response(
+        'data: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as never,
+  })
+
+  for await (const _delta of client.stream({
+    model: 'nemotron-3.5-super-vl-120b-a12b',
+    messages: [{ role: 'user', content: 'hi' }],
+  })) {
+    // Drain.
+  }
+
+  expect(seenHeaders.Authorization).toBeUndefined()
+  expect(seenHeaders['chatgpt-account-id']).toBeUndefined()
+  expect(seenHeaders['content-encoding']).toBeUndefined()
+})
+
+test('Codex SSE skips zstd on non-Codex hosts and retries uncompressed if a Codex host rejects zstd', async () => {
+  clearCodexZstdFallback()
+  try {
+    // Non-Codex host constructed directly with providerName openai-codex: never sends zstd.
+    let nonCodexHeaders: Record<string, string> = {}
+    let nonCodexBody: unknown
+    const customDirect = new ResponsesApiClient({
+      providerName: 'openai-codex',
+      apiKey: 'fixture',
+      baseUrl: 'https://proxy.invalid/v1',
+      codexTransport: 'sse',
+      fetchImplementation: (async (_url: string, init?: RequestInit) => {
+        nonCodexHeaders = (init?.headers ?? {}) as Record<string, string>
+        nonCodexBody = init?.body
+        return new Response(
+          'data: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }) as never,
+    })
+    for await (const _delta of customDirect.stream({ model: 'gpt-5.3-codex', messages: [{ role: 'user', content: 'hi' }] })) {
+      // Drain.
+    }
+    expect(nonCodexHeaders['content-encoding']).toBeUndefined()
+    expect(typeof nonCodexBody).toBe('string')
+
+    // Codex host behind a proxy that rejects zstd with 400 invalid_json: retries uncompressed and remembers the origin.
+    const seenEncodings: Array<string | undefined> = []
+    const codexClient = new ResponsesApiClient({
+      providerName: 'openai-codex',
+      apiKey: 'fixture',
+      baseUrl: 'https://chatgpt.com/backend-api/codex',
+      codexTransport: 'sse',
+      fetchImplementation: (async (_url: string, init?: RequestInit) => {
+        const headers = (init?.headers ?? {}) as Record<string, string>
+        seenEncodings.push(headers['content-encoding'])
+        if (headers['content-encoding'] === 'zstd') {
+          return new Response(
+            JSON.stringify({ error: { message: 'request body is not valid JSON', type: 'invalid_request_error', param: null, code: 'invalid_json' } }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        expect(typeof init?.body).toBe('string')
+        return new Response(
+          'data: {"type":"response.output_text.delta","delta":"recovered"}\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }) as never,
+    })
+
+    let firstReply = ''
+    for await (const delta of codexClient.stream({ model: 'gpt-5.3-codex', messages: [{ role: 'user', content: 'hi' }] })) {
+      if (delta.content) firstReply += delta.content
+    }
+    expect(firstReply).toBe('recovered')
+    expect(seenEncodings).toEqual(['zstd', undefined])
+
+    // Subsequent call to the same origin skips zstd immediately.
+    for await (const _delta of codexClient.stream({ model: 'gpt-5.3-codex', messages: [{ role: 'user', content: 'again' }] })) {
+      // Drain.
+    }
+    expect(seenEncodings).toEqual(['zstd', undefined, undefined])
+  } finally {
+    clearCodexZstdFallback()
+  }
 })

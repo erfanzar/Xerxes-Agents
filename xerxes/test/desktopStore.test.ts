@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.8.69',
+  daemon_version: '0.8.70',
   daemon_build_id: 'current-build',
 }
 
@@ -750,7 +750,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.69' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.8.70' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 
@@ -1920,6 +1920,11 @@ describe('Store workspace folds', () => {
     // Blank optionals must be omitted entirely, and values trimmed.
     expect(saved?.params).toEqual({ name: 'openrouter', base_url: 'https://api.local/v1', model: 'glm-5.2' })
 
+    // Explicit responsesApi forwards responses_api to provider_save.
+    await store.saveProvider({ name: 'resp', baseUrl: 'https://api.local/v1', model: 'nemotron', provider: 'openai', responsesApi: true })
+    const savedResp = bridge.calls.filter(call => call.method === 'provider_save').at(-1)
+    expect(savedResp?.params).toEqual({ name: 'resp', base_url: 'https://api.local/v1', model: 'nemotron', provider: 'openai', responses_api: true })
+
     // Required-field gaps surface as a notice instead of a dead call.
     const calls = bridge.calls.length
     store.saveProvider({ name: '', baseUrl: '', model: '' })
@@ -1929,7 +1934,7 @@ describe('Store workspace folds', () => {
     // Refused mid-turn, same as switching.
     bridge.push('turn_begin', { user_input: 'busy' })
     store.saveProvider({ name: 'x', baseUrl: 'y', model: 'z' })
-    expect(bridge.calls.filter(call => call.method === 'provider_save').length).toBe(1)
+    expect(bridge.calls.filter(call => call.method === 'provider_save').length).toBe(2)
   })
 
   test('deleting a provider refuses the active profile and the daemon vocabulary', async () => {

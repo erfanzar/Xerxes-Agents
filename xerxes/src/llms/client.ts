@@ -517,7 +517,7 @@ export class OpenAiCompatibleClient implements LlmClient {
   async complete(request: CompletionRequest, signal?: AbortSignal): Promise<LlmCompletion> {
     const mapped = wireToolNames(request, this.providerName)
     request = mapped.request
-    const endpoint = new URL('chat/completions', withTrailingSlash(this.baseUrl)).toString()
+    const endpoint = chatCompletionsEndpoint(this.baseUrl)
     const response = await this.fetchImplementation(endpoint, {
       method: 'POST',
       headers: await this.headers('application/json', signal, request),
@@ -566,7 +566,7 @@ export class OpenAiCompatibleClient implements LlmClient {
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
     const mapped = wireToolNames(request, this.providerName)
     request = mapped.request
-    const endpoint = new URL('chat/completions', withTrailingSlash(this.baseUrl)).toString()
+    const endpoint = chatCompletionsEndpoint(this.baseUrl)
     const response = await this.fetchImplementation(endpoint, {
       method: 'POST',
       headers: await this.headers('text/event-stream', signal, request),
@@ -722,7 +722,7 @@ export class ResponsesApiClient implements LlmClient {
     }
     const mapped = wireToolNames(request)
     request = mapped.request
-    const endpoint = new URL('responses', withTrailingSlash(this.baseUrl)).toString()
+    const endpoint = responsesEndpoint(this.baseUrl)
     const response = await this.fetchImplementation(endpoint, {
       method: 'POST',
       headers: await this.headers('application/json', signal, request),
@@ -755,7 +755,7 @@ export class ResponsesApiClient implements LlmClient {
       yield* this.streamCodex(request, signal)
       return
     }
-    const endpoint = new URL('responses', withTrailingSlash(this.baseUrl)).toString()
+    const endpoint = responsesEndpoint(this.baseUrl)
     const response = await this.fetchImplementation(endpoint, {
       method: 'POST',
       headers: await this.headers('text/event-stream', signal, request),
@@ -918,27 +918,41 @@ export class ResponsesApiClient implements LlmClient {
 
   /** SSE fallback with pi-ai's zstd request compression for the Codex backend. */
   private async *streamCodexSse(request: CompletionRequest, signal?: AbortSignal, wsFallbackNote?: string): AsyncGenerator<LlmDelta> {
-    const endpoint = new URL('responses', withTrailingSlash(this.baseUrl)).toString()
+    const endpoint = responsesEndpoint(this.baseUrl)
     const rawBody = JSON.stringify(responsesPayload(request, this.providerName, true))
-    const compressed = compressRequestBodyZstd(rawBody)
-    const headers = await this.headers('text/event-stream', signal, request)
-    if (compressed) Object.assign(headers, CODEX_SSE_COMPRESSION_HEADER)
-    const response = await this.fetchImplementation(endpoint, {
-      method: 'POST',
-      headers,
-      // TS lib.dom's BodyInit predates Uint8Array bodies; Bun fetch accepts them.
-      body: (compressed ?? rawBody) as BodyInit,      ...(signal ? { signal } : {}),
-    })
+    const origin = originOfUrl(endpoint)
+    const allowZstd = isCodexSubscriptionBaseUrl(this.baseUrl)
+      && !(origin !== undefined && zstdRejectedOrigins.has(origin))
+    const compressed = allowZstd ? compressRequestBodyZstd(rawBody) : undefined
+    const baseHeaders = await this.headers('text/event-stream', signal, request)
+    const send = (useCompressed: Uint8Array | undefined): Promise<Response> => {
+      const headers = useCompressed ? { ...baseHeaders, ...CODEX_SSE_COMPRESSION_HEADER } : baseHeaders
+      return this.fetchImplementation(endpoint, {
+        method: 'POST',
+        headers,
+        // TS lib.dom's BodyInit predates Uint8Array bodies; Bun fetch accepts them.
+        body: (useCompressed ?? rawBody) as BodyInit,
+        ...(signal ? { signal } : {}),
+      })
+    }
+    let response = await send(compressed)
     if (!response.ok) {
-      const body = await response.text()
-      throw openAiHttpError(
-        this.providerName,
-        'Responses API stream request failed (' + response.status + '): ' + httpErrorBody(body)
-          + (wsFallbackNote === undefined ? '' : ` [websocket first attempt: ${wsFallbackNote}]`),
-        response,
-        this.ambientKeyHint,
-        request.model,
-      )
+      let body = await response.text()
+      if (compressed && isZstdRequestRejection(response.status, body)) {
+        recordZstdRejectedOrigin(origin)
+        response = await send(undefined)
+        if (!response.ok) body = await response.text()
+      }
+      if (!response.ok) {
+        throw openAiHttpError(
+          this.providerName,
+          'Responses API stream request failed (' + response.status + '): ' + httpErrorBody(body)
+            + (wsFallbackNote === undefined ? '' : ` [websocket first attempt: ${wsFallbackNote}]`),
+          response,
+          this.ambientKeyHint,
+          request.model,
+        )
+      }
     }
     if (!response.body) {
       throw new ProviderError(this.providerName, 'Responses API stream returned no response body')
@@ -958,6 +972,77 @@ export class ResponsesApiClient implements LlmClient {
 
 /** pi-ai's WebSocket-only beta flag; the SSE path keeps `responses=experimental`. */
 const CODEX_WEBSOCKET_BETA_HEADER = 'responses_websockets=2026-02-06'
+
+const MAX_ZSTD_REJECTED_ORIGINS = 64
+const zstdRejectedOrigins = new Set<string>()
+
+/** Clear cached per-origin zstd fallback state (intended for isolated tests). */
+export function clearCodexZstdFallback(): void {
+  zstdRejectedOrigins.clear()
+}
+
+function originOfUrl(value: string): string | undefined {
+  try {
+    return new URL(value).origin
+  } catch {
+    return undefined
+  }
+}
+
+/** True when `baseUrl` targets ChatGPT's Codex subscription backend (or configured `CODEX_BASE_URL`). */
+export function isCodexSubscriptionBaseUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return true
+  const origin = originOfUrl(baseUrl)
+  const codexOrigin = originOfUrl(codexBaseUrl())
+  return origin !== undefined && codexOrigin !== undefined && origin === codexOrigin
+}
+
+function isOpenAiOrigin(baseUrl: string): boolean {
+  const origin = originOfUrl(baseUrl)
+  const openAiOrigin = originOfUrl(getProviderConfig('openai').baseUrl ?? '')
+  return origin !== undefined && openAiOrigin !== undefined && origin === openAiOrigin
+}
+
+function isZstdRequestRejection(status: number, body: string): boolean {
+  if (status === 415) return true
+  if (status !== 400) return false
+  return /invalid_json|not valid json|malformed json|invalid character|content-encoding|zstd|decompress/i.test(body)
+}
+
+function recordZstdRejectedOrigin(origin: string | undefined): void {
+  if (!origin) return
+  if (zstdRejectedOrigins.size >= MAX_ZSTD_REJECTED_ORIGINS) {
+    const oldest = zstdRejectedOrigins.values().next().value
+    if (oldest !== undefined) zstdRejectedOrigins.delete(oldest)
+  }
+  zstdRejectedOrigins.add(origin)
+}
+
+function responsesEndpoint(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl)
+    if (/\/responses\/?$/i.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/\/+$/, '')
+      return url.toString()
+    }
+  } catch {
+    // Fall through to standard URL resolution.
+  }
+  return new URL('responses', withTrailingSlash(baseUrl)).toString()
+}
+
+function chatCompletionsEndpoint(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl)
+    if (/\/chat\/completions\/?$/i.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/\/+$/, '')
+      return url.toString()
+    }
+  } catch {
+    // Fall through to standard URL resolution.
+  }
+  return new URL('chat/completions', withTrailingSlash(baseUrl)).toString()
+}
 
 /**
  * Rebuild the assistant turn's Responses input items exactly as
@@ -1123,6 +1208,20 @@ export function createLlmClient(
     throw new ConfigurationError('provider', `${providerName} requires its dedicated adapter.`)
   }
   if (providerName === 'openai-codex') {
+    const effectiveCodexBaseUrl = codexBaseUrl()
+    const targetBaseUrl = configuredBaseUrl ?? effectiveCodexBaseUrl
+    const useCodexSubscription = options.codexSession !== undefined
+      || subscriptionAuthApplies(effectiveCodexBaseUrl, configuredApiKey, configuredBaseUrl)
+    if (!useCodexSubscription) {
+      // Custom host or explicit API key on a Responses-API profile: never leak
+      // the user's ChatGPT OAuth token or force Codex-only WS/zstd wire framing.
+      return new ResponsesApiClient({
+        ...options,
+        providerName: isOpenAiOrigin(targetBaseUrl) ? 'openai' : 'custom',
+        apiKey: configuredApiKey ?? '',
+        baseUrl: targetBaseUrl,
+      })
+    }
     // Always the Responses transport, always OAuth: the ChatGPT backend
     // exposes no chat-completions route and accepts no API key.
     const session = options.codexSession ?? new CodexSession()
@@ -1142,7 +1241,7 @@ export function createLlmClient(
     return new ResponsesApiClient({
       ...options,
       providerName,
-      ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : { baseUrl: codexBaseUrl() }),
+      baseUrl: targetBaseUrl,
       // The session id routes a conversation to the backend holding its cache.
       resolveAuthHeaders: async (signal, request) => codexAuthHeaders(await session.credential(signal), request?.sessionId),
       ...(codexTransport ? { codexTransport } : {}),
@@ -1262,7 +1361,9 @@ export function createLlmClient(
     ? routeMultiApiProvider(model, providerName, overrides, options, configuredApiKey, configuredBaseUrl)
     : undefined
   if (multiApiBase) return multiApiBase
-  const useResponsesApi = options.responsesApi === true || overrides.responses_api === true
+  const useResponsesApi = options.responsesApi !== undefined
+    ? options.responsesApi === true
+    : overrides.responses_api === true
   if (useResponsesApi) {
     return new ResponsesApiClient({
       ...options,

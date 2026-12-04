@@ -382,11 +382,24 @@ export function bareModel(model: string): string {
   return slash >= 0 ? model.slice(slash + 1) : model
 }
 
+/** Providers whose native upstream model IDs use the provider's own name as an org prefix (e.g. `nvidia/nemotron-...`). */
+const SELF_NAMESPACED_MODEL_PROVIDERS: ReadonlySet<ProviderName> = new Set([
+  'nvidia',
+])
+
 export function providerModel(model: string, providerName: ProviderName): string {
-  if (providerName === 'openrouter') {
-    return model.toLowerCase().startsWith('openrouter/') ? bareModel(model) : model
+  const slash = model.indexOf('/')
+  if (slash < 0) return model
+  const prefix = model.slice(0, slash).toLowerCase()
+  const rest = model.slice(slash + 1)
+  const resolvedPrefix = PROVIDER_ALIASES[prefix] ?? (isProviderName(prefix) ? prefix : undefined)
+  if (resolvedPrefix === providerName || (resolvedPrefix === 'kimi' && providerName === 'kimi-code')) {
+    if (SELF_NAMESPACED_MODEL_PROVIDERS.has(providerName) && !rest.includes('/')) {
+      return model
+    }
+    return rest
   }
-  return bareModel(model)
+  return model
 }
 
 export function resolveProvider(model: string, overrides: ProviderOverrides = {}): ProviderName {

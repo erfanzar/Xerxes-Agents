@@ -5045,6 +5045,7 @@ export class Store {
     model: string
     provider?: string
     apiKey?: string
+    responsesApi?: boolean
   }): Promise<string | null> {
     const name = profile.name.trim()
     const baseUrl = profile.baseUrl.trim()
@@ -5069,6 +5070,7 @@ export class Store {
     if (baseUrl) params.base_url = baseUrl
     if (provider) params.provider = provider
     if (profile.apiKey?.trim()) params.api_key = profile.apiKey.trim()
+    if (typeof profile.responsesApi === 'boolean') params.responses_api = profile.responsesApi
     return this.bridge
       .call('provider_save', params)
       .then(async result => {
@@ -6775,6 +6777,7 @@ export class Store {
               active: row.active === true && result.active_chosen !== false,
               baseUrl: str(row.base_url),
               ...(typeof row.local === 'boolean' ? { local: row.local } : {}),
+              ...(typeof row.responses_api === 'boolean' ? { responsesApi: row.responses_api } : {}),
             } satisfies ProviderRow
           })
           .filter((row): row is ProviderRow => row !== null)

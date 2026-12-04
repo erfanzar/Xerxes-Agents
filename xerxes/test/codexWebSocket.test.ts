@@ -170,7 +170,7 @@ test('resolveCodexWebSocketUrl derives the codex/responses socket endpoint', () 
     'wss://chatgpt.com/backend-api/codex/responses',
   )
   expect(resolveCodexWebSocketUrl('https://chatgpt.com/backend-api/codex')).toBe(
-    'wss://chatgpt.com/backend-api/codex',
+    'wss://chatgpt.com/backend-api/codex/responses',
   )
   expect(resolveCodexWebSocketUrl('https://chatgpt.com/backend-api/codex/responses')).toBe(
     'wss://chatgpt.com/backend-api/codex/responses',

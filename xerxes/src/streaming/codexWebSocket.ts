@@ -121,13 +121,17 @@ const TERMINAL_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 // ── URL derivation ──────────────────────────────────────────────────────
 
-/** `https://host/backend-api` → `wss://host/backend-api/codex/responses`. */
+/** `https://host/backend-api` or `https://host/backend-api/codex` → `wss://host/backend-api/codex/responses`. */
 export function resolveCodexWebSocketUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
   if (!trimmed) throw new CodexWsApiError('invalid_base_url', 'baseUrl must not be empty')
   const url = new URL(trimmed)
   const path = url.pathname.replace(/\/+$/, '')
-  if (!path.endsWith('/codex') && !path.endsWith('/codex/responses')) {
+  if (path.endsWith('/codex/responses')) {
+    url.pathname = path
+  } else if (path.endsWith('/codex')) {
+    url.pathname = `${path}/responses`
+  } else {
     url.pathname = `${path}/codex/responses`
   }
   if (url.protocol === 'https:') url.protocol = 'wss:'

@@ -279,6 +279,7 @@ import {
   closeLlmClient,
   completeLlm,
   createLlmClient,
+  isCodexSubscriptionBaseUrl,
   requireConfiguredModel,
   type LlmClient,
 } from "../llms/client.js";
@@ -1752,6 +1753,7 @@ export class DaemonServer {
   /** Per-model reasoning-level sets, so the picker does not refetch each open. */
   private readonly reasoningLevelCache = new Map<string, ReasoningLevelSet>();
   private readonly codexModelCatalog: NonNullable<DaemonServerOptions['codexModelCatalog']>;
+  private readonly hasCustomCodexCatalog: boolean;
   private readonly profileStore: ProfileStore;
   private readonly providerRelays: DaemonProviderRelays;
   private readonly remoteProviderBindings: RemoteProviderBindings | undefined;
@@ -1899,6 +1901,7 @@ export class DaemonServer {
     ] : [];
     this.machineSettingsPath = options.machineSettingsPath ?? join(xerxesHome(), 'machines.json');
     this.artifactStore = options.artifactStore ?? new ArtifactStore();
+    this.hasCustomCodexCatalog = options.codexModelCatalog !== undefined;
     this.codexModelCatalog = options.codexModelCatalog ?? (async (profile, signal) => {
       const credential = await (profileSessionOptions(profile).codexSession ?? new CodexSession()).credential(signal);
       return fetchCodexModelCatalog(credential, {
@@ -7182,7 +7185,7 @@ export class DaemonServer {
       profiles: () => snapshot.map(profile => ({ name: profile.name, provider: profile.provider, model: profile.model, active: profile.active })),
       discover: async name => {
         const profile = selected(name);
-        if (profile.provider === 'openai-codex' || profile.base_url.includes('/backend-api/codex')) {
+        if (this.usesCodexSubscriptionCatalog(profile)) {
           try { codexCatalog = await this.codexModelCatalog(profile, signal); }
           catch { signal?.throwIfAborted(); throw new Error('Codex model discovery failed; check the Codex login and connection, then retry'); }
           signal?.throwIfAborted();
@@ -7316,10 +7319,7 @@ export class DaemonServer {
       }
     }
 
-    if (
-      profile.provider === "openai-codex" ||
-      profile.base_url.includes("/backend-api/codex")
-    ) {
+    if (this.usesCodexSubscriptionCatalog(profile)) {
       return this.fetchCodexModels(profile, fallbackModels);
     }
     if (profile.provider === "github-copilot") {
@@ -7410,6 +7410,16 @@ export class DaemonServer {
       return null;
     }
     return profile.name;
+  }
+
+  private usesCodexSubscriptionCatalog(profile: ProviderProfile): boolean {
+    const isCodexProfile =
+      profile.provider === "openai-codex" ||
+      profile.base_url.includes("/backend-api/codex");
+    if (!isCodexProfile) return false;
+    if (this.hasCustomCodexCatalog) return true;
+    if (profile.api_key.trim()) return false;
+    return isCodexSubscriptionBaseUrl(profile.base_url.trim() || undefined);
   }
 
   /**
@@ -8780,7 +8790,7 @@ export class DaemonServer {
     const reported = liveReasoningLevels(reportedModelReasoning(profile, model), "provider");
     await modelsDev.load();
     const catalog = reported ?? catalogReasoningLevels(model, providerName, profile?.base_url) ?? cardReasoningLevels(model);
-    if (providerName !== "openai-codex") {
+    if (providerName !== "openai-codex" || (profile && !this.usesCodexSubscriptionCatalog(profile))) {
       return catalog ?? fallbackReasoningLevels(providerName);
     }
 
@@ -13491,12 +13501,16 @@ export class DaemonServer {
         ? params.api_key
         : undefined;
     const apiKey = typedKey ?? existing?.api_key ?? "";
+    if (params.responses_api !== undefined && typeof params.responses_api !== "boolean") {
+      return { ok: false, error: "responses_api must be a boolean" };
+    }
+    const responsesApi = typeof params.responses_api === "boolean" ? params.responses_api : undefined;
     // The model is optional. An edit keeps the saved one; a new profile asks
     // the provider which models this key or subscription can use and starts
     // on the first — the picker lists the rest.
     let model = optionalString(params.model)?.trim() || existing?.model.trim() || "";
     if (!model) {
-      this.profileStore.save({ name, baseUrl, apiKey, model: "", setActive: false, ...(provider === undefined ? {} : { provider }) });
+      this.profileStore.save({ name, baseUrl, apiKey, model: "", setActive: false, ...(provider === undefined ? {} : { provider }), ...(responsesApi === undefined ? {} : { responsesApi }) });
       const found = await this.fetchModels({ profile_name: name, refresh: true });
       model = Array.isArray(found.models) ? String(found.models[0] ?? "").trim() : "";
       if (!model) {
@@ -13514,6 +13528,7 @@ export class DaemonServer {
       apiKey,
       model,
       ...(provider === undefined ? {} : { provider }),
+      ...(responsesApi === undefined ? {} : { responsesApi }),
     });
     this.runtime.reload(profileOverrides(profile));
     await this.emitProviderInit(connection);
@@ -22071,6 +22086,7 @@ function profilePayload(
     // A sign-in lives on one machine: the desktop runs these through its own
     // login when this daemon is an SSH workspace host.
     signs_in: signsInPerMachine(profile.provider),
+    ...(profile.responses_api === undefined ? {} : { responses_api: profile.responses_api }),
   };
 }
 

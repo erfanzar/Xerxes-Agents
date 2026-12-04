@@ -20,7 +20,11 @@ export function agentProviderResolver(
   return (name, model, expectedRoute) => {
     const profile = profiles.get(name)
     if (!profile) throw unavailableAgentProfile(name, model, profiles.list?.() ?? [])
-    const route = providerRouteIdentity(model, { provider: profile.provider, baseUrl: profile.base_url })
+    const route = providerRouteIdentity(model, {
+      provider: profile.provider,
+      baseUrl: profile.base_url,
+      ...(profile.responses_api === undefined ? {} : { responsesApi: profile.responses_api }),
+    })
     if (expectedRoute !== undefined && route !== expectedRoute) {
       throw new Error('Agent provider route changed; restore the original provider configuration or dispatch new work')
     }
@@ -61,6 +65,10 @@ export function agentProviderRouteResolver(profiles: AgentProfiles): (name: stri
   return (name, model) => {
     const profile = profiles.get(name)
     if (!profile) throw unavailableAgentProfile(name, model, profiles.list?.() ?? [])
-    return providerRouteIdentity(model, { provider: profile.provider, baseUrl: profile.base_url })
+    return providerRouteIdentity(model, {
+      provider: profile.provider,
+      baseUrl: profile.base_url,
+      ...(profile.responses_api === undefined ? {} : { responsesApi: profile.responses_api }),
+    })
   }
 }

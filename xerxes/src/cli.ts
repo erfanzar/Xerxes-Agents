@@ -2263,9 +2263,13 @@ function daemonRuntime(
           ...(initialConnection.topP === undefined
             ? {}
             : { top_p: initialConnection.topP }),
-          ...(initialConnection.responsesApi === undefined
-            ? {}
-            : { responses_api: initialConnection.responsesApi }),
+          ...(typeof config.runtime.responses_api === "boolean"
+            ? { responses_api: config.runtime.responses_api }
+            : config.runtime.responses_api === "true"
+              ? { responses_api: true }
+              : config.runtime.responses_api === "false"
+                ? { responses_api: false }
+                : {}),
         }
       : {}),
   };
@@ -2340,6 +2344,13 @@ function daemonRuntime(
       model: "",
       permissionMode: runtimePermissionMode(settings.permission_mode ?? config.runtime.permission_mode) ?? DEFAULT_PERMISSION_MODE,
     };
+    const globalResponsesApi = typeof settings.responses_api === "boolean"
+      ? settings.responses_api
+      : settings.responses_api === "true"
+        ? true
+        : settings.responses_api === "false"
+          ? false
+          : config.runtime.responses_api === true || config.runtime.responses_api === "true";
     const maxTokens = connection.maxTokens;
     const maxOutputTokens = (candidate: string): number | undefined =>
       resolvedProfileMaxOutputTokens(profileStore.active(), candidate);
@@ -2652,7 +2663,7 @@ function daemonRuntime(
           const model = active?.model || connection.model;
           const localClient = active ? host.remoteProviderBindings?.client(active, model) : undefined;
           const profile = !localClient && active && (active.metadata.provider_profile || !(config.runtime.provider || config.runtime.base_url || config.runtime.api_key)) ? sessionProvider(profileStore, active, model) : undefined;
-          const planner = localClient ?? (profile ? createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)) : llm);
+          const planner = localClient ?? (profile ? createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)) : llm);
           return createLlmPlanGenerator(planner, { model }).generate(request, signal);
         },
       },
@@ -2712,8 +2723,8 @@ function daemonRuntime(
         const profile = sessionProvider(profileStore, session, model);
         if (!profile) return { llm };
         return {
-          llm: createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
-          createLlmForModel: candidate => createLlmClient(candidate, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
+          llm: createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
+          createLlmForModel: candidate => createLlmClient(candidate, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
           providerOverrides: { provider: profile.provider, base_url: profile.base_url },
           contextLimit: resolvedProfileContextLimit(profile, model),
           maxOutputTokens: candidate => resolvedProfileMaxOutputTokens(profile, candidate),
@@ -2814,8 +2825,8 @@ function daemonRuntime(
         profiles: profileStore,
         boundaryMode: session => parseDataBoundaryConfig({ ...config.runtime, ...settings }, process.env, { root: session.cwd }).mode,
         buildProvider: (profile, model) => ({
-          llm: createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
-          createLlmForModel: candidate => createLlmClient(candidate, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
+          llm: createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
+          createLlmForModel: candidate => createLlmClient(candidate, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
           providerOverrides: { provider: profile.provider, base_url: profile.base_url },
           contextLimit: resolvedProfileContextLimit(profile, model),
           maxOutputTokens: candidate => resolvedProfileMaxOutputTokens(profile, candidate),
@@ -2913,7 +2924,7 @@ function daemonRuntime(
         const model = active?.model || connection.model;
         const localClient = active ? host.remoteProviderBindings?.client(active, model) : undefined;
         const profile = !localClient && active && (active.metadata.provider_profile || !(config.runtime.provider || config.runtime.base_url || config.runtime.api_key)) ? sessionProvider(profileStore, active, model) : undefined;
-        const compactionLlm = localClient ?? (profile ? createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(connection.responsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)) : llm);
+        const compactionLlm = localClient ?? (profile ? createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(globalResponsesApi ? { responses_api: true } : {}) }, profileSessionOptions(profile)) : llm);
         // PreCompact hook before any message is dropped (Claude Code parity).
         const hookRunner = hooksForWorkspace(active.cwd || workspaceRoot);
         if (hookRunner.hasHooks("on_compact")) {

@@ -1479,6 +1479,22 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
  * falls back to. Saving ACTIVATES the profile; the copy says so instead of
  * pretending it is a neutral write.
  */
+const DEDICATED_NON_RESPONSES_PROVIDERS = new Set([
+  'anthropic',
+  'claude-code',
+  'openai-codex',
+  'gemini',
+  'google-vertex',
+  'mistral',
+  'ollama',
+  'azure',
+  'amazon-bedrock',
+  'radius',
+  'cloudflare-workers-ai',
+  'minimax-cn',
+  'vercel-ai-gateway',
+])
+
 export function ProviderForm({
   snap,
   editing,
@@ -1494,8 +1510,9 @@ export function ProviderForm({
   const [baseUrl, setBaseUrl] = useState(editing?.baseUrl ?? '')
   const [model, setModel] = useState(editing?.model ?? '')
   const [apiKey, setApiKey] = useState('')
+  const [responsesApi, setResponsesApi] = useState(editing?.responsesApi === true)
   const [modelFilter, setModelFilter] = useState('')
-  const [customOpen, setCustomOpen] = useState(() => Boolean(editing?.baseUrl))
+  const [customOpen, setCustomOpen] = useState(() => Boolean(editing?.baseUrl || editing?.responsesApi === true))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const formRef = useRef<HTMLFormElement>(null)
@@ -1531,12 +1548,21 @@ export function ProviderForm({
   // Valid when the wire's required fields are covered; base URL may fall
   // back to the registry default for a known type.
   const valid = name.trim() !== '' && (baseUrl.trim() !== '' || (known?.baseUrl ?? '') !== '')
+  const supportsResponsesApiToggle = !DEDICATED_NON_RESPONSES_PROVIDERS.has(provider.trim().toLowerCase())
   const submit = async (): Promise<void> => {
     if (busy || !valid) return
     setBusy(true)
     setError('')
     try {
-      const failure = await store.saveProvider({ name, baseUrl, model, provider, apiKey })
+      const includeResponsesApi = supportsResponsesApiToggle && (responsesApi || editing?.responsesApi !== undefined)
+      const failure = await store.saveProvider({
+        name,
+        baseUrl,
+        model,
+        provider,
+        apiKey,
+        ...(includeResponsesApi ? { responsesApi } : {}),
+      })
       if (failure) setError(failure)
       else onCancel()
     } finally { setBusy(false) }
@@ -1667,6 +1693,22 @@ export function ProviderForm({
             <div className="row__s provform__hint">Required for custom or OpenAI-compatible endpoints.</div>
           ) : null}
         </div>
+        {supportsResponsesApiToggle && (
+          <div className="row provform__custom-field">
+            <div className="row__main">
+              <div className="row__t">Use Responses API</div>
+              <div className="row__s">Send requests to <code>/responses</code> instead of <code>/chat/completions</code></div>
+            </div>
+            <button
+              type="button"
+              className={`switch${responsesApi ? ' is-on' : ''}`}
+              role="switch"
+              aria-checked={responsesApi}
+              aria-label="Use Responses API"
+              onClick={() => setResponsesApi(value => !value)}
+            />
+          </div>
+        )}
       </details>
       {error && <p role="alert" className="studio-error">{error}</p>}
       <div className="approval__row provform__actions">

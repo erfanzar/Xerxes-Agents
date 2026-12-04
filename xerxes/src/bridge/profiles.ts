@@ -101,6 +101,8 @@ export interface ProviderProfile {
   readonly isolated_auth?: boolean
   /** Isolated OAuth account id; credentials live under provider-accounts/<id>. */
   readonly oauth_account_id?: string
+  /** Route OpenAI-compatible requests to `/responses` instead of `/chat/completions`. */
+  readonly responses_api?: boolean
 }
 
 export type ProfilePromptProfile = 'lean' | 'full'
@@ -129,6 +131,8 @@ export interface SaveProfileInput {
   readonly isolatedAuth?: boolean
   /** Link this profile to an isolated OAuth account. */
   readonly oauthAccountId?: string
+  /** Route OpenAI-compatible requests to `/responses` instead of `/chat/completions`. */
+  readonly responsesApi?: boolean
 }
 
 /** Compatibility store for `$XERXES_HOME/profiles.json`. */
@@ -194,6 +198,7 @@ export class ProfileStore {
     const dataTrust = input.dataTrust ?? (sameConnection ? existing.data_trust : undefined)
     const promptProfile = input.promptProfile ?? existing?.prompt_profile
     const oauthAccountId = input.oauthAccountId ?? (sameConnection ? existing.oauth_account_id : undefined)
+    const responsesApi = input.responsesApi ?? (sameConnection ? existing.responses_api : undefined)
     const profile: ProviderProfile = {
       name: input.name,
       base_url: baseUrl,
@@ -207,6 +212,7 @@ export class ProfileStore {
       ...(promptProfile === undefined ? {} : { prompt_profile: promptProfile }),
       ...(input.isolatedAuth ?? existing?.isolated_auth ? { isolated_auth: true } : {}),
       ...(oauthAccountId === undefined ? {} : { oauth_account_id: oauthAccountId }),
+      ...(responsesApi === undefined ? {} : { responses_api: responsesApi }),
     }
     document.profiles[input.name] = profile
     if (input.setActive ?? true) {
@@ -581,6 +587,7 @@ function providerProfile(value: unknown): ProviderProfile | undefined {
     ...(typeof value.prompt_profile === 'string' && PROMPT_PROFILES.includes(value.prompt_profile as ProfilePromptProfile)
       ? { prompt_profile: value.prompt_profile as ProfilePromptProfile }
       : {}),
+    ...(typeof value.responses_api === 'boolean' ? { responses_api: value.responses_api } : {}),
   }
 }
 
@@ -806,6 +813,7 @@ export function importProfiles(store: ProfileStore, candidates: unknown): Profil
       apiKey,
       model,
       ...(provider ? { provider } : {}),
+      ...(typeof value.responses_api === 'boolean' ? { responsesApi: value.responses_api } : {}),
       ...(isRecord(value.sampling) ? { sampling: value.sampling } : {}),
       setActive: false,
     })

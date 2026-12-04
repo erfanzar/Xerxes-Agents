@@ -5,11 +5,13 @@ import { expect, test } from 'bun:test'
 
 import { ProviderError } from '../src/core/errors.js'
 import {
+  OpenAiCompatibleClient,
   ResponsesApiClient,
   createLlmClient,
   type CompletionRequest,
   type LlmDelta,
 } from '../src/llms/client.js'
+import { profileSessionOptions } from '../src/auth/profileSessionOptions.js'
 import { classifyError } from '../src/runtime/errorClassifier.js'
 
 test('Responses API client maps request tools and streamed events into neutral deltas', async () => {
@@ -445,4 +447,44 @@ test('Responses tool aliases are valid, distinct, and restored for execution and
   for await (const delta of client.stream(request)) deltas.push(delta)
   expect(deltas.flatMap(delta => delta.toolCalls ?? []).at(-1)?.function.name).toBe(names[0])
   expect(JSON.stringify(request)).toBe(before)
+})
+
+test('per-profile responses_api overrides global defaults and avoids double-appending endpoint suffixes', async () => {
+  const fromProfile = createLlmClient('custom-model', { provider: 'openai', base_url: 'https://example.invalid/v1' }, profileSessionOptions({ responses_api: true }))
+  expect(fromProfile).toBeInstanceOf(ResponsesApiClient)
+
+  const disabledOnProfile = createLlmClient(
+    'custom-model',
+    { provider: 'openai', base_url: 'https://example.invalid/v1', responses_api: true },
+    profileSessionOptions({ responses_api: false }),
+  )
+  expect(disabledOnProfile).toBeInstanceOf(OpenAiCompatibleClient)
+
+  let responsesUrl = ''
+  const responsesClient = new ResponsesApiClient({
+    providerName: 'custom',
+    apiKey: 'test',
+    baseUrl: 'https://example.invalid/v1/responses/',
+    fetchImplementation: async (input) => {
+      responsesUrl = String(input)
+      return sseResponse([{ type: 'response.completed', response: { status: 'completed' } }])
+    },
+  })
+  await collect(responsesClient.stream({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }))
+  expect(responsesUrl).toBe('https://example.invalid/v1/responses')
+
+  let chatUrl = ''
+  const chatClient = new OpenAiCompatibleClient({
+    providerName: 'custom',
+    apiKey: 'test',
+    baseUrl: 'https://example.invalid/v1/chat/completions/',
+    fetchImplementation: async (input) => {
+      chatUrl = String(input)
+      return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    },
+  })
+  await collect(chatClient.stream({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }))
+  expect(chatUrl).toBe('https://example.invalid/v1/chat/completions')
 })

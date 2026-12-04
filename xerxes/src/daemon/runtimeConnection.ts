@@ -86,7 +86,7 @@ export function runtimeConnection(
     ?? nativeDefaults.top_k
   const topP = numberSetting(runtime.top_p)
     ?? numberSetting(useProfile?.sampling.top_p)
-  const responsesApi = booleanSetting(runtime.responses_api)
+  const responsesApi = useProfile?.responses_api ?? booleanSetting(runtime.responses_api)
   // Daemon config wins over profile sampling for all three thinking knobs so
   // an explicit runtime setting is never shadowed by a stored profile. Both
   // sources feed the turn runner only as defaults; ultra mode and prompt
