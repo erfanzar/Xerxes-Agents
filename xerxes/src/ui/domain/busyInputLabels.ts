@@ -24,28 +24,29 @@ export interface BusyInputLabels {
 /**
  * Labels for the active busy-input mode.
  *
- * `queuedCount` matters only for Escape: with text already held, Escape clears
- * that text rather than interrupting the turn, and saying "interrupt" there would
- * be the same class of lie.
+ * `queuedCount` and `editingQueued` matter only for Escape, and must mirror the
+ * handler's precedence (useInputHandlers): while a queued message is being
+ * edited Esc cancels that edit; otherwise Esc interrupts the turn and, when
+ * follow-ups are held, clears them too. "clear queue" alone hid the interrupt.
  */
-export function busyInputLabels(mode: BusyInputMode, queuedCount = 0): BusyInputLabels {
-  const escape = queuedCount > 0 ? 'clear queue' : 'interrupt'
+export function busyInputLabels(mode: BusyInputMode, queuedCount = 0, editingQueued = false): BusyInputLabels {
+  const escape = editingQueued ? 'cancel edit' : queuedCount > 0 ? 'interrupt + clear queue' : 'interrupt'
   if (mode === 'steer') {
     return {
-      placeholder: 'Steer the running turn… (esc to interrupt)',
+      placeholder: 'Steer the running turn…',
       enter: 'steer',
       escape,
     }
   }
   if (mode === 'interrupt') {
     return {
-      placeholder: 'Interrupt with a new message… (esc to interrupt)',
+      placeholder: 'Interrupt with a new message…',
       enter: 'interrupt',
       escape,
     }
   }
   return {
-    placeholder: 'Queue a follow-up… (esc to interrupt)',
+    placeholder: 'Queue a follow-up…',
     enter: 'queue',
     escape,
   }

@@ -22,19 +22,19 @@ export const TOOL_VERBS: Record<string, string> = {
 }
 
 export const VERBS = [
-  'pondering',
-  'contemplating',
-  'musing',
-  'cogitating',
-  'ruminating',
-  'deliberating',
-  'mulling',
-  'reflecting',
-  'processing',
-  'reasoning',
-  'analyzing',
-  'computing',
-  'synthesizing',
-  'formulating',
-  'brainstorming'
+  'Thinking',
+  'Working',
+  'Reading',
+  'Crafting',
+  'Exploring',
+  'Brewing',
+  'Pondering',
+  'Analyzing',
+  'Verifying',
+  'Reasoning',
+  'Synthesizing',
+  'Reflecting',
+  'Mulling',
+  'Deliberating',
+  'Processing'
 ]

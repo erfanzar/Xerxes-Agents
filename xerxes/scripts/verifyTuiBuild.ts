@@ -31,8 +31,8 @@ if (!body.includes('@opentui/core')) {
 if (!body.includes('Many agents, one terminal.')) {
   throw new Error('dist/ui/entry.js is not the current Xerxes UI build')
 }
-if (!body.includes('START WITH')) {
-  throw new Error('dist/ui/entry.js is missing the startup welcome screen')
+if (!body.includes('Ask anything, or / for commands')) {
+  throw new Error('dist/ui/entry.js is missing the OpenTUI composer')
 }
 
 console.log(`verified ${bundle.name} (${body.length} bytes)`)

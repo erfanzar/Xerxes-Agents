@@ -8,6 +8,7 @@ import {
   DERAFSH_KAVIANI_ART,
   DERAFSH_KAVIANI_COMPACT_ART,
   DERAFSH_KAVIANI_GLYPH,
+  DERAFSH_KAVIANI_MINI_ART,
   DERAFSH_KAVIANI_WIDTH,
   compactBrailleRows,
   derafshAnimationEnabled,
@@ -16,21 +17,51 @@ import {
   derafshGradientPalette,
   derafshGradientRamp,
   derafshKaviani,
+  derafshMiniGradientFrame,
   derafshWavePosition
 } from '../banner.js'
-import { DARK_THEME } from '../theme.js'
+import { DARK_THEME, LIGHT_THEME } from '../theme.js'
+
+const BRAILLE_DOT_BIT: readonly (readonly [number, number])[] = [
+  [0, 3],
+  [1, 4],
+  [2, 5],
+  [6, 7]
+]
+
+function isBrailleHorizontallySymmetric(lines: readonly string[]): boolean {
+  for (const line of lines) {
+    const cols = [...line]
+    const dotWidth = cols.length * 2
+    for (let dy = 0; dy < 4; dy += 1) {
+      for (let x = 0; x < dotWidth; x += 1) {
+        const mx = dotWidth - 1 - x
+        const leftMask = (cols[Math.floor(x / 2)]!.codePointAt(0) ?? 0x2800) - 0x2800
+        const rightMask = (cols[Math.floor(mx / 2)]!.codePointAt(0) ?? 0x2800) - 0x2800
+        const leftBit = Boolean(leftMask & (1 << BRAILLE_DOT_BIT[dy]![x % 2]!))
+        const rightBit = Boolean(rightMask & (1 << BRAILLE_DOT_BIT[dy]![mx % 2]!))
+        if (leftBit !== rightBit) {
+          return false
+        }
+      }
+    }
+  }
+  return true
+}
 
 describe('Derafsh Kaviani terminal mark', () => {
-  it('preserves the supplied Xerxes Braille-pixel Derafsh asset', () => {
+  it('renders a mathematically symmetrical 20-row Braille Derafsh Kaviani emblem', () => {
     const lines = derafshKaviani(DARK_THEME.color)
 
     expect(DERAFSH_KAVIANI_GLYPH).toBe('✦')
     expect(DERAFSH_KAVIANI_ART).toHaveLength(20)
     expect(DERAFSH_KAVIANI_WIDTH).toBeGreaterThan(20)
+    expect(DERAFSH_KAVIANI_ART.every(line => line.length === DERAFSH_KAVIANI_WIDTH)).toBe(true)
+    expect(DERAFSH_KAVIANI_ART.every(line => [...line].every(glyph => /[\u2800-\u28ff]/u.test(glyph)))).toBe(true)
+    expect(isBrailleHorizontallySymmetric(DERAFSH_KAVIANI_ART)).toBe(true)
+    expect(isBrailleHorizontallySymmetric(DERAFSH_KAVIANI_COMPACT_ART)).toBe(true)
+    expect(isBrailleHorizontallySymmetric(DERAFSH_KAVIANI_MINI_ART)).toBe(true)
     expect(lines.map(([, text]) => text)).toEqual(DERAFSH_KAVIANI_ART)
-    expect(DERAFSH_KAVIANI_ART[0]).toBe('⠀⠀⠀⠀⠀⠀⢀⠀⠀⠀⠀⣿⠀⠀⠀⢀⠀⠀⠀⠀⠀⠀⠀')
-    expect(DERAFSH_KAVIANI_ART[13]).toBe('⣠⣼⠷⠾⣿⡿⠿⠿⠿⠷⢾⣿⡷⠾⢿⡿⠿⠿⠿⠷⢾⣧⣄')
-    expect(DERAFSH_KAVIANI_ART[19]).toBe('⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⠀⠀⠀⠛⠀⠀⠀⠀⠀⠀⠀')
     expect(lines.map(([color]) => color)).toEqual(Array.from({ length: 20 }, () => DARK_THEME.color.warn))
   })
 
@@ -125,5 +156,23 @@ describe('Derafsh Kaviani terminal mark', () => {
     expect(derafshAnimationEnabled({ NO_COLOR: '' }, true)).toBe(true)
     expect(derafshAnimationEnabled({ XERXES_TUI_ANIMATIONS: '0' }, true)).toBe(false)
     expect(derafshAnimationEnabled({ CI: '1', XERXES_TUI_ANIMATIONS: '1' }, true)).toBe(true)
+  })
+})
+
+describe('mini Derafsh Kaviani emblem', () => {
+  it('provides a 5-row Braille Derafsh Kaviani emblem on the Nocturne gradient', () => {
+    expect(DERAFSH_KAVIANI_MINI_ART).toHaveLength(5)
+    expect(DERAFSH_KAVIANI_MINI_ART.every(line => line.length === DERAFSH_KAVIANI_WIDTH)).toBe(true)
+    expect(DERAFSH_KAVIANI_MINI_ART.every(line => [...line].every(glyph => /[\u2800-\u28ff]/u.test(glyph)))).toBe(true)
+
+    const darkFrame = derafshMiniGradientFrame(DARK_THEME.color, 0)
+    const nextDark = derafshMiniGradientFrame(DARK_THEME.color, 1)
+    expect(darkFrame.map(([, text]) => text)).toEqual(DERAFSH_KAVIANI_MINI_ART)
+    expect(new Set(darkFrame.map(([color]) => color)).size).toBeGreaterThan(2)
+    expect(nextDark.map(([color]) => color)).not.toEqual(darkFrame.map(([color]) => color))
+
+    const lightFrame = derafshMiniGradientFrame(LIGHT_THEME.color, 0)
+    expect(lightFrame.map(([, text]) => text)).toEqual(DERAFSH_KAVIANI_MINI_ART)
+    expect(lightFrame.map(([color]) => color)).not.toEqual(darkFrame.map(([color]) => color))
   })
 })

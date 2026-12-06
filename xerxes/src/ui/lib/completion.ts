@@ -36,6 +36,10 @@ export const COMPLETION_MENU_MAX_ROWS = 8
  */
 export const COMPLETION_MENU_RESERVED_ROWS = 19
 
+export function isCompletionMenuVisible(terminalRows: number): boolean {
+  return Math.floor(terminalRows) > COMPLETION_MENU_RESERVED_ROWS
+}
+
 /** How many completion rows fit, given the item count and terminal height. */
 export function completionMenuRows(items: number, terminalRows: number): number {
   const budget = Math.floor(terminalRows) - COMPLETION_MENU_RESERVED_ROWS
@@ -132,7 +136,7 @@ const groupRank = (group: string | undefined): number => {
   return i < 0 ? GROUP_ORDER.length : i
 }
 
-const bare = (s: string) => s.replace(/^\/+/, '').toLowerCase()
+const bare = (s: string) => s.trim().replace(/^\/+/, '').toLowerCase()
 
 /**
  * Rank by how well the item answers what was typed, then by category.

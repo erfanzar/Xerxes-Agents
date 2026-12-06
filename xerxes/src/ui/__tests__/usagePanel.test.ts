@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import { parseUsageReport } from '../../auth/usageView.js'
 import { usagePanelSections } from '../domain/usagePanel.js'
-import { panelLineCount } from '../lib/panelLayout.js'
+import { panelLineCount, panelMeterLayout } from '../lib/panelLayout.js'
 
 const now = 1_800_000_000_000
 
@@ -69,5 +69,11 @@ describe('usagePanelSections', () => {
     // caption + session(heading, 8 rows, 1 meter) + gap + caption
     // + codex(heading, 2 meters) + zai(heading, text) + router(heading, 1 meter) + local(heading) + bottom margin
     expect(panelLineCount({ title: 'Usage', sections }, 120)).toBe(1 + 10 + 1 + 1 + 3 + 2 + 2 + 1 + 1)
+  })
+
+  it('counts stacked usage and reset lines when a narrow meter loses its bar', () => {
+    const section = { meters: [{ label: 'Weekly', percent: 25, note: '25K of 100K', right: 'resets in 3d 23h' }] }
+    expect(panelMeterLayout(section, 34).meters[0]?.lines).toEqual(['Weekly  25%  25K of 100K', 'resets in 3d 23h'])
+    expect(panelLineCount({ title: 'Usage', sections: [section] }, 40)).toBe(4)
   })
 })

@@ -62,6 +62,13 @@ const FILE_MUTATING_TOOLS = new Set([
   'git_apply_patch',
   'move_file',
   'delete_file',
+  'XlsxWriter',
+  'XlsxConvert',
+  'NotebookEditTool',
+  // Coding-group in-place edit and copy; generate_image saves into the workspace.
+  'find_and_replace',
+  'copy_file',
+  'generate_image',
 ])
 
 const COMMAND_EXECUTION_TOOLS = new Set([
@@ -671,9 +678,32 @@ function extractFileTouchesFromCall(
       return [{ path, operation: overwritten ? 'edited' : 'created', status, tool: call.name }]
     }
     case 'AppendFile':
-    case 'FileEditTool': {
+    case 'FileEditTool':
+    case 'find_and_replace': {
       const path = firstNonEmptyString(args.file_path, args.path)
       return path ? [{ path, operation: 'edited', status, tool: call.name }] : []
+    }
+    case 'copy_file': {
+      // The source is only read; the destination is created, or replaced with overwrite=true.
+      const path = firstNonEmptyString(args.destination)
+      if (!path) return []
+      return [{ path, operation: args.overwrite === true ? 'edited' : 'created', status, tool: call.name }]
+    }
+    case 'generate_image': {
+      // Without output_path the tool picks a fresh images/<slug> name, known only from its result.
+      const path = firstNonEmptyString(args.output_path)
+      return path ? [{ path, operation: 'created', status, tool: call.name }] : []
+    }
+    case 'NotebookEditTool': {
+      const path = firstNonEmptyString(args.notebook_path, args.file_path)
+      return path ? [{ path, operation: 'edited', status, tool: call.name }] : []
+    }
+    case 'XlsxWriter':
+    case 'XlsxConvert': {
+      // XlsxConvert reads `path` and writes `output_path`; XlsxWriter writes `path`.
+      const path = call.name === 'XlsxConvert' ? firstNonEmptyString(args.output_path) : firstNonEmptyString(args.path)
+      if (!path) return []
+      return [{ path, operation: args.overwrite === true ? 'edited' : 'created', status, tool: call.name }]
     }
     case 'delete_file': {
       const path = firstNonEmptyString(args.path, args.file_path)

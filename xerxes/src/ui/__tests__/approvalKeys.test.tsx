@@ -53,15 +53,16 @@ describe('PromptZone approval keys', () => {
     try {
       const out = session.captureCharFrame()
 
-      // Three statements, always in this order.
-      expect(out).toContain('WHAT WILL RUN')
-      expect(out).toContain('WHO ASKED')
-      expect(out).toContain('WHY YOU ARE SEEING THIS')
-      // Every answer carries what it costs you next time.
-      expect(out).toContain('y run it once')
+      expect(out).toContain('Approve action')
+      expect(out).toContain('git push origin main')
+      expect(out).toContain('Push to the shared remote')
+      expect(out).not.toContain('⎿')
+      // Every answer carries clean numbering + what it costs you next time.
+      expect(out).toContain('> 1. Allow once')
       expect(out).toContain('asks again next time')
-      expect(out).toContain('a allow for this session')
-      expect(out).toContain('n deny and tell the agent why')
+      expect(out).toContain('2. Allow for this session')
+      expect(out).toContain('3. Always allow this command')
+      expect(out).toContain('4. Deny')
 
       act(() => session.mockInput.pressKey('y'))
       expect(answer).toHaveBeenLastCalledWith('once')

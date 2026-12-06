@@ -88,6 +88,16 @@ test('default agent prompt states the parallel-call rule; acting-safely rules ri
   expect(acting).toContain('Most commands run unprompted')
   // Read-only agents are not told about pushes and deletes.
   expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ReadFile')])).not.toContain('# Acting safely')
+  // An agent whose only writer is the patch tool still acts, so it gets the rules.
+  for (const name of ['ApplyPatchTool', 'pty_write', 'XlsxWriter', 'ScheduleCronTool', 'generate_image', 'find_and_replace', 'ha_call_service', 'mcp__github__create_issue', 'plugin_uploader']) {
+    expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool(name)])).toContain('# Acting safely')
+  }
+  // The secrets rule follows every outbound tool, not only shell and APIClient.
+  const secrets = 'Never send secrets, credentials, private code or personal data'
+  expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ApplyPatchTool')])).not.toContain(secrets)
+  for (const name of ['DuckDuckGoSearch', 'WebScraper', 'generate_image', 'AskAdvisor', 'mcp__github__create_issue', 'plugin_uploader']) {
+    expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ApplyPatchTool'), tool(name)])).toContain(secrets)
+  }
 })
 
 test('the live bootstrap prompt ships the same verification mandate as the runtime prefix', () => {

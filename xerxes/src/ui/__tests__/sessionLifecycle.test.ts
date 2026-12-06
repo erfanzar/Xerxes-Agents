@@ -10,7 +10,8 @@ import { turnController } from '../app/turnController.js'
 import { getTurnState, patchTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { hydrateLiveSessionInflight, liveSessionInflightMessages, trimLastExchange, useSessionLifecycle } from '../app/useSessionLifecycle.js'
-import { clearSpawnHistory, getSpawnHistory } from '../app/spawnHistoryStore.js'
+import { clearSpawnHistory, getSpawnHistory, spawnHistoryForSession } from '../app/spawnHistoryStore.js'
+import { $swarmStore, getSwarmSliceForSession, resetSwarmStore } from '../app/swarmStore.js'
 import { subagentProgressFromSnapshot } from '../domain/subagentProgress.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type {
@@ -764,5 +765,131 @@ describe('trimLastExchange', () => {
     const items: Msg[] = [{ kind: 'intro', role: 'system', text: '' }, { kind: 'slash', role: 'system', text: '/undo' }]
 
     expect(trimLastExchange(items)).toEqual(items)
+  })
+})
+
+describe('resume state and swarm hydration', () => {
+  it('hydrates title, goal, usage, todos, deduplicated spawn history, and full Immortals board on resume', async () => {
+    resetUiState()
+    resetSwarmStore()
+    clearSpawnHistory()
+    turnController.fullReset()
+
+    const gw = {
+      request: vi.fn(async (method: string) => {
+        if (method === 'session.resume') {
+          return {
+            session_id: 'resumed-1',
+            resumed: 'resumed-1',
+            title: 'Immortals Resume Test',
+            running: false,
+            status: 'idle',
+            messages: [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'world' }],
+            todos: [{ id: 't1', content: 'Verify restored board', status: 'in_progress' }],
+            subagent_snapshots: [
+              { id: 'sa-1', name: 'reviewer', title: 'Review diff', status: 'completed' }
+            ],
+            info: {
+              session_id: 'resumed-1',
+              model: 'gpt-4o',
+              mode: 'plan',
+              reasoning_effort: 'high',
+              goal: 'Ship resume fix',
+              goal_phase: 'active',
+              skills: {},
+              tools: {},
+              usage: { input: 300, output: 120, total: 420, turns: 2, calls: 2, cost_usd: 0.04 }
+            }
+          } as SessionResumeResponse
+        }
+        if (method === 'swarm.status') {
+          return {
+            active: true,
+            session_id: 'resumed-1',
+            title: 'Restored Swarm',
+            head: 2,
+            overview: { summary: '2 posts restored', markdown: 'Restored overview' },
+            channels: [{ name: 'main', topic: '', created_by: 'coordinator', archived: false, subscriber_count: 2 }],
+            members: [
+              { name: 'coordinator', role: 'coordinator', model: 'gpt-4o', model_display_name: 'gpt-4o', workspace: 'inherit', state: 'waiting', killed: false, channels: ['main'], last_read_seq: 2 },
+              { name: 'auditor', role: 'worker', model: 'gpt-4o', model_display_name: 'gpt-4o', workspace: 'inherit', state: 'stopped', killed: false, channels: ['main'], last_read_seq: 2, last_post_seq: 2 }
+            ]
+          }
+        }
+        if (method === 'swarm.board') {
+          return {
+            head: 2,
+            messages: [
+              { seq: 1, agent: 'coordinator', channel: 'main', text: '@auditor check resume', mentions: ['auditor'], channel_mentions: [], broadcast: false, time: '04:00:00' },
+              { seq: 2, agent: 'auditor', channel: 'main', text: '@coordinator [done] all restored', mentions: ['coordinator'], channel_mentions: [], broadcast: false, time: '04:01:00' }
+            ]
+          }
+        }
+        return {}
+      })
+    } as unknown as GatewayClient
+    const rpc = vi.fn(async () => ({ provider_configured: true })) as GatewayRpc
+
+    let lifecycle!: ReturnType<typeof useSessionLifecycle>
+    const Probe = () => {
+      lifecycle = useSessionLifecycle({
+        colsRef: { current: 120 },
+        composerActions: { activateSessionQueue: vi.fn(), releaseSwitchHold: vi.fn(), setPasteSnips: vi.fn() } as unknown as ComposerActions,
+        gw,
+        panel: vi.fn(),
+        rpc,
+        scrollRef: { current: null },
+        setHistoryItems: vi.fn(),
+        setLastUserMsg: vi.fn(),
+        setSessionStartedAt: vi.fn(),
+        setStickyPrompt: vi.fn(),
+        setVoiceProcessing: vi.fn(),
+        setVoiceRecording: vi.fn(),
+        sys: vi.fn()
+      })
+      return null
+    }
+
+    const setup = await testRender(createElement(Probe), { width: 80, height: 24 })
+    try {
+      act(() => lifecycle.resumeById('resumed-1'))
+      await vi.waitFor(() => {
+        const slice = getSwarmSliceForSession($swarmStore.get(), 'resumed-1')
+        expect(slice.messages).toHaveLength(2)
+      })
+
+      expect(getUiState()).toMatchObject({
+        sid: 'resumed-1',
+        sessionTitle: 'Immortals Resume Test',
+        info: expect.objectContaining({
+          model: 'gpt-4o',
+          mode: 'plan',
+          reasoning_effort: 'high',
+          goal: 'Ship resume fix',
+          goal_phase: 'active'
+        }),
+        usage: expect.objectContaining({ input: 300, output: 120, turns: 2, cost_usd: 0.04 })
+      })
+      expect(getTurnState().todos).toEqual([
+        { id: 't1', content: 'Verify restored board', status: 'in_progress' }
+      ])
+      expect(spawnHistoryForSession(getSpawnHistory(), 'resumed-1')).toHaveLength(1)
+
+      const slice = getSwarmSliceForSession($swarmStore.get(), 'resumed-1')
+      expect(slice.status?.title).toBe('Restored Swarm')
+      expect(slice.status?.overview?.summary).toBe('2 posts restored')
+      expect(slice.messages[1]?.text).toContain('all restored')
+
+      // Resuming the same session again must not stack duplicate spawn-history snapshots.
+      act(() => lifecycle.resumeById('resumed-1'))
+      await vi.waitFor(() => expect(gw.request).toHaveBeenCalledWith('session.resume', expect.objectContaining({ session_id: 'resumed-1' })))
+      expect(spawnHistoryForSession(getSpawnHistory(), 'resumed-1')).toHaveLength(1)
+    } finally {
+      act(() => setup.renderer.destroy())
+      turnController.fullReset()
+      clearSpawnHistory()
+      resetSwarmStore()
+      resetUiState()
+    }
   })
 })

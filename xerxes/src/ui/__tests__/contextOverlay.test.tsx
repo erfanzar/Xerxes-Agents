@@ -26,7 +26,7 @@ it.each([[220, 65], [40, 18]])('renders context and closes without replacing cha
     await vi.waitFor(() => expect(getOverlayState().contextInspector).toBe(false))
   } finally { act(() => screen.renderer.destroy()) }
 })
-it('changes sections and retains the last page when a generation becomes stale', async () => {
+it('labels the requested section and hides the last page when a generation becomes stale', async () => {
   const rpc = vi.fn(async (_method: string, params: Record<string, unknown>) => params.section === 'memory' ? { ok: false, error: 'Context changed; refresh the inspector' } : page)
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ContextOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 30 })
   try {
@@ -41,7 +41,8 @@ it('changes sections and retains the last page when a generation becomes stale',
     })
     expect(rpc).toHaveBeenCalledWith('context.inspect', { section: 'memory', offset: 0, generation: 'stable' })
     expect(screen.captureCharFrame()).toContain('Context changed')
-    expect(screen.captureCharFrame()).toContain('mandatory policy')
+    expect(screen.captureCharFrame()).toContain('Context · memory')
+    expect(screen.captureCharFrame()).not.toContain('mandatory policy')
   } finally { act(() => screen.renderer.destroy()) }
 })
 it.each([[220, 65], [40, 18]])('opens compaction history by keyboard at %ix%i', async (width, height) => {
@@ -69,7 +70,7 @@ it('does not page a failed section using the retained previous section cursor', 
     const calls = rpc.mock.calls.length
     act(() => screen.mockInput.pressKey('n')); await screen.flush(); await screen.flush()
     expect(rpc).toHaveBeenCalledTimes(calls)
-    expect(screen.captureCharFrame()).toContain('mandatory policy')
+    expect(screen.captureCharFrame()).not.toContain('mandatory policy')
     act(() => screen.mockInput.pressKey('r')); await screen.flush(); await screen.flush()
     expect(rpc).toHaveBeenLastCalledWith('context.inspect', { section: 'memory', offset: 0 })
   } finally { act(() => screen.renderer.destroy()) }
@@ -93,14 +94,14 @@ it('pins a selected optional memory source and retains its page after a rejected
     act(() => screen.mockInput.pressKey('i')); await screen.flush(); await screen.flush()
     expect(rpc).toHaveBeenCalledWith('context.control', { action: 'pin', scope: 'project', path: 'MEMORY.md', revision: 0, generation: 'revision-0' })
     await vi.waitFor(() => expect(screen.captureCharFrame()).toContain('pinned'))
-    expect(screen.captureCharFrame()).toContain('applies on the next turn')
+    expect(screen.captureCharFrame()).toContain('Saved [project] MEMORY.md · applies on the next turn')
     act(() => screen.mockInput.pressKey('x')); await screen.flush(); await screen.flush()
     await vi.waitFor(() => expect(screen.captureCharFrame()).toContain('Wait for the active turn'))
     expect(screen.captureCharFrame()).toContain('a durable fact')
   } finally { act(() => screen.renderer.destroy()) }
 })
 
-it('rejects a mismatched response without replacing the last valid page', async () => {
+it('rejects a mismatched response without showing entries from either wrong page', async () => {
   const rpc = vi.fn(async (_method: string, params: Record<string, unknown>) => params.section === 'memory'
     ? { ...page, entries: [{ ...page.entries[0]!, text: 'wrong page content' }] } : page)
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ContextOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 30 })
@@ -108,7 +109,7 @@ it('rejects a mismatched response without replacing the last valid page', async 
     await screen.flush(); await screen.flush()
     act(() => screen.mockInput.pressKey('TAB')); await screen.flush(); await screen.flush()
     expect(screen.captureCharFrame()).toContain('does not match')
-    expect(screen.captureCharFrame()).toContain('mandatory policy')
+    expect(screen.captureCharFrame()).not.toContain('mandatory policy')
     expect(screen.captureCharFrame()).not.toContain('wrong page content')
   } finally { act(() => screen.renderer.destroy()) }
 })

@@ -22,10 +22,21 @@ import {
 } from './nocturne.js'
 
 describe('the glyph table', () => {
-  it('gives every mark exactly one job', () => {
-    const glyphs = Object.values(GLYPH)
+  it('gives every canonical mark a distinct job while preserving intentional aliases', () => {
+    // Two intentional semantic aliases: `tool`/`state` ('●') and `hook`/`ledger` ('⎿').
+    expect(GLYPH.brand).toBe('✦')
+    expect(GLYPH.prompt).toBe('>')
+    expect(GLYPH.thinking).toBe('○')
+    expect(GLYPH.bullet).toBe('•')
+    expect(GLYPH.tool).toBe(GLYPH.state)
+    expect(GLYPH.hook).toBe(GLYPH.ledger)
 
-    expect(new Set(glyphs).size).toBe(glyphs.length)
+    const aliases = new Set<keyof typeof GLYPH>(['tool', 'hook'])
+    const canonical = (Object.entries(GLYPH) as [keyof typeof GLYPH, string][])
+      .filter(([key]) => !aliases.has(key))
+      .map(([, glyph]) => glyph)
+
+    expect(new Set(canonical).size).toBe(canonical.length)
   })
 })
 

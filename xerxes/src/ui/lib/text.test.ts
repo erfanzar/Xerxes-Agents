@@ -120,6 +120,18 @@ describe('parseToolTrailResultLine', () => {
       mark: '✗'
     })
   })
+
+  it('does not split on ": " inside quoted tool arguments like Update Goal milestone summaries', () => {
+    const line = buildToolTrailLine('update_goal', 'milestone: Round 63 verified by thirty-eighth full gate (7995 passed)', false, '', 0)
+
+    const parsed = parseToolTrailResultLine(line)!
+    expect(parsed.detail).toBe('')
+    expect(parsed.mark).toBe('✓')
+    const parts = toolTrailParts(parsed.call)
+    expect(parts.name).toBe('Update Goal')
+    expect(parts.args).toContain('milestone: Round 63 verified')
+    expect(parts.duration).toBe('0.0s')
+  })
 })
 
 describe('toolTrailParts', () => {

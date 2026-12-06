@@ -72,9 +72,29 @@ test('auto asks before a write outside the output folder or to an input, and not
   expect(disposition(run, call('CSVProcessor', { operation: 'read', file_path: 'data.csv' }))).toBe('allow')
   expect(disposition(run, call('CSVProcessor', { operation: 'write', file_path: 'data.csv', overwrite: true }))).toBe('prompt')
   expect(disposition(run, call('CSVProcessor', { operation: 'write', file_path: 'clean.csv' }))).toBe('allow')
+  // JSONProcessor save follows the same rule: a new output file runs, overwriting an input asks.
+  expect(disposition(run, call('JSONProcessor', { operation: 'save', file_path: 'clean.json', data: {} }))).toBe('allow')
+  expect(disposition(run, call('JSONProcessor', { operation: 'save', file_path: 'data.csv', data: {}, overwrite: true }))).toBe('prompt')
   // XlsxConvert reads `path` and writes `output_path`: only the output decides.
   expect(disposition(run, call('XlsxConvert', { path: 'data.csv', output_path: 'out/data.xlsx' }))).toBe('allow')
   expect(disposition(run, call('XlsxConvert', { path: 'out/data.xlsx', output_path: 'data.csv', overwrite: true }))).toBe('prompt')
+  // find_and_replace follows FileEditTool; copy_file runs only to a fresh output path without overwrite.
+  expect(disposition(run, call('find_and_replace', { file_path: 'notes.md', search: 'a', replace: 'b' }))).toBe('allow')
+  expect(disposition(run, call('find_and_replace', { file_path: 'data.csv', search: 'a', replace: 'b' }))).toBe('prompt')
+  expect(disposition(run, call('copy_file', { source: 'data.csv', destination: 'out/copy.csv' }))).toBe('allow')
+  expect(disposition(run, call('copy_file', { source: 'out/copy.csv', destination: 'data.csv', overwrite: true }))).toBe('prompt')
+  expect(disposition(run, call('copy_file', { source: 'data.csv', destination: 'out/fresh.csv', overwrite: true }))).toBe('prompt')
+  expect(disposition(run, call('copy_file', { source: 'data.csv', destination: '../elsewhere.csv' }))).toBe('prompt')
+  // A patch runs only when every path it writes is an output; touching or moving an input asks.
+  const addOnly = '*** Begin Patch\n*** Add File: out/new.py\n+print(1)\n*** End Patch\n'
+  const touchesInput = '*** Begin Patch\n*** Add File: out/new2.py\n+x\n*** Update File: data.csv\n@@\n-north,3\n+north,4\n*** End Patch\n'
+  const movesInput = '*** Begin Patch\n*** Update File: data.csv\n*** Move to: out/data.csv\n@@\n-north,3\n+north,3\n*** End Patch\n'
+  expect(disposition(run, call('ApplyPatchTool', { patch: addOnly }))).toBe('allow')
+  expect(disposition(run, call('ApplyPatchTool', { patch: touchesInput }))).toBe('prompt')
+  expect(disposition(run, call('ApplyPatchTool', { patch: movesInput }))).toBe('prompt')
+  expect(disposition(run, call('ApplyPatchTool', { patch: '' }))).toBe('prompt')
+  expect(disposition(run, call('NotebookEditTool', { notebook_path: 'out/analysis.ipynb', new_source: 'x' }))).toBe('allow')
+  expect(disposition(run, call('NotebookEditTool', { notebook_path: '../nb.ipynb', new_source: 'x' }))).toBe('prompt')
 })
 
 test('without a sandbox a command that is not read-only still asks; with one it runs unless it asks to leave it', async () => {
@@ -121,6 +141,42 @@ test('an approved write releases that input, and a changed input is reported onc
   expect(await run.inputFindings()).toEqual([])
   rmSync(join(folder, 'data.csv'))
   expect((await run.inputFindings()).map(finding => finding.message)).toEqual(['An input file was deleted; inputs stay read-only.'])
+})
+
+test('an approved patch or notebook edit releases every input it writes', async () => {
+  const folder = taskFolder()
+  writeFileSync(join(folder, 'notes.txt'), 'keep me')
+  writeFileSync(join(folder, 'book.ipynb'), '{"cells":[]}')
+  const run = await start(folder, fakeSandbox)
+  expect(run.isOutputWrite('notes.txt')).toBe(false)
+  expect(run.isOutputWrite('book.ipynb')).toBe(false)
+
+  run.approved(call('ApplyPatchTool', { patch: '*** Begin Patch\n*** Update File: notes.txt\n@@\n-keep me\n+edited\n*** End Patch\n' }))
+  expect(run.isOutputWrite('notes.txt')).toBe(true)
+  run.approved(call('NotebookEditTool', { notebook_path: 'book.ipynb', cell_index: 0, new_source: 'x' }))
+  expect(run.isOutputWrite('book.ipynb')).toBe(true)
+
+  writeFileSync(join(folder, 'notes.txt'), 'edited')
+  writeFileSync(join(folder, 'book.ipynb'), '{"cells":[{}]}')
+  expect((await run.inputFindings()).map(finding => finding.path)).not.toContain('notes.txt')
+  expect((await run.inputFindings()).map(finding => finding.path)).not.toContain('book.ipynb')
+})
+
+test('approved coding file tools release the inputs they change', async () => {
+  const folder = taskFolder()
+  for (const name of ['gone.txt', 'moved.txt', 'target.txt', 'edited.txt']) writeFileSync(join(folder, name), 'x')
+  const run = await start(folder, fakeSandbox)
+  run.approved(call('delete_file', { path: 'gone.txt' }))
+  run.approved(call('move_file', { source: 'moved.txt', destination: 'elsewhere.txt' }))
+  run.approved(call('copy_file', { source: 'gone.txt', destination: 'target.txt', overwrite: true }))
+  run.approved(call('find_and_replace', { file_path: 'edited.txt', search: 'x', replace: 'y' }))
+  for (const name of ['gone.txt', 'moved.txt', 'target.txt', 'edited.txt']) expect(run.isOutputWrite(name)).toBe(true)
+  rmSync(join(folder, 'gone.txt'))
+  rmSync(join(folder, 'moved.txt'))
+  writeFileSync(join(folder, 'target.txt'), 'copied')
+  writeFileSync(join(folder, 'edited.txt'), 'y')
+  const shown = (await run.inputFindings()).map(finding => finding.path)
+  for (const name of ['gone.txt', 'moved.txt', 'target.txt', 'edited.txt']) expect(shown).not.toContain(name)
 })
 
 test('.git and node_modules are never written without asking, and a huge folder gets no sandbox', async () => {
@@ -243,4 +299,64 @@ test('the lean prompt tells the model about the sandbox only when commands run i
   const base = { cwd: '/work', model: 'ternary-bonsai-2-27b-mlx', date: '2026-11-07', toolNames: ['exec_command', 'WriteFile'] }
   expect(buildLeanSystemPrompt({ ...base, commandSandbox: true })).toContain('set unsandboxed: true; the user is asked first.')
   expect(buildLeanSystemPrompt(base)).not.toContain('unsandboxed')
+})
+
+/** A git work tree with one tracked file (app.ts) and one untracked file (notes.txt). */
+function gitFolder(): string {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'xerxes-run-safety-git-')))
+  folders.push(folder)
+  const git = (...args: string[]) => {
+    const result = Bun.spawnSync(['git', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: folder, stdout: 'ignore', stderr: 'pipe' })
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr.toString()}`)
+  }
+  git('init', '-q')
+  writeFileSync(join(folder, 'app.ts'), 'a\n')
+  mkdirSync(join(folder, 'src'))
+  writeFileSync(join(folder, 'src', 'lib.ts'), 'b\n')
+  git('add', 'app.ts', 'src/lib.ts')
+  writeFileSync(join(folder, 'notes.txt'), 'private\n')
+  return folder
+}
+
+test('in a git repo auto edits tracked files and creates new ones, but untracked files, .git, deletes and moves still ask', async () => {
+  const folder = gitFolder()
+  const run = await start(folder, fakeSandbox)
+  expect(run.gitMode).toBe(true)
+  expect(run.inputs()).toEqual(['notes.txt'])
+  expect(disposition(run, call('FileEditTool', { file_path: 'app.ts', old_string: 'a', new_string: 'c' }))).toBe('allow')
+  expect(disposition(run, call('find_and_replace', { file_path: 'src/lib.ts', search: 'b', replace: 'd' }))).toBe('allow')
+  expect(disposition(run, call('WriteFile', { file_path: 'src/new.ts', content: 'x' }))).toBe('allow')
+  // An existing untracked file is the user's, not the repo's: it stays an input.
+  expect(disposition(run, call('FileEditTool', { file_path: 'notes.txt', old_string: 'p', new_string: 'q' }))).toBe('prompt')
+  expect(disposition(run, call('WriteFile', { file_path: '.git/config', content: 'x' }))).toBe('prompt')
+  expect(disposition(run, call('WriteFile', { file_path: '../outside.ts', content: 'x' }))).toBe('prompt')
+  const update = '*** Begin Patch\n*** Update File: app.ts\n@@\n-a\n+b\n*** End Patch\n'
+  const remove = '*** Begin Patch\n*** Delete File: src/lib.ts\n*** End Patch\n'
+  const move = '*** Begin Patch\n*** Update File: app.ts\n*** Move to: app2.ts\n@@\n-a\n+a\n*** End Patch\n'
+  expect(disposition(run, call('ApplyPatchTool', { patch: update }))).toBe('allow')
+  expect(disposition(run, call('ApplyPatchTool', { patch: remove }))).toBe('prompt')
+  expect(disposition(run, call('ApplyPatchTool', { patch: move }))).toBe('prompt')
+  expect(disposition(run, call('delete_file', { path: 'app.ts' }))).toBe('prompt')
+  expect(disposition(run, call('move_file', { source: 'app.ts', destination: 'b.ts' }))).toBe('prompt')
+  // Commands keep the sandbox, and an approved write to the untracked file releases it.
+  expect(disposition(run, call('exec_command', { cmd: 'bun', args: ['test'] }))).toBe('allow')
+  run.approved(call('FileEditTool', { file_path: 'notes.txt' }))
+  expect(disposition(run, call('FileEditTool', { file_path: 'notes.txt', old_string: 'p', new_string: 'q' }))).toBe('allow')
+})
+
+test('git mode reports new untracked files as outputs and checks only untracked inputs; git:false keeps the full lock', async () => {
+  const folder = gitFolder()
+  const run = await start(folder, fakeSandbox)
+  writeFileSync(join(folder, 'app.ts'), 'edited\n')
+  writeFileSync(join(folder, 'report.md'), 'new\n')
+  expect((await run.outputs())?.map(output => output.path)).toEqual(['report.md'])
+  // Editing a tracked file is not an input change.
+  expect(await run.inputFindings()).toEqual([])
+  writeFileSync(join(folder, 'notes.txt'), 'changed\n')
+  expect((await run.inputFindings()).map(finding => finding.path)).toEqual(['notes.txt'])
+
+  const locked = await RunSafety.start({ outputFolder: folder, git: false, sandboxUnavailable: 'none in this test' })
+  runs.push(locked)
+  expect(locked.gitMode).toBe(false)
+  expect(disposition(locked, call('FileEditTool', { file_path: 'app.ts', old_string: 'e', new_string: 'f' }))).toBe('prompt')
 })

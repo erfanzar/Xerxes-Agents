@@ -55,11 +55,10 @@ const SELF_SPACED: ReadonlySet<BlockGroup> = new Set(['diff', 'intro', 'slash', 
 // block that follows must not add its own leading gap or the single boundary
 // would become a double gap.
 //
-// Empty on purpose: nothing paints one any more. `user` lost its
-// marginBottom so the following block owns the single boundary, and `diff`
-// was always wrong here — an AssistantMessage never had a marginBottom to
-// begin with, so a diff followed by prose silently lost its gap.
-const PAINTS_TRAILING_GAP: ReadonlySet<BlockGroup> = new Set()
+// User bands and assistant prose paint their own trailing blank row
+// (`marginBottom={1}` in MessageLine) so both live streaming and settled rows
+// always separate cleanly from following tool trails without doubling the gap.
+const PAINTS_TRAILING_GAP: ReadonlySet<BlockGroup> = new Set(['model', 'user'])
 
 /**
  * Whether `cur` renders one blank line above it, given the block rendered

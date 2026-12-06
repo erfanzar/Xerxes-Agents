@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import type { MonitorView } from '../lib/monitors.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { useDiscardGuard } from './settingsFormLayout.js'
 import { Box, Text } from './primitives.js'
 import { DialogHeader, DialogFooter, SettingRow } from './dialogChrome.js'
 
@@ -15,6 +17,8 @@ export function MonitorPolicy({ t, monitor, onClose, onSaved }: { t: Theme; moni
   const policy = monitor.policy!
   const [values, setValues] = useState([String(policy.maxReactions), String(policy.maxDurationMs / 1000), policy.maxTotalTokens == null ? '' : String(policy.maxTotalTokens)])
   const [field, setField] = useState(0)
+  const original = useRef(values)
+  const discard = useDiscardGuard()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const pending = useRef(false), alive = useRef(true), input = useRef<TextareaRenderable | null>(null)
@@ -23,9 +27,10 @@ export function MonitorPolicy({ t, monitor, onClose, onSaved }: { t: Theme; moni
   const save = () => {
     if (!gateway || pending.current) return
     const attempts = Number(values[0]), timeout = Number(values[1]), tokens = values[2]!.trim() ? Number(values[2]) : null
-    if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 10 || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > 86400 || (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 1))) {
-      setError('Attempts 1–10; timeout 1–86400 seconds; tokens positive or blank.'); return
-    }
+    const invalid = (index: number, message: string) => { setField(index); setError(message) }
+    if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 10) return invalid(0, 'Lifetime attempts must be a whole number from 1 to 10.')
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 86400) return invalid(1, 'Timeout must be 1–86400 whole seconds.')
+    if (tokens !== null && (!Number.isSafeInteger(tokens) || tokens < 1)) return invalid(2, 'Lifetime token threshold must be blank or a positive whole number.')
     pending.current = true; setBusy(true); setError('')
     void gateway.rpc<{ ok: boolean; error?: string }>('monitor.update', { monitor_id: monitor.id, revision: policy.revision, max_reactions: attempts, reaction_timeout_seconds: timeout, max_total_tokens: tokens })
       .then(result => { if (!result?.ok) throw new Error(result?.error || 'Could not update policy'); if (alive.current) onSaved() })
@@ -33,10 +38,10 @@ export function MonitorPolicy({ t, monitor, onClose, onSaved }: { t: Theme; moni
       .finally(() => { pending.current = false; if (alive.current) setBusy(false) })
   }
   useKeyboard(key => {
-    if (key.eventType === 'release' || !['escape', 'tab', 'return'].includes(key.name)) return
+    if (key.eventType === 'release' || discard.handles(key) || (!isAcceptKey(key) && !['escape', 'tab'].includes(key.name))) return
     key.preventDefault(); key.stopPropagation()
     if (busy) return
-    if (key.name === 'escape') onClose()
+    if (key.name === 'escape') discard.request(values.some((v, i) => v !== original.current[i]), onClose)
     else if (key.name === 'tab') setField(value => (value + (key.shift ? 2 : 1)) % 3)
     else save()
   })
@@ -48,6 +53,6 @@ export function MonitorPolicy({ t, monitor, onClose, onSaved }: { t: Theme; moni
       <Text wrap="wrap">Usage history is retained. Saving may start pending reactions. In-flight calls may overshoot token thresholds.</Text>
       {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
     </scrollbox>
-    <DialogFooter t={t}><Text>{busy ? 'Saving…' : 'Tab field · Enter save · Esc back'}</Text></DialogFooter>
+    <DialogFooter t={t}><Text wrap="wrap">{discard.prompt || (busy ? 'Saving…' : 'Tab field · Enter save · Esc back')}</Text></DialogFooter>
   </Box>
 }

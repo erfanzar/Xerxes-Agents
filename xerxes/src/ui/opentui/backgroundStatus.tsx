@@ -3,10 +3,10 @@
 /** @jsxImportSource @opentui/react */
 import { patchOverlayState } from '../app/overlayStore.js'
 import type { Theme } from '../theme.js'
-import { Box, Text } from './primitives.js'
+import { Box, Span, Text } from './primitives.js'
 import { recentOutcomes, useActivity } from './useActivity.js'
 
-export function BackgroundStatus({ sessionId, t }: { sessionId: string | null; t: Theme }) {
+export function BackgroundStatus({ sessionId, t, leadingSeparator = true, gapBefore = 0 }: { sessionId: string | null; t: Theme; leadingSeparator?: boolean; /** Blank cells before the status when it renders (a wrap-safe alternative to a leading `·`). */ gapBefore?: number }) {
   const { rows, error, now } = useActivity(sessionId)
   const shells = rows.filter(row => row.kind === 'shell' && row.state === 'running').length
   const watchers = rows.filter(row => row.kind === 'watcher' && row.state === 'watching').length
@@ -16,10 +16,17 @@ export function BackgroundStatus({ sessionId, t }: { sessionId: string | null; t
   const failed = recent.filter(row => ['failed','interrupted'].includes(row.kind === 'schedule' ? row.lastState ?? '' : row.state)).length
   const finished = recent.length - failed
   const labels = [shells ? `${shells} ${shells === 1 ? 'shell' : 'shells'} running` : '', watchers ? `${watchers} ${watchers === 1 ? 'watcher' : 'watchers'} active` : '', running ? `${running} scheduled ${running === 1 ? 'run' : 'runs'} active` : '', scheduled ? `${scheduled} scheduled` : ''].filter(Boolean)
-  return <Box flexDirection="row" flexWrap="wrap" flexShrink={0}>
-    {error ? <Box onClick={() => patchOverlayState({ activity: true })}><Text color={t.color.muted}> · background status unavailable</Text></Box> : null}
-    {labels.map(label => <Box key={label} onClick={() => patchOverlayState({ activity: true })}><Text color={t.color.brandGold}>{' · ' + label}</Text></Box>)}
-    {finished > 0 ? <Box onClick={() => patchOverlayState({ activity: true })}><Text color={t.color.ok}>{` · ✓ ${finished} finished`}</Text></Box> : null}
-    {failed > 0 ? <Box onClick={() => patchOverlayState({ activity: true })}><Text color={t.color.warn}>{` · ! ${failed} failed`}</Text></Box> : null}
+  const segments = [
+    ...(error ? [{ text: 'background status unavailable', color: t.color.muted }] : []),
+    ...(failed ? [{ text: `! ${failed} failed`, color: t.color.warn }] : []),
+    ...labels.map(text => ({ text, color: t.color.brandGold })),
+    ...(finished ? [{ text: `✓ ${finished} finished`, color: t.color.ok }] : []),
+  ]
+  if (!segments.length) return null
+  return <Box height={1} minWidth={0} flexShrink={1} marginLeft={gapBefore} onClick={() => patchOverlayState({ activity: true })}>
+    <Text wrap="truncate-end">
+      {leadingSeparator ? ' · ' : ''}
+      {segments.map(({ text, color }, index) => <Span key={text} color={color}>{text}{index < segments.length - 1 ? ' · ' : ''}</Span>)}
+    </Text>
   </Box>
 }

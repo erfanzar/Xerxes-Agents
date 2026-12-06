@@ -294,6 +294,8 @@ const WRITE_TOOLS = new Set([
   'Write', 'WriteFile', 'write_file', 'Edit', 'FileEditTool', 'ApplyPatchTool', 'find_and_replace',
   'MultiEdit', 'AppendFile', 'NotebookEdit', 'NotebookEditTool',
   'copy_file', 'move_file', 'delete_file', 'XlsxWriter', 'XlsxConvert',
+  // Saves the generated image to output_path (or a fresh images/<slug>-<timestamp> file).
+  'generate_image',
 ])
 /** Arguments naming paths mutated by a write tool, where not `file_path` or `notebook_path`. */
 const WRITE_TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -302,9 +304,44 @@ const WRITE_TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
   copy_file: ['destination'],
   move_file: ['source', 'destination'],
   delete_file: ['path'],
+  generate_image: ['output_path'],
 }
 const DIRECTORY_LIST_TOOLS = new Set(['ListDir', 'list_directory'])
+/**
+ * Data processors that read in memory but write a file for one operation
+ * (target in `file_path`); only that operation counts as a write.
+ */
+const DATA_PROCESSOR_WRITE_OPERATIONS: Readonly<Record<string, string>> = { CSVProcessor: 'write', JSONProcessor: 'save' }
+
+function isDataProcessorWrite(name: string, inputs: JsonObject): boolean {
+  const operation = DATA_PROCESSOR_WRITE_OPERATIONS[name]
+  return operation !== undefined && inputs.operation === operation
+}
+/**
+ * Tools whose arguments carry content to another host. Once an agent has read
+ * private data, a call to one of these could carry that data off the machine,
+ * so it needs the user's approval.
+ */
+const OUTBOUND_CONTENT_TOOLS = new Set([
+  'APIClient', 'send_message', 'vision_analyze', 'text_to_speech', 'transcribe_audio', 'image_generate', 'generate_image',
+  // A model-chosen URL or search query reaches another host and can carry private text.
+  'WebScraper', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch',
+  // Operator browser/search tools: the URL, query or link reaches another host.
+  'web.open', 'web.click', 'web.search_query', 'web.image_query', 'web.weather', 'web.finance', 'web.sports',
+  // Model-written text goes to another model (advisor, MoA members), a remote trigger endpoint, or Home Assistant.
+  'AskAdvisor', 'mixture_of_agents', 'RemoteTriggerTool', 'ha_call_service',
+])
 const CONTENT_SEARCH_TOOLS = new Set(['GrepTool', 'Grep'])
+
+/**
+ * MCP server and plugin tools run code outside Xerxes that can send their
+ * arguments anywhere, so a tainted agent asks before calling them too.
+ * Prefixes match protectedRun.ts.
+ */
+function isExternalCodeTool(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower.startsWith('mcp__') || lower.startsWith('mcp_') || lower.startsWith('plugin_')
+}
 const NAME_GLOB_TOOLS = new Set(['GlobTool', 'Glob'])
 const PATH_KEYS = [
   'file_path', 'path', 'directory_path', 'directory', 'notebook_path',
@@ -395,9 +432,15 @@ export class DataBoundary {
         }
       }
     }
-    if (this.config.readOnlyInputs && WRITE_TOOLS.has(name)) {
+    if (this.config.readOnlyInputs && (WRITE_TOOLS.has(name) || isDataProcessorWrite(name, inputs))) {
       const verdict = this.writeVerdict(name, inputs)
       if (verdict) verdicts.push(verdict)
+    }
+    // Path and shell checks cannot see content an agent already read and now
+    // passes as an argument (an API body, an image, text to speak). After it
+    // has touched private data, every content-carrying outbound call asks.
+    if ((OUTBOUND_CONTENT_TOOLS.has(name) || isExternalCodeTool(name)) && this.taints.isTainted(agent)) {
+      verdicts.push(prompt(`Data boundary: this agent has read private data, and ${name} sends its arguments to another host. Approve only if no private content is included.`))
     }
     return verdicts.find(verdict => verdict.disposition === 'deny') ?? verdicts[0]
   }

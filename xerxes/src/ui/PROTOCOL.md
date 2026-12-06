@@ -2261,8 +2261,8 @@ summary provenance before sending history to the provider.
 
 ### Client-only appearance
 
-`/appearance` toggles **Chrome** and **Transparent**. `/appearance chrome` and
-`/appearance transparent` select one explicitly. The choice is applied live and
+`/appearance` toggles **Transparent** (default) and **Chrome**. `/appearance transparent` and
+`/appearance chrome` select one explicitly. The choice is applied live and
 stored in the TUI host's `$XERXES_HOME/tui-appearance.json` (default
 `~/.xerxes/tui-appearance.json`), independently of daemon/session configuration.
 It stays local when the TUI connects to an SSH daemon. No RPC or daemon catalog

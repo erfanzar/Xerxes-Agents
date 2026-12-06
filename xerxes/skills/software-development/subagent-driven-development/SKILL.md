@@ -1,6 +1,6 @@
 ---
 name: subagent-driven-development
-description: Use when executing implementation plans with independent tasks. Dispatches fresh delegate_task per task with two-stage review (spec compliance then code quality).
+description: Use when executing implementation plans with independent tasks. Dispatches a fresh AgentTool subagent per task with two-stage review (spec compliance then code quality).
 version: 1.1.0
 author: Xerxes Agent (adapted from obra/superpowers)
 tags: [delegation, subagent, implementation, workflow, parallel]
@@ -41,13 +41,13 @@ Read the plan file. Extract ALL tasks with their full text and context upfront. 
 
 ```python
 # Read the plan
-read_file("docs/plans/feature-plan.md")
+ReadFile(file_path="docs/plans/feature-plan.md")
 
-# Create todo list with all tasks
-todo([
-    {"id": "task-1", "content": "Create User model with email field", "status": "pending"},
-    {"id": "task-2", "content": "Add password hashing utility", "status": "pending"},
-    {"id": "task-3", "content": "Create login endpoint", "status": "pending"},
+# Create todo list with all tasks (each call replaces the whole list)
+TodoWriteTool(todos=[
+    {"content": "Create User model with email field", "status": "pending"},
+    {"content": "Add password hashing utility", "status": "pending"},
+    {"content": "Create login endpoint", "status": "pending"},
 ])
 ```
 
@@ -59,12 +59,15 @@ For EACH task in the plan:
 
 #### Step 1: Dispatch Implementer Subagent
 
-Use `delegate_task` with complete context:
+Use `AgentTool` with complete context (the subagent does not see your conversation):
 
 ```python
-delegate_task(
-    goal="Implement Task 1: Create User model with email and password_hash fields",
-    context="""
+AgentTool(
+    subagent_type="coder",
+    title="Task 1: User model",
+    prompt="""
+    Implement Task 1: Create User model with email and password_hash fields.
+
     TASK FROM PLAN:
     - Create: src/models/user.py
     - Add User class with email (str) and password_hash (str) fields
@@ -85,7 +88,6 @@ delegate_task(
     - Tests use pytest, run from project root
     - bcrypt already in requirements.txt
     """,
-    toolsets=['terminal', 'file']
 )
 ```
 
@@ -94,9 +96,12 @@ delegate_task(
 After the implementer completes, verify against the original spec:
 
 ```python
-delegate_task(
-    goal="Review if implementation matches the spec from the plan",
-    context="""
+AgentTool(
+    subagent_type="reviewer",
+    title="Task 1: spec review",
+    prompt="""
+    Review if the implementation matches the spec from the plan.
+
     ORIGINAL TASK SPEC:
     - Create src/models/user.py with User class
     - Fields: email (str), password_hash (str)
@@ -112,7 +117,6 @@ delegate_task(
 
     OUTPUT: PASS or list of specific spec gaps to fix.
     """,
-    toolsets=['file']
 )
 ```
 
@@ -123,9 +127,12 @@ delegate_task(
 After spec compliance passes:
 
 ```python
-delegate_task(
-    goal="Review code quality for Task 1 implementation",
-    context="""
+AgentTool(
+    subagent_type="reviewer",
+    title="Task 1: quality review",
+    prompt="""
+    Review code quality for the Task 1 implementation.
+
     FILES TO REVIEW:
     - src/models/user.py
     - tests/models/test_user.py
@@ -144,7 +151,6 @@ delegate_task(
     - Minor Issues: [optional]
     - Verdict: APPROVED or REQUEST_CHANGES
     """,
-    toolsets=['file']
 )
 ```
 
@@ -153,7 +159,12 @@ delegate_task(
 #### Step 4: Mark Complete
 
 ```python
-todo([{"id": "task-1", "content": "Create User model with email field", "status": "completed"}], merge=True)
+# TodoWriteTool replaces the whole list: resend every item with updated statuses
+TodoWriteTool(todos=[
+    {"content": "Create User model with email field", "status": "completed"},
+    {"content": "Add password hashing utility", "status": "in_progress"},
+    {"content": "Create login endpoint", "status": "pending"},
+])
 ```
 
 ### 3. Final Review
@@ -161,16 +172,17 @@ todo([{"id": "task-1", "content": "Create User model with email field", "status"
 After ALL tasks are complete, dispatch a final integration reviewer:
 
 ```python
-delegate_task(
-    goal="Review the entire implementation for consistency and integration issues",
-    context="""
+AgentTool(
+    subagent_type="reviewer",
+    title="Final integration review",
+    prompt="""
+    Review the entire implementation for consistency and integration issues.
     All tasks from the plan are complete. Review the full implementation:
     - Do all components work together?
     - Any inconsistencies between tasks?
     - All tests passing?
     - Ready for merge?
     """,
-    toolsets=['terminal', 'file']
 )
 ```
 

@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
 import { useStore } from '@nanostores/react'
 import type { ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
@@ -13,7 +14,7 @@ import type { Theme } from '../theme.js'
 import { DiffRow } from './diffPanel.js'
 import { overlayPanelSize } from './overlayLayout.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter, DialogEmpty } from './dialogChrome.js'
+import { DialogEmpty, FullScreenCanvasShell, KeyboardFooter, type KeyboardHint } from './dialogChrome.js'
 
 interface Snapshot { id: string; label: string; created_at: string; session_id?: string; turn_index?: number }
 interface Preview { id: string; revision: string; diff: string; truncated: boolean; path?: string; action?: 'restore' | 'remove' }
@@ -26,7 +27,8 @@ function record(value: unknown): Record<string, unknown> {
 export function SnapshotOverlay({ t }: { t: Theme }) {
   const gateway = useOptionalGateway()
   const sid = useStore($uiSessionId)
-  const size = overlayPanelSize(useTerminalDimensions(), { maxWidth: 220, minWidth: 32 })
+  const terminal = useTerminalDimensions()
+  const size = overlayPanelSize(terminal, { maxWidth: 220, minWidth: 32 })
   const [recovery, setRecovery] = useState<Array<{ backupId: string; phase: string }>>([])
   const [rows, setRows] = useState<Snapshot[]>([])
   const [selected, setSelected] = useState('')
@@ -102,9 +104,19 @@ export function SnapshotOverlay({ t }: { t: Theme }) {
     })
   }
   useKeyboard(key => {
+    if (key.eventType === 'release') return
+    const paging = isPageUpKey(key) || isPageDownKey(key)
+    if (!paging && !['escape', 'y', 'b', 'r', 'a', 'f', 'tab', 'up', 'down', 'left', 'right', 'home', 'end'].includes(key.name)) return
+    key.preventDefault(); key.stopPropagation()
     if (busy.current) return
     if (key.name === 'escape') { if (confirm) setConfirm(false); else patchOverlayState({ snapshots: false }); return }
     if (confirm) { if (key.name === 'y') apply(); return }
+    if (paging) { scroll.current?.scrollBy((isPageUpKey(key) ? -1 : 1) * Math.max(1, size.height - 8)); return }
+    if (key.name === 'home' || key.name === 'end') {
+      if (focusDiff) scroll.current?.scrollTo(key.name === 'home' ? 0 : Number.MAX_SAFE_INTEGER)
+      else { setFilePath(undefined); setSelected(rows.at(key.name === 'home' ? 0 : -1)?.id ?? '') }
+      return
+    }
     if (key.name === 'b' && recovery.length) { setFilePath(undefined); setSelected(recovery[0]!.backupId); return }
     if (key.name === 'r') { setRefresh(value => value + 1); return }
     if (key.name === 'a' && preview?.id === selected && preview.path === filePath) { setConfirm(true); return }
@@ -115,7 +127,6 @@ export function SnapshotOverlay({ t }: { t: Theme }) {
       if (focusDiff) scroll.current?.scrollBy(step)
       else { setFilePath(undefined); setSelected(id => rows[Math.max(0, Math.min(rows.length - 1, rows.findIndex(row => row.id === id) + step))]?.id ?? '') }
     }
-    if (key.name === 'pageup' || key.name === 'pagedown') scroll.current?.scrollBy((key.name === 'pageup' ? -1 : 1) * Math.max(1, size.height - 8))
     if (key.name === 'left' || key.name === 'right') scroll.current?.scrollBy({ x: key.name === 'right' ? 12 : -12, y: 0 })
   })
   const parsed = useMemo(() => parseUnifiedDiff(preview?.diff ?? ''), [preview])
@@ -124,33 +135,62 @@ export function SnapshotOverlay({ t }: { t: Theme }) {
   const index = rows.findIndex(row => row.id === selected)
   const start = Math.max(0, index - count + 1)
   const codeWidth = Math.max(1, size.width - (wide ? 46 : 8), ...parsed.lines.map(line => Bun.stringWidth(line.text) + 18))
-  return <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150} backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-    <Box width={!rows.length && !confirm && !recovery.length ? Math.min(88, size.width) : size.width} height={!rows.length && !confirm && !recovery.length ? Math.min(24, size.height) : size.height} paddingX={1} flexDirection="column" borderStyle="round" borderColor={t.color.border} backgroundColor={t.color.overlayBg}>
-      <DialogHeader t={t} title={<>Snapshot timeline · {rows.length}</>} subtitle="Browse saved file states and preview a restore." />
-      <Text color={t.ds.secondary} wrap="truncate-end">Workspace files · conversation unchanged</Text>
+  const footerWidth = Math.max(12, terminal.width - (terminal.width >= 60 ? 4 : 2))
+  const snapshotHints: KeyboardHint[] = [
+    { key: focusDiff ? 'Diff: ↑↓' : 'List: ↑↓', label: focusDiff ? 'scroll' : 'select' },
+    { key: 'Tab', label: focusDiff ? 'list' : 'diff' },
+    { key: 'F', label: 'file' },
+    { key: 'A', label: 'restore' },
+    { key: 'R', label: 'refresh' },
+    ...(focusDiff ? [{ key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' }] : []),
+    { key: 'Esc', label: 'close' }
+  ]
+  return (
+    <FullScreenCanvasShell
+      footer={
+        <Box flexDirection="column" flexShrink={0} width="100%">
+          <Text color={t.ds.meta} wrap="truncate-end">Ignored uncaptured files excluded.</Text>
+          {confirm ? (
+            <Box flexDirection="column">
+              <Text color={t.color.warn} wrap="wrap">{preview?.path === undefined ? 'Restore all captured files?' : `${preview.action === 'remove' ? 'Remove' : 'Restore'} ${preview.path}?`} Backup is saved first.</Text>
+              <Text bold color={t.color.accent}>Y restore · Esc back</Text>
+            </Box>
+          ) : applying ? (
+            <Text color={t.ds.secondary}>Restoring…</Text>
+          ) : (
+            <KeyboardFooter hints={snapshotHints} padX={0} t={t} width={footerWidth} />
+          )}
+        </Box>
+      }
+      subtitle="Browse saved file states and preview a restore."
+      t={t}
+      title={<>Snapshot timeline · {rows.length}</>}
+      titleMeta="Workspace files · conversation unchanged"
+    >
       {error ? <Text color={t.color.warn} wrap="truncate-end">{error}</Text> : null}
       {recovery.length ? <Text color={t.color.warn} wrap='truncate-end'>{recovery.length} unfinished restore(s) · B backup</Text> : null}
       {notice ? <Text color={t.color.accent} wrap="truncate-end">{notice}</Text> : null}
       {!rows.length ? <DialogEmpty t={t} title={loading ? "Loading…" : "No snapshots."} description="Save a file state you can return to." action="Use /snapshot to capture one." symbol="▣" /> : (<Box flexDirection={wide ? 'row' : 'column'} flexGrow={1} minHeight={0}>
-        <Box width={wide ? 38 : '100%'} height={wide ? '100%' : 2} flexDirection="column" flexShrink={0}>
-          {rows.slice(start, start + count).map(row => <Box key={row.id} flexDirection="column" flexShrink={0} backgroundColor={row.id === selected ? t.color.selectionBg : undefined} onMouseDown={() => { if (!busy.current && !confirm) { setSelected(row.id); setFilePath(undefined); setFocusDiff(false) } }}>
-            <Text color={t.color.text} wrap="truncate-end">{row.id === selected ? '› ' : '  '}{row.label || 'Snapshot'}</Text>
-            <Text color={t.ds.secondary} wrap="truncate-end">{row.turn_index === undefined ? 'Manual' : `Before turn ${row.turn_index}`} · {row.created_at}{row.session_id ? ` · ${row.session_id}` : ''}</Text>
+        <Box width={wide ? 38 : '100%'} height={wide ? '100%' : 2} flexDirection="column" flexShrink={0} paddingRight={wide ? 2 : 0}>
+          {rows.slice(start, start + count).map(row => <Box key={row.id} flexDirection="column" flexShrink={0} onMouseDown={() => { if (!busy.current && !confirm) { setSelected(row.id); setFilePath(undefined); setFocusDiff(false) } }}>
+            <Text bold={row.id === selected} color={row.id === selected ? t.ds.strong : t.color.text} wrap="truncate-end">{row.id === selected ? '> ' : '  '}{row.label || 'Snapshot'}</Text>
+            <Text color={t.ds.secondary} wrap="truncate-end">{`  ${row.turn_index === undefined ? 'Manual' : `Before turn ${row.turn_index}`} · ${row.created_at}${row.session_id ? ` · ${row.session_id}` : ''}`}</Text>
           </Box>)}
-          {!rows.length ? <DialogEmpty t={t} title={loading ? 'Loading…' : 'No snapshots.'} description="Save a file state you can return to." action="Use /snapshot to capture one." symbol="▣" /> : null}
         </Box>
-        <Box flexDirection="column" flexGrow={1} minHeight={0} minWidth={0}>
-          <Text color={t.color.accent} wrap="truncate-end">{focusDiff ? '› ' : ''}{filePath === undefined ? `All changed files (${files.length})` : `${preview?.action === 'remove' ? 'Remove' : 'Restore'}: ${filePath}`}{preview?.truncated ? ' · truncated' : ''}</Text>
+        <Box
+          {...(wide ? { borderColor: t.ds.divider, borderSides: ['left' as const], paddingLeft: 2 } : { borderColor: t.ds.divider, borderSides: ['top' as const], marginTop: 1, paddingTop: 1 })}
+          flexDirection="column"
+          flexGrow={1}
+          minHeight={0}
+          minWidth={0}
+        >
+          <Text color={t.color.accent} wrap="truncate-end">{focusDiff ? '> ' : ''}{filePath === undefined ? `All changed files (${files.length})` : `${preview?.action === 'remove' ? 'Remove' : 'Restore'}: ${filePath}`}{preview?.truncated ? ' · truncated' : ''}</Text>
           <scrollbox ref={scroll} flexGrow={1} minHeight={0} scrollX scrollY>
             <Box width={codeWidth} flexDirection="column">{parsed.lines.map((line, i) => <DiffRow key={i} line={line} t={t} />)}</Box>
             {!preview ? <Text color={t.ds.secondary}>{selected && !error ? 'Loading preview…' : 'Select a snapshot'}</Text> : !preview.diff ? <Text color={t.ds.secondary}>No captured-file changes.</Text> : null}
           </scrollbox>
         </Box>
       </Box>)}
-
-      <DialogFooter t={t}><Text color={t.ds.secondary} wrap="truncate-end">Ignored uncaptured files excluded.</Text>
-      {confirm ? <Box flexDirection="column"><Text color={t.color.warn} wrap="wrap">{preview?.path === undefined ? 'Restore all captured files?' : `${preview.action === 'remove' ? 'Remove' : 'Restore'} ${preview.path}?`} Backup is saved first.</Text><Text color={t.color.accent}>Y restore · Esc cancel</Text></Box> : <Text color={t.ds.secondary} wrap="wrap">{applying ? 'Restoring…' : size.width < 60 ? '↑↓ select · F file · A restore\nTab diff · R refresh · Esc close' : '↑↓ select · Tab diff · F file · A restore · R refresh · Esc close'}</Text>}
-      </DialogFooter>
-    </Box>
-  </box>
+    </FullScreenCanvasShell>
+  )
 }

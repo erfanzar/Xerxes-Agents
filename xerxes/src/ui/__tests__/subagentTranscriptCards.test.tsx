@@ -12,12 +12,12 @@ import { act } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { clearSpawnHistory, pushSnapshot } from '../app/spawnHistoryStore.js'
+import { resetToolStepVisibility, toggleToolStep } from '../app/toolStepStore.js'
 import { patchTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { subagentCardAccent, subagentCardModel, subagentCardRowCount, subagentCardRows } from '../lib/subagentCards.js'
 import { buildToolTrailLine } from '../lib/text.js'
-import { StreamingAssistant } from '../opentui/appLayout.js'
-import { MessageLine, thinkingHeaderLabel } from '../opentui/messageLine.js'
+import { MessageLine, SpawnFleetRoster, thinkingHeaderLabel } from '../opentui/messageLine.js'
 import { DEFAULT_THEME, themeForMode } from '../theme.js'
 import type { SubagentProgress } from '../types.js'
 
@@ -59,15 +59,24 @@ const tester: SubagentProgress = {
 }
 
 describe('spawn fleet roster', () => {
-  it('shows actual verdicts for comma-rich titles in a saved transcript', async () => {
+  afterEach(() => {
+    clearSpawnHistory()
+    resetToolStepVisibility()
+    resetTurnState()
+    resetUiState()
+  })
+
+  it('shows actual verdicts for comma-rich titles when explicitly expanded', async () => {
     const titles = ['SFT, embedding, reward, PRM trainers', 'On-policy/seq KD, GOLD, SSD']
     const agents: SubagentProgress[] = titles.map((title, index) => ({ ...base, id: `comma-${index}`, name: 'subagent', title, goal: '', status: index ? 'running' : 'completed' }))
-    const setup = await testRender(<MessageLine msg={{ kind: 'trail', role: 'system', subagents: agents, text: '', tools: [`Spawn Agents("2 agents: ${titles.join(', ')}") ✓`] }} t={theme} />, { width: 220, height: 65 })
+    const line = `Spawn Agents("2 agents: ${titles.join(', ')}") ✓`
+    toggleToolStep(`comma:${line}`)
+    const setup = await testRender(<MessageLine msgKey="comma" msg={{ kind: 'trail', role: 'system', subagents: agents, text: '', tools: [line] }} t={theme} />, { width: 220, height: 65 })
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      expect(frame).toContain(`${titles[0]}  · completed`)
-      expect(frame).toContain(`${titles[1]}  · running`)
+      expect(frame).toContain(`${titles[0]} · completed`)
+      expect(frame).toContain(`${titles[1]} · running`)
       expect(frame).not.toContain('queued')
       expect(frame).not.toContain('status unavailable')
     } finally {
@@ -75,27 +84,12 @@ describe('spawn fleet roster', () => {
     }
   })
 
-  afterEach(() => {
-    clearSpawnHistory()
-    resetTurnState()
-    resetUiState()
-  })
-
-  it('paints one status row per spawned agent beneath the Spawn Agents tool row', async () => {
+  it('paints one status row per spawned agent in SpawnFleetRoster with unified Braille spinner on working rows', async () => {
     const done: SubagentProgress = { ...base, goal: '', id: 'a1', name: 'alpha', status: 'completed' }
     const dead: SubagentProgress = { ...base, goal: '', id: 'a2', name: 'beta', status: 'failed' }
     const setup = await testRender(
       <box flexDirection="column">
-        <MessageLine
-          msg={{
-            kind: 'trail',
-            role: 'system',
-            subagents: [done, dead],
-            text: '',
-            tools: ['Spawn Agents("3 agents: alpha, beta, gamma") ✓'],
-          }}
-          t={theme}
-        />
+        <SpawnFleetRoster archived={[done, dead]} names={['alpha', 'beta', 'gamma']} t={theme} />
       </box>,
       { height: 20, width: 80 }
     )
@@ -103,95 +97,54 @@ describe('spawn fleet roster', () => {
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      // Archived verdicts survive turn end: done green cube, failed red cube,
-      // and the agent that never reported keeps its muted dot-matrix marker.
-      expect(frame).toContain('⣿ alpha  · completed')
-      expect(frame).toContain('⣿ beta  · failed')
-      expect(frame).toContain('⠿ gamma  · status unavailable')
+      expect(frame).toContain('  ● alpha · completed')
+      expect(frame).toContain('  ● beta · failed')
+      expect(frame).toContain('  ○ gamma · status unavailable')
+      expect(frame).not.toContain('⎿')
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('renders all live cube rows while Spawn Agents itself is still in flight', async () => {
-    const names = [
-      'structure-analyzer',
-      'tech-analyzer',
-      'arch-analyzer',
-      'security-analyzer',
-      'test-analyzer',
-      'docs-analyzer',
-      'perf-analyzer',
-      'release-analyzer'
-    ]
-    const agents: SubagentProgress[] = names.map((name, index) => ({
-      ...base,
-      durationSeconds: 20 + index,
-      goal: '',
-      id: `live-${index}`,
-      index,
-      name,
-      notes: [`working on ${name.replace('-analyzer', '')}`],
-      status: 'running',
-      title: name
-    }))
-    patchTurnState({
-      subagents: agents,
-      tools: [{ context: `8 agents: ${names.join(', ')}`, id: 'spawn-live', name: 'SpawnAgents' }]
-    })
-    const setup = await testRender(<StreamingAssistant cols={120} />, { height: 30, width: 125 })
+  it('animates working rows in SpawnFleetRoster using the unified lockstep Braille spinner', async () => {
+    const structure: SubagentProgress = { ...base, goal: '', id: 'structure', name: 'structure-analyzer', status: 'completed', title: 'Analyze structure' }
+    const security: SubagentProgress = { ...base, goal: '', id: 'security', name: 'security-analyzer', status: 'failed', title: 'Audit security' }
+    const testerAgent: SubagentProgress = { ...base, durationSeconds: 20, goal: '', id: 'tester', name: 'test-analyzer', notes: ['running focused tests'], status: 'running', title: 'Test behavior' }
+    patchUiState({ sid: 'reattached-session' })
+    pushSnapshot([structure, security], { sessionId: 'reattached-session' })
+    patchTurnState({ subagents: [testerAgent] })
+    const setup = await testRender(
+      <SpawnFleetRoster names={['Analyze structure', 'Audit security', 'Test behavior']} t={theme} />,
+      { height: 12, width: 100 }
+    )
 
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      expect(frame).toContain('Spawn Agents')
-      for (const [index, name] of names.entries()) {
-        expect(frame).toContain(`${name}  · running [${20 + index}s]`)
-      }
+      expect(frame).toContain('● structure-analyzer · completed')
+      expect(frame).toContain('● security-analyzer · failed')
+      const activeGlyph = frame.match(/([⣿⣷⣯⣟⡿⢿⣻⣽]) test-analyzer/u)?.[1]
+      expect(activeGlyph).toBeTruthy()
+      expect(frame).toContain('test-analyzer · running [20s]')
+
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 150))
+      })
+      await setup.flush()
+      const nextGlyph = setup.captureCharFrame().match(/([⣿⣷⣯⣟⡿⢿⣻⣽]) test-analyzer/u)?.[1]
+      expect(nextGlyph).toBeTruthy()
+      expect(nextGlyph).not.toBe(activeGlyph)
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('keeps the fleet cubes visible when a long tool run is collapsed', async () => {
-    const structure: SubagentProgress = {
-      ...base,
-      goal: '',
-      id: 'structure',
-      name: 'structure-analyzer',
-      status: 'completed',
-      title: 'Analyze structure'
-    }
-    const security: SubagentProgress = {
-      ...base,
-      goal: '',
-      id: 'security',
-      name: 'security-analyzer',
-      status: 'failed',
-      title: 'Audit security'
-    }
-    const testerAgent: SubagentProgress = {
-      ...base,
-      durationSeconds: 20,
-      goal: '',
-      id: 'tester',
-      name: 'test-analyzer',
-      notes: ['running focused tests'],
-      status: 'running',
-      title: 'Test behavior'
-    }
-    patchUiState({ sid: 'reattached-session' })
-    pushSnapshot([structure, security], { sessionId: 'reattached-session' })
+  it('does not duplicate spawned-agent rosters inline in collapsed chat tool runs (bottom dock owns live agents)', async () => {
+    const testerAgent: SubagentProgress = { ...base, durationSeconds: 20, goal: '', id: 'tester', name: 'test-analyzer', status: 'running', title: 'Test behavior' }
     patchTurnState({ subagents: [testerAgent] })
     const tools = [
       buildToolTrailLine('ReadFile', 'README.md', false, '', 0.1),
-      buildToolTrailLine(
-        'SpawnAgents',
-        '3 agents: Analyze structure, Audit security, Test behavior',
-        false,
-        '',
-        184.3
-      ),
+      buildToolTrailLine('SpawnAgents', '3 agents: Analyze structure, Audit security, Test behavior', false, '', 184.3),
       buildToolTrailLine('TaskList', '', false, '', 0.1),
       buildToolTrailLine('ReadFile', 'package.json', false, '', 0.1)
     ]
@@ -203,21 +156,9 @@ describe('spawn fleet roster', () => {
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      expect(frame).toContain('4 tools')
-      expect(frame).toContain('⣿ structure-analyzer  · completed')
-      expect(frame).toContain('⣿ security-analyzer  · failed')
-      const activeGlyph = frame.match(/([⡿⣿⢿⣻⣽⣾⣷⣯]) test-analyzer/u)?.[1]
-      expect(activeGlyph).toBeTruthy()
-      expect(frame).toContain('test-analyzer  · running [20s]')
-      expect(frame).not.toContain('{"agents"')
-
-      await act(async () => {
-        await new Promise(resolve => setTimeout(resolve, 150))
-      })
-      await setup.flush()
-      const nextGlyph = setup.captureCharFrame().match(/([⡿⣿⢿⣻⣽⣾⣷⣯]) test-analyzer/u)?.[1]
-      expect(nextGlyph).toBeTruthy()
-      expect(nextGlyph).not.toBe(activeGlyph)
+      expect(frame).toContain('Used 4 tools')
+      expect(frame).not.toContain('test-analyzer · running')
+      expect(frame).not.toContain('structure-analyzer')
     } finally {
       act(() => setup.renderer.destroy())
     }
@@ -288,11 +229,11 @@ describe('subagent card model', () => {
   })
 
   it('maps statuses to the agent-panel voice colours', () => {
-    expect(subagentCardAccent('running', theme)).toBe('#6ea8fe')
-    expect(subagentCardAccent('queued', theme)).toBe('#6ea8fe')
-    expect(subagentCardAccent('completed', theme)).toBe('#57ca85')
-    expect(subagentCardAccent('failed', theme)).toBe('#f47067')
-    expect(subagentCardAccent('interrupted', theme)).toBe('#f47067')
+    expect(subagentCardAccent('running', theme)).toBe(theme.ds.working)
+    expect(subagentCardAccent('queued', theme)).toBe(theme.ds.working)
+    expect(subagentCardAccent('completed', theme)).toBe(theme.ds.done)
+    expect(subagentCardAccent('failed', theme)).toBe(theme.ds.failed)
+    expect(subagentCardAccent('interrupted', theme)).toBe(theme.ds.failed)
   })
 })
 
@@ -303,7 +244,7 @@ describe('inline card rendering', () => {
     resetUiState()
   })
 
-  it('paints one compact card per agent on the trail', async () => {
+  it('omits duplicate inline subagent cards from chat trails (shown in bottom dock & F6 panel instead)', async () => {
     const setup = await testRender(
       <box flexDirection="column">
         <MessageLine msg={{ kind: 'trail', role: 'system', text: '', subagents: [researcher, tester] }} t={theme} />
@@ -315,19 +256,15 @@ describe('inline card rendering', () => {
       await setup.flush()
       const frame = setup.captureCharFrame()
 
-      expect(frame).toContain('● researcher')
-      expect(frame).toContain('— Survey Token Parse Patt…')
-      expect(frame).toContain('└ reading src/session/tokenCache.ts')
-      expect(frame).toContain('8.2k tok · 3 tools')
-      expect(frame).toContain('● tester#3')
-      expect(frame).toContain('Result: retry budget exhausted by clock skew; fix queued')
+      expect(frame).not.toContain('researcher')
+      expect(frame).not.toContain('tester#3')
     } finally {
       await setup.waitForVisualIdle()
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('/details hidden suppresses the cards entirely', async () => {
+  it('/details hidden also keeps chat free of inline subagent cards', async () => {
     patchUiState({ detailsMode: 'hidden', detailsModeCommandOverride: true })
 
     const setup = await testRender(
@@ -347,15 +284,15 @@ describe('inline card rendering', () => {
 })
 
 describe('thinking header', () => {
-  it('keeps the ▸/▾ thinking affordance when no duration is known', () => {
-    expect(thinkingHeaderLabel({ expanded: false })).toBe('▸ thinking')
-    expect(thinkingHeaderLabel({ expanded: false })).toContain('▸ thinking')
-    expect(thinkingHeaderLabel({ expanded: true })).toContain('▾ thinking')
+  it('renders quiet past-tense Thought when finished and Thinking… only when active', () => {
+    expect(thinkingHeaderLabel({ expanded: false })).toBe('○ Thought')
+    expect(thinkingHeaderLabel({ expanded: true })).toBe('○ Thought')
+    expect(thinkingHeaderLabel({ active: true, expanded: false })).toBe('○ Thinking…')
   })
 
   it('reports the thinking duration when one is known', () => {
-    expect(thinkingHeaderLabel({ durationSeconds: 6, expanded: false })).toBe('▸ thought for 6s')
-    expect(thinkingHeaderLabel({ durationSeconds: 75, expanded: true })).toBe('▾ thought for 1m 15s')
-    expect(thinkingHeaderLabel({ durationSeconds: -3, expanded: false })).toBe('▸ thought for 0s')
+    expect(thinkingHeaderLabel({ durationSeconds: 6, expanded: false })).toBe('○ Thought for 6s')
+    expect(thinkingHeaderLabel({ durationSeconds: 75, expanded: true })).toBe('○ Thought for 1m 15s')
+    expect(thinkingHeaderLabel({ durationSeconds: -3, expanded: false })).toBe('○ Thought for 0s')
   })
 })

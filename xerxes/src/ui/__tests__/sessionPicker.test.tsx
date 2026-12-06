@@ -84,11 +84,11 @@ const deferred = <T,>() => {
 const picker = async ({
   activeResponse = active,
   currentSessionId = 'live-main',
-  height = 16,
+  height = 20,
   peekRequest,
   peekResponse = peek,
   savedResponse = saved,
-  width = 100
+  width = 110
 }: {
   activeResponse?: SessionActiveListResponse
   currentSessionId?: string
@@ -135,58 +135,134 @@ const picker = async ({
   return { actions, request, setup, onCancel }
 }
 
-it('bounds and centers the session manager on a large terminal without joining header fields', async () => {
-  const { setup } = await picker({ height: 80, width: 280 })
-  try {
-    const lines = setup.captureCharFrame().split('\n')
-    const header = lines.findIndex(line => line.includes('Agent View'))
-    const footer = lines.findIndex(line => line.includes('Esc exit'))
-    expect(header).toBeGreaterThan(15)
-    expect(footer - header).toBeLessThan(44)
-    expect(lines[header]).toContain('Current implementation · live')
-    expect(lines[header]!.indexOf('Agent View')).toBeGreaterThan(55)
-    expect(lines[footer]).toContain('Enter dispatch')
-    expect(lines.find(line => line.includes('Authentication audit'))).not.toMatch(/·{3,}/)
-    const activeRow = lines.findIndex(line => line.includes('Current implementation') && line.includes('attached'))
-    expect(lines[activeRow + 2]?.replace(/[│\s]/g, '')).toBe('')
-  } finally {
-    act(() => setup.renderer.destroy())
-  }
-})
-
-describe('OpenTUI Agent View', () => {
-  it('renders a full-screen grouped manager for independent chats and keeps subagents in their parent', async () => {
-    const { request, setup } = await picker()
+describe('OpenTUI Conversations drawer', () => {
+  it('renders a borderless inline Conversations drawer with tabs, search, [CURRENT], columns, pagination, and Keyboard footer', async () => {
+    const { request, setup } = await picker({ height: 24, width: 120 })
 
     try {
       const frame = setup.captureCharFrame()
 
-      expect(frame).toContain('Agent View')
-      expect(frame).toContain('NEEDS INPUT')
-      expect(frame).toContain('WORKING')
-      // Saved chats are history, not agents awaiting review: a machine with
-      // 37 chats on disk used to open this screen to `READY TO REVIEW · 37`.
-      expect(frame).toContain('SAVED CHATS')
+      expect(frame).toContain('All   Active   Saved')
+      expect(frame).toContain('(tab to cycle)')
+      expect(frame).toContain('Conversations')
+      expect(frame).toContain('Type to search conversations...')
+      expect(frame).toContain('[CURRENT] Current implementation')
       expect(frame).toContain('Choose release target')
-      expect(frame).toContain('Current implementation')
       expect(frame).toContain('Authentication audit')
       expect(frame).not.toContain('Policy review')
-      expect(frame).toContain('Subagents stay inside their parent chat')
-      // Filtered server-side now: the picker is main-only, and asking for
-      // 'all' shipped 100+ subagent rows over the wire just to drop them.
+      expect(frame).toContain('12 msgs')
+      expect(frame).toContain('[1-3 of 3 items]')
+      expect(frame).toContain('Keyboard:')
+      expect(frame).toContain('↑/↓ Navigate')
+      expect(frame).toContain('←/→ Page')
+      expect(frame).toContain('enter Select')
+      expect(frame).not.toContain('╭')
+      expect(frame).not.toContain('╰')
+      expect(frame).not.toContain('· idle')
       expect(request).toHaveBeenCalledWith('session.list', { kind: 'main', limit: 0 })
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('attaches the highlighted live chat with Right without cancelling it', async () => {
+  it('cycles All, Active, and Saved tabs with Tab', async () => {
+    const { setup } = await picker()
+
+    try {
+      expect(setup.captureCharFrame()).toContain('[1-3 of 3 items]')
+
+      act(() => setup.mockInput.pressTab())
+      await setup.flush()
+      const activeFrame = setup.captureCharFrame()
+      expect(activeFrame).toContain('Current implementation')
+      expect(activeFrame).toContain('Choose release target')
+      expect(activeFrame).not.toContain('Authentication audit')
+      expect(activeFrame).toContain('[1-2 of 2 items]')
+
+      act(() => setup.mockInput.pressTab())
+      await setup.flush()
+      const savedFrame = setup.captureCharFrame()
+      expect(savedFrame).toContain('Authentication audit')
+      expect(savedFrame).not.toContain('Current implementation')
+      expect(savedFrame).toContain('[1-1 of 1 item]')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
+  })
+
+  it('filters conversations live with plain text and title:<query>, and Esc clears search before closing', async () => {
+    const { onCancel, setup } = await picker()
+
+    try {
+      await act(async () => setup.mockInput.typeText('title:auth'))
+      await setup.flush()
+      const filtered = setup.captureCharFrame()
+      expect(filtered).toContain('Search: title:auth')
+      expect(filtered).toContain('Authentication audit')
+      expect(filtered).not.toContain('Choose release target')
+      expect(filtered).toContain('[1-1 of 1 item]')
+
+      act(() => setup.mockInput.pressEscape())
+      await act(async () => Bun.sleep(55))
+      await setup.flush()
+      expect(onCancel).not.toHaveBeenCalled()
+      expect(setup.captureCharFrame()).toContain('[1-3 of 3 items]')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
+  })
+
+  it('pages through many conversations with Left/Right and keeps the active conversation selected', async () => {
+    const sessions = Array.from({ length: 40 }, (_, i) => ({
+      id: `task-${i}`,
+      message_count: i + 1,
+      status: 'working' as const,
+      title: `Task number ${i}`
+    }))
+    const { setup, actions } = await picker({ activeResponse: { sessions }, currentSessionId: 'task-20', height: 22 })
+
+    try {
+      expect(setup.captureCharFrame()).toContain('[CURRENT] Task number 20')
+      expect(setup.captureCharFrame()).toContain('of 41 items]')
+
+      act(() => setup.mockInput.pressArrow('left'))
+      await setup.flush()
+      expect(setup.captureCharFrame()).not.toContain('[CURRENT] Task number 20')
+
+      act(() => setup.mockInput.pressArrow('right'))
+      await setup.flush()
+      expect(setup.captureCharFrame()).toContain('[CURRENT] Task number 20')
+
+      act(() => setup.mockInput.pressEnter())
+      expect(actions.activateLiveSession).toHaveBeenCalledWith('task-20')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
+  })
+
+  it('retains the live list when only that poll fails', async () => {
+    const { setup, request } = await picker({ height: 24 })
+    try {
+      request.mockRejectedValueOnce(new Error('temporarily offline'))
+      await act(async () => {
+        await Bun.sleep(1550)
+      })
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain('list may be stale')
+      expect(frame).toContain('Choose release target')
+      expect(frame).toContain('Authentication audit')
+      expect(frame).not.toContain('No conversations yet')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
+  })
+
+  it('attaches the highlighted live chat with Enter without cancelling it', async () => {
     const { actions, setup } = await picker()
 
     try {
-      // Initial selection follows the currently attached session even after
-      // status grouping moves it away from the first row.
-      act(() => setup.mockInput.pressArrow('right'))
+      act(() => setup.mockInput.pressEnter())
       await setup.flush()
 
       expect(actions.activateLiveSession).toHaveBeenCalledWith('live-main')
@@ -195,10 +271,14 @@ describe('OpenTUI Agent View', () => {
     }
   })
 
-  it('dispatches typed text as a new independent live chat while staying in Agent View', async () => {
+  it('dispatches a new independent background chat via Ctrl+N', async () => {
     const { actions, request, setup } = await picker()
 
     try {
+      act(() => setup.mockInput.pressKey('n', { ctrl: true }))
+      await setup.flush()
+      expect(setup.captureCharFrame()).toContain('Dispatch a new independent background chat')
+
       await act(async () => setup.mockInput.typeText('audit the parser'))
       act(() => setup.mockInput.pressEnter())
       await act(async () => Bun.sleep(0))
@@ -215,7 +295,7 @@ describe('OpenTUI Agent View', () => {
     }
   })
 
-  it('peeks without attaching and steers a working chat from the preview', async () => {
+  it('peeks inline without attaching and steers a working chat from the preview', async () => {
     const oneWorking: SessionActiveListResponse = { sessions: [active.sessions![0]!] }
     const { actions, request, setup } = await picker({ activeResponse: oneWorking })
 
@@ -251,10 +331,6 @@ describe('OpenTUI Agent View', () => {
       await act(async () => selection.setup.mockInput.pressArrow('up'))
       await act(async () => {
         selectionPeek.resolve(peek)
-        // Several ticks, not one: this asserts an ABSENCE, so giving the
-        // stale response every chance to land is what makes the assertion
-        // meaningful. A single tick left it racing the promise chain under
-        // parallel load.
         await Bun.sleep(0)
         await Bun.sleep(5)
       })
@@ -272,8 +348,6 @@ describe('OpenTUI Agent View', () => {
       await act(async () => closed.setup.mockInput.typeText(' '))
       await vi.waitFor(() => expect(closed.request).toHaveBeenCalledWith('session.peek', { session_id: 'live-main' }))
       await act(async () => closed.setup.mockInput.pressEscape())
-      // Standalone Escape is decoded asynchronously. Resolve only after the
-      // close boundary we are testing, rather than racing the terminal parser.
       await vi.waitFor(() => expect(closed.onCancel).toHaveBeenCalledTimes(1))
       await act(async () => {
         closePeek.resolve(peek)
@@ -384,10 +458,10 @@ describe('OpenTUI Agent View', () => {
     }
   })
 
-  it('marks an unnamed chat as not-yet-named without inventing a title', async () => {
+  it('renders clean fallback titles for unnamed conversations without bare em-dash or dangling · idle', async () => {
     const { setup } = await picker({
       activeResponse: {
-        sessions: [{ ...active.sessions![0]!, activity: 'secret first prompt', title: '' }]
+        sessions: [{ ...active.sessions![0]!, activity: undefined, status: 'idle', title: '' }]
       },
       savedResponse: {
         sessions: [{ ...saved.sessions![0]!, preview: 'secret saved first prompt', title: '' }]
@@ -396,57 +470,106 @@ describe('OpenTUI Agent View', () => {
 
     try {
       const frame = setup.captureCharFrame()
-      // An em-dash reads as "not named yet"; a row of identical "Untitled
-      // chat" strings read as a name and made the list unnavigable.
-      expect(frame.match(/—/g)?.length).toBe(2)
-      expect(frame).not.toContain('Untitled chat')
+      expect(frame).toContain('[CURRENT] Current conversation')
+      expect(frame).toContain('Conversation saved-main')
+      expect(frame).not.toContain('—')
+      expect(frame).not.toContain('· idle')
       expect(frame).not.toContain('secret saved first prompt')
-      // Activity can describe live work, but remains separate from the title.
-      expect(frame).toContain('secret first prompt')
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('keeps the manager and dispatch input usable in a narrow terminal', async () => {
-    const { setup } = await picker({ height: 8, width: 34 })
+  it('excludes empty unstarted idle attached sessions while keeping active or populated [CURRENT] sessions', async () => {
+    const { actions, setup } = await picker({
+      activeResponse: {
+        sessions: [
+          {
+            current: true,
+            id: 'blank-startup',
+            message_count: 0,
+            model: 'claude-code/opus',
+            status: 'idle',
+            title: ''
+          }
+        ]
+      },
+      currentSessionId: 'blank-startup',
+      savedResponse: {
+        sessions: [
+          {
+            id: 'missing-web-search',
+            kind: 'main',
+            last_message_at: Date.now() / 1000 - 60,
+            message_count: 14,
+            preview: 'Check web search registration',
+            started_at: Date.now() / 1000 - 3600,
+            title: 'Missing Web Search Tool Registration'
+          }
+        ]
+      }
+    })
 
     try {
       const frame = setup.captureCharFrame()
-      expect(frame).toContain('Agent View')
-      expect(frame).toContain('Dispatch a ne')
-      expect(frame).not.toContain('Sessions')
+      expect(frame).not.toContain('Current conversation')
+      expect(frame).not.toContain('[CURRENT]')
+      expect(frame).toContain('> Missing Web Search Tool Registration')
+      expect(frame).toContain('[1-1 of 1 item]')
+
+      act(() => setup.mockInput.pressEnter())
+      expect(actions.resumeById).toHaveBeenCalledWith('missing-web-search')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
+
+    // Active/working or populated attached sessions still remain visible with [CURRENT].
+    const populated = await picker({
+      activeResponse: {
+        sessions: [
+          {
+            current: true,
+            id: 'working-now',
+            message_count: 0,
+            model: 'claude-code/opus',
+            status: 'working',
+            title: ''
+          }
+        ]
+      },
+      currentSessionId: 'working-now',
+      savedResponse: { sessions: [] }
+    })
+
+    try {
+      const frame = populated.setup.captureCharFrame()
+      expect(frame).toContain('[CURRENT] Current conversation')
+      expect(frame).toContain('[1-1 of 1 item]')
+    } finally {
+      act(() => populated.setup.renderer.destroy())
+    }
+  })
+
+  it('stays usable in a narrow terminal without clipping Keyboard hints', async () => {
+    const { setup } = await picker({ height: 10, width: 40 })
+
+    try {
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain('Conversations')
+      expect(frame).toContain('Keyboard:')
+      expect(frame).toContain('esc')
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it('reserves the mockup edge column for needs-input rows only', () => {
-    // Mockup 04: needs-input cards get a thicker accent edge so the group
-    // is scannable before selection. The picker paints it as the same
-    // left-edge strip the agent-rail cards use, in the mode accent.
+  it('reserves the accent helper for needs-input rows only', () => {
     expect(sessionRowAccent('needs-input', DEFAULT_THEME)).toBe(DEFAULT_THEME.color.accent)
     expect(sessionRowAccent('working', DEFAULT_THEME)).toBeUndefined()
     expect(sessionRowAccent('review', DEFAULT_THEME)).toBeUndefined()
   })
 
-  it('renders the edge column without disturbing row text or grouping', async () => {
-    const { setup } = await picker()
-
-    try {
-      const frame = setup.captureCharFrame()
-      // Every group still renders with its caption and full titles: the
-      // one-cell edge column must not shift or clip any row's content.
-      expect(frame).toContain('NEEDS INPUT · 1')
-      expect(frame).toContain('Choose release target')
-      expect(frame).toContain('Current implementation')
-      expect(frame).toContain('Authentication audit')
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('starts a fresh detached chat with n, leaving reply mode behind', async () => {
+  it('starts a fresh detached chat with n from peek mode', async () => {
     const oneWorking: SessionActiveListResponse = { sessions: [active.sessions![0]!] }
     const { request, setup } = await picker({ activeResponse: oneWorking })
 
@@ -461,12 +584,8 @@ describe('OpenTUI Agent View', () => {
 
       const frame = setup.captureCharFrame()
       expect(frame).not.toContain('I found one issue.')
-      expect(frame).toContain('Dispatch a new independent chat…')
-      // The composer meta advertises the binding from the mockup.
-      expect(frame).toContain('n new chat')
+      expect(frame).toContain('Dispatch a new independent background chat')
 
-      // What is typed next dispatches a NEW chat instead of steering the
-      // chat whose preview was just closed.
       await act(async () => setup.mockInput.typeText('fresh chat task'))
       act(() => setup.mockInput.pressEnter())
       await act(async () => Bun.sleep(0))
@@ -476,55 +595,6 @@ describe('OpenTUI Agent View', () => {
         text: 'fresh chat task'
       })
       expect(request).not.toHaveBeenCalledWith('session.steer', expect.anything())
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('lets n begin a message when no preview is open', async () => {
-    const { request, setup } = await picker()
-
-    try {
-      // With the dispatch well already focused, n is a letter, not a
-      // command: messages may start with it ("now audit…").
-      await act(async () => setup.mockInput.typeText('now audit the parser'))
-      act(() => setup.mockInput.pressEnter())
-      await act(async () => Bun.sleep(0))
-
-      expect(request).toHaveBeenCalledWith('prompt.background', {
-        session_id: 'live-main',
-        text: 'now audit the parser'
-      })
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('anchors the header with the attached main session title', async () => {
-    const { setup } = await picker({
-      activeResponse: {
-        sessions: [{ ...active.sessions![0]!, title: 'refactor-auth' }]
-      }
-    })
-
-    try {
-      expect(setup.captureCharFrame()).toContain('main session · refactor-auth')
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('omits the header label while the main session has no title yet', async () => {
-    const { setup } = await picker({
-      activeResponse: {
-        sessions: [{ ...active.sessions![0]!, title: '' }]
-      }
-    })
-
-    try {
-      // An unnamed chat stays quiet: printing the not-named-yet em-dash in
-      // the header would read as a title.
-      expect(setup.captureCharFrame()).not.toContain('main session ·')
     } finally {
       act(() => setup.renderer.destroy())
     }

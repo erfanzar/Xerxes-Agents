@@ -88,6 +88,46 @@ describe('terminal list model', () => {
 })
 
 describe('OpenTUI terminal panel', () => {
+  it('ignores superseded polls and keeps the selected terminal when the list reorders', async () => {
+    const target = wireTerminal({ id: 'selected', label: 'My terminal' })
+    const newest = wireTerminal({ id: 'new', label: 'New terminal', startedAt: NOW })
+    const list = Promise.withResolvers<unknown>()
+    let lists = 0
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'terminal.list') {
+        lists++
+        if (lists === 2) return list.promise
+        return { ok: true, terminals: lists === 1 ? [target] : [newest, target] }
+      }
+      return { ok: true, terminal: { ...target, output: 'Fresh output' } }
+    })
+    const setup = await testRender(<GatewayProvider value={servicesWith(rpc as unknown as GatewayServices['rpc'])}><TerminalPanelOverlay onClose={() => undefined} t={DEFAULT_THEME} /></GatewayProvider>, { width: 95, height: 30 })
+    try {
+      await settle(setup)
+      await act(async () => setup.mockInput.pressKey('r')); await settle(setup)
+      await act(async () => setup.mockInput.pressKey('r')); await settle(setup)
+      await act(async () => list.resolve({ ok: true, terminals: [] })); await settle(setup)
+      expect(setup.captureCharFrame()).toContain('New terminal')
+      await act(async () => setup.mockInput.pressEnter()); await settle(setup)
+      expect(rpc).toHaveBeenCalledWith('terminal.inspect', expect.objectContaining({ terminal_id: target.id }))
+      expect(setup.captureCharFrame()).toContain('Fresh output')
+    } finally { act(() => setup.renderer.destroy()) }
+  })
+  it('applies list and output replies slower than their respective poll intervals', async () => {
+    const terminal = wireTerminal({ label: 'Slow terminal' })
+    const rpc = vi.fn(async (method: string) => {
+      await Bun.sleep(method === 'terminal.list' ? 1300 : 800)
+      return method === 'terminal.list' ? { ok: true, terminals: [terminal] } : { ok: true, terminal: { ...terminal, output: 'Slow output arrived' } }
+    })
+    const setup = await testRender(<GatewayProvider value={servicesWith(rpc as unknown as GatewayServices['rpc'])}><TerminalPanelOverlay onClose={() => undefined} t={DEFAULT_THEME} /></GatewayProvider>, { width: 95, height: 30 })
+    try {
+      await vi.waitFor(async () => { await setup.flush(); expect(setup.captureCharFrame()).toContain('Slow terminal') }, { timeout: 3000 })
+      expect(rpc.mock.calls.filter(([method]) => method === 'terminal.list')).toHaveLength(1)
+      await act(async () => setup.mockInput.pressEnter())
+      await vi.waitFor(async () => { await setup.flush(); expect(setup.captureCharFrame()).toContain('Slow output arrived') }, { timeout: 2000 })
+      expect(rpc.mock.calls.filter(([method]) => method === 'terminal.inspect')).toHaveLength(1)
+    } finally { act(() => setup.renderer.destroy()) }
+  })
   it('retains rejected input and blocks duplicate writes while the request is pending', async () => {
     const terminal = wireTerminal({ id: 'write-retry', canWrite: true, kind: 'pty' })
     let finish: (value: unknown) => void = () => undefined
@@ -235,7 +275,7 @@ describe('OpenTUI terminal panel', () => {
       act(() => setup.mockInput.pressKey('k'))
       await settle(setup)
 
-      expect(setup.captureCharFrame()).toContain('kill bun test? k again to confirm · esc cancel')
+      expect(setup.captureCharFrame()).toContain('kill bun test? k again to confirm · Esc back')
       expect(controlCalls()).toHaveLength(0)
 
       // The repeat press executes.
@@ -273,7 +313,7 @@ describe('OpenTUI terminal panel', () => {
       act(() => setup.mockInput.pressKey('K'))
       await settle(setup)
 
-      expect(setup.captureCharFrame()).toContain('force kill bun test? K again to confirm · esc cancel')
+      expect(setup.captureCharFrame()).toContain('force kill bun test? K again to confirm · Esc back')
       expect(rpc).not.toHaveBeenCalledWith(
         'terminal.control',
         expect.objectContaining({ action: 'kill' })

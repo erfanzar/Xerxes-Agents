@@ -135,6 +135,21 @@ export function renderTurnContext(segments: readonly SystemPromptSegment[]): str
   ].join('\n')
 }
 
+const LEADING_TURN_CONTEXT = /^(?:\s*<turn-context>[\s\S]*?<\/turn-context>\s*)+/
+
+/**
+ * Strip runtime-prepended `<turn-context>...</turn-context>` envelopes from
+ * the start of a user message for client-facing display, history projection,
+ * and replay.
+ *
+ * Only leading runtime blocks are stripped so literal `<turn-context>`
+ * references in user prose stay intact, and provider-facing transcript
+ * messages remain untouched for prompt-cache stability.
+ */
+export function stripTurnContext(text: string): string {
+  return text.replace(LEADING_TURN_CONTEXT, '')
+}
+
 /** One layer's provenance digest: short enough to log, long enough to diff. */
 export interface LayerDigest {
   readonly hash: string

@@ -27,7 +27,7 @@ describe('production TUI build', () => {
       expect(exitCode, `${stdout}\n${stderr}`).toBe(0)
       const bundle = await readFile(output, 'utf8')
       expect(bundle).toContain('Many agents, one terminal.')
-      expect(bundle).toContain('START WITH')
+      expect(bundle).toContain('Ask anything, or / for commands')
       expect(bundle).toContain('createRequire as __cr')
       expect(bundle).toContain('@opentui/core')
       expect(bundle.startsWith('#!')).toBe(false)

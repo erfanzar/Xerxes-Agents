@@ -570,8 +570,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
                 ...info,
                 cwd: info.cwd || state.info.cwd,
                 head_hash: info.head_hash || state.info.head_hash,
+                mode: info.mode || state.info.mode,
                 model: info.model || state.info.model,
+                permission_mode: info.permission_mode ?? state.info.permission_mode,
                 profile_name: info.profile_name || state.info.profile_name,
+                reasoning_effort: info.reasoning_effort || state.info.reasoning_effort,
                 version: info.version || state.info.version,
                 skills: Object.keys(info.skills ?? {}).length ? info.skills : state.info.skills,
                 skillDescriptions: Object.keys(info.skillDescriptions ?? {}).length

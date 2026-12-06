@@ -191,7 +191,7 @@ export const NOCTURNE_DARK: TerminalNocturnePalette = {
  */
 export const NOCTURNE_LIGHT: TerminalNocturnePalette = {
   working: '#1f64b5',
-  done: '#197a4f',
+  done: '#17754b',
   failed: '#b4233f',
   needsInput: '#8a5b00',
   activity: '#7047b5',
@@ -519,7 +519,7 @@ function normalizeAnsiForeground(color: string): string {
 
 const BRAND: ThemeBrand = {
   name: 'XERXES',
-  prompt: '❯',
+  prompt: '>',
   // The tagline under the wordmark. It says what the product IS, because
   // the home screen's job is to answer "where am I" before it offers a way
   // in — 'Ready for your next command.' answered a question nobody asked on
@@ -556,10 +556,9 @@ function nocturneTheme(ds: TerminalNocturnePalette): Theme {
       border: ds.hairline,
       text: ds.title,
       muted: ds.meta,
-      // The tool VERB, not the tool glyph. The canvas keeps verbs on the
-      // secondary step and lets the coloured ⏺ carry the state, so a column
-      // of tool rows reads as one quiet block with a few lit dots.
-      toolName: ds.secondary,
+      // Tool verbs render crisp primary white/black beside a coloured ● dot,
+      // matching Claude Code's `● Read(file.ts)` tool tree.
+      toolName: ds.strong,
       system: ds.activity,
 
       userBar: ds.working,
@@ -581,7 +580,7 @@ function nocturneTheme(ds: TerminalNocturnePalette): Theme {
       warn: ds.needsInput,
 
       userBandBg: ds.workingCardBg,
-      prompt: ds.strong,
+      prompt: ds.working,
       sessionLabel: ds.caption,
       sessionBorder: ds.hairline,
 
@@ -619,10 +618,28 @@ function nocturneTheme(ds: TerminalNocturnePalette): Theme {
   }
 }
 
-export const DARK_THEME: Theme = nocturneTheme(NOCTURNE_DARK)
+// TUI horizontal hairlines & section rules sit directly on pure-black / deep-slate
+// transparent terminals (`#000000` / `#0b0e14`), where Desktop's `#2c333f` nearly
+// vanishes (1.65:1). Lift only the TUI's `hairline`/`divider` steps so composer
+// and section rules stay crisp like `agy` while keeping `NOCTURNE_DARK` /
+// `NOCTURNE_LIGHT` untouched for Desktop (`desktopTokens.test.ts`).
+const TUI_DARK_HAIRLINE = '#434c5c'
+const TUI_DARK_DIVIDER = '#343c4a'
+const TUI_LIGHT_HAIRLINE = '#aeb8c6'
+const TUI_LIGHT_DIVIDER = '#c4cdd9'
+
+export const DARK_THEME: Theme = nocturneTheme({
+  ...NOCTURNE_DARK,
+  hairline: TUI_DARK_HAIRLINE,
+  divider: TUI_DARK_DIVIDER
+})
 
 /** The same roles on paper: see `NOCTURNE_LIGHT` for how the ramp inverts. */
-export const LIGHT_THEME: Theme = nocturneTheme(NOCTURNE_LIGHT)
+export const LIGHT_THEME: Theme = nocturneTheme({
+  ...NOCTURNE_LIGHT,
+  hairline: TUI_LIGHT_HAIRLINE,
+  divider: TUI_LIGHT_DIVIDER
+})
 
 // ── Light/dark detection (ported from Xerxes) ───────────────────────────
 
@@ -865,7 +882,7 @@ export type InteractionPaletteMode = 'code' | 'objective' | 'plan' | 'researcher
  * all.
  */
 const modeAccents = (ds: NocturnePalette): Record<InteractionPaletteMode, string> => ({
-  code: mix(ds.title, ds.secondary, 0.5),
+  code: ds.working,
   researcher: ds.working,
   plan: ds.structure,
   objective: ds.activity
@@ -876,16 +893,15 @@ const interactionPaletteMode = (mode?: string): InteractionPaletteMode =>
 
 /**
  * Overlay the interaction mode's visual identity without mutating the base
- * skin. Code is deliberately neutral gray; researcher, plan, and objective
- * use blue, teal, and purple respectively. Semantic colors (success, warning,
- * error) stay stable across mode changes.
+ * skin. Code keeps Xerxes's lapis brand accent with crisp Nocturne hairline
+ * borders; plan and objective shift to cyan and purple respectively. Semantic
+ * colors (success, warning, error) stay stable across mode changes.
  *
  * Two roles are deliberately NOT overridden here, and adding them back would
  * undo the whole voice system:
  *
  * - `primary` carries markdown's h2/h3 and bold, while `accent` carries h1.
- *   Setting both to the mode accent collapsed three heading levels into one
- *   flat gray in `code` mode.
+ *   Setting both to the mode accent collapsed three heading levels into one.
  * - `label` is a panel-header role; the user transcript band reads `userText`.
  *
  * The voice roles (`userBar`, `userText`, `toolName`, `system`, `thinking`)
@@ -897,12 +913,11 @@ export function themeForMode(theme: Theme, mode?: string): Theme {
   const light = (backgroundLuminance(ds.screen) ?? 0) >= LUMA_LIGHT_THRESHOLD
   const paletteMode = interactionPaletteMode(mode)
   const accent = modeAccents(ds)[paletteMode]
-  // Mode identity is a tint ON the Nocturne surfaces, never a replacement for
-  // them: the screen stays the screen, the selected row stays the selected
-  // row, and the mode only says how much of the accent they carry.
+  // Code mode keeps crisp neutral borders and the verified selected surface;
+  // other modes apply a subtle tint over the base surfaces.
   const activeSurface = paletteMode === 'code' ? ds.selected : mix(ds.selected, accent, light ? 0.1 : 0.12)
-  const border = mix(ds.hairline, accent, light ? 0.34 : 0.3)
-  const selection = mix(activeSurface, accent, light ? 0.14 : 0.18)
+  const border = paletteMode === 'code' ? ds.hairline : mix(ds.hairline, accent, light ? 0.34 : 0.3)
+  const selection = paletteMode === 'code' ? ds.selected : mix(activeSurface, accent, light ? 0.14 : 0.18)
 
   return {
     ...theme,
@@ -1042,13 +1057,13 @@ export function fromSkin(
   )
 }
 
-/** Let the terminal supply the canvas; keep selection, diff and popup grounds readable. */
+/** Let the terminal supply the canvas; keep overlays, user band, selection, diff and popup grounds readable. */
 export function themeForAppearance(theme: Theme, appearance: 'chrome' | 'transparent'): Theme {
   if (appearance === 'chrome') return theme
   return {
     ...theme,
     ds: { ...theme.ds, backdrop: 'transparent', sunken: 'transparent', screen: 'transparent', chrome: 'transparent', card: 'transparent', workingCardBg: 'transparent' },
-    // Floating panels keep the opaque ground (overlayBg is untouched).
-    color: { ...theme.color, statusBg: 'transparent', userBandBg: 'transparent' }
+    // Floating panels (`overlayBg`) and user prompt band (`userBandBg`) stay filled for contrast.
+    color: { ...theme.color, statusBg: 'transparent' }
   }
 }

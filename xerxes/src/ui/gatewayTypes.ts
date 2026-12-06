@@ -244,6 +244,7 @@ export interface SessionResumeResponse {
   started_at?: number
   status?: LiveSessionStatus
   subagent_snapshots?: SubagentSnapshotPayload[]
+  title?: string
 }
 
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working'
@@ -350,6 +351,7 @@ export interface SessionActivateResponse {
   started_at?: number
   status?: LiveSessionStatus
   subagent_snapshots?: SubagentSnapshotPayload[]
+  title?: string
 }
 
 /** Read-only live-session snapshot used by Agent View without attaching. */

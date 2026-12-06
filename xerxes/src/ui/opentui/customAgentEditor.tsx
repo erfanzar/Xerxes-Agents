@@ -6,8 +6,11 @@ import type { ScrollBoxRenderable, TextareaRenderable } from '@opentui/core'
 import { useEffect, useRef, useState } from 'react'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
+import { useDiscardGuard } from './settingsFormLayout.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter, DialogEmpty } from './dialogChrome.js'
+import { DialogEmpty, FullScreenCanvasShell, KeyboardFooter, type KeyboardHint } from './dialogChrome.js'
 import { overlayPanelSize } from './overlayLayout.js'
 
 type Row = { id: string; description: string; error?: string }
@@ -28,6 +31,7 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
   const input = useRef<TextareaRenderable | null>(null)
   const details = useRef<ScrollBoxRenderable | null>(null)
   const alive = useRef(true)
+  const discard = useDiscardGuard()
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => {
     let current = true
@@ -84,8 +88,11 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
     finally { if (alive.current) setBusy(false) }
   }
   useKeyboard(key => {
-    if (key.eventType === 'release') return
-    if (key.name === 'escape') { key.preventDefault(); key.stopPropagation(); if (!busy) { setError(''); if (generating) { setDescription(input.current?.plainText ?? description); setGenerating(false) } else if (draft) setDraft(null); else onClose() }; return }
+    if (key.eventType === 'release' || discard.handles(key)) return
+    if (key.name === 'escape') { key.preventDefault(); key.stopPropagation(); if (!busy) {
+      const text = input.current?.plainText
+      discard.request(generating ? Boolean(text || description) : !!draft && (draft.revision === null || (text ?? draft.content) !== draft.content), () => { setError(''); if (generating) { setDescription(''); setGenerating(false) } else if (draft) setDraft(null); else onClose() })
+    }; return }
     if (generating) {
       if (key.ctrl && key.name === 'g') { key.preventDefault(); key.stopPropagation(); void generate() }
       return
@@ -94,13 +101,14 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
       if (key.ctrl && key.name === 's') { key.preventDefault(); key.stopPropagation(); if (!busy) void save() }
       return
     }
-    if (!['g', 'n', 'return', 'up', 'down', 'pageup', 'pagedown'].includes(key.name)) return
+    const paging = isPageUpKey(key) || isPageDownKey(key)
+    if (!paging && !isAcceptKey(key) && !['g', 'n', 'up', 'down'].includes(key.name)) return
     key.preventDefault(); key.stopPropagation()
     if (busy) return
-    if (key.name === 'pageup' || key.name === 'pagedown') { details.current?.scrollBy(key.name === 'pageup' ? -5 : 5); return }
+    if (paging) { details.current?.scrollBy(isPageUpKey(key) ? -5 : 5); return }
     if (key.name === 'up') setSelected(value => Math.max(0, value - 1))
     else if (key.name === 'down') setSelected(value => Math.min(Math.max(0, rows.length - 1), value + 1))
-    else if (key.name === 'return') void edit()
+    else if (isAcceptKey(key)) void edit()
     else if (key.name === 'g') beginGenerate()
     else beginNew()
   })
@@ -108,9 +116,49 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
   const count = Math.max(1, size.height - (wide ? 12 : 18))
   const start = Math.max(0, selected - count + 1)
   const active = rows[selected]
-  return <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150} backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-    <Box width={size.width} height={size.height} flexDirection="column" paddingX={1} borderStyle="round" borderColor={t.color.border} backgroundColor={t.color.overlayBg}>
-      <DialogHeader t={t} title={generating ? 'Generate a specialist' : draft ? `Edit agent · ${draft.id}` : 'Custom agents'} subtitle={generating ? 'Describe the job. Your current model writes the first draft.' : draft ? 'Review the instructions before saving.' : `${rows.length} specialists · this project`} />
+  const footerWidth = Math.max(12, terminal.width - (terminal.width >= 60 ? 4 : 2))
+  const browseHints: KeyboardHint[] = [
+    { key: '↑/↓', label: 'select' },
+    { key: 'Enter', label: 'edit' },
+    { key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' },
+    { key: 'Esc', label: 'close' }
+  ]
+  const draftHints: KeyboardHint[] = [
+    { key: 'Ctrl+S', label: 'save' },
+    { key: 'Esc', label: 'back' }
+  ]
+  return (
+    <FullScreenCanvasShell
+      footer={
+        discard.prompt ? (
+          <Text color={t.color.warn} wrap="wrap">{discard.prompt}</Text>
+        ) : busy ? (
+          <Text color={t.color.accent}>{generating ? 'Generating draft with your current model…' : 'Saving / loading…'}</Text>
+        ) : generating ? (
+          <KeyboardFooter
+            hints={[
+              { key: 'Ctrl+G', label: 'generate' },
+              { key: 'Esc', label: 'back' }
+            ]}
+            padX={0}
+            t={t}
+            width={footerWidth}
+          />
+        ) : draft ? undefined : (
+          <Box flexDirection="column" width="100%">
+            <Box flexDirection="row" gap={2}>
+              <Box onMouseDown={beginGenerate}><Text bold color={t.color.accent}>G Generate</Text></Box>
+              <Box onMouseDown={beginNew}><Text color={t.color.text}>N New blank</Text></Box>
+            </Box>
+            <KeyboardFooter hints={browseHints} padX={0} t={t} width={footerWidth} />
+          </Box>
+        )
+      }
+      keyboardHints={!discard.prompt && !busy && !generating && draft ? draftHints : undefined}
+      subtitle={generating ? 'Describe the job. Your current model writes the first draft.' : draft ? 'Review the instructions before saving.' : `${rows.length} specialists · this project`}
+      t={t}
+      title={generating ? 'Generate a specialist' : draft ? `Edit agent · ${draft.id}` : 'Custom agents'}
+    >
       {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
       {generating ? <Box flexGrow={1} minHeight={0} flexDirection="column">
         <Text color={t.color.accent}>WHAT SHOULD THIS AGENT DO?</Text>
@@ -120,11 +168,17 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
       </Box> : draft ? <textarea key={draft.id} ref={input} flexGrow={1} minHeight={1} focused={!busy} initialValue={draft.content} focusedBackgroundColor={t.color.overlayBg} focusedTextColor={t.color.text} /> : loading ? <Box flexGrow={1}><Text color={t.ds.secondary}>Loading specialists…</Text></Box> : rows.length ? <Box flexDirection={wide ? 'row' : 'column'} flexGrow={1} minHeight={0}>
         <Box width={wide ? 34 : '100%'} flexDirection="column" paddingRight={wide ? 2 : 0} minHeight={0}>
           <Text color={t.ds.secondary}>SPECIALISTS · {selected + 1}/{rows.length}</Text>
-          {rows.slice(start, start + count).map((row, index) => <Box key={row.id} backgroundColor={start + index === selected ? t.color.completionCurrentBg : t.color.overlayBg} onMouseDown={() => setSelected(start + index)}>
-            <Text color={start + index === selected ? t.color.accent : t.color.text} wrap="truncate-end">{start + index === selected ? '▸ ' : '  '}{row.id}{row.error ? ' !' : ''}</Text>
+          {rows.slice(start, start + count).map((row, index) => <Box key={row.id} onMouseDown={() => setSelected(start + index)}>
+            <Text bold={start + index === selected} color={start + index === selected ? t.ds.strong : t.color.text} wrap="truncate-end">{start + index === selected ? '> ' : '  '}{row.id}{row.error ? ' !' : ''}</Text>
           </Box>)}
         </Box>
-        <Box flexDirection="column" flexGrow={1} minWidth={0} minHeight={0} paddingLeft={wide ? 2 : 0} borderStyle="single" borderSides={wide ? ['left'] : ['top']} borderColor={t.color.border}>
+        <Box
+          {...(wide ? { borderColor: t.ds.divider, borderSides: ['left' as const], paddingLeft: 2 } : { borderColor: t.ds.divider, borderSides: ['top' as const], marginTop: 1, paddingTop: 1 })}
+          flexDirection="column"
+          flexGrow={1}
+          minWidth={0}
+          minHeight={0}
+        >
           <Text color={t.color.accent} bold>{active?.id}</Text>
           <scrollbox ref={details} flexGrow={1} minHeight={1}>
             <Text color={t.ds.secondary}>WHEN TO DELEGATE</Text>
@@ -133,13 +187,7 @@ export function CustomAgentEditor({ t, onClose }: { t: Theme; onClose: () => voi
 .xerxes/agents/${active?.id}.md`}</Text>
           </scrollbox>
         </Box>
-      </Box> : <DialogEmpty t={t} title={error ? 'Could not load agents.' : 'No custom agents.'} description="Give a specialist a role, instructions and tools." action="Press N to create one." onAction={beginNew} symbol="✦" />}
-      <DialogFooter t={t}>
-        {busy ? <Text color={t.color.accent}>{generating ? 'Generating draft with your current model…' : 'Saving / loading…'}</Text> : generating ? <Box onMouseDown={() => void generate()}><Text color={t.color.accent}>Ctrl+G generate · Esc back</Text></Box> : draft ? <Text color={t.ds.secondary}>Ctrl+S save · Esc discard draft</Text> : <Box flexDirection="column">
-          <Box flexDirection="row"><Box onMouseDown={beginGenerate}><Text color={t.color.accent} bold> G Generate </Text></Box><Box onMouseDown={beginNew}><Text color={t.color.text}> N New blank </Text></Box></Box>
-          <Text color={t.ds.secondary} wrap="wrap">↑↓ select · PgUp/PgDn details · Enter edit · Esc close</Text>
-        </Box>}
-      </DialogFooter>
-    </Box>
-  </box>
+      </Box> : <DialogEmpty t={t} title={error ? 'Could not load agents.' : 'No custom agents.'} description="Give a specialist a role, instructions and tools." action="Press N to create one." onAction={beginNew} symbol="○" />}
+    </FullScreenCanvasShell>
+  )
 }

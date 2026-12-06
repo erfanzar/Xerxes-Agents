@@ -393,6 +393,14 @@ describe('gatewayAdapter', () => {
       })
     ).toEqual([{ payload: { role: 'user', text: 'old prompt' }, type: 'transcript.append' }])
 
+    expect(
+      adaptDaemonEvent('notification', {
+        body: '✨ <turn-context>\nCurrent goal: keep going\n</turn-context>\n\nfollow as the goal says',
+        category: 'history',
+        type: 'replay_user'
+      })
+    ).toEqual([{ payload: { role: 'user', text: 'follow as the goal says' }, type: 'transcript.append' }])
+
     // The daemon nests persisted thinking inside the notification's payload
     // sub-object; a top-level field only exists as a tolerance fallback.
     expect(

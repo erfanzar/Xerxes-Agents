@@ -97,7 +97,7 @@ Vague name, tests mock not real code.
 **MANDATORY. Never skip.**
 
 ```bash
-# Use terminal tool to run the specific test
+# Run the specific test with exec_command
 pytest tests/test_feature.py::test_specific_behavior -v
 ```
 
@@ -284,27 +284,29 @@ Can't check all boxes? You skipped TDD. Start over.
 
 ### Running Tests
 
-Use the `terminal` tool to run tests at each step:
+Use `exec_command` (direct argv, no shell) to run tests at each step:
 
 ```python
 # RED — verify failure
-terminal("pytest tests/test_feature.py::test_name -v")
+exec_command(cmd="pytest", args=["tests/test_feature.py::test_name", "-v"])
 
 # GREEN — verify pass
-terminal("pytest tests/test_feature.py::test_name -v")
+exec_command(cmd="pytest", args=["tests/test_feature.py::test_name", "-v"])
 
 # Full suite — verify no regressions
-terminal("pytest tests/ -q")
+exec_command(cmd="pytest", args=["tests/", "-q"])
 ```
 
-### With delegate_task
+### With AgentTool
 
 When dispatching subagents for implementation, enforce TDD in the goal:
 
 ```python
-delegate_task(
-    goal="Implement [feature] using strict TDD",
-    context="""
+AgentTool(
+    subagent_type="coder",
+    title="Implement [feature] with TDD",
+    prompt="""
+    Implement [feature] using strict TDD.
     Follow test-driven-development skill:
     1. Write failing test FIRST
     2. Run test to verify it fails
@@ -316,7 +318,6 @@ delegate_task(
     Project test command: pytest tests/ -q
     Project structure: [describe relevant files]
     """,
-    toolsets=['terminal', 'file']
 )
 ```
 

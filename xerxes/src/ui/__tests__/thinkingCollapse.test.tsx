@@ -109,9 +109,10 @@ describe('collapsed thinking rendering', () => {
       await flush(setup)
       const frame = setup.captureCharFrame()
 
-      expect(frame).toContain('▸ thinking')
+      expect(frame).toContain('○ Thought')
       expect(frame).toContain('~420 tok')
-      expect(frame).not.toContain('SECRET_TRACE')
+      expect(frame).toContain('(SECRET_TRACE line one)')
+      expect(frame).not.toContain('SECRET_TRACE line two')
     } finally {
       act(() => setup.renderer.destroy())
     }
@@ -127,23 +128,24 @@ describe('collapsed thinking rendering', () => {
 
     try {
       await flush(setup)
-      expect(setup.captureCharFrame()).not.toContain('SECRET_TRACE')
+      expect(setup.captureCharFrame()).not.toContain('SECRET_TRACE line two')
 
       act(() => toggleThinkingRow('settled:2'))
       await flush(setup)
       const expanded = setup.captureCharFrame()
 
-      expect(expanded).toContain('▾ thinking')
-      expect(expanded).toContain('SECRET_TRACE line one')
-      expect(expanded).toContain('SECRET_TRACE line two')
+      expect(expanded).toContain('○ Thought')
+      expect(expanded).toContain('  SECRET_TRACE line one')
+      expect(expanded).toContain('  SECRET_TRACE line two')
+      expect(expanded).not.toContain('⎿')
 
       act(() => toggleThinkingRow('settled:2'))
       await flush(setup)
-      expect(setup.captureCharFrame()).not.toContain('SECRET_TRACE')
+      expect(setup.captureCharFrame()).not.toContain('SECRET_TRACE line two')
 
       act(() => toggleThinkingRow('settled:2'))
       await flush(setup)
-      expect(setup.captureCharFrame()).toContain('SECRET_TRACE line one')
+      expect(setup.captureCharFrame()).toContain('  SECRET_TRACE line two')
     } finally {
       act(() => setup.renderer.destroy())
     }
@@ -153,7 +155,7 @@ describe('collapsed thinking rendering', () => {
     const replayed: Msg = {
       role: 'assistant',
       text: 'The visible answer.',
-      thinking: 'REPLAYED_TRACE from the persisted turn'
+      thinking: 'REPLAYED_TRACE line one\nREPLAYED_TRACE line two'
     }
     const setup = await testRender(
       <box flexDirection="column">
@@ -165,11 +167,11 @@ describe('collapsed thinking rendering', () => {
     try {
       const collapsed = await waitForText(setup, 'The visible answer.')
 
-      expect(collapsed).toContain('▸ thinking')
-      expect(collapsed).not.toContain('REPLAYED_TRACE')
+      expect(collapsed).toContain('○ Thought')
+      expect(collapsed).not.toContain('REPLAYED_TRACE line two')
 
       act(() => toggleThinkingRow('replay:1'))
-      const expanded = await waitForText(setup, 'REPLAYED_TRACE')
+      const expanded = await waitForText(setup, 'REPLAYED_TRACE line two')
 
       expect(expanded).toContain('The visible answer.')
     } finally {
@@ -182,7 +184,7 @@ describe('collapsed thinking rendering', () => {
       kind: 'trail',
       role: 'system',
       text: '',
-      thinking: 'LIVE_TRACE streaming reasoning'
+      thinking: 'LIVE_TRACE line one\nLIVE_TRACE line two'
     }
     const setup = await testRender(
       <box flexDirection="column">
@@ -195,23 +197,23 @@ describe('collapsed thinking rendering', () => {
       await flush(setup)
       const collapsed = setup.captureCharFrame()
 
-      expect(collapsed).toContain('▸ thinking')
-      expect(collapsed).not.toContain('LIVE_TRACE')
+      expect(collapsed).toContain('○ Thought')
+      expect(collapsed).not.toContain('LIVE_TRACE line two')
 
       act(() => toggleAllThinking())
       await flush(setup)
-      expect(setup.captureCharFrame()).toContain('LIVE_TRACE')
+      expect(setup.captureCharFrame()).toContain('LIVE_TRACE line two')
 
       act(() => toggleAllThinking())
       await flush(setup)
-      expect(setup.captureCharFrame()).not.toContain('LIVE_TRACE')
+      expect(setup.captureCharFrame()).not.toContain('LIVE_TRACE line two')
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
   it('keeps two thinking blocks independent', async () => {
-    const other: Msg = { kind: 'trail', role: 'system', text: '', thinking: 'OTHER_TRACE block' }
+    const other: Msg = { kind: 'trail', role: 'system', text: '', thinking: 'OTHER_TRACE line one\nOTHER_TRACE line two' }
     const setup = await testRender(
       <box flexDirection="column">
         <MessageLine msg={thinkingMsg} msgKey="pair:a" t={theme} />
@@ -226,8 +228,8 @@ describe('collapsed thinking rendering', () => {
       await flush(setup)
       const frame = setup.captureCharFrame()
 
-      expect(frame).toContain('SECRET_TRACE line one')
-      expect(frame).not.toContain('OTHER_TRACE')
+      expect(frame).toContain('  SECRET_TRACE line two')
+      expect(frame).not.toContain('OTHER_TRACE line two')
     } finally {
       act(() => setup.renderer.destroy())
     }

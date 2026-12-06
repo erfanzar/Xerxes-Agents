@@ -211,7 +211,7 @@ const HARNESS_ORIGINS = new Set(['goal', 'monitor', 'schedule', 'harness'])
  * sees only what they typed.
  */
 export function withoutTurnContext(text: string): string {
-  return text.replace(/^\s*<turn-context>[\s\S]*?<\/turn-context>\s*/, '')
+  return text.replace(/<turn-context>[\s\S]*?<\/turn-context>\s*/g, '').trimStart()
 }
 
 export function looksLikeInternalUserPrompt(text: string): boolean {
@@ -399,6 +399,8 @@ export function usageFromStatus(payload: Record<string, unknown>): Usage {
     ...(present('cache_read_tokens') ? { cache_read: num(payload.cache_read_tokens) } : {}),
     ...(present('cache_creation_tokens') ? { cache_write: num(payload.cache_creation_tokens) } : {}),
     ...(present('calls') ? { calls: num(payload.calls) } : {}),
+    ...(present('cost_usd') ? { cost_usd: num(payload.cost_usd) } : {}),
+    ...(typeof payload.cost_status === 'string' && payload.cost_status ? { cost_status: payload.cost_status } : {}),
     ...(present('context_limit', 'max_context')
       ? { context_max: num(payload.context_limit ?? payload.max_context) }
       : {}),
@@ -1109,9 +1111,13 @@ function notificationEvents(payload: Record<string, unknown>): AnyEvent[] {
     }
     if (kind === 'replay_user') {
       // The daemon prefixes replay-only history notifications with a sparkle
-      // so terminal log consumers can distinguish them. It is transport
-      // metadata, not part of the user's authored message.
-      return [{ type: 'transcript.append', payload: { role: 'user', text: body.replace(/^✨\s?/, '') } }]
+      // so terminal log consumers can distinguish them. Strip both that prefix
+      // and any harness-injected <turn-context> envelope before display.
+      const cleaned = withoutTurnContext(body.replace(/^✨\s?/, ''))
+      if (!cleaned.trim() || looksLikeInternalUserPrompt(cleaned)) {
+        return []
+      }
+      return [{ type: 'transcript.append', payload: { role: 'user', text: cleaned } }]
     }
     if (kind === 'compaction') {
       // Compaction changes the conversation itself, so keep a durable visible

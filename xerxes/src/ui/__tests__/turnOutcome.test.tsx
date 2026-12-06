@@ -33,23 +33,36 @@ it('validates replay metadata instead of trusting displayed diagnostic text', ()
   expect(transcriptFromStoredMessages([{ role: 'user', content: 'Request', turn_outcome: { version: 1, reason: 'completed', diagnostic: 'secret' } }])).toEqual([{ role: 'user', text: 'Request' }])
 })
 
-for (const width of [28, 80]) it(`renders truthful one-line receipts at ${width} columns`, async () => {
+const titleCaseLabel = (label: string) => (label ? `${label[0]!.toUpperCase()}${label.slice(1)}` : label)
+const ABNORMAL_STOP_REASONS = TURN_STOP_REASONS.filter(
+  outcome => outcome !== 'completed' && outcome !== 'objective_verified'
+)
+
+for (const width of [28, 80]) it(`renders truthful one-line receipts for abnormal stops and stays quiet on normal completion at ${width} columns`, async () => {
   const setup = await testRender(<box flexDirection="column">
     {TURN_STOP_REASONS.map(outcome => <MessageLine key={outcome} msg={{ kind: 'outcome', role: 'assistant', text: '', outcome }} t={themeForMode(DEFAULT_THEME, 'code')} />)}
   </box>, { width, height: 20 })
   try {
     await setup.flush()
     const frame = setup.captureCharFrame()
-    expect(frame).toContain('interrupted')
-    expect(frame).toContain('failed')
-    expect(frame).toContain('completed')
+    expect(frame).toContain('● Interrupted')
+    expect(frame).toContain('● Failed')
+    expect(frame).not.toContain('Completed')
+    expect(frame).not.toContain('Worked for')
+    expect(frame).not.toContain('✻')
     expect(frame).not.toContain('done')
-    if (width === 80) for (const outcome of TURN_STOP_REASONS) expect(frame).toContain(turnOutcomeLabel(outcome))
+    if (width === 80) for (const outcome of ABNORMAL_STOP_REASONS) expect(frame).toContain(titleCaseLabel(turnOutcomeLabel(outcome)))
   } finally { await act(async () => setup.renderer.destroy()) }
 })
 
-it('does not claim success for historical turns with no outcome', async () => {
+it('omits outcome-unknown noise and does not claim success for historical turns with no outcome', async () => {
   const setup = await testRender(<MessageLine msg={{ role: 'assistant', text: 'Old reply' }} rail="end" t={themeForMode(DEFAULT_THEME, 'code')} />, { width: 80, height: 8 })
-  try { await setup.flush(); expect(setup.captureCharFrame()).toContain('ended · outcome unknown') }
-  finally { await act(async () => setup.renderer.destroy()) }
+  try {
+    await setup.flush()
+    const frame = setup.captureCharFrame()
+    expect(frame).not.toContain('outcome unknown')
+    expect(frame).not.toContain('Completed')
+    expect(frame).not.toContain('Worked for')
+    expect(frame).not.toContain('done')
+  } finally { await act(async () => setup.renderer.destroy()) }
 })

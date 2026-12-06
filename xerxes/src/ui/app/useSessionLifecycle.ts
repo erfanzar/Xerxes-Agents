@@ -27,10 +27,11 @@ import type { Msg, PanelSection, SessionInfo, SubagentProgress, Usage } from '..
 
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
 import { patchOverlayState } from './overlayStore.js'
-import { pushSnapshot } from './spawnHistoryStore.js'
+import { restoreSessionSnapshot } from './spawnHistoryStore.js'
 import { turnController } from './turnController.js'
 import { beginTurnPulse, patchTurnState } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
+import { hydrateSwarmSession } from './useSwarmSync.js'
 
 const usageFrom = (info: null | SessionInfo): Usage => (info?.usage ? { ...ZERO, ...info.usage } : ZERO)
 
@@ -125,7 +126,7 @@ const subagentTrailFromSnapshots = (
     return null
   }
 
-  pushSnapshot(archived, { sessionId, startedAt: null })
+  restoreSessionSnapshot(archived, { sessionId, startedAt: null })
 
   return { kind: 'trail', role: 'system', subagents: archived, text: '' }
 }
@@ -249,7 +250,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     setVoiceProcessing(false)
     // Background tasks belong to other live sessions too; switching tabs must
     // not forget them before their completion event arrives.
-    patchUiState({ acpBinding: null, disconnected: false, info: null, sid: null, usage: ZERO })
+    patchUiState({ acpBinding: null, disconnected: false, info: null, sessionTitle: '', sid: null, usage: ZERO })
     setHistoryItems([])
     setLastUserMsg('')
     setStickyPrompt('')
@@ -318,6 +319,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       patchUiState({
         acpBinding: info?.acp_binding ?? null,
         info,
+        sessionTitle: requestedTitle,
         sid: r.session_id,
         status: info?.version ? 'ready' : 'starting agent…',
         switching: false,
@@ -453,6 +455,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             acpBinding: info?.acp_binding ?? null,
             busy: running,
             info,
+            sessionTitle: r.title ?? '',
             sid: r.session_id,
             status: statusFromLiveSession(r.status, running),
             switching: false,
@@ -460,6 +463,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           })
           hydrateLiveSessionInflight(r.inflight)
           turnController.recordTodos(r.todos)
+          void hydrateSwarmSession(gw, r.session_id)
           // Only now may the stream that arrived during the switch (deltas,
           // turn_end, drained notices, pending approvals) land on this view;
           // applied earlier, resetSession() above wiped it.
@@ -532,7 +536,9 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
             seedTurnClock(r.inflight, running, setTurnStartedAt)
 
-            const subagentTrail = subagentTrailFromSnapshots(r.subagent_snapshots, r.session_id, running)
+            const subagentTrail = replaying
+              ? null
+              : subagentTrailFromSnapshots(r.subagent_snapshots, r.session_id, running)
             const resumed = [
               ...toTranscriptMessages(r.messages),
               ...(subagentTrail ? [subagentTrail] : []),
@@ -546,6 +552,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               disconnected: false,
               busy: running,
               info,
+              ...(r.title !== undefined
+                ? { sessionTitle: r.title }
+                : replaying
+                  ? {}
+                  : { sessionTitle: '' }),
               sid: r.session_id,
               status: statusFromLiveSession(r.status, running),
               switching: false,
@@ -555,6 +566,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               hydrateLiveSessionInflight(r.inflight)
               turnController.recordTodos(r.todos)
             }
+            void hydrateSwarmSession(gw, r.session_id)
             held = null
             if (r.recovery_pending) gw.finishSessionRecovery(r.session_id)
             if (recovering) patchTurnState(state => ({ ...state,

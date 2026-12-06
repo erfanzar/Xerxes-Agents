@@ -20,6 +20,8 @@ agent:
     - ReadFile
     - WriteFile
     - FileEditTool
+    - ApplyPatchTool
+    - FileOutlineTool
     - GlobTool
     - GrepTool
     - ListDir
@@ -32,6 +34,9 @@ agent:
     - pty_list
     - pty_close
     - DuckDuckGoSearch
+    - GoogleSearch
+    - WebScraper
+    - web.*
     - computer_use
     - agent_memory_status
     - agent_memory_read

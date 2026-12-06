@@ -8,7 +8,8 @@ import { useOptionalGateway } from '../app/gatewayContext.js'
 import type { Theme } from '../theme.js'
 import { scheduleDescription, type ScheduleTemplate } from '../lib/scheduleTemplates.js'
 import { Text } from './primitives.js'
-import { SettingsFormLayout } from './settingsFormLayout.js'
+import { SettingsFormLayout, useDiscardGuard } from './settingsFormLayout.js'
+import { isAcceptKey } from '../lib/keyHints.js'
 export interface ScheduleDraft { max_total_tokens?: number | null; stop_condition?: string | null; target_session_id?: string | null; expires_at?: string | null; max_runs?: number | null; runs_started?: number; max_model_calls?: number | null; deliver?: string; recipient?: string; missed_run_policy?: "coalesce" | "skip"; misfire_grace_seconds?: number; timezone?: string; id: string; revision: string; prompt: string; schedule: string; paused: boolean; next_run_at?: string; timeout_seconds?: number | null; max_retries?: number | null; interval_seconds?: number | null }
 export function ScheduleForm({ t, initial, onClose, onSaved, followup = false, template }: { t: Theme; template?: ScheduleTemplate; followup?: boolean; initial?: ScheduleDraft; onClose: () => void; onSaved: (id: string) => void }) {
   const gateway = useOptionalGateway()
@@ -36,6 +37,9 @@ export function ScheduleForm({ t, initial, onClose, onSaved, followup = false, t
   const [destinations, setDestinations] = useState<{ name: string; enabled: boolean }[]>([])
   const [destinationError, setDestinationError] = useState("")
   const [modelCalls, setModelCalls] = useState(String(initial?.max_model_calls ?? ""))
+  const snapshot = JSON.stringify([prompt, timing, interval, cron, timezone, at, paused, timeout, retries, missedPolicy, grace, deliver, recipient, modelCalls, maxRuns, expiresAt, target, stopCondition, totalTokens])
+  const original = useRef(snapshot)
+  const discard = useDiscardGuard()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [preview, setPreview] = useState('Checking next run…')
@@ -74,9 +78,15 @@ export function ScheduleForm({ t, initial, onClose, onSaved, followup = false, t
   useEffect(() => { if (editable) input.current?.setText(field === 16 ? totalTokens : field === 15 ? stopCondition : field === 13 ? expiresAt : field === 12 ? maxRuns : field === 11 ? modelCalls : field === 10 ? recipient : field === 9 ? deliver : field === 8 ? grace : field === 6 ? timezone : field === 0 ? prompt : field === 4 ? timeout : field === 5 ? retries : intervalMode ? interval : once ? at : cron) }, [field, editable, once, intervalMode])
   const save = () => {
     if (!gateway || pending.current) return
-    if (!prompt.trim()) { setError('Enter a prompt.'); return }
-    if (totalTokens.trim() && (!Number.isSafeInteger(Number(totalTokens)) || Number(totalTokens) < 1)) { setError('Lifetime token threshold must be a positive whole number.'); return }
-    if (!Number.isSafeInteger(Number(timeout)) || Number(timeout) < 1 || Number(timeout) > 3600 || !Number.isSafeInteger(Number(retries)) || Number(retries) < 0 || Number(retries) > 10) { setError('Timeout: 1–3600 seconds; retries: 0–10.'); return }
+    const invalid = (index: number, message: string) => { setField(index); setError(message) }
+    if (!prompt.trim()) return invalid(0, 'Enter a prompt.')
+    if (!Number.isSafeInteger(Number(timeout)) || Number(timeout) < 1 || Number(timeout) > 3600) return invalid(4, 'Timeout must be 1–3600 whole seconds.')
+    if (!Number.isSafeInteger(Number(retries)) || Number(retries) < 0 || Number(retries) > 10) return invalid(5, 'Retries must be a whole number from 0 to 10.')
+    for (const [index, text, label] of [[11, modelCalls, 'Model calls per run'], [12, maxRuns, 'Lifetime attempts']] as const) {
+      const cap = text.trim()
+      if (cap && (!/^\d+$/.test(cap) || Number(cap) < 1 || Number(cap) > 10000)) return invalid(index, `${label} must be blank or a whole number from 1 to 10000.`)
+    }
+    if (totalTokens.trim() && (!Number.isSafeInteger(Number(totalTokens)) || Number(totalTokens) < 1)) return invalid(16, 'Lifetime token threshold must be a positive whole number.')
     pending.current = true; setBusy(true); setError('')
     void gateway.rpc<{ ok: boolean; error?: string; job?: { id?: string } }>(initial ? 'schedule.update' : 'schedule.create', {
       ...(initial ? { schedule_id: initial.id, revision: initial.revision } : {}),
@@ -90,22 +100,25 @@ export function ScheduleForm({ t, initial, onClose, onSaved, followup = false, t
   }
   useKeyboard(key => {
     if (key.eventType === 'release') return
+    if (discard.handles(key)) return
     if (field === 9 && ['up', 'down'].includes(key.name)) {
       key.preventDefault(); key.stopPropagation()
-      if (busy || !destinations.length) return
-      const index = destinations.findIndex(value => value.name === deliver)
-      const next = destinations[(index + (key.name === 'up' ? destinations.length - 1 : 1)) % destinations.length]!
+      const available = destinations.filter(value => value.enabled)
+      if (busy || !available.length) return
+      const index = available.findIndex(value => value.name === deliver)
+      const next = available[((index < 0 && key.name === 'up' ? 0 : index) + (key.name === 'up' ? available.length - 1 : 1)) % available.length]!
       setDeliver(next.name)
       input.current?.setText(next.name)
       if (next.name === 'none') setRecipient('')
       return
     }
-    if (!['escape', 'tab', 'return'].includes(key.name) && (editable || !['left', 'right', 'space'].includes(key.name))) return
+    const submit = (key.name === 's' && key.ctrl) || (field !== 0 && isAcceptKey(key))
+    if (!submit && !['escape', 'tab'].includes(key.name) && (editable || !['left', 'right', 'space'].includes(key.name))) return
     key.preventDefault(); key.stopPropagation()
     if (busy) return
-    if (key.name === 'escape') onClose()
+    if (key.name === 'escape') discard.request(original.current !== snapshot, onClose)
     else if (key.name === 'tab') setField(value => (value + (key.shift ? 16 : 1)) % 17)
-    else if (key.name === 'return') save()
+    else if (submit) save()
     else if (field === 14) setTarget(value => value === 'session' ? 'independent' : 'session')
     else if (field === 1) setTiming(value => (value + (key.name === 'left' ? 2 : 1)) % 3)
     else if (field === 7) setMissedPolicy(value => value === "skip" ? "coalesce" : "skip")
@@ -117,6 +130,7 @@ export function ScheduleForm({ t, initial, onClose, onSaved, followup = false, t
     subtitle="Choose the work, timing and limits. New jobs start paused."
     fields={labels.map((label, id) => ({ id, label, value: values[id]!, group: id < 4 ? '01  TASK & TIMING' : id < 9 ? '02  EXECUTION' : id < 11 ? '03  DELIVERY' : '04  BUDGET & LIFETIME' }))}
     selected={field} onSelect={setField} busy={busy ? 'Saving…' : ''} error={error}
+    prompt={discard.prompt} submitHint={field === 0 ? 'Ctrl+S save' : 'Enter save'} compactPreview={preview.replace(/\s+/g, ' ')}
     compactHelp={field === 9 ? <Text color={t.ds.meta} wrap="wrap">↑/↓ {destinations.map(value => value.name).join(' · ') || destinationError || 'none'}</Text> : <Text color={t.ds.meta} wrap="wrap">{scheduleDescription(cron, timezone, intervalMode ? Number(interval) : undefined, once ? at : undefined)}</Text>}
     editor={editable ? <textarea key={field} ref={input} focused={!busy} placeholder={field === 0 ? 'Describe the task to run…' : 'Enter a value…'} minHeight={field === 0 ? 3 : 1} maxHeight={3} focusedBackgroundColor={t.color.overlayBg} focusedTextColor={t.color.text} onContentChange={() => {
         const value = input.current?.plainText ?? ''

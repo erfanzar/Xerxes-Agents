@@ -23,6 +23,8 @@ agent:
     - GrepTool
     - ListDir
     - DuckDuckGoSearch
+    - GoogleSearch
+    - WebScraper
     - ArtifactTool
     - SetInteractionModeTool
   exclude_tools:

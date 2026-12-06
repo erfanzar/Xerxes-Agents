@@ -49,11 +49,14 @@ export {
 export const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'AppendFile', 'ApplyPatchTool', 'Edit', 'FileEditTool', 'MultiEdit', 'NotebookEdit', 'NotebookEditTool', 'Write', 'WriteFile',
   'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool', 'notebook_edit_tool', 'replace_in_file', 'write_file',
+  // Coding-group in-place edit of one file_path.
+  'find_and_replace',
 ])
 
 /** Tools whose output file the result checks inspect, on top of {@link MUTATING_TOOL_NAMES}. */
 const CHECKED_OUTPUT_TOOL_NAMES: ReadonlySet<string> = new Set(['XlsxWriter', 'XlsxConvert'])
 const CSV_TOOL_NAMES: ReadonlySet<string> = new Set(['CSVProcessor', 'csv_processor'])
+const JSON_TOOL_NAMES: ReadonlySet<string> = new Set(['JSONProcessor', 'json_processor'])
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(['Bash', 'bash'])
 const PROCESS_POLL_TOOL_NAMES: ReadonlySet<string> = new Set(['check_command', 'write_stdin'])
 
@@ -140,7 +143,11 @@ function structuredExecutionVerdict(raw: string): { readonly ok: boolean; readon
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
     const record = parsed as Record<string, unknown>
-    const command = typeof record.command === 'string' && record.command.trim() ? record.command.trim() : undefined
+    // exec_command and check_command report `command` as an argv array; older shapes use a string.
+    const rawCommand = Array.isArray(record.command)
+      ? record.command.filter((part): part is string => typeof part === 'string').join(' ')
+      : record.command
+    const command = typeof rawCommand === 'string' && rawCommand.trim() ? rawCommand.trim() : undefined
     if (
       record.running === true
       || record.timedOut === true
@@ -181,10 +188,14 @@ function collectTurnExecutions(state: AgentState, executionsBefore: number): Par
       || trimmedResult.startsWith('Tool execution failed')
       || trimmedResult.startsWith('Cancelled before execution')
       || trimmedResult.startsWith('Denied by permission')
-    const csvOperation = CSV_TOOL_NAMES.has(execution.name) && typeof execution.inputs.operation === 'string'
+    // CSVProcessor `write`/`convert` and JSONProcessor `save` write a file; other operations only read.
+    const isDataProcessor = CSV_TOOL_NAMES.has(execution.name) || JSON_TOOL_NAMES.has(execution.name)
+    const csvOperation = isDataProcessor && typeof execution.inputs.operation === 'string'
       ? execution.inputs.operation.trim()
       : ''
-    const csvMutates = /^(?:write|convert)$/iu.test(csvOperation)
+    const csvMutates = CSV_TOOL_NAMES.has(execution.name)
+      ? /^(?:write|convert)$/iu.test(csvOperation)
+      : JSON_TOOL_NAMES.has(execution.name) && /^save$/iu.test(csvOperation)
     if (
       !failed
       && !READ_ONLY_INSPECTION_TOOL_NAMES.has(execution.name)

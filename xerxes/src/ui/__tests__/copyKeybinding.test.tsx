@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { InputHandlerContext } from '../app/interfaces.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { CTRL_C_EXIT_WINDOW_MS, ctrlCConfirmsExit, useInputHandlers } from '../app/useInputHandlers.js'
-import { resetUiState } from '../app/uiStore.js'
+import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { turnController } from '../app/turnController.js'
+import { setInputSelection } from '../app/inputSelectionStore.js'
 import { copyableMessages, copyLatestAssistantMessage } from '../lib/copyText.js'
 import type { Msg } from '../types.js'
 
@@ -32,7 +34,7 @@ const history: Msg[] = [
   { role: 'assistant', text: 'use /copy' }
 ]
 
-function makeCtx(overrides: Partial<InputHandlerContext['actions']> = {}) {
+function makeCtx(overrides: Partial<InputHandlerContext['actions']> = {}, rows?: number) {
   const sys = vi.fn()
   const noop = vi.fn()
   const ctx = {
@@ -101,7 +103,7 @@ function makeCtx(overrides: Partial<InputHandlerContext['actions']> = {}) {
         shiftSelection: noop,
         version: vi.fn(() => 0)
       },
-      stdout: undefined
+      stdout: rows === undefined ? undefined : { rows }
     },
     voice: {
       enabled: false,
@@ -128,6 +130,42 @@ const renderHarness = async (ctx: InputHandlerContext) => {
 
   return setup
 }
+
+it.each([19, 20])('routes arrows, Tab and Escape according to completion visibility at %i rows', async rows => {
+  resetOverlayState(); resetUiState()
+  const { ctx } = makeCtx({}, rows)
+  ctx.composer.state.completions = [{ display: '/help', text: '/help' }]
+  ctx.composer.state.input = '/h'
+  ctx.composer.actions.dismissCompletions = vi.fn()
+  ctx.composer.actions.setInput = vi.fn()
+  ctx.composer.actions.setCompIdx = vi.fn()
+  ctx.composer.refs.historyRef.current = ['previous prompt']
+  setInputSelection({ start: 2, end: 2, value: '/h', clear: vi.fn(), collapseToEnd: vi.fn() })
+  const rpc = vi.fn(async () => null)
+  ctx.gateway.rpc = rpc
+  patchUiState({ busy: true, sid: 'test-session' })
+  const interrupt = vi.spyOn(turnController, 'interruptTurn').mockImplementation(() => {})
+  const setup = await renderHarness(ctx)
+  try {
+    act(() => setup.mockInput.pressArrow('up'))
+    act(() => setup.mockInput.pressArrow('down'))
+    await act(async () => { setup.mockInput.pressTab(); await Bun.sleep(0) })
+    await act(async () => { setup.mockInput.pressEscape(); await Bun.sleep(60) })
+    if (rows === 19) {
+      expect(rpc).toHaveBeenCalledWith('config.set', expect.objectContaining({ key: 'mode' }))
+      expect(interrupt).toHaveBeenCalledOnce()
+      expect(ctx.composer.actions.setInput).toHaveBeenCalledExactlyOnceWith('previous prompt')
+      expect(ctx.composer.actions.setCompIdx).not.toHaveBeenCalled()
+      expect(ctx.composer.actions.dismissCompletions).not.toHaveBeenCalled()
+    } else {
+      expect(ctx.composer.actions.setInput).toHaveBeenCalledWith('/help')
+      expect(ctx.composer.actions.setCompIdx).toHaveBeenCalledTimes(2)
+      expect(ctx.composer.actions.dismissCompletions).toHaveBeenCalledOnce()
+      expect(interrupt).not.toHaveBeenCalled()
+      expect(rpc).not.toHaveBeenCalled()
+    }
+  } finally { act(() => setup.renderer.destroy()); interrupt.mockRestore(); setInputSelection(null); resetUiState(); resetOverlayState() }
+})
 
 describe('Ctrl+O copy keybinding', () => {
   afterEach(() => {

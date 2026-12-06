@@ -40,12 +40,12 @@ export const sessionCommands: SlashCommand[] = [
   {
     name: "appearance",
     group: "session",
-    help: "toggle Chrome / Transparent terminal background (saved locally)",
-    usage: "/appearance [chrome|transparent]",
+    help: "toggle Transparent (default) / Chrome terminal background (saved locally)",
+    usage: "/appearance [transparent|chrome]",
     run: (arg, ctx) => {
       const value = arg.trim().toLowerCase() || ($appearance.get() === "chrome" ? "transparent" : "chrome")
       if (value !== "chrome" && value !== "transparent") {
-        ctx.transcript.sys("Usage: /appearance [chrome|transparent] — no argument toggles the design.")
+        ctx.transcript.sys("Usage: /appearance [transparent|chrome] — no argument toggles the design.")
         return
       }
       if (savingAppearance) return

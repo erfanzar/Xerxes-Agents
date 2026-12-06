@@ -100,12 +100,13 @@ import type { PtySessionManager } from '../operators/pty.js'
 const USER_SHELL_LABEL = 'User shell'
 import { GitScm, ScmError, assertScmHash, assertScmPath, assertScmPaths, cleanCommitMessage, commitMessagePrompt } from '../workspace/gitScm.js'
 import { FEATURES_GUIDE } from '../bridge/features.js';
+import { stripTurnContext } from '../context/assembly.js';
 import { inspectSessionContext } from '../context/inspection.js';
 import { readContextControls, updateContextControls } from '../context/controls.js';
 import { parseTerminalOutputCursor } from '../runtime/terminalOutput.js';
 import { formatModelCardReport, modelCardReport } from "../runtime/modelCardReport.js";
 import { nativeSubagentWorktrees } from "../runtime/subagentWorktrees.js";
-import { parseTodoList, todosFromExecutions } from "../runtime/todoSnapshot.js";
+import { latestTodosFromExecutions, parseTodoList, todosFromExecutions } from "../runtime/todoSnapshot.js";
 import { ModelCallBudget, withIndependentModelCallBudget, assertModelCallBudget, optionalModelCallAvailable, type ModelCallUsage } from "../llms/callBudget.js";
 import { cronTimezone } from "../cron/timezone.js";
 import { parseScheduleTime } from "../cron/time.js";
@@ -162,6 +163,7 @@ import {
   CODEX_PROFILE_BASE_URL,
   CODEX_PROFILE_NAME,
   ProfileStore,
+  canonicalProfileName,
   profileLabel,
   importProfiles,
   resolvedProfileMaxOutputTokens,
@@ -4557,6 +4559,15 @@ export class DaemonServer {
           session?.model || stringValue(this.runtime.status().model),
         );
       }
+      if (session && !this.isExternalAcpSession(session) && extractImmortalsTaskPrompt(text)) {
+        await this.refreshSkills(session);
+        await this.swarmHost.activateCoordinator({
+          id: session.id,
+          cwd: session.cwd || this.projectDirectory || process.cwd(),
+          model: session.model || String(this.runtime.status().model ?? ""),
+          enabled: true,
+        });
+      }
       const displayText =
         (typeof params.display_text === "string"
           ? params.display_text.trim()
@@ -4848,6 +4859,17 @@ export class DaemonServer {
       const processed = session && content.trim() && !isExternalAcp
         ? await processAtMentions(content, session.cwd)
         : { enhancedMessage: content, mentionedFiles: [] };
+      let steerText = processed.enhancedMessage;
+      if (session && !isExternalAcp && extractImmortalsTaskPrompt(content)) {
+        await this.refreshSkills(session);
+        await this.swarmHost.activateCoordinator({
+          id: session.id,
+          cwd: session.cwd || this.projectDirectory || process.cwd(),
+          model: session.model || String(this.runtime.status().model ?? ""),
+          enabled: true,
+        });
+        steerText = wrapImmortalsSteerDirective(steerText);
+      }
       const hubSteer = this.hubContexts.getStore();
       const submissionId = optionalString(params.submission_id)?.trim();
       if (
@@ -4871,7 +4893,7 @@ export class DaemonServer {
       }
       if (hubSteer) {
         const outcome = await this.hubSteer({
-          connection, key, session, text: processed.enhancedMessage, images, hub: hubSteer,
+          connection, key, session, text: steerText, images, hub: hubSteer,
           submissionId,
         });
         if (outcome.ok === true && outcome.duplicate !== true) {
@@ -4885,7 +4907,7 @@ export class DaemonServer {
         }
         return outcome;
       }
-      const ok = this.runtime.steerTurn(key, processed.enhancedMessage, images);
+      const ok = this.runtime.steerTurn(key, steerText, images);
       if (ok) {
         this.emit(connection, "steer_input", {
           ...(session ? { session_id: session.id } : {}),
@@ -8034,7 +8056,12 @@ export class DaemonServer {
         if (!['list', 'pause', 'resume', 'cancel', 'run'].includes(action) || extra.length || (action === 'list' ? id !== undefined : !id)) return { ok: false, error: 'Usage: /loop [list|pause|resume|cancel|run <id>]. Open bare /loop in the TUI to create a follow-up.' };
         try {
           const result = await this.manageProjectSchedule(resolveProjectDirectory(session.cwd), 'schedule.' + action, { scope: 'session', ...(id ? { schedule_id: id } : {}) }, job => this.runCronJob(connection, [job.id]), session);
-          this.emitSlash(connection, result.ok ? action === 'list' ? JSON.stringify(result.jobs, null, 2) : 'Follow-up ' + action + ' applied.' : String(result.error ?? 'Follow-up failed'), result.ok ? 'info' : 'warning');
+          const formattedLoopText = result.ok
+            ? action === 'list'
+              ? formatLoopJobsList(result.jobs)
+              : 'Follow-up ' + action + ' applied.'
+            : String(result.error ?? 'Follow-up failed');
+          this.emitSlash(connection, formattedLoopText, result.ok ? 'info' : 'warning');
           return result;
         } catch (error) {
           const message = errorMessage(error);
@@ -8047,7 +8074,7 @@ export class DaemonServer {
         return this.manageCronJobs(connection, args);
       case "activity": {
         const result = this.backgroundActivity(connection, {});
-        this.emitSlash(connection, JSON.stringify(result, null, 2));
+        this.emitSlash(connection, formatBackgroundActivitySummary(result));
         return result;
       }
       case "background":
@@ -8217,9 +8244,20 @@ export class DaemonServer {
           );
           return outcome;
         }
+        let slashSteerText = processed.enhancedMessage;
+        if (session && !this.isExternalAcpSession(session) && extractImmortalsTaskPrompt(args)) {
+          await this.refreshSkills(session);
+          await this.swarmHost.activateCoordinator({
+            id: session.id,
+            cwd: session.cwd || this.projectDirectory || process.cwd(),
+            model: session.model || String(this.runtime.status().model ?? ""),
+            enabled: true,
+          });
+          slashSteerText = wrapImmortalsSteerDirective(slashSteerText);
+        }
         const steered = this.runtime.steerTurn(
           key,
-          processed.enhancedMessage,
+          slashSteerText,
         );
         if (steered) {
           this.emit(connection, "steer_input", {
@@ -14163,6 +14201,14 @@ export class DaemonServer {
     // provider answers, every context surface remains explicitly unknown.
     this.refreshActiveModelCapabilities(connection);
     this.recoverMonitorReactions(session);
+    this.ensureAgySwarmWatch(session);
+    if ((resumeId || adoptsById) && !externalAcpActive) {
+      await this.swarmHost.ensureSession({
+        id: session.id,
+        cwd: session.cwd || cwd,
+        model,
+      }).catch(() => undefined);
+    }
     // Await the history first so the snapshot and everything after it are
     // built in one synchronous step; the lease replay is taken at send time.
     const history = requestedHistory === 0
@@ -14206,6 +14252,9 @@ export class DaemonServer {
       try {
         const role = message.role.toLowerCase();
         if (role !== "user" && role !== "assistant") {
+          continue;
+        }
+        if (role === "user" && isHarnessReplayOrigin(message.origin)) {
           continue;
         }
         const text = messageText(message);
@@ -16100,7 +16149,7 @@ export class DaemonServer {
       };
     }
 
-    // parsed.kind === "activate": activate coordinator mode and submit the task turn.
+    // parsed.kind === "activate": activate coordinator mode and submit (or steer) the task turn.
     await this.refreshSkills(activeSession);
     const activated = await this.swarmHost.activateCoordinator({
       id: target.id,
@@ -16108,12 +16157,31 @@ export class DaemonServer {
       model: target.model,
       enabled: true,
     });
+    const authoredPrompt = `/immortals ${parsed.task}`;
+    if (this.sessionBusy(activeSession.sessionKey, activeSession)) {
+      const steered = this.runtime.steerTurn(
+        activeSession.sessionKey,
+        wrapImmortalsSteerDirective(authoredPrompt),
+      );
+      if (steered) {
+        this.emit(connection, "steer_input", {
+          session_id: activeSession.id,
+          content: authoredPrompt,
+        });
+        return {
+          ok: true,
+          active: true,
+          steered: true,
+          prompt_overlay: activated.prompt_overlay,
+        };
+      }
+    }
     void this.submitTrackedTurn(
       activeSession.sessionKey,
-      parsed.task,
+      authoredPrompt,
       (event) => this.emit(connection, event.type, event.payload),
       connection,
-      { displayText: `/immortals ${parsed.task}` },
+      { displayText: authoredPrompt },
     ).catch((error) =>
       this.emit(connection, "notification", {
         level: "error",
@@ -18693,12 +18761,33 @@ export class DaemonServer {
     if (session.inflightTodoResult !== undefined) {
       return parseTodoList(session.inflightTodoResult);
     }
-    const fromExecutions = todosFromExecutions(session.toolExecutions);
-    if (fromExecutions.length > 0) {
-      return fromExecutions;
+    const fromExecutions = latestTodosFromExecutions(session.toolExecutions);
+    if (fromExecutions !== undefined) {
+      if (fromExecutions.length > 0) {
+        return fromExecutions;
+      }
+      // A permitted TodoWriteTool execution explicitly cleared the list (e.g.
+      // `Progress: 0/0`); do not resurrect stale persisted `xerxes_todos_v1`.
+      const agyLocation = this.resolveAgyBrainLocationForSession(session);
+      if (!agyLocation) return [];
+      const fromBrain = this.agyBrainBridge.readLatestUpdateStepsSync(agyLocation);
+      return fromBrain.map((item) => ({
+        id: item.id,
+        content: item.content,
+        status: item.status,
+      }));
+    }
+    const persistedRaw = session.metadata.xerxes_todos_v1;
+    if (Array.isArray(persistedRaw) && persistedRaw.length > 0) {
+      const persisted = persistedRaw.filter((item): item is Record<string, unknown> =>
+        isRecord(item) && typeof item.id === "string" && typeof item.content === "string" && typeof item.status === "string"
+      );
+      if (persisted.length > 0) {
+        return persisted;
+      }
     }
     const agyLocation = this.resolveAgyBrainLocationForSession(session);
-    if (!agyLocation) return fromExecutions;
+    if (!agyLocation) return [];
     const fromBrain = this.agyBrainBridge.readLatestUpdateStepsSync(agyLocation);
     return fromBrain.map((item) => ({
       id: item.id,
@@ -19566,6 +19655,16 @@ export class DaemonServer {
     const runtimeClient = this.runtime.defaultLlmClient?.();
     const status = this.runtime.status();
     const profiles = this.profileStore.list();
+    const activeProfile = this.profileStore.active();
+    const builtInModel = explicitBuiltInTransportModel(model);
+    const builtInProvider = builtInModel ? builtInTransportProvider(builtInModel) : undefined;
+
+    if (!explicitModel && session) {
+      const boundLocal = this.boundLocalProvider(session, model);
+      if (boundLocal) {
+        return { llm: boundLocal, model, owned: false };
+      }
+    }
 
     if (explicitModel) {
       const found = findProfileForSideQuestionModel(profiles, model);
@@ -19575,6 +19674,12 @@ export class DaemonServer {
           ? this.sideQuestionClientFactory(effectiveModel, found.profile)
           : createCompactionClient(effectiveModel, found.profile, status);
         return { llm, model: effectiveModel, owned: true };
+      }
+      if (builtInModel) {
+        const llm = this.sideQuestionClientFactory
+          ? this.sideQuestionClientFactory(builtInModel, undefined)
+          : createLlmClient(builtInModel, {}, {});
+        return { llm, model: builtInModel, owned: true };
       }
       if (runtimeClient) {
         return { llm: runtimeClient, model, owned: false };
@@ -19586,26 +19691,66 @@ export class DaemonServer {
       return undefined;
     }
 
+    const pinnedProfileName =
+      typeof session?.metadata.provider_profile === "string"
+        ? session.metadata.provider_profile.trim()
+        : "";
+    const pinnedProfile = pinnedProfileName ? this.profileStore.get(pinnedProfileName) : undefined;
+    const modelMatch = findProfileForSideQuestionModel(profiles, model);
+    const sessionProfile = pinnedProfile ?? modelMatch?.profile;
+    const statusProvider = typeof status.provider === "string" ? status.provider.trim().toLowerCase() : "";
+    const statusModel = typeof status.model === "string" ? status.model.trim() : "";
+
+    // Never shove a session-pinned or built-in-transport model (such as
+    // `claude-code/opus`) into an unrelated daemon-default `runtimeClient`
+    // (e.g. a `custom` OpenAI-compatible ResponsesApiClient).
+    const profileDiffersFromDefault = Boolean(
+      sessionProfile &&
+      (
+        (activeProfile && sessionProfile.name !== activeProfile.name) ||
+        (statusProvider && sessionProfile.provider.toLowerCase() !== statusProvider) ||
+        (builtInProvider && sessionProfile.provider.toLowerCase() === builtInProvider)
+      ),
+    );
+    const builtInDiffersFromDefault = Boolean(
+      builtInModel &&
+      builtInProvider &&
+      (
+        (activeProfile && activeProfile.provider.toLowerCase() !== builtInProvider) ||
+        (statusProvider && statusProvider !== builtInProvider) ||
+        (statusModel && !explicitBuiltInTransportModel(statusModel))
+      ),
+    );
+
+    if (sessionProfile && (!runtimeClient || profileDiffersFromDefault)) {
+      const effectiveModel = builtInModel ?? modelMatch?.effectiveModel ?? (model || sessionProfile.model || "default");
+      const llm = this.sideQuestionClientFactory
+        ? this.sideQuestionClientFactory(effectiveModel, sessionProfile)
+        : createCompactionClient(effectiveModel, sessionProfile, status);
+      return { llm, model: effectiveModel, owned: true };
+    }
+
+    if (builtInModel && (!runtimeClient || builtInDiffersFromDefault)) {
+      const llm = this.sideQuestionClientFactory
+        ? this.sideQuestionClientFactory(builtInModel, undefined)
+        : createLlmClient(builtInModel, {}, {});
+      return { llm, model: builtInModel, owned: true };
+    }
+
     if (runtimeClient) {
       return { llm: runtimeClient, model, owned: false };
     }
-    const pinnedProfileName =
-      typeof session?.metadata.provider_profile === "string"
-        ? session.metadata.provider_profile
-        : "";
-    const matchedProfile =
-      (pinnedProfileName ? profiles.find((item) => item.name === pinnedProfileName) : undefined) ??
-      findProfileForSideQuestionModel(profiles, model)?.profile ??
-      this.profileStore.active();
+    const matchedProfile = sessionProfile ?? activeProfile;
     const hasProviderConfig = Boolean(
       matchedProfile ||
+      builtInModel ||
       (typeof status.provider === "string" && status.provider) ||
       (typeof status.base_url === "string" && status.base_url),
     );
     if (!hasProviderConfig) {
       return undefined;
     }
-    const effectiveModel = model || matchedProfile?.model || "default";
+    const effectiveModel = builtInModel ?? (model || matchedProfile?.model || "default");
     const llm = this.sideQuestionClientFactory
       ? this.sideQuestionClientFactory(effectiveModel, matchedProfile)
       : createCompactionClient(effectiveModel, matchedProfile, status);
@@ -20604,7 +20749,7 @@ function projectTranscriptForPayload(
   const projected = messages.map((message, index) => {
     const slots = messageSlots[index];
     if (slots === undefined) {
-      return structuredClone(message);
+      return projectUserMessageForClient(structuredClone(message));
     }
     const { content, ...rest } = message;
     const parts = slots.map((slot) => {
@@ -20622,10 +20767,53 @@ function projectTranscriptForPayload(
     });
     // Clone the small remainder so the payload shares no state with the live
     // session, matching what a full structuredClone used to guarantee.
-    return { ...structuredClone(rest), content: parts };
+    return projectUserMessageForClient({ ...structuredClone(rest), content: parts });
   });
 
   return { imagesOmitted, messages: projected };
+}
+
+/**
+ * Strip model-only `<turn-context>...</turn-context>` envelopes from cloned
+ * client-visible user messages without altering the stored or LLM transcript.
+ */
+function projectUserMessageForClient(
+  message: DaemonTranscriptMessage,
+): DaemonTranscriptMessage {
+  if (message.role.toLowerCase() !== "user") {
+    return message;
+  }
+  let nextContent = message.content;
+  if (typeof nextContent === "string") {
+    nextContent = stripTurnContext(nextContent);
+  } else if (Array.isArray(nextContent)) {
+    nextContent = nextContent.map((part) => {
+      if (typeof part === "string") {
+        return stripTurnContext(part);
+      }
+      if (isRecord(part)) {
+        if (typeof part.text === "string") {
+          return { ...part, text: stripTurnContext(part.text) };
+        }
+        if (typeof part.content === "string") {
+          return { ...part, content: stripTurnContext(part.content) };
+        }
+      }
+      return part;
+    });
+  }
+  const nextText = typeof message.text === "string"
+    ? stripTurnContext(message.text)
+    : undefined;
+  const nextDisplayText = typeof message.displayText === "string"
+    ? stripTurnContext(message.displayText)
+    : undefined;
+  return {
+    ...message,
+    content: nextContent,
+    ...(nextText !== undefined ? { text: nextText } : {}),
+    ...(nextDisplayText !== undefined ? { displayText: nextDisplayText } : {}),
+  };
 }
 
 const MAX_REPLAY_EXEC_STRING_BYTES = 16 * 1024;
@@ -21546,14 +21734,25 @@ function channelStatusEventPayload(data: ChannelStatusData): JsonRpcPayload {
   };
 }
 
+const HARNESS_REPLAY_ORIGINS = new Set(["goal", "monitor", "schedule", "harness"]);
+
+function isHarnessReplayOrigin(origin: unknown): boolean {
+  return typeof origin === "string" && HARNESS_REPLAY_ORIGINS.has(origin);
+}
+
 function looksLikeInternalReplayMessage(text: string): boolean {
-  const head = text.trimStart().slice(0, 64);
+  const trimmed = text.trimStart();
+  const head = trimmed.slice(0, 64);
+  if (/^Goal round \d+\/(?:\d+|unlimited) — /.test(trimmed)) {
+    return true;
+  }
   if (head.startsWith("[Skill") && head.includes("activated")) {
     return true;
   }
   if (
     [
       "[sub-agent events]",
+      "<system-reminder>",
       "[Workspace guard]",
       "[Objective gate]",
       "[Previous conversation summary",
@@ -21565,7 +21764,7 @@ function looksLikeInternalReplayMessage(text: string): boolean {
     "Please compact this conversation:",
     "Write a reusable agent skill called",
     "Generate an image matching this brief",
-  ].some((prefix) => text.trimStart().startsWith(prefix));
+  ].some((prefix) => trimmed.startsWith(prefix));
 }
 
 /** First message text of a role in the session, used as title-generation input. */
@@ -21581,12 +21780,26 @@ function firstExchangeText(
   return "";
 }
 
-function messageText(message: DaemonSession["messages"][number]): string {  if (typeof message.text === "string") {
-    return message.text.trim();
+const STEER_REPLAY_PREFIX =
+  /^\[(?:mid-turn steer from user|steer from [^\]\r\n]+?(?: saved for next turn)?)\](?:\r?\n|$)/;
+
+function cleanUserReplayText(raw: string): string {
+  return stripTurnContext(
+    stripTurnContext(raw).replace(STEER_REPLAY_PREFIX, ""),
+  ).trim();
+}
+
+function messageText(message: DaemonSession["messages"][number]): string {
+  const isUser = message.role.toLowerCase() === "user";
+  if (typeof message.text === "string") {
+    return isUser ? cleanUserReplayText(message.text) : message.text.trim();
+  }
+  if (isUser && typeof message.displayText === "string") {
+    return cleanUserReplayText(message.displayText);
   }
   const content = message.content;
   if (typeof content === "string") {
-    return (message.role === 'user' ? content.replace(/^\[(?:mid-turn steer from user|steer from [^\]\r\n]+?(?: saved for next turn)?)\]\r?\n/, '') : content).trim();
+    return isUser ? cleanUserReplayText(content) : content.trim();
   }
   if (Array.isArray(content)) {
     const joined = content
@@ -21601,11 +21814,75 @@ function messageText(message: DaemonSession["messages"][number]): string {  if (
       .filter(Boolean)
       .join("\n");
     // A steer that carried images is stored as parts with the same framing.
-    return (message.role === 'user' ? joined.replace(/^\[(?:mid-turn steer from user|steer from [^\]\r\n]+?(?: saved for next turn)?)\](?:\r?\n|$)/, '') : joined).trim();
+    return isUser ? cleanUserReplayText(joined) : joined.trim();
   }
-  return isRecord(content)
+  const fallback = isRecord(content)
     ? stringValue(content.text) || stringValue(content.content)
     : "";
+  return isUser ? cleanUserReplayText(fallback) : fallback;
+}
+
+function extractImmortalsTaskPrompt(raw: string): string | undefined {
+  const match = /^\/(?:immortals|swarm)\s+([\s\S]+)$/i.exec(raw.trim());
+  if (!match?.[1]) return undefined;
+  const parsed = parseSwarmCommand(match[1]);
+  return parsed.kind === "activate" ? parsed.task : undefined;
+}
+
+function wrapImmortalsSteerDirective(content: string): string {
+  return [
+    "[Immortals Coordinator ACTIVE — user invoked /immortals]",
+    'You MUST use the `swarm` tool (`swarm{action:"title", title:"..."}` and `swarm{action:"add", name, brief, workspace, ...}`) so workers appear on the Immortals Board.',
+    'Do NOT substitute `AgentTool`, `SpawnAgentsTool`, or plain subagents for `swarm{action:"add"}`.',
+    "",
+    content,
+  ].join("\n");
+}
+
+function explicitBuiltInTransportModel(model: string): string | undefined {
+  const trimmed = model.trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith("claude-code/")) return trimmed;
+  if (lower.startsWith("cc/")) return `claude-code/${trimmed.slice(3)}`;
+  if (lower.startsWith("openai-codex/") || lower.startsWith("codex/")) return trimmed;
+  return undefined;
+}
+
+function builtInTransportProvider(model: string): "claude-code" | "openai-codex" | undefined {
+  const lower = model.trim().toLowerCase();
+  if (lower.startsWith("claude-code/") || lower.startsWith("cc/")) return "claude-code";
+  if (lower.startsWith("openai-codex/") || lower.startsWith("codex/")) return "openai-codex";
+  return undefined;
+}
+
+function formatLoopJobsList(rawJobs: unknown): string {
+  const jobs = Array.isArray(rawJobs) ? rawJobs.filter(isRecord) : [];
+  if (!jobs.length) return "No session follow-ups scheduled.";
+  return jobs
+    .map((job) => {
+      const id = optionalString(job.id) ?? "unknown";
+      const status = job.paused === true ? "paused" : (optionalString(job.status) ?? "active");
+      const schedule = optionalString(job.schedule) ?? optionalString(job.next_run_at) ?? "";
+      const prompt = (optionalString(job.prompt) ?? "").replace(/\s+/g, " ").slice(0, 80);
+      return `• ${id} [${status}]${schedule ? ` (${schedule})` : ""}${prompt ? ` — ${prompt}` : ""}`;
+    })
+    .join("\n");
+}
+
+function formatBackgroundActivitySummary(result: JsonRpcPayload): string {
+  const rows = Array.isArray(result.rows) ? result.rows.filter(isRecord) : [];
+  if (!rows.length) return "No background activity recorded.";
+  return rows
+    .slice(0, 20)
+    .map((row) => {
+      const kind = optionalString(row.kind) ?? "task";
+      const label = optionalString(row.label) ?? optionalString(row.title) ?? optionalString(row.id) ?? kind;
+      const state = optionalString(row.state) ?? optionalString(row.status) ?? "";
+      const detail = optionalString(row.detail) ?? optionalString(row.summary) ?? "";
+      return `• [${kind}] ${label}${state ? ` (${state})` : ""}${detail ? ` — ${detail}` : ""}`;
+    })
+    .join("\n");
 }
 
 function createCompactionClient(
@@ -21613,6 +21890,10 @@ function createCompactionClient(
   profile: ProviderProfile | undefined,
   status: JsonRpcPayload,
 ): LlmClient {
+  const builtInModel = explicitBuiltInTransportModel(model);
+  if (!profile && builtInModel) {
+    return createLlmClient(builtInModel, {}, {});
+  }
   return createLlmClient(model, {
     ...(profile?.api_key ? { api_key: profile.api_key } : {}),
     ...(profile?.base_url ? { base_url: profile.base_url } : {}),
@@ -22323,10 +22604,10 @@ function findProfileForSideQuestionModel(
     }
   }
 
-  // 4. `provider/model` prefix match (e.g. `claude-code/sonnet` or `openrouter/anthropic/claude`)
+  // 4. `provider/model` prefix match (e.g. `claude-code/sonnet`, `cc/sonnet`, or `openrouter/anthropic/claude`)
   const slashIdx = trimmed.indexOf("/");
   if (slashIdx > 0) {
-    const prefix = trimmed.slice(0, slashIdx).trim().toLowerCase();
+    const prefix = canonicalProfileName(trimmed.slice(0, slashIdx).trim().toLowerCase());
     const suffix = trimmed.slice(slashIdx + 1).trim();
     const bySlash = profiles.find(
       (profile) =>
@@ -22335,7 +22616,7 @@ function findProfileForSideQuestionModel(
         (suffix.length > 0 && profileCatalogHas(profile, suffix)),
     );
     if (bySlash) {
-      return { profile: bySlash, effectiveModel: trimmed };
+      return { profile: bySlash, effectiveModel: explicitBuiltInTransportModel(trimmed) ?? trimmed };
     }
   }
 

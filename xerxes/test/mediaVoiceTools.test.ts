@@ -16,6 +16,7 @@ import {
 } from '../src/tools/imageGeneration.js'
 import {
   createOpenAiCompatibleMediaTools,
+  mediaToolsFromEnv,
   registerMediaTools,
 } from '../src/tools/mediaTools.js'
 import { OpenAiCompatibleTranscriptionPort } from '../src/tools/transcription.js'
@@ -27,6 +28,23 @@ import {
   visionImageFromBase64,
 } from '../src/tools/vision.js'
 import type { ToolCall } from '../src/types/toolCalls.js'
+
+test('media tools come from dedicated host env only, and never include image generation', () => {
+  expect(mediaToolsFromEnv({})).toBeUndefined()
+  expect(mediaToolsFromEnv({ XERXES_MEDIA_BASE_URL: 'https://media.example.com/v1' })).toBeUndefined()
+  expect(mediaToolsFromEnv({ XERXES_MEDIA_API_KEY: 'key' })).toBeUndefined()
+  // An ambient provider key is never borrowed.
+  expect(mediaToolsFromEnv({ XERXES_MEDIA_BASE_URL: 'https://media.example.com/v1', OPENAI_API_KEY: 'ambient' })).toBeUndefined()
+  const ports = mediaToolsFromEnv({ XERXES_MEDIA_BASE_URL: 'https://media.example.com/v1', XERXES_MEDIA_API_KEY: 'key' })
+  expect(ports?.vision).toBeDefined()
+  expect(ports?.textToSpeech).toBeDefined()
+  expect(ports?.transcription).toBeDefined()
+  expect(ports?.imageGeneration).toBeUndefined()
+  const registry = new ToolRegistry()
+  registerMediaTools(registry, ports!)
+  expect(registry.definitions().map(definition => definition.function.name).sort())
+    .toEqual(['text_to_speech', 'transcribe_audio', 'vision_analyze'])
+})
 
 test('media HTTP ports require an explicit credential unless a local gateway is deliberately allowed', () => {
   expect(() => new OpenAiCompatibleImageGenerationPort({ baseUrl: 'https://media.test/v1' }))

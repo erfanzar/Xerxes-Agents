@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import type { Socket } from 'node:net'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { testRender } from '@opentui/react/test-utils'
@@ -40,7 +41,13 @@ import type {
 } from '../gatewayTypes.js'
 import { completionRequestForInput, tuiSlashCompletions } from '../hooks/useCompletion.js'
 import {
+  filterSwarmMessages,
   formatSwarmMarkdownHint,
+  formatSwarmRelativeTime,
+  formatSwarmTimeShort,
+  parseSwarmOverview,
+  resolveSwarmOverview,
+  summarizeSwarmModels,
   SWARM_BOARD_TUI_HINT,
   tokenizeSwarmMessageText
 } from '../lib/swarmFormat.js'
@@ -49,7 +56,7 @@ import { SessionHeader } from '../opentui/appChrome.js'
 import { MessageLine } from '../opentui/messageLine.js'
 import { SideQuestionOverlay } from '../opentui/sideQuestionOverlay.js'
 import { SwarmOverlay } from '../opentui/swarmOverlay.js'
-import { DARK_THEME, DEFAULT_THEME } from '../theme.js'
+import { DARK_THEME, DEFAULT_THEME, themeForAppearance } from '../theme.js'
 import type { Msg, SlashCatalog } from '../types.js'
 
 const flushMicrotasks = async (): Promise<void> => {
@@ -531,12 +538,24 @@ describe('Native Swarm TUI', () => {
     await flushMicrotasks()
     expect(request).toHaveBeenCalledWith('swarm.kill', { session_id: 's1', name: 'worker-1' })
 
-    // 6. /immortals <task prompt> calls swarm.activate and submits the coordinator task prompt.
+    // 6. /immortals <task prompt> calls swarm.activate and preserves the full `/immortals <task>` prompt.
     runSlash('/immortals Audit the authentication layer in parallel')
     await flushMicrotasks()
     expect(request).toHaveBeenCalledWith('swarm.activate', { session_id: 's1', enabled: true })
-    expect(send).toEqual(['Audit the authentication layer in parallel'])
+    expect(send).toEqual(['/immortals Audit the authentication layer in parallel'])
     expect(resetVisibleHistory).not.toHaveBeenCalled()
+
+    // 7. When a turn is busy in steer mode, `/immortals <task>` activates Immortals and steers
+    //    with the full `/immortals <task>` text while promoting the slash row to a user row.
+    patchUiState({ sid: 's1', busy: true, busyInputMode: 'steer' })
+    setHistoryItems(prev => [...prev, { kind: 'slash', role: 'system', text: '/immortals do it parallel' }])
+    runSlash('/immortals do it parallel')
+    await flushMicrotasks()
+    expect(request).toHaveBeenCalledWith('session.steer', { session_id: 's1', text: '/immortals do it parallel' })
+    expect(getHistoryItems().at(-1)).toEqual({ role: 'user', text: '/immortals do it parallel' })
+    // Did not double-submit via send when steer succeeded.
+    expect(send).toEqual(['/immortals Audit the authentication layer in parallel'])
+    patchUiState({ busy: false })
   })
 
   it('completes /immortals (and legacy /swarm) subcommands and live workers without hijacking multi-word task prompts', () => {
@@ -577,6 +596,29 @@ describe('Native Swarm TUI', () => {
       { kind: 'text', value: ' ' },
       { kind: 'broadcast', value: '@all' }
     ])
+    expect(tokenizeSwarmMessageText('✓ done all checks')).toEqual([
+      { kind: 'done', value: '✓ done' },
+      { kind: 'text', value: ' all checks' }
+    ])
+    expect(formatSwarmTimeShort('2026-11-21 07:04:45')).toBe('07:04')
+    expect(formatSwarmRelativeTime('2026-12-06T01:52:00Z', Date.parse('2026-12-06T01:54:00Z'))).toBe('2m ago')
+    expect(summarizeSwarmModels(makeSwarmStatus().members)).toBe('Claude Sonnet 4.5 · GPT-5 Mini')
+    expect(
+      summarizeSwarmModels(makeSwarmStatus().members.map(m => ({ ...m, model_display_name: 'Claude Sonnet 4.5' })))
+    ).toBe('all on Claude Sonnet 4.5')
+    const parsedOverview = parseSwarmOverview(makeSwarmStatus(), makeBoardMessages())
+    expect(parsedOverview).toMatchObject({
+      goalTitle: 'Live Progress',
+      subtitle: '2 active slices on track',
+      doneTasks: 1,
+      totalTasks: 2
+    })
+    const synthOverview = resolveSwarmOverview(makeSwarmStatus({ overview: null }), makeBoardMessages())
+    expect(synthOverview.goalTitle).toBe('Auth Audit Swarm')
+    expect(synthOverview.threads[0]?.title).toBe('Workers')
+    const idleOverview = resolveSwarmOverview(makeSwarmStatus({ active: false, head: 0, members: [], overview: null }), [])
+    expect(idleOverview.subtitle).toContain('Run /immortals')
+    expect(filterSwarmMessages(makeBoardMessages(), '*', 'unsigned').map(m => m.seq)).toEqual([3])
 
     expect(summarizeToolStartDisplay('swarm', '', JSON.stringify({ action: 'add', name: 'auditor', n: 3 }))).toEqual({
       context: 'add @auditor-1..3'
@@ -623,8 +665,9 @@ describe('Native Swarm TUI', () => {
 
   it.each([
     [130, 38],
-    [56, 20]
-  ])('renders clean SwarmOverlay views, overview, channels, lineage, current_activity, and #seq messages at %ix%i', async (width, height) => {
+    [80, 24],
+    [40, 18]
+  ])('renders Screenshot #4 Immortals board sections cleanly with graceful degradation at %ix%i', async (width, height) => {
     patchUiState({ sid: 's1' })
     patchOverlayState({ swarm: true })
     const rpc = vi.fn(async (method: string) => {
@@ -647,36 +690,154 @@ describe('Native Swarm TUI', () => {
       })
       await screen.flush()
       const frame = screen.captureCharFrame()
-      expect(frame).toContain('Auth Audit Swarm')
-      expect(frame).toContain('1 working · 3 waiting')
-      expect(frame).toContain('1 Board')
-      expect(frame).toContain('2 Members')
-      expect(frame).toContain('3 Overview')
-      expect(frame).toContain('#main')
-      expect(frame).toContain('#legacy [archived]')
+      expect(frame).toContain('✦ Xerxes')
+      expect(frame).not.toContain('╭')
+      expect(frame).toContain('[follow: on]')
+      expect(frame).toContain('Posts · 4 total')
       expect(frame).toContain('#4')
-      expect(frame).toContain('[done]')
+      expect(frame).toContain('Esc close')
 
-      if (width >= 120) {
-        // Wide >= 120 col split view shows Board + Members + quiet Overview ribbon simultaneously
-        expect(frame).toContain('Overview · 2 active slices on track')
-        expect(frame).toContain('@worker-1')
-        expect(frame).toContain('Reading src/auth/token.ts')
-        expect(frame).toContain('← @worker-1')
-        expect(frame).toContain('ws:share')
+      if (width >= 120 && height >= 30) {
+        // Full Screenshot #4 layout: Simurgh crest + Overview + Roster sprites + Posts + Message + Footer
+        expect(frame).toContain('Immortals board "Auth Audit Swarm" · 4 posts · [follow: on]')
+        expect(frame).toContain('Overview · 1 of 2 tasks done')
+        expect(frame).toContain('Live Progress')
+        expect(frame).toContain('2 active slices on track')
+        expect(frame).toContain('▓▓▓▓▓')
+        expect(frame).toContain('Roster · 5 members, 3 waiting · Claude Sonnet 4.5 · GPT-5 Mini')
+        expect(frame).toContain('coordinator ♛')
+        expect(frame).toContain('worker-1')
+        expect(frame).toContain('Reading src/auth/token.')
+        expect(frame).toContain('#main')
+        expect(frame).toContain('#legacy [archived]')
+        expect(frame).toContain('Posts · 4 total · rows 1-4 of 4')
+        expect(frame).toContain('Message · #4 helper-1 · 07:04:45')
+        expect(frame).toContain('[done]')
+        expect(frame).toContain('Post 4/4 (seq #4 by helper-1 at 07:04:45')
+        expect(frame).toContain('tab switch pane')
         // Selected member idx 0 is coordinator -> x stop is hidden!
         expect(frame).not.toContain('x stop')
+      } else if (width >= 80 && height >= 24) {
+        // Full-screen 80x24 shows TopIdentityBar + crest + Overview + Roster + Posts + Message + Footer cleanly
+        expect(frame).toContain('Immortals board "Auth Audit')
+        expect(frame).toContain('Overview · 1 of 2 tasks done')
+        expect(frame).toContain('Roster · 5 members, 3 waiting')
+        expect(frame).toContain('Message · #4 helper-1 · 07:04:45')
+        expect(frame).toContain('Post 4/4 (seq #4 by helper-1')
       } else {
-        // Narrow/medium < 120 col view renders clean single-pane tabs: switch to 2 Members & 3 Overview
+        // Ultra-compact 40x18 hides crest & overview & message split, preserving Posts + Roster via '2' + Overview via '3'
+        expect(frame).toContain('tab pane · Esc close')
         act(() => screen.mockInput.pressKey('2'))
         await screen.flush()
-        expect(screen.captureCharFrame()).toContain('@worker-1')
-        expect(screen.captureCharFrame()).toContain('Reading src/auth/token.ts')
+        expect(screen.captureCharFrame()).toContain('Roster · 5 members')
+        expect(screen.captureCharFrame()).toContain('worker-1')
 
         act(() => screen.mockInput.pressKey('3'))
-        await screen.flush()
-        expect(screen.captureCharFrame()).toContain('Narrator Overview')
+        await vi.waitFor(async () => {
+          await screen.flush()
+          const ovFrame = screen.captureCharFrame()
+          expect(ovFrame).toContain('Overview · 1 of 2 tasks done')
+          expect(ovFrame).toContain('Live Progress')
+        })
       }
+    } finally {
+      act(() => screen.renderer.destroy())
+    }
+  })
+
+  it('renders full-screen 4-section empty SwarmOverlay on solid opaque canvas (even under transparent theme) with zero empty void or clipped footer', async () => {
+    patchUiState({ sid: 's1' })
+    patchOverlayState({ swarm: true })
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'swarm.status') {
+        return makeSwarmStatus({ active: false, head: 0, members: [], overview: null, channels: [] })
+      }
+      if (method === 'swarm.board') return { head: 0, messages: [] }
+      return { ok: true }
+    })
+
+    const transparentDark = themeForAppearance(DARK_THEME, 'transparent')
+    const screen = await testRender(
+      createElement(
+        GatewayProvider,
+        { value: { rpc, gw: new EventEmitter() } as unknown as GatewayServices },
+        createElement(SwarmOverlay, { sessionId: 's1', t: transparentDark })
+      ),
+      { width: 130, height: 38 }
+    )
+    try {
+      await act(async () => {
+        await flushMicrotasks()
+      })
+      await screen.flush()
+      const frame = screen.captureCharFrame()
+      const lines = frame.replace(/\n$/, '').split('\n')
+      expect(lines).toHaveLength(38)
+      expect(frame).toContain('✦ Xerxes')
+      expect(frame).not.toContain('╭')
+      expect(frame).toContain('Overview · idle')
+      expect(frame).toContain('Roster · 0 members')
+      expect(frame).toContain('Posts · 0 total')
+      expect(frame).toContain('Message · none selected')
+      expect(frame).toContain('No post selected yet. Press i to post to the board.')
+      expect(frame).toContain('Esc close')
+      expect(frame).not.toContain('...')
+      // Bottom 2-line footer must sit completely inside the viewport with 1 clean breathing row below it
+      expect(lines[35]).toContain('No posts yet')
+      expect(lines[36]).toContain('Esc close')
+      expect(lines[37]?.trim()).toBe('')
+    } finally {
+      act(() => screen.renderer.destroy())
+    }
+  })
+
+  it('shortens home cwd to ~/ in TopIdentityBar, closes on Alt+S, and rehydrates resumed sessions cleanly without stale 0 posts', async () => {
+    const repoUnderHome = join(homedir(), 'Documents', 'Projects', 'Xerxes-Agents')
+    patchUiState({
+      sid: 's-resumed',
+      info: { cwd: repoUnderHome } as never
+    })
+    patchOverlayState({ swarm: true })
+    // Seed stale pre-resume status with head > 0 and empty messages to verify fresh hydration.
+    applySwarmStatus(makeSwarmStatus({ session_id: 's-resumed', title: 'Stale', head: 0, members: [], overview: null }), 's-resumed')
+
+    const restoredStatus = makeSwarmStatus({
+      session_id: 's-resumed',
+      title: 'Resumed Immortals Run',
+      head: 4
+    })
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'swarm.status') return restoredStatus
+      if (method === 'swarm.board') return { head: 4, messages: makeBoardMessages() }
+      return { ok: true }
+    })
+
+    const screen = await testRender(
+      createElement(
+        GatewayProvider,
+        { value: { rpc, gw: new EventEmitter() } as unknown as GatewayServices },
+        createElement(SwarmOverlay, { sessionId: 's-resumed', t: DARK_THEME })
+      ),
+      { width: 130, height: 38 }
+    )
+    try {
+      await act(async () => {
+        await flushMicrotasks()
+      })
+      await screen.flush()
+      const frame = screen.captureCharFrame()
+      expect(frame).toContain('✦ Xerxes ~/Documents/Projects/Xerxes-Agents')
+      expect(frame).not.toContain(homedir())
+      expect(frame).toContain('Immortals board "Resumed Immortals Run" · 4 posts · [follow: on]')
+      expect(frame).toContain('Posts · 4 total · rows 1-4 of 4')
+      expect(frame).toContain('Message · #4 helper-1 · 07:04:45')
+      expect(rpc).toHaveBeenCalledWith('swarm.status', { session_id: 's-resumed' }, { reportError: false })
+      expect(rpc).toHaveBeenCalledWith('swarm.board', { session_id: 's-resumed', limit: 100 }, { reportError: false })
+
+      // Alt+S (meta+s) toggles the Immortals Board closed cleanly
+      act(() => screen.mockInput.pressKey('s', { meta: true }))
+      await screen.flush()
+      expect(getOverlayState().swarm).toBe(false)
     } finally {
       act(() => screen.renderer.destroy())
     }
@@ -710,20 +871,21 @@ describe('Native Swarm TUI', () => {
       })
       await screen.flush()
       const frame = screen.captureCharFrame()
-      expect(frame).toContain('1 Board (3)')
+      expect(frame).toContain('Posts · 3 total · rows 1-3 of 3')
       expect(frame).not.toContain('#main')
       expect(frame).not.toContain('[archived]')
-      expect(frame).not.toContain('Tab/[ ] channel')
+      expect(frame).not.toContain('[ ] channel')
     } finally {
       act(() => screen.renderer.destroy())
     }
   })
 
-  it('supports channel tabs, @mention completion, narrator feedback, Enter worker inspector, kill guard, and Esc restoration', async () => {
+  it('supports follow mode, filter, zoom, channel tabs, @mention completion, narrator feedback, Roster Enter inspector, model switch, kill guard, and Esc restoration', async () => {
     patchUiState({ sid: 's1' })
     patchOverlayState({ swarm: true })
     let currentStatus = makeSwarmStatus()
     const messages = makeBoardMessages()
+    const gwEmitter = new EventEmitter()
 
     const rpc = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
       if (method === 'swarm.status') return currentStatus
@@ -784,7 +946,7 @@ describe('Native Swarm TUI', () => {
     const screen = await testRender(
       createElement(
         GatewayProvider,
-        { value: { rpc, gw: new EventEmitter() } as unknown as GatewayServices },
+        { value: { rpc, gw: gwEmitter } as unknown as GatewayServices },
         createElement(SwarmOverlay, { sessionId: 's1', t: DARK_THEME })
       ),
       { width: 132, height: 38 }
@@ -804,16 +966,72 @@ describe('Native Swarm TUI', () => {
       })
       await screen.flush()
       expect(screen.captureCharFrame()).toContain('Auth Audit Swarm')
+      expect(screen.captureCharFrame()).toContain('[follow: on]')
 
-      // 1. Cycle channel tabs: All (*) -> #main -> #legacy (archived)
-      act(() => screen.mockInput.pressKey('TAB')) // -> main
+      // 0a. Toggle follow with 'f' and verify live swarm_event auto-tracking when follow is on
+      act(() => screen.mockInput.pressKey('f'))
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('1 Board (#main)')
+      expect(screen.captureCharFrame()).toContain('[follow: off]')
+      act(() => screen.mockInput.pressKey('f'))
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain('[follow: on]')
+
+      act(() => {
+        gwEmitter.emit('swarm_event', {
+          type: 'swarm_event',
+          payload: {
+            session_id: 's1',
+            kind: 'message_posted',
+            head: 5,
+            message: {
+              seq: 5,
+              agent: 'worker-1',
+              channel: 'main',
+              text: '@coordinator ✓ done live follow check',
+              mentions: ['coordinator'],
+              channel_mentions: [],
+              broadcast: false,
+              time: '2026-11-21 07:05:10'
+            }
+          }
+        })
+      })
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain('Message · #5 worker-1 · 07:05:10')
+      expect(screen.captureCharFrame()).toContain('Post 5/5 (seq #5 by worker-1')
+
+      // 0b. Zoom selected message with 'z' and restore with Esc
+      act(() => screen.mockInput.pressKey('z'))
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain('Message · #5 worker-1 · 07:05:10 · zoomed')
+      expect(screen.captureCharFrame()).toContain('Esc back')
+      await pressEscape()
+      expect(getOverlayState().swarm).toBe(true)
+      expect(screen.captureCharFrame()).toContain('Posts · 5 total')
+
+      // 0c. Filter posts with 'p', apply, and clear with Esc
+      act(() => screen.mockInput.pressKey('p'))
+      await screen.flush()
+      await act(async () => {
+        await screen.mockInput.typeText('unsigned')
+      })
+      await screen.flush()
+      act(() => screen.mockInput.pressKey('RETURN'))
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain('Posts · 1 total · rows 1-1 of 1 · filter "unsigned"')
+      await pressEscape()
+      expect(getOverlayState().swarm).toBe(true)
+      expect(screen.captureCharFrame()).toContain('Posts · 5 total')
+
+      // 1. Cycle channel tabs via ']' / '[': All (*) -> #main -> #legacy (archived)
+      act(() => screen.mockInput.pressKey(']')) // -> main
+      await screen.flush()
+      expect(screen.captureCharFrame()).toContain('#main')
       expect(screen.captureCharFrame()).not.toContain('Found unsigned refresh fallback')
 
       act(() => screen.mockInput.pressKey(']')) // -> legacy [archived]
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('1 Board (#legacy)')
+      expect(screen.captureCharFrame()).toContain('No messages in #legacy yet.')
 
       // Attempting to post in archived channel warns instead of opening composer
       act(() => screen.mockInput.pressKey('i'))
@@ -822,13 +1040,17 @@ describe('Native Swarm TUI', () => {
 
       act(() => screen.mockInput.pressKey('[')) // -> back to #main
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('1 Board (#main)')
+      expect(screen.captureCharFrame()).toContain('Posts · 4 total · rows 1-4 of 4 · #main')
 
-      // 2. Inline board compose ('i') with @mention completion hint + Tab completion
+      // 2. Inline board compose ('i') with @mention completion hint + Tab completion (zero █ placeholder stomp)
       act(() => screen.mockInput.pressKey('i'))
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('Message #main')
-      expect(screen.captureCharFrame()).toContain('Mentions: @all')
+      const composeFrame = screen.captureCharFrame()
+      expect(composeFrame).toContain('Message #main')
+      expect(composeFrame).toContain('Mentions: @all')
+      expect(composeFrame).toContain('Message #main — type @ to mention…')
+      expect(composeFrame).not.toContain('█essage')
+      expect(composeFrame.replace(/\n$/, '').split('\n').at(-1)?.trim()).toBe('')
       await pressEscape()
       expect(getOverlayState().swarm).toBe(true)
       expect(screen.captureCharFrame()).not.toContain('Message #main (Enter post')
@@ -857,8 +1079,8 @@ describe('Native Swarm TUI', () => {
         { reportError: false }
       )
 
-      // 3. Narrator feedback ('f') sends as_feedback: true
-      act(() => screen.mockInput.pressKey('f'))
+      // 3. Narrator feedback ('n') sends as_feedback: true
+      act(() => screen.mockInput.pressKey('n'))
       await screen.flush()
       expect(screen.captureCharFrame()).toContain('Feedback to @narrator')
       await act(async () => {
@@ -876,12 +1098,12 @@ describe('Native Swarm TUI', () => {
         { reportError: false }
       )
 
-      // 4. Switch to 2 Members ('2'), move down to worker-1 (idx 1), press Enter to inspect live worker!
-      act(() => screen.mockInput.pressKey('2'))
+      // 4. Switch to Roster pane ('Tab'), move to worker-1 (idx 1), press Enter to inspect live worker!
+      act(() => screen.mockInput.pressKey('TAB'))
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('› 2 Members')
+      expect(screen.captureCharFrame()).toContain('focused')
 
-      act(() => screen.mockInput.pressArrow('down')) // worker-1 (idx 1)
+      act(() => screen.mockInput.pressArrow('right')) // worker-1 (idx 1)
       await screen.flush()
       // x stop is now visible because selected member is worker-1 (not coordinator)
       expect(screen.captureCharFrame()).toContain('x stop')
@@ -896,14 +1118,14 @@ describe('Native Swarm TUI', () => {
         { session_id: 's1', name: 'worker-1', limit: 60 },
         { reportError: false }
       )
-      expect(screen.captureCharFrame()).toContain('← Members · @worker-1')
+      expect(screen.captureCharFrame()).toContain('← Roster · @worker-1')
       expect(screen.captureCharFrame()).toContain('Running ReadFile on src/auth/token.ts')
       expect(screen.captureCharFrame()).toContain('Inspecting token verifier now.')
 
-      // Esc from inspector returns to Members without closing SwarmOverlay!
+      // Esc from inspector returns to Roster without closing SwarmOverlay!
       await pressEscape()
       expect(getOverlayState().swarm).toBe(true)
-      expect(screen.captureCharFrame()).not.toContain('← Members · @worker-1')
+      expect(screen.captureCharFrame()).not.toContain('← Roster · @worker-1')
 
       // 5. Kill worker-1 directly with 'x'
       await act(async () => {
@@ -917,8 +1139,8 @@ describe('Native Swarm TUI', () => {
         { reportError: false }
       )
 
-      // 6. Move down to helper-1 (idx 2, waiting) and switch model via 'm'
-      act(() => screen.mockInput.pressArrow('down')) // helper-1 (idx 2)
+      // 6. Move to helper-1 (idx 2, waiting) and switch model via 'm'
+      act(() => screen.mockInput.pressArrow('right')) // helper-1 (idx 2)
       await screen.flush()
       act(() => screen.mockInput.pressKey('m'))
       await screen.flush()
@@ -938,8 +1160,8 @@ describe('Native Swarm TUI', () => {
         { reportError: false }
       )
 
-      // 7. Move down to narrator (idx 3): pressing 'x' triggers confirmation guard first!
-      act(() => screen.mockInput.pressArrow('down')) // narrator (idx 3)
+      // 7. Move to narrator (idx 3): pressing 'x' triggers confirmation guard first!
+      act(() => screen.mockInput.pressArrow('right')) // narrator (idx 3)
       await screen.flush()
 
       const killCallsBeforeGuard = rpc.mock.calls.filter(([m]) => m === 'swarm.kill').length
@@ -1009,23 +1231,29 @@ describe('Native Swarm TUI', () => {
         await flushMicrotasks()
       })
       await screen.flush()
-      // Initially pinned to newest message #24 on 1 Board
+      // Initially pinned to newest message #24 with follow: on
       expect(screen.captureCharFrame()).toContain('Progress update item-24')
+      expect(screen.captureCharFrame()).toContain('[follow: on]')
 
-      // Page up via Ctrl+B (laptop PgUp equivalent)
+      // Page up via Ctrl+B (laptop PgUp equivalent) turns follow off and moves cursor up
       act(() => screen.mockInput.pressKey('b', { ctrl: true }))
       await screen.flush()
-      expect(screen.captureCharFrame()).toContain('(↑ scrolled)')
+      const pagedFrame = screen.captureCharFrame()
+      expect(pagedFrame).toContain('[follow: off]')
+      expect(pagedFrame).not.toContain('Post 24/24')
+      expect(pagedFrame).toMatch(/Post \d+\/24/)
 
-      // Jump to oldest via Home, then back to tail via End
+      // Jump to oldest via Home, then back to tail via End (restoring follow: on)
       act(() => screen.mockInput.pressKey('HOME'))
       await screen.flush()
       expect(screen.captureCharFrame()).toContain('Progress update item-1')
+      expect(screen.captureCharFrame()).toContain('Post 1/24')
 
       act(() => screen.mockInput.pressKey('END'))
       await screen.flush()
       expect(screen.captureCharFrame()).toContain('Progress update item-24')
-      expect(screen.captureCharFrame()).not.toContain('(↑ scrolled)')
+      expect(screen.captureCharFrame()).toContain('[follow: on]')
+      expect(screen.captureCharFrame()).toContain('Post 24/24')
     } finally {
       act(() => screen.renderer.destroy())
     }
@@ -1293,6 +1521,16 @@ describe('Native Swarm TUI', () => {
       })
       expect(await waitForText('In xerxes/src/bridge/commands.ts.')).toContain('In xerxes/src/bridge/commands.ts.')
 
+      act(() => screen.mockInput.pressKey('i')); await screen.flush()
+      await act(async () => screen.mockInput.typeText('Unsent follow-up')); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('Esc back')
+      act(() => screen.mockInput.pressEscape())
+      expect(await waitForText('Esc close')).toContain('Esc close')
+      act(() => screen.mockInput.pressKey('i')); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('Unsent follow-up')
+      act(() => screen.mockInput.pressEscape())
+      expect(await waitForText('Esc close')).toContain('Esc close')
+
       // Press 'c' to clear the ephemeral thread
       act(() => screen.mockInput.pressKey('c'))
       await screen.flush()
@@ -1307,6 +1545,53 @@ describe('Native Swarm TUI', () => {
       await screen.flush()
       expect(getOverlayState().sideQuestion).toBe(false)
       expect(rpc.mock.calls.some(([method]) => method === 'turn.cancel' || method === 'cancel')).toBe(false)
+    } finally {
+      act(() => screen.renderer.destroy())
+    }
+  })
+
+  it('renders Markdown headings, bullets, and tables cleanly in the SwarmOverlay Message pane', async () => {
+    patchUiState({ sid: 's-md' })
+    patchOverlayState({ swarm: true })
+    const mdMessages: SwarmBoardMessage[] = [
+      {
+        seq: 1,
+        agent: 'worker-1',
+        channel: 'main',
+        text: '## Audit Findings\n- Fixed `token.ts`\n\n| Check | Status |\n|---|---|\n| JWT | Pass |',
+        mentions: [],
+        channel_mentions: [],
+        broadcast: false,
+        time: '2026-11-21 07:06:00'
+      }
+    ]
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'swarm.status') return makeSwarmStatus({ session_id: 's-md', head: 1 })
+      if (method === 'swarm.board') return { head: 1, messages: mdMessages }
+      return { ok: true }
+    })
+    const screen = await testRender(
+      createElement(
+        GatewayProvider,
+        { value: { rpc, gw: {} } as unknown as GatewayServices },
+        createElement(SwarmOverlay, { sessionId: 's-md', t: DARK_THEME })
+      ),
+      { width: 132, height: 38 }
+    )
+    try {
+      await act(async () => {
+        await flushMicrotasks()
+      })
+      await vi.waitFor(async () => {
+        await screen.flush()
+        const frame = screen.captureCharFrame()
+        expect(frame).toContain('Audit Findings')
+        expect(frame).not.toContain('## Audit Findings')
+        expect(frame).toContain('• Fixed token.ts')
+        expect(frame).toContain('JWT')
+        expect(frame).toContain('╭─')
+        expect(frame).not.toContain('|---|---|')
+      })
     } finally {
       act(() => screen.renderer.destroy())
     }

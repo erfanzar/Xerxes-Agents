@@ -31,6 +31,14 @@ it.each([40,220])('shows live counts at %s columns and opens unified activity', 
   } finally { act(()=>setup.renderer.destroy()) }
   expect(gw.listenerCount('background_changed')).toBe(0)
 })
+it.each([true, false])('joins two active segments with leading separator %s', async leadingSeparator => {
+  request.mockResolvedValue(reply([shell, watcher]))
+  const setup = await testRender(<BackgroundStatus sessionId="chat" t={DEFAULT_THEME} {...(leadingSeparator ? {} : { leadingSeparator: false })} />, { width: 80, height: 4 })
+  try {
+    await act(async () => {}); await setup.flush()
+    expect(setup.captureCharFrame().trim()).toBe(`${leadingSeparator ? '· ' : ''}1 shell running · 1 watcher active`)
+  } finally { act(() => setup.renderer.destroy()) }
+})
 it('updates on lifecycle events while idle and clears stale counts on disconnect',async()=>{
   request.mockResolvedValueOnce(reply([shell])).mockResolvedValue(reply([{...shell,state:'failed',endedAt:Date.now(),action:null}]))
   const setup=await testRender(<BackgroundStatus sessionId="chat" t={DEFAULT_THEME}/>,{width:80,height:6})
@@ -58,6 +66,30 @@ it('ignores old replies after switching chats',async()=>{
     expect(request).toHaveBeenLastCalledWith('background.activity',{session_id:'new'})
   }finally{act(()=>setup.renderer.destroy())}
 })
+it('does not redirect an inspected shell action to a watcher with the same id', async () => {
+  let rows = [shell, { ...watcher, id: shell.id }]
+  let output = 'Shell log'
+  request.mockImplementation(async (method: string) => method === 'terminal.inspect' ? { ok: true, terminal: { output } } : reply(rows))
+  const setup = await testRender(<ActivityOverlay sessionId="chat" t={DEFAULT_THEME} />, { width: 100, height: 35 })
+  try {
+    await setup.flush(); await setup.flush()
+    await act(async () => setup.mockInput.pressEnter()); await setup.flush()
+    expect(setup.captureCharFrame()).toContain('Shell log')
+    output = 'Refreshed log'
+    await act(async () => setup.mockInput.pressKey('r')); await setup.flush()
+    expect(setup.captureCharFrame()).toContain(output)
+    request.mockRejectedValueOnce(new Error('List unavailable'))
+    await act(async () => { gw.emit('background_changed') }); await setup.flush()
+    expect(setup.captureCharFrame()).toContain('List unavailable')
+    expect(setup.captureCharFrame()).not.toContain('Item no longer available')
+    rows = [{ ...watcher, id: shell.id }]
+    await act(async () => { gw.emit('background_changed') }); await setup.flush()
+    expect(setup.captureCharFrame()).toContain('Item no longer available')
+    expect(setup.captureCharFrame()).toContain('Esc back')
+    await act(async () => setup.mockInput.pressKey('s'))
+    expect(request).not.toHaveBeenCalledWith('monitor.stop', expect.anything())
+  } finally { act(() => setup.renderer.destroy()) }
+})
 it('validates input and limits outcome badges to thirty seconds',()=>{
   expect(()=>parseActivity({ok:true,rows:[{}]})).toThrow()
   expect(recentOutcomes([{...shell,endedAt:100}],30100)).toHaveLength(0)
@@ -69,8 +101,12 @@ it('shows command, elapsed time and sends a session-scoped stop from the activit
   const setup=await testRender(<ActivityOverlay sessionId="chat" t={DEFAULT_THEME}/>,{width:100,height:35})
   try{
     await act(async()=>{});await setup.flush()
-    expect(setup.captureCharFrame()).toContain('bun test')
-    expect(setup.captureCharFrame()).toContain('shell · running')
+    const activityFrame = setup.captureCharFrame()
+    expect(activityFrame).toContain('bun test')
+    expect(activityFrame).toContain('shell · running')
+    expect(activityFrame).toContain('Keyboard:')
+    expect(activityFrame).not.toContain('╭')
+    expect(activityFrame.replace(/\n$/, '').split('\n').at(-1)?.trim()).toBe('')
     await act(async()=>setup.mockInput.pressEnter());await setup.flush();await act(async()=>{});await setup.flush()
     expect(setup.captureCharFrame()).toContain('12 tests passed')
     await act(async()=>setup.mockInput.pressKey('ESCAPE'));await setup.flush()

@@ -187,7 +187,7 @@ process.on('warning', warning => recordParentLifecycle(`warning ${warning.name}:
 try {
   $appearance.set(await loadAppearance())
 } catch {
-  patchUiState({ notice: { level: 'warn', text: "Could not read local appearance preference. Using Chrome; check permissions on your Xerxes home." } })
+  patchUiState({ notice: { level: 'warn', text: "Could not read local appearance preference. Using Transparent; check permissions on your Xerxes home." } })
 }
 const renderer = await createCliRenderer({
   backgroundColor: $uiTheme.get().color.statusBg,

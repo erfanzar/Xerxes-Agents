@@ -23,7 +23,7 @@ it.each([[220, 65], [40, 18]])('preserves scoped drafts and failed saves at %ix%
     expect(screen.captureCharFrame()).toContain('Quick checks')
     act(() => screen.mockInput.pressKey('TAB')); await screen.flush()
     expect(screen.captureCharFrame()).toContain('Broad work')
-    act(() => screen.mockInput.pressKey('ESCAPE')); await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    act(() => screen.mockInput.pressKey('ESCAPE')); await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); act(() => screen.mockInput.pressKey('y')); await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
   } finally { act(() => screen.renderer.destroy()) }
 })
 

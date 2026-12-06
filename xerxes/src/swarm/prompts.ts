@@ -66,6 +66,7 @@ export function buildSwarmCoordinatorPromptOverlay(params: {
     '<swarm_coordinator>',
     `You are "${COORDINATOR_NAME}" for Xerxes Immortals session "${params.sessionId}". ${titleLine}`,
     boardToolsNote,
+    '- Always spawn and coordinate parallel workers through `swarm{action:"add"}` — NEVER substitute `AgentTool`, `SpawnAgentsTool`, or plain subagents for Immortals workers (plain subagents do not appear on the Immortals Board).',
     '- Decompose work into non-overlapping file/module slices, spawn focused workers (`swarm{action:"add"}`), and pair implementation slices with a read-only verifier where appropriate.',
     '- When `immortals-narrator` / `immortals-monitor` skills are available, spawn `narrator` and `monitor` in the opening wave (`workspace: "inherit"`). Relay user feedback to `@narrator` as `@narrator user feedback: <verbatim>` (or `@narrator user feedback (default): ...`) while stripping `@` before member/group names or `all`.',
     '- Use `@<name>` only to wake the member that must act next, cite board history by `#<seq>`, and on worker error/quota wakeups inspect `swarm{action:"models"}` and call `swarm{action:"model", name, model, reason}` in place (never `kill`+`add`).',
@@ -73,6 +74,30 @@ export function buildSwarmCoordinatorPromptOverlay(params: {
     SWARM_OPEN_BOARD_MARKDOWN,
     '</swarm_coordinator>',
   ].join('\n')
+}
+
+export function buildSwarmCoordinatorActivationNotice(params: {
+  readonly active: boolean
+  readonly head: number
+  readonly explicitInvocation?: boolean
+}): string {
+  if (!params.active) {
+    return [
+      '[Immortals Coordinator ACTIVE]',
+      'The user explicitly invoked `/immortals` for this session and the Immortals Board currently has 0 workers and 0 posts.',
+      'You MUST coordinate parallel work with the `swarm` tool (`swarm{action:"title", title:"..."}` and `swarm{action:"add", name, brief, workspace, ...}`) so workers and their progress appear on the Immortals Board.',
+      'Do NOT use `AgentTool`, `SpawnAgentsTool`, or plain subagents in place of `swarm{action:"add"}` — plain subagents never appear on the Immortals Board.',
+      'Board tools (`post_message`, `read_board`, `swarm_wait`) unlock automatically on the turn after your first `swarm{action:"add"}`.',
+    ].join('\n')
+  }
+  if (params.explicitInvocation) {
+    return [
+      '[Immortals Coordinator directive]',
+      `The user invoked \`/immortals\` while the Immortals Board is active (head #${params.head}).`,
+      'Coordinate this work through the Immortals tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) rather than plain `AgentTool` or `SpawnAgentsTool` subagents.',
+    ].join('\n')
+  }
+  return ''
 }
 
 export function buildWorkerStartupPrompt(params: {

@@ -145,9 +145,23 @@ test('core registration leaves the extra math, text and system tools off unless 
   const defaults = new Set(plain.definitions().map(definition => definition.function.name))
   expect(defaults).toContain('CSVProcessor')
   expect(defaults).toContain('XlsxReader')
+  // The default agent's allow-list names DuckDuckGoSearch; it must actually be registered.
+  expect(defaults).toContain('DuckDuckGoSearch')
   for (const name of ['Calculator', 'StatisticalAnalyzer', 'TextEmbedder', 'TextSummarizer', 'SystemInfo', 'EnvironmentManager']) {
     expect(defaults).not.toContain(name)
   }
+
+  const offline = new ToolRegistry()
+  registerCoreTools(offline, { includeProcessTools: false, includeWebTools: false })
+  const offlineNames = new Set(offline.definitions().map(definition => definition.function.name))
+  expect(offlineNames).not.toContain('DuckDuckGoSearch')
+  expect(offlineNames).not.toContain('WebScraper')
+
+  // GET-only web reads may run in parallel; APIClient can POST and stays fail-closed.
+  for (const name of ['WebScraper', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch']) {
+    expect(plain.capabilities(name)).toMatchObject({ concurrencySafe: true, destructive: false, readOnly: true, openWorld: true })
+  }
+  expect(plain.capabilities('APIClient')).toMatchObject({ concurrencySafe: false, readOnly: false })
 
   const registry = new ToolRegistry()
   registerCoreTools(registry, { includeProcessTools: false, ...extraToolOptions(parseExtraTools({ extra_tools: ['math', 'text', 'system'] }, {})) })

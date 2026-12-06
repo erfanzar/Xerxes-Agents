@@ -13,6 +13,7 @@ import type {
   VoiceRecordResponse
 } from '../gatewayTypes.js'
 import { copyLatestAssistantMessage } from '../lib/copyText.js'
+import { isCompletionMenuVisible } from '../lib/completion.js'
 import { isAction, isCopyShortcut, isMac, isVoiceToggleKey } from '../lib/platform.js'
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
 import { forceRedraw, useInput } from '../lib/terminalRuntime.opentui.js'
@@ -415,7 +416,8 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     // keeps approval, clarify, confirm, and pager input isolated.
     focusComposerOnPrintableInput(ch, key)
 
-    if (cState.completions.length && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
+    const completionVisible = cState.completions.length > 0 && isCompletionMenuVisible(terminal.stdout?.rows ?? 24)
+    if (completionVisible && cState.input && cState.historyIdx === null && (key.upArrow || key.downArrow)) {
       const len = cState.completions.length
 
       cActions.setCompIdx(i => (key.upArrow ? (i - 1 + len) % len : (i + 1) % len))
@@ -487,7 +489,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return clearSelection()
     }
 
-    if (key.escape && cState.completions.length) {
+    if (key.escape && completionVisible) {
       return cActions.dismissCompletions()
     }
 
@@ -638,7 +640,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     // Tab cycles interaction modes without spending a model turn. The
     // completion menu owns Tab while it is visible; Shift+Tab remains a
     // backwards-compatible alias for existing Xerxes muscle memory.
-    if (key.tab && !cState.completions.length) {
+    if (key.tab && !completionVisible) {
       if (!live.sid) {
         return void actions.sys('mode switch needs an active session')
       }
@@ -655,7 +657,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
         .catch(error => actions.sys(`error: ${error instanceof Error ? error.message : String(error)}`))
     }
 
-    if (key.tab && cState.completions.length) {
+    if (key.tab && completionVisible) {
       const row = cState.completions[cState.compIdx]
 
       if (row?.text) {

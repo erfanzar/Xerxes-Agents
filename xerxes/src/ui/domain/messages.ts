@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 import { turnOutcomeReason } from '../../types/turnOutcome.js'
 import { LONG_MSG } from '../config/limits.js'
+import { withoutTurnContext } from '../gatewayAdapter.js'
 import { buildToolTrailLine, fmtK } from '../lib/text.js'
 import { summarizeToolStartDisplay } from '../lib/toolStartDisplay.js'
 import type { Msg, SessionInfo } from '../types.js'
@@ -83,6 +84,10 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
       })
       pending = []
     } else if (role === 'user' || role === 'system') {
+      const displayText = role === 'user' ? withoutTurnContext(text) : text
+      if (!displayText.trim()) {
+        continue
+      }
       // Tool rows belong to the assistant turn above them; keep them as a
       // folded trail rather than dropping them when narration never followed
       // (e.g. the turn was interrupted right after its last tool call).
@@ -90,7 +95,7 @@ export const toTranscriptMessages = (rows: unknown): Msg[] => {
         out.push({ kind: 'trail', role: 'system', text: '', tools: pending })
         pending = []
       }
-      out.push({ role, text })
+      out.push({ role, text: displayText })
     }
   }
 

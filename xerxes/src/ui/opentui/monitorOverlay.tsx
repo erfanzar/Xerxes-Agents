@@ -8,11 +8,14 @@ import { useOptionalGateway } from '../app/gatewayContext.js'
 import { patchOverlayState } from '../app/overlayStore.js'
 import { listMonitors, monitorAction, type MonitorView } from '../lib/monitors.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
+import { isPlainLetter } from './settingsFormLayout.js'
 import { overlayPanelSize } from './overlayLayout.js'
 import { MonitorPolicy } from './monitorPolicy.js'
 import { MonitorCreate } from './monitorCreate.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter, DialogEmpty, DialogSection } from './dialogChrome.js'
+import { DialogEmpty, DialogSection, FullScreenCanvasShell, KeyboardFooter, type KeyboardHint } from './dialogChrome.js'
 
 export function MonitorOverlay({ t }: { t: Theme }) {
   const gateway = useOptionalGateway()
@@ -63,6 +66,7 @@ export function MonitorOverlay({ t }: { t: Theme }) {
   }, [gateway, selected, refresh])
   const selectedView = detail?.id === selected ? detail : rows.find(row => row.id === selected)
   const action = selectedView?.stopAction
+  const [confirm, setConfirm] = useState<{ id: string; action: NonNullable<typeof action> } | null>(null)
   const actionLabel = action === 'stop-watch' ? 'S stop' : action === 'cancel-reactions' ? 'S cancel reactions' : selectedView?.state === 'detached' ? 'Owned by another daemon' : 'No cancellable work'
   const stop = () => {
     if (!gateway || !selected || busy || !action) return
@@ -74,54 +78,115 @@ export function MonitorOverlay({ t }: { t: Theme }) {
   }
   useKeyboard(key => {
     if (key.eventType === 'release' || creating || editing) return
-    if (!['escape', 'up', 'down', 's', 'r', 'n', 'e', 'pageup', 'pagedown', 'home', 'end'].includes(key.name)) return
+    if (confirm) {
+      key.preventDefault(); key.stopPropagation()
+      if (isPlainLetter(key, 'y') || isAcceptKey(key)) { if (confirm.id === selected && confirm.action === action) stop(); setConfirm(null) }
+      else if (key.name === 'escape' || isPlainLetter(key, 'n')) setConfirm(null)
+      return
+    }
+    const paging = isPageUpKey(key) || isPageDownKey(key)
+    if (!paging && !['escape', 'up', 'down', 's', 'r', 'n', 'e', 'home', 'end'].includes(key.name)) return
     key.preventDefault(); key.stopPropagation()
     if (key.name === 'escape') patchOverlayState({ monitors: false })
     else if (key.name === 'e' && selectedView?.policy) setEditing(selectedView)
     else if (key.name === 'n') setCreating(true)
-    else if (key.name === 's') stop()
+    else if (key.name === 's' && action && !busy) setConfirm({ id: selected, action })
     else if (key.name === 'r') { setError(''); setRefresh(value => value + 1) }
     else if (key.name === 'up' || key.name === 'down') {
       const next = Math.max(0, Math.min(rows.length - 1, rows.findIndex(row => row.id === selected) + (key.name === 'up' ? -1 : 1)))
       setSelected(rows[next]?.id ?? '')
     } else if (key.name === 'home') scroll.current?.scrollTo(0)
     else if (key.name === 'end') scroll.current?.scrollTo(Number.MAX_SAFE_INTEGER)
-    else scroll.current?.scrollBy((key.name === 'pageup' ? -1 : 1) * Math.max(1, size.height - 10))
+    else scroll.current?.scrollBy((isPageUpKey(key) ? -1 : 1) * Math.max(1, size.height - 10))
   })
   const wide = size.width >= 100
   const count = wide ? Math.max(1, Math.floor((size.height - 13) / 2)) : 3
   const start = Math.max(0, rows.findIndex(row => row.id === selected) - count + 1)
-  return <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150} backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-    <Box width={!rows.length && !creating && !editing ? Math.min(88, size.width) : size.width} height={!rows.length && !creating && !editing ? Math.min(24, size.height) : size.height} flexDirection="column" paddingX={1} borderStyle="round" borderColor={t.color.border} backgroundColor={t.color.overlayBg}>
-      {editing ? <MonitorPolicy t={t} monitor={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setRefresh(value => value + 1) }} /> : creating ? <MonitorCreate t={t} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); setSelected(id); setRefresh(value => value + 1) }} /> : <>
-      <DialogHeader t={t} title={<>Monitors · {rows.filter(row => row.state === 'watching').length} watching</>} subtitle="Watch for changes. Keep the important events in view." />
+  if (editing || creating) {
+    return (
+      <FullScreenCanvasShell t={t}>
+        {editing ? (
+          <MonitorPolicy t={t} monitor={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); setRefresh(value => value + 1) }} />
+        ) : (
+          <MonitorCreate t={t} onClose={() => setCreating(false)} onCreated={id => { setCreating(false); setSelected(id); setRefresh(value => value + 1) }} />
+        )}
+      </FullScreenCanvasShell>
+    )
+  }
+  const actionHint: KeyboardHint =
+    action === 'stop-watch'
+      ? { key: 'S', label: 'stop' }
+      : action === 'cancel-reactions'
+        ? { key: 'S', label: 'cancel reactions' }
+        : { key: '', label: actionLabel }
+  const footerWidth = Math.max(12, terminal.width - (terminal.width >= 60 ? 4 : 2))
+  const narrowActionBanner = !confirm && !busy && rows.length > 0 && footerWidth < 56
+  const keyboardHints: KeyboardHint[] = !rows.length
+    ? [
+        { key: 'N', label: 'new' },
+        { key: 'R', label: 'refresh' },
+        { key: 'Esc', label: 'close' }
+      ]
+    : [
+        ...(narrowActionBanner ? [] : [actionHint]),
+        { key: 'N', label: 'new' },
+        { key: '↑/↓', label: 'select' },
+        { key: 'E', label: size.width < 60 ? 'limits' : 'edit limits' },
+        { key: 'R', label: 'refresh' },
+        { key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' },
+        { key: 'Esc', label: 'close' }
+      ]
+  return (
+    <FullScreenCanvasShell
+      footer={
+        confirm || busy ? (
+          <Text wrap="wrap" color={confirm ? t.color.warn : t.ds.secondary}>
+            {confirm ? `${confirm.action === 'stop-watch' ? 'Stop monitor' : 'Cancel reactions for'} ${confirm.id}? Y/Enter confirm · N/Esc back` : 'Applying cancellation…'}
+          </Text>
+        ) : narrowActionBanner ? (
+          <Box flexDirection="column" flexShrink={0} width="100%">
+            <Text bold={Boolean(action)} color={action ? t.color.accent : t.ds.meta} wrap="truncate-end">{actionLabel}</Text>
+            <KeyboardFooter hints={keyboardHints} padX={0} t={t} width={footerWidth} />
+          </Box>
+        ) : undefined
+      }
+      keyboardHints={confirm || busy || narrowActionBanner ? undefined : keyboardHints}
+      subtitle="Watch for changes. Keep the important events in view."
+      t={t}
+      title={<>Monitors · {rows.filter(row => row.state === 'watching').length} watching</>}
+      titleMeta={rows.length ? `${rows.length} total` : undefined}
+    >
       {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
       {!rows.length ? <DialogEmpty t={t} title="No watches in this session." description="Watch a file, terminal or connected source." action="+ N  Create monitor" onAction={() => setCreating(true)} symbol="◎" /> : (<Box flexDirection={wide ? 'row' : 'column'} flexGrow={1} minHeight={0}>
-        <Box width={wide ? '35%' : '100%'} height={wide ? '100%' : Math.min(6, rows.length * 2 + 1)} flexDirection="column" paddingRight={1}>
-          {rows.length ? rows.slice(start, start + count).map(row => <Box key={row.id} height={2} flexDirection="column" backgroundColor={row.id === selected ? t.ds.selected : undefined} onMouseDown={() => setSelected(row.id)}>
-            <Text color={t.color.text} wrap="truncate-end">{row.source?.kind === 'file' ? `File changes · ${row.source.path}` : row.source?.kind === 'websocket' ? `Websocket · ${row.source.url}` : row.source?.kind === 'webhook' ? `Webhook · ${row.source.name}` : row.match}</Text>
-            <Text color={t.ds.secondary} wrap="truncate-end">{row.state} · {row.source?.kind === 'file' ? row.source.workspace : row.source?.kind === 'websocket' ? 'server push' : row.source?.kind === 'webhook' ? 'configured source' : row.terminalId}</Text>
-          </Box>) : <DialogEmpty t={t} title="No watches in this session." description="Watch a file, terminal or connected source." action="+ N  Create monitor" onAction={() => setCreating(true)} symbol="◎" />}
+        <Box width={wide ? '35%' : '100%'} height={wide ? '100%' : Math.min(6, rows.length * 2 + 1)} flexDirection="column" paddingRight={wide ? 2 : 0}>
+          {rows.slice(start, start + count).map(row => <Box key={row.id} height={2} flexDirection="column" onMouseDown={() => setSelected(row.id)}>
+            <Text bold={row.id === selected} color={row.id === selected ? t.ds.strong : t.color.text} wrap="truncate-end">{row.id === selected ? '> ' : '  '}{row.source?.kind === 'file' ? `File changes · ${row.source.path}` : row.source?.kind === 'websocket' ? `Websocket · ${row.source.url}` : row.source?.kind === 'webhook' ? `Webhook · ${row.source.name}` : row.match}</Text>
+            <Text color={t.ds.secondary} wrap="truncate-end">  {row.state} · {row.source?.kind === 'file' ? row.source.workspace : row.source?.kind === 'websocket' ? 'server push' : row.source?.kind === 'webhook' ? 'configured source' : row.terminalId}</Text>
+          </Box>)}
         </Box>
-        <scrollbox ref={scroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
-          {detail ? <Box flexDirection="column" flexShrink={0}>
-            <DialogSection t={t}>SOURCE</DialogSection><Text bold color={t.color.text} wrap="wrap">{detail.source?.kind === 'file' ? `File changes: ${detail.source.path}` : detail.source?.kind === 'websocket' ? `Websocket: ${detail.source.url}` : detail.source?.kind === 'webhook' ? `Webhook: ${detail.source.name}` : `Match: ${detail.match}`}</Text>
-            <Text color={t.ds.secondary} wrap="wrap">{detail.state} · {detail.reaction}</Text>
-            {detail.source?.kind === 'file' ? <Text color={t.ds.secondary} wrap="wrap">Workspace: {detail.source.workspace} · metadata changes only</Text> : null}
-            {detail.source?.kind === 'websocket' ? <Text color={t.ds.secondary} wrap="wrap">Text-only server push · duplicates suppressed · reconnect gaps possible</Text> : null}
-            {detail.source?.kind === 'webhook' ? <Text color={t.ds.secondary} wrap="wrap">Configured webhook · text-only payloads · delivery gaps possible</Text> : null}
-            <Text color={t.ds.secondary} wrap="wrap">Expires: {new Date(detail.expiresAt).toLocaleString()}</Text>
-            {detail.sourceStatus ? <Text color={t.ds.secondary} wrap="wrap">{detail.sourceStatus}</Text> : null}
-            {detail.error ? <Text color={t.color.warn} wrap="wrap">{detail.error}</Text> : null}
-            {detail.omittedEvents ? <Text color={t.ds.secondary}>Earlier events: {detail.omittedEvents} · inspect Runs for history</Text> : null}
-            <DialogSection t={t}>RECENT EVENTS</DialogSection><Text color={t.color.text} wrap="wrap">{detail.events.join('\n\n') || 'No matching events yet.'}</Text>
-          </Box> : <Text color={t.ds.secondary}>Select a watch to inspect.</Text>}
-        </scrollbox>
+        <Box
+          {...(wide ? { borderColor: t.ds.divider, borderSides: ['left' as const], paddingLeft: 2 } : { borderColor: t.ds.divider, borderSides: ['top' as const], marginTop: 1, paddingTop: 1 })}
+          flexDirection="column"
+          flexGrow={1}
+          minHeight={0}
+          minWidth={0}
+        >
+          <scrollbox ref={scroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
+            {detail ? <Box flexDirection="column" flexShrink={0}>
+              <DialogSection t={t}>SOURCE</DialogSection><Text bold color={t.color.text} wrap="wrap">{detail.source?.kind === 'file' ? `File changes: ${detail.source.path}` : detail.source?.kind === 'websocket' ? `Websocket: ${detail.source.url}` : detail.source?.kind === 'webhook' ? `Webhook: ${detail.source.name}` : `Match: ${detail.match}`}</Text>
+              <Text color={t.ds.secondary} wrap="wrap">{detail.state} · {detail.reaction}</Text>
+              {detail.source?.kind === 'file' ? <Text color={t.ds.secondary} wrap="wrap">Workspace: {detail.source.workspace} · metadata changes only</Text> : null}
+              {detail.source?.kind === 'websocket' ? <Text color={t.ds.secondary} wrap="wrap">Text-only server push · duplicates suppressed · reconnect gaps possible</Text> : null}
+              {detail.source?.kind === 'webhook' ? <Text color={t.ds.secondary} wrap="wrap">Configured webhook · text-only payloads · delivery gaps possible</Text> : null}
+              <Text color={t.ds.secondary} wrap="wrap">Expires: {new Date(detail.expiresAt).toLocaleString()}</Text>
+              {detail.sourceStatus ? <Text color={t.ds.secondary} wrap="wrap">{detail.sourceStatus}</Text> : null}
+              {detail.error ? <Text color={t.color.warn} wrap="wrap">{detail.error}</Text> : null}
+              {detail.omittedEvents ? <Text color={t.ds.secondary}>Earlier events: {detail.omittedEvents} · inspect Runs for history</Text> : null}
+              <DialogSection t={t}>RECENT EVENTS</DialogSection><Text color={t.color.text} wrap="wrap">{detail.events.join('\n\n') || 'No matching events yet.'}</Text>
+            </Box> : <Text color={t.ds.secondary}>Select a watch to inspect.</Text>}
+          </scrollbox>
+        </Box>
       </Box>)}
-
-      <DialogFooter t={t}><Text color={t.ds.secondary}>{busy ? 'Applying cancellation…' : !rows.length ? 'N new · R refresh · Esc close' : size.width < 60 ? actionLabel : `N new · ↑↓ select · ${actionLabel}`}</Text>
-      {rows.length ? <Text color={t.ds.secondary}>{size.width < 60 ? 'E limits · N new · Esc close' : 'E edit limits · R refresh · PgUp/Dn · Esc close'}</Text> : null}</DialogFooter>
-      </>}
-    </Box>
-  </box>
+    </FullScreenCanvasShell>
+  )
 }

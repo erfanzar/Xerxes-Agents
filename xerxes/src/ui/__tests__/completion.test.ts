@@ -10,11 +10,16 @@ import {
   completionMenuRows,
   completionMeta,
   cycleIndex,
+  isCompletionMenuVisible,
   rankCompletionItems,
   shouldRequestCompletion
 } from '../lib/completion.js'
 
 describe('completionMenuRows', () => {
+  it('exposes completion keys only above the 19-row reserve', () => {
+    expect(isCompletionMenuVisible(19)).toBe(false)
+    expect(isCompletionMenuVisible(20)).toBe(true)
+  })
   it('caps the menu however tall the terminal is', () => {
     expect(completionMenuRows(200, 120)).toBe(COMPLETION_MENU_MAX_ROWS)
   })

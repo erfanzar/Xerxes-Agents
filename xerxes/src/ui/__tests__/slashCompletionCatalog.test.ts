@@ -46,7 +46,7 @@ describe('slash catalog completions', () => {
     expect(rows.slice(0, 8).map(row => row.display)).toEqual(['activity', 'agents', 'goal', 'immortals', 'loop', 'monitors', 'runs', 'schedules'])
   })
 
-  it.each(['agents', 'goal', 'loop', 'monitors', 'runs', 'schedules', 'terminals', 'config', 'context', 'snapshots', 'workspaces', 'machine', 'custom-agents', 'xerxes'])('finds the local %s command by prefix without daemon discovery', name => {
+  it.each(['agents', 'artifacts', 'goal', 'loop', 'monitors', 'runs', 'schedules', 'terminals', 'config', 'context', 'snapshots', 'workspaces', 'machine', 'custom-agents', 'xerxes'])('finds the local %s command by prefix without daemon discovery', name => {
     const input = '/' + name.slice(0, 3)
     expect(tuiSlashCompletions(input, null)).toContainEqual(expect.objectContaining({ text: '/' + name }))
   })
@@ -143,5 +143,37 @@ describe('slash catalog completions', () => {
     ]
 
     expect(rankCompletionItems(remote, 'swarm').map(item => item.display)).toEqual(['eternal-army', 'model'])
+  })
+
+  it('deduplicates daemon skill completions that carry trailing spaces against local catalog entries', () => {
+    const skillCatalog: SlashCatalog = {
+      ...catalog,
+      categories: [
+        ...catalog.categories,
+        {
+          name: 'project skills',
+          pairs: [
+            ['/claude-design', 'Design one-off HTML artifacts (landing pages, decks, prototypes).'],
+            ['/generative-ui', 'Render rich interactive HTML widgets and live 2D/3D visualizations.']
+          ]
+        }
+      ],
+      pairs: [
+        ...catalog.pairs,
+        ['/claude-design', 'Design one-off HTML artifacts (landing pages, decks, prototypes).'],
+        ['/generative-ui', 'Render rich interactive HTML widgets and live 2D/3D visualizations.']
+      ]
+    }
+    const local = tuiSlashCompletions('/artifacts', skillCatalog)
+    const remote = [
+      { display: 'claude-design', meta: 'Design one-off HTML artifacts (landing pages, decks, prototypes).', text: '/claude-design ' },
+      { display: 'generative-ui', meta: 'Render rich interactive HTML widgets and live 2D/3D visualizations.', text: '/generative-ui ' }
+    ]
+    const merged = rankCompletionItems(mergeCompletionItems(local, remote), 'artifacts')
+
+    expect(merged.filter(item => item.display === 'artifacts')).toHaveLength(1)
+    expect(merged.filter(item => item.display === 'claude-design')).toHaveLength(1)
+    expect(merged.filter(item => item.display === 'generative-ui')).toHaveLength(1)
+    expect(merged[0]?.display).toBe('artifacts')
   })
 })

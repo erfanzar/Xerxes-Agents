@@ -12,6 +12,43 @@ import { DARK_THEME } from '../theme.js'
 
 const row = { id: 'run-1', title: 'Build application', kind: 'terminal', state: 'failed', revision: 2, unread: true, startedAt: 1, endedAt: 2000, exitCode: 1, terminalKind: 'background', ownerSessionId: 'session-1', workspace: '/repo', sourceId: 'process-1' }
 afterEach(() => resetOverlayState())
+it('hides old results during a filter change and if the new query fails', async () => {
+  const filtered = Promise.withResolvers<unknown>()
+  const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => method === 'run.list' ? params.kind ? filtered.promise : { ok: true, runs: [row] } : { ok: true, run: { ...row, output: 'Old result' } })
+  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><RunOverlay t={DARK_THEME} /></GatewayProvider>, { width: 125, height: 30 })
+  try {
+    await screen.flush(); await screen.flush()
+    expect(screen.captureCharFrame()).toContain(row.title)
+    await act(async () => screen.mockInput.pressKey('k')); await screen.flush()
+    expect(screen.captureCharFrame()).toContain('Loading runs…')
+    expect(screen.captureCharFrame()).not.toContain(row.title)
+    await act(async () => filtered.resolve({ ok: false, error: 'Filter failed' })); await screen.flush()
+    expect(screen.captureCharFrame()).toContain('Filter failed')
+    expect(screen.captureCharFrame()).not.toContain(row.title)
+  } finally { act(() => screen.renderer.destroy()) }
+})
+it('keeps the scrolled result visible while a newer revision of the same run loads', async () => {
+  let revision = row.revision
+  const pending = Promise.withResolvers<void>()
+  let refreshing = false
+  const rpc = vi.fn(async (method: string) => {
+    if (method === 'run.list') return { ok: true, runs: [{ ...row, revision }] }
+    if (revision > row.revision) { refreshing = true; await pending.promise }
+    return { ok: true, run: { ...row, revision, output: 'Earlier output\n'.repeat(100) + 'Retained tail' } }
+  })
+  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><RunOverlay t={DARK_THEME} /></GatewayProvider>, { width: 125, height: 30 })
+  try {
+    await screen.flush(); await screen.flush()
+    await act(async () => screen.mockInput.pressKey('END')); await screen.flush()
+    expect(screen.captureCharFrame()).toContain('Retained tail')
+    revision++
+    await vi.waitFor(() => expect(refreshing).toBe(true), { timeout: 4000 })
+    await screen.flush()
+    expect(screen.captureCharFrame()).toContain('Retained tail')
+    await act(async () => pending.resolve()); await screen.flush()
+    expect(screen.captureCharFrame()).toContain(`revision ${revision}`)
+  } finally { pending.resolve(); act(() => screen.renderer.destroy()) }
+})
 it.each([[220, 65], [110, 35], [60, 24], [40, 18]])('renders populated runs with readable controls at %ix%i', async (width, height) => {
   const rpc = vi.fn(async (method: string) => method === 'run.list' ? { ok: true, runs: [row] } : { ok: true, run: { ...row, output: 'Typecheck failed at app.ts:12', error: 'exit 1' } })
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><RunOverlay t={DARK_THEME} /></GatewayProvider>, { width, height })

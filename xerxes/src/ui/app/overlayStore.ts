@@ -9,6 +9,7 @@ const buildOverlayState = (): OverlayState => ({
   agentsInitialHistoryIndex: 0,
   agentsInspectId: null,
   approval: null,
+  artifacts: false,
   clarify: null,
   confirm: null,
   copyPicker: null,
@@ -58,6 +59,7 @@ export type OverlayFlagKey = Exclude<keyof OverlayState, 'agentsInitialHistoryIn
 export const OVERLAY_FLAG_KEYS = [
   'agents',
   'approval',
+  'artifacts',
   'clarify',
   'confirm',
   'copyPicker',
@@ -114,6 +116,7 @@ export const $isBlocked = computed($overlayState, state =>
 export const OVERLAY_BLOCKS_BACKGROUND_HOTKEYS: Record<OverlayFlagKey, boolean> = {
   agents: false,
   approval: true,
+  artifacts: true,
   clarify: true,
   confirm: true,
   copyPicker: true,
@@ -173,6 +176,7 @@ export const patchOverlayState = (next: Partial<OverlayState> | ((state: Overlay
 export const OVERLAY_CLOSED_VALUES: Pick<OverlayState, OverlayFlagKey> = {
   agents: false,
   approval: null,
+  artifacts: false,
   clarify: null,
   confirm: null,
   copyPicker: null,

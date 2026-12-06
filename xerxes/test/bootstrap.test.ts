@@ -307,7 +307,8 @@ test('production core tools keep bootstrap prompt below its non-duplicated schem
   // Includes the validated repository setup authoring tool, ApplyPatchTool,
   // FileOutlineTool, and the native XlsxWriter/XlsxReader/XlsxConvert trio. The
   // math, text and system groups are off by default (runtime.extra_tools).
-  expect(tools).toHaveLength(26)
+  // 27 since DuckDuckGoSearch (always allow-listed) is registered with the web tools.
+  expect(tools).toHaveLength(27)
   // The ceiling guards against tool JSON Schemas leaking into the prompt, which
   // costs kilobytes per regression — not against doctrine or tool descriptions,
   // which are the prompt's actual job. Raise it deliberately when real content

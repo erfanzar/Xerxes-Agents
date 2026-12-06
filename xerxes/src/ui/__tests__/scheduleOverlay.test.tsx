@@ -24,8 +24,8 @@ it('opens a bounded schedule editor with grouped settings and a separate preview
     expect(frame).toContain('EDIT · 1/17')
     expect(frame).toContain('RUN PREVIEW')
     const lines = frame.split('\n')
-    expect(lines.findIndex(line => line.includes('New schedule'))).toBeGreaterThan(10)
-    expect(lines.find(line => line.includes('New schedule'))!.indexOf('New schedule')).toBeGreaterThan(40)
+    expect(lines.findIndex(line => line.includes('New schedule'))).toBeGreaterThanOrEqual(0)
+    expect(frame).not.toContain('╭')
     await act(async () => screen.mockInput.typeText('Review the repository'))
     await screen.flush()
     act(() => screen.mockInput.pressKey('TAB', { shift: true }))
@@ -35,6 +35,7 @@ it('opens a bounded schedule editor with grouped settings and a separate preview
     await screen.flush()
     expect(screen.captureCharFrame()).toContain('Review the repository')
     act(() => screen.mockInput.pressKey('ESCAPE'))
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); act(() => screen.mockInput.pressKey('y'))
     await screen.flush()
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Schedules · current workspace') })
     expect(rpc.mock.calls.some(([method]) => method === 'schedule.create')).toBe(false)
@@ -65,8 +66,10 @@ it('keeps cancellation accessible while a manual run is pending and restores ove
     await screen.flush()
     act(() => screen.mockInput.pressKey('g'))
     await screen.flush()
+    expect(rpc).not.toHaveBeenCalledWith('schedule.run', { schedule_id: 'daily' }); act(() => screen.mockInput.pressKey('y')); await screen.flush()
     act(() => screen.mockInput.pressKey('x'))
     await screen.flush()
+    expect(rpc).not.toHaveBeenCalledWith('schedule.cancel', { schedule_id: 'daily' }); act(() => screen.mockInput.pressKey('RETURN')); await screen.flush()
     expect(rpc).toHaveBeenCalledWith('schedule.cancel', { schedule_id: 'daily' })
     finish({ ok: true })
     await screen.flush()
@@ -96,14 +99,17 @@ it('opens selected schedule history and returns to schedules on Escape', async (
 })
 
 it('explains uncertain execution before offering resume', async () => {
-  const rpc = vi.fn(async () => ({ ok: true, jobs: [{ ...job, paused: true, metadata: { execution_recovery_required: true } }] }))
+  let recoveryRequired = false
+  const rpc = vi.fn(async () => ({ ok: true, jobs: [{ ...job, paused: true, metadata: { execution_recovery_required: recoveryRequired } }] }))
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ScheduleOverlay t={DARK_THEME} /></GatewayProvider>, { width: 150, height: 40 })
   try {
     await screen.flush()
-    expect(screen.captureCharFrame()).toContain('Review run output before resuming')
-    expect(screen.captureCharFrame()).toContain('may execute again')
+    expect(screen.captureCharFrame()).not.toContain('may execute again')
+    recoveryRequired = true
     act(() => screen.mockInput.pressKey('p'))
-    await screen.flush()
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('may execute again') })
+    for (const modifiers of [{ ctrl: true }, { meta: true }]) { act(() => screen.mockInput.pressKey('y', modifiers)); await screen.flush() }
+    expect(rpc).not.toHaveBeenCalledWith('schedule.resume', { schedule_id: 'daily' }); act(() => screen.mockInput.pressKey('y')); await screen.flush()
     expect(rpc).toHaveBeenCalledWith('schedule.resume', { schedule_id: 'daily' })
   } finally { act(() => screen.renderer.destroy()) }
 })

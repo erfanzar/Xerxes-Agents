@@ -57,7 +57,8 @@ const PLAN_EXHAUSTED: readonly RegExp[] = [
 ]
 
 const PATTERNS: ReadonlyArray<readonly [ErrorKind, readonly RegExp[]]> = [
-  [ErrorKind.RATE_LIMIT, [/rate.?limit/i, /too many requests/i, /\b429\b/]],
+  // RESOURCE_EXHAUSTED is the gRPC name Gemini/Vertex give a 429 when only the message survives.
+  [ErrorKind.RATE_LIMIT, [/rate.?limit/i, /too many requests/i, /\b429\b/, /\bRESOURCE_EXHAUSTED\b/]],
   [
     ErrorKind.CONTEXT_OVERFLOW,
     [
@@ -72,16 +73,42 @@ const PATTERNS: ReadonlyArray<readonly [ErrorKind, readonly RegExp[]]> = [
       /exceed_context_size/i,
       // Kimi / Moonshot: "Your request exceeded model token limit: 1048576 (requested: 1232443)".
       /exceeded.{0,32}model token limit/i,
+      // Gemini: "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)".
+      /input token count.{0,40}exceeds the maximum number of tokens/i,
+      // Amazon Bedrock: "Input is too long for requested model".
+      /input is too long for (?:the )?requested model/i,
+      // xAI / Grok: "This model's maximum prompt length is 131072 but the request contains 140000 tokens".
+      /maximum prompt length is/i,
     ],
   ],
-  [ErrorKind.AUTH, [/unauthorized/i, /invalid.{0,4}api.{0,4}key/i, /\b40[13]\b/, /forbidden/i]],
+  [ErrorKind.AUTH, [
+    /unauthorized/i, /invalid.{0,4}api.{0,4}key/i, /\b40[13]\b/, /forbidden/i,
+    // gRPC names (Gemini/Vertex), Gemini's and OpenAI's key wording, and Anthropic's error types,
+    // seen without an HTTP status when only the message survives (goal rounds, relays).
+    /\bUNAUTHENTICATED\b/, /\bPERMISSION_DENIED\b/, /api key not valid/i, /incorrect api key/i,
+    /\bauthentication_error\b/, /\bpermission_error\b/,
+  ]],
   [ErrorKind.QUOTA_EXCEEDED, [/quota/i, /insufficient.{0,8}credit/i, /billing/i, ...PLAN_EXHAUSTED]],
-  [ErrorKind.PROVIDER_DOWN, [/\b(?:50[0-4]|529)\b/, /service unavailable/i, /overloaded/i, /bad gateway/i]],
-  [ErrorKind.TIMEOUT, [/timeout/i, /timed out/i, /\b408\b/]],
+  [ErrorKind.PROVIDER_DOWN, [
+    // 520-524 are Cloudflare's transient origin failures (unknown, refused, timed out).
+    /\b(?:50[0-4]|52[0-49])\b/, /service unavailable/i, /overloaded/i, /bad gateway/i,
+    // gRPC-style status names (Gemini/Vertex) and OpenAI's server_error, seen without an HTTP status
+    // when only the message survives (goal rounds, relays). Upper-case only, so prose like
+    // "model unavailable in your region" is not mistaken for an outage.
+    /\bUNAVAILABLE\b/, /\bINTERNAL:/, /\bserver_error\b/i, /\binternal server error\b/i,
+  ]],
+  [ErrorKind.TIMEOUT, [/timeout/i, /timed out/i, /\b408\b/, /\bDEADLINE_EXCEEDED\b/]],
   [ErrorKind.BAD_REQUEST, [/\b400\b/, /invalid request/i, /malformed/i]],
   // `stream ended before` is StreamTruncatedError's wording. Goal rounds
   // classify the failure from its message alone, so the words must carry it.
-  [ErrorKind.TRANSIENT, [/transient/i, /temporarily/i, /stream ended before/i]],
+  [ErrorKind.TRANSIENT, [
+    /transient/i, /temporarily/i, /stream ended before/i,
+    // Dropped connections whose error code did not survive (goal rounds, relays, stringified errors):
+    // Node/undici, Envoy, Codex and Bun wording. A dropped connection is retried, never a verdict.
+    /socket hang up/i, /\bECONNRESET\b/, /connection reset/i, /upstream connect error/i,
+    /stream disconnected before completion/i, /socket connection was closed unexpectedly/i,
+    /\bfetch failed\b/i, /network connection lost/i, /ended without sending any chunks/i,
+  ]],
 ]
 
 const CONNECTION_CODES = new Set([
@@ -173,6 +200,13 @@ export class ErrorClassifier {
     if (PLAN_EXHAUSTED.some(pattern => pattern.test(details.message))) {
       return classified(ErrorKind.QUOTA_EXCEEDED, error, details.message, retryAfter)
     }
+    // Gemini's message-only quota errors name their window. A per-minute (or
+    // per-second) window clears by waiting, as its structured 429 twin does;
+    // a per-day one does not, so any per-day mention keeps it quota exhaustion.
+    const windowKind = quotaWindowKind(details.message)
+    if (windowKind !== undefined) {
+      return classified(windowKind, error, details.message, retryAfter)
+    }
     for (const [kind] of PATTERNS) {
       if (matchesPatterns(kind, details.message)) {
         return classified(kind, error, details.message, retryAfter)
@@ -200,6 +234,8 @@ const REPORTED_WINDOW: readonly RegExp[] = [
   /model token limit:?\s*(\d{4,})/i, // Kimi: "exceeded model token limit: 1048576"
   /maximum context length is\s*(\d{4,})/i, // OpenAI
   /tokens?\s*>\s*(\d{4,})\s*maximum/i, // Anthropic: "213000 tokens > 200000 maximum"
+  /maximum number of tokens allowed\s*\(?\s*(\d{4,})/i, // Gemini: "... allowed (1048576)"
+  /maximum prompt length is\s*(\d{4,})/i, // xAI: "maximum prompt length is 131072"
 ]
 
 /**
@@ -275,10 +311,22 @@ function matchesPatterns(kind: ErrorKind, message: string): boolean {
 function kindForStatus(status: number | undefined): ErrorKind | undefined {
   if (status === 429) return ErrorKind.RATE_LIMIT
   if (status === 402) return ErrorKind.QUOTA_EXCEEDED
+  // 413 Request Entity Too Large: the request will never fit as sent. Treating it as an
+  // overflow lets the loop reduce the history once (bounded by contextReductionAttempted).
+  if (status === 413) return ErrorKind.CONTEXT_OVERFLOW
   if (status === 401 || status === 403) return ErrorKind.AUTH
   if (status === 400) return ErrorKind.BAD_REQUEST
   if (status === 408) return ErrorKind.TIMEOUT
-  if (status !== undefined && ((status >= 500 && status <= 504) || status === 529)) return ErrorKind.PROVIDER_DOWN
+  if (status !== undefined && ((status >= 500 && status <= 504) || (status >= 520 && status <= 524) || status === 529)) {
+    return ErrorKind.PROVIDER_DOWN
+  }
+  return undefined
+}
+
+function quotaWindowKind(message: string): ErrorKind | undefined {
+  if (!/quota/i.test(message) && !/\bRESOURCE_EXHAUSTED\b/.test(message)) return undefined
+  if (/per[ _-]?day/i.test(message)) return ErrorKind.QUOTA_EXCEEDED
+  if (/per[ _-]?(?:minute|second)/i.test(message)) return ErrorKind.RATE_LIMIT
   return undefined
 }
 
@@ -302,12 +350,55 @@ function parseRetryAfter(message: string): number | undefined {
     const parsedMs = Number(msHeader[1])
     return Number.isFinite(parsedMs) ? parsedMs / 1000 : undefined
   }
-  const match = /retry[- ]after[:\s]+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:onds?)?)?(?![a-z])/i.exec(message)
-  if (!match?.[1]) return undefined
-  const parsed = Number(match[1])
-  if (!Number.isFinite(parsed)) return undefined
-  const unit = match[2]?.toLowerCase() ?? ''
-  return unit.startsWith('ms') || unit.startsWith('millisecond') ? parsed / 1000 : parsed
+  const match = new RegExp(`retry[- ]after[:\\s]+(\\d+(?:\\.\\d+)?)\\s*(${DURATION_UNIT})?(?![a-z])`, 'i').exec(message)
+  if (match?.[1]) {
+    const parsed = Number(match[1])
+    return Number.isFinite(parsed) ? parsed * unitSeconds(match[2]) : undefined
+  }
+  // Gemini's google.rpc.RetryInfo, carried in the error body: "retryDelay": "17s".
+  const retryDelay = /"?retryDelay"?\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(message)
+  if (retryDelay?.[1]) return Number(retryDelay[1])
+  // OpenAI/Azure/Groq prose: "Please retry in 23.5s", "try again in 2m30s".
+  const retryIn = /(?:retry|try again)\s+in\s+/i.exec(message)
+  if (retryIn) {
+    const seconds = parseDuration(message.slice(retryIn.index + retryIn[0].length))
+    if (seconds !== undefined) return seconds
+  }
+  // A rate-limit reset header quoted in the message: seconds, a Go duration ("6m0s"), or epoch seconds.
+  const reset = /x-ratelimit-reset(?:-requests|-tokens)?["']?\s*[:=]?\s*["']?/i.exec(message)
+  if (reset) {
+    const rest = message.slice(reset.index + reset[0].length)
+    const seconds = parseDuration(rest)
+    if (seconds !== undefined) return seconds
+    const bare = /^(\d+(?:\.\d+)?)(?![\d.a-z])/i.exec(rest)
+    if (bare?.[1]) {
+      const value = Number(bare[1])
+      return value > 1e9 ? Math.max(0, Math.ceil(value - Date.now() / 1_000)) : value
+    }
+  }
+  return undefined
+}
+
+const DURATION_UNIT = 'ms|milliseconds?|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s'
+
+function unitSeconds(unit: string | undefined): number {
+  const normalized = unit?.toLowerCase() ?? 's'
+  if (normalized.startsWith('ms') || normalized.startsWith('milli')) return 0.001
+  if (normalized.startsWith('h')) return 3_600
+  if (normalized.startsWith('m')) return 60
+  return 1
+}
+
+/** Sum a leading duration such as "23.5s", "2m30s" or "1 hour 5 minutes"; undefined without a unit. */
+function parseDuration(text: string): number | undefined {
+  const part = new RegExp(`\\s*(\\d+(?:\\.\\d+)?)\\s*(${DURATION_UNIT})(?![a-z])`, 'iy')
+  let total = 0
+  let parts = 0
+  for (let match = part.exec(text); match?.[1]; match = part.exec(text)) {
+    total += Number(match[1]) * unitSeconds(match[2])
+    parts += 1
+  }
+  return parts > 0 && Number.isFinite(total) ? total : undefined
 }
 
 function isFetchNetworkFailure(error: unknown, message: string): boolean {

@@ -346,6 +346,22 @@ test('chat-completions propagates Retry-After delta-seconds as structured classi
   }
 })
 
+test('an OpenAI-compatible 429 prefers retry-after-ms over retry-after', async () => {
+  const limited = () => new Response('{"error":{"message":"Rate limit reached"}}', {
+    status: 429,
+    headers: { 'retry-after-ms': '1500', 'retry-after': '9' },
+  })
+  const failure = await openAiClient(async () => limited())
+    .complete({ model: 'retry-ms-probe', messages: [{ role: 'user', content: 'hi' }] })
+    .catch(error => error as unknown)
+  expect(classifyError(failure)).toMatchObject({ kind: 'rate_limit', suggestedBackoffSeconds: 1.5 })
+  // Without the ms header the seconds header still applies.
+  const secondsOnly = await openAiClient(async () => new Response('{"error":{"message":"Rate limit reached"}}', {
+    status: 429, headers: { 'retry-after': '9' },
+  })).complete({ model: 'retry-s-probe', messages: [{ role: 'user', content: 'hi' }] }).catch(error => error as unknown)
+  expect(classifyError(secondsOnly).suggestedBackoffSeconds).toBe(9)
+})
+
 test('a size refusal that states the window is an overflow and records that window for the model', async () => {
   const refusal = JSON.stringify({ error: { message: 'Invalid request: Your request exceeded model token limit: 1048576 (requested: 1232443)', type: 'invalid_request_error' } })
   for (const operation of ['complete', 'stream'] as const) {

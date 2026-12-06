@@ -51,6 +51,17 @@ function topic(path: string, overrides: Partial<AgentMemoryFile> = {}): AgentMem
   }
 }
 
+test('memory read tools run concurrently; memory writers stay fail-closed', async () => {
+  await withMemory(async (_memory, registry) => {
+    for (const name of ['agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status']) {
+      expect(registry.capabilities(name)).toMatchObject({ concurrencySafe: true, readOnly: true, destructive: false, openWorld: false })
+    }
+    for (const name of ['agent_memory_write', 'agent_memory_append', 'agent_memory_journal']) {
+      expect(registry.capabilities(name)).toMatchObject({ concurrencySafe: false, readOnly: false })
+    }
+  })
+})
+
 test('memory-write tools refuse credentials without refusing a user profile', async () => {
   await withMemory(async (memory, registry) => {
     const context = { metadata: {} }

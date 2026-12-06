@@ -19,7 +19,11 @@ export const CALCULATOR_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'Calculator',
-    description: 'Safely evaluate arithmetic expressions or calculate named aggregates.',
+    description: 'Evaluate one arithmetic expression with a safe parser (no JavaScript is executed), or apply a named '
+      + 'aggregate `operation` to `operands`. `expression` wins when both are given. Expressions support + - * / // % ** '
+      + 'parentheses, pi, e and a fixed set of functions; anything else is a syntax error. Bad input does NOT throw: '
+      + 'the result is {error: \"...\"}, so read `error` before using `result`. `precision` is only range-checked and '
+      + 'does not round the result. For more than a few numbers, a script via exec_command is usually clearer.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -58,7 +62,11 @@ export const STATISTICAL_ANALYZER_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'StatisticalAnalyzer',
-    description: 'Analyze numerical data with descriptive, distribution, or paired correlation statistics.',
+    description: 'Descriptive, distribution, or correlation statistics over one flat numeric array. For '
+      + 'analysis_type=\"correlation\" the array is split in HALF: the first half is x and the second half is y, so pass '
+      + '[x1..xn, y1..yn], never interleaved pairs, and an odd length is refused. Zero variance yields an error inside '
+      + '`correlation`. confidence_level must be strictly between 0 and 1. Empty data and unknown analysis types return '
+      + '{error: \"...\"} rather than throwing.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -76,7 +84,11 @@ export const MATHEMATICAL_FUNCTIONS_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'MathematicalFunctions',
-    description: 'Evaluate trigonometric, logarithmic, rounding, factorial, power, and hyperbolic functions.',
+    description: 'Apply one named function to input_value. Trigonometric functions work in RADIANS, not degrees. '
+      + '`parameters` carries extras: base for log (default e), exponent for pow (default 2), decimals for round. '
+      + 'round uses half-to-even (2.5 -> 2). factorial accepts non-negative integers up to 5000; large results come back '
+      + 'as a decimal string, not a number. Domain errors (log of 0, asin outside [-1, 1]) and a missing input_value '
+      + 'return {error: \"...\"} rather than throwing.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -121,7 +133,11 @@ export const NUMBER_THEORY_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'NumberTheory',
-    description: 'Check primes, factor integers, calculate GCD/LCM, or generate Fibonacci and Collatz sequences.',
+    description: 'Integer operations: prime (|number| up to 1e12), factors (|number| up to 1e10; returns all divisors '
+      + 'and prime factors), gcd and lcm (need `numbers` with at least 2 entries), fibonacci (`number` is the sequence '
+      + 'length, 0 to 1000), and collatz (positive start). prime/factors/fibonacci/collatz read `number`; gcd/lcm read '
+      + '`numbers`, and passing the other field leaves the required one missing. Large values come back as decimal '
+      + 'strings. Missing or out-of-range input returns {error: \"...\"} rather than throwing.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -139,7 +155,11 @@ export const UNIT_CONVERTER_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'UnitConverter',
-    description: 'Convert length, weight, volume, area, speed, or temperature measurements.',
+    description: 'Convert a value between two units of the same category: length, weight, volume, area, speed, or '
+      + 'temperature (celsius/c, fahrenheit/f, kelvin/k). Unit names are matched case-insensitively against a fixed '
+      + 'table; an unknown unit or a cross-category pair (meters to kilograms) returns {error: \"...\"} rather than '
+      + 'throwing, so check `error` first. `category` is inferred when omitted. Currency and data sizes are not '
+      + 'supported.',
     parameters: {
       type: 'object',
       additionalProperties: false,

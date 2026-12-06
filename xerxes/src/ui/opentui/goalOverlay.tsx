@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
 
 import type { KeyBinding, ScrollBoxRenderable, TextareaRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
@@ -11,9 +13,12 @@ import { patchOverlayState } from '../app/overlayStore.js'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import { useTurnSelector } from '../app/turnStore.js'
 import { $uiState } from '../app/uiStore.js'
+import { shortCwd } from '../domain/paths.js'
 import { parseGoalInspection, type GoalInspection, type GoalContinuation, type GoalTokenUsage, type InspectedGoal } from '../lib/goalInspection.js'
 import type { Theme } from '../theme.js'
-import { overlayPanelSize } from './overlayLayout.js'
+import { TopIdentityBar } from './appChrome.js'
+import { KeyboardHintFooter, solidCanvasBg } from './diffPanel.js'
+import { SectionRuleHeader } from './immortalSprites.js'
 import { Box, Text } from './primitives.js'
 import { SessionFollowups, openSessionFollowups } from './sessionFollowups.js'
 
@@ -25,6 +30,11 @@ const DECISION_KEY_BINDINGS: KeyBinding[] = [
   { name: 'kpenter', action: 'submit' },
   { name: 'linefeed', action: 'submit' },
 ]
+
+function shortRefId(id: string | undefined): string {
+  if (!id) return ''
+  return id.length > 20 ? `${id.slice(0, 12)}…` : id
+}
 
 function formatDuration(durationMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1_000))
@@ -106,7 +116,12 @@ export function GoalOverlay({ t }: GoalOverlayProps) {
   const preserveDraft = useRef(false)
   const inspectedSession = useRef<string | null>(null)
   liveSession.current = sid
-  const size = overlayPanelSize({ ...terminal, height: Math.min(terminal.height, 48) }, { maxWidth: 104, minWidth: 36 })
+  const fullWidth = Math.max(20, Math.floor(terminal.width))
+  const fullHeight = Math.max(12, Math.floor(terminal.height))
+  const innerWidth = Math.max(16, fullWidth - 4)
+  const canvasBg = solidCanvasBg(t)
+  const rawCwd = info?.cwd?.trim() || process.cwd()
+  const cwdLabel = shortCwd(rawCwd, Math.max(24, Math.min(160, fullWidth - 16)))
 
   useEffect(() => () => { sessionGeneration.current += 1 }, [])
 
@@ -237,7 +252,7 @@ export function GoalOverlay({ t }: GoalOverlayProps) {
         key.preventDefault(); key.stopPropagation(); preserveDraft.current = true
         setDecisionCriterion(null); decisionContext.current = null; setDecisionMessage('Draft kept. Refreshing goal details…'); setRefresh(value => value + 1)
       }
-      else if ((key.name === 'return' || key.name === 'enter') && !key.shift) { key.preventDefault(); key.stopPropagation(); void submitDecision() }
+      else if (isAcceptKey(key)) { key.preventDefault(); key.stopPropagation(); void submitDecision() }
       return
     }
     if (key.name === 'l') {
@@ -256,15 +271,17 @@ export function GoalOverlay({ t }: GoalOverlayProps) {
     }
     if (key.name === 'tab' && criteria.length) {
       key.preventDefault(); key.stopPropagation()
-      setSelectedCriterion(value => (value + (key.shift ? criteria.length - 1 : 1)) % criteria.length)
+      const next = (selectedCriterion + (key.shift ? criteria.length - 1 : 1)) % criteria.length
+      scroll.current?.scrollChildIntoView(`goal-criterion-${next}`)
+      setSelectedCriterion(next)
       return
     }
-    if ((key.name === 'a' || key.name === 'return') && criteria.length && inspected?.phase !== 'complete') {
+    if ((key.name === 'a' || isAcceptKey(key)) && criteria.length && inspected?.phase !== 'complete') {
       key.preventDefault(); key.stopPropagation(); beginDecision(selectedCriterion); return
     }
-    const rows = Math.max(1, size.height - 6)
+    const rows = Math.max(1, fullHeight - 6)
     const delta = key.name === 'down' ? 1 : key.name === 'up' ? -1
-      : key.name === 'pagedown' ? rows : key.name === 'pageup' ? -rows : 0
+      : isPageDownKey(key) ? rows : isPageUpKey(key) ? -rows : 0
     if (delta || key.name === 'home' || key.name === 'end') {
       key.preventDefault()
       key.stopPropagation()
@@ -294,50 +311,80 @@ export function GoalOverlay({ t }: GoalOverlayProps) {
   const tokenUsage = inspection?.tokenUsage ?? null
   const tokenUsageLine = inspection ? tokenUsageDisplay(inspected, tokenUsage, terminal.width < 60) : null
   const continuationLine = continuationDisplay(inspection?.continuation ?? null, terminal.width < 60)
+  const roundsPart = inspected
+    ? ` · rounds ${inspected.roundsStarted}/${inspected.maxGoalRounds === Number.MAX_SAFE_INTEGER ? 'unlimited' : inspected.maxGoalRounds}`
+    : ''
+  const todosPart = ` · ${done}/${todos.length} done · ${active} active`
+  const headerMeta =
+    inspected && innerWidth < 48
+      ? `${goalPhase ?? 'No active goal'}${roundsPart}`
+      : `${goalPhase ?? 'No active goal'}${roundsPart}${todosPart}`
+  const scrollRuleWidth = Math.max(10, innerWidth - 2)
   return (
-    <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150}
-      backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-      <Box backgroundColor={t.color.overlayBg} borderColor={t.color.border} borderStyle="round"
-        flexDirection="column" width={size.width} height={size.height} paddingX={2} paddingY={terminal.height >= 24 ? 1 : 0}>
-        <Text bold color={t.color.text}>Goal & Todos</Text>
-        <Text color={t.ds.secondary}>{goalPhase ?? 'No active goal'}{inspected ? ` · rounds ${inspected.roundsStarted}/${inspected.maxGoalRounds === Number.MAX_SAFE_INTEGER ? 'unlimited' : inspected.maxGoalRounds}` : ''} · {done}/{todos.length} done · {active} active</Text>
+    <box
+      backgroundColor={canvasBg}
+      flexDirection="column"
+      height="100%"
+      left={0}
+      position="absolute"
+      top={0}
+      width="100%"
+      zIndex={150}
+    >
+      {fullHeight >= 20 ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        overflow="hidden"
+        paddingBottom={fullHeight >= 24 ? 1 : 0}
+        paddingX={2}
+        paddingTop={fullHeight >= 24 ? 1 : 0}
+        width="100%"
+      >
+        {fullHeight >= 24
+          ? <SectionRuleHeader label="Goal & Todos" meta={headerMeta} t={t} width={innerWidth} />
+          : <Text bold color={t.color.text}>Goal & Todos</Text>}
+        {fullHeight < 24 ? <Text color={t.ds.secondary} wrap="wrap">{headerMeta}</Text> : null}
         {timeLimit ? <Text color={timeLimit.expired ? t.color.warn : t.ds.secondary}>TIME LIMIT · elapsed {formatDuration(timeLimit.elapsedMs)} · remaining {formatDuration(timeLimit.remainingMs)}{timeLimit.expired ? ' · EXPIRED' : ''}</Text> : null}
         {tokenUsageLine ? <Text color={tokenUsageLine.warning ? t.color.warn : t.ds.secondary}>{tokenUsageLine.text}</Text> : null}
         {continuationLine ? <Text color={inspection?.continuation?.state === 'interrupted' ? t.color.warn : t.ds.secondary} wrap="wrap">{continuationLine}{inspection?.continuation?.state === 'queued' && inspected?.activation === 'disarmed' ? ' · /goal resume required' : ''}</Text> : null}
         {inspectionLoading ? <Text color={t.ds.secondary}>Refreshing goal details…</Text> : null}
-        {inspectionError && terminal.width >= 60 ? <Text color={t.color.error} wrap="wrap">Goal details unavailable: {inspectionError}</Text> : null}
-        <scrollbox ref={scroll} style={{flexGrow: 1, flexShrink: 1, minHeight: 0}}
-          contentOptions={{flexDirection: 'column', paddingRight: 1}}>
+        {inspectionError && fullWidth >= 60 ? <Text color={t.color.error} wrap="wrap">Goal details unavailable: {inspectionError}</Text> : null}
+        <scrollbox ref={scroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
+          contentOptions={{ flexDirection: 'column', paddingRight: 1 }}>
           <Box flexDirection="column" flexShrink={0}>
-            <Box flexDirection="column" flexShrink={0} paddingY={terminal.height < 24 ? 0 : 1} borderSides={['bottom']} borderColor={t.color.border}>
-              <Text bold color={t.color.accent}>OBJECTIVE</Text>
+            <Box flexDirection="column" flexShrink={0} paddingY={fullHeight < 24 ? 0 : 1}>
+              {fullHeight >= 24 ? <SectionRuleHeader label="OBJECTIVE" t={t} width={scrollRuleWidth} /> : <Text bold color={t.color.accent}>OBJECTIVE</Text>}
               <Text color={t.color.text} wrap="wrap">{goalObjective || 'No goal set. Use /goal to create one.'}</Text>
             </Box>
-            {inspected?.currentMilestone ? <Box flexDirection="column" flexShrink={0} paddingY={terminal.height < 24 ? 0 : 1}>
+            {inspected?.currentMilestone ? <Box flexDirection="column" flexShrink={0} paddingY={fullHeight < 24 ? 0 : 1}>
               <Text bold color={t.ds.secondary}>{inspected.phase === 'complete' ? 'LAST MILESTONE' : 'CURRENT MILESTONE'}</Text>
               <Text color={t.color.text} wrap="wrap">{inspected.currentMilestone}</Text>
             </Box> : null}
-            {inspected?.blockedReason ? <Box flexDirection="column" paddingY={terminal.height < 24 ? 0 : 1}>
+            {inspected?.blockedReason ? <Box flexDirection="column" paddingY={fullHeight < 24 ? 0 : 1}>
               <Text bold color={t.color.warn}>BLOCKER · {inspected.blockedReason.code}</Text>
               <Text color={t.color.warn} wrap="wrap">{inspected.blockedReason.message}</Text>
             </Box> : null}
-            {inspection ? <Box flexDirection="column" flexShrink={0} paddingY={terminal.height < 24 ? 0 : 1}>
-              <Text bold color={t.ds.secondary}>ACCEPTANCE CRITERIA</Text>
+            {inspection ? <Box flexDirection="column" flexShrink={0} paddingY={fullHeight < 24 ? 0 : 1}>
+              {fullHeight >= 24 ? <SectionRuleHeader label="ACCEPTANCE CRITERIA" meta={`${criteria.length}`} t={t} width={scrollRuleWidth} /> : <Text bold color={t.ds.secondary}>ACCEPTANCE CRITERIA</Text>}
               {criteria.length ? criteria.map((criterion, idx) => (
-                <Box key={criterion.id} flexDirection="column" flexShrink={0} marginTop={1}>
-                  <Text color={criterion.evidence ? t.color.ok : selectedCriterion === idx ? t.color.accent : t.color.text} wrap="wrap">{selectedCriterion === idx ? '› ' : '  '}{criterion.evidence ? '✓' : '◇'} {criterion.description}</Text>
-                  {criterion.evidence ? <Text color={criterion.evidence.kind === 'user-decision' ? t.color.ok : t.ds.secondary} wrap="wrap">{criterion.evidence.kind === 'user-decision' ? `Human decision (user confirmed): ${criterion.evidence.summary} · decision ${criterion.evidence.decisionId}` : `Evidence (model-assessed relevance; tool relevance, not human certification): ${criterion.evidence.summary} · tool ${criterion.evidence.toolCallId}`}</Text> : <Text color={t.ds.secondary}>Pending evidence</Text>}
+                <Box id={`goal-criterion-${idx}`} key={criterion.id} flexDirection="column" flexShrink={0} marginTop={1}>
+                  <Text color={criterion.evidence ? t.color.ok : selectedCriterion === idx ? t.color.accent : t.color.text} wrap="wrap">{selectedCriterion === idx ? '> ' : '  '}{criterion.evidence ? '✓' : '◇'} {criterion.description}</Text>
+                  {criterion.evidence ? <Text color={criterion.evidence.kind === 'user-decision' ? t.color.ok : t.ds.secondary} wrap="wrap">{criterion.evidence.kind === 'user-decision' ? `Human decision (user confirmed): ${criterion.evidence.summary}${criterion.evidence.decisionId ? ` · decision ${shortRefId(criterion.evidence.decisionId)}` : ''}` : `Evidence (model-assessed relevance): ${criterion.evidence.summary}${criterion.evidence.toolCallId ? ` · tool ${shortRefId(criterion.evidence.toolCallId)}` : ''}`}</Text> : <Text color={t.ds.secondary}>Pending evidence</Text>}
                 </Box>
               )) : <Text color={t.ds.secondary}>No declared criteria.</Text>}
-
             </Box> : null}
-            {gateway && sid ? <Box flexDirection="column" flexShrink={0} paddingY={terminal.height < 24 ? 0 : 1}>
-              <Text bold color={t.ds.secondary}>FOLLOW-UPS · L manage</Text>
+            {gateway && sid ? <Box flexDirection="column" flexShrink={0} paddingY={fullHeight < 24 ? 0 : 1}>
+              {fullHeight >= 24 ? <SectionRuleHeader label="FOLLOW-UPS" meta="L manage" t={t} width={scrollRuleWidth} /> : <Text bold color={t.ds.secondary}>FOLLOW-UPS · L manage</Text>}
               <SessionFollowups t={t} sessionId={sid} expanded />
             </Box> : null}
-            <Box paddingTop={terminal.height < 24 ? 0 : 1}><Text bold color={t.ds.secondary}>TASK PLAN</Text></Box>
+            <Box paddingTop={fullHeight < 24 ? 0 : 1}>
+              {fullHeight >= 24 ? <SectionRuleHeader label="TASK PLAN" meta={`${done}/${todos.length}`} t={t} width={scrollRuleWidth} /> : <Text bold color={t.ds.secondary}>TASK PLAN</Text>}
+            </Box>
             {todos.length ? todos.map(todo => (
-              <Box key={todo.id} flexDirection="row" flexShrink={0} marginTop={1} gap={1} paddingX={1} paddingY={terminal.height < 24 ? 0 : 1} backgroundColor={todo.status === 'in_progress' ? t.ds.selected : undefined}>
+              <Box key={todo.id} flexDirection="row" flexShrink={0} marginTop={1} gap={1} paddingX={1} paddingY={fullHeight < 24 ? 0 : 1} backgroundColor={todo.status === 'in_progress' ? t.ds.selected : undefined}>
                 <Text color={todo.status === 'completed' ? t.color.ok : todo.status === 'in_progress' ? t.color.accent : t.color.muted}>
                   {todo.status === 'completed' ? '✓' : todo.status === 'in_progress' ? '◌' : '◇'}
                 </Text>
@@ -347,16 +394,43 @@ export function GoalOverlay({ t }: GoalOverlayProps) {
                 </Box>
               </Box>
             )) : <Text color={t.ds.secondary}>No todos yet.</Text>}
-            {inspectionError && terminal.width < 60 ? <Box flexDirection="column" flexShrink={0} marginTop={1}><Text color={t.color.error} wrap="wrap">Goal details unavailable: {inspectionError}</Text></Box> : null}
+            {inspectionError && fullWidth < 60 ? <Box flexDirection="column" flexShrink={0} marginTop={1}><Text color={t.color.error} wrap="wrap">Goal details unavailable: {inspectionError}</Text></Box> : null}
           </Box>
         </scrollbox>
-        {decisionCriterion !== null && decisionContext.current ? <Box flexDirection="column" flexShrink={0} marginTop={1} paddingX={1} paddingY={terminal.height < 24 ? 0 : 1} borderStyle="round" borderColor={t.color.accent}>
+        {decisionCriterion !== null && decisionContext.current ? <Box flexDirection="column" flexShrink={0} marginTop={1} paddingY={fullHeight < 24 ? 0 : 1} borderSides={['top']} borderColor={t.ds.hairline}>
           <Text bold color={t.color.accent}>ACCEPT CRITERION · HUMAN DECISION</Text>
           <Text wrap="wrap">{decisionContext.current.description}</Text>
-          <textarea key={`${decisionContext.current.sessionId}:${decisionContext.current.goalId}:${decisionContext.current.revision}:${decisionContext.current.criterionId}`} ref={decisionInput} focused={!decisionBusy} keyBindings={DECISION_KEY_BINDINGS} minHeight={2} maxHeight={3} focusedBackgroundColor={t.ds.sunken} focusedTextColor={t.color.text} placeholder="Explain why you accept this criterion…" placeholderColor={t.color.muted} onContentChange={() => setDecisionDraft(decisionInput.current?.plainText ?? '')} onSubmit={() => { void submitDecision() }} />
-          <Text color={decisionMessage.includes('kept') || decisionMessage.startsWith('Enter') ? t.color.error : decisionMessage.startsWith('Criterion accepted') ? t.color.ok : t.ds.secondary} wrap="wrap">{decisionMessage || 'Enter accept · Ctrl+R review latest · Esc cancel'}</Text>
+          <textarea key={`${decisionContext.current.sessionId}:${decisionContext.current.goalId}:${decisionContext.current.revision}:${decisionContext.current.criterionId}`} ref={decisionInput} focused={!decisionBusy} keyBindings={DECISION_KEY_BINDINGS} minHeight={2} maxHeight={3} focusedBackgroundColor={t.ds.selected} focusedTextColor={t.color.text} placeholder="Explain why you accept this criterion…" placeholderColor={t.color.muted} onContentChange={() => setDecisionDraft(decisionInput.current?.plainText ?? '')} onSubmit={() => { void submitDecision() }} />
+          {decisionMessage ? <Text color={decisionMessage.includes('kept') || decisionMessage.startsWith('Enter') ? t.color.error : decisionMessage.startsWith('Criterion accepted') ? t.color.ok : t.ds.secondary} wrap="wrap">{decisionMessage}</Text> : null}
         </Box> : null}
-        <Text color={t.ds.secondary}>{decisionCriterion !== null ? 'Enter accept · Ctrl+R review · Esc cancel' : terminal.width < 60 ? criteria.length && inspected?.phase !== 'complete' ? 'Tab/A accept · Esc close' : '↑↓ scroll · Esc close' : 'Tab select · A/Enter accept · ↑↓ scroll · R refresh · PgUp/PgDn page · L follow-ups · Esc close'}</Text>
+        <Box
+          {...(fullHeight >= 24 ? { borderColor: t.ds.hairline, borderSides: ['top' as const] } : {})}
+          flexShrink={0}
+          marginTop={fullHeight >= 24 ? 1 : 0}
+          width="100%"
+        >
+          <KeyboardHintFooter
+            optional={
+              decisionCriterion !== null
+                ? [{ key: 'Enter', action: 'accept' }, { key: 'Ctrl+R', action: 'review' }]
+                : fullWidth < 60
+                  ? criteria.length && inspected?.phase !== 'complete'
+                    ? [{ key: 'Tab', action: 'select' }, { key: 'A', action: 'accept' }]
+                    : [{ key: '↑↓', action: 'scroll' }]
+                  : [
+                      { key: 'Tab', action: 'select' },
+                      { key: 'A/Enter', action: 'accept' },
+                      { key: '↑↓', action: 'scroll' },
+                      { key: 'R', action: 'refresh' },
+                      { key: '⌃b/⌃f', action: 'page' },
+                      { key: 'L', action: 'follow-ups' }
+                    ]
+            }
+            pinned={[{ key: 'Esc', action: decisionCriterion !== null ? 'back' : 'close' }]}
+            t={t}
+            width={innerWidth}
+          />
+        </Box>
       </Box>
     </box>
   )

@@ -7,9 +7,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import { patchOverlayState } from '../app/overlayStore.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPlainLetter, useDiscardGuard } from './settingsFormLayout.js'
 import { overlayPanelSize } from './overlayLayout.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter, SettingRow, DialogEmpty } from './dialogChrome.js'
+import { DialogEmpty, FullScreenCanvasShell, SettingRow, type KeyboardHint } from './dialogChrome.js'
 
 interface Server { name: string; enabled: boolean; languageId: string; extensions: string[]; timeoutMs: number; configuredFields: string[] }
 interface Settings { ok: boolean; revision: string; servers: Server[]; source?: string; error?: string }
@@ -40,6 +42,9 @@ export function LspSettingsOverlay({ t }: { t: Theme }) {
   const alive = useRef(true), pending = useRef(false)
   const server: Server | undefined = creating ? { name: newName, enabled: true, languageId: '', extensions: [], timeoutMs: 30000, configuredFields: [] } : settings?.servers[selected]
   const key = fields[field]!
+  const discard = useDiscardGuard()
+  const [stagedByChord, setStagedByChord] = useState(false)
+  const multiline = !naming && ['args', 'extensions', 'env'].includes(key)
   const load = async () => {
     if (!gateway || pending.current) return
     pending.current = true; setBusy(true)
@@ -61,9 +66,11 @@ export function LspSettingsOverlay({ t }: { t: Theme }) {
       let parsed: unknown = value
       if (value === '') { setDraft(current => { const next = { ...current }; delete next[key]; return next }); setEditing(false); return }
       if (['args', 'env', 'extensions'].includes(key)) parsed = JSON.parse(value)
-      if (key === 'timeoutMs') { parsed = Number(value); if (!Number.isFinite(parsed)) throw new Error('Enter a number') }
-      setDraft(current => ({ ...current, [key]: parsed })); setEditing(false); setMessage('Draft updated · Ctrl+S to save'); setMessageTone('info')
-    } catch { setMessage('Invalid value. Arguments and suffixes need JSON arrays; environment needs a JSON object.'); setMessageTone('error') }
+      if ((key === 'extensions' || key === 'args') && (!Array.isArray(parsed) || !parsed.every(x => typeof x === 'string'))) throw new Error()
+      if (key === 'env' && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.values(parsed).every(x => typeof x === 'string'))) throw new Error()
+      if (key === 'timeoutMs') { parsed = Number(value); if (typeof parsed !== 'number' || !Number.isSafeInteger(parsed) || parsed <= 0) throw new Error() }
+      setDraft(current => ({ ...current, [key]: parsed })); setEditing(false); setMessage('Draft updated'); setMessageTone('info')
+    } catch { setMessage(key === 'timeoutMs' ? 'Timeout must be a positive whole number of milliseconds.' : `${labels[field]}: enter ${key === 'env' ? 'an object with string values' : 'an array of strings'}.`); setMessageTone('error') }
   }
   const save = async (remove = false) => {
     if (!gateway || !settings || !server || pending.current || editing || (!remove && !Object.keys(draft).length)) return
@@ -85,25 +92,27 @@ export function LspSettingsOverlay({ t }: { t: Theme }) {
   }
   useKeyboard(event => {
     if (event.eventType === 'release') return
+    if (discard.handles(event)) return
     if (removing) {
       event.preventDefault(); event.stopPropagation()
       if (pending.current) return
-      if (event.name === 'y') void save(true)
+      if (isPlainLetter(event, 'y')) void save(true)
       else if (event.name === 'n' || event.name === 'escape') { setRemoving(false); setMessage(''); setMessageTone('info') }
       return
     }
-    if (editing && !['escape', 'return'].includes(event.name)) return
-    if (!['escape', 'return', 'tab', 'up', 'down', 'f2', 'f4', 'f5', 's', 'delete'].includes(event.name)) return
+    if (editing && event.name !== 'escape' && !(event.ctrl && event.name === 's') && !(isAcceptKey(event) && !multiline)) return
+    if (!isAcceptKey(event) && !['escape', 'tab', 'up', 'down', 'f2', 'f4', 'f5', 'f6', 's', 'delete'].includes(event.name)) return
     if (event.name === 's' && !event.ctrl) return
     event.preventDefault(); event.stopPropagation()
     if (pending.current) return
-    if (event.name === 'escape') { if (editing) { setEditing(false); setNaming(false) } else patchOverlayState({ lspSettings: false }); return }
-    if (event.name === 'f5') { void load(); return }
+    if (event.name !== 's') setStagedByChord(false)
+    if (event.name === 'escape' && editing) { setEditing(false); setNaming(false); return }
+    if (event.name === 'f5' || event.name === 'escape') { discard.request(creating || Object.keys(draft).length > 0, event.name === 'f5' ? load : () => patchOverlayState({ lspSettings: false })); return }
     if (event.name === 'f2') { beginNew(); return }
-    if (editing) { acceptInput(); return }
+    if (editing) { if (event.name === 's') setStagedByChord(true); acceptInput(); return }
     if (!server) return
     if (event.name === 'f4') { if (creating || Object.keys(draft).length) { setMessage('Save or reload the draft first.'); setMessageTone('info') } else { setRemoving(true); setMessage('Remove this server from user settings? Y confirms · N cancels'); setMessageTone('warn') } return }
-    if (event.name === 's') { void save(); return }
+    if (event.name === 's' || event.name === 'f6') { if (!stagedByChord || event.name === 'f6') void save(); return }
     if (event.name === 'tab') { setField(value => (value + (event.shift ? fields.length - 1 : 1)) % fields.length); return }
     if (event.name === 'up' || event.name === 'down') {
       if (Object.keys(draft).length || creating) { setMessage('Save this draft or press F5 to discard it before switching servers.'); setMessageTone('info'); return }
@@ -113,19 +122,38 @@ export function LspSettingsOverlay({ t }: { t: Theme }) {
     if (key === 'enabled') setDraft(value => ({ ...value, enabled: !(typeof value.enabled === 'boolean' ? value.enabled : server.enabled) }))
     else setEditing(true)
   })
-  return <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150} backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-    <Box width={!server && !editing ? Math.min(88, size.width) : size.width} height={!server && !editing ? Math.min(24, size.height) : size.height} backgroundColor={t.color.overlayBg} borderStyle="round" borderColor={t.color.border} padding={1} flexDirection="column">
-      <DialogHeader t={t} title="Configuration · LSP servers" subtitle="Language intelligence for your project." />
+  const keyboardHints: KeyboardHint[] = !server && !editing
+    ? [{ key: 'F2', label: 'add server' }, { key: 'F5', label: 'reload' }, { key: 'Esc', label: 'close' }]
+    : removing
+      ? [{ key: 'Y', label: 'remove server' }, { key: 'N/Esc', label: 'back' }]
+      : editing
+        ? [{ key: multiline ? 'Ctrl+S' : 'Enter', label: 'stage' }, { key: 'Esc', label: 'back' }]
+        : [
+            ...(compact ? [] : [{ key: '↑/↓', label: 'server' }, { key: 'F2', label: 'new' }, { key: 'F4', label: 'remove' }]),
+            { key: 'Tab', label: 'field' },
+            { key: 'Enter', label: 'edit' },
+            { key: stagedByChord ? 'F6' : 'Ctrl+S', label: 'save' },
+            { key: 'F5', label: 'reload' },
+            { key: 'Esc', label: 'close' }
+          ]
+  return (
+    <FullScreenCanvasShell
+      footer={discard.prompt || busy ? <Text wrap="wrap" color={discard.prompt ? t.color.warn : t.ds.secondary}>{discard.prompt || 'Saving/loading… Please wait.'}</Text> : undefined}
+      keyboardHints={discard.prompt || busy ? undefined : keyboardHints}
+      subtitle="Language intelligence for your project."
+      t={t}
+      title="Configuration · LSP servers"
+      titleMeta={settings ? `${settings.servers.length} configured` : undefined}
+    >
       {server || editing ? <Text wrap="wrap">{naming ? 'New server · enter name' : server ? `${creating ? 'New' : `${selected + 1}/${settings!.servers.length}`} · ${server.name}` : 'User settings'}</Text> : null}
       {!server && !editing ? <DialogEmpty t={t} title="No LSP servers configured" description="Add a language server for diagnostics and navigation." action="F2  Add server" onAction={beginNew} /> : <scrollbox ref={fieldScroll} style={{ flexGrow: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
         {!compact ? <Text wrap="wrap" color={t.ds.secondary}>Existing launch and credential values stay hidden. Blank input keeps the saved value. Delete removes optional fields.</Text> : null}
         {server ? fields.map((name, index) => compact && index !== field ? null : <Box key={name} id={`server-field-${index}`} flexDirection="column" flexShrink={0}><SettingRow t={t} label={labels[index]!} selected={field === index}>
           {name in draft ? draft[name] === null ? '(remove)' : ['enabled', 'languageId', 'extensions', 'timeoutMs'].includes(name) ? String(draft[name]) : '(replacement entered)' : name === 'enabled' ? String(server.enabled) : name === 'languageId' ? server.languageId : name === 'extensions' ? server.extensions.join(', ') : name === 'timeoutMs' ? String(server.timeoutMs) : '(keep saved value)'}
-        </SettingRow>{editing && !naming && index === field ? <Box borderStyle="round" borderColor={t.color.accent} paddingX={1} flexShrink={0}><textarea id="server-edit" key={`${selected}-${field}`} ref={input} focused minHeight={2} maxHeight={5} focusedBackgroundColor={t.ds.sunken} focusedTextColor={t.color.text} placeholder={`Enter ${labels[index]!.toLowerCase()}…`} placeholderColor={t.color.muted} /></Box> : null}</Box>) : null}
-        {editing && naming ? <Box borderStyle="round" borderColor={t.color.accent} paddingX={1} flexShrink={0}><textarea id="server-edit" key={`${naming}-${selected}-${field}`} ref={input} focused minHeight={2} maxHeight={5} focusedBackgroundColor={t.ds.sunken} focusedTextColor={t.color.text} placeholder="Enter a unique server name…" placeholderColor={t.color.muted} /></Box> : null}
+        </SettingRow>{editing && !naming && index === field ? <Box borderStyle="round" borderColor={t.color.accent} paddingX={1} flexShrink={0}><textarea id="server-edit" key={`${selected}-${field}`} ref={input} focused minHeight={2} maxHeight={5} focusedBackgroundColor={t.ds.selected} focusedTextColor={t.color.text} placeholder={`Enter ${labels[index]!.toLowerCase()}…`} placeholderColor={t.color.muted} /></Box> : null}</Box>) : null}
+        {editing && naming ? <Box borderStyle="round" borderColor={t.color.accent} paddingX={1} flexShrink={0}><textarea id="server-edit" key={`${naming}-${selected}-${field}`} ref={input} focused minHeight={2} maxHeight={5} focusedBackgroundColor={t.ds.selected} focusedTextColor={t.color.text} placeholder="Enter a unique server name…" placeholderColor={t.color.muted} /></Box> : null}
       </scrollbox>}
       {message ? <Text wrap="wrap" color={messageTone === 'error' ? t.color.error : messageTone === 'ok' ? t.color.ok : messageTone === 'warn' ? t.color.warn : t.ds.secondary}>{message}</Text> : null}
-      <DialogFooter t={t}><Text wrap="wrap">{busy ? 'Saving/loading… Please wait.' : !server && !editing ? 'F2 add server · F5 reload · Esc close' : removing ? 'Y remove server · N cancel' : editing ? 'Enter apply draft · Esc cancel edit' : compact ? 'Tab/Enter edit · Ctrl+S save · F2 new · F4 remove · F5 reload · Esc' : '↑/↓ server · F2 new · F4 remove · Tab field · Enter edit · Ctrl+S save · F5 reload · Esc close'}</Text></DialogFooter>
-    </Box>
-  </box>
+    </FullScreenCanvasShell>
+  )
 }

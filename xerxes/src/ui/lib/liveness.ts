@@ -21,8 +21,10 @@ export const LIVENESS_TOKENS_AFTER_MS = 30_000
 
 /** A stalled turn keeps a faint heartbeat, so it reads as waiting, not dead. */
 const STALLED_INTENSITY_CEILING = 0.35
-/** Increasing visual weight; the triangle ramp walks up and back down them. */
-const PULSE_FRAMES = ['·', '◇', '◈', '◆'] as const
+/** 6-frame asterisk spinner cycle. */
+export const SPINNER_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽'] as const
+/** 8-frame quiet Braille shimmer spinner cycle (`Generating…`). */
+export const BRAILLE_SPINNER_FRAMES = ['⣿', '⣷', '⣯', '⣟', '⡿', '⢿', '⣻', '⣽'] as const
 const STALLED_GLYPH = '◌'
 const FALLBACK_VERB = 'working'
 
@@ -82,18 +84,32 @@ export const livenessVerb = (verbs: readonly string[], elapsedMs: number): strin
   return usable[Math.floor(Math.max(0, elapsedMs) / LIVENESS_VERB_MS) % usable.length]!
 }
 
+/** Smoothly cycle the 6-frame asterisk spinner on the wall clock. */
+export const spinnerFrame = (elapsedMs: number, frameMs = 120): string => {
+  const step = Math.floor(Math.max(0, elapsedMs) / Math.max(1, frameMs))
+
+  return SPINNER_FRAMES[step % SPINNER_FRAMES.length]!
+}
+
+/** Smoothly cycle the 8-frame Braille shimmer spinner on the wall clock. */
+export const brailleSpinnerFrame = (elapsedMs: number, frameMs = 100): string => {
+  const step = Math.floor(Math.max(0, elapsedMs) / Math.max(1, frameMs))
+
+  return BRAILLE_SPINNER_FRAMES[step % BRAILLE_SPINNER_FRAMES.length]!
+}
+
 /** The one-character pulse; a stalled turn freezes on a hollow ring. */
 export const livenessGlyph = (phase: LivenessPhase, intensity: number): string => {
   if (phase === 'stalled') {
     return STALLED_GLYPH
   }
 
-  const index = Math.floor(Math.max(0, Math.min(1, intensity)) * PULSE_FRAMES.length)
+  const index = Math.floor(Math.max(0, Math.min(1, intensity)) * SPINNER_FRAMES.length)
 
-  return PULSE_FRAMES[Math.min(PULSE_FRAMES.length - 1, index)]!
+  return SPINNER_FRAMES[Math.min(SPINNER_FRAMES.length - 1, index)]!
 }
 
-// Cyan → purple → cyan sweep for the live indicator (UI polish request): a
+// Cyan → purple → cyan sweep for Xerxes's live working indicator: a
 // cosine loop so the hue eases at both ends instead of snapping.
 const PULSE_CYAN = { b: 0xee, g: 0xd3, r: 0x22 } as const
 const PULSE_PURPLE = { b: 0xfa, g: 0x8b, r: 0xa7 } as const
@@ -130,4 +146,160 @@ export const livenessLabel = (liveness: Liveness, { tokens, verbs }: LivenessLab
   }
 
   return parts.join(' · ')
+}
+
+// ── Ping-pong blue light beam shimmer ───────────────────────────────────────
+
+/** Cadence for the unified Braille spinner and ping-pong blue shimmer beam. */
+export const SHIMMER_TICK_MS = 90
+/** Half-width (in characters) of the glowing beam falloff on each side of center. */
+export const SHIMMER_HALF_WIDTH = 4.5
+
+const parseHexRgb = (hex: string): [number, number, number] | null => {
+  const match = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
+  if (!match) {
+    return null
+  }
+  const value = Number.parseInt(match[1]!, 16)
+  return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff]
+}
+
+const formatHexRgb = (r: number, g: number, b: number): string => {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0')
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`
+}
+
+const lerpHex = (fromHex: string, toHex: string, t: number): string => {
+  const a = parseHexRgb(fromHex)
+  const b = parseHexRgb(toHex)
+  if (!a || !b) {
+    return t >= 0.5 ? toHex : fromHex
+  }
+  const k = Math.max(0, Math.min(1, t))
+  return formatHexRgb(
+    a[0] + (b[0] - a[0]) * k,
+    a[1] + (b[1] - a[1]) * k,
+    a[2] + (b[2] - a[2]) * k
+  )
+}
+
+/** True when a 6-digit hex color is perceptually light (used to choose light-theme blue stops). */
+export const isLightHex = (hex?: string): boolean => {
+  if (!hex) {
+    return false
+  }
+  const rgb = parseHexRgb(hex)
+  if (!rgb) {
+    return false
+  }
+  const luminance = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255
+  return luminance >= 0.55
+}
+
+export interface ShimmerPalette {
+  readonly base: string
+  readonly beam: string
+  readonly peak: string
+}
+
+/** Nocturne blue shimmer palette: calm grey base with saturated sapphire → sky-blue light beam. */
+export const shimmerPalette = (isLight: boolean, baseHex?: string): ShimmerPalette =>
+  isLight
+    ? {
+        base: baseHex && parseHexRgb(baseHex) ? baseHex : '#64748b',
+        beam: '#2563eb',
+        peak: '#1d4ed8'
+      }
+    : {
+        base: baseHex && parseHexRgb(baseHex) ? baseHex : '#6e7681',
+        beam: '#3b82f6',
+        peak: '#7cc4ff'
+      }
+
+/**
+ * Smooth cosine ping-pong beam center across `[0, length - 1]`:
+ * sweeps forward left → right on the first half-cycle, then seamlessly back
+ * right → left on the second half-cycle.
+ */
+export const shimmerPingPongCenter = (length: number, tick: number): number => {
+  if (length <= 1) {
+    return 0
+  }
+  const halfCycle = Math.max(10, Math.round(length * 1.15))
+  const fullCycle = halfCycle * 2
+  const wrapped = ((tick % fullCycle) + fullCycle) % fullCycle
+  const progress = (1 - Math.cos((2 * Math.PI * wrapped) / fullCycle)) / 2
+  return progress * (length - 1)
+}
+
+/**
+ * Character color for index `index` in a `length`-char label at animation `tick`:
+ * characters outside the beam stay calm `baseHex`, while characters inside the
+ * smooth cosine beam glow through `beamHex` up to `peakHex`.
+ */
+export const shimmerWaveColor = (
+  index: number,
+  length: number,
+  tick: number,
+  baseHex: string,
+  beamHex: string,
+  peakHex: string
+): string => {
+  if (length <= 0) {
+    return baseHex
+  }
+  const center = shimmerPingPongCenter(length, tick)
+  const dist = Math.abs(index - center)
+  if (dist >= SHIMMER_HALF_WIDTH) {
+    return baseHex
+  }
+  const cos = Math.cos((dist / SHIMMER_HALF_WIDTH) * (Math.PI / 2))
+  const intensity = Math.pow(cos * cos, 0.75)
+  if (intensity <= 0.45) {
+    return lerpHex(baseHex, beamHex, intensity / 0.45)
+  }
+  return lerpHex(beamHex, peakHex, (intensity - 0.45) / 0.55)
+}
+
+/** Crisp silver-white → sky-blue tint for the unified Braille spinner glyph. */
+export const shimmerSpinnerColor = (tick: number, isLight = false): string => {
+  const period = 24
+  const phase = ((tick % period) + period) % period
+  const t = (1 - Math.cos((2 * Math.PI * phase) / period)) / 2
+  return isLight ? lerpHex('#1e293b', '#2563eb', t) : lerpHex('#dbe4ee', '#93c5fd', t)
+}
+
+export interface ShimmerRun {
+  readonly color: string
+  readonly text: string
+}
+
+/** Split `text` into minimal coalesced color runs for the ping-pong shimmer wave. */
+export const shimmerTextRuns = (
+  text: string,
+  tick: number,
+  baseHex: string,
+  beamHex: string,
+  peakHex: string
+): ShimmerRun[] => {
+  const chars = Array.from(text)
+  const len = chars.length
+  if (len === 0) {
+    return []
+  }
+  const runs: ShimmerRun[] = []
+  let currentColor = shimmerWaveColor(0, len, tick, baseHex, beamHex, peakHex)
+  let currentText = chars[0]!
+  for (let i = 1; i < len; i += 1) {
+    const color = shimmerWaveColor(i, len, tick, baseHex, beamHex, peakHex)
+    if (color === currentColor) {
+      currentText += chars[i]!
+    } else {
+      runs.push({ color: currentColor, text: currentText })
+      currentColor = color
+      currentText = chars[i]!
+    }
+  }
+  runs.push({ color: currentColor, text: currentText })
+  return runs
 }

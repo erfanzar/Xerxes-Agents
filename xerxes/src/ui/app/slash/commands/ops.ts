@@ -11,6 +11,16 @@ const nativeUnavailable = (ctx: SlashRunCtx, detail: string) =>
   ctx.transcript.sys(`unavailable in the native Bun daemon: ${detail}`)
 
 export const opsCommands: SlashCommand[] = [
+  {
+    name: 'artifacts',
+    aliases: ['artifact'],
+    group: 'session',
+    help: 'browse and read session and goal artifacts [id-or-name]',
+    run: arg => {
+      const query = arg.trim()
+      patchOverlayState({ artifacts: query || true })
+    }
+  },
   { name: 'loop', group: 'activity', help: 'manage bounded follow-ups for this conversation', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ loops: true, schedules: false }); else return runNativeSlash(ctx, `loop ${arg.trim()}`, 'Follow-ups') } },
   { name: 'context', group: 'info', help: 'inspect context, pin memory and exclude stale recall', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ contextInspector: true }); else ctx.transcript.sys('usage: /context') } },
   { name: 'mcp', help: 'inspect MCP health [status|reconnect <name>]', run: (arg, ctx) => runNativeSlash(ctx, `mcp ${arg.trim()}`, 'MCP connections') },

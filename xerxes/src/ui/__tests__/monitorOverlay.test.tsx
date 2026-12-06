@@ -33,6 +33,11 @@ it('stops only the selected monitor and preserves the user-opened overlay across
     await screen.flush(); await screen.flush()
     act(() => screen.mockInput.pressKey('s'))
     await screen.flush()
+    expect(screen.captureCharFrame()).toContain(`Stop monitor ${watch.id}?`)
+    for (const modifiers of [{ ctrl: true }, { meta: true }]) { act(() => screen.mockInput.pressKey('y', modifiers)); await screen.flush() }
+    expect(rpc).not.toHaveBeenCalledWith('monitor.stop', { monitor_id: watch.id })
+    act(() => screen.mockInput.pressKey('RETURN'))
+    await screen.flush()
     expect(rpc).toHaveBeenCalledWith('monitor.stop', { monitor_id: watch.id })
     act(() => screen.mockInput.pressKey('ESCAPE'))
     await vi.waitFor(() => expect(getOverlayState().monitors).toBe(false))
@@ -44,6 +49,7 @@ it('keeps a stop failure visible rather than claiming the watch stopped', async 
   try {
     await screen.flush(); await screen.flush()
     act(() => screen.mockInput.pressKey('s'))
+    await screen.flush(); act(() => screen.mockInput.pressKey('y'))
     await screen.flush(); await screen.flush()
     expect(screen.captureCharFrame()).toContain('Monitor no longer owned')
   } finally { act(() => screen.renderer.destroy()) }
@@ -90,6 +96,8 @@ it.each([
     expect(screen.captureCharFrame()).toContain(label)
     act(() => screen.mockInput.pressKey('s'))
     await screen.flush()
+    expect(rpc.mock.calls.filter(args => args[0] === 'monitor.stop')).toHaveLength(0)
+    act(() => screen.mockInput.pressKey('y')); await screen.flush()
     expect(rpc.mock.calls.filter(args => args[0] === 'monitor.stop')).toHaveLength(sends ? 1 : 0)
   } finally { act(() => screen.renderer.destroy()) }
 })

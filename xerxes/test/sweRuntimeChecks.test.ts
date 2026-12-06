@@ -231,6 +231,13 @@ describe('ApplyPatchTool and FileOutlineTool tracking in cascade and objectiveGu
     expect(READ_ONLY_INSPECTION_TOOL_NAMES.has('FileOutlineTool')).toBe(true)
     expect(isReadOnlyInspectionTool('FileOutlineTool')).toBe(true)
     expect(extractMutatedToolPaths('FileOutlineTool', { file_path: 'src/alpha.ts' })).toEqual([])
+    // JSONProcessor writes only for `save`; CSVProcessor only for write/convert.
+    expect(extractMutatedToolPaths('JSONProcessor', { operation: 'save', file_path: 'out/result.json', data: {} })).toEqual(['out/result.json'])
+    expect(extractMutatedToolPaths('JSONProcessor', { operation: 'query', data: {}, query: 'a' })).toEqual([])
+    expect(extractMutatedToolPaths('CSVProcessor', { operation: 'read', file_path: 'in.csv' })).toEqual([])
+    // find_and_replace edits one file in place, so it is checked and checkpointed.
+    expect(MUTATING_TOOL_NAMES.has('find_and_replace')).toBe(true)
+    expect(extractMutatedToolPaths('find_and_replace', { file_path: 'src/alpha.ts', search: 'a', replace: 'b' })).toEqual(['src/alpha.ts'])
 
     await withTempWorkspace(async workspace => {
       await mkdir(join(workspace, 'src'), { recursive: true })
@@ -263,6 +270,22 @@ describe('ApplyPatchTool and FileOutlineTool tracking in cascade and objectiveGu
       expect(findings.map(finding => [finding.path, finding.code])).toEqual([
         ['src/beta.json', 'syntax_error'],
       ])
+    })
+  })
+
+  test('a background test run finished through check_command counts as verification (argv-array command)', async () => {
+    await withTempWorkspace(async workspace => {
+      await mkdir(join(workspace, 'src'), { recursive: true })
+      const state = createAgentState()
+      state.toolExecutions.push(
+        { toolCallId: 'w1', durationMs: 1, name: 'WriteFile', inputs: { file_path: 'src/ok.ts', content: 'export const ok = 1;\n' }, permitted: true, result: 'Wrote src/ok.ts' },
+        { toolCallId: 'e1', durationMs: 1, name: 'exec_command', inputs: { cmd: 'bun', args: ['test', 'test/ok.test.ts'], run_in_background: true }, permitted: true, result: JSON.stringify({ procId: 'p1', running: true, command: ['bun', 'test', 'test/ok.test.ts'] }) },
+        { toolCallId: 'c1', durationMs: 1, name: 'check_command', inputs: { proc_id: 'p1' }, permitted: true, result: JSON.stringify({ procId: 'p1', running: false, exitCode: 0, command: ['bun', 'test', 'test/ok.test.ts'], stdout: '1 pass', stderr: '' }) },
+      )
+      await writeFile(join(workspace, 'src/ok.ts'), 'export const ok = 1;\n')
+      state.messages.push({ role: 'assistant', content: 'Validated.' })
+      const findings = await turnResultFindings(state, 0, workspace)
+      expect(findings.map(finding => finding.code)).not.toContain('unverified_claim')
     })
   })
 
@@ -305,6 +328,67 @@ describe('ApplyPatchTool and FileOutlineTool tracking in cascade and objectiveGu
       },
     })
     expect(verifiedThenOutlined.shouldContinue).toBe(false)
+
+    // ApplyPatchTool -> background bun test -> check_command (exit 0, argv-array command) -> verified
+    const backgroundRun = (exitCode: number) => inspectObjectiveResponse('All tests pass.', {
+      mode: 'objective',
+      evidence: {
+        toolExecutions: [
+          { name: 'ApplyPatchTool', inputs: { patch: '*** Begin Patch\n*** End Patch' }, permitted: true, result: 'Applied' },
+          { name: 'exec_command', inputs: { cmd: 'bun', args: ['test'], run_in_background: true }, permitted: true, result: JSON.stringify({ procId: 'p1', running: true, command: ['bun', 'test'] }) },
+          { name: 'check_command', inputs: { proc_id: 'p1' }, permitted: true, result: JSON.stringify({ procId: 'p1', running: false, exitCode, command: ['bun', 'test'] }) },
+        ],
+      },
+    })
+    expect(backgroundRun(0).shouldContinue).toBe(false)
+    expect(backgroundRun(1).shouldContinue).toBe(true)
+
+    // A pty_write after the last check can change files, so the earlier check no longer covers the result;
+    // an empty pty_write is only a poll.
+    const afterPty = (chars: string) => inspectObjectiveResponse('All tests pass.', {
+      mode: 'objective',
+      evidence: {
+        toolExecutions: [
+          { name: 'exec_command', inputs: { cmd: 'bun', args: ['test'] }, permitted: true, result: JSON.stringify({ exitCode: 0 }) },
+          { name: 'pty_write', inputs: { session_id: 's1', chars }, permitted: true, result: 'ok' },
+        ],
+      },
+    })
+    expect(afterPty("sed -i '' s/a/b/ src/a.ts\n").shouldContinue).toBe(true)
+    expect(afterPty('').shouldContinue).toBe(false)
+
+    // Spreadsheet writers after the last check also need a fresh check.
+    for (const writer of ['XlsxWriter', 'XlsxConvert', 'generate_image']) {
+      const afterXlsx = inspectObjectiveResponse('All tests pass.', {
+        mode: 'objective',
+        evidence: {
+          toolExecutions: [
+            { name: 'exec_command', inputs: { cmd: 'bun', args: ['test'] }, permitted: true, result: JSON.stringify({ exitCode: 0 }) },
+            { name: writer, inputs: { path: 'out.xlsx', output_path: 'out.xlsx' }, permitted: true, result: 'ok' },
+          ],
+        },
+      })
+      expect(afterXlsx.shouldContinue).toBe(true)
+    }
+
+    // Runners from other ecosystems count as checks; a plain build does not.
+    const afterRun = (cmd: string, args: string[]) => inspectObjectiveResponse('All tests pass.', {
+      mode: 'objective',
+      evidence: {
+        toolExecutions: [
+          { name: 'ApplyPatchTool', inputs: { patch: '*** Begin Patch\n*** End Patch' }, permitted: true, result: 'Applied' },
+          { name: 'exec_command', inputs: { cmd, args }, permitted: true, result: JSON.stringify({ exitCode: 0 }) },
+        ],
+      },
+    })
+    for (const [cmd, args] of [
+      ['rspec', []], ['phpunit', []], ['ctest', []], ['tox', []], ['nox', ['-s', 'tests']],
+      ['swift', ['test']], ['mix', ['test']], ['go', ['vet', './...']], ['bundle', ['exec', 'rspec']],
+    ] as const) {
+      expect(afterRun(cmd, [...args]).shouldContinue).toBe(false)
+    }
+    expect(afterRun('swift', ['build']).shouldContinue).toBe(true)
+    expect(afterRun('bundle', ['install']).shouldContinue).toBe(true)
   })
 })
 

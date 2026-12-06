@@ -28,6 +28,7 @@ import {
   registerDefaultSwitchTriggers,
   type OrchestratedAgent,
 } from '../src/agents/orchestrator.js'
+import { toolListAdmits } from '../src/agents/toolPatterns.js'
 
 test('agent specs resolve inheritance, subagents, blocks, and prompt substitutions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'xerxes-agent-spec-'))
@@ -138,6 +139,28 @@ test('built-in definitions are TypeScript-owned and retain resolved specialist p
     'AwaitAgents',
     'TaskOutputTool',
   ]))
+  // tools and allowed_tools are intersected (turnRunner toolsForAgent, filterSubagentTools):
+  // a long command must stay readable/stoppable, and the patch tool must be the registered one.
+  const objectiveAllowed = definitions.get('objective')?.allowedTools ?? []
+  for (const name of ['check_command', 'list_commands', 'kill_command', 'pty_open', 'pty_write', 'pty_list', 'pty_close', 'ApplyPatchTool']) {
+    expect(definitions.get('objective')?.tools).toContain(name)
+    expect(objectiveAllowed).toContain(name)
+  }
+  expect(definitions.get('objective')?.tools).not.toContain('apply_patch')
+  // The CDP browser tools are registered with the daemon's BrowserManager; without a
+  // declared pattern toolsForAgent filtered them out of every built-in agent.
+  expect(toolListAdmits(definitions.get('default')?.tools ?? [], 'web.open')).toBe(true)
+  expect(toolListAdmits(definitions.get('reviewer')?.allowedTools ?? [], 'web.open')).toBe(false)
+  // A preset that can search must also be able to open what it found.
+  for (const name of ['default', 'coder', 'creator', 'objective', 'planner', 'researcher']) {
+    const definition = definitions.get(name)
+    const admits = (tool: string) => (definition?.tools.length === 0 || toolListAdmits(definition?.tools ?? [], tool))
+      && (definition?.allowedTools == null || toolListAdmits(definition.allowedTools, tool))
+      && !toolListAdmits(definition?.excludeTools ?? [], tool)
+    expect(admits('DuckDuckGoSearch'), `${name} searches`).toBe(true)
+    expect(admits('WebScraper'), `${name} can fetch search results`).toBe(true)
+  }
+  expect(definitions.get('creator')?.tools).toEqual(expect.arrayContaining(['ApplyPatchTool', 'FileOutlineTool', 'web.*']))
   expect(definitions.get('objective')?.subagents).toMatchObject({
     coder: { description: 'Focused implementation for a disjoint part of the objective.' },
     researcher: { description: 'Read-only evidence gathering for a bounded objective question.' },

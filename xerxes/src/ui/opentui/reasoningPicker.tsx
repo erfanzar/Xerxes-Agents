@@ -3,6 +3,7 @@
 
 /** @jsxImportSource @opentui/react */
 import type { KeyEvent, ScrollBoxRenderable } from '@opentui/core'
+import { createTextAttributes } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -14,10 +15,13 @@ import type { ReasoningLevelsResponse } from '../gatewayTypes.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 import { wrappedLines } from '../lib/virtualHeights.js'
+import { fitHints, isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
 
 import { windowItems } from './overlayLayout.js'
 import { InfoRow, ModalShell } from './pickerChrome.js'
 
+const BOLD = createTextAttributes({ bold: true })
 const MAX_VISIBLE = 10
 const MIN_PANEL_WIDTH = 44
 const MAX_PANEL_WIDTH = 90
@@ -58,6 +62,7 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [request, setRequest] = useState(0)
   const [index, setIndex] = useState(0)
   const details = useRef<ScrollBoxRenderable | null>(null)
 
@@ -68,12 +73,14 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
 
   useEffect(() => {
     let cancelled = false
+    setLoading(true)
+    setError('')
     void gateway
       .rpc<ReasoningLevelsResponse>('reasoning.levels', {})
       .then(raw => {
         if (cancelled) return
         const result = asRpcResult<ReasoningLevelsResponse>(raw)
-        if (!result) {
+        if (!result || !Array.isArray(result.levels)) {
           setError('invalid response: reasoning.levels')
           setLoading(false)
           return
@@ -94,14 +101,14 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
       })
       .catch((cause: unknown) => {
         if (cancelled) return
-        setError(cause instanceof Error ? cause.message : String(cause))
+        setError(rpcErrorMessage(cause))
         setLoading(false)
       })
 
     return () => {
       cancelled = true
     }
-  }, [gateway])
+  }, [gateway, request])
 
   const handleKey = useCallback(
     (key: KeyEvent) => {
@@ -111,9 +118,14 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
         close()
         return
       }
-      if (name === 'pageup' || name === 'pagedown') {
+      if (error && name === 'r') {
         consume(key)
-        details.current?.scrollBy(name === 'pageup' ? -4 : 4)
+        setRequest(value => value + 1)
+        return
+      }
+      if (isPageUpKey(key) || isPageDownKey(key)) {
+        consume(key)
+        details.current?.scrollBy(isPageUpKey(key) ? -4 : 4)
         return
       }
       if (loading || levels.length === 0) {
@@ -129,7 +141,7 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
         setIndex(previous => (previous + 1) % levels.length)
         return
       }
-      if (name === 'return' || name === 'enter') {
+      if (isAcceptKey(key)) {
         consume(key)
         const chosen = levels[index]
         if (chosen) {
@@ -138,18 +150,17 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
         }
       }
     },
-    [close, index, levels, loading, onSelect]
+    [close, error, index, levels, loading, onSelect]
   )
 
   useKeyboard(handleKey)
 
-  const panelWidth = Math.max(
-    1,
-    Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, width - 6), Math.max(1, width - 2))
-  )
-  const detailRows = note || error ? Math.min(6, Math.max(1,height-12), wrappedLines([note,error].filter(Boolean).join('\n'),Math.max(1,panelWidth-8))) : 0
-  const visible = Math.max(1, Math.min(MAX_VISIBLE, levels.length || 1, Math.max(1, height - 9 - detailRows)))
-  const panelHeight = Math.min(height, visible + detailRows + 8)
+  const panelWidth = Math.max(1, width - 2)
+  const maxPanelHeight = Math.max(4, Math.min(height, 16))
+  const detailRows = note || error ? Math.min(5, Math.max(1, maxPanelHeight - 7), wrappedLines([note, error].filter(Boolean).join('\n'), Math.max(1, panelWidth - 4))) : 0
+  const chromeRows = (height >= 20 ? 5 : 3) + (detailRows ? 1 : 0)
+  const visible = Math.max(1, Math.min(MAX_VISIBLE, levels.length || 1, Math.max(1, maxPanelHeight - chromeRows - detailRows)))
+  const panelHeight = Math.min(maxPanelHeight, visible + detailRows + chromeRows)
   const { items: visibleLevels, offset } = windowItems(levels, index, visible)
 
   // Composed by the daemon: it depends on the provider's reasoning shape,
@@ -158,9 +169,16 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
 
   if (loading) {
     return (
-      <ModalShell height={height} panelHeight={5} panelWidth={panelWidth} t={activeTheme} title="Reasoning effort" width={width}>
+      <ModalShell
+        height={height}
+        keyboardHints={[{ key: 'Esc', label: 'close' }]}
+        panelHeight={5}
+        panelWidth={panelWidth}
+        t={activeTheme}
+        title="Reasoning effort"
+        width={width}
+      >
         <InfoRow color={activeTheme.color.muted}>loading reasoning controls…</InfoRow>
-        <InfoRow color={activeTheme.color.muted}>Esc close</InfoRow>
       </ModalShell>
     )
   }
@@ -168,6 +186,18 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
   return (
     <ModalShell
       height={height}
+      keyboardHints={[
+        ...(error
+          ? [{ key: 'R', label: 'retry' }]
+          : levels.length
+            ? [
+                { key: '↑/↓', label: 'select' },
+                { key: 'Enter', label: 'apply' },
+                { key: 'Ctrl+P/N', label: 'move' }
+              ]
+            : []),
+        { key: 'Esc', label: 'close' }
+      ]}
       panelHeight={panelHeight}
       panelWidth={panelWidth}
       t={activeTheme}
@@ -175,46 +205,50 @@ export function ReasoningPicker({ onCancel, onSelect, t }: ReasoningPickerProps)
       width={width}
     >
       {detailRows ? <scrollbox ref={details} height={detailRows} flexShrink={0}>
-        <box paddingLeft={2} paddingRight={2} flexDirection="column">
-          {subtitle ? <text fg={activeTheme.color.muted} wrapMode="word">{subtitle}</text> : null}
+        <box paddingLeft={1} paddingRight={1} flexDirection="column">
+          {subtitle ? <text fg={activeTheme.ds.secondary} wrapMode="word">{subtitle}</text> : null}
           {error ? <text fg={activeTheme.color.error} wrapMode="word">{`error: ${error}`}</text> : null}
         </box>
       </scrollbox> : null}
-      <InfoRow color={activeTheme.color.muted}>{levels.length ? '↑/↓ select · Enter apply · Esc cancel' : 'Esc close'}</InfoRow>
-      {detailRows ? <InfoRow color={activeTheme.color.muted}>PgUp/PgDn scroll details</InfoRow> : null}
+      {detailRows ? <InfoRow color={activeTheme.color.muted}>{fitHints(['PgUp/PgDn scroll details'], ['⌃b/⌃f'], panelWidth - 4)}</InfoRow> : null}
 
-      {levels.length === 0 ? (
+      {error ? null : levels.length === 0 ? (
         <InfoRow color={activeTheme.color.muted}>nothing to select for this provider</InfoRow>
       ) : (
         visibleLevels.map((level, rowIndex) => {
-          const selected = offset + rowIndex === index
+          const absoluteIndex = offset + rowIndex
+          const selected = absoluteIndex === index
+          const isCurrent = level.effort === current
           const marks = [
-            level.effort === current ? 'active' : '',
+            isCurrent ? 'active' : '',
             level.effort === defaultEffort ? 'default' : ''
           ].filter(Boolean)
           const suffix = marks.length ? ` (${marks.join(', ')})` : ''
-          const label = level.description
-            ? `${level.effort}${suffix} · ${level.description}`
-            : `${level.effort}${suffix}`
 
           return (
             <box
-              backgroundColor={selected ? activeTheme.color.completionCurrentBg : undefined}
               flexShrink={0}
               height={1}
               key={level.effort}
-              paddingLeft={2}
-              paddingRight={2}
+              onMouseDown={() => setIndex(absoluteIndex)}
+              paddingLeft={1}
+              paddingRight={1}
               width="100%"
             >
               <text
-                fg={selected ? activeTheme.color.accent : activeTheme.color.text}
+                fg={selected ? activeTheme.ds.strong : activeTheme.color.text}
                 flexShrink={0}
                 truncate
                 width="100%"
                 wrapMode="none"
               >
-                {`${level.effort === current ? '*' : '●'} ${label}`}
+                <span attributes={selected ? BOLD : undefined} fg={activeTheme.color.accent}>{selected ? '> ' : '  '}</span>
+                <span attributes={selected ? BOLD : undefined} fg={selected ? activeTheme.ds.strong : activeTheme.color.text}>
+                  {`${absoluteIndex + 1}. ${level.effort}`}
+                </span>
+                {isCurrent ? <span fg={activeTheme.color.ok}>{' ✔'}</span> : null}
+                {suffix ? <span fg={activeTheme.ds.secondary}>{suffix}</span> : null}
+                {level.description ? <span fg={activeTheme.color.muted}>{` · ${level.description}`}</span> : null}
               </text>
             </box>
           )

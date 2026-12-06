@@ -13,7 +13,6 @@ import { $agentRailVisible, resetPanelWidth } from '../app/panelSizeStore.js'
 import { resetToolRunVisibility } from '../app/toolRunStore.js'
 import { resetTurnState, patchTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
-import { DERAFSH_KAVIANI_ART, DERAFSH_KAVIANI_COMPACT_ART } from '../banner.js'
 import { buildToolTrailLine } from '../lib/text.js'
 import { SpawnFleetRoster } from '../opentui/messageLine.js'
 import { AppLayout, Composer, StartupWelcome } from '../opentui/appLayout.js'
@@ -76,15 +75,16 @@ it.each([220, 80, 40])('shows current reasoning effort beside the model and upda
   const screen = await testRender(<Composer composer={props(width).composer} />, { width, height: 16 })
   try {
     await screen.flush()
-    expect(screen.captureCharFrame().replace(/\s+/g, ' ')).toContain('reasoning: high')
+    expect(screen.captureCharFrame().replace(/\s+/g, ' ')).toContain('gpt-6-astra · high')
     act(() => patchUiState(state => ({ ...state, info: { ...state.info!, reasoning_effort: 'low' } })))
     await screen.flush()
-    expect(screen.captureCharFrame().replace(/\s+/g, ' ')).toContain('reasoning: low')
-    expect(screen.captureCharFrame()).not.toContain('reasoning: high')
-    // Unset is the provider's default effort, never "off" (most models do not offer it).
+    expect(screen.captureCharFrame().replace(/\s+/g, ' ')).toContain('gpt-6-astra · low')
+    expect(screen.captureCharFrame()).not.toContain('· high')
+    // Unset effort stays quiet rather than printing noisy default/off labels.
     act(() => patchUiState(state => ({ ...state, info: { ...state.info!, reasoning_effort: undefined } })))
     await screen.flush()
-    expect(screen.captureCharFrame().replace(/\s+/g, ' ')).toContain('reasoning: default')
+    expect(screen.captureCharFrame()).toContain('gpt-6-astra')
+    expect(screen.captureCharFrame()).not.toContain('· low')
     expect(screen.captureCharFrame()).not.toContain('reasoning: off')
   } finally { act(() => screen.renderer.destroy()) }
 })
@@ -139,7 +139,7 @@ describe('clean terminal layout', () => {
     [80, 24],
     [60, 20],
     [40, 16]
-  ])('keeps draft, identity, policy and send hints inside %ix%i', async (width, height) => {
+  ])('keeps draft, busy status, and cancel hint inside %ix%i', async (width, height) => {
     patchUiState({ busy: true })
     const p = props(width)
     const s = await testRender(<AppLayout {...p} />, { width, height })
@@ -147,56 +147,78 @@ describe('clean terminal layout', () => {
       await s.flush()
       const frame = s.captureCharFrame()
       expect(frame).toContain('cancellation behavior')
-      expect(frame).toContain('code mode')
-      expect(frame).toContain('sonnet-4.6')
-      expect(frame).toContain('Enter')
-      expect(frame).toContain('Esc')
-      expect(frame).toContain('writes')
+      expect(frame).toContain('esc to cancel')
+      if (width >= 60) {
+        expect(frame).toContain('code')
+        expect(frame).toContain('sonnet-4.6')
+      }
       expect(frame).not.toContain('╭─')
     } finally {
       act(() => s.renderer.destroy())
     }
   })
 
-  it('keeps the real Derafsh artwork on a roomy welcome and hides artwork on short terminals', async () => {
-    const wide = await testRender(
-      <StartupWelcome cols={120} composer={props(120).composer} pulse={EMPTY_PULSE} rows={40} />,
-      { width: 120, height: 40 }
+  it('renders a crisp text-only flush top-left Xerxes header over pure open canvas across terminal sizes', async () => {
+    const QUADRANT_RE = /[▀▄█▌▐▘▝▖▗▞▚▛▜▙▟]/
+    const emblemRows = (frame: string) => frame.split('\n').filter(line => QUADRANT_RE.test(line)).length
+
+    const tall = await testRender(
+      <StartupWelcome cols={180} composer={props(180).composer} pulse={EMPTY_PULSE} rows={45} />,
+      { width: 180, height: 45 }
     )
-    const short = await testRender(
+    const classic = await testRender(
       <StartupWelcome cols={80} composer={props(80).composer} pulse={EMPTY_PULSE} rows={24} />,
       { width: 80, height: 24 }
     )
-    const tall = await testRender(
-      <StartupWelcome cols={120} composer={props(120).composer} pulse={EMPTY_PULSE} rows={80} />,
-      { width: 120, height: 80 }
+    const compact = await testRender(
+      <StartupWelcome cols={40} composer={props(40).composer} pulse={EMPTY_PULSE} rows={18} />,
+      { width: 40, height: 18 }
+    )
+    const tiny = await testRender(
+      <StartupWelcome cols={40} composer={props(40).composer} pulse={EMPTY_PULSE} rows={12} />,
+      { width: 40, height: 12 }
     )
     try {
-      await wide.flush()
-      await short.flush()
       await tall.flush()
+      await classic.flush()
+      await compact.flush()
+      await tiny.flush()
       const tallFrame = tall.captureCharFrame()
-      for (const line of DERAFSH_KAVIANI_ART) expect(tallFrame).toContain(line)
-      const heading = tallFrame.split('\n').find(line => line.includes('What are we working on?'))!
-      expect(heading.indexOf('What are we working on?')).toBe(6)
-      expect(tallFrame).toContain('map this repo')
-      expect(tallFrame).toContain('Explore capabilities · /features')
-      expect(wide.captureCharFrame()).toContain(DERAFSH_KAVIANI_COMPACT_ART[0]!)
-      expect(short.captureCharFrame()).not.toContain(DERAFSH_KAVIANI_COMPACT_ART[0]!)
-      expect(short.captureCharFrame()).toContain('map this repo')
-      expect(short.captureCharFrame()).toContain('/features')
-      expect(short.captureCharFrame()).toContain('XERXES')
+      const tallLines = tallFrame.split('\n')
+      expect(emblemRows(tallFrame)).toBe(0)
+      // Flush top-left: text starts at left margin (col 2), never centered mid-screen.
+      const titleLine = tallLines.find(line => line.includes('Xerxes')) ?? ''
+      expect(titleLine.indexOf('Xerxes')).toBeLessThan(6)
+      expect(tallFrame).toContain('Many agents, one terminal.')
+      expect(tallFrame).not.toContain('START WITH')
+      expect(tallFrame).not.toContain('What are we working on?')
+      expect(tallFrame).not.toContain('map this repo')
+
+      const classicFrame = classic.captureCharFrame()
+      expect(emblemRows(classicFrame)).toBe(0)
+      expect(classicFrame).toContain('Many agents, one terminal.')
+
+      const compactFrame = compact.captureCharFrame()
+      expect(emblemRows(compactFrame)).toBe(0)
+      expect(compactFrame).toContain('Xerxes')
+      expect(compactFrame).toContain('Many agents, one terminal.')
+
+      const tinyFrame = tiny.captureCharFrame()
+      expect(emblemRows(tinyFrame)).toBe(0)
+      expect(tinyFrame).toContain('Xerxes')
+      expect(tinyFrame).toContain('Many agents, one terminal.')
     } finally {
       act(() => {
-        wide.renderer.destroy()
-        short.renderer.destroy()
         tall.renderer.destroy()
+        classic.renderer.destroy()
+        compact.renderer.destroy()
+        tiny.renderer.destroy()
       })
     }
   })
 
   it.each([[240, 64], [150, 40], [80, 24], [40, 16]])(
-    "bounds and centers the welcome column at %ix%i",
+    "renders quiet top bar and full-width edge-to-edge composer at %ix%i",
     async (width, height) => {
       const p = props(width)
       p.composer.empty = true
@@ -205,12 +227,9 @@ describe('clean terminal layout', () => {
       try {
         await s.flush()
         const lines = s.captureCharFrame().split("\n")
-        const titleRow = lines.findIndex(line => line.includes("XERXES"))
-        const rule = lines.find(line => line.includes("─".repeat(20)) && line.trim().length === Math.min(120, width - 4))!
-        expect(titleRow).toBeGreaterThanOrEqual(0)
-        expect(titleRow).toBeLessThan(height / 2)
-        expect(rule.trim().length).toBeLessThanOrEqual(120)
-        expect(rule.indexOf("─")).toBeGreaterThanOrEqual(Math.floor((width - Math.min(120, width - 4)) / 2))
+        expect(lines[0] ?? "").toContain("✦ Xerxes")
+        const rules = lines.filter(line => line === "─".repeat(width))
+        expect(rules).toHaveLength(height >= 24 ? 3 : 2)
         expect(lines.join("\n")).toContain("sonnet-4.6")
       } finally {
         act(() => s.renderer.destroy())
@@ -397,12 +416,13 @@ describe('clean terminal layout', () => {
         patchOverlayState({ approval: { command: 'bun test', requestId: 'approval', description: 'Focused tests' } })
       )
       await s.flush()
+      expect(s.captureCharFrame()).toContain('Approve action')
       expect(s.captureCharFrame()).toContain('bun test')
-      expect(s.captureCharFrame()).toContain('n deny')
+      expect(s.captureCharFrame()).toContain('Deny')
       expect(s.captureCharFrame()).toContain('Esc deny')
       act(() => s.mockInput.pressKey('n'))
       await s.flush()
-      expect(s.captureCharFrame()).not.toContain('Approval needed')
+      expect(s.captureCharFrame()).not.toContain('Approve action')
       expect(s.captureCharFrame()).toContain('Keep cancellation behavior unchanged.')
     } finally {
       act(() => s.renderer.destroy())
@@ -426,22 +446,20 @@ describe('clean terminal layout', () => {
     }
   })
 
-  it.each([280, 281])('expands conversation input to the pane width at %i columns', async width => {
+  it.each([280, 281])('keeps edge-to-edge composer stable across welcome to busy transition at %i columns', async width => {
     const p = props(width)
     p.composer.empty = true
     const setup = await testRender(<AppLayout {...p} />, {width, height: 80})
     try {
       await setup.flush()
       const before = setup.captureCharFrame().split('\n')
-      const firstRule = before.find(line => line.trim().startsWith('─') && line.trim().length === 120)!
+      const beforeRules = before.filter(line => line === '─'.repeat(width))
+      expect(beforeRules).toHaveLength(3)
       act(() => patchUiState({busy: true}))
       await setup.flush()
       const after = setup.captureCharFrame().split('\n')
-      const rules = after.filter(line => line.trim().startsWith('─') && line.trim().length === width - 4)
-      expect(rules).toHaveLength(2)
-      expect(rules[0]!.trim()).toHaveLength(width - 4)
-      expect(rules[0]!.indexOf('─')).toBe(2)
-      expect(after.indexOf(rules[0]!)).toBe(before.indexOf(firstRule))
+      const afterRules = after.filter(line => line === '─'.repeat(width))
+      expect(afterRules).toHaveLength(3)
       expect(after.join('\n')).toContain('Keep cancellation behavior unchanged.')
     } finally {act(() => setup.renderer.destroy())}
   })
@@ -461,17 +479,16 @@ describe('clean terminal layout', () => {
     } finally { act(() => setup.renderer.destroy()) }
   })
 
-  it('opens the goal inspector from the clickable workspace header', async () => {
+  it('opens the model picker from the clickable bottom status bar', async () => {
     const setup = await testRender(<AppLayout {...props(240)} />, {width:240,height:64})
     try {
       await setup.flush()
       const lines = setup.captureCharFrame().split('\n')
-      const y = lines.findIndex(line => line.includes('F10 goals'))
-      const x = lines[y]!.indexOf('F10 goals')
+      const y = lines.findIndex(line => line.includes('sonnet-4.6'))
+      const x = lines[y]!.indexOf('sonnet-4.6')
       await act(async () => setup.mockMouse.click(x + 2, y))
       await setup.flush()
-      expect(getOverlayState().goal).toBe(true)
-      expect(setup.captureCharFrame()).toContain('Goal & Todos')
+      expect(getOverlayState().modelPicker).toBe(true)
     } finally {act(() => setup.renderer.destroy())}
   })
 

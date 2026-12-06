@@ -27,6 +27,8 @@ export const LEAN_CORE_TOOL_NAMES: readonly string[] = Object.freeze([
   // exec_command backgrounds a slow command and returns a proc_id that only
   // check_command reads; slow local hardware hits that ceiling often.
   'check_command',
+  // Without kill_command a backgrounded command that hangs can never be stopped.
+  'kill_command',
   'CSVProcessor',
   'XlsxWriter',
   'XlsxReader',

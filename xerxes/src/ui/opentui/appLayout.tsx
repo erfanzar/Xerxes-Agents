@@ -4,13 +4,22 @@
 // Native OpenTUI view consuming the controller's AppLayoutProps contract:
 // scrollbox transcript (native sticky-scroll), a native <textarea>
 // composer, approval/confirm/clarify prompts, and compact application chrome.
-import { DialogHeader, DialogFooter } from './dialogChrome.js'
 import { ActivityOverlay } from './activityOverlay.js'
+import { ArtifactOverlay } from './artifactOverlay.js'
 import { BackgroundStatus } from './backgroundStatus.js'
-import type { KeyBinding, KeyEvent, ScrollBoxRenderable, TextareaRenderable, TextRenderable } from '@opentui/core'
-import { useBlur, useFocus, useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
+import {
+  MacOSScrollAccel,
+  type KeyBinding,
+  type KeyEvent,
+  type ScrollBoxRenderable,
+  type TextareaRenderable
+} from '@opentui/core'
+import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
+
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
 import { useStore } from '@nanostores/react'
-import { type MutableRefObject, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { AppLayoutActions, AppLayoutProps, Notice, SessionTab } from '../app/interfaces.js'
 import { $attachments, attachmentsTotalBytes } from '../app/attachmentsStore.js'
@@ -18,38 +27,25 @@ import { focusComposer, registerComposerFocusTarget } from '../app/composerFocus
 import { setInputSelection } from '../app/inputSelectionStore.js'
 import { isLiveTailActive, liveTailScrollKey, shouldAutoScrollLiveTail } from '../app/liveTailScroll.js'
 import { $isBlocked, $overlayState, openOverlayIfUnblocked, overlayBlocksBackgroundHotkeys, patchOverlayState } from '../app/overlayStore.js'
-import { $agentRailVisible, $panelWidthDelta, toggleAgentRail } from '../app/panelSizeStore.js'
+import { $swarmStore, getSwarmSliceForSession } from '../app/swarmStore.js'
 import { $uiState, $uiTheme } from '../app/uiStore.js'
 import { toggleAllToolRuns } from '../app/toolRunStore.js'
-import { $turnLive, getTurnPulse, getTurnState, useTurnSelector } from '../app/turnStore.js'
+import { $turnLive, getTurnPulse, useTurnSelector } from '../app/turnStore.js'
 import { $spawnHistory, spawnHistoryForSession } from '../app/spawnHistoryStore.js'
-import {
-  DERAFSH_ANIMATION_FRAME_COUNT,
-  DERAFSH_ANIMATION_FRAME_MS,
-  DERAFSH_KAVIANI_GLYPH,
-  DERAFSH_KAVIANI_WIDTH,
-  derafshAnimationEnabled,
-  derafshCompactGradientFrame,
-  derafshGradientFrame,
-  derafshKaviani
-} from '../banner.js'
-import { agentContentWidth, agentSidebarWidth, shouldMountAgentSidebar } from '../domain/agentPanelLayout.js'
 import {
   approvalChoiceForOptionKind,
   approvalConsequenceForOptionKind,
   formatApprovalDiffPreview
 } from '../domain/approval.js'
-import { densityFor, GLYPH, stateSkin, wrapWithContinuation } from '../domain/nocturne.js'
-import { chipKey, type StartChip, startWithChips } from '../domain/startWith.js'
+import { GLYPH, wrapWithContinuation } from '../domain/nocturne.js'
 import { agentGroup } from '../lib/agentGroups.js'
-import { useRepoPulse } from '../hooks/useRepoPulse.js'
 import type { RepoPulse } from '../lib/repoPulse.js'
 import { busyInputLabels } from '../domain/busyInputLabels.js'
 import { sectionMode } from '../domain/details.js'
-import { VOICE } from '../domain/roles.js'
 import { completionToApplyOnSubmit } from '../domain/slash.js'
-import { activeToken } from '../lib/completion.js'
-import { shouldShowStartupWelcome, contentColumnWidth, welcomeColumnWidth } from '../domain/startupLayout.js'
+import { activeToken, isCompletionMenuVisible } from '../lib/completion.js'
+import { shortCwd } from '../domain/paths.js'
+import { shouldShowStartupWelcome, contentColumnWidth } from '../domain/startupLayout.js'
 import {
   isProviderPrompt,
   providerPromptCancelAnswer,
@@ -57,22 +53,20 @@ import {
   providerPromptIsSecret,
   providerPromptTitle
 } from '../domain/providerPrompt.js'
-import { sessionDisplayTitle, sessionTelemetryLine, usageCounts, writePolicyLabel } from '../domain/statusFormat.js'
+import { ctxBarColor, sessionTelemetryLine, telemetryDuration, usageCounts } from '../domain/statusFormat.js'
 import { formatBytes } from '../lib/imageAttachment.js'
-import { describeLiveness, type LivenessPhase, livenessGlyph, livenessTokens, livenessVerb, pulsingAccentColor } from '../lib/liveness.js'
+import { describeLiveness } from '../lib/liveness.js'
 import { unarchivedToolLines } from '../lib/liveProgress.js'
 import { compactProgressRows, type CompactProgressRow } from '../lib/progressRows.js'
-import { getActiveSkin } from '../lib/skinEngine.js'
-import { compactStatusNumber, formatStatusDuration, isYoloEnabled } from '../lib/statusSnapshot.js'
-import { fmtK, formatToolCall, toolTrailParts } from '../lib/text.js'
+import { summarizeSwarmCounts } from '../lib/swarmFormat.js'
+import { formatToolCall, toolTrailParts } from '../lib/text.js'
 import { openExternalUrl } from '../lib/openExternalUrl.js'
-import { spawnRosterFromLine } from '../lib/toolStartDisplay.js'
-import { useTerminalFocus } from '../lib/terminalRuntime.opentui.js'
+import { stringWidth, useTerminalFocus } from '../lib/terminalRuntime.opentui.js'
 import type { ScrollBoxHandle } from '../lib/terminalTypes.js'
-import { themeForMode, type Theme } from '../theme.js'
+import type { Theme } from '../theme.js'
 import type { ApprovalOption, ClarifyAnswerValue, ClarifyQuestion } from '../types.js'
 
-import { AgentPanel, AgentPanelHotkey, AgentPanelOverlay, collectAgentPanelRecords } from './agentPanel.js'
+import { AgentPanelHotkey, AgentPanelOverlay } from './agentPanel.js'
 import { GoalOverlay } from './goalOverlay.js'
 import { ContextOverlay } from './contextOverlay.js'
 import { UsageOverlay } from './usageOverlay.js'
@@ -89,18 +83,27 @@ import { WorkspaceOverlay } from './workspaceOverlay.js'
 import { RunOverlay } from './runOverlay.js'
 import { PresetEditor } from './presetEditor.js'
 import { ForgeOverlay } from './forgeOverlay.js'
-import { displayModeLabel, SessionHeader, SessionTabStrip, SessionTelemetryRow, WorkspaceFooter } from './appChrome.js'
+import {
+  composerModeDisplay,
+  configuredModelLabel,
+  planComposerStatusBar,
+  SessionHeader,
+  SessionTabStrip,
+  SessionTelemetryRow,
+  TopIdentityBar
+} from './appChrome.js'
 import { CompletionMenu } from './completionMenu.js'
 import { CopyPicker } from './copyPicker.js'
-import { DiffPanelHotkey, DiffPanelOverlay } from './diffPanel.js'
+import { DiffPanelHotkey, DiffPanelOverlay, KeyboardHintFooter, solidCanvasBg } from './diffPanel.js'
+import { SectionRuleHeader } from './immortalSprites.js'
 import { TerminalPanelHotkey, TerminalPanelOverlay } from './terminalPanel.js'
-import { AssistantFrame, MessageLine, SpawnFleetRoster, StreamingMarkdown } from './messageLine.js'
+import { AssistantFrame, MessageLine, StreamingMarkdown } from './messageLine.js'
 import { ModelPicker } from './modelPicker.js'
-import { OVERLAY_PANEL_SPECS, overlayPanelWidth, responsivePanelWidth } from './overlayLayout.js'
 import { rebasePasteResult } from './pasteRebase.js'
 import { ReasoningPicker } from './reasoningPicker.js'
 import { Box, Span, Text } from './primitives.js'
 import { SessionPicker } from './sessionPicker.js'
+import { BrailleSpinner, ShimmerText, useShimmerTick } from './shimmerText.js'
 import { SideQuestionOverlay } from './sideQuestionOverlay.js'
 import { SwarmOverlay } from './swarmOverlay.js'
 import { LearningOverlay } from './learningOverlay.js'
@@ -119,6 +122,7 @@ const decodePaste = (bytes: Uint8Array): string => new TextDecoder().decode(byte
 
 export function StreamingAssistant({ cols }: { cols: number }) {
   const t = useStore($uiTheme)
+  const busy = useStore($uiState).busy
   // Live rows get the same column budget as settled history so dotted
   // leaders and fold math do not restyle the moment the turn lands.
   //
@@ -132,6 +136,8 @@ export function StreamingAssistant({ cols }: { cols: number }) {
   const segments = useTurnSelector(s => s.streamSegments)
   const tools = useTurnSelector(s => s.tools)
   const pendingTools = useTurnSelector(s => s.streamPendingTools)
+  const reasoningStreaming = useTurnSelector(s => s.reasoningStreaming)
+  const providerWaiting = useTurnSelector(s => s.providerWaiting)
   const unsettledTools = unarchivedToolLines(segments, pendingTools)
 
   const anything = streaming || segments.length || tools.length || unsettledTools.length
@@ -144,42 +150,41 @@ export function StreamingAssistant({ cols }: { cols: number }) {
 
   return (
     <Box flexDirection="column" flexShrink={0}>
-      {segments.map((segment, index) => (
-        <MessageLine cols={cols} key={`segment:${index}`} msg={segment} msgKey={`live-segment:${index}`} t={t} />
-      ))}
+      {segments.map((segment, index) => {
+        const hasThinking = Boolean(segment.thinking?.trim())
+        const hasText = Boolean(segment.text?.trim())
+        const hasTools = Boolean(segment.tools?.length)
+        const thinkingActive =
+          busy &&
+          index === segments.length - 1 &&
+          hasThinking &&
+          !hasText &&
+          !hasTools &&
+          !streaming &&
+          tools.length === 0 &&
+          unsettledTools.length === 0 &&
+          (reasoningStreaming || providerWaiting)
+
+        return (
+          <MessageLine
+            cols={cols}
+            key={`segment:${index}`}
+            msg={segment}
+            msgKey={`live-segment:${index}`}
+            t={t}
+            thinkingActive={thinkingActive}
+          />
+        )
+      })}
 
       {unsettledTools.length ? (
         <MessageLine cols={cols} msg={{ kind: 'trail', role: 'system', text: '', tools: unsettledTools }} t={t} />
       ) : null}
 
-      {/* Same shape as a settled ToolStep so an in-flight call does not
-          restyle the moment it finishes — only the duration and mark are
-          added. It carries no mark, which is what distinguishes "running". */}
-      {tools.map(tool => {
-        const line = formatToolCall(tool.name, tool.context)
-        const { args, name } = toolTrailParts(line)
-        const roster = spawnRosterFromLine(line)
-
-        return (
-          <Box flexDirection="column" flexShrink={0} key={tool.id} paddingLeft={3}>
-            <Text color={t.color.muted} wrap="truncate-end">
-              <Span color={t.color.muted}>{`${VOICE.tool(t).glyph} `}</Span>
-              <Span bold color={t.color.toolName}>
-                {name}
-              </Span>
-              {args ? <Span color={t.color.muted}>{`  ${args}`}</Span> : null}
-            </Text>
-            {roster ? (
-              <>
-                <SpawnFleetRoster names={roster.names} t={t} />
-                {roster.extra > 0 ? (
-                  <Text color={t.color.muted} wrap="truncate-end">{`    … +${roster.extra} more in the agents panel (F6)`}</Text>
-                ) : null}
-              </>
-            ) : null}
-          </Box>
-        )
-      })}
+      {/* In-flight tool calls use the unified Braille spinner + blue light beam
+          shimmer; spawned agents live cleanly in ComposerLiveDock / F6 rather than
+          duplicating inline inside the transcript. */}
+      {tools.length > 0 ? <InFlightLiveTools t={t} tools={tools} /> : null}
 
       {streaming ? (
         // Same wrapper as a settled AssistantMessage; StreamingMarkdown keeps
@@ -195,144 +200,91 @@ export function StreamingAssistant({ cols }: { cols: number }) {
   )
 }
 
-/** Fast enough to read as motion, slow enough to stay off the render budget. */
-const LIVE_INDICATOR_TICK_MS = 120
+function InFlightLiveTools({
+  t,
+  tools
+}: {
+  t: Theme
+  tools: readonly { context?: string; id: string; name: string }[]
+}) {
+  const tick = useShimmerTick(tools.length > 0)
+  return (
+    <>
+      {tools.map(tool => {
+        const line = formatToolCall(tool.name, tool.context)
+        const { args, name } = toolTrailParts(line)
+        const label = args ? `${name}  ${args}` : name
 
-/** Verb lists ride along with the skin's branding, so ask the active skin. */
-const activeSpinnerVerbs = (): string[] => {
-  try {
-    return getActiveSkin().spinnerVerbs()
-  } catch {
-    // A broken $XERXES_HOME/skins entry must cost the user their verbs, not
-    // their only proof that the turn is still alive.
-    return ['working']
-  }
+        return (
+          <Box flexDirection="column" flexShrink={0} key={tool.id} paddingLeft={3}>
+            <Text wrap="truncate-end">
+              <BrailleSpinner active t={t} tick={tick} />
+              <ShimmerText active t={t} text={label} tick={tick} />
+            </Text>
+          </Box>
+        )
+      })}
+    </>
+  )
 }
 
 /**
- * Mockup 02's progress pill: one quiet row that floats at the transcript end —
- * "✻ verb elapsed · N tools · Xk tok (esc interrupt)" — and disappears the
- * moment the turn settles.
- *
- * It replaces the old inline activity line as THE live indicator: same turn
- * store, same stalled detection (the glyph goes hollow and warn-tinted when
- * the stream goes quiet), and the same discipline of painting stable
- * renderables from an interval instead of reconciling React eight times a
- * second. The detailed rows above it remain only for what a single row cannot
- * say (see CompactLiveProgress).
+ * Whisper-quiet inline live status line above the composer:
+ * unified 8-frame Braille spinner + calm grey text illuminated by a smooth
+ * ping-pong Nocturne blue light beam (`⣿ Thinking…`, `⣿ Generating…`,
+ * `⣿ Working…`, `⣿ Waiting…`, `⣿ Compacting context…`, `⣿ Retrying connection…`).
  */
-export function LiveProgressPill() {
+export function LiveProgressPill({ cols, tick }: { cols?: number; tick?: number } = {}) {
   const t = useStore($uiTheme)
   const live = useStore($turnLive)
   const compacting = useTurnSelector(state => state.compacting)
-  const glyphRef = useRef<TextRenderable | null>(null)
-  const labelRef = useRef<TextRenderable | null>(null)
-  const verbs = useMemo(activeSpinnerVerbs, [])
-  const tone = useMemo<Record<LivenessPhase, string>>(
-    () => ({ stalled: t.color.warn, streaming: t.color.accent, tool: t.color.accent }),
-    [t]
-  )
+  const providerWaiting = useTurnSelector(state => state.providerWaiting)
+  const reasoningStreaming = useTurnSelector(state => state.reasoningStreaming)
+  const networkRetrying = useTurnSelector(state => state.networkRetrying)
+  const toolCount = useTurnSelector(state => state.tools.length)
+  const { height: terminalHeight, width: terminalWidth } = useTerminalDimensions()
+  const active = live || compacting
+  const liveTick = useShimmerTick(active && tick === undefined)
+  const effectiveTick = tick ?? liveTick
 
-  useEffect(() => {
-    if (!live && !compacting) {
-      return
-    }
-
-    const paint = () => {
-      const turn = getTurnState()
-      const pulse = getTurnPulse()
-      const liveness = describeLiveness({
-        lastDeltaAt: pulse.lastDeltaAt,
-        now: Date.now(),
-        startedAt: pulse.startedAt,
-        // Liveness cares about calls executing now, not the completed ledger.
-        toolCount: turn.tools.length
-      })
-      // The label is cumulative for this turn. Reattached snapshots restore
-      // settled calls into streamPendingTools; counting active calls alone made
-      // an eleven-tool run come back as "0 tools" while it was still working.
-      const toolCount = turn.streamPendingTools.length + turn.tools.length
-      const tokens = livenessTokens(turn)
-      const glyph = glyphRef.current
-      const label = labelRef.current
-
-      if (glyph) {
-        // ✻ is the frozen "working" glyph; a stalled swap keeps the hollow ring.
-        // While the turn streams, the glyph sweeps cyan → purple → cyan so
-        // "alive" reads from across the room, not only on inspection.
-        glyph.content = liveness.phase === 'stalled' ? `${livenessGlyph(liveness.phase, liveness.intensity)} ` : '✻ '
-        glyph.fg = liveness.phase === 'stalled' ? tone.stalled : pulsingAccentColor(Date.now() - pulse.startedAt)
-      }
-
-      if (label) {
-        if (compacting || turn.networkRetrying) {
-          // Compaction is one long provider call with no intermediate deltas;
-          // a spinner is the only honest "still working" signal.
-          const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
-          const frame = frames[Math.floor(Date.now() / 80) % frames.length]
-          label.content = `${frame} ${turn.networkRetrying ? "Retrying connection…" : "Compacting conversation…"}`
-          label.fg = t.color.accent
-          return
-        }
-
-        // Name the wait. Before the first request the harness is still
-        // preparing (the first turn in a big workspace snapshots it first);
-        // after it, nothing arrives until the model has read the whole
-        // prompt, which on a local model is the longest wait of the turn.
-        const phase = turn.providerWaiting
-          ? `Model is reading the prompt${turn.providerPromptTokens > 0 ? ` (${compactStatusNumber(turn.providerPromptTokens)} tokens)` : ''}…`
-          : !turn.providerStarted && toolCount === 0
-            ? 'Preparing the turn…'
-            : liveness.phase === 'stalled' ? 'Waiting for activity…' : livenessVerb(verbs, liveness.elapsedMs)
-        const parts = [
-          `${phase} ${formatStatusDuration(liveness.elapsedMs / 1000)}`,
-          `${toolCount} tool${toolCount === 1 ? '' : 's'}`
-        ]
-
-        if (tokens > 0) {
-          parts.push(`${compactStatusNumber(tokens)} tok`)
-        }
-
-        parts.push('(esc interrupt)')
-        label.content = parts.join(' · ')
-        label.fg = liveness.phase === 'stalled' ? t.color.warn : t.color.muted
-      }
-    }
-
-    paint()
-
-    const timer = setInterval(paint, LIVE_INDICATOR_TICK_MS)
-    timer.unref?.()
-
-    return () => clearInterval(timer)
-  }, [live, compacting, t.color.warn, t.color.muted, t.color.accent, tone, verbs])
-
-  if (!live && !compacting) {
+  if (!active) {
     return null
   }
 
+  const pulse = getTurnPulse()
+  const now = Date.now()
+  const liveness = describeLiveness({
+    lastDeltaAt: pulse.lastDeltaAt,
+    now,
+    startedAt: pulse.startedAt,
+    toolCount
+  })
+  const rawPhase = networkRetrying
+    ? 'Retrying connection…'
+    : compacting
+      ? 'Compacting context…'
+      : toolCount > 0
+        ? 'Working…'
+        : reasoningStreaming || providerWaiting
+          ? 'Thinking…'
+          : liveness.phase === 'stalled'
+            ? 'Waiting…'
+            : 'Generating…'
+  const phaseBudget = Math.max(10, (cols ?? terminalWidth) - 4)
+  const phase = truncateEnd(rawPhase, phaseBudget)
+
   return (
-    <Box alignSelf="flex-start" backgroundColor={t.color.completionBg} flexShrink={0} marginTop={1} paddingX={2}>
-      <text
-        fg={tone.streaming}
-        flexShrink={0}
-        ref={(renderable: TextRenderable | null) => {
-          glyphRef.current = renderable
-        }}
-      >
-        {'  '}
-      </text>
-      <text
-        fg={t.color.muted}
-        flexShrink={0}
-        ref={(renderable: TextRenderable | null) => {
-          labelRef.current = renderable
-        }}
-        truncate
-        wrapMode="none"
-      >
-        {' '}
-      </text>
+    <Box
+      flexDirection="row"
+      flexShrink={0}
+      marginBottom={terminalHeight >= 24 ? 1 : 0}
+      marginTop={terminalHeight >= 24 ? 1 : 0}
+      paddingX={1}
+    >
+      <Text wrap="truncate-end">
+        <BrailleSpinner active t={t} tick={effectiveTick} />
+        <ShimmerText active t={t} text={phase} tick={effectiveTick} />
+      </Text>
     </Box>
   )
 }
@@ -388,9 +340,9 @@ function CompactLiveProgress({ show }: { show: boolean }) {
   return (
     <Box flexDirection="column" flexShrink={0} marginTop={1} paddingLeft={3}>
       {compacting ? (
-        <Text color={t.color.accent} wrap="truncate-end">
-          <Span color={t.color.accent}>{'◌ '}</Span>
-          {'Compacting context…'}
+        <Text wrap="truncate-end">
+          <BrailleSpinner active t={t} />
+          <ShimmerText active t={t} text="Compacting context…" />
         </Text>
       ) : null}
       {visibleRows.filter(row => row.kind !== 'todo').map((row, index) => {
@@ -410,53 +362,133 @@ function CompactLiveProgress({ show }: { show: boolean }) {
   )
 }
 
+/** End-truncate a single-line string by terminal cell width without OpenTUI mid-string `...` cuts. */
+function truncateEnd(value: string, maxCols: number): string {
+  const budget = Math.max(4, Math.floor(maxCols))
+  if (stringWidth(value) <= budget) {
+    return value
+  }
+  let used = 0
+  let out = ''
+  for (const ch of value) {
+    const w = stringWidth(ch)
+    if (used + w > budget - 1) {
+      break
+    }
+    out += ch
+    used += w
+  }
+  return `${out.trimEnd()}…`
+}
+
 /** Current task context lives outside transcript scrolling, directly above input. */
-export function ComposerTaskSummary() {
+export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
-  const compact = useTerminalDimensions().height < 24
+  const live = useStore($turnLive)
+  const { height, width } = useTerminalDimensions()
+  const compact = height < 24
   const rawTodos = useTurnSelector(state => state.todos)
   const todos = rawTodos.filter(todo => todo.content.trim())
   const goal = ui.info?.goal?.trim()
-  if (!goal && !todos.length) return null
   const unfinished = todos.filter(todo => todo.status !== 'completed' && todo.status !== 'cancelled')
-  return <Box flexDirection="column" flexShrink={0} backgroundColor={t.color.statusBg}
-    borderSides={['left']} borderColor={t.color.accent} paddingX={1}
-    onClick={() => openOverlayIfUnblocked({ goal: true })}>
-    <Box justifyContent="space-between">
-      <Text bold color={t.ds.title}>{todos.length ? 'Tasks ' + todos.filter(todo => todo.status === 'completed').length + '/' + todos.length : 'Goal'}</Text>
-      <Text color={t.ds.secondary}>F10 · View plan</Text>
+  const hasInProgressTodo = unfinished.some(todo => todo.status === 'in_progress')
+  const goalActive = Boolean(goal && (!ui.info?.goal_phase || ui.info.goal_phase === 'active')) || live
+  const shouldShimmer = Boolean((goal || todos.length) && (goalActive || hasInProgressTodo))
+  const liveTick = useShimmerTick(shouldShimmer && tick === undefined)
+  const effectiveTick = tick ?? liveTick
+  if (!goal && !todos.length) return null
+  const cols = Math.max(20, Math.floor(width))
+  const label = todos.length ? `Tasks ${todos.filter(todo => todo.status === 'completed').length}/${todos.length}` : 'Goal'
+  const hint = cols >= 64 ? 'F10 · View plan' : ''
+  const goalPhase = ui.info?.goal_phase && ui.info.goal_phase !== 'active' ? ` · ${ui.info.goal_phase}` : ''
+  const headerPrefixCols = stringWidth(`${GLYPH.state} ${label}  `)
+  const hintReserve = hint ? stringWidth(hint) + 3 : 0
+  const goalBudget = Math.max(10, cols - 2 - headerPrefixCols - hintReserve)
+  const goalLine = goal ? truncateEnd(`${goal}${goalPhase}`, goalBudget) : ''
+  const todoBudget = Math.max(14, cols - 6)
+  const headerText = goalLine ? `${label}  ${goalLine}` : label
+  return (
+    <Box
+      backgroundColor={t.color.statusBg}
+      flexDirection="column"
+      flexShrink={0}
+      marginBottom={compact ? 0 : 1}
+      marginTop={!live && !compact ? 1 : 0}
+      onClick={() => openOverlayIfUnblocked({ goal: true })}
+      paddingX={1}
+      width="100%"
+    >
+      <Box flexDirection="row" flexShrink={0} gap={2} justifyContent="space-between" width="100%">
+        <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
+          <Text wrap="truncate-end">
+            <Span color={t.color.accent}>{`${GLYPH.state} `}</Span>
+            {goalActive ? (
+              <ShimmerText active t={t} text={headerText} tick={effectiveTick} />
+            ) : (
+              <>
+                <Span bold color={t.ds.title}>{label}</Span>
+                {goalLine ? <Span color={t.ds.secondary}>{`  ${goalLine}`}</Span> : null}
+              </>
+            )}
+          </Text>
+        </Box>
+        {hint ? (
+          <Box flexShrink={0}>
+            <Text color={t.ds.caption}>{hint}</Text>
+          </Box>
+        ) : null}
+      </Box>
+      {unfinished.slice(0, compact ? 1 : 2).map(todo => {
+        const todoText = truncateEnd(todo.content, todoBudget)
+        if (todo.status === 'in_progress') {
+          return (
+            <Text key={todo.id} wrap="truncate-end">
+              <Span color={t.ds.meta}>{'  '}</Span>
+              <BrailleSpinner active t={t} tick={effectiveTick} />
+              <ShimmerText active t={t} text={todoText} tick={effectiveTick} />
+            </Text>
+          )
+        }
+        return (
+          <Text color={t.ds.secondary} key={todo.id} wrap="truncate-end">
+            {`  ○ ${todoText}`}
+          </Text>
+        )
+      })}
     </Box>
-    {goal ? <Text color={t.color.text} wrap="truncate-end">{goal}{ui.info?.goal_phase && ui.info.goal_phase !== "active" ? ` · ${ui.info.goal_phase}` : ""}</Text> : null}
-    {unfinished.slice(0, compact ? 1 : 3).map(todo => <Text key={todo.id} color={todo.status === 'in_progress' ? t.color.accent : t.color.text} wrap="truncate-end">{todo.status === 'in_progress' ? '◌ ' : '○ '}{todo.content}</Text>)}
-  </Box>
+  )
 }
 
 // ── Prompt overlays (approval / confirm / clarify) ─────────────────────────
 
 const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
-const APPROVAL_LABELS = { once: 'run it once', session: 'allow for this session', always: 'always allow this exact shape', deny: 'deny and tell the agent why' }
-/** The letter each answer actually answers to, printed as its own cap. */
-const APPROVAL_HOTKEY = { once: 'y', session: 'a', always: '3', deny: 'n' }
-/**
- * What each answer costs you next time. The canvas puts this on the right of
- * every option row for the same reason the home chips carry their counts:
- * the choice should be informed before the keypress, not after it.
- */
+const APPROVAL_LABELS = {
+  once: 'Allow once',
+  session: 'Allow for this session',
+  always: 'Always allow this command',
+  deny: 'Deny'
+}
+const APPROVAL_COMPACT_LABELS = {
+  once: 'Allow once',
+  session: 'Allow session',
+  always: 'Always allow',
+  deny: 'Deny'
+}
 const APPROVAL_CONSEQUENCE = {
   once: 'asks again next time',
   session: 'until this session ends',
   always: 'writes a rule to your policy',
-  deny: '⎋ denies silently'
+  deny: 'esc denies'
 }
 
 export type ApprovalKeyChoice = 'deny' | 'once' | 'session'
 
 /**
- * Direct letter bindings for the approval card (mockup 10): y approves once,
- * a approves for this session — deliberately the same session-scoped option
- * the list offers, never the permanent "always" — and n denies. Esc denies
- * separately in the key handler; numbers keep their quick-select role.
+ * Direct letter bindings for the approval card: y approves once, a approves
+ * for this session — deliberately the same session-scoped option the list
+ * offers, never the permanent "always" — and n denies. Esc denies separately
+ * in the key handler; numbers keep their quick-select role.
  */
 export const APPROVAL_KEY_CHOICES: Readonly<Record<string, ApprovalKeyChoice>> = {
   a: 'session',
@@ -467,15 +499,38 @@ export const APPROVAL_KEY_CHOICES: Readonly<Record<string, ApprovalKeyChoice>> =
 export const approvalKeyChoice = (key: string): null | ApprovalKeyChoice =>
   APPROVAL_KEY_CHOICES[key.toLowerCase()] ?? null
 
-function InlinePromptPanel({ accent, children }: { accent: string; children: ReactNode }) {
-  const t = useStore($uiTheme)
-
+function InlinePromptPanel({ children }: { accent?: string; children: ReactNode }) {
   return (
-    <Box backgroundColor={t.color.completionBg} flexDirection="row" flexShrink={0} marginBottom={1} marginTop={1}>
-      <Box backgroundColor={accent} flexShrink={0} width={1} />
-      <Box flexDirection="column" flexGrow={1} flexShrink={0} paddingX={2} paddingY={1}>
-        {children}
-      </Box>
+    <Box flexDirection="column" flexShrink={0} paddingX={1} paddingY={0} width="100%">
+      {children}
+    </Box>
+  )
+}
+
+/** `agy`-style footer: bold `Keyboard:` + `<bold key> <dim action>` pairs. */
+/** Strictly caps Slot 1 inline bottom drawers so they never crush the screen above the composer. */
+const inlineDrawerHeightLimit = (terminalRows: number): number =>
+  Math.min(18, Math.max(8, Math.floor(terminalRows * 0.44)))
+
+function InlineKeyboardFooter({
+  items,
+  t
+}: {
+  items: ReadonlyArray<readonly [key: string, action: string]>
+  t: Theme
+}) {
+  return (
+    <Box flexShrink={0} marginTop={1} width="100%">
+      <Text wrap="truncate-end">
+        <Span bold color={t.ds.strong}>Keyboard: </Span>
+        {items.map(([key, action], index) => (
+          <Span key={`${key}:${action}`}>
+            {index > 0 ? '  ' : ''}
+            <Span bold color={t.ds.title}>{key}</Span>
+            <Span color={t.ds.meta}>{` ${action}`}</Span>
+          </Span>
+        ))}
+      </Text>
     </Box>
   )
 }
@@ -484,9 +539,12 @@ function PromptPanelGap() {
   return <Box flexShrink={0} height={1} />
 }
 
-function NoticeBanner({ notice, t }: { notice: Notice | null; t: Theme }) {
+function NoticeBanner({ cols, notice, t }: { cols?: number; notice: Notice | null; t: Theme }) {
   const { width, height } = useTerminalDimensions()
-  const lines = useMemo(() => (notice?.text ?? '').split('\n').flatMap(line => wrapWithContinuation(line, Math.max(10, width - 9))), [notice?.text, width])
+  // Wrap against the owning reading column rather than full terminal width so
+  // notices inside a narrow welcome/sidebar pane do not double-wrap.
+  const columnWidth = cols ?? width
+  const lines = useMemo(() => (notice?.text ?? '').split('\n').flatMap(line => wrapWithContinuation(line, Math.max(10, columnWidth - 5))), [notice?.text, columnWidth])
   const open = () => {
     if (!notice?.text || overlayBlocksBackgroundHotkeys($overlayState.get())) return
     patchOverlayState({ pager: { title: 'Notice', lines, offset: 0 } })
@@ -509,14 +567,23 @@ function NoticeBanner({ notice, t }: { notice: Notice | null; t: Theme }) {
         : notice.level === 'success'
           ? t.color.statusGood
           : t.color.accent
+  const textColor =
+    notice.level === 'error' ? t.color.error : notice.level === 'warn' ? t.color.warn : t.ds.secondary
+  const visibleLines = lines.slice(0, Math.max(1, Math.min(3, Math.floor(height / 6))))
+  const hint = notice.key === 'reflection' ? 'Alt+N full · next message dismisses' : 'Alt+N full'
+  const inlineHint =
+    visibleLines.length === 1 && stringWidth(visibleLines[0] ?? '') + stringWidth(hint) + 4 <= columnWidth
 
   return (
-    <Box flexDirection="row" flexShrink={0} marginBottom={1} paddingX={2}>
-      <Box backgroundColor={color} flexShrink={0} width={1} />
-      <Box backgroundColor={t.color.completionBg} flexDirection="column" flexGrow={1} flexShrink={1} paddingX={1} onClick={open}>
-        {lines.slice(0, Math.max(1, Math.min(4, Math.floor(height / 6)))).map((line, index) => <Text key={index} color={color} wrap="wrap">{line}</Text>)}
-        <Text color={t.color.muted}>{notice.key === 'reflection' ? 'Alt+N · full notice; next message dismisses' : 'Alt+N · full notice'}</Text>
-      </Box>
+    <Box flexDirection="column" flexShrink={0} marginBottom={height >= 24 ? 1 : 0} onClick={open} width="100%">
+      {visibleLines.map((line, index) => (
+        <Text key={index} wrap="wrap">
+          {index === 0 ? <Span color={color}>{`${GLYPH.state} `}</Span> : '  '}
+          <Span color={textColor}>{line}</Span>
+          {inlineHint && index === 0 ? <Span color={t.ds.caption}>{`  ${hint}`}</Span> : null}
+        </Text>
+      ))}
+      {!inlineHint ? <Text color={t.ds.caption} wrap="truncate-end">{`  ${hint}`}</Text> : null}
     </Box>
   )
 }
@@ -541,10 +608,11 @@ function ProviderPromptOverlay({ actions }: Pick<AppLayoutProps, 'actions'>) {
   const allowFreeform = clarify?.allowFreeform !== false
   const typing = Boolean(clarify && (customValue || choices.length === 0))
   const masked = Boolean(clarify && typing && providerPromptIsSecret(clarify))
-  const rowCount = Math.max(1, Math.min(10, height - 13, choices.length + (allowFreeform ? 1 : 0)))
+  const drawerLimit = inlineDrawerHeightLimit(height)
+  const rowCount = Math.max(1, Math.min(8, Math.max(1, drawerLimit - 5), choices.length + (allowFreeform ? 1 : 0)))
   const totalRows = choices.length + (allowFreeform ? 1 : 0)
   const offset = Math.max(0, Math.min(selected - Math.floor(rowCount / 2), totalRows - rowCount))
-  const panelWidth = responsivePanelWidth(width, { max: 84, min: 34 })
+  const panelWidth = Math.max(24, width - 2)
 
   useEffect(() => {
     setCustomValue(false)
@@ -576,7 +644,7 @@ function ProviderPromptOverlay({ actions }: Pick<AppLayoutProps, 'actions'>) {
         return
       }
 
-      if (event.name === 'return' || event.name === 'enter' || event.name === 'kpenter' || event.name === 'linefeed') {
+      if (isAcceptKey(event) || event.name === 'linefeed') {
         actions.answerClarify(maskedValue)
       } else if (event.name === 'backspace' || event.name === 'delete') {
         setMaskedValue(value => value.slice(0, -1))
@@ -601,7 +669,7 @@ function ProviderPromptOverlay({ actions }: Pick<AppLayoutProps, 'actions'>) {
       setSelected(current => Math.min(totalRows - 1, current + 1))
     } else if (quick >= 1 && quick <= Math.min(9, choices.length)) {
       actions.answerClarify(choices[quick - 1]!)
-    } else if (event.name === 'return' || event.name === 'enter' || event.name === 'kpenter') {
+    } else if (isAcceptKey(event)) {
       const choice = choices[selected]
 
       if (choice) {
@@ -636,123 +704,81 @@ function ProviderPromptOverlay({ actions }: Pick<AppLayoutProps, 'actions'>) {
   const rows = [...choices, ...(allowFreeform ? ['Type a custom value…'] : [])]
 
   return (
-    <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
-      flexDirection="column"
-      height="100%"
-      justifyContent="center"
-      left={0}
-      position="absolute"
-      top={0}
-      width="100%"
-      zIndex={190}
-    >
-      <box
-        backgroundColor={t.color.overlayBg}
-        flexDirection="column"
-        flexShrink={0}
-        paddingBottom={2}
-        paddingLeft={2}
-        paddingRight={2}
-        paddingTop={2}
-        width={panelWidth}
-      >
-        <box flexDirection="row" flexShrink={0} justifyContent="space-between" marginBottom={1}>
-          <text fg={t.color.accent} flexShrink={0}>
-            <b>{title}</b>
-          </text>
-          <text fg={t.color.muted} flexShrink={0}>
-            esc close
-          </text>
-        </box>
+    <Box flexDirection="column" flexShrink={0} paddingX={1} width="100%">
+      <Text bold color={t.ds.strong} wrap="truncate-end">
+        {title}
+      </Text>
+      <Text color={t.ds.meta} wrap="wrap">
+        {question}
+      </Text>
 
-        <text fg={t.color.text} flexShrink={0} wrapMode="word">
-          {question}
-        </text>
+      {typing ? (
+        <>
+          <Box flexDirection="row" flexShrink={0} marginTop={1} minHeight={1} width="100%">
+            <Text color={t.color.accent}>{`${t.brand.prompt} `}</Text>
+            {masked ? (
+              <Text color={maskedValue.length > 0 ? t.color.text : t.color.muted}>
+                {maskedValue.length > 0 ? '•'.repeat(Math.min(maskedValue.length, Math.max(0, panelWidth - 6))) : 'API key'}
+              </Text>
+            ) : (
+              <textarea
+                cursorColor={t.color.accent}
+                cursorStyle={{ blinking: true, style: 'line' }}
+                focused
+                focusedBackgroundColor={t.color.statusBg}
+                focusedTextColor={t.color.text}
+                keyBindings={TEXTAREA_KEY_BINDINGS}
+                maxHeight={4}
+                minHeight={1}
+                onSubmit={() => {
+                  actions.answerClarify(inputRef.current?.plainText.trim() ?? '')
+                  inputRef.current?.clear()
+                }}
+                placeholder={clarify.placeholder || 'Type a value…'}
+                placeholderColor={t.color.muted}
+                ref={inputRef}
+                style={{ flexGrow: 1, flexShrink: 0 }}
+                wrapMode="word"
+              />
+            )}
+          </Box>
+          <InlineKeyboardFooter
+            items={[
+              ['enter', 'Continue'],
+              ['esc', customValue && choices.length ? 'Go back' : 'Close']
+            ]}
+            t={t}
+          />
+        </>
+      ) : (
+        <>
+          <Box flexDirection="column" flexShrink={0} marginTop={1} width="100%">
+            {rows.slice(offset, offset + rowCount).map((choice, index) => {
+              const absoluteIndex = offset + index
+              const active = absoluteIndex === selected
 
-        {typing ? (
-          <>
-            <box
-              backgroundColor={t.color.overlayBg}
-              flexDirection="row"
-              flexShrink={0}
-              marginTop={1}
-              minHeight={3}
-              paddingLeft={1}
-              paddingRight={1}
-              paddingTop={1}
-            >
-              <text fg={t.color.accent} flexShrink={0}>
-                ›{' '}
-              </text>
-              {masked ? (
-                <text fg={t.color.text} flexShrink={0}>
-                  {'•'.repeat(Math.min(maskedValue.length, Math.max(0, panelWidth - 8))) || 'API key'}
-                </text>
-              ) : (
-                <textarea
-                  focused
-                  focusedBackgroundColor={t.color.overlayBg}
-                  focusedTextColor={t.color.text}
-                  keyBindings={TEXTAREA_KEY_BINDINGS}
-                  maxHeight={5}
-                  minHeight={1}
-                  onSubmit={() => {
-                    actions.answerClarify(inputRef.current?.plainText.trim() ?? '')
-                    inputRef.current?.clear()
-                  }}
-                  placeholder={clarify.placeholder || 'Type a value…'}
-                  placeholderColor={t.color.muted}
-                  ref={inputRef}
-                  style={{ flexGrow: 1, flexShrink: 0 }}
-                  wrapMode="word"
-                />
-              )}
-            </box>
-            <text fg={t.color.muted} flexShrink={0} marginTop={1}>
-              Enter continue · Esc {customValue && choices.length ? 'back' : 'cancel setup'}
-            </text>
-          </>
-        ) : (
-          <>
-            <box flexDirection="column" flexShrink={0} marginTop={1}>
-              {rows.slice(offset, offset + rowCount).map((choice, index) => {
-                const absoluteIndex = offset + index
-                const active = absoluteIndex === selected
-
-                return (
-                  <box
-                    backgroundColor={active ? t.color.completionCurrentBg : undefined}
-                    flexShrink={0}
-                    height={1}
-                    key={`${absoluteIndex}:${choice}`}
-                    paddingLeft={1}
-                    paddingRight={1}
-                    width="100%"
-                  >
-                    <text
-                      fg={active ? t.color.accent : absoluteIndex < choices.length ? t.color.text : t.color.muted}
-                      flexShrink={0}
-                      truncate
-                      width="100%"
-                      wrapMode="none"
-                    >
-                      {active ? '›' : ' '}{' '}
-                      {absoluteIndex < choices.length && absoluteIndex < 9 ? `${absoluteIndex + 1}. ` : ''}
-                      {choice}
-                    </text>
-                  </box>
-                )
-              })}
-            </box>
-            <text fg={t.color.muted} flexShrink={0} marginTop={1}>
-              ↑/↓ navigate · Enter select · Esc cancel setup
-            </text>
-          </>
-        )}
-      </box>
-    </box>
+              return (
+                <Box flexShrink={0} height={1} key={`${absoluteIndex}:${choice}`} width="100%">
+                  <Text bold={active} color={active ? t.ds.strong : absoluteIndex < choices.length ? t.ds.secondary : t.ds.meta} wrap="truncate-end">
+                    <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                    {absoluteIndex < choices.length && absoluteIndex < 9 ? `${absoluteIndex + 1}. ` : ''}
+                    {choice}
+                  </Text>
+                </Box>
+              )
+            })}
+          </Box>
+          <InlineKeyboardFooter
+            items={[
+              ['↑/↓', 'Navigate'],
+              ['enter', 'Select'],
+              ['esc', 'Close']
+            ]}
+            t={t}
+          />
+        </>
+      )}
+    </Box>
   )
 }
 
@@ -761,15 +787,9 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
   const overlay = useStore($overlayState)
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
-  // The prompt zone renders inside the composer's reading column, so its own
-  // wrapping has to measure against the same width the column does.
+  // The prompt zone renders across the full terminal width.
   const { width: terminalColumns, height: terminalRows } = useTerminalDimensions()
-  const railVisible = useStore($agentRailVisible)
-  const panelDelta = useStore($panelWidthDelta)
-  const agents = useTurnSelector(state => state.subagents.length)
-  const history = useStore($spawnHistory)
-  const archived = spawnHistoryForSession(history, ui.sid).reduce((count, snapshot) => count + snapshot.subagents.length, 0)
-  const composerColumns = agentContentWidth(terminalColumns, agents + archived, railVisible, panelDelta)
+  const composerColumns = terminalColumns
   const approvalScroll = useRef<ScrollBoxRenderable | null>(null)
   const [sel, setSel] = useState(0)
   const [customClarify, setCustomClarify] = useState(false)
@@ -879,8 +899,8 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
     }
 
     if (approval) {
-      if ((name === 'pageup' || name === 'pagedown') && !event.shift) {
-        approvalScroll.current?.scrollBy(name === 'pageup' ? -3 : 3)
+      if ((isPageUpKey(event) || isPageDownKey(event)) && !event.shift) {
+        approvalScroll.current?.scrollBy(isPageUpKey(event) ? -3 : 3)
         event.preventDefault()
         event.stopPropagation()
         return
@@ -913,7 +933,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
             setSel(s => Math.max(0, s - 1))
           } else if (name === 'down') {
             setSel(s => Math.min(dynamicApprovalOptions.length - 1, s + 1))
-          } else if (name === 'return' || name === 'enter') {
+          } else if (isAcceptKey(event)) {
             chooseDynamicApprovalOption(dynamicApprovalOptions[sel] ?? dynamicApprovalOptions[0]!)
           } else {
             return
@@ -941,7 +961,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
           setSel(s => Math.max(0, s - 1))
         } else if (name === 'down') {
           setSel(s => Math.min(opts.length - 1, s + 1))
-        } else if (name === 'return' || name === 'enter') {
+        } else if (isAcceptKey(event)) {
           actions.answerApproval(opts[sel]!)
         } else {
           return
@@ -961,7 +981,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
         patchOverlayState({ confirm: null })
         event.preventDefault()
         event.stopPropagation()
-      } else if (lower === 'y' || name === 'return' || name === 'enter' || name === 'kpenter') {
+      } else if (lower === 'y' || isAcceptKey(event)) {
         patchOverlayState({ confirm: null })
         confirm.onConfirm()
         event.preventDefault()
@@ -1023,7 +1043,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
           setSel(s => Math.max(0, s - 1))
         } else if (name === 'down') {
           setSel(s => Math.min(maxIdx, s + 1))
-        } else if (name === 'return' || name === 'enter') {
+        } else if (isAcceptKey(event)) {
           if (clarifyAllowFreeform && sel === clarifyChoices.length) {
             setCustomClarify(true)
           } else {
@@ -1042,7 +1062,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
         setSel(s => Math.max(0, s - 1))
       } else if (name === 'down') {
         setSel(s => Math.min(maxIdx, s + 1))
-      } else if (name === 'return' || name === 'enter') {
+      } else if (isAcceptKey(event)) {
         const choice = clarifyChoices[sel]
 
         if (choice !== undefined) {
@@ -1079,29 +1099,50 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
   }, [approval, confirm, clarify, secret, sudo])
 
   if (approval) {
-    const scope = writePolicyLabel(ui.info?.permission_mode)
     const compact = terminalRows < 32 || composerColumns < 76
-    const labels = { once: 'run it once', session: 'allow this session', always: 'always allow this command', deny: 'deny' }
     const approvalDiffs = approval.diffs?.length ? approval.diffs : approval.diff ? [approval.diff] : []
     const diffPreview = approvalDiffs.length > 0 ? formatApprovalDiffPreview(approvalDiffs, compact ? 6 : 12) : []
     const effectiveCwd = approval.cwd || ui.info?.cwd
+    const commandLines = wrapWithContinuation(approval.command, Math.max(1, contentColumnWidth(composerColumns) - 8))
+    const descriptionLines = approval.description || effectiveCwd
+      ? Math.max(1, Math.ceil(stringWidth(`${approval.description ?? ''}${approval.description && effectiveCwd ? ' · ' : ''}${effectiveCwd ?? ''}`) / Math.max(12, contentColumnWidth(composerColumns) - 8)))
+      : 0
+    const previewLines =
+      commandLines.length +
+      descriptionLines +
+      (approval.locations?.length ? Math.min(6, approval.locations.length) : 0) +
+      (diffPreview.length > 0 ? diffPreview.length + 1 : 0)
+    const drawerLimit = inlineDrawerHeightLimit(terminalRows)
+    const choiceCount = dynamicApprovalOptions ? dynamicApprovalOptions.length : opts.length
+    const footerGap = terminalRows >= 24 ? 1 : 0
+    const chromeRows = 2 + choiceCount + (compact ? 1 : 0) + footerGap
+    const maxPreviewRows = Math.max(1, drawerLimit - chromeRows)
+    const previewHeight = Math.max(1, Math.min(previewLines, maxPreviewRows))
+    const footerWidth = Math.max(16, composerColumns - 2)
+
     return (
-      <Box flexDirection="column" flexShrink={0} marginTop={1} paddingLeft={1} borderSides={['left']} borderColor={t.color.warn}>
-        <Text bold color={t.color.warn}>Approval needed · POLICY: ASK</Text>
-        <scrollbox ref={approvalScroll} style={{ height: Math.max(2, Math.min(14, terminalRows - 20)), flexShrink: 0 }}>
+      <InlinePromptPanel accent={t.ds.hairline}>
+        <Text bold color={t.ds.title}>Approve action</Text>
+        <scrollbox ref={approvalScroll} style={{ height: previewHeight, flexShrink: 0 }}>
           <Box flexDirection="column" flexShrink={0}>
-            <Text color={t.ds.caption}>WHAT WILL RUN</Text>
-            {wrapWithContinuation(approval.command, Math.max(1, contentColumnWidth(composerColumns) - 3)).map((line,index) =>
-              <Text color={t.ds.strong} key={index}>{line}</Text>)}
-            {effectiveCwd ? <Text color={t.ds.meta} wrap="wrap">{'cwd ' + effectiveCwd}</Text> : null}
-            <Text color={t.ds.caption}>WHO ASKED</Text>
-            <Text color={t.ds.prose} wrap="wrap">{approval.description}</Text>
+            {commandLines.map((line, index) => (
+              <Text color={t.ds.strong} key={index}>
+                {'  '}{line}
+              </Text>
+            ))}
+            {approval.description ? (
+              <Text color={t.ds.secondary} wrap="wrap">
+                {'  '}{approval.description}
+                {effectiveCwd ? ` · ${effectiveCwd}` : ''}
+              </Text>
+            ) : effectiveCwd ? (
+              <Text color={t.ds.meta} wrap="wrap">{'  '}{effectiveCwd}</Text>
+            ) : null}
             {approval.locations && approval.locations.length > 0 ? (
               <>
-                <Text color={t.ds.caption}>LOCATIONS</Text>
                 {approval.locations.slice(0, 6).map((loc, idx) => (
                   <Text color={t.ds.meta} key={idx} wrap="truncate-end">
-                    {loc.path}{loc.line !== undefined ? `:${loc.line}` : ''}
+                    {'  '}{loc.path}{loc.line !== undefined ? `:${loc.line}` : ''}
                   </Text>
                 ))}
               </>
@@ -1109,7 +1150,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
             {diffPreview.length > 0 ? (
               <>
                 <Text color={t.ds.caption}>
-                  {approvalDiffs.length > 1 ? `DIFF PREVIEW (${approvalDiffs.length} files)` : 'DIFF PREVIEW'}
+                  {'  '}{approvalDiffs.length > 1 ? `DIFF PREVIEW (${approvalDiffs.length} files)` : 'DIFF PREVIEW'}
                 </Text>
                 {diffPreview.map((line, idx) => (
                   <Text
@@ -1125,32 +1166,28 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                     key={idx}
                     wrap="truncate-end"
                   >
-                    {line.text}
+                    {'  '}{line.text}
                   </Text>
                 ))}
               </>
             ) : null}
-            <Text color={t.ds.caption}>WHY YOU ARE SEEING THIS</Text>
-            <Text color={t.ds.prose} wrap="wrap">{'Interaction mode is ' + (ui.info?.mode || 'code') + ' — ' + scope + '.'}</Text>
-            <Text color={t.ds.meta} wrap="wrap">{approval.allowPermanent === false
-              ? 'Permanent allow is unavailable for this command.'
-              : 'Always creates a rule for this exact command shape; different arguments ask again.'}</Text>
           </Box>
         </scrollbox>
         {dynamicApprovalOptions ? (
           <>
             {dynamicApprovalOptions.map((option, index) => {
               const consequence = option.warning || approvalConsequenceForOptionKind(option.kind)
+              const active = sel === index
               return (
                 <Box
-                  backgroundColor={sel === index ? t.color.selectionBg : undefined}
                   flexShrink={0}
                   justifyContent="space-between"
                   key={option.option_id}
                   onClick={() => chooseDynamicApprovalOption(option)}
                 >
-                  <Text color={sel === index ? t.ds.title : t.ds.secondary} wrap="truncate-end">
-                    {(sel === index ? '› ' : '  ') + `${index + 1} ${option.name}`}
+                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="truncate-end">
+                    <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                    {`${index + 1}. ${option.name}`}
                   </Text>
                   {!compact && consequence ? <Text color={t.ds.meta} wrap="truncate-end">{consequence}</Text> : null}
                 </Box>
@@ -1161,24 +1198,55 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                 {approvalConsequenceForOptionKind(dynamicApprovalOptions[sel]?.kind ?? '')}
               </Text>
             ) : null}
-            <Text color={t.ds.caption} wrap="wrap">
-              {`↑↓ choose · 1-${dynamicApprovalOptions.length} quick · ⏎ choose · Esc deny · PgUp/PgDn details`}
-            </Text>
+            <Box flexShrink={0} marginTop={footerGap} width="100%">
+              <KeyboardHintFooter
+                optional={[
+                  { key: `1-${dynamicApprovalOptions.length}`, action: 'quick' },
+                  { key: '⌃b/⌃f', action: 'page' },
+                  { key: '↑↓', action: 'choose' },
+                  { key: 'Enter', action: 'confirm' }
+                ]}
+                pinned={[{ key: 'Esc', action: 'deny' }]}
+                t={t}
+                width={footerWidth}
+              />
+            </Box>
           </>
         ) : (
           <>
-            {opts.map((option,index)=><Box onClick={() => actions.answerApproval(option)} key={option} flexShrink={0} justifyContent="space-between"
-              backgroundColor={sel === index ? t.color.selectionBg : undefined}>
-              <Text color={sel === index ? t.ds.title : t.ds.secondary} wrap="truncate-end">
-                {(sel === index ? '› ' : '  ') + APPROVAL_HOTKEY[option] + ' ' + (compact ? labels[option] : APPROVAL_LABELS[option])}
-              </Text>
-              {!compact ? <Text color={t.ds.meta} wrap="truncate-end">{APPROVAL_CONSEQUENCE[option]}</Text> : null}
-            </Box>)}
-            {compact ? <Text color={t.ds.meta} wrap="wrap">{APPROVAL_CONSEQUENCE[opts[sel] ?? 'deny']}</Text> : null}
-            <Text color={t.ds.caption} wrap="wrap">↑↓ choose · ⏎ choose · Esc deny · PgUp/PgDn details</Text>
+            {opts.map((option, index) => {
+              const active = sel === index
+              return (
+                <Box
+                  flexShrink={0}
+                  justifyContent="space-between"
+                  key={option}
+                  onClick={() => actions.answerApproval(option)}
+                >
+                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="truncate-end">
+                    <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                    {`${index + 1}. ` + (compact ? APPROVAL_COMPACT_LABELS[option] : APPROVAL_LABELS[option])}
+                  </Text>
+                  {!compact ? <Text color={t.ds.meta} wrap="truncate-end">{APPROVAL_CONSEQUENCE[option]}</Text> : null}
+                </Box>
+              )
+            })}
+            <Box flexShrink={0} marginTop={footerGap} width="100%">
+              <KeyboardHintFooter
+                optional={[
+                  { key: 'y/a/n', action: 'quick' },
+                  { key: '⌃b/⌃f', action: 'page' },
+                  { key: '↑↓', action: 'choose' },
+                  { key: 'Enter', action: 'confirm' }
+                ]}
+                pinned={[{ key: 'Esc', action: 'deny' }]}
+                t={t}
+                width={footerWidth}
+              />
+            </Box>
           </>
         )}
-      </Box>
+      </InlinePromptPanel>
     )
   }
 
@@ -1199,7 +1267,12 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
           </>
         ) : null}
         <PromptPanelGap />
-        <Text color={t.color.muted}>Y/Enter confirm · N/Esc cancel</Text>
+        <KeyboardHintFooter
+          optional={[{ key: 'y/enter', action: 'confirm' }]}
+          pinned={[{ key: 'n/esc', action: 'cancel' }]}
+          t={t}
+          width={Math.max(16, composerColumns - 2)}
+        />
       </InlinePromptPanel>
     )
   }
@@ -1207,29 +1280,27 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
   if (clarify && !providerClarify && activeClarifyQuestion) {
     const visibleChoices = clarifyAllowFreeform ? [...clarifyChoices, 'Other (type your answer)'] : clarifyChoices
     return (
-      <InlinePromptPanel accent={t.color.accent}>
+      <InlinePromptPanel accent={t.ds.hairline}>
         {clarifyQuestions.length > 1 ? (
           <Text color={t.color.accent}>
             {`Question ${stepIndex + 1} of ${clarifyQuestions.length}`}
           </Text>
         ) : null}
-        <Text bold color={t.color.text} wrap="wrap">
+        <Text bold color={t.ds.title} wrap="wrap">
           {activeClarifyQuestion.question}
         </Text>
         {clarify.mode === 'url' && clarify.url ? (
-          <>
-            <PromptPanelGap />
-            <Text color={t.color.accent} wrap="wrap">
-              {`URL: ${clarify.url}`}
-            </Text>
-          </>
+          <Text color={t.color.accent} wrap="wrap">
+            {`  URL: ${clarify.url}`}
+          </Text>
         ) : null}
-        <PromptPanelGap />
         {typingClarify ? (
           <>
-            <Box backgroundColor={t.color.statusBg} paddingX={1} paddingY={1}>
-              <Text color={t.color.accent}>› </Text>
+            <Box backgroundColor={t.color.statusBg} paddingX={1} paddingY={0}>
+              <Text color={t.color.accent}>{`${t.brand.prompt} `}</Text>
               <textarea
+                cursorColor={t.color.accent}
+                cursorStyle={{ blinking: true, style: 'line' }}
                 focused
                 focusedTextColor={t.color.text}
                 keyBindings={TEXTAREA_KEY_BINDINGS}
@@ -1255,30 +1326,27 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                 wrapMode="word"
               />
             </Box>
-            <PromptPanelGap />
-            <Text color={t.color.muted}>
-              Enter send · Shift+Enter newline · Esc {clarifyChoices.length || stepIndex > 0 ? 'back' : 'cancel'}
-            </Text>
+            <Box flexShrink={0} marginTop={terminalRows >= 24 ? 1 : 0} width="100%">
+              <KeyboardHintFooter
+                optional={[
+                  { key: 'enter', action: 'send' },
+                  { key: 'shift+enter', action: 'newline' }
+                ]}
+                pinned={[{ key: 'esc', action: clarifyChoices.length || stepIndex > 0 ? 'back' : 'cancel' }]}
+                t={t}
+                width={Math.max(16, composerColumns - 2)}
+              />
+            </Box>
           </>
         ) : (
           <>
             {visibleChoices.map((choice, i) => {
               const isOther = clarifyAllowFreeform && i === clarifyChoices.length
               const checked = !isOther && selectedMulti.includes(choice)
-              const marker = clarifyMultiSelect
-                ? isOther
-                  ? sel === i
-                    ? '›'
-                    : ' '
-                  : checked
-                    ? '[x]'
-                    : '[ ]'
-                : sel === i
-                  ? '●'
-                  : '○'
+              const active = sel === i
+              const checkbox = clarifyMultiSelect && !isOther ? (checked ? '[x] ' : '[ ] ') : ''
               return (
                 <Box
-                  backgroundColor={sel === i ? t.color.selectionBg : undefined}
                   key={i}
                   onClick={() => {
                     if (isOther) {
@@ -1289,20 +1357,35 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                       commitClarifyAnswer(choice)
                     }
                   }}
-                  paddingX={1}
                 >
-                  <Text color={sel === i ? t.color.label : t.color.muted} wrap="wrap">
-                    {i + 1} {marker} {choice}
+                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="wrap">
+                    <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                    {`${i + 1}. ${checkbox}${choice}`}
                   </Text>
                 </Box>
               )
             })}
-            <PromptPanelGap />
-            <Text color={t.color.muted} wrap="wrap">
-              {clarifyMultiSelect
-                ? `↑/↓ move · Space/1-${clarifyChoices.length} toggle · Enter confirm · Esc ${stepIndex > 0 ? 'back' : 'cancel'}`
-                : `${clarify.mode === 'url' && clarify.url ? 'O open link · ' : ''}↑/↓ select · Enter confirm · 1-${clarifyChoices.length} quick · Esc ${stepIndex > 0 ? 'back' : 'cancel'}`}
-            </Text>
+            <Box flexShrink={0} marginTop={terminalRows >= 24 ? 1 : 0} width="100%">
+              <KeyboardHintFooter
+                optional={
+                  clarifyMultiSelect
+                    ? [
+                        { key: '↑/↓', action: 'move' },
+                        { key: `space/1-${clarifyChoices.length}`, action: 'toggle' },
+                        { key: 'enter', action: 'confirm' }
+                      ]
+                    : [
+                        ...(clarify.mode === 'url' && clarify.url ? [{ key: 'o', action: 'open link' }] : []),
+                        { key: '↑/↓', action: 'select' },
+                        { key: `1-${clarifyChoices.length}`, action: 'quick' },
+                        { key: 'enter', action: 'confirm' }
+                      ]
+                }
+                pinned={[{ key: 'esc', action: stepIndex > 0 ? 'back' : 'cancel' }]}
+                t={t}
+                width={Math.max(16, composerColumns - 2)}
+              />
+            </Box>
           </>
         )}
       </InlinePromptPanel>
@@ -1316,10 +1399,18 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
           {secret?.prompt ?? 'sudo password required'}
         </Text>
         {secret ? <Text color={t.color.muted}>for {secret.envVar}</Text> : null}
-        <PromptPanelGap />
-        <Text color={t.color.text}>› {'•'.repeat(Math.min(maskedValue.length, 48)) || ' '}</Text>
-        <PromptPanelGap />
-        <Text color={t.color.muted}>Enter submit · Esc/Ctrl+C cancel</Text>
+        <Text color={maskedValue.length > 0 ? t.color.text : t.color.muted}>
+          <Span color={t.color.accent}>{`${t.brand.prompt} `}</Span>
+          {maskedValue.length > 0 ? '•'.repeat(Math.min(maskedValue.length, 48)) : secret ? 'Type secret…' : 'Type password…'}
+        </Text>
+        <Box flexShrink={0} marginTop={terminalRows >= 24 ? 1 : 0} width="100%">
+          <KeyboardHintFooter
+            optional={[{ key: 'enter', action: 'submit' }]}
+            pinned={[{ key: 'esc/ctrl+c', action: 'cancel' }]}
+            t={t}
+            width={Math.max(16, composerColumns - 2)}
+          />
+        </Box>
       </InlinePromptPanel>
     )
   }
@@ -1332,26 +1423,39 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
 /** Queued follow-ups remain attached to the composer. */
 function QueuePanel({ composer }: Pick<AppLayoutProps, 'composer'>) {
   const t = useStore($uiTheme)
+  const { height } = useTerminalDimensions()
 
   if (!composer.queuedDisplay.length) {
     return null
   }
 
+  // Below 24 rows the queue would eat the transcript (at 40x18 it left zero
+  // rows of conversation). Collapse to one line; the editing row still shows
+  // in full so ↑ edit stays legible. The Enter/Esc meaning is stated ONCE, by
+  // the composer footer (busyInputLabels) — this panel used to print its own
+  // contradicting "Enter send now · Esc cancel" directly above it.
+  if (height < 24) {
+    const editing = composer.queueEditIdx === null ? undefined : composer.queuedDisplay[composer.queueEditIdx]
+
+    return (
+      <Box backgroundColor={t.color.completionBg} flexShrink={0} paddingX={2}>
+        <Text color={editing === undefined ? t.color.muted : t.color.accent} wrap="truncate-end">
+          {editing === undefined
+            ? `→ ${composer.queuedDisplay.length} queued · ${composer.queuedDisplay[composer.queuedDisplay.length - 1] ?? ''}`
+            : `✎ ${editing}`}
+        </Text>
+      </Box>
+    )
+  }
+
   return (
-    <Box backgroundColor={t.color.completionBg} flexDirection="column" flexShrink={0} paddingX={2} paddingY={1}>
+    <Box backgroundColor={t.color.completionBg} flexDirection="column" flexShrink={0} paddingX={2}>
       {composer.queuedDisplay.map((message, index) => (
         <Text color={index === composer.queueEditIdx ? t.color.accent : t.color.text} key={index} wrap="truncate-end">
           {index === composer.queueEditIdx ? '✎ ' : '→ '}
           {message}
         </Text>
       ))}
-      <Box flexShrink={0} height={1} />
-      <Text color={t.color.text}>
-        <Span color={t.color.accent}>Enter </Span>
-        <Span color={t.color.muted}>send now</Span> · <Span color={t.color.accent}>↑ </Span>
-        <Span color={t.color.muted}>edit</Span> · <Span color={t.color.accent}>Esc </Span>
-        <Span color={t.color.muted}>cancel</Span>
-      </Text>
     </Box>
   )
 }
@@ -1376,10 +1480,306 @@ function AttachmentsPanel() {
   )
 }
 
-export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
+/**
+ * Clean a subagent activity note for the single-line `ComposerLiveDock`:
+ * extracts concise command/path/query text from JSON tool payloads and strips
+ * raw `{...}` JSON objects so the dock never dumps raw JSON blobs.
+ */
+export function summarizeLiveDockDetail(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (!collapsed) {
+    return ''
+  }
+
+  const braceIdx = collapsed.indexOf('{')
+  if (braceIdx < 0) {
+    return collapsed
+  }
+
+  const prefix = collapsed.slice(0, braceIdx).replace(/[\s:\-–—]+$/, '').trim()
+  const jsonTail = collapsed.slice(braceIdx).trim()
+
+  try {
+    const parsed: unknown = JSON.parse(jsonTail)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>
+      let summary = ''
+      if (Array.isArray(obj.command)) {
+        summary = obj.command.map(part => String(part)).join(' ').trim()
+      } else if (typeof obj.command === 'string') {
+        summary = obj.command.trim()
+      } else if (typeof obj.cmd === 'string') {
+        summary = obj.cmd.trim()
+      } else if (typeof obj.path === 'string') {
+        summary = obj.path.trim()
+      } else if (typeof obj.file_path === 'string') {
+        summary = obj.file_path.trim()
+      } else if (typeof obj.file === 'string') {
+        summary = obj.file.trim()
+      } else if (typeof obj.pattern === 'string') {
+        summary = obj.pattern.trim()
+      } else if (typeof obj.query === 'string') {
+        summary = obj.query.trim()
+      } else if (typeof obj.summary === 'string') {
+        summary = obj.summary.trim()
+      } else if (typeof obj.message === 'string') {
+        summary = obj.message.trim()
+      }
+      if (summary) {
+        return prefix ? `${prefix} ${summary}` : summary
+      }
+    }
+  } catch {
+    // Truncated or non-JSON brace payload — drop the raw tail below.
+  }
+
+  return prefix
+}
+
+function cleanSwarmDockPostPreview(raw: string): string {
+  return raw
+    .replace(/^\s*\|?\s*[-:]+\s*(?:\|\s*[-:]+\s*)+\|?\s*$/gm, ' ')
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/```[^\n]*/g, ' ')
+    .replace(/`+/g, '')
+    .replace(/\*\*|__/g, '')
+    .replace(/\s+#{1,6}\s+/g, ' ')
+    .replace(/\s*\|\s*/g, ' · ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseTimestampMs(raw?: number | string): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed
+    }
+  }
+  return null
+}
+
+function activeSwarmWorkersForDock(
+  swarmStatus: ReturnType<typeof getSwarmSliceForSession>['status'],
+  activeSubagents: ReadonlyArray<{ id?: string; name?: string; title?: string }>
+) {
+  if (!swarmStatus?.active || !swarmStatus.members.length) {
+    return []
+  }
+  const seen = new Set<string>()
+  for (const agent of activeSubagents) {
+    if (agent.id) seen.add(agent.id.trim().toLowerCase())
+    if (agent.name) seen.add(agent.name.trim().toLowerCase())
+    if (agent.title) seen.add(agent.title.trim().toLowerCase())
+  }
+  return swarmStatus.members.filter(member => {
+    if (member.role === 'coordinator' || member.killed || member.state !== 'working') {
+      return false
+    }
+    const nameKey = member.name.trim().toLowerCase()
+    const convKey = member.conversation_id?.trim().toLowerCase()
+    if (nameKey && seen.has(nameKey)) return false
+    if (convKey && seen.has(convKey)) return false
+    return true
+  })
+}
+
+/**
+ * Compact Live Swarm + Subagent Dock inside the composer band (below input,
+ * above bottom edge-to-edge hairline). Returns null (0 rows) when idle.
+ */
+function ComposerLiveDock() {
+  const ui = useStore($uiState)
+  const t = useStore($uiTheme)
+  const { height, width } = useTerminalDimensions()
+  const swarmStore = useStore($swarmStore)
+  const subagents = useTurnSelector(state => state.subagents)
+  const sid = ui.sid ?? ui.info?.session_id
+  const swarmSlice = getSwarmSliceForSession(swarmStore, sid)
+  const swarmStatus = swarmSlice.status
+  const swarmCounts = swarmStatus?.active ? summarizeSwarmCounts(swarmStatus) : null
+  const hasSwarm = Boolean(swarmStatus?.active && swarmCounts)
+  const swarmWorking = Boolean(swarmCounts && swarmCounts.working > 0)
+
+  // Only keep actively running/input subagents prominently displayed in the dock.
+  const activeAgents = useMemo(() => {
+    if (!subagents.length) return []
+    const active = subagents.filter(agent => {
+      const group = agentGroup(agent.status)
+      return group === 'input' || group === 'working'
+    })
+    return [...active].sort((a, b) => (agentGroup(a.status) === 'input' ? 0 : 1) - (agentGroup(b.status) === 'input' ? 0 : 1))
+  }, [subagents])
+
+  const workingSwarmWorkers = useMemo(
+    () => activeSwarmWorkersForDock(swarmStatus, activeAgents),
+    [activeAgents, swarmStatus]
+  )
+
+  const swarmHead = Math.max(swarmStatus?.head ?? 0, swarmSlice.head)
+  const swarmDismissKey = hasSwarm && swarmStatus ? `${sid ?? ''}:${swarmHead}:${swarmCounts?.working ?? 0}:${swarmCounts?.waiting ?? 0}` : ''
+  const [dismissedSwarmKey, setDismissedSwarmKey] = useState<string | null>(null)
+  const swarmDismissed = !swarmWorking && Boolean(swarmDismissKey) && dismissedSwarmKey === swarmDismissKey
+
+  useKeyboard(event => {
+    if (
+      event.name !== 'x' ||
+      !(event.meta || event.option) ||
+      event.ctrl ||
+      event.super ||
+      overlayBlocksBackgroundHotkeys($overlayState.get())
+    ) {
+      return
+    }
+    if (!hasSwarm || swarmWorking || !swarmDismissKey) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    setDismissedSwarmKey(swarmDismissKey)
+  })
+
+  const showSwarmRow = hasSwarm && !swarmDismissed
+  const hasWorkingAgent = workingSwarmWorkers.length > 0 || activeAgents.some(agent => agentGroup(agent.status) === 'working')
+  const dockTick = useShimmerTick((showSwarmRow && swarmWorking) || hasWorkingAgent)
+  if (!showSwarmRow && !workingSwarmWorkers.length && !activeAgents.length) {
+    return null
+  }
+
+  const now = Date.now()
+  const dockCols = Math.max(24, Math.floor(width) - 2)
+  const maxAgents = height < 20 ? (showSwarmRow ? 0 : 1) : height < 28 ? 2 : 4
+
+  type DockAgentRow = {
+    readonly detail: string
+    readonly dotColor: string
+    readonly elapsed: string
+    readonly heading: string
+    readonly key: string
+    readonly onClick: () => void
+    readonly working: boolean
+  }
+
+  const combinedRows: DockAgentRow[] = [
+    ...workingSwarmWorkers.map(member => {
+      const activitySnap = swarmSlice.activities[member.name]
+      const rawActivity =
+        activitySnap?.summary?.trim() ||
+        member.current_activity?.trim() ||
+        'Working'
+      const detail = summarizeLiveDockDetail(rawActivity) || 'Working'
+      const ts =
+        parseTimestampMs(activitySnap?.updated_at) ??
+        parseTimestampMs(member.parked_since) ??
+        parseTimestampMs(member.last_post_time)
+      const elapsed = ts !== null && now >= ts ? telemetryDuration(now - ts) : ''
+      return {
+        detail,
+        dotColor: t.color.warn,
+        elapsed,
+        heading: `Agent(worker: ${member.name})`,
+        key: `swarm-worker:${member.name}`,
+        onClick: () => openOverlayIfUnblocked({ swarm: true }),
+        working: true
+      }
+    }),
+    ...activeAgents.map(agent => {
+      const group = agentGroup(agent.status)
+      const working = group === 'working'
+      const dotColor = group === 'failed' ? t.color.error : working || group === 'input' ? t.color.warn : t.color.ok
+      const role = agent.agentType?.trim()
+      const displayName = agent.title || agent.name
+      const heading = role ? `Agent(${role}: ${displayName})` : `Agent(${displayName})`
+      const rawNote = agent.notes.at(-1)
+      const cleanedNote = rawNote ? summarizeLiveDockDetail(rawNote) : ''
+      const detail = cleanedNote || summarizeLiveDockDetail(agent.goal || '') || (agent.status || '').trim()
+      const elapsed = agent.startedAt ? telemetryDuration(Math.max(0, now - agent.startedAt)) : ''
+      return {
+        detail,
+        dotColor,
+        elapsed,
+        heading,
+        key: agent.id,
+        onClick: () => openOverlayIfUnblocked({ agents: true, agentsInspectId: agent.id }),
+        working
+      }
+    })
+  ]
+
+  const visibleRows = combinedRows.slice(0, maxAgents)
+  const hiddenAgents = Math.max(0, combinedRows.length - visibleRows.length)
+
+  const latestPost = swarmSlice.messages.at(-1)
+  const latestPostText = latestPost ? cleanSwarmDockPostPreview(latestPost.text) : ''
+  const latestPostPreview = latestPost && latestPostText ? `${latestPost.agent}: ${latestPostText}` : ''
+  const swarmTitleText = `Swarm(${swarmStatus?.title.trim() || 'Immortals'})`
+  const swarmTail = swarmWorking
+    ? ` · ${swarmHead} posts · alt+s board`
+    : ` · ${swarmHead} posts · alt+s board · alt+x dismiss`
+  const swarmSummaryBudget = Math.max(12, dockCols - stringWidth(`${GLYPH.state} ${swarmTitleText}  ${swarmTail}`))
+  const rawSwarmSummary = swarmWorking
+    ? latestPostPreview ||
+      swarmStatus?.overview?.summary?.trim() ||
+      (swarmCounts ? `${swarmCounts.working} working · ${swarmCounts.waiting} waiting` : '')
+    : 'Done'
+  const swarmSummary = rawSwarmSummary ? truncateEnd(rawSwarmSummary, swarmSummaryBudget) : ''
+
+  return (
+    <Box flexDirection="column" flexShrink={0} marginTop={height >= 24 ? 1 : 0} paddingX={1} width="100%">
+      {showSwarmRow && swarmStatus && swarmCounts ? (
+        <Box flexShrink={0} onClick={() => openOverlayIfUnblocked({ swarm: true })} width="100%">
+          <Text wrap="truncate-end">
+            <Span color={swarmWorking ? t.color.warn : t.color.ok}>{`${GLYPH.state} `}</Span>
+            <Span bold color={t.ds.title}>{swarmTitleText}</Span>
+            {swarmSummary ? (
+              swarmWorking ? (
+                <ShimmerText active t={t} text={`  ${swarmSummary}`} tick={dockTick} />
+              ) : (
+                <Span color={t.ds.meta}>{`  ${swarmSummary}`}</Span>
+              )
+            ) : null}
+            <Span color={t.ds.caption}>{swarmTail}</Span>
+          </Text>
+        </Box>
+      ) : null}
+      {visibleRows.map(row => (
+        <Box flexShrink={0} key={row.key} onClick={row.onClick} width="100%">
+          <Text wrap="truncate-end">
+            <Span color={row.dotColor}>{`${GLYPH.state} `}</Span>
+            <Span bold={row.working} color={t.ds.title}>{row.heading}</Span>
+            {row.detail ? (
+              row.working ? (
+                <ShimmerText active t={t} text={`  ${row.detail}`} tick={dockTick} />
+              ) : (
+                <Span color={t.ds.meta}>{`  ${row.detail}`}</Span>
+              )
+            ) : null}
+            {row.elapsed ? <Span color={t.ds.caption}>{` · ${row.elapsed}`}</Span> : null}
+          </Text>
+        </Box>
+      ))}
+      {hiddenAgents > 0 ? (
+        <Box flexShrink={0} onClick={() => openOverlayIfUnblocked({ agents: true })}>
+          <Text color={t.ds.caption} wrap="truncate-end">{`↓ ${hiddenAgents} more`}</Text>
+        </Box>
+      ) : null}
+    </Box>
+  )
+}
+
+export function Composer({
+  composer,
+  inlineDrawer
+}: Pick<AppLayoutProps, 'composer'> & { inlineDrawer?: ReactNode }) {
   const ui = useStore($uiState)
   const isBlocked = useStore($isBlocked)
   const t = useStore($uiTheme)
+  const swarmStore = useStore($swarmStore)
+  const subagents = useTurnSelector(state => state.subagents)
   const ref = useRef<TextareaRenderable | null>(null)
 
   // Share the live textarea with the global double-space refocus gesture.
@@ -1389,18 +1789,23 @@ export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
   }, [])
 
   const { height: terminalRows } = useTerminalDimensions()
-  const roomyComposer = terminalRows >= 30
-  const modelLabel = ui.info?.model || 'choose model with /provider'
-  const modeLabel = ui.info?.mode || 'code'
-  // 'code' is the assumed mode; every other one changes what the turn is
-  // allowed to do and deserves to read as an exception rather than as chrome.
-  const modeIsDefault = modeLabel === 'code'
-  const yoloEnabled = isYoloEnabled(ui.info?.permission_mode)
-  const narrow = contentColumnWidth(composer.cols) < 96
-  // Below this the identity alone (model + YOLO + context + tokens) already
-  // fills the row, so any hint would have to eat into it. Showing nothing
-  // beats showing a hint welded onto a half-truncated token count.
-  const cramped = contentColumnWidth(composer.cols) < 56
+  const rawModel = ui.info?.model?.trim() ?? ''
+  const modelLabel = rawModel ? configuredModelLabel(rawModel) : 'choose model (/provider)'
+  const effort = ui.info?.reasoning_effort?.trim() ?? ''
+  const { max: ctxMax, used: ctxUsed } = usageCounts(ui.usage)
+  const ctxPercent = ctxMax > 0 ? Math.min(100, Math.round((ctxUsed / ctxMax) * 100)) : null
+  const ctxLabel = ctxPercent !== null && ctxPercent > 0 ? `${ctxPercent}% ctx` : ''
+  const activeSubagents = subagents.filter(a => {
+    const g = agentGroup(a.status)
+    return g === 'working' || g === 'input'
+  })
+  const composerSwarmStatus = getSwarmSliceForSession(swarmStore, ui.sid ?? ui.info?.session_id).status
+  const activeSwarmWorkerCount = activeSwarmWorkersForDock(composerSwarmStatus, activeSubagents).length
+  const activeSubagentCount = activeSubagents.length + activeSwarmWorkerCount
+  const subagentLabel = activeSubagentCount > 0 ? `${activeSubagentCount} subagent(s)` : ''
+  const modeDisplay = composerModeDisplay(ui.info?.mode, ui.info?.permission_mode)
+  const modeColor =
+    modeDisplay.tone === 'warn' ? t.color.warn : modeDisplay.tone === 'accent' ? t.color.accent : t.ds.secondary
 
   const syncInputSelection = useCallback(() => {
     const textarea = ref.current
@@ -1477,7 +1882,9 @@ export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
 
   const onSubmit = () => {
     const value = ref.current?.plainText ?? ''
-    const row = composer.completions[composer.compIdx]
+    // A completion the user cannot see must never replace their draft: at
+    // <= 19 rows the menu is not painted, so Enter submits what was typed.
+    const row = isCompletionMenuVisible(terminalRows) ? composer.completions[composer.compIdx] : undefined
     const completion = completionToApplyOnSubmit(value, row?.text, composer.compReplace)
 
     if (completion !== null) {
@@ -1543,26 +1950,74 @@ export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
 
   // Say what Enter will actually do. The mode is configurable and defaults to
   // steer, so a hardcoded "queue" label misreported the common case.
-  const busyLabels = busyInputLabels(ui.busyInputMode, composer.queuedDisplay.length)
+  const busyLabels = busyInputLabels(ui.busyInputMode, composer.queuedDisplay.length, composer.queueEditIdx !== null)
+  const completionsOpen = !ui.busy && composer.completions.length > 0 && isCompletionMenuVisible(terminalRows)
+  const statusBudget = Math.max(10, composer.cols - 2)
+  const busyLeftShort = composer.queueEditIdx !== null ? 'esc to cancel edit' : 'esc to cancel'
+  const busyLeftFull = composer.queuedDisplay.length > 0 && composer.queueEditIdx === null
+    ? 'esc to cancel · ↑ edit'
+    : busyLeftShort
+  const statusPlan = planComposerStatusBar({
+    width: statusBudget,
+    mode: modeDisplay,
+    model: modelLabel,
+    reasoning: effort,
+    subagentLabel,
+    ctxLabel,
+    busy: ui.busy,
+    busyLeftFull,
+    busyLeftShort
+  })
+
+  const rightSegments: Array<{ key: string; text: string; color: string; onMouseDown?: () => void }> = []
+  if (statusPlan.showMode) {
+    rightSegments.push({
+      key: 'mode',
+      text: modeDisplay.label,
+      color: modeColor,
+      onMouseDown: () => openOverlayIfUnblocked({ agentSettings: true })
+    })
+  }
+  if (statusPlan.showModel) {
+    rightSegments.push({
+      key: 'model',
+      text: modelLabel,
+      color: rawModel ? t.ds.meta : t.color.warn,
+      onMouseDown: () => openOverlayIfUnblocked({ modelPicker: true })
+    })
+  }
+  if (statusPlan.showReasoning && effort) {
+    rightSegments.push({
+      key: 'reasoning',
+      text: effort,
+      color: t.ds.meta,
+      onMouseDown: () => openOverlayIfUnblocked({ reasoningPicker: true })
+    })
+  }
+  if (statusPlan.showSubagents && subagentLabel) {
+    rightSegments.push({
+      key: 'subagents',
+      text: subagentLabel,
+      color: t.ds.meta,
+      onMouseDown: () => openOverlayIfUnblocked({ agents: true })
+    })
+  }
+  if (statusPlan.showCtx && ctxLabel) {
+    rightSegments.push({
+      key: 'ctx',
+      text: ctxLabel,
+      color: ctxPercent !== null && ctxPercent >= 50 ? ctxBarColor(ctxPercent, t) : t.ds.caption,
+      onMouseDown: () => openOverlayIfUnblocked({ contextInspector: true })
+    })
+  }
 
   return (
-    <Box backgroundColor={t.ds.chrome} flexDirection="column" flexShrink={0} width="100%">
-      {/* The menu renders inside the composer's reading column, not the full
-          terminal, so its column math must use the same measure — otherwise
-          it lays out for a width it does not have and the renderer truncates
-          the descriptions mid-string. */}
-      <LiveProgressPill />
-      <ComposerTaskSummary />
-      <CompletionMenu
-        compIdx={composer.compIdx}
-        completions={composer.completions}
-        query={activeToken(composer.input)}
-        width={contentColumnWidth(composer.cols)}
-      />
-      {/* A horizontal rule defines the input without a box around every row. */}
-      <Box flexDirection="column" flexShrink={0}>
-        <box height={1} width="100%" flexShrink={0} border={['top']} borderColor={isBlocked ? t.color.border : t.ds.hairline} />
-        {roomyComposer ? <Box height={1} /> : null}
+    <Box backgroundColor={t.color.statusBg} flexDirection="column" flexShrink={0} width="100%">
+      {inlineDrawer ? null : <LiveProgressPill cols={composer.cols} />}
+      {inlineDrawer ? null : <ComposerTaskSummary />}
+      {/* Edge-to-edge crisp top and bottom horizontal hairlines framing the input + live dock. */}
+      <Box flexDirection="column" flexShrink={0} width="100%">
+        <box height={1} width="100%" flexShrink={0} border={['top']} borderColor={t.ds.hairline} />
         <QueuePanel composer={composer} />
         <AttachmentsPanel />
         <Box
@@ -1574,33 +2029,21 @@ export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
           minHeight={1}
           paddingX={1}
         >
-          {/* The prompt glyph, and only the prompt glyph. A mode chip used to
-            sit here as well, which stated the mode twice on one screen — the
-            row below now owns that, so this column is free to be what the
-            canvas draws: the mark that says you are typing. */}
           <Text color={t.color.accent}>{t.brand.prompt}</Text>
           <Box flexGrow={1} flexShrink={1} minWidth={1}>
             <textarea
+              cursorColor={t.color.accent}
+              cursorStyle={{ blinking: true, style: 'line' }}
               focused={!isBlocked}
               focusedBackgroundColor={t.color.statusBg}
               focusedTextColor={t.color.text}
               keyBindings={TEXTAREA_KEY_BINDINGS}
               maxHeight={10}
-              minHeight={roomyComposer ? 2 : 1}
+              minHeight={1}
               onContentChange={onContentChange}
               onCursorChange={syncInputSelection}
               onSubmit={onSubmit}
-              placeholder={
-                // The canvas prints "reply, or ⎋ to interrupt the current turn"
-                // on a WORKING session. Showing it whenever the transcript is
-                // non-empty made an idle composer claim a turn was running and
-                // offer to interrupt something that had already finished.
-                ui.busy
-                  ? busyLabels.placeholder
-                  : composer.empty
-                    ? 'describe a task, paste a stack trace, or press / for commands'
-                    : 'reply, or press / for commands'
-              }
+              placeholder={ui.busy ? busyLabels.placeholder : 'Ask anything, or / for commands'}
               placeholderColor={t.color.muted}
               ref={ref}
               style={{ flexGrow: 1, flexShrink: 0 }}
@@ -1609,341 +2052,208 @@ export function Composer({ composer }: Pick<AppLayoutProps, 'composer'>) {
             />
           </Box>
         </Box>
-        <Box flexDirection="column" flexShrink={0} paddingX={1}>
-          <Box flexDirection="column" flexShrink={0} width="100%">
-            <Box flexDirection="row" flexWrap="wrap" flexShrink={0}>
-            <Text wrap="wrap">
-              <Span color={modeIsDefault ? t.ds.secondary : t.color.accent}>{'◆ ' + modeLabel + ' mode'}</Span>
-              <Span color={t.ds.separator}>{' · '}</Span>
-            </Text>
-            <Box onMouseDown={() => openOverlayIfUnblocked({ modelPicker: true })}>
-              <Text color={t.ds.meta}>{modelLabel}</Text>
-            </Box>
-              {ui.info ? (
-                // No chosen effort is the provider's default, not "off".
-                <Box onMouseDown={() => openOverlayIfUnblocked({ reasoningPicker: true })}><Text color={t.ds.meta}>{' · reasoning: ' + (ui.info.reasoning_effort?.trim() || 'default')}</Text></Box>
-              ) : null}
-            <Text wrap="wrap">
-              {contentColumnWidth(composer.cols) < 72 ? null : (
-                <Span color={yoloEnabled ? t.color.warn : t.ds.meta}>
-                  {' · ' + writePolicyLabel(ui.info?.permission_mode)}
-                </Span>
-              )}
-            </Text>
-            <BackgroundStatus sessionId={ui.sid} t={t} />
-            </Box>
-            {ui.info?.local_provider_label ? <Text color={t.ds.meta} wrap="truncate-end">{ui.info.local_provider_label}</Text> : null}
-            {contentColumnWidth(composer.cols) < 72 ? (
-              <Text color={yoloEnabled ? t.color.warn : t.ds.meta} wrap="wrap">
-                {writePolicyLabel(ui.info?.permission_mode)}
-              </Text>
-            ) : null}
+        {inlineDrawer ? null : <ComposerLiveDock />}
+        <box height={1} width="100%" flexShrink={0} border={['bottom']} borderColor={t.ds.hairline} />
+        {inlineDrawer ? (
+          <Box
+            flexDirection="column"
+            flexShrink={0}
+            maxHeight={inlineDrawerHeightLimit(terminalRows)}
+            overflow="hidden"
+            width="100%"
+          >
+            {inlineDrawer}
           </Box>
-          {roomyComposer ? <Box height={1} /> : null}
-        </Box>
-        {roomyComposer ? <box height={1} width="100%" flexShrink={0} border={['bottom']} borderColor={t.ds.hairline} /> : null}
-        <Box flexDirection="column" flexShrink={0} paddingX={1} paddingBottom={roomyComposer ? 1 : 0}>
-          <Box alignItems="center" flexDirection="row" flexShrink={0} gap={1} height={1}>
-            {ui.busy ? (
-              <Text color={t.color.text}>
-                Enter <Span color={t.color.muted}>{busyLabels.enter}</Span> · Esc{' '}
-                <Span color={t.color.muted}>{busyLabels.escape}</Span>
-              </Text>
-            ) : composer.completions.length ? (
-              <Text color={t.color.text}>
-                Tab <Span color={t.color.muted}>accept</Span> · ↑↓ <Span color={t.color.muted}>navigate</Span> · Esc{' '}
-                <Span color={t.color.muted}>dismiss</Span>
-              </Text>
-            ) : cramped ? (
-              <Text color={t.ds.caption}>/ commands · ⏎ send</Text>
-            ) : narrow ? (
-              <Text color={t.ds.caption}>
-                <Span color={t.ds.secondary}>tab</Span> mode · / commands · ⏎ send
-              </Text>
-            ) : (
-              <Box width="100%" justifyContent="space-between" gap={2}>
-                <Text color={t.ds.caption}>tab mode · / commands · @ files</Text>
-                <Text color={t.ds.caption}>⇧⏎ newline · ⏎ send</Text>
+        ) : (
+          <CompletionMenu
+            compIdx={composer.compIdx}
+            completions={composer.completions}
+            query={activeToken(composer.input)}
+            width={Math.max(10, composer.cols)}
+          />
+        )}
+        {(inlineDrawer || completionsOpen) && terminalRows >= 24 ? (
+          <box height={1} width="100%" flexShrink={0} border={['bottom']} borderColor={t.ds.divider} />
+        ) : null}
+        <Box
+          alignItems="center"
+          flexDirection="row"
+          flexShrink={0}
+          gap={2}
+          height={1}
+          justifyContent="space-between"
+          overflow="hidden"
+          paddingX={1}
+          width="100%"
+        >
+          {completionsOpen ? (
+            <KeyboardHintFooter
+              optional={[
+                { key: '↑↓', action: 'navigate' },
+                { key: 'Tab', action: 'accept' }
+              ]}
+              pinned={[{ key: 'Esc', action: 'dismiss' }]}
+              t={t}
+              width={statusBudget}
+            />
+          ) : (
+            <>
+              <Box alignItems="center" flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
+                {statusPlan.leftText ? (
+                  <Text color={t.ds.meta} wrap="truncate-end">
+                    {statusPlan.leftText}
+                  </Text>
+                ) : null}
+                <BackgroundStatus gapBefore={statusPlan.leftText ? 2 : 0} leadingSeparator={false} sessionId={ui.sid} t={t} />
               </Box>
-            )}
-          </Box>
+              {rightSegments.length > 0 ? (
+                <Box alignItems="center" flexDirection="row" flexShrink={0} justifyContent="flex-end" overflow="hidden">
+                  {rightSegments.map((seg, index) => (
+                    <Box
+                      flexShrink={seg.key === 'model' ? 1 : 0}
+                      key={seg.key}
+                      {...(seg.onMouseDown ? { onMouseDown: seg.onMouseDown } : {})}
+                    >
+                      <Text wrap="truncate-end">
+                        <Span color={seg.color}>{seg.text}</Span>
+                        {index < rightSegments.length - 1 ? <Span color={t.ds.separator}>{' · '}</Span> : null}
+                      </Text>
+                    </Box>
+                  ))}
+                </Box>
+              ) : null}
+            </>
+          )}
         </Box>
+        {ui.info?.local_provider_label ? (
+          <Box flexShrink={0} paddingX={1}>
+            <Text color={t.ds.meta} wrap="truncate-end">{ui.info.local_provider_label}</Text>
+          </Box>
+        ) : null}
       </Box>
     </Box>
   )
 }
 
-// ── Floating pager (/help, /status, …) ─────────────────────────────────────
+// ── Full-screen pager (/help, /status, Alt+N notice, …) ────────────────────
 
-function PagerOverlay({ composer }: Pick<AppLayoutProps, 'composer'>) {
+function PagerOverlay({ composer, cwdLabel }: { composer: AppLayoutProps['composer']; cwdLabel: string }) {
   const overlay = useStore($overlayState)
   const t = useStore($uiTheme)
+  const { height, width } = useTerminalDimensions()
   const pager = overlay.pager
 
-  if (pager) {
-    const size = composer.pagerPageSize
-    const slice = pager.lines.slice(pager.offset, pager.offset + size)
-    const atEnd = pager.offset + size >= pager.lines.length
+  if (!pager) {
+    return null
+  }
 
-    return (
-      <box
-        alignItems="center"
-        backgroundColor={t.ds.scrim}
+  const fullWidth = Math.max(20, Math.floor(width))
+  const fullHeight = Math.max(12, Math.floor(height))
+  const padX = fullWidth >= 50 ? 2 : 1
+  const innerWidth = Math.max(16, fullWidth - padX * 2)
+  const canvasBg = solidCanvasBg(t)
+  const chromeRows = (fullHeight >= 20 ? 1 : 0) + (fullHeight >= 24 ? 4 : 3)
+  const size = Math.max(3, Math.min(composer.pagerPageSize, Math.max(3, fullHeight - chromeRows)))
+  const slice = pager.lines.slice(pager.offset, pager.offset + size)
+  const atEnd = pager.offset + size >= pager.lines.length
+  const position = atEnd
+    ? `${pager.lines.length} lines`
+    : `${Math.min(pager.offset + size, pager.lines.length)}/${pager.lines.length}`
+
+  return (
+    <box
+      backgroundColor={canvasBg}
+      flexDirection="column"
+      height="100%"
+      width="100%"
+    >
+      {fullHeight >= 20 ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
+      <Box
         flexDirection="column"
-        height="100%"
-        justifyContent="center"
-        left={0}
-        position="absolute"
-        top={0}
+        flexGrow={1}
+        minHeight={0}
+        paddingTop={fullHeight >= 24 ? 1 : 0}
+        paddingX={padX}
         width="100%"
-        zIndex={150}
       >
-        <Box
-          backgroundColor={t.color.overlayBg}
-          flexDirection="column"
-          padding={2}
-          width={overlayPanelWidth(composer.cols, OVERLAY_PANEL_SPECS.pager)}
-        >
-          {pager.title ? (
-            <Box justifyContent="space-between" marginBottom={1}>
-              <Text bold color={t.color.primary}>
-                {pager.title}
-              </Text>
-              <Text color={t.color.muted}>esc</Text>
-            </Box>
-          ) : null}
+        <SectionRuleHeader
+          label={pager.title || 'View'}
+          meta={innerWidth >= 42 ? position : ''}
+          t={t}
+          width={innerWidth}
+        />
+        <Box flexDirection="column" flexGrow={1} minHeight={0} overflow="hidden" width="100%">
           {slice.map((line, i) => (
             <Text color={t.color.text} key={i} wrap="truncate-end">
               {line || ' '}
             </Text>
           ))}
-          <Box marginTop={1}>
-            <Text color={t.color.muted}>
-              {atEnd
-                ? `end · ↑↓/jk · b/⌃b back · g top · Esc/q close (${pager.lines.length} lines)`
-                : `↑↓/jk · Space/⌃f page · g/G top/bottom · Esc/q close (${Math.min(pager.offset + size, pager.lines.length)}/${pager.lines.length})`}
-            </Text>
-          </Box>
         </Box>
-      </box>
-    )
-  }
-
-  return null
+        <Box
+          {...(fullHeight >= 24 ? { borderColor: t.ds.hairline, borderSides: ['top' as const] } : {})}
+          flexShrink={0}
+          width="100%"
+        >
+          <KeyboardHintFooter
+            optional={[
+              { key: '↑/↓', action: 'scroll' },
+              { key: atEnd ? 'b/⌃b' : 'space/⌃f', action: atEnd ? 'back' : 'page' },
+              { key: 'g/G', action: 'top/end' }
+            ]}
+            pinned={[{ key: 'esc/q', action: 'close' }]}
+            t={t}
+            width={innerWidth}
+          />
+        </Box>
+      </Box>
+    </box>
+  )
 }
 
 // ── Startup welcome ─────────────────────────────────────────────────────────
 
-function useDerafshAnimation(
-  enabled: boolean,
-  compact: boolean,
-  colors: Theme['color'],
-  linesRef: MutableRefObject<Array<TextRenderable | null>>
-): void {
-  const terminalFocused = useRef(true)
-
-  useBlur(() => {
-    terminalFocused.current = false
-  })
-  useFocus(() => {
-    terminalFocused.current = true
-  })
-
-  useEffect(() => {
-    if (!enabled) {
-      return
-    }
-
-    let frame = 0
-    const timer = setInterval(() => {
-      if (!terminalFocused.current) {
-        return
-      }
-
-      frame = (frame + 1) % DERAFSH_ANIMATION_FRAME_COUNT
-      const next = compact ? derafshCompactGradientFrame(colors, frame) : derafshGradientFrame(colors, frame)
-
-      // Updating React state here made React 19 reconcile the centered home
-      // layout on every animation tick. In Apple Terminal those commits could
-      // be captured between native frames, periodically leaving only the
-      // Derafsh visible. The mark's geometry and text never change, so update
-      // the stable OpenTUI text renderables in place and let their fg setters
-      // coalesce one native redraw without touching the surrounding layout.
-      for (let index = 0; index < next.length; index += 1) {
-        const line = linesRef.current[index]
-
-        if (line) {
-          line.fg = next[index]![0]
-        }
-      }
-    }, DERAFSH_ANIMATION_FRAME_MS)
-    timer.unref?.()
-
-    return () => clearInterval(timer)
-  }, [colors, compact, enabled, linesRef])
-}
-
-/**
- * One START WITH chip: a key cap, a state mark, what it does, and — the whole
- * point — what is true right now that makes it worth pressing.
- *
- * Filling the composer rather than submitting is deliberate. A chip is an
- * entry point, not a command button: you still read what it wrote and still
- * press ⏎, so a mis-hit costs a glance instead of a turn.
- */
-function StartChipRow({
-  chip,
-  cols,
-  composer,
-  index,
-  t
-}: {
-  chip: StartChip
-  cols: number
-  composer: AppLayoutProps['composer']
-  index: number
-  t: Theme
-}) {
-  const key = chipKey(index)
-  const skin = stateSkin(chip.tone, t.ds)
-  const density = densityFor(cols)
-  const {height} = useTerminalDimensions()
-
-  // One flat shortcut row; the draft still requires an explicit submit.
-  return (
-    <Box
-      flexShrink={0}
-      onClick={() => {
-        composer.updateInput(chip.prompt)
-        focusComposer()
-      }}
-      paddingX={1}
-      marginBottom={height >= 30 ? 1 : 0}
-    >
-      <Box flexGrow={1} flexShrink={1} minWidth={0}>
-        <Text wrap="truncate-end">
-          {key ? <Span color={t.color.accent}>{key + ' '}</Span> : null}
-          <Span color={skin.dot}>{GLYPH.tool + ' '}</Span>
-          {chip.command ? <Span color={t.color.accent}>{chip.command + ' '}</Span> : null}
-          <Span color={t.ds.title}>{chip.label}</Span>
-        </Text>
-      </Box>
-      {density.goals ? <Text color={t.ds.meta} wrap="truncate-end">{chip.consequence}</Text> : null}
-    </Box>
-  )
-}
-
-/**
- * Digit shortcuts for the chips.
- *
- * Bound only while the draft is empty, which is the one moment a bare digit
- * cannot be the start of a sentence you are typing. The canvas draws these
- * key caps on the chips, and a key cap the product does not honour is worse
- * than no key cap at all — but so is a shortcut that eats the "1" in
- * "1.2.8 broke my build", so both halves of that have to hold.
- */
-function StartChipKeys({
-  chips,
-  composer,
-  enabled
-}: {
-  chips: readonly StartChip[]
-  composer: AppLayoutProps['composer']
-  enabled: boolean
-}) {
-  useKeyboard((event: KeyEvent) => {
-    if (!enabled || event.ctrl || event.meta || event.super || event.option) {
-      return
-    }
-
-    const index = chips.findIndex((_, position) => chipKey(position) === event.name)
-
-    if (index < 0) {
-      return
-    }
-
-    // Both, not just preventDefault: the textarea is focused on this screen
-    // and would otherwise append the digit after the prompt we just wrote.
-    event.preventDefault()
-    event.stopPropagation()
-    composer.updateInput(chips[index]!.prompt)
-    focusComposer()
-  })
-
-  return null
-}
-
 export function StartupWelcome({
   cols,
-  composer,
-  pulse,
   rows
 }: {
   cols: number
-  composer: AppLayoutProps['composer']
-  /** Working-tree state, polled once for the whole screen by `AppLayout`. */
-  pulse: RepoPulse
+  composer?: AppLayoutProps['composer']
+  /** Optional legacy prop kept for backwards compatibility with callers. */
+  pulse?: RepoPulse
   rows: number
 }) {
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
-  const liveAgents = useTurnSelector((state) => state.subagents)
-  const showMark = rows >= 40 && cols >= DERAFSH_KAVIANI_WIDTH + 32
-  const compactMark = rows < 60
-  const welcomePadding = cols >= 100 ? 6 : cols >= 70 ? 2 : 0
-  const mark = useMemo(
-    () => t.bannerLogo
-      ? derafshKaviani(t.color, t.bannerLogo)
-      : compactMark ? derafshCompactGradientFrame(t.color, 0) : derafshGradientFrame(t.color, 0),
-    [t.bannerLogo, t.color, compactMark]
-  )
-  const markLinesRef = useRef<Array<TextRenderable | null>>([])
-  useDerafshAnimation(showMark && !t.bannerLogo && derafshAnimationEnabled(), compactMark, t.color, markLinesRef)
-  const chips = startWithChips({
-    agentsNeedingInput: liveAgents.filter((agent) => agentGroup(agent.status) === 'input').length,
-    agentsWorking: liveAgents.filter((agent) => agentGroup(agent.status) === 'working').length,
-    hasModel: Boolean(ui.info?.model?.trim()),
-    pulse
-  }).slice(0, rows < 18 ? 1 : 3)
+  const leftPad = cols < 50 ? 1 : 2
+  const rawVersion = ui.info?.version?.trim() ?? ''
+  const versionTag = rawVersion ? (rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`) : ''
+  const rawModel = ui.info?.model?.trim() ?? ''
+  const modelLabel = rawModel ? configuredModelLabel(rawModel) : 'choose model (/provider)'
+  const effort = ui.info?.reasoning_effort?.trim() ?? ''
+  const mode = ui.info?.mode?.trim() ?? ''
+  const modelDetail = effort || (mode && mode !== 'code' ? mode : '')
+  const modelLine = modelDetail ? `${modelLabel} · ${modelDetail}` : modelLabel
+  const rawCwd = ui.info?.cwd?.trim() ?? ''
+  const textCols = Math.max(16, cols - leftPad * 2)
+  const cwdLine = rawCwd ? shortCwd(rawCwd, Math.min(84, textCols)) : ''
 
   return (
-    <Box flexDirection="column" flexShrink={0} width="100%" paddingX={welcomePadding} paddingBottom={rows >= 40 ? 2 : 0}>
-      <StartChipKeys chips={chips} composer={composer} enabled={!composer.input} />
-      <Box flexDirection="column" gap={rows >= 60 ? 2 : 1} flexShrink={0} marginBottom={rows >= 40 ? 2 : 1}>
-        {showMark ? (
-          <Box flexDirection="column" flexShrink={0}>
-            {mark.map(([color, line], index) => (
-              <text
-                fg={color || t.color.accent}
-                flexShrink={0}
-                key={index}
-                ref={(renderable: TextRenderable | null) => {
-                  markLinesRef.current[index] = renderable
-                }}
-              >
-                {line || ' '}
-              </text>
-            ))}
-          </Box>
-        ) : (
-          // Too small for the mark: the wordmark takes its place, above the
-          // question — not wedged between the tagline and START WITH.
-          <Text color={t.color.brandGold}>{DERAFSH_KAVIANI_GLYPH + ' ' + t.brand.name}</Text>
-        )}
-        <Box flexDirection="column" flexShrink={0} minWidth={0}>
-          <Text bold color={t.ds.title}>What are we working on?</Text>
-          <Text color={t.ds.secondary} wrap="wrap">{t.brand.welcome}</Text>
-        </Box>
-      </Box>
-      <Text color={t.ds.caption}>START WITH</Text>
-      <Box flexDirection="column" flexShrink={0} paddingTop={rows >= 40 ? 1 : 0}>
-        {chips.map((chip, index) => (
-          <StartChipRow chip={chip} cols={cols - welcomePadding * 2} composer={composer} index={index} key={chip.id} t={t} />
-        ))}
-      </Box>
-      <Box flexShrink={0} marginTop={rows >= 40 ? 1 : 0} onClick={() => openOverlayIfUnblocked({ capabilities: true })}>
-        <Text color={t.ds.meta} wrap="wrap">Explore capabilities <Span color={t.color.accent}>· /features</Span></Text>
-      </Box>
+    <Box
+      alignItems="flex-start"
+      flexDirection="column"
+      flexShrink={0}
+      paddingLeft={leftPad}
+      paddingRight={leftPad}
+      paddingTop={rows >= 20 ? 1 : 0}
+      width="100%"
+    >
+      <Text wrap="truncate-end">
+        <Span bold color={t.ds.strong}>Xerxes</Span>
+        {versionTag ? <Span color={t.ds.secondary}>{` ${versionTag}`}</Span> : null}
+      </Text>
+      <Text color={t.ds.secondary} wrap="truncate-end">{modelLine}</Text>
+      {cwdLine ? <Text color={t.ds.meta} wrap="truncate-end">{cwdLine}</Text> : null}
+      <Text color={t.ds.meta} wrap="truncate-end">{t.brand.welcome}</Text>
     </Box>
   )
 }
@@ -1976,15 +2286,130 @@ function LiveTailFollower({ scrollRef }: { scrollRef: AppLayoutProps['transcript
   return null
 }
 
-function openTuiScrollAdapter(scrollbox: ScrollBoxRenderable): ScrollBoxHandle {
+/** Smooth macOS/trackpad velocity curve for the main transcript scrollbox. */
+export const createTranscriptScrollAcceleration = () => new MacOSScrollAccel({ A: 0.75, maxMultiplier: 5, tau: 3.2 })
+
+/**
+ * Memoized settled transcript item: isolates settled history rows from 90ms
+ * shimmer ticks, composer keystrokes, and live streaming tail updates.
+ */
+const MemoTranscriptRow = memo(function MemoTranscriptRow({
+  cols,
+  measureRef,
+  row,
+  t
+}: {
+  cols: number
+  measureRef: (key: string) => (el: unknown) => void
+  row: AppLayoutProps['transcript']['virtualRows'][number]
+  t: Theme
+}) {
+  return (
+    <box
+      flexDirection="column"
+      flexShrink={0}
+      ref={measureRef(row.key)}
+    >
+      <MessageLine
+        cols={cols}
+        leadGap={row.leadGap}
+        msg={row.msg}
+        msgKey={row.key}
+        rail={row.rail}
+        t={t}
+        turnSeconds={row.turnSeconds}
+        turnTools={row.turnTools}
+      />
+    </box>
+  )
+})
+
+const MemoTranscriptList = memo(function MemoTranscriptList({
+  cols,
+  end,
+  measureRef,
+  rows,
+  start,
+  t,
+  topSpacer
+}: {
+  cols: number
+  end: number
+  measureRef: (key: string) => (el: unknown) => void
+  rows: AppLayoutProps['transcript']['virtualRows']
+  start: number
+  t: Theme
+  topSpacer: number
+}) {
+  const visibleRows = rows.slice(start, end)
+  return (
+    <>
+      {topSpacer > 0 ? <Box flexShrink={0} height={topSpacer} /> : null}
+      {visibleRows.map(row => (
+        <MemoTranscriptRow cols={cols} key={row.key} measureRef={measureRef} row={row} t={t} />
+      ))}
+    </>
+  )
+})
+
+export function openTuiScrollAdapter(scrollbox: ScrollBoxRenderable): ScrollBoxHandle {
   let clampMin: number | undefined
   let clampMax: number | undefined
   let lastManualScrollAt = 0
+  let userScrolledUp = false
+  let applyingAutoBottom = false
+  let prevScrollTop = scrollbox.scrollTop
 
+  const maxScrollTop = () => Math.max(0, scrollbox.scrollHeight - scrollbox.viewport.height)
   const clamp = (value: number) =>
     Math.max(clampMin ?? 0, Math.min(clampMax ?? Number.POSITIVE_INFINITY, Math.max(0, value)))
   const markManual = () => {
     lastManualScrollAt = Date.now()
+  }
+
+  const syncUserScrollIntent = () => {
+    const current = scrollbox.scrollTop
+    const maxScroll = maxScrollTop()
+
+    if (!applyingAutoBottom) {
+      if (current < prevScrollTop && current < maxScroll) {
+        // Any upward scroll (even a gentle 1-line macOS trackpad flick) immediately
+        // disengages OpenTUI's native stickyScroll so recalculateBarProps cannot
+        // snap the viewport back down to the bottom.
+        userScrolledUp = true
+        markManual()
+        if (scrollbox.stickyScroll) {
+          scrollbox.stickyScroll = false
+        }
+      } else if (userScrolledUp && current > prevScrollTop && current >= maxScroll) {
+        // Scrolling actively back down to the true bottom cleanly re-engages follow.
+        userScrolledUp = false
+        if (!scrollbox.stickyScroll) {
+          scrollbox.stickyScroll = true
+        }
+      }
+    }
+
+    prevScrollTop = current
+  }
+
+  const scrollToManual = (nextRaw: number) => {
+    markManual()
+    const next = clamp(nextRaw)
+    const maxScroll = maxScrollTop()
+    if (next < maxScroll) {
+      userScrolledUp = true
+      if (scrollbox.stickyScroll) {
+        scrollbox.stickyScroll = false
+      }
+    } else {
+      userScrolledUp = false
+      if (!scrollbox.stickyScroll) {
+        scrollbox.stickyScroll = true
+      }
+    }
+    scrollbox.scrollTo(next)
+    prevScrollTop = scrollbox.scrollTop
   }
 
   return {
@@ -1995,16 +2420,27 @@ function openTuiScrollAdapter(scrollbox: ScrollBoxRenderable): ScrollBoxHandle {
     getScrollTop: () => scrollbox.scrollTop,
     getViewportHeight: () => scrollbox.viewport.height,
     getViewportTop: () => scrollbox.scrollTop,
-    isSticky: () => scrollbox.scrollTop >= Math.max(0, scrollbox.scrollHeight - scrollbox.viewport.height - 1),
+    isSticky: () => !userScrolledUp && scrollbox.scrollTop >= maxScrollTop(),
     scrollBy: delta => {
-      markManual()
-      scrollbox.scrollTo(clamp(scrollbox.scrollTop + delta))
+      scrollToManual(scrollbox.scrollTop + delta)
     },
     scrollTo: y => {
-      markManual()
-      scrollbox.scrollTo(clamp(y))
+      scrollToManual(y)
     },
-    scrollToBottom: () => scrollbox.scrollTo(Math.max(0, scrollbox.scrollHeight - scrollbox.viewport.height)),
+    scrollToBottom: () => {
+      const target = maxScrollTop()
+      userScrolledUp = false
+      applyingAutoBottom = true
+      try {
+        if (!scrollbox.stickyScroll) {
+          scrollbox.stickyScroll = true
+        }
+        scrollbox.scrollTo(target)
+        prevScrollTop = scrollbox.scrollTop
+      } finally {
+        applyingAutoBottom = false
+      }
+    },
     scrollToElement: element => {
       const id = typeof element === 'object' && element && 'id' in element ? String(element.id) : ''
 
@@ -2017,14 +2453,20 @@ function openTuiScrollAdapter(scrollbox: ScrollBoxRenderable): ScrollBoxHandle {
       clampMax = max
     },
     subscribe: listener => {
-      const notify = () => listener()
+      const onScrollChange = () => {
+        syncUserScrollIntent()
+        listener()
+      }
+      const onLayoutChange = () => {
+        listener()
+      }
 
-      scrollbox.verticalScrollBar.on('change', notify)
-      scrollbox.on('layout-changed', notify)
+      scrollbox.verticalScrollBar.on('change', onScrollChange)
+      scrollbox.on('layout-changed', onLayoutChange)
 
       return () => {
-        scrollbox.verticalScrollBar.off('change', notify)
-        scrollbox.off('layout-changed', notify)
+        scrollbox.verticalScrollBar.off('change', onScrollChange)
+        scrollbox.off('layout-changed', onLayoutChange)
       }
     }
   }
@@ -2032,7 +2474,7 @@ function openTuiScrollAdapter(scrollbox: ScrollBoxRenderable): ScrollBoxHandle {
 
 function InfoOverlay({ kind }: { kind: 'pluginsHub' | 'skillsHub' }) {
   const t = useStore($uiTheme)
-  const { width, height } = useTerminalDimensions()
+  const { height } = useTerminalDimensions()
   const guideScroll = useRef<ScrollBoxRenderable | null>(null)
   const close = () => patchOverlayState({ [kind]: false })
 
@@ -2042,9 +2484,10 @@ function InfoOverlay({ kind }: { kind: 'pluginsHub' | 'skillsHub' }) {
       guideScroll.current?.scrollTo(event.name === 'home' ? 0 : Number.MAX_SAFE_INTEGER)
       return
     }
-    if (['up', 'down', 'pageup', 'pagedown'].includes(event.name)) {
+    if (isPageUpKey(event) || isPageDownKey(event) || event.name === 'up' || event.name === 'down') {
       event.preventDefault(); event.stopPropagation()
-      guideScroll.current?.scrollBy((event.name === 'up' || event.name === 'pageup' ? -1 : 1) * (event.name.startsWith('page') ? Math.max(1, height - 10) : 1))
+      const paging = isPageUpKey(event) || isPageDownKey(event)
+      guideScroll.current?.scrollBy((event.name === 'up' || isPageUpKey(event) ? -1 : 1) * (paging ? Math.max(1, height - 10) : 1))
       return
     }
     if (event.name === 'escape' || event.sequence === 'q') {
@@ -2055,6 +2498,7 @@ function InfoOverlay({ kind }: { kind: 'pluginsHub' | 'skillsHub' }) {
   })
 
   const skills = kind === 'skillsHub'
+  const drawerHeight = Math.min(inlineDrawerHeightLimit(height), skills ? 14 : 18)
   const title = skills ? 'Native skills' : 'Native plugins'
   const cards = skills ? [
     ['Discover', '/skills', 'Find instructions and workflows available to this session.'],
@@ -2073,33 +2517,39 @@ function InfoOverlay({ kind }: { kind: 'pluginsHub' | 'skillsHub' }) {
     ['Share', '/plugins export <name> <new-directory>', 'Copy the plugin source and tests; secrets are never exported.'],
     ['Remove', '/plugins uninstall <name>', 'Drop a plugin from Xerxes; its source files stay where they are.'],
   ]
-  return <box alignItems="center" backgroundColor={t.ds.scrim} height="100%" justifyContent="center" left={0} position="absolute" top={0} width="100%" zIndex={180}>
-    <Box backgroundColor={t.color.overlayBg} borderStyle="round" borderColor={t.color.border} flexDirection="column" paddingX={2} width={overlayPanelWidth(width, OVERLAY_PANEL_SPECS.info)} height={Math.min(height - 2, skills ? 31 : 37)}>
-      <DialogHeader t={t} title={title} subtitle={skills ? 'Reusable expertise for the way you work.' : 'Extend your agent with tools of your own.'} />
+  return (
+    <Box flexDirection="column" flexShrink={0} height={drawerHeight} paddingX={1} width="100%">
+      <Text bold color={t.ds.strong} wrap="truncate-end">{title}</Text>
+      <Text color={t.ds.meta} wrap="truncate-end">{skills ? 'Reusable expertise for the way you work.' : 'Extend your agent with tools of your own.'}</Text>
       <scrollbox ref={guideScroll} flexGrow={1} minHeight={0} contentOptions={{ flexDirection: 'column' }}>
-        {cards.map(([label, command, description]) => <Box key={label} flexDirection="column" flexShrink={0} padding={1} marginBottom={1} backgroundColor={t.color.completionMetaBg}>
-          <Text bold color={t.color.text}>{label}</Text>
-          <Text color={t.color.accent} wrap="wrap">{command}</Text>
-          <Text color={t.ds.secondary} wrap="wrap">{description}</Text>
-        </Box>)}
+        {cards.map(([label, command, description]) => (
+          <Box key={label} flexDirection="column" flexShrink={0} marginTop={1}>
+            <Text wrap="truncate-end">
+              <Span bold color={t.ds.title}>{label}</Span>
+              <Span color={t.color.accent}>{`  ${command}`}</Span>
+            </Text>
+            <Text color={t.ds.secondary} wrap="wrap">{`  ${description}`}</Text>
+          </Box>
+        ))}
       </scrollbox>
-      <DialogFooter t={t}><Text color={t.ds.secondary}>↑↓ scroll · Close to run a command · Esc/q close</Text></DialogFooter>
+      <InlineKeyboardFooter
+        items={[
+          ['↑/↓', 'Scroll'],
+          ['⌃b/⌃f', 'Page'],
+          ['esc/q', 'Close']
+        ]}
+        t={t}
+      />
     </Box>
-  </box>
+  )
 }
 
 // ── Layout root ─────────────────────────────────────────────────────────────
 
 /**
- * Claude Code-style agent navigation, extended to the mockup 04 gesture: with
- * an empty composer, Left walks one tab to the left, and Left on the LEFTMOST
- * tab (or with a single tab) leaves the attached session for the agent view
- * without cancelling its work — the "two Left presses" backgrounding flow.
- * The picker owns selection and Right re-enters the highlighted session.
- *
- * Left is only claimed when it has no editing job to do: the composer input
- * must be empty (Left still moves the caret in text) and no overlay may own
- * the keyboard. Anything else falls through to the textarea untouched.
+ * Keyboard session/agent navigation: with an empty composer, Left walks one
+ * tab to the left, and Left on the LEFTMOST tab (or with a single tab) leaves
+ * the attached session for the agent view without cancelling its work.
  */
 export function SessionTabsHotkey({
   actions,
@@ -2174,23 +2624,14 @@ export function AppLayout({
     () => spawnHistoryForSession(allSpawnHistory, ui.sid),
     [allSpawnHistory, ui.sid]
   )
-  const { height, width } = useTerminalDimensions()
+  const { height } = useTerminalDimensions()
+  const scrollAcceleration = useMemo(createTranscriptScrollAcceleration, [])
   const scrollboxRef = useCallback(
     (scrollbox: ScrollBoxRenderable | null) => {
       transcript.virtualHistory.setScrollHandle(scrollbox ? openTuiScrollAdapter(scrollbox) : null)
     },
     [transcript.virtualHistory.setScrollHandle]
   )
-  const visibleRows = transcript.virtualRows.slice(transcript.virtualHistory.start, transcript.virtualHistory.end)
-  const sessionTitle = sessionDisplayTitle(ui.sessionTitle)
-  const agentCount = useMemo(
-    () => collectAgentPanelRecords(liveAgents, spawnHistory).length,
-    [liveAgents, spawnHistory]
-  )
-  const railVisible = useStore($agentRailVisible)
-  const showAgentSidebar = railVisible && shouldMountAgentSidebar(width, agentCount, overlay.agents)
-  const panelWidthDelta = useStore($panelWidthDelta)
-  const sidebarWidth = agentSidebarWidth(width, panelWidthDelta)
   // Derived from the overlayStore policy table (OVERLAY_BLOCKS_BACKGROUND_HOTKEYS):
   // every overlay blocks the background hotkeys except `agents` itself, whose
   // F6 chord must stay live so it can also close the agents overlay.
@@ -2200,18 +2641,47 @@ export function AppLayout({
       event.preventDefault()
       event.stopPropagation()
       patchOverlayState({ goal: !overlay.goal })
+      return
     }
     if (event.name === 'f9' && !agentHotkeyBlocked && !overlay.agents) {
       event.preventDefault()
       event.stopPropagation()
       toggleAllToolRuns()
+      return
+    }
+    if (
+      event.name === 's' &&
+      (event.meta || event.option) &&
+      !event.ctrl &&
+      !event.super &&
+      (!agentHotkeyBlocked || overlay.swarm) &&
+      !overlay.agents
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      patchOverlayState({ swarm: !overlay.swarm })
+      return
+    }
+    if (agentHotkeyBlocked || overlay.agents || composer.completions.length > 0) {
+      return
+    }
+    const scroll = transcript.scrollRef.current
+    if (!scroll) {
+      return
+    }
+    if (event.name === 'pageup' || event.name === 'pagedown') {
+      const step = Math.max(4, Math.floor(Math.max(8, scroll.getViewportHeight()) * 0.75))
+      event.preventDefault()
+      event.stopPropagation()
+      scroll.scrollBy(event.name === 'pageup' ? -step : step)
+      return
+    }
+    if (event.shift && !event.ctrl && !event.meta && !event.super && (event.name === 'up' || event.name === 'down')) {
+      event.preventDefault()
+      event.stopPropagation()
+      scroll.scrollBy(event.name === 'up' ? -3 : 3)
     }
   })
-  const compactFooterHints = width < 120
-  const compactTopChrome = height <= 28
-  // One poll for the whole screen: the statusbar's branch and dirty count and
-  // the home chips' file totals are the same question asked twice.
-  const pulse = useRepoPulse(ui.info?.cwd ?? '')
   const pendingInteraction = Boolean(
     overlay.approval || overlay.clarify || overlay.confirm || overlay.secret || overlay.sudo
   )
@@ -2221,6 +2691,75 @@ export function AppLayout({
     pendingInteraction,
     transcriptEmpty: composer.empty
   })
+  const hasProviderPrompt = isProviderPrompt(overlay.clarify)
+  const hasPromptZone = Boolean(
+    overlay.approval || overlay.confirm || (overlay.clarify && !hasProviderPrompt) || overlay.secret || overlay.sudo
+  )
+  // Slot 1: Compact Inline Bottom Drawer rendered directly below the bottom composer hairline
+  // and above the bottom status bar (borderless, transparent, strictly height-capped).
+  const hasInlineDrawer = Boolean(
+    hasPromptZone ||
+      hasProviderPrompt ||
+      overlay.modelPicker ||
+      overlay.reasoningPicker ||
+      overlay.sessions ||
+      overlay.copyPicker ||
+      overlay.machinePicker ||
+      overlay.sideQuestion ||
+      overlay.skillsHub ||
+      overlay.pluginsHub
+  )
+  const inlineDrawer = hasInlineDrawer ? (
+    <>
+      <PromptZone actions={actions} />
+      <ProviderPromptOverlay actions={actions} />
+      {overlay.modelPicker ? <ModelPicker onSelect={actions.onModelSelect} /> : null}
+      {overlay.reasoningPicker ? <ReasoningPicker onSelect={actions.onReasoningSelect} /> : null}
+      {overlay.sessions ? <SessionPicker actions={actions} /> : null}
+      {overlay.copyPicker ? <CopyPicker onCopied={actions.sys} /> : null}
+      {overlay.machinePicker ? (
+        <MachinePicker
+          t={t}
+          initialAlias={typeof overlay.machinePicker === 'string' ? overlay.machinePicker : undefined}
+          onCancel={() => patchOverlayState({ machinePicker: false })}
+        />
+      ) : null}
+      {overlay.sideQuestion ? (
+        <SideQuestionOverlay key={ui.sid ?? ui.info?.session_id ?? 'btw'} sessionId={ui.sid ?? ui.info?.session_id} t={t} />
+      ) : null}
+      {overlay.skillsHub ? <InfoOverlay kind="skillsHub" /> : null}
+      {overlay.pluginsHub ? <InfoOverlay kind="pluginsHub" /> : null}
+    </>
+  ) : undefined
+
+  // Slot 2: Edge-to-edge 100% × 100% Full-Screen Borderless Canvas for rich 2-pane,
+  // inspector, settings, editor, and long-document views.
+  const hasFullScreenView = Boolean(
+    overlay.swarm ||
+      overlay.agents ||
+      overlay.diff ||
+      overlay.terminals ||
+      overlay.goal ||
+      overlay.usage ||
+      overlay.contextInspector ||
+      overlay.activity ||
+      overlay.forge ||
+      overlay.learning ||
+      overlay.pager ||
+      overlay.capabilities ||
+      overlay.mcpSettings ||
+      overlay.lspSettings ||
+      overlay.agentSettings ||
+      overlay.customAgentEditor ||
+      overlay.presetEditor ||
+      overlay.schedules ||
+      overlay.loops ||
+      overlay.monitors ||
+      overlay.runs ||
+      overlay.snapshots ||
+      overlay.workspaces ||
+      overlay.artifacts
+  )
 
   return (
     <Box
@@ -2234,13 +2773,12 @@ export function AppLayout({
     >
       <LiveTailFollower scrollRef={transcript.scrollRef} />
       <AgentPanelHotkey
-        onToggleRail={toggleAgentRail}
         disabled={agentHotkeyBlocked}
         // Clearing the inspect target on every toggle keeps a click from
         // sticking: reopening with F6 later should land on the list.
         onToggle={agents => patchOverlayState({ agents, agentsInspectId: null })}
         open={overlay.agents}
-        resizeEnabled={overlay.agents || showAgentSidebar}
+        resizeEnabled={overlay.agents}
       />
       <DiffPanelHotkey
         disabled={agentHotkeyBlocked || overlay.agents}
@@ -2261,193 +2799,179 @@ export function AppLayout({
         onOpenAgentView={() => patchOverlayState({ sessions: true })}
         tabs={ui.sessionTabs}
       />
-      <WorkspaceFooter onPanel={panel => {
-        if (agentHotkeyBlocked || overlay.agents) return
-        if (panel === 'tools') toggleAllToolRuns()
-        else patchOverlayState({ [panel]: true })
-      }} cwdLabel={status.cwdLabel} providerModel={ui.info?.model} pulse={pulse}
-        rightLabel={compactFooterHints ? 'F6 · F7 · F8 · F9 · F10' : 'F6 agents · F7 diff · F8 terminals · F9 tools · F10 goals'}
-        statusTone={compactTopChrome ? (ui.disconnected ? 'disconnected' : ui.busy ? 'busy' : 'idle') : undefined}
-        t={t} />
-      <Box flexDirection="row" flexGrow={1} minHeight={0} width="100%">
+      <TopIdentityBar cwdLabel={status.cwdLabel} t={t} />
+      {height >= 24 ? (
+        <box height={1} width="100%" flexShrink={0} border={['top']} borderColor={t.ds.divider} />
+      ) : null}
+      <SessionTabStrip
+        activeId={ui.sid ?? ui.info?.session_id ?? null}
+        onNewTab={() => actions.newLiveSession()}
+        onSelect={id => actions.activateLiveSession(id)}
+        tabs={ui.sessionTabs}
+        t={t}
+        width={composer.cols}
+      />
+      <SessionHeader
+        alertsOnly
+        sessionId={ui.sid ?? ui.info?.session_id}
+        t={t}
+      />
+      <Box flexDirection="row" flexGrow={1} marginTop={height >= 24 ? 1 : 0} minHeight={0} width="100%">
         <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} minWidth={0}>
           {showStartupWelcome ? (
-            <>
-              <Box key="welcome" flexDirection="column" flexGrow={1} minHeight={0}>
-                {/* Same context and connection facts as the session header: the
-                    home screen used to say "ctx unknown" for a known model. */}
-                <SessionHeader busy={false} compactChrome={compactTopChrome} contextMax={usageCounts(ui.usage).max} contextUsed={usageCounts(ui.usage).used} disconnected={ui.disconnected} sessionTitle="New session" t={t} />
-                <Box flexDirection="column" flexGrow={1} minHeight={0}
-                  paddingLeft={Math.max(2, Math.ceil((composer.cols - welcomeColumnWidth(composer.cols)) / 2))}
-                  paddingRight={Math.max(2, Math.floor((composer.cols - welcomeColumnWidth(composer.cols)) / 2))}>
-                  <scrollbox style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}>
-                    {composer.completions.length ? null : (
-                      <Box flexDirection="column" flexShrink={0} paddingTop={height >= 60 ? 4 : height >= 30 ? 2 : 0}>
-                        <StartupWelcome cols={Math.min(124, composer.cols)} composer={composer} pulse={pulse} rows={height} />
-                      </Box>
-                    )}
-                  </scrollbox>
-                  <Box flexDirection="column" flexShrink={0} width="100%">
-                    <PromptZone actions={actions} />
-                    <Composer composer={{ ...composer, cols: Math.min(124, composer.cols) }} />
-                  </Box>
-                </Box>
-              </Box>
-              <NoticeBanner notice={ui.notice} t={t} />
-
-            </>
-          ) : (
-            <Box key="session" flexDirection="column" flexGrow={1} minHeight={0}>
-              <SessionHeader
-                busy={ui.busy}
-                compactChrome={compactTopChrome}
-                disconnected={ui.disconnected}
-                contextMax={usageCounts(ui.usage).max}
-                contextUsed={usageCounts(ui.usage).used}
-                mode={ui.info?.mode}
-                sessionId={ui.sid ?? ui.info?.session_id}
-                sessionTitle={sessionTitle}
-                t={t}
-              />
-              {ui.detailsMode === 'expanded' ? <SessionTelemetryRow line={sessionTelemetryLine(ui.usage)} t={t} /> : null}
-              <SessionTabStrip
-                activeId={ui.sid ?? ui.info?.session_id ?? null}
-                onNewTab={() => actions.newLiveSession()}
-                onSelect={id => actions.activateLiveSession(id)}
-                tabs={ui.sessionTabs}
-                t={t}
-                width={composer.cols}
-              />
-              <Box flexDirection="column" flexGrow={1} gap={compactTopChrome ? 0 : 1} minHeight={0} paddingX={2}>
-                <scrollbox
-                  ref={scrollboxRef}
-                  stickyScroll
-                  stickyStart="bottom"
-                  style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
-                  viewportCulling
-                >
-                  {/* Transcript and composer fill the pane left by the agent rail. */}
+            <Box key="welcome" flexDirection="column" flexGrow={1} minHeight={0} width="100%">
+              <scrollbox
+                style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, width: '100%' }}
+                verticalScrollbarOptions={{ visible: false }}
+              >
+                {composer.completions.length ? null : (
                   <Box
+                    alignItems="flex-start"
                     flexDirection="column"
-                    maxWidth={contentColumnWidth(composer.cols)}
+                    flexShrink={0}
+                    width="100%"
                   >
-                    {transcript.virtualHistory.topSpacer > 0 ? (
-                      <Box flexShrink={0} height={transcript.virtualHistory.topSpacer} />
-                    ) : null}
-                    {visibleRows.map(row => (
-                      <box
-                        flexDirection="column"
-                        flexShrink={0}
-                        key={row.key}
-                        ref={transcript.virtualHistory.measureRef(row.key)}
-                      >
-                        <MessageLine
-                          cols={composer.cols}
-                          leadGap={row.leadGap}
-                          msg={row.msg}
-                          msgKey={row.key}
-                          rail={row.rail}
-                          t={t}
-                          turnSeconds={row.turnSeconds}
-                          turnTools={row.turnTools}
-                        />
-                      </box>
-                    ))}
-                    <StreamingAssistant cols={composer.cols} />
-                    <CompactLiveProgress show={progress.showProgressArea} />
-                    {/* Mockup 02: the quiet progress pill floats at the very end
-                        of the live tail and unmounts on completion. */}
-
-
-                    {transcript.virtualHistory.bottomSpacer > 0 ? (
-                      <Box flexShrink={0} height={transcript.virtualHistory.bottomSpacer} />
-                    ) : null}
+                    <StartupWelcome
+                      cols={composer.cols}
+                      composer={composer}
+                      rows={height}
+                    />
                   </Box>
-                </scrollbox>
+                )}
+              </scrollbox>
+              <Box flexDirection="column" flexShrink={0} width="100%">
+                <Box flexDirection="column" flexShrink={0} paddingX={1} width="100%">
+                  <NoticeBanner cols={Math.max(10, composer.cols - 2)} notice={ui.notice} t={t} />
+                </Box>
+                <Composer composer={composer} inlineDrawer={inlineDrawer} />
+              </Box>
+            </Box>
+          ) : (
+            <Box key="session" flexDirection="column" flexGrow={1} minHeight={0} width="100%">
+              {ui.detailsMode === 'expanded' ? <SessionTelemetryRow line={sessionTelemetryLine(ui.usage)} t={t} /> : null}
+              <scrollbox
+                ref={scrollboxRef}
+                scrollAcceleration={scrollAcceleration}
+                stickyScroll
+                stickyStart="bottom"
+                style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, width: '100%' }}
+                verticalScrollbarOptions={{ visible: false }}
+                viewportCulling
+              >
+                {/* Transcript scrollbox spans 100% width with a clean hidden vertical
+                    scrollbar (matching agy's full-bleed canvas). Inner padding
+                    provides balanced left and right reading gutters. */}
                 <Box
                   flexDirection="column"
-                  flexShrink={0}
-                  maxWidth={contentColumnWidth(composer.cols)}
+                  paddingLeft={2}
+                  paddingRight={2}
                   width="100%"
                 >
-                  <PromptZone actions={actions} />
-                  <Composer composer={composer} />
+                  <MemoTranscriptList
+                    cols={composer.cols}
+                    end={transcript.virtualHistory.end}
+                    measureRef={transcript.virtualHistory.measureRef}
+                    rows={transcript.virtualRows}
+                    start={transcript.virtualHistory.start}
+                    t={t}
+                    topSpacer={transcript.virtualHistory.topSpacer}
+                  />
+                  <StreamingAssistant cols={composer.cols} />
+                  <CompactLiveProgress show={progress.showProgressArea} />
+                  {transcript.virtualHistory.bottomSpacer > 0 ? (
+                    <Box flexShrink={0} height={transcript.virtualHistory.bottomSpacer} />
+                  ) : null}
                 </Box>
+              </scrollbox>
+              <Box flexDirection="column" flexShrink={0} width="100%">
+                <Box flexDirection="column" flexShrink={0} paddingX={1} width="100%">
+                  <NoticeBanner cols={Math.max(10, composer.cols - 2)} notice={ui.notice} t={t} />
+                </Box>
+                <Composer composer={composer} inlineDrawer={inlineDrawer} />
               </Box>
-              <NoticeBanner notice={ui.notice} t={t} />
-
             </Box>
           )}
         </Box>
-        {showAgentSidebar ? (
-          <Box
-            flexDirection="column"
-            flexShrink={0}
-            minHeight={0}
-            paddingBottom={1}
-            paddingRight={1}
-            paddingTop={1}
-            width={sidebarWidth}
-          >
-            <AgentPanel
-              history={spawnHistory}
-              liveAgents={liveAgents}
-              onInspect={agentId => openOverlayIfUnblocked({ agents: true, agentsInspectId: agentId })}
-              t={t}
-            />
-          </Box>
-        ) : null}
       </Box>
 
-      <PagerOverlay composer={composer} />
-      <ProviderPromptOverlay actions={actions} />
-
-      {overlay.modelPicker ? <ModelPicker onSelect={actions.onModelSelect} /> : null}
-      {overlay.reasoningPicker ? <ReasoningPicker onSelect={actions.onReasoningSelect} /> : null}
-      {overlay.sessions ? <SessionPicker actions={actions} /> : null}
-      {overlay.learning ? <LearningOverlay /> : null}
-      {overlay.copyPicker ? <CopyPicker onCopied={actions.sys} /> : null}
-      {overlay.diff ? (
-        <DiffPanelOverlay cwd={ui.info?.cwd} onClose={() => patchOverlayState({ diff: false })} t={t} />
+      {hasFullScreenView ? (
+        <box
+          backgroundColor={solidCanvasBg(t)}
+          flexDirection="column"
+          height="100%"
+          left={0}
+          position="absolute"
+          top={0}
+          width="100%"
+          zIndex={160}
+        >
+          {overlay.learning ? <LearningOverlay /> : null}
+          {overlay.diff ? (
+            <DiffPanelOverlay cwd={ui.info?.cwd} onClose={() => patchOverlayState({ diff: false })} t={t} />
+          ) : null}
+          {overlay.agents ? (
+            <AgentPanelOverlay
+              history={spawnHistory}
+              initialInspectId={overlay.agentsInspectId}
+              liveAgents={liveAgents}
+              onClose={() => patchOverlayState({ agents: false, agentsInspectId: null })}
+              t={t}
+            />
+          ) : null}
+          {overlay.terminals ? (
+            <TerminalPanelOverlay
+              key={ui.sid ?? ui.info?.session_id}
+              onClose={() => patchOverlayState({ terminals: false })}
+              t={t}
+            />
+          ) : null}
+          {overlay.goal ? <GoalOverlay t={t} /> : null}
+          {overlay.contextInspector ? <ContextOverlay t={t} /> : null}
+          {overlay.usage ? <UsageOverlay t={t} /> : null}
+          {overlay.activity ? (
+            <ActivityOverlay key={ui.sid ?? ui.info?.session_id} sessionId={ui.sid} t={t} />
+          ) : null}
+          {overlay.forge ? (
+            <ForgeOverlay
+              key={ui.sid ?? ui.info?.session_id}
+              sessionId={ui.sid ?? ui.info?.session_id ?? 'unattached'}
+              t={t}
+              onClose={() => patchOverlayState({ forge: false })}
+            />
+          ) : null}
+          {overlay.swarm ? (
+            <SwarmOverlay key={ui.sid ?? ui.info?.session_id ?? 'swarm'} sessionId={ui.sid ?? ui.info?.session_id} t={t} />
+          ) : null}
+          {overlay.pager ? <PagerOverlay composer={composer} cwdLabel={status.cwdLabel} /> : null}
+          {overlay.capabilities ? <CapabilitiesOverlay t={t} /> : null}
+          {overlay.mcpSettings ? <McpSettingsOverlay t={t} /> : null}
+          {overlay.lspSettings ? <LspSettingsOverlay t={t} /> : null}
+          {overlay.agentSettings ? <AgentSettingsOverlay t={t} /> : null}
+          {overlay.customAgentEditor ? (
+            <CustomAgentEditor t={t} onClose={() => patchOverlayState({ customAgentEditor: false })} />
+          ) : null}
+          {overlay.presetEditor ? (
+            <PresetEditor
+              key={ui.sid ?? ui.info?.session_id}
+              sessionId={ui.sid ?? ui.info?.session_id ?? 'unattached'}
+              t={t}
+              onClose={() => patchOverlayState({ presetEditor: false })}
+            />
+          ) : null}
+          {overlay.schedules ? <ScheduleOverlay t={t} /> : null}
+          {overlay.loops ? <ScheduleOverlay t={t} followupsOnly /> : null}
+          {overlay.monitors ? <MonitorOverlay t={t} /> : null}
+          {overlay.runs ? <RunOverlay key={ui.sid ?? ui.info?.session_id} t={t} /> : null}
+          {overlay.snapshots ? <SnapshotOverlay t={t} /> : null}
+          {overlay.workspaces ? <WorkspaceOverlay t={t} /> : null}
+          {overlay.artifacts ? (
+            <ArtifactOverlay
+              {...(typeof overlay.artifacts === 'string' ? { initialQuery: overlay.artifacts } : {})}
+              t={t}
+            />
+          ) : null}
+        </box>
       ) : null}
-      {overlay.agents ? (
-        <AgentPanelOverlay
-          history={spawnHistory}
-          initialInspectId={overlay.agentsInspectId}
-          liveAgents={liveAgents}
-          onClose={() => patchOverlayState({ agents: false, agentsInspectId: null })}
-          t={t}
-        />
-      ) : null}
-      {overlay.terminals ? (
-        <TerminalPanelOverlay key={ui.sid ?? ui.info?.session_id} onClose={() => patchOverlayState({ terminals: false })} t={t} />
-      ) : null}
-      {overlay.goal ? <GoalOverlay t={t} /> : null}
-      {overlay.contextInspector ? <ContextOverlay t={t} /> : null}
-      {overlay.usage ? <UsageOverlay t={t} /> : null}
-      {overlay.activity ? <ActivityOverlay key={ui.sid ?? ui.info?.session_id} sessionId={ui.sid} t={t} /> : null}
-      {overlay.monitors ? <MonitorOverlay t={t} /> : null}
-      {overlay.loops ? <ScheduleOverlay t={t} followupsOnly /> : null}
-      {overlay.capabilities ? <CapabilitiesOverlay t={t} /> : null}
-      {overlay.schedules ? <ScheduleOverlay t={t} /> : null}
-      {overlay.lspSettings ? <LspSettingsOverlay t={t} /> : null}
-      {overlay.mcpSettings ? <McpSettingsOverlay t={t} /> : null}
-      {overlay.machinePicker ? <MachinePicker t={t} initialAlias={typeof overlay.machinePicker === 'string' ? overlay.machinePicker : undefined} onCancel={() => patchOverlayState({ machinePicker: false })} /> : null}
-      {overlay.customAgentEditor ? <CustomAgentEditor t={t} onClose={() => patchOverlayState({ customAgentEditor: false })} /> : null}
-      {overlay.presetEditor ? <PresetEditor key={ui.sid ?? ui.info?.session_id} sessionId={ui.sid ?? ui.info?.session_id ?? 'unattached'} t={t} onClose={() => patchOverlayState({ presetEditor: false })} /> : null}
-      {overlay.forge ? <ForgeOverlay key={ui.sid ?? ui.info?.session_id} sessionId={ui.sid ?? ui.info?.session_id ?? 'unattached'} t={t} onClose={() => patchOverlayState({ forge: false })} /> : null}
-      {overlay.agentSettings ? <AgentSettingsOverlay t={t} /> : null}
-      {overlay.runs ? <RunOverlay key={ui.sid ?? ui.info?.session_id} t={t} /> : null}
-      {overlay.snapshots ? <SnapshotOverlay t={t} /> : null}
-      {overlay.sideQuestion ? (
-        <SideQuestionOverlay key={ui.sid ?? ui.info?.session_id ?? 'btw'} sessionId={ui.sid ?? ui.info?.session_id} t={t} />
-      ) : null}
-      {overlay.swarm ? (
-        <SwarmOverlay key={ui.sid ?? ui.info?.session_id ?? 'swarm'} sessionId={ui.sid ?? ui.info?.session_id} t={t} />
-      ) : null}
-      {overlay.workspaces ? <WorkspaceOverlay t={t} /> : null}
-      {overlay.skillsHub ? <InfoOverlay kind='skillsHub' /> : null}
-      {overlay.pluginsHub ? <InfoOverlay kind='pluginsHub' /> : null}
     </Box>
   )
 }

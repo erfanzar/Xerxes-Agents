@@ -99,6 +99,36 @@ export const pushSnapshot = (
   $spawnHistory.set(next)
 }
 
+/**
+ * Hydrate persisted subagent records for a resumed/reattached session without
+ * stacking duplicate snapshots when the user switches back and forth between
+ * tabs or resumes the same session repeatedly.
+ */
+export const restoreSessionSnapshot = (
+  subagents: readonly SubagentProgress[],
+  meta: { sessionId: string; startedAt?: null | number }
+) => {
+  const sessionId = meta.sessionId.trim()
+  if (!sessionId || !subagents.length) {
+    return
+  }
+
+  const now = Date.now()
+  const started = meta.startedAt ?? Math.min(...subagents.map(s => s.startedAt ?? now))
+  const restoredId = `restored-${sessionId}`
+  const snap: SpawnSnapshot = {
+    finishedAt: now,
+    id: restoredId,
+    label: summarizeLabel(subagents),
+    sessionId,
+    startedAt: Number.isFinite(started) ? started : now,
+    subagents: subagents.map(item => ({ ...item }))
+  }
+
+  const filtered = $spawnHistory.get().filter(existing => existing.id !== restoredId)
+  $spawnHistory.set([snap, ...filtered].slice(0, HISTORY_LIMIT))
+}
+
 function summarizeLabel(subagents: readonly SubagentProgress[]): string {
   const top = subagents
     .filter(s => s.parentId == null || subagents.every(o => o.id !== s.parentId))

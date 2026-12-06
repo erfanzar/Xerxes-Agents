@@ -11,13 +11,22 @@ const value: RemoteTaskReview = {destination:'me@reviewed-host',workspace:'/remo
 
 for (const [width,height] of [[80,24],[40,18]]) it(`authorizes the local setup once at ${width}x${height}`,async()=>{
   const choose=vi.fn()
-  const screen=await testRender(<RemoteProviderReview value={{...value,localBundleSupported:true,profiles:[...value.profiles,{...value.profiles[0]!,name:'second',model:'second-model',providerControlledOutput:true}]}} t={DEFAULT_THEME} onChoose={choose} onCancel={()=>{}}/>,{width:width!,height:height!})
+  const screen=await testRender(<RemoteProviderReview value={{...value,localBundleSupported:true,profiles:[...value.profiles,{...value.profiles[0]!,name:'second',model:'second-model',providerControlledOutput:true}]}} t={DEFAULT_THEME} onChoose={choose} onCancel={()=>{}}/>,{width:width!,height:height!,exitOnCtrlC:false})
   const press=async(key:string)=>{await act(async()=>screen.mockInput.pressKey(key));await screen.flush()}
   try {
     await screen.flush();await press('ARROW_RIGHT');await press('RETURN')
     expect(screen.captureCharFrame()).toContain('Authorize SSH setup')
+    expect(screen.captureCharFrame()).toContain('C [not accepted]')
+    for (const modifiers of [{ ctrl: true }, { meta: true }]) {
+      await act(async () => screen.mockInput.pressKey('c', modifiers)); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('C [not accepted]')
+    }
     await press('A');expect(choose).not.toHaveBeenCalled()
-    await press('C');await press('A')
+    await press('C')
+    for (const modifiers of [{ ctrl: true }, { meta: true }]) {
+      await act(async () => screen.mockInput.pressKey('a', modifiers)); await screen.flush(); expect(choose).not.toHaveBeenCalled()
+    }
+    await press('A')
     expect(choose).toHaveBeenCalledOnce()
     expect(choose).toHaveBeenCalledWith(expect.objectContaining({profiles:['local-profile','second'],maxOutputTokens:16384,consentProviderControlledOutput:true}))
   } finally {await act(async()=>screen.renderer.destroy())}

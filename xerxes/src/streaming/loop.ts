@@ -39,6 +39,7 @@ import {
 } from '../runtime/objectiveGuard.js'
 import { getGoal } from '../runtime/goalDomain.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
+import type { AutoReviewer } from '../security/autoReview.js'
 import { withoutXerxesAnnotations, type ChatMessage, type MessageContent, type HarnessOrigin, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
 import { isJsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
@@ -247,6 +248,8 @@ type ToolDecision =
     readonly reason: 'permission_rejected' | 'policy_denied'
     /** A configured hook refused it (a policy denial for budgeting purposes). */
     readonly hook?: boolean
+    /** The automatic approval reviewer refused it (a rejected prompt for budgeting purposes). */
+    readonly reviewer?: boolean
   }
 
 /**
@@ -551,6 +554,12 @@ export interface TurnDependencies {
    * approves a write to an input file.
    */
   readonly runSafety?: RunSafetyPort
+  /**
+   * Automatic approval review (`security/autoReview.ts`). Used only in `auto`
+   * mode, for calls that would otherwise ask the user and that do not ask even
+   * under accept-all. Undefined from the reviewer means: ask the user as before.
+   */
+  readonly autoReviewer?: AutoReviewer
   /**
    * Relieve a context overflow once per overflowing round. Absent it the loop can only
    * report the overflow, because it has no compaction policy of its own.
@@ -1587,6 +1596,29 @@ export async function* runTurn(
           continue
         }
         if (permission === 'prompt') {
+          // Automatic review (Codex's Guardian): in auto mode, a call that only asks
+          // because of the mode (accept-all would run it) goes to the reviewer first.
+          // Undefined from the reviewer falls through to the user, never to an allow.
+          if (
+            liveMode === 'auto'
+            && dependencies.autoReviewer !== undefined
+            && permissionDisposition(effectiveCall, 'accept-all', dependencies.policy, request.agentId, gate) === 'allow'
+          ) {
+            const verdict = await dependencies.autoReviewer.review(effectiveCall, state.messages, signal)
+            if (signal?.aborted) {
+              decisions.push({ call, kind: 'cancelled' })
+              continue
+            }
+            if (verdict?.outcome === 'deny') {
+              decisions.push({ call, kind: 'denied', reason: 'permission_rejected', reviewer: true, detail: verdict.rationale })
+              continue
+            }
+            if (verdict?.outcome === 'allow') {
+              dependencies.runSafety?.approved(effectiveCall)
+              decisions.push({ call, effectiveCall, kind: 'allowed' })
+              continue
+            }
+          }
           const permissionRequest = createPermissionRequest(effectiveCall)
           yield { type: 'permission_request', request: permissionRequest }
           const decision = (await dependencies.permissionBroker?.request(permissionRequest, signal)) ?? 'reject'
@@ -1742,7 +1774,7 @@ export async function* runTurn(
           }
           if (decision.kind === 'denied') {
             denialBudget.record(decision.reason, decision.call.function.name)
-            const source = decision.hook ? 'hook' : decision.reason === 'permission_rejected' ? 'user' : 'policy'
+            const source = decision.hook ? 'hook' : decision.reviewer ? 'reviewer' : decision.reason === 'permission_rejected' ? 'user' : 'policy'
             const result = await recordToolResult(deniedToolResult(decision.call, source, decision.detail), decision.call)
             yield { type: 'tool_end', result }
             continue

@@ -623,18 +623,21 @@ export function registerWebTools(
   // Resolved per call so a changed XERXES_RESEARCH_ALLOWED_DOMAINS takes effect without re-registering.
   const allowed = (): readonly string[] =>
     options.allowedDomains ?? parseAllowedDomains(process.env.XERXES_RESEARCH_ALLOWED_DOMAINS)
+  // GET-only public reads: safe to run side by side, nothing to undo. They still
+  // reach the open world. APIClient keeps the fail-closed defaults: it can POST.
+  const publicRead = PUBLIC_WEB_READ_CAPABILITIES
   registry.register(WEB_SCRAPER_DEFINITION, (inputs, context, signal) => scrapeWebPage({
     ...webScrapeRequestFromInputs(inputs),
     allowedDomains: allowed(),
     ...(context.sessionId === undefined ? {} : { sessionId: context.sessionId }),
-  }, client, signal), agentId)
+  }, client, signal), agentId, publicRead)
   registry.register(API_CLIENT_DEFINITION, (inputs, _context, signal) => apiRequest(apiRequestFromInputs(inputs), client, signal), agentId)
   registry.register(RSS_READER_DEFINITION, (inputs, _context, signal) => readRssFeed({
     feedUrl: requiredString(inputs, 'feed_url'),
     includeContent: optionalBoolean(inputs, 'include_content', true),
     maxItems: optionalInteger(inputs, 'max_items', 10),
     timeoutMs: timeoutMilliseconds(inputs),
-  }, client, signal), agentId)
+  }, client, signal), agentId, publicRead)
   registry.register(URL_ANALYZER_DEFINITION, (inputs, context, signal) => analyzeUrl({
     allowedDomains: allowed(),
     checkAvailability: optionalBoolean(inputs, 'check_availability', false),
@@ -642,8 +645,16 @@ export function registerWebTools(
     ...(context.sessionId === undefined ? {} : { sessionId: context.sessionId }),
     timeoutMs: timeoutMilliseconds(inputs),
     url: requiredString(inputs, 'url'),
-  }, client, signal), agentId)
+  }, client, signal), agentId, publicRead)
 }
+
+/** Capabilities of a GET-only public web read: concurrent, non-destructive, but open-world. */
+export const PUBLIC_WEB_READ_CAPABILITIES = Object.freeze({
+  concurrencySafe: true,
+  destructive: false,
+  openWorld: true,
+  readOnly: true,
+})
 
 export interface RegisterWebToolsOptions {
   /**

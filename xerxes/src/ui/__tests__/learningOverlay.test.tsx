@@ -104,18 +104,44 @@ it('approves once, refreshes counts, keeps the result and disallows further acti
   } finally { act(() => screen.renderer.destroy()) }
 })
 
-it('requires a reason to reject and retains failures inline', async () => {
+it('renders the report and error exactly once in the scrollable detail', async () => {
+  // Report and failure share the detail's keyboard-scrollable body; no second
+  // copy should be pinned under it. Use enough height to reveal duplicates.
+  const { screen, key } = await setup(100, 50, true)
+  try {
+    await key('RETURN'); await key('a'); await key('END')
+    const frame = screen.captureCharFrame()
+    expect(frame.match(/Lint: missing description/g)).toHaveLength(1)
+    expect(frame.match(/Cannot apply proposal/g)).toHaveLength(1)
+  } finally { act(() => screen.renderer.destroy()) }
+})
+
+it('requires a reason before submitting a rejection', async () => {
   const { screen, key, rpc } = await setup(80, 24, true)
   try {
     await key('r'); await key('RETURN')
     expect(rpc.mock.calls.filter(([method]) => method === 'learning.review')).toHaveLength(0)
-    expect(screen.captureCharFrame()).toContain('Reason required')
+    const reasonFrame = screen.captureCharFrame()
+    expect(reasonFrame).toContain('Reason required')
+    expect(reasonFrame).not.toContain('█')
+    expect(reasonFrame.replace(/\n$/, '').split('\n').at(-1)?.trim()).toBe('')
     await act(async () => { await screen.mockInput.typeText('Not reusable') })
     await screen.flush(); await key('RETURN')
     expect(rpc).toHaveBeenCalledWith('learning.review', { session_key: 's1', target: 'proposal', id: 'p1', action: 'reject', reason: 'Not reusable' }, { reportError: false })
     expect(screen.captureCharFrame()).toContain('Cannot apply proposal')
     expect(screen.captureCharFrame()).toContain('Lint: missing description')
     expect(getOverlayState().learning).toBe(true)
+  } finally { act(() => screen.renderer.destroy()) }
+})
+
+it('pages an approved lesson with Ctrl+B without opening rollback', async () => {
+  const { screen, key } = await setup(40, 10)
+  try {
+    await key('TAB'); await key('DOWN'); await key('RETURN'); await key('END')
+    expect(screen.captureCharFrame()).not.toContain('Cue: approved cue')
+    act(() => screen.mockInput.pressKey('b', { ctrl: true })); await screen.flush()
+    expect(screen.captureCharFrame()).toContain('Cue: approved cue')
+    expect(screen.captureCharFrame()).not.toContain('Rollback reason')
   } finally { act(() => screen.renderer.destroy()) }
 })
 

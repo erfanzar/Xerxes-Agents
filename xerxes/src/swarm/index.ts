@@ -107,6 +107,7 @@ export {
   defaultSwarmStorageDirectory,
   formatNarratorFeedbackText,
   parseBoardPostText,
+  resolvePersistedSwarmDirectory,
   SwarmBoardStore,
   type LoadedSwarmSnapshot,
   type ParsedBoardPost,
@@ -135,6 +136,7 @@ export {
 } from './wakeup.js'
 
 export {
+  buildSwarmCoordinatorActivationNotice,
   buildSwarmCoordinatorPromptOverlay,
   buildSwarmWorkerPromptOverlay,
   buildWorkerModelSwitchPrompt,

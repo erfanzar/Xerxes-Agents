@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
 import type { ScrollBoxRenderable } from '@opentui/core'
-import { useKeyboard, useTerminalDimensions } from '@opentui/react'
+import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -22,10 +22,12 @@ import {
 import { $uiSessionId, $uiState } from '../app/uiStore.js'
 import type { GatewayEvent, ModelOptionsResponse } from '../gatewayTypes.js'
 import { fuzzyRank } from '../lib/fuzzy.js'
-import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { wrappedLines } from '../lib/virtualHeights.js'
 import type { Theme } from '../theme.js'
 
-import { DialogEmpty, DialogFooter, DialogHeader } from './dialogChrome.js'
+import { DialogFooter, DialogHeader, InlineSearchRow, KeyboardFooter, type KeyboardHint } from './dialogChrome.js'
 import { StreamingMarkdown } from './messageLine.js'
 import { OVERLAY_PANEL_SPECS, overlayPanelSize, windowItems } from './overlayLayout.js'
 import { Box, Span, Text } from './primitives.js'
@@ -88,9 +90,45 @@ export function filterSideQuestionModels(
   )
 }
 
-function SideQuestionTurnRow({ entry, t }: { entry: SideQuestionEntry; t: Theme }) {
+function formatSideQuestionError(raw?: string): string {
+  const cleaned = (raw || 'Side question failed.')
+    .replace(/^Client\s+custom:\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned || 'Side question failed.'
+}
+
+function estimateSideEntriesHeight(entries: readonly SideQuestionEntry[], innerWidth: number): number {
+  const width = Math.max(20, innerWidth)
+  let rows = 0
+  entries.forEach((entry, idx) => {
+    rows += Math.max(1, wrappedLines(`You  ${entry.question}`, width))
+    if (entry.tools && entry.tools.length > 0) {
+      const summary = entry.tools
+        .map(tool => `[${tool.name}${tool.target ? ` ${tool.target}` : ''} ✓]`)
+        .join(' ')
+      rows += Math.max(1, wrappedLines(summary, Math.max(16, width - 2)))
+    }
+    if (entry.status === 'streaming' && !entry.answer) {
+      rows += 1
+    } else if (entry.answer) {
+      rows += Math.max(1, wrappedLines(entry.answer, Math.max(16, width - 2)))
+      if (entry.status === 'streaming') rows += 1
+    }
+    if (entry.status === 'error') {
+      rows += Math.max(1, wrappedLines(`! ${formatSideQuestionError(entry.error)}`, Math.max(16, width - 2)))
+    }
+    if (entry.status === 'done' && entry.model) {
+      rows += 1
+    }
+    if (idx < entries.length - 1) rows += 1
+  })
+  return rows
+}
+
+function SideQuestionTurnRow({ entry, isLast, t }: { entry: SideQuestionEntry; isLast: boolean; t: Theme }) {
   return (
-    <Box flexDirection="column" flexShrink={0} marginBottom={1}>
+    <Box flexDirection="column" flexShrink={0} marginBottom={isLast ? 0 : 1}>
       <Text wrap="wrap">
         <Span bold color={t.color.accent}>
           {'You  '}
@@ -120,7 +158,7 @@ function SideQuestionTurnRow({ entry, t }: { entry: SideQuestionEntry; t: Theme 
         ) : null}
         {entry.status === 'error' ? (
           <Text color={t.color.warn} wrap="wrap">
-            {`! ${entry.error || 'Side question failed.'}`}
+            {`! ${formatSideQuestionError(entry.error)}`}
           </Text>
         ) : null}
         {entry.status === 'done' && entry.model ? (
@@ -157,6 +195,13 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
 
   const [composing, setComposing] = useState<boolean>(() => entries.length === 0)
   const [draft, setDraft] = useState('')
+  const draftRef = useRef('')
+  const updateDraft = (update: string | ((prev: string) => string)) => {
+    const next = typeof update === 'function' ? update(draftRef.current) : update
+    draftRef.current = next
+    setDraft(next)
+  }
+  const editingFollowup = composing && draft.length > 0 && entries.length > 0
   const [tailOffset, setTailOffset] = useState(0)
   const [localError, setLocalError] = useState('')
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
@@ -164,6 +209,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
   const [modelCursor, setModelCursor] = useState(0)
   const [modelChoices, setModelChoices] = useState<readonly SideQuestionModelOption[] | null>(null)
   const [loadingModels, setLoadingModels] = useState(false)
+  const [usingFallback, setUsingFallback] = useState(false)
   const scrollRef = useRef<ScrollBoxRenderable | null>(null)
 
   const fallbackChoices = useMemo(
@@ -216,7 +262,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
 
   const handleClear = () => {
     clearSideQuestions(sid)
-    setDraft('')
+    updateDraft('')
     setLocalError('')
     setTailOffset(0)
     setModelPickerOpen(false)
@@ -231,6 +277,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
 
     if (modelChoices || loadingModels) return
     if (!gateway) {
+      setUsingFallback(true)
       setModelChoices(fallbackChoices)
       return
     }
@@ -244,6 +291,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         setModelCursor(idx >= 0 ? idx : 0)
       })
       .catch(() => {
+        setUsingFallback(true)
         setModelChoices(fallbackChoices)
       })
       .finally(() => {
@@ -270,13 +318,13 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
     if (isStreaming) {
       return
     }
-    const raw = draft.trim()
+    const raw = draftRef.current.trim()
     if (!raw) {
       return
     }
     const parsed = parseSideQuestionInput(raw)
     setLocalError('')
-    setDraft('')
+    updateDraft('')
     if (!parsed.question && parsed.model) {
       setSideQuestionModel(parsed.model === 'default' ? undefined : parsed.model, sid)
       return
@@ -306,7 +354,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         return
       }
 
-      if (key === 'return' || key === 'enter' || key === 'kpenter') {
+      if (isAcceptKey(event)) {
         commitModelSelection(filteredModels[modelCursor])
         return
       }
@@ -361,8 +409,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
     if (key === 'escape') {
       event.preventDefault()
       event.stopPropagation()
-      if (composing && draft.length > 0 && entries.length > 0) {
-        setDraft('')
+      if (editingFollowup) {
         setComposing(false)
         return
       }
@@ -391,10 +438,35 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         openModelPicker()
         return
       }
-      if (key === 'tab' && entries.length > 0 && !draft) {
+      if (key === 'tab' && entries.length > 0 && !draftRef.current) {
         event.preventDefault()
         event.stopPropagation()
         setComposing(false)
+        return
+      }
+      if (isStreaming) return
+      if (isAcceptKey(event)) {
+        event.preventDefault()
+        event.stopPropagation()
+        submitQuestion()
+        return
+      }
+      if (key === 'backspace' || key === 'delete') {
+        event.preventDefault()
+        event.stopPropagation()
+        updateDraft(prev => Array.from(prev).slice(0, -1).join(''))
+        return
+      }
+      if (event.ctrl && key === 'u') {
+        event.preventDefault()
+        event.stopPropagation()
+        updateDraft('')
+        return
+      }
+      if (!event.ctrl && !event.meta && !event.super && seq && !/[\x00-\x1f\x7f]/u.test(seq)) {
+        event.preventDefault()
+        event.stopPropagation()
+        updateDraft(prev => prev + seq)
       }
       return
     }
@@ -422,8 +494,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
 
     if (
       key === 'i' ||
-      key === 'return' ||
-      key === 'enter' ||
+      isAcceptKey(event) ||
       key === 'tab' ||
       seq === '/'
     ) {
@@ -474,36 +545,67 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
     }
   })
 
+  usePaste(event => {
+    event.preventDefault()
+    event.stopPropagation()
+    const text = new TextDecoder().decode(event.bytes).replace(/[\r\n]+/g, ' ')
+    if (!text) return
+    if (modelPickerOpen) {
+      setModelFilter(prev => prev + text)
+      setModelCursor(0)
+    } else if (composing && !isStreaming) {
+      updateDraft(prev => prev + text)
+    }
+  })
+
   const activeModelLabel = selectedModel
     ? selectedModel
     : sessionModel
       ? `session (${sessionModel})`
       : 'session default'
 
-  const pickerVisibleCount = Math.max(4, size.height - 10)
+  const drawerCap = Math.max(7, Math.min(14, terminal.height))
+  const padTop = terminal.height >= 24 ? 1 : 0
+  const pickerVisibleCount = Math.max(3, Math.min(6, drawerCap - 6 - padTop))
   const pickerWindow = windowItems(filteredModels, modelCursor, Math.min(pickerVisibleCount, Math.max(1, filteredModels.length)))
+  const bodyChromeRows = (terminal.height >= 28 ? 3 : terminal.height >= 22 ? 2 : 1) + (localError ? 1 : 0) + (compact ? 2 : 4) + padTop
+  const maxBodyRows = Math.max(2, drawerCap - bodyChromeRows)
+  const estimatedBodyRows = entries.length > 0 ? estimateSideEntriesHeight(entries, Math.max(24, terminal.width - 4)) : 0
+  const scrollBodyHeight = Math.min(maxBodyRows, Math.max(2, estimatedBodyRows))
+
+  const sideKeyboardHints: KeyboardHint[] = modelPickerOpen
+    ? [
+        { key: '↑/↓', label: 'move' },
+        { key: 'Enter', label: 'select' },
+        { key: 'Esc', label: 'back' }
+      ]
+    : composing
+      ? [
+          { key: 'Enter', label: 'ask' },
+          { key: compact ? '⇧Tab' : 'Shift+Tab', label: 'model' },
+          { key: 'Ctrl+L', label: 'clear' },
+          ...(entries.length && !draft ? [{ key: 'Tab', label: 'browse' }] : []),
+          { key: 'Esc', label: editingFollowup ? 'back' : 'close' }
+        ]
+      : [
+          { key: 'Enter/i', label: 'ask' },
+          { key: 'm', label: 'model' },
+          { key: '↑/↓', label: 'scroll' },
+          { key: 'c', label: 'clear' },
+          { key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' },
+          { key: 'Esc', label: 'close' }
+        ]
 
   return (
-    <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
-      height="100%"
-      justifyContent="center"
-      left={0}
-      position="absolute"
-      top={0}
+    <Box
+      flexDirection="column"
+      flexShrink={0}
+      maxHeight={drawerCap}
+      paddingLeft={1}
+      paddingRight={1}
+      paddingTop={padTop}
       width="100%"
-      zIndex={185}
     >
-      <Box
-        backgroundColor={t.color.overlayBg}
-        borderColor={t.color.border}
-        borderStyle="round"
-        flexDirection="column"
-        height={entries.length === 0 && !modelPickerOpen ? Math.min(20, size.height) : size.height}
-        paddingX={1}
-        width={size.width}
-      >
         <DialogHeader
           subtitle={`Answers from the current conversation snapshot without interrupting or saving to chat · model: ${activeModelLabel}`}
           t={t}
@@ -524,13 +626,11 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         ) : null}
 
         {modelPickerOpen ? (
-          <Box flexDirection="column" flexGrow={1} minHeight={0}>
+          <Box flexDirection="column" flexShrink={0} minHeight={0}>
             <Box
-              backgroundColor={t.color.completionMetaBg}
               flexDirection="row"
               flexShrink={0}
               justifyContent="space-between"
-              marginBottom={1}
               paddingX={1}
             >
               <Text wrap="truncate-end">
@@ -544,7 +644,8 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
               </Text>
             </Box>
 
-            <Box flexDirection="column" flexGrow={1} minHeight={0} overflow="hidden">
+            <Box flexDirection="column" flexShrink={1} minHeight={0} overflow="hidden">
+              {usingFallback ? <Text color={t.color.warn} wrap="wrap">Catalog unavailable · fallback choices</Text> : null}
               {filteredModels.length === 0 ? (
                 <Box flexDirection="column" paddingX={1}>
                   <Text color={t.ds.secondary} wrap="truncate-end">
@@ -560,7 +661,6 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
                   const active = option.id === selectedModel
                   return (
                     <Box
-                      backgroundColor={highlighted ? t.color.completionCurrentBg : undefined}
                       flexDirection="row"
                       flexShrink={0}
                       justifyContent="space-between"
@@ -569,10 +669,11 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
                       paddingX={1}
                     >
                       <Text
-                        color={highlighted ? t.color.accent : active ? t.ds.title : t.color.text}
+                        bold={highlighted}
+                        color={highlighted ? t.ds.strong : active ? t.ds.title : t.color.text}
                         wrap="truncate-end"
                       >
-                        {`${highlighted ? '› ' : '  '}${active ? '✓ ' : '  '}${option.label}`}
+                        {`${highlighted ? '> ' : '  '}${active ? '✓ ' : '  '}${option.label}`}
                       </Text>
                       {option.provider ? (
                         <Text color={t.ds.meta} wrap="truncate-end">
@@ -586,22 +687,25 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
             </Box>
           </Box>
         ) : entries.length === 0 ? (
-          <DialogEmpty
-            description="Ask a quick question about this task or codebase (use --model <id> or Shift+Tab to choose a model) while your main turn keeps running."
-            symbol="◇"
-            t={t}
-            title="Ephemeral side thread"
-          />
+          <Box flexDirection="column" flexShrink={0} paddingX={1}>
+            <Text bold color={t.color.text} wrap="truncate-end">
+              {'◇ Ephemeral side thread'}
+            </Text>
+            <Text color={t.ds.meta} wrap="truncate-end">
+              Ask a quick question about this task or codebase (--model &lt;id&gt; or Shift+Tab to choose a model).
+            </Text>
+          </Box>
         ) : (
           <scrollbox
             contentOptions={{ flexDirection: 'column' }}
+            height={scrollBodyHeight}
             ref={scrollRef}
             stickyScroll={tailOffset === 0}
             stickyStart="bottom"
-            style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
+            style={{ flexShrink: 1, minHeight: 1 }}
           >
-            {entries.map(entry => (
-              <SideQuestionTurnRow entry={entry} key={entry.requestId} t={t} />
+            {entries.map((entry, idx) => (
+              <SideQuestionTurnRow entry={entry} isLast={idx === entries.length - 1} key={entry.requestId} t={t} />
             ))}
           </scrollbox>
         )}
@@ -609,11 +713,8 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         {!modelPickerOpen ? (
           <Box flexDirection="column" flexShrink={0} marginTop={compact ? 0 : 1}>
             {composing ? (
-              <input
-                backgroundColor={t.color.completionMetaBg}
-                focused={!isStreaming}
-                onInput={setDraft}
-                onSubmit={submitQuestion}
+              <InlineSearchRow
+                padX={1}
                 placeholder={
                   isStreaming
                     ? 'Answering side question…'
@@ -621,12 +722,13 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
                       ? 'Ask a follow-up (or --model <id> <question>)…'
                       : 'Ask a side question (--model <id> optional, never added to chat)…'
                 }
-                textColor={t.color.text}
+                prefix="> "
+                t={t}
                 value={draft}
+                width={Math.max(16, terminal.width - 2)}
               />
             ) : (
               <Box
-                backgroundColor={t.color.completionMetaBg}
                 flexShrink={0}
                 onMouseDown={() => setComposing(true)}
                 paddingX={1}
@@ -634,7 +736,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
                 <Text color={t.ds.secondary} wrap="truncate-end">
                   {isStreaming
                     ? 'Streaming answer… (Esc close — main turn continues)'
-                    : `› Press Enter or i to ask · m choose model (${activeModelLabel})`}
+                    : `> Press Enter or i to ask · m choose model (${activeModelLabel})`}
                 </Text>
               </Box>
             )}
@@ -642,19 +744,8 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
         ) : null}
 
         <DialogFooter t={t}>
-          <Text color={t.ds.secondary} wrap="truncate-end">
-            {modelPickerOpen
-              ? 'Type to filter · ↑↓/Tab/⇧Tab move · Enter select · Esc back'
-              : composing
-                ? compact
-                  ? 'Enter ask · ⇧Tab model · ^L clear · Esc close'
-                  : `Enter ask · Shift+Tab model · Ctrl+L clear${entries.length > 0 && !draft ? ' · Tab browse' : ''} · Esc close`
-                : compact
-                  ? 'Enter/i ask · m model · ↑↓ scroll · c clear · Esc close'
-                  : 'Enter/i follow-up · m model picker · ↑↓/PgUp/PgDn scroll · c clear · Esc close'}
-          </Text>
+          <KeyboardFooter hints={sideKeyboardHints} padX={0} t={t} width={Math.max(12, terminal.width - 2)} />
         </DialogFooter>
-      </Box>
-    </box>
+    </Box>
   )
 }

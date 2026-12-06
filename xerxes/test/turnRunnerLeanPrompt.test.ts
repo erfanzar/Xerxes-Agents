@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { expect, test } from 'bun:test'
 
 import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
+import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { parsePromptProfileConfig } from '../src/runtime/leanPrompt.js'
 import type { DaemonSession } from '../src/daemon/runtime.js'
 import type { CompletionRequest, LlmClient } from '../src/llms/client.js'
@@ -102,6 +103,35 @@ test("the prompt-profile hook sees the turn's window, so a small window can choo
     for await (const event of runner.run(sessionFor(root, 'lean-window'), 'List the files.', new AbortController().signal)) void event
     expect(seen[0]).toMatchObject({ contextLimit: 16_384 })
     expect(systemText(requests[0]!)).not.toContain('FULL BOOTSTRAP PROMPT')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('under deferred loading the lean set still reaches its deferrable tools', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'xerxes-lean-deferred-'))
+  try {
+    // check_command and CSVProcessor are lean tools but not always-loaded, and the
+    // lean set has no ToolSearchTool to reveal them.
+    const registry = new ToolRegistry({ deferredToolLoading: true })
+    for (const name of ['ReadFile', 'exec_command', 'ToolSearchTool', 'check_command', 'CSVProcessor', 'AgentTool']) {
+      registry.register(tool(name), async () => 'ok')
+    }
+    const requests: CompletionRequest[] = []
+    const llm: LlmClient = { async *stream(request) { requests.push(request); yield { content: 'done' } } }
+    const runner = new AgentTurnRunner({
+      llm,
+      model: 'bonsai-9b',
+      toolRegistry: registry,
+      tools: registry.definitions(),
+      bootstrapSystemPrompt: () => BOOTSTRAP,
+      promptProfileForSession: () => 'lean',
+    })
+    for await (const event of runner.run(sessionFor(root, 'lean-deferred'), 'List the files.', new AbortController().signal)) void event
+    const names = toolNames(requests[0]!)
+    expect(names).toEqual(expect.arrayContaining(['ReadFile', 'exec_command', 'check_command', 'CSVProcessor']))
+    expect(names).not.toContain('AgentTool')
+    expect(names).not.toContain('ToolSearchTool')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

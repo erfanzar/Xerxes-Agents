@@ -132,6 +132,8 @@ const MUTATING_TOOL_NAMES = new Set([
   'exit_worktree_tool',
   'file_edit_tool',
   'find_and_replace',
+  // generate_image always saves the image into the workspace (output_path or images/<slug>).
+  'generate_image',
   'git_add',
   'git_apply_patch',
   'handoff_tool',
@@ -150,6 +152,9 @@ const MUTATING_TOOL_NAMES = new Set([
   'web_click',
   'write',
   'write_file',
+  // XlsxWriter / XlsxConvert write a workbook or converted file (normalized names).
+  'xlsx_convert',
+  'xlsx_writer',
 ])
 
 const VERIFICATION_SCRIPT_NAMES = /^(?:bench(?:mark)?|build|check|compile|lint|test|tests|typecheck|verify)(?::[\w.-]+)?$/
@@ -166,6 +171,12 @@ const DIRECT_VERIFICATION_COMMANDS = new Set([
   'ruff',
   'tsc',
   'vitest',
+  // Other ecosystems' runners invoked directly.
+  'rspec',
+  'phpunit',
+  'ctest',
+  'tox',
+  'nox',
 ])
 
 export interface ObjectiveGuardDecision {
@@ -318,7 +329,11 @@ function isVerificationExecution(execution: ObjectiveToolExecutionEvidence): boo
   const structured = parsedRecord(execution.result)
   if (!structured || structured.running === true) return false
   const exitCode = structured.exitCode ?? structured.exit_code
-  return exitCode === 0 && isVerificationShellCommand(stringValue(structured.command))
+  // exec_command and check_command report `command` as an argv array; older shapes use a string.
+  const command = Array.isArray(structured.command)
+    ? structured.command.filter((part): part is string => typeof part === 'string').join(' ')
+    : stringValue(structured.command)
+  return exitCode === 0 && isVerificationShellCommand(command)
 }
 
 /** True when `toolName` is a strictly read-only inspection tool (`FileOutlineTool`, `ReadFile`, etc.). */
@@ -345,6 +360,8 @@ function isMutatingExecution(execution: ObjectiveToolExecutionEvidence): boolean
     return true
   }
   if (name === 'write_stdin') return true
+  // pty_write types into a live shell and can change anything; empty chars is only a poll.
+  if (name === 'pty_write') return stringValue(execution.inputs.chars) !== '' || execution.inputs.interrupt === true
   if (name === 'json_processor') return execution.inputs.operation === 'save'
   if (name === 'csv_processor') {
     return execution.inputs.operation === 'write' || execution.inputs.operation === 'convert'
@@ -386,7 +403,15 @@ function isVerificationArgv(command: string, args: readonly string[]): boolean {
   if (executable === 'git') {
     return firstCommandArgument(normalizedArgs) === 'diff' && normalizedArgs.includes('--check')
   }
-  if (executable === 'go') return firstCommandArgument(normalizedArgs) === 'test'
+  if (executable === 'go') return ['test', 'vet'].includes(firstCommandArgument(normalizedArgs))
+  if (executable === 'swift' || executable === 'mix') return firstCommandArgument(normalizedArgs) === 'test'
+  if (executable === 'bundle') {
+    // bundle exec rspec / rake test
+    if (firstCommandArgument(normalizedArgs) !== 'exec') return false
+    const target = argumentAfter(normalizedArgs, 'exec')
+    return DIRECT_VERIFICATION_COMMANDS.has(target)
+      || (target === 'rake' && normalizedArgs.some(argument => VERIFICATION_SCRIPT_NAMES.test(argument.toLowerCase())))
+  }
   if (executable === 'cargo') {
     const cargoArgs = normalizedArgs[0]?.startsWith('+') ? normalizedArgs.slice(1) : normalizedArgs
     return ['bench', 'build', 'check', 'clippy', 'test'].includes(firstCommandArgument(cargoArgs))

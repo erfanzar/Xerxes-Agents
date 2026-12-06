@@ -128,7 +128,10 @@ export function Box({
       // Keep the explicit row default so unmarked horizontal chrome remains
       // side-by-side.
       border={borderSides ? ([...borderSides] as never) : Boolean(border)}
-      borderColor={toRenderableColor(borderColor)}
+      // OpenTUI turns on a FULL frame whenever `border` is falsy but a
+      // borderColor is set, so a conditional `borderSides={c ? [...] : undefined}`
+      // painted an empty box. Forward the colour only when a border is wanted.
+      borderColor={borderSides || border ? toRenderableColor(borderColor) : undefined}
       borderStyle={border}
       flexDirection={flexDirection ?? 'row'}
       flexGrow={flexGrow}

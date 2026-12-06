@@ -669,12 +669,14 @@ export class ResponsesApiClient implements LlmClient {
   private readonly baseUrl: string
   private readonly fetchImplementation: FetchImplementation
   private readonly providerName: ProviderName
+  private readonly promptCaching: boolean | undefined
   private readonly resolveAuthHeaders:
     | ((signal?: AbortSignal, request?: CompletionRequest) => Promise<Record<string, string>>)
     | undefined
   private readonly codexTransport: 'auto' | 'sse' | 'websocket' | 'websocket-cached' | undefined
   /** Appended to a 401 when an exported key was withheld from this host. */
   private readonly ambientKeyHint: string | undefined
+  private cachedChatFallback: OpenAiCompatibleClient | undefined
 
   constructor(options: OpenAiCompatibleClientOptions) {
     const providerConfig = getProviderConfig(options.providerName)
@@ -688,11 +690,35 @@ export class ResponsesApiClient implements LlmClient {
       options.fetchImplementation ?? fetch,
       resolveConnectTimeoutMs(options.connectTimeoutMs),
     )
+    this.promptCaching = options.promptCaching
     this.resolveAuthHeaders = options.resolveAuthHeaders
     this.codexTransport = options.codexTransport
     if (!this.baseUrl) {
       throw new ConfigurationError('base_url', 'No base URL is configured for ' + options.providerName)
     }
+  }
+
+  private fallbackKey(): string {
+    return `${this.providerName}:${this.baseUrl.replace(/\/+$/, '').toLowerCase()}`
+  }
+
+  private canFallbackToChatCompletions(): boolean {
+    // The ChatGPT Codex backend exposes no /chat/completions route.
+    return this.providerName !== 'openai-codex'
+  }
+
+  private chatFallbackClient(): OpenAiCompatibleClient {
+    if (!this.cachedChatFallback) {
+      this.cachedChatFallback = new OpenAiCompatibleClient({
+        apiKey: this.apiKey,
+        baseUrl: this.baseUrl,
+        fetchImplementation: this.fetchImplementation,
+        providerName: this.providerName,
+        ...(this.promptCaching === undefined ? {} : { promptCaching: this.promptCaching }),
+        ...(this.resolveAuthHeaders ? { resolveAuthHeaders: this.resolveAuthHeaders } : {}),
+      })
+    }
+    return this.cachedChatFallback
   }
 
   /** Static API-key headers, or freshly resolved OAuth headers when configured. */
@@ -720,23 +746,30 @@ export class ResponsesApiClient implements LlmClient {
     if (this.providerName === 'openai-codex') {
       return collectLlmCompletion(this.stream(request, signal))
     }
+    if (this.canFallbackToChatCompletions() && responsesUnsupportedEndpoints.has(this.fallbackKey())) {
+      return this.chatFallbackClient().complete(request, signal)
+    }
     const mapped = wireToolNames(request)
-    request = mapped.request
+    const wireRequest = mapped.request
     const endpoint = responsesEndpoint(this.baseUrl)
     const response = await this.fetchImplementation(endpoint, {
       method: 'POST',
-      headers: await this.headers('application/json', signal, request),
-      body: JSON.stringify(responsesPayload(request, this.providerName, false)),
+      headers: await this.headers('application/json', signal, wireRequest),
+      body: JSON.stringify(responsesPayload(wireRequest, this.providerName, false)),
       ...(signal ? { signal } : {}),
     })
     if (!response.ok) {
       const body = await response.text()
+      if (this.canFallbackToChatCompletions() && isResponsesRouteUnsupported(response.status, body)) {
+        recordResponsesUnsupportedEndpoint(this.fallbackKey())
+        return this.chatFallbackClient().complete(request, signal)
+      }
       throw openAiHttpError(
         this.providerName,
         'Responses API completion request failed (' + response.status + '): ' + httpErrorBody(body),
         response,
         this.ambientKeyHint,
-        request.model,
+        wireRequest.model,
       )
     }
     const result = parseResponsesCompletion(parseJsonObject(await response.text(), this.providerName))
@@ -744,13 +777,25 @@ export class ResponsesApiClient implements LlmClient {
   }
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
+    if (this.canFallbackToChatCompletions() && responsesUnsupportedEndpoints.has(this.fallbackKey())) {
+      yield* this.chatFallbackClient().stream(request, signal)
+      return
+    }
     const mapped = wireToolNames(request)
-    for await (const delta of this.streamWire(mapped.request, signal)) {
+    for await (const delta of this.streamWire(mapped.request, request, signal)) {
+      if (delta === FALLBACK_TO_CHAT_COMPLETIONS) {
+        yield* this.chatFallbackClient().stream(request, signal)
+        return
+      }
       yield delta.toolCalls ? { ...delta, toolCalls: mapped.restore(delta.toolCalls) } : delta
     }
   }
 
-  private async *streamWire(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
+  private async *streamWire(
+    request: CompletionRequest,
+    _unmappedRequest: CompletionRequest,
+    signal?: AbortSignal,
+  ): AsyncGenerator<LlmDelta | typeof FALLBACK_TO_CHAT_COMPLETIONS> {
     if (this.providerName === 'openai-codex') {
       yield* this.streamCodex(request, signal)
       return
@@ -764,6 +809,11 @@ export class ResponsesApiClient implements LlmClient {
     })
     if (!response.ok) {
       const body = await response.text()
+      if (this.canFallbackToChatCompletions() && isResponsesRouteUnsupported(response.status, body)) {
+        recordResponsesUnsupportedEndpoint(this.fallbackKey())
+        yield FALLBACK_TO_CHAT_COMPLETIONS
+        return
+      }
       throw openAiHttpError(
         this.providerName,
         'Responses API stream request failed (' + response.status + '): ' + httpErrorBody(body),
@@ -981,6 +1031,52 @@ export function clearCodexZstdFallback(): void {
   zstdRejectedOrigins.clear()
 }
 
+const FALLBACK_TO_CHAT_COMPLETIONS = Symbol('fallback-to-chat-completions')
+const MAX_RESPONSES_UNSUPPORTED_ENDPOINTS = 64
+const responsesUnsupportedEndpoints = new Set<string>()
+
+function recordResponsesUnsupportedEndpoint(key: string): void {
+  if (responsesUnsupportedEndpoints.size >= MAX_RESPONSES_UNSUPPORTED_ENDPOINTS) {
+    const oldest = responsesUnsupportedEndpoints.values().next().value
+    if (oldest !== undefined) responsesUnsupportedEndpoints.delete(oldest)
+  }
+  responsesUnsupportedEndpoints.add(key)
+}
+
+/** Clear cached `/responses` -> `/chat/completions` fallback state (for isolated tests). */
+export function clearResponsesApiFallback(): void {
+  responsesUnsupportedEndpoints.clear()
+}
+
+/**
+ * True when an OpenAI-compatible host answered `/responses` with a missing-route
+ * error (HTTP 404/405/501) rather than a model-not-found error on a live
+ * Responses API endpoint.
+ */
+function isResponsesRouteUnsupported(status: number, body: string): boolean {
+  if (status !== 404 && status !== 405 && status !== 501) return false
+  const trimmed = body.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = asRecord(JSON.parse(trimmed) as unknown)
+      const err = asRecord(parsed.error)
+      const code = (stringAt(err, 'code') ?? stringAt(parsed, 'code') ?? '').toLowerCase()
+      const type = (stringAt(err, 'type') ?? '').toLowerCase()
+      const message = stringAt(err, 'message') ?? stringAt(parsed, 'message') ?? ''
+      if (
+        code === 'model_not_found' ||
+        type === 'model_not_found' ||
+        /\bmodel[_\s]+not[_\s]+found\b|\bunknown\s+model\b|\bmodel\s+['"`]?[^\s'"]+['"`]?\s+(?:not\s+found|does\s+not\s+exist)\b/i.test(message)
+      ) {
+        return false
+      }
+    } catch {
+      // Non-JSON 404/405/501 body (e.g. "404 page not found") means the route is absent.
+    }
+  }
+  return true
+}
+
 function originOfUrl(value: string): string | undefined {
   try {
     return new URL(value).origin
@@ -1077,7 +1173,11 @@ function openAiHttpError(
   ambientKeyHint?: string,
   model?: string,
 ): ProviderError {
-  const retryAfterSeconds = parseRetryAfterHeader(response.headers.get('retry-after'))
+  // OpenAI (and the Anthropic/Azure/Gemini clients here) send a precise retry-after-ms; prefer it.
+  const retryAfterMilliseconds = parseRetryAfterHeader(response.headers.get('retry-after-ms'))
+  const retryAfterSeconds = retryAfterMilliseconds === undefined
+    ? parseRetryAfterHeader(response.headers.get('retry-after'))
+    : retryAfterMilliseconds / 1_000
   // A provider refusing a request for its size usually states its window
   // (Kimi: "exceeded model token limit: 1048576"). Kept as what the provider
   // reported, so the overflow compaction targets the real window and the next

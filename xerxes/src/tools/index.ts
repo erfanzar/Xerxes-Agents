@@ -14,6 +14,7 @@ import { registerComputerUseTool, type ComputerUseToolsOptions } from './compute
 import { registerApplyPatchTool } from './applyPatchTool.js'
 import { registerCodingTools } from './codingTools.js'
 import { registerDataTools } from './dataTools.js'
+import { DuckDuckGoInstantAnswerProvider, DuckDuckGoSearch, registerDuckDuckGoSearchTool } from './duckduckgoEngine.js'
 import { registerXlsxTools } from './xlsxTools.js'
 import { registerFileTools } from './fileTools.js'
 import { registerFileOutlineTool } from './outlineTool.js'
@@ -245,7 +246,12 @@ export function registerCoreTools(registry: ToolRegistry, options: CoreToolsOpti
     registerSystemTools(registry)
   }
   if (options.includeWebTools ?? true) {
-    registerWebTools(registry, options.webClient)
+    const webClient = options.webClient ?? new PublicWebClient()
+    registerWebTools(registry, webClient)
+    // The agent allow-list has always named DuckDuckGoSearch; without this it
+    // was never registered and the default agent had no way to look anything up.
+    // The keyless Instant Answer adapter goes through the same public-only client.
+    registerDuckDuckGoSearchTool(registry, new DuckDuckGoSearch(new DuckDuckGoInstantAnswerProvider({ webClient })))
   }
   if (options.agentMemoryTools !== undefined) {
     registerAgentMemoryTools(registry, options.agentMemoryTools)

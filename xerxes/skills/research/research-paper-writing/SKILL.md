@@ -245,15 +245,15 @@ find . -name "*.bib"
 
 **Load the `arxiv` skill** for structured paper discovery: `skill_view("arxiv")`. It provides arXiv REST API search, Semantic Scholar citation graphs, author profiles, and BibTeX generation.
 
-Use `web_search` for broad discovery, `web_extract` for fetching specific papers:
+Use `GoogleSearch` (when configured) or `DuckDuckGoSearch` for broad discovery, `WebScraper` for fetching specific paper pages:
 
 ```
-# Via web_search:
-web_search("[main technique] + [application domain] site:arxiv.org")
-web_search("[baseline method] comparison ICML NeurIPS 2024")
+# Via GoogleSearch (DuckDuckGoSearch only returns encyclopedic abstracts):
+GoogleSearch(query="[main technique] + [application domain]", site="arxiv.org")
+GoogleSearch(query="[baseline method] comparison ICML NeurIPS 2024")
 
-# Via web_extract (for specific papers):
-web_extract("https://arxiv.org/abs/2303.17651")
+# Via WebScraper (for specific paper pages):
+WebScraper(url="https://arxiv.org/abs/2303.17651")
 ```
 
 Additional search queries to try:
@@ -300,7 +300,7 @@ Round 3 (Targeted): Fill specific gaps
 
 **When to stop**: If a round returns >80% papers already in your collection, the search is saturated. Typically 2-3 rounds suffice. For survey papers, expect 4-5 rounds.
 
-**For agent-based workflows**: Delegate each round's queries in parallel via `delegate_task`. Collect results, deduplicate, then generate the next round's queries from the combined learnings.
+**For agent-based workflows**: Delegate each round's queries in parallel via `SpawnAgents` (or one `AgentTool` per query). Collect results, deduplicate, then generate the next round's queries from the combined learnings.
 
 ### Step 1.3: Verify Every Citation
 
@@ -2088,49 +2088,49 @@ Compose this skill with other Xerxes skills for specific phases:
 
 | Tool | Usage in This Pipeline |
 |------|----------------------|
-| **`terminal`** | LaTeX compilation (`latexmk -pdf`), git operations, launching experiments (`nohup python run.py &`), process checks |
-| **`process`** | Background experiment management: `process("start", ...)`, `process("poll", pid)`, `process("log", pid)`, `process("kill", pid)` |
-| **`execute_code`** | Run Python for citation verification, statistical analysis, data aggregation. Has tool access via RPC. |
-| **`read_file`** / **`write_file`** / **`patch`** | Paper editing, experiment scripts, result files. Use `patch` for targeted edits to large .tex files. |
-| **`web_search`** | Literature discovery: `web_search("transformer attention mechanism 2024")` |
-| **`web_extract`** | Fetch paper content, verify citations: `web_extract("https://arxiv.org/abs/2303.17651")` |
-| **`delegate_task`** | **Parallel section drafting** — spawn isolated subagents for each section. Also for concurrent citation verification. |
-| **`todo`** | Primary state tracker across sessions. Update after every phase transition. |
-| **`memory`** | Persist key decisions across sessions: contribution framing, venue choice, reviewer feedback. |
-| **`cronjob`** | Schedule experiment monitoring, deadline countdowns, automated arXiv checks. |
-| **`clarify`** | Ask the user targeted questions when blocked (venue choice, contribution framing). |
-| **`send_message`** | Notify user when experiments complete or drafts are ready, even if user isn't in chat. |
+| **`exec_command`** | LaTeX compilation (`latexmk -pdf`), git operations, process checks. Direct argv, no shell: run a script file for pipelines. |
+| **`exec_command` + `check_command` / `kill_command`** | Background experiments: start with `run_in_background: true`, read progress with `check_command`, stop with `kill_command`. Never use `nohup` or `&`. |
+| **`exec_command` (script)** | Run Python for citation verification, statistical analysis, data aggregation: write the script with `WriteFile`, then run it. |
+| **`ReadFile`** / **`WriteFile`** / **`FileEditTool`** / **`ApplyPatchTool`** | Paper editing, experiment scripts, result files. Use `FileEditTool` for targeted edits to large .tex files. |
+| **`GoogleSearch`** / **`DuckDuckGoSearch`** | Literature discovery: `GoogleSearch(query="transformer attention mechanism 2024")` |
+| **`WebScraper`** | Fetch paper pages, verify citations: `WebScraper(url="https://arxiv.org/abs/2303.17651")` |
+| **`AgentTool`** / **`SpawnAgents`** | **Parallel section drafting** — spawn isolated subagents for each section. Also for concurrent citation verification. |
+| **`TodoWriteTool`** | State tracker for the current session. Update after every phase transition (each call replaces the whole list). |
+| **`agent_memory_write`** / **`agent_memory_append`** | Persist key decisions across sessions: contribution framing, venue choice, reviewer feedback. |
+| **Schedule tools** | Schedule experiment monitoring, deadline countdowns, automated arXiv checks (when the host provides them). |
+| **`AskUserQuestionTool`** | Ask the user targeted questions when blocked (venue choice, contribution framing). |
+| **`send_message`** | Only when the host has configured an outbound channel; otherwise report in the conversation. |
 
 ### Tool Usage Patterns
 
 **Experiment monitoring** (most common):
 ```
-terminal("ps aux | grep <pattern>")
-→ terminal("tail -30 <logfile>")
-→ terminal("ls results/")
-→ execute_code("analyze results JSON, compute metrics")
-→ terminal("git add -A && git commit -m '<descriptive message>' && git push")
-→ send_message("Experiment complete: <summary>")
+check_command(proc_id="<id from the background exec_command>")
+→ exec_command(cmd="tail", args=["-n", "30", "<logfile>"])
+→ ListDir(directory_path="results")
+→ exec_command(cmd="python3", args=["scripts/analyze_results.py"])
+→ exec_command(cmd="git", args=["add", "-A"]) then exec_command(cmd="git", args=["commit", "-m", "<descriptive message>"])
+→ report "Experiment complete: <summary>" (push only when the user asked)
 ```
 
 **Parallel section drafting** (using delegation):
 ```
-delegate_task("Draft the Methods section based on these experiment scripts and configs.
+SpawnAgents(agents=[
+  {title: "Methods section", prompt: "Draft the Methods section based on these experiment scripts and configs.
   Include: pseudocode, all hyperparameters, architectural details sufficient for
-  reproduction. Write in LaTeX using the current official NeurIPS template conventions.")
-
-delegate_task("Draft the Related Work section. Use web_search and web_extract to
-  find papers. Verify every citation via Semantic Scholar. Group by methodology.")
-
-delegate_task("Draft the Experiments section. Read all result files in results/.
-  State which claim each experiment supports. Include error bars and significance.")
+  reproduction. Write in LaTeX using the current official NeurIPS template conventions."},
+  {title: "Related Work section", prompt: "Draft the Related Work section. Use GoogleSearch and WebScraper to
+  find papers. Verify every citation via Semantic Scholar. Group by methodology."},
+  {title: "Experiments section", prompt: "Draft the Experiments section. Read all result files in results/.
+  State which claim each experiment supports. Include error bars and significance."},
+])
 ```
 
 Each delegate runs as a **fresh subagent** with no shared context — provide all necessary information in the prompt. Collect outputs and integrate.
 
-**Citation verification** (using execute_code):
+**Citation verification** (a script run with exec_command):
 ```python
-# In execute_code:
+# scripts/verify_citations.py, run with exec_command(cmd="python3", args=["scripts/verify_citations.py"]):
 from semanticscholar import SemanticScholar
 import requests
 

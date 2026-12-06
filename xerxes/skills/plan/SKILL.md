@@ -43,7 +43,7 @@ If the task is code-related, include exact file paths, likely test targets, and 
 
 ## Save location
 
-Save the plan with `write_file` under:
+Save the plan with `WriteFile` under:
 - `~/xerxes-agent/plans/YYYY-MM-DD_HHMMSS-<slug>.md`
 
 Treat that as an absolute home-relative path. Do not save plans under `.xerxes/`, `./plans/`, `tmp-files/`, or any other directory inside the active project.

@@ -7,6 +7,7 @@ import { ProviderError } from '../src/core/errors.js'
 import {
   OpenAiCompatibleClient,
   ResponsesApiClient,
+  clearResponsesApiFallback,
   createLlmClient,
   type CompletionRequest,
   type LlmDelta,
@@ -487,4 +488,108 @@ test('per-profile responses_api overrides global defaults and avoids double-appe
   })
   await collect(chatClient.stream({ model: 'm', messages: [{ role: 'user', content: 'hi' }] }))
   expect(chatUrl).toBe('https://example.invalid/v1/chat/completions')
+})
+
+test('ResponsesApiClient falls back to /chat/completions when a custom endpoint returns 404 page not found on /responses (stream and complete) and caches the fallback', async () => {
+  clearResponsesApiFallback()
+  const urls: string[] = []
+  const client = new ResponsesApiClient({
+    providerName: 'custom',
+    apiKey: 'test-key',
+    baseUrl: 'https://custom-proxy.invalid/v1',
+    fetchImplementation: async (input) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.endsWith('/responses')) {
+        return new Response('404 page not found', { status: 404 })
+      }
+      if (url.endsWith('/chat/completions')) {
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"Fallback works."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }
+      return new Response('unexpected', { status: 500 })
+    },
+  })
+
+  try {
+    const first = await collect(client.stream({
+      model: 'custom-model',
+      messages: [{ role: 'user', content: 'what are the changes?' }],
+    }))
+    expect(first.map(d => d.content ?? '').join('')).toBe('Fallback works.')
+    expect(urls).toEqual([
+      'https://custom-proxy.invalid/v1/responses',
+      'https://custom-proxy.invalid/v1/chat/completions',
+    ])
+
+    // Sticky fallback: second call goes straight to /chat/completions without another 404.
+    const second = await collect(client.stream({
+      model: 'custom-model',
+      messages: [{ role: 'user', content: 'second question' }],
+    }))
+    expect(second.map(d => d.content ?? '').join('')).toBe('Fallback works.')
+    expect(urls).toEqual([
+      'https://custom-proxy.invalid/v1/responses',
+      'https://custom-proxy.invalid/v1/chat/completions',
+      'https://custom-proxy.invalid/v1/chat/completions',
+    ])
+
+    // Non-streaming complete() also falls back cleanly on a fresh endpoint.
+    clearResponsesApiFallback()
+    const completeUrls: string[] = []
+    const completeClient = new ResponsesApiClient({
+      providerName: 'custom',
+      apiKey: 'test-key',
+      baseUrl: 'https://custom-complete.invalid/v1',
+      fetchImplementation: async (input) => {
+        const url = String(input)
+        completeUrls.push(url)
+        if (url.endsWith('/responses')) {
+          return new Response('Method Not Allowed', { status: 405 })
+        }
+        return Response.json({
+          choices: [{ message: { role: 'assistant', content: 'Complete fallback.' }, finish_reason: 'stop' }],
+        })
+      },
+    })
+    const completed = await completeClient.complete({
+      model: 'custom-model',
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect(completed.content).toBe('Complete fallback.')
+    expect(completeUrls).toEqual([
+      'https://custom-complete.invalid/v1/responses',
+      'https://custom-complete.invalid/v1/chat/completions',
+    ])
+  } finally {
+    clearResponsesApiFallback()
+  }
+})
+
+test('ResponsesApiClient does NOT fall back to /chat/completions on genuine model_not_found 404 errors', async () => {
+  clearResponsesApiFallback()
+  const urls: string[] = []
+  const client = new ResponsesApiClient({
+    providerName: 'custom',
+    apiKey: 'test-key',
+    baseUrl: 'https://model-check.invalid/v1',
+    fetchImplementation: async (input) => {
+      urls.push(String(input))
+      return Response.json(
+        { error: { code: 'model_not_found', message: 'The model `missing-model` does not exist' } },
+        { status: 404 },
+      )
+    },
+  })
+
+  try {
+    await expect(
+      collect(client.stream({ model: 'missing-model', messages: [{ role: 'user', content: 'hi' }] })),
+    ).rejects.toThrow('Responses API stream request failed (404)')
+    expect(urls).toEqual(['https://model-check.invalid/v1/responses'])
+  } finally {
+    clearResponsesApiFallback()
+  }
 })

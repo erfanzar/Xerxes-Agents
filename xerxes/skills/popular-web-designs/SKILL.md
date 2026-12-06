@@ -38,7 +38,7 @@ system, shadows, responsive behavior, and practical agent prompts with exact CSS
 Each template includes a **Xerxes Implementation Notes** block at the top with:
 - CDN font substitute and Google Fonts `<link>` tag (ready to paste)
 - CSS font-family stacks for primary and monospace
-- Reminders to use `write_file` for HTML creation and `browser_vision` for verification
+- Reminders to use `WriteFile` for HTML creation and a browser screenshot (`web.screenshot`, with a connected browser) for verification
 
 ## HTML Generation Pattern
 
@@ -76,8 +76,8 @@ Each template includes a **Xerxes Implementation Notes** block at the top with:
 </html>
 ```
 
-Write the file with `write_file`, serve with the `generative-widgets` workflow (cloudflared tunnel),
-and verify the result with `browser_vision` to confirm visual accuracy.
+Write the file with `WriteFile`, serve with the `generative-widgets` workflow (cloudflared tunnel),
+and verify the result with `web.screenshot` (connected browser) to confirm visual accuracy.
 
 ## Font Substitution Reference
 

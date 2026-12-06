@@ -72,6 +72,7 @@ export function useActivity(sessionId: string | null) {
       gateway.gw.off('exit', disconnected)
     }
   }, [gateway, sessionId, revision])
-  const current = snapshot?.sessionId === sessionId ? snapshot : null
-  return { rows: current?.value?.rows ?? [], omitted: current?.value?.omitted ?? 0, error: current?.error ?? '', loading: !current, now, refresh: () => setRevision(n => n + 1), gateway }
+  const connected = Boolean(gateway?.gw && sessionId)
+  const current = connected && snapshot?.sessionId === sessionId ? snapshot : null
+  return { rows: current?.value?.rows ?? [], omitted: current?.value?.omitted ?? 0, error: current?.error ?? '', hasSnapshot: Boolean(current?.value), loading: connected && !current, revision, now, refresh: () => setRevision(n => n + 1), gateway }
 }

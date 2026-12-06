@@ -8,6 +8,8 @@ import { useStore } from '@nanostores/react'
 import { $swarmStore, getSwarmSliceForSession } from '../app/swarmStore.js'
 import { $uiReviewCount, $uiSessionId } from '../app/uiStore.js'
 import type { SessionTab } from '../app/interfaces.js'
+import { DERAFSH_KAVIANI_GLYPH } from '../banner.js'
+import { shortCwd } from '../domain/paths.js'
 import type { LiveSessionStatus } from '../gatewayTypes.js'
 import { GLYPH } from '../domain/nocturne.js'
 import { openOverlayIfUnblocked } from '../app/overlayStore.js'
@@ -56,6 +58,7 @@ export const displayModeLabel = (mode?: string): string => {
  * previously sharing one line and colliding on narrow terminals.
  */
 export function SessionHeader({
+  alertsOnly = false,
   busy,
   compactChrome = false,
   disconnected,
@@ -68,6 +71,8 @@ export function SessionHeader({
   sessionTitle,
   t
 }: {
+  /** Render only active alerts/banners (zero rows when quiet). */
+  alertsOnly?: boolean
   /** Whether a turn is in flight; drives the state dot and its verb. */
   busy?: boolean
   /** Collapse the redundant primary row on short terminals (<= 28 rows). */
@@ -84,7 +89,7 @@ export function SessionHeader({
   sessionTitle?: null | string
   t: Theme
 }) {
-  const { height } = useTerminalDimensions()
+  const { height, width } = useTerminalDimensions()
   const reviewCount = useStore($uiReviewCount)
   const uiSid = useStore($uiSessionId)
   const swarmStore = useStore($swarmStore)
@@ -98,7 +103,56 @@ export function SessionHeader({
   const max = contextMax ?? 0
   const used = contextUsed ?? 0
   const pressure = max > 0 ? Math.min(100, (used / max) * 100) : undefined
-  const showPrimaryRow = !compactChrome
+  const showPrimaryRow = !compactChrome && !alertsOnly
+  // Progressive shedding on narrow tall panes so the right-hand telemetry
+  // cluster never crushes the session title down to a few glyphs.
+  const showShortId = Boolean(shortId) && width >= 64
+  const showCtxBar = width >= 58
+  const showStateWord = width >= 48
+  const showCtxMax = width >= 52
+
+  if (alertsOnly) {
+    const hasStaticAlerts = reviewCount > 0 || Boolean(goal)
+    return (
+      <>
+        {hasStaticAlerts ? (
+          <Box
+            flexDirection="column"
+            flexShrink={0}
+            marginTop={height >= 24 ? 1 : 0}
+            overflow="hidden"
+            paddingX={1}
+            paddingY={0}
+            width="100%"
+          >
+            {reviewCount > 0 ? (
+              <Box flexShrink={0} onClick={() => openOverlayIfUnblocked({ learning: true })}>
+                <Text wrap="truncate-end">
+                  <Span color={t.color.warn}>{`${GLYPH.state} ${reviewCount} to review`}</Span>
+                  <Span color={t.ds.separator}>{' · '}</Span>
+                  <Span color={t.ds.meta}>{'/xerxes'}</Span>
+                </Text>
+              </Box>
+            ) : null}
+            {goal ? (
+              <Box flexDirection="row" flexShrink={0} overflow="hidden" width="100%">
+                <Box onClick={() => openOverlayIfUnblocked({ goal: true })}>
+                  <Text wrap="truncate-end">
+                    <Span color={t.ds.caption}>{'goal '}</Span>
+                    <Span color={t.ds.meta}>{goal}</Span>
+                    {goalPhase && goalPhase !== 'active' ? (
+                      <Span color={t.color.muted}>{` (${goalPhase})`}</Span>
+                    ) : null}
+                  </Text>
+                </Box>
+              </Box>
+            ) : null}
+          </Box>
+        ) : null}
+        <SessionFollowups t={t} sessionId={sessionId} />
+      </>
+    )
+  }
 
   return (
     <Box
@@ -120,7 +174,7 @@ export function SessionHeader({
                   here made the header read like a second status bar. An untitled
                   session still falls back to it as a name. */}
               <Span color={t.ds.title}>{title || displayModeLabel(mode)}</Span>
-              {shortId ? (
+              {showShortId ? (
                 <>
                   <Span color={t.ds.separator}>{` ${GLYPH.separator} `}</Span>
                   <Span color={t.ds.meta}>{`session ${shortId}`}</Span>
@@ -130,8 +184,12 @@ export function SessionHeader({
           </Box>
           <Box flexDirection="row" flexShrink={0} minWidth={0} overflow="hidden">
             <Text wrap="truncate-end">
-              <Span color={disconnected ? t.color.warn : busy ? t.ds.working : t.ds.done}>{`${GLYPH.state} `}</Span>
-              <Span color={t.ds.meta}>{disconnected ? 'disconnected' : busy ? 'working' : 'idle'}</Span>
+              <Span color={disconnected ? t.color.warn : busy ? t.ds.working : t.ds.done}>
+                {showStateWord ? `${GLYPH.state} ` : GLYPH.state}
+              </Span>
+              {showStateWord ? (
+                <Span color={t.ds.meta}>{disconnected ? 'disconnected' : busy ? 'working' : 'idle'}</Span>
+              ) : null}
               <Span color={t.ds.rule}>{` ${GLYPH.sectionBreak} `}</Span>
               {max > 0 ? (
                 <>
@@ -140,12 +198,12 @@ export function SessionHeader({
                       to be rendered beside the composer as well, on the row that
                       answers what ⏎ will do — two places, two truncation rules,
                       and a collision at 80 columns. */}
-                  <Span color={ctxBarColor(pressure, t)}>{`${ctxMeterBar(pressure)} `}</Span>
+                  {showCtxBar ? <Span color={ctxBarColor(pressure, t)}>{`${ctxMeterBar(pressure)} `}</Span> : null}
                   <Span color={ctxBarColor(pressure, t)}>{fmtK(used)}</Span>
-                  <Span color={t.ds.meta}>{` / ${fmtK(max)} ctx`}</Span>
+                  {showCtxMax ? <Span color={t.ds.meta}>{` / ${fmtK(max)} ctx`}</Span> : null}
                 </>
               ) : (
-                <Span color={t.ds.meta}>ctx unknown</Span>
+                <Span color={t.ds.meta}>{showCtxMax ? 'ctx unknown' : 'ctx ?'}</Span>
               )}
             </Text>
           </Box>
@@ -246,11 +304,9 @@ export function SessionTabStrip({
   }
 
   const activeIndex = tabs.findIndex(tab => tab.id === activeId)
-  // Each tab costs `space + glyph + space + label + space`, so derive the
-  // budget from the label cap instead of guessing. The previous estimate of
-  // 12 against an 18-char truncation under-counted by 5 per tab, so the strip
-  // claimed to fit and then silently clipped against overflow="hidden".
-  const perTab = TAB_LABEL_MAX + 5
+  // Each tab costs `space + glyph + space + label + space` plus `gap={1}`,
+  // derived from the label cap so the strip never claims to fit and then clips.
+  const perTab = TAB_LABEL_MAX + 6
   const baseCost = tabs.length * perTab + 4
   // Mockup 02: a faint "+" affordance closes the strip and, when the width
   // allows it, a faint right-aligned key hint. Both are disposable — the "+"
@@ -262,7 +318,14 @@ export function SessionTabStrip({
   if (!fits) {
     const current = activeIndex >= 0 ? activeIndex + 1 : 1
     return (
-      <Box backgroundColor={t.color.completionBg} flexDirection="row" flexShrink={0} paddingX={2} width="100%">
+      <Box
+        borderColor={t.ds.hairline}
+        borderSides={['bottom']}
+        flexDirection="row"
+        flexShrink={0}
+        paddingX={2}
+        width="100%"
+      >
         <Text color={t.color.muted}>{`‹ ${current}/${tabs.length} ›`}</Text>
       </Box>
     )
@@ -270,9 +333,9 @@ export function SessionTabStrip({
 
   return (
     <Box
-      backgroundColor={t.color.completionBg}
       flexDirection="row"
       flexShrink={0}
+      gap={1}
       height={2}
       overflow="hidden"
       paddingX={2}
@@ -286,11 +349,6 @@ export function SessionTabStrip({
         const label = tab.title.trim() ? truncate(tab.title, TAB_LABEL_MAX) : String(index + 1)
 
         if (active) {
-          // The filled dot + brand colour is the whole active treatment; a
-          // selection block behind one tab made the strip read as buttons.
-          // Mockup 02 adds an underline: a one-row ─ segment drawn as the
-          // second row of the active tab's own column, so the renderer never
-          // has to mix a border into the band background.
           const content = `● ${label}`
           const cellWidth = stringWidth(content) + 2
 
@@ -303,9 +361,9 @@ export function SessionTabStrip({
               width={cellWidth}
             >
               <Text wrap="truncate-end">
-                <Span bold color={t.color.brandGold}>{` ${content} `}</Span>
+                <Span bold color={t.color.accent}>{` ${content} `}</Span>
               </Text>
-              <Text color={t.color.brandGold}>{'━'.repeat(cellWidth)}</Text>
+              <Text color={t.color.accent}>{'─'.repeat(cellWidth)}</Text>
             </Box>
           )
         }
@@ -332,12 +390,12 @@ export function SessionTabStrip({
         )
       })}
       <Box flexDirection="column" flexShrink={0} onClick={onNewTab}>
-        <Text color={t.color.muted}>{NEW_TAB_LABEL}</Text>
+        <Text color={t.ds.caption}>{NEW_TAB_LABEL}</Text>
         <Text>{' '}</Text>
       </Box>
       {showHints ? (
         <Box flexGrow={1} flexShrink={1} justifyContent="flex-end" minWidth={0} overflow="hidden">
-          <Text color={t.color.muted} wrap="truncate-end">
+          <Text color={t.ds.caption} wrap="truncate-end">
             {HINTS_LABEL}
           </Text>
         </Box>
@@ -402,6 +460,185 @@ export function shortenWorkspacePath(label: string, maxLength: number): string {
   return truncate(trimmed, maxLength)
 }
 
+export interface WorkspaceFooterPlan {
+  /** Show the clickable `F6 agents … F10 goals` labels. */
+  panelLabels: boolean
+  /** Compact hint text (`F6–F10`, or the caller's short label), or ''. */
+  hints: string
+  showModel: boolean
+  showBranch: boolean
+  showTree: boolean
+}
+
+const FULL_PANEL_LABELS_WIDTH = stringWidth('F6 agents  F7 changes  F8 terminal  F9 tools  F10 goals')
+
+/**
+ * Decide what the workspace row can afford, dropping in priority order:
+ * full F-key labels → compact hints → dirty count → model → branch. The brand
+ * and cwd are the row's reason to exist, so they are the LAST to be cut. The
+ * row used to keep `F6–F10 │ model` at full size (flexShrink 0) and squeeze
+ * the brand and cwd to `✦ ...` at 40 columns.
+ */
+export function planWorkspaceFooter(input: {
+  width: number
+  left: { brandAndCwd: number; branch: number; tree: number }
+  canShowPanelLabels: boolean
+  rightLabel?: string
+  model: number
+  /** The model segment is a warning (no model configured): never dropped. */
+  modelPinned?: boolean
+}): WorkspaceFooterPlan {
+  // paddingX={2} on both sides, gap={2} between halves (only when the right
+  // half renders), gap={1} inside right.
+  const compact = input.rightLabel
+    ? (input.width < 88 && input.rightLabel.length > 18 ? 'F6–F10' : input.rightLabel)
+    : ''
+  const plan: WorkspaceFooterPlan = {
+    panelLabels: input.canShowPanelLabels,
+    hints: input.canShowPanelLabels ? '' : compact,
+    showModel: input.model > 0,
+    showBranch: input.left.branch > 0,
+    showTree: input.left.tree > 0
+  }
+  const used = () => {
+    const left = input.left.brandAndCwd + (plan.showBranch ? input.left.branch : 0) + (plan.showTree ? input.left.tree : 0)
+    const hintWidth = plan.panelLabels ? FULL_PANEL_LABELS_WIDTH : stringWidth(plan.hints)
+    const right = hintWidth + (plan.showModel ? input.model + (hintWidth ? 1 : 0) : 0)
+    return left + right + (right > 0 && left > 0 ? 2 : 0)
+  }
+  const budget = input.width - 4
+  if (used() > budget && plan.panelLabels) { plan.panelLabels = false; plan.hints = compact.length > 18 ? 'F6–F10' : compact }
+  if (used() > budget && plan.hints && plan.hints !== 'F6–F10') plan.hints = 'F6–F10'
+  if (used() > budget && plan.hints) plan.hints = ''
+  if (used() > budget && plan.showTree) plan.showTree = false
+  if (used() > budget && plan.showModel && !input.modelPinned) plan.showModel = false
+  if (used() > budget && plan.showBranch) plan.showBranch = false
+  return plan
+}
+
+/**
+ * Ultra-quiet single top identity line: `✦ Xerxes ~/Documents/Projects/Xerxes-Agents`.
+ * Zero borders, zero right-hand noise — matches the clean open-canvas target feel.
+ */
+export function TopIdentityBar({
+  cwdLabel,
+  t
+}: {
+  cwdLabel: string
+  t: Theme
+}) {
+  const { width } = useTerminalDimensions()
+  const remoteLabel = process.env.XERXES_REMOTE_LABEL
+  const prefixCost = stringWidth(`${DERAFSH_KAVIANI_GLYPH} Xerxes `) + (remoteLabel ? stringWidth(`SSH ${remoteLabel} · `) : 0) + 2
+  const pathBudget = Math.max(10, width - prefixCost)
+  const homeCollapsed = cwdLabel ? shortCwd(cwdLabel, 512) : ''
+  const displayCwd = homeCollapsed ? shortenWorkspacePath(homeCollapsed, pathBudget) : ''
+
+  return (
+    <Box flexDirection="row" flexShrink={0} overflow="hidden" paddingX={1} width="100%">
+      <Text wrap="truncate-end">
+        <Span bold color={t.color.accent}>{`${DERAFSH_KAVIANI_GLYPH} `}</Span>
+        <Span bold color={t.ds.title}>Xerxes</Span>
+        {remoteLabel ? <Span color={t.color.accent}>{` · SSH ${remoteLabel}`}</Span> : null}
+        {displayCwd ? <Span color={t.ds.meta}>{` ${displayCwd}`}</Span> : null}
+      </Text>
+    </Box>
+  )
+}
+
+export interface ComposerModeDisplay {
+  label: string
+  tone: 'accent' | 'secondary' | 'warn'
+}
+
+/** Quiet single-word mode tag for the right side of the bottom bar (`auto`, `plan`, `code`, `bypass`). */
+export function composerModeDisplay(mode?: string, permissionMode?: string): ComposerModeDisplay {
+  const m = (mode || 'code').trim().toLowerCase()
+  const p = (permissionMode || '').trim().toLowerCase()
+  if (m === 'plan' || p === 'plan') {
+    return { label: 'plan', tone: 'accent' }
+  }
+  if (m !== 'code') {
+    return { label: m, tone: 'accent' }
+  }
+  if (p === 'accept-all' || p === 'yolo') {
+    return { label: 'bypass', tone: 'warn' }
+  }
+  if (p === 'auto') {
+    return { label: 'auto', tone: 'warn' }
+  }
+  return { label: 'code', tone: 'accent' }
+}
+
+export interface ComposerStatusPlan {
+  leftText: string
+  showMode: boolean
+  showModel: boolean
+  showReasoning: boolean
+  showSubagents: boolean
+  showCtx: boolean
+}
+
+/**
+ * Plan the single whisper-quiet bottom status row:
+ * - Left: `esc to cancel` (or queued variant) when busy, clean/empty when idle.
+ * - Right: `<mode> · <model> · <reasoning> · <N subagent(s)> · <pct% ctx>`,
+ *   shedding gracefully on narrow widths so nothing clips mid-word or leaves a
+ *   dangling `·`.
+ */
+export function planComposerStatusBar(input: {
+  width: number
+  mode: ComposerModeDisplay
+  model: string
+  reasoning: string
+  subagentLabel: string
+  ctxLabel: string
+  busy: boolean
+  busyLeftFull: string
+  busyLeftShort: string
+}): ComposerStatusPlan {
+  const budget = Math.max(10, Math.floor(input.width))
+  let leftText = input.busy ? input.busyLeftFull : ''
+  let showMode = Boolean(input.mode.label)
+  let showModel = Boolean(input.model)
+  let showReasoning = Boolean(input.reasoning)
+  let showSubagents = Boolean(input.subagentLabel)
+  let showCtx = Boolean(input.ctxLabel)
+
+  const measure = () => {
+    const rightParts = [
+      showMode ? input.mode.label : '',
+      showModel ? input.model : '',
+      showReasoning ? input.reasoning : '',
+      showSubagents ? input.subagentLabel : '',
+      showCtx ? input.ctxLabel : ''
+    ].filter(Boolean)
+    const leftWidth = stringWidth(leftText)
+    const rightWidth = rightParts.length ? stringWidth(rightParts.join(' · ')) : 0
+    return leftWidth + (leftWidth > 0 && rightWidth > 0 ? 2 : 0) + rightWidth
+  }
+
+  if (measure() > budget && showCtx) showCtx = false
+  if (measure() > budget && showSubagents) showSubagents = false
+  if (measure() > budget && showReasoning) showReasoning = false
+  if (input.busy) {
+    if (measure() > budget && leftText !== input.busyLeftShort) leftText = input.busyLeftShort
+    if (measure() > budget && showMode) showMode = false
+    if (measure() > budget && showModel) showModel = false
+  } else {
+    if (measure() > budget && showMode && stringWidth(input.model) + 2 > budget) showMode = false
+  }
+
+  return {
+    leftText,
+    showMode,
+    showModel,
+    showReasoning,
+    showSubagents,
+    showCtx
+  }
+}
+
 export function WorkspaceFooter({
   onPanel,
   cwdLabel,
@@ -432,9 +669,28 @@ export function WorkspaceFooter({
   const treeColor = t.ds.secondary
   const pathMax = width <= 84 ? 22 : width < 110 ? 32 : 56
   const displayCwd = cwdLabel ? shortenWorkspacePath(cwdLabel, pathMax) : ''
-  const compactHints = width < 88 && rightLabel ? (rightLabel.length > 18 ? 'F6–F10' : rightLabel) : rightLabel
   const statusColor =
     statusTone === 'disconnected' ? t.color.warn : statusTone === 'busy' ? t.ds.working : t.ds.done
+  const remoteLabel = process.env.XERXES_REMOTE_LABEL
+  // Below 56 columns the warning drops its words but keeps the recovery command.
+  const noModelText = width < 56 ? `${GLYPH.state} /provider` : `${GLYPH.state} no model · /provider`
+  const modelText = !showProvider ? '' : modelConfigured ? `${GLYPH.sectionBreak} ${configuredModelLabel(providerModel ?? '')}` : `${GLYPH.sectionBreak} ${noModelText}`
+  const plan = planWorkspaceFooter({
+    width,
+    left: {
+      // Measure exactly what renders: the status glyph only appears with a statusTone.
+      brandAndCwd: displayCwd ? stringWidth(`${GLYPH.brand} XERXES ${statusTone ? `${GLYPH.state} ` : ''}${remoteLabel ? `SSH ${remoteLabel} · ` : ''}${displayCwd}`) : 0,
+      branch: displayCwd && branch ? stringWidth(` ${GLYPH.sectionBreak} ${branch}`) : 0,
+      tree: displayCwd && tree ? stringWidth(` ${tree}`) : 0
+    },
+    canShowPanelLabels: Boolean(onPanel) && width >= 120,
+    model: stringWidth(modelText),
+    modelPinned: showProvider && !modelConfigured,
+    ...(rightLabel === undefined ? {} : { rightLabel })
+  })
+  const compactHints = plan.hints
+  // An unconfigured model is a warning, not decoration: the planner pins it.
+  const renderModel = showProvider && plan.showModel
 
   if (!cwdLabel && !rightLabel && !showProvider) {
     return null
@@ -460,22 +716,22 @@ export function WorkspaceFooter({
         {displayCwd ? (
           <Text color={t.ds.secondary} wrap="truncate-end">
             <Span bold color={t.color.brandGold}>{`${GLYPH.brand} XERXES `}</Span>
-            {statusTone ? <Span color={statusColor}>{`${GLYPH.state} `}</Span> : <Span>{' '}</Span>}
-            {process.env.XERXES_REMOTE_LABEL ? <Span color={t.color.accent}>{`SSH ${process.env.XERXES_REMOTE_LABEL} · `}</Span> : null}
+            {statusTone ? <Span color={statusColor}>{`${GLYPH.state} `}</Span> : null}
+            {remoteLabel ? <Span color={t.color.accent}>{`SSH ${remoteLabel} · `}</Span> : null}
             {displayCwd}
-            {branch ? (
+            {branch && plan.showBranch ? (
               <>
                 <Span color={t.ds.rule}>{` ${GLYPH.sectionBreak} `}</Span>
                 <Span color={t.ds.caption}>{branch}</Span>
               </>
             ) : null}
-            {tree ? <Span color={treeColor}>{` ${tree}`}</Span> : null}
+            {tree && plan.showTree ? <Span color={treeColor}>{` ${tree}`}</Span> : null}
           </Text>
         ) : null}
       </Box>
-      {compactHints || showProvider ? (
+      {compactHints || plan.panelLabels || renderModel ? (
         <Box flexDirection="row" flexShrink={0} gap={1} justifyContent="flex-end" minWidth={0} overflow="hidden">
-          {onPanel && width >= 120 ? (
+          {onPanel && plan.panelLabels ? (
             <Box gap={2} flexShrink={0}>
               {([['agents', 'F6 agents'], ['diff', 'F7 changes'], ['terminals', 'F8 terminal'], ['tools', 'F9 tools'], ['goal', 'F10 goals']] as const).map(([panel, label]) => (
                 <Box key={panel} onClick={() => onPanel(panel)}><Text color={t.ds.caption}>{label}</Text></Box>
@@ -486,8 +742,8 @@ export function WorkspaceFooter({
               <Text color={t.ds.caption} wrap="truncate-end">{compactHints}</Text>
             </Box>
           ) : null}
-          {showProvider ? (
-            <Box flexShrink={0} maxWidth={width < 56 ? Math.max(12, Math.floor(width / 2)) : undefined} overflow="hidden">
+          {renderModel ? (
+            <Box flexShrink={0} maxWidth={width < 56 && modelConfigured ? Math.max(12, Math.floor(width / 2)) : undefined} overflow="hidden">
               {modelConfigured ? (
                 // The configured model by name. Configuration only: not evidence
                 // of credentials or connectivity. "model selected" said nothing
@@ -499,7 +755,7 @@ export function WorkspaceFooter({
               ) : (
                 <Text wrap="truncate-end">
                   <Span color={t.ds.rule}>{`${GLYPH.sectionBreak} `}</Span>
-                  <Span color={t.color.warn}>{`${GLYPH.state} no model · /provider`}</Span>
+                  <Span color={t.color.warn}>{noModelText}</Span>
                 </Text>
               )}
             </Box>

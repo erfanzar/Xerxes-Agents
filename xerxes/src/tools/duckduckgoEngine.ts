@@ -6,7 +6,7 @@ import { ToolRegistry } from '../executors/toolRegistry.js'
 import type { JsonObject, JsonValue, ToolDefinition } from '../types/toolCalls.js'
 import { optionalBoolean, optionalInteger, optionalString, optionalStringArray, requiredString } from './inputs.js'
 import { DEFAULT_SOURCE_SESSION, getSourceLog } from './sourceLog.js'
-import { PublicWebClient } from './webTools.js'
+import { PUBLIC_WEB_READ_CAPABILITIES, PublicWebClient } from './webTools.js'
 
 const DUCKDUCKGO_INSTANT_ANSWER_ENDPOINT = 'https://api.duckduckgo.com/'
 const MAX_SEARCH_RESULTS = 30
@@ -190,7 +190,14 @@ export const DUCKDUCKGO_SEARCH_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'DuckDuckGoSearch',
-    description: 'Search through an explicitly configured DuckDuckGo provider; no browser or HTML scraping is used.',
+    description: 'Look a topic up through the DuckDuckGo Instant Answer API (no key, no browser, no HTML scraping). '
+      + 'This is NOT general web search: it returns an encyclopedic abstract (usually Wikipedia) plus related topics '
+      + 'for well-known entities and concepts, and an empty list for most specific, recent, or long-tail queries — '
+      + 'an empty result means the API has no instant answer, not that nothing exists, so do not retry with '
+      + 'rewordings; fetch a known URL with WebScraper or a docs/API endpoint with APIClient instead. Only '
+      + 'search_type "text" works; images, videos, news, and maps fail with a configuration error. allowed_domains, '
+      + 'excluded_domains, must_include_keywords, and exclude_keywords filter the returned results after the fact, '
+      + 'so they can only shrink the list. Results are recorded in the session source log.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -233,7 +240,7 @@ export function registerDuckDuckGoSearchTool(
       })
     }
     return optionalBoolean(inputs, 'return_metadata', false) ? result : result.results
-  }, agentId)
+  }, agentId, PUBLIC_WEB_READ_CAPABILITIES)
 }
 
 export function duckDuckGoSearchLimitations(): readonly string[] {

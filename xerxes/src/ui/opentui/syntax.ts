@@ -26,6 +26,7 @@ function nativeColor(color: string): ColorInput {
 
 function paletteKey(t: Theme): string {
   const c = t.color
+  const d = t.ds
 
   return [
     c.text,
@@ -39,7 +40,11 @@ function paletteKey(t: Theme): string {
     c.ok,
     c.warn,
     c.diffAddedWord,
-    c.diffRemovedWord
+    c.diffRemovedWord,
+    d.strong,
+    d.title,
+    d.secondary,
+    d.card
   ].join('|')
 }
 
@@ -51,19 +56,21 @@ export function getSyntaxStyle(t: Theme): SyntaxStyle {
   }
 
   const c = t.color
+  const d = t.ds
   const style = SyntaxStyle.fromStyles({
     default: { fg: nativeColor(c.text) },
-    'markup.heading': { bold: true, fg: nativeColor(c.accent) },
-    'markup.heading.1': { bold: true, fg: nativeColor(c.accent) },
-    'markup.heading.2': { bold: true, fg: nativeColor(c.primary) },
-    'markup.heading.3': { bold: true, fg: nativeColor(c.primary) },
-    'markup.bold': { bold: true, fg: nativeColor(c.primary) },
-    'markup.italic': { fg: nativeColor(c.system), italic: true },
-    'markup.raw': { fg: nativeColor(c.warn) },
-    'markup.link': { fg: nativeColor(c.system), underline: true },
-    'markup.link.label': { fg: nativeColor(c.primary) },
-    'markup.link.url': { fg: nativeColor(c.system), underline: true },
-    'markup.list': { fg: nativeColor(c.accent) },
+    'markup.heading': { bold: true, fg: nativeColor(d.strong) },
+    'markup.heading.1': { bold: true, fg: nativeColor(d.strong) },
+    'markup.heading.2': { bold: true, fg: nativeColor(d.strong) },
+    'markup.heading.3': { bold: true, fg: nativeColor(d.strong) },
+    'markup.bold': { bold: true, fg: nativeColor(d.strong) },
+    'markup.strong': { bold: true, fg: nativeColor(d.strong) },
+    'markup.italic': { fg: nativeColor(d.secondary), italic: true },
+    'markup.raw': { bg: nativeColor(d.card), fg: nativeColor(d.title) },
+    'markup.link': { fg: nativeColor(c.accent), underline: true },
+    'markup.link.label': { fg: nativeColor(c.accent) },
+    'markup.link.url': { fg: nativeColor(c.accent), underline: true },
+    'markup.list': { fg: nativeColor(d.secondary) },
     'markup.quote': { dim: true, fg: nativeColor(c.muted), italic: true },
     'markup.separator': { fg: nativeColor(c.border) },
     code: { bg: nativeColor(c.completionBg), fg: nativeColor(c.text) },

@@ -58,12 +58,26 @@ export const toolTrailSeconds = (line: string): number => {
   return Number.isFinite(value) ? value : 0
 }
 
-/** `Read File` → `read`. The verb is the part worth counting. */
+const VERB_ALIASES: Record<string, string> = {
+  'apply patch': 'patch',
+  'create goal': 'goal',
+  'file edit': 'edit',
+  'file edit tool': 'edit',
+  'get goal': 'goal',
+  'todo write': 'todo',
+  'todo write tool': 'todo',
+  'update goal': 'goal'
+}
+
+/** `Read File` → `read`, `File Edit Tool` → `edit`, `Apply Patch` → `patch`. */
 const verb = (line: string): string => {
   const parsed = parseToolTrailResultLine(line)
-  const name = parsed ? toolTrailParts(parsed.call).name : line
+  const name = (parsed ? toolTrailParts(parsed.call).name : line).trim()
+  const lower = name.toLowerCase()
+  const mapped = VERB_ALIASES[lower]
+  if (mapped) return mapped
 
-  return (name.split(/\s+/)[0] ?? name).toLowerCase()
+  return (lower.split(/\s+/)[0] ?? lower)
 }
 
 const summarize = (lines: string[]): ToolRunSummary => {

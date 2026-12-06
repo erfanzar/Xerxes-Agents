@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { cp, mkdir, realpath, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
@@ -29,10 +30,11 @@ import {
   type PermissionMode,
 } from '../streaming/permissions.js'
 import {
+  buildSwarmCoordinatorActivationNotice,
   COORDINATOR_NAME,
   createRunTurnWorkerRunner,
-  defaultSwarmStorageDirectory,
   formatBoardWakeNotice,
+  resolvePersistedSwarmDirectory,
   SwarmManager,
   type SwarmCoordinatorWakeEvent,
   type SwarmLifecycleEvent,
@@ -658,19 +660,32 @@ export class DaemonSwarmHost {
     readonly cwd: string
     readonly model?: string
   }): SwarmManager {
-    const existing = this.managers.get(target.id)
-    if (existing) {
-      if (target.model && target.model.trim()) {
-        existing.setCoordinatorModel(target.model.trim())
-      }
-      return existing
-    }
-
     const workspaceDir = resolveProjectDirectory(target.cwd || process.cwd())
-    this.workspaceDirs.set(target.id, workspaceDir)
     const storageDir = this.options.storageRootDir
       ? join(resolve(this.options.storageRootDir), createHash('sha256').update(`${workspaceDir}\u0000${target.id}`, 'utf8').digest('hex').slice(0, 24))
-      : defaultSwarmStorageDirectory(workspaceDir, target.id)
+      : resolvePersistedSwarmDirectory(workspaceDir, target.id)
+
+    const existing = this.managers.get(target.id)
+    if (existing) {
+      const isEmptyStaleStub =
+        existing.storageDir !== storageDir &&
+        !existing.isActive() &&
+        !existing.isCoordinatorActivated() &&
+        existing.head() === 0 &&
+        !existing.status().title &&
+        existsSync(join(storageDir, 'state.json'))
+      if (!isEmptyStaleStub) {
+        if (target.model && target.model.trim()) {
+          existing.setCoordinatorModel(target.model.trim())
+        }
+        return existing
+      }
+      this.managers.delete(target.id)
+      this.initPromises.delete(target.id)
+      void existing.dispose().catch(() => undefined)
+    }
+
+    this.workspaceDirs.set(target.id, workspaceDir)
 
     const initialModel = target.model?.trim()
       || this.options.defaultModel?.()?.trim()
@@ -817,10 +832,14 @@ export class DaemonSwarmHost {
       : ''
     const promptOverlay = [baseOverlay, skillInstructions].filter(Boolean).join('\n\n') || undefined
 
+    const activationNotice = manager.isCoordinatorActivated() && !manager.isActive()
+      ? buildSwarmCoordinatorActivationNotice({ active: false, head: manager.head(), explicitInvocation: true })
+      : ''
     const unreadBoard = manager.isActive() && manager.head() > manager.coordinatorLastReadSeq()
-    const contextNotice = unreadBoard
+    const unreadNotice = unreadBoard
       ? formatBoardWakeNotice(manager.head(), manager.coordinatorLastReadSeq())
-      : undefined
+      : ''
+    const contextNotice = [activationNotice, unreadNotice].filter(Boolean).join('\n\n') || undefined
 
     return {
       tools: visibleTools,
@@ -913,15 +932,33 @@ export class DaemonSwarmHost {
     const custom = this.options.resolveWorkerLlm?.(liveSession, member)
     if (custom) return custom
 
+    const lowerModel = member.model.trim().toLowerCase()
+    const slashIdx = member.model.indexOf('/')
+    const modelPrefix = slashIdx > 0 ? member.model.slice(0, slashIdx).trim().toLowerCase() : ''
+    const isBuiltInClaudeCode = lowerModel.startsWith('claude-code/') || lowerModel.startsWith('cc/')
+    const canonicalMemberModel = lowerModel.startsWith('cc/') ? `claude-code/${member.model.slice(3)}` : member.model
+
     const profileStore = this.options.profileStore
     if (profileStore) {
       const profiles = profileStore.list()
-      const matchedProfile: ProviderProfile | undefined = profiles.find(p => p.model === member.model)
-        ?? profileStore.active()
+      const matchedProfile: ProviderProfile | undefined =
+        profiles.find(p => p.model === member.model) ??
+        profiles.find(p => Boolean(p.model_capabilities && Object.hasOwn(p.model_capabilities, member.model))) ??
+        (modelPrefix
+          ? profiles.find(p => p.name.toLowerCase() === modelPrefix || p.provider.toLowerCase() === modelPrefix)
+          : undefined) ??
+        (isBuiltInClaudeCode ? undefined : profileStore.active())
+      if (!matchedProfile && isBuiltInClaudeCode) {
+        try {
+          return createLlmClient(canonicalMemberModel, {}, {})
+        } catch {
+          // Fall through to fallbackLlm below if Claude Code client cannot be constructed.
+        }
+      }
       if (matchedProfile && (matchedProfile.api_key || matchedProfile.provider === 'ollama' || matchedProfile.provider === 'openai-codex' || matchedProfile.provider === 'claude-code' || matchedProfile.provider === 'github-copilot')) {
         try {
           return createLlmClient(
-            member.model,
+            canonicalMemberModel,
             {
               provider: matchedProfile.provider,
               api_key: matchedProfile.api_key,
@@ -932,6 +969,12 @@ export class DaemonSwarmHost {
         } catch {
           // Fall back to host LlmClient when profile credentials cannot construct a standalone client.
         }
+      }
+    } else if (isBuiltInClaudeCode) {
+      try {
+        return createLlmClient(canonicalMemberModel, {}, {})
+      } catch {
+        // Fall through to fallbackLlm below.
       }
     }
 

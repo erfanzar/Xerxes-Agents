@@ -22,8 +22,13 @@ agent:
     - pty_list
     - pty_close
     - DuckDuckGoSearch
+    - GoogleSearch
+    - vision_analyze
+    - text_to_speech
+    - transcribe_audio
     - WebScraper
     - RSSReader
+    - web.*
     - CSVProcessor
     - XlsxReader
     - XlsxWriter

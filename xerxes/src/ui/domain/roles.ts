@@ -38,26 +38,13 @@ export interface Voice {
 }
 
 export const VOICE: Record<Role, (t: Theme) => Voice> = {
-  // No bar; a purple ✦ Xerxes label opens each reply while prose stays neutral.
-  // The glyph renders once, at the head of the turn body — see TurnGlyph in
-  // opentui/messageLine.tsx, which is the only consumer.
-  // Prose, not titles. The canvas gives the model's answer the ramp's `prose`
-  // step and keeps `title` for the user's own words and for row headings, so
-  // scrolling fast the human's sentences sit a shade brighter than the
-  // machine's — the same job the filled user band does, one step quieter.
-  assistant: t => ({ bar: '', body: t.ds.prose, glyph: '✦', glyphColor: t.color.system }),
+  // Assistant prose sits directly at column 0 with neutral body text and no leading bullet.
+  assistant: t => ({ bar: '', body: t.ds.prose, glyph: '', glyphColor: t.color.text }),
   // Rare enough that a full-line hue is affordable and instantly identifiable.
   system: t => ({ bar: '', body: t.color.system, glyph: '·', glyphColor: t.color.system }),
-  // ⏺ outcome glyph, tinted per row by the renderer (faint for quiet
-  // read-only calls, ok-green on success, error-red on failure — anatomy
-  // element ④); the NAME stays this lapis. The disc shape rather than '→'
-  // keeps the outcome legible before the eye reaches the words. Colour
-  // carries this voice, not glyph shape.
-  // The disc is a STATE mark and wears the working blue; the verb beside it
-  // wears `toolName`, the ramp step reserved for verbs. Those were the same
-  // colour before the design system assigned the ramp by role, which is why
-  // this now says `accent` explicitly rather than borrowing the verb's step.
-  tool: t => ({ bar: '', body: t.color.muted, glyph: '⏺', glyphColor: t.color.accent }),
-  // The transcript's strongest anchor: a blue rule beside a filled band.
-  user: t => ({ bar: t.color.userBar, body: t.color.userText, glyph: '', glyphColor: '' })
+  // Solid `●` outcome glyph (green on ok, red on error, brand accent while active)
+  // paired with crisp primary `toolName`.
+  tool: t => ({ bar: '', body: t.color.muted, glyph: '●', glyphColor: t.color.accent }),
+  // User prompt band marked by the `>` glyph on a subtle slate band.
+  user: t => ({ bar: t.color.userBar, body: t.color.userText, glyph: '>', glyphColor: t.color.prompt })
 }

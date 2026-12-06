@@ -177,15 +177,27 @@ export const AGENT_MEMORY_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   AGENT_MEMORY_SYNC_CONTEXT_DEFINITION,
 ]
 
+/**
+ * Capabilities of the memory tools that only read (read, list, search,
+ * status): consecutive calls may run in parallel. Writers keep the
+ * registry's fail-closed defaults.
+ */
+export const MEMORY_READ_CAPABILITIES = Object.freeze({
+  concurrencySafe: true,
+  destructive: false,
+  openWorld: false,
+  readOnly: true,
+})
+
 /** Register the persistent-memory tools against a host-owned memory resolver. */
 export function registerAgentMemoryTools(registry: ToolRegistry, options: AgentMemoryToolsOptions): void {
-  registry.register(AGENT_MEMORY_READ_DEFINITION, (inputs, context) => agentMemoryRead(inputs, context, options))
+  registry.register(AGENT_MEMORY_READ_DEFINITION, (inputs, context) => agentMemoryRead(inputs, context, options), 'default', MEMORY_READ_CAPABILITIES)
   registry.register(AGENT_MEMORY_WRITE_DEFINITION, (inputs, context) => agentMemoryWrite(inputs, context, options))
   registry.register(AGENT_MEMORY_APPEND_DEFINITION, (inputs, context) => agentMemoryAppend(inputs, context, options))
-  registry.register(AGENT_MEMORY_LIST_DEFINITION, (inputs, context) => agentMemoryList(inputs, context, options))
-  registry.register(AGENT_MEMORY_SEARCH_DEFINITION, (inputs, context) => agentMemorySearch(inputs, context, options))
+  registry.register(AGENT_MEMORY_LIST_DEFINITION, (inputs, context) => agentMemoryList(inputs, context, options), 'default', MEMORY_READ_CAPABILITIES)
+  registry.register(AGENT_MEMORY_SEARCH_DEFINITION, (inputs, context) => agentMemorySearch(inputs, context, options), 'default', MEMORY_READ_CAPABILITIES)
   registry.register(AGENT_MEMORY_JOURNAL_DEFINITION, (inputs, context) => agentMemoryJournal(inputs, context, options))
-  registry.register(AGENT_MEMORY_STATUS_DEFINITION, (inputs, context) => agentMemoryStatus(inputs, context, options))
+  registry.register(AGENT_MEMORY_STATUS_DEFINITION, (inputs, context) => agentMemoryStatus(inputs, context, options), 'default', MEMORY_READ_CAPABILITIES)
   registry.register(AGENT_MEMORY_LEARN_DEFINITION, (inputs, context) => agentMemoryLearn(inputs, context, options))
   registry.register(AGENT_MEMORY_SYNC_CONTEXT_DEFINITION, (inputs, context) => agentMemorySyncContext(inputs, context, options))
 }

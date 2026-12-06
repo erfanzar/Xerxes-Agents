@@ -3,15 +3,18 @@
 /** @jsxImportSource @opentui/react */
 
 import { DialogEmpty } from './dialogChrome.js'
+import { isAcceptKey } from '../lib/keyHints.js'
 import { useStore } from '@nanostores/react'
 import type { KeyEvent, ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { type MutableRefObject, memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useOptionalGateway } from '../app/gatewayContext.js'
-import { $panelWidthDelta, toggleAgentRail, adjustPanelWidth, PANEL_WIDTH_STEP, withPanelWidthDelta } from '../app/panelSizeStore.js'
+import { $panelWidthDelta, toggleAgentRail, adjustPanelWidth, PANEL_WIDTH_STEP } from '../app/panelSizeStore.js'
 import { patchOverlayState } from '../app/overlayStore.js'
 import { useTurnSelector } from '../app/turnStore.js'
+import { $uiState } from '../app/uiStore.js'
+import { shortCwd } from '../domain/paths.js'
 
 import {
   AGENT_GROUP_LABEL,
@@ -32,7 +35,7 @@ import {
 
 import { agentSidebarWidth } from '../domain/agentPanelLayout.js'
 
-import { OVERLAY_PANEL_SPECS, overlayPanelSize, overlayPanelWidth } from './overlayLayout.js'
+import { OVERLAY_PANEL_SPECS, overlayPanelWidth } from './overlayLayout.js'
 import type { SpawnSnapshot } from '../app/spawnHistoryStore.js'
 import type { SubagentInterruptResponse } from '../gatewayTypes.js'
 export { AGENT_SIDEBAR_BREAKPOINT, shouldShowAgentSidebar } from '../domain/agentPanelLayout.js'
@@ -41,11 +44,24 @@ import { fmtDuration, fmtTokens, subagentElapsedSeconds } from '../lib/subagentE
 import type { Theme } from '../theme.js'
 import type { SubagentProgress } from '../types.js'
 
-import { isPanelResizeKey } from './diffPanel.js'
-import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
+import { TopIdentityBar } from './appChrome.js'
+import { isPanelResizeKey, KeyboardHintFooter, solidCanvasBg, type KeyboardHintItem } from './diffPanel.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
+import { summarizeToolStartDisplay } from '../lib/toolStartDisplay.js'
 
-import { GroupCaption, LeaderRow } from './nocturne.js'
+import { LeaderRow } from './nocturne.js'
+import {
+  ImmortalCrestSprite,
+  ImmortalRosterStrip,
+  memberAccentColor,
+  SectionRuleHeader,
+  type ImmortalRosterItem,
+  type ImmortalSpriteState
+} from './immortalSprites.js'
+import { cleanToolDisplayArgs, displayToolName } from './messageLine.js'
+import { StyledMarkdownDoc, truncateEnd } from './pickerChrome.js'
 import { Box, Span, Text } from './primitives.js'
+import { BrailleSpinner } from './shimmerText.js'
 
 export const AGENT_TITLE_MAX_LENGTH = 24
 
@@ -173,6 +189,176 @@ export function collectAgentPanelRecords(
 
 const basename = (path: string): string => path.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || path
 
+const RAW_TOOL_NAME_MAP: Record<string, string> = {
+  agent: 'Agent',
+  agenttool: 'Agent',
+  applypatch: 'Apply Patch',
+  applypatchtool: 'Apply Patch',
+  artifact: 'Artifact',
+  artifacttool: 'Artifact',
+  askuserquestion: 'Ask User',
+  askuserquestiontool: 'Ask User',
+  bash: 'Bash',
+  checkcommand: 'Check Command',
+  creategoal: 'Create Goal',
+  editfile: 'Edit',
+  execcommand: 'Bash',
+  fileedit: 'Edit',
+  fileedittool: 'Edit',
+  getgoal: 'Goal',
+  glob: 'Glob',
+  globtool: 'Glob',
+  grep: 'Grep',
+  greptool: 'Grep',
+  listdir: 'List',
+  listdirectory: 'List',
+  listdirectorytool: 'List',
+  readfile: 'Read',
+  readfiletool: 'Read',
+  runcommand: 'Bash',
+  skill: 'Skill',
+  skilltool: 'Skill',
+  spawnagents: 'Spawn Agents',
+  spawnagentstool: 'Spawn Agents',
+  taskoutput: 'Task Output',
+  taskoutputtool: 'Task Output',
+  todowrite: 'Todo',
+  todowritetool: 'Todo',
+  toolsearch: 'Tool Search',
+  toolsearchtool: 'Tool Search',
+  updategoal: 'Update Goal',
+  webfetch: 'Web Fetch',
+  webfetchtool: 'Web Fetch',
+  websearch: 'Web Search',
+  websearchtool: 'Web Search',
+  writefile: 'Write',
+  writefiletool: 'Write'
+}
+
+/** Normalize raw runtime tool names (`GrepTool`, `exec_command`, `ReadFileTool`) to crisp human labels. */
+export function formatAgentToolName(rawName: string): string {
+  const trimmed = rawName.trim()
+  if (!trimmed) return 'Tool'
+  const canonical = trimmed.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const direct = RAW_TOOL_NAME_MAP[canonical]
+  if (direct) return direct
+  const spaced = trimmed
+    .replace(/_/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return displayToolName(spaced)
+}
+
+function extractKvValue(preview: string, key: string): string | null {
+  const re = new RegExp(`(?:^|,\\s*|·\\s*)${key}=([^,·]+?)(?=,\\s*[a-zA-Z_][a-zA-Z0-9_]*=|\\s*·\\s*[a-zA-Z_]|$)`)
+  const match = re.exec(preview)
+  return match?.[1]?.trim() || null
+}
+
+function compactShortPath(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/^["'`]|["'`]$/g, '').replaceAll('\\', '/')
+  if (!cleaned) return ''
+  const parts = cleaned.split('/').filter(Boolean)
+  if (parts.length <= 2) return cleaned
+  return parts.at(-1) || cleaned
+}
+
+/** Format a subagent tool call (`GrepTool`, `ApplyPatchTool`, `exec_command`, `check_command`, etc.) cleanly. */
+export function formatAgentToolCall(rawName: string, rawPreview?: string): { label: string; target: string } {
+  const label = formatAgentToolName(rawName)
+  const preview = (rawPreview ?? '').replace(/\s+/g, ' ').trim()
+  if (!preview) return { label, target: '' }
+
+  // JSON payload -> delegate to summarizeToolStartDisplay + cleanToolDisplayArgs
+  if (/^[{[]/.test(preview)) {
+    const summarized = summarizeToolStartDisplay(rawName, preview, preview).context
+    const cleaned = cleanToolDisplayArgs(label, summarized)
+    return { label, target: compactLine(cleaned, 72) }
+  }
+
+  // Apply Patch previews: extract the patched filename cleanly.
+  if (label === 'Apply Patch') {
+    const patchFile =
+      /\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*([^\s,]+)/i.exec(preview)?.[1] ??
+      /\+\+\+\s+(?:b\/)?([^\s,]+)/.exec(preview)?.[1] ??
+      /\b[MAD]\s+([^\s,;]+)/.exec(preview)?.[1]
+    if (patchFile) return { label, target: compactShortPath(patchFile.replace(/\.$/, '')) }
+  }
+
+  // Check Command previews: turn `proc_id=..., wait_ms=60000` into `waiting 60s`.
+  if (label === 'Check Command' && /\b(?:proc_id|wait_ms|max_output_chars)=/.test(preview)) {
+    const waitMatch = /\bwait_ms=(\d+)\b/.exec(preview)
+    const waitMs = waitMatch ? Number(waitMatch[1]) : 0
+    if (waitMs >= 1000) return { label, target: `waiting ${Math.round(waitMs / 1000)}s` }
+    if (waitMs > 0) return { label, target: `waiting ${Math.round(waitMs)}ms` }
+    return { label, target: 'checking shell' }
+  }
+
+  // Bash / exec_command `cmd=..., args=...` previews
+  if (label === 'Bash' && /\b(?:cmd|command)=/.test(preview)) {
+    const cmd = extractKvValue(preview, 'cmd') ?? extractKvValue(preview, 'command') ?? ''
+    const args = extractKvValue(preview, 'args') ?? extractKvValue(preview, 'arguments') ?? ''
+    const combined = [cmd, args].filter(Boolean).join(' ').trim()
+    if (combined) return { label, target: compactLine(combined, 72) }
+  }
+
+  // File/Search `file_path=...` / `path=...` previews
+  const filePath = extractKvValue(preview, 'file_path') ?? extractKvValue(preview, 'path')
+  if (filePath && (label === 'Read' || label === 'Edit' || label === 'Write' || label === 'Grep' || label === 'Glob' || label === 'List')) {
+    return { label, target: compactShortPath(filePath) }
+  }
+
+  const cleaned = cleanToolDisplayArgs(label, preview)
+  return { label, target: compactLine(cleaned, 72) }
+}
+
+/**
+ * Turn raw subagent activity or Markdown result text into a calm, scannable
+ * single-line summary for list rows (stripping JSON blobs, pipe tables, raw
+ * heading `#`s, and inline backticks).
+ */
+export function sanitizeAgentSummary(raw: string, max = 140): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+
+  // Handle tool activity lines like `✓ exec_command — {"command":[...]}` or `ApplyPatchTool — ...`
+  const toolActivity = /^(?:[✓✗●○!]\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+[—–-]\s+(.+)$/s.exec(trimmed)
+  if (toolActivity) {
+    const rawTool = toolActivity[1]!
+    const rest = toolActivity[2]!.trim()
+    const canonical = rawTool.toLowerCase().replace(/[^a-z0-9]/g, '')
+    if (canonical in RAW_TOOL_NAME_MAP || /tool$|_command$|_file$|_patch$/i.test(rawTool)) {
+      const formatted = formatAgentToolCall(rawTool, rest)
+      return compactLine(formatted.target ? `${formatted.label} ${formatted.target}` : formatted.label, max)
+    }
+  }
+
+  // Drop Markdown pipe tables when a plain-English intro precedes them.
+  const withoutTables = trimmed
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter(line => !/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(line))
+    .map(line => line.replace(/^\s*#{1,6}\s+/, '').trim())
+    .filter(Boolean)
+    .join(' ')
+
+  const pipeIdx = withoutTables.indexOf('|')
+  const cleanedTable =
+    pipeIdx > 20
+      ? withoutTables.slice(0, pipeIdx).replace(/[:\s]+$/, '').trim() + '.'
+      : withoutTables.replace(/\|(?:\s*-{2,}\s*\|)+/g, ' ').replace(/\s*\|\s*/g, ' · ')
+
+  const plain = cleanedTable
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  return compactLine(plain, max)
+}
+
 function activitySummary(item: SubagentProgress): string {
   if (TERMINAL_STATUSES.has(item.status) && item.summary?.trim()) return item.summary.trim()
   if (item.notes.at(-1)?.trim()) return item.notes.at(-1)!.trim()
@@ -276,29 +462,30 @@ function cardSecondLine(item: SubagentProgress): { color: keyof Theme['color'] |
   const group = agentGroup(item.status)
 
   if (group === 'working') {
-    const activity = activitySummary(item)
+    const activity = sanitizeAgentSummary(activitySummary(item), 140)
 
-    return activity ? { color: 'thinking', text: `└ ${compactLine(activity, 140)}` } : null
+    return activity ? { color: undefined, text: activity } : null
   }
 
   if (group === 'review') {
-    const summary = item.summary?.trim()
+    const summary = item.summary?.trim() ? sanitizeAgentSummary(item.summary, 140) : ''
 
-    return summary ? { color: 'label', text: compactLine(summary, 140) } : null
+    return summary ? { color: undefined, text: summary } : null
   }
 
-  // Needs input: the agent's last word is what you are walking into.
-  const note = item.notes.at(-1)?.trim() || item.summary?.trim()
+  // Needs input / failed: the agent's last clean word is what you are walking into.
+  const rawNote = item.notes.at(-1)?.trim() || item.summary?.trim() || ''
+  const note = rawNote ? sanitizeAgentSummary(rawNote, 140) : ''
 
   return note
-    ? { color: 'label', text: compactLine(note, 140) }
+    ? { color: undefined, text: note }
     : { color: 'muted', text: `waiting · ${item.status}` }
 }
 
 function AgentCardView({
   collapseCards,
   density,
-  framed,
+  listWidth = 80,
   now,
   onOpen,
   record,
@@ -308,17 +495,12 @@ function AgentCardView({
 }: {
   /**
    * Collapse every card except the blocked one to its single-line form.
-   *
-   * Deliberately NOT `!density.goals`: the rail drops goals because a goal
-   * does not fit beside a title at 40 columns, but it still wants the one
-   * violet activity line that says what the agent is doing. Tying the two
-   * together silenced the rail entirely.
    */
   collapseCards: boolean
   /** What this width can afford. See `densityFor` for the order of sacrifice. */
   density: NocturneDensity
-  /** Overlay cards draw the mockup's rounded outline; the rail stays flat. */
-  framed?: boolean
+  /** Available columns in the list pane for clean end-truncation. */
+  listWidth?: number
   now: number
   onOpen?: (agentId: string) => void
   record: AgentPanelRecord
@@ -328,52 +510,51 @@ function AgentCardView({
 }) {
   const { item } = record
   const voice = agentCardVoice(item, t)
-  const role = item.agentType?.trim() || 'agent'
-  const model = item.model?.trim()
-  const goal = item.goal?.trim() || ''
+  const role = item.agentType?.trim() || ''
   const depth = Math.min(4, Math.max(0, item.depth))
-  // The title derives from the goal when nothing better exists, so repeating
-  // it as a task line would just be the same words twice.
-  const showGoal = Boolean(goal) && !record.title.toLowerCase().startsWith(goal.slice(0, 12).toLowerCase())
   const second = cardSecondLine(item)
-  const secondColor = second?.color ? t.color[second.color] : undefined
+  const budgetText = cardBudget(item, now, density.cardBudget)
+  const titleBudget = Math.max(12, listWidth - budgetText.length - (role ? role.length + 2 : 0) - 8)
+  const secondBudget = Math.max(14, listWidth - 6)
+  const working = voice.group === 'working'
+  const dotColor =
+    voice.group === 'review'
+      ? t.color.ok
+      : voice.group === 'failed'
+        ? t.color.error
+        : voice.group === 'input'
+          ? t.color.warn
+          : voice.color
 
-  // Mockup 04's accent edge: every card carries its voice colour on the
-  // left, and the card asking for attention — keyboard-selected or sitting in
-  // NEEDS INPUT — gets the thicker edge the design draws at 3px.
-  const emphasized = Boolean(selected) || voice.group === 'input'
-
-  // Two reasons a card collapses to one line.
-  //
-  // A failed run has already spent its money and does not get to spend your
-  // attention too, so it stays one dim line until you select it. And on a
-  // narrow terminal every card except the one actually blocked collapses,
-  // because six one-line agents beat three legible ones when you are
-  // scanning for the amber dot — cards shrink rather than reflowing taller.
+  // A failed run or narrow viewport collapses unselected rows cleanly to one line.
   const collapsed = (voice.group === 'failed' || (collapseCards && voice.group !== 'input')) && !selected
 
   if (collapsed) {
     return (
       <Box
+        backgroundColor={selected ? t.ds.selected : undefined}
         flexDirection="row"
         flexShrink={0}
         id={agentCardRenderableId(item.id)}
         marginLeft={depth}
         {...(onOpen ? { onClick: () => onOpen(item.id) } : {})}
-        paddingRight={1}
+        paddingX={1}
         width="100%"
       >
         <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
           <Text wrap="truncate-end">
-            <Span color={voice.color}>{`${GLYPH.state} `}</Span>
-            <Span color={t.ds.secondary}>{record.title}</Span>
+            <Span color={t.color.accent}>{selected ? '> ' : '  '}</Span>
+            {working ? <BrailleSpinner t={t} /> : <Span color={dotColor}>{`${GLYPH.state} `}</Span>}
+            <Span bold={Boolean(selected)} color={selected ? t.color.accent : t.ds.secondary}>
+              {truncateEnd(record.title, titleBudget)}
+            </Span>
             {density.goals && second ? (
-              <Span color={t.ds.meta}>{`  ${compactLine(second.text, 90)}`}</Span>
+              <Span color={t.ds.meta}>{`  ${truncateEnd(second.text, Math.max(12, secondBudget - record.title.length - 4))}`}</Span>
             ) : null}
           </Text>
         </Box>
         <Box flexShrink={0}>
-          <Text color={t.ds.numeric}>{` ${cardBudget(item, now, density.cardBudget)}`}</Text>
+          <Text color={t.ds.numeric}>{` ${budgetText}`}</Text>
         </Box>
       </Box>
     )
@@ -381,70 +562,50 @@ function AgentCardView({
 
   return (
     <Box
-      backgroundColor={voice.skin.ground}
-      {...(framed ? { borderColor: selected ? voice.skin.dot : voice.skin.border, borderStyle: 'round' as const } : {})}
-      flexDirection="row"
+      backgroundColor={selected ? t.ds.selected : undefined}
+      flexDirection="column"
       flexShrink={0}
       id={agentCardRenderableId(item.id)}
       marginBottom={1}
       marginLeft={depth}
       {...(onOpen ? { onClick: () => onOpen(item.id) } : {})}
-      paddingRight={1}
-      paddingY={framed ? 0 : 1}
+      paddingX={1}
+      width="100%"
     >
-      <Box backgroundColor={selected ? t.color.accent : voice.color} flexShrink={0} width={emphasized ? 2 : 1} />
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} paddingLeft={1}>
-        {/* Row one: status dot, voice-coloured title, muted goal — with the
-            elapsed/token budget hanging off the right edge. */}
-        <Box flexDirection="row" flexShrink={0}>
-          <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-            {/* The DOT carries the state and the TITLE stays on the ramp.
-                Colouring both said the same thing twice and left a board of
-                four amber words when one amber dot was the whole message. */}
-            <Text wrap="truncate-end">
-              <Span color={voice.color}>{`${GLYPH.state} `}</Span>
-              <Span bold color={t.ds.title}>
-                {record.title}
-              </Span>
-              {showGoal && density.goals ? <Span color={t.ds.meta}>{`  ${compactLine(goal, 90)}`}</Span> : null}
-            </Text>
-          </Box>
-          {/* Same shape on every card — `elapsed · tokens`, right-aligned —
-              so a runaway agent shows up as a wide right column rather than
-              as a number you have to go looking for. */}
-          <Box flexShrink={0}>
-            <Text color={t.ds.numeric}>{` ${cardBudget(item, now, density.cardBudget)}`}</Text>
-          </Box>
+      {/* Row 1: cursor, live spinner/dot, bold title, quiet role tag — right-aligned duration & tokens. */}
+      <Box flexDirection="row" flexShrink={0} width="100%">
+        <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
+          <Text wrap="truncate-end">
+            <Span bold={Boolean(selected)} color={selected ? t.color.accent : t.ds.meta}>
+              {selected ? '> ' : '  '}
+            </Span>
+            {working ? <BrailleSpinner t={t} /> : <Span color={dotColor}>{`${GLYPH.state} `}</Span>}
+            <Span bold color={selected ? t.color.accent : t.ds.title}>
+              {truncateEnd(record.title, titleBudget)}
+            </Span>
+            {role && density.goals ? <Span color={t.ds.meta}>{`  ${role}`}</Span> : null}
+          </Text>
         </Box>
-        {/* Row two: the single line of substance — violet while it works,
-            its result once it has one, its last word when it needs you. */}
-        {second ? (
-          <Text color={secondColor} wrap="truncate-end">
-            {second.text}
-          </Text>
-        ) : (
-          <Text color={t.color.muted}> </Text>
-        )}
-        <Text color={t.ds.caption} wrap="truncate-end">
-          {GLYPH.wrap} {record.creatorTitle} · {role}
-          {model ? ` · ${model}` : ''}
-          {item.providerProfile ? ` · profile ${item.providerProfile}` : ''}
-          {item.reasoningEffort ? ` · effort ${item.reasoningEffort}` : ''}
-          {record.childCount ? ` · ${record.childCount} child${record.childCount === 1 ? '' : 'ren'}` : ''}
-          {record.archived && record.snapshotLabel ? ` · ${record.snapshotLabel}` : ''}
-        </Text>
-        {retryNote ? (
-          <Text color={retryNote.startsWith('↻') ? t.color.accent : t.color.error} wrap="truncate-end">
-            {compactLine(retryNote, 140)}
-          </Text>
-        ) : selected && subagentRetryable(item.status) ? (
-          // An affordance, not commentary: it appears on the selected row only,
-          // and it is the one thing the list can act on directly.
-          <Text color={t.color.accent} dimColor wrap="truncate-end">
-            {subagentFailed(item.status) ? '↻ press r to retry this agent' : '↻ press r to run this agent again'}
-          </Text>
-        ) : null}
+        <Box flexShrink={0}>
+          <Text color={t.ds.numeric}>{` ${budgetText}`}</Text>
+        </Box>
       </Box>
+      {/* Row 2: single sanitized activity or result line, aligned cleanly under the title. */}
+      {second ? (
+        <Box flexShrink={0} paddingLeft={4} width="100%">
+          <Text color={second.color ? t.color[second.color] : t.ds.secondary} wrap="truncate-end">
+            {truncateEnd(second.text, secondBudget)}
+          </Text>
+        </Box>
+      ) : null}
+      {/* Only show inline feedback when a retry/cancel action actually produced a verdict. */}
+      {retryNote ? (
+        <Box flexShrink={0} paddingLeft={4} width="100%">
+          <Text color={retryNote.startsWith('↻') ? t.color.accent : t.color.error} wrap="truncate-end">
+            {truncateEnd(compactLine(retryNote, 140), secondBudget)}
+          </Text>
+        </Box>
+      ) : null}
     </Box>
   )
 }
@@ -455,7 +616,7 @@ const AgentCard = memo(
     previous.t === next.t &&
     previous.collapseCards === next.collapseCards &&
     previous.density === next.density &&
-    previous.framed === next.framed &&
+    previous.listWidth === next.listWidth &&
     previous.now === next.now &&
     previous.onOpen === next.onOpen &&
     previous.retryNote === next.retryNote &&
@@ -471,9 +632,9 @@ const AgentCard = memo(
 /**
  * The inspector: one agent, in full.
  *
- * Everything the row deliberately drops lives here — what it is doing right
- * now, every tool call it made and how long each took, the files it touched,
- * and the policy it runs under.
+ * Everything the borderless list row deliberately omits lives here — role,
+ * model, profile, effort, styled Markdown result, clean human-formatted tool
+ * calls with aligned durations, files touched, cost, and policy.
  */
 function AgentDetailView({
   now,
@@ -493,7 +654,17 @@ function AgentDetailView({
 }) {
   const { item } = record
   const voice = agentCardVoice(item, t)
+  const working = voice.group === 'working'
+  const dotColor =
+    voice.group === 'review'
+      ? t.color.ok
+      : voice.group === 'failed'
+        ? t.color.error
+        : voice.group === 'input'
+          ? t.color.warn
+          : voice.color
   const elapsed = subagentElapsedSeconds(item, now)
+  const tokens = (item.inputTokens ?? 0) + (item.outputTokens ?? 0)
   const rules = item.rules?.length ? item.rules.join(', ') : 'inherited defaults'
   const toolsets = item.toolsets?.length ? item.toolsets.join(', ') : 'runtime policy'
   const read = item.filesRead ?? []
@@ -503,25 +674,37 @@ function AgentDetailView({
   const ordered = [...calls].reverse()
   const thinking = item.thinking.at(-1)?.trim()
   const notes = item.notes.slice(-3).filter(note => note.trim())
-  // The inspector renders only inside the overlay, whose width this hook
-  // tracks; leaders size against it minus the frame's padding and borders.
   const { width } = useTerminalDimensions()
 
-  /** Columns a leader row may run to inside the inspector's frame. */
-  const rowWidth = Math.max(24, (paneWidth ?? width) - 6)
+  /** Columns a rule or leader row may run to inside the inspector pane. */
+  const rowWidth = Math.max(24, paneWidth ?? width)
+  const roleLabel = item.agentType?.trim() || 'agent'
+  const primaryMetaParts = [
+    item.model?.trim() || '',
+    `${agentToolCount(item)} tools`,
+    tokens > 0 ? `${fmtTokens(tokens)} tok` : ''
+  ].filter(Boolean)
+  const profileMetaParts = [
+    item.providerProfile ? `profile ${item.providerProfile}` : '',
+    item.reasoningEffort ? `effort ${item.reasoningEffort}` : ''
+  ].filter(Boolean)
+  const combinedMetaParts = [
+    item.model?.trim() || '',
+    ...profileMetaParts,
+    `${agentToolCount(item)} tools`,
+    tokens > 0 ? `${fmtTokens(tokens)} tok` : ''
+  ].filter(Boolean)
+  const combinedMetaLen = roleLabel.length + (combinedMetaParts.length ? 3 + combinedMetaParts.join(' · ').length : 0)
+  const splitInspectorMeta = profileMetaParts.length > 0 && combinedMetaLen > rowWidth
 
   return (
     <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0}>
-      {/* Panel head: dot + title on their own row, the goal under it.
-          Sharing one row with the goal AND a right-aligned elapsed crushed
-          all three the moment this became a side pane — the title came out
-          as `● Auth Migration...to the new schema8s elapsed`. The title is
-          the handle and gets a row to itself. */}
+      {/* Compact borderless inspector header */}
       <Box flexDirection="column" flexShrink={0} marginBottom={1}>
         <Box flexDirection="row" flexShrink={0}>
           <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
             <Text wrap="truncate-end">
-              <Span color={voice.color}>{`${GLYPH.state} `}</Span>
+              {working ? <BrailleSpinner t={t} /> : <Span color={dotColor}>{`${GLYPH.state} `}</Span>}
               <Span bold color={t.ds.title}>
                 {record.title}
               </Span>
@@ -533,91 +716,82 @@ function AgentDetailView({
             </Text>
           </Box>
         </Box>
+        {splitInspectorMeta ? (
+          <>
+            <Text wrap="wrap">
+              <Span color={t.color.accent}>{roleLabel}</Span>
+              {primaryMetaParts.length ? <Span color={t.ds.meta}>{` · ${primaryMetaParts.join(' · ')}`}</Span> : null}
+            </Text>
+            <Text color={t.ds.meta} wrap="wrap">
+              {profileMetaParts.join(' · ')}
+            </Text>
+          </>
+        ) : (
+          <Text wrap="wrap">
+            <Span color={t.color.accent}>{roleLabel}</Span>
+            {combinedMetaParts.length ? <Span color={t.ds.meta}>{` · ${combinedMetaParts.join(' · ')}`}</Span> : null}
+          </Text>
+        )}
         {item.goal?.trim() ? (
-          <Text color={t.ds.meta} wrap="truncate-end">
-            {compactLine(item.goal.trim(), Math.max(12, rowWidth))}
+          <Text color={t.ds.secondary} wrap="truncate-end">
+            {truncateEnd(compactLine(item.goal.trim(), 200), rowWidth)}
           </Text>
         ) : null}
-        {/* Policy is what you are actually trusting while an agent runs, so
-            identity rides directly under the title as chips. */}
-        <Text wrap="truncate-end">
-          <Span color={t.color.accent}>{`[${item.agentType?.trim() || 'agent'}]`}</Span>
-          <Span color={t.color.muted}>
-            {' '}
-            {item.model?.trim() ? `[${item.model.trim()}] ` : ''}
-            {`${agentToolCount(item)} tools`}
-          </Span>
-        </Text>
-        {item.providerProfile || item.reasoningEffort ? <Text color={t.ds.meta} wrap="wrap">
-          {[item.providerProfile ? `profile ${item.providerProfile}` : '', item.reasoningEffort ? `effort ${item.reasoningEffort}` : ''].filter(Boolean).join(' · ')}
-        </Text> : null}
       </Box>
       <scrollbox ref={scrollRef} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} viewportCulling>
         <Box flexDirection="column" flexShrink={0}>
           {TERMINAL_STATUSES.has(item.status) && item.summary?.trim() ? (
             <>
-              <Text color={t.color.muted} dimColor>
-                RESULT
-              </Text>
-              <Text color={t.color.text} wrap="wrap">
-                {compactLine(item.summary.trim(), 600)}
-              </Text>
+              <SectionRuleHeader label="RESULT" t={t} width={rowWidth} />
+              <StyledMarkdownDoc content={item.summary.trim()} marginTop={0} t={t} />
             </>
           ) : (
             <>
-              <Text color={t.color.muted} dimColor>
-                LIVE
-              </Text>
+              <SectionRuleHeader label="LIVE" t={t} width={rowWidth} />
               <Text color={t.color.text} wrap="wrap">
-                {compactLine(activitySummary(item), 400)}
+                {sanitizeAgentSummary(activitySummary(item), 400)}
               </Text>
               {thinking ? (
-                <Text color={t.color.muted} dimColor wrap="wrap">
-                  {`└ ${compactLine(thinking, 300)}`}
+                <Text color={t.ds.meta} wrap="wrap">
+                  {`  ${compactLine(thinking, 300)}`}
                 </Text>
               ) : null}
             </>
           )}
 
           <Box flexShrink={0} marginTop={1}>
-              <GroupCaption
-                count={calls.length ? calls.length : agentToolCount(item)}
-                label="TOOL CALLS"
-                t={t}
-                width={rowWidth}
-              />
-            </Box>
+            <SectionRuleHeader
+              label="TOOL CALLS"
+              meta={String(calls.length ? calls.length : agentToolCount(item))}
+              t={t}
+              width={rowWidth}
+            />
+          </Box>
           {ordered.length ? (
             ordered.map(call => {
               const finished = call.endedAt !== undefined
               const took = finished ? fmtMillis(call.endedAt! - call.startedAt) : fmtMillis(now - call.startedAt)
               const failedCall = call.ok === false
-              // Mockup toolrow: ⏺ glyph, bold name, muted summary, dotted
-              // leader, right-aligned duration — `running…` while live.
               const duration = finished ? took : 'running…'
-              const preview = call.preview?.trim() ? compactLine(call.preview, 60) : ''
+              const formatted = formatAgentToolCall(call.name, call.preview)
 
-              // The shared leader row: glyph, verb, target, dotted leader,
-              // right-aligned duration. Same component the transcript and the
-              // diff review stats use, so durations line up into one readable
-              // column wherever they appear.
               return (
                 <LeaderRow
                   glyph={GLYPH.tool}
                   glyphColor={failedCall ? t.ds.failed : finished ? t.ds.done : t.ds.working}
                   key={call.id}
-                  label={call.name}
+                  label={formatted.label}
                   quiet={!finished}
                   right={duration}
                   rightColor={finished ? t.ds.numeric : t.color.accent}
                   t={t}
-                  {...(preview ? { target: preview } : {})}
+                  {...(formatted.target ? { target: formatted.target } : {})}
                   width={rowWidth}
                 />
               )
             })
           ) : (
-            <Text color={t.color.muted} dimColor wrap="wrap">
+            <Text color={t.ds.meta} wrap="wrap">
               {agentToolCount(item)
                 ? 'this agent ran before the inspector was recording call timings'
                 : 'no tool calls yet'}
@@ -627,18 +801,18 @@ function AgentDetailView({
           {notes.length ? (
             <>
               <Box flexShrink={0} marginTop={1}>
-                  <GroupCaption label="ACTIVITY" t={t} width={rowWidth} />
-                </Box>
+                <SectionRuleHeader label="ACTIVITY" t={t} width={rowWidth} />
+              </Box>
               {notes.map((note, index) => (
-                <Text color={t.color.muted} key={index} wrap="truncate-end">
-                  {compactLine(note, 200)}
+                <Text color={t.ds.secondary} key={index} wrap="truncate-end">
+                  {sanitizeAgentSummary(note, 200)}
                 </Text>
               ))}
             </>
           ) : null}
 
           <Box flexShrink={0} marginTop={1}>
-            <GroupCaption label="FILES TOUCHED" t={t} width={rowWidth} />
+            <SectionRuleHeader label="FILES TOUCHED" t={t} width={rowWidth} />
           </Box>
           {written.length || read.length ? (
             <>
@@ -650,38 +824,32 @@ function AgentDetailView({
                   </Text>
                 ))}
               {written.length + read.length > 8 ? (
-                <Text color={t.color.muted} dimColor wrap="truncate-end">
+                <Text color={t.ds.meta} wrap="truncate-end">
                   {`+${written.length + read.length - 8} more`}
                 </Text>
               ) : null}
             </>
           ) : (
-            <Text color={t.color.muted} wrap="wrap">
+            <Text color={t.ds.meta} wrap="wrap">
               none touched
             </Text>
           )}
 
           <Box flexShrink={0} marginTop={1}>
-            <Text color={t.color.muted} dimColor>
-              COST
-            </Text>
+            <SectionRuleHeader label="COST" t={t} width={rowWidth} />
           </Box>
-          {/* tokenDetail already carries the dollar figure when the daemon
-              reports one; appending it again here printed the cost twice. */}
-          <Text color={t.color.muted} wrap="truncate-end">
+          <Text color={t.ds.secondary} wrap="wrap">
             {tokenDetail(item)}
             {` · parent: ${record.creatorTitle}`}
           </Text>
 
           <Box flexShrink={0} marginTop={1}>
-              <Text color={t.color.muted} dimColor>
-                POLICY
-              </Text>
-            </Box>
-          <Text color={t.color.muted} wrap="wrap">
+            <SectionRuleHeader label="POLICY" t={t} width={rowWidth} />
+          </Box>
+          <Text color={t.ds.secondary} wrap="wrap">
             rules · {rules}
           </Text>
-          <Text color={t.color.muted} wrap="wrap">
+          <Text color={t.ds.secondary} wrap="wrap">
             access · {toolsets}
           </Text>
 
@@ -691,17 +859,46 @@ function AgentDetailView({
                 {compactLine(retryNote, 300)}
               </Text>
             </Box>
-          ) : subagentRetryable(item.status) ? (
-            <Box flexShrink={0} marginTop={1}>
-              <Text color={t.color.accent} dimColor wrap="truncate-end">
-                {subagentFailed(item.status) ? '↻ press r to retry this agent' : '↻ press r to run this agent again'}
-              </Text>
-            </Box>
           ) : null}
         </Box>
       </scrollbox>
     </Box>
   )
+}
+
+const rosterStateForAgent = (status: SubagentProgress['status']): ImmortalSpriteState => {
+  switch (agentGroup(status)) {
+    case 'working':
+      return 'working'
+    case 'input':
+      return 'waiting'
+    case 'failed':
+      return 'failed'
+    default:
+      return 'done'
+  }
+}
+
+function buildAgentRosterItems(
+  records: readonly AgentPanelRecord[],
+  now: number,
+  t: Theme
+): ImmortalRosterItem[] {
+  return records.map(record => {
+    const { item } = record
+    const elapsed = subagentElapsedSeconds(item, now)
+    const tools = agentToolCount(item)
+    const toolText = `${tools} tool${tools === 1 ? '' : 's'}`
+    const subtitle = elapsed != null ? `${fmtDuration(elapsed)} · ${toolText}` : toolText
+
+    return {
+      color: memberAccentColor(record.title, t),
+      id: item.id,
+      name: record.title,
+      state: rosterStateForAgent(item.status),
+      subtitle
+    }
+  })
 }
 
 function AgentPanelBody({
@@ -712,12 +909,15 @@ function AgentPanelBody({
   liveAgents,
   now,
   onOpen,
+  onSelectRoster,
   openRecord,
+  panelHeight,
   retryEnabled,
   retryNotes,
   scrollRef,
   selectedId,
   shortFrame,
+  spriteFrame = 0,
   t,
   variant
 }: AgentPanelProps & {
@@ -725,109 +925,138 @@ function AgentPanelBody({
   availableWidth?: number
   detailScrollRef?: MutableRefObject<ScrollBoxRenderable | null>
   onOpen?: (agentId: string) => void
+  onSelectRoster?: (agentId: string) => void
   openRecord?: AgentPanelRecord | undefined
+  panelHeight?: number
   scrollRef?: MutableRefObject<ScrollBoxRenderable | null>
   /** Too few rows for the header/footer hairlines — spend them on content. */
   shortFrame?: boolean
+  /** Animation tick counter for Simurgh crest & working roster sprites. */
+  spriteFrame?: number
 }) {
   const records = useMemo(() => collectAgentPanelRecords(liveAgents, history), [history, liveAgents])
   // Columns a caption's rule may run to. The rail and the overlay have very
   // different widths, so a constant here would either overshoot in the rail
   // or stop short in the overlay.
-  const { width: terminalWidth } = useTerminalDimensions()
+  const { height: terminalHeight, width: terminalWidth } = useTerminalDimensions()
+  const widthDelta = useStore($panelWidthDelta)
   const panelWidth = Math.max(
     24,
-    (availableWidth ?? (variant === 'sidebar' ? agentSidebarWidth(terminalWidth) : overlayPanelWidth(terminalWidth, OVERLAY_PANEL_SPECS.agents))) - 6
+    availableWidth ?? (variant === 'sidebar' ? agentSidebarWidth(terminalWidth) - 6 : overlayPanelWidth(terminalWidth, OVERLAY_PANEL_SPECS.agents) - 6)
   )
-  // Density is measured against the PANEL, not the terminal: a 200-column
-  // terminal showing a 40-column overlay must degrade the overlay, not decide
-  // it is roomy because the screen is. The rail opts out entirely — it is a
-  // summary at every size, so its shape is a design decision rather than a
-  // sacrifice, and screen 09's order does not apply to it.
   const density = useMemo(
     () => (variant === 'overlay' ? densityFor(panelWidth) : RAIL_DENSITY),
     [panelWidth, variant]
   )
-  // Screen 03 puts the list and the inspector on screen together. A view that
-  // REPLACES the list with a detail makes you remember which agent you were
-  // on and press Esc to check — which is exactly what Enter used to do here.
-  // The threshold matches the agent view's: the inspector needs ~40 columns
-  // of its own, and taking those from a 100-column overlay leaves a list too
-  // narrow to read the titles it exists to show.
-  const twoPane = variant === 'overlay' && panelWidth >= 108
-  const inspectorWidth = twoPane ? Math.max(34, Math.min(56, Math.floor(panelWidth * 0.42))) : 0
-  const listWidth = twoPane ? Math.max(24, panelWidth - inspectorWidth - 1) : panelWidth
-  // The inspector follows the SELECTION, so it is never empty and never
-  // disagrees with the row the arrow keys are on. An explicit `openRecord`
-  // (clicking a rail card) still wins, so F6-from-the-rail lands where you
-  // clicked.
+  const twoPane = variant === 'overlay' && panelWidth >= 108 && widthDelta > -24
+  const inspectorWidth = twoPane
+    ? Math.max(34, Math.min(Math.floor(panelWidth * 0.58), Math.floor(panelWidth * 0.42) + widthDelta))
+    : 0
+  const listWidth = twoPane ? Math.max(24, panelWidth - inspectorWidth - 2) : panelWidth
   const inspectRecord =
     openRecord ?? records.find(record => record.item.id === selectedId) ?? records[0]
   const activeCount = records.filter(
     record => record.item.status === 'running' || record.item.status === 'queued'
   ).length
   const tick = now ?? Date.now()
-  const footer = !records.length ? 'F6 / Esc close' : openRecord
-    ? retryEnabled
-      // Mockup 05 inspector foot: peek/cancel join retry. `space` stays
-      // unadvertised until a transcript-peek surface exists for agents.
-      ? `↑↓ scroll · ${subagentRetryable(openRecord.item.status) ? 'r retry' : 'c cancel'} · Esc back to the list`
-      : `↑↓ scroll · ${PAGE_KEY_HINT} · Esc back to the list`
-    : variant === 'overlay'
-      ? retryEnabled
-        ? '↑↓ select · Enter inspect · r retry dead agent · F6/Esc close'
-        : // "Enter inspect" is a promise about a pane that is already on
-          // screen once the overlay is wide enough to show both, so the wide
-          // footer says what Enter actually adds: pinning it there.
-          twoPane
-          ? `↑↓ select · Enter pin · ${PAGE_KEY_HINT} · F6/Esc close`
-          : `↑↓ select · Enter inspect · ${PAGE_KEY_HINT} · F6/Esc close`
-      : 'F6 inspect · /agents'
+  const footerBudget = Math.max(10, panelWidth)
+  const selectedRecordForHints = records.find(record => record.item.id === selectedId) ?? records[0]
+  const footerHints: { optional: KeyboardHintItem[]; pinned: KeyboardHintItem[] } = !records.length
+    ? { optional: [], pinned: [{ key: 'F6 / Esc', action: 'close' }] }
+    : openRecord
+      ? {
+          optional: retryEnabled
+            ? [
+                { key: '↑↓', action: 'scroll' },
+                subagentRetryable(openRecord.item.status)
+                  ? { key: 'r', action: subagentFailed(openRecord.item.status) ? 'retry' : 'run again' }
+                  : { key: 'c', action: 'cancel' }
+              ]
+            : [{ key: '⌃b/⌃f', action: 'page' }, { key: '↑↓', action: 'scroll' }],
+          pinned: [{ key: 'Esc', action: 'back' }]
+        }
+      : {
+          optional: [
+            ...(retryEnabled && selectedRecordForHints && subagentRetryable(selectedRecordForHints.item.status)
+              ? [{ key: 'r', action: subagentFailed(selectedRecordForHints.item.status) ? 'retry' : 'run again' }]
+              : [{ key: '⌃b/⌃f', action: 'page' }]),
+            { key: '↑↓', action: 'select' },
+            { key: 'Enter', action: twoPane ? 'pin' : 'inspect' }
+          ],
+          pinned: [{ key: 'Esc', action: 'close' }]
+        }
 
-  // Mockup 04/05 panel chrome: the header bar and the footer hint row are
-  // ruled off from the content by hairlines. The sidebar rail keeps its flat
-  // treatment, and a frame too short for rules spends those rows on content.
   const hairlines = variant === 'overlay' && !shortFrame
+  const showCrest = variant === 'overlay' && records.length > 0 && terminalHeight >= 26 && !shortFrame && !compactHeader
+  const showRoster =
+    variant === 'overlay' &&
+    records.length > 0 &&
+    terminalHeight >= 24 &&
+    !shortFrame &&
+    !compactHeader &&
+    !openRecord
+  const allRosterItems = useMemo(
+    () => (showRoster ? buildAgentRosterItems(records, tick, t) : []),
+    [records, showRoster, t, tick]
+  )
+  const maxRosterRows = (panelHeight ?? terminalHeight) >= 40 ? 2 : 1
+  const rosterPerRow = Math.max(1, Math.floor((panelWidth + 2) / 30))
+  const rosterCap = rosterPerRow * maxRosterRows
+  const visibleRosterItems = useMemo(() => {
+    if (allRosterItems.length <= rosterCap) return allRosterItems
+    const sliced = allRosterItems.slice(0, rosterCap)
+    if (selectedId && !sliced.some(item => item.id === selectedId)) {
+      const selectedItem = allRosterItems.find(item => item.id === selectedId)
+      if (selectedItem) {
+        return [...sliced.slice(0, Math.max(0, rosterCap - 1)), selectedItem]
+      }
+    }
+    return sliced
+  }, [allRosterItems, rosterCap, selectedId])
+  const hiddenRosterCount = Math.max(0, allRosterItems.length - visibleRosterItems.length)
+  const waitingCount = records.filter(record => agentGroup(record.item.status) === 'input').length
+  const rosterMeta = [
+    `${records.length} agent${records.length === 1 ? '' : 's'}`,
+    activeCount > 0 ? `${activeCount} working` : waitingCount > 0 ? `${waitingCount} waiting` : 'idle',
+    ...(hiddenRosterCount > 0 ? [`+${hiddenRosterCount} more`] : [])
+  ].join(' · ')
 
   return (
     <Box
-      backgroundColor={t.color.completionBg}
-      borderColor={variant === 'overlay' ? t.color.border : undefined}
-      borderStyle={variant === 'overlay' ? 'round' : undefined}
       flexDirection="column"
-      // Both variants fill a parent that already owns the height (the rail
-      // column, or the overlay's `panelHeight`). The overlay previously grew
-      // from its content with `flexShrink: 0` and no height, so a long agent
-      // list pushed the frame past the bottom of the terminal and the last card
-      // plus the footer were clipped off-screen. Filling the parent instead
-      // hands the overflow to the scrollbox below, which is what scrolls.
       flexShrink={1}
       height="100%"
       minHeight={0}
-      paddingX={variant === 'sidebar' ? 2 : 1}
-      paddingY={variant === 'overlay' && shortFrame ? 0 : 1}
+      overflow="hidden"
+      paddingBottom={variant === 'overlay' && !shortFrame && terminalHeight >= 24 ? 1 : 0}
+      paddingX={2}
+      paddingTop={variant === 'overlay' && !shortFrame && terminalHeight >= 24 ? 1 : 0}
       width="100%"
     >
       <box
-        {...(hairlines ? { border: ['bottom' as const], borderColor: t.color.border } : {})}
+        {...(hairlines ? { border: ['bottom' as const], borderColor: t.ds.hairline } : {})}
+        alignItems="center"
         flexDirection="row"
         flexShrink={0}
+        gap={showCrest ? 2 : 0}
         justifyContent="space-between"
-        marginBottom={1}
+        marginBottom={hairlines && (showCrest || showRoster) ? 0 : 1}
       >
         {/* Title and counts live in separate clipped boxes rather than one
             truncating Text: span-heavy truncate at narrow widths can blank
             the whole run, while flex clipping degrades gracefully. */}
-        <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
-          <Text bold color={t.color.text} wrap="truncate-end">
-            <Span color={t.color.accent}>✦ </Span>
-            {openRecord ? 'Agent' : 'Agent View'}
-          </Text>
-          {openRecord || compactHeader || !records.length ? null : (
-            <Text color={t.color.muted} wrap="truncate-end">
-              {`  ${records.length} agent${records.length === 1 ? '' : 's'} · ${activeCount} working`}
+        <Box alignItems="center" flexDirection="row" flexShrink={1} gap={showCrest ? 2 : 0} minWidth={0} overflow="hidden">
+          {showCrest ? <ImmortalCrestSprite active={activeCount > 0} frame={spriteFrame} t={t} /> : null}
+          <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
+            <Text bold color={t.color.text} wrap="truncate-end">
+              {openRecord ? 'Agent' : 'Agent View'}
             </Text>
-          )}
+            {openRecord || compactHeader || !records.length ? null : (
+              <Text color={t.color.muted} wrap="truncate-end">
+                {`  ${records.length} agent${records.length === 1 ? '' : 's'} · ${activeCount} working`}
+              </Text>
+            )}
+          </Box>
         </Box>
         {openRecord ? (
           <Box flexShrink={0}>
@@ -841,6 +1070,18 @@ function AgentPanelBody({
           </Box>
         )}
       </box>
+      {showRoster ? (
+        <Box flexDirection="column" flexShrink={0} marginBottom={terminalHeight >= 40 ? 1 : 0} width="100%">
+          <SectionRuleHeader label="Roster" meta={rosterMeta} t={t} width={panelWidth} />
+          <ImmortalRosterStrip
+            frame={spriteFrame}
+            items={visibleRosterItems}
+            {...(onSelectRoster || onOpen ? { onSelect: onSelectRoster ?? onOpen } : {})}
+            selectedId={selectedId ?? null}
+            t={t}
+          />
+        </Box>
+      ) : null}
       {openRecord && !twoPane ? (
         <AgentDetailView
           now={tick}
@@ -852,11 +1093,13 @@ function AgentPanelBody({
         />
       ) : records.length ? (
       <Box flexDirection="row" flexGrow={1} minHeight={0} width="100%">
-      <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} minWidth={0}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} minWidth={0} paddingRight={twoPane ? 2 : 0}>
       <scrollbox ref={scrollRef} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} viewportCulling>
         <Box flexDirection="column" flexShrink={0}>
           {records.map((record, index) => {
             const heading = agentHeading(records, index)
+            const group = agentGroup(record.item.status)
+            const groupCount = records.filter(row => agentGroup(row.item.status) === group).length
 
             return (
               <Box
@@ -865,21 +1108,19 @@ function AgentPanelBody({
                 key={`${record.archived ? 'past' : 'live'}:${record.item.id}`}
               >
                 {heading ? (
-                  // The action-group caption wears its group's voice, so
-                  // NEEDS INPUT is amber from across the room and a board
-                  // with nothing blocked carries no amber at all.
-                  <GroupCaption
-                    count={records.filter(row => agentGroup(row.item.status) === agentGroup(record.item.status)).length}
-                    label={AGENT_GROUP_LABEL[agentGroup(record.item.status)]}
-                    t={t}
-                    tone={stateSkin(AGENT_GROUP_STATE[agentGroup(record.item.status)], t.ds).dot}
-                    width={listWidth}
-                  />
+                  <Box flexShrink={0} marginTop={index > 0 ? 1 : 0}>
+                    <SectionRuleHeader
+                      label={AGENT_GROUP_LABEL[group]}
+                      meta={String(groupCount)}
+                      t={t}
+                      width={Math.max(18, listWidth)}
+                    />
+                  </Box>
                 ) : null}
                 <AgentCard
                   collapseCards={variant === 'overlay' && !density.goals}
                   density={density}
-                  framed={variant === 'overlay'}
+                  listWidth={Math.max(24, listWidth)}
                   now={tick}
                   {...(onOpen ? { onOpen } : {})}
                   record={record}
@@ -894,46 +1135,58 @@ function AgentPanelBody({
       </scrollbox>
       </Box>
       {twoPane && inspectRecord ? (
-        <>
-          {/* A filled column rather than a per-side border: OpenTUI paints an
-              edge THROUGH the text when a bordered child sits inside a framed
-              parent, and this panel has a frame. */}
-          <Box backgroundColor={t.ds.hairline} flexShrink={0} width={1} />
-          <Box flexDirection="column" flexShrink={0} minHeight={0} paddingLeft={1} width={inspectorWidth}>
-            <AgentDetailView
-              now={tick}
-              paneWidth={inspectorWidth}
-              scrollRef={detailScrollRef}
-              record={inspectRecord}
-              {...(retryNotes?.get(inspectRecord.item.id) ? { retryNote: retryNotes.get(inspectRecord.item.id) } : {})}
-              t={t}
-            />
-          </Box>
-        </>
+        <Box
+          borderColor={t.ds.divider}
+          borderSides={['left']}
+          flexDirection="column"
+          flexShrink={0}
+          minHeight={0}
+          paddingLeft={2}
+          width={inspectorWidth}
+        >
+          <AgentDetailView
+            now={tick}
+            paneWidth={Math.max(24, inspectorWidth - 3)}
+            scrollRef={detailScrollRef}
+            record={inspectRecord}
+            {...(retryNotes?.get(inspectRecord.item.id) ? { retryNote: retryNotes.get(inspectRecord.item.id) } : {})}
+            t={t}
+          />
+        </Box>
       ) : null}
       </Box>
       ) : (
         // The empty panel has a compact frame and only the close action.
-        <DialogEmpty t={t} title="No agents yet" description="Delegated work appears here." symbol="✦" />
+        <DialogEmpty t={t} title="No agents yet" description="Delegated work appears here." symbol="○" />
       )}
+      {variant === 'overlay' && records.length ? <TodoPanel t={t} /> : null}
       {/* Truncate rather than wrap: on a narrow panel this hint wrapped to two
           rows and, now that the frame is bounded, those rows came out of the
           agent list rather than out of the terminal. */}
       <box
-        {...(hairlines ? { border: ['top' as const], borderColor: t.color.border } : {})}
+        {...(hairlines ? { border: ['top' as const], borderColor: t.ds.hairline } : {})}
         flexDirection="column"
         flexShrink={0}
       >
-        <Text color={t.color.muted} dimColor wrap="truncate-end">
-          {footer}
-        </Text>
+        {variant === 'sidebar' ? (
+          <Text color={t.color.muted} dimColor wrap="truncate-end">
+            F6 inspect · /agents
+          </Text>
+        ) : (
+          <KeyboardHintFooter
+            optional={footerHints.optional}
+            pinned={footerHints.pinned}
+            t={t}
+            width={footerBudget}
+          />
+        )}
       </box>
-      {records.length ? <TodoPanel t={t} /> : null}
+      {variant === 'sidebar' && records.length ? <TodoPanel t={t} /> : null}
     </Box>
   )
 }
 
-/** The session's todo checklist, pinned to the bottom of the agent panel. */
+/** The session's todo checklist, pinned above the footer in overlay mode. */
 function TodoPanel({ t }: { t: Theme }) {
   const compact = useTerminalDimensions().height < 32
   const todos = useTurnSelector(state => state.todos)
@@ -942,7 +1195,7 @@ function TodoPanel({ t }: { t: Theme }) {
   return (
     <Box flexDirection="column" flexShrink={0} paddingY={compact ? 0 : 1} onClick={() => patchOverlayState({ goal: true })}>
       <Text bold color={t.ds.title}>{done}/{todos.length} todos</Text>
-      {!compact ? <Text color={t.ds.secondary}>F10 · Open task plan →</Text> : null}
+      {!compact ? <Text color={t.ds.secondary}>F10 open task plan →</Text> : null}
     </Box>
   )
 }
@@ -997,7 +1250,7 @@ export function AgentPanel({
                   }
                   wrap="truncate-end"
                 >
-                  {TERMINAL_STATUSES.has(item.status) && item.summary?.trim() ? item.summary.trim() : item.status === 'queued' ? 'Queued · waiting to start' : item.status}
+                  {TERMINAL_STATUSES.has(item.status) && item.summary?.trim() ? sanitizeAgentSummary(item.summary, 100) : item.status === 'queued' ? 'Queued · waiting to start' : item.status}
                 </Text>
                 <Text color={props.t.ds.meta} wrap="truncate-end">
                   {String(item.toolCount) + ' tools · ' + cardBudget(item, Date.now())}
@@ -1074,16 +1327,18 @@ export function AgentPanelOverlay({
   const scrollRef = useRef<ScrollBoxRenderable | null>(null)
   const detailScrollRef = useRef<ScrollBoxRenderable | null>(null)
   const { height, width } = useTerminalDimensions()
+  const uiState = useStore($uiState)
   const gateway = useOptionalGateway()
   const records = useMemo(() => collectAgentPanelRecords(liveAgents, history), [history, liveAgents])
-  const { height: panelHeight, width: fittedWidth } = overlayPanelSize(
-    { height, width },
-    records.length
-      ? { ...OVERLAY_PANEL_SPECS.agents, maxHeight: 48 }
-      : { maxWidth: 64, minWidth: 36, desiredHeight: 11, minHeight: 9 }
-  )
+  const fullWidth = Math.max(20, Math.floor(width))
+  const fullHeight = Math.max(4, Math.floor(height))
+  const showIdentityBar = fullHeight >= 20
+  const panelHeight = Math.max(4, fullHeight - (showIdentityBar ? 1 : 0))
+  const innerWidth = Math.max(16, fullWidth - 4)
+  const canvasBg = solidCanvasBg(t)
+  const rawCwd = uiState.info?.cwd?.trim() || process.cwd()
+  const cwdLabel = shortCwd(rawCwd, Math.max(24, Math.min(160, fullWidth - 16)))
   const page = Math.max(4, panelHeight - 8)
-  const panelWidth = records.length ? withPanelWidthDelta(fittedWidth, width) : fittedWidth
   const [selectedId, setSelectedId] = useState<null | string>(null)
   const [openId, setOpenId] = useState<null | string>(initialInspectId ?? null)
   const [retryNotes, setRetryNotes] = useState<ReadonlyMap<string, string>>(new Map())
@@ -1093,10 +1348,18 @@ export function AgentPanelOverlay({
   // at all, and a thinking one can go a minute between them — without a clock
   // its "running for 4s" sat frozen at 4s and read as a hung agent.
   const [now, setNow] = useState(() => Date.now())
+  const [spriteFrame, setSpriteFrame] = useState(0)
   const hasRunningClock = records.some(record => record.item.status === 'running' || record.item.status === 'queued')
   useEffect(() => {
     if (!hasRunningClock) return
     const timer = setInterval(() => setNow(Date.now()), 1_000)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }, [hasRunningClock])
+  useEffect(() => {
+    if (!hasRunningClock) return
+    const timer = setInterval(() => setSpriteFrame(frame => (frame + 1) % 2), 450)
+    timer.unref?.()
     return () => clearInterval(timer)
   }, [hasRunningClock])
 
@@ -1217,7 +1480,7 @@ export function AgentPanelOverlay({
 
   useKeyboard(event => {
     const activeScroll = openId ? detailScrollRef.current : scrollRef.current
-    const isEnter = event.name === 'return' || event.name === 'enter' || event.name === 'kpenter'
+    const isEnter = isAcceptKey(event)
 
     if (isPanelResizeKey(event)) {
       if (!records.length) return
@@ -1265,38 +1528,37 @@ export function AgentPanelOverlay({
 
   return (
     <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
+      backgroundColor={canvasBg}
       flexDirection="column"
       height="100%"
-      justifyContent="center"
       left={0}
       position="absolute"
       top={0}
       width="100%"
       zIndex={180}
     >
-      {/* `panelWidth` is already clamped by withPanelWidthDelta. A maxWidth of
-          96 alongside it only contradicted the resize chord — min-width wins
-          over max-width, so the cap never applied once a user widened. */}
-      <Box flexDirection="column" flexShrink={0} height={panelHeight} width={panelWidth}>
+      {showIdentityBar ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
+      <Box flexDirection="column" flexGrow={1} minHeight={0} width="100%">
         <AgentPanelBody
-          availableWidth={panelWidth}
+          availableWidth={innerWidth}
           detailScrollRef={detailScrollRef}
-          compactHeader={panelWidth < 56}
+          compactHeader={innerWidth < 56}
           history={history}
           liveAgents={liveAgents}
           now={now}
           onOpen={setOpenId}
+          onSelectRoster={id => {
+            setSelectedId(id)
+            setOpenId(id)
+          }}
           openRecord={openRecord}
+          panelHeight={panelHeight}
           retryEnabled={Boolean(gateway)}
           retryNotes={retryNotes}
           scrollRef={scrollRef}
           selectedId={selectedRecord?.item.id ?? null}
-          // Below a dozen rows the hairlines and vertical padding cost more
-          // than the content they frame; a degenerate terminal keeps the
-          // list, the empty state, and the footer keys instead.
           shortFrame={panelHeight <= 16}
+          spriteFrame={spriteFrame}
           t={t}
           variant="overlay"
         />

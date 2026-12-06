@@ -213,7 +213,8 @@ it('reports missing webhook configuration without sending a create request', asy
     for (let i = 0; i < 3; i++) { act(() => screen.mockInput.pressKey('ARROW_RIGHT')); await screen.flush() }
     await vi.waitFor(() => expect(screen.captureCharFrame()).toContain('(no configured webhooks)'))
     act(() => screen.mockInput.pressKey('RETURN')); await screen.flush()
-    expect(screen.captureCharFrame()).toContain('No configured webhook sources are available')
+    expect(screen.captureCharFrame()).toContain('> Webhook name:')
+    expect(screen.captureCharFrame()).toContain('No configured webhook sources')
     expect(rpc).not.toHaveBeenCalledWith('monitor.create', expect.anything())
   } finally { act(() => screen.renderer.destroy()) }
 })

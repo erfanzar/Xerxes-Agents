@@ -22,6 +22,10 @@ it.each([[220, 65], [40, 18]])('preserves failed drafts and closes cleanly at %i
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).not.toContain('Saving/loading') })
     patchOverlayState({ mcpSettings: true })
     await act(async () => screen.mockInput.pressKey('ESCAPE'))
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') })
+    expect(getOverlayState().mcpSettings).toBe(true)
+    for (const modifiers of [{ ctrl: true }, { meta: true }]) { await act(async () => screen.mockInput.pressKey('y', modifiers)); await screen.flush(); expect(getOverlayState().mcpSettings).toBe(true) }
+    await act(async () => screen.mockInput.pressKey('y'))
     await vi.waitFor(() => expect(getOverlayState().mcpSettings).toBe(false))
   } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
 })
@@ -35,10 +39,12 @@ it('commits entered command without echoing the saved launch fields and reuses t
     await act(async () => screen.mockInput.pressKey('RETURN'))
     await screen.flush()
     await act(async () => screen.mockInput.typeText('bun'))
-    await act(async () => screen.mockInput.pressKey('RETURN'))
+    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
     await screen.flush()
     expect(screen.captureCharFrame()).toContain('(replacement entered)')
     await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
+    expect(rpc).not.toHaveBeenCalledWith('mcp.settings.save', expect.anything())
+    await act(async () => screen.mockInput.pressKey('F6'))
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'fixture', revision: settings.revision, changes: { command: 'bun' } }))
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Saved.') })
   } finally { act(() => screen.renderer.destroy()); resetOverlayState() }

@@ -6,6 +6,8 @@ import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useRef, useState } from 'react'
 import type { RemoteMachine } from '../lib/machineHandoff.js'
 import type { Theme } from '../theme.js'
+import { ESC_BACK_HINT, fitHints, isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
 import { ModalShell } from './pickerChrome.js'
 
 // Execution boundaries, not a remote health check. Keep these aligned with
@@ -33,30 +35,31 @@ export function MachineSetupReview({ machine, t, onBack, onConnect, busy, error,
   const scroll = useRef<ScrollBoxRenderable | null>(null)
   useKeyboard(key => {
     if (key.eventType === 'release') return
-    if (!['escape', 'return', 'enter', 'tab', 'left', 'right', 'up', 'down', 'pageup', 'pagedown', 'home', 'end'].includes(key.name)) return
+    const paging = isPageUpKey(key) || isPageDownKey(key)
+    if (!paging && !isAcceptKey(key) && !['escape', 'tab', 'left', 'right', 'up', 'down', 'home', 'end'].includes(key.name)) return
     key.preventDefault(); key.stopPropagation()
     if (key.name === 'escape') { onBack(); return }
     if (busy) return
-    if (key.name === 'return' || key.name === 'enter') { onConnect(); return }
+    if (isAcceptKey(key)) { onConnect(); return }
     if (key.name === 'tab' || key.name === 'left' || key.name === 'right') {
       setIndex(old => (old + (key.shift || key.name === 'left' ? integrations.length - 1 : 1)) % integrations.length)
       scroll.current?.scrollTo(0); return
     }
     if (key.name === 'home') scroll.current?.scrollTo(0)
     else if (key.name === 'end') scroll.current?.scrollTo(1_000_000)
-    else scroll.current?.scrollBy((key.name === 'up' || key.name === 'pageup' ? -1 : 1) * (key.name.startsWith('page') ? Math.max(1, height - 10) : 1))
+    else scroll.current?.scrollBy((key.name === 'up' || isPageUpKey(key) ? -1 : 1) * (paging ? Math.max(1, height - 10) : 1))
   })
   const selected = integrations[index]!
-  return <ModalShell t={t} title="Remote setup" height={height} width={width} panelWidth={Math.min(88, width)} panelHeight={Math.min(28, height)}>
+  const panelWidth = Math.min(88, width)
+  return <ModalShell t={t} title="Remote setup" headerRight={<></>} height={height} width={width} panelWidth={panelWidth} panelHeight={Math.min(28, height)}>
     <box flexDirection="column" flexGrow={1} minHeight={0} paddingX={2}>
       <text flexShrink={0} fg={t.color.accent}>{`${index + 1}/${integrations.length} · ${selected.name}`}</text>
       <scrollbox key={index} ref={scroll} style={{ flexGrow: 1, minHeight: 0 }}>
         <text fg={t.color.text} wrapMode="word">{`Host: ${machine.target}\nWorkspace: ${machine.workspacePath}\n\n${selected.details}\n\n${selected.setup}`}</text>
-        {error ? <text fg={t.color.error} wrapMode="word">{error}</text> : null}
-        {notice ? <text fg={t.color.text} wrapMode="word">{notice}</text> : null}
       </scrollbox>
-      <text flexShrink={0} fg={t.color.muted}>{busy ? 'Connecting… · Esc cancel' : 'Tab/←→ integration · ↑↓ scroll'}</text>
-      <text flexShrink={0} fg={t.color.accent}>{busy ? '' : 'Enter prepare task · Esc back'}</text>
+      {error || notice ? <box maxHeight={3} flexShrink={0} overflow="hidden"><text fg={error ? t.color.error : t.color.text} wrapMode="word">{error || notice}</text></box> : null}
+      <text flexShrink={0} fg={t.color.muted} truncate wrapMode="none">{busy ? `Connecting… · ${ESC_BACK_HINT}` : fitHints(['↑↓ scroll'], [PAGE_KEY_HINT, 'Tab/←→ integration'], Math.max(10, panelWidth - 6))}</text>
+      <text flexShrink={0} fg={t.color.accent} truncate wrapMode="none">{busy ? '' : fitHints([ESC_BACK_HINT], ['Enter prepare task'], Math.max(10, panelWidth - 6))}</text>
     </box>
   </ModalShell>
 }

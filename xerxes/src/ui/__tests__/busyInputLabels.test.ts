@@ -31,7 +31,8 @@ describe('composer labels while a turn is running', () => {
 
   it('describes what Escape actually does, which depends on whether text is held', () => {
     expect(busyInputLabels('steer', 0).escape).toBe('interrupt')
-    expect(busyInputLabels('steer', 2).escape).toBe('clear queue')
-    expect(busyInputLabels('queue', 1).escape).toBe('clear queue')
+    expect(busyInputLabels('steer', 2).escape).toBe('interrupt + clear queue')
+    expect(busyInputLabels('queue', 1).escape).toBe('interrupt + clear queue')
+    expect(busyInputLabels('queue', 1, true).escape).toBe('cancel edit')
   })
 })

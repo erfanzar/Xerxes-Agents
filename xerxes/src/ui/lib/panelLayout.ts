@@ -6,7 +6,7 @@
 // padded by a guess that drifted from what actually paints.
 import type { PanelData, PanelSection } from '../types.js'
 
-import { stringWidth } from './terminalRuntime.opentui.js'
+import { stringWidth, wrapAnsi } from './terminalRuntime.opentui.js'
 
 /** Indent of every panel line under its caption. */
 export const PANEL_INDENT = 2
@@ -31,7 +31,7 @@ export function panelSectionLines(section: PanelSection, cols: number): number {
   return (section.title ? 1 : 0)
     + (section.heading ? 1 : 0)
     + (section.rows?.length ?? 0)
-    + (section.meters?.length ?? 0)
+    + panelMeterLayout(section, width).meters.reduce((sum, meter) => sum + (meter.lines?.length ?? 1), 0)
     + (section.items?.length ?? 0)
     + (section.text ? wrappedLines(section.text, width) : 0)
 }
@@ -56,4 +56,18 @@ export function panelLineCount(panel: PanelData, cols: number): number {
   // Title caption, then sections, then one line of breathing room.
   const body = panel.sections.reduce((total, section, index) => total + panelSectionGap(section, index) + panelSectionLines(section, cols), 0)
   return 1 + body + 1
+}
+
+/** Both painting and virtualization consume these exact stacked lines. */
+export function panelMeterLayout(section: PanelSection, inner: number) {
+  const meters = section.meters ?? []
+  const pad = Math.max(0, ...meters.map(m => stringWidth(m.label)), ...(section.rows ?? []).map(([label]) => stringWidth(label)))
+  const notePad = Math.max(0, ...meters.map(m => stringWidth(m.note ?? '')))
+  const cells = panelMeterCells(inner, pad, notePad, Math.max(0, ...meters.map(m => stringWidth(m.right ?? ''))))
+  return { pad, notePad, cells, meters: meters.map(meter => {
+    const percent = Math.max(0, Math.min(100, meter.percent))
+    const summary = `${meter.label}  ${Math.round(percent)}%${meter.note ? `  ${meter.note}` : ''}`
+    const lines = cells ? null : [summary, ...(meter.right ? [meter.right] : [])].flatMap(text => wrapAnsi(text, Math.max(1, inner), { hard: true }).split('\n'))
+    return { meter, percent, lines }
+  }) }
 }

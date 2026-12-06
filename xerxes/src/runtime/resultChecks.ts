@@ -896,11 +896,15 @@ const CLAIM_PATTERNS: readonly RegExp[] = [
 const NEGATION = /\b(?:not|never|no|without|unable to|cannot|can't|couldn't|didn't|did not|n't)\b[^.\n]{0,25}$/iu
 
 const CHECK_COMMAND = /\b(?:bun\s+(?:run\s+)?test|vitest|jest|pytest|mocha|go\s+test|cargo\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|tsc|eslint|ruff|mypy|lint|validate|validator|verify|check)\b/iu
+/** Test runners and linters from other ecosystems (JVM, .NET, Ruby, PHP, C/C++, Deno, Swift, Elixir, Python tooling). */
+const OTHER_ECOSYSTEM_CHECK = /\b(?:(?:make|mvn|gradlew?|dotnet|deno|swift|mix|playwright)\s+test|rspec|phpunit|ctest|unittest|tox|nox|go\s+vet|cargo\s+clippy)\b/iu
 
 const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'WriteFile', 'FileEditTool', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'AppendFile', 'MultiEdit', 'Write', 'Edit',
   'NotebookEdit', 'NotebookEditTool', 'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool',
-  'notebook_edit_tool', 'replace_in_file', 'write_file',
+  'notebook_edit_tool', 'replace_in_file', 'write_file', 'generate_image',
+  // Coding-group file tools (registered for swarm workers): each changes the workspace.
+  'copy_file', 'move_file', 'delete_file', 'find_and_replace',
 ])
 const READ_BACK_TOOLS: ReadonlySet<string> = new Set([
   'XlsxReader', 'CSVProcessor', 'csv_processor', 'ReadFile', 'read_file', 'FileOutlineTool', 'file_outline_tool',
@@ -909,11 +913,14 @@ const READ_BACK_TOOLS: ReadonlySet<string> = new Set([
 function isWrite(run: ToolRunSummary): boolean {
   return WRITE_TOOLS.has(run.name)
     || ((run.name === 'CSVProcessor' || run.name === 'csv_processor') && /\b(?:write|convert)\b/iu.test(run.command ?? ''))
+    || ((run.name === 'JSONProcessor' || run.name === 'json_processor') && /\bsave\b/iu.test(run.command ?? ''))
 }
 
 function isVerification(run: ToolRunSummary): boolean {
   if (READ_BACK_TOOLS.has(run.name)) return !isWrite(run)
-  return run.command !== undefined && CHECK_COMMAND.test(run.command)
+  // JSONProcessor reads a file back only for `load`; query/validate/transform act on inline data.
+  if (run.name === 'JSONProcessor' || run.name === 'json_processor') return /^load$/iu.test(run.command?.trim() ?? '')
+  return run.command !== undefined && (CHECK_COMMAND.test(run.command) || OTHER_ECOSYSTEM_CHECK.test(run.command))
 }
 
 function claimedVerification(text: string): string | undefined {

@@ -98,6 +98,7 @@ export interface OverlayState {
   /** Agent the overlay should open directly into, set by clicking a rail card. */
   agentsInspectId: null | string
   approval: ApprovalReq | null
+  artifacts: boolean | string
   clarify: ClarifyReq | null
   confirm: ConfirmReq | null
   copyPicker: CopyPickerState | null

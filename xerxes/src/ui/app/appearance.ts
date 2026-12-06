@@ -6,16 +6,20 @@ import { dirname, join } from 'node:path'
 import { atom } from 'nanostores'
 
 export type Appearance = 'chrome' | 'transparent'
-export const $appearance = atom<Appearance>('chrome')
+export const DEFAULT_APPEARANCE: Appearance = 'transparent'
+export const $appearance = atom<Appearance>(DEFAULT_APPEARANCE)
 export const appearancePath = () => join(process.env.XERXES_HOME?.trim() || join(homedir(), '.xerxes'), 'tui-appearance.json')
 
 export async function loadAppearance(path = appearancePath()): Promise<Appearance> {
   try {
     const value: unknown = await Bun.file(path).json()
-    if (value && typeof value === 'object' && 'appearance' in value && value.appearance === 'transparent') return 'transparent'
-    return 'chrome'
+    if (value && typeof value === 'object' && 'appearance' in value) {
+      if (value.appearance === 'chrome') return 'chrome'
+      if (value.appearance === 'transparent') return 'transparent'
+    }
+    return DEFAULT_APPEARANCE
   } catch (error) {
-    if ((error as { code?: string }).code === 'ENOENT' || error instanceof SyntaxError) return 'chrome'
+    if ((error as { code?: string }).code === 'ENOENT' || error instanceof SyntaxError) return DEFAULT_APPEARANCE
     throw error
   }
 }

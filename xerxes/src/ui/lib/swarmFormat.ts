@@ -391,7 +391,7 @@ export interface SwarmMessageToken {
 }
 
 const MESSAGE_TOKEN_RE =
-  /(\[done\]|\[stall\]|\[quota\]|@#[a-z0-9][a-z0-9_-]*|@all\b|@[a-z0-9][a-z0-9_-]*|#[1-9]\d*\b)/gi
+  /(\[done\]|✓\s*done|\[stall\]|\[quota\]|@#[a-z0-9][a-z0-9_-]*|@all\b|@[a-z0-9][a-z0-9_-]*|#[1-9]\d*\b)/gi
 
 /** Split a board message body into styled semantic spans without dropping any whitespace or text. */
 export function tokenizeSwarmMessageText(text: string): SwarmMessageToken[] {
@@ -406,7 +406,7 @@ export function tokenizeSwarmMessageText(text: string): SwarmMessageToken[] {
     }
     const lower = raw.toLowerCase()
     let kind: SwarmMessageTokenKind = 'text'
-    if (lower === '[done]') kind = 'done'
+    if (lower === '[done]' || /^✓\s*done$/.test(lower)) kind = 'done'
     else if (lower === '[stall]' || lower === '[quota]') kind = 'stall'
     else if (lower === '@all') kind = 'broadcast'
     else if (lower.startsWith('@#')) kind = 'channel_mention'
@@ -427,6 +427,310 @@ export function formatSwarmTime(raw: string): string {
   if (!trimmed) return ''
   const match = trimmed.match(/(?:T|\s)(\d{2}:\d{2}:\d{2})/)
   return match?.[1] ?? trimmed
+}
+
+/** Compact an ISO, SQL, or `HH:MM:SS` timestamp to `HH:MM` for dense post rows. */
+export function formatSwarmTimeShort(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const match = trimmed.match(/(?:^|T|\s)(\d{2}:\d{2})(?::\d{2})?/)
+  return match?.[1] ?? formatSwarmTime(trimmed)
+}
+
+/** Format a timestamp as a concise relative duration (`just now`, `2m ago`, `1h ago`, `3d ago`). */
+export function formatSwarmRelativeTime(raw: string | undefined, nowMs = Date.now()): string {
+  const trimmed = raw?.trim() ?? ''
+  if (!trimmed) return ''
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
+    ? trimmed.replace(/\s+/, 'T')
+    : trimmed
+  const parsed = Date.parse(normalized)
+  if (!Number.isFinite(parsed)) return formatSwarmTimeShort(trimmed)
+  const deltaSec = Math.floor((nowMs - parsed) / 1000)
+  if (deltaSec < -60) return formatSwarmTimeShort(trimmed)
+  if (deltaSec < 5) return 'just now'
+  if (deltaSec < 60) return `${deltaSec}s ago`
+  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`
+  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`
+  return `${Math.floor(deltaSec / 86400)}d ago`
+}
+
+/** Summarize the model(s) active across the swarm roster (e.g. `all on Claude Sonnet 4.5` or `2 models`). */
+export function summarizeSwarmModels(members: readonly SwarmMemberSnapshot[]): string {
+  const living = members.filter(m => !m.killed && m.state !== 'killed')
+  const pool = living.length > 0 ? living : members
+  const models: string[] = []
+  for (const member of pool) {
+    const label = (member.model_display_name || member.model || '').trim()
+    if (label && !models.includes(label)) models.push(label)
+  }
+  if (models.length === 0) return ''
+  if (models.length === 1) return `all on ${models[0]}`
+  if (models.length === 2) {
+    const joined = `${models[0]} · ${models[1]}`
+    if (joined.length <= 36) return joined
+  }
+  return `${models.length} models`
+}
+
+export interface SwarmOverviewThread {
+  title: string
+  done: number
+  total: number
+  state: 'done' | 'working' | 'waiting'
+  membersLabel: string
+}
+
+export interface ParsedSwarmOverview {
+  goalTitle: string
+  subtitle: string
+  threads: SwarmOverviewThread[]
+  doneTasks: number
+  totalTasks: number
+  author?: string
+  markdownLines: string[]
+}
+
+const stripInlineMarkdown = (value: string): string =>
+  value
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+/** Parse narrator overview markdown + summary into Screenshot #4's structured goal/subtitle/thread progress rows. */
+export function parseSwarmOverview(
+  status: SwarmStatusSnapshot | null | undefined,
+  messages: readonly SwarmBoardMessage[] = []
+): ParsedSwarmOverview | null {
+  const overview = status?.overview
+  if (!overview) return null
+  const rawMd = overview.markdown.trim()
+  const rawSummary = overview.summary?.trim() ?? ''
+  if (!rawMd && !rawSummary) return null
+
+  const markdownLines = (rawMd || rawSummary).split('\n')
+  const memberByName = new Map<string, SwarmMemberSnapshot>()
+  for (const member of status?.members ?? []) {
+    memberByName.set(member.name.toLowerCase(), member)
+  }
+
+  const doneAgents = new Set<string>()
+  for (const msg of messages) {
+    if (/\[done\]|✓\s*done/i.test(msg.text)) {
+      doneAgents.add(msg.agent.toLowerCase())
+    }
+  }
+
+  let goalTitle = ''
+  let fallbackSubtitle = ''
+  const threads: SwarmOverviewThread[] = []
+
+  for (const rawLine of markdownLines) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/)
+    if (headingMatch?.[1]) {
+      if (!goalTitle) goalTitle = stripInlineMarkdown(headingMatch[1])
+      continue
+    }
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
+    if (bulletMatch?.[1]) {
+      let body = bulletMatch[1].trim()
+      let checkboxDone: boolean | null = null
+      const cbMatch = body.match(/^\[([ xX])\]\s+(.+)$/)
+      if (cbMatch?.[2]) {
+        checkboxDone = cbMatch[1]?.toLowerCase() === 'x'
+        body = cbMatch[2].trim()
+      }
+
+      const ratioMatch = body.match(/\b(\d+)\s*\/\s*(\d+)\b/)
+      const cleanedBody = stripInlineMarkdown(body)
+      const mentionedNames: string[] = []
+      for (const m of cleanedBody.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)) {
+        const name = m[1]?.toLowerCase()
+        if (name && memberByName.has(name) && !mentionedNames.includes(name)) {
+          mentionedNames.push(name)
+        }
+      }
+      const matchedMembers = mentionedNames
+        .map(n => memberByName.get(n))
+        .filter((m): m is SwarmMemberSnapshot => Boolean(m))
+      const workingMembers = matchedMembers.filter(m => m.state === 'working')
+
+      let done = 0
+      let total = 1
+      if (ratioMatch?.[1] && ratioMatch?.[2]) {
+        done = Math.max(0, Number.parseInt(ratioMatch[1], 10))
+        total = Math.max(1, Number.parseInt(ratioMatch[2], 10))
+      } else if (checkboxDone !== null) {
+        done = checkboxDone ? 1 : 0
+        total = 1
+      } else if (/\[done\]|✓\s*done|\bdone\b|\bcomplete(?:d)?\b/i.test(cleanedBody)) {
+        done = 1
+        total = 1
+      } else if (
+        matchedMembers.length > 0 &&
+        workingMembers.length === 0 &&
+        matchedMembers.every(m => doneAgents.has(m.name.toLowerCase()))
+      ) {
+        done = 1
+        total = 1
+      }
+
+      const isDone = total > 0 && done >= total
+      const state: SwarmOverviewThread['state'] = isDone
+        ? 'done'
+        : workingMembers.length > 0
+          ? 'working'
+          : 'waiting'
+
+      const membersLabel = isDone
+        ? 'done'
+        : workingMembers.length > 0
+          ? `${workingMembers.map(m => m.name).join(', ')} working`
+          : matchedMembers.length > 0
+            ? `${matchedMembers.map(m => m.name).join(', ')} ${matchedMembers[0]?.state ?? 'waiting'}`
+            : ''
+
+      threads.push({
+        title: cleanedBody,
+        done,
+        total,
+        state,
+        membersLabel
+      })
+      continue
+    }
+
+    if (!fallbackSubtitle) {
+      fallbackSubtitle = stripInlineMarkdown(trimmed)
+    }
+  }
+
+  const doneTasks = threads.reduce((acc, item) => acc + Math.min(item.done, item.total), 0)
+  const totalTasks = threads.reduce((acc, item) => acc + item.total, 0)
+
+  return {
+    goalTitle: goalTitle || status?.title.trim() || 'Overview',
+    subtitle: rawSummary || fallbackSubtitle,
+    threads,
+    doneTasks,
+    totalTasks,
+    ...(overview.author ? { author: overview.author } : {}),
+    markdownLines
+  }
+}
+
+/**
+ * Always return a crisp Overview model for the full-screen Immortals Board:
+ * uses narrator overview when present, otherwise synthesizes live progress
+ * from active/waiting members or a clean standby brief when idle.
+ */
+export function resolveSwarmOverview(
+  status: SwarmStatusSnapshot | null | undefined,
+  messages: readonly SwarmBoardMessage[] = []
+): ParsedSwarmOverview {
+  const parsed = parseSwarmOverview(status, messages)
+  if (parsed) return parsed
+
+  const members = status?.members ?? []
+  const counts = summarizeSwarmCounts(status)
+  const title = status?.title.trim() || 'Immortals'
+
+  const workers = members.filter(m => m.role !== 'coordinator' && !m.killed && m.state !== 'killed')
+  const doneAgents = new Set<string>()
+  for (const msg of messages) {
+    if (/\[done\]|✓\s*done/i.test(msg.text)) {
+      doneAgents.add(msg.agent.toLowerCase())
+    }
+  }
+
+  if (workers.length > 0) {
+    const groups = new Map<string, SwarmMemberSnapshot[]>()
+    for (const worker of workers) {
+      const key = worker.group?.trim() || worker.role || 'workers'
+      const list = groups.get(key) ?? []
+      list.push(worker)
+      groups.set(key, list)
+    }
+
+    const threads: SwarmOverviewThread[] = []
+    for (const [groupName, groupMembers] of groups.entries()) {
+      const done = groupMembers.filter(
+        m => m.state === 'stopped' || (m.state === 'waiting' && doneAgents.has(m.name.toLowerCase()))
+      ).length
+      const total = groupMembers.length
+      const working = groupMembers.filter(m => m.state === 'working')
+      const state: SwarmOverviewThread['state'] =
+        done >= total ? 'done' : working.length > 0 ? 'working' : 'waiting'
+      const labelTitle =
+        groupName === 'worker'
+          ? 'Workers'
+          : groupName === 'narrator'
+            ? 'Narrator'
+            : groupName === 'monitor'
+              ? 'Monitor'
+              : groupName
+      const membersLabel =
+        state === 'done'
+          ? 'done'
+          : working.length > 0
+            ? `${working.map(m => m.name).join(', ')} working`
+            : `${groupMembers.map(m => m.name).join(', ')} waiting`
+      threads.push({
+        title: labelTitle,
+        done,
+        total,
+        state,
+        membersLabel
+      })
+    }
+
+    const doneTasks = threads.reduce((acc, item) => acc + Math.min(item.done, item.total), 0)
+    const totalTasks = threads.reduce((acc, item) => acc + item.total, 0)
+    return {
+      goalTitle: title,
+      subtitle: `${counts.working > 0 ? `${counts.working} working` : 'All standing by'} · ${members.length} member${members.length === 1 ? '' : 's'} on board`,
+      threads,
+      doneTasks,
+      totalTasks,
+      markdownLines: []
+    }
+  }
+
+  return {
+    goalTitle: title,
+    subtitle:
+      members.length > 0
+        ? 'Waiting for coordinator brief · press i to post'
+        : 'Run /immortals <task> in chat or press i to post to #main.',
+    threads: [],
+    doneTasks: 0,
+    totalTasks: 0,
+    markdownLines: []
+  }
+}
+
+/** Filter board messages by selected channel (`*` = all) and optional case-insensitive search query. */
+export function filterSwarmMessages(
+  messages: readonly SwarmBoardMessage[],
+  selectedChannel: string,
+  query = ''
+): SwarmBoardMessage[] {
+  const byChannel = selectedChannel === '*'
+    ? [...messages]
+    : messages.filter(m => m.channel === selectedChannel)
+  const needle = query.trim().toLowerCase()
+  if (!needle) return byChannel
+  const bareNeedle = needle.startsWith('@') || needle.startsWith('#') ? needle.slice(1) : needle
+  return byChannel.filter(msg => {
+    if (msg.text.toLowerCase().includes(needle)) return true
+    if (msg.agent.toLowerCase().includes(bareNeedle)) return true
+    if (`#${msg.seq}`.includes(needle)) return true
+    if (msg.channel.toLowerCase().includes(bareNeedle)) return true
+    return false
+  })
 }
 
 /** All selectable channel filters in canonical order (`*`, `main`, then custom channels). */

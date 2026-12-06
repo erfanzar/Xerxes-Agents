@@ -193,7 +193,11 @@ export const TEXT_EMBEDDER_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'TextEmbedder',
-    description: 'Create deterministic TF-IDF embeddings or use an explicitly injected embedding provider.',
+    description: 'Turn one string or an array of strings into vectors. The default method \"tfidf\" runs locally and is '
+      + 'lexical: vectors only reflect shared words across the texts passed in THIS call, so embed everything you want '
+      + 'to compare together. \"sentence-transformers\" and \"openai\" work only when the host injected an embedding '
+      + 'provider; otherwise they return {error: \"...\"} rather than throwing. Each text is cut to max_length '
+      + 'characters (default 512) before embedding.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -215,7 +219,10 @@ export const TEXT_SIMILARITY_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'TextSimilarity',
-    description: 'Calculate cosine, Jaccard, Levenshtein, or injected semantic similarity for two text strings.',
+    description: 'Score how similar text1 and text2 are, from 0 to 1 (1 = identical). cosine and jaccard compare '
+      + 'words, not meaning, so paraphrases with different wording score low; levenshtein compares characters and '
+      + 'refuses inputs over 20000 characters each. method=\"semantic\" needs a host-injected similarity or embedding '
+      + 'provider and otherwise returns {error: \"...\"} rather than throwing, so read `error` before `similarity`.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -233,7 +240,11 @@ export const TEXT_CLASSIFIER_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'TextClassifier',
-    description: 'Classify text by deterministic keyword, sentiment, language, or topic heuristics.',
+    description: 'Classify text with fixed word lists, not a model. method=\"keyword\" (default) REQUIRES `categories` '
+      + 'and scores each category by how many of its own words appear as substrings of the text; \"sentiment\" counts '
+      + 'built-in positive/negative words; \"language\" knows only a few languages by common words; \"topic\" picks from '
+      + 'a built-in topic list. Results are rough heuristics: treat low confidence as unknown. Errors come back as '
+      + '{error: \"...\"}.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -251,7 +262,11 @@ export const TEXT_SUMMARIZER_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'TextSummarizer',
-    description: 'Create extractive summaries, keywords, or deterministic text statistics.',
+    description: 'Summarize text locally without a model. \"extractive\" (default) returns the max_sentences (default 3) '
+      + 'highest-scoring original sentences ordered by score, not by position, joined with \". \"; max_length cuts the '
+      + 'summary and appends \"...\". \"keywords\" returns frequent words and two-word phrases; \"statistics\" returns '
+      + 'word, sentence and vocabulary counts. It cannot paraphrase: for a real summary, write it yourself. Errors '
+      + 'come back as {error: \"...\"}.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -270,7 +285,10 @@ export const ENTITY_EXTRACTOR_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'EntityExtractor',
-    description: 'Extract deterministic regex-based emails, URLs, numbers, dates, names, and social entities.',
+    description: 'Pull entities out of text with regular expressions: emails, URLs, numbers, dates, capitalized '
+      + 'names, and social handles/hashtags, among others listed in entity_types. Omit entity_types to extract every '
+      + 'type. Names are just capitalized word runs, so expect false positives and misses. Each type returns at most '
+      + '20 unique matches in first-seen order; an unknown type returns {error: \"...\"} rather than throwing.',
     parameters: {
       type: 'object',
       additionalProperties: false,

@@ -14,6 +14,7 @@ import {
   type SpawnedAgentSnapshot,
 } from '../operators/subagents.js'
 import type { DurableTaskBridge } from '../tasks/durableTaskBridge.js'
+import { inspectPatchTargets } from '../tools/applyPatchTool.js'
 
 export const SUBAGENT_CALLER_PROMPT = [
   'You are now running as a subagent. All the user messages are sent by the main agent.',
@@ -38,6 +39,13 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
   'SendMessageTool',
   'SetInteractionModeTool',
   'SpawnAgents',
+  // Immortals board tools resolve an unknown caller to `coordinator`, so a
+  // subagent must never hold them. Swarm workers get their own per-worker
+  // registrations (swarm/runner.ts) that do not pass through this filter.
+  'swarm',
+  'post_message',
+  'read_board',
+  'swarm_wait',
   'TaskCreateTool',
   'TaskGetTool',
   'TaskListTool',
@@ -47,13 +55,20 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
   'Workflow',
 ]))
 
-const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure'])
+const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure', 'FileOutlineTool', 'XlsxReader'])
 const WRITE_FILE_TOOLS = new Set([
   'AppendFile',
+  'ApplyPatchTool',
   'FileEditTool',
   'NotebookEditTool',
   'WriteFile',
+  'XlsxConvert',
+  'XlsxWriter',
   'delete_file',
+  'find_and_replace',
+  'copy_file',
+  'move_file',
+  'generate_image',
   'replace_in_file',
   'write_file',
 ])
@@ -1840,8 +1855,18 @@ export class SubAgentManager {
   private toolFilePaths(toolName: string, inputs: Readonly<Record<string, unknown>>): string[] {
     if (!READ_FILE_TOOLS.has(toolName) && !WRITE_FILE_TOOLS.has(toolName)) return []
     const paths = new Set<string>()
-    for (const key of FILE_PATH_KEYS) {
-      const value = inputs[key]
+    // ApplyPatchTool names its targets inside the patch; XlsxConvert reads `path`
+    // and writes only `output_path`.
+    const sources: unknown[] = toolName === 'ApplyPatchTool'
+      ? (typeof inputs.patch === 'string' && inputs.patch ? [...inspectPatchTargets(inputs.patch).writePaths] : [])
+      : toolName === 'XlsxConvert' || toolName === 'generate_image'
+        ? [inputs.output_path]
+        : toolName === 'copy_file'
+          ? [inputs.destination]
+          : toolName === 'move_file'
+            ? [inputs.source, inputs.destination]
+            : FILE_PATH_KEYS.map(key => inputs[key])
+    for (const value of sources) {
       const candidates = typeof value === 'string' ? [value] : Array.isArray(value)
         ? value.filter((item): item is string => typeof item === 'string')
         : []

@@ -101,7 +101,9 @@ test('deferred tool loading is reachable from production, even though it is off 
   // the default is now off, because an escape hatch nobody can reach is the
   // same dead wiring in a different costume.
   expect(cli).toContain('deferredToolLoading:')
-  expect(runner).toContain('definitionsForTranscript(state.messages)')
+  // The turn routes through deferredSurfaceForAgent, which owns the transcript selector.
+  expect(runner).toContain('deferredSurfaceForAgent(this.options.toolRegistry, state.messages')
+  expect(runner).toContain('registry.definitionsForTranscript(messages)')
 })
 
 /**

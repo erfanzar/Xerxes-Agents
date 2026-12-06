@@ -3,11 +3,57 @@
 
 import { expect, test } from 'bun:test'
 
-import { checkPermission, isSafeShellCommand, permissionDisposition } from '../src/streaming/permissions.js'
+import { checkPermission, isSafeShellCommand, isWritingTool, permissionDisposition } from '../src/streaming/permissions.js'
 import type { JsonObject } from '../src/types/toolCalls.js'
 
 const call = (name: string, argumentsValue: JsonObject) => ({ function: { name, arguments: argumentsValue } })
 const bash = (command: string) => call('Bash', { command })
+
+test('data-processor writes are never auto-allowed as safe tools, even in plan mode', () => {
+  const save = call('JSONProcessor', { operation: 'save', file_path: 'out.json', data: {}, overwrite: true })
+  const write = call('CSVProcessor', { operation: 'write', file_path: 'out.csv', data: [] })
+  for (const entry of [save, write]) expect(permissionDisposition(entry, 'plan')).not.toBe('allow')
+  expect(permissionDisposition(call('JSONProcessor', { operation: 'query', data: {}, query: 'a' }), 'plan')).toBe('allow')
+  expect(permissionDisposition(call('CSVProcessor', { operation: 'read', file_path: 'in.csv' }), 'plan')).toBe('allow')
+})
+
+test('FileOutlineTool is auto-allowed like ReadFile, including plan mode, but still asks in manual', () => {
+  const outline = call('FileOutlineTool', { file_path: 'src/a.ts' })
+  expect(permissionDisposition(outline, 'auto')).toBe('allow')
+  expect(permissionDisposition(outline, 'plan')).toBe('allow')
+  expect(permissionDisposition(outline, 'plan', undefined, undefined, { planAcceptAll: true })).toBe('allow')
+  expect(permissionDisposition(outline, 'manual')).toBe('prompt')
+  // A data-boundary refusal still wins over the safe list.
+  const boundary = { toolDisposition: () => 'deny' as const, reason: () => 'private' }
+  expect(permissionDisposition(outline, 'auto', undefined, undefined, { boundary })).toBe('deny')
+})
+
+test('tools that declare readOnly are auto-allowed in auto mode; WebScraper still asks', () => {
+  for (const name of ['DataConverter', 'read_file', 'list_directory', 'git_status', 'git_diff', 'git_log', 'create_diff', 'apply_diff', 'analyze_code_structure', 'check_command', 'list_commands']) {
+    expect(permissionDisposition(call(name, {}), 'auto')).toBe('allow')
+    expect(permissionDisposition(call(name, {}), 'manual')).toBe('prompt')
+  }
+  expect(permissionDisposition(call('WebScraper', { url: 'https://example.com' }), 'auto')).toBe('prompt')
+})
+
+test('isWritingTool covers every registered file writer, not only the classic ones', () => {
+  for (const name of ['WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert', 'NotebookEditTool']) {
+    expect(isWritingTool(name)).toBe(true)
+  }
+  for (const name of ['ReadFile', 'GrepTool', 'XlsxReader', 'exec_command']) expect(isWritingTool(name)).toBe(false)
+})
+
+test('APIClient is auto-allowed only for read-only HTTP methods', () => {
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'post']) {
+    const request = call('APIClient', { url: 'https://example.com/items', method, data: 'x' })
+    expect(permissionDisposition(request, 'plan')).not.toBe('allow')
+    expect(permissionDisposition(request, 'auto')).not.toBe('allow')
+  }
+  for (const method of [undefined, 'GET', 'HEAD', 'OPTIONS']) {
+    const request = call('APIClient', { url: 'https://example.com/items', ...(method === undefined ? {} : { method }) })
+    expect(permissionDisposition(request, 'plan')).toBe('allow')
+  }
+})
 
 test('the permission gate judges every segment of a Bash command, not just the first', () => {
   // Before the segment analyzer these auto-approved: the prefix matched a safe regex

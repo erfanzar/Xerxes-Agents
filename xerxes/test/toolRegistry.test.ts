@@ -209,6 +209,41 @@ test('deferred loading is opt-in and its live schema set is derived from the tra
   expect(names(registry.definitionsForTranscript([]))).toEqual(['TodoWriteTool', 'ToolSearchTool'])
 })
 
+test('an unknown foreign tool name suggests the visible Xerxes tool that does the job, and runs nothing', async () => {
+  let ran = false
+  const registry = new ToolRegistry()
+  for (const name of ['ReadFile', 'WebScraper', 'GrepTool', 'AgentTool', 'DuckDuckGoSearch']) {
+    registry.register(definition(name), async () => { ran = true; return 'ok' })
+  }
+  const message = async (name: string) => {
+    try { await registry.execute(call(name), { metadata: {} }); return 'no error' } catch (error) { return String((error as Error).message) }
+  }
+  expect(await message('web_extract')).toContain('did you mean "WebScraper"')
+  expect(await message('search_files')).toContain('did you mean "GrepTool"')
+  expect(await message('delegate_task')).toContain('did you mean "AgentTool"')
+  // GoogleSearch is preferred but not registered here, so the visible fallback is suggested.
+  expect(await message('web_search')).toContain('did you mean "DuckDuckGoSearch"')
+  expect(await message('read_file')).toContain('did you mean "ReadFile"')
+  // An alias whose targets are all invisible gives no hint at all.
+  expect(await message('execute_code')).not.toContain('did you mean')
+  expect(ran).toBe(false)
+})
+
+test('LS and MultiEdit hint at visible directory and multi-hunk patch tools without executing them', async () => {
+  const registry = new ToolRegistry()
+  let runs = 0
+  for (const [foreign, target] of [['LS', 'ListDir'], ['MultiEdit', 'ApplyPatchTool']] as const) {
+    registry.register(definition(target), () => String(++runs), 'coder')
+    await expect(registry.execute(call(foreign), { agentId: 'coder', metadata: {} }))
+      .rejects.toThrow(`did you mean "${target}"`)
+    await expect(registry.execute(call(foreign), { agentId: 'reader', metadata: {} }))
+      .rejects.toThrow(/is not registered$/)
+  }
+  expect(runs).toBe(0)
+  registry.register(definition('LS'), () => 'native listing', 'coder')
+  expect(await registry.execute(call('LS'), { agentId: 'coder', metadata: {} })).toBe('native listing')
+})
+
 test('only successful tool results reveal schemas', () => {
   const payload = JSON.stringify([{ loaded: true, loaded_tool: 'PlanTool', name: 'PlanTool' }])
   expect([...revealedToolNames([toolMessage(payload)])]).toEqual(['PlanTool'])

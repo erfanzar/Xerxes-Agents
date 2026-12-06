@@ -127,7 +127,12 @@ export const APPEND_FILE_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'AppendFile',
-    description: 'Append text and an optional newline to a workspace file, creating it when necessary.',
+    description: 'Append text to the end of a workspace file, creating the file and any missing parent directories '
+      + 'when it does not exist. `newline` (default "\\n") is written AFTER `lines`, never before, so appending to '
+      + 'a file whose last line has no trailing newline joins your text onto that line; read the tail first when '
+      + 'that matters, and pass newline "" to write `lines` exactly. Nothing already in the file is changed or '
+      + 'deduplicated, so repeating a call appends twice. The target must be a regular file inside the workspace; '
+      + 'a directory, or a path that escapes the workspace, is refused.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -145,7 +150,12 @@ export const LIST_DIR_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'ListDir',
-    description: 'List directory entries to get oriented in an unfamiliar tree; when you know the name pattern, GlobTool is more direct. Symlinked directories are not followed.',
+    description: 'List directory entries to get oriented in an unfamiliar tree; when you know the name pattern, '
+      + 'GlobTool is more direct. By default it lists one level only: set recursive=true for descendants, bounded '
+      + 'by max_depth (default 3). Names starting with a period are hidden unless show_hidden=true, so a missing '
+      + '.env or .github does not mean it is absent. Output stops at max_results, so a large tree comes back '
+      + 'incomplete; narrow directory_path or use GlobTool instead of raising the cap. Symlinked directories are '
+      + 'not followed.',
     parameters: {
       type: 'object',
       additionalProperties: false,

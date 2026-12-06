@@ -3,6 +3,7 @@
 
 /** @jsxImportSource @opentui/react */
 import type { KeyEvent } from '@opentui/core'
+import { createTextAttributes } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -26,7 +27,11 @@ import type { Theme } from '../theme.js'
 import { GLYPH } from '../domain/nocturne.js'
 import { Box, Span, Text } from './primitives.js'
 import { windowItems } from './overlayLayout.js'
-import { InfoRow, ModalShell } from './pickerChrome.js'
+import { ESC_BACK_HINT, ESC_CLOSE_HINT, isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
+import { InfoRow, ModalShell, type KeyboardHint } from './pickerChrome.js'
+
+const BOLD = createTextAttributes({ bold: true })
 
 /**
  * Row cap for the picker's list panes.
@@ -36,7 +41,8 @@ import { InfoRow, ModalShell } from './pickerChrome.js'
  * The cap now only exists to stop the modal swallowing a very tall terminal;
  * the real budget is the height.
  */
-const MAX_VISIBLE = 40
+const MAX_DRAWER_HEIGHT = 16
+const MAX_VISIBLE = 10
 const MIN_PANEL_WIDTH = 40
 // Match the other primary overlays: wide enough for two readable panes, but
 // still bounded so the transcript remains recognizable behind the scrim.
@@ -458,7 +464,7 @@ export function ModelPicker({
   }, [modelRows.length])
 
   const back = useCallback(() => {
-    if (filter.trim()) {
+    if (filter) {
       setFilter('')
       setModelIdx(0)
 
@@ -530,12 +536,25 @@ export function ModelPicker({
     })
   }, [discoverModels, gw, providers])
 
+  const enterModels = useCallback((slug: string, index = 0) => {
+    const providerIndex = providerRows.findIndex(row => row.provider.slug === slug)
+    const row = providerRows[providerIndex]
+    if (!row) return
+    setProviderIdx(providerIndex)
+    setModelProviderSlug(slug)
+    setFilter('')
+    setModelIdx(index)
+    setStage('model')
+    discoverModels(row.provider)
+  }, [discoverModels, providerRows])
+
   const handleKey = useCallback(
     (event: KeyEvent) => {
       const name = event.name.toLowerCase()
       const sequence = event.sequence ?? ''
       const isEscape = name === 'escape'
-      const isReturn = name === 'return' || name === 'enter' || name === 'kpenter'
+      const isReturn = isAcceptKey(event)
+      const acceptTyped = event.ctrl && stage === 'model' && isAcceptKey({ ...event, name, ctrl: false })
       const isClose = event.ctrl && name === 'c'
       const isRefresh = event.ctrl && name === 'r'
 
@@ -631,7 +650,7 @@ export function ModelPicker({
         if (isEscape) {
           consume(event)
 
-          if (filter.trim()) {
+          if (filter) {
             setFilter('')
             setModelIdx(0)
           } else {
@@ -641,25 +660,26 @@ export function ModelPicker({
           return
         }
 
-        if (name === 'right' && stage === 'provider' && focusedProvider) {
+        if ((name === 'right' || isReturn) && stage === 'provider') {
           consume(event)
-          setModelProviderSlug(focusedProvider.slug)
-          discoverModels(focusedProvider)
-          setStage('model')
+          if (focusedProvider) enterModels(focusedProvider.slug)
 
           return
         }
 
         if (name === 'left' && stage === 'model') {
           consume(event)
+          setFilter('')
           setStage('provider')
 
           return
         }
 
-        if (name === 'up' || name === 'down') {
+        if (name === 'up' || name === 'down' || isPageUpKey(event) || isPageDownKey(event)) {
           consume(event)
-          const delta = name === 'up' ? -1 : 1
+          const pageStep = Math.max(1, Math.min(10, height - 12))
+          const delta =
+            name === 'up' ? -1 : name === 'down' ? 1 : isPageUpKey(event) ? -pageStep : pageStep
 
           if (stage === 'provider') {
             setProviderIdx(index => Math.max(0, Math.min(filteredProviderRows.length - 1, index + delta)))
@@ -670,16 +690,8 @@ export function ModelPicker({
           return
         }
 
-        if (isReturn) {
+        if (isReturn || acceptTyped) {
           consume(event)
-
-          if (stage === 'provider' && focusedProvider) {
-            setModelProviderSlug(focusedProvider.slug)
-            discoverModels(focusedProvider)
-            setStage('model')
-
-            return
-          }
 
           const model = event.ctrl && filter.trim() ? filter.trim() : modelRows[modelIdx]?.model
 
@@ -713,7 +725,7 @@ export function ModelPicker({
         return
       }
 
-      if (isRefresh && stage === 'model' && provider) {
+      if (isRefresh && provider) {
         consume(event)
         if (discovery?.status !== 'loading') {
           discoverModels(provider, true)
@@ -722,31 +734,33 @@ export function ModelPicker({
         return
       }
 
-      if (name === 'up') {
+      if (name === 'up' || isPageUpKey(event)) {
         consume(event)
+        const step = isPageUpKey(event) ? Math.max(1, Math.min(10, height - 14)) : 1
 
         if (stage === 'provider') {
-          setProviderIdx(index => Math.max(0, index - 1))
+          setProviderIdx(index => Math.max(0, index - step))
         } else {
-          setModelIdx(index => Math.max(0, index - 1))
+          setModelIdx(index => Math.max(0, index - step))
         }
 
         return
       }
 
-      if (name === 'down') {
+      if (name === 'down' || isPageDownKey(event)) {
         consume(event)
+        const step = isPageDownKey(event) ? Math.max(1, Math.min(10, height - 14)) : 1
 
         if (stage === 'provider') {
-          setProviderIdx(index => Math.min(Math.max(0, filteredProviderRows.length - 1), index + 1))
+          setProviderIdx(index => Math.min(Math.max(0, filteredProviderRows.length - 1), index + step))
         } else {
-          setModelIdx(index => Math.min(Math.max(0, modelRows.length - 1), index + 1))
+          setModelIdx(index => Math.min(Math.max(0, modelRows.length - 1), index + step))
         }
 
         return
       }
 
-      if (isReturn) {
+      if (isReturn || acceptTyped) {
         consume(event)
 
         if (stage === 'provider') {
@@ -756,11 +770,7 @@ export function ModelPicker({
             return
           }
 
-          setModelProviderSlug(selected.slug)
-          setModelIdx(0)
-          setStage('model')
-          setFilter('')
-          discoverModels(selected)
+          enterModels(selected.slug)
 
           return
         }
@@ -806,19 +816,7 @@ export function ModelPicker({
         return
       }
 
-      // Mockup 09 footer: "a set as default". 'a' is an alias for the
-      // ctrl+g scope toggle so committing the picked model as the durable
-      // default is one key; ctrl+g keeps working for discoverability.
-      if (
-        allowPersistGlobal &&
-        ((event.ctrl && name === 'g') ||
-          (!event.ctrl &&
-            !event.meta &&
-            !event.super &&
-            sequence.length === 1 &&
-            sequence >= ' ' &&
-            sequence === 'a'))
-      ) {
+      if (allowPersistGlobal && event.ctrl && name === 'g') {
         consume(event)
         setPersistGlobal(value => !value)
 
@@ -843,8 +841,10 @@ export function ModelPicker({
       close,
       discoverModels,
       discovery,
+      enterModels,
       filter,
       filteredProviderRows,
+      height,
       modelIdx,
       modelProviderSlug,
       twoPane,
@@ -867,8 +867,16 @@ export function ModelPicker({
     1,
     Math.min(MAX_PANEL_WIDTH, Math.max(MIN_PANEL_WIDTH, width - 6), Math.max(1, width - 2))
   )
-  const visible = Math.max(1, Math.min(MAX_VISIBLE, height - 16))
-  const panelHeight = Math.min(height, visible + 12 + (optionsError ? 1 : 0))
+  const drawerCap = Math.max(6, Math.min(height, MAX_DRAWER_HEIGHT))
+  const singlePaneChrome = stage === 'provider' ? 9 : 8
+  const visible = Math.max(1, Math.min(MAX_VISIBLE, drawerCap - singlePaneChrome - (optionsError ? 1 : 0)))
+  const panelHeight = Math.min(drawerCap, visible + singlePaneChrome + (optionsError ? 1 : 0))
+  const escHint = filter ? 'Esc clear' : stage === 'model' && !twoPane ? ESC_BACK_HINT : ESC_CLOSE_HINT
+  const escPair: KeyboardHint = filter
+    ? { key: 'Esc', label: 'clear' }
+    : stage === 'model' && !twoPane
+      ? { key: 'Esc', label: 'back' }
+      : { key: 'Esc', label: 'close' }
 
   // Mockup 09: on a wide terminal both stages sit side by side — profiles and
   // providers in the left rail, the focused profile's models on the right —
@@ -889,8 +897,8 @@ export function ModelPicker({
 
     const focused = filteredProviderRows[providerIdx]?.provider
 
-    if (focused && focused.slug !== modelProviderSlug) {
-      setModelProviderSlug(focused.slug)
+    if ((focused?.slug ?? null) !== modelProviderSlug) {
+      setModelProviderSlug(focused?.slug ?? null)
       setModelIdx(0)
     }
   }, [filteredProviderRows, modelProviderSlug, optionsLoading, providerIdx, stage, twoPane])
@@ -918,27 +926,49 @@ export function ModelPicker({
   if (capacityEditor) {
     const contextActive = capacityEditor.field === 'context'
     return (
-      <ModalShell height={height} panelHeight={11} panelWidth={panelWidth} t={t} title="Edit model limits" width={width}>
-        <InfoRow color={t.color.muted}>{capacityEditor.profile} · {capacityEditor.model}</InfoRow>
+      <ModalShell
+        height={height}
+        keyboardHints={[
+          { key: 'Tab/↑↓', label: 'field' },
+          { key: 'Ctrl+U', label: 'inherit' },
+          { key: 'Enter', label: 'save' },
+          { key: 'Esc', label: 'back' }
+        ]}
+        panelHeight={Math.min(drawerCap, 11)}
+        panelWidth={panelWidth}
+        t={t}
+        title="Edit model limits"
+        width={width}
+      >
+        <InfoRow color={t.ds.secondary}>{capacityEditor.profile} · {capacityEditor.model}</InfoRow>
         <InfoRow color={t.color.muted}>Blank inherits discovered/Pi metadata; no generic limit is invented.</InfoRow>
         <InfoRow color={contextActive ? t.color.accent : t.color.text}>
-          {contextActive ? '›' : ' '} Input / context tokens: {capacityEditor.context || `(inherit${capacityEditor.contextHint === undefined ? '' : `: ${capacityEditor.contextHint.toLocaleString()}`})`}{contextActive ? '▎' : ''}
+          {contextActive ? '>' : ' '} Input / context tokens: {capacityEditor.context || `(inherit${capacityEditor.contextHint === undefined ? '' : `: ${capacityEditor.contextHint.toLocaleString()}`})`}{contextActive ? '▎' : ''}
         </InfoRow>
         <InfoRow color={!contextActive ? t.color.accent : t.color.text}>
-          {!contextActive ? '›' : ' '} Maximum output tokens: {capacityEditor.output || `(inherit${capacityEditor.outputHint === undefined ? '' : `: ${capacityEditor.outputHint.toLocaleString()}`})`}{!contextActive ? '▎' : ''}
+          {!contextActive ? '>' : ' '} Maximum output tokens: {capacityEditor.output || `(inherit${capacityEditor.outputHint === undefined ? '' : `: ${capacityEditor.outputHint.toLocaleString()}`})`}{!contextActive ? '▎' : ''}
         </InfoRow>
-        <InfoRow color={capacityEditor.error ? t.color.error : t.color.muted}>
-          {capacityEditor.error ?? (capacityEditor.busy ? 'saving…' : 'Tab/↑↓ field · Enter save · Ctrl+U inherit · Esc cancel')}
-        </InfoRow>
+        {capacityEditor.error || capacityEditor.busy ? (
+          <InfoRow color={capacityEditor.error ? t.color.error : t.color.muted}>
+            {capacityEditor.error ?? 'saving…'}
+          </InfoRow>
+        ) : null}
       </ModalShell>
     )
   }
 
   if (optionsLoading) {
     return (
-      <ModalShell height={height} panelHeight={5} panelWidth={panelWidth} t={t} title="Select model" width={width}>
+      <ModalShell
+        height={height}
+        keyboardHints={[{ key: 'Esc', label: 'close' }]}
+        panelHeight={Math.min(drawerCap, 6)}
+        panelWidth={panelWidth}
+        t={t}
+        title="Select model"
+        width={width}
+      >
         <InfoRow color={t.color.muted}>loading provider profiles…</InfoRow>
-        <InfoRow color={t.color.muted}>Esc close</InfoRow>
       </ModalShell>
     )
   }
@@ -947,7 +977,7 @@ export function ModelPicker({
   // right, both visible at once. The rail is `stage === 'provider'`.
   if (twoPane && providers.length > 0) {
     const focused = filteredProviderRows[providerIdx]?.provider
-    const rightSlug = modelProviderSlug ?? focused?.slug ?? null
+    const rightSlug = stage === 'provider' ? focused?.slug ?? null : modelProviderSlug
     const rightProvider = providers.find(candidate => candidate.slug === rightSlug)
     const rightDiscovery = discoveryVersion >= 0 && rightSlug ? discoveries.current.get(rightSlug) : undefined
     const rightAllModels = uniqueModels([
@@ -962,7 +992,7 @@ export function ModelPicker({
     const rightRows: ModelRow[] =
       rightFiltered.length > 0
         ? groupByFamily(rightFiltered.map(model => ({ custom: false, model })))
-        : filter.trim()
+        : stage === 'model' && filter.trim()
           ? [{ custom: true, model: filter.trim() }]
           : []
     let cursor = 0
@@ -977,24 +1007,17 @@ export function ModelPicker({
 
       return { ...entry, index }
     })
-    // Rows the panel's own chrome costs, counted rather than guessed:
-    // frame 2 + padding 2 + header 1 + footer 2 (its row plus its marginTop)
-    // + 1 for the panes' marginTop. The old figure was 5, so the frame was
-    // three rows shorter than its contents and the provider rail painted its
-    // last entry BELOW the footer and outside the border.
-    const WIDE_PANEL_CHROME = 8
-    // One shared budget, derived from what the panel can actually show, minus
-    // the pane's own STEP caption.
-    const paneRows = Math.max(3, Math.min(visible, height - 2 - WIDE_PANEL_CHROME) - 1)
+    // Rows the borderless drawer's own chrome costs: header (1) + footer (2) +
+    // top/bottom padding (2) = 5 rows.
+    const WIDE_PANEL_CHROME = 5
+    // One shared budget, derived from the capped drawer height, minus the pane's STEP caption.
+    const paneRows = Math.max(3, Math.min(MAX_VISIBLE, drawerCap - WIDE_PANEL_CHROME - 1))
     const providerRowsVisible = Math.min(filteredProviderRows.length, paneRows)
     // Budgeted in DISPLAY entries — family captions included, because they
     // occupy rows too.
-    const modelRowsVisible = Math.min(rightDisplay.length, paneRows)
-    // The pane must FOLLOW the selection, not show the first N rows forever.
-    // It used to `.slice(0, modelRowsVisible)`, so a provider with fourteen
-    // models showed the same three or four no matter how far down you
-    // arrowed — the selection moved, the list did not, and the picker read as
-    // broken rather than as scrolled.
+    const statusRow = rightDiscovery && rightDiscovery.status !== 'ready' ? 1 : 0
+    const modelBudget = Math.max(1, paneRows - statusRow)
+    const modelRowsVisible = Math.min(rightDisplay.length, Math.max(1, modelBudget - Number(rightDisplay.length > modelBudget)))
     const rightSelected = Math.max(
       0,
       rightDisplay.findIndex(entry => entry.index === modelIdx && !entry.caption)
@@ -1005,34 +1028,39 @@ export function ModelPicker({
     )
     const rightWindow = rightDisplay.slice(rightStart, rightStart + modelRowsVisible)
     const rightHidden = rightDisplay.length - rightStart - rightWindow.length
-    // Content-sized like the other redesigned overlays. The previous fixed
-    // `visible + 12` budget left a large empty black slab under short model
-    // lists in tall terminals, which made this picker feel unrelated to F6–F8.
     const widePanelHeight = Math.min(
-      Math.max(1, height - 2),
-      Math.max(12, Math.max(providerRowsVisible, modelRowsVisible) + 1 + WIDE_PANEL_CHROME)
+      drawerCap,
+      Math.max(8, Math.max(providerRowsVisible, Math.min(paneRows, rightDisplay.length + statusRow)) + 1 + WIDE_PANEL_CHROME)
     )
     const paneLabel = stage === 'provider' ? 'profiles' : 'models'
-    const filterLabel = filter ? `search: ${filter}▎` : `${paneLabel} · type to filter`
+    const filterLabel = filter ? `> ${filter}▎` : `${paneLabel} · type to filter`
+    const isLocalLimits =
+      rightProvider?.provider_type === 'local relay' || rightDiscovery?.source === 'approved_local_setup'
+    const wideKeyboardHints: KeyboardHint[] = [
+      ...(stage === 'provider'
+        ? focused
+          ? [
+              { key: '↑/↓', label: 'Navigate' },
+              { key: 'Enter/→', label: 'Browse' }
+            ]
+          : []
+        : [
+            { key: '←', label: 'providers' },
+            { key: '↑/↓', label: 'Navigate' },
+            { key: 'Enter', label: 'use' },
+            isLocalLimits ? { key: '', label: 'limits set locally' } : { key: 'Ctrl+E', label: 'edit limits' }
+          ]),
+      ...(allowPersistGlobal ? [{ key: 'Ctrl+G', label: 'set as default' }] : []),
+      ...(rightDiscovery?.status === 'error' ? [{ key: 'Ctrl+R', label: 'retry' }] : []),
+      { key: 'current', label: `${compactPreview(currentModel || 'unknown', 18)} (${persistGlobal ? 'default' : 'session'})` },
+      escPair
+    ]
 
     return (
       <ModalShell
-        footer={
-          <Box flexDirection="row" width="100%">
-            <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-              <Text color={t.color.muted} wrap="truncate-end">
-                {`←→ pane · ↑↓ select · Enter use · ${rightProvider?.provider_type === 'local relay' || rightDiscovery?.source === 'approved_local_setup' ? 'limits set locally' : 'Ctrl+E edit limits'}${allowPersistGlobal ? ' · a set as default' : ''}`}
-              </Text>
-            </Box>
-            <Box flexShrink={0}>
-              <Text color={t.color.muted} wrap="truncate-end">
-                {`current ${compactPreview(currentModel || 'unknown', 18)} · ${persistGlobal ? 'default' : 'session'} · Esc cancel`}
-              </Text>
-            </Box>
-          </Box>
-        }
         headerRight={<Text color={filter ? t.color.accent : t.color.muted}>{filterLabel}</Text>}
         height={height}
+        keyboardHints={wideKeyboardHints}
         panelHeight={widePanelHeight}
         panelWidth={panelWidth}
         t={t}
@@ -1040,12 +1068,9 @@ export function ModelPicker({
         titleDetail={providerName}
         width={width}
       >
-        <Box flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0} marginTop={1} paddingLeft={2} paddingRight={2}>
-          {/* Provider rail: mockup's left column. */}
-          {/* overflow:hidden is load-bearing: without it the rail paints its
-              overflowing rows straight through the panel's border and past
-              the footer, which is exactly what a 9-provider list did. */}
-          <Box flexDirection="column" flexShrink={0} minHeight={0} overflow="hidden" paddingRight={1} width={32}>
+        <Box flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0} paddingLeft={1} paddingRight={1}>
+          {/* Provider rail: left column. */}
+          <Box flexDirection="column" flexShrink={0} minHeight={0} overflow="hidden" paddingRight={2} width={34}>
             {/* Both stages stay on screen. A wizard that replaces the
                 provider list with the model list makes you remember which
                 provider you picked, and back out to check. */}
@@ -1081,26 +1106,26 @@ export function ModelPicker({
 
               return (
                 <Box
-                  backgroundColor={selected ? t.color.completionCurrentBg : undefined}
                   flexDirection="row"
                   flexShrink={0}
                   key={row.provider.slug}
-                  paddingLeft={1}
+                  onMouseDown={() => { setStage('provider'); setProviderIdx(filteredProviderRows.indexOf(row)); if (stage !== 'provider') setFilter('') }}
                 >
                   <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
                     <Text wrap="truncate-end">
+                      <Span bold={selected} color={t.color.accent}>{selected ? '> ' : '  '}</Span>
                       {/* One dot, three meanings, the same three everywhere
                           else in the product: red is broken, green is
-                          reachable, blue is the one in use. */}
+                          reachable, accent is the one in use. */}
                       <Span color={offline ? t.ds.failed : row.provider.is_current ? t.ds.working : t.ds.done}>
-                        {`${selected ? '›' : ' '} ${GLYPH.state} `}
+                        {`${GLYPH.state} `}
                       </Span>
-                      <Span color={nameColor}>{compactPreview(row.name, providerMeta ? 18 : 24)}</Span>
+                      <Span bold={selected} color={selected ? t.ds.strong : nameColor}>{compactPreview(row.name, providerMeta ? 17 : 23)}</Span>
                     </Text>
                   </Box>
                   {providerMeta ? (
                     <Box flexShrink={0}>
-                      <Text color={offline ? t.color.error : t.color.muted} dimColor={!offline && !row.provider.is_current}>
+                      <Text color={offline ? t.color.error : row.provider.is_current ? t.color.ok : t.color.muted} dimColor={!offline && !row.provider.is_current}>
                         {compactPreview(providerMeta, 8)}
                       </Text>
                     </Box>
@@ -1109,9 +1134,17 @@ export function ModelPicker({
               )
             })}
           </Box>
-          <Box backgroundColor={t.color.border} flexShrink={0} width={1} />
           {/* Model pane: the highlighted profile's models, family-grouped. */}
-          <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden" paddingLeft={2}>
+          <Box
+            borderColor={t.ds.divider}
+            borderSides={['left']}
+            flexDirection="column"
+            flexGrow={1}
+            flexShrink={1}
+            minHeight={0}
+            overflow="hidden"
+            paddingLeft={2}
+          >
             <Text wrap="truncate-end">
               <Span color={t.ds.caption}>STEP 2 </Span>
               <Span color={stage === 'model' ? t.color.accent : t.ds.secondary}>model</Span>
@@ -1128,31 +1161,40 @@ export function ModelPicker({
                 discovery failed — type a full model ID
               </Text>
             ) : null}
-            {rightWindow.map((entry, index) =>
-              entry.caption ? (
-                <Text color={t.color.muted} dimColor key={`family-${index}-${entry.caption}`} wrap="truncate-end">
-                  {`  ${entry.caption}`}
-                </Text>
-              ) : (
+            {rightWindow.map((entry, index) => {
+              if (entry.caption) {
+                return (
+                  <Text color={t.color.muted} dimColor key={`family-${index}-${entry.caption}`} wrap="truncate-end">
+                    {`  ${entry.caption}`}
+                  </Text>
+                )
+              }
+              const isSelected = entry.index === modelIdx && stage === 'model'
+              const isCurrent = Boolean(entry.row?.model) && entry.row?.model === currentModel
+
+              return (
                 <Box
-                  backgroundColor={
-                    entry.index === modelIdx && stage === 'model' ? t.color.completionCurrentBg : undefined
-                  }
                   flexShrink={0}
                   key={`${rightSlug}:${entry.row?.model ?? index}`}
-                  paddingLeft={1}
+                  onMouseDown={() => {
+                    if (stage === 'model') setModelIdx(entry.index)
+                    else if (focused) enterModels(focused.slug, entry.index)
+                  }}
                 >
-                  <Text
-                    color={entry.index === modelIdx && stage === 'model' ? t.color.accent : t.color.text}
-                    wrap="truncate-end"
-                  >
-                    {`${entry.index === modelIdx && stage === 'model' ? '›' : ' '} ${
-                      entry.row?.model === currentModel ? '*' : ' '
-                    } ${entry.row?.custom ? `Use "${entry.row.model}"` : entry.row?.model ?? ' '}`}
+                  <Text wrap="truncate-end">
+                    <Span bold={isSelected} color={t.color.accent}>{isSelected ? '> ' : '  '}</Span>
+                    <Span bold={isSelected} color={isSelected ? t.ds.strong : t.color.text}>
+                      {entry.row?.custom
+                        ? `Use "${entry.row.model}"`
+                        : entry.row?.model
+                          ? modelLabel(entry.row.model, rightDiscovery?.catalog)
+                          : ' '}
+                    </Span>
+                    {isCurrent ? <Span color={t.color.ok}>{' ✔'}</Span> : null}
                   </Text>
                 </Box>
               )
-            )}
+            })}
             {/* How much is off-screen, in both directions — otherwise a
                 windowed list is indistinguishable from a truncated one. */}
             {rightStart > 0 || rightHidden > 0 ? (
@@ -1179,7 +1221,6 @@ export function ModelPicker({
   if (stage === 'provider') {
     const rows = filteredProviderRows.map(({ name, provider: item }) => {
       const cached = discoveries.current.get(item.slug)
-      const mark = item.is_current ? '*' : '●'
       const suffix =
         cached?.status === 'ready'
           ? `${cached.models.length} available`
@@ -1195,93 +1236,99 @@ export function ModelPicker({
         discovery: cached,
         id: item.slug,
         item,
-        label: `${mark} ${name} · ${suffix}`
+        name,
+        suffix
       }
     })
     const { items, offset } = windowItems(rows, providerIdx, visible)
+    const providerKeyboardHints: KeyboardHint[] = [
+      ...(providers.length === 0 || (provider && discoveries.current.get(provider.slug)?.status === 'error')
+        ? [{ key: 'Ctrl+R', label: 'retry' }]
+        : [
+            { key: '↑/↓', label: 'Navigate' },
+            { key: 'Enter', label: 'discover' }
+          ]),
+      escPair
+    ]
 
     return (
       <ModalShell
         height={height}
+        keyboardHints={providerKeyboardHints}
         panelHeight={panelHeight}
         panelWidth={panelWidth}
         t={t}
         title="Model"
         width={width}
       >
-        <InfoRow color={t.color.muted}>step 1/2 · provider · Enter to continue</InfoRow>
+        <InfoRow color={t.ds.secondary}>step 1/2 · provider · Enter to continue</InfoRow>
         <InfoRow color={t.color.muted}>Current: {currentModel || '(unknown)'}</InfoRow>
         {optionsError ? <InfoRow color={t.color.error}>error: {optionsError}</InfoRow> : null}
         <InfoRow color={filter ? t.color.accent : t.color.muted}>
-          {filter ? `filter: ${filter}▎` : 'type to filter · ↑/↓ select'}
+          {filter ? `> filter: ${filter}▎` : '> type to filter · ↑/↓ select'}
         </InfoRow>
-        <InfoRow color={t.color.warn}>{provider?.warning ? `warning: ${provider.warning}` : ' '}</InfoRow>
-        <InfoRow color={t.color.muted}>{offset > 0 ? `↑ ${offset} more` : ' '}</InfoRow>
+        {provider?.warning ? <InfoRow color={t.color.warn}>{`warning: ${provider.warning}`}</InfoRow> : null}
+        {offset > 0 ? <InfoRow color={t.color.muted}>{`↑ ${offset} more`}</InfoRow> : null}
 
         {items.length === 0 ? (
           <InfoRow color={t.color.muted}>{filter.trim() ? 'no providers match' : 'no providers available'}</InfoRow>
         ) : (
-          Array.from({ length: visible }, (_, index) => {
-            const row = items[index]
+          items.map((row, index) => {
             const absoluteIndex = offset + index
             const selected = absoluteIndex === providerIdx
+            const rowColor = selected
+              ? t.color.accent
+              : row.discovery?.status === 'partial'
+                ? t.color.warn
+                : row.discovery?.status === 'error'
+                  ? t.color.error
+                  : t.color.text
 
             return (
               <box
-                backgroundColor={selected ? t.color.completionCurrentBg : undefined}
                 flexShrink={0}
                 height={1}
-                key={row?.id ?? `provider-pad-${index}`}
-                paddingLeft={2}
-                paddingRight={2}
+                key={row.id}
+                onMouseDown={() => setProviderIdx(absoluteIndex)}
+                paddingLeft={1}
+                paddingRight={1}
                 width="100%"
               >
                 <text
-                  fg={
-                    selected
-                      ? t.color.accent
-                      : row?.discovery?.status === 'partial'
-                        ? t.color.warn
-                        : row?.discovery?.status === 'error'
-                          ? t.color.error
-                          : t.color.text
-                  }
+                  fg={selected ? t.ds.strong : rowColor}
                   flexShrink={0}
                   truncate
                   width="100%"
                   wrapMode="none"
                 >
-                  {row ? `${selected ? '›' : ' '} ${absoluteIndex + 1}. ${row.label}` : ' '}
+                  <span attributes={selected ? BOLD : undefined} fg={t.color.accent}>{selected ? '> ' : '  '}</span>
+                  <span attributes={selected ? BOLD : undefined} fg={selected ? t.ds.strong : rowColor}>
+                    {`${absoluteIndex + 1}. ${row.name}`}
+                  </span>
+                  {row.item.is_current ? <span fg={t.color.ok}>{' ✔'}</span> : null}
+                  <span fg={selected ? t.ds.secondary : t.color.muted}>{` · ${row.suffix}`}</span>
                 </text>
               </box>
             )
           })
         )}
 
-        <InfoRow color={t.color.muted}>
-          {offset + visible < rows.length ? `↓ ${rows.length - offset - visible} more` : ' '}
-        </InfoRow>
+        {offset + visible < rows.length ? (
+          <InfoRow color={t.color.muted}>{`↓ ${rows.length - offset - visible} more`}</InfoRow>
+        ) : null}
         <InfoRow color={t.color.muted}>
           {allowPersistGlobal
-            ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · a set as default · ctrl+g toggle`
+            ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
             : 'scope: live runtime'}
-        </InfoRow>
-        <InfoRow color={t.color.muted}>
-          {providers.length === 0
-            ? 'Ctrl+R retry · Esc close'
-            : allowPersistGlobal
-              ? '↑/↓ select · Enter discover · a set as default · Esc clear/back'
-              : '↑/↓ select · Enter discover · Esc clear/back · Ctrl+C close'}
         </InfoRow>
       </ModalShell>
     )
   }
 
-  const { items, offset } = windowItems(modelRows, modelIdx, visible)
   // Mockup 09's grouped model pane: family captions interleaved with rows,
   // derived from IDs only — no invented context windows or pricing badges.
-  let sequentialIndex = offset
-  const displayRows = familyDisplayRows(items).map(entry => {
+  let sequentialIndex = 0
+  const allDisplayRows = familyDisplayRows(modelRows).map(entry => {
     if (entry.caption) {
       return { ...entry, absoluteIndex: -1 }
     }
@@ -1292,6 +1339,7 @@ export function ModelPicker({
 
     return { ...entry, absoluteIndex }
   })
+  const { items: displayRows, offset } = windowItems(allDisplayRows, Math.max(0, allDisplayRows.findIndex(row => row.absoluteIndex === modelIdx)), visible)
   const discoveryMessage =
     discovery?.status === 'loading'
       ? 'discovering models from this profile…'
@@ -1301,90 +1349,113 @@ export function ModelPicker({
           ? `warning: ${discovery.warning}`
           : discovery?.source
             ? `source: ${discovery.source === 'approved_local_setup' ? 'approved local setup · configured models' : discovery.source}`
-            : ' '
+            : ''
   const discoveryColor =
     discovery?.status === 'error' ? t.color.error : discovery?.warning ? t.color.warn : t.color.muted
+  const modelKeyboardHints: KeyboardHint[] = [
+    ...(discovery?.status === 'loading'
+      ? [
+          { key: 'Enter', label: 'fallback' },
+          { key: '', label: 'type full ID' }
+        ]
+      : discovery?.status === 'error' || discovery?.status === 'partial'
+        ? [
+            { key: '', label: discovery.status === 'partial' ? 'fallback available' : 'type full ID' },
+            { key: 'Ctrl+R', label: 'retry' }
+          ]
+        : discovery?.source === 'approved_local_setup'
+          ? [
+              { key: 'Enter', label: 'switch' },
+              { key: '', label: 'limits set locally' }
+            ]
+          : [
+              { key: 'Enter', label: 'switch' },
+              { key: 'Ctrl+E', label: 'edit limits' },
+              { key: 'Ctrl+R', label: 'refresh' },
+              { key: 'Ctrl+Enter', label: 'typed ID' }
+            ]),
+    escPair
+  ]
 
   return (
     <ModalShell
       height={height}
+      keyboardHints={modelKeyboardHints}
       panelHeight={panelHeight}
       panelWidth={panelWidth}
       t={t}
-      title={`Model › ${providerName}`}
+      title="Model"
+      titleDetail={providerName}
       width={width}
     >
-      <InfoRow color={t.color.muted}>step 2/2 · Esc back</InfoRow>
+      <InfoRow color={t.ds.secondary}>step 2/2 · {escHint}</InfoRow>
       <InfoRow color={filter ? t.color.accent : t.color.muted}>
-        {filter ? `filter: ${filter}▎` : 'type to filter · ↑/↓ select'}
+        {filter ? `> filter: ${filter}▎` : '> type to filter · ↑/↓ select'}
       </InfoRow>
-      <InfoRow color={provider?.warning ? t.color.warn : discoveryColor}>
-        {provider?.warning ? `warning: ${provider.warning}` : discoveryMessage}
-      </InfoRow>
-      <InfoRow color={t.color.muted}>{offset > 0 ? `↑ ${offset} more` : ' '}</InfoRow>
+      {discovery?.status !== 'error' && provider?.warning ? (
+        <InfoRow color={t.color.warn}>{`warning: ${provider.warning}`}</InfoRow>
+      ) : discoveryMessage ? (
+        <InfoRow color={discoveryColor}>{discoveryMessage}</InfoRow>
+      ) : null}
+      {offset > 0 ? <InfoRow color={t.color.muted}>{`↑ ${offset} more`}</InfoRow> : null}
 
-      {Array.from({ length: visible }, (_, index) => {
-        const entry = displayRows[index]
-        const row = entry?.row
-        const model = row?.model
-        const absoluteIndex = entry?.absoluteIndex ?? offset + index
-        const selected = absoluteIndex === modelIdx
+      {displayRows.length === 0 ? (
+        <InfoRow color={t.color.muted}>
+          {filter.trim()
+            ? `Use Ctrl+Enter to select "${filter.trim()}"`
+            : discovery?.status === 'loading'
+              ? 'discovering models…'
+              : 'no models discovered · type a full model ID'}
+        </InfoRow>
+      ) : (
+        displayRows.map((entry, index) => {
+          const row = entry.row
+          const model = row?.model
+          const absoluteIndex = entry.absoluteIndex
+          const selected = absoluteIndex === modelIdx
+          const isCurrent = Boolean(model) && model === currentModel
 
-        if (entry?.caption) {
+          if (entry.caption) {
+            return (
+              <box flexShrink={0} height={1} key={`family-${entry.caption}`} paddingLeft={2} paddingRight={2} width="100%">
+                <text fg={t.color.muted} flexShrink={0} truncate width="100%" wrapMode="none">
+                  {entry.caption}
+                </text>
+              </box>
+            )
+          }
+
           return (
-            <box flexShrink={0} height={1} key={`family-${entry.caption}`} paddingLeft={2} paddingRight={2} width="100%">
-              <text fg={t.color.muted} flexShrink={0} truncate width="100%" wrapMode="none">
-                {entry.caption}
+            <box
+              flexShrink={0}
+              height={1}
+              key={model ? `${provider?.slug ?? 'provider'}:${model}` : `model-pad-${index}`}
+              onMouseDown={() => { if (row) setModelIdx(absoluteIndex) }}
+              paddingLeft={1}
+              paddingRight={1}
+              width="100%"
+            >
+              <text fg={selected ? t.ds.strong : t.color.text} flexShrink={0} truncate width="100%" wrapMode="none">
+                <span attributes={selected ? BOLD : undefined} fg={t.color.accent}>{selected ? '> ' : '  '}</span>
+                <span attributes={selected ? BOLD : undefined} fg={selected ? t.ds.strong : t.color.text}>
+                  {`${absoluteIndex + 1}. ${
+                    row?.custom ? `Use "${model}"` : model ? modelLabel(model, discovery?.catalog) : ''
+                  }`}
+                </span>
+                {isCurrent ? <span fg={t.color.ok}>{' ✔'}</span> : null}
               </text>
             </box>
           )
-        }
+        })
+      )}
 
-        return (
-          <box
-            backgroundColor={selected ? t.color.completionCurrentBg : undefined}
-            flexShrink={0}
-            height={1}
-            key={model ? `${provider?.slug ?? 'provider'}:${model}` : `model-pad-${index}`}
-            paddingLeft={2}
-            paddingRight={2}
-            width="100%"
-          >
-            <text fg={selected ? t.color.accent : t.color.text} flexShrink={0} truncate width="100%" wrapMode="none">
-              {model
-                ? `${selected ? '›' : model === currentModel ? '*' : ' '} ${absoluteIndex + 1}. ${
-                    row.custom ? `Use "${model}"` : modelLabel(model, discovery?.catalog)
-                  }`
-                : index === 0 && items.length === 0
-                  ? filter.trim()
-                    ? `Use Ctrl+Enter to select "${filter.trim()}"`
-                    : discovery?.status === 'loading'
-                      ? 'discovering models…'
-                      : 'no models discovered · type a full model ID'
-                  : ' '}
-            </text>
-          </box>
-        )
-      })}
-
-      <InfoRow color={t.color.muted}>
-        {offset + visible < modelRows.length ? `↓ ${modelRows.length - offset - visible} more` : ' '}
-      </InfoRow>
+      {offset + visible < allDisplayRows.length ? (
+        <InfoRow color={t.color.muted}>{`↓ ${allDisplayRows.length - offset - visible} more`}</InfoRow>
+      ) : null}
       <InfoRow color={t.color.muted}>
         {allowPersistGlobal
-          ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · ctrl+g toggle`
+          ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
           : 'scope: live runtime'}
-      </InfoRow>
-      <InfoRow color={t.color.muted}>
-        {discovery?.status === 'loading'
-          ? 'Enter fallback · type full ID · Esc back · Ctrl+C close'
-          : discovery?.status === 'error'
-            ? 'type full ID · Ctrl+R retry · Esc clear/back'
-            : discovery?.status === 'partial'
-              ? 'fallback available · Ctrl+R retry · Esc clear/back'
-              : discovery?.source === 'approved_local_setup'
-                ? 'Enter switch · limits set locally · Esc clear/back'
-                : 'Enter switch · Ctrl+E edit limits · Ctrl+Enter typed ID · Ctrl+R refresh · Esc clear/back'}
       </InfoRow>
     </ModalShell>
   )

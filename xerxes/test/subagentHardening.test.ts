@@ -333,6 +333,41 @@ test('terminal history does not permanently exhaust the live spawned-agent budge
   await manager.close()
 })
 
+test('patch and spreadsheet writes count as subagent file writes; an XlsxConvert input does not', async () => {
+  const manager = new SubAgentManager({ maxSpawnedAgents: 2, runner: () => ({ content: 'ok' }) })
+  const task = await manager.spawn({ prompt: 'write files' })
+  await manager.waitAll([task.id], 1_000)
+  const patch = '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** Add File: src/b.ts\n+fresh\n*** End Patch\n'
+  manager.recordToolFileAccess(task, 'ApplyPatchTool', { patch }, { phase: 'end', permitted: true, result: 'Applied patch' })
+  manager.recordToolFileAccess(task, 'XlsxConvert', { path: 'in.csv', output_path: 'out.xlsx' }, { phase: 'end', permitted: true, result: 'ok' })
+  manager.recordToolFileAccess(task, 'XlsxWriter', { path: 'report.xlsx', sheets: [] }, { phase: 'end', permitted: true, result: 'ok' })
+  expect([...task.writtenFiles].sort()).toEqual(['out.xlsx', 'report.xlsx', 'src/a.ts', 'src/b.ts'])
+  await manager.close()
+})
+
+test('coding file tools and generate_image count as subagent writes; a copy source does not', async () => {
+  const manager = new SubAgentManager({ maxSpawnedAgents: 2, runner: () => ({ content: 'ok' }) })
+  const task = await manager.spawn({ prompt: 'write files' })
+  await manager.waitAll([task.id], 1_000)
+  const end = { phase: 'end' as const, permitted: true, result: 'ok' }
+  manager.recordToolFileAccess(task, 'find_and_replace', { file_path: 'src/edit.ts', search: 'a', replace: 'b' }, end)
+  manager.recordToolFileAccess(task, 'copy_file', { source: 'src/orig.ts', destination: 'src/copy.ts' }, end)
+  manager.recordToolFileAccess(task, 'move_file', { source: 'src/old.ts', destination: 'src/new.ts' }, end)
+  manager.recordToolFileAccess(task, 'generate_image', { prompt: 'cat', output_path: 'out/cat.png' }, end)
+  expect([...task.writtenFiles].sort()).toEqual(['out/cat.png', 'src/copy.ts', 'src/edit.ts', 'src/new.ts', 'src/old.ts'])
+  await manager.close()
+})
+
+test('outline and spreadsheet reads count as subagent file reads', async () => {
+  const manager = new SubAgentManager({ maxSpawnedAgents: 2, runner: () => ({ content: 'ok' }) })
+  const task = await manager.spawn({ prompt: 'read files' })
+  await manager.waitAll([task.id], 1_000)
+  manager.recordToolFileAccess(task, 'FileOutlineTool', { file_path: 'src/a.ts' }, { phase: 'start' })
+  manager.recordToolFileAccess(task, 'XlsxReader', { path: 'data.xlsx' }, { phase: 'start' })
+  expect([...task.readFiles].sort()).toEqual(['data.xlsx', 'src/a.ts'])
+  await manager.close()
+})
+
 test('terminal tasks are evicted beyond the retention bound while live tasks survive', async () => {
   const manager = new SubAgentManager({
     maxRetainedTerminalTasks: 2,
@@ -523,6 +558,15 @@ test('cancel waits for the in-flight run before done events and worktree cleanup
   expect(types.indexOf('done')).toBeGreaterThan(types.lastIndexOf('text_burst'))
   expect(types.indexOf('done')).toBeGreaterThan(types.indexOf('cancelled'))
   await manager.close()
+})
+
+test('subagents never receive the Immortals board tools, which default to acting as coordinator', () => {
+  const toolSchemas = ['swarm', 'post_message', 'read_board', 'swarm_wait', 'ReadFile'].map(name => ({ name }))
+  const filtered = filterSubagentTools({ toolSchemas, config: {}, isSubagent: true })
+  expect(filtered.toolSchemas.map(schema => schema.name)).toEqual(['ReadFile'])
+  // The main agent keeps them.
+  const main = filterSubagentTools({ toolSchemas, config: {}, isSubagent: false })
+  expect(main.toolSchemas.map(schema => schema.name)).toEqual(['swarm', 'post_message', 'read_board', 'swarm_wait', 'ReadFile'])
 })
 
 test('filterSubagentTools fails closed when tool schemas are unavailable', async () => {

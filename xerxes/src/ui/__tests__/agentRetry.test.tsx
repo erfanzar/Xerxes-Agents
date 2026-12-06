@@ -71,7 +71,7 @@ describe('OpenTUI agents overlay retry action', () => {
 
     try {
       await setup.flush()
-      expect(setup.captureCharFrame()).toContain('press r to retry this agent')
+      expect(setup.captureCharFrame()).toContain('r retry')
 
       act(() => setup.mockInput.pressKey('r'))
       await flushRetry(setup)
@@ -150,7 +150,7 @@ describe('OpenTUI agents overlay retry action', () => {
       // follows the mounting commit. flushRetry settles that extra frame.
       await flushRetry(setup)
       // The dead agent is pre-selected as the most likely retry target.
-      expect(setup.captureCharFrame()).toContain('press r to retry this agent')
+      expect(setup.captureCharFrame()).toContain('r retry')
 
       // FAILED is its own group now and sorts LAST: a run that broke has
       // already spent its money and does not outrank a result waiting to be
@@ -159,7 +159,7 @@ describe('OpenTUI agents overlay retry action', () => {
       // rather than advancing the selection.)
       act(() => setup.mockInput.pressKey('ARROW_UP'))
       await flushRetry(setup)
-      expect(setup.captureCharFrame()).toContain('press r to run this agent again')
+      expect(setup.captureCharFrame()).toContain('r run again')
 
       act(() => setup.mockInput.pressKey('r'))
       await flushRetry(setup)

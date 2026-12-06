@@ -812,6 +812,17 @@ Useful process-level overrides include:
 | `XERXES_PERMISSION_MODE` | Runtime permission mode (`auto` by default; also `accept-all`, `manual`, or `plan`). |
 | `XERXES_EXTRA_TOOLS` | Comma-separated tool groups to turn on; wins over `runtime.extra_tools` (see below). |
 | `XERXES_LOCAL_ONLY` | `1` turns on fully local mode, `0` turns it off; wins over `runtime.local_only` (see below). |
+| `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID` | Together they register `GoogleSearch` (general web search through the Google Custom Search JSON API). With either one missing, or in fully local mode, the tool is not registered. The key is read by the host and never passed as a tool argument. |
+
+**Web search.** `DuckDuckGoSearch` is always registered alongside the web tools. It uses the keyless
+DuckDuckGo Instant Answer API, which returns encyclopedic abstracts for well-known topics, not general web results.
+For specific, recent or long-tail queries, set `GOOGLE_CSE_API_KEY` and `GOOGLE_CSE_ID` to add `GoogleSearch`.
+
+**Media tools.** Set `XERXES_MEDIA_BASE_URL` (an OpenAI-compatible API root) and `XERXES_MEDIA_API_KEY`
+to register `vision_analyze`, `text_to_speech` and `transcribe_audio`. `XERXES_MEDIA_VISION_MODEL`,
+`XERXES_MEDIA_TTS_MODEL` and `XERXES_MEDIA_TRANSCRIPTION_MODEL` choose the default models. Only these
+dedicated variables are read, never an ambient provider key, and fully local mode registers none of them.
+Image generation stays with `generate_image`.
 
 **Extra tool groups.** These tools are off by default. Code does their work, and every tool's
 schema is sent with every request. Turn groups on with `runtime.extra_tools` (a list) or

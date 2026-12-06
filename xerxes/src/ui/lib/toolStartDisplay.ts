@@ -3,7 +3,9 @@
 
 const MAX_INLINE_AGENTS = 8
 const MAX_FALLBACK_CHARS = 96
-const MAX_PATH_PREVIEW_CHARS = 72
+// Must stay <= formatToolCall's 64-char clamp so compactPath keeps the tail
+// filename (`…/parent/SKILL.md`) instead of getting sliced mid-filename.
+const MAX_PATH_PREVIEW_CHARS = 60
 
 export interface ToolStartDisplay {
   context: string
@@ -26,6 +28,11 @@ export function summarizeToolStartDisplay(name: string, context: string, verbose
   const swarmSummary = summarizeSwarmTool(toolName, context, verboseArgs)
   if (swarmSummary !== null) {
     return { context: swarmSummary }
+  }
+
+  const domainSummary = summarizeDomainTool(toolName, context, verboseArgs)
+  if (domainSummary !== null) {
+    return { context: domainSummary }
   }
 
   const fileOperation = summarizeFileOperation(toolName, context, verboseArgs)
@@ -83,10 +90,12 @@ function summarizeStructuredArgs(toolName: string, parsed: Record<string, unknow
     return compact(identifier)
   }
 
-  // Patch/content/prompt payloads can be enormous or secret-bearing. Keep a
-  // semantic hint for those calls without serializing their values.
-  if (firstString(parsed, ['patch', 'diff'])) {
-    return 'apply patch'
+  // Patch/content/prompt payloads can be enormous or secret-bearing. Extract
+  // target file names from patches so the row says which file changed instead
+  // of repeating "Apply Patch apply patch".
+  const patchText = firstString(parsed, ['patch', 'diff'])
+  if (patchText) {
+    return summarizePatchFiles(patchText)
   }
   if (firstString(parsed, ['content', 'body', 'text', 'prompt'])) {
     return toolName.includes('write') ? 'write content' : ''
@@ -121,6 +130,8 @@ const IDENTIFIER_KEYS = [
 ]
 
 const MAX_DESCRIBED_ENTRIES = 3
+const UUID_LIKE_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+const INTERNAL_ID_KEYS = new Set(['criterion_id', 'evidence_tool_call_id', 'goal_id', 'proc_id', 'run_id', 'tool_call_id'])
 
 /** `key=value` for the scalar fields of an otherwise unrecognized payload. */
 function describeEntries(parsed: Record<string, unknown>): string {
@@ -130,8 +141,12 @@ function describeEntries(parsed: Record<string, unknown>): string {
     if (value === null || typeof value === 'object') {
       continue
     }
+    const text = String(value)
+    if (INTERNAL_ID_KEYS.has(key) || UUID_LIKE_RE.test(text)) {
+      continue
+    }
 
-    parts.push(`${key}=${String(value)}`)
+    parts.push(`${key}=${text}`)
 
     if (parts.length === MAX_DESCRIBED_ENTRIES) {
       break
@@ -374,6 +389,176 @@ function compact(raw: string): string {
   const oneLine = raw.replace(/\s+/g, ' ').trim()
 
   return oneLine.length > MAX_FALLBACK_CHARS ? `${oneLine.slice(0, MAX_FALLBACK_CHARS - 1)}…` : oneLine
+}
+
+function summarizePatchFiles(patch: string): string {
+  const files: string[] = []
+  const seen = new Set<string>()
+  const push = (rawPath: string) => {
+    const cleaned = rawPath.trim().replace(/^["']|["']$/g, '')
+    if (!cleaned || cleaned === '/dev/null' || seen.has(cleaned)) return
+    seen.add(cleaned)
+    files.push(cleaned)
+  }
+
+  for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$/gm)) {
+    push(match[1]!)
+  }
+  for (const match of patch.matchAll(/^\*\*\* Move to:\s*(.+)$/gm)) {
+    push(match[1]!)
+  }
+  if (files.length === 0) {
+    for (const match of patch.matchAll(/^\+\+\+ (?:b\/)?([^\t\n]+)$/gm)) {
+      push(match[1]!)
+    }
+  }
+  if (files.length === 0) {
+    for (const match of patch.matchAll(/^diff --git a\/(.+?) b\/(.+?)$/gm)) {
+      push(match[2]!)
+    }
+  }
+
+  if (files.length === 0) return ''
+  if (files.length === 1) return compactPath(files[0]!)
+  if (files.length === 2) return compact(`${compactPath(files[0]!)}, ${compactPath(files[1]!)}`)
+  return compact(`${compactPath(files[0]!)} (+${files.length - 1} files)`)
+}
+
+function summarizeDomainTool(toolName: string, context: string, verboseArgs?: string): string | null {
+  const parsed = parseObject(verboseArgs || context) ?? parseObject(context)
+
+  if (toolName === 'agentmemoryjournal' || toolName === 'memoryjournal') {
+    if (!parsed) return null
+    const note = firstString(parsed, ['note', 'entry', 'content', 'summary', 'query'])
+    if (note) return compact(note)
+    const scope = firstString(parsed, ['scope'])
+    return scope ? compact(scope) : ''
+  }
+
+  if (toolName === 'checkcommand' || toolName === 'checkcommandtool') {
+    if (!parsed) return 'checking shell'
+    const waitMs = typeof parsed.wait_ms === 'number' && Number.isFinite(parsed.wait_ms) ? parsed.wait_ms : 0
+    if (waitMs >= 1000) return `waiting ${Math.round(waitMs / 1000)}s`
+    if (waitMs > 0) return `waiting ${Math.round(waitMs)}ms`
+    return 'checking shell'
+  }
+
+  if (toolName === 'getgoal') {
+    return ''
+  }
+
+  if (toolName === 'creategoal') {
+    if (!parsed) return null
+    const objective = firstString(parsed, ['objective', 'current_milestone'])
+    return objective ? compact(objective) : ''
+  }
+
+  if (toolName === 'updategoal') {
+    if (!parsed) return null
+    const action = firstString(parsed, ['action'])
+    const rev = typeof parsed.revision === 'number' && Number.isFinite(parsed.revision) ? `rev ${Math.trunc(parsed.revision)}` : ''
+    if (action === 'milestone') {
+      const milestone = firstString(parsed, ['current_milestone'])
+      return milestone ? compact(`milestone: ${milestone}`) : 'clear milestone'
+    }
+    if (action === 'record_evidence') {
+      const summary = firstString(parsed, ['evidence_summary', 'evidence_tool'])
+      return summary ? compact(`evidence: ${summary}`) : rev ? `record evidence (${rev})` : 'record evidence'
+    }
+    if (action === 'blocked') {
+      const reason = firstString(parsed, ['blocked_reason'])
+      return reason ? compact(`blocked: ${reason}`) : 'blocked'
+    }
+    if (action === 'edit') {
+      const detail = firstString(parsed, ['objective', 'current_milestone'])
+      return detail ? compact(`edit: ${detail}`) : rev ? `edit (${rev})` : 'edit'
+    }
+    if (action) {
+      return rev ? `${action} (${rev})` : action
+    }
+    return rev
+  }
+
+  if (toolName === 'todowrite' || toolName === 'todowritetool') {
+    if (!parsed || !Array.isArray(parsed.todos)) return null
+    const todos = parsed.todos.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    if (todos.length === 0) return '0 items'
+    const done = todos.filter(item => item.status === 'completed').length
+    const active = todos.find(item => item.status === 'in_progress')
+    const activeText = active && typeof active.content === 'string' ? active.content.trim() : ''
+    if (activeText) {
+      return compact(`${activeText} (${done}/${todos.length})`)
+    }
+    return `${todos.length} item${todos.length === 1 ? '' : 's'} (${done} done)`
+  }
+
+  if (toolName === 'artifact' || toolName === 'artifacttool' || toolName === 'createartifact' || toolName === 'updateartifact') {
+    if (!parsed) return null
+    const action = firstString(parsed, ['action'])
+    const title = firstString(parsed, ['title', 'kind'])
+    return compact([action, title].filter(Boolean).join(' '))
+  }
+
+  if (toolName === 'skill' || toolName === 'skilltool' || toolName === 'activateskill' || toolName === 'useskill') {
+    if (!parsed) return null
+    const skillName = firstString(parsed, ['skill_name', 'name', 'query'])
+    if (skillName) return compact(skillName)
+    if (Array.isArray(parsed.tags) && parsed.tags.length > 0) {
+      return compact(parsed.tags.map(String).filter(Boolean).join(', '))
+    }
+    return 'list'
+  }
+
+  if (toolName === 'lessonrecord' || toolName === 'lessonrecall') {
+    if (!parsed) return null
+    const cue = firstString(parsed, ['cue', 'lesson'])
+    return cue ? compact(cue) : ''
+  }
+
+  if (toolName === 'lessonlist') {
+    if (!parsed) return ''
+    const status = firstString(parsed, ['status'])
+    return status && status !== 'all' ? status : ''
+  }
+
+  if (toolName === 'lessonreview') {
+    if (!parsed) return null
+    const action = firstString(parsed, ['action'])
+    const reason = firstString(parsed, ['reason'])
+    return compact([action, reason].filter(Boolean).join(': '))
+  }
+
+  if (toolName === 'agent' || toolName === 'agenttool') {
+    if (!parsed) return null
+    const role = firstString(parsed, ['subagent_type', 'agent_type', 'role'])
+    const title = firstString(parsed, ['description', 'title', 'name'])
+    if (role && title) return compact(`${role}: ${title}`)
+    return compact(title || role)
+  }
+
+  if (toolName === 'webextract' || toolName === 'webfetch' || toolName === 'webfetchtool') {
+    if (!parsed) return null
+    const url = firstString(parsed, ['url'])
+    if (url) return compact(url)
+    if (Array.isArray(parsed.urls) && parsed.urls.length > 0) {
+      const first = String(parsed.urls[0] ?? '').trim()
+      return parsed.urls.length === 1 ? compact(first) : compact(`${first} (+${parsed.urls.length - 1} more)`)
+    }
+    return null
+  }
+
+  if (toolName === 'askuserquestion' || toolName === 'askuserquestiontool') {
+    if (!parsed) return null
+    const question = firstString(parsed, ['question'])
+    return question ? compact(question) : ''
+  }
+
+  if (toolName === 'setinteractionmode' || toolName === 'setinteractionmodetool') {
+    if (!parsed) return null
+    return firstString(parsed, ['mode'])
+  }
+
+  return null
 }
 
 function summarizeSwarmTool(toolName: string, context: string, verboseArgs?: string): string | null {

@@ -8,7 +8,8 @@ import { useOptionalGateway } from '../app/gatewayContext.js'
 import { listWorkspaceIntegrations, inspectWorkspaceIntegration, recoverWorkspaceIntegration, type WorkspaceIntegration } from '../lib/workspaces.js'
 import type { Theme } from '../theme.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter } from './dialogChrome.js'
+import { FullScreenCanvasShell, KeyboardFooter, type KeyboardHint } from './dialogChrome.js'
+import { isPageUpKey, isPageDownKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
 
 export function WorkspaceRecovery({ t, width, height, close }: { t: Theme; width: number; height: number; close: () => void }) {
   const gateway = useOptionalGateway()
@@ -23,8 +24,7 @@ export function WorkspaceRecovery({ t, width, height, close }: { t: Theme; width
   const [confirm, setConfirm] = useState(false)
   const [files, setFiles] = useState<Awaited<ReturnType<typeof inspectWorkspaceIntegration>>>([])
   const [inspection, setInspection] = useState('')
-  const [filePage, setFilePage] = useState(0)
-  const fileScroll = useRef<ScrollBoxRenderable | null>(null)
+  const body = useRef<ScrollBoxRenderable | null>(null)
   const busy = useRef(false)
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
@@ -40,13 +40,19 @@ export function WorkspaceRecovery({ t, width, height, close }: { t: Theme; width
   const row = rows[selected]
   useEffect(() => {
     let current = true
-    setFiles([]); setFilePage(0); setInspection('Checking affected files…')
-    fileScroll.current?.scrollTo({ x: 0, y: 0 })
+    setFiles([]); setInspection('Checking affected files…')
     if (!row || !gateway) return
     void inspectWorkspaceIntegration(gateway.rpc, row.id).then(value => { if (current) { setFiles(value); setInspection(value.length ? 'Check-time preview; recovery rechecks files.' : 'No file restoration required.') } })
       .catch(error => { if (current) setInspection(String(error)) })
     return () => { current = false }
   }, [gateway, row])
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (confirm || !row) body.current?.scrollTo(0)
+      else body.current?.scrollChildIntoView(`recovery-${selected}`)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [row, selected, confirm])
   const recoverable = row && !row.error && ['preparing', 'prepared', 'needs-recovery', 'applied', 'rolled-back', 'abandoned'].includes(row.status)
   const lockOnly = row && ['applied', 'rolled-back', 'abandoned'].includes(row.status)
   const recover = () => {
@@ -60,6 +66,8 @@ export function WorkspaceRecovery({ t, width, height, close }: { t: Theme; width
     if (key.eventType === 'release') return
     key.preventDefault(); key.stopPropagation()
     if (busy.current) return
+    if (isPageDownKey(key) || isPageUpKey(key)) { body.current?.scrollBy((isPageDownKey(key) ? 1 : -1) * Math.max(1, height - 9)); return }
+    if (confirm && (key.name === 'up' || key.name === 'down')) { body.current?.scrollBy(key.name === 'up' ? -1 : 1); return }
     if (confirm) { if (key.name === 'y') recover(); else if (key.name === 'escape' || key.name === 'n') setConfirm(false); return }
     if (key.name === 'escape' || key.name === 'i') { close(); return }
     if (key.name === 'r') { setMessage(''); setRefresh(value => value + 1) }
@@ -67,28 +75,49 @@ export function WorkspaceRecovery({ t, width, height, close }: { t: Theme; width
     if (key.name === 'n' && next && !loading) { setPages(value => [...value, cursor]); setCursor(next) }
     if (key.name === 'p' && pages.length && !loading) { setCursor(pages.at(-1)); setPages(value => value.slice(0, -1)) }
     if (key.name === 'b' && recoverable) setConfirm(true)
-    if (key.name === 'pagedown') setFilePage(value => Math.min(Math.max(0, Math.ceil(files.length / 3) - 1), value + 1))
-    if (key.name === 'pageup') setFilePage(value => Math.max(0, value - 1))
-    if (key.name === 'left' || key.name === 'right') fileScroll.current?.scrollBy({ x: key.name === 'right' ? 12 : -12, y: 0 })
   })
-  const count = Math.max(1, Math.floor((height - 12) / 2)), start = Math.max(0, selected - count + 1)
-  return <Box width={width} height={height} paddingX={1} flexDirection="column" borderStyle="round" borderColor={t.color.border} backgroundColor={t.color.overlayBg}>
-    <DialogHeader t={t} title={<> Integration recovery · Page {pages.length + 1}</>} />
-    <Text color={t.ds.secondary} wrap="wrap">Restore interrupted applies. Completed applies cannot be undone here.</Text>
-    {message ? <Text color={t.color.warn} wrap="wrap">{message}</Text> : null}
-    {confirm ? <Box flexDirection="column" flexShrink={0}><Text color={t.color.warn} wrap="wrap">{row?.status === 'preparing' ? 'Abandon incomplete preparation? Destination files stay unchanged.' : lockOnly ? 'Release a leftover lock? Current files will be preserved.' : `Restore original files in ${row?.destination}? Newer edits will be preserved.`}</Text><Box onMouseDown={recover}><Text color={t.color.accent}>Y confirm · Esc cancel</Text></Box></Box> : null}
-    <Box flexGrow={1} minHeight={0} flexDirection="column">
-      {rows.slice(start, start + count).map((item, offset) => <Box key={item.id} flexShrink={0} flexDirection="column" backgroundColor={selected === start + offset ? t.color.selectionBg : undefined} onMouseDown={() => { if (!busy.current && !confirm) setSelected(start + offset) }}>
-        <Text color={t.color.text} wrap="truncate-end">{selected === start + offset ? '› ' : '  '}{item.status} · {item.id}</Text>
-        <Text color={t.ds.secondary} wrap="truncate-end">  {item.error || `${item.paths.length} affected paths · ${item.destination}`}</Text>
-      </Box>)}
-      {!rows.length ? <Text color={t.ds.secondary}>{loading ? 'Loading integrations…' : 'No integration records.'}</Text> : null}
-    </Box>
-    {row ? <Text color={t.ds.secondary} wrap="wrap">Backup: {row.backupPath}</Text> : null}
-    {row ? <Box flexDirection="column" flexShrink={0}><Text color={t.ds.secondary} wrap="wrap">{inspection}</Text>{files.length ? <scrollbox ref={fileScroll} scrollX height={4} flexShrink={0}><Box flexDirection="column" width={Math.max(width - 8, ...files.slice(filePage * 3, filePage * 3 + 3).map(file => Bun.stringWidth(`${file.action} · ${file.path} · ${file.reason}`) + 2))}>{files.slice(filePage * 3, filePage * 3 + 3).map(file => <Text key={file.path} color={file.action === 'conflict' ? t.color.warn : t.color.text}>{file.action} · {file.path} · {file.reason}</Text>)}</Box></scrollbox> : null}{files.length ? <Text color={t.ds.secondary}>←→ text · PgUp/PgDn files {filePage + 1}/{Math.ceil(files.length / 3)}</Text> : null}</Box> : null}
-    {row?.error ? <Text color={t.color.warn} wrap="wrap">{row.error}</Text> : null}
-    {recoverable ? <Box onMouseDown={() => { if (!busy.current) setConfirm(true) }}><Text color={t.color.accent}>{row.status === 'preparing' ? 'B · Abandon preparation' : lockOnly ? 'B · Release leftover lock' : 'B · Restore original files'}</Text></Box> : null}
-    <Text color={t.ds.secondary}>↑↓ select · N/P pages · R refresh</Text>
-    <DialogFooter t={t}><Text color={t.ds.secondary}>Esc back to workspace review</Text></DialogFooter>
-  </Box>
+  const recoveryHints: KeyboardHint[] = [
+    { key: '↑/↓', label: 'select' },
+    { key: 'N/P', label: 'pages' },
+    { key: 'R', label: 'refresh' },
+    { key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' },
+    { key: 'Esc', label: 'back' }
+  ]
+  return (
+    <FullScreenCanvasShell
+      footer={
+        confirm ? (
+          <Box>
+            <Box onMouseDown={recover}><Text bold color={t.color.accent}>Y confirm</Text></Box>
+            <Text color={t.ds.secondary}> · </Text>
+            <Box onMouseDown={() => setConfirm(false)}><Text color={t.ds.secondary}>Esc back</Text></Box>
+            <Text color={t.ds.secondary}> · ↑↓ scroll</Text>
+          </Box>
+        ) : (
+          <Box flexDirection="column" flexShrink={0} width="100%">
+            {recoverable ? <Box onMouseDown={() => { if (!busy.current) setConfirm(true) }}><Text bold color={t.color.accent}>{row.status === 'preparing' ? 'B · Abandon preparation' : lockOnly ? 'B · Release leftover lock' : 'B · Restore original files'}</Text></Box> : null}
+            <KeyboardFooter hints={recoveryHints} padX={0} t={t} width={Math.max(12, width - 4)} />
+          </Box>
+        )
+      }
+      t={t}
+      title={<>Integration recovery · Page {pages.length + 1}</>}
+    >
+      <scrollbox key={confirm ? 'confirm' : 'browse'} ref={body} flexGrow={1} flexShrink={1} minHeight={0} scrollX={false} contentOptions={{ flexDirection: 'column' }}>
+        {confirm ? <Text color={t.color.warn} wrap="wrap">{row?.status === 'preparing' ? 'Abandon incomplete preparation? Destination files stay unchanged.' : lockOnly ? 'Release a leftover lock? Current files will be preserved.' : 'Restore original files? Newer edits will be preserved.'}</Text> : <Text color={t.ds.secondary} wrap="wrap">Restore interrupted applies. Completed applies cannot be undone here.</Text>}
+        {message ? <Text color={t.color.warn} wrap="wrap">{message}</Text> : null}
+        {confirm && row ? <Text color={t.color.text} wrap="wrap">{row.id} · {row.destination}</Text> : <Box flexShrink={0} flexDirection="column">
+          {rows.map((item, offset) => <Box id={`recovery-${offset}`} key={item.id} flexShrink={0} flexDirection="column" onMouseDown={() => { if (!busy.current) setSelected(offset) }}>
+            <Text bold={selected === offset} color={selected === offset ? t.ds.strong : t.color.text} wrap="truncate-end">{selected === offset ? '> ' : '  '}{item.status} · {item.id}</Text>
+            <Text color={t.ds.secondary} wrap="truncate-end">  {item.error || `${item.paths.length} affected paths · ${item.destination}`}</Text>
+          </Box>)}
+          {!rows.length ? <Text color={t.ds.secondary}>{loading ? 'Loading integrations…' : 'No integration records.'}</Text> : null}
+        </Box>}
+        {row ? <Text color={t.ds.secondary} wrap="wrap">Backup: {row.backupPath}</Text> : null}
+        {row ? <Text color={t.ds.secondary} wrap="wrap">{inspection}</Text> : null}
+        {files.map(file => <Text key={file.path} color={file.action === 'conflict' ? t.color.warn : t.color.text} wrap="wrap">{file.action} · {file.path} · {file.reason}</Text>)}
+        {row?.error ? <Text color={t.color.warn} wrap="wrap">{row.error}</Text> : null}
+      </scrollbox>
+    </FullScreenCanvasShell>
+  )
 }

@@ -172,3 +172,95 @@ it('summarizes legacy JSON contexts and recovers bounded argument prefixes', () 
   expect(summarizeToolStartDisplay('Exec Command', '{"cmd":"scp","args":["very long…').context).toBe('scp')
   expect(summarizeToolStartDisplay('Write File', '{"content":"truncated secret').context).toBe('arguments truncated')
 })
+
+describe('domain tool summaries and UUID/patch hygiene', () => {
+  it('extracts patched file paths instead of repeating apply patch', () => {
+    const codexPatch = JSON.stringify({
+      patch: '*** Begin Patch\n*** Update File: xerxes/skills/software-development/subagent-driven-development/SKILL.md\n@@\n-old\n+new\n*** End Patch'
+    })
+    const display = summarizeToolStartDisplay('apply_patch', '', codexPatch)
+    expect(display.context).toContain('SKILL.md')
+    expect(display.context.length).toBeLessThanOrEqual(60)
+    expect(display.context).not.toBe('apply patch')
+
+    const multiPatch = JSON.stringify({
+      patch: '*** Begin Patch\n*** Update File: src/a.ts\n*** Update File: src/b.ts\n*** Add File: src/c.ts\n*** End Patch'
+    })
+    expect(summarizeToolStartDisplay('apply_patch', '', multiPatch).context).toBe('src/a.ts (+2 files)')
+
+    const unified = JSON.stringify({ diff: '--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-a\n+b' })
+    expect(summarizeToolStartDisplay('apply_patch', '', unified).context).toBe('src/app.ts')
+
+    expect(summarizeToolStartDisplay('apply_patch', '', JSON.stringify({ patch: 'malformed' })).context).toBe('')
+  })
+
+  it('formats goal tools cleanly without leaking raw internal goal_id UUIDs', () => {
+    const goalId = 'goal_e543b2dd-1017-4cdf-90ad-c8ef65552f41'
+    expect(
+      summarizeToolStartDisplay('update_goal', '', JSON.stringify({ goal_id: goalId, revision: 16, action: 'milestone', current_milestone: 'Audit skills lint' })).context
+    ).toBe('milestone: Audit skills lint')
+    expect(
+      summarizeToolStartDisplay('update_goal', '', JSON.stringify({ goal_id: goalId, revision: 16, action: 'record_evidence', criterion_id: 'crit_1234', evidence_summary: 'bundledSkillsLint passed' })).context
+    ).toBe('evidence: bundledSkillsLint passed')
+    expect(
+      summarizeToolStartDisplay('update_goal', '', JSON.stringify({ goal_id: goalId, revision: 16, action: 'resume' })).context
+    ).toBe('resume (rev 16)')
+    expect(
+      summarizeToolStartDisplay('create_goal', '', JSON.stringify({ objective: 'Verify all bundled skills' })).context
+    ).toBe('Verify all bundled skills')
+    expect(summarizeToolStartDisplay('get_goal', '', '{}').context).toBe('')
+  })
+
+  it('formats TodoWrite, Artifact, Skill, Lesson, and Agent calls cleanly', () => {
+    expect(
+      summarizeToolStartDisplay('TodoWriteTool', '', JSON.stringify({
+        todos: [
+          { content: 'Read skills', status: 'completed' },
+          { content: 'Fix lint errors', status: 'in_progress' },
+          { content: 'Run tests', status: 'pending' }
+        ]
+      })).context
+    ).toBe('Fix lint errors (1/3)')
+
+    expect(
+      summarizeToolStartDisplay('ArtifactTool', '', JSON.stringify({ action: 'create', id: 'art-123', title: 'Audit Report', kind: 'markdown', content: '# body' })).context
+    ).toBe('create Audit Report')
+
+    expect(
+      summarizeToolStartDisplay('SkillTool', '', JSON.stringify({ skill_name: 'test-driven-development' })).context
+    ).toBe('test-driven-development')
+
+    expect(
+      summarizeToolStartDisplay('lesson_record', '', JSON.stringify({ cue: 'Bun workspace tests', lesson: 'Run via bun run', confidence: 0.9 })).context
+    ).toBe('Bun workspace tests')
+
+    expect(
+      summarizeToolStartDisplay('AgentTool', '', JSON.stringify({ subagent_type: 'reviewer', description: 'Check protocol contract' })).context
+    ).toBe('reviewer: Check protocol contract')
+  })
+
+  it('preserves the tail filename for long paths within the 64-char tool row budget', () => {
+    const longPath = 'xerxes/skills/software-development/requesting-code-review/SKILL.md'
+    const display = summarizeToolStartDisplay('read_file', '', JSON.stringify({ file_path: longPath }))
+    expect(display.context).toBe('…/requesting-code-review/SKILL.md')
+    expect(display.context.length).toBeLessThanOrEqual(60)
+  })
+
+  it('formats check_command cleanly without raw proc_id or max_output_chars noise', () => {
+    expect(
+      summarizeToolStartDisplay('check_command', '', JSON.stringify({ proc_id: '3ba17e5d1ab5', wait_ms: 60000, max_output_chars: 300 })).context
+    ).toBe('waiting 60s')
+    expect(
+      summarizeToolStartDisplay('check_command', '', JSON.stringify({ proc_id: '3ba17e5d1ab5' })).context
+    ).toBe('checking shell')
+  })
+
+  it('formats agent_memory_journal cleanly without raw scope= or note= prefixes', () => {
+    expect(
+      summarizeToolStartDisplay('agent_memory_journal', '', JSON.stringify({ scope: 'project', note: 'Harness-audit round 68 (no change)' })).context
+    ).toBe('Harness-audit round 68 (no change)')
+    expect(
+      summarizeToolStartDisplay('memory_journal', '', JSON.stringify({ scope: 'project' })).context
+    ).toBe('project')
+  })
+})

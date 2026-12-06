@@ -176,6 +176,41 @@ test('unverified_claim: a real check after the write, a read-back, a negation, o
     finalText: 'Validated.',
     toolRuns: [{ name: 'CSVProcessor', command: 'write', ok: true }],
   })).toHaveLength(1)
+  // JSONProcessor save is a write too, so an unverified claim after it is flagged; a query is not a write.
+  expect(await runResultChecks({
+    ...base,
+    finalText: 'Validated.',
+    toolRuns: [{ name: 'JSONProcessor', command: 'save', ok: true }],
+  })).toHaveLength(1)
+  // A query after a write and its read-back does not count as a new write.
+  expect(await runResultChecks({
+    ...base,
+    finalText: 'Validated.',
+    toolRuns: [
+      { name: 'WriteFile', ok: true },
+      { name: 'ReadFile', ok: true },
+      { name: 'JSONProcessor', command: 'query', ok: true },
+    ],
+  })).toEqual([])
+  // Coding-group file tools are writes: a read-back before them does not cover the claim.
+  for (const name of ['copy_file', 'move_file', 'delete_file', 'find_and_replace']) {
+    expect(await runResultChecks({
+      ...base,
+      finalText: 'Validated.',
+      toolRuns: [{ name: 'ReadFile', ok: true }, { name, ok: true }],
+    })).toHaveLength(1)
+  }
+  // JSONProcessor load after a save reads the file back; a query does not.
+  expect(await runResultChecks({
+    ...base,
+    finalText: 'Validated.',
+    toolRuns: [{ name: 'JSONProcessor', command: 'save', ok: true }, { name: 'JSONProcessor', command: 'load', ok: true }],
+  })).toEqual([])
+  expect(await runResultChecks({
+    ...base,
+    finalText: 'Validated.',
+    toolRuns: [{ name: 'JSONProcessor', command: 'save', ok: true }, { name: 'JSONProcessor', command: 'query', ok: true }],
+  })).toHaveLength(1)
 })
 
 test('renderFindings lists one line per finding and states the clean case', () => {
@@ -187,4 +222,31 @@ test('renderFindings lists one line per finding and states the clean case', () =
   expect(text).toContain('2 problems')
   expect(text).toContain('- [error] csv_ragged a.csv: bad rows')
   expect(text).toContain('- [warn] unverified_claim: no check')
+})
+
+test('unverified_claim: test runners from other ecosystems count as checks; plain commands do not', async () => {
+  const base = { workspaceRoot: '/nonexistent-root', changedFiles: [] as string[] }
+  for (const command of [
+    'make test', 'mvn test', './gradlew test', 'dotnet test', 'bundle exec rspec', 'phpunit', 'ctest',
+    'npx playwright test', 'deno test', 'swift test', 'mix test', 'go vet ./...', 'cargo clippy', 'python -m unittest', 'tox',
+  ]) {
+    expect(await runResultChecks({
+      ...base,
+      finalText: 'All tests pass.',
+      toolRuns: [{ name: 'WriteFile', ok: true }, { name: 'exec_command', command, ok: true }],
+    })).toEqual([])
+  }
+  // A non-check command after the write still leaves the claim unverified, and a failed run never counts.
+  const plain = await runResultChecks({
+    ...base,
+    finalText: 'All tests pass.',
+    toolRuns: [{ name: 'WriteFile', ok: true }, { name: 'exec_command', command: 'make build', ok: true }],
+  })
+  expect(plain.map(finding => finding.code)).toEqual(['unverified_claim'])
+  const failed = await runResultChecks({
+    ...base,
+    finalText: 'All tests pass.',
+    toolRuns: [{ name: 'WriteFile', ok: true }, { name: 'exec_command', command: 'mvn test', ok: false }],
+  })
+  expect(failed.map(finding => finding.code)).toEqual(['unverified_claim'])
 })

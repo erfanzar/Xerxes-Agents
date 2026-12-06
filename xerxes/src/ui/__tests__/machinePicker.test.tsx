@@ -10,6 +10,18 @@ import { MachinePicker } from '../opentui/machinePicker.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('machine picker', () => {
+  it('retries a failed workspace list without offering the empty-state action', async () => {
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('temporarily offline')).mockResolvedValue({ ok: true, machines: [] })
+    const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><MachinePicker t={DEFAULT_THEME} onCancel={() => undefined} /></GatewayProvider>, { width: 50, height: 18 })
+    try {
+      await act(async () => { await Bun.sleep(0) }); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('R retry')
+      expect(screen.captureCharFrame()).not.toContain('No remote workspaces')
+      await act(async () => { screen.mockInput.pressKey('r'); await Bun.sleep(0) }); await screen.flush()
+      expect(rpc).toHaveBeenCalledTimes(2)
+      expect(screen.captureCharFrame()).toContain('No remote workspaces yet')
+    } finally { act(() => screen.renderer.destroy()) }
+  })
   it.each([[220, 65], [50, 18]])('creates a workspace through the form at %sx%s and retains failed drafts', async (width, height) => {
     let fail = true
     const machine = { alias: 'gpu', target: 'me@host', workspacePath: '/work/my repo' }

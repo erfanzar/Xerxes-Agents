@@ -8,12 +8,14 @@ import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
 import type { ProfileQuota } from '../src/auth/profileUsage.js'
 import { COMMAND_REGISTRY, listCommands, resolveCommand } from '../src/bridge/commands.js'
 import { FEATURES_GUIDE } from '../src/bridge/features.js'
 import { ProfileStore } from '../src/bridge/profiles.js'
 import { BridgeSlashRouter } from '../src/bridge/slashRouter.js'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
+import { createGoal } from '../src/runtime/goalDomain.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import {
   createDaemonSwarmModelCatalogPort,
@@ -1564,6 +1566,436 @@ describe('Daemon v35 Swarm RPCs, /swarm slash commands, and live swarm_event str
       const turnEnds = wakeFrames.filter(f => f.params?.type === 'turn_end')
       expect(turnEnds).toHaveLength(1)
     } finally {
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('persists and restores Immortals swarm (title, members, channels, posts, overview), todos, goal, and subagents across daemon restart and cwd shifts without cross-session leakage', async () => {
+    const root = await makeTempDir('xerxes-swarm-resume-restart-')
+    const subDir = join(root, 'nested-workspace')
+    await mkdir(subDir, { recursive: true })
+    const homeDir = join(root, 'xerxes-home')
+    const sessionDir = join(root, 'sessions')
+    const prevHome = process.env.XERXES_HOME
+    process.env.XERXES_HOME = homeDir
+
+    try {
+      const socket1 = join(root, 'daemon-1.sock')
+      const swarmHost1 = new DaemonSwarmHost({
+        defaultModel: () => 'gpt-4.1',
+      })
+      const runtime1 = new InMemoryDaemonRuntime(undefined, {
+        currentProjectDirectory: root,
+        model: 'gpt-4.1',
+        sessionDirectory: sessionDir,
+      })
+      const server1 = new DaemonServer({
+        socketPath: socket1,
+        projectDirectory: root,
+        runtime: runtime1,
+        swarmHost: swarmHost1,
+        autoTitle: false,
+        autoSnapshotTurns: false,
+        eventJournal: { directory: join(root, 'events-1') },
+      })
+      await server1.start()
+
+      let sessionId = ''
+      const client1 = await SocketRpcClient.open(socket1)
+      try {
+        const init = await client1.call('initialize', {
+          session_key: 'resume-swarm-src',
+          project_dir: root,
+        })
+        sessionId = String(init.session_id)
+
+        // Create a real persisted swarm (activate, title, worker, narrator, channel, posts, overview)
+        const mgr = await swarmHost1.ensureSession({ id: sessionId, cwd: subDir, model: 'gpt-4.1' })
+        await mgr.activate(true)
+        await mgr.setTitle({ caller: 'coordinator', title: 'Resume Persistence Audit' })
+        await mgr.add({
+          caller: 'coordinator',
+          name: 'auditor',
+          brief: 'Audit resume state restoration',
+          model: 'gpt-4.1',
+        })
+        await mgr.add({
+          caller: 'coordinator',
+          name: 'narrator',
+          brief: 'Summarize board progress',
+          model: 'gpt-4.1',
+        })
+        await mgr.channelAction({
+          caller: 'coordinator',
+          op: 'create',
+          channel: 'findings',
+          topic: 'Audit notes',
+        })
+        await mgr.postMessage({
+          caller: 'auditor',
+          text: '[done] Verified all persistence files.',
+        })
+        await mgr.updateOverview({
+          caller: 'narrator',
+          summary: '1/1 audit complete',
+          markdown: '## Resume Audit\n- All slices green',
+        })
+        await mgr.waitForIdle()
+
+        // Seed durable session state (messages, title, goal, todos surviving >200 tool trims, subagents, model/mode/reasoning)
+        const live = runtime1.listSessions().find(s => s.id === sessionId)!
+        live.messages.push(
+          { role: 'user', content: 'Run full Immortals resume audit' },
+          { role: 'assistant', content: 'Audit complete and persisted.' },
+        )
+        live.turnCount = 2
+        live.totalInputTokens = 1400
+        live.totalOutputTokens = 320
+        live.interactionMode = 'plan'
+        live.planMode = true
+        live.reasoningEffort = 'high'
+        live.metadata.title = 'Persisted Audit Chat'
+        createGoal(live.metadata, sessionId, { objective: 'Ensure zero state loss on resume' }, Date.now())
+        live.metadata.xerxes_todos_v1 = [
+          { id: 'todo-1', content: 'Persist swarm board', status: 'completed' },
+          { id: 'todo-2', content: 'Hydrate TUI stores', status: 'in_progress' },
+        ]
+        live.metadata.xerxes_subagent_snapshots_v1 = [
+          {
+            id: 'sub-1',
+            name: 'auditor',
+            title: 'Audit resume hydration',
+            status: 'completed',
+            summary: 'All checks passed',
+          },
+        ]
+        await runtime1.flushSessions()
+      } finally {
+        client1.close()
+        await server1.stop()
+      }
+
+      // Cold restart: brand-new DaemonServer, DaemonSwarmHost, and InMemoryDaemonRuntime!
+      const socket2 = join(root, 'daemon-2.sock')
+      const swarmHost2 = new DaemonSwarmHost({
+        defaultModel: () => 'default-model',
+      })
+      const runtime2 = new InMemoryDaemonRuntime(undefined, {
+        currentProjectDirectory: root,
+        model: 'default-model',
+        sessionDirectory: sessionDir,
+      })
+      const server2 = new DaemonServer({
+        socketPath: socket2,
+        projectDirectory: root,
+        runtime: runtime2,
+        swarmHost: swarmHost2,
+        autoTitle: false,
+        autoSnapshotTurns: false,
+        eventJournal: { directory: join(root, 'events-2') },
+      })
+      await server2.start()
+
+      const client2 = await SocketRpcClient.open(socket2)
+      try {
+        const resumed = await client2.call('initialize', {
+          resume_session_id: sessionId,
+          project_dir: root,
+          session_key: 'resumed-client',
+        })
+        const resumedSession = resumed.session as Record<string, unknown>
+        expect(resumedSession.id).toBe(sessionId)
+        expect(resumedSession.title).toBe('Persisted Audit Chat')
+        expect(resumedSession.mode).toBe('plan')
+        expect(resumedSession.model).toBe('gpt-4.1')
+        expect(resumedSession.reasoning_effort).toBe('high')
+        expect(resumedSession.goal).toBe('Ensure zero state loss on resume')
+        expect(resumedSession.goal_phase).toBe('active')
+        expect(resumedSession.input_tokens).toBe(1400)
+        expect(resumedSession.output_tokens).toBe(320)
+        expect(resumedSession.turn_count).toBe(2)
+        expect(resumedSession.todos).toEqual([
+          { id: 'todo-1', content: 'Persist swarm board', status: 'completed' },
+          { id: 'todo-2', content: 'Hydrate TUI stores', status: 'in_progress' },
+        ])
+        expect(resumedSession.subagent_snapshots).toEqual([
+          expect.objectContaining({ id: 'sub-1', name: 'auditor', status: 'completed' }),
+        ])
+
+        // Even though the swarm was originally created under `subDir`, resuming at `root`
+        // locates the exact persisted swarm via `resolvePersistedSwarmDirectory`.
+        const status = await client2.call('swarm.status', { session_id: sessionId })
+        expect(status.active).toBe(true)
+        expect(status.title).toBe('Resume Persistence Audit')
+        expect(status.head).toBeGreaterThanOrEqual(3)
+        expect(status.overview).toMatchObject({
+          summary: '1/1 audit complete',
+          markdown: '## Resume Audit\n- All slices green',
+        })
+        expect((status.channels as Array<{ name: string }>).map(c => c.name)).toContain('findings')
+        const members = status.members as Array<{ name: string; state: string; model: string }>
+        expect(members.find(m => m.name === 'auditor')).toMatchObject({
+          state: 'stopped',
+          model: 'gpt-4.1',
+        })
+        expect(members.find(m => m.name === 'narrator')).toMatchObject({
+          state: 'stopped',
+          model: 'gpt-4.1',
+        })
+
+        const board = await client2.call('swarm.board', { session_id: sessionId, limit: 50 })
+        const boardMessages = board.messages as Array<{ agent: string; text: string }>
+        expect(boardMessages.length).toBeGreaterThanOrEqual(3)
+        expect(boardMessages.some(m => m.agent === 'auditor' && m.text.includes('Verified all persistence files.'))).toBe(true)
+
+        // Fail-closed isolation: a different session MUST NOT see this session's swarm.
+        const fresh = await client2.call('initialize', {
+          session_key: 'unrelated-session',
+          project_dir: root,
+        })
+        const unrelatedStatus = await client2.call('swarm.status', { session_id: String(fresh.session_id) })
+        expect(unrelatedStatus.active).toBe(false)
+        expect(unrelatedStatus.head).toBe(0)
+        expect(unrelatedStatus.title).toBe('')
+      } finally {
+        client2.close()
+        await server2.stop()
+      }
+    } finally {
+      if (prevHome === undefined) delete process.env.XERXES_HOME
+      else process.env.XERXES_HOME = prevHome
+    }
+  })
+
+  test('session.side_question routes claude-code/opus sessions away from unrelated custom runtimeClient and falls back on custom /responses 404', async () => {
+    const root = await makeTempDir('xerxes-btw-routing-')
+    const profileStore = new ProfileStore(join(root, 'profiles.json'))
+    profileStore.save({
+      name: 'my-custom',
+      provider: 'custom',
+      model: 'custom-model',
+      apiKey: 'custom-key',
+      baseUrl: 'https://custom-endpoint.invalid/v1',
+      sampling: {},
+      responsesApi: true,
+      setActive: true,
+    })
+
+    let customDefaultCalls = 0
+    const customDefaultLlm = makeFakeLlm(async () => {
+      customDefaultCalls += 1
+      throw new Error('Client custom: Responses API stream request failed (404): 404 page not found')
+    })
+
+    const factoryCalls: Array<{ model: string; profileName: string | undefined }> = []
+    const claudeSideLlm = makeFakeLlm(async (req) => [
+      { content: `Answered via ${req.model}.`, finishReason: 'stop' },
+    ])
+
+    const runtime = new InMemoryDaemonRuntime(
+      new AgentTurnRunner({ llm: customDefaultLlm, model: 'custom-model' }),
+      {
+        currentProjectDirectory: root,
+        model: 'custom-model',
+        sessionDirectory: join(root, 'sessions'),
+      },
+    )
+    const socketPath = join(root, 'daemon-btw-claude.sock')
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      profileStore,
+      sideQuestionClientFactory: (model, profile) => {
+        factoryCalls.push({ model, profileName: profile?.name })
+        return claudeSideLlm
+      },
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      const init = await client.call('initialize', {
+        session_key: 'claude-code-sess',
+        project_dir: root,
+      })
+      const sessionId = String(init.session_id)
+      const live = runtime.listSessions().find((s) => s.id === sessionId)!
+      live.model = 'claude-code/opus'
+      live.modelPinned = true
+
+      // 1. Session model is `claude-code/opus` while daemon default is `custom` with responses_api: true.
+      // `/btw` must NOT route into the unrelated `customDefaultLlm`!
+      const res = await client.call('session.side_question', {
+        session_id: sessionId,
+        request_id: 'btw-cc-1',
+        question: 'what are the changes?',
+      })
+      expect(res).toMatchObject({
+        ok: true,
+        model: 'claude-code/opus',
+        answer: 'Answered via claude-code/opus.',
+      })
+      expect(customDefaultCalls).toBe(0)
+      expect(factoryCalls[0]).toEqual({ model: 'claude-code/opus', profileName: 'claude-code' })
+
+      // 2. Explicit legacy `cc/sonnet` model normalizes cleanly to `claude-code/sonnet` without touching customDefaultLlm.
+      const res2 = await client.call('session.side_question', {
+        session_id: sessionId,
+        request_id: 'btw-cc-2',
+        question: 'quick summary?',
+        model: 'cc/sonnet',
+      })
+      expect(res2).toMatchObject({
+        ok: true,
+        model: 'claude-code/sonnet',
+        answer: 'Answered via claude-code/sonnet.',
+      })
+      expect(customDefaultCalls).toBe(0)
+      expect(factoryCalls[1]).toEqual({ model: 'claude-code/sonnet', profileName: 'claude-code' })
+
+      // 3. `/activity` emits clean human-readable slash text (not raw JSON).
+      const beforeSlash = client.frames.length
+      const activityRes = await client.call('slash', { command: '/activity' })
+      expect(activityRes).toMatchObject({ ok: true })
+      const slashNotif = client.frames
+        .slice(beforeSlash)
+        .find((f) => f.method === 'event' && f.params?.type === 'notification')
+      const body = String(slashNotif?.params?.payload?.body ?? '')
+      expect(body).not.toContain('"rows"')
+      expect(body).toContain('No background activity recorded.')
+    } finally {
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('/immortals in objective (Goal) mode and mid-turn steering exposes swarm tools, injects coordinator <turn-context>, and preserves /immortals display text', async () => {
+    const root = await makeTempDir()
+    const socketPath = join(root, 'daemon-immortals-steer.sock')
+    const seenToolNames: string[][] = []
+    const seenUserMessages: string[] = []
+    const steerGate = Promise.withResolvers<void>()
+    let turn2Entered = false
+    let callCount = 0
+
+    const llm: LlmClient = {
+      async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
+        seenToolNames.push((request.tools ?? []).map(t => t.function.name))
+        const lastUser = [...request.messages].reverse().find(m => m.role === 'user')
+        const lastText = typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content ?? '')
+        seenUserMessages.push(lastText)
+        callCount += 1
+        if (lastText.includes('working on round 69') && !turn2Entered) {
+          turn2Entered = true
+          // Hold turn 2 open until the mid-turn `/immortals` steer arrives.
+          await steerGate.promise
+        }
+        yield { content: `Blocked on verification fixture (${callCount}).`, usage: { inputTokens: 12, outputTokens: 6 } }
+      },
+    }
+
+    const swarmHost = new DaemonSwarmHost({
+      storageRootDir: join(root, 'swarms'),
+      defaultModel: () => 'gpt-4.1',
+    })
+    const runner = new AgentTurnRunner({
+      agentDefinitions: BUILTIN_AGENTS,
+      llm,
+      model: 'gpt-4.1',
+    })
+    const runtime = new InMemoryDaemonRuntime(runner, {
+      currentProjectDirectory: root,
+      model: 'gpt-4.1',
+      sessionDirectory: join(root, 'sessions'),
+    })
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      swarmHost,
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      const init = await client.call('initialize', {
+        session_key: 'immortals-goal-mode',
+        project_dir: root,
+      })
+      const sessionId = String(init.session_id)
+      // Put the session into `objective` (Goal Mode) — previously turnRunner dropped swarmAdapter here!
+      const live = runtime.listSessions().find(s => s.id === sessionId)!
+      live.interactionMode = 'objective'
+
+      // 1. Submit `/immortals do it parallel` via turn.submit while idle in objective mode.
+      const beforeTurn1 = client.frames.length
+      const submit1 = await client.call('turn.submit', {
+        session_key: 'immortals-goal-mode',
+        text: '/immortals do it parallel',
+        display_text: '/immortals do it parallel',
+      })
+      expect(submit1.ok).toBe(true)
+      await waitUntil(() =>
+        client.frames.slice(beforeTurn1).some(f => f.method === 'event' && f.params?.type === 'turn_end'),
+      )
+      const errors1 = client.frames
+        .slice(beforeTurn1)
+        .filter(f => f.method === 'event' && f.params?.type === 'notification' && f.params.payload?.level === 'error')
+        .map(f => f.params?.payload?.message)
+      expect(errors1).toEqual([])
+
+      // The coordinator in objective mode MUST receive the `swarm` tool and the
+      // explicit `[Immortals Coordinator ACTIVE]` <turn-context> directive + `/immortals` prompt.
+      expect(seenToolNames[0]).toContain('swarm')
+      expect(seenUserMessages[0]).toContain('[Immortals Coordinator ACTIVE]')
+      expect(seenUserMessages[0]).toContain('swarm{action:"add"')
+      expect(seenUserMessages[0]).toContain('Do NOT use `AgentTool`, `SpawnAgentsTool`')
+      expect(seenUserMessages[0]).toContain('/immortals do it parallel')
+
+      // Preserved display text in transcript keeps `/immortals do it parallel` (never stripped to `do it parallel`).
+      const status1 = await client.call('session.status', { session_key: 'immortals-goal-mode' })
+      const transcript1 = ((status1.session as Record<string, unknown>).transcript ?? []) as Array<{ role: string; content: unknown; text?: string }>
+      expect(transcript1[0]?.content).toBe('/immortals do it parallel')
+
+      // 2. Start a second busy turn and steer it mid-turn with `/immortals split into 3 workers`.
+      const beforeTurn2 = client.frames.length
+      await client.call('turn.submit', {
+        session_key: 'immortals-goal-mode',
+        text: 'working on round 69',
+        display_text: 'working on round 69',
+      })
+      await waitUntil(() => turn2Entered)
+
+      const steerRes = await client.call('turn.steer', {
+        session_key: 'immortals-goal-mode',
+        text: '/immortals split into 3 workers',
+      })
+      expect(steerRes).toMatchObject({ ok: true })
+      const steerEvent = client.frames
+        .slice(beforeTurn2)
+        .find(f => f.method === 'event' && f.params?.type === 'steer_input')
+      // User-visible steer_input keeps exact authored `/immortals ...` text.
+      expect(steerEvent?.params?.payload?.content).toBe('/immortals split into 3 workers')
+
+      // Release the running turn and verify the model received the Immortals steer directive.
+      steerGate.resolve()
+      await waitUntil(() =>
+        client.frames.slice(beforeTurn2).some(f => f.method === 'event' && f.params?.type === 'turn_end'),
+      )
+      expect(seenUserMessages.some(msg =>
+        msg.includes('[Immortals Coordinator ACTIVE — user invoked /immortals]') &&
+        msg.includes('/immortals split into 3 workers'),
+      )).toBe(true)
+    } finally {
+      steerGate.resolve()
       client.close()
       await server.stop()
     }

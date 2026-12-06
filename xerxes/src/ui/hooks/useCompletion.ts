@@ -25,7 +25,9 @@ const TAB_PATH_RE = /((?:["']?(?:[A-Za-z]:[\\/]|\.{1,2}\/|~\/|\/|@|[^"'`\s]+\/))
 
 const commandToken = (input: string) => input.slice(1).split(/\s+/, 1)[0]?.toLowerCase() ?? ''
 
-const completionKey = (item: CompletionItem) => (item.text || item.display).replace(/^\/+/, '').toLowerCase()
+const bareSlashKey = (value: string) => value.trim().replace(/^\/+/, '').toLowerCase()
+
+const completionKey = (item: CompletionItem) => bareSlashKey(item.text || item.display)
 
 export function slashCompletionsFromCatalog(input: string, catalog: null | SlashCatalog): CompletionItem[] {
   if (!catalog || !looksLikeSlashCommand(input) || /\s/.test(input.slice(1))) {
@@ -44,32 +46,39 @@ export function slashCompletionsFromCatalog(input: string, catalog: null | Slash
     const group = category.name === 'project skills' ? 'skills' : category.name
 
     for (const [name] of category.pairs) {
-      groupOf.set(name, group)
+      groupOf.set(bareSlashKey(name), group)
     }
   }
 
-  const seen = new Set(catalog.pairs.map(([name]) => name))
-  const pairs = [...catalog.pairs, ...skillPairs.filter(([name]) => !seen.has(name))]
+  const seen = new Set<string>()
+  const pairs: [string, string][] = []
+  for (const pair of [...catalog.pairs, ...skillPairs]) {
+    const key = bareSlashKey(pair[0])
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    pairs.push(pair)
+  }
 
   return pairs
     .filter(([name, meta]) => {
       // Local candidates follow the same ladder as rankCompletionItems:
       // name prefix → name substring → description ("skill body") hit. The
       // ranker owns ordering; this filter only decides what reaches it.
-      const bare = name.replace(/^\/+/, '').toLowerCase()
+      const bare = bareSlashKey(name)
       if (!prefix || bare.startsWith(prefix)) {
         return true
       }
       return bare.includes(prefix) || meta.toLowerCase().includes(prefix)
     })
     .map(([name, meta]) => {
-      const group = groupOf.get(name)
+      const trimmed = name.trim()
+      const group = groupOf.get(bareSlashKey(trimmed))
 
       return {
-        display: name.replace(/^\/+/, ''),
+        display: trimmed.replace(/^\/+/, ''),
         ...(group ? { group } : {}),
         meta,
-        text: name.startsWith('/') ? name : `/${name}`
+        text: trimmed.startsWith('/') ? trimmed : `/${trimmed}`
       }
     })
 }

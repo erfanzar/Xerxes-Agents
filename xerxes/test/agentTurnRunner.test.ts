@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
-import { AgentTurnRunner, SessionPromptSnapshots } from '../src/daemon/turnRunner.js'
+import { AgentTurnRunner, SessionPromptSnapshots, deferredSurfaceForAgent } from '../src/daemon/turnRunner.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
 import { AgentMemory } from '../src/memory/agentMemory.js'
@@ -1849,6 +1849,35 @@ test('deferred tool loading sends the core surface, not every registered schema'
   }
 })
 
+test('an agent that cannot call ToolSearchTool gets its full surface under deferred loading', () => {
+  const tool = (name: string): ToolDefinition => ({
+    type: 'function',
+    function: { name, description: name, parameters: { type: 'object', properties: {} } },
+  })
+  const registry = new ToolRegistry({ deferredToolLoading: true })
+  registry.register(tool('ReadFile'), async () => 'ok')
+  registry.register(tool('ToolSearchTool'), async () => 'ok')
+  registry.register(tool('FileOutlineTool'), async () => 'ok')
+  const profile = (name: string, allowed: readonly string[] | null): AgentDefinition => ({
+    name, description: name, systemPrompt: '', model: '', source: 'built-in', isolation: '', maxDepth: 1,
+    tools: ['ReadFile', 'ToolSearchTool', 'FileOutlineTool'], allowedTools: allowed, excludeTools: [],
+  })
+  const names = (tools: readonly ToolDefinition[]) => tools.map(entry => entry.function.name)
+
+  // A narrow read-only preset without ToolSearchTool would otherwise never reach FileOutlineTool.
+  const narrow = deferredSurfaceForAgent(registry, [], profile('reviewer', ['ReadFile', 'FileOutlineTool']), undefined)
+  expect(names(narrow)).toContain('FileOutlineTool')
+
+  // An agent that can search keeps the deferred behaviour: the deferrable tail stays off the wire.
+  const searching = deferredSurfaceForAgent(registry, [], profile('default', null), undefined)
+  expect(names(searching)).toContain('ToolSearchTool')
+  expect(names(searching)).not.toContain('FileOutlineTool')
+
+  // A mode profile that removes ToolSearchTool also falls back to the full surface.
+  const moded = deferredSurfaceForAgent(registry, [], profile('default', null), profile('plan', ['ReadFile', 'FileOutlineTool']))
+  expect(names(moded)).toContain('FileOutlineTool')
+})
+
 class OverloadedThenOkClient implements LlmClient {
   async *stream(): AsyncGenerator<LlmDelta> {
     throw new Error('HTTP 529: provider is overloaded')
@@ -1957,7 +1986,8 @@ test('agent runner exposes output-limit stop reason through the daemon runtime',
 test('runtime tool inventory reflects live registration, deferral and agent filtering without calling the provider', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-tool-inventory-'))
   const registry = new ToolRegistry({ deferredToolLoading: true })
-  for (const name of ['ReadFile', 'WriteFile', 'Special']) registry.register({ type: 'function', function: { name, description: name, parameters: {} } }, async () => 'ok')
+  // ToolSearchTool must exist for deferral to apply: without it the agent gets its full surface.
+  for (const name of ['ReadFile', 'WriteFile', 'Special', 'ToolSearchTool']) registry.register({ type: 'function', function: { name, description: name, parameters: {} } }, async () => 'ok')
   const client = new CapturingClient()
   const definition: AgentDefinition = { name: 'reviewer', description: '', systemPrompt: '', model: '', tools: [], allowedTools: null, excludeTools: ['WriteFile'], source: 'test', maxDepth: 3, isolation: '' }
   const runtime = new InMemoryDaemonRuntime(new AgentTurnRunner({ llm: client, model: 'fixture', toolRegistry: registry, tools: registry.definitions(), agentDefinitions: new Map([['reviewer', definition]]) }), { currentProjectDirectory: directory, sessionDirectory: join(directory, 'sessions') })
@@ -1970,6 +2000,7 @@ test('runtime tool inventory reflects live registration, deferral and agent filt
       expect.objectContaining({ name: 'ReadFile', exposure: 'loaded' }),
       expect.objectContaining({ name: 'WriteFile', exposure: 'filtered' }),
       expect.objectContaining({ name: 'Special', exposure: 'deferred' }),
+      expect.objectContaining({ name: 'ToolSearchTool', exposure: 'loaded' }),
     ])
     session.messages.push({ role: 'tool', content: '{"loaded_tool":"Special"}', tool_call_id: 'load' })
     expect(runtime.toolInventory('inventory')?.find(tool => tool.name === 'Special')?.exposure).toBe('loaded')

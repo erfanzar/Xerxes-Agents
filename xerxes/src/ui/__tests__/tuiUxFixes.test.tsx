@@ -120,16 +120,19 @@ describe('OpenTUI terminal UI/UX rendering & interaction fixes', () => {
     const screen = await testRender(<AppLayout {...layoutProps} />, { width: 80, height: 24 })
     try {
       await screen.flush()
-      const lines = screen.captureCharFrame().split('\n')
-      expect(lines[0]).toContain('XERXES')
-      expect(lines[0]).toContain('claude-sonnet-4.6')
-      expect(lines.join('\n')).not.toContain('session 1234')
+      const frame = screen.captureCharFrame()
+      const lines = frame.split('\n')
+      expect(lines[0]).toContain('✦ Xerxes')
+      expect(lines[0]).not.toContain('claude-sonnet-4.6')
+      expect(frame).toContain('claude-sonnet-4.6')
+      expect(frame).toContain('code')
+      expect(frame).not.toContain('session 1234')
     } finally {
       act(() => screen.renderer.destroy())
     }
   })
 
-  it('renders floating SessionPicker with a crisp rounded border and elevated light-theme chrome', async () => {
+  it('renders borderless SessionPicker drawer with light-theme Conversations chrome', async () => {
     const request = vi.fn(async (method: string) =>
       method === 'session.active_list'
         ? { sessions: [{ id: 'live-1', title: 'Border check', status: 'working', current: true, message_count: 2 }] }
@@ -152,9 +155,11 @@ describe('OpenTUI terminal UI/UX rendering & interaction fixes', () => {
       })
       await screen.flush()
       const frame = screen.captureCharFrame()
-      expect(frame).toContain('╭')
-      expect(frame).toContain('╰')
-      expect(frame).toContain('Agent View')
+      expect(frame).not.toContain('╭')
+      expect(frame).not.toContain('╰')
+      expect(frame).toContain('Conversations')
+      expect(frame).toContain('Border check')
+      expect(frame).toContain('Keyboard:')
     } finally {
       act(() => screen.renderer.destroy())
     }
@@ -255,6 +260,61 @@ describe('OpenTUI terminal UI/UX rendering & interaction fixes', () => {
       await screen.flush()
       expect(screen.captureCharFrame()).not.toContain('Type to filter models…')
       expect(screen.captureCharFrame()).toContain('Side Question')
+    } finally {
+      act(() => screen.renderer.destroy())
+    }
+  })
+
+  it('keeps SideQuestionOverlay compact without empty vertical void on tall terminals', async () => {
+    patchUiState({ sid: 'sq-compact', info: { model: 'claude-code/opus' } as never })
+    const rpc = vi.fn(async (method: string) => {
+      if (method === 'session.side_question') {
+        return {
+          ok: false,
+          request_id: 'r-err',
+          session_id: 'sq-compact',
+          question: 'what are the changes?',
+          error: 'Client custom: Responses API stream request failed (404): 404 page not found'
+        }
+      }
+      return { ok: true }
+    })
+
+    const screen = await testRender(
+      <GatewayProvider value={{ rpc, gw: {} } as unknown as GatewayServices}>
+        <SideQuestionOverlay sessionId="sq-compact" t={DARK_THEME} />
+      </GatewayProvider>,
+      { width: 180, height: 45 }
+    )
+    try {
+      await screen.flush()
+      await act(async () => {
+        await screen.mockInput.typeText('what are the changes?')
+      })
+      await screen.flush()
+      await act(async () => {
+        screen.mockInput.pressKey('RETURN')
+        await Bun.sleep(30)
+      })
+      await screen.flush()
+
+      let frame = ''
+      for (let i = 0; i < 40; i += 1) {
+        await Bun.sleep(15)
+        await screen.flush()
+        frame = screen.captureCharFrame()
+        if (frame.includes('Responses API')) break
+      }
+
+      const lines = frame.split('\n')
+      const headerRow = lines.findIndex(line => line.includes('Side Question'))
+      const footerRow = lines.findIndex(line => line.includes('Keyboard:'))
+      expect(headerRow).toBeGreaterThanOrEqual(0)
+      expect(footerRow).toBeGreaterThan(headerRow)
+      // Must remain compact (<= 14 rows total span), NEVER leaving a 20+ row black void!
+      expect(footerRow - headerRow).toBeLessThanOrEqual(12)
+      expect(frame).toContain('Keyboard:')
+      expect(frame).not.toContain('Client custom:')
     } finally {
       act(() => screen.renderer.destroy())
     }

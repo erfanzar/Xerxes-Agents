@@ -442,12 +442,22 @@ export function buildBootstrapSystemPrompt(
 }
 
 /** Web tools the registry ships; `web.*` tools are matched by prefix. */
-const WEB_TOOL_NAMES = new Set(['WebScraper', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch'])
+const WEB_TOOL_NAMES = new Set(['WebScraper', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch'])
 
 /** Tools whose calls change something outside a read: files, processes, or other systems. */
-const SIDE_EFFECT_TOOLS = ['exec_command', 'pty_open', 'write_stdin', 'WriteFile', 'FileEditTool', 'AppendFile', 'apply_patch', 'delete_file', 'move_file', 'send_message', 'APIClient', 'RemoteTriggerTool', 'computer_use']
+const SIDE_EFFECT_TOOLS = [
+  'exec_command', 'pty_open', 'pty_write', 'WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'XlsxWriter', 'XlsxConvert',
+  'NotebookEditTool', 'delete_file', 'move_file', 'copy_file', 'send_message', 'APIClient', 'RemoteTriggerTool', 'ScheduleCronTool', 'computer_use',
+  // Also write files or act on other systems.
+  'generate_image', 'find_and_replace', 'ha_call_service',
+]
 /** Tools that send content off this machine. */
-const OUTBOUND_TOOLS = ['exec_command', 'APIClient', 'send_message', 'RemoteTriggerTool']
+const OUTBOUND_TOOLS = [
+  'exec_command', 'APIClient', 'send_message', 'RemoteTriggerTool', 'vision_analyze', 'text_to_speech', 'transcribe_audio',
+  // Kept in step with the data boundary's outbound list: a URL, query, prompt or payload reaches another host.
+  'image_generate', 'generate_image', 'WebScraper', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch',
+  'AskAdvisor', 'mixture_of_agents', 'ha_call_service',
+]
 
 /**
  * When to stop and ask before acting, shown only to agents that can act.
@@ -457,12 +467,13 @@ const OUTBOUND_TOOLS = ['exec_command', 'APIClient', 'send_message', 'RemoteTrig
 function actingSafelyRules(toolNames: ReadonlySet<string>, gitRepository: boolean): string[] {
   const has = (names: readonly string[]) => names.some(name => toolNames.has(name))
   const hasPrefix = (prefix: string) => [...toolNames].some(name => name.startsWith(prefix))
-  if (!has(SIDE_EFFECT_TOOLS) && !hasPrefix('git_')) return []
+  // MCP and plugin tools run external code whose effects Xerxes cannot see, so they count as acting.
+  if (!has(SIDE_EFFECT_TOOLS) && !hasPrefix('git_') && !hasPrefix('mcp__') && !hasPrefix('mcp_') && !hasPrefix('plugin_')) return []
   const rules = [
     '- Reads, edits, builds and tests need no permission. Get the user\'s explicit go-ahead before anything irreversible or visible outside this machine (deleting data you did not create, push/force-push/reset, sending, publishing, external writes, purchases, credential or account changes) unless they already authorized that exact action.',
     '- One approval covers one action. Most commands run unprompted, so do not rely on an approval prompt to stop you.',
   ]
-  if (has(OUTBOUND_TOOLS) || hasPrefix('web.')) rules.push('- Never send secrets, credentials, private code or personal data to a destination the user did not name; recipients may log it.')
+  if (has(OUTBOUND_TOOLS) || hasPrefix('web.') || hasPrefix('mcp__') || hasPrefix('mcp_') || hasPrefix('plugin_')) rules.push('- Never send secrets, credentials, private code or personal data to a destination the user did not name; recipients may log it.')
   if (has(['exec_command', 'pty_open', 'delete_file', 'move_file'])) rules.push('- Inspect before deleting, overwriting or resetting (read, list, git status/diff); never delete unfamiliar files, locks or uncommitted changes to get unstuck.')
   if (gitRepository || toolNames.has('exec_command') || hasPrefix('git_')) rules.push('- Git: commit or open a PR only when asked; never skip hooks, amend commits you did not just make, or rewrite pushed history unless told; avoid editor-opening forms (rebase -i, add -p, commit without -m).')
   return rules

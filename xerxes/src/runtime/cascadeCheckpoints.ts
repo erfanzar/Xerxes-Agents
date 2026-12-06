@@ -55,6 +55,7 @@ const FILE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'apply_patch_tool',
   'edit_file',
   'file_edit_tool',
+  'find_and_replace',
   'git_apply_patch',
   'notebook_edit_tool',
   'replace_in_file',
@@ -62,6 +63,7 @@ const FILE_MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
 ])
 
 const CSV_TOOL_NAMES: ReadonlySet<string> = new Set(['CSVProcessor', 'csv_processor'])
+const JSON_TOOL_NAMES: ReadonlySet<string> = new Set(['JSONProcessor', 'json_processor'])
 
 /** True when `toolName` is a read-only codebase inspection tool (such as `FileOutlineTool`). */
 export function isReadOnlyInspectionTool(toolName: string): boolean {
@@ -108,6 +110,12 @@ export function extractMutatedToolPaths(
     if (/^(?:write|convert)$/iu.test(operation)) {
       push(inputs['output_path'] ?? inputs['file_path'] ?? inputs['path'])
     }
+    return paths
+  }
+
+  if (JSON_TOOL_NAMES.has(toolName)) {
+    const operation = typeof inputs['operation'] === 'string' ? inputs['operation'].trim() : ''
+    if (/^save$/iu.test(operation)) push(inputs['file_path'])
     return paths
   }
 

@@ -121,6 +121,14 @@ it('checks only the reviewed content and discards the check after selecting anot
   } finally { check.resolve({}); act(() => screen.renderer.destroy()) }
 })
 
+async function clickHint(screen: Awaited<ReturnType<typeof testRender>>, text: string) {
+  const lines = screen.captureCharFrame().split('\n')
+  const y = lines.findIndex(line => line.includes(text))
+  expect(y).toBeGreaterThanOrEqual(0)
+  await act(async () => screen.mockMouse.click(lines[y]!.indexOf(text) + 1, y))
+  await screen.flush()
+}
+
 it.each([40, 160])('requires check and cancellable confirmation before applying at width %i', async width => {
   const pending = Promise.withResolvers<unknown>()
   const reviewId = 'a'.repeat(64), destinationState = 'b'.repeat(64)
@@ -141,7 +149,7 @@ it.each([40, 160])('requires check and cancellable confirmation before applying 
     await screen.flush()
     expect(screen.captureCharFrame()).toContain('Apply to /parent?')
     expect(screen.captureCharFrame()).toContain('Y confirm')
-    act(() => screen.mockInput.pressEscape())
+    await clickHint(screen, 'Esc back')
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).not.toContain('Y confirm') })
     expect(rpc).not.toHaveBeenCalledWith('workspace.apply', expect.anything())
     act(() => screen.mockInput.pressKey('a'))
@@ -177,7 +185,10 @@ it.each([[40, 'prepared'], [160, 'prepared'], [40, 'preparing'], [160, 'preparin
     act(() => screen.mockInput.pressKey('b'))
     await screen.flush()
     expect(screen.captureCharFrame()).toContain('Y confirm')
-    act(() => screen.mockInput.pressEscape())
+    await clickHint(screen, '↑↓ scroll')
+    expect(screen.captureCharFrame()).toContain('Y confirm')
+    expect(rpc).not.toHaveBeenCalledWith('workspace.recover', expect.anything())
+    await clickHint(screen, 'Esc back')
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).not.toContain('Y confirm') })
     expect(rpc).not.toHaveBeenCalledWith('workspace.recover', expect.anything())
     act(() => screen.mockInput.pressKey('b'))

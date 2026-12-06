@@ -1,3 +1,5 @@
+// Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
+// Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
 //
 // Whole-screen layout, assembled.
@@ -194,20 +196,11 @@ describe('assembled screens', () => {
     dump('model picker', frame)
     const lines = frame.split('\n')
 
-    // Nothing may paint outside the frame: every non-blank row between the
-    // panel's top and bottom border must start and end with the border.
-    const top = lines.findIndex(line => line.includes('╭'))
-    const bottom = lines.findIndex(line => line.includes('╰'))
-
-    expect(top).toBeGreaterThanOrEqual(0)
-    expect(bottom).toBeGreaterThan(top)
-    for (const line of lines.slice(top + 1, bottom)) {
-      if (line.trim().length > 0) {
-        expect(line.trim().startsWith('│')).toBe(true)
-      }
-    }
-    // …and the last provider is inside it, not stranded under the footer.
-    expect(lines.slice(top, bottom).some(line => line.includes('Qwen-Plan'))).toBe(true)
+    // Borderless inline drawer: zero floating rounded box borders, and every
+    // provider (including the last) stays inside the rendered frame.
+    expect(frame).not.toContain('╭')
+    expect(frame).not.toContain('╰')
+    expect(frame).toContain('Qwen-Plan')
     // A family of one must not print a caption naming the single row under
     // it: `kimi-for-coding · 1` above `kimi-for-coding` cost a row per model
     // and is why a four-model provider showed two.
@@ -255,13 +248,13 @@ describe('assembled screens', () => {
     act(() => s.renderer.destroy())
   })
 
-  it('agent view fills the screen and pairs the list with an inspector', async () => {
+  it('session picker renders the borderless Conversations drawer with tabs and footer', async () => {
     $uiTheme.set(DEFAULT_THEME)
     const { SessionPicker } = await import('../opentui/sessionPicker.js')
     const { GatewayProvider } = await import('../app/gatewayContext.js')
     const now = Math.floor(Date.now() / 1000)
     const request = vi.fn(async (method: string) =>
-      method === 'session.active'
+      method === 'session.active_list'
         ? { sessions: [{ id: 'live-1', title: 'map this repo', status: 'working', activity: 'reading src/index.ts', current: true, last_active: now - 60, started_at: now - 600, model: 'anthropic/k3-256k' }] }
         : method === 'session.list'
           ? { sessions: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, title: `Saved chat ${i}`, message_count: 4 + i, last_message_at: now - 3600 * (i + 1), started_at: 0 })) }
@@ -285,12 +278,12 @@ describe('assembled screens', () => {
     dump('agent view', frame)
     const lines = frame.split('\n')
 
-    // Screen 03's body: list and inspector on screen together.
-    expect(frame).toContain('SAVED CHATS')
-    expect(frame).toContain('LATEST')
-    // …and the panel FILLS the terminal: the footer is on the last painted
-    // row, not stranded mid-screen with dead space under it.
-    const footer = lines.findIndex(line => line.includes('Esc exit'))
+    // Borderless agy Conversations drawer: tabs, search prompt, items, and Keyboard footer.
+    expect(frame).not.toContain('╭')
+    expect(frame).not.toContain('╰')
+    expect(frame).toContain('Conversations')
+    expect(frame).toContain('Saved chat 0')
+    const footer = lines.findIndex(line => line.includes('Keyboard:'))
     const lastPainted = lines.map(line => line.trim().length > 0).lastIndexOf(true)
     expect(footer).toBeGreaterThan(0)
     expect(lastPainted - footer).toBeLessThanOrEqual(1)
@@ -434,22 +427,19 @@ describe('assembled screens', () => {
     const lines = frame.split('\n')
     const at = (needle: string) => lines.findIndex(line => line.includes(needle))
 
-    // Top-anchored, as the canvas draws it: the conversation starts under the
-    // header and the composer is pinned below. Bottom-anchoring this moved
-    // the dead space above the content, which reads far worse on a tall
-    // terminal than a gap under it.
-    const header = at('session 4a91')
+    // Quiet single-line top bar + clean transcript below + edge-to-edge composer.
     const firstRow = at('the scheduler drops tasks')
-    const composerTop = lines.findIndex(line => line.includes('────────') && line.trim().length === 146)
-    expect(firstRow).toBeGreaterThan(header)
-    expect(firstRow - header).toBeLessThanOrEqual(4)
+    const composerTop = lines.findIndex((line, i) => i > firstRow && line === '─'.repeat(150))
+    expect(lines[0] ?? '').toContain('✦ Xerxes')
+    expect(lines[1]).toBe('─'.repeat(150))
+    expect(firstRow).toBeGreaterThanOrEqual(2)
+    expect(firstRow).toBeLessThanOrEqual(4)
     expect(composerTop).toBeGreaterThan(firstRow)
 
-    // The user's own words carry the prompt glyph on a filled band.
-    expect(frame).toContain('❯ the scheduler drops tasks')
-    // The composer frame is intact — a per-side border inside it used to
-    // paint the edge through the text (`╰─◆─code─mode─·─…─╯`).
-    expect(frame).toContain('◆ code mode')
+    // The user's own words carry the `>` prompt glyph on a filled band.
+    expect(frame).toContain('> the scheduler drops tasks')
+    // Whisper-quiet right-aligned bottom status bar below the bottom hairline.
+    expect(frame).toContain('code · claude-sonnet-4.6 · 9% ctx')
     expect(frame).not.toContain('╭─')
     act(() => s.renderer.destroy())
   })
@@ -470,17 +460,16 @@ describe('assembled screens', () => {
     const frame = s.captureCharFrame()
     dump('home', frame)
 
-    // The wordmark dominates, as it does on the canvas: block letters, not a
-    // letter-spaced word at body size.
-    expect(frame).toContain('XERXES')
-    expect(frame).toContain('What are we working on?')
-    expect(frame).not.toContain('██╗  ██╗███████╗██████╗')
+    // Quiet top identity bar + flush top-left Simurgh welcome over pure open canvas (no box border, no quick-start clutter).
+    expect(frame.split('\n')[0] ?? '').toContain('✦ Xerxes')
+    expect(frame).not.toContain('╭─')
+    expect(frame).toContain('Xerxes v0.9.4')
     expect(frame).toContain('Many agents, one terminal.')
-    // Chips read as chips.
-    expect(frame).toContain('START WITH')
-    expect(frame).toContain('1 ⏺ map this repo')
-    // The composer never degrades and never loses its frame.
-    expect(frame).toContain('❯ describe a task, paste a stack trace, or press / for commands')
+    expect(frame).not.toContain('START WITH')
+    expect(frame).not.toContain('What are we working on?')
+    // Edge-to-edge hairline composer + quiet right-aligned status bar.
+    expect(frame).toContain('> Ask anything, or / for commands')
+    expect(frame).toContain('plan · claude-sonnet-4.6 · 9% ctx')
     act(() => s.renderer.destroy())
   })
 })

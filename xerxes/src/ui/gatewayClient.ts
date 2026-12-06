@@ -17,7 +17,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { connect, type Socket } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -188,6 +188,25 @@ export function daemonPaths(
   }
 }
 
+/**
+ * Deterministic per-build fallback socket + pid paths used when the shared
+ * per-user global socket is already owned by a different Xerxes install (such
+ * as the macOS Desktop app running alongside a source checkout).
+ */
+export function buildScopedDaemonPaths(
+  expectedBuildId: string,
+  platform: NodeJS.Platform = process.platform
+): { socketPath: string; pidPath: string } {
+  const globalDigest = 'global-' + createHash('sha256').update(xerxesHome(), 'utf8').digest('hex').slice(0, 16)
+  const buildTag = expectedBuildId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'local'
+  const scopedDigest = `${globalDigest}-${buildTag}`
+  const base = join(xerxesHome(), 'daemon')
+  return {
+    socketPath: controlChannelPath(base, scopedDigest, platform),
+    pidPath: join(base, `${scopedDigest}.pid`)
+  }
+}
+
 /** Read-only migration address for an already-running project daemon. */
 export function legacyProjectDaemonPaths(
   projectDir: string,
@@ -245,12 +264,106 @@ export function daemonBuildDecision(input: DaemonBuildDecisionInput): DaemonBuil
   return 'restart'
 }
 
-/** Exact source-checkout daemon signature required before automatic restart. */
-export function daemonCommandMatches(
+/**
+ * Whether a build-mismatched default global daemon belongs to a different
+ * Xerxes install (or an unowned v35 Bun daemon), so this client should leave it
+ * untouched and isolate onto a deterministic build-scoped socket instead of
+ * failing startup.
+ */
+export function shouldFallbackToBuildScopedDaemon(input: DaemonBuildDecisionInput): boolean {
+  if (
+    input.explicitSocket ||
+    !input.expectedBuildId ||
+    input.actualBuildId === input.expectedBuildId ||
+    input.daemonRuntime !== 'bun-typescript' ||
+    input.daemonProtocol !== 35
+  ) {
+    return false
+  }
+  // Same-install daemons either restart in place when idle or report busy work;
+  // only daemons not owned by this install fall back to a build-scoped socket.
+  const ownedByThisInstall =
+    input.daemonPid !== undefined &&
+    input.pidFilePid === input.daemonPid &&
+    input.commandMatches
+  return !ownedByThisInstall
+}
+
+const XERXES_INSTALL_ENTRY_TAILS: readonly (readonly [string, string])[] = [
+  ['src', 'cli.ts'],
+  ['dist', 'cli.js'],
+  ['bin', 'xerxes.js']
+]
+
+function normalizeDaemonPath(value: string, platform: NodeJS.Platform): string {
+  const pathImpl = isWindows(platform) ? win32 : posix
+  const normalized = pathImpl.normalize(isWindows(platform) ? value.replaceAll('/', '\\') : value)
+  return isWindows(platform) ? normalized.toLowerCase() : normalized
+}
+
+function safeRealpath(value: string): string | undefined {
+  try {
+    return existsSync(value) ? realpathSync(value) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve all CLI entry paths belonging to the same Xerxes package install as
+ * `entryPath` (`src/cli.ts`, `dist/cli.js`, `bin/xerxes.js` under one package
+ * root, plus canonical symlinks). Packaged/standalone entries such as Desktop's
+ * `Resources/runtime/cli.js` match only themselves.
+ */
+function sameInstallDaemonEntries(entryPath: string, platform: NodeJS.Platform): readonly string[] {
+  const pathImpl = isWindows(platform) ? win32 : posix
+  const rawVariants = new Set<string>([entryPath])
+  const resolvedEntry = safeRealpath(entryPath)
+  if (resolvedEntry) rawVariants.add(resolvedEntry)
+
+  const candidates = new Set<string>()
+  for (const variant of rawVariants) {
+    candidates.add(normalizeDaemonPath(variant, platform))
+    const clean = pathImpl.normalize(isWindows(platform) ? variant.replaceAll('/', '\\') : variant)
+    const file = pathImpl.basename(clean)
+    const parentDir = pathImpl.dirname(clean)
+    const parentName = pathImpl.basename(parentDir)
+    const matchesTail = XERXES_INSTALL_ENTRY_TAILS.some(([dirName, fileName]) =>
+      isWindows(platform)
+        ? parentName.toLowerCase() === dirName && file.toLowerCase() === fileName
+        : parentName === dirName && file === fileName
+    )
+    if (!matchesTail) continue
+    const packageRoot = pathImpl.dirname(parentDir)
+    if (!packageRoot || packageRoot === parentDir) continue
+    for (const [dirName, fileName] of XERXES_INSTALL_ENTRY_TAILS) {
+      const sibling = pathImpl.join(packageRoot, dirName, fileName)
+      candidates.add(normalizeDaemonPath(sibling, platform))
+      const realSibling = safeRealpath(sibling)
+      if (realSibling) candidates.add(normalizeDaemonPath(realSibling, platform))
+    }
+  }
+  return [...candidates]
+}
+
+function isExpectedDaemonBinary(binaryPrefix: string, launchBinary: string, platform: NodeJS.Platform): boolean {
+  const trimmed = binaryPrefix.trim()
+  if (!trimmed) return false
+  const normalizedBinary = normalizeDaemonPath(trimmed, platform)
+  const normalizedLaunch = normalizeDaemonPath(launchBinary.trim(), platform)
+  if (normalizedLaunch && normalizedBinary === normalizedLaunch) return true
+  return /(?:^|[\\/])bun(?:\.exe)?$/i.test(trimmed)
+}
+
+/**
+ * Extract the running daemon CLI entry path when `command` is a Xerxes daemon
+ * bound to the exact `--socket` and `--pid-file` in `launch.args`.
+ */
+export function parseDaemonCommandEntry(
   command: string,
   launch: BunDaemonLaunch,
   platform: NodeJS.Platform = process.platform
-): boolean {
+): string | undefined {
   const [entryPath, daemon, projectFlag, projectDir, socketFlag, socketPath, pidFlag, pidPath] = launch.args
   if (
     daemon !== 'daemon' ||
@@ -262,24 +375,66 @@ export function daemonCommandMatches(
     !socketPath ||
     !pidPath
   ) {
-    return false
+    return undefined
   }
-  // Refuse ambiguous command displays. A checkout path containing whitespace
-  // remains usable, but the user must restart that daemon explicitly.
-  if ([entryPath, projectDir, socketPath, pidPath].some(value => /\s/.test(value))) {
-    return false
+  if ([entryPath, projectDir, socketPath, pidPath].some(value => /[\r\n\0]/.test(value))) {
+    return undefined
   }
   // Windows reports a single quoted command line — `"C:\...\bun.exe"
-  // "C:\...\cli.ts" daemon --project-dir ...` — so the argv-joined expectation
-  // never appears verbatim and every Windows daemon looked unrecognized, which
-  // downgraded a routine build-change restart into "restart it explicitly".
-  // Dropping the quotes is safe here: a Windows path cannot contain `"`, and the
-  // whitespace guard above already rejected anything whose tokens could merge.
-  // POSIX matching is left byte-identical.
-  const observed = isWindows(platform) ? command.replaceAll('"', '') : command
-  return observed.includes(
-    `${entryPath} daemon --project-dir ${projectDir} --socket ${socketPath} --pid-file ${pidPath}`
-  )
+  // "C:\...\cli.ts" daemon --project-dir ...`. Dropping quotes is safe because
+  // Windows paths cannot contain `"` and we anchor `--socket` / `--pid-file`.
+  const observed = (isWindows(platform) ? command.replaceAll('"', '') : command).trim()
+  if (!observed) return undefined
+
+  const normalizedObserved = isWindows(platform) ? observed.toLowerCase() : observed
+  const rawSuffix = ` --socket ${socketPath} --pid-file ${pidPath}`
+  const normalizedSuffix = isWindows(platform) ? rawSuffix.toLowerCase() : rawSuffix
+  if (!normalizedObserved.endsWith(normalizedSuffix)) {
+    return undefined
+  }
+
+  const beforeSocket = observed.slice(0, observed.length - rawSuffix.length)
+  const daemonMarker = ' daemon --project-dir '
+  const markerIndex = beforeSocket.indexOf(daemonMarker)
+  if (markerIndex <= 0) return undefined
+
+  const observedProjectDir = beforeSocket.slice(markerIndex + daemonMarker.length)
+  if (
+    !observedProjectDir.trim() ||
+    observedProjectDir.includes(' --socket ') ||
+    observedProjectDir.includes(' --pid-file ')
+  ) {
+    return undefined
+  }
+
+  const beforeDaemon = beforeSocket.slice(0, markerIndex)
+  for (let index = 0; index < beforeDaemon.length; index += 1) {
+    if (beforeDaemon[index] !== ' ') continue
+    const left = beforeDaemon.slice(0, index)
+    const right = beforeDaemon.slice(index + 1).trim()
+    if (right && isExpectedDaemonBinary(left, launch.binary, platform)) {
+      return right
+    }
+  }
+  return undefined
+}
+
+/** Verify the running daemon belongs to this Xerxes install on this control channel before automatic restart. */
+export function daemonCommandMatches(
+  command: string,
+  launch: BunDaemonLaunch,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  const expectedEntry = launch.args[0]
+  if (!expectedEntry) return false
+  const observedEntry = parseDaemonCommandEntry(command, launch, platform)
+  if (!observedEntry) return false
+  const candidates = new Set(sameInstallDaemonEntries(expectedEntry, platform))
+  if (candidates.has(normalizeDaemonPath(observedEntry, platform))) {
+    return true
+  }
+  const realObserved = safeRealpath(observedEntry)
+  return realObserved ? candidates.has(normalizeDaemonPath(realObserved, platform)) : false
 }
 
 type Environment = Readonly<Record<string, string | undefined>>
@@ -477,6 +632,7 @@ export class GatewayClient extends EventEmitter {
   private readonly stderrRing: string[] = []
   private spawnError: Error | null = null
   private spawnedDaemon = false
+  private fallbackDaemonPaths: { socketPath: string; pidPath: string } | null = null
   private closed = false
   private startPromise: Promise<void> | null = null
   private activeSessionKey: string
@@ -571,12 +727,25 @@ export class GatewayClient extends EventEmitter {
         await this.detachSocketSilently()
       }
     }
-    const { socketPath, pidPath } = daemonPaths(this.projectDir)
+    const explicitSocket = Boolean(process.env.XERXES_DAEMON_SOCKET?.trim())
+    let { socketPath, pidPath } = daemonPaths(this.projectDir)
+    this.fallbackDaemonPaths = null
 
     if (await this.tryConnect(socketPath)) {
-      if (await this.ensureConnectedDaemonCurrent(socketPath, pidPath)) {
+      if (await this.ensureConnectedDaemonCurrent(socketPath, pidPath, !explicitSocket)) {
         this.emitClient('gateway.ready', { socketPath, spawned: false })
         return
+      }
+      const scoped = this.consumeFallbackDaemonPaths()
+      if (scoped) {
+        socketPath = scoped.socketPath
+        pidPath = scoped.pidPath
+        if (await this.tryConnect(socketPath)) {
+          if (await this.ensureConnectedDaemonCurrent(socketPath, pidPath, false)) {
+            this.emitClient('gateway.ready', { socketPath, spawned: false })
+            return
+          }
+        }
       }
     }
 
@@ -591,7 +760,7 @@ export class GatewayClient extends EventEmitter {
         throw new Error(`daemon exited (code ${this.proc.exitCode}) before becoming ready:\n${this.stderrSnapshot()}`)
       }
       if (await this.tryConnect(socketPath)) {
-        if (!(await this.ensureConnectedDaemonCurrent(socketPath, pidPath))) {
+        if (!(await this.ensureConnectedDaemonCurrent(socketPath, pidPath, false))) {
           throw new Error('newly spawned Bun daemon reported an unexpected build identity')
         }
         this.emitClient('gateway.ready', { socketPath, spawned: true })
@@ -600,6 +769,12 @@ export class GatewayClient extends EventEmitter {
       await delay(DAEMON_CONNECT_RETRY_MS)
     }
     throw new Error(`daemon did not become ready within ${STARTUP_TIMEOUT_MS}ms:\n${this.stderrSnapshot()}`)
+  }
+
+  private consumeFallbackDaemonPaths(): { socketPath: string; pidPath: string } | null {
+    const scoped = this.fallbackDaemonPaths
+    this.fallbackDaemonPaths = null
+    return scoped
   }
 
   private tryConnect(socketPath: string): Promise<boolean> {
@@ -636,7 +811,11 @@ export class GatewayClient extends EventEmitter {
    * daemon is restarted only when its RPC PID, pid file, and exact launch
    * command all prove that it is this project's default local daemon.
    */
-  private async ensureConnectedDaemonCurrent(socketPath: string, pidPath: string): Promise<boolean> {
+  private async ensureConnectedDaemonCurrent(
+    socketPath: string,
+    pidPath: string,
+    allowCrossInstallFallback = false
+  ): Promise<boolean> {
     const expectedBuildId = this.expectedDaemonBuildId
     if (!expectedBuildId) {
       return true
@@ -684,7 +863,7 @@ export class GatewayClient extends EventEmitter {
       ...(this.bunDaemonPath ? { XERXES_TUI_BUN_DAEMON: this.bunDaemonPath } : {})
     })
     const command = daemonPid === undefined ? '' : await daemonProcessCommand(daemonPid)
-    const decision = daemonBuildDecision({
+    const decisionInput: DaemonBuildDecisionInput = {
       activeSubagents,
       activeTurns,
       actualBuildId,
@@ -695,7 +874,8 @@ export class GatewayClient extends EventEmitter {
       expectedBuildId,
       explicitSocket: Boolean(process.env.XERXES_DAEMON_SOCKET?.trim()),
       pidFilePid
-    })
+    }
+    const decision = daemonBuildDecision(decisionInput)
 
     if (decision === 'current') {
       return true
@@ -704,6 +884,10 @@ export class GatewayClient extends EventEmitter {
     const mismatch = `Bun daemon build mismatch (running ${actualBuildId || 'unknown'}, expected ${expectedBuildId})`
     if (decision === 'reject' || daemonPid === undefined) {
       await this.detachSocketSilently()
+      if (allowCrossInstallFallback && shouldFallbackToBuildScopedDaemon(decisionInput)) {
+        this.fallbackDaemonPaths = buildScopedDaemonPaths(expectedBuildId)
+        return false
+      }
       // Name the remedy, and name the right one. This used to end every
       // rejection with "restart it explicitly when idle" regardless of why
       // it was rejected — which is actively misleading for a daemon that is
@@ -713,11 +897,13 @@ export class GatewayClient extends EventEmitter {
       const stop = daemonPid === undefined
         ? `find its pid in ${pidPath} and stop that process`
         : `stop it with: kill ${daemonPid}`
+      const runningEntry = daemonPid === undefined ? undefined : parseDaemonCommandEntry(command, launch)
+      const origin = runningEntry ? ` (running ${runningEntry})` : ''
 
       throw new Error(
         busy
           ? `${mismatch}. A session or subagent is still working, so Xerxes left the daemon running. Retry once it goes idle, or ${stop}, then relaunch.`
-          : `${mismatch}. The daemon was not started by this Xerxes install, so Xerxes will not stop it for you. To continue, ${stop}, then relaunch.`
+          : `${mismatch}. The daemon was not started by this Xerxes install${origin}, so Xerxes will not stop it for you. To continue, ${stop}, then relaunch.`
       )
     }
 
@@ -1696,6 +1882,7 @@ export class GatewayClient extends EventEmitter {
       this.rememberSessionKey(sessionId, confirmedSessionKey)
       const status = liveSessionStatus(session)
       const subagentSnapshots = subagentSnapshotsFromSession(session)
+      const title = optionalTrimmedText(session.title)
       const info = await this.sessionInfoFromInitialize(raw, session, captured)
       if (this.socket !== restoringSocket) throw new Error('Connection changed while restoring the session. Retry the connection.')
       this.recoverySnapshotRequired = false
@@ -1713,6 +1900,7 @@ export class GatewayClient extends EventEmitter {
         running: status !== 'idle',
         session_id: sessionId,
         status,
+        ...(title ? { title } : {}),
         ...(subagentSnapshots ? { subagent_snapshots: subagentSnapshots } : {})
       }
     } catch (error) {
@@ -1772,6 +1960,7 @@ export class GatewayClient extends EventEmitter {
       this.rememberSessionKey(sessionId, nextSessionKey)
       const inflight = inflightFromSession(session)
       const subagentSnapshots = subagentSnapshotsFromSession(session)
+      const title = optionalTrimmedText(session.title)
       const messages = transcriptFromStoredMessages(session.transcript)
       const status = liveSessionStatus(session)
       const info = await this.sessionInfoFromInitialize(raw, session, { info: null, usage: null })
@@ -1788,6 +1977,7 @@ export class GatewayClient extends EventEmitter {
         session_id: sessionId,
         session_key: nextSessionKey,
         status,
+        ...(title ? { title } : {}),
         ...(subagentSnapshots ? { subagent_snapshots: subagentSnapshots } : {})
       }
     } catch (error) {
@@ -2680,7 +2870,13 @@ export class GatewayClient extends EventEmitter {
       }
       this.initializeTranscriptCapture = { rows: transcript, sessionId: transcriptSessionId }
     }
+    const isForeignEvent = (ev: AnyEvent): boolean => {
+      if (transcriptSessionId === null) return false
+      const eventSid = (ev as { session_id?: unknown }).session_id
+      return typeof eventSid === 'string' && eventSid.length > 0 && eventSid !== transcriptSessionId
+    }
     const onInfo = (ev: AnyEvent) => {
+      if (isForeignEvent(ev)) return
       const incoming = ev.payload as SessionInfo | undefined
       if (!incoming) {
         return
@@ -2692,6 +2888,7 @@ export class GatewayClient extends EventEmitter {
       }
     }
     const onStatus = (ev: AnyEvent) => {
+      if (isForeignEvent(ev)) return
       const incoming = (ev.payload as { usage?: Usage } | undefined)?.usage
       if (incoming) {
         usage = mergeUsage(usage ?? {}, incoming)
@@ -2718,17 +2915,24 @@ export class GatewayClient extends EventEmitter {
     session: RpcObject,
     captured: { info: null | SessionInfo; usage: null | Usage }
   ): Promise<SessionInfo> {
-    // session.open/session.status carry context capacity, usage, reasoning and
-    // telemetry inside `session`, while initialize-era fields may still be
-    // top-level. Merge both surfaces before adapting; selecting only cwd/model
-    // discarded context_limit on every live-tab reattach (`ctx unknown`).
+    // Session-owned fields (`model`, `mode`, `reasoning_effort`,
+    // `permission_mode`, `goal`, `goal_phase`, usage counters) MUST win over
+    // daemon-wide defaults spread at top-level `raw`, while `raw` supplies
+    // handshake-level fields (`skills`, `skill_descriptions`, `version`,
+    // `context_limit`) when absent from `session`.
     const rawInfo = sessionInfoFromInit({
-      ...session,
       ...raw,
-      cwd: raw.cwd ?? session.cwd,
-      mode: raw.mode ?? session.mode,
-      model: raw.model ?? session.model,
-      session_id: raw.session_id ?? session.id
+      ...session,
+      context_limit: session.context_limit ?? raw.context_limit,
+      cwd: session.cwd ?? raw.cwd,
+      mode: session.mode ?? raw.mode,
+      model: session.model ?? raw.model,
+      permission_mode: session.permission_mode ?? raw.permission_mode,
+      reasoning_effort: session.reasoning_effort ?? raw.reasoning_effort,
+      session_id: session.id ?? raw.session_id,
+      skill_descriptions: raw.skill_descriptions ?? session.skill_descriptions,
+      skills: raw.skills ?? session.skills,
+      version: raw.version ?? session.version
     })
     const withEvent = mergeSessionInfo(rawInfo, captured.info ?? undefined)
     const withUsage = captured.usage

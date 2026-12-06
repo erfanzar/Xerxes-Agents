@@ -17,7 +17,9 @@ export function parseTodoList(text: string): readonly Record<string, unknown>[] 
 }
 
 
-export function todosFromExecutions(executions: readonly unknown[]): readonly Record<string, unknown>[] {
+export function latestTodosFromExecutions(
+  executions: readonly unknown[],
+): readonly Record<string, unknown>[] | undefined {
   for (let i = executions.length - 1; i >= 0; i--) {
     const value = executions[i];
     if (!value || typeof value !== "object") continue;
@@ -26,5 +28,9 @@ export function todosFromExecutions(executions: readonly unknown[]): readonly Re
     const result = row.result ?? row.return_value;
     if (typeof result === "string") return parseTodoList(result);
   }
-  return [];
+  return undefined;
+}
+
+export function todosFromExecutions(executions: readonly unknown[]): readonly Record<string, unknown>[] {
+  return latestTodosFromExecutions(executions) ?? [];
 }

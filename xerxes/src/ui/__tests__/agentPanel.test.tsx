@@ -16,6 +16,8 @@ import {
   AgentPanelHotkey,
   AgentPanelOverlay,
   collectAgentPanelRecords,
+  formatAgentToolCall,
+  sanitizeAgentSummary,
   shortAgentTitle,
   shouldShowAgentSidebar
 } from '../opentui/agentPanel.js'
@@ -124,7 +126,7 @@ describe('OpenTUI agent panel', () => {
       act(() => setup.mockInput.pressEnter())
       await setup.flush()
       expect(setup.captureCharFrame()).toContain('FILES TOUCHED')
-      expect(setup.captureCharFrame()).toContain('Esc back to the list')
+      expect(setup.captureCharFrame()).toContain('Esc back')
     } finally {
       act(() => setup.renderer.destroy())
       resetPanelWidth()
@@ -194,13 +196,14 @@ describe('OpenTUI agent panel', () => {
       await setup.flush()
       const detail = setup.captureCharFrame()
 
-      expect(detail).toContain('✦ Agent')
+      expect(detail).toContain('Agent')
+      expect(detail).not.toContain('✦ Agent')
       expect(detail).toContain('1.2k in · 340 out · 90 reasoning · 2 API calls')
       expect(detail).toContain('TOOL CALLS · 2')
-      // The finished call reports how long it took, leader-dotted to the
-      // right edge; the live one says `running…` rather than inventing a
-      // duration it does not have.
-      expect(detail).toContain('ReadFile')
+      // The finished call uses clean human tool formatting and reports duration;
+      // the live one says `running…` rather than inventing a duration it does not have.
+      expect(detail).toContain('Read')
+      expect(detail).toContain('src/auth/policy.ts')
       expect(detail).toMatch(/2\.4s/)
       expect(detail).toContain('running…')
 
@@ -212,7 +215,7 @@ describe('OpenTUI agent panel', () => {
       })
       await setup.flush()
       expect(closed).toBe(false)
-      expect(setup.captureCharFrame()).toContain('✦ Agent View')
+      expect(setup.captureCharFrame()).toContain('Agent View')
 
       act(() => setup.mockInput.pressEscape())
       // The renderer holds a bare ESC briefly to disambiguate escape sequences.
@@ -242,7 +245,8 @@ describe('OpenTUI agent panel', () => {
       await setup.flush()
       const frame = setup.captureCharFrame()
 
-      expect(frame).toContain('✦ Agent ')
+      expect(frame).toContain('Agent ')
+      expect(frame).not.toContain('✦ Agent')
       expect(frame).toContain('TOOL CALLS')
     } finally {
       act(() => setup.renderer.destroy())
@@ -384,7 +388,7 @@ describe('OpenTUI agent panel', () => {
     }
   })
 
-  it('keeps the overlay inside the terminal and its footer on screen for a long agent list', async () => {
+  it.each([40, 120])('keeps the close hint visible on a populated %i-column agent panel', async width => {
     // Ten agents is far more than fits: the frame previously grew to its content
     // height and ran off the bottom of the terminal, taking the footer — the only
     // place the close key is advertised — with it.
@@ -393,15 +397,15 @@ describe('OpenTUI agent panel', () => {
     )
     const setup = await testRender(
       <AgentPanelOverlay history={[]} liveAgents={many} onClose={() => {}} t={DEFAULT_THEME} />,
-      { height: 40, width: 120 }
+      { height: 40, width }
     )
 
     try {
       await setup.flush()
       const rows = setup.captureCharFrame().split('\n')
 
-      expect(rows.join('\n')).toContain('10 working')
-      expect(rows.join('\n')).toContain('F6/Esc close')
+      if (width >= 120) expect(rows.join('\n')).toContain('10 working')
+      expect(rows.join('\n')).toContain('Esc close')
       // The frame must not spill past the viewport it was given.
       expect(rows.filter(row => row.trim()).length).toBeLessThanOrEqual(40)
     } finally {
@@ -438,7 +442,7 @@ describe('OpenTUI agent panel', () => {
     }
   })
 
-  it('presents the mockup 04 panel: ruled header, group captions, framed cards', async () => {
+  it('presents the cohesive borderless agent panel: ruled header, section captions, borderless 2-line rows', async () => {
     const many = [
       agent({ id: 'wait-1', notes: ['Asks: proceed?'], status: 'waiting', title: 'Flaky Triage' }),
       agent({ id: 'run-1', status: 'running', title: 'Migration Scripts' }),
@@ -454,27 +458,26 @@ describe('OpenTUI agent panel', () => {
       const frame = setup.captureCharFrame()
 
       // Header bar with counts and the live/idle state on the right.
-      expect(frame).toContain('✦ Agent View')
+      expect(frame).toContain('Agent View')
+      expect(frame).not.toContain('✦ Agent')
       expect(frame).toContain('3 agents · 1 working')
       expect(frame).toContain('live')
       // The action-order captions — unblock → monitor → review.
       expect(frame).toContain('NEEDS INPUT · 1')
       expect(frame).toContain('WORKING · 1')
       expect(frame).toContain('READY TO REVIEW · 1')
-      // Rounded card outlines and the header/footer hairlines.
-      expect(frame).toContain('╭')
+      // Sleek borderless rows (ZERO clunky rounded card frames) + crisp section rules.
+      expect(frame).not.toContain('╭')
+      expect(frame).not.toContain('╰')
       expect(frame).toContain('─')
       // No gateway here, so retry is unadvertised — the no-daemon footer.
-      // ⌃b/⌃f, not PgUp/PgDn: compact laptop keyboards have no page keys, and
-      // a hint you cannot physically press is a hint that does not map to a
-      // real capability.
-      expect(frame).toContain('↑↓ select · Enter inspect · ⌃b/⌃f page · F6/Esc close')
+      expect(frame).toContain('⌃b/⌃f page  ↑↓ select  Enter inspect  Esc close')
     } finally {
       act(() => setup.renderer.destroy())
     }
   })
 
-  it.each([[100, 30], [280, 80], [40, 16]])('fits the empty agent view to its content at %ix%i', async (width, height) => {
+  it.each([[100, 30], [280, 80], [40, 16]])('renders the empty agent view full-screen borderless at %ix%i', async (width, height) => {
     let closed = false
     const setup = await testRender(
       <AgentPanelOverlay history={[]} liveAgents={[]} onClose={() => { closed = true }} t={DEFAULT_THEME} />,
@@ -483,13 +486,8 @@ describe('OpenTUI agent panel', () => {
     try {
       await setup.flush()
       const frame = setup.captureCharFrame()
-      const rows = frame.split('\n')
-      const top = rows.findIndex(row => row.includes('╭'))
-      const bottom = rows.findIndex(row => row.includes('╰'))
-      expect(top).toBeGreaterThanOrEqual(0)
-      expect(bottom - top + 1).toBeLessThanOrEqual(11)
-      expect(rows[top]!.trim().length).toBeLessThanOrEqual(64)
-      expect(Math.abs(top - (height - bottom - 1))).toBeLessThanOrEqual(1)
+      expect(frame).not.toContain('╭')
+      expect(frame).not.toContain('╰')
       expect(frame).toContain('No agents yet')
       expect(frame).toContain('Delegated work appears here.')
       expect(frame).toContain('F6 / Esc close')
@@ -568,7 +566,7 @@ describe('OpenTUI agent panel', () => {
       // Mockup 05 panel-foot: space/r/c/esc. The inspector must advertise
       // every key it actually binds — and only those.
       const frame = setup.captureCharFrame()
-      expect(frame).toContain('c cancel · Esc back to the list')
+      expect(frame).toContain('c cancel  Esc back')
       expect(frame).not.toContain('space')
     } finally {
       act(() => setup.renderer.destroy())
@@ -688,4 +686,156 @@ it('shows the assigned model, profile and reasoning effort in the agent inspecto
     expect(frame).toContain('profile work-profile')
     expect(frame).toContain('effort high')
   } finally { act(() => setup.renderer.destroy()) }
+})
+
+it('renders the Simurgh crest and visual Roster strip and inspects an agent when its sprite is clicked', async () => {
+  const running = auditAgent({ id: 'a-run', status: 'running', summary: undefined, title: 'Parser Worker' })
+  const waiting = auditAgent({ id: 'a-wait', notes: ['Need confirmation'], status: 'waiting', summary: undefined, title: 'Deploy Guard' })
+  const done = auditAgent({ id: 'a-done', durationSeconds: 14, status: 'completed', title: 'Lint Check' })
+  const setup = await testRender(
+    <AgentPanelOverlay history={[]} liveAgents={[running, waiting, done]} onClose={() => {}} t={DEFAULT_THEME} />,
+    { width: 110, height: 36 }
+  )
+  try {
+    await setup.flush()
+    const frame = setup.captureCharFrame()
+    // Half-block Simurgh crest & sprite rows + Roster header with state badges.
+    expect(frame).toMatch(/[▀▄█]/)
+    expect(frame).toContain('Roster · 3 agents · 1 working')
+    expect(frame).toContain('● working')
+    expect(frame).toContain('○ waiting')
+    expect(frame).toContain('✓ done')
+    expect(frame).toContain('14s · 3 tools')
+
+    // Clicking a sprite card in the Roster selects and inspects that agent.
+    const lines = frame.split('\n')
+    const rosterLine = lines.findIndex(line => line.includes('Lint Check') && line.includes('Parser Worker'))
+    expect(rosterLine).toBeGreaterThan(-1)
+    const clickX = lines[rosterLine]!.indexOf('Lint Check') + 2
+    await act(async () => setup.mockMouse.click(clickX, rosterLine))
+    await setup.flush()
+
+    const inspected = setup.captureCharFrame()
+    expect(inspected).toContain('Agent')
+    expect(inspected).toContain('Lint Check')
+    expect(inspected).toContain('TOOL CALLS')
+    expect(inspected).toContain('Esc back')
+  } finally { act(() => setup.renderer.destroy()) }
+})
+
+it('sanitizes raw JSON/table summaries and formats inspector tool calls & Markdown results cleanly', async () => {
+  expect(formatAgentToolCall('GrepTool', 'path=xerxes/src/tools/codingTools.ts, pattern=registry\\.reg')).toEqual({
+    label: 'Grep',
+    target: 'codingTools.ts'
+  })
+  expect(formatAgentToolCall('ApplyPatchTool', 'patch=*** Begin Patch *** Update File: xerxes/src/context/headroom.ts')).toEqual({
+    label: 'Apply Patch',
+    target: 'headroom.ts'
+  })
+  expect(formatAgentToolCall('check_command', 'proc_id=6eff9cd2bd99, wait_ms=60000, max_output_chars=2500')).toEqual({
+    label: 'Check Command',
+    target: 'waiting 60s'
+  })
+  expect(formatAgentToolCall('ReadFileTool', 'file_path=xerxes/src/tools/codingTools.ts, offset=1415, limit=40')).toEqual({
+    label: 'Read',
+    target: 'codingTools.ts'
+  })
+  expect(formatAgentToolCall('exec_command', 'cmd=git, args=diff --check -- xerxes/src/context/headroom.ts')).toEqual({
+    label: 'Bash',
+    target: 'git diff --check -- xerxes/src/context/headroom.ts'
+  })
+  expect(sanitizeAgentSummary('✓ exec_command — {"command":["bun","test","./test/codingToolsAudit.test.ts"]}')).toBe(
+    'Bash bun test ./test/codingToolsAudit.test.ts'
+  )
+  expect(
+    sanitizeAgentSummary(
+      'Two names lacked useful hints:\n| Foreign | New hint |\n|---|---|\n| `LS` | `List` |'
+    )
+  ).toBe('Two names lacked useful hints.')
+
+  const started = Date.now() - 5_000
+  const polished = auditAgent({
+    agentType: 'coder',
+    goal: 'Repo: /Users/erfan/Documents/Projects/Xerxes-Agents (Bun-only strict TypeScript)',
+    model: 'gpt-6.2-astra',
+    providerProfile: 'codex-Omid',
+    reasoningEffort: 'medium',
+    summary: '## Summary\nRechecked `apply_diff` and **verified** `headroom.ts`.',
+    title: 'Audit Compaction Tool',
+    toolCalls: [
+      { endedAt: started + 2, id: 'c1', name: 'GrepTool', ok: true, preview: 'path=xerxes/src/tools/codingTools.ts, pattern=reg', startedAt: started },
+      { endedAt: started + 7, id: 'c2', name: 'ApplyPatchTool', ok: true, preview: 'patch=*** Begin Patch *** Update File: xerxes/src/context/headroom.ts', startedAt: started },
+      { endedAt: started + 7400, id: 'c3', name: 'check_command', ok: true, preview: 'proc_id=6eff9cd2bd99, wait_ms=60000', startedAt: started }
+    ]
+  })
+  const setup = await testRender(
+    <AgentPanelOverlay history={[]} liveAgents={[polished]} onClose={() => {}} t={DEFAULT_THEME} />,
+    { width: 160, height: 38 }
+  )
+  try {
+    await setup.flush()
+    const frame = setup.captureCharFrame()
+    expect(frame).not.toContain('╭')
+    expect(frame).not.toContain('GrepTool')
+    expect(frame).not.toContain('ApplyPatchTool')
+    expect(frame).not.toContain('proc_id=')
+    expect(frame).not.toContain('## Summary')
+    expect(frame).not.toContain('`apply_diff`')
+    expect(frame).toContain('Grep')
+    expect(frame).toContain('codingTools.ts')
+    expect(frame).toContain('Apply Patch')
+    expect(frame).toContain('headroom.ts')
+    expect(frame).toContain('Check Command')
+    expect(frame).toContain('waiting 60s')
+    expect(frame).toContain('coder · gpt-6.2-astra')
+    expect(frame).toContain('profile codex-Omid · effort medium')
+  } finally {
+    act(() => setup.renderer.destroy())
+  }
+})
+
+it('renders full Markdown tables in RESULT without raw pipe separators or mid-word truncation', async () => {
+  const longSuffix = 'The regression test verifies both calls fail with a hint when the target is visible, fail without a hint when hidden, and never leak stale names.'
+  const summary = [
+    'Two names in the supplied audit list lacked useful hints:',
+    '',
+    '| Foreign name | New hint | Confirmed target |',
+    '|---|---|---|',
+    '| `LS` | `ListDir` | `fileTools.ts` |',
+    '| `MultiEdit` | `ApplyPatchTool` | `applyPatchTool.ts` |',
+    '',
+    `${'Details verified across runtime and UI layers. '.repeat(28)}${longSuffix}`
+  ].join('\n')
+  const setup = await testRender(
+    <AgentPanelOverlay
+      history={[]}
+      liveAgents={[auditAgent({ summary, title: 'Audit Foreign Tool Names' })]}
+      onClose={() => {}}
+      t={DEFAULT_THEME}
+    />,
+    { width: 160, height: 48 }
+  )
+  try {
+    await vi.waitFor(async () => {
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toContain('Two names in the supplied audit list lacked useful hints:')
+      expect(frame).toContain('Foreign name')
+      expect(frame).toContain('ListDir')
+      expect(frame).toContain('MultiEdit')
+      expect(frame).toContain('ApplyPatchTool')
+      expect(frame).toContain('╭─')
+      expect(frame).not.toContain('|---|---|---|')
+    })
+    // Scroll down in the inspector to confirm the tail of the >1,200-char RESULT is NOT truncated mid-word.
+    act(() => setup.mockInput.pressEnter())
+    await setup.flush()
+    act(() => setup.mockInput.pressKey('END'))
+    await vi.waitFor(async () => {
+      await setup.flush()
+      expect(setup.captureCharFrame()).toContain('never leak stale names.')
+    })
+  } finally {
+    act(() => setup.renderer.destroy())
+  }
 })

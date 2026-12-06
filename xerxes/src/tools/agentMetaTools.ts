@@ -439,6 +439,19 @@ export function registerSessionSearchTool(registry: ToolRegistry, port: SessionS
 }
 
 /**
+ * Register only the read-only skill catalog tools (skills_list, skill_view)
+ * over the host's active SkillRegistry — never skill_manage or
+ * mixture_of_agents. The knowledge-curator preset names these two; without
+ * this nothing in production registered them and it could not see any skill.
+ */
+export function registerSkillCatalogTools(registry: ToolRegistry, skillRegistry: SkillRegistry, agentId = 'default'): void {
+  const options: AgentMetaToolsOptions = { skillRegistry }
+  const readOnly = { concurrencySafe: true, destructive: false, openWorld: false, readOnly: true }
+  registry.register(SKILLS_LIST_DEFINITION, inputs => skillsListTool(inputs, options), agentId, readOnly)
+  registry.register(SKILL_VIEW_DEFINITION, inputs => skillViewTool(inputs, options), agentId, readOnly)
+}
+
+/**
  * The learning tools are registered for every session but a built-in agent
  * only sees tools named in its catalog. They shipped without being added, so
  * no model could call them. Widen built-in catalogs only; user agents keep

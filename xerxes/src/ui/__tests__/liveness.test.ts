@@ -12,16 +12,25 @@ import {
 } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import {
+  BRAILLE_SPINNER_FRAMES,
+  brailleSpinnerFrame,
   describeLiveness,
   pulsingAccentColor,
   LIVENESS_PULSE_MS,
   LIVENESS_STALL_MS,
   LIVENESS_TOKENS_AFTER_MS,
   LIVENESS_VERB_MS,
+  SPINNER_FRAMES,
   livenessGlyph,
   livenessLabel,
   livenessTokens,
-  livenessVerb
+  livenessVerb,
+  shimmerPalette,
+  shimmerPingPongCenter,
+  shimmerSpinnerColor,
+  shimmerTextRuns,
+  shimmerWaveColor,
+  spinnerFrame
 } from '../lib/liveness.js'
 import { DEFAULT_BRANDING, Skin } from '../lib/skinEngine.js'
 
@@ -94,11 +103,20 @@ describe('liveness intensity', () => {
 })
 
 describe('liveness glyph and verb', () => {
-  it('walks the pulse frames with intensity and freezes when stalled', () => {
+  it('walks the spinner frames with intensity, cycles Braille shimmer frames, and freezes when stalled', () => {
+    expect(SPINNER_FRAMES).toEqual(['·', '✢', '✳', '✶', '✻', '✽'])
+    expect(BRAILLE_SPINNER_FRAMES).toEqual(['⣿', '⣷', '⣯', '⣟', '⡿', '⢿', '⣻', '⣽'])
     expect(livenessGlyph('streaming', 0)).toBe('·')
-    expect(livenessGlyph('streaming', 1)).toBe('◆')
-    expect(livenessGlyph('tool', 0.5)).toBe('◈')
+    expect(livenessGlyph('streaming', 1)).toBe('✽')
+    expect(livenessGlyph('tool', 0.5)).toBe('✶')
     expect(livenessGlyph('stalled', 1)).toBe('◌')
+    expect(spinnerFrame(0)).toBe('·')
+    expect(spinnerFrame(120)).toBe('✢')
+    expect(spinnerFrame(480)).toBe('✻')
+    expect(spinnerFrame(720)).toBe('·')
+    expect(brailleSpinnerFrame(0)).toBe('⣿')
+    expect(brailleSpinnerFrame(100)).toBe('⣷')
+    expect(brailleSpinnerFrame(800)).toBe('⣿')
   })
 
   it('rotates verbs on the clock and wraps around the list', () => {
@@ -264,5 +282,58 @@ describe('pulsingAccentColor', () => {
     expect(pulsingAccentColor(2_400)).toBe('#22d3ee')
     // Continuous past the wrap, no snap.
     expect(pulsingAccentColor(2_401)).toBe(pulsingAccentColor(1))
+  })
+})
+
+describe('ping-pong blue light beam shimmer', () => {
+  it('sweeps forward left → right and returns smoothly right → left', () => {
+    const length = 16
+    const halfCycle = Math.max(10, Math.round(length * 1.15))
+    const c0 = shimmerPingPongCenter(length, 0)
+    const cQuarter = shimmerPingPongCenter(length, Math.floor(halfCycle / 2))
+    const cHalf = shimmerPingPongCenter(length, halfCycle)
+    const cThreeQuarter = shimmerPingPongCenter(length, halfCycle + Math.floor(halfCycle / 2))
+    const cFull = shimmerPingPongCenter(length, halfCycle * 2)
+
+    expect(c0).toBeCloseTo(0, 5)
+    expect(cQuarter).toBeGreaterThan(c0)
+    expect(cHalf).toBeCloseTo(length - 1, 5)
+    expect(cThreeQuarter).toBeLessThan(cHalf)
+    expect(cThreeQuarter).toBeGreaterThan(0)
+    expect(cFull).toBeCloseTo(0, 5)
+  })
+
+  it('keeps distant characters calm grey while illuminating the beam peak in vivid sky-blue', () => {
+    const dark = shimmerPalette(false)
+    expect(dark.base).toBe('#6e7681')
+    expect(dark.beam).toBe('#3b82f6')
+    expect(dark.peak).toBe('#7cc4ff')
+
+    // At tick 0, beam center is at index 0: index 0 is vivid sky-blue peak, index 15 is calm grey.
+    expect(shimmerWaveColor(0, 16, 0, dark.base, dark.beam, dark.peak)).toBe(dark.peak)
+    expect(shimmerWaveColor(15, 16, 0, dark.base, dark.beam, dark.peak)).toBe(dark.base)
+
+    // Mid-sweep: center illuminates middle characters while ends stay grey.
+    const midTick = 9
+    const center = Math.round(shimmerPingPongCenter(16, midTick))
+    expect(shimmerWaveColor(center, 16, midTick, dark.base, dark.beam, dark.peak)).not.toBe(dark.base)
+    expect(shimmerWaveColor(0, 16, midTick, dark.base, dark.beam, dark.peak)).toBe(dark.base)
+  })
+
+  it('coalesces consecutive identical-color runs and preserves full text', () => {
+    const dark = shimmerPalette(false)
+    const text = 'Compacting context…'
+    const runs = shimmerTextRuns(text, 0, dark.base, dark.beam, dark.peak)
+    expect(runs.map(r => r.text).join('')).toBe(text)
+    expect(runs.length).toBeLessThan(Array.from(text).length)
+    expect(runs[0]!.color).toBe(dark.peak)
+    expect(runs.at(-1)!.color).toBe(dark.base)
+  })
+
+  it('tints the unified Braille spinner in crisp silver-white → sky-blue for dark and deep slate → blue for light themes', () => {
+    expect(shimmerSpinnerColor(0, false)).toBe('#dbe4ee')
+    expect(shimmerSpinnerColor(12, false)).toBe('#93c5fd')
+    expect(shimmerSpinnerColor(0, true)).toBe('#1e293b')
+    expect(shimmerSpinnerColor(12, true)).toBe('#2563eb')
   })
 })

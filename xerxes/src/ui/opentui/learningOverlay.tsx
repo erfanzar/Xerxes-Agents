@@ -1,8 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
 import type { ScrollBoxRenderable } from '@opentui/core'
-import { useKeyboard, useTerminalDimensions } from '@opentui/react'
+import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -10,16 +12,37 @@ import type { Lesson } from '../../memory/lessons.js'
 import type { StoredReflectionProposal } from '../../runtime/reflection.js'
 import { useGateway } from '../app/gatewayContext.js'
 import { patchOverlayState } from '../app/overlayStore.js'
-import { $uiSessionId, $uiTheme, getUiState } from '../app/uiStore.js'
+import { $uiSessionId, $uiState, $uiTheme, getUiState } from '../app/uiStore.js'
 import { applyLearningCounts } from '../app/useLearningSync.js'
+import { shortCwd } from '../domain/paths.js'
 import type { LearningListResponse, LearningReviewParams, LearningReviewResponse } from '../gatewayTypes.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
-import { overlayPanelSize, windowItems } from './overlayLayout.js'
-import { Box, Text } from './primitives.js'
+import { TopIdentityBar } from './appChrome.js'
+import { KeyboardHintFooter, solidCanvasBg } from './diffPanel.js'
+import { SectionRuleHeader } from './immortalSprites.js'
+import { windowItems } from './overlayLayout.js'
+import { Box, Span, Text } from './primitives.js'
 
 type ReviewRow = { target: 'proposal'; item: StoredReflectionProposal } | { target: 'lesson'; item: Lesson }
 const rowStatus = (row: ReviewRow) => row.target === 'proposal' ? row.item.status : row.item.reviewStatus
 const rowLabel = (row: ReviewRow) => row.target === 'proposal' ? row.item.proposal.target : row.item.cue
+
+function formatOutcome(outcome: unknown): string {
+  if (!outcome || typeof outcome !== 'object') return String(outcome ?? '')
+  const entries = Object.entries(outcome as Record<string, unknown>).filter(([, value]) => value !== undefined && value !== null && value !== '')
+  if (!entries.length) return 'Recorded'
+  return entries
+    .map(([key, value]) => {
+      const label = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
+      const formatted = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+        ? String(value)
+        : Array.isArray(value)
+          ? value.map(item => String(item)).join(', ')
+          : Object.entries(value as Record<string, unknown>).map(([k, v]) => `${k}=${String(v)}`).join(', ')
+      return `${label}: ${formatted}`
+    })
+    .join('\n')
+}
 
 /** Full, plain-text evidence and content, never Markdown-rendered executable instructions. */
 export function learningDetail(row: ReviewRow): string {
@@ -29,18 +52,18 @@ export function learningDetail(row: ReviewRow): string {
       ? `${item.evidence.command} · exit ${item.evidence.exitCode}\n${item.evidence.summary}`
       : item.evidence.kind === 'shared'
         ? `Shared from ${item.evidence.host} via ${item.evidence.source}\n${item.evidence.summary}`
-        : `${item.evidence.toolName} · ${item.evidence.toolCallId}\n${item.evidence.summary}`
-    return `Cue: ${item.cue}\nStatus: ${item.reviewStatus}\nConfidence: ${item.confidence}\n\nLesson\n${item.lesson}\n\nEvidence\n${evidence}`
+        : `${item.evidence.toolName}\n${item.evidence.summary}`
+    return `Cue: ${item.cue}\nStatus: ${item.reviewStatus}\nConfidence: ${item.confidence}\n\nLESSON\n${item.lesson}\n\nEVIDENCE\n${evidence}`
   }
   const item = row.item
   const proposal = item.proposal
   const content = proposal.kind === 'agent_update' ? proposal.agent.yaml
     : proposal.kind === 'plugin_idea' ? `Idea only; no code is written.\n${proposal.plugin.description}`
-    : `Description\n${proposal.skill.description}\n\nInstructions\n${proposal.skill.instructions}`
+    : `DESCRIPTION\n${proposal.skill.description}\n\nINSTRUCTIONS\n${proposal.skill.instructions}`
       + Object.entries(proposal.skill.files ?? {}).map(([path, text]) => `\n\nFile: ${path}\n${text}`).join('')
-  return `${proposal.kind} ${proposal.target}\nStatus: ${item.status}\n\nRationale\n${proposal.rationale}\n\nQuoted evidence\n${proposal.evidence.map(line => `> ${line}`).join('\n')}\n\nProposed content\n${content}`
-    + (item.reason ? `\n\nReason\n${item.reason}` : '')
-    + (item.outcome ? `\n\nOutcome\n${JSON.stringify(item.outcome, null, 2)}` : '')
+  return `${proposal.kind} ${proposal.target}\nStatus: ${item.status}\n\nRATIONALE\n${proposal.rationale}\n\nQUOTED EVIDENCE\n${proposal.evidence.map(line => `> ${line}`).join('\n')}\n\nPROPOSED CONTENT\n${content}`
+    + (item.reason ? `\n\nREASON\n${item.reason}` : '')
+    + (item.outcome ? `\n\nOUTCOME\n${formatOutcome(item.outcome)}` : '')
     + (item.hint ? `\n\n${item.hint}` : '')
 }
 
@@ -49,8 +72,14 @@ export function LearningOverlay() {
   const { rpc } = useGateway()
   const t = useStore($uiTheme)
   const sid = useStore($uiSessionId)
+  const uiState = useStore($uiState)
   const terminal = useTerminalDimensions()
-  const size = overlayPanelSize(terminal, { maxWidth: 100, minWidth: 36, maxHeight: 38, gutterY: 2 })
+  const fullWidth = Math.max(20, Math.floor(terminal.width))
+  const fullHeight = Math.max(12, Math.floor(terminal.height))
+  const innerWidth = Math.max(16, fullWidth - 4)
+  const canvasBg = solidCanvasBg(t)
+  const rawCwd = uiState.info?.cwd?.trim() || process.cwd()
+  const cwdLabel = shortCwd(rawCwd, Math.max(24, Math.min(160, fullWidth - 16)))
   const [data, setData] = useState<Extract<LearningListResponse, { ok: true }> | null>(null)
   const [tab, setTab] = useState<'proposal' | 'lesson'>('proposal')
   const [selected, setSelected] = useState(0)
@@ -123,7 +152,17 @@ export function LearningOverlay() {
       return
     }
     if (busy) { event.preventDefault(); event.stopPropagation(); return }
-    if (reasonAction) return // The focused inline input owns editing and submit.
+    if (reasonAction) {
+      event.preventDefault(); event.stopPropagation()
+      const seq = event.sequence ?? ''
+      if (isAcceptKey(event)) { void review(reasonAction); return }
+      if (key === 'backspace') { setReason(prev => prev.slice(0, -1)); return }
+      if (event.ctrl && key === 'u') { setReason(''); return }
+      if (!event.ctrl && !event.meta && !event.super && !event.option && seq.length > 0 && !/[\x00-\x1f\x7f]/.test(seq)) {
+        setReason(prev => prev + seq)
+      }
+      return
+    }
     event.preventDefault(); event.stopPropagation()
     if (key === 'tab') { setTab(tab === 'proposal' ? 'lesson' : 'proposal'); setSelected(0); setDetail(false); return }
     if (event.ctrl && key === 'r') {
@@ -132,14 +171,15 @@ export function LearningOverlay() {
       void refresh(token).catch(cause => { if (token === epoch.current) setError(rpcErrorMessage(cause)) })
       return
     }
-    if (key === 'return' || key === 'enter') { setDetail(!detail); return }
-    if (key === 'a' && pending) { void review('approve'); return }
-    if ((key === 'r' && pending) || (key === 'b' && canRollback)) {
+    if (isAcceptKey(event)) { setDetail(!detail); return }
+    const plain = !event.ctrl && !event.meta && !event.option && !event.super && !event.shift
+    if (plain && key === 'a' && pending) { void review('approve'); return }
+    if (plain && ((key === 'r' && pending) || (key === 'b' && canRollback))) {
       setReasonAction(key === 'r' ? 'reject' : 'rollback'); setReason(''); setError(''); return
     }
     if (detail) {
       if (key === 'up' || key === 'down') scroll.current?.scrollBy(key === 'up' ? -1 : 1)
-      if (key === 'pageup' || key === 'pagedown') scroll.current?.scrollBy((key === 'pageup' ? -1 : 1) * Math.max(1, size.height - 8))
+      if (isPageUpKey(event) || isPageDownKey(event)) scroll.current?.scrollBy((isPageUpKey(event) ? -1 : 1) * Math.max(1, fullHeight - 8))
       if (key === 'home') scroll.current?.scrollTo(0)
       if (key === 'end') scroll.current?.scrollTo(1_000_000)
     } else {
@@ -148,30 +188,144 @@ export function LearningOverlay() {
     }
   })
 
-  const window = windowItems(rows, selectedIndex, Math.max(1, size.height - 10))
-  const compact = terminal.width < 60
-  return <box alignItems="center" backgroundColor={t.ds.scrim} height="100%" justifyContent="center" left={0} position="absolute" top={0} width="100%" zIndex={180}>
-    <Box backgroundColor={t.color.overlayBg} borderStyle="round" borderColor={t.color.border} flexDirection="column" paddingX={1} width={size.width} height={size.height}>
-      <Text bold color={t.color.accent}>What Xerxes learned</Text>
-      <Text color={t.ds.secondary} wrap="truncate-end">{`${tab === 'proposal' ? '› ' : ''}Proposals ${data?.proposals.length ?? 0} · ${tab === 'lesson' ? '› ' : ''}Lessons ${data?.lessons.length ?? 0}`}</Text>
-      {!compact ? <Text color={t.ds.meta}>Nothing applies without your approval. /xerxes help: typed subcommands.</Text> : null}
-      {detail && (row || message || error) ? <scrollbox key={row ? `${row.target}:${row.item.id}` : 'review-report'} ref={scroll} style={{ flexGrow: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
-        <Text color={t.color.text} wrap="wrap">{[row ? learningDetail(row) : '', message ? `Review report\n${message}` : '', error ? `Error\n${error}` : ''].filter(Boolean).join('\n\n')}</Text>
-      </scrollbox> : <Box flexDirection="column" flexGrow={1} minHeight={0} overflow="hidden">
-        {!data ? <Text color={t.ds.meta}>{error ? 'List unavailable · Ctrl+R retry' : 'Loading…'}</Text> : !rows.length ? <Text color={t.ds.meta}>Nothing here to review.</Text> : window.items.map((item, index) => <Box key={item.item.id} backgroundColor={selectedIndex === window.offset + index ? t.ds.selected : undefined} flexShrink={0}>
-          <Text color={t.color.text} wrap="truncate-end">{`${selectedIndex === window.offset + index ? '› ' : '  '}${rowLabel(item)} · ${rowStatus(item)}`}</Text>
-        </Box>)}
-      </Box>}
-      {reasonAction ? <Box flexDirection="column" flexShrink={0}>
-        <Text color={t.color.warn}>{reasonAction === 'reject' ? 'Reject reason (required)' : 'Rollback reason (required)'}</Text>
-        <input focused={!busy} value={reason} onInput={setReason} onSubmit={() => { void review(reasonAction) }} placeholder="Reason required" backgroundColor={t.color.completionMetaBg} textColor={t.color.text} />
-      </Box> : null}
-      {message || error ? <scrollbox style={{ maxHeight: Math.max(2, Math.floor(size.height / 4)), flexShrink: 0 }} contentOptions={{ flexDirection: 'column' }}>
-        {message ? <Text color={t.ds.secondary} wrap="wrap">{message}</Text> : null}
-        {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
-      </scrollbox> : null}
-      <Text color={t.ds.secondary} wrap="truncate-end">{reasonAction ? 'Enter save · Esc cancel' : 'Tab section · ↑↓ move · Enter details'}</Text>
-      <Text color={t.ds.secondary} wrap="truncate-end">{busy ? 'Saving… · Esc back' : `${pending ? 'a approve · r reject · ' : canRollback ? 'b rollback · ' : ''}Esc ${detail ? 'back' : 'close'}`}</Text>
-    </Box>
-  </box>
+  usePaste(event => {
+    if (!reasonAction || busy) return
+    event.preventDefault()
+    event.stopPropagation()
+    const pasted = new TextDecoder().decode(event.bytes).replace(/[\r\n]+/g, ' ')
+    if (pasted) setReason(prev => prev + pasted)
+  })
+
+  const window = windowItems(rows, selectedIndex, Math.max(1, fullHeight - 11))
+  const compact = fullWidth < 60
+  const statusColor = (status: string): string =>
+    status === 'applied' || status === 'approved' ? t.color.ok
+      : status === 'pending' ? t.color.brandGold
+        : status === 'rejected' || status === 'failed' || status === 'rolled_back' ? t.color.warn
+          : t.ds.meta
+  return (
+    <box
+      backgroundColor={canvasBg}
+      flexDirection="column"
+      height="100%"
+      left={0}
+      position="absolute"
+      top={0}
+      width="100%"
+      zIndex={180}
+    >
+      {fullHeight >= 20 ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
+      <Box
+        flexDirection="column"
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        overflow="hidden"
+        paddingBottom={fullHeight >= 24 ? 1 : 0}
+        paddingX={2}
+        paddingTop={fullHeight >= 24 ? 1 : 0}
+        width="100%"
+      >
+        <SectionRuleHeader
+          label="What Xerxes learned"
+          {...(innerWidth >= 56 ? { meta: `Proposals ${data?.proposals.length ?? 0} · Lessons ${data?.lessons.length ?? 0}` } : {})}
+          t={t}
+          width={innerWidth}
+        />
+        <Box flexDirection="row" flexShrink={0} gap={1} overflow="hidden" width="100%">
+          <Box
+            backgroundColor={tab === 'proposal' ? t.ds.selected : undefined}
+            flexShrink={0}
+            onClick={() => { setTab('proposal'); setSelected(0); setDetail(false) }}
+            paddingX={1}
+          >
+            <Text bold={tab === 'proposal'} color={tab === 'proposal' ? t.color.accent : t.ds.meta} wrap="truncate-end">
+              {`${tab === 'proposal' ? '> ' : ''}Proposals ${data?.proposals.length ?? 0}`}
+            </Text>
+          </Box>
+          <Box
+            backgroundColor={tab === 'lesson' ? t.ds.selected : undefined}
+            flexShrink={0}
+            onClick={() => { setTab('lesson'); setSelected(0); setDetail(false) }}
+            paddingX={1}
+          >
+            <Text bold={tab === 'lesson'} color={tab === 'lesson' ? t.color.accent : t.ds.meta} wrap="truncate-end">
+              {`${tab === 'lesson' ? '> ' : ''}Lessons ${data?.lessons.length ?? 0}`}
+            </Text>
+          </Box>
+        </Box>
+        {!compact ? <Text color={t.ds.meta}>Nothing applies without your approval. /xerxes help: typed subcommands.</Text> : null}
+        {detail && (row || message || error) ? <scrollbox key={row ? `${row.target}:${row.item.id}` : 'review-report'} ref={scroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, marginTop: fullHeight >= 24 ? 1 : 0 }} contentOptions={{ flexDirection: 'column' }}>
+          <Text color={t.color.text} wrap="wrap">{[row ? learningDetail(row) : '', message ? `REVIEW REPORT\n${message}` : '', error ? `ERROR\n${error}` : ''].filter(Boolean).join('\n\n')}</Text>
+        </scrollbox> : <Box flexDirection="column" flexGrow={1} flexShrink={1} minHeight={0} overflow="hidden" paddingTop={fullHeight >= 24 ? 1 : 0}>
+          {!data ? <Text color={t.ds.meta}>{error ? 'List unavailable · Ctrl+R retry' : 'Loading…'}</Text> : !rows.length ? <Text color={t.ds.meta}>Nothing here to review.</Text> : window.items.map((item, index) => {
+            const isSelected = selectedIndex === window.offset + index
+            const status = rowStatus(item)
+            return (
+              <Box key={item.item.id} backgroundColor={isSelected ? t.ds.selected : undefined} flexShrink={0} onClick={() => setSelected(window.offset + index)} paddingX={1}>
+                <Text wrap="truncate-end">
+                  <Span bold={isSelected} color={isSelected ? t.color.accent : t.color.text}>
+                    {`${isSelected ? '> ' : '  '}${rowLabel(item)}`}
+                  </Span>
+                  <Span color={t.ds.separator}>{' · '}</Span>
+                  <Span color={statusColor(status)}>{status}</Span>
+                </Text>
+              </Box>
+            )
+          })}
+        </Box>}
+        {reasonAction ? <Box flexDirection="column" flexShrink={0} marginTop={fullHeight >= 24 ? 1 : 0}>
+          <Text color={t.color.warn}>{reasonAction === 'reject' ? 'Reject reason (required)' : 'Rollback reason (required)'}</Text>
+          <Box backgroundColor={t.ds.selected} flexShrink={0} paddingX={1} width="100%">
+            <Text wrap="truncate-end">
+              {reason ? (
+                <>
+                  <Span color={t.color.text}>{reason}</Span>
+                  {!busy ? <Span color={t.color.accent}>▎</Span> : null}
+                </>
+              ) : (
+                <Span color={t.ds.meta}>Reason required</Span>
+              )}
+            </Text>
+          </Box>
+        </Box> : null}
+        {!detail && (message || error) ? <scrollbox style={{ maxHeight: Math.max(2, Math.floor(fullHeight / 4)), flexShrink: 0, marginTop: fullHeight >= 24 ? 1 : 0 }} contentOptions={{ flexDirection: 'column' }}>
+          {message ? <Text color={t.ds.secondary} wrap="wrap">{message}</Text> : null}
+          {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
+        </scrollbox> : null}
+        <Box
+          {...(fullHeight >= 24 ? { borderColor: t.ds.hairline, borderSides: ['top' as const] } : {})}
+          flexShrink={0}
+          marginTop={fullHeight >= 24 ? 1 : 0}
+          width="100%"
+        >
+          {busy ? (
+            <KeyboardHintFooter optional={[{ key: 'Saving…', action: '' }]} pinned={[{ key: 'Esc', action: 'back' }]} t={t} width={innerWidth} />
+          ) : (
+            <KeyboardHintFooter
+              optional={
+                reasonAction
+                  ? [{ key: 'Enter', action: 'save' }]
+                  : detail
+                    ? [
+                        { key: '↑↓', action: 'scroll' },
+                        { key: '⌃b/⌃f', action: 'page' },
+                        ...(pending ? [{ key: 'a', action: 'approve' }, { key: 'r', action: 'reject' }] : canRollback ? [{ key: 'b', action: 'rollback' }] : [])
+                      ]
+                    : [
+                        { key: 'Tab', action: 'section' },
+                        { key: '↑↓', action: 'move' },
+                        { key: 'Enter', action: 'details' },
+                        ...(pending ? [{ key: 'a', action: 'approve' }, { key: 'r', action: 'reject' }] : canRollback ? [{ key: 'b', action: 'rollback' }] : [])
+                      ]
+              }
+              pinned={[{ key: 'Esc', action: detail || reasonAction ? 'back' : 'close' }]}
+              t={t}
+              width={innerWidth}
+            />
+          )}
+        </Box>
+      </Box>
+    </box>
+  )
 }

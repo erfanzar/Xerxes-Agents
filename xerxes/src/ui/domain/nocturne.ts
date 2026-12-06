@@ -24,18 +24,26 @@
 export const GLYPH = {
   /** State. Always coloured, never bare. */
   state: '●',
-  /** Brand, and the cwd marker in the statusbar. */
+  /** Xerxes brand mark (Derafsh Kaviani star) for the top header & wordmark. */
   brand: '✦',
+  /** Live working spinner mark. */
+  spinner: '✻',
+  /** Thinking / reasoning indicator ring (`○ Thought for ...`). */
+  thinking: '○',
+  /** Markdown & summary list bullet (`•`). */
+  bullet: '•',
   /** Expandable, collapsed. */
   collapsed: '▸',
   /** Expandable, open. */
   expanded: '▾',
-  /** A tool call. */
-  tool: '⏺',
-  /** You are typing. */
-  prompt: '❯',
-  /** The ledger line that closes a turn. */
-  ledger: '└',
+  /** A tool call (solid status bullet). */
+  tool: '●',
+  /** You are typing (`> prompt`). */
+  prompt: '>',
+  /** L-hook connector for nested tool results & previews. */
+  hook: '⎿',
+  /** The ledger line / connector that closes or nests under a step. */
+  ledger: '⎿',
   /** Soft-wrap continuation, so a wrap is never read as a second line. */
   wrap: '↳',
   /** Separator between facts. */
@@ -43,7 +51,9 @@ export const GLYPH = {
   /** Statusbar section break — quieter than a separator. */
   sectionBreak: '│',
   /** Mode indicator. */
-  mode: '◆'
+  mode: '◆',
+  /** Bypass / auto-accept mode indicator. */
+  fastForward: '⏵⏵'
 } as const
 
 /**

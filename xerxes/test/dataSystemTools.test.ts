@@ -294,3 +294,16 @@ test('CSVProcessor write refuses an existing file without overwrite', async () =
     expect(await readdir(workspace)).toEqual(['rows.csv'])
   })
 })
+
+test('pure data tools run concurrently; file-writing data tools stay fail-closed', async () => {
+  await inWorkspace(async workspace => {
+    const registry = new ToolRegistry()
+    registerDataTools(registry, new WorkspacePathResolver(workspace))
+    for (const name of ['TextProcessor', 'DataConverter', 'DateTimeProcessor']) {
+      expect(registry.capabilities(name)).toMatchObject({ concurrencySafe: true, readOnly: true, destructive: false, openWorld: false })
+    }
+    for (const name of ['JSONProcessor', 'CSVProcessor']) {
+      expect(registry.capabilities(name)).toMatchObject({ concurrencySafe: false, readOnly: false, destructive: true })
+    }
+  })
+})

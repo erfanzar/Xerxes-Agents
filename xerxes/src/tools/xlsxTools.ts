@@ -76,7 +76,9 @@ export const XLSX_READER_DEFINITION: ToolDefinition = {
     name: 'XlsxReader',
     description: 'Read rows from one sheet of an .xlsx workbook. Cells come back as strings, numbers, booleans or '
       + 'null; dates are returned as the serial numbers stored in the file. Lists every sheet name; reads the '
-      + 'first sheet unless `sheet` is given.',
+      + `first sheet unless \`sheet\` is given. At most max_rows rows are returned (default ${DEFAULT_READ_ROWS}, `
+      + `up to ${MAX_READ_ROWS}); check \`truncated\` before treating the rows as the whole sheet. Date serials `
+      + 'count days from 1899-12-30, so convert them yourself rather than reporting the raw number as a date.',
     parameters: {
       type: 'object',
       additionalProperties: false,

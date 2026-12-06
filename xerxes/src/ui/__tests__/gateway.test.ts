@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  buildScopedDaemonPaths,
   bunDaemonLaunch,
   bunDaemonEnvironment,
   DAEMON_CONNECT_RETRY_MS,
@@ -19,9 +20,11 @@ import {
   formatBunDaemonStartupFailure,
   GatewayClient,
   NativeDaemonUnsupportedError,
+  parseDaemonCommandEntry,
   resolveBunDaemonEntry,
   resolveProjectDir,
-  shellResultFromSlashResponse
+  shellResultFromSlashResponse,
+  shouldFallbackToBuildScopedDaemon
 } from '../gatewayClient.js'
 import { isResponseFrame, normalizeEventType } from '../gatewayTypes.js'
 
@@ -268,19 +271,151 @@ describe('source daemon build compatibility', () => {
     ]
   } as const
 
-  it('matches only the exact source checkout daemon command', () => {
+  it('matches only daemons belonging to the same Xerxes install on the same control channel', () => {
     expect(
       daemonCommandMatches(
         'bun /checkout/src/cli.ts daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
         launch
       )
     ).toBe(true)
+    // Sibling entry points (dist/cli.js, bin/xerxes.js) in the same install root match.
+    expect(
+      daemonCommandMatches(
+        '/opt/homebrew/bin/bun /checkout/dist/cli.js daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
+        launch
+      )
+    ).toBe(true)
+    expect(
+      daemonCommandMatches(
+        'bun /checkout/bin/xerxes.js daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
+        launch
+      )
+    ).toBe(true)
+    // Shared global per-user daemon started from another workspace (including spaces in path).
+    expect(
+      daemonCommandMatches(
+        'bun /checkout/src/cli.ts daemon --project-dir /work/Another Repo --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
+        launch
+      )
+    ).toBe(true)
+    // Different install roots, unrelated executables, and suffix mismatches remain fail-closed.
     expect(
       daemonCommandMatches(
         'bun /other/src/cli.ts daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
         launch
       )
     ).toBe(false)
+    expect(
+      daemonCommandMatches(
+        'bun /other/dist/cli.js daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
+        launch
+      )
+    ).toBe(false)
+    expect(
+      daemonCommandMatches(
+        'grep /checkout/src/cli.ts daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid',
+        launch
+      )
+    ).toBe(false)
+    expect(
+      daemonCommandMatches(
+        'bun /checkout/src/cli.ts daemon --project-dir /work/project --socket /run/xerxes.sock --pid-file /run/xerxes.pid.extra',
+        launch
+      )
+    ).toBe(false)
+  })
+
+  it('distinguishes Desktop-bundled daemons with spaces from source checkouts while matching their own install', () => {
+    const desktopCommand =
+      '/Applications/Xerxes Agents.app/Contents/Resources/bun /Applications/Xerxes Agents.app/Contents/Resources/runtime/cli.js daemon --project-dir /Users/erfan/Documents/Projects/Xerxes-Agents --socket /Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.sock --pid-file /Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.pid'
+    const repoLaunch = {
+      binary: 'bun',
+      entryPath: '/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/cli.ts',
+      args: [
+        '/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/cli.ts',
+        'daemon',
+        '--project-dir',
+        '/Users/erfan/Documents/Projects/Xerxes-Agents',
+        '--socket',
+        '/Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.sock',
+        '--pid-file',
+        '/Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.pid'
+      ]
+    } as const
+    const desktopLaunch = {
+      binary: '/Applications/Xerxes Agents.app/Contents/Resources/bun',
+      entryPath: '/Applications/Xerxes Agents.app/Contents/Resources/runtime/cli.js',
+      args: [
+        '/Applications/Xerxes Agents.app/Contents/Resources/runtime/cli.js',
+        'daemon',
+        '--project-dir',
+        '/Users/erfan/Documents/Projects/Other',
+        '--socket',
+        '/Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.sock',
+        '--pid-file',
+        '/Users/erfan/.xerxes/daemon/global-2cdb10cdaa6c2c03.pid'
+      ]
+    } as const
+
+    // Source checkout MUST NOT stop a daemon started by the separate Desktop app install.
+    expect(daemonCommandMatches(desktopCommand, repoLaunch, 'darwin')).toBe(false)
+    expect(parseDaemonCommandEntry(desktopCommand, repoLaunch, 'darwin')).toBe(
+      '/Applications/Xerxes Agents.app/Contents/Resources/runtime/cli.js'
+    )
+    // Desktop app install itself matches its own daemon despite the space in "Xerxes Agents.app".
+    expect(daemonCommandMatches(desktopCommand, desktopLaunch, 'darwin')).toBe(true)
+  })
+
+  it('matches symlinks and Windows quoted sibling entries within the same install', () => {
+    const root = mkdtempSync(join(tmpdir(), 'xerxes-daemon-match-'))
+    try {
+      const srcDir = join(root, 'pkg', 'src')
+      const distDir = join(root, 'pkg', 'dist')
+      mkdirSync(srcDir, { recursive: true })
+      mkdirSync(distDir, { recursive: true })
+      const srcEntry = join(srcDir, 'cli.ts')
+      const distEntry = join(distDir, 'cli.js')
+      const linkEntry = join(root, 'xerxes-bin')
+      writeFileSync(srcEntry, '')
+      writeFileSync(distEntry, '')
+      symlinkSync(distEntry, linkEntry)
+
+      const symlinkLaunch = {
+        binary: 'bun',
+        entryPath: srcEntry,
+        args: [srcEntry, 'daemon', '--project-dir', root, '--socket', '/run/xerxes.sock', '--pid-file', '/run/xerxes.pid']
+      } as const
+      expect(
+        daemonCommandMatches(
+          `bun ${linkEntry} daemon --project-dir ${root} --socket /run/xerxes.sock --pid-file /run/xerxes.pid`,
+          symlinkLaunch
+        )
+      ).toBe(true)
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+
+    const winLaunch = {
+      binary: 'bun',
+      entryPath: 'C:\\Users\\John Doe\\xerxes\\src\\cli.ts',
+      args: [
+        'C:\\Users\\John Doe\\xerxes\\src\\cli.ts',
+        'daemon',
+        '--project-dir',
+        'C:\\Users\\John Doe\\My Repo',
+        '--socket',
+        '\\\\.\\pipe\\xerxes-global-1234',
+        '--pid-file',
+        'C:\\Users\\John Doe\\.xerxes\\daemon\\global-1234.pid'
+      ]
+    } as const
+    expect(
+      daemonCommandMatches(
+        '"C:\\Program Files\\bun\\bun.exe" "C:\\Users\\John Doe\\xerxes\\dist\\cli.js" daemon --project-dir "C:\\Users\\John Doe\\Other Repo" --socket "\\\\.\\pipe\\xerxes-global-1234" --pid-file "C:\\Users\\John Doe\\.xerxes\\daemon\\global-1234.pid"',
+        winLaunch,
+        'win32'
+      )
+    ).toBe(true)
   })
 
   it('restarts only a mismatched default daemon with matching RPC, pid file, and process identity', () => {
@@ -307,6 +442,258 @@ describe('source daemon build compatibility', () => {
     expect(daemonBuildDecision({ ...local, activeSubagents: undefined })).toBe('reject')
     expect(daemonBuildDecision({ ...local, pidFilePid: 999 })).toBe('reject')
     expect(daemonBuildDecision({ ...local, commandMatches: false })).toBe('reject')
+  })
+
+  it('derives deterministic build-scoped fallback socket and pid paths on POSIX and Windows', () => {
+    const prevHome = process.env.XERXES_HOME
+    try {
+      process.env.XERXES_HOME = '/tmp/xh-fallback'
+      const globalDigest = 'global-' + createHash('sha256').update('/tmp/xh-fallback', 'utf8').digest('hex').slice(0, 16)
+      expect(buildScopedDaemonPaths('058142acb7131513', 'darwin')).toEqual({
+        socketPath: `/tmp/xh-fallback/daemon/${globalDigest}-058142ac.sock`,
+        pidPath: `/tmp/xh-fallback/daemon/${globalDigest}-058142ac.pid`
+      })
+      expect(buildScopedDaemonPaths('058142acb7131513', 'win32')).toEqual({
+        socketPath: `\\\\.\\pipe\\xerxes-${globalDigest}-058142ac`,
+        pidPath: `/tmp/xh-fallback/daemon/${globalDigest}-058142ac.pid`
+      })
+    } finally {
+      if (prevHome === undefined) delete process.env.XERXES_HOME
+      else process.env.XERXES_HOME = prevHome
+    }
+  })
+
+  it('falls back to a build-scoped socket only for cross-install/unowned v35 Bun daemons on the default socket', () => {
+    const base = {
+      activeSubagents: 0,
+      activeTurns: false,
+      actualBuildId: '82de1171440590ad',
+      commandMatches: false,
+      daemonPid: 27046,
+      daemonProtocol: 35,
+      daemonRuntime: 'bun-typescript',
+      expectedBuildId: '058142acb7131513',
+      explicitSocket: false,
+      pidFilePid: 27046
+    } as const
+
+    // Different install owning default global socket (idle or busy) falls back cleanly.
+    expect(shouldFallbackToBuildScopedDaemon(base)).toBe(true)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, activeTurns: true, activeSubagents: 2 })).toBe(true)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, pidFilePid: 99999 })).toBe(true)
+
+    // Explicit socket overrides, matching builds, incompatible protocols, and busy same-install daemons NEVER fall back.
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, explicitSocket: true })).toBe(false)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, actualBuildId: base.expectedBuildId })).toBe(false)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, daemonProtocol: 34 })).toBe(false)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, daemonRuntime: 'other' })).toBe(false)
+    expect(shouldFallbackToBuildScopedDaemon({ ...base, commandMatches: true, activeTurns: true })).toBe(false)
+  })
+
+  it('falls back to a build-scoped socket when another install owns the global socket without stopping it', async () => {
+    const prevHome = process.env.XERXES_HOME
+    const prevSock = process.env.XERXES_DAEMON_SOCKET
+    const home = mkdtempSync(join(tmpdir(), 'xerxes-fallback-home-'))
+    try {
+      process.env.XERXES_HOME = home
+      delete process.env.XERXES_DAEMON_SOCKET
+      const expectedBuildId = '058142acb7131513'
+      const globalPaths = daemonPaths('/fixture/gateway-project')
+      const scopedPaths = buildScopedDaemonPaths(expectedBuildId)
+
+      const client = new GatewayClient({
+        expectedDaemonBuildId: expectedBuildId,
+        projectDir: '/fixture/gateway-project'
+      })
+      const priv = client as unknown as {
+        detachSocketSilently: () => Promise<void>
+        probeDaemonIdentity: () => Promise<Record<string, unknown>>
+        rawRequest: (method: string) => Promise<Record<string, unknown>>
+        spawnBunDaemon: (socketPath: string, pidPath: string) => void
+        tryConnect: (socketPath: string) => Promise<boolean>
+      }
+
+      let connectedPath = ''
+      const spawnedTargets: Array<{ socketPath: string; pidPath: string }> = []
+      const rpcMethods: string[] = []
+      let scopedSpawned = false
+
+      priv.tryConnect = async socketPath => {
+        if (socketPath === globalPaths.socketPath) {
+          connectedPath = socketPath
+          return true
+        }
+        if (socketPath === scopedPaths.socketPath && scopedSpawned) {
+          connectedPath = socketPath
+          return true
+        }
+        return false
+      }
+      priv.detachSocketSilently = async () => {
+        connectedPath = ''
+      }
+      priv.probeDaemonIdentity = async () => {
+        if (connectedPath === globalPaths.socketPath) {
+          return {
+            active_subagents: 0,
+            daemon_build_id: '82de1171440590ad',
+            daemon_protocol: 35,
+            pid: 27046,
+            runtime: 'bun-typescript'
+          }
+        }
+        return {
+          active_subagents: 0,
+          daemon_build_id: expectedBuildId,
+          daemon_protocol: 35,
+          pid: 55555,
+          runtime: 'bun-typescript'
+        }
+      }
+      priv.rawRequest = async method => {
+        rpcMethods.push(method)
+        return { sessions: [] }
+      }
+      priv.spawnBunDaemon = (socketPath, pidPath) => {
+        spawnedTargets.push({ socketPath, pidPath })
+        scopedSpawned = true
+      }
+
+      const ready = vi.fn()
+      client.on('gateway.ready', ready)
+      await client.start()
+
+      // Left the other install's daemon untouched (no restart RPC) and spawned on the build-scoped socket.
+      expect(rpcMethods).not.toContain('runtime.restart_if_idle')
+      expect(spawnedTargets).toEqual([scopedPaths])
+      expect(ready).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ socketPath: scopedPaths.socketPath, spawned: true })
+        })
+      )
+    } finally {
+      if (prevHome === undefined) delete process.env.XERXES_HOME
+      else process.env.XERXES_HOME = prevHome
+      if (prevSock === undefined) delete process.env.XERXES_DAEMON_SOCKET
+      else process.env.XERXES_DAEMON_SOCKET = prevSock
+      rmSync(home, { force: true, recursive: true })
+    }
+  })
+
+  it('reuses an already-running build-scoped daemon when another install owns the global socket', async () => {
+    const prevHome = process.env.XERXES_HOME
+    const prevSock = process.env.XERXES_DAEMON_SOCKET
+    const home = mkdtempSync(join(tmpdir(), 'xerxes-fallback-reuse-'))
+    try {
+      process.env.XERXES_HOME = home
+      delete process.env.XERXES_DAEMON_SOCKET
+      const expectedBuildId = '058142acb7131513'
+      const globalPaths = daemonPaths('/fixture/gateway-project')
+      const scopedPaths = buildScopedDaemonPaths(expectedBuildId)
+
+      const client = new GatewayClient({
+        expectedDaemonBuildId: expectedBuildId,
+        projectDir: '/fixture/gateway-project'
+      })
+      const priv = client as unknown as {
+        detachSocketSilently: () => Promise<void>
+        probeDaemonIdentity: () => Promise<Record<string, unknown>>
+        rawRequest: (method: string) => Promise<Record<string, unknown>>
+        spawnBunDaemon: (socketPath: string, pidPath: string) => void
+        tryConnect: (socketPath: string) => Promise<boolean>
+      }
+
+      let connectedPath = ''
+      const spawnSpy = vi.fn()
+      priv.tryConnect = async socketPath => {
+        if (socketPath === globalPaths.socketPath || socketPath === scopedPaths.socketPath) {
+          connectedPath = socketPath
+          return true
+        }
+        return false
+      }
+      priv.detachSocketSilently = async () => {
+        connectedPath = ''
+      }
+      priv.probeDaemonIdentity = async () =>
+        connectedPath === globalPaths.socketPath
+          ? {
+              active_subagents: 0,
+              daemon_build_id: '82de1171440590ad',
+              daemon_protocol: 35,
+              pid: 27046,
+              runtime: 'bun-typescript'
+            }
+          : {
+              active_subagents: 0,
+              daemon_build_id: expectedBuildId,
+              daemon_protocol: 35,
+              pid: 55555,
+              runtime: 'bun-typescript'
+            }
+      priv.rawRequest = async () => ({ sessions: [] })
+      priv.spawnBunDaemon = spawnSpy
+
+      const ready = vi.fn()
+      client.on('gateway.ready', ready)
+      await client.start()
+
+      expect(spawnSpy).not.toHaveBeenCalled()
+      expect(ready).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ socketPath: scopedPaths.socketPath, spawned: false })
+        })
+      )
+    } finally {
+      if (prevHome === undefined) delete process.env.XERXES_HOME
+      else process.env.XERXES_HOME = prevHome
+      if (prevSock === undefined) delete process.env.XERXES_DAEMON_SOCKET
+      else process.env.XERXES_DAEMON_SOCKET = prevSock
+      rmSync(home, { force: true, recursive: true })
+    }
+  })
+
+  it('still fails closed on build mismatch when XERXES_DAEMON_SOCKET is explicitly set', async () => {
+    const prevHome = process.env.XERXES_HOME
+    const prevSock = process.env.XERXES_DAEMON_SOCKET
+    const home = mkdtempSync(join(tmpdir(), 'xerxes-explicit-sock-'))
+    try {
+      process.env.XERXES_HOME = home
+      process.env.XERXES_DAEMON_SOCKET = join(home, 'explicit.sock')
+      const client = new GatewayClient({
+        expectedDaemonBuildId: '058142acb7131513',
+        projectDir: '/fixture/gateway-project'
+      })
+      const priv = client as unknown as {
+        detachSocketSilently: () => Promise<void>
+        probeDaemonIdentity: () => Promise<Record<string, unknown>>
+        rawRequest: (method: string) => Promise<Record<string, unknown>>
+        spawnBunDaemon: (socketPath: string, pidPath: string) => void
+        tryConnect: (socketPath: string) => Promise<boolean>
+      }
+
+      const spawnSpy = vi.fn()
+      priv.tryConnect = async () => true
+      priv.detachSocketSilently = async () => undefined
+      priv.probeDaemonIdentity = async () => ({
+        active_subagents: 0,
+        daemon_build_id: '82de1171440590ad',
+        daemon_protocol: 35,
+        pid: 27046,
+        runtime: 'bun-typescript'
+      })
+      priv.rawRequest = async () => ({ sessions: [] })
+      priv.spawnBunDaemon = spawnSpy
+
+      await expect(client.start()).rejects.toThrow('Bun daemon build mismatch (running 82de1171440590ad, expected 058142acb7131513)')
+      expect(spawnSpy).not.toHaveBeenCalled()
+    } finally {
+      if (prevHome === undefined) delete process.env.XERXES_HOME
+      else process.env.XERXES_HOME = prevHome
+      if (prevSock === undefined) delete process.env.XERXES_DAEMON_SOCKET
+      else process.env.XERXES_DAEMON_SOCKET = prevSock
+      rmSync(home, { force: true, recursive: true })
+    }
   })
 })
 

@@ -556,6 +556,41 @@ describe("OpenTUI model picker — model pane scrolling", () => {
 });
 
 describe("OpenTUI model picker — mockup 09 two-pane layout", () => {
+  it('never applies a model from an empty filtered provider rail', async () => {
+    const { setup, onSelect } = await renderPicker(async method => method === 'model.options' ? options : { models: ['k3'] }, vi.fn(), { width: 120, allowPersistGlobal: true });
+    try {
+      act(() => setup.mockInput.pressKey('g', { ctrl: true }));
+      await act(async () => setup.mockInput.typeText('zzzzzz'));
+      await setup.flush();
+      act(() => setup.mockInput.pressEnter());
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(setup.captureCharFrame()).toContain('STEP 2 model  · 0');
+    } finally { act(() => setup.renderer.destroy()); }
+  });
+
+  it.each(['right', 'enter', 'click'])('enters the filtered provider by slug with %s', async via => {
+    const { setup, onSelect } = await renderPicker(async method => method === 'model.options' ? options : { models: ['k3'] }, vi.fn(), { width: 120 });
+    try {
+      await act(async () => setup.mockInput.typeText('kimi-local'));
+      await setup.flush();
+      const rail = setup.captureCharFrame();
+      expect(rail).not.toContain('Ctrl+E edit limits');
+      expect(rail).not.toContain('Enter use');
+      if (via === 'click') {
+        const lines = rail.split('\n');
+        const y = lines.findIndex(line => line.includes('kimi-for-coding'));
+        expect(y).toBeGreaterThan(-1);
+        await act(async () => setup.mockMouse.click(lines[y]!.indexOf('kimi-for-coding') + 1, y));
+      } else act(() => via === 'right' ? setup.mockInput.pressArrow('right') : setup.mockInput.pressEnter());
+      await flushPromises(setup);
+      const pane = setup.captureCharFrame();
+      expect(pane).toContain('models · type to filter');
+      expect(pane).toMatch(/> ● Kimi work/);
+      expect(pane).toContain('Ctrl+E edit limits');
+      act(() => setup.mockInput.pressEnter());
+      expect(onSelect.mock.calls[0]?.[0]).toContain('--provider kimi-local');
+    } finally { act(() => setup.renderer.destroy()); }
+  });
   it("shows the provider rail and the focused profile's models side by side", async () => {
     const models: ModelModelsResponse = {
       models: ["kimi-for-coding", "k3", "k3-256k"],
@@ -632,21 +667,19 @@ describe("OpenTUI model picker — mockup 09 two-pane layout", () => {
       await flushPromises(setup);
       await flushPromises(setup, 10);
       const frame = setup.captureCharFrame();
-      const lines = frame.split("\n");
-      const top = lines.findIndex((line) => line.includes("╭"));
-      const bottom = lines.findIndex((line, index) => index > top && line.includes("╰"));
+      const nonEmptyLines = frame.split("\n").filter((line) => line.trim().length > 0);
 
       expect(frame).toContain("Model  ›  Kimi work");
       expect(frame).toContain("profiles · type to filter");
       expect(frame).toContain("STEP 2 model  · 3");
       expect(frame).toContain("active");
-      expect(frame).toContain("current k3 · session · Esc cancel");
-      expect(top).toBeGreaterThanOrEqual(0);
-      // 14, not 13: the panel now reserves its real chrome (frame, padding,
-      // header, footer and the panes' margin — eight rows) instead of five,
-      // so the frame is one row taller and, crucially, no longer three rows
-      // shorter than the content it is supposed to contain.
-      expect(bottom - top).toBeLessThanOrEqual(14);
+      expect(frame).toContain("Keyboard:");
+      expect(frame).toContain("current k3 (session)");
+      expect(frame).toContain("Esc close");
+      // Borderless inline drawer: zero floating rounded box corners and compact height.
+      expect(frame).not.toContain("╭");
+      expect(frame).not.toContain("╰");
+      expect(nonEmptyLines.length).toBeLessThanOrEqual(12);
     } finally {
       act(() => setup.renderer.destroy());
     }
@@ -681,7 +714,7 @@ describe("OpenTUI model picker — mockup 09 two-pane layout", () => {
 
 
 describe("OpenTUI model picker — mockup 09 persistence alias", () => {
-  it("toggles set-as-default with 'a' as well as ctrl+g", async () => {
+  it("filters with 'a' and reserves persistence for Ctrl+G", async () => {
     const request = vi.fn(async (method: string) =>
       method === "model.options"
         ? options
@@ -695,26 +728,23 @@ describe("OpenTUI model picker — mockup 09 persistence alias", () => {
       await flushPromises(setup);
       let frame = setup.captureCharFrame();
       expect(frame).toContain("persist: live runtime");
-      expect(frame).toContain("a set as default");
+      expect(frame).toContain("Ctrl+G set as default");
 
-      // Mockup 09 footer: one key commits the picked model as the default.
       act(() => setup.mockInput.pressKey("a"));
       await setup.flush();
       frame = setup.captureCharFrame();
-      expect(frame).toContain("persist: global");
-      // The alias is consumed — it never leaks into the filter box.
-      expect(frame).not.toContain("filter: a");
+      expect(frame).toContain("persist: live runtime");
+      expect(frame).toContain("filter: a");
 
-      // ctrl+g keeps working as the discoverable spelling of the same toggle.
       act(() => setup.mockInput.pressKey("g", { ctrl: true }));
       await setup.flush();
-      expect(setup.captureCharFrame()).toContain("persist: live runtime");
+      expect(setup.captureCharFrame()).toContain("persist: global");
     } finally {
       act(() => setup.renderer.destroy());
     }
   });
 
-  it("shows the a-set-as-default hint in the two-pane header", async () => {
+  it("shows the Ctrl+G persistence hint in the two-pane footer", async () => {
     const request = vi.fn(async (method: string) =>
       method === "model.options"
         ? options
@@ -727,7 +757,7 @@ describe("OpenTUI model picker — mockup 09 persistence alias", () => {
 
     try {
       await flushPromises(setup);
-      expect(setup.captureCharFrame()).toContain("a set as default");
+      expect(setup.captureCharFrame()).toContain("Ctrl+G set as default");
     } finally {
       act(() => setup.renderer.destroy());
     }

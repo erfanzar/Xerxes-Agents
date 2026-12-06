@@ -7,26 +7,92 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from '@opentui/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { workspaceFileDiff } from '../lib/workspaceDiffPreview.js'
 import { useOptionalGateway } from '../app/gatewayContext.js'
+import { $uiState } from '../app/uiStore.js'
+import { shortCwd } from '../domain/paths.js'
 
 import {
   $panelWidthDelta,
   adjustPanelWidth,
-  PANEL_WIDTH_STEP,
-  withPanelWidthDelta
+  PANEL_WIDTH_STEP
 } from '../app/panelSizeStore.js'
 
-import { OVERLAY_PANEL_SPECS, overlayPanelSize } from './overlayLayout.js'
 import { fileIndexFollowingRow, indexDiffFiles } from '../lib/diffFiles.js'
 import { collectGitDiff, type DiffLine, type GitDiffResult } from '../lib/gitDiff.js'
 import { intraLineWordRanges, type WordRange } from '../lib/wordDiff.js'
-import type { Theme } from '../theme.js'
+import { NOCTURNE_DARK, NOCTURNE_LIGHT, type Theme } from '../theme.js'
 
 import { clipPath, GLYPH } from '../domain/nocturne.js'
 
-import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
+import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
 
+import { TopIdentityBar } from './appChrome.js'
+import { SectionRuleHeader } from './immortalSprites.js'
 import { GroupCaption } from './nocturne.js'
 import { Box, Span, Text } from './primitives.js'
+
+export interface KeyboardHintItem {
+  readonly action: string
+  readonly key: string
+}
+
+/**
+ * Resolve a guaranteed-opaque Nocturne screen background for full-screen
+ * borderless inspector views — even when the host TUI appearance is
+ * `'transparent'` — so underlying transcript rows never bleed through.
+ */
+export function solidCanvasBg(t: Theme): string {
+  if (t.ds.screen && t.ds.screen !== 'transparent') return t.ds.screen
+  const sample = t.color.overlayBg
+  const match = /^#?([0-9a-f]{6})$/i.exec(sample.trim())
+  if (match) {
+    const val = Number.parseInt(match[1]!, 16)
+    const luma = (0.2126 * ((val >> 16) & 0xff) + 0.7152 * ((val >> 8) & 0xff) + 0.0722 * (val & 0xff)) / 255
+    if (luma >= 0.6) return NOCTURNE_LIGHT.screen
+  }
+  return NOCTURNE_DARK.screen
+}
+
+/**
+ * Pinned `agy`-style keyboard footer: bold `Keyboard:` prefix followed by
+ * `<bold key> <dim action>` pairs separated by two spaces. Drops least-important
+ * optional pairs from the front on narrow viewports while pinning `pinned`.
+ */
+export function KeyboardHintFooter({
+  optional = [],
+  pinned,
+  t,
+  width
+}: {
+  optional?: readonly KeyboardHintItem[]
+  pinned: readonly KeyboardHintItem[]
+  t: Theme
+  width: number
+}) {
+  const showPrefix = width >= 46
+  const prefixText = showPrefix ? 'Keyboard: ' : ''
+  const kept = [...optional]
+  const formatPlain = (items: readonly KeyboardHintItem[]) =>
+    prefixText + items.map(item => (item.action ? `${item.key} ${item.action}` : item.key)).join('  ')
+  while (kept.length > 0 && Bun.stringWidth(formatPlain([...kept, ...pinned])) > width) {
+    kept.shift()
+  }
+  const all = [...kept, ...pinned]
+
+  return (
+    <Box flexShrink={0} width="100%">
+      <Text wrap="truncate-end">
+        {showPrefix ? <Span bold color={t.ds.title}>{prefixText}</Span> : null}
+        {all.map((item, idx) => (
+          <Span key={`${item.key}:${item.action}:${idx}`}>
+            {idx > 0 ? '  ' : ''}
+            <Span bold color={t.ds.title}>{item.key}</Span>
+            {item.action ? <Span color={t.ds.meta}>{` ${item.action}`}</Span> : null}
+          </Span>
+        ))}
+      </Text>
+    </Box>
+  )
+}
 
 /**
  * F7 git diff viewer: shows what the worktree changed (staged + unstaged vs
@@ -265,12 +331,14 @@ export function DiffPanelOverlay({
   const [seek, setSeek] = useState<{ row: number } | null>(null)
   const seeking = useRef(false)
   const { height: terminalHeight, width: terminalWidth } = useTerminalDimensions()
-  useStore($panelWidthDelta)
-  const { height: panelHeight, width: fittedWidth } = overlayPanelSize(
-    { height: terminalHeight, width: terminalWidth },
-    OVERLAY_PANEL_SPECS.diff
-  )
-  const panelWidth = withPanelWidthDelta(fittedWidth, terminalWidth)
+  const uiState = useStore($uiState)
+  const widthDelta = useStore($panelWidthDelta)
+  const fullWidth = Math.max(20, Math.floor(terminalWidth))
+  const fullHeight = Math.max(12, Math.floor(terminalHeight))
+  const innerWidth = Math.max(16, fullWidth - 4)
+  const canvasBg = solidCanvasBg(t)
+  const rawCwd = cwd?.trim() || uiState.info?.cwd?.trim() || process.cwd()
+  const cwdLabel = shortCwd(rawCwd, Math.max(24, Math.min(160, fullWidth - 16)))
 
   const reload = useCallback((path?: string, untracked = false) => {
     setDetailPath(path ?? '')
@@ -349,6 +417,7 @@ export function DiffPanelOverlay({
       scrollRef.current?.scrollBy(page)
       syncSelectionFromScroll()
     } else if (event.sequence === ']' || event.sequence === '[') {
+      consumeKey(event)
       // Jump between files. The parsed diff knows the row each file starts
       // at, so this is a seek rather than a page-until-you-find-it. Explicit
       // selection stays authoritative here; the viewport-follow below lands
@@ -406,17 +475,18 @@ export function DiffPanelOverlay({
     () => (diff ? intraLineWordRanges(diff.lines) : new Map<number, WordRange>()),
     [diff]
   )
-  // Only when the panel is wide enough that the index is not stealing the
-  // columns the hunks need.
-  const showFilePane = files.length > 1 && panelWidth >= FILE_PANE_MIN_PANEL_WIDTH
+  // Only when the full-screen canvas is wide enough that the index is not
+  // stealing the columns the hunks need. Shift+Ctrl+←/→ adjusts split width.
+  const showFilePane = files.length > 1 && innerWidth >= FILE_PANE_MIN_PANEL_WIDTH
+  const filePaneWidth = Math.max(24, Math.min(52, FILE_PANE_WIDTH + Math.trunc(widthDelta / 2)))
   useEffect(() => {
     // Newly loaded index rows remount the pane; the seek waits for their layout.
     const box = indexScrollRef.current
     return box ? seekAfterLayout(renderer, box, Math.max(0, fileIdx - 3)) : undefined
   }, [fileIdx, files.length, renderer, showFilePane])
-  const codeWidth = Math.max(panelWidth - (showFilePane ? FILE_PANE_WIDTH + 1 : 0) - 8,
+  const codeWidth = Math.max(innerWidth - (showFilePane ? filePaneWidth + 2 : 0) - 2,
     ...((diff?.lines ?? []).map(line => Bun.stringWidth(line.text) + (GUTTER_WIDTH + 1) * 2 + 4)))
-  const location = cwd?.trim() || 'current workspace'
+  const location = cwd?.trim() ? shortCwd(cwd.trim(), 48) : 'current workspace'
 
   // The file index is a where-am-I index, so its selection mirrors the
   // viewport: whichever file's section holds the top visible row is the one
@@ -452,34 +522,38 @@ export function DiffPanelOverlay({
 
   return (
     <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
+      backgroundColor={canvasBg}
       flexDirection="column"
       height="100%"
-      justifyContent="center"
       left={0}
       position="absolute"
       top={0}
       width="100%"
       zIndex={185}
     >
+      {fullHeight >= 20 ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
       <Box
-        backgroundColor={t.color.completionBg}
-        borderColor={t.color.border}
-        borderSides={['top', 'bottom']}
         flexDirection="column"
-        height={panelHeight}
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        overflow="hidden"
+        paddingBottom={fullHeight >= 24 ? 1 : 0}
         paddingX={2}
-        paddingY={1}
-        width={panelWidth}
+        paddingTop={fullHeight >= 24 ? 1 : 0}
+        width="100%"
       >
-        {/* The header names the base AND what it points at: "12 files
-            changed" means nothing until you know changed against what. */}
-        <Box flexDirection="row" flexShrink={0} justifyContent="space-between">
+        {/* Full-width header + hairline divider */}
+        <Box
+          {...(fullHeight > 14 ? { borderColor: t.ds.hairline, borderSides: ['bottom' as const] } : {})}
+          flexDirection="row"
+          flexShrink={0}
+          justifyContent="space-between"
+          width="100%"
+        >
           <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
             <Text wrap="truncate-end">
-              <Span color={t.color.accent}>{`${GLYPH.brand} `}</Span>
-              <Span bold color={t.ds.title}>Working changes</Span>
+              <Span bold color={t.color.text}>Working changes</Span>
               <Span color={t.ds.caption}> vs </Span>
               <Span color={t.ds.secondary}>HEAD</Span>
               <Span color={t.ds.separator}>{`  ${GLYPH.separator} `}</Span>
@@ -503,7 +577,7 @@ export function DiffPanelOverlay({
           </Box>
         </Box>
         {detailPath && <Box onClick={returnToOverview}><Text color={t.color.accent}>← All changes (Backspace)</Text><Text color={t.color.muted}>  {detailPath}</Text></Box>}
-        <Box flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0} marginTop={1}>
+        <Box flexDirection="row" flexGrow={1} flexShrink={1} minHeight={0} marginTop={fullHeight > 18 ? 1 : 0}>
         {/* A change set of forty-five files is not a document you read top to
             bottom — it is an index you navigate. The pane appears only when
             there is width to spare for it. */}
@@ -513,11 +587,11 @@ export function DiffPanelOverlay({
             flexShrink={0}
             height="100%"
             minHeight={0}
-            marginRight={1}
+            marginRight={2}
             overflow="hidden"
-            width={FILE_PANE_WIDTH}
+            width={filePaneWidth}
           >
-            <GroupCaption count={files.length} label="FILE INDEX" t={t} width={FILE_PANE_WIDTH} />
+            <GroupCaption count={files.length} label="FILE INDEX" t={t} width={filePaneWidth} />
             <scrollbox key={files.length} ref={indexScrollRef} flexGrow={1} flexShrink={1} minHeight={0} scrollY scrollX={false}>
             <Box flexDirection="column" flexShrink={0} height={files.length}>
             {files.map((file, index) => (
@@ -529,25 +603,15 @@ export function DiffPanelOverlay({
                 onClick={() => openFile(index)}
               >
                 <Box flexGrow={1} minWidth={0} overflow="hidden">
-                  {/* Paths clip from the LEFT — the filename is the part you
-                      are looking for. The budget is what is left after the
-                      marker and the widest +/− pair the pane can carry.
-                      (The canvas puts the directory on a second row under the
-                      name; at 24 columns there is no directory worth showing,
-                      and screen 09 makes side panels the first thing to go,
-                      so a cramped pane must not grow to earn one.) */}
                   <Text wrap="truncate-end">
                     <Span color={index === fileIdx ? t.color.accent : t.ds.separator}>
-                      {`${GLYPH.collapsed} `}
+                      {index === fileIdx ? '> ' : '  '}
                     </Span>
-                    <Span color={index === fileIdx ? t.ds.title : t.ds.secondary}>
-                      {clipPath(baseName(file.name), FILE_PANE_WIDTH - 10)}
+                    <Span bold={index === fileIdx} color={index === fileIdx ? t.color.accent : t.ds.secondary}>
+                      {clipPath(baseName(file.name), filePaneWidth - 10)}
                     </Span>
                   </Text>
                 </Box>
-                {/* Mockup 07 file index: per-file +/− chips right-aligned,
-                    word-role colors on their diff background tints. Zero
-                    counts stay hidden, like the mockup's +38-only row. */}
                 <Box flexShrink={0}>
                   {file.insertions > 0 ? (
                     <text fg={toRenderableColor(t.ds.done)}>{` +${file.insertions}`}</text>
@@ -572,7 +636,7 @@ export function DiffPanelOverlay({
               <Text color={t.color.warn}>{result.message}</Text>
             ) : null}
             {diff && diff.lines.length > 0 ? (
-              <Box backgroundColor={t.ds.chrome} flexDirection="row">
+              <Box backgroundColor={t.color.overlayBg} flexDirection="row">
                 <Text color={t.ds.caption}>{'OLD'.padStart(GUTTER_WIDTH)} {'NEW'.padStart(GUTTER_WIDTH)}  CODE</Text>
               </Box>
             ) : null}
@@ -583,10 +647,12 @@ export function DiffPanelOverlay({
               : null}
             {diff && diff.untracked.length > 0 ? (
               <Box flexDirection="column" marginTop={1}>
-                <Box backgroundColor={t.color.completionBg} flexDirection="row" justifyContent="space-between" paddingX={1}>
-                  <Text bold color={t.color.label}>UNTRACKED FILES</Text>
-                  <Text color={t.color.muted}>{diff.untracked.length}{diff.untrackedTruncated ? '+' : ''}</Text>
-                </Box>
+                <SectionRuleHeader
+                  label="UNTRACKED FILES"
+                  meta={`${diff.untracked.length}${diff.untrackedTruncated ? '+' : ''}`}
+                  t={t}
+                  width={Math.min(innerWidth, codeWidth)}
+                />
                 {diff.untracked.map(name => (
                   <Box key={name} onClick={() => { const index = files.findIndex(file => file.name === name); if (index >= 0) openFile(index) }}><Text color={t.color.accent} wrap="truncate-end">{'  U  '}{name}</Text></Box>
                 ))}
@@ -595,17 +661,31 @@ export function DiffPanelOverlay({
           </Box>
         </scrollbox>
         </Box>
-        {overview?.untrackedTruncated && <Box flexShrink={0} onClick={loadMoreUntracked}><Text color={t.color.accent}>{listingError || 'M · Load more new files (requires current workspace runtime)'}</Text></Box>}
+        {overview?.untrackedTruncated && <Box flexShrink={0} onClick={loadMoreUntracked}><Text color={t.color.accent}>{listingError || 'Press M to load more untracked files (requires current workspace runtime)'}</Text></Box>}
         <Box
-          backgroundColor={t.color.completionBg}
+          {...(fullHeight > 14 ? { borderColor: t.ds.hairline, borderSides: ['top' as const] } : {})}
           flexDirection="row"
           flexShrink={0}
-          justifyContent="space-between"
-          marginTop={1}
-          paddingX={1}
+          marginTop={fullHeight > 16 ? 1 : 0}
+          width="100%"
         >
-          <Text color={t.color.muted}>{`↑↓ scroll · ←→ code · [ ] files   ${PAGE_KEY_HINT}   R Refresh   ⇧⌘/⌃←/→ Resize`}</Text>
-          <Text color={t.color.muted}>Esc / Q Close</Text>
+          <KeyboardHintFooter
+            optional={[
+              { key: '⇧⌘/⌃←/→', action: 'Resize' },
+              { key: 'R', action: 'Refresh' },
+              { key: '⌃b/⌃f', action: 'page' },
+              { key: '←→', action: 'code' },
+              { key: '[ ]', action: 'files' },
+              { key: '↑↓', action: 'scroll' }
+            ]}
+            pinned={
+              detailPath
+                ? [{ key: 'Backspace', action: 'back' }, { key: 'Esc', action: 'close' }]
+                : [{ key: 'Esc', action: 'close' }]
+            }
+            t={t}
+            width={innerWidth}
+          />
         </Box>
       </Box>
     </box>

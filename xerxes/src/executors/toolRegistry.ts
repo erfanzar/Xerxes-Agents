@@ -530,11 +530,49 @@ function normalizeToolKey(name: string): string {
   return name.replace(/[_-]+/g, '').toLowerCase()
 }
 
+/**
+ * Tool names other harnesses (and some bundled skills) use, mapped to the
+ * Xerxes tools that do the same job, best first. Only used for the "did you
+ * mean" hint on an unknown tool: nothing is ever executed under an alias.
+ */
+const FOREIGN_TOOL_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  websearch: ['GoogleSearch', 'DuckDuckGoSearch'],
+  searchweb: ['GoogleSearch', 'DuckDuckGoSearch'],
+  webextract: ['WebScraper'],
+  webfetch: ['WebScraper'],
+  fetchurl: ['WebScraper'],
+  searchfiles: ['GrepTool', 'GlobTool'],
+  grep: ['GrepTool'],
+  glob: ['GlobTool'],
+  ls: ['ListDir'],
+  multiedit: ['ApplyPatchTool'],
+  read: ['ReadFile'],
+  write: ['WriteFile'],
+  edit: ['FileEditTool'],
+  patch: ['ApplyPatchTool'],
+  applypatch: ['ApplyPatchTool'],
+  delegatetask: ['AgentTool'],
+  task: ['AgentTool'],
+  agent: ['AgentTool'],
+  executecode: ['exec_command'],
+  terminal: ['exec_command'],
+  bash: ['exec_command'],
+  shell: ['exec_command'],
+  todo: ['TodoWriteTool'],
+  todowrite: ['TodoWriteTool'],
+  browsernavigate: ['web.open'],
+})
+
 function suggestRegisteredToolName(requested: string, candidates: readonly string[]): string | undefined {
   const key = normalizeToolKey(requested.trim())
   if (!key) return undefined
   for (const candidate of candidates) {
     if (normalizeToolKey(candidate) === key) return candidate
+  }
+  const aliases = FOREIGN_TOOL_ALIASES[key]
+  if (aliases !== undefined) {
+    const visible = aliases.find(alias => candidates.includes(alias))
+    if (visible !== undefined) return visible
   }
   if (key.length >= 4) {
     for (const candidate of candidates) {

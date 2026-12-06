@@ -32,6 +32,8 @@ agent:
     - XlsxWriter
     - XlsxConvert
     - DuckDuckGoSearch
+    - GoogleSearch
+    - WebScraper
     - computer_use
   exclude_tools:
     - AgentTool

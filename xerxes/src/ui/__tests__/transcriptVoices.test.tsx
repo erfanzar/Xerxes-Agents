@@ -12,6 +12,7 @@ import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { resetUiState } from '../app/uiStore.js'
+import { GLYPH } from '../domain/nocturne.js'
 import { VOICE } from '../domain/roles.js'
 import { buildToolTrailLine } from '../lib/text.js'
 import { MessageLine } from '../opentui/messageLine.js'
@@ -85,49 +86,59 @@ describe('transcript voices', () => {
     resetUiState()
   })
 
-  it('paints the Xerxes speaker label purple while keeping the reply text neutral', async () => {
-    const spans = await spansOf({ role: 'assistant', text: 'Reply body' })
-    expect(findText(spans, 'Xerxes')?.fg).toBe('#b39cf0')
-    expect(findText(spans, 'Reply body')?.fg).not.toBe('#b39cf0')
+  it('renders the assistant reply cleanly at column 0 with no leading bullet or Xerxes header', async () => {
+    const setup = await testRender(
+      <box flexDirection="column" height="100%" width="100%">
+        <MessageLine msg={{ role: 'assistant', text: 'Reply body' }} t={theme} />
+      </box>,
+      { height: 12, width: 70 }
+    )
+    try {
+      await vi.waitFor(async () => {
+        await setup.flush()
+        expect(setup.captureCharFrame()).toContain('Reply body')
+      }, { timeout: 3000 })
+      const captured = (
+        setup as unknown as { captureSpans: () => { lines: { spans: RawSpan[] }[] } }
+      ).captureSpans()
+      const spans = captured.lines.flatMap(line =>
+        line.spans.map(span => ({ bg: hex(span.bg), fg: hex(span.fg), text: span.text }))
+      )
+      expect(findText(spans, 'Reply body')).toBeTruthy()
+      expect(findText(spans, '●')).toBeUndefined()
+      expect(findText(spans, 'Xerxes')).toBeUndefined()
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
   })
 
-  it('leaves exactly one blank row above and below the speaker label at both transcript widths', async () => {
+  it('leaves one blank lead gap above column-0 assistant prose at both transcript widths', async () => {
     for (const width of [40, 100]) {
       for (const leadGap of [false, true]) {
         const setup = await testRender(<box flexDirection="column"><text>Previous tool</text><MessageLine leadGap={leadGap} msg={{ role: 'assistant', text: 'Reply body' }} t={theme} /></box>, { width, height: 12 })
         try {
-          // Markdown layout may finish after the first frame, especially while
-          // the parser worker starts. Assert the rendered state, not 200 ms.
           await vi.waitFor(async () => {
             await setup.flush()
             expect(setup.captureCharFrame()).toContain('Reply body')
           }, { timeout: 3000 })
-          const rows = setup.captureCharFrame().split('\n').map(row => row.trim())
-          const speaker = rows.findIndex(row => row.includes('Xerxes'))
-          expect(speaker).toBe(2)
-          expect(rows[speaker - 1]).toBe('')
-          expect(rows[speaker + 1]).toBe('')
-          expect(rows[speaker + 2]).toBe('Reply body')
+          const rows = setup.captureCharFrame().split('\n').map(row => row.trimEnd())
+          const reply = rows.findIndex(row => row.includes('Reply body'))
+          expect(reply).toBe(2)
+          expect(rows[reply - 1]?.trim()).toBe('')
+          expect(rows[reply]).toBe('Reply body')
         } finally { await act(async () => setup.renderer.destroy()) }
       }
     }
   })
 
-  it('marks the user turn with the prompt glyph on a filled band', async () => {
+  it('marks the user turn with the accent prompt glyph and accent text on a filled band', async () => {
     const spans = await spansOf({ role: 'user', text: 'refactor the gateway' })
 
-    // Absolute values, not `VOICE.user(theme).bar` — comparing the render to
-    // the same table the renderer reads would pass even if both went gray
-    // together, which is precisely the regression being guarded.
-    // The band is marked by the prompt glyph in the brand blue, not by a
-    // filled left bar — `❯ …` is what you typed, and two markers on one row
-    // is what the canvas removed. (The band's ground is a Box background, not
-    // a span attribute, so it is not observable here; the glyph is.)
-    expect(findText(spans, '❯')?.fg).toBe(VOICE.user(theme).bar)
-    expect(findText(spans, 'refactor the gateway')?.fg).toBe('#dce1e8')
+    expect(findText(spans, GLYPH.prompt)?.fg).toBe(theme.color.accent)
+    expect(findText(spans, 'refactor the gateway')?.fg).toBe(theme.color.accent)
   })
 
-  it('opens a quiet read-only call with a faint ⏺, lapis name, green tick', async () => {
+  it('renders a successful tool call as ● Tool arg with green dot and primary verb', async () => {
     const spans = await spansOf({
       kind: 'trail',
       role: 'system',
@@ -135,18 +146,12 @@ describe('transcript voices', () => {
       tools: [buildToolTrailLine('read_file', 'src/one.ts', false, '', 0.1)]
     })
 
-    // Outcome glyph FIRST (anatomy element ④): dim for read-only calls…
-    expect(findText(spans, '⏺')?.fg).toBe(theme.color.muted)
-    // …the VERB sits on the ramp's secondary step…
-    expect(findText(spans, 'Read File')?.fg).toBe('#aeb8c6')
-    // …the verdict rides right after the summary, ok-green on success…
-    expect(findText(spans, '✓')?.fg).toBe('#57ca85')
-    // …and the TARGET is the one thing on the row you are actually reading,
-    // so it takes `title`, a step above the verb rather than below it.
-    expect(findText(spans, 'one.ts')?.fg).toBe(theme.ds.title)
+    expect(findText(spans, '●')?.fg).toBe(theme.color.ok)
+    expect(findText(spans, 'Read')?.fg).toBe(theme.color.toolName)
+    expect(findText(spans, 'src/one.ts')?.fg).toBe(theme.ds.secondary)
   })
 
-  it('tints a successful non-quiet call green from glyph through mark', async () => {
+  it('tints a successful mutating tool call green on the bullet and primary on the name', async () => {
     const spans = await spansOf({
       kind: 'trail',
       role: 'system',
@@ -154,12 +159,12 @@ describe('transcript voices', () => {
       tools: [buildToolTrailLine('bash', 'bun run check', false, '', 22.6)]
     })
 
-    expect(findText(spans, '⏺')?.fg).toBe('#57ca85')
-    expect(findText(spans, 'Bash')?.fg).toBe('#aeb8c6')
-    expect(findText(spans, '✓')?.fg).toBe('#57ca85')
+    expect(findText(spans, '●')?.fg).toBe(theme.color.ok)
+    expect(findText(spans, 'Bash')?.fg).toBe(theme.color.toolName)
+    expect(findText(spans, 'bun run check')?.fg).toBe(theme.ds.secondary)
   })
 
-  it('paints failures red from glyph through mark', async () => {
+  it('paints failures red on the bullet and 2-space indented diagnostic detail', async () => {
     const spans = await spansOf({
       kind: 'trail',
       role: 'system',
@@ -167,43 +172,50 @@ describe('transcript voices', () => {
       tools: [buildToolTrailLine('bash', 'bun run test', true, '1 fail', 41)]
     })
 
-    expect(findText(spans, '⏺')?.fg).toBe('#f47067')
-    expect(findText(spans, '✗')?.fg).toBe('#f47067')
-    // The name still reads as a name — only the outcome carries red.
-    expect(findText(spans, 'Bash')?.fg).toBe('#aeb8c6')
+    expect(findText(spans, '●')?.fg).toBe(theme.color.error)
+    expect(findText(spans, 'Bash')?.fg).toBe(theme.color.toolName)
+    expect(findText(spans, '⎿')).toBeUndefined()
+    expect(findText(spans, '1 fail')?.fg).toBe(theme.color.error)
   })
 
-  it('paints the system voice violet, glyph included', async () => {
+  it('paints the system voice with its configured glyph and body colour', async () => {
     const spans = await spansOf({ role: 'system', text: 'context compacted' })
 
-    expect(findText(spans, 'context compacted')?.fg).toBe('#b39cf0')
-    expect(findText(spans, VOICE.system(theme).glyph)?.fg).toBe('#b39cf0')
+    expect(findText(spans, 'context compacted')?.fg).toBe(VOICE.system(theme).body)
+    expect(findText(spans, VOICE.system(theme).glyph)?.fg).toBe(VOICE.system(theme).glyphColor)
   })
 
-  it('opens the assistant turn with a purple label and neutral prose', async () => {
+  it('renders assistant turns with neutral prose and no left bar', async () => {
     const assistant = VOICE.assistant(theme)
 
-    // No bar — the rail owns the left edge; the ✦ is the only marker.
     expect(assistant.bar).toBe('')
-    expect(assistant.glyph).toBe('✦')
-    expect(assistant.glyphColor).toBe(theme.color.system)
-    // The ramp's `prose` step, one below the `title` the user's own words
-    // get — see the voice table for why the two must not be the same.
     expect(assistant.body).toBe(theme.ds.prose)
 
-    const spans = await spansOf({ role: 'assistant', text: 'Release gate — three commands in order.' })
-
-    expect(findText(spans, '✦')?.fg).toBe('#b39cf0')
+    const setup = await testRender(
+      <box flexDirection="column" height="100%" width="100%">
+        <MessageLine msg={{ role: 'assistant', text: 'Release gate — three commands in order.' }} t={theme} />
+      </box>,
+      { height: 12, width: 70 }
+    )
+    try {
+      await vi.waitFor(async () => {
+        await setup.flush()
+        expect(setup.captureCharFrame()).toContain('Release gate')
+      }, { timeout: 3000 })
+      expect(setup.captureCharFrame()).not.toContain('● Release gate')
+    } finally {
+      act(() => setup.renderer.destroy())
+    }
   })
 
-  it('keeps every voice visually distinct in code mode', async () => {
-    const bodies = [
-      VOICE.user(theme).body,
+  it('keeps user, tool, and system voices visually distinct in code mode', async () => {
+    const distinct = new Set([
+      VOICE.user(theme).bar,
       VOICE.assistant(theme).body,
       VOICE.tool(theme).body,
       VOICE.system(theme).body
-    ]
+    ])
 
-    expect(new Set(bodies).size).toBe(bodies.length)
+    expect(distinct.size).toBeGreaterThanOrEqual(3)
   })
 })

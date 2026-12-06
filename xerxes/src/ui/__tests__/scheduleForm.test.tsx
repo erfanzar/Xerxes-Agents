@@ -43,10 +43,14 @@ it.each([[150, 40], [40, 18]])('creates a paused schedule at %ix%i', async (widt
     await screen.flush()
     await act(async () => screen.mockInput.typeText('Review changes'))
     await screen.flush()
-    act(() => screen.mockInput.pressKey('RETURN'))
+    act(() => screen.mockInput.pressKey('END')); await screen.flush()
+    act(() => screen.mockInput.pressKey('RETURN')); await screen.flush()
+    expect(saved).not.toHaveBeenCalled()
+    await act(async () => screen.mockInput.typeText('Report findings')); await screen.flush()
+    act(() => screen.mockInput.pressKey('s', { ctrl: true }))
     await screen.flush()
     await vi.waitFor(() => expect(saved).toHaveBeenCalledWith('created'))
-    expect(rpc).toHaveBeenCalledWith('schedule.create', { timezone: "UTC", missed_run_policy: "coalesce", misfire_grace_seconds: 300, deliver: "none", recipient: "", max_model_calls: null, max_runs: null, expires_at: null, target: "independent", timeout_seconds: 300, max_retries: 3, prompt: 'Review changes', schedule: '0 9 * * *', paused: true })
+    expect(rpc).toHaveBeenCalledWith('schedule.create', { timezone: "UTC", missed_run_policy: "coalesce", misfire_grace_seconds: 300, deliver: "none", recipient: "", max_model_calls: null, max_runs: null, expires_at: null, target: "independent", timeout_seconds: 300, max_retries: 3, prompt: 'Review changes\nReport findings', schedule: '0 9 * * *', paused: true })
   } finally { act(() => screen.renderer.destroy()) }
 })
 it('retains an edited prompt after stale revision rejection', async () => {
@@ -55,7 +59,7 @@ it('retains an edited prompt after stale revision rejection', async () => {
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ScheduleForm t={DARK_THEME} initial={{ id: 'job', revision: 'old', prompt: 'Review', schedule: '0 8 * * *', timezone: 'America/New_York', paused: false }} onClose={() => {}} onSaved={saved} /></GatewayProvider>, { width: 110, height: 35 })
   try {
     await screen.flush()
-    act(() => screen.mockInput.pressKey('RETURN'))
+    act(() => screen.mockInput.pressKey('s', { ctrl: true }))
     await screen.flush()
     await vi.waitFor(() => expect(screen.captureCharFrame()).toContain('Schedule changed'))
     expect(screen.captureCharFrame()).toContain('Review')
@@ -71,7 +75,7 @@ it('edits an interval schedule without converting its timing mode', async () => 
   try {
     await screen.flush()
     expect(screen.captureCharFrame()).toContain('Interval seconds: 30')
-    act(() => screen.mockInput.pressKey('RETURN'))
+    act(() => screen.mockInput.pressKey('s', { ctrl: true }))
     await screen.flush()
     await vi.waitFor(() => expect(saved).toHaveBeenCalledWith('interval'))
     expect(rpc).toHaveBeenCalledWith('schedule.update', { timezone: "UTC", schedule_id: 'interval', revision: 'v1', prompt: 'Watch build', interval_seconds: 30, paused: true, missed_run_policy: "coalesce", misfire_grace_seconds: 300, deliver: "none", recipient: "", max_model_calls: null, max_runs: null, expires_at: null, target: "independent", timeout_seconds: 300, max_retries: 3 })
@@ -87,7 +91,7 @@ it('lets the keyboard select and edit the recurring timezone', async () => {
       act(() => screen.mockInput.pressKey('TAB'))
       await screen.flush()
     }
-    expect(screen.captureCharFrame()).toContain('› Recurring timezone:')
+    expect(screen.captureCharFrame()).toContain('> Recurring timezone:')
     await act(async () => screen.mockInput.typeText('Asia/Tokyo'))
     await screen.flush()
     act(() => screen.mockInput.pressKey('RETURN'))
@@ -120,7 +124,7 @@ it('loads and saves the selected missed-run policy using the keyboard', async ()
 it.each([[110, 35], [40, 18]])('selects a configured delivery channel and saves its recipient at %ix%i', async (width, height) => {
   const saved = vi.fn()
   const rpc = vi.fn(async (method: string) => method === 'schedule.options'
-    ? { ok: true, destinations: [{ name: 'none', enabled: true }, { name: 'recording', enabled: false }] }
+    ? { ok: true, destinations: [{ name: 'none', enabled: true }, { name: 'disabled', enabled: false }, { name: 'recording', enabled: true }] }
     : { ok: true, job: { id: 'delivery' }, next_run_at: '2099-01-01T09:00:00.000Z' })
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ScheduleForm t={DARK_THEME} initial={{ id: 'delivery', revision: 'v1', prompt: 'Review', schedule: '0 9 * * *', paused: true }} onClose={() => {}} onSaved={saved} /></GatewayProvider>, { width, height })
   try {
@@ -160,6 +164,15 @@ it.each(['max_model_calls', 'max_runs', 'expires_at'] as const)('saves and remov
     act(() => screen.mockInput.pressKey('TAB', { shift: true })); await screen.flush()
     if (limit !== 'expires_at') { act(() => screen.mockInput.pressKey('TAB', { shift: true })); await screen.flush() }
     if (limit === 'max_model_calls') { act(() => screen.mockInput.pressKey('TAB', { shift: true })); await screen.flush() }
+    if (limit !== 'expires_at') {
+      await act(async () => screen.mockInput.typeText('10x')); await screen.flush()
+      act(() => screen.mockInput.pressKey('TAB')); await screen.flush()
+      act(() => screen.mockInput.pressKey('RETURN')); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('1 to 10000')
+      expect(rpc).not.toHaveBeenCalledWith('schedule.update', expect.anything())
+      act(() => screen.mockInput.pressKey('END')); await screen.flush()
+      for (let i = 0; i < 3; i++) act(() => screen.mockInput.pressKey('BACKSPACE')); await screen.flush()
+    }
     await act(async () => screen.mockInput.typeText(limit === 'expires_at' ? '2099-01-01T00:00:00Z' : '3'))
     await screen.flush()
     act(() => screen.mockInput.pressKey('RETURN'))
@@ -198,7 +211,7 @@ it('creates a paused conversation loop with explicit bounded defaults', async ()
   try {
     await screen.flush()
     await act(async () => screen.mockInput.typeText('Check deployment'))
-    await screen.flush(); act(() => screen.mockInput.pressKey('RETURN'))
+    await screen.flush(); act(() => screen.mockInput.pressKey('s', { ctrl: true }))
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('schedule.create', expect.objectContaining({ target: 'session', paused: true, interval_seconds: 600, max_runs: 10, prompt: 'Check deployment' })))
     const request = (rpc.mock.calls as unknown as Array<[string, Record<string, unknown>]>).find(call => call[0] === 'schedule.create')![1]
     expect(Date.parse(String(request.expires_at))).toBeGreaterThanOrEqual(before + 86400000)

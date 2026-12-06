@@ -9,9 +9,12 @@ import { $uiState } from '../app/uiStore.js'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import { patchOverlayState } from '../app/overlayStore.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPlainLetter } from './settingsFormLayout.js'
+import { isPageUpKey, isPageDownKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
 import { overlayPanelSize } from './overlayLayout.js'
 import { Box, Text } from './primitives.js'
-import { DialogHeader, DialogFooter, DialogEmpty, DialogSection } from './dialogChrome.js'
+import { DialogEmpty, DialogSection, FullScreenCanvasShell, type KeyboardHint } from './dialogChrome.js'
 
 import { DeliveryPanel } from './deliveryPanel.js'
 import { RunOverlay } from './runOverlay.js'
@@ -48,21 +51,27 @@ export function ScheduleOverlay({ t, followupsOnly = false }: { t: Theme; follow
   const [jobs, setJobs] = useState<Job[]>([])
   const [selected, setSelected] = useState('')
   const [error, setError] = useState('')
+  const [confirm, setConfirm] = useState<{ id: string; action: 'resume' | 'cancel' | 'run' } | null>(null)
   const [refresh, setRefresh] = useState(0)
   const alive = useRef(true)
   const pending = useRef(new Set<string>())
+  const resumeCheck = useRef<symbol | null>(null)
+  useEffect(() => () => { resumeCheck.current = null }, [selected, gateway, sid, followupsOnly, editing, templates, historyId, deliveryId])
   const scroll = useRef<ScrollBoxRenderable | null>(null)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   useEffect(() => { setJobs([]); setSelected(''); setError('') }, [sid, followupsOnly])
+  const fetchJobs = async () => {
+    if (!gateway) throw new Error('Connect to a daemon to manage schedules.')
+    const result = await gateway.rpc<{ ok: boolean; jobs?: unknown; error?: string }>('schedule.list', followupsOnly ? { scope: 'session', ...(sid ? { owner_session_id: sid } : {}) } : {})
+    if (!result?.ok) throw new Error(result?.error || 'Schedules unavailable')
+    return parseJobs(result.jobs)
+  }
   useEffect(() => {
     let current = true
     let timer: ReturnType<typeof setTimeout> | undefined
     const load = async () => {
       try {
-        if (!gateway) throw new Error('Connect to a daemon to manage schedules.')
-        const result = await gateway.rpc<{ ok: boolean; jobs?: unknown; error?: string }>('schedule.list', followupsOnly ? { scope: 'session', ...(sid ? { owner_session_id: sid } : {}) } : {})
-        if (!result?.ok) throw new Error(result?.error || 'Schedules unavailable')
-        const rows = parseJobs(result.jobs)
+        const rows = await fetchJobs()
         if (current) { setError(''); setJobs(rows); setSelected(id => rows.some(row => row.id === id) ? id : rows[0]?.id ?? '') }
       } catch (failure) { if (current) setError(String(failure)) }
       finally { if (current) timer = setTimeout(() => { void load() }, 2000) }
@@ -82,78 +91,139 @@ export function ScheduleOverlay({ t, followupsOnly = false }: { t: Theme; follow
     }).catch(failure => { if (alive.current) setError(String(failure)) })
       .finally(() => { pending.current.delete(key) })
   }
+  const checkResume = async (id: string) => {
+    if (resumeCheck.current || pending.current.has(`${id}:resume`)) return
+    const ticket = Symbol(); resumeCheck.current = ticket
+    try {
+      const rows = await fetchJobs()
+      if (resumeCheck.current !== ticket) return
+      const fresh = rows.find(row => row.id === id)
+      if (!fresh?.paused) { setRefresh(v => v + 1); return }
+      if (fresh.metadata?.execution_recovery_required === true) setConfirm({ id, action: 'resume' })
+      else action('resume')
+    } catch (failure) { if (resumeCheck.current === ticket) setError(String(failure)) }
+    finally { if (resumeCheck.current === ticket) resumeCheck.current = null }
+  }
   useKeyboard(key => {
-    if (key.eventType === 'release' || editing || templates || historyId || deliveryId || !['b', 'd', 'h', 'n', 'e', 'escape', 'up', 'down', 'p', 'r', 'x', 'g', 'pageup', 'pagedown'].includes(key.name)) return
+    if (key.eventType === 'release' || editing || templates || historyId || deliveryId) return
+    if (confirm) {
+      key.preventDefault(); key.stopPropagation()
+      if (isPlainLetter(key, 'y') || isAcceptKey(key)) { if (confirm.id === job?.id) action(confirm.action); setConfirm(null) }
+      else if (key.name === 'n' || key.name === 'escape') setConfirm(null)
+      return
+    }
+    if (isPageUpKey(key) || isPageDownKey(key)) { key.preventDefault(); key.stopPropagation(); scroll.current?.scrollBy((isPageUpKey(key) ? -1 : 1) * Math.max(1, size.height - 10)); return }
+    if (!['b', 'd', 'h', 'n', 'e', 'escape', 'up', 'down', 'p', 'r', 'x', 'g'].includes(key.name)) return
     key.preventDefault(); key.stopPropagation()
+    if (key.name !== 'p') resumeCheck.current = null
     if (key.name === 'escape') patchOverlayState({ schedules: false, loops: false })
     else if (key.name === 'd' && job) setDeliveryId(job.id)
     else if (key.name === 'h' && job) setHistoryId(job.id)
     else if (key.name === 'b') setTemplates(true)
     else if (key.name === 'n') { setTemplate(undefined); setEditing('new') }
     else if (key.name === 'e' && job?.revision) setEditing({ ...job, revision: job.revision })
-    else if (key.name === 'p' && job) action(job.paused ? 'resume' : 'pause')
-    else if (key.name === 'x') action('cancel')
-    else if (key.name === 'g') action('run')
+    else if (isPlainLetter(key, 'p') && job) { if (job.paused) void checkResume(job.id); else action('pause') }
+    else if (key.name === 'x' && job && (job.execution_state === 'running' || pending.current.has(`${job.id}:run`))) setConfirm({ id: job.id, action: 'cancel' })
+    else if (key.name === 'g' && job) setConfirm({ id: job.id, action: 'run' })
     else if (key.name === 'r') { setError(''); setRefresh(value => value + 1) }
     else if (key.name === 'up' || key.name === 'down') {
       const index = jobs.findIndex(row => row.id === selected)
       setSelected(jobs[Math.max(0, Math.min(jobs.length - 1, index + (key.name === 'up' ? -1 : 1)))]?.id ?? '')
       scroll.current?.scrollTo(0)
-    } else scroll.current?.scrollBy((key.name === 'pageup' ? -1 : 1) * Math.max(1, size.height - 10))
+    }
   })
   const wide = size.width >= 100
   const count = wide ? Math.max(1, size.height - 14) : 3
   const start = Math.max(0, jobs.findIndex(row => row.id === selected) - count + 1)
   if (historyId) return <RunOverlay t={t} scheduleId={historyId} onClose={() => setHistoryId(null)} />
-  return <box position="absolute" left={0} top={0} width="100%" height="100%" zIndex={150} backgroundColor={t.ds.scrim} alignItems="center" justifyContent="center">
-    <Box width={!jobs.length && !editing && !deliveryId && !templates ? Math.min(88, size.width) : size.width} height={!jobs.length && !editing && !deliveryId && !templates ? Math.min(24, size.height) : size.height} flexDirection="column" paddingX={1} borderStyle="round" borderColor={t.color.border} backgroundColor={t.color.overlayBg}>
-      {templates ? <ScheduleTemplatePicker t={t} onClose={() => setTemplates(false)} onSelect={value => { setTemplate(value); setTemplates(false); setEditing('new') }} /> : deliveryId ? <DeliveryPanel t={t} scheduleId={deliveryId} onClose={() => { setDeliveryId(null); setRefresh(value => value + 1) }} /> : editing ? <ScheduleForm t={t} template={template} followup={followupsOnly} initial={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} onSaved={id => { setEditing(null); setSelected(id); setRefresh(value => value + 1) }} /> : <>
-      <DialogHeader t={t} title={followupsOnly ? "Follow-ups · this conversation" : "Schedules · current workspace"} subtitle="Set a rhythm for your work. Review results when you return." />
+  if (templates || deliveryId || editing) {
+    return (
+      <FullScreenCanvasShell t={t}>
+        {templates ? (
+          <ScheduleTemplatePicker t={t} onClose={() => setTemplates(false)} onSelect={value => { setTemplate(value); setTemplates(false); setEditing('new') }} />
+        ) : deliveryId ? (
+          <DeliveryPanel t={t} scheduleId={deliveryId} onClose={() => { setDeliveryId(null); setRefresh(value => value + 1) }} />
+        ) : (
+          <ScheduleForm t={t} template={template} followup={followupsOnly} initial={editing === 'new' ? undefined : editing!} onClose={() => setEditing(null)} onSaved={id => { setEditing(null); setSelected(id); setRefresh(value => value + 1) }} />
+        )}
+      </FullScreenCanvasShell>
+    )
+  }
+  const keyboardHints: KeyboardHint[] = jobs.length
+    ? [
+        { key: 'P', label: 'pause/resume' },
+        { key: 'G', label: 'run' },
+        { key: 'X', label: 'cancel' },
+        { key: 'N', label: 'new' },
+        { key: 'E', label: 'edit' },
+        { key: 'H', label: 'history' },
+        { key: 'D', label: size.width >= 65 ? 'deliveries' : 'delivery' },
+        { key: '↑/↓', label: 'select' },
+        { key: PAGE_KEY_HINT.replace(' page', ''), label: 'page' },
+        { key: 'Esc', label: 'close' }
+      ]
+    : [
+        { key: 'N', label: 'new' },
+        { key: 'R', label: 'refresh' },
+        { key: 'Esc', label: 'close' }
+      ]
+  return (
+    <FullScreenCanvasShell
+      footer={confirm ? <Text wrap="wrap" color={t.color.warn}>{`${confirm.action === 'resume' ? 'A one-shot may execute again. Resume' : confirm.action === 'run' ? 'Run now:' : 'Cancel active run:'} ${confirm.id}? Y/Enter confirm · N/Esc back`}</Text> : undefined}
+      keyboardHints={confirm ? undefined : keyboardHints}
+      subtitle="Set a rhythm for your work. Review results when you return."
+      t={t}
+      title={followupsOnly ? 'Follow-ups · this conversation' : 'Schedules · current workspace'}
+      titleMeta={jobs.length ? `${jobs.length} scheduled` : undefined}
+    >
       <Box onMouseDown={() => setTemplates(true)}><Text color={t.color.accent}>B  Browse templates · briefings, reviews and test reports</Text></Box>
       {error ? <Text color={t.color.warn} wrap="wrap">{error}</Text> : null}
-      {!jobs.length ? <DialogEmpty t={t} title={followupsOnly ? "No conversation follow-ups." : "No workspace schedules."} description="Schedule a task and return to its results." action="+ N  Create schedule" onAction={() => { setTemplate(undefined); setEditing('new') }} symbol="◷" /> : (<Box flexDirection={wide ? 'row' : 'column'} flexGrow={1} minHeight={0} gap={wide ? 2 : 0}>
-        <Box width={wide ? '35%' : '100%'} flexDirection="column" paddingRight={1}>
-          {jobs.length ? jobs.slice(start, start + count).map(row => <Text key={row.id} color={row.id === selected ? t.color.accent : t.color.text} wrap="truncate-end">{row.id === selected ? '› ' : '  '}{row.paused ? 'Ⅱ ' : '● '}{row.prompt}</Text>) : <DialogEmpty t={t} title={followupsOnly ? "No conversation follow-ups." : "No workspace schedules."} description="Give a recurring task its own schedule." action="+ N  Create schedule" onAction={() => { setTemplate(undefined); setEditing('new') }} symbol="◷" />}
+      {!jobs.length ? <DialogEmpty t={t} title={followupsOnly ? "No conversation follow-ups." : "No workspace schedules."} description="Schedule a task and return to its results." action="+ N  Create schedule" onAction={() => { setTemplate(undefined); setEditing('new') }} symbol="◷" /> : (<Box flexDirection={wide ? 'row' : 'column'} flexGrow={1} minHeight={0}>
+        <Box width={wide ? '35%' : '100%'} flexDirection="column" paddingRight={wide ? 2 : 0}>
+          {jobs.slice(start, start + count).map(row => <Box key={row.id} flexShrink={0} onMouseDown={() => setSelected(row.id)}><Text bold={row.id === selected} color={row.id === selected ? t.ds.strong : t.color.text} wrap="truncate-end">{row.id === selected ? '> ' : '  '}{row.paused ? 'Ⅱ ' : '● '}{row.prompt}</Text></Box>)}
         </Box>
-        <scrollbox ref={scroll} style={{ flexGrow: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
-          {job ? <Box flexDirection="column" flexShrink={0}>
-                        {typeof job.metadata?.last_error === 'string' ? <Text color={t.color.warn} wrap="wrap">{job.metadata.last_error}</Text> : null}
-            {job.metadata?.execution_recovery_required === true ? <Text color={t.color.warn} wrap="wrap">Review run output before resuming. Resume acknowledges possible prior effects; a one-shot may execute again.</Text> : null}
-            {job.metadata?.delivery_state === 'failed' ? <>
-              <Text color={t.color.warn} wrap="wrap">Output delivery failed: {String(job.metadata.delivery_error ?? 'Unknown delivery error')}</Text>
-              {typeof job.metadata.delivery_archive === 'string' ? <Text color={t.ds.secondary} wrap="wrap">Archived: {job.metadata.delivery_archive}</Text> : null}
-            </> : null}
-<DialogSection t={t}>TASK</DialogSection><Text bold wrap="wrap">{job.prompt}</Text>
-            <Text wrap="wrap">{job.paused ? 'Paused' : 'Enabled'} · {job.execution_state}</Text>
-            <DialogSection t={t}>TIMING</DialogSection><Text wrap="wrap">Schedule: {job.interval_seconds != null ? scheduleDescription('', '', job.interval_seconds) : job.schedule ? scheduleDescription(job.schedule, job.timezone ?? 'UTC') : 'One-shot'}</Text>
-            <Text wrap="wrap">Next: {job.next_run_at || 'Not scheduled'}</Text>
-            <Text wrap="wrap">Missed runs: {job.missed_run_policy ?? "coalesce"} · Allowance: {job.misfire_grace_seconds ?? 300}s · Overlap: forbidden</Text>
-            {job.metadata?.last_missed_run ? <Text color={t.color.warn} wrap="wrap">An overdue occurrence was skipped. Review timing before resuming a one-shot.</Text> : null}
-            <DialogSection t={t}>DELIVERY</DialogSection><Text wrap="wrap">Delivery: {job.deliver && job.deliver !== "none" && job.deliver !== "workspace" ? `${job.deliver} → ${job.recipient || "recipient missing"}` : "Archive only"}</Text>
-            <Text wrap="wrap">Target: {job.target_session_id ? "Conversation " + job.target_session_id : "Independent"}</Text>
-            {job.stop_condition ? <Text wrap="wrap">Stop when: {job.stop_condition}</Text> : null}
-            {job.metadata?.followup_completion ? <Text color={t.color.ok} wrap="wrap">Condition reported met by model. Future wakes stopped; explicit resume rearms.</Text> : null}
-            {Array.isArray(job.metadata?.followup_completions) ? job.metadata.followup_completions.slice(-3).map((item, index) => {
-              const value = item && typeof item === 'object' ? item as Record<string, unknown> : {}
-              return typeof value.evidence === 'string' ? <Text key={index} wrap="wrap">Model report ({String(value.at ?? '')}): {value.evidence}</Text> : null
-            }) : null}
-            <DialogSection t={t}>LIMITS & USAGE</DialogSection><Text wrap="wrap">Expiry: {job.expires_at ?? "none"} (new attempts only)</Text>
-            <Text wrap="wrap">Lifetime attempts: {job.runs_started ?? 0} / {job.max_runs ?? "unlimited"}</Text>
-            <Text wrap="wrap">Model calls per run: {job.max_model_calls ?? "unlimited"}</Text>
-            <Text wrap="wrap">{scheduleUsageLabel(job.metadata?.token_usage)}</Text>
-            <Text wrap="wrap">{scheduleTokensLabel(parseScheduleTokens((job as Job & { token_budget?: unknown }).token_budget))}</Text>
-            <Text wrap="wrap">Token threshold blocks new calls; in-flight calls may overshoot.</Text>
-            <DialogSection t={t}>LAST RUN</DialogSection><Text wrap="wrap">Last: {job.last_run_at || 'Never'}</Text>
-            <Text wrap="wrap">Timeout: {job.timeout_seconds == null ? 'daemon default' : `${job.timeout_seconds}s`} · One-shot retries: {job.max_retries ?? 'daemon default'}</Text>
-            <Text color={t.ds.secondary} wrap="wrap">Pause stops future runs. Cancel requests cleanup of the active run.</Text>
-          </Box> : <Text color={t.ds.secondary} wrap="wrap">Press N to create a job. Jobs run while the owning daemon is online.</Text>}
-        </scrollbox>
+        <Box
+          {...(wide ? { borderColor: t.ds.divider, borderSides: ['left' as const], paddingLeft: 2 } : { borderColor: t.ds.divider, borderSides: ['top' as const], marginTop: 1, paddingTop: 1 })}
+          flexDirection="column"
+          flexGrow={1}
+          minHeight={0}
+          minWidth={0}
+        >
+          <scrollbox ref={scroll} style={{ flexGrow: 1, minHeight: 0 }} contentOptions={{ flexDirection: 'column' }}>
+            {job ? <Box flexDirection="column" flexShrink={0}>
+              {typeof job.metadata?.last_error === 'string' ? <Text color={t.color.warn} wrap="wrap">{job.metadata.last_error}</Text> : null}
+              {job.metadata?.execution_recovery_required === true ? <Text color={t.color.warn} wrap="wrap">Review run output before resuming. Resume acknowledges possible prior effects; a one-shot may execute again.</Text> : null}
+              {job.metadata?.delivery_state === 'failed' ? <>
+                <Text color={t.color.warn} wrap="wrap">Output delivery failed: {String(job.metadata.delivery_error ?? 'Unknown delivery error')}</Text>
+                {typeof job.metadata.delivery_archive === 'string' ? <Text color={t.ds.secondary} wrap="wrap">Archived: {job.metadata.delivery_archive}</Text> : null}
+              </> : null}
+              <DialogSection t={t}>TASK</DialogSection><Text bold wrap="wrap">{job.prompt}</Text>
+              <Text wrap="wrap">{job.paused ? 'Paused' : 'Enabled'} · {job.execution_state}</Text>
+              <DialogSection t={t}>TIMING</DialogSection><Text wrap="wrap">Schedule: {job.interval_seconds != null ? scheduleDescription('', '', job.interval_seconds) : job.schedule ? scheduleDescription(job.schedule, job.timezone ?? 'UTC') : 'One-shot'}</Text>
+              <Text wrap="wrap">Next: {job.next_run_at || 'Not scheduled'}</Text>
+              <Text wrap="wrap">Missed runs: {job.missed_run_policy ?? "coalesce"} · Allowance: {job.misfire_grace_seconds ?? 300}s · Overlap: forbidden</Text>
+              {job.metadata?.last_missed_run ? <Text color={t.color.warn} wrap="wrap">An overdue occurrence was skipped. Review timing before resuming a one-shot.</Text> : null}
+              <DialogSection t={t}>DELIVERY</DialogSection><Text wrap="wrap">Delivery: {job.deliver && job.deliver !== "none" && job.deliver !== "workspace" ? `${job.deliver} → ${job.recipient || "recipient missing"}` : "Archive only"}</Text>
+              <Text wrap="wrap">Target: {job.target_session_id ? "Conversation " + job.target_session_id : "Independent"}</Text>
+              {job.stop_condition ? <Text wrap="wrap">Stop when: {job.stop_condition}</Text> : null}
+              {job.metadata?.followup_completion ? <Text color={t.color.ok} wrap="wrap">Condition reported met by model. Future wakes stopped; explicit resume rearms.</Text> : null}
+              {Array.isArray(job.metadata?.followup_completions) ? job.metadata.followup_completions.slice(-3).map((item, index) => {
+                const value = item && typeof item === 'object' ? item as Record<string, unknown> : {}
+                return typeof value.evidence === 'string' ? <Text key={index} wrap="wrap">Model report ({String(value.at ?? '')}): {value.evidence}</Text> : null
+              }) : null}
+              <DialogSection t={t}>LIMITS & USAGE</DialogSection><Text wrap="wrap">Expiry: {job.expires_at ?? "none"} (new attempts only)</Text>
+              <Text wrap="wrap">Lifetime attempts: {job.runs_started ?? 0} / {job.max_runs ?? "unlimited"}</Text>
+              <Text wrap="wrap">Model calls per run: {job.max_model_calls ?? "unlimited"}</Text>
+              <Text wrap="wrap">{scheduleUsageLabel(job.metadata?.token_usage)}</Text>
+              <Text wrap="wrap">{scheduleTokensLabel(parseScheduleTokens((job as Job & { token_budget?: unknown }).token_budget))}</Text>
+              <Text wrap="wrap">Token threshold blocks new calls; in-flight calls may overshoot.</Text>
+              <DialogSection t={t}>LAST RUN</DialogSection><Text wrap="wrap">Last: {job.last_run_at || 'Never'}</Text>
+              <Text wrap="wrap">Timeout: {job.timeout_seconds == null ? 'daemon default' : `${job.timeout_seconds}s`} · One-shot retries: {job.max_retries ?? 'daemon default'}</Text>
+              <Text color={t.ds.secondary} wrap="wrap">Pause stops future runs. Cancel requests cleanup of the active run.</Text>
+            </Box> : <Text color={t.ds.secondary} wrap="wrap">Press N to create a job. Jobs run while the owning daemon is online.</Text>}
+          </scrollbox>
+        </Box>
       </Box>)}
-
-      <DialogFooter t={t}>{jobs.length ? <><Text color={t.ds.secondary}>D deliveries</Text>
-      <Text color={t.ds.secondary}>P pause/resume · G run · X cancel</Text>
-      <Text color={t.ds.secondary}>N new · E edit · H history · Esc</Text></> : <Text color={t.ds.secondary}>N new · R refresh · Esc close</Text>}</DialogFooter>
-      </>}
-    </Box>
-  </box>
+    </FullScreenCanvasShell>
+  )
 }

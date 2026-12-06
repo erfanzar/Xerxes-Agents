@@ -12,6 +12,18 @@ import { ReasoningPicker } from '../opentui/reasoningPicker.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('OpenTUI reasoning picker', () => {
+  it('retries an unavailable provider without claiming it has no controls', async () => {
+    const rpc = vi.fn().mockRejectedValueOnce(new Error('provider offline')).mockResolvedValue({ levels: [{ effort: 'high' }] })
+    const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ReasoningPicker t={DEFAULT_THEME} onSelect={vi.fn()} /></GatewayProvider>, { width: 60, height: 20 })
+    try {
+      await act(async () => { await Bun.sleep(0) }); await screen.flush()
+      expect(screen.captureCharFrame()).toContain('R retry')
+      expect(screen.captureCharFrame()).not.toContain('nothing to select')
+      await act(async () => { screen.mockInput.pressKey('r'); await Bun.sleep(0) }); await screen.flush()
+      expect(rpc).toHaveBeenCalledTimes(2)
+      expect(screen.captureCharFrame()).toContain('high')
+    } finally { act(() => screen.renderer.destroy()) }
+  })
   it('keeps long local capability recovery instructions keyboard-accessible at 40 columns',async()=>{
     const onCancel=vi.fn(),onSelect=vi.fn()
     const services={gw:{} as GatewayClient,rpc:vi.fn(async()=>({levels:[],note:'Local reasoning capabilities are unavailable. '+ 'Details about this local provider. '.repeat(18)+'Reopen this SSH task and authorize its local provider.',shape:'unknown'}))} as unknown as GatewayServices
@@ -35,7 +47,7 @@ describe('OpenTUI reasoning picker', () => {
       await act(async()=>{await Bun.sleep(0)});await setup.flush()
       act(()=>{for(let i=0;i<10;i++)setup.renderer.keyInput.processParsedKey({name:'down',sequence:'\u001b[B',raw:'\u001b[B',ctrl:false,meta:false,shift:false,option:false,eventType:'press',source:'raw'})})
       await setup.flush()
-      expect(setup.captureCharFrame()).toContain('● level-10')
+      expect(setup.captureCharFrame()).toContain('> 11. level-10')
       act(()=>setup.renderer.keyInput.processParsedKey({name:'return',sequence:'\r',raw:'\r',ctrl:false,meta:false,shift:false,option:false,eventType:'press',source:'raw'}))
       expect(onSelect).toHaveBeenCalledWith('level-10')
     } finally {act(()=>setup.renderer.destroy())}
@@ -84,7 +96,7 @@ describe('OpenTUI reasoning picker', () => {
 
       const frame = setup.captureCharFrame()
       expect(frame).toContain('effort-10')
-      expect(frame).toContain('● effort-10')
+      expect(frame).toContain('> 11. effort-10')
     } finally {
       act(() => setup.renderer.destroy())
     }

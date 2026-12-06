@@ -79,7 +79,8 @@ export interface PermissionBroker {
 }
 
 export const SAFE_TOOLS = new Set([
-  'ReadFile', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'SystemInfo',
+  // FileOutlineTool only parses a file into symbols, like ReadFile.
+  'ReadFile', 'FileOutlineTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch', 'SystemInfo',
   'skills_list', 'skill_view', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
   'agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status', 'TaskListTool', 'TaskGetTool',
   'TaskOutputTool', 'AwaitAgents', 'CheckAgentMessages', 'PeekAgent', 'ToolSearchTool', 'AskUserQuestionTool',
@@ -88,9 +89,16 @@ export const SAFE_TOOLS = new Set([
   // mode is the user's approval of the plan.
   'SetInteractionModeTool', 'EnterPlanModeTool', 'ArtifactTool', 'JSONProcessor', 'CSVProcessor', 'TextProcessor', 'Calculator', 'StatisticalAnalyzer',
   'MathematicalFunctions', 'UnitConverter', 'DateTimeProcessor',
+  // Declared readOnly: local reads, pure text transforms, and polling this conversation's own commands.
+  'DataConverter', 'read_file', 'list_directory', 'git_status', 'git_diff', 'git_log', 'create_diff', 'apply_diff',
+  'analyze_code_structure', 'check_command', 'list_commands',
 ])
 
-const WRITING_TOOLS = new Set(['Write', 'WriteFile', 'Edit', 'FileEditTool', 'AppendFile'])
+/** Tools that always create or modify workspace files (public via `isWritingTool`). */
+const WRITING_TOOLS = new Set([
+  'Write', 'WriteFile', 'write_file', 'Edit', 'FileEditTool', 'MultiEdit', 'AppendFile', 'ApplyPatchTool',
+  'NotebookEdit', 'NotebookEditTool', 'XlsxWriter', 'XlsxConvert',
+])
 
 /**
  * Tools whose effects stay inside Xerxes' own session, goal, lesson and memory
@@ -190,9 +198,11 @@ export function permissionDisposition(
   if (mode === 'auto' && options?.runSafety?.toolDisposition(call) === 'allow') {
     return 'allow'
   }
-  // CSVProcessor reads, analyzes and converts in memory, but `write` creates or
-  // overwrites a file, so it is a write like WriteFile.
-  if (SAFE_TOOLS.has(name) && !(name === 'CSVProcessor' && stringInput(call.function.arguments, 'operation') === 'write')) {
+  // CSVProcessor and JSONProcessor read, analyze and convert in memory, but
+  // CSVProcessor `write` and JSONProcessor `save` create or overwrite a file,
+  // so those operations are writes like WriteFile (and never safe in plan mode).
+  // APIClient is safe only for requests that do not change the remote side.
+  if (SAFE_TOOLS.has(name) && !isDataProcessorWrite(name, call.function.arguments) && !isMutatingApiRequest(name, call.function.arguments)) {
     return 'allow'
   }
   const command = commandInput(name, call.function.arguments)
@@ -290,7 +300,7 @@ export function permissionDescription(call: Pick<ToolCall, 'function'>): string 
 }
 
 /** Who refused a call; the result tells the model, since each calls for a different next step. */
-export type DenialSource = 'user' | 'policy' | 'hook'
+export type DenialSource = 'user' | 'policy' | 'hook' | 'reviewer'
 
 /**
  * The tool result for a refused call. It names who refused and what to do
@@ -302,6 +312,7 @@ export function deniedResult(call: ToolCall, source: DenialSource = 'policy', de
   const reason = detail?.trim() ? ` Reason: ${detail.trim()}` : ''
   if (source === 'user') return `Permission denied for ${name}: approval was declined. Do not repeat it; adjust your approach or ask the user.${reason}`
   if (source === 'hook') return `Permission denied for ${name} by a configured hook.${reason} Do not retry it unchanged; follow the reason or report the blocker.`
+  if (source === 'reviewer') return `Permission denied for ${name} by the automatic approval reviewer.${reason} Do not pursue the same outcome through a workaround, indirect execution or a reworded call. Continue only with a materially safer alternative, otherwise stop and ask the user.`
   return `Permission denied for ${name} by policy. Do not retry it unchanged; use a permitted alternative or report the blocker.${reason}`
 }
 
@@ -425,6 +436,23 @@ function spawnAgentLabels(value: unknown): string[] {
 function stringInput(inputs: JsonObject, key: string): string {
   const value = inputs[key]
   return typeof value === 'string' ? value : ''
+}
+
+/** The data-processor operations that create or overwrite a file. */
+const DATA_PROCESSOR_WRITE_OPERATIONS: Readonly<Record<string, string>> = { CSVProcessor: 'write', JSONProcessor: 'save' }
+
+function isDataProcessorWrite(name: string, inputs: JsonObject): boolean {
+  const operation = DATA_PROCESSOR_WRITE_OPERATIONS[name]
+  return operation !== undefined && stringInput(inputs, 'operation') === operation
+}
+
+/** HTTP methods APIClient may send without asking; anything else can change a remote system. */
+const READ_ONLY_HTTP_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function isMutatingApiRequest(name: string, inputs: JsonObject): boolean {
+  if (name !== 'APIClient') return false
+  const method = (stringInput(inputs, 'method') || 'GET').toUpperCase()
+  return !READ_ONLY_HTTP_METHODS.has(method)
 }
 
 function optionalStringInput(inputs: JsonObject, key: string): string | undefined {

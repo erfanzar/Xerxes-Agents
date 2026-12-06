@@ -7,6 +7,7 @@ import {
   assembleContextLayers,
   assembleTurnContext,
   renderTurnContext,
+  stripTurnContext,
   layerDigests,
   MAX_ASSEMBLY_PROVENANCE_ENTRIES,
   readAssemblyProvenance,
@@ -58,6 +59,10 @@ describe("context assembly", () => {
     expect(text).toContain("reasoning: high");
     // Byte-stable for identical input: it is persisted and replayed.
     expect(renderTurnContext(assembleTurnContext({ contextDeltas: "reasoning: high", instructionUpdates: "AGENTS.md changed", memoryChanges: "## Memory written since this conversation began", recoveredSubagents: "1 delegated task handle(s) were recovered" }))).toBe(text);
+    // Client-display stripping removes leading harness envelopes while keeping literal mid-prose mentions intact.
+    expect(stripTurnContext(`${text}\n\nfollow as the goal says`)).toBe("follow as the goal says");
+    expect(stripTurnContext(`  ${text}\n\n${text}\n\ncontinue`)).toBe("continue");
+    expect(stripTurnContext("why does <turn-context> leak?")).toBe("why does <turn-context> leak?");
   });
 
   test("approved lessons are a named turn layer and empty recall adds nothing", () => {

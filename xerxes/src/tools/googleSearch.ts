@@ -5,7 +5,7 @@ import { ConfigurationError, ValidationError } from '../core/errors.js'
 import { ToolRegistry } from '../executors/toolRegistry.js'
 import type { JsonObject, JsonValue, ToolDefinition } from '../types/toolCalls.js'
 import { optionalInteger, optionalString, requiredString } from './inputs.js'
-import { PublicWebClient } from './webTools.js'
+import { PUBLIC_WEB_READ_CAPABILITIES, PublicWebClient } from './webTools.js'
 
 const GOOGLE_CUSTOM_SEARCH_ENDPOINT = 'https://www.googleapis.com/customsearch/v1'
 const GOOGLE_RESULT_LIMIT = 10
@@ -122,7 +122,14 @@ export const GOOGLE_SEARCH_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'GoogleSearch',
-    description: 'Search through a configured Google Custom Search JSON API key and search-engine id.',
+    description: 'General web search through the Google Custom Search JSON API, registered only when the host has '
+      + 'GOOGLE_CSE_API_KEY and GOOGLE_CSE_ID set. Prefer it over DuckDuckGoSearch for specific, recent, or long-tail '
+      + 'queries. It returns at most 10 results per call (title, url, displayedUrl, snippet) — snippets are short '
+      + 'search-engine excerpts, not page content, so open the pages you rely on with WebScraper before quoting '
+      + 'them. An HTTP failure (quota exhausted, bad key) is a normal result carrying `error` and an empty '
+      + '`results` list, not a thrown error: read `error` before concluding nothing exists. `site` restricts to one '
+      + 'domain; `time_range` uses Google dateRestrict syntax (d, w, m, y, or a count such as m6), anything else '
+      + 'is refused. Each call spends paid API quota, so do not loop on rewordings.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -143,7 +150,26 @@ export function registerGoogleSearchTool(
   search: GoogleCustomSearchClient,
   agentId = 'default',
 ): void {
-  registry.register(GOOGLE_SEARCH_DEFINITION, (inputs, _context, signal) => search.search(googleRequestFromInputs(inputs), signal), agentId)
+  registry.register(GOOGLE_SEARCH_DEFINITION, (inputs, _context, signal) => search.search(googleRequestFromInputs(inputs), signal), agentId, PUBLIC_WEB_READ_CAPABILITIES)
+}
+
+/** Environment variable names the host reads; values are never tool arguments. */
+export const GOOGLE_CSE_API_KEY_ENV = 'GOOGLE_CSE_API_KEY'
+export const GOOGLE_CSE_ID_ENV = 'GOOGLE_CSE_ID'
+
+/**
+ * A Google Custom Search client when both host variables are set, otherwise
+ * undefined. Half a configuration registers nothing rather than a tool that
+ * fails on every call.
+ */
+export function googleSearchFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  webClient?: PublicWebClient,
+): GoogleCustomSearchClient | undefined {
+  const apiKey = env[GOOGLE_CSE_API_KEY_ENV]?.trim() ?? ''
+  const searchEngineId = env[GOOGLE_CSE_ID_ENV]?.trim() ?? ''
+  if (!apiKey || !searchEngineId) return undefined
+  return new GoogleCustomSearchClient({ apiKey, searchEngineId, ...(webClient === undefined ? {} : { webClient }) })
 }
 
 export function googleSearchLimitations(): readonly string[] {

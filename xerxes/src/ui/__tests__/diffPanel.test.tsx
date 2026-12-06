@@ -318,11 +318,11 @@ describe('DiffPanel file index and word highlights (mockup 07)', () => {
     activeDiffResult = DIFF_RESULT
   })
 
-  const renderWide = async () => {
+  const renderWide = async (height = 40) => {
     // Wide enough for the index pane (>96) and tall enough that ~50 diff
     // rows overflow, so scroll keys can move the top visible row.
     const setup = await testRender(<DiffPanelOverlay onClose={() => {}} t={DEFAULT_THEME} />, {
-      height: 40,
+      height,
       width: 120
     })
     await settleLoad(setup)
@@ -423,25 +423,21 @@ describe('DiffPanel file index and word highlights (mockup 07)', () => {
 
   it('follows the viewport with the selection while [ ] jumps stay authoritative', async () => {
     activeDiffResult = MULTI_FILE_DIFF
-    const setup = await renderWide()
+    const setup = await renderWide(30)
 
     try {
       const selected = (): Record<string, boolean> => {
         const caps = setup.captureSpans()
         const state: Record<string, boolean> = {}
 
-        // Only index-pane rows carry a ▸ marker; the scrollbox's own file
-        // headers share the basenames and must not count.
-        const paneRow = (base: string): CapturedLine | undefined =>
-          caps.lines.find(
-            line => line.spans.some(span => span.text.trim() === '▸') && line.spans.some(span => span.text.includes(base))
-          )
-
+        // Only the selected index-pane row carries the > cursor; the
+        // scrollbox's own file headers use ▾ and never match.
         for (const base of ['middleware.ts', 'auth.test.ts', 'guide.md']) {
-          const line = paneRow(base)
-          state[base] = Boolean(
-            line && line.spans.some(span => span.text.trim() === '▸' && hasFg(span, DEFAULT_THEME.color.accent))
+          const line = caps.lines.find(
+            row => row.spans.some(span => span.text.trim() === '>' && hasFg(span, DEFAULT_THEME.color.accent)) &&
+              row.spans.some(span => span.text.trim() === base)
           )
+          state[base] = Boolean(line)
         }
 
         return state
@@ -491,7 +487,7 @@ describe('DiffPanel file index and word highlights (mockup 07)', () => {
     try {
       const selectedIndexRow = (): string | undefined => {
         const line = setup.captureSpans().lines.find(row =>
-          row.spans.some(span => span.text.trim() === '▸' && hasFg(span, DEFAULT_THEME.color.accent)))
+          row.spans.some(span => span.text.trim() === '>' && hasFg(span, DEFAULT_THEME.color.accent)))
         return line && lineText(line).match(/mod-\d+\.ts/)?.[0]
       }
 

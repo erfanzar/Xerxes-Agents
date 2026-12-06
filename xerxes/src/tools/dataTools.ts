@@ -178,13 +178,26 @@ export const DATA_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   DATE_TIME_PROCESSOR_DEFINITION,
 ]
 
+/**
+ * Capabilities of the data tools that only transform their inline arguments:
+ * no filesystem, no network, no side effects, so consecutive calls may run in
+ * parallel. JSONProcessor and CSVProcessor can write files and keep the
+ * registry's fail-closed defaults.
+ */
+export const PURE_DATA_CAPABILITIES = Object.freeze({
+  concurrencySafe: true,
+  destructive: false,
+  openWorld: false,
+  readOnly: true,
+})
+
 /** Register dependency-free data tools that operate only within the supplied workspace. */
 export function registerDataTools(registry: ToolRegistry, paths: WorkspacePathResolver): void {
   registry.register(JSON_PROCESSOR_DEFINITION, inputs => processJson(inputs, paths))
   registry.register(CSV_PROCESSOR_DEFINITION, inputs => processCsv(inputs, paths))
-  registry.register(TEXT_PROCESSOR_DEFINITION, processText)
-  registry.register(DATA_CONVERTER_DEFINITION, convertData)
-  registry.register(DATE_TIME_PROCESSOR_DEFINITION, processDateTime)
+  registry.register(TEXT_PROCESSOR_DEFINITION, processText, 'default', PURE_DATA_CAPABILITIES)
+  registry.register(DATA_CONVERTER_DEFINITION, convertData, 'default', PURE_DATA_CAPABILITIES)
+  registry.register(DATE_TIME_PROCESSOR_DEFINITION, processDateTime, 'default', PURE_DATA_CAPABILITIES)
 }
 
 export async function processJson(inputs: JsonObject, paths: WorkspacePathResolver): Promise<JsonObject> {

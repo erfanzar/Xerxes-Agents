@@ -218,6 +218,19 @@ describe('Failure-Salient Tool Spill Previews (headroom & toolResultPruner)', ()
     const sourcePreview = compressToolResult('ReadFile', sourceLines.join('\n'), { maxChars: 1_500 })
     expect(sourcePreview.contentType).toBe('text')
     expect(sourcePreview.compressed.length).toBeLessThanOrEqual(1_500)
+    // A test file whose content looks like a run log: a source reader keeps it as text,
+    // an unknown tool name classifies it as a log. The snake_case coding-tools reader
+    // must get the source treatment too.
+    const testFileLines = Array.from({ length: 120 }, (_, idx) => `  expect(result_${idx}).toBe(${idx}) // FAIL case ${idx}`)
+    testFileLines[60] = 'Error: unexpected token in fixture'
+    testFileLines[110] = ' 3 pass'
+    testFileLines[111] = ' 2 fail'
+    testFileLines[112] = 'Ran 5 tests across 1 files.'
+    const testFile = testFileLines.join('\n')
+    expect(compressToolResult('some_unknown_reader', testFile, { maxChars: 1_500 }).contentType).toBe('log')
+    for (const reader of ['ReadFile', 'read_file']) {
+      expect(compressToolResult(reader, testFile, { maxChars: 1_500 }).contentType).toBe('text')
+    }
   })
 
   test('compressToolResult preserves middle failure hunks inside JSON-serialized ProcessResult stdout/stderr', () => {
@@ -443,6 +456,51 @@ describe('SWE Working-Set Pinning Across Compaction', () => {
     ])
     expect(spilledLedger.verifications[0]).toMatchObject({ command: 'bun test', status: 'failed', exitCode: 1 })
     expect(spilledLedger.activeFailures[0]?.location).toBe('src/engine/file.ts:184')
+  })
+
+  test('extractSweWorkingSet tracks spreadsheet and notebook writers; XlsxConvert records only its output', () => {
+    const ledger = extractSweWorkingSet([
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'x1', type: 'function', function: { name: 'XlsxWriter', arguments: JSON.stringify({ path: 'out/report.xlsx', sheets: [] }) } },
+          { id: 'x2', type: 'function', function: { name: 'XlsxConvert', arguments: JSON.stringify({ path: 'in/data.csv', output_path: 'out/data.xlsx' }) } },
+          { id: 'x3', type: 'function', function: { name: 'NotebookEditTool', arguments: JSON.stringify({ notebook_path: 'nb/analysis.ipynb', new_source: 'x' }) } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'x1', content: 'Wrote out/report.xlsx' },
+      { role: 'tool', tool_call_id: 'x2', content: 'Converted' },
+      { role: 'tool', tool_call_id: 'x3', content: 'Edited cell' },
+    ])
+    const paths = ledger.files.map(entry => entry.path).sort()
+    expect(paths).toEqual(['nb/analysis.ipynb', 'out/data.xlsx', 'out/report.xlsx'])
+    expect(ledger.files.find(entry => entry.path === 'out/report.xlsx')).toMatchObject({ operation: 'created', tool: 'XlsxWriter' })
+    expect(ledger.files.find(entry => entry.path === 'nb/analysis.ipynb')).toMatchObject({ operation: 'edited', tool: 'NotebookEditTool' })
+  })
+
+  test('extractSweWorkingSet tracks find_and_replace, copy_file (destination only) and generate_image (output_path)', () => {
+    const ledger = extractSweWorkingSet([
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'f1', type: 'function', function: { name: 'find_and_replace', arguments: JSON.stringify({ file_path: 'src/a.ts', search: 'a', replace: 'b' }) } },
+          { id: 'f2', type: 'function', function: { name: 'copy_file', arguments: JSON.stringify({ source: 'src/a.ts', destination: 'src/b.ts' }) } },
+          { id: 'f3', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt: 'cat', output_path: 'out/cat.png' }) } },
+          { id: 'f4', type: 'function', function: { name: 'generate_image', arguments: JSON.stringify({ prompt: 'dog' }) } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'f1', content: 'Replaced 1' },
+      { role: 'tool', tool_call_id: 'f2', content: 'Copied' },
+      { role: 'tool', tool_call_id: 'f3', content: 'Saved' },
+      { role: 'tool', tool_call_id: 'f4', content: 'Saved' },
+    ])
+    const paths = ledger.files.map(entry => entry.path).sort()
+    expect(paths).toEqual(['out/cat.png', 'src/a.ts', 'src/b.ts'])
+    expect(ledger.files.find(entry => entry.path === 'src/a.ts')).toMatchObject({ operation: 'edited', tool: 'find_and_replace' })
+    expect(ledger.files.find(entry => entry.path === 'src/b.ts')).toMatchObject({ operation: 'created', tool: 'copy_file' })
+    expect(ledger.files.find(entry => entry.path === 'out/cat.png')).toMatchObject({ operation: 'created', tool: 'generate_image' })
   })
 
   test('iterative ContextCompressor & CompactionProvisioner carry <swe-working-set> forward, clear resolved test failures, preserve isCompactionSummaryMessage, and honor summaryBudget', () => {

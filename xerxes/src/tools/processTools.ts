@@ -180,7 +180,9 @@ export const LIST_COMMANDS_DEFINITION: ToolDefinition = {
     name: 'list_commands',
     description: 'List background commands this session started that have not been killed, with their proc_id, pid, '
       + 'command line and start time. Use it to recover a proc_id you did not record, or to confirm nothing was left '
-      + 'running.',
+      + 'running. A command that already exited stays listed until kill_command releases it, so presence here does '
+      + 'not mean it is still running: read its state and output with check_command. Commands from other sessions '
+      + 'and PTY sessions (see pty_list) are not included.',
     parameters: { type: 'object', additionalProperties: false, properties: {} },
   },
 }

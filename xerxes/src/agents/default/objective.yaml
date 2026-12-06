@@ -26,11 +26,13 @@ agent:
     - ReadFile
     - WriteFile
     - FileEditTool
-    - apply_patch
+    - ApplyPatchTool
     - GlobTool
     - GrepTool
     - ListDir
     - DuckDuckGoSearch
+    - GoogleSearch
+    - WebScraper
     - computer_use
     - AgentTool
     - SpawnAgents
@@ -59,14 +61,23 @@ agent:
     - agent_memory_journal
   allowed_tools:
     - exec_command
+    - check_command
+    - list_commands
+    - kill_command
+    - pty_open
+    - pty_write
+    - pty_list
+    - pty_close
     - ReadFile
     - WriteFile
     - FileEditTool
-    - apply_patch
+    - ApplyPatchTool
     - GlobTool
     - GrepTool
     - ListDir
     - DuckDuckGoSearch
+    - GoogleSearch
+    - WebScraper
     - computer_use
     - AgentTool
     - SpawnAgents

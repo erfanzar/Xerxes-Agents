@@ -22,6 +22,7 @@ it.each([[220, 65], [40, 18]])('keeps failed drafts and closes without losing th
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'update', changes: { enabled: false } }))
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('false'); expect(screen.captureCharFrame()).not.toContain('Saving/loading') })
     patchOverlayState({ lspSettings: true }); await act(async () => screen.mockInput.pressKey('ESCAPE'))
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); await act(async () => screen.mockInput.pressKey('y'))
     await vi.waitFor(() => expect(getOverlayState().lspSettings).toBe(false))
   } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
 })
@@ -52,7 +53,9 @@ it('creates a server by entering language, suffixes and command', async () => {
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('F2  Add server') })
     await press('F2'); await enter('typescript')
     await press('RETURN'); await enter('typescript')
-    await press('TAB'); await press('RETURN'); await enter('[".ts"]')
+    await press('TAB'); await press('RETURN'); await act(async () => screen.mockInput.typeText('[".ts"]')); await act(async () => screen.mockInput.pressKey('s', { ctrl: true })); await screen.flush()
+    await act(async () => screen.mockInput.pressKey('s', { ctrl: true })); await screen.flush()
+    expect(rpc).not.toHaveBeenCalledWith('lsp.settings.save', expect.anything())
     await press('TAB'); await press('RETURN'); await enter('language-server')
     await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'create', changes: { languageId: 'typescript', extensions: ['.ts'], command: 'language-server' } }))

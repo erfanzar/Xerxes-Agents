@@ -46,6 +46,23 @@ it.each([[140, 40], [80, 28], [40, 18]])('runs declared inputs and confirms remo
     await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('forge.undefine', { name: 'report', version: '1.0.0', confirm: true }))
   } finally { await act(async () => screen.renderer.destroy()) }
 })
+it('cancels removal when a pending refresh reorders the selected package', async () => {
+  const other = { ...pkg, name: 'other', description: 'Other package' }
+  const delayed = Promise.withResolvers<void>()
+  let lists = 0
+  const rpc = vi.fn(async (method: string, params: { name?: string }) => {
+    if (method === 'forge.list') { if (++lists > 1) await delayed.promise; return { ok: true, packages: lists > 1 ? [other, pkg] : [pkg, other] } }
+    return { ok: true, package: params.name === other.name ? other : pkg }
+  })
+  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ForgeOverlay t={DARK_THEME} sessionId="reorder" onClose={() => {}} /></GatewayProvider>, { width: 120, height: 35 })
+  const see = async (text: string) => vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain(text) })
+  try {
+    await see('Reusable report'); await act(async () => screen.mockInput.pressKey('r')); await see('Reusable report')
+    await act(async () => screen.mockInput.pressKey('d')); await see('Remove report@1.0.0?')
+    await act(async () => delayed.resolve()); await see('Other package')
+    await act(async () => screen.mockInput.pressKey('y')); expect(rpc).not.toHaveBeenCalledWith('forge.undefine', expect.anything())
+  } finally { delayed.resolve(); await act(async () => screen.renderer.destroy()) }
+})
 it('keeps a rejected definition for review and requires explicit save confirmation', async () => {
   const rpc = vi.fn(async (method: string) => method === 'forge.list' ? { ok: true, packages: [] } : { ok: false, error: 'Version already exists' })
   const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><ForgeOverlay t={DARK_THEME} sessionId="new-forge" onClose={() => {}} /></GatewayProvider>, { width: 100, height: 32 })

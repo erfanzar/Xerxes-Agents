@@ -9,7 +9,8 @@ import { createMonitor, listMonitorWebhooks } from '../lib/monitors.js'
 import { listTerminals, type TerminalSummary } from '../lib/terminals.js'
 import type { Theme } from '../theme.js'
 import { Text } from './primitives.js'
-import { SettingsFormLayout } from './settingsFormLayout.js'
+import { SettingsFormLayout, useDiscardGuard } from './settingsFormLayout.js'
+import { isAcceptKey } from '../lib/keyHints.js'
 
 export function MonitorCreate({ t, onClose, onCreated }: { t: Theme; onClose: () => void; onCreated: (id: string) => void }) {
   const gateway = useOptionalGateway()
@@ -24,6 +25,9 @@ export function MonitorCreate({ t, onClose, onCreated }: { t: Theme; onClose: ()
   const [react, setReact] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const snapshot = JSON.stringify([values.slice(0, 11), sourceKind, terminalIndex, webhookIndex, completion, react])
+  const original = useRef(snapshot)
+  const discard = useDiscardGuard()
   const alive = useRef(true)
   const input = useRef<TextareaRenderable | null>(null)
   const editable = [2, 3, 5, 6, 8, 9, 10].includes(field)
@@ -50,17 +54,18 @@ export function MonitorCreate({ t, onClose, onCreated }: { t: Theme; onClose: ()
   const submit = () => {
     if (!gateway || busy) return
     const source = terminals[terminalIndex]
-    if (sourceKind === 'terminal' && !source) { setError('Start a terminal command first.'); return }
-    if (sourceKind === 'terminal' && !completion && !values[2]?.trim()) { setError('Enter a literal match.'); return }
-    if (sourceKind === 'file' && !values[9]?.trim()) { setError('Enter a file path.'); return }
-    if (sourceKind === 'websocket' && (!values[10]?.trim() || !values[2]?.trim())) { setError('Enter a websocket URL and literal match.'); return }
-    if (sourceKind === 'webhook' && (!webhooks[webhookIndex] || !values[2]?.trim())) { setError(webhooks.length ? 'Enter a literal match.' : 'No configured webhook sources are available.'); return }
+    const invalid = (index: number, message: string) => { setField(index); setError(message) }
+    if (sourceKind === 'terminal' && !source) return invalid(1, 'Start a terminal command first.')
+    if (sourceKind === 'file' && !values[9]?.trim()) return invalid(9, 'Enter a file path.')
+    if (sourceKind === 'websocket' && !values[10]?.trim()) return invalid(10, 'Enter a websocket URL.')
+    if (sourceKind === 'webhook' && !webhooks[webhookIndex]) return invalid(11, 'No configured webhook sources are available.')
+    if (sourceKind !== 'file' && !(sourceKind === 'terminal' && completion) && !values[2]?.trim()) return invalid(2, 'Enter a literal match.')
     const tokens = values[8]?.trim() ? Number(values[8]) : undefined
-    if (tokens !== undefined && (!react || !Number.isSafeInteger(tokens) || tokens < 1)) { setError('Token threshold requires automatic reactions and a positive whole number.'); return }
     const duration = Number(values[3]), attempts = Number(values[5]), timeout = values[6].trim() ? Number(values[6]) : undefined
-    if (!Number.isSafeInteger(duration) || duration < 1 || duration > 86400 || !Number.isSafeInteger(attempts) || attempts < 1 || attempts > 10 || (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 86400))) {
-      setError('Duration: 1–86400; attempts: 1–10; timeout: blank or 1–86400 seconds.'); return
-    }
+    if (!Number.isSafeInteger(duration) || duration < 1 || duration > 86400) return invalid(3, 'Duration must be 1–86400 whole seconds.')
+    if (!Number.isSafeInteger(attempts) || attempts < 1 || attempts > 10) return invalid(5, 'Max reactions must be a whole number from 1 to 10.')
+    if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 86400)) return invalid(6, 'Reaction timeout must be blank or 1–86400 whole seconds.')
+    if (tokens !== undefined && (!react || !Number.isSafeInteger(tokens) || tokens < 1)) return invalid(8, 'Token threshold requires automatic reactions and a positive whole number.')
     setBusy(true); setError('')
     const settings = { ...(tokens === undefined ? {} : { max_total_tokens: tokens }), ...(sourceKind === 'file'
       ? { source_kind: 'file' as const, file_path: values[9].trim(), trigger: 'change' as const }
@@ -76,14 +81,16 @@ export function MonitorCreate({ t, onClose, onCreated }: { t: Theme; onClose: ()
   }
   useKeyboard(key => {
     if (key.eventType === 'release') return
-    if (key.name === 'escape' || key.name === 'tab' || key.name === 'return' || (!editable && ['left', 'right', 'space'].includes(key.name))) {
+    if (discard.handles(key)) return
+    if (busy) { key.preventDefault(); key.stopPropagation(); return }
+    if (key.name === 'escape' || key.name === 'tab' || isAcceptKey(key) || (!editable && ['left', 'right', 'space'].includes(key.name))) {
       key.preventDefault(); key.stopPropagation()
-      if (key.name === 'escape') { if (!busy) onClose() }
+      if (key.name === 'escape') discard.request(snapshot !== original.current, onClose)
       else if (key.name === 'tab') setField(value => {
         const index = visibleFields.indexOf(value)
         return visibleFields[(index + (key.shift ? visibleFields.length - 1 : 1)) % visibleFields.length]!
       })
-      else if (key.name === 'return') submit()
+      else if (isAcceptKey(key)) submit()
       else if (field === 7) setCompletion(value => !value)
       else if (field === 4) setReact(value => !value)
       else if (field === 1) setTerminalIndex(value => terminals.length ? (value + (key.name === 'left' ? terminals.length - 1 : 1)) % terminals.length : 0)
@@ -98,6 +105,7 @@ export function MonitorCreate({ t, onClose, onCreated }: { t: Theme; onClose: ()
   return <SettingsFormLayout t={t} title="New monitor" subtitle="Choose a source, then decide when and how to react."
     fields={visibleFields.map(id => ({ id, label: labels[id]!, value: shown[id]!, group: [0, 1, 2, 9, 10, 11].includes(id) ? 'SOURCE & MATCH' : 'REACTIONS & LIMITS' }))}
     selected={field} onSelect={setField} busy={busy ? 'Creating…' : ''} error={error}
+    prompt={discard.prompt} submitHint="Enter create"
     editor={editable ? <textarea key={field} ref={input} focused={!busy} minHeight={1} maxHeight={2} focusedBackgroundColor={t.color.overlayBg} focusedTextColor={t.color.text} onContentChange={() => {
         const text = input.current?.plainText ?? ''
         setValues(previous => previous.map((value, index) => index === field ? text : value))

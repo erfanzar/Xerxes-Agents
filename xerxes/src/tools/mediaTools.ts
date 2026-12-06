@@ -60,7 +60,12 @@ export const VISION_ANALYZE_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'vision_analyze',
-    description: 'Analyze an HTTP(S) image URL or a base64 image through a configured vision provider.',
+    description: 'Ask a separate vision model about one image, registered only when the host sets '
+      + 'XERXES_MEDIA_BASE_URL and XERXES_MEDIA_API_KEY. Pass exactly one of image_url (absolute HTTP(S)) or '
+      + 'image_b64; both or neither is refused. The image and question are sent to that external endpoint, so '
+      + 'never pass screenshots or files holding secrets or private data the user did not agree to share. The '
+      + 'answer is another model\'s description, not ground truth: verify details (text, numbers) that matter. '
+      + 'There is no file-path argument; read a local image as base64 yourself first.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -80,7 +85,11 @@ export const TEXT_TO_SPEECH_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'text_to_speech',
-    description: 'Synthesize speech through a configured TTS provider and return base64 audio.',
+    description: 'Synthesize speech through the host-configured OpenAI-compatible media endpoint '
+      + '(XERXES_MEDIA_BASE_URL + XERXES_MEDIA_API_KEY). It returns base64 audio in the tool result and writes '
+      + 'no file, so a long text produces a very large result that costs context; keep inputs short and save the '
+      + 'audio yourself if it must persist. voice and model are provider-specific names; an unknown one fails at '
+      + 'the provider. The text is sent to that external endpoint.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -99,7 +108,11 @@ export const TRANSCRIBE_AUDIO_DEFINITION: ToolDefinition = {
   type: 'function',
   function: {
     name: 'transcribe_audio',
-    description: 'Transcribe a base64 audio payload through a configured transcription provider.',
+    description: 'Transcribe audio through the host-configured OpenAI-compatible media endpoint '
+      + '(XERXES_MEDIA_BASE_URL + XERXES_MEDIA_API_KEY). audio_b64 is the whole file base64-encoded — there is no '
+      + 'path argument, so encode the file yourself and set media_type/filename to match its real format, or the '
+      + 'provider may reject or misdecode it. The audio is sent to that external endpoint. temperature must be 0 '
+      + 'to 1; language is an optional ISO hint, not a translation request.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -168,6 +181,35 @@ export function createOpenAiCompatibleMediaTools(options: OpenAiCompatibleMediaT
 /** Create a direct Anthropic vision port when that provider is configured separately. */
 export function createAnthropicVisionTool(options: ConstructorParameters<typeof AnthropicVisionPort>[0]): VisionPort {
   return new AnthropicVisionPort(options)
+}
+
+/** Host variables for the OpenAI-compatible media endpoint; values are never tool arguments. */
+export const MEDIA_BASE_URL_ENV = 'XERXES_MEDIA_BASE_URL'
+export const MEDIA_API_KEY_ENV = 'XERXES_MEDIA_API_KEY'
+
+/**
+ * Vision, speech and transcription ports for an explicitly configured
+ * OpenAI-compatible endpoint, or undefined. Only the dedicated XERXES_MEDIA_*
+ * variables are read — never an ambient provider key — so media content goes
+ * only where the user pointed it. Image generation is left to generate_image.
+ */
+export function mediaToolsFromEnv(env: Readonly<Record<string, string | undefined>>): MediaToolPorts | undefined {
+  const baseUrl = env[MEDIA_BASE_URL_ENV]?.trim() ?? ''
+  const apiKey = env[MEDIA_API_KEY_ENV]?.trim() ?? ''
+  if (!baseUrl || !apiKey) return undefined
+  const model = (name: string) => env[name]?.trim() || undefined
+  const visionModel = model('XERXES_MEDIA_VISION_MODEL')
+  const ttsModel = model('XERXES_MEDIA_TTS_MODEL')
+  const transcriptionModel = model('XERXES_MEDIA_TRANSCRIPTION_MODEL')
+  const { imageGeneration: _omitted, ...ports } = createOpenAiCompatibleMediaTools({
+    apiKey,
+    baseUrl,
+    providerName: 'media',
+    ...(visionModel === undefined ? {} : { visionModel }),
+    ...(ttsModel === undefined ? {} : { ttsModel }),
+    ...(transcriptionModel === undefined ? {} : { transcriptionModel }),
+  })
+  return ports
 }
 
 /** Register only the media tools whose real ports have been configured. */

@@ -141,6 +141,140 @@ test('explicit daemon resume replays visible turns but filters internal prompts 
   }
 })
 
+test('resumed sessions strip <turn-context> from replay, transcript, history, and preview while keeping the LLM transcript intact', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-turn-context-strip-')))
+  const sessionDirectory = join(directory, 'sessions')
+  const socketPath = join(directory, 'daemon.sock')
+  const sessionId = 'ab123456'
+  const injectedPrompt = [
+    '<turn-context>',
+    'Xerxes attached this to the message below; the user did not type it.',
+    '',
+    'Current goal: "audit every harness path" — phase active, round 0 of unlimited, armed.',
+    '',
+    '## Approved lessons for this workspace',
+    '- lesson-1 · cue "example"',
+    '</turn-context>',
+    '',
+    'follow as the goal says',
+  ].join('\n')
+  const multipartPrompt = [
+    { type: 'text', text: '<turn-context>\nCurrent goal: active\n</turn-context>\n\ncheck this screenshot' },
+    { type: 'image_url', image_url: { url: 'https://example.invalid/shot.png' } },
+  ]
+  const store = new DaemonTranscriptStore({
+    currentProjectDirectory: directory,
+    directory: sessionDirectory,
+    workspaceRoot: join(directory, 'agents'),
+  })
+  await store.save({
+    agentId: 'default',
+    cwd: directory,
+    extra: {},
+    format: 'bun-v2',
+    interactionMode: 'code',
+    key: sessionId,
+    messages: [
+      { role: 'user', content: injectedPrompt },
+      { role: 'assistant', content: 'Checking the repo, including literal <turn-context> handling.' },
+      { role: 'user', content: '<turn-context>\nCurrent goal: active\n</turn-context>\n\nGoal round 1/unlimited — keep going', origin: 'goal' },
+      { role: 'user', content: multipartPrompt },
+      { role: 'user', content: 'why does <turn-context> leak?' },
+      { role: 'assistant', content: 'Fixed.' },
+    ],
+    metadata: {},
+    pendingResumeReplays: [],
+    planMode: false,
+    schemaVersion: undefined,
+    sessionId,
+    thinkingContent: [],
+    toolExecutions: [],
+    totalInputTokens: 0,
+    totalOutputTokens: 0,
+    turnCount: 3,
+    updatedAt: '2026-07-13T00:00:00.000Z',
+    workspace: join(directory, 'agents', 'default'),
+  })
+  const runtime = new InMemoryDaemonRuntime(undefined, {
+    currentProjectDirectory: directory,
+    model: 'gpt-4o',
+    sessionDirectory,
+    workspaceRoot: join(directory, 'agents'),
+  })
+  const server = new DaemonServer({ socketPath, runtime })
+  await server.start()
+  const client = await ReplayTestClient.connect(socketPath)
+  try {
+    // 1. Full resume (`initialize` without `history_limit`): replay_user + transcript + preview
+    client.send({
+      id: 1,
+      jsonrpc: '2.0',
+      method: 'initialize',
+      params: { project_dir: directory, resume_session_id: sessionId },
+    })
+    const init = (await client.next(frame => frame.id === 1)).result as {
+      session: {
+        preview: string
+        transcript: Array<{ role: string; content: unknown }>
+      }
+    }
+    await client.next(eventFrame('notification', 'resumed'))
+
+    expect(init.session.preview).toBe('follow as the goal says')
+    expect(init.session.transcript[0]?.content).toBe('follow as the goal says')
+    // Assistant prose mentioning <turn-context> is never altered.
+    expect(init.session.transcript[1]?.content).toBe('Checking the repo, including literal <turn-context> handling.')
+    // Multimodal user part strips only the leading envelope while preserving the image part.
+    expect(init.session.transcript[3]?.content).toEqual([
+      { type: 'text', text: 'check this screenshot' },
+      { type: 'image_url', image_url: { url: 'https://example.invalid/shot.png' } },
+    ])
+    // User prose mentioning <turn-context> mid-sentence stays intact.
+    expect(init.session.transcript[4]?.content).toBe('why does <turn-context> leak?')
+
+    const replayedUsers = client.observed
+      .filter(frame => frame.method === 'event'
+        && frame.params?.type === 'notification'
+        && frame.params.payload?.category === 'history'
+        && frame.params.payload?.type === 'replay_user')
+      .map(frame => frame.params?.payload?.body)
+    expect(replayedUsers).toEqual([
+      '✨ follow as the goal says',
+      '✨ check this screenshot',
+      '✨ why does <turn-context> leak?',
+    ])
+
+    // 2. Paged history (`session.history`) also strips <turn-context> on wire projection.
+    client.send({
+      id: 2,
+      jsonrpc: '2.0',
+      method: 'session.history',
+      params: { history_limit: 20 },
+    })
+    const historyResult = (await client.next(frame => frame.id === 2)).result as {
+      history: { actions: Array<{ messages: Array<{ role: string; content: unknown }> }> }
+    }
+    const historyUsers = historyResult.history.actions
+      .flatMap(action => action.messages)
+      .filter(message => message.role === 'user')
+      .map(message => message.content)
+    expect(historyUsers[0]).toBe('follow as the goal says')
+    expect(historyUsers[2]).toEqual([
+      { type: 'text', text: 'check this screenshot' },
+      { type: 'image_url', image_url: { url: 'https://example.invalid/shot.png' } },
+    ])
+    expect(historyUsers[3]).toBe('why does <turn-context> leak?')
+
+    // 3. The in-memory LLM transcript kept the exact <turn-context> byte-for-byte for prompt caching.
+    const live = runtime.sessionStatus(sessionId)
+    expect(live?.messages[0]?.content).toBe(injectedPrompt)
+  } finally {
+    client.close()
+    await server.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 interface Frame {
   readonly id?: number | string
   readonly method?: string

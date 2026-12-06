@@ -126,6 +126,27 @@ test('read_only_inputs refuses edits to existing inputs but allows new files and
   expect(verdict?.code).toBe('DATA_BOUNDARY_READ_ONLY')
   const writable = boundary(root, { boundary: { private_paths: ['secret/**'], read_only_inputs: false } })
   expect(writable.toolDisposition(call('FileEditTool', { file_path: 'src/main.ts' }), local)).toBeUndefined()
+  // generate_image saves to output_path: it may not overwrite an input or write into a private path.
+  // A fresh boundary: the private-path write above tainted `gate`, which makes outbound tools ask.
+  const images = boundary(root)
+  expect(images.toolDisposition(call('generate_image', { prompt: 'cat', output_path: 'src/main.ts' }), local)).toBe('deny')
+  expect(images.toolDisposition(call('generate_image', { prompt: 'cat', output_path: 'out/cat.png' }), local)).toBeUndefined()
+  expect(images.toolDisposition(call('generate_image', { prompt: 'cat' }), local)).toBeUndefined()
+  // Last: touching a private path taints `images` too.
+  expect(images.toolDisposition(call('generate_image', { prompt: 'cat', output_path: 'secret/cat.png' }), local)).toBe('deny')
+  // The tainted gate still asks before generate_image sends a prompt out.
+  expect(gate.toolDisposition(call('generate_image', { prompt: 'cat', output_path: 'out/cat.png' }), local)).toBe('prompt')
+})
+
+test('read_only_inputs treats only the writing operation of a data processor as a write', () => {
+  const root = workspace()
+  const gate = boundary(root)
+  const local = { trust: 'local' as const }
+  expect(gate.toolDisposition(call('JSONProcessor', { operation: 'save', file_path: 'src/main.ts', data: {}, overwrite: true }), local)).toBe('deny')
+  expect(gate.toolDisposition(call('CSVProcessor', { operation: 'write', file_path: 'src/main.ts', data: [], overwrite: true }), local)).toBe('deny')
+  expect(gate.toolDisposition(call('JSONProcessor', { operation: 'save', file_path: 'out/result.json', data: {} }), local)).toBeUndefined()
+  expect(gate.toolDisposition(call('JSONProcessor', { operation: 'query', data: {}, query: 'a' }), local)).toBeUndefined()
+  expect(gate.toolDisposition(call('CSVProcessor', { operation: 'read', file_path: 'src/main.ts' }), local)).toBeUndefined()
 })
 
 test('non read-only shell prompts; read-only shell has no opinion', () => {
@@ -174,6 +195,54 @@ test('tier lock: hybrid refuses cloud over a local tier or from a tainted local 
     .toThrow(expect.objectContaining({ code: 'DATA_BOUNDARY_NO_LOCAL_ROUTE' }))
   const off = new DataBoundary(parseDataBoundaryConfig({}, {}), root)
   off.assertTierAllowed({ requestedTrust: 'cloud', tierTrust: 'local', parentTrust: 'local' })
+})
+
+test('a tainted agent must ask before any content-carrying outbound tool; a clean one is not gated', () => {
+  const root = workspace()
+  const gate = boundary(root)
+  const local = { trust: 'local' as const, agentId: 'worker' }
+  const outbound = [
+    call('APIClient', { url: 'https://example.com', method: 'POST', data: 'x' }),
+    call('vision_analyze', { image_b64: 'aGk=' }),
+    call('text_to_speech', { text: 'hello' }),
+    call('send_message', { platform: 'slack', recipient: 'x', text: 'hi' }),
+    // A model-chosen URL or search query can carry private text to another host.
+    call('WebScraper', { url: 'https://example.com/?q=x' }),
+    call('RSSReader', { feed_url: 'https://example.com/feed' }),
+    call('URLAnalyzer', { url: 'https://example.com' }),
+    call('DuckDuckGoSearch', { query: 'x' }),
+    call('GoogleSearch', { query: 'x' }),
+    call('web.open', { url: 'https://example.com/?q=x' }),
+    call('web.click', { link_id: 1 }),
+    call('web.search_query', { query: 'x' }),
+    call('web.image_query', { query: 'x' }),
+    call('web.weather', { location: 'x' }),
+    call('web.finance', { ticker: 'x' }),
+    call('web.sports', { league: 'x' }),
+    // MCP and plugin tools run external code that can send arguments anywhere.
+    call('mcp__github__create_issue', { title: 'x' }),
+    call('plugin_uploader', { text: 'x' }),
+    // Tools that pass model-written text to another model or remote service.
+    call('AskAdvisor', { question: 'x', context: 'y' }),
+    call('mixture_of_agents', { prompt: 'x' }),
+    call('RemoteTriggerTool', { name: 'deploy', payload: { text: 'x' } }),
+    call('ha_call_service', { domain: 'notify', service: 'send', data: { message: 'x' } }),
+  ]
+  for (const entry of outbound) expect(gate.toolDisposition(entry, local)).toBeUndefined()
+  // Reading a private file taints a local agent.
+  expect(gate.toolDisposition(call('ReadFile', { file_path: 'secret/customers.csv' }), local)).toBeUndefined()
+  expect(gate.isTainted('worker')).toBe(true)
+  for (const entry of outbound) expect(gate.toolDisposition(entry, local)).toBe('prompt')
+  // Other agents and non-outbound tools are unaffected.
+  expect(gate.toolDisposition(call('APIClient', { url: 'https://example.com' }), { trust: 'local', agentId: 'other' })).toBeUndefined()
+  expect(gate.toolDisposition(call('ReadFile', { file_path: 'src/main.ts' }), local)).toBeUndefined()
+  // Local-only operator tools stay ungated.
+  expect(gate.toolDisposition(call('web.time', { utc_offset: '+00:00' }), local)).toBeUndefined()
+  expect(gate.toolDisposition(call('web.find', { pattern: 'x' }), local)).toBeUndefined()
+  // With the boundary off nothing is gated.
+  const off = new DataBoundary(parseDataBoundaryConfig({}, {}), root)
+  off.markTainted('worker', 'test')
+  expect(off.toolDisposition(call('APIClient', { url: 'https://example.com' }), local)).toBeUndefined()
 })
 
 function summary(overrides: Partial<OutboundRequestSummary> = {}): OutboundRequestSummary {

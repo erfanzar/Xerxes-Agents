@@ -13,6 +13,7 @@ import {
   SkillBundleStore,
   mixtureOfAgents,
   registerAgentMetaTools,
+  registerSkillCatalogTools,
   sessionSearchPortFromIndex,
   type SessionSearchRequest,
 } from '../src/tools/agentMetaTools.js'
@@ -175,6 +176,24 @@ test('skills_list and skill_view use the injected SkillRegistry with transparent
     error: 'no skill registry configured',
     skills: [],
   })
+})
+
+test('registerSkillCatalogTools registers only the read-only skill catalog tools', async () => {
+  const skills = new SkillRegistry()
+  skills.register(parseSkillMarkdown([
+    '---',
+    'name: deploy',
+    'description: Release deployment workflow',
+    '---',
+    '',
+    'Verify health checks before rollout.',
+  ].join('\n'), '/tmp/deploy/SKILL.md'))
+  const registry = new ToolRegistry()
+  registerSkillCatalogTools(registry, skills)
+  expect(registry.definitions().map(definition => definition.function.name).sort()).toEqual(['skill_view', 'skills_list'])
+  expect(registry.capabilities('skills_list').readOnly).toBe(true)
+  expect(await execute(registry, 'skills_list', {})).toMatchObject({ count: 1 })
+  expect(await execute(registry, 'skill_view', { name: 'deploy' })).toMatchObject({ name: 'deploy' })
 })
 
 test('SkillBundleStore rejects symlink escapes for get, create, update, and delete', async () => {

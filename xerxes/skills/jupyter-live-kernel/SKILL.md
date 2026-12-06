@@ -14,7 +14,7 @@ tags: [jupyter, notebook, repl, data-science, exploration, iterative]
 - Category: data-science
 
 Gives you a **stateful Python REPL** via a live Jupyter kernel. Variables persist
-across executions. Use this instead of `execute_code` when you need to build up
+across executions. Use this instead of a one-shot `exec_command` script when you need to build up
 state incrementally, explore APIs, inspect DataFrames, or iterate on complex code.
 
 ## When to Use This vs Other Tools
@@ -22,8 +22,8 @@ state incrementally, explore APIs, inspect DataFrames, or iterate on complex cod
 | Tool | Use When |
 |------|----------|
 | **This skill** | Iterative exploration, state across steps, data science, ML, "let me try this and check" |
-| `execute_code` | One-shot scripts needing Xerxes tool access (web_search, file ops). Stateless. |
-| `terminal` | Shell commands, builds, installs, git, process management |
+| `exec_command` | One-shot scripts run as a process (direct argv). Stateless. |
+| `pty_open` / `pty_write` | Interactive shells or long-lived processes; use `exec_command` for one-off builds, installs and git |
 
 **Rule of thumb:** If you'd want a Jupyter notebook for the task, use this skill.
 

@@ -3,6 +3,7 @@
 
 /** @jsxImportSource @opentui/react */
 import type { KeyEvent } from '@opentui/core'
+import { createTextAttributes } from '@opentui/core'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
@@ -12,11 +13,15 @@ import { $uiTheme } from '../app/uiStore.js'
 import type { CopyOutcome } from '../lib/copyText.js'
 import { copyPreview, copyRoleLabel, copyTextToClipboard, formatCopyOutcome } from '../lib/copyText.js'
 import type { Theme } from '../theme.js'
+import { isAcceptKey } from '../lib/keyHints.js'
+import { isPageDownKey, isPageUpKey, PAGE_KEY_HINT } from '../lib/pageKeys.js'
 
 import { windowItems } from './overlayLayout.js'
+import { ModalShell } from './pickerChrome.js'
 
+const BOLD = createTextAttributes({ bold: true })
 const MAX_VISIBLE = 12
-const MIN_PANEL_WIDTH = 48
+const MIN_PANEL_WIDTH = 44
 const MAX_PANEL_WIDTH = 96
 
 export interface CopyPickerProps {
@@ -74,7 +79,7 @@ export function CopyPicker({ copyFn, onCancel, onCopied, t: suppliedTheme }: Cop
 
     const name = event.name.toLowerCase()
     const isEscape = name === 'escape'
-    const isReturn = name === 'return' || name === 'enter' || name === 'kpenter'
+    const isReturn = isAcceptKey(event)
 
     if (isEscape || (event.ctrl && name === 'c')) {
       consume(event)
@@ -83,16 +88,30 @@ export function CopyPicker({ copyFn, onCancel, onCopied, t: suppliedTheme }: Cop
       return
     }
 
-    if (name === 'up' || name === 'k') {
+    if (name === 'up' || name === 'k' || (event.ctrl && name === 'p')) {
       consume(event)
       setSelected(index => Math.max(0, index - 1))
 
       return
     }
 
-    if (name === 'down' || name === 'j') {
+    if (name === 'down' || name === 'j' || (event.ctrl && name === 'n')) {
       consume(event)
       setSelected(index => Math.min(Math.max(0, items.length - 1), index + 1))
+
+      return
+    }
+
+    if (isPageUpKey(event)) {
+      consume(event)
+      setSelected(index => Math.max(0, index - Math.max(1, Math.min(MAX_VISIBLE, height - 8) - 1)))
+
+      return
+    }
+
+    if (isPageDownKey(event)) {
+      consume(event)
+      setSelected(index => Math.min(Math.max(0, items.length - 1), index + Math.max(1, Math.min(MAX_VISIBLE, height - 8) - 1)))
 
       return
     }
@@ -124,77 +143,64 @@ export function CopyPicker({ copyFn, onCancel, onCopied, t: suppliedTheme }: Cop
     return null
   }
 
-  const panelWidth = Math.max(Math.min(width - 4, MAX_PANEL_WIDTH), Math.min(MIN_PANEL_WIDTH, width - 2))
-  const visible = Math.min(MAX_VISIBLE, items.length, Math.max(3, height - 8))
+  const panelWidth = Math.max(1, width - 2)
+  const maxPanelHeight = Math.max(4, Math.min(height, 16))
+  const chromeRows = height >= 20 ? 5 : 3
+  const visible = Math.max(1, Math.min(MAX_VISIBLE, items.length || 1, Math.max(1, maxPanelHeight - chromeRows)))
   const { items: rows, offset } = windowItems(items, selected, visible)
-  const previewWidth = Math.max(12, panelWidth - 22)
-  const panelHeight = rows.length + 3
-  const top = Math.max(0, Math.floor((height - panelHeight) / 2))
+  const previewWidth = Math.max(10, panelWidth - 22)
+  const panelHeight = Math.min(maxPanelHeight, Math.max(1, rows.length) + chromeRows)
 
   return (
-    <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
-      flexDirection="column"
+    <ModalShell
       height={height}
-      left={0}
-      paddingTop={top}
-      position="absolute"
-      top={0}
+      keyboardHints={[
+        { key: '↑/↓', label: 'Navigate' },
+        { key: PAGE_KEY_HINT.replace(' page', ''), label: 'Page' },
+        { key: 'Enter', label: 'copy' },
+        { key: 'Esc', label: 'close' }
+      ]}
+      panelHeight={panelHeight}
+      panelWidth={panelWidth}
+      t={t}
+      title="Copy message"
       width={width}
-      zIndex={200}
     >
-      <box
-        backgroundColor={t.color.overlayBg}
-        flexDirection="column"
-        flexShrink={0}
-        height={panelHeight}
-        paddingBottom={1}
-        paddingTop={1}
-        width={panelWidth}
-      >
-        <box flexDirection="row" flexShrink={0} justifyContent="space-between" paddingLeft={2} paddingRight={2}>
-          <text fg={t.color.accent} flexShrink={0}>
-            <b>Copy message</b>
-          </text>
-          <text fg={t.color.muted} flexShrink={0}>
-            esc
-          </text>
-        </box>
-        {rows.map((item, rowIndex) => {
-          const index = offset + rowIndex
-          const isSelected = index === selected
-          const label = copyRoleLabel(item)
-          const preview = copyPreview(item.text, previewWidth)
+      {rows.map((item, rowIndex) => {
+        const index = offset + rowIndex
+        const isSelected = index === selected
+        const label = copyRoleLabel(item)
+        const preview = copyPreview(item.text, previewWidth)
 
-          return (
-            <box
-              backgroundColor={isSelected ? t.color.completionCurrentBg : undefined}
+        return (
+          <box
+            flexShrink={0}
+            height={1}
+            key={`${item.role}:${item.ordinal}`}
+            onMouseDown={() => setSelected(index)}
+            paddingLeft={1}
+            paddingRight={1}
+            width="100%"
+          >
+            <text
+              fg={isSelected ? t.ds.strong : item.role === 'user' ? t.color.text : t.ds.secondary}
               flexShrink={0}
-              height={1}
-              key={`${item.role}:${item.ordinal}`}
-              paddingLeft={2}
-              paddingRight={2}
+              truncate
               width="100%"
+              wrapMode="none"
             >
-              <text
-                fg={isSelected ? t.color.accent : item.role === 'user' ? t.color.text : t.color.muted}
-                flexShrink={0}
-                truncate
-                width="100%"
-                wrapMode="none"
+              <span attributes={isSelected ? BOLD : undefined} fg={t.color.accent}>{isSelected ? '> ' : '  '}</span>
+              <span
+                attributes={isSelected ? BOLD : undefined}
+                fg={isSelected ? t.ds.strong : item.role === 'user' ? t.color.text : t.ds.secondary}
               >
-                {`${isSelected ? '›' : ' '} ${String(index + 1).padStart(2)}. ${label}: ${preview}`}
-              </text>
-            </box>
-          )
-        })}
-        <box flexShrink={0} height={1} paddingLeft={2} paddingRight={2}>
-          <text fg={t.color.muted} flexShrink={0} truncate width="100%" wrapMode="none">
-            ↑/↓ select · Enter copy · Esc close
-          </text>
-        </box>
-      </box>
-    </box>
+                {`${String(index + 1).padStart(2)}. ${label}: `}
+              </span>
+              <span fg={isSelected ? t.color.text : t.ds.meta}>{preview}</span>
+            </text>
+          </box>
+        )
+      })}
+    </ModalShell>
   )
 }

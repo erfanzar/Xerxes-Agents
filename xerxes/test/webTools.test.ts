@@ -9,7 +9,7 @@ import {
   DuckDuckGoSearch,
   type DuckDuckGoSearchProvider,
 } from '../src/tools/duckduckgoEngine.js'
-import { GoogleCustomSearchClient, googleSearchLimitations } from '../src/tools/googleSearch.js'
+import { GoogleCustomSearchClient, googleSearchFromEnv, googleSearchLimitations } from '../src/tools/googleSearch.js'
 import {
   PublicWebClient,
   analyzeUrl,
@@ -185,6 +185,14 @@ test('URL analysis performs optional public availability and metadata checks onl
   expect(privateAnalysis.isValid).toBeTrue()
   expect(privateAnalysis.isFetchable).toBeFalse()
   expect(privateCalls).toBe(0)
+})
+
+test('GoogleSearch is configured from host env only when both variables are set', () => {
+  expect(googleSearchFromEnv({})).toBeUndefined()
+  expect(googleSearchFromEnv({ GOOGLE_CSE_API_KEY: 'key' })).toBeUndefined()
+  expect(googleSearchFromEnv({ GOOGLE_CSE_ID: 'engine' })).toBeUndefined()
+  expect(googleSearchFromEnv({ GOOGLE_CSE_API_KEY: '  ', GOOGLE_CSE_ID: 'engine' })).toBeUndefined()
+  expect(googleSearchFromEnv({ GOOGLE_CSE_API_KEY: 'key', GOOGLE_CSE_ID: 'engine' })).toBeInstanceOf(GoogleCustomSearchClient)
 })
 
 test('Google Custom Search uses explicit credentials and has no scraping fallback', async () => {

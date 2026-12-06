@@ -279,17 +279,19 @@ export const parseToolTrailResultLine = (line: string) => {
 
   const mark = line.endsWith(' ✗') ? '✗' : '✓'
   const body = line.slice(0, -2)
-  // Context is serialized inside ("..."). A shell command or search pattern
-  // may itself contain " :: ", so begin looking after the contextual call's
-  // closing delimiter instead of splitting the first occurrence blindly.
+  // Context is serialized inside ("..."). A shell command, search pattern, or
+  // structured summary (e.g. `milestone: ...`, `2 agents: ...`) may contain
+  // " :: " or ": ", so begin looking after the closing delimiter instead of
+  // splitting inside the quoted arguments.
   const contextualClose = body.indexOf('")')
-  const sep = body.indexOf(' :: ', contextualClose >= 0 ? contextualClose + 2 : 0)
+  const afterContext = contextualClose >= 0 ? contextualClose + 2 : 0
+  const sep = body.indexOf(' :: ', afterContext)
 
   if (sep >= 0) {
     return { call: body.slice(0, sep), detail: body.slice(sep + 4), mark }
   }
 
-  const legacy = body.indexOf(': ')
+  const legacy = body.indexOf(': ', afterContext)
 
   if (legacy > 0) {
     return { call: body.slice(0, legacy), detail: body.slice(legacy + 2), mark }

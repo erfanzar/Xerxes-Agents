@@ -49,9 +49,8 @@ export const $uiState = atom<UiState>(buildUiState())
 
 let cachedThemeBase = DEFAULT_THEME
 let cachedThemeMode: string | undefined
-let cachedTheme = themeForMode(cachedThemeBase, cachedThemeMode)
-
 let cachedAppearance = $appearance.get()
+let cachedTheme = themeForAppearance(themeForMode(cachedThemeBase, cachedThemeMode), cachedAppearance)
 export const $uiTheme = computed([$uiState, $appearance], (state, appearance) => {
   const mode = state.info?.mode
 

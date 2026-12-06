@@ -28,6 +28,7 @@ it.each([[220, 65], [40, 18]])('edits tokens and preserves draft after conflict 
     expect(screen.captureCharFrame()).toContain('250')
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).not.toContain('Saving…') })
     act(() => screen.mockInput.pressKey('ESCAPE')); await screen.flush()
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); act(() => screen.mockInput.pressKey('y'))
     await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
   } finally { act(() => screen.renderer.destroy()) }
 })

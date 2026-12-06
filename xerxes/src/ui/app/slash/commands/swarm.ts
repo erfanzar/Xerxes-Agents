@@ -1,19 +1,32 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import type { SwarmActivateResponse, SwarmKillResponse } from '../../../gatewayTypes.js'
+import type { SessionSteerResponse, SwarmActivateResponse, SwarmKillResponse } from '../../../gatewayTypes.js'
+import { promoteSlashToUserMessage } from '../../../lib/messages.js'
 import {
   formatSwarmChannelsPage,
   formatSwarmStatusPage,
   normalizeSwarmStatus
 } from '../../../lib/swarmFormat.js'
+import type { Msg } from '../../../types.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { applySwarmStatus, refreshSwarmSession } from '../../swarmStore.js'
+import { getUiState } from '../../uiStore.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
 
 const SWARM_MEMBER_TARGET_RE = /^(?:all|[a-z0-9][a-z0-9_-]{0,23})$/i
 
 function sessionParam(ctx: SlashRunCtx): { session_id?: string } {
   return ctx.sid ? { session_id: ctx.sid } : {}
+}
+
+function dropTrailingSlashRow(prev: readonly Msg[], command: string): Msg[] {
+  for (let index = prev.length - 1; index >= 0; index -= 1) {
+    const item = prev[index]
+    if (item?.kind === 'slash' && item.text === command) {
+      return [...prev.slice(0, index), ...prev.slice(index + 1)]
+    }
+  }
+  return [...prev]
 }
 
 function openSwarmBoard(ctx: SlashRunCtx): void {
@@ -54,7 +67,7 @@ export const swarmCommands: SlashCommand[] = [
     aliases: ['swarm'],
     group: 'activity',
     help: 'coordinate a parallel multi-agent Immortals force or open the Immortals Board [<task>|board|status|channels|kill <name|all>|stop]',
-    run: (arg, ctx) => {
+    run: (arg, ctx, cmd) => {
       const trimmed = arg.trim()
       const lower = trimmed.toLowerCase()
 
@@ -119,7 +132,13 @@ export const swarmCommands: SlashCommand[] = [
       }
 
       // `/immortals <task prompt>` (or legacy `/swarm <task prompt>`): activate Immortals
-      // coordinator mode for the current session and submit `<task prompt>` as the coordinator's turn.
+      // coordinator mode for the current session and preserve the authored `/immortals <task>`
+      // text whether idle or steering an active turn.
+      const fullPrompt = cmd.trim() || `/immortals ${trimmed}`
+      const submitAuthoredPrompt = () => {
+        ctx.transcript.setHistoryItems(items => dropTrailingSlashRow(items, fullPrompt))
+        ctx.transcript.send(fullPrompt)
+      }
       ctx.gateway
         .rpc<SwarmActivateResponse>('swarm.activate', { ...sessionParam(ctx), enabled: true })
         .then(
@@ -128,7 +147,28 @@ export const swarmCommands: SlashCommand[] = [
               ctx.transcript.sys(`error: ${result.error || 'failed to activate Immortals coordinator'}`)
               return
             }
-            ctx.transcript.send(trimmed)
+            void refreshSwarmSession(ctx.gateway.rpc, ctx.sid, { reportError: false }).catch(() => {})
+            const liveUi = getUiState()
+            if (liveUi.busy && ctx.sid && liveUi.busyInputMode === 'steer') {
+              ctx.gateway
+                .rpc<SessionSteerResponse>('session.steer', { session_id: ctx.sid, text: fullPrompt })
+                .then(
+                  ctx.guarded<SessionSteerResponse>(steered => {
+                    if (steered.ok === true || steered.status === 'queued') {
+                      ctx.transcript.setHistoryItems(items => promoteSlashToUserMessage(items, fullPrompt))
+                      return
+                    }
+                    submitAuthoredPrompt()
+                  })
+                )
+                .catch(() => {
+                  if (!ctx.stale()) {
+                    submitAuthoredPrompt()
+                  }
+                })
+              return
+            }
+            submitAuthoredPrompt()
           })
         )
         .catch(ctx.guardedErr)

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -131,6 +131,47 @@ export function defaultSwarmStorageDirectory(
   const canonicalWorkspace = resolve(workspaceDir)
   const workspaceKey = createHash('sha256').update(canonicalWorkspace, 'utf8').digest('hex').slice(0, 16)
   return join(homeDir, 'swarms', workspaceKey, sanitizeSegment(sessionId))
+}
+
+/**
+ * Locate the persisted swarm storage directory for `sessionId`. Checks the
+ * canonical `(workspaceDir, sessionId)` bucket first; if absent, scans
+ * `<homeDir>/swarms/<workspaceBucket>/<segment>/state.json` and verifies
+ * `state.session_id === sessionId` fail-closed so a resumed session whose
+ * `cwd` shifted (subdirectory, `/cd`, symlink) still rehydrates its board
+ * without ever leaking another session's swarm.
+ */
+export function resolvePersistedSwarmDirectory(
+  workspaceDir: string,
+  sessionId: string,
+  homeDir = xerxesHome(),
+): string {
+  const primary = defaultSwarmStorageDirectory(workspaceDir, sessionId, homeDir)
+  if (existsSync(join(primary, 'state.json'))) {
+    return primary
+  }
+  const swarmsRoot = join(homeDir, 'swarms')
+  const segment = sanitizeSegment(sessionId)
+  try {
+    const buckets = readdirSync(swarmsRoot, { withFileTypes: true })
+    for (const bucket of buckets) {
+      if (!bucket.isDirectory()) continue
+      const candidateDir = join(swarmsRoot, bucket.name, segment)
+      const stateFile = join(candidateDir, 'state.json')
+      if (!existsSync(stateFile)) continue
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(stateFile, 'utf8'))
+        if (isRecord(parsed) && parsed.version === 1 && parsed.session_id === sessionId) {
+          return candidateDir
+        }
+      } catch {
+        // Ignore corrupt/unreadable candidates and stay fail-closed.
+      }
+    }
+  } catch {
+    // Missing swarms root simply falls back to the primary path.
+  }
+  return primary
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

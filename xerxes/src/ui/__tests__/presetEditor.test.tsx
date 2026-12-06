@@ -38,8 +38,8 @@ it.each([[140, 40], [60, 24]])('retains rejected drafts and saves the exact orig
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Composition changed') })
     expect(rpc).toHaveBeenCalledWith('agentPreset.write', { agent_preset: preset.id, content: expect.stringContaining('retained draft'), expected_content: original })
     await press('ESCAPE')
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Agent compositions') })
-    await press('e')
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') })
+    await press('n')
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('retained draft') })
     reject = false
     await press('s', true)

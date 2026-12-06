@@ -36,6 +36,7 @@ it('creates through the daemon and cancels edits without saving', async () => {
     act(() => screen.mockInput.pressKey('n'))
     await screen.flush()
     act(() => screen.mockInput.pressKey('ESCAPE'))
+    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); act(() => screen.mockInput.pressKey('y'))
     await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('No custom agents.') })
     expect(rpc.mock.calls.some(([method]) => method === 'agentPreset.projectWrite')).toBe(false)
     expect(onClose).not.toHaveBeenCalled()

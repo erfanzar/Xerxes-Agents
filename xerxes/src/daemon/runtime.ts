@@ -22,6 +22,7 @@ import { disarmGoal } from "../runtime/goalDomain.js";
 import { GOAL_WAKE_KEY, readGoalWake } from "../runtime/goalWake.js";
 import { normalizeInteractionMode } from "../runtime/interactionModes.js";
 import { triggerSoftGc } from "../runtime/memoryGuard.js";
+import { latestTodosFromExecutions, parseTodoList } from "../runtime/todoSnapshot.js";
 import {
   appendContextDelta,
   contextDeltaFor,
@@ -2379,6 +2380,18 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       session.metadata = metadata
     }
     readGoalWake(metadata, session.id)
+    const latestTodos = session.inflightTodoResult !== undefined
+      ? parseTodoList(session.inflightTodoResult)
+      : latestTodosFromExecutions(session.toolExecutions)
+    if (latestTodos !== undefined) {
+      if (latestTodos.length > 0) {
+        metadata.xerxes_todos_v1 = latestTodos
+        session.metadata.xerxes_todos_v1 = latestTodos
+      } else {
+        delete metadata.xerxes_todos_v1
+        delete session.metadata.xerxes_todos_v1
+      }
+    }
     await this.transcriptStore.save({
       agentId: session.agentId,
       ...(session.apiCallsComplete === undefined
@@ -2949,7 +2962,15 @@ function recordInflightTrail(session: DaemonSession, event: DaemonEvent): void {
     return;
   }
   if (event.type === "tool_result") {
-    if (event.payload.name === "TodoWriteTool" && event.payload.permitted !== false && !event.payload.error && typeof event.payload.return_value === "string") session.inflightTodoResult = event.payload.return_value;
+    if (event.payload.name === "TodoWriteTool" && event.payload.permitted !== false && !event.payload.error && typeof event.payload.return_value === "string") {
+      session.inflightTodoResult = event.payload.return_value;
+      const parsedTodos = parseTodoList(event.payload.return_value);
+      if (parsedTodos.length > 0) {
+        session.metadata.xerxes_todos_v1 = parsedTodos;
+      } else {
+        delete session.metadata.xerxes_todos_v1;
+      }
+    }
     const tools = session.inflightTools;
     if (!tools?.length) {
       return;

@@ -48,10 +48,10 @@ describe('SessionTabStrip', () => {
     expect(out).toContain('? Review PR')
   })
 
-  it('underlines the active tab on the band row (mockup 02)', async () => {
+  it('underlines the active tab on the band row', async () => {
     const session = await render()
     const out = session.captureCharFrame()
-    expect(out).toContain('━')
+    expect(out).toContain('─')
   })
 
   it('shows the + affordance and key hints when the width allows', async () => {

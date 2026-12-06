@@ -14,6 +14,7 @@ import {
   DEFAULT_MAX_READ_FILE_BYTES,
   enforceReadWindowCeiling,
   MAX_READ_WINDOW_CHARS,
+  MAX_WINDOWED_READ_FILE_BYTES,
   readSizeRefusal,
 } from './fileTools.js'
 import {
@@ -44,9 +45,10 @@ export const CODING_READ_FILE_DEFINITION = codingDefinition(
     + 'its right-aligned line number, a space, a pipe, and a space ("   12 | code"); strip that prefix before reusing '
     + 'the text as a search string or as replacement content. Defaults to '
     + DEFAULT_READ_LINE_LIMIT + ' lines from start_line and reports the start_line to continue from; end_line=-1 '
-    + 'means a deliberate whole-file read. One call returns at most ' + MAX_READ_WINDOW_CHARS + ' characters; a '
-    + 'whole-file read of a file over ' + DEFAULT_MAX_READ_FILE_BYTES + ' bytes is refused, so read a large file in '
-    + 'line windows. Both are errors, not truncation. '
+    + 'reads from start_line (default 1) through EOF under the whole-file limit. The numbered text is capped at '
+    + MAX_READ_WINDOW_CHARS + ' characters. Default file-size limits are ' + DEFAULT_MAX_READ_FILE_BYTES
+    + ' bytes for end_line=-1 and ' + MAX_WINDOWED_READ_FILE_BYTES + ' bytes for windows. Both are errors, not truncation. '
+    + 'An empty range returns a notice; a nonempty read records the file state for later session edits. '
     + 'A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling '
     + 'on a single line, so locate what you need with GrepTool instead of paging. A missing file is a normal '
     + 'recoverable outcome — confirm the path with list_directory rather than retrying the same read. A directory is '
@@ -66,7 +68,8 @@ export const CODING_READ_FILE_DEFINITION = codingDefinition(
 export const CODING_WRITE_FILE_DEFINITION = codingDefinition(
   'write_file',
   'Write one workspace file from complete UTF-8 content and return a capped unified diff of what changed (the diff '
-    + 'is skipped, but the write still happens, once the change exceeds the diff limits). content is the whole file, '
+    + 'shows up to 60 lines; it is skipped if either version exceeds 1000 lines or 500000 UTF-16 code units). '
+    + 'Read before overwriting: session freshness checks can refuse an unread or stale target. content is the whole file, '
     + 'never a patch, so replacing an existing file requires overwrite=true and discards everything not repeated in '
     + 'content — for a targeted change to a file that already exists, use find_and_replace after reading it. '
     + 'file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is '
@@ -83,7 +86,10 @@ export const CODING_WRITE_FILE_DEFINITION = codingDefinition(
 
 export const LIST_DIRECTORY_DEFINITION = codingDefinition(
   'list_directory',
-  'List workspace directory entries with a small glob pattern and bounded recursion.',
+  'List an existing workspace directory (default .); files and missing paths are errors. By default only immediate, '
+    + 'non-hidden entries are listed. Set show_hidden to include dot entries. With recursive=true, pattern matches '
+    + 'relative paths: * (default) cannot cross /, so use ** for all depths. max_depth counts descents below the '
+    + 'starting directory (default 3, range 0–100). Directory links are not traversed. Stops after 10000 results.',
   {
     directory: { type: 'string', default: '.', description: 'Workspace-relative directory.' },
     pattern: { type: 'string', default: '*', description: 'Glob pattern such as *.ts or **/*.ts.' },
@@ -95,7 +101,9 @@ export const LIST_DIRECTORY_DEFINITION = codingDefinition(
 
 export const COPY_FILE_DEFINITION = codingDefinition(
   'copy_file',
-  'Copy a workspace file or directory to another workspace path.',
+  'Copy an existing workspace file or directory tree to the exact destination path, creating missing parents. '
+    + 'An identical path is refused. overwrite defaults to false and rejects existing destinations. With overwrite=true, '
+    + 'files can be replaced and directories merge: unrelated destination entries are not removed.',
   {
     source: { type: 'string', description: 'Workspace-relative source path.' },
     destination: { type: 'string', description: 'Workspace-relative destination path.' },
@@ -106,7 +114,9 @@ export const COPY_FILE_DEFINITION = codingDefinition(
 
 export const MOVE_FILE_DEFINITION = codingDefinition(
   'move_file',
-  'Move a workspace file or directory to another workspace path.',
+  'Move an existing workspace file or directory tree to a different destination path, creating missing parents. '
+    + 'Existing destinations are refused unless overwrite=true. Unlike copy_file, overwrite removes the entire '
+    + 'destination BEFORE moving, even if the move later fails; directories do not merge. Cross-device moves copy then delete.',
   {
     source: { type: 'string', description: 'Workspace-relative source path.' },
     destination: { type: 'string', description: 'Workspace-relative destination path.' },
@@ -117,7 +127,9 @@ export const MOVE_FILE_DEFINITION = codingDefinition(
 
 export const DELETE_FILE_DEFINITION = codingDefinition(
   'delete_file',
-  'Delete a workspace file or directory. Non-trivial directories require force=true. List or read the path first; there is no undo.',
+  'Permanently delete an existing workspace path. Files and directories with up to 10 descendants are removed '
+    + 'without force, including their contents. Larger trees require force=true (default false). force does not '
+    + 'ignore a missing path or permit deleting the workspace root. List or read the path first; there is no undo.',
   {
     path: { type: 'string', description: 'Workspace-relative path to delete.' },
     force: { type: 'boolean', default: false },
@@ -127,13 +139,17 @@ export const DELETE_FILE_DEFINITION = codingDefinition(
 
 export const GIT_STATUS_DEFINITION = codingDefinition(
   'git_status',
-  'Show porcelain Git status for a workspace-contained repository.',
+  'Run git status --porcelain=v1 -b from repo_path (default .), an existing workspace directory. Returns a Branch '
+    + 'line and human-readable change labels, not raw porcelain; a clean repository normally still has a branch line. '
+    + 'Git may refresh its index. Git commands time out after 30 seconds; stdout is capped at 200000 characters.',
   { repo_path: { type: 'string', default: '.' } },
 )
 
 export const GIT_DIFF_DEFINITION = codingDefinition(
   'git_diff',
-  'Show a bounded unified Git diff for a workspace-contained repository.',
+  'Show unstaged tracked changes by default, or staged changes with staged=true. Run in repo_path (default .); '
+    + 'optional file_path resolves from the workspace, not repo_path, and must be inside it. context_lines is 0–100 '
+    + '(default 3). Empty output returns No changes detected. Git may use configured diff helpers; output is capped at 200000 characters.',
   {
     repo_path: { type: 'string', default: '.' },
     file_path: { type: 'string', description: 'Optional file inside repo_path.' },
@@ -144,7 +160,9 @@ export const GIT_DIFF_DEFINITION = codingDefinition(
 
 export const GIT_APPLY_PATCH_DEFINITION = codingDefinition(
   'git_apply_patch',
-  'Check or apply a unified patch in a workspace-contained Git repository.',
+  'Pass patch_content (the patch text, not a filename) to git apply in repo_path, an existing workspace directory '
+    + '(default .). By default this changes working-tree files without staging them. Set check_only=true to check '
+    + 'applicability without applying. Symlink mode changes are refused; Git failures are errors, not success messages.',
   {
     patch_content: { type: 'string' },
     repo_path: { type: 'string', default: '.' },
@@ -155,7 +173,9 @@ export const GIT_APPLY_PATCH_DEFINITION = codingDefinition(
 
 export const GIT_LOG_DEFINITION = codingDefinition(
   'git_log',
-  'Show bounded commit history for a workspace-contained Git repository.',
+  'List commits from HEAD in repo_path (default .), up to max_commits (default 10, range 1–100). oneline defaults '
+    + 'to true; false includes abbreviated hash, author, relative age and subject, not the full message. Optional '
+    + 'file_path is workspace-relative and must be inside repo_path. A Git error such as an unborn HEAD is not an empty history.',
   {
     repo_path: { type: 'string', default: '.' },
     max_commits: { type: 'integer', default: 10 },
@@ -166,7 +186,9 @@ export const GIT_LOG_DEFINITION = codingDefinition(
 
 export const GIT_ADD_DEFINITION = codingDefinition(
   'git_add',
-  'Stage named workspace files in a workspace-contained Git repository.',
+  'Stage changes with git add in repo_path (default .). files must contain at least one path; paths are resolved '
+    + 'from the workspace and must be within repo_path. Directory arguments can stage a whole subtree, including '
+    + 'deletions. The reported count is supplied paths, not changed files. Does not commit; Git errors are reported.',
   {
     files: { type: 'array', items: { type: 'string' }, minItems: 1 },
     repo_path: { type: 'string', default: '.' },
@@ -176,7 +198,9 @@ export const GIT_ADD_DEFINITION = codingDefinition(
 
 export const CREATE_DIFF_DEFINITION = codingDefinition(
   'create_diff',
-  'Create a unified diff between two UTF-8 text values.',
+  'Compare original and modified text in memory, not files. file_name (default file.txt) labels both sides unless '
+    + 'from_file or to_file overrides that side. Identical inputs return an empty string. Each side is limited to '
+    + '1000 newline-separated elements (including a trailing empty element) and 500000 UTF-16 code units; excess is an error.',
   {
     original: { type: 'string' },
     modified: { type: 'string' },
@@ -189,7 +213,9 @@ export const CREATE_DIFF_DEFINITION = codingDefinition(
 
 export const APPLY_DIFF_DEFINITION = codingDefinition(
   'apply_diff',
-  'Apply one unified diff to UTF-8 text, validating every hunk context line.',
+  'Apply a single-file unified diff to the supplied original text and return the resulting text; header filenames '
+    + 'are not opened and no file is written. Requires at least one hunk. Overlap, bad counts, or mismatched context '
+    + 'or removals are errors. CRLF is accepted on either side; if original contains CRLF, output uses CRLF.',
   {
     original: { type: 'string' },
     diff: { type: 'string' },
@@ -203,7 +229,9 @@ export const FIND_AND_REPLACE_DEFINITION = codingDefinition(
     + 'first: search must match what is on disk right now, with the "   12 | " line-number prefix that read_file adds '
     + 'stripped off. Unlike an exact-edit tool this replaces EVERY occurrence and never refuses an ambiguous match, '
     + 'so include enough surrounding text to select only what you meant. replace is inserted literally in both modes '
-    + '— $&, $1, and friends are not expanded. A .bak copy is written next to the file unless backup=false. '
+    + '— $&, $1, and friends are not expanded. Matching is case-sensitive unless case_sensitive=false. Regex mode '
+    + 'limits search to 256 characters and content to 1000000 UTF-16 code units. Zero matches returns a count of 0. '
+    + 'Only changed content creates or overwrites the adjacent .bak copy, unless backup=false. '
     + 'file_path must be an existing regular file inside the workspace; a missing file is a normal recoverable '
     + 'outcome, so confirm the path with list_directory rather than retrying.',
   {
@@ -224,7 +252,9 @@ export const FIND_AND_REPLACE_DEFINITION = codingDefinition(
 
 export const ANALYZE_CODE_STRUCTURE_DEFINITION = codingDefinition(
   'analyze_code_structure',
-  'Summarize code-file language, imports, classes, functions, comments, and blank lines.',
+  'Analyze one existing workspace file_path, not a directory. Reads the entire file as text, infers language from '
+    + 'the extension and uses line heuristics, not a syntax tree. Python, JS/TS and Java have symbol rules; other '
+    + 'languages get generic line counts. Reports up to 10 imports and 20 functions, plus recognized classes.',
   { file_path: { type: 'string', description: 'Workspace-relative source file.' } },
   ['file_path'],
 )

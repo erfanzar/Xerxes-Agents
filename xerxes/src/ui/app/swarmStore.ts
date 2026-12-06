@@ -86,13 +86,25 @@ export function getActiveSwarmSlice(): SwarmSessionSlice {
   return $activeSwarmSlice.get()
 }
 
+export function hasPersistedSwarmContent(status: SwarmStatusSnapshot | null | undefined): boolean {
+  if (!status) return false
+  return Boolean(
+    status.active ||
+    status.head > 0 ||
+    status.members.length > 1 ||
+    status.title.trim() ||
+    status.overview
+  )
+}
+
 export function applySwarmStatus(rawStatus: unknown, fallbackSessionId?: string | null): SwarmStatusSnapshot {
   const fallback = typeof fallbackSessionId === 'string' ? fallbackSessionId.trim() : getUiState().sid?.trim() ?? ''
   const status = normalizeSwarmStatus(rawStatus, fallback)
   const key = resolveTargetKey(status.session_id || fallback)
   const current = $swarmStore.get()
   const prev = current[key] ?? EMPTY_SWARM_SLICE
-  const messages = status.head === 0 && !status.active ? [] : prev.messages
+  const emptyUnstarted = !hasPersistedSwarmContent(status)
+  const messages = emptyUnstarted ? [] : prev.messages
   const head = Math.max(status.head, messages.at(-1)?.seq ?? 0)
   const nextStatus = head !== status.head ? { ...status, head } : status
 
@@ -101,7 +113,7 @@ export function applySwarmStatus(rawStatus: unknown, fallbackSessionId?: string 
     [key]: {
       status: nextStatus,
       messages,
-      activities: status.head === 0 && !status.active ? {} : prev.activities,
+      activities: emptyUnstarted ? {} : prev.activities,
       head,
       updatedAt: Date.now()
     }

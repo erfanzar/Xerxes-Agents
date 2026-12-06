@@ -10,8 +10,8 @@
 > ```html
 > <!-- No CDN needed — uses system fonts -->
 > ```
-> Use `write_file` to create HTML, serve via `generative-widgets` skill (cloudflared tunnel).
-> Verify visual accuracy with `browser_vision` after generating.
+> Use `WriteFile` to create HTML, serve via `generative-widgets` skill (cloudflared tunnel).
+> Verify visual accuracy with `web.screenshot` (connected browser) after generating.
 
 ## 1. Visual Theme & Atmosphere
 

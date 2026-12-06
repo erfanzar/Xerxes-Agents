@@ -12,9 +12,10 @@ import { useOptionalGateway } from '../app/gatewayContext.js'
 import {
   $panelWidthDelta,
   adjustPanelWidth,
-  PANEL_WIDTH_STEP,
-  withPanelWidthDelta
+  PANEL_WIDTH_STEP
 } from '../app/panelSizeStore.js'
+import { $uiState } from '../app/uiStore.js'
+import { shortCwd } from '../domain/paths.js'
 
 import {
   orderTerminals,
@@ -25,7 +26,6 @@ import {
 } from '../lib/terminalGroups.js'
 import { stateSkin } from '../domain/nocturne.js'
 
-import { OVERLAY_PANEL_SPECS, overlayPanelSize } from './overlayLayout.js'
 import {
   controlTerminal,
   inspectTerminal,
@@ -37,8 +37,11 @@ import {
 } from '../lib/terminals.js'
 import type { Theme } from '../theme.js'
 
-import { isPanelResizeKey } from './diffPanel.js'
+import { TopIdentityBar } from './appChrome.js'
+import { isPanelResizeKey, KeyboardHintFooter, solidCanvasBg } from './diffPanel.js'
+import { SectionRuleHeader } from './immortalSprites.js'
 import { isPageDownKey, isPageUpKey } from '../lib/pageKeys.js'
+import { ESC_BACK_HINT, isAcceptKey } from '../lib/keyHints.js'
 
 import { GroupCaption } from './nocturne.js'
 import { Box, Span, Text } from './primitives.js'
@@ -91,7 +94,7 @@ const activeKillArm = (
 
 /** The shared wording for the row hint, the detail hint and the notice. */
 const killPrompt = (label: string, force: boolean): string =>
-  `${force ? 'force kill' : 'kill'} ${label}? ${force ? 'K' : 'k'} again to confirm · esc cancel`
+  `${force ? 'force kill' : 'kill'} ${label}? ${force ? 'K' : 'k'} again to confirm · ${ESC_BACK_HINT}`
 
 const consumeKey = (event: KeyEvent) => {
   event.preventDefault()
@@ -190,20 +193,21 @@ function TerminalRow({
   return (
     <Box flexDirection="column" flexShrink={0}>
       <Box
-        backgroundColor={selected ? t.color.selectionBg : undefined}
+        backgroundColor={selected ? t.ds.selected : undefined}
         flexDirection="row"
         flexShrink={0}
         id={terminalRowId(entry.id)}
         paddingX={1}
       >
-        {/* Dot, owner, command — with the state budget hanging off the right
+        {/* Cursor, dot, owner, command — with the state budget hanging off the right
             edge instead of eating a second line. Every row names its owner:
             a shell nobody claims is a bug in the product, not a row in the
             list. */}
         <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
           <Text wrap="truncate-end">
+            <Span color={t.color.accent}>{selected ? '> ' : '  '}</Span>
             <Span color={color}>{`${stateGlyph(entry)} `}</Span>
-            <Span bold color={t.ds.title}>
+            <Span bold color={selected ? t.color.accent : t.ds.title}>
               {entry.label}
             </Span>
             {entry.command ? <Span color={t.ds.meta}>{`  ${entry.command}`}</Span> : null}
@@ -218,7 +222,7 @@ function TerminalRow({
       {/* pid and cwd: the two facts that let you go find this shell yourself
           when the panel is not enough. */}
       {entry.pid || entry.cwd ? (
-        <Box backgroundColor={selected ? t.color.selectionBg : undefined} flexShrink={0} paddingLeft={3}>
+        <Box backgroundColor={selected ? t.ds.selected : undefined} flexShrink={0} paddingLeft={5}>
           <Text color={t.ds.caption} wrap="truncate-end">
             {[entry.pid ? `pid ${entry.pid}` : '', entry.cwd].filter(Boolean).join(' · ')}
           </Text>
@@ -227,7 +231,7 @@ function TerminalRow({
       {/* Armed destructive action: the mockup's two-step confirm lives on the
           row itself, warn-colored, until the repeat press or Esc resolves it. */}
       {arm ? (
-        <Box backgroundColor={selected ? t.color.selectionBg : undefined} flexShrink={0} paddingLeft={2}>
+        <Box backgroundColor={selected ? t.ds.selected : undefined} flexShrink={0} paddingLeft={3}>
           <Text color={t.color.warn} wrap="truncate-end">
             {killPrompt(entry.label, arm.force)}
           </Text>
@@ -379,7 +383,7 @@ function TerminalDetailView({
       {typing ? (
         <Box flexShrink={0} marginTop={1}>
           <Text color={t.color.accent} wrap="truncate-end">
-            stdin ▸ {draft}▏
+            stdin {'>'} {draft}▏
           </Text>
         </Box>
       ) : null}
@@ -392,10 +396,21 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
   const listRef = useRef<ScrollBoxRenderable | null>(null)
   const outputRef = useRef<ScrollBoxRenderable | null>(null)
   const { height, width } = useTerminalDimensions()
+  const uiState = useStore($uiState)
   useStore($panelWidthDelta)
+  const fullWidth = Math.max(20, Math.floor(width))
+  const fullHeight = Math.max(12, Math.floor(height))
+  const innerWidth = Math.max(16, fullWidth - 4)
+  const canvasBg = solidCanvasBg(t)
+  const rawCwd = uiState.info?.cwd?.trim() || process.cwd()
+  const cwdLabel = shortCwd(rawCwd, Math.max(24, Math.min(160, fullWidth - 16)))
   const [allEntries, setEntries] = useState<readonly TerminalSummary[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selection, setSelection] = useState<string | undefined>()
+  const [listError, setListError] = useState('')
+  const [outputError, setOutputError] = useState('')
+  const [listRevision, setListRevision] = useState(0)
+  const refreshList = useCallback(() => setListRevision(value => value + 1), [])
   const [filter, setFilter] = useState<'all' | 'running' | 'finished'>('all')
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -407,17 +422,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
   // Two-step destructive keys (mockup 06): the kill is armed by the first
   // press and only the confirming repeat sends the signal.
   const [armedKill, setArmedKill] = useState<null | KillArm>(null)
-  // Shrink only when the list is empty, so "no terminals yet" is a compact
-  // box rather than a full-screen void. A populated panel keeps its full
-  // allowance so the output pane and footer hints have room.
-  const { height: panelHeight, width: fittedWidth } = overlayPanelSize(
-    { height, width },
-    allEntries.length
-      ? OVERLAY_PANEL_SPECS.terminals
-      : { ...OVERLAY_PANEL_SPECS.terminals, desiredHeight: 0 }
-  )
-  const panelWidth = withPanelWidthDelta(fittedWidth, width)
-  const page = Math.max(4, Math.floor(height * 0.6))
+  const page = Math.max(4, Math.floor(fullHeight * 0.6))
   const [typing, setTyping] = useState(false)
   const [draft, setDraft] = useState('')
   const sending = useRef(false)
@@ -436,29 +441,30 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
   // next poll yanking the viewport to the bottom again.
   const followOutput = useRef(true)
 
-  const selected = entries[Math.min(selectedIndex, Math.max(0, entries.length - 1))]
+  const selectedIndex = Math.max(0, entries.findIndex(entry => entry.id === selection))
+  const selected = entries[selectedIndex]
+  const selectedId = selected?.id
+  useEffect(() => { setSelection(selectedId) }, [selectedId])
 
-  const refreshList = useCallback(() => {
+  useEffect(() => {
     if (!gateway) {
       setLoading(false)
       return
     }
-    void listTerminals(gateway.rpc)
-      .then(next => {
-        // Ordered on arrival, not at render: selection, arrow keys and the
-        // detail view all index into this array, so a separate display order
-        // would drift from what the keyboard is actually moving through.
+    let current = true
+    let timer: ReturnType<typeof setTimeout>
+    const load = async () => {
+      try {
+        const next = await listTerminals(gateway.rpc)
+        if (!current) return
+        setListError('')
         setEntries(orderTerminals(next))
-        setLoading(false)
-      })
-      .catch(error => { setLoading(false); setNotice(`Terminal list: ${String(error)}`) })
-  }, [gateway])
-
-  useEffect(() => {
-    refreshList()
-    const timer = setInterval(refreshList, LIST_POLL_MS)
-    return () => clearInterval(timer)
-  }, [refreshList])
+      } catch (error) { if (current) setListError(`Terminal list: ${String(error)}`) }
+      finally { if (current) { setLoading(false); timer = setTimeout(load, LIST_POLL_MS) } }
+    }
+    void load()
+    return () => { current = false; clearTimeout(timer) }
+  }, [gateway, listRevision])
 
   // A running terminal needs a clock of its own: nothing else re-renders while
   // a build sits quiet, and a frozen "12s" next to a spinner reads as a hang.
@@ -472,20 +478,18 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
       setDetail(null)
       return
     }
-    let cancelled = false
-    const load = () => {
-      void inspectTerminal(gateway.rpc, openId)
-        .then(next => {
-          if (!cancelled) setDetail(next)
-        })
-        .catch(error => { if (!cancelled) setNotice(`Terminal output: ${String(error)}`) })
+    let current = true
+    let timer: ReturnType<typeof setTimeout>
+    setOutputError('')
+    const load = async () => {
+      try {
+        const next = await inspectTerminal(gateway.rpc, openId)
+        if (current) { setDetail(next); setOutputError(next ? '' : 'Terminal output unavailable') }
+      } catch (error) { if (current) setOutputError(`Terminal output: ${String(error)}`) }
+      finally { if (current) timer = setTimeout(load, OUTPUT_POLL_MS) }
     }
-    load()
-    const timer = setInterval(load, OUTPUT_POLL_MS)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
+    void load()
+    return () => { current = false; clearTimeout(timer) }
   }, [gateway, openId])
 
   useEffect(() => {
@@ -495,7 +499,6 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
   // Keep the selected row on screen. Attempted twice because on the commit that
   // first mounts a row Yoga has not positioned it yet, so the immediate call
   // computes a zero delta and does nothing.
-  const selectedId = selected?.id
   useEffect(() => {
     if (!selectedId || openId) return
     const target = terminalRowId(selectedId)
@@ -555,7 +558,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
     if (searching) {
       consumeKey(event)
       if (name === 'escape') { setSearching(false); setQuery(''); followOutput.current = true }
-      else if (name === 'return' || name === 'enter') setSearching(false)
+      else if (isAcceptKey(event)) setSearching(false)
       else if (name === 'backspace') setQuery(value => value.slice(0, -1))
       else if (sequence && !event.ctrl && !event.meta && sequence.length === 1 && sequence >= ' ') setQuery(value => (value + sequence).slice(0, 256))
       return
@@ -567,7 +570,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
     }
     if (!typing && !openId && sequence === 'f' && !event.ctrl && !event.meta) {
       consumeKey(event); setFilter(value => value === 'all' ? 'running' : value === 'running' ? 'finished' : 'all')
-      setSelectedIndex(0); setArmedKill(null); setNotice(null)
+      setArmedKill(null); setNotice(null)
       return
     }
 
@@ -578,7 +581,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
       if (sending.current) return
       if (name === 'escape') {
         setTyping(false)
-      } else if (name === 'return' || name === 'enter' || name === 'kpenter') {
+      } else if (isAcceptKey(event)) {
         sendDraft()
       } else if (name === 'backspace') {
         changeDraft(current => current.slice(0, -1))
@@ -616,7 +619,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
       return
     }
 
-    if (name === 'return' || name === 'enter' || name === 'kpenter' || name === 'right') {
+    if (isAcceptKey(event) || name === 'right') {
       consumeKey(event)
       if (!openId && selected) {
         setOpenId(selected.id)
@@ -713,9 +716,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
         // now-stale confirm notice.
         setArmedKill(null)
         setNotice(null)
-        setSelectedIndex(index =>
-          Math.max(0, Math.min(entries.length - 1, index + (name === 'up' ? -1 : 1)))
-        )
+        setSelection(entries[Math.max(0, Math.min(entries.length - 1, selectedIndex + (name === 'up' ? -1 : 1)))]?.id)
       }
     } else if (isPageUpKey(event) || isPageDownKey(event)) {
       consumeKey(event)
@@ -727,7 +728,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
       else {
         setArmedKill(null)
         setNotice(null)
-        setSelectedIndex(0)
+        setSelection(entries[0]?.id)
       }
       scroller.current?.scrollTo(0)
     } else if (name === 'end') {
@@ -736,7 +737,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
       else {
         setArmedKill(null)
         setNotice(null)
-        setSelectedIndex(Math.max(0, entries.length - 1))
+        setSelection(entries.at(-1)?.id)
       }
       scroller.current?.scrollTo(Number.MAX_SAFE_INTEGER)
     }
@@ -759,67 +760,58 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
 
   const liveCount = allEntries.filter(entry => entry.running).length
   const title = openId ? 'Terminal' : 'Terminals'
-  const footer = searching ? 'Type search · Enter apply · Esc clear' : typing
-    ? 'type to send · Enter submit · Esc cancel'
-    : openId
-      ? '/ search · ↑↓ scroll · i input · c interrupt · k kill ×2 · K force ×2 · Esc back'
-      : 'f filter · ↑↓ select · Enter open · k kill ×2 · K force ×2 · r refresh · Esc close'
+  const headerMeta = openId
+    ? detail
+      ? detail.running ? 'running' : 'ended'
+      : 'loading…'
+    : loading || listError || !gateway
+      ? 'read-only mirror'
+      : `${allEntries.length} tracked · ${liveCount} running · read-only mirror`
+  const message = notice || (openId ? outputError : listError)
 
   return (
     <box
-      alignItems="center"
-      backgroundColor={t.ds.scrim}
+      backgroundColor={canvasBg}
       flexDirection="column"
       height="100%"
-      justifyContent="center"
       left={0}
       position="absolute"
       top={0}
       width="100%"
       zIndex={186}
     >
+      {fullHeight >= 20 ? <TopIdentityBar cwdLabel={cwdLabel} t={t} /> : null}
       <Box
-        backgroundColor={t.color.completionBg}
-        borderColor={t.color.border}
-        borderStyle="round"
         flexDirection="column"
-        height={panelHeight}
+        flexGrow={1}
+        flexShrink={1}
+        minHeight={0}
+        overflow="hidden"
+        paddingBottom={fullHeight >= 24 ? 1 : 0}
         paddingX={2}
-        paddingY={1}
-        width={panelWidth}
+        paddingTop={fullHeight >= 24 ? 1 : 0}
+        width="100%"
       >
         {pagedId ? <TerminalOutputPages t={t} terminalId={pagedId} onClose={() => setPagedId(null)} /> : <>
-        {/* Same header identity as the agents panel: brand mark, title, count
-            budget left; the read-only promise on the right, per the mockup. */}
-        <Box flexDirection="row" flexShrink={0} justifyContent="space-between" marginBottom={1}>
-          <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
-            <Text bold color={t.color.text} wrap="truncate-end">
-              <Span color={t.color.accent}>✦ </Span>
-              {title}
-            </Text>
-            {openId ? null : (
-              <Text color={t.color.muted} wrap="truncate-end">
-                {`  ${allEntries.length} tracked · ${liveCount} running`}
-              </Text>
-            )}
-          </Box>
-          <Box flexShrink={0}>
-            {openId ? (
-              <Text color={detail?.running ? t.color.accent : t.color.muted}>{detail?.running ? 'running' : 'ended'}</Text>
-            ) : (
-              <Text color={t.color.muted} dimColor>
-                read-only mirror
-              </Text>
-            )}
-          </Box>
-        </Box>
+        <SectionRuleHeader label={title} meta={headerMeta} t={t} width={innerWidth} />
         {gateway ? null : (
           <Text color={t.color.warn}>not connected to a daemon — nothing to inspect</Text>
         )}
-        {!openId ? <Text color={t.color.muted} wrap="wrap">Filter: {filter} · {entries.length} shown</Text> : null}
-        {openId && (searching || query) ? <Text color={t.color.accent} wrap="wrap">Search: {query}{searching ? '▏' : ' · Esc clear'}</Text> : null}
-        {openId && !typing ? <Text color={t.color.accent}>V · Browse retained output pages</Text> : null}
-        {openId ? (
+        {!openId && gateway && !loading && !listError ? (
+          <Box
+            flexShrink={0}
+            marginBottom={fullHeight >= 24 ? 1 : 0}
+            onClick={() => {
+              setFilter(value => value === 'all' ? 'running' : value === 'running' ? 'finished' : 'all')
+              setArmedKill(null)
+              setNotice(null)
+            }}
+          >
+            <Text color={t.ds.secondary} wrap="truncate-end">Filter: {filter} · {entries.length} shown</Text>
+          </Box>
+        ) : null}
+        {openId && (searching || query) ? <Text color={t.color.accent} wrap="wrap">Search: {'>'} {query}{searching ? '▎' : ` · ${ESC_BACK_HINT}`}</Text> : null}
+        {!gateway || (openId ? outputError && !detail : listError && !entries.length) ? null : openId ? (
           <TerminalDetailView
             arm={activeKillArm(armedKill, detail?.id, now)}
             detail={detail}
@@ -835,7 +827,7 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
         ) : (
           <TerminalListView
             armedKill={armedKill}
-            captionWidth={Math.max(24, panelWidth - 6)}
+            captionWidth={innerWidth}
             entries={entries}
             loading={loading}
             now={now}
@@ -844,20 +836,48 @@ export function TerminalPanelOverlay({ onClose, t }: { onClose: () => void; t: T
             t={t}
           />
         )}
-        {/* The notice owns a row of its own. Sharing one with the footer meant
-            a long hint and a long error ran into each other rather than one
-            truncating, and the two texts read as a single garbled line. */}
-        {notice ? (
+        {message ? (
           <Box flexShrink={0} marginTop={1}>
             <Text color={t.color.warn} wrap="truncate-end">
-              {notice}
+              {message}
             </Text>
           </Box>
         ) : null}
-        <Box flexShrink={0} marginTop={notice ? 0 : 1}>
-          <Text color={t.color.muted} wrap="truncate-end">
-            {footer}
-          </Text>
+        <Box
+          {...(fullHeight > 14 ? { borderColor: t.ds.hairline, borderSides: ['top' as const] } : {})}
+          flexShrink={0}
+          marginTop={message || fullHeight <= 16 ? 0 : 1}
+          width="100%"
+        >
+          <KeyboardHintFooter
+            optional={
+              searching
+                ? [{ key: 'Type', action: 'search' }, { key: 'Enter', action: 'apply' }]
+                : typing
+                  ? [{ key: 'Type', action: 'to send' }, { key: 'Enter', action: 'submit' }]
+                  : openId
+                    ? [
+                        { key: 'K', action: 'force ×2' },
+                        { key: 'k', action: 'kill ×2' },
+                        { key: 'c', action: 'interrupt' },
+                        { key: 'i', action: 'input' },
+                        { key: 'v', action: 'pages' },
+                        { key: '/', action: 'search' },
+                        { key: '⌃b/⌃f', action: 'page' }
+                      ]
+                    : [
+                        { key: 'K', action: 'force ×2' },
+                        { key: 'k', action: 'kill ×2' },
+                        { key: 'r', action: 'refresh' },
+                        { key: 'f', action: 'filter' },
+                        { key: '↑↓', action: 'select' },
+                        { key: 'Enter', action: 'open' }
+                      ]
+            }
+            pinned={[{ key: 'Esc', action: openId || armedKill ? 'back' : 'close' }]}
+            t={t}
+            width={innerWidth}
+          />
         </Box>
         </>}
       </Box>

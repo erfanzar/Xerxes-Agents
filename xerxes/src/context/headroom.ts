@@ -85,7 +85,7 @@ export function compressToolResult(
     if (compressed !== undefined) return result('json', text, compressed)
   }
   if (looksLikeDiff(text)) return result('diff', text, compressDiff(text, maxChars))
-  if (looksLikeSearch(text)) return result('search', text, compressSearch(text, maxChars))
+  if (looksLikeSearch(text, toolName)) return result('search', text, compressSearch(text, maxChars))
   if (looksLikeLog(text, toolName, maxChars)) return result('log', text, compressLog(text, maxChars, toolName))
   return result('text', text, compressText(text, maxChars))
 }
@@ -348,11 +348,11 @@ interface SearchLine {
   readonly path: string
 }
 
-function looksLikeSearch(text: string): boolean {
+function looksLikeSearch(text: string, toolName: string): boolean {
   const lines = splitLines(text).slice(0, 80).filter(line => Boolean(line.trim()))
   if (lines.length < 6) return false
-  // Stack traces and compiler diagnostics have error/frame syntax rather than GrepTool matches.
-  if (hasSalientFailureLines(lines)) return false
+  // A GrepTool hit can quote the very diagnostic a user searched for.
+  if (toolName.trim().toLowerCase() !== 'greptool' && hasSalientFailureLines(lines)) return false
   const parsed = lines.filter(line => parseSearchLine(line) !== undefined).length
   return parsed >= Math.max(4, Math.floor(lines.length / 3))
 }
@@ -400,10 +400,13 @@ function compressSearch(text: string, maxChars: number): string {
 
 const SOURCE_FILE_TOOLS = new Set([
   'readfile',
+  'read_file',
   'fileedittool',
   'writefile',
   'appendfile',
   'fileoutlinetool',
+  'analyze_code_structure',
+  'apply_diff',
 ])
 
 const SOURCE_DECLARATION_RE =

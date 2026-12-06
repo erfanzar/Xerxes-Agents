@@ -66,6 +66,7 @@ import { parseChecksConfig, renderFindings } from './runtime/resultChecks.js';
 import { registerConfiguredAdvisor } from './daemon/advisorWiring.js';
 import { defaultEscalationMode } from './runtime/escalationPolicy.js';
 import { resolveReplyBudget } from './runtime/replyBudget.js';
+import { parseAutoReviewConfig } from './security/autoReview.js';
 import { runCascadingTurn, type CascadeHooks, type CascadeStep } from './runtime/cascade.js';
 import { deriveDataTrust, parseDataBoundaryConfig } from './security/dataBoundary.js';
 import { RemoteProviderBindings } from "./daemon/remoteProviderBindings.js";
@@ -148,7 +149,7 @@ import { runtimeSettingsFile } from './daemon/runMode.js';
 import { registerReflectionTools } from './tools/reflectionTools.js';
 import { ReflectionProposalStore, reflectionModeFor, type ReflectionApplier } from './runtime/reflection.js';
 import { createReflectionApplier } from './runtime/reflectionApplier.js';
-import { SkillBundleStore, addLearningToolsToBuiltinAgents, registerSessionSearchTool } from './tools/agentMetaTools.js';
+import { SkillBundleStore, addLearningToolsToBuiltinAgents, registerSessionSearchTool, registerSkillCatalogTools } from './tools/agentMetaTools.js';
 import { archiveSessionSearchPort } from './daemon/archiveSearch.js';
 import { registerClaudeNotebookTools } from './tools/claudeTools/notebook.js';
 import type { TurnReflectionInput } from './daemon/turnRunner.js';
@@ -227,6 +228,7 @@ import {
 import { MacOSComputerUseHost } from "./tools/computerUse/host.js";
 import { registerCreatorForgeTool } from "./tools/creatorForge.js";
 import { registerAgentPresetTools } from "./tools/agentPresets.js";
+import { googleSearchFromEnv, registerGoogleSearchTool } from "./tools/googleSearch.js";
 import {
   createLlmPlanGenerator,
   registerClaudeAgentTools,
@@ -234,6 +236,7 @@ import {
   registerClaudeWorkflowTools,
   registerCoreTools,
   extraToolOptions,
+  mediaToolsFromEnv,
   parseExtraTools,
 } from "./tools/index.js";
 import { createMemoryToolContextResolver, type MemoryToolContextResolver } from "./tools/memoryToolContext.js";
@@ -2388,8 +2391,12 @@ function daemonRuntime(
     registerConfiguredLspTool(tools, lspManager, () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot);
     if (host.schedules) registerScheduleTools(tools, host.schedules);
     const extraTools = parseExtraTools({ ...config.runtime, ...settings }, process.env);
+    // Vision, speech and transcription are opt-in: XERXES_MEDIA_BASE_URL and
+    // XERXES_MEDIA_API_KEY name a dedicated endpoint; local mode never sends media out.
+    const mediaTools = localOnlyActive() ? undefined : mediaToolsFromEnv(process.env);
     const corePaths = registerCoreTools(tools, {
       ...extraToolOptions(extraTools),
+      ...(mediaTools === undefined ? {} : { mediaTools }),
       ...(host.modelInventory ? { modelInventory: host.modelInventory } : {}),
       workspaceRoot,
       activeWorkspaceRoot: () => getActiveSession<{ cwd: string }>()?.cwd,
@@ -2423,6 +2430,10 @@ function daemonRuntime(
       },
       ...(extraTools.has("memory") ? { memoryTools: { resolveContext: memoryToolContext.resolve } } : {}),
     });
+    // General web search is opt-in: both GOOGLE_CSE_API_KEY and GOOGLE_CSE_ID
+    // must be set, and fully local mode never reaches another host.
+    const googleSearch = localOnlyActive() ? undefined : googleSearchFromEnv(process.env);
+    if (googleSearch) registerGoogleSearchTool(tools, googleSearch);
     // Same workspace-safe path resolver as the core file tools.
     registerClaudeNotebookTools(tools, corePaths);
     if (host.declarativeForge) {
@@ -2441,6 +2452,8 @@ function daemonRuntime(
     }
     if (resources.skillRegistry) {
       registerClaudeSkillTool(tools, resources.skillRegistry, "default", () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot);
+      // Read-only catalog for the knowledge-curator preset (skills_list, skill_view).
+      registerSkillCatalogTools(tools, resources.skillRegistry);
     }
     // Same-session goals: the model states lifecycle through typed calls
     // instead of the runtime inferring it from English phrases in the prose.
@@ -2778,6 +2791,9 @@ function daemonRuntime(
       // A reply that reasons past its budget without acting is stopped and
       // asked again (runtime.reply_budget; Bonsai's model card sets one).
       replyBudgetFor: (candidate: string) => resolveReplyBudget({ ...config.runtime, ...settings }, candidate),
+      // Automatic approval review in auto mode (runtime.auto_review; off by default):
+      // prompts go to a reviewer model first, and any failure falls back to the user.
+      autoReviewFor: () => parseAutoReviewConfig(({ ...config.runtime, ...settings } as Record<string, unknown>).auto_review),
       dataBoundaryForSession: createSessionBoundaryFactory<DaemonSession>({
         runtime: () => ({ ...config.runtime, ...settings }),
         trustOf: sessionDataTrust,

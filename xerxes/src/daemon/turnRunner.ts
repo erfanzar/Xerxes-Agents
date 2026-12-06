@@ -22,6 +22,7 @@ import { buildLeanSystemPrompt, localDay, readLeanProjectInstructions, selectLea
 import { renderFindings, type CheckFinding } from '../runtime/resultChecks.js'
 import { cascadeCheck, cascadeNext, latestAssistantContent, MAX_CASCADE_ROUNDS, MUTATING_TOOL_NAMES, type CascadeHooks } from '../runtime/cascade.js'
 import type { RunSafety } from '../runtime/runSafety.js'
+import { createLlmAutoReviewer, type AutoReviewConfig } from '../security/autoReview.js'
 import { TASK_OUTPUTS_KEY, taskOutputsOf, withTurnOutputs } from './taskOutputs.js'
 import type { RecoverEngine } from '../local/engineRecovery.js'
 import type { ReplyBudget } from '../runtime/replyBudget.js'
@@ -84,6 +85,7 @@ import { captureUserWorkflowMemory } from '../runtime/workflowMemory.js'
 import { createAgentState, type AgentState, type StreamEvent, type ToolResult } from '../streaming/events.js'
 import { runTurn, type ContextReducer } from '../streaming/loop.js'
 import type { SystemPromptSegment } from '../streaming/promptCaching.js'
+import { buildSwarmCoordinatorActivationNotice } from '../swarm/prompts.js'
 import { fileStateTracker } from '../tools/fileState.js'
 import {
   DEFAULT_PERMISSION_MODE,
@@ -238,6 +240,11 @@ export interface AgentTurnRunnerOptions {
    * Absent: the model card's budget.
    */
   readonly replyBudgetFor?: (model: string) => ReplyBudget | null
+  /**
+   * Automatic approval review (`security/autoReview.ts`, `runtime.auto_review`),
+   * read per turn. Applies only in `auto` mode; undefined keeps every prompt with the user.
+   */
+  readonly autoReviewFor?: (session: DaemonSession) => AutoReviewConfig | undefined
   /**
    * Network retries before a turn gives up on an unreachable provider. Absent:
    * the loop's default for a remote route.
@@ -469,14 +476,28 @@ export class AgentTurnRunner implements TurnRunner {
     return this.attachedSwarmHooks?.sessionAdapter(session) as SessionSwarmTurnAdapter | undefined
   }
 
+  private resolveSwarmAdapterForTurn(
+    session: DaemonSession,
+    resumedSubagent: boolean,
+  ): SessionSwarmTurnAdapter | undefined {
+    if (resumedSubagent) return undefined
+    const adapter = this.resolveSwarmSessionAdapter(session)
+    if (!adapter) return undefined
+    const mode = normalizeInteractionMode(session.interactionMode)
+    // Expose Immortals in both code and objective (Goal Mode) sessions, and in
+    // any mode where the user explicitly activated Immortals (`promptOverlay`).
+    if (mode === 'code' || mode === 'objective' || Boolean(adapter.promptOverlay?.trim())) {
+      return adapter
+    }
+    return undefined
+  }
+
   toolInventory(session: DaemonSession): RuntimeToolInventoryEntry[] {
     const agent = this.options.agentDefinitions?.get(session.agentId)
     if (this.options.agentDefinitions && !agent) throw new ValidationError('agent_id', 'is not a registered agent profile', session.agentId)
     const mode = interactionModeAgent(this.options.agentDefinitions, session.interactionMode)
     if (mode === null) throw new ValidationError('interaction_mode', 'does not have a registered enforcement profile', session.interactionMode)
-    const swarmAdapter = session.metadata.session_kind === 'subagent' || normalizeInteractionMode(session.interactionMode) !== 'code'
-      ? undefined
-      : this.resolveSwarmSessionAdapter(session)
+    const swarmAdapter = this.resolveSwarmAdapterForTurn(session, session.metadata.session_kind === 'subagent')
     const swarmTools = swarmAdapter?.tools ?? []
     const baseAll = this.options.toolRegistry?.definitions() ?? this.options.tools ?? []
     const all = mergeToolDefinitions(baseAll, swarmTools)
@@ -486,7 +507,7 @@ export class AgentTurnRunner implements TurnRunner {
     const allowed = new Set(effective.map(tool => tool.function.name))
     const loaded = new Set([
       ...(this.options.toolRegistry?.deferredToolLoading
-        ? this.options.toolRegistry.definitionsForTranscript(session.messages.flatMap(messageToChatMessage))
+        ? deferredSurfaceForAgent(this.options.toolRegistry, session.messages.flatMap(messageToChatMessage), agent, mode)
         : this.options.tools ?? []).map(tool => tool.function.name),
       ...swarmTools.map(tool => tool.function.name),
     ])
@@ -613,24 +634,28 @@ export class AgentTurnRunner implements TurnRunner {
     // deferred schemas the transcript has already revealed. Falls back to the
     // snapshot whenever deferral is off, which keeps every embedding that
     // passes no registry on exactly its old behaviour.
-    const availableTools = this.options.toolRegistry?.deferredToolLoading
-      ? this.options.toolRegistry.definitionsForTranscript(state.messages)
-      : this.options.tools
-    const selectedTools = toolsForAgent(availableTools, agent)
-    const modeTools = toolsForAgent(selectedTools, modeAgent)
-    const resumedSubagent = session.metadata.session_kind === 'subagent'
-    if (resumedSubagent) state.metadata.status = 'running'
-    const swarmAdapter = resumedSubagent || normalizeInteractionMode(session.interactionMode) !== 'code'
-      ? undefined
-      : this.resolveSwarmSessionAdapter(session)
-    const swarmToolNames = new Set((swarmAdapter?.tools ?? []).map(tool => tool.function.name))
-    const surfaceTools = resumedSubagent ? toolsForResumedSubagent(modeTools, session.metadata) : modeTools
     // Lean prompt profile (off by default): core tools only, short descriptions.
     const lean = this.options.promptProfileForSession?.(session, {
       model,
       ...(contextLimit === undefined ? {} : { contextLimit }),
       ...(route?.ok ? { profile: route.profile } : {}),
     }) === 'lean'
+    // The lean set never includes ToolSearchTool, so under deferred loading its
+    // deferrable members (check_command, the CSV/Xlsx tools, AskUserQuestionTool)
+    // could never be loaded. Lean selects from the full registered surface; the
+    // set is already small, which is what deferral exists to achieve.
+    const availableTools = this.options.toolRegistry?.deferredToolLoading
+      ? lean
+        ? this.options.toolRegistry.definitions()
+        : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent)
+      : this.options.tools
+    const selectedTools = toolsForAgent(availableTools, agent)
+    const modeTools = toolsForAgent(selectedTools, modeAgent)
+    const resumedSubagent = session.metadata.session_kind === 'subagent'
+    if (resumedSubagent) state.metadata.status = 'running'
+    const swarmAdapter = this.resolveSwarmAdapterForTurn(session, resumedSubagent)
+    const swarmToolNames = new Set((swarmAdapter?.tools ?? []).map(tool => tool.function.name))
+    const surfaceTools = resumedSubagent ? toolsForResumedSubagent(modeTools, session.metadata) : modeTools
     const baseTools = lean && surfaceTools ? selectLeanTools(surfaceTools) : surfaceTools
     const tools = swarmAdapter?.tools.length
       ? mergeToolDefinitions(baseTools ?? [], swarmAdapter.tools)
@@ -738,9 +763,17 @@ export class AgentTurnRunner implements TurnRunner {
       catch (error) { if (!signal.aborted) console.error('Approved lesson recall failed:', error) }
       signal.throwIfAborted()
     }
+    const explicitImmortalsPrompt = /^\/(?:immortals|swarm)\s+\S/i.test(displayText.trim())
+      || /^\/(?:immortals|swarm)\s+\S/i.test(text.trim())
+    const explicitImmortalsDirective = explicitImmortalsPrompt
+      && swarmAdapter
+      && !(swarmAdapter.contextNotice?.includes('[Immortals Coordinator'))
+      ? buildSwarmCoordinatorActivationNotice({ active: true, head: 0, explicitInvocation: true })
+      : ''
     const renderedContextDeltas = [
       renderContextDeltas(contextDeltas),
       swarmAdapter?.contextNotice?.trim() ?? '',
+      explicitImmortalsDirective,
     ].filter(Boolean).join('\n\n')
     const turnSegments = assembleTurnContext({
       approvedLessons,
@@ -1075,7 +1108,7 @@ export class AgentTurnRunner implements TurnRunner {
         ...(this.options.toolRegistry ? {
           refreshTools: (current: readonly ToolDefinition[] | undefined) => {
             const registry = this.options.toolRegistry!
-            const registered = registry.deferredToolLoading ? registry.definitionsForTranscript(state.messages) : registry.definitions()
+            const registered = registry.deferredToolLoading ? deferredSurfaceForAgent(registry, state.messages, agent, modeAgent) : registry.definitions()
             const plugins = registered.filter(tool => isPluginToolName(tool.function.name))
             const permitted = toolsForAgent(toolsForAgent(plugins, agent), modeAgent) ?? []
             return withPluginTools(current, resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted)
@@ -1086,6 +1119,12 @@ export class AgentTurnRunner implements TurnRunner {
         ...(this.options.policy ? { policy: this.options.policy } : {}),
         ...dataBoundaryDependency(this.options.dataBoundaryForSession?.(session)),
         ...(runSafety ? { runSafety } : {}),
+        ...(() => {
+          const review = this.options.autoReviewFor?.(session)
+          return review === undefined ? {} : {
+            autoReviewer: createLlmAutoReviewer({ llm: attemptLlm, model: review.model ?? attemptModel, timeoutMs: review.timeoutMs }),
+          }
+        })(),
         ...(this.options.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: this.options.maxNetworkRetries }),
         ...(toolExecutor ? { toolExecutor } : {}),
         ...(this.options.reduceContext ? { reduceContext: async (messages, signal) => {
@@ -1956,6 +1995,25 @@ function renderGoalStatus(goal: GoalView | undefined): string {
     + `round ${goal.roundsStarted} of ${goal.maxGoalRounds === DEFAULT_MAX_GOAL_ROUNDS ? 'unlimited' : goal.maxGoalRounds}, ${goal.activation}.${blocked}`
     + (goal.maxDurationMs === undefined ? '' : ` Wall-time deadline (Unix milliseconds): ${goal.createdAt + goal.maxDurationMs} (includes pauses).`)
     + (goal.criteria?.length ? '\nCompletion criteria: ' + JSON.stringify(goal.criteria.map(criterion => ({ id: criterion.id, description: criterion.description, evidenceToolCallId: criterion.evidence?.toolCallId ?? null }))) : '\nNo explicit completion criteria declared.')
+}
+
+/**
+ * The deferred-loading surface for one agent. Deferred schemas only reach the
+ * model through ToolSearchTool, so an agent whose ceiling excludes it (the
+ * narrow reviewer/planner/researcher/tester presets) would otherwise never see
+ * an allowed deferred tool such as FileOutlineTool. Such an agent gets its full
+ * allowed surface instead; its allow-list is already small.
+ */
+export function deferredSurfaceForAgent(
+  registry: Pick<ToolRegistry, 'definitions' | 'definitionsForTranscript'>,
+  messages: Parameters<ToolRegistry['definitionsForTranscript']>[0],
+  agent: AgentDefinition | undefined,
+  modeAgent: AgentDefinition | null | undefined,
+): readonly ToolDefinition[] {
+  const full = registry.definitions()
+  const reachable = toolsForAgent(toolsForAgent(full, agent), modeAgent ?? undefined) ?? full
+  if (!reachable.some(tool => tool.function.name === 'ToolSearchTool')) return full
+  return registry.definitionsForTranscript(messages)
 }
 
 /** Apply an agent's declared tool surface without exposing unregistered tools. */

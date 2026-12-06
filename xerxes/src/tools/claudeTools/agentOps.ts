@@ -356,10 +356,18 @@ export const CLAUDE_AGENT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     offset: { type: 'integer', minimum: 0, default: 0, description: 'Character offset from the previous output page.' },
     limit: { type: 'integer', minimum: 1, maximum: MAX_WIRE_OUTPUT_CHARS, default: MAX_WIRE_OUTPUT_CHARS, description: 'Maximum output characters in this page.' },
   }, ['task_id']),
-  definition('TaskStopTool', 'Cancel and close a managed subagent task.', {
+  definition('TaskStopTool', 'Cancel and close one subagent this conversation owns: any in-flight turn is aborted and the agent '
+    + 'stops taking work. Use it for irrelevant, stuck or runaway agents, not to pause one that is merely waiting (a '
+    + 'waiting agent costs nothing). Read the output you still need with TaskOutputTool before stopping. A closed '
+    + 'agent no longer accepts SendMessageTool/TaskUpdateTool follow-ups until it is resumed with AgentTool. task_id '
+    + 'must be an exact id or name from the current TaskListTool result.', {
     task_id: stringSchema('Subagent id or stable name.'),
   }, ['task_id']),
-  definition('TaskUpdateTool', 'Queue an update for a managed subagent task.', {
+  definition('TaskUpdateTool', 'Queue a follow-up message for one subagent this conversation owns, the same delivery as '
+    + 'SendMessageTool. A running agent reads it at its next step; it does not interrupt the current step (use '
+    + 'ResetAgent to replace the task outright). The call returns the agent snapshot as soon as the message is '
+    + 'accepted, not when it has been acted on, so collect the result with AwaitAgents and TaskOutputTool. The '
+    + 'message is all the agent sees from you: make it self-contained.', {
     task_id: stringSchema('Subagent id or stable name.'),
     message: stringSchema('Update message.'),
   }, ['task_id', 'message']),
@@ -372,14 +380,22 @@ export const CLAUDE_AGENT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     wake_on: { type: 'string', enum: ['any', 'all', 'none'], default: 'all', description: 'all (default): return when every target has finished. any: return when the first finishes. none: wait out the full timeout.' },
     timeout_seconds: numberSchema('Maximum seconds to block (default 30).'),
   }),
-  definition('CheckAgentMessages', 'Drain or inspect lifecycle events from managed subagents.', {
+  definition('CheckAgentMessages', 'Read lifecycle events (started, finished, failed, and similar) from the subagents this '
+    + 'conversation owns. By default the read DRAINS the mailbox: returned events are consumed and will not come '
+    + 'back on a later call, so pass peek=true to look without consuming. since_seq skips events at or below that '
+    + 'sequence; the reply carries latest_seq to pass next time. To wait for agents to finish use AwaitAgents '
+    + 'instead of calling this in a loop.', {
     since_seq: { type: 'integer', minimum: 0, default: 0 },
     peek: booleanSchema('Do not advance the mailbox cursor.'),
   }),
   definition('PeekAgent', 'Return one current managed-subagent snapshot. Use an exact id or name from the current TaskListTool result and do not retry stale targets.', {
     target: stringSchema('Exact subagent id or stable name from the current TaskListTool result; do not retry stale targets.'),
   }, ['target']),
-  definition('ResetAgent', 'Cancel then restart a managed subagent with a replacement task.', {
+  definition('ResetAgent', 'Interrupt one subagent this conversation owns and restart it under the same id with a '
+    + 'replacement task: whatever it was doing is cancelled, then new_prompt is sent as an interrupting message. '
+    + 'Omitting new_prompt re-sends its last input, which is refused when the agent never had one. Use it to '
+    + 'redirect an agent that went off course; to add information without cancelling its work use SendMessageTool '
+    + 'instead. Collect the new result with AwaitAgents.', {
     target: stringSchema('Subagent id or stable name.'),
     new_prompt: stringSchema('Replacement task; defaults to its last input.'),
   }, ['target']),

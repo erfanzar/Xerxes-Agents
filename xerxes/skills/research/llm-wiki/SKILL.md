@@ -92,9 +92,9 @@ When the user has an existing wiki, **always orient yourself before doing anythi
 ```bash
 WIKI="${wiki_path:-$HOME/wiki}"
 # Orientation reads at session start
-read_file "$WIKI/SCHEMA.md"
-read_file "$WIKI/index.md"
-read_file "$WIKI/log.md" offset=<last 30 lines>
+ReadFile file_path="$WIKI/SCHEMA.md"
+ReadFile file_path="$WIKI/index.md"
+ReadFile file_path="$WIKI/log.md" offset=<last 30 lines>
 ```
 
 Only after orientation should you ingest, query, or lint. This prevents:
@@ -103,7 +103,7 @@ Only after orientation should you ingest, query, or lint. This prevents:
 - Contradicting the schema's conventions
 - Repeating work already logged
 
-For large wikis (100+ pages), also run a quick `search_files` for the topic
+For large wikis (100+ pages), also run a quick `GrepTool` search for the topic
 at hand before creating anything new.
 
 ## Initializing a New Wiki
@@ -243,15 +243,18 @@ a `_meta/topic-map.md` that groups pages by theme for faster navigation.
 When the user provides a source (URL, file, paste), integrate it into the wiki:
 
 ① **Capture the raw source:**
-   - URL → use `web_extract` to get markdown, save to `raw/articles/`
-   - PDF → use `web_extract` (handles PDFs), save to `raw/papers/`
+   - URL → use `WebScraper` to get the page text, save to `raw/articles/`
+     (it runs no JavaScript; for a JS-rendered page use `web.open` when a browser is connected)
+   - PDF → `WebScraper` cannot read PDFs: download the file with `exec_command`
+     (for example `curl -L -o raw/papers/<name>.pdf <url>`), then extract its text
+     with the `ocr-and-documents` skill and save that to `raw/papers/`
    - Pasted text → save to appropriate `raw/` subdirectory
    - Name the file descriptively: `raw/articles/karpathy-llm-wiki-2026.md`
 
 ② **Discuss takeaways** with the user — what's interesting, what matters for
    the domain. (Skip this in automated/cron contexts — proceed directly.)
 
-③ **Check what already exists** — search index.md and use `search_files` to find
+③ **Check what already exists** — search index.md and use `GrepTool` to find
    existing pages for mentioned entities/concepts. This is the difference between
    a growing wiki and a pile of duplicates.
 
@@ -280,9 +283,9 @@ and desired — it's the compounding effect.
 When the user asks a question about the wiki's domain:
 
 ① **Read `index.md`** to identify relevant pages.
-② **For wikis with 100+ pages**, also `search_files` across all `.md` files
+② **For wikis with 100+ pages**, also `GrepTool` across all `.md` files
    for key terms — the index alone may miss relevant content.
-③ **Read the relevant pages** using `read_file`.
+③ **Read the relevant pages** using `ReadFile`.
 ④ **Synthesize an answer** from the compiled knowledge. Cite the wiki pages
    you drew from: "Based on [[page-a]] and [[page-b]]..."
 ⑤ **File valuable answers back** — if the answer is a substantial comparison,
@@ -296,7 +299,7 @@ When the user asks to lint, health-check, or audit the wiki:
 
 ① **Orphan pages:** Find pages with no inbound `[[wikilinks]]` from other pages.
 ```python
-# Use execute_code for this — programmatic scan across all wiki pages
+# Write this as a small script and run it with exec_command — programmatic scan across all wiki pages
 import os, re
 from collections import defaultdict
 wiki = "<WIKI_PATH>"
@@ -336,16 +339,16 @@ wiki = "<WIKI_PATH>"
 
 ```bash
 # Find pages by content
-search_files "transformer" path="$WIKI" file_glob="*.md"
+GrepTool pattern="transformer" path="$WIKI" glob="**/*.md"
 
 # Find pages by filename
-search_files "*.md" target="files" path="$WIKI"
+GlobTool pattern="**/*.md" path="$WIKI"
 
 # Find pages by tag
-search_files "tags:.*alignment" path="$WIKI" file_glob="*.md"
+GrepTool pattern="tags:.*alignment" path="$WIKI" glob="**/*.md"
 
 # Recent activity
-read_file "$WIKI/log.md" offset=<last 20 lines>
+ReadFile file_path="$WIKI/log.md" offset=<last 20 lines>
 ```
 
 ### Bulk Ingest

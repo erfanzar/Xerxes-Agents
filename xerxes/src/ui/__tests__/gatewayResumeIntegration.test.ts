@@ -9,7 +9,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { InMemoryDaemonRuntime } from '../../daemon/runtime.js'
 import { DaemonServer } from '../../daemon/server.js'
+import { DaemonSwarmHost } from '../../daemon/swarmHost.js'
+import { createGoal } from '../../runtime/goalDomain.js'
 import { DaemonTranscriptStore } from '../../session/daemonTranscript.js'
+import { $swarmStore, getSwarmSliceForSession, resetSwarmStore } from '../app/swarmStore.js'
+import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { hydrateSwarmSession } from '../app/useSwarmSync.js'
 import { toTranscriptMessages } from '../domain/messages.js'
 import { GatewayClient } from '../gatewayClient.js'
 import type { SessionResumeResponse } from '../gatewayTypes.js'
@@ -237,6 +242,136 @@ describe('GatewayClient resumed transcript integration', () => {
       expect(hydrated[2]?.tools?.[0]).toContain('Read File("src/auth.ts")')
       expect(hydrated[2]?.tools?.[0]).toMatch(/✓$/)
     } finally {
+      client.close()
+      await server.stop()
+      await rm(directory, { force: true, recursive: true })
+    }
+  })
+
+  it('restores Immortals swarm board/overview/members, todos, goal, subagents, title, and session state across daemon restart', async () => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-gateway-resume-swarm-')))
+    const sessionDirectory = join(directory, 'sessions')
+    const swarmStorageRoot = join(directory, 'swarms')
+    const socketPath = join(directory, 'daemon.sock')
+    const workspaceRoot = join(directory, 'agents')
+    const sessionId = 'a1b2c3d4e5f6'
+    const store = new DaemonTranscriptStore({
+      currentProjectDirectory: directory,
+      directory: sessionDirectory,
+      workspaceRoot
+    })
+
+    // Seed persisted swarm state on disk as if an earlier daemon ran it before restarting.
+    const seedHost = new DaemonSwarmHost({ storageRootDir: swarmStorageRoot, defaultModel: () => 'gpt-4o' })
+    const seedMgr = await seedHost.ensureSession({ id: sessionId, cwd: directory, model: 'gpt-4o' })
+    await seedMgr.activate(true)
+    await seedMgr.setTitle({ caller: 'coordinator', title: 'Full Resume Verification' })
+    await seedMgr.add({ caller: 'coordinator', name: 'worker-a', brief: 'Inspect resume state', model: 'gpt-4o' })
+    await seedMgr.add({ caller: 'coordinator', name: 'narrator', brief: 'Maintain overview', model: 'gpt-4o' })
+    await seedMgr.postMessage({ caller: 'worker-a', text: '@coordinator [done] Board persisted cleanly.' })
+    await seedMgr.updateOverview({
+      caller: 'narrator',
+      summary: 'Worker A finished',
+      markdown: '### Status\nAll persisted.'
+    })
+    await seedHost.close()
+
+    const sessionMetadata: Record<string, unknown> = {
+      title: 'Resumed Swarm Session',
+      model: 'gpt-4o',
+      reasoning_effort: 'high',
+      xerxes_todos_v1: [
+        { id: 'todo-1', content: 'Verify swarm restore', status: 'completed' },
+        { id: 'todo-2', content: 'Verify UI hydration', status: 'in_progress' }
+      ],
+      xerxes_subagent_snapshots_v1: [
+        { id: 'sub-99', name: 'inspector', title: 'Inspect state', status: 'completed', summary: 'Clean' }
+      ]
+    }
+    createGoal(sessionMetadata, sessionId, { objective: 'Restore all session and swarm state' }, Date.now())
+
+    await store.save({
+      agentId: 'default',
+      cwd: directory,
+      extra: {},
+      format: 'bun-v2',
+      interactionMode: 'plan',
+      key: sessionId,
+      messages: [
+        { content: 'restore everything', role: 'user' },
+        { content: 'State saved.', role: 'assistant' }
+      ],
+      metadata: sessionMetadata,
+      pendingResumeReplays: [],
+      planMode: true,
+      schemaVersion: undefined,
+      sessionId,
+      thinkingContent: [],
+      toolExecutions: [],
+      totalInputTokens: 512,
+      totalOutputTokens: 128,
+      turnCount: 3,
+      updatedAt: '2026-12-06T00:02:00.000Z',
+      workspace: join(workspaceRoot, 'default')
+    })
+
+    const freshHost = new DaemonSwarmHost({ storageRootDir: swarmStorageRoot, defaultModel: () => 'default-model' })
+    const server = new DaemonServer({
+      runtime: new InMemoryDaemonRuntime(undefined, {
+        currentProjectDirectory: directory,
+        model: 'default-model',
+        sessionDirectory,
+        workspaceRoot
+      }),
+      swarmHost: freshHost,
+      socketPath,
+      projectDirectory: directory
+    })
+    const client = new GatewayClient({ externalSocketPath: socketPath, projectDir: directory })
+
+    resetSwarmStore()
+    resetUiState()
+    await server.start()
+    try {
+      await client.start()
+      const resumed = await client.request<SessionResumeResponse>('session.resume', { session_id: sessionId })
+      expect(resumed).toMatchObject({
+        session_id: sessionId,
+        resumed: sessionId,
+        title: 'Resumed Swarm Session',
+        todos: [
+          { id: 'todo-1', content: 'Verify swarm restore', status: 'completed' },
+          { id: 'todo-2', content: 'Verify UI hydration', status: 'in_progress' }
+        ]
+      })
+      expect(resumed.subagent_snapshots).toEqual([
+        expect.objectContaining({ id: 'sub-99', name: 'inspector', status: 'completed' })
+      ])
+      expect(resumed.info).toMatchObject({
+        model: 'gpt-4o',
+        mode: 'plan',
+        reasoning_effort: 'high',
+        goal: 'Restore all session and swarm state',
+        goal_phase: 'active'
+      })
+      expect(resumed.info?.usage).toMatchObject({
+        input: 512,
+        output: 128,
+        turns: 3
+      })
+
+      patchUiState({ sid: sessionId })
+      await hydrateSwarmSession(client, sessionId)
+      const slice = getSwarmSliceForSession($swarmStore.get(), sessionId)
+      expect(slice.status?.active).toBe(true)
+      expect(slice.status?.title).toBe('Full Resume Verification')
+      expect(slice.status?.overview?.summary).toBe('Worker A finished')
+      expect(slice.status?.members.some(m => m.name === 'worker-a' && m.state === 'stopped')).toBe(true)
+      expect(slice.messages.length).toBeGreaterThanOrEqual(3)
+      expect(slice.messages.some(m => m.agent === 'worker-a' && m.text.includes('Board persisted cleanly.'))).toBe(true)
+    } finally {
+      resetSwarmStore()
+      resetUiState()
       client.close()
       await server.stop()
       await rm(directory, { force: true, recursive: true })
