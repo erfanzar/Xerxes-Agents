@@ -1311,6 +1311,34 @@ export interface AcpAuthenticateResponse {
   error?: string
 }
 
+export type AcpLoginPhase =
+  | 'starting'
+  | 'awaiting_code'
+  | 'waiting_browser'
+  | 'verifying'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+
+export type AcpLoginParams = {
+  action: 'start' | 'status' | 'submit' | 'cancel'
+  login_id?: string
+  code?: string
+  agent_id?: string
+  cwd?: string
+  session_id?: string | null
+  session_key?: string
+}
+
+export interface AcpLoginResponse {
+  ok: boolean
+  login_id: string
+  phase: AcpLoginPhase
+  needs_code: boolean
+  authorization_url?: string
+  error?: string
+}
+
 export interface AcpSessionSummary {
   readonly session_id: string
   readonly cwd?: string

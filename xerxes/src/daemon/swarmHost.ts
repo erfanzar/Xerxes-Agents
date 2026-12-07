@@ -799,20 +799,21 @@ export class DaemonSwarmHost {
 
   sessionTurnAdapter(session: DaemonSession): SessionSwarmTurnAdapter {
     const manager = this.getOrCreateSync(session)
-    const turnStartedActive = manager.isActive()
+    const initiallyUnlocked = manager.isActive() || manager.isCoordinatorActivated()
     const suite = createSwarmTools({ swarm: manager, caller: COORDINATOR_NAME })
-    const visibleTools = suite.visibleDefinitions({
+    const currentVisibleTools = () => suite.visibleDefinitions({
       caller: COORDINATOR_NAME,
-      turnStartedActive,
+      turnStartedActive: initiallyUnlocked || manager.isActive() || manager.isCoordinatorActivated(),
     })
-    const allowedToolNames = new Set(visibleTools.map(tool => tool.function.name))
+    const visibleTools = currentVisibleTools()
     const byName = new Map(suite.allTools.map(tool => [tool.definition.function.name, tool]))
 
     const executor: ToolExecutor = {
       execute: async (call, context, signal) => {
-        if (!allowedToolNames.has(call.function.name)) {
+        const liveAllowed = new Set(currentVisibleTools().map(tool => tool.function.name))
+        if (!liveAllowed.has(call.function.name)) {
           throw new Error(
-            `Tool "${call.function.name}" is not unlocked in this turn; spawn at least one worker with swarm{action:"add"} first so board tools unlock on the next turn.`,
+            `Tool "${call.function.name}" is not unlocked yet; spawn at least one worker with swarm{action:"add"} first to unlock board tools.`,
           )
         }
         const bound = byName.get(call.function.name)
@@ -843,6 +844,7 @@ export class DaemonSwarmHost {
 
     return {
       tools: visibleTools,
+      refreshTools: currentVisibleTools,
       executor,
       capabilities: (toolName) => {
         const bound = byName.get(toolName)

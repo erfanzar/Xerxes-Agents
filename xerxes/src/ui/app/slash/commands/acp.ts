@@ -118,7 +118,7 @@ export const acpCommands: SlashCommand[] = [
   {
     name: 'acp',
     group: 'config',
-    help: 'manage external ACP runtimes [status|list|use|connect|disconnect|model|mode|config|catalog|skills|capabilities|sessions|fork|auth]',
+    help: 'manage external ACP runtimes (tip: use /model for interactive ACP setup & model picking)',
     usage:
       '/acp [status|list|use <agent>|connect <agent>|disconnect|model [id]|mode [id]|config [id value]|catalog|skills|capabilities|sessions|fork|auth [method]]',
     run: (arg, ctx) => {

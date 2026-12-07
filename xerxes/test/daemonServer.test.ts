@@ -3698,7 +3698,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
       ok: true,
       daemon_protocol: 35,
       daemon_build_id: expect.any(String),
-      daemon_version: "0.8.71",
+      daemon_version: "0.8.72",
       provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 },
     });
@@ -4500,6 +4500,44 @@ test("daemon slash config, sampling, agents, and platforms use native backing st
     expect(
       (await client.next(eventFrame("notification"))).params?.payload,
     ).toMatchObject({ severity: "info", body: "Thinking: `high`." });
+
+    client.send({
+      jsonrpc: "2.0",
+      id: 11,
+      method: "slash",
+      params: { command: "/effort medium" },
+    });
+    expect((await client.next((frame) => frame.id === 11)).result).toMatchObject({
+      ok: true,
+      reasoning_effort: "medium",
+      levels: [],
+    });
+    await client.next(eventFrame("status_update"));
+    expect(
+      (await client.next(eventFrame("notification"))).params?.payload,
+    ).toMatchObject({ severity: "info", body: "Thinking: `medium`." });
+
+    client.send({
+      jsonrpc: "2.0",
+      id: 12,
+      method: "commands.catalog",
+      params: {},
+    });
+    expect(
+      ((await client.next((frame) => frame.id === 12)).result?.canon as Record<string, string>)["/effort"],
+    ).toBe("/reasoning");
+
+    client.send({
+      jsonrpc: "2.0",
+      id: 13,
+      method: "complete",
+      params: { text: "/eff" },
+    });
+    expect(
+      ((await client.next((frame) => frame.id === 13)).result?.completions as Array<{ label: string }>).map(
+        (entry) => entry.label,
+      ),
+    ).toContain("reasoning");
   } finally {
     client.close();
     await server.stop();

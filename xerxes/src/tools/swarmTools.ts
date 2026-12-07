@@ -36,6 +36,7 @@ import { optionalBoolean, optionalInteger, optionalString, optionalStringArray, 
 export interface SwarmToolHost {
   readonly sessionId: string
   isActive(): boolean
+  isCoordinatorActivated?(): boolean
   status(): SwarmStatusSnapshot
   getMember(name: string): unknown
   listModels(options?: { readonly all?: boolean }): Promise<{ readonly models: SwarmModelInfo[]; readonly default_model: string }>
@@ -367,12 +368,12 @@ function parseChannelOp(raw: string | undefined): SwarmChannelOp {
 }
 
 export function visibleSwarmToolDefinitions(
-  swarm: Pick<SwarmToolHost, 'isActive'>,
+  swarm: Pick<SwarmToolHost, 'isActive' | 'isCoordinatorActivated'>,
   caller = COORDINATOR_NAME,
   options: { readonly turnStartedActive?: boolean } = {},
 ): ToolDefinition[] {
   if (caller === COORDINATOR_NAME) {
-    const unlocked = options.turnStartedActive ?? swarm.isActive()
+    const unlocked = options.turnStartedActive ?? (swarm.isActive() || Boolean(swarm.isCoordinatorActivated?.()))
     return unlocked
       ? [
           SWARM_TOOL_DEFINITION,
@@ -397,16 +398,77 @@ export function visibleSwarmToolDefinitions(
 
 export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSuite {
   const { swarm, caller: boundCaller } = options
+  const statusPolls = new Map<string, { lastHead: number; unchangedCount: number }>()
+  const resetStatusPollStreak = (caller: string): void => {
+    statusPolls.delete(caller)
+  }
 
   const swarmTool: SwarmBoundTool = {
     definition: SWARM_TOOL_DEFINITION,
     capabilities: SWARM_CAPABILITIES,
-    handler: async (inputs, context) => {
+    handler: async (inputs, context, signal) => {
       const caller = resolveCallerName(boundCaller, context, swarm)
       const action = requiredString(inputs, 'action')
+      if (action !== 'status') {
+        resetStatusPollStreak(caller)
+      }
       switch (action) {
-        case 'status':
-          return swarm.status()
+        case 'status': {
+          let snap = swarm.status()
+          const workingWorkers = snap.members.filter(
+            member => member.name !== COORDINATOR_NAME && member.state === 'working',
+          ).length
+          const prev = statusPolls.get(caller)
+          const consecutivePolls = prev && prev.lastHead === snap.head ? prev.unchangedCount + 1 : 1
+          statusPolls.set(caller, { lastHead: snap.head, unchangedCount: consecutivePolls })
+
+          if (caller === COORDINATOR_NAME && workingWorkers > 0 && consecutivePolls >= 2) {
+            // Event-driven anti-busy-poll guard: park on board activity (or until
+            // all working workers finish/fail, or user cancels/steers) instead of
+            // letting the coordinator burn turns polling unchanged status.
+            const stopWait = new AbortController()
+            const onOuterAbort = () => {
+              stopWait.abort(signal?.reason)
+            }
+            if (signal?.aborted) {
+              stopWait.abort(signal.reason)
+            } else {
+              signal?.addEventListener('abort', onOuterAbort, { once: true })
+            }
+            const unsubscribe = swarm.onEvent(() => {
+              const live = swarm.status()
+              const stillWorking = live.members.some(
+                member => member.name !== COORDINATOR_NAME && member.state === 'working',
+              )
+              if (!stillWorking && !stopWait.signal.aborted) {
+                stopWait.abort(new Error('workers_settled'))
+              }
+            })
+            try {
+              await swarm.waitForBoard({
+                caller,
+                since: snap.head,
+                mentions_only: false,
+                signal: stopWait.signal,
+                ...(context.wakeSignal === undefined ? {} : { wakeSignal: context.wakeSignal }),
+              })
+            } catch (error) {
+              if (signal?.aborted) {
+                throw error
+              }
+            } finally {
+              unsubscribe()
+              signal?.removeEventListener('abort', onOuterAbort)
+            }
+            snap = swarm.status()
+            statusPolls.set(caller, { lastHead: snap.head, unchangedCount: 1 })
+            return {
+              ...snap,
+              hint: `Waited for board activity (head is now #${snap.head}). Use read_board{since: ...} to read new worker posts and swarm_wait{since: ${snap.head}} instead of polling swarm{action:"status"}.`,
+            }
+          }
+          return snap
+        }
         case 'models': {
           const all = optionalBoolean(inputs, 'all', false)
           return swarm.listModels({ all })
@@ -464,8 +526,36 @@ export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSui
             ...(name === undefined ? {} : { name }),
           })
         }
+        case 'wait':
+        case 'swarm_wait':
+        case 'sleep':
+          throw new ValidationError(
+            'action',
+            `unsupported swarm action "${action}". Use the top-level \`swarm_wait\` tool (with { since }) instead of swarm{action:"${action}"}.`,
+            action,
+          )
+        case 'read':
+        case 'read_board':
+        case 'board':
+          throw new ValidationError(
+            'action',
+            `unsupported swarm action "${action}". Use the top-level \`read_board\` tool (with { since }) instead of swarm{action:"${action}"}.`,
+            action,
+          )
+        case 'post':
+        case 'post_message':
+        case 'message':
+          throw new ValidationError(
+            'action',
+            `unsupported swarm action "${action}". Use the top-level \`post_message\` tool (with { text }) instead of swarm{action:"${action}"}.`,
+            action,
+          )
         default:
-          throw new ValidationError('action', `unsupported swarm action "${action}"`, action)
+          throw new ValidationError(
+            'action',
+            `unsupported swarm action "${action}" (supported actions: status, models, add, model, kill, title, channel; use top-level read_board, post_message, and swarm_wait for board operations)`,
+            action,
+          )
       }
     },
   }
@@ -475,6 +565,7 @@ export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSui
     capabilities: POST_MESSAGE_CAPABILITIES,
     handler: async (inputs, context) => {
       const caller = resolveCallerName(boundCaller, context, swarm)
+      resetStatusPollStreak(caller)
       const text = requiredString(inputs, 'text')
       const channel = optionalString(inputs, 'channel')
       const posted = await swarm.postMessage({
@@ -499,6 +590,7 @@ export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSui
     capabilities: READ_BOARD_CAPABILITIES,
     handler: async (inputs, context) => {
       const caller = resolveCallerName(boundCaller, context, swarm)
+      resetStatusPollStreak(caller)
       const since = inputs.since === undefined ? undefined : optionalInteger(inputs, 'since', 0)
       if (since !== undefined && since < 0) {
         throw new ValidationError('since', 'must be >= 0', since)
@@ -526,6 +618,7 @@ export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSui
     capabilities: SWARM_WAIT_CAPABILITIES,
     handler: async (inputs, context, signal) => {
       const caller = resolveCallerName(boundCaller, context, swarm)
+      resetStatusPollStreak(caller)
       const since = optionalInteger(inputs, 'since', -1)
       if (since < 0 || inputs.since === undefined) {
         throw new ValidationError('since', 'must be a non-negative integer', inputs.since)
@@ -546,6 +639,7 @@ export function createSwarmTools(options: CreateSwarmToolsOptions): SwarmToolSui
     capabilities: SWARM_OVERVIEW_CAPABILITIES,
     handler: async (inputs, context) => {
       const caller = resolveCallerName(boundCaller, context, swarm)
+      resetStatusPollStreak(caller)
       const markdown = requiredString(inputs, 'markdown')
       const summary = optionalString(inputs, 'summary')
       return swarm.updateOverview({
@@ -616,7 +710,7 @@ export function registerSwarmTools(
   sync()
   const unsubscribe = caller === COORDINATOR_NAME
     ? options.swarm.onEvent(() => {
-        if (options.swarm.isActive()) {
+        if (options.swarm.isActive() || options.swarm.isCoordinatorActivated?.()) {
           sync()
         }
       })

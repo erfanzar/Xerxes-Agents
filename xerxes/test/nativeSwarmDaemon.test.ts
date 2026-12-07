@@ -776,16 +776,17 @@ describe('Daemon v35 Swarm RPCs, /swarm slash commands, and live swarm_event str
       const written = await readFile(join(root, 'swarm-output.txt'), 'utf8')
       expect(written).toBe('verified-by-worker\n')
 
-      // Verify 1:1 one-turn-late tool unlocking:
-      // Turn 1 had ONLY `swarm` (no `post_message`, `read_board`, `swarm_wait`, `swarm_overview`).
+      // Verify `/immortals` Turn 1 unlocks all 4 coordinator tools immediately
+      // (`swarm`, `post_message`, `read_board`, `swarm_wait`, never `swarm_overview`),
+      // eliminating Turn 1 deadlocks where `read_board` failed with "not configured for this turn".
       expect(coordinatorToolSnapshots.length).toBeGreaterThanOrEqual(2)
       expect(coordinatorToolSnapshots[0]).toContain('swarm')
-      expect(coordinatorToolSnapshots[0]).not.toContain('post_message')
-      expect(coordinatorToolSnapshots[0]).not.toContain('read_board')
-      expect(coordinatorToolSnapshots[0]).not.toContain('swarm_wait')
+      expect(coordinatorToolSnapshots[0]).toContain('post_message')
+      expect(coordinatorToolSnapshots[0]).toContain('read_board')
+      expect(coordinatorToolSnapshots[0]).toContain('swarm_wait')
       expect(coordinatorToolSnapshots[0]).not.toContain('swarm_overview')
 
-      // Turn 2 (auto-woken after first `add`) unlocked `post_message`, `read_board`, and `swarm_wait`!
+      // Turn 2 (auto-woken after first `add`) retains all 4 coordinator tools!
       expect(coordinatorToolSnapshots[1]).toContain('swarm')
       expect(coordinatorToolSnapshots[1]).toContain('post_message')
       expect(coordinatorToolSnapshots[1]).toContain('read_board')
@@ -1996,6 +1997,141 @@ describe('Daemon v35 Swarm RPCs, /swarm slash commands, and live swarm_event str
       )).toBe(true)
     } finally {
       steerGate.resolve()
+      client.close()
+      await server.stop()
+    }
+  })
+
+  test('Turn 1 /immortals AND mid-turn swarm{action:"add"} both unlock read_board/post_message/swarm_wait in the same turn without "not configured" errors', async () => {
+    const root = await makeTempDir()
+    const socketPath = join(root, 'daemon-midturn-unlock.sock')
+    const stepTools: string[][] = []
+    const toolResultTexts: string[] = []
+    let coordStep = 0
+
+    const llm: LlmClient = {
+      async *stream(request: CompletionRequest): AsyncGenerator<LlmDelta> {
+        const sysText = request.messages
+          .filter(m => m.role === 'system')
+          .map(m => (typeof m.content === 'string' ? m.content : ''))
+          .join('\n')
+        // Worker reply: post [done] immediately and finish.
+        if (sysText.includes('<swarm_worker>')) {
+          const hasPosted = request.messages.some(m => m.role === 'tool')
+          if (!hasPosted) {
+            yield {
+              toolCalls: [{
+                id: 'w_post_1',
+                type: 'function',
+                function: { name: 'post_message', arguments: { text: '@coordinator [done] Worker output ready.' } },
+              }],
+              finishReason: 'tool_calls',
+            }
+            return
+          }
+          yield { content: 'Worker done.', finishReason: 'stop' }
+          return
+        }
+
+        // Coordinator turn (started WITHOUT `/immortals` — so Step 0 only sees `[swarm]`):
+        stepTools.push((request.tools ?? []).map(t => t.function.name))
+        for (const msg of request.messages) {
+          if (msg.role === 'tool' && typeof msg.content === 'string') {
+            toolResultTexts.push(msg.content)
+          }
+        }
+        coordStep += 1
+        if (coordStep === 1) {
+          yield {
+            toolCalls: [{
+              id: 'c_add_mid',
+              type: 'function',
+              function: {
+                name: 'swarm',
+                arguments: { action: 'add', name: 'scout', brief: 'Post report to @coordinator.' },
+              },
+            }],
+            finishReason: 'tool_calls',
+          }
+          return
+        }
+        if (coordStep === 2) {
+          // Wait for worker post, then read_board on step 3 — all inside the SAME turn!
+          yield {
+            toolCalls: [{
+              id: 'c_wait_mid',
+              type: 'function',
+              function: { name: 'swarm_wait', arguments: { since: 1, mentions_only: true } },
+            }],
+            finishReason: 'tool_calls',
+          }
+          return
+        }
+        if (coordStep === 3) {
+          yield {
+            toolCalls: [{
+              id: 'c_read_mid',
+              type: 'function',
+              function: { name: 'read_board', arguments: { since: 0, limit: 20 } },
+            }],
+            finishReason: 'tool_calls',
+          }
+          return
+        }
+        yield { content: 'Synthesized worker report in same turn!', finishReason: 'stop' }
+      },
+    }
+
+    const swarmHost = new DaemonSwarmHost({
+      storageRootDir: join(root, 'swarms'),
+      fallbackLlm: llm,
+      defaultModel: () => 'gpt-4.1',
+    })
+    const runner = new AgentTurnRunner({
+      llm,
+      model: 'gpt-4.1',
+    })
+    const runtime = new InMemoryDaemonRuntime(runner, {
+      currentProjectDirectory: root,
+      model: 'gpt-4.1',
+      sessionDirectory: join(root, 'sessions'),
+    })
+    const server = new DaemonServer({
+      socketPath,
+      projectDirectory: root,
+      runtime,
+      swarmHost,
+      autoTitle: false,
+      autoSnapshotTurns: false,
+      eventJournal: { directory: join(root, 'events') },
+    })
+    await server.start()
+
+    const client = await SocketRpcClient.open(socketPath)
+    try {
+      await client.call('initialize', { session_key: 'midturn-unlock', project_dir: root })
+
+      // Non-/immortals normal chat: Step 0 keeps lean `[swarm]` (no board tools yet),
+      // then after `swarm{action:"add"}`, Step 1 & Step 2 of the SAME turn dynamically
+      // unlock `swarm_wait`, `read_board`, and `post_message` with zero "not configured" errors!
+      const before = client.frames.length
+      await client.call('turn.submit', {
+        session_key: 'midturn-unlock',
+        text: 'Spawn a scout and synthesize its report in this turn.',
+      })
+      await waitUntil(() =>
+        client.frames.slice(before).some(f => f.method === 'event' && f.params?.type === 'turn_end'),
+        3_500,
+      )
+
+      expect(stepTools[0]).toEqual(['swarm'])
+      expect(stepTools[1]).toContain('swarm_wait')
+      expect(stepTools[1]).toContain('read_board')
+      expect(stepTools[1]).toContain('post_message')
+      expect(stepTools[2]).toContain('read_board')
+      expect(toolResultTexts.join('\n')).not.toContain('was not configured for this turn')
+      expect(toolResultTexts.join('\n')).toContain('Worker output ready.')
+    } finally {
       client.close()
       await server.stop()
     }

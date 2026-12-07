@@ -7919,6 +7919,7 @@ export class DaemonServer {
       case "local-model":
         return this.showModelCard(connection);
       case "reasoning":
+      case "effort":
         return this.configureReasoning(connection, args);
       case "fast":
         return this.configureRuntimeToggle(

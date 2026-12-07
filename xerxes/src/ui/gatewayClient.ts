@@ -47,6 +47,9 @@ import type {
   AcpExternalConfigOption,
   AcpForkParams,
   AcpForkResponse,
+  AcpLoginParams,
+  AcpLoginPhase,
+  AcpLoginResponse,
   AcpRuntimeCapabilities,
   AcpSessionBinding,
   AcpSessionSummary,
@@ -1221,6 +1224,8 @@ export class GatewayClient extends EventEmitter {
   request(method: 'acp.set_model', params: AcpSetModelParams): Promise<AcpSetModelResponse>
   request(method: 'acp.set_mode', params: AcpSetModeParams): Promise<AcpSetModeResponse>
   request(method: 'acp.set_config_option', params: AcpSetConfigOptionParams): Promise<AcpSetConfigOptionResponse>
+  request(method: 'acp.authenticate', params: AcpAuthenticateParams): Promise<AcpAuthenticateResponse>
+  request(method: 'acp.login', params: AcpLoginParams): Promise<AcpLoginResponse>
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>
   request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     return this.requestCompat<T>(method, params)
@@ -1447,6 +1452,9 @@ export class GatewayClient extends EventEmitter {
 
       case 'acp.authenticate':
         return this.acpAuthenticate(params as unknown as AcpAuthenticateParams) as Promise<T>
+
+      case 'acp.login':
+        return this.acpLogin(params as unknown as AcpLoginParams) as Promise<T>
 
       case 'acp.sessions':
         return this.acpSessions(params as AcpSessionsParams) as Promise<T>
@@ -2795,6 +2803,49 @@ export class GatewayClient extends EventEmitter {
       ...(args ? { args } : {}),
       ...(env ? { env } : {}),
       ...(label ? { label } : {}),
+      ...(error ? { error } : {})
+    }
+  }
+
+  async acpLogin(params: AcpLoginParams): Promise<AcpLoginResponse> {
+    const sid = optionalTrimmedText(params.session_id)
+    const sessionKey = optionalTrimmedText(params.session_key) ?? this.keyFor(sid)
+    const action = params.action
+    const loginId = optionalTrimmedText(params.login_id)
+    const agentId = optionalTrimmedText(params.agent_id)
+    const cwd = optionalTrimmedText(params.cwd)
+    const code = typeof params.code === 'string' ? params.code : undefined
+    const raw = (await this.rawRequest<RpcObject>('acp.login', {
+      action,
+      ...(sid ? { session_id: sid } : {}),
+      ...(sessionKey ? { session_key: sessionKey } : {}),
+      ...(loginId ? { login_id: loginId } : {}),
+      ...(agentId ? { agent_id: agentId } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(code !== undefined ? { code } : {})
+    })) as RpcObject
+    const rawPhase = typeof raw.phase === 'string' ? raw.phase : ''
+    const phase: AcpLoginPhase =
+      rawPhase === 'starting' ||
+      rawPhase === 'awaiting_code' ||
+      rawPhase === 'waiting_browser' ||
+      rawPhase === 'verifying' ||
+      rawPhase === 'done' ||
+      rawPhase === 'error' ||
+      rawPhase === 'cancelled'
+        ? rawPhase
+        : raw.ok === false
+          ? 'error'
+          : 'starting'
+    const resolvedLoginId = optionalTrimmedText(raw.login_id) ?? loginId ?? ''
+    const authorizationUrl = optionalTrimmedText(raw.authorization_url)
+    const error = optionalTrimmedText(raw.error)
+    return {
+      ok: raw.ok !== false && phase !== 'error',
+      login_id: resolvedLoginId,
+      phase,
+      needs_code: raw.needs_code === true,
+      ...(authorizationUrl ? { authorization_url: authorizationUrl } : {}),
       ...(error ? { error } : {})
     }
   }

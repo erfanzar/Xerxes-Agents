@@ -8,8 +8,14 @@ import { describe, expect, it, vi } from "vitest";
 
 import { GatewayProvider } from "../app/gatewayContext.js";
 import type { GatewayServices } from "../app/interfaces.js";
+import { getUiState, resetUiState } from "../app/uiStore.js";
 import type { GatewayClient } from "../gatewayClient.js";
 import type {
+  AcpAgentsResponse,
+  AcpCatalogResponse,
+  AcpConnectResponse,
+  AcpLoginResponse,
+  AcpSessionBinding,
   ModelModelsResponse,
   ModelOptionsResponse,
 } from "../gatewayTypes.js";
@@ -147,14 +153,21 @@ describe("OpenTUI dynamic model picker", () => {
       expect(providersFrame).toContain("Current: k3");
       expect(providersFrame).toContain("discover models");
       expect(providersFrame).not.toContain("1 models");
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(
+        request.mock.calls.filter(([method]) => method === "model.options"),
+      ).toHaveLength(1);
+      expect(
+        request.mock.calls.filter(([method]) => method === "model.models"),
+      ).toHaveLength(0);
 
       act(() => setup.mockInput.pressEnter());
       await setup.flush();
       expect(setup.captureCharFrame()).toContain(
         "discovering models from this profile",
       );
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(
+        request.mock.calls.filter(([method]) => method === "model.models"),
+      ).toHaveLength(1);
 
       await act(async () => {
         models.resolve({ models: ["k3", "kimi-k2.5"], source: "remote" });
@@ -171,7 +184,9 @@ describe("OpenTUI dynamic model picker", () => {
 
       act(() => setup.mockInput.pressEnter());
       await setup.flush();
-      expect(request).toHaveBeenCalledTimes(2);
+      expect(
+        request.mock.calls.filter(([method]) => method === "model.models"),
+      ).toHaveLength(1);
     } finally {
       act(() => setup.renderer.destroy());
     }
@@ -618,8 +633,8 @@ describe("OpenTUI model picker — mockup 09 two-pane layout", () => {
       await flushPromises(setup, 10);
       const frame = setup.captureCharFrame();
 
-      // Both stages visible at once: the rail caption and a family caption.
-      expect(frame).toContain("STEP 1 provider  · 2");
+      // Both stages visible at once: the rail caption (2 native + 3 ACP) and a family caption.
+      expect(frame).toContain("STEP 1 provider  · 5");
       expect(frame).toContain("Kimi work");
       // `k3` and `k3-256k` are one family and earn a caption…
       expect(frame).toContain("k3 · 2");
@@ -811,6 +826,491 @@ describe("OpenTUI model picker — mockup 09 profile health", () => {
       ).toBe(true);
     } finally {
       act(() => setup.renderer.destroy());
+    }
+  });
+});
+
+describe("OpenTUI model picker — unified ACP integration", () => {
+  const sampleAcpAgents: AcpAgentsResponse = {
+    ok: true,
+    active: null,
+    agents: [
+      {
+        id: "xerxes",
+        name: "Xerxes",
+        provider: "xerxes",
+        transport: "native",
+        available: true,
+        description: "Native Xerxes runtime",
+      },
+      {
+        id: "claude-code",
+        name: "Claude Code",
+        provider: "claude-code",
+        transport: "claude-stream-json",
+        available: true,
+        binaryPath: "/usr/local/bin/claude",
+        description: "Claude Code CLI",
+      },
+      {
+        id: "antigravity",
+        name: "Antigravity",
+        provider: "antigravity",
+        transport: "acp",
+        available: true,
+        binaryPath: "/usr/local/bin/agy",
+        description: "Google Antigravity CLI",
+      },
+      {
+        id: "codex",
+        name: "Codex",
+        provider: "codex",
+        transport: "codex-exec-json",
+        available: false,
+        installHint: "npm i -g @openai/codex",
+        description: "OpenAI Codex CLI",
+      },
+    ],
+  };
+
+  const activeAgyBinding: AcpSessionBinding = {
+    session_id: "live-session",
+    agent_id: "antigravity",
+    name: "Antigravity",
+    provider: "antigravity",
+    transport: "acp",
+    cwd: "/repo",
+    connected: true,
+    current_model: "gemini-3-pro",
+    current_model_name: "Gemini 3 Pro",
+    models: [
+      { id: "gemini-3-pro", name: "Gemini 3 Pro", description: "Reasoning" },
+      { id: "gemini-3-flash", name: "Gemini 3 Flash", description: "Fast" },
+    ],
+  };
+
+  it("always shows Claude-ACP, AGY-ACP, and Codex-ACP in STEP 1 with disabled/install/active states", async () => {
+    resetUiState();
+    const request = vi.fn(async (method: string) => {
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") return sampleAcpAgents;
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, vi.fn(), { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      const frame = setup.captureCharFrame();
+      expect(frame).toContain("Claude-ACP");
+      expect(frame).toContain("AGY-ACP");
+      expect(frame).toContain("Codex-ACP");
+      expect(frame).toContain("○ Claude-ACP");
+      expect(frame).toContain("acp · disabled");
+      expect(frame).toContain("○ Codex-ACP");
+      expect(frame).toContain("acp · install");
+    } finally {
+      act(() => setup.renderer.destroy());
+    }
+
+    // When AGY-ACP is already active, STEP 1 highlights it with ● and active.
+    const activeReq = vi.fn(async (method: string) => {
+      if (method === "model.options") return options;
+      if (method === "acp.agents") {
+        return { ...sampleAcpAgents, active: activeAgyBinding } satisfies AcpAgentsResponse;
+      }
+      if (method === "acp.catalog") {
+        return {
+          ok: true,
+          connected: true,
+          binding: activeAgyBinding,
+          commands: [],
+          skills: [],
+          config_options: [],
+        } satisfies AcpCatalogResponse;
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup: activeSetup } = await renderPicker(activeReq, vi.fn(), { width: 110 });
+    try {
+      await flushPromises(activeSetup, 20);
+      const frame = activeSetup.captureCharFrame();
+      expect(frame).toContain("> ● AGY-ACP");
+      expect(frame).toContain("active");
+      expect(frame).toContain("Gemini 3 Pro");
+      expect(frame).toContain("Gemini 3 Flash");
+      expect(frame).toContain("Disconnect ACP (return to native Xerxes)");
+    } finally {
+      act(() => activeSetup.renderer.destroy());
+      resetUiState();
+    }
+  });
+
+  it("connects a ready unactivated ACP on Enter, loads acp.catalog, and selects a model via acp.set_model", async () => {
+    resetUiState();
+    const onSelect = vi.fn();
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") return sampleAcpAgents;
+      if (method === "acp.connect") {
+        expect(params).toEqual({ session_id: "live-session", agent_id: "antigravity" });
+        return { ok: true, binding: activeAgyBinding } satisfies AcpConnectResponse;
+      }
+      if (method === "acp.catalog") {
+        return {
+          ok: true,
+          connected: true,
+          binding: activeAgyBinding,
+          commands: [],
+          skills: [],
+          config_options: [],
+        } satisfies AcpCatalogResponse;
+      }
+      if (method === "acp.set_model") {
+        expect(params).toEqual({ session_id: "live-session", model_id: "gemini-3-flash" });
+        return {
+          ok: true,
+          binding: {
+            ...activeAgyBinding,
+            current_model: "gemini-3-flash",
+            current_model_name: "Gemini 3 Flash",
+          },
+        };
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, onSelect, { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      // Initial focus is on Kimi work (index 1); down -> Claude-ACP (2), down -> AGY-ACP (3).
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressArrow("down"));
+      await flushPromises(setup);
+      expect(setup.captureCharFrame()).toContain("Connect AGY-ACP & load models");
+
+      // Enter connects and loads catalog models directly in STEP 2.
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+      const connectedFrame = setup.captureCharFrame();
+      expect(connectedFrame).toContain("Gemini 3 Pro");
+      expect(connectedFrame).toContain("Gemini 3 Flash");
+
+      // Select Gemini 3 Flash (index 1) -> calls acp.set_model, updates store, does not call native onSelect.
+      act(() => setup.mockInput.pressArrow("down"));
+      await flushPromises(setup);
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      expect(request).toHaveBeenCalledWith("acp.set_model", {
+        session_id: "live-session",
+        model_id: "gemini-3-flash",
+      });
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(getUiState().acpBinding?.current_model).toBe("gemini-3-flash");
+    } finally {
+      act(() => setup.renderer.destroy());
+      resetUiState();
+    }
+  });
+
+  it("renders interactive sign-in using acp.login when ACP connect requires auth and auto-connects on completion", async () => {
+    resetUiState();
+    let connectAttempts = 0;
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") return sampleAcpAgents;
+      if (method === "acp.connect") {
+        connectAttempts += 1;
+        if (connectAttempts === 1) {
+          return {
+            ok: false,
+            auth_required: true,
+            error: "Sign in to Antigravity to continue",
+            auth_methods: [
+              {
+                id: "oauth-personal",
+                name: "Google OAuth",
+                description: "Browser login",
+                type: "terminal",
+                args: ["acp", "--login"],
+              },
+            ],
+          } satisfies AcpConnectResponse;
+        }
+        return { ok: true, binding: activeAgyBinding } satisfies AcpConnectResponse;
+      }
+      if (method === "acp.login") {
+        if (params?.action === "start") {
+          return {
+            ok: true,
+            login_id: "login-42",
+            phase: "awaiting_code",
+            needs_code: true,
+            authorization_url: "https://accounts.google.com/o/oauth2/auth?state=xyz",
+          } satisfies AcpLoginResponse;
+        }
+        if (params?.action === "submit") {
+          expect(params.login_id).toBe("login-42");
+          expect(params.code).toBe("AUTH-CODE-99");
+          return {
+            ok: true,
+            login_id: "login-42",
+            phase: "done",
+            needs_code: false,
+          } satisfies AcpLoginResponse;
+        }
+        return {
+          ok: true,
+          login_id: "login-42",
+          phase: "awaiting_code",
+          needs_code: true,
+        } satisfies AcpLoginResponse;
+      }
+      if (method === "acp.catalog") {
+        return {
+          ok: true,
+          connected: true,
+          binding: activeAgyBinding,
+          commands: [],
+          skills: [],
+          config_options: [],
+        } satisfies AcpCatalogResponse;
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, vi.fn(), { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      // Move to AGY-ACP (index 3) and press Enter to attempt connect.
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      const authFrame = setup.captureCharFrame();
+      expect(authFrame).toContain("acp · sign in");
+      expect(authFrame).toContain("AGY-ACP requires sign-in");
+      expect(authFrame).toContain("Sign in: Google OAuth");
+
+      // Enter on Google OAuth starts interactive acp.login.
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      const loginFrame = setup.captureCharFrame();
+      expect(loginFrame).toContain("https://accounts.google.com/o/oauth2/auth?state=xyz");
+      expect(loginFrame).toContain("> Code:");
+
+      // Type authorization code and submit -> completes login, auto-connects, and loads models!
+      await act(async () => {
+        await setup.mockInput.typeText("AUTH-CODE-99");
+      });
+      await setup.flush();
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 30);
+
+      const readyFrame = setup.captureCharFrame();
+      expect(readyFrame).toContain("Gemini 3 Pro");
+      expect(readyFrame).toContain("Gemini 3 Flash");
+      expect(connectAttempts).toBe(2);
+    } finally {
+      act(() => setup.renderer.destroy());
+      resetUiState();
+    }
+  });
+
+  it("shows clear disabled reason, install hint, and R re-check for unavailable ACP runtimes", async () => {
+    resetUiState();
+    let agentChecks = 0;
+    const request = vi.fn(async (method: string) => {
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") {
+        agentChecks += 1;
+        if (agentChecks === 1) return sampleAcpAgents;
+        return {
+          ...sampleAcpAgents,
+          agents: sampleAcpAgents.agents.map((agent) =>
+            agent.id === "codex" ? { ...agent, available: true, binaryPath: "/usr/local/bin/codex" } : agent,
+          ),
+        } satisfies AcpAgentsResponse;
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, vi.fn(), { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      // Move to Codex-ACP (index 4: Kimi is 1 -> Claude 2 -> AGY 3 -> Codex 4) and enter STEP 2.
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      const disabledFrame = setup.captureCharFrame();
+      expect(disabledFrame).toContain("Codex-ACP is disabled because its CLI binary (codex)");
+      expect(disabledFrame).toContain("installed or not on PATH.");
+      expect(disabledFrame).toContain("npm i -g @openai/codex");
+      expect(disabledFrame).toContain("Re-check availability (R)");
+
+      // Pressing R re-checks acp.agents and reveals Connect Codex-ACP once installed.
+      act(() => setup.mockInput.pressKey("r"));
+      await flushPromises(setup, 20);
+
+      expect(agentChecks).toBe(2);
+      expect(setup.captureCharFrame()).toContain("Connect Codex-ACP & load models");
+    } finally {
+      act(() => setup.renderer.destroy());
+      resetUiState();
+    }
+  });
+
+  it("calls acp.disconnect first when switching back to a native provider model while ACP is active", async () => {
+    resetUiState();
+    const callOrder: string[] = [];
+    const onSelect = vi.fn((value: string) => {
+      callOrder.push(`onSelect:${value}`);
+    });
+    const request = vi.fn(async (method: string) => {
+      callOrder.push(method);
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") {
+        return { ...sampleAcpAgents, active: activeAgyBinding } satisfies AcpAgentsResponse;
+      }
+      if (method === "acp.catalog") {
+        return {
+          ok: true,
+          connected: true,
+          binding: activeAgyBinding,
+          commands: [],
+          skills: [],
+          config_options: [],
+        } satisfies AcpCatalogResponse;
+      }
+      if (method === "acp.disconnect") {
+        return { ok: true, disconnected: true, binding: null };
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, onSelect, { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      // Initial focus is on active AGY-ACP (index 3); move up twice to Kimi work (index 1).
+      act(() => setup.mockInput.pressArrow("up"));
+      act(() => setup.mockInput.pressArrow("up"));
+      await flushPromises(setup, 20);
+
+      // Enter Kimi work's models, wait for discovery, then select k3.
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      const disconnectIdx = callOrder.indexOf("acp.disconnect");
+      const selectIdx = callOrder.findIndex((entry) => entry.startsWith("onSelect:"));
+      expect(disconnectIdx).toBeGreaterThan(-1);
+      expect(selectIdx).toBeGreaterThan(disconnectIdx);
+      expect(onSelect).toHaveBeenCalledWith("k3 --provider kimi-local --tui-session");
+      expect(getUiState().acpBinding).toBeNull();
+    } finally {
+      act(() => setup.renderer.destroy());
+      resetUiState();
+    }
+  });
+
+  it("authenticates via acp.authenticate (agent mode) and supports Disconnect ACP row in STEP 2", async () => {
+    resetUiState();
+    let connectAttempts = 0;
+    const claudeBinding: AcpSessionBinding = {
+      session_id: "live-session",
+      agent_id: "claude-code",
+      name: "Claude Code",
+      provider: "claude-code",
+      transport: "claude-stream-json",
+      cwd: "/repo",
+      connected: true,
+      current_model: "claude-sonnet-4-6",
+      current_model_name: "Claude Sonnet 4.6",
+      models: [
+        { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+        { id: "claude-opus-4-6", name: "Claude Opus 4.6" },
+      ],
+    };
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "model.options") return options;
+      if (method === "model.models") return { models: ["k3"], source: "remote" };
+      if (method === "acp.agents") return sampleAcpAgents;
+      if (method === "acp.connect") {
+        connectAttempts += 1;
+        if (connectAttempts === 1) {
+          return {
+            ok: false,
+            auth_required: true,
+            error: "Claude Code authentication required",
+            auth_methods: [{ id: "anthropic-oauth", name: "Anthropic OAuth", type: "agent" }],
+          } satisfies AcpConnectResponse;
+        }
+        return { ok: true, binding: claudeBinding } satisfies AcpConnectResponse;
+      }
+      if (method === "acp.authenticate") {
+        expect(params).toEqual({
+          session_id: "live-session",
+          agent_id: "claude-code",
+          method_id: "anthropic-oauth",
+        });
+        return { ok: true, mode: "agent" };
+      }
+      if (method === "acp.catalog") {
+        return {
+          ok: true,
+          connected: true,
+          binding: claudeBinding,
+          commands: [],
+          skills: [],
+          config_options: [],
+        } satisfies AcpCatalogResponse;
+      }
+      if (method === "acp.disconnect") {
+        return { ok: true, disconnected: true, binding: null };
+      }
+      return Promise.reject(new Error(`unexpected request: ${method}`));
+    });
+    const { setup } = await renderPicker(request, vi.fn(), { width: 110 });
+
+    try {
+      await flushPromises(setup, 20);
+      // Move down once from Kimi work (index 1) -> Claude-ACP (index 2) and connect.
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      expect(setup.captureCharFrame()).toContain("Sign in: Anthropic OAuth");
+
+      // Enter runs acp.authenticate(agent mode) -> auto-connects & loads models!
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 30);
+      expect(setup.captureCharFrame()).toContain("Claude Sonnet 4.6");
+      expect(setup.captureCharFrame()).toContain("Disconnect ACP (return to native Xerxes)");
+
+      // Arrow down past 2 models to Disconnect ACP and press Enter.
+      act(() => setup.mockInput.pressArrow("down"));
+      act(() => setup.mockInput.pressArrow("down"));
+      await flushPromises(setup);
+      act(() => setup.mockInput.pressEnter());
+      await flushPromises(setup, 20);
+
+      expect(request).toHaveBeenCalledWith("acp.disconnect", { session_id: "live-session" });
+      expect(getUiState().acpBinding).toBeNull();
+      expect(setup.captureCharFrame()).toContain("acp · disabled");
+    } finally {
+      act(() => setup.renderer.destroy());
+      resetUiState();
     }
   });
 });

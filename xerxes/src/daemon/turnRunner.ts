@@ -128,6 +128,8 @@ export interface PromptProfileTurn {
 
 export interface SessionSwarmTurnAdapter {
   readonly tools: readonly ToolDefinition[]
+  /** Re-evaluates visible coordinator swarm tools between loop steps (e.g. unlocking board tools mid-turn after `swarm{action:"add"}`). */
+  readonly refreshTools?: () => readonly ToolDefinition[]
   readonly executor: ToolExecutor
   readonly capabilities?: (
     toolName: string,
@@ -654,7 +656,11 @@ export class AgentTurnRunner implements TurnRunner {
     const resumedSubagent = session.metadata.session_kind === 'subagent'
     if (resumedSubagent) state.metadata.status = 'running'
     const swarmAdapter = this.resolveSwarmAdapterForTurn(session, resumedSubagent)
-    const swarmToolNames = new Set((swarmAdapter?.tools ?? []).map(tool => tool.function.name))
+    const isSwarmTool = (toolName: string): boolean => {
+      if (!swarmAdapter) return false
+      const liveTools = swarmAdapter.refreshTools ? swarmAdapter.refreshTools() : swarmAdapter.tools
+      return liveTools.some(tool => tool.function.name === toolName)
+    }
     const surfaceTools = resumedSubagent ? toolsForResumedSubagent(modeTools, session.metadata) : modeTools
     const baseTools = lean && surfaceTools ? selectLeanTools(surfaceTools) : surfaceTools
     const tools = swarmAdapter?.tools.length
@@ -893,7 +899,7 @@ export class AgentTurnRunner implements TurnRunner {
     const toolExecutor: ToolExecutor | undefined = swarmAdapter
       ? {
           execute: (call, context, execSignal) => {
-            if (swarmToolNames.has(call.function.name)) {
+            if (isSwarmTool(call.function.name)) {
               return swarmAdapter.executor.execute(call, context, execSignal)
             }
             if (!editedToolExecutor) {
@@ -1102,16 +1108,25 @@ export class AgentTurnRunner implements TurnRunner {
         } : {}),
         // A local engine Xerxes started is reloaded once if it loses the model.
         ...(recoverEngine ? { recoverEngine } : {}),
-        // A plugin installed or removed mid-turn (by the user or, with
-        // approval, the model) changes the tool list from the next step,
-        // under the same agent, mode and delegation filters as at turn start.
-        ...(this.options.toolRegistry ? {
+        // A plugin installed/removed or swarm board tools unlocked mid-turn
+        // update the tool list from the next step under the same filters.
+        ...((this.options.toolRegistry || swarmAdapter?.refreshTools) ? {
           refreshTools: (current: readonly ToolDefinition[] | undefined) => {
-            const registry = this.options.toolRegistry!
-            const registered = registry.deferredToolLoading ? deferredSurfaceForAgent(registry, state.messages, agent, modeAgent) : registry.definitions()
-            const plugins = registered.filter(tool => isPluginToolName(tool.function.name))
-            const permitted = toolsForAgent(toolsForAgent(plugins, agent), modeAgent) ?? []
-            return withPluginTools(current, resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted)
+            let next = current
+            if (this.options.toolRegistry) {
+              const registry = this.options.toolRegistry
+              const registered = registry.deferredToolLoading ? deferredSurfaceForAgent(registry, state.messages, agent, modeAgent) : registry.definitions()
+              const plugins = registered.filter(tool => isPluginToolName(tool.function.name))
+              const permitted = toolsForAgent(toolsForAgent(plugins, agent), modeAgent) ?? []
+              next = withPluginTools(next, resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted)
+            }
+            if (swarmAdapter?.refreshTools) {
+              const liveSwarmTools = swarmAdapter.refreshTools()
+              if (liveSwarmTools.length > 0) {
+                next = mergeToolDefinitions(next ?? [], liveSwarmTools)
+              }
+            }
+            return next
           },
         } : {}),
         ...((this.options.hookRunnerForSession || this.options.hookRunner) ? { hookRunner: this.options.hookRunnerForSession?.(session) ?? this.options.hookRunner } : {}),
@@ -1170,7 +1185,7 @@ export class AgentTurnRunner implements TurnRunner {
         // accident.
         ...((this.options.toolCapabilities || swarmAdapter?.capabilities) ? {
           capabilities: (toolName: string, agentId?: string, args?: Readonly<Record<string, unknown>>) => {
-            if (swarmToolNames.has(toolName) && swarmAdapter?.capabilities) {
+            if (isSwarmTool(toolName) && swarmAdapter?.capabilities) {
               return swarmAdapter.capabilities(toolName, agentId, args)
             }
             return this.options.toolCapabilities

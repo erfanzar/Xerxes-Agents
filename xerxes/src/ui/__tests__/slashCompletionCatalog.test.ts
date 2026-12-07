@@ -1,7 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { findSlashCommand } from '../app/slash/registry.js'
+import type { SlashContext } from '../app/slash/types.js'
 import { completionRequestForInput, mergeCompletionItems, slashCompletionsFromCatalog, tuiSlashCompletions } from '../hooks/useCompletion.js'
 import { rankCompletionItems } from '../lib/completion.js'
 import type { SlashCatalog } from '../types.js'
@@ -175,5 +178,36 @@ describe('slash catalog completions', () => {
     expect(merged.filter(item => item.display === 'claude-design')).toHaveLength(1)
     expect(merged.filter(item => item.display === 'generative-ui')).toHaveLength(1)
     expect(merged[0]?.display).toBe('artifacts')
+  })
+
+  it('resolves /effort as an alias for /reasoning and suggests /effort on /eff prefix completion', () => {
+    resetOverlayState()
+    const cmd = findSlashCommand('effort')
+    expect(cmd).toBeDefined()
+    expect(cmd?.name).toBe('reasoning')
+
+    const rpc = vi.fn(async () => ({ value: 'high', info: { reasoning_effort: 'high' } }))
+    const config = vi.fn()
+    const ctx = {
+      gateway: { rpc },
+      guarded: <T,>(fn: (value: T) => void) => fn,
+      guardedErr: vi.fn(),
+      sid: 'sess-1',
+      transcript: { config }
+    } as unknown as SlashContext
+
+    // Bare /effort opens the ReasoningPicker overlay identically to /reasoning.
+    cmd!.run('', ctx)
+    expect(getOverlayState().reasoningPicker).toBe(true)
+    resetOverlayState()
+
+    // /effort high forwards reasoning effort to config.set identically to /reasoning high.
+    cmd!.run('high', ctx)
+    expect(rpc).toHaveBeenCalledWith('config.set', { key: 'reasoning', session_id: 'sess-1', value: 'high' })
+
+    // Typing /eff suggests /effort immediately in local slash completions.
+    const matches = rankCompletionItems(tuiSlashCompletions('/eff', null), 'eff')
+    expect(matches[0]).toMatchObject({ display: 'effort', group: 'config', text: '/effort' })
+    expect(matches[0]?.meta).toContain('/reasoning')
   })
 })

@@ -111,6 +111,32 @@ const panelCatalog: SlashCatalog = {
   skillCount: 0, sub: {},
 }
 
+const slashAliasCompletions = (input: string): CompletionItem[] => {
+  if (!looksLikeSlashCommand(input) || /\s/.test(input.slice(1))) {
+    return []
+  }
+  const prefix = commandToken(input)
+  if (!prefix) {
+    return []
+  }
+  const items: CompletionItem[] = []
+  for (const command of SLASH_COMMANDS) {
+    for (const alias of command.aliases ?? []) {
+      const bare = bareSlashKey(alias)
+      if (!bare || (!bare.startsWith(prefix) && !bare.includes(prefix))) {
+        continue
+      }
+      items.push({
+        display: bare,
+        ...(command.group ? { group: command.group } : {}),
+        meta: command.help ? `${command.help} (alias for /${command.name})` : `alias for /${command.name}`,
+        text: `/${bare}`
+      })
+    }
+  }
+  return items
+}
+
 /** Panel navigation belongs to the client, even with an older or unavailable daemon catalog. */
 export function tuiSlashCompletions(input: string, catalog: null | SlashCatalog): CompletionItem[] {
   if (/^\/(?:immortals|swarm)\s+/i.test(input)) {
@@ -119,7 +145,10 @@ export function tuiSlashCompletions(input: string, catalog: null | SlashCatalog)
   if (/^\/acp\s+/i.test(input)) {
     return acpSubcommandCompletions(input, getUiState().acpBinding)
   }
-  return mergeCompletionItems(slashCompletionsFromCatalog(input, panelCatalog), slashCompletionsFromCatalog(input, catalog))
+  return mergeCompletionItems(
+    mergeCompletionItems(slashCompletionsFromCatalog(input, panelCatalog), slashAliasCompletions(input)),
+    slashCompletionsFromCatalog(input, catalog)
+  )
 }
 
 export function completionRequestForInput(

@@ -364,7 +364,8 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['thinking'],
+    aliases: ['thinking', 'effort'],
+    group: 'config',
     help: 'pick reasoning effort from the levels this model supports',
     name: 'reasoning',
     run: (arg, ctx) => {

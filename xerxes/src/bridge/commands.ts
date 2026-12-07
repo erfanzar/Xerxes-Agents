@@ -103,7 +103,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = Object.freeze([
   // No level list in the help text: the accepted efforts are a property of the
   // selected model, so any fixed list here would go stale per model.
   command('reasoning', 'Pick thinking effort from the levels this model supports', 'config', {
-    aliases: ['thinking'],
+    aliases: ['thinking', 'effort'],
     argsHint: '[level]',
   }),
   command('fast', 'Use the aux model for the next turn', 'config'),

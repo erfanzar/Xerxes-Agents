@@ -60,7 +60,7 @@ export function buildSwarmCoordinatorPromptOverlay(params: {
   const titleLine = params.title ? `Immortals title: "${params.title}".` : 'Set a short descriptive title with `swarm{action:"title", title:"..."}` when starting.'
   const boardToolsNote = params.active
     ? `Board head is #${params.head} (your last read is #${params.lastReadSeq}). Use \`read_board\`, \`post_message\`, and \`swarm_wait\` to coordinate without polling.`
-    : 'Board tools (`post_message`, `read_board`, `swarm_wait`) unlock automatically on the turn after your first `swarm{action:"add"}`.'
+    : 'Board tools (`post_message`, `read_board`, `swarm_wait`) are ready — after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` to sleep until a worker posts instead of polling `swarm{action:"status"}`.'
 
   return [
     '<swarm_coordinator>',
@@ -87,7 +87,7 @@ export function buildSwarmCoordinatorActivationNotice(params: {
       'The user explicitly invoked `/immortals` for this session and the Immortals Board currently has 0 workers and 0 posts.',
       'You MUST coordinate parallel work with the `swarm` tool (`swarm{action:"title", title:"..."}` and `swarm{action:"add", name, brief, workspace, ...}`) so workers and their progress appear on the Immortals Board.',
       'Do NOT use `AgentTool`, `SpawnAgentsTool`, or plain subagents in place of `swarm{action:"add"}` — plain subagents never appear on the Immortals Board.',
-      'Board tools (`post_message`, `read_board`, `swarm_wait`) unlock automatically on the turn after your first `swarm{action:"add"}`.',
+      'Board tools (`post_message`, `read_board`, `swarm_wait`) are already available in this turn: after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` (never poll `swarm{action:"status"}` in a loop) and read replies with `read_board{since: <seq>}`.',
     ].join('\n')
   }
   if (params.explicitInvocation) {

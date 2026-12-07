@@ -1314,4 +1314,80 @@ describe('Native Swarm Core — 1:1 Antigravity Parity Upgrades', () => {
       await host.close()
     })
   })
+
+  test('anti-busy-poll guard parks on 2nd unchanged coordinator status poll while a worker is working, returns immediately when idle, and gives actionable errors for swarm wait/read/post', async () => {
+    await withTempDirs(async ({ workspace, storage }) => {
+      const workerGate = Promise.withResolvers<void>()
+      const workerStarted = Promise.withResolvers<void>()
+      const swarm = await SwarmManager.open({
+        sessionId: 'sess-anti-poll-1',
+        workspaceDir: workspace,
+        storageDir: storage,
+        coordinatorModel: 'gpt-4.1',
+        workerRunner: async (input) => {
+          workerStarted.resolve()
+          await workerGate.promise
+          await swarm.postMessage({
+            caller: input.member.name,
+            text: '@coordinator [done] Survey finished cleanly.',
+          })
+        },
+      })
+      const registry = new ToolRegistry({ onDuplicateRegistration: () => undefined })
+      const reg = registerSwarmTools(registry, { swarm, caller: 'coordinator' })
+      const swarmBound = reg.suite.allTools.find(t => t.definition.function.name === SWARM_TOOL_NAME)!
+
+      // 1. Misrouted swarm actions give actionable pointers to top-level tools (daemon executor path).
+      await expect(
+        swarmBound.handler({ action: 'wait' }, makeToolContext()),
+      ).rejects.toThrow(/swarm_wait/)
+      await expect(
+        swarmBound.handler({ action: 'read' }, makeToolContext()),
+      ).rejects.toThrow(/read_board/)
+      await expect(
+        swarmBound.handler({ action: 'post' }, makeToolContext()),
+      ).rejects.toThrow(/post_message/)
+
+      // 2. When no workers are working, repeated status calls return immediately without blocking.
+      const idleFirst = await registry.execute(makeCall('st_idle_1', SWARM_TOOL_NAME, { action: 'status' }), makeToolContext())
+      const idleSecond = await registry.execute(makeCall('st_idle_2', SWARM_TOOL_NAME, { action: 'status' }), makeToolContext())
+      expect(JSON.parse(idleFirst).hint).toBeUndefined()
+      expect(JSON.parse(idleSecond).hint).toBeUndefined()
+
+      // 3. Spawn a working worker. 1st status returns immediately; 2nd unchanged status parks
+      //    until the worker posts, then returns fresh head + hint reminding model to use swarm_wait/read_board.
+      await registry.execute(
+        makeCall('add_1', SWARM_TOOL_NAME, { action: 'add', name: 'survey-1', brief: 'Run survey.' }),
+        makeToolContext(),
+      )
+      await workerStarted.promise
+
+      const firstBusy = JSON.parse(
+        await registry.execute(makeCall('st_busy_1', SWARM_TOOL_NAME, { action: 'status' }), makeToolContext()),
+      )
+      expect(firstBusy.head).toBe(1)
+      expect(firstBusy.hint).toBeUndefined()
+
+      let secondResolved = false
+      const secondPromise = registry
+        .execute(makeCall('st_busy_2', SWARM_TOOL_NAME, { action: 'status' }), makeToolContext())
+        .then(raw => {
+          secondResolved = true
+          return JSON.parse(raw)
+        })
+
+      // Give the event loop a moment to confirm the 2nd unchanged status is genuinely parked, not busy-looping.
+      await Bun.sleep(25)
+      expect(secondResolved).toBe(false)
+
+      // Release worker -> posts #2 -> parked status call wakes immediately with fresh head & hint!
+      workerGate.resolve()
+      const secondBusy = await secondPromise
+      expect(secondBusy.head).toBe(2)
+      expect(String(secondBusy.hint)).toContain('read_board')
+      expect(String(secondBusy.hint)).toContain('swarm_wait')
+      await swarm.waitForIdle()
+      await swarm.dispose()
+    })
+  })
 })
