@@ -83,6 +83,17 @@ export const HUB_METHODS = [
   /** Human owner control; never a model tool or an agent command. */
   'supervisor.control.get',
   'supervisor.control.set',
+  /** The current Hub owner's superagent jobs, operator memory, schedules, dots, watchers, inbox, and capability envelopes; never model tools. */
+  'supervisor.jobs.list',
+  'supervisor.memory.list',
+  'supervisor.schedules.list',
+  'supervisor.dots.list',
+  'supervisor.watches.list',
+  'supervisor.inbox.list',
+  'supervisor.inbox.mark_read',
+  'supervisor.envelopes.list',
+  'supervisor.envelopes.grant',
+  'supervisor.envelopes.revoke',
   ...HUB_SLACK_METHODS,
   /** A task's subagents (`session.read`). */
   'agents.list',
@@ -114,6 +125,8 @@ export const HUB_COMMAND_ACTIONS = [
   'subagent.interrupt',
   'session.title',
   'session.delete',
+  /** Bind a session to an allowed built-in external ACP runtime ('claude-code' | 'codex', never arbitrary command or antigravity). */
+  'acp.connect',
   /** Reconnect/resume the session's existing saved external ACP runtime (no arbitrary command args). */
   'acp.reconnect',
 ] as const

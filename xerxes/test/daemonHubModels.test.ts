@@ -257,7 +257,7 @@ test('complete runs one non-streaming completion and returns text, tool calls (J
     })
     const seen = r.fake.requests[0]!
     expect(seen.model).toBe('gpt-5.1')
-    expect(seen.maxTokens).toBe(2048)
+    expect(seen.maxTokens).toBe(8192)
     expect(seen.messages[0]).toEqual({ role: 'system', content: 'You are XERXES.' })
     expect(seen.messages).toHaveLength(4)
     expect(seen.tools?.[0]?.function.name).toBe('task_list')

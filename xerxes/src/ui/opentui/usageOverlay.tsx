@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useKeyboard, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
-import type { ScrollBoxRenderable } from '@opentui/core'
+import { MacOSScrollAccel, type ScrollBoxRenderable } from '@opentui/core'
 
 import {
   compactTokens,
@@ -522,6 +522,7 @@ export function UsageOverlay({ t, initialRefresh = false }: { t: Theme; initialR
   const gateway = useOptionalGateway()
   const terminal = useTerminalDimensions()
   const uiState = useStore($uiState)
+  const scrollAcceleration = useMemo(() => new MacOSScrollAccel({ A: 0.75, maxMultiplier: 5, tau: 3.2 }), [])
   const fullWidth = Math.max(20, Math.floor(terminal.width))
   const fullHeight = Math.max(12, Math.floor(terminal.height))
   const padX = fullWidth >= 60 ? 2 : 1
@@ -685,6 +686,7 @@ export function UsageOverlay({ t, initialRefresh = false }: { t: Theme; initialR
               <scrollbox
                 contentOptions={{ flexDirection: 'column' }}
                 ref={leftScroll}
+                scrollAcceleration={scrollAcceleration}
                 style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
                 verticalScrollbarOptions={{ visible: false }}
               >
@@ -719,6 +721,7 @@ export function UsageOverlay({ t, initialRefresh = false }: { t: Theme; initialR
               <scrollbox
                 contentOptions={{ flexDirection: 'column' }}
                 ref={rightScroll}
+                scrollAcceleration={scrollAcceleration}
                 style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
                 verticalScrollbarOptions={{ visible: false }}
               >
@@ -735,6 +738,7 @@ export function UsageOverlay({ t, initialRefresh = false }: { t: Theme; initialR
           <scrollbox
             contentOptions={{ flexDirection: 'column' }}
             ref={leftScroll}
+            scrollAcceleration={scrollAcceleration}
             style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
             verticalScrollbarOptions={{ visible: false }}
           >

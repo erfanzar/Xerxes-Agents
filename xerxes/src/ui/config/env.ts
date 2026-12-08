@@ -29,6 +29,10 @@ export const TERMUX_TUI_MODE = isTermuxTuiMode()
 export const STARTUP_RESUME_ID = (process.env.XERXES_TUI_RESUME ?? '').trim()
 export const STARTUP_QUERY = (process.env.XERXES_TUI_QUERY ?? '').trim()
 export const STARTUP_IMAGE = (process.env.XERXES_TUI_IMAGE ?? '').trim()
+/** `xerxes --superagent`: open the TUI straight into the superagent chat. */
+export const STARTUP_SUPERAGENT = truthy(process.env.XERXES_TUI_SUPERAGENT)
+/** `xerxes superagent <message>`: sent to the superagent once its thread opens. */
+export const STARTUP_SUPERAGENT_QUERY = (process.env.XERXES_TUI_SUPERAGENT_QUERY ?? '').trim()
 
 const inlineOverride = parseToggle(process.env.XERXES_TUI_INLINE)
 

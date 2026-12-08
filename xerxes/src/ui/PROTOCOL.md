@@ -409,6 +409,7 @@ losing turn output.
 | `swarm_event`        | broadcast  | `session_id, kind, head, status?, message?, member?, activity?` — live Xerxes Immortals lifecycle, worker activity, or board update (`titled`, `member_added`, `member_updated`, `member_killed`, `member_activity`, `message_posted`, `channel_updated`, `overview_updated`). |
 | `btw_event`          | broadcast  | `session_id, request_id, kind, question?, delta?, answer?, model?, error?, tool?` — live ephemeral side-question (`/btw` / `/side`) stream (`begin`, `delta`, `tool`, `end`, `error`). Never mutates session history. |
 | `acp_status`         | broadcast  | `session_id, binding, agents?` — active external ACP runtime binding (`AcpSessionBinding \| null`, e.g., Claude Code, Antigravity, custom stdio ACP, or `null` for native Xerxes) and discovered agent roster. |
+| `superagent_event`   | broadcast  | `kind, message?, step?, working?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
 
 **Reflection proposal notifications.** The native `notification` payload for a new stored proposal is exactly:
 
@@ -1229,13 +1230,31 @@ with bounded conflict details. No automatic reversal runs after process death.
 `superagent.observe` is an additive session-less read route for the Hub supervisor.
 It accepts `{project_dir,ability,...fields}` for the registered workspace. The Hub pool pins
 `project_dir`; model tools cannot choose it. `ability` is one of `workspace.read`,
-`workspace.ls`, `workspace.grep`, `workspace.git`, `machine.health`, `github.read`, or
-`ui.screenshot`; each has a closed schema. Replies are `{ok:true,observation:{...}}`,
-bounded to 60 KiB. File/list/search use descriptor-anchored reads and refuse secret,
-symlink and escaping paths. Git is read-only and subtree-scoped. Missing GitHub,
-accelerator or UI screenshot hosts remain explicitly unsupported. Signed callers
-need `session.read`; the Hub additionally requires whole-workspace thread readability,
+`workspace.ls`, `workspace.grep`, `workspace.git`, `workspace.diff`, `workspace.artifacts`,
+`machine.health`, `github.read`, or `ui.screenshot`; each has a closed schema. Replies are
+`{ok:true,observation:{...}}`, bounded to 60 KiB. File/list/search use descriptor-anchored
+reads and refuse secret, symlink and escaping paths. Git is read-only and subtree-scoped.
+Missing GitHub, accelerator or UI screenshot hosts remain explicitly unsupported. Signed
+callers need `session.read`; the Hub additionally requires whole-workspace thread readability,
 not a session-only grant. This route never runs arbitrary commands or edits files.
+
+#### Local-first Superagent RPCs (local clients only)
+
+The daemon embeds a local-first Superagent (`LocalSuperagent`, backed by `<xerxes home>/local-superagent.sqlite`)
+so `/superagent` and `/god` run locally on the host machine using the daemon's own `profileStore`
+and workspaces without requiring a remote Hub. All `superagent.{open,send,cancel,respond,config,list,control}`
+methods refuse signed `hub_auth` callers (local clients only) and stream live updates over the
+`superagent_event` broadcast notification.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,config,messages,confirmations,working,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. |
+| `superagent.send` | `{text,session_key?,dot_id?}` | `{ok:true,accepted,message_id?,dot_id?,error?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct owner prompts. |
+| `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — cancels any active local Superagent (or child Dot) turn. |
+| `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
+| `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
+| `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
+| `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
 
 `workspace.filePreview` accepts `{session_key,path}` for an active session and returns
 `{ok:true,path,content,truncated}`. Paths resolve inside that session's workspace;
@@ -2926,6 +2945,12 @@ and worker turns execute in flight. (Wire method names `swarm.*` and event name
 - `swarm.board` `{ session_id?, session_key?, since?, limit?, seqs?, channel? }`
   → `{ head, messages }`, chronological `SwarmBoardMessage` records (`{ seq,
   agent, channel, text, mentions, channel_mentions, broadcast, time }`).
+- `swarm.add` `{ session_id?, session_key?, project_dir?, name, brief,
+  workspace?, model? }` → `{ ok: true, status: "added", session_id, added,
+  brief_seqs, channel, head, note }`. Activates the target native session's
+  Immortals Swarm coordinator if needed and spawns a named worker (`workspace`
+  in `"inherit" | "share" | "branch"`). Refused on external ACP / Antigravity
+  sessions.
 - `swarm.post` `{ session_id?, session_key?, text, channel?, as_feedback? }` →
   `{ status: "posted", seq, channel }`. When `as_feedback: true`, the daemon
   formats the post as `@narrator user feedback: <sanitized text>` (stripping `@`

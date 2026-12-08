@@ -3,6 +3,7 @@
 
 import { completeLlm, type LlmClient } from '../../llms/client.js'
 import type { ToolRegistry } from '../../executors/toolRegistry.js'
+import { redactString } from '../../security/redact.js'
 import type { ChatMessage } from '../../types/messages.js'
 import type { ToolCall, ToolDefinition } from '../../types/toolCalls.js'
 import { DIGEST_SYSTEM_PROMPT, fenceUntrusted, formatSupervisorStatus, type DigestSummarizer, type DigestSummaryInput, type StatusSnapshot } from './digests.js'
@@ -193,6 +194,8 @@ export interface SupervisorTurnResult {
   readonly modelCalls: number
   readonly reply?: ThreadMessage
   readonly detail?: string
+  /** True when a wake turn suppressed output quietly (`[SILENT_NOOP]` or empty non-scheduled wake). */
+  readonly silentNoop?: boolean
 }
 
 export interface SupervisorStoppedInfo {
@@ -251,14 +254,129 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   agent_message: 'Messaging an agent',
   goal_set: 'Setting a goal',
   model_set: 'Changing a task’s model',
+  workspace_read: 'Reading a workspace file',
+  workspace_write: 'Writing a workspace file',
+  workspace_edit: 'Editing a workspace file',
+  workspace_run: 'Running a workspace command',
+  workspace_glob: 'Finding workspace files',
+  workspace_grep: 'Searching workspace',
+  swarm_launch: 'Launching a swarm worker',
+  swarm_post: 'Posting to the swarm board',
+  web_search: 'Searching the web',
+  web_fetch: 'Fetching a web page',
+  browser_action: 'Driving the browser',
+  github_read: 'Reading GitHub',
+  dot_spawn: 'Spawning a child Dot',
+  dot_list: 'Listing child Dots',
+  dot_control: 'Updating a child Dot',
+  dot_memory: 'Updating Dot memory',
+  dot_message: 'Messaging a child Dot',
+  watch_create: 'Creating a world watcher',
+  watch_list: 'Listing world watchers',
+  watch_control: 'Updating a world watcher',
+  inbox_post: 'Posting to inbox',
+  briefing_generate: 'Composing executive briefing',
   notify_user: 'Sending a notice',
+}
+
+function safeUrlLabel(raw: unknown): { readonly host: string; readonly path: string } | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
+    const host = parsed.host
+    if (!host) return undefined
+    const pathname = parsed.pathname && parsed.pathname !== '/' ? clip(parsed.pathname, 32) : ''
+    return { host, path: pathname }
+  } catch {
+    return undefined
+  }
+}
+
+function shortPathLabel(raw: unknown, max = 48): string {
+  if (typeof raw !== 'string') return ''
+  const clean = redactString(raw.trim()).replace(/[\r\n\0]+/g, ' ')
+  if (clean.length <= max) return clean
+  return `…${clean.slice(-(max - 1))}`
 }
 
 /** A short human line for one supervisor tool call, shown live while the turn runs. */
 export function supervisorStepLabel(name: string, args: Readonly<Record<string, unknown>>): string {
-  const query = typeof args.query === 'string' ? clip(args.query.trim(), 60) : ''
+  const query = typeof args.query === 'string' ? clip(redactString(args.query.trim()), 60) : ''
   if (name === 'tasks_search') return query === '' ? 'Searching every task' : `Searching every task for “${query}”`
   if (name === 'task_search') return query === '' ? 'Searching a task' : `Searching a task for “${query}”`
+  if (name === 'web_search') {
+    const q = typeof args.query === 'string' ? clip(redactString(args.query.trim()), 48) : ''
+    return q === '' ? 'Searching the web' : `Searching web: "${q}"`
+  }
+  if (name === 'web_fetch') {
+    const target = safeUrlLabel(args.url)
+    return target === undefined ? 'Fetching a web page' : `Fetching ${target.host}${target.path}`
+  }
+  if (name === 'github_read') {
+    const view = typeof args.view === 'string' ? args.view.trim() : ''
+    const repo = typeof args.repository === 'string' ? clip(redactString(args.repository.trim()), 60) : ''
+    if (repo !== '') return view !== '' ? `GitHub ${repo} (${view})` : `GitHub ${repo}`
+    return view !== '' ? `Reading GitHub (${view})` : 'Reading GitHub'
+  }
+  if (name === 'browser_action') {
+    const action = typeof args.action === 'string' ? args.action.trim() : ''
+    if (action === '') return 'Driving the browser'
+    if (action === 'navigate') {
+      const target = safeUrlLabel(args.url)
+      return target === undefined ? 'Browser navigate' : `Browser navigate ${target.host}`
+    }
+    return `Browser ${action}`
+  }
+  if (name === 'workspace_read' || name === 'workspace_write' || name === 'workspace_edit') {
+    const p = shortPathLabel(args.path, 48)
+    const verb = name === 'workspace_read' ? 'Reading' : name === 'workspace_write' ? 'Writing' : 'Editing'
+    return p === '' ? (STEP_LABELS[name] ?? `${verb} a workspace file`) : `${verb} ${p}`
+  }
+  if (name === 'workspace_glob') {
+    const pattern = typeof args.pattern === 'string' ? clip(redactString(args.pattern.trim()), 48) : ''
+    return pattern === '' ? 'Finding workspace files' : `Finding ${pattern}`
+  }
+  if (name === 'workspace_grep') {
+    const q = typeof args.query === 'string' ? clip(redactString(args.query.trim()), 48) : ''
+    return q === '' ? 'Searching workspace' : `Searching workspace for "${q}"`
+  }
+  if (name === 'workspace_run') {
+    const cmd = typeof args.command === 'string' ? args.command.trim() : ''
+    if (cmd !== '') return `Running ${clip(redactString(cmd), 36)}`
+    const script = typeof args.script === 'string' ? args.script.trim() : ''
+    if (script !== '') {
+      const firstToken = script.split(/[\s|;&<>]+/)[0] ?? ''
+      if (firstToken !== '') return `Running ${clip(redactString(firstToken), 36)}`
+    }
+    return 'Running a workspace command'
+  }
+  if (name === 'swarm_launch') {
+    const worker = typeof args.name === 'string' ? clip(redactString(args.name.trim()), 24) : ''
+    return worker === '' ? 'Launching a swarm worker' : `Launching swarm worker ${worker}`
+  }
+  if (name === 'task_start') {
+    const runtime = typeof args.runtime === 'string' ? args.runtime.trim() : ''
+    return runtime !== '' && runtime !== 'xerxes' ? `Starting ${clip(runtime, 24)} task` : 'Starting a task'
+  }
+  if (name === 'dot_spawn') {
+    const dotName = typeof args.name === 'string' ? clip(redactString(args.name.trim()), 32) : ''
+    return dotName === '' ? 'Spawning a child Dot' : `Spawning Dot ${dotName}`
+  }
+  if (name === 'dot_control') {
+    const action = typeof args.action === 'string' ? args.action.trim() : ''
+    return action === '' ? 'Updating a child Dot' : `Dot ${action}`
+  }
+  if (name === 'dot_message') {
+    const dotId = typeof args.dot_id === 'string' ? clip(redactString(args.dot_id.trim()), 32) : ''
+    return dotId === '' ? 'Messaging a child Dot' : `Messaging Dot ${dotId}`
+  }
+  if (name === 'watch_create') {
+    const target = typeof args.target === 'string' ? clip(redactString(args.target.trim()), 40) : ''
+    return target === '' ? 'Creating a world watcher' : `Watching ${target}`
+  }
   return STEP_LABELS[name] ?? name.replaceAll('_', ' ')
 }
 
@@ -326,7 +444,13 @@ export class SupervisorRunner {
    * `trigger` marks a Hub-started XERXES Autopilot turn: its Hub-authored text is
    * the last message of the turn, and the requester is the enabling owner.
    */
-  enqueue(input: { readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger; readonly causalMessageId?: string }): Promise<SupervisorTurnResult> {
+  enqueue(input: {
+    readonly threadId: string
+    readonly requester: UserPrincipal
+    readonly trigger?: SupervisorTurnTrigger
+    readonly causalMessageId?: string
+    readonly systemAddendum?: string
+  }): Promise<SupervisorTurnResult> {
     const previous = this.tails.get(input.threadId) ?? Promise.resolve()
     const start = (): Promise<SupervisorTurnResult> => (this.closed
       ? Promise.resolve({ stop: 'cancelled', toolCalls: 0, modelCalls: 0 })
@@ -371,7 +495,13 @@ export class SupervisorRunner {
     return { stop, ...counts, ...(detail === undefined ? {} : { detail }) }
   }
 
-  private async run(input: { readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger; readonly causalMessageId?: string }): Promise<SupervisorTurnResult> {
+  private async run(input: {
+    readonly threadId: string
+    readonly requester: UserPrincipal
+    readonly trigger?: SupervisorTurnTrigger
+    readonly causalMessageId?: string
+    readonly systemAddendum?: string
+  }): Promise<SupervisorTurnResult> {
     const { threads, registry, model } = this.options
     const { threadId, requester } = input
     const counts = { toolCalls: 0, modelCalls: 0 }
@@ -402,8 +532,19 @@ export class SupervisorRunner {
         // and no reply from a wake turn (which may quote task text) is in it either.
         // Only another person's message counts: the owner's own agent acts for the owner without cards.
         othersInContext: stored.some(message => message.role === 'user' && message.authorId !== requester.id),
+        ...(input.trigger === undefined && input.causalMessageId !== undefined ? { causalMessageId: input.causalMessageId } : {}),
       }
-      const messages: ChatMessage[] = stored.map(toChat)
+      // If this user message was submitted while an earlier turn was still in flight,
+      // the earlier turn's assistant reply was appended AFTER causalMessageId in SQLite.
+      // Move causalMessageId to the end so providers that reject trailing assistant
+      // prefill (OpenRouter/Mistral, Gemini) receive a valid user-ending transcript.
+      const ordered = (() => {
+        if (input.trigger !== undefined || input.causalMessageId === undefined) return stored
+        const causalIdx = stored.findIndex(message => message.id === input.causalMessageId && message.role === 'user')
+        if (causalIdx < 0 || causalIdx === stored.length - 1) return stored
+        return [...stored.slice(0, causalIdx), ...stored.slice(causalIdx + 1), stored[causalIdx]!]
+      })()
+      const messages: ChatMessage[] = ordered.map(toChat)
       const notebook = this.options.notebookContext?.(threadId, requester)
       if (notebook) messages.push({ role: 'user', content: notebook })
       // Hub-authored wake text; anything copied from a task inside it is already fenced.
@@ -443,6 +584,10 @@ export class SupervisorRunner {
         threads.emit(threadId, 'supervisor.thread_event', { step: stepToWire(record) }, [requester.id])
       }
 
+      const systemPrompt = input.systemAddendum !== undefined && input.systemAddendum.trim() !== ''
+        ? `${this.options.persona}\n\n${input.systemAddendum.trim()}`
+        : this.options.persona
+
       for (;;) {
         if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
         const reason = this.exhausted(turnTokens, counts.modelCalls)
@@ -453,7 +598,7 @@ export class SupervisorRunner {
         try {
           if (captureSink !== undefined && captureRoute !== undefined) messages.push(...captureSink.drain(captureRoute.destination))
           watchdog.touch()
-          response = await model.complete({ system: this.options.persona, messages, tools, maxTokens: this.quotas.maxOutputTokens, signal: controller.signal })
+          response = await model.complete({ system: systemPrompt, messages, tools, maxTokens: this.quotas.maxOutputTokens, signal: controller.signal })
           watchdog.touch()
         } catch (error) {
           if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
@@ -487,14 +632,21 @@ export class SupervisorRunner {
         }
 
         if (response.toolCalls.length === 0) {
-          const said = clip(response.text.trim(), MAX_MESSAGE_CHARS)
+          const rawTrimmed = response.text.trim()
+          const isSilentNoopMarker = /^\[SILENT_NOOP\](?:\s|$|:|-)/i.test(rawTrimmed)
+          if (input.trigger !== undefined && isSilentNoopMarker) {
+            return { stop: 'completed', silentNoop: true, ...counts }
+          }
+          const said = clip(rawTrimmed, MAX_MESSAGE_CHARS)
           // An empty model reply is never turned into filler: the Hub reports what it can
           // observe, or says which check failed. A wake with nothing observable stays silent.
           // A scheduled check-in always carries the facts: the owner wants to see motion.
           const wantsFacts = said === '' || input.trigger?.scheduled === true
           const facts = wantsFacts ? this.statusDigest(threadId, requester, input.trigger) : undefined
           const text = said === '' ? facts : facts === undefined ? said : `${said}\n\n${facts}`
-          if (text === undefined) return { stop: 'completed', ...counts }
+          if (text === undefined) {
+            return { stop: 'completed', ...(input.trigger !== undefined ? { silentNoop: true } : {}), ...counts }
+          }
           // A Hub-authored digest may quote task titles, so it gets the same `wake`
           // origin as a wake reply: later turns see its text fenced as untrusted.
           const hubAuthored = said === ''

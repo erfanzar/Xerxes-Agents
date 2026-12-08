@@ -533,6 +533,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
+    if (ev.type === 'superagent_event') {
+      ctx.onSuperagentEvent?.(ev.payload)
+
+      return
+    }
+
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
       return
     }

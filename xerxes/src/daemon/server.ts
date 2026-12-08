@@ -8,6 +8,9 @@ import { TransportEventJournal, type TransportEventJournalOptions } from './tran
 import { EventSubscriptions } from './eventSubscriptions.js';
 import { WorkspaceObservationCalls } from './observationCalls.js';
 import type { ObservationHosts } from '../hub/supervisor/abilities/observations.js';
+import { createAcceleratorProbeHost } from './superagentAccelerators.js';
+import { createConfiguredGitHubHostFromEnv } from './superagentGitHub.js';
+import { LocalSuperagent, type LocalSessionRecord, type LocalSuperagentWorkspaceInfo } from './localSuperagent.js';
 import { encodeHistoryCursor, historyLimit, sessionHistoryPage } from './historyPage.js';
 import { ArchiveHistory, type ArchivedHistory } from './archiveHistory.js';
 import { isCompactionSummaryMessage } from '../context/compressor.js';
@@ -1165,6 +1168,12 @@ export interface DaemonServerOptions {
   readonly hubModelTimeoutMs?: number;
   /** Explicit native vision/provider-disclosure admission; images remain disabled without it. */
   readonly hubModelAuthorizeImages?: HubModelsOptions['authorizeImages'];
+  /** Optional SQLite database path for the embedded local Superagent (default `<xerxes home>/local-superagent.sqlite`). */
+  readonly localSuperagentDbPath?: string;
+  /** Optional persona override for the embedded local Superagent (test seam). */
+  readonly localSuperagentPersona?: string;
+  /** Optional task-roster poll interval in ms for the embedded local Superagent (default 1500ms). */
+  readonly localSuperagentTaskPollMs?: number;
   /** Legacy declarative text-template store retained for persisted packages. */
   readonly declarativeForge?: DeclarativeToolForge;
   /** DSH-style live agent-preset roster used by session selection and authoring RPCs. */
@@ -1776,6 +1785,11 @@ export class DaemonServer {
   private stopPromise: Promise<void> | undefined;
   private readonly projectDirectory: string | undefined;
   private readonly observations: WorkspaceObservationCalls;
+  private localSuperagent: LocalSuperagent | undefined;
+  private readonly localSuperagentConnections = new WeakSet<DaemonTransportConnection>();
+  private readonly localSuperagentDbPath: string;
+  private readonly localSuperagentPersona: string | undefined;
+  private readonly localSuperagentTaskPollMs: number | undefined;
   private readonly sessionArchiveDirectory: string;
   /** True when a host named the transcript directory, so archives are unconditional. */
   private readonly sessionArchiveDirectoryConfigured: boolean;
@@ -1915,7 +1929,17 @@ export class DaemonServer {
     this.agentSettingsDefaults = options.agentSettingsDefaults;
     this.workspaceResources = options.workspaceResources;
     this.workspaceRelease = options.workspaceRelease;
-    this.observations = new WorkspaceObservationCalls(options.observationHosts);
+    const defaultAccelerators = createAcceleratorProbeHost();
+    const defaultGitHub = createConfiguredGitHubHostFromEnv();
+    const customObservationHosts = options.observationHosts;
+    this.observations = new WorkspaceObservationCalls(root => ({
+      accelerators: defaultAccelerators,
+      ...(defaultGitHub === undefined ? {} : { github: defaultGitHub }),
+      ...(customObservationHosts === undefined ? {} : customObservationHosts(root)),
+    }));
+    this.localSuperagentDbPath = options.localSuperagentDbPath ?? join(xerxesHome(), 'local-superagent.sqlite');
+    this.localSuperagentPersona = options.localSuperagentPersona;
+    this.localSuperagentTaskPollMs = options.localSuperagentTaskPollMs;
     this.socketPath = options.socketPath;
     this.pidPath = options.pidPath;
     // Never fall back to the socket's own folder: a socket may live inside a
@@ -2750,6 +2774,8 @@ export class DaemonServer {
       await closeCodexWebSocketSessions();
       await this.runtime.shutdown?.();
     } finally {
+      this.localSuperagent?.close();
+      this.localSuperagent = undefined;
       this.hubModels.abortAll();
       this.eventSubscriptions.close();
       await this.eventJournal.close();
@@ -3491,6 +3517,27 @@ export class DaemonServer {
       if (!root) throw new ValidationError('project_dir', 'a registered workspace is required', params.project_dir);
       return { ok: true, observation: await this.observations.read(connection, root, params) };
     }
+    if (
+      method === 'superagent.open' ||
+      method === 'superagent.send' ||
+      method === 'superagent.cancel' ||
+      method === 'superagent.respond' ||
+      method === 'superagent.config' ||
+      method === 'superagent.list' ||
+      method === 'superagent.control'
+    ) {
+      if (this.hubContexts.getStore()) {
+        return { ok: false, error: 'local superagent is only available to local clients' };
+      }
+      const agent = this.ensureLocalSuperagent();
+      if (method === 'superagent.open') return agent.open(params);
+      if (method === 'superagent.send') return agent.send(params);
+      if (method === 'superagent.cancel') return agent.cancel(params);
+      if (method === 'superagent.respond') return agent.respond(params);
+      if (method === 'superagent.config') return agent.config(params);
+      if (method === 'superagent.list') return agent.list(params);
+      return agent.control(params);
+    }
     if (method === "workspace.filePreview") {
       const session = this.resolveRequestedSession(connection, params);
       if (!session) return { ok: false, error: "Select a session before previewing workspace files" };
@@ -3623,6 +3670,7 @@ export class DaemonServer {
       method === "swarm.status" ||
       method === "swarm.board" ||
       method === "swarm.inspect" ||
+      method === "swarm.add" ||
       method === "swarm.post" ||
       method === "swarm.kill" ||
       method === "swarm.model" ||
@@ -4599,12 +4647,20 @@ export class DaemonServer {
       if (submissionKey) {
         this.rememberAcceptedSubmission(submissionKey);
       }
+      const localSuperagentDelegated = this.localSuperagentConnections.has(connection);
       void this.submitTrackedTurn(
         key,
         text,
         (event) => this.emit(connection, event.type, event.payload),
         connection,
-        { displayText, ...(images.length ? { images } : {}), announceSuppressedTurn: true, userAuthored: true },
+        {
+          displayText,
+          ...(images.length ? { images } : {}),
+          announceSuppressedTurn: true,
+          ...(localSuperagentDelegated
+            ? { userAuthored: false, localSuperagentDelegated: true }
+            : { userAuthored: true }),
+        },
       ).catch((error) => {
         // Release the idempotency key only for submissions that never became
         // a turn (refused at admission, or failed before launch) so a retry
@@ -4957,7 +5013,14 @@ export class DaemonServer {
       if (!model) {
         return { ok: false, error: "model id is required" };
       }
-      return this.setModel(connection, model, sessionKey(connection, params), optionalString(params.provider_profile), params.host_credentials === true);
+      return this.setModel(
+        connection,
+        model,
+        sessionKey(connection, params),
+        optionalString(params.provider_profile),
+        params.host_credentials === true,
+        params.session_only === true,
+      );
     }
     if (method === "set_reasoning") {
       const effort = optionalString(params.reasoning_effort)
@@ -6410,6 +6473,200 @@ export class DaemonServer {
     if (!session.metadata.provider_profile && !this.activeRuntimeProfileName()) return null;
     try { return sessionProvider(this.profileStore, session, session.model)?.name ?? this.activeRuntimeProfileName(); }
     catch { return typeof session.metadata.provider_profile === 'string' ? session.metadata.provider_profile : null; }
+  }
+
+  private localSuperagentWorkspaceId(projectDir: string): string {
+    const primaryDir = resolve(this.projectDirectory ?? process.cwd());
+    const resolved = resolve(projectDir);
+    return resolved === primaryDir
+      ? 'local'
+      : `ws-${createHash('sha256').update(resolved, 'utf8').digest('hex').slice(0, 12)}`;
+  }
+
+  private ensureLocalSuperagent(): LocalSuperagent {
+    if (this.localSuperagent) return this.localSuperagent;
+    const internalConnection: DaemonTransportConnection = {
+      activeSessionKey: 'local-superagent',
+      send: () => {},
+    };
+    this.localSuperagent = new LocalSuperagent({
+      databasePath: this.localSuperagentDbPath,
+      profiles: this.profileStore,
+      activeSessionModel: sessionKey => {
+        const session = sessionKey
+          ? this.runtime.sessionStatus(sessionKey)
+          : this.runtime.listSessions()[0];
+        if (!session) return undefined;
+        const profile = this.sessionProfileName(session) ?? undefined;
+        const model = session.model.trim() || undefined;
+        const effort = typeof session.metadata.reasoning_effort === 'string'
+          ? session.metadata.reasoning_effort
+          : null;
+        return {
+          ...(profile === undefined ? {} : { profile }),
+          ...(model === undefined ? {} : { model }),
+          effort,
+        };
+      },
+      listWorkspaces: (): readonly LocalSuperagentWorkspaceInfo[] => {
+        const byDir = new Map<string, DaemonSession[]>();
+        for (const session of this.runtime.listSessions()) {
+          const dir = resolve(session.cwd);
+          const list = byDir.get(dir) ?? [];
+          list.push(session);
+          byDir.set(dir, list);
+        }
+        const primaryDir = resolve(this.projectDirectory ?? process.cwd());
+        if (!byDir.has(primaryDir)) byDir.set(primaryDir, []);
+        for (const dir of this.workspaceCatalog.keys()) {
+          const resolved = resolve(dir);
+          if (!byDir.has(resolved)) byDir.set(resolved, []);
+        }
+        const workspaces: LocalSuperagentWorkspaceInfo[] = [];
+        for (const [dir, sessions] of byDir.entries()) {
+          const id = this.localSuperagentWorkspaceId(dir);
+          const label = basename(dir) || 'local';
+          workspaces.push({
+            id,
+            label,
+            projectDir: dir,
+            sessions: sessions.map(session => {
+              const pending = this.interactions.pendingAttention(session.id);
+              let activity: string | undefined;
+              if (pending.length > 0 && pending[0]?.title) {
+                activity = pending[0].title;
+              } else if (session.activeTurnId || session.status === 'working') {
+                const lastExec = session.toolExecutions.at(-1);
+                if (isRecord(lastExec)) {
+                  const toolName = optionalString(lastExec.name) ?? optionalString(lastExec.toolName) ?? optionalString(lastExec.tool_name);
+                  if (toolName && (lastExec.status === 'running' || lastExec.status === 'pending')) {
+                    activity = `Running ${toolName}`;
+                  }
+                }
+              }
+              const liveAcp = this.acpBridgeHost.getBinding(session.id);
+              const savedAcp = !liveAcp ? this.savedExternalAcpBinding(session) : undefined;
+              const externalAcp = (liveAcp ?? savedAcp);
+              const acpModel = externalAcp && externalAcp.agent_id !== 'xerxes' && externalAcp.transport !== 'native'
+                ? (typeof externalAcp.current_model === 'string' && externalAcp.current_model.trim()
+                  ? (externalAcp.current_model.trim().startsWith(`${externalAcp.agent_id}/`)
+                    ? externalAcp.current_model.trim()
+                    : `${externalAcp.agent_id}/${externalAcp.current_model.trim()}`)
+                  : externalAcp.agent_id)
+                : undefined;
+              return {
+                ...this.sessionWirePayload(
+                  session,
+                  this.contextLimit(session.model, session),
+                  this.mcpStatusRecord(session),
+                  0,
+                  session,
+                ),
+                ...(acpModel === undefined ? {} : { model: acpModel }),
+                pending_interactions: pending,
+                pending_interaction_count: pending.length,
+                ...(activity === undefined ? {} : { activity }),
+              };
+            }),
+          });
+        }
+        workspaces.sort((a, b) => (a.id === 'local' ? -1 : b.id === 'local' ? 1 : a.label.localeCompare(b.label)));
+        return workspaces;
+      },
+      readSessionRecords: (_workspaceId, sessionId): readonly LocalSessionRecord[] => {
+        const session = this.runtime
+          .listSessions()
+          .find(candidate => candidate.id === sessionId || candidate.sessionKey === sessionId);
+        if (!session) return [];
+        const records: LocalSessionRecord[] = [];
+        const fallbackAt = new Date().toISOString();
+        const textOf = (content: unknown): string => {
+          if (typeof content === 'string') return content.trim();
+          if (!Array.isArray(content)) return '';
+          return content
+            .flatMap(part => (isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
+            .join('\n')
+            .trim();
+        };
+        const projected = projectTranscriptForPayload(session.messages).messages;
+        for (const msg of projected) {
+          if (msg.role !== 'user' && msg.role !== 'assistant') continue;
+          const text = textOf(msg.content);
+          if (!text) continue;
+          const ts = typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp)
+            ? new Date(msg.timestamp > 1e12 ? msg.timestamp : msg.timestamp * 1000).toISOString()
+            : typeof msg.timestamp === 'string' && Number.isFinite(Date.parse(msg.timestamp))
+              ? msg.timestamp
+              : fallbackAt;
+          records.push({
+            type: msg.role === 'user' ? 'user_message' : 'assistant_message',
+            occurred_at: ts,
+            payload: { text },
+          });
+        }
+        for (const raw of session.toolExecutions) {
+          if (!isRecord(raw)) continue;
+          const toolName = optionalString(raw.name) ?? optionalString(raw.toolName) ?? optionalString(raw.tool_name) ?? 'tool';
+          const status = optionalString(raw.status) ?? 'done';
+          const ts = typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp)
+            ? new Date(raw.timestamp > 1e12 ? raw.timestamp : raw.timestamp * 1000).toISOString()
+            : fallbackAt;
+          records.push({
+            type: 'tool_call',
+            occurred_at: ts,
+            payload: { tool_name: toolName, status },
+          });
+          const rawOutput = raw.result ?? raw.return_value ?? raw.output ?? raw.error;
+          const isError = raw.is_error === true || raw.error !== undefined || status === 'error';
+          if (rawOutput !== undefined || isError) {
+            const outputText = typeof rawOutput === 'string'
+              ? rawOutput
+              : rawOutput === undefined
+                ? ''
+                : JSON.stringify(rawOutput);
+            records.push({
+              type: 'tool_result',
+              occurred_at: ts,
+              payload: {
+                tool_name: toolName,
+                ...(outputText ? { text: outputText } : {}),
+                is_error: isError,
+              },
+            });
+          }
+        }
+        return records;
+      },
+      callLocalRpc: async (method, rpcParams, projectDir) => {
+        const callConnection: DaemonTransportConnection = {
+          activeSessionKey: optionalString(rpcParams.session_key) ?? 'local-superagent',
+          send: () => {},
+        };
+        this.localSuperagentConnections.add(callConnection);
+        const run = (): Promise<JsonRpcPayload> => this.dispatch(callConnection, {
+          jsonrpc: '2.0',
+          id: 'local-superagent',
+          method,
+          params: { ...rpcParams },
+        });
+        const cwd = projectDir ?? this.projectDirectory;
+        if (cwd && this.workspaceResources) {
+          const resolved = resolveProjectDirectory(cwd);
+          const resources = this.workspaceCatalog.get(resolved) ?? await this.workspaceResources(resolved);
+          if (resources) {
+            this.workspaceCatalog.set(resolved, resources);
+            return this.workspaceContext.run(resources, run);
+          }
+        }
+        return run();
+      },
+      completeModel: (params, signal) => this.hubModels.complete(internalConnection, params, signal),
+      reasoningLevels: (model, profile) => this.reasoningLevels(model, profile),
+      broadcast: (_type, payload) => this.broadcast('superagent_event', payload),
+      ...(this.localSuperagentPersona === undefined ? {} : { persona: this.localSuperagentPersona }),
+      ...(this.localSuperagentTaskPollMs === undefined ? {} : { taskPollMs: this.localSuperagentTaskPollMs }),
+    });
+    return this.localSuperagent;
   }
 
   private boundLocalProvider(session: DaemonSession, model: string): LlmClient | undefined {
@@ -13767,6 +14024,9 @@ export class DaemonServer {
     // The desktop moves a relayed conversation onto this host's own sign-in of
     // the same name: skip matching the relayed route and use this host's profile.
     hostCredentials = false,
+    // True when a caller (such as LocalSuperagent `model.set`) requires a strict
+    // session-only model change that never modifies the active profile default.
+    sessionOnly = false,
   ): Promise<JsonRpcPayload> {
     const current = this.runtime.sessionStatus(targetSessionKey);
     if (!current) return { ok: false, error: 'no active session' };
@@ -13841,7 +14101,7 @@ export class DaemonServer {
     // Keep the selected profile's default aligned for sessions opened later;
     // existing sessions retain their own pins.
     try {
-      if (profile && this.profileStore.active()?.name === profile.name) this.profileStore.updateActiveModel(session.model);
+      if (!sessionOnly && profile && this.profileStore.active()?.name === profile.name) this.profileStore.updateActiveModel(session.model);
     } catch {
       // Profile persistence is best-effort; the session pin already applies.
     }
@@ -14473,10 +14733,31 @@ export class DaemonServer {
       const { skill_descriptions: _omitted, ...compactInit } = journalPayload;
       journalPayload = compactInit;
     }
+    const eventProjectDir = projectDirectory ?? session?.cwd ?? this.projectDirectory ?? process.cwd();
+    const eventSessionId = id ?? session?.id;
     this.eventJournal.append({ type, payload: journalPayload,
-      project_dir: projectDirectory ?? session?.cwd ?? this.projectDirectory ?? process.cwd(),
-      ...(id || session?.id ? { session_id: id ?? session!.id } : {}),
+      project_dir: eventProjectDir,
+      ...(eventSessionId ? { session_id: eventSessionId } : {}),
     }, deliver);
+    if (
+      this.localSuperagent &&
+      eventSessionId &&
+      (type === 'turn_begin' ||
+        type === 'turn_end' ||
+        type === 'question_request' ||
+        type === 'approval_request' ||
+        type === 'permission_request' ||
+        type === 'status_update' ||
+        type === 'tool_call' ||
+        type === 'tool_result')
+    ) {
+      this.localSuperagent.notifyWorkspaceEvent({
+        workspace_id: this.localSuperagentWorkspaceId(eventProjectDir),
+        session_id: eventSessionId,
+        type,
+        payload: journalPayload,
+      });
+    }
   }
 
   private normalizedEventPayload(connection: DaemonTransportConnection, type: string, payload: JsonRpcPayload): JsonRpcPayload {
@@ -15130,7 +15411,10 @@ export class DaemonServer {
       const activeSession = this.runtime.sessionStatus(sessionKey);
       const acpBinding = activeSession ? this.acpBridgeHost.getBinding(activeSession.id) : null;
       const savedExternalAcp = activeSession ? this.savedExternalAcpBinding(activeSession) : undefined;
-      if (activeSession && this.isAntigravitySession(activeSession) && options.userAuthored !== true) {
+      const allowedOnAntigravity =
+        options.userAuthored === true ||
+        (options.localSuperagentDelegated === true && options.goalRound === undefined);
+      if (activeSession && this.isAntigravitySession(activeSession) && !allowedOnAntigravity) {
         // Only what a person typed reaches an Antigravity session. Refuse,
         // visibly, every turn whose text Xerxes composed itself — even if the
         // Antigravity bridge is currently disconnected after a restart.
@@ -15685,10 +15969,11 @@ export class DaemonServer {
     }
     if (!session && openIfMissing) {
       const targetKey = requestedKey || requestedId || connection.activeSessionKey;
+      const targetCwd = optionalString(params.project_dir)?.trim() || this.projectDirectory;
       session = await this.runtime.openSession(
         targetKey,
         undefined,
-        this.projectDirectory ? { cwd: this.projectDirectory } : {},
+        targetCwd ? { cwd: targetCwd } : {},
       );
     }
 
@@ -15860,6 +16145,58 @@ export class DaemonServer {
 
     if (!target) {
       return { ok: false, error: "no active session" };
+    }
+
+    if (method === "swarm.add") {
+      const name = (optionalString(params.name) ?? "").trim();
+      const brief = (optionalString(params.brief) ?? "").trim();
+      if (!name) {
+        return { ok: false, error: "name is required" };
+      }
+      if (!brief) {
+        return { ok: false, error: "brief is required" };
+      }
+      const workspaceMode = optionalString(params.workspace)?.trim();
+      if (
+        workspaceMode !== undefined &&
+        workspaceMode !== "inherit" &&
+        workspaceMode !== "share" &&
+        workspaceMode !== "branch"
+      ) {
+        return { ok: false, error: "workspace must be 'inherit', 'share', or 'branch'" };
+      }
+      const model = optionalString(params.model)?.trim() || undefined;
+      if (agySwarm && target.session) {
+        return { ok: false, error: AGY_BOARD_ACTION_REFUSAL };
+      }
+      if (isExternalAcpIsolated) {
+        return { ok: false, error: AGY_BOARD_ACTION_REFUSAL };
+      }
+      await this.refreshSkills(target.session);
+      await this.swarmHost.activateCoordinator({
+        id: target.id,
+        cwd: target.cwd,
+        model: target.model,
+        enabled: true,
+      });
+      const manager = await this.swarmHost.ensureSession(target);
+      const added = await manager.add({
+        caller: "coordinator",
+        name,
+        brief,
+        ...(workspaceMode === undefined ? {} : { workspace: workspaceMode }),
+        ...(model === undefined ? {} : { model }),
+      });
+      return {
+        ok: true,
+        status: added.status,
+        session_id: target.id,
+        added: added.added as unknown as JsonRpcPayload[],
+        brief_seqs: added.brief_seqs,
+        channel: added.channel,
+        head: added.head,
+        note: added.note,
+      };
     }
 
     if (method === "swarm.post") {
@@ -16273,6 +16610,7 @@ export class DaemonServer {
     connection: DaemonTransportConnection,
     method: string,
     params: JsonRpcPayload,
+    allowHubReconnect = false,
   ): Promise<JsonRpcPayload> {
     if (method === "acp.importable_sessions") {
       return this.handleAcpImportableSessions(connection, params);
@@ -16310,7 +16648,7 @@ export class DaemonServer {
       const reconnected = await this.handleAcpRpc(connection, "acp.connect", {
         session_id: target.id,
         agent_id: candidate.agent_id,
-      });
+      }, true);
       if (reconnected.ok !== true) return reconnected;
       return {
         ...reconnected,
@@ -16605,6 +16943,11 @@ export class DaemonServer {
     const agentId = rawAgentId || (command ? "custom" : "");
     if (!agentId) {
       return { ok: false, error: "agent_id is required" };
+    }
+    if (this.hubContexts.getStore() && !allowHubReconnect) {
+      if ((agentId !== "claude-code" && agentId !== "codex") || command !== undefined || "args" in params) {
+        return { ok: false, error: "hub_auth acp.connect only permits built-in claude-code or codex without custom command args" };
+      }
     }
     const cwd = resolveProjectDirectory(optionalString(params.cwd)?.trim() || target.cwd);
     const args = Array.isArray(params.args)
@@ -18225,7 +18568,10 @@ export class DaemonServer {
     // untouched prompt text.
     const effectiveText = text;
     const activeAcpBinding = this.acpBridgeHost.getBinding(session.id);
-    const embeddedContextSupported = activeAcpBinding?.capabilities?.prompt.embedded_context === true;
+    const plainLocalSuperagentAgy =
+      options.localSuperagentDelegated === true && this.isAntigravitySession(session);
+    const embeddedContextSupported =
+      !plainLocalSuperagentAgy && activeAcpBinding?.capabilities?.prompt.embedded_context === true;
     const processedMentions = embeddedContextSupported
       ? await processAtMentions(effectiveText, session.cwd)
       : { enhancedMessage: effectiveText, mentionedFiles: [], resources: [] };

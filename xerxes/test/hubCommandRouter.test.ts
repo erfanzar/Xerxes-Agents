@@ -67,6 +67,7 @@ const EXPECTED: Record<HubCommandAction, readonly [HubScope, string]> = {
   'subagent.interrupt': ['session.cancel', 'subagent.interrupt'],
   'session.title': ['session.configure', 'session.title'],
   'session.delete': ['session.configure', 'session.delete'],
+  'acp.connect': ['session.submit', 'acp.connect'],
   'acp.reconnect': ['session.submit', 'acp.reconnect'],
 }
 const VALID_ARGS: Record<HubCommandAction, Record<string, unknown>> = {
@@ -86,6 +87,7 @@ const VALID_ARGS: Record<HubCommandAction, Record<string, unknown>> = {
   'subagent.interrupt': { task: 't1' },
   'session.title': { title: 'Renamed task' },
   'session.delete': {},
+  'acp.connect': { agent_id: 'claude-code' },
   'acp.reconnect': {},
 }
 const command = (action: HubCommandAction, id: string) => ({

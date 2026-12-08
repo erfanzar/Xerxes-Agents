@@ -210,4 +210,21 @@ describe('slash catalog completions', () => {
     expect(matches[0]).toMatchObject({ display: 'effort', group: 'config', text: '/effort' })
     expect(matches[0]?.meta).toContain('/reasoning')
   })
+
+  it.each([
+    ['/god', 'god'],
+    ['/superagent', 'superagent'],
+    ['/effort', 'effort'],
+    ['/reasoning', 'reasoning'],
+    ['/model', 'model'],
+    ['/immortals', 'immortals'],
+    ['/artifacts', 'artifacts'],
+    ['/usage', 'usage'],
+    ['/resume', 'resume']
+  ])('includes %s cleanly with zero duplicates in local slash completion', (query, expectedDisplay) => {
+    const matches = rankCompletionItems(tuiSlashCompletions(query, null), query.slice(1))
+    const exact = matches.filter(item => item.display === expectedDisplay)
+    expect(exact).toHaveLength(1)
+    expect(matches[0]?.display).toBe(expectedDisplay)
+  })
 })

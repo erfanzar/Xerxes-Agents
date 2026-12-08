@@ -171,5 +171,17 @@ export function createUnsupportedSupervisorHandlers(reason: string): SupervisorH
     'supervisor.autopilot.set': refuse,
     'supervisor.watch.list': refuse,
     'supervisor.watch.set': refuse,
+    'supervisor.control.get': refuse,
+    'supervisor.control.set': refuse,
+    'supervisor.jobs.list': refuse,
+    'supervisor.memory.list': refuse,
+    'supervisor.schedules.list': refuse,
+    'supervisor.dots.list': refuse,
+    'supervisor.watches.list': refuse,
+    'supervisor.inbox.list': refuse,
+    'supervisor.inbox.mark_read': refuse,
+    'supervisor.envelopes.list': refuse,
+    'supervisor.envelopes.grant': refuse,
+    'supervisor.envelopes.revoke': refuse,
   }
 }

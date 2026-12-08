@@ -36,9 +36,11 @@ export type MessageRole = 'user' | 'xerxes' | 'system'
 export type MessageSource = 'text' | 'voice'
 
 export const SHARED_THREAD_ID = 'shared'
-export const MAX_MESSAGE_CHARS = 4000
+export const MAX_MESSAGE_CHARS = 32_000
 /** XERXES Autopilot's owner-only thread: wake turns run here, never in the shared thread. */
 export const AUTOPILOT_THREAD_PREFIX = 'autopilot-'
+/** Persistent child Superagent ("Dot") owner-only private thread prefix. */
+export const DOT_THREAD_PREFIX = 'dot:'
 
 export function autopilotThreadId(ownerId: string): string {
   return `${AUTOPILOT_THREAD_PREFIX}${ownerId}`
@@ -46,7 +48,7 @@ export function autopilotThreadId(ownerId: string): string {
 
 /** Ids that name a supervisor conversation, never a task. */
 export function isSupervisorThreadId(id: string): boolean {
-  return id === SHARED_THREAD_ID || id.startsWith('private-') || id.startsWith(AUTOPILOT_THREAD_PREFIX)
+  return id === SHARED_THREAD_ID || id.startsWith('private-') || id.startsWith(AUTOPILOT_THREAD_PREFIX) || id.startsWith(DOT_THREAD_PREFIX)
 }
 
 /** What the agent could do on behalf of a human: the human's effective scopes inside the agent ceiling. */
@@ -293,13 +295,26 @@ export class SupervisorThreads {
     return thread
   }
 
+  /**
+   * One child Superagent ("Dot") private thread, created on first use. Owned solely by
+   * the Hub owner who spawned the Dot; anyone else gets `not_found`.
+   */
+  dotFor(ownerId: string, threadId: string, title: string): ThreadRecord {
+    if (!threadId.startsWith(DOT_THREAD_PREFIX)) throw new HubProtocolError('invalid_request', 'Invalid Dot thread id')
+    this.db.query('INSERT OR IGNORE INTO hub_supervisor_threads (id, kind, owner_id, title, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(threadId, 'private', ownerId, title.slice(0, 80) || 'Dot', this.clock())
+    const thread = this.get(threadId)!
+    if (thread.kind !== 'private' || thread.ownerId !== ownerId) throw new HubProtocolError('not_found', 'no such thread')
+    return thread
+  }
+
   /** The person's private thread, created on first use. `fresh` starts another one. */
   privateFor(principal: UserPrincipal, fresh = false): ThreadRecord {
     if (!fresh) {
-      // The owner's Autopilot thread is private too, but it is never their ordinary private thread.
-      const row = this.db.query<ThreadRow, [string, string]>(
-        "SELECT * FROM hub_supervisor_threads WHERE kind = 'private' AND owner_id = ? AND id NOT LIKE ? ORDER BY created_at DESC LIMIT 1",
-      ).get(principal.id, `${AUTOPILOT_THREAD_PREFIX}%`)
+      // The owner's Autopilot and child Dot threads are private too, but never their main private thread.
+      const row = this.db.query<ThreadRow, [string, string, string]>(
+        "SELECT * FROM hub_supervisor_threads WHERE kind = 'private' AND owner_id = ? AND id NOT LIKE ? AND id NOT LIKE ? ORDER BY created_at DESC LIMIT 1",
+      ).get(principal.id, `${AUTOPILOT_THREAD_PREFIX}%`, `${DOT_THREAD_PREFIX}%`)
       if (row) return toThread(row)
     }
     const id = `private-${randomUUID()}`

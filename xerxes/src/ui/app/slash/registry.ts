@@ -15,6 +15,7 @@ import { daemonCommands } from './commands/daemon.js'
 import { sessionCommands } from './commands/session.js'
 import { setupCommands } from './commands/setup.js'
 import { sideQuestionCommands } from './commands/sideQuestion.js'
+import { superagentCommands } from './commands/superagent.js'
 import { swarmCommands } from './commands/swarm.js'
 import type { SlashCommand } from './types.js'
 
@@ -23,6 +24,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   ...creditsCommands,
   ...sessionCommands,
   ...sideQuestionCommands,
+  ...superagentCommands,
   ...maintenanceCommands,
   ...opsCommands,
   ...swarmCommands,

@@ -93,9 +93,10 @@ export interface PoolDerivedWorkspace {
 export const HUB_DAEMON_METHODS = [
   'runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search',
   'usage.report', 'subagent.inspect', 'superagent.observe', 'reasoning_levels', 'fetch_models', 'workspace.diff',
+  'acp.agents', 'acp.list', 'swarm.status', 'swarm.board', 'swarm.read', 'hub.models.catalog',
   'session.open', 'turn.submit', 'turn.steer', 'turn.cancel', 'permission_response', 'question_response',
   'session.goal', 'set_model', 'set_reasoning', 'set_mode', 'subagent.steer', 'subagent.interrupt',
-  'session.title', 'session.delete', 'acp.reconnect',
+  'session.title', 'session.delete', 'acp.connect', 'acp.reconnect',
 ] as const
 export type HubDaemonMethod = (typeof HUB_DAEMON_METHODS)[number]
 /** Session-less methods that run the Hub's XERXES supervisor model on a daemon's own provider profiles. */
@@ -135,8 +136,12 @@ const METHODS: ReadonlySet<string> = new Set(HUB_DAEMON_METHODS)
 const READS: ReadonlySet<string> = new Set([
   'runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search',
   'usage.report', 'subagent.inspect', 'superagent.observe', 'reasoning_levels', 'fetch_models', 'workspace.diff',
+  'acp.agents', 'acp.list', 'swarm.status', 'swarm.board', 'swarm.read', 'hub.models.catalog',
 ])
-const UNSCOPED: ReadonlySet<string> = new Set(['runtime.status', 'session.active_list', 'session.list', 'session.search', 'superagent.observe'])
+const UNSCOPED: ReadonlySet<string> = new Set([
+  'runtime.status', 'session.active_list', 'session.list', 'session.search', 'superagent.observe',
+  'acp.agents', 'acp.list', 'swarm.status', 'swarm.board', 'swarm.read', 'hub.models.catalog',
+])
 const SUMMARIES: ReadonlySet<string> = new Set(['session.active_list', 'session.status', 'session.open', 'session.list'])
 /** Opening a session only attaches a lane; everything else outside READS changes daemon state. */
 const ATTACH_ONLY: ReadonlySet<string> = new Set(['session.open'])

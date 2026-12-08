@@ -173,8 +173,38 @@ describe('principals and grants', () => {
 
 describe('supervisor tool schemas', () => {
   test('every tool has a provider-safe name and an object schema', () => {
-    expect(SUPERVISOR_TOOLS.size).toBe(33)
+    expect(SUPERVISOR_TOOLS.size).toBe(71)
+    expect(SUPERVISOR_TOOLS.get('workspace.glob')).toMatchObject({ providerName: 'workspace_glob', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('dot.list')).toMatchObject({ providerName: 'dot_list', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('watch.list')).toMatchObject({ providerName: 'watch_list', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('briefing.generate')).toMatchObject({ providerName: 'briefing_generate', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('dot.spawn')).toMatchObject({ providerName: 'dot_spawn', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('dot.control')).toMatchObject({ providerName: 'dot_control', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('dot.memory')).toMatchObject({ providerName: 'dot_memory', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('dot.message')).toMatchObject({ providerName: 'dot_message', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('watch.create')).toMatchObject({ providerName: 'watch_create', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('watch.control')).toMatchObject({ providerName: 'watch_control', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('inbox.post')).toMatchObject({ providerName: 'inbox_post', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('web.search')).toMatchObject({ providerName: 'web_search', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('web.fetch')).toMatchObject({ providerName: 'web_fetch', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('browser.action')).toMatchObject({ providerName: 'browser_action', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('workspace.write')).toMatchObject({ providerName: 'workspace_write', gate: 'confirm' })
+    expect(SUPERVISOR_TOOLS.get('workspace.edit')).toMatchObject({ providerName: 'workspace_edit', gate: 'confirm' })
+    expect(SUPERVISOR_TOOLS.get('workspace.run')).toMatchObject({ providerName: 'workspace_run', gate: 'confirm' })
+    expect(SUPERVISOR_TOOLS.get('swarm.launch')).toMatchObject({ providerName: 'swarm_launch', gate: 'confirm' })
+    expect(SUPERVISOR_TOOLS.get('swarm.post')).toMatchObject({ providerName: 'swarm_post', gate: 'confirm' })
     expect(SUPERVISOR_TOOLS.get('task.records')).toMatchObject({ providerName: 'task_records', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('workspace.diff')).toMatchObject({ providerName: 'workspace_diff', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('workspace.artifacts')).toMatchObject({ providerName: 'workspace_artifacts', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('runtime.inventory')).toMatchObject({ providerName: 'runtime_inventory', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('swarm.inspect')).toMatchObject({ providerName: 'swarm_inspect', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('channel.list')).toMatchObject({ providerName: 'channel_list', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('memory.search')).toMatchObject({ providerName: 'memory_search', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('schedule.list')).toMatchObject({ providerName: 'schedule_list', gate: 'read' })
+    expect(SUPERVISOR_TOOLS.get('memory.put')).toMatchObject({ providerName: 'memory_put', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('schedule.create')).toMatchObject({ providerName: 'schedule_create', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('job.artifact')).toMatchObject({ providerName: 'job_artifact', gate: 'remember' })
+    expect(SUPERVISOR_TOOLS.get('channel.send')).toMatchObject({ providerName: 'channel_send', gate: 'remember' })
     expect([...SUPERVISOR_TOOLS.values()].filter(spec => spec.gate === 'autopilot').map(spec => spec.providerName)).toEqual(['answer_question', 'answer_permission'])
     expect(SUPERVISOR_TOOLS.get('task.pending')).toMatchObject({ providerName: 'pending_interactions', gate: 'read' })
     for (const spec of SUPERVISOR_TOOLS.values()) {
@@ -183,7 +213,7 @@ describe('supervisor tool schemas', () => {
       expect(spec.parameters.additionalProperties).toBe(false)
     }
     expect([...SUPERVISOR_TOOLS.values()].filter(spec => spec.gate === 'confirm').map(spec => spec.name).sort()).toEqual(
-      ['agent.message', 'goal.set', 'model.set', 'risk.execute', 'task.start', 'task.steer', 'task.stop'],
+      ['agent.message', 'goal.set', 'model.set', 'risk.execute', 'swarm.launch', 'swarm.post', 'task.start', 'task.steer', 'task.stop', 'workspace.edit', 'workspace.run', 'workspace.write'],
     )
   })
 

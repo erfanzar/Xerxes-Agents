@@ -7,6 +7,7 @@ import { STARTUP_RESUME_ID } from '../config/env.js'
 import { WHEEL_SCROLL_STEP } from '../config/limits.js'
 import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
 import { SECTION_NAMES, sectionMode } from '../domain/details.js'
+import { configuredModelLabel } from '../opentui/appChrome.js'
 import { composeTabTitle, fmtCwdBranch, shortCwd, terminalActivityMarker } from '../domain/paths.js'
 import { formatBunDaemonStartupFailure, type GatewayClient } from '../gatewayClient.js'
 import type {
@@ -18,6 +19,7 @@ import type {
 } from '../gatewayTypes.js'
 import { useGitBranch } from '../hooks/useGitBranch.js'
 import { useVirtualHistory } from '../hooks/useVirtualHistory.js'
+import { bindLocalSuperagentGateway, handleLocalSuperagentEvent } from '../superagent/superagentSession.js'
 import { composerPromptWidth } from '../lib/inputMetrics.js'
 import {
   appendTranscriptMessage,
@@ -150,6 +152,12 @@ export async function startPromptLiveSession({
 export function useMainApp(gw: GatewayClient) {
   useLearningSync(gw)
   useSwarmSync(gw)
+  useEffect(() => {
+    bindLocalSuperagentGateway(gw, () => $uiState.get().sid ?? undefined)
+    return () => {
+      bindLocalSuperagentGateway(undefined)
+    }
+  }, [gw])
   const { exit } = useApp()
   const { stdout } = useStdout()
   const [terminalCols, setTerminalCols] = useState(stdout?.columns ?? 80)
@@ -761,7 +769,7 @@ export function useMainApp(gw: GatewayClient) {
 
   // Report current activity, never infer successful completion from idle.
   // Format: `<marker> <session name> · <model> · <cwd>` — name/cwd omitted when absent.
-  const model = ui.info?.model?.replace(/^.*\//, '') ?? ''
+  const model = ui.info?.model ? configuredModelLabel(ui.info.model) : ''
 
   const marker = terminalActivityMarker({ disconnected: ui.disconnected, busy: ui.busy,
     waiting: Boolean(overlay.approval || overlay.sudo || overlay.secret || overlay.clarify) })
@@ -984,6 +992,7 @@ export function useMainApp(gw: GatewayClient) {
       createGatewayEventHandler({
         composer: { setInput: composerActions.setInput },
         gateway,
+        onSuperagentEvent: handleLocalSuperagentEvent,
         session: {
           STARTUP_RESUME_ID,
           colsRef,

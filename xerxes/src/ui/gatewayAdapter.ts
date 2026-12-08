@@ -10,6 +10,7 @@ import {
   type BtwEventPayload,
   type GatewayEvent,
   type GatewayTranscriptMessage,
+  type LocalSuperagentEventPayload,
   type QuestionItem,
   type SubagentEventPayload
 } from './gatewayTypes.js'
@@ -726,6 +727,9 @@ export function adaptDaemonEvent(type: string, payload: Record<string, unknown>)
 
     case 'btw_event':
       return [{ type: 'btw_event', payload: normalizeBtwEventPayload(payload) }]
+
+    case 'superagent_event':
+      return [{ type: 'superagent_event', payload: payload as unknown as LocalSuperagentEventPayload }]
 
     case 'acp_status': {
       const acpEvent: AnyEvent = {

@@ -414,9 +414,26 @@ export function SessionTabStrip({
  * that separates facts inside one region — it divides regions of the same
  * bar, not facts.
  */
-/** A configured model id as the header shows it: its last path segment. */
+/**
+ * A configured model id as the header/status bar shows it: strips provider
+ * slash prefixes (`claude-code/claude-code/opus` → `opus`) while preserving
+ * explicit ACP runtime labels (`Claude Code: claude-code/opus` → `Claude Code: opus`).
+ */
 export function configuredModelLabel(model: string): string {
   const trimmed = model.trim()
+  if (!trimmed) {
+    return ''
+  }
+  const colonIdx = trimmed.indexOf(': ')
+  if (colonIdx > 0) {
+    const runtime = trimmed.slice(0, colonIdx).trim()
+    const rawRest = trimmed.slice(colonIdx + 2).trim()
+    const shortRest = rawRest.slice(rawRest.lastIndexOf('/') + 1).trim() || rawRest
+    if (!shortRest || shortRest.toLowerCase() === runtime.toLowerCase()) {
+      return runtime
+    }
+    return `${runtime}: ${shortRest}`
+  }
   return trimmed.slice(trimmed.lastIndexOf('/') + 1) || trimmed
 }
 
@@ -626,7 +643,7 @@ export function planComposerStatusBar(input: {
     if (measure() > budget && showMode) showMode = false
     if (measure() > budget && showModel) showModel = false
   } else {
-    if (measure() > budget && showMode && stringWidth(input.model) + 2 > budget) showMode = false
+    if (measure() > budget && showMode) showMode = false
   }
 
   return {

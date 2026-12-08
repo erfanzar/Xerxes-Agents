@@ -28,6 +28,7 @@ import {
   SUPERVISOR_SETUP_HINT, SupervisorGrantOverlay, createHubSupervisor, createUnsupportedSupervisorHandlers, withDefaultSpendBound,
   type HubSupervisor, type PushLike, type SupervisorModelPort, type SupervisorQuotas,
 } from './supervisor/index.js'
+import { createProductionRiskHost } from './supervisor/abilities/riskHost.js'
 import { SupervisorModelControl } from './supervisor/modelControl.js'
 import { messageToWire } from './supervisor/threads.js'
 import { WorkspaceRegistry, type HubWorkspace } from './workspaceRegistry.js'
@@ -446,6 +447,20 @@ export function createHubService(options: HubServiceOptions): HubService {
             identity,
             overlay,
             execute: (context, params) => commandRouter.execute(context, params),
+            risk: createProductionRiskHost({
+              resolveWorkspaceRoot: projectDirOf,
+              serviceControl: {
+                hubStatus: async () => service.status() as unknown as Readonly<Record<string, unknown>>,
+                workspaceReconnect: async ctx => {
+                  const outcome = await runtimePool.call(ctx.workspaceId, 'acp.reconnect', {}, {
+                    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+                  })
+                  if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
+                  return outcome.result
+                },
+              },
+            }),
+            resolveWorkspaceRoot: projectDirOf,
             workspaces: {
               list: listed,
               health: id => runtimePool.health(id),

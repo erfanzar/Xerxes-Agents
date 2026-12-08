@@ -269,6 +269,7 @@ const HELP_GROUPS: readonly {
       ["xerxes immortals [<task>|status|channels|kill <name|all>|stop]", "coordinate a parallel multi-agent Immortals force (alias: swarm)"],
       ["xerxes --agent <name|path> [prompt]", "run one turn as a named or file-defined agent"],
       ["xerxes --resume <session_id> [prompt]", "continue an earlier session"],
+      ["xerxes superagent [message]", "open the TUI in a full-screen chat with XERXES, the Hub superagent (alias: --superagent)"],
     ],
   },
   {
@@ -410,6 +411,8 @@ const NON_ONESHOT_COMMANDS: ReadonlySet<string> = new Set([
   "acp",
   "-r",
   "--resume",
+  "superagent",
+  "--superagent",
 ]);
 if (
   cliAgentReference !== undefined &&
@@ -532,6 +535,10 @@ if (argument === "--help" || argument === "-h") {
 } else if (argument === "hub") {
   const { runHubCli } = await import("./hub/cli.js");
   process.exit(await runHubCli(argumentsAfterCommand));
+} else if (argument === "superagent" || argument === "--superagent") {
+  // Dash-led words are unknown flags, not message text (same contract as --resume).
+  const message = parsePromptArguments(argumentsAfterCommand, "xerxes superagent");
+  await runTui("", { superagent: true, ...(message ? { query: message } : {}) });
 } else if (argument === "rc") {
   const { runRcCli } = await import("./hub/rc.js");
   process.exit(await runRcCli(argumentsAfterCommand));
@@ -1953,7 +1960,10 @@ async function readStandardInput(): Promise<string> {
   return (await new Response(Bun.stdin.stream()).text()).trim();
 }
 
-async function runTui(resumeSessionId = ""): Promise<void> {
+async function runTui(
+  resumeSessionId = "",
+  launch: { readonly superagent?: boolean; readonly query?: string } = {},
+): Promise<void> {
   if (!process.stdin.isTTY) {
     throw new Error("The interactive TUI requires a terminal");
   }
@@ -1980,6 +1990,15 @@ async function runTui(resumeSessionId = ""): Promise<void> {
     environment.XERXES_EXPECTED_DAEMON_BUILD_ID = buildId;
   }
   if (resumeSessionId) environment.XERXES_TUI_RESUME = resumeSessionId;
+  if (launch.superagent) {
+    environment.XERXES_TUI_SUPERAGENT = "1";
+    // The first message goes to the superagent, never to the workspace session.
+    if (launch.query) environment.XERXES_TUI_SUPERAGENT_QUERY = launch.query;
+    else delete environment.XERXES_TUI_SUPERAGENT_QUERY;
+  } else {
+    delete environment.XERXES_TUI_SUPERAGENT;
+    delete environment.XERXES_TUI_SUPERAGENT_QUERY;
+  }
   if (
     !environment.XERXES_TUI_BUN_DAEMON?.trim() &&
     !environment.XERXES_BUN_DAEMON?.trim()

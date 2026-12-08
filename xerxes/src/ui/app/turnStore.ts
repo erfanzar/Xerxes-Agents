@@ -45,17 +45,61 @@ export const useTurnSelector = <T>(selector: (state: TurnState) => T): T =>
     () => selector($turnState.get())
   )
 
+/** How long a turn outcome receipt (`approved (...)` / `denied`) stays visible before auto-clearing. */
+export const OUTCOME_TTL_MS = 3_000
+
+let outcomeTimer: ReturnType<typeof setTimeout> | null = null
+let outcomeGeneration = 0
+
+const cancelOutcomeTimer = () => {
+  if (outcomeTimer !== null) {
+    clearTimeout(outcomeTimer)
+    outcomeTimer = null
+  }
+  outcomeGeneration += 1
+}
+
+const syncOutcomeTimer = (
+  previous: TurnState,
+  updated: TurnState,
+  next: Partial<TurnState> | ((state: TurnState) => TurnState)
+) => {
+  if (!updated.outcome) {
+    if (previous.outcome || outcomeTimer !== null) {
+      cancelOutcomeTimer()
+    }
+    return
+  }
+
+  const explicitRefresh = typeof next !== 'function' && 'outcome' in next && Boolean(next.outcome)
+  if (updated.outcome === previous.outcome && !explicitRefresh) {
+    return
+  }
+
+  cancelOutcomeTimer()
+  const generation = outcomeGeneration
+  outcomeTimer = setTimeout(() => {
+    outcomeTimer = null
+    if (generation === outcomeGeneration && getTurnState().outcome) {
+      patchTurnState({ outcome: '' })
+    }
+  }, OUTCOME_TTL_MS)
+  outcomeTimer.unref?.()
+}
+
 export const patchTurnState = (next: Partial<TurnState> | ((state: TurnState) => TurnState)) => {
   const previous = $turnState.get()
   const updated = typeof next === 'function' ? next(previous) : { ...previous, ...next }
 
   stampTurnDelta(previous, updated)
   $turnState.set(updated)
+  syncOutcomeTimer(previous, updated, next)
 }
 
 export const toggleTodoCollapsed = () => patchTurnState(state => ({ ...state, todoCollapsed: !state.todoCollapsed }))
 
 export const resetTurnState = () => {
+  cancelOutcomeTimer()
   endTurnPulse()
   $turnState.set(buildTurnState())
 }

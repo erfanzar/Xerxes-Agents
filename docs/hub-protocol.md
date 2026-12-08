@@ -459,6 +459,9 @@ These methods require a signed-in **current Hub owner** verified by a live ident
 |---|---|---|
 | `supervisor.control.get` | `{}` | `{control:{revision,paused,killed,limits}, usage:{actions,wakes,modelCalls,tokens,usd}}` |
 | `supervisor.control.set` | `{revision, paused?, killed?, limits?}` | Same shape; revision is compare-and-set and increments on success |
+| `supervisor.jobs.list` | `{limit?}` (1..200, default 50) | `{jobs:[{id, workspace_id, objective, criteria, status, attempt, max_attempts, strategy, task_id, verifier_task_id, evidence:[{attempt, verdict, summary, at}], updated_at}]}`: the caller's own superagent jobs, newest first; read-only |
+
+Superagent jobs are data, never authority. The model records them with `job_create`/`job_attach`/`job_judge`/`job_cancel`; when a task attached to an active job ends its turn, fails or blocks its goal, the Hub queues one data-only `job_review` wake per attempt and role (paused/killed queues none). `retry` walks the strategy ladder (`as_planned` → `stronger_model` → `split_smaller` → `fresh_task`) and escalates to the owner once `max_attempts` (1..5) or the ladder runs out. A job with a verifier task (the read-only `reviewer` preset) can only be marked `done` with a passing structured verifier report.
 
 Limits are nonnegative daily UTC caps for `actions`, `wakes`, `modelCalls`, `tokens` and `usd`. An omitted limit is unbounded; `limits` replaces the configured limits. Unknown usage is `null`, never zero. Monetary/token caps require trustworthy upper-bound model quotes; providers without them are refused before any model call. Reservations are durable and atomic, so crashes/unknown outcomes do not refund or replay work. Settling measured usage can release unused reservation; exceeding a promised bound preserves actual usage and pauses admission.
 

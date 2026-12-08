@@ -51,6 +51,8 @@ export interface SupervisorTurnState {
   readonly target?: { readonly workspaceId: string; readonly sessionId: string }
   /** Whether a user message by anyone but the requester is in this turn's context. Absent counts as true. */
   readonly othersInContext?: boolean
+  /** The triggering user message id for idempotent owner-scoped dispatches (absent on Hub wake turns). */
+  readonly causalMessageId?: string
 }
 
 function isTurnState(value: unknown): value is SupervisorTurnState {
@@ -121,8 +123,8 @@ export function renderTail(history: unknown, maxBytes: number): { readonly lines
       if (!isRecord(message)) continue
       const text = contentText(message.content).replace(/\s+/g, ' ').trim()
       if (text === '') continue
-      if (message.role === 'user') lines.push(`user: ${clip(text, 500)}`)
-      else if (message.role === 'assistant') lines.push(`assistant: ${clip(text, 500)}`)
+      if (message.role === 'user') lines.push(`user: ${clip(text, 16_000)}`)
+      else if (message.role === 'assistant') lines.push(`assistant: ${clip(text, 16_000)}`)
     }
     for (const execution of Array.isArray(action.executions) ? action.executions : []) {
       if (!isRecord(execution)) continue
@@ -263,7 +265,7 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       const workspaceId = str(args, 'workspace_id')!
       const taskId = str(args, 'task_id')!
       readable(turn, workspaceId, taskId)
-      if (typeof args.after === 'number' && args.after > 0) throw new Error('"after" is not supported yet; omit it to read the latest steps')
+      const after = typeof args.after === 'number' && Number.isSafeInteger(args.after) && args.after > 0 ? args.after : undefined
       const deadline = AbortSignal.timeout(10_000)
       const boundedSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
       const key = await resolveSessionKey(deps.backend, workspaceId, taskId, { signal: boundedSignal, timeoutMs: 10_000 })
@@ -273,8 +275,14 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       const result = await poolRead(workspaceId, 'session.history', { session_key: key, history_limit: limit, ...(before === undefined ? {} : { before }) }, boundedSignal)
       const tail = renderTail(result.history, TAIL_MAX_BYTES)
       const history = isRecord(result.history) ? result.history : {}
-      return { steps: tail.lines, truncated: tail.truncated, has_more: history.has_more === true,
-        before: typeof history.before === 'string' ? history.before : null }
+      const steps = after === undefined ? tail.lines : tail.lines.slice(after)
+      return {
+        steps,
+        truncated: tail.truncated,
+        has_more: history.has_more === true,
+        before: typeof history.before === 'string' ? history.before : null,
+        ...(after === undefined ? {} : { after, total_steps: tail.lines.length }),
+      }
     },
 
     'task.search': async (args, turn, signal) => {
@@ -493,9 +501,17 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
   const specs = [...SUPERVISOR_TOOLS.values()].filter(spec => deps.abilities !== undefined || !ABILITY_SPECS.some(ability => ability.name === spec.name))
   for (const spec of specs) {
     const ability = ABILITY_SPECS.some(ability => ability.name === spec.name)
-    const run = spec.gate === 'confirm' ? mutation(spec) : ability ? (args: JsonObject, turn: SupervisorTurnState, signal?: AbortSignal) => {
+    const run = spec.gate === 'confirm' ? mutation(spec) : ability ? async (args: JsonObject, turn: SupervisorTurnState, signal?: AbortSignal) => {
       if (deps.abilities === undefined) throw new Error('Superagent abilities are not configured')
-      return deps.abilities.execute(spec.name, args, turn, signal)
+      try {
+        return await deps.abilities.execute(spec.name, args, turn, signal)
+      } catch (error) {
+        if (error instanceof SupervisorDenied) {
+          turn.denial = error.message
+          return { ok: false, denied: true, message: error.message }
+        }
+        throw error
+      }
     } : handlers[spec.name]
     if (run === undefined) throw new Error(`no implementation for supervisor tool ${spec.name}`)
     const handler: ToolHandler = async (inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal) => {

@@ -60,6 +60,11 @@ export const SUPERVISOR_TOOL_NAMES = [
   'agent.message',
   'goal.set',
   'model.set',
+  'workspace.write',
+  'workspace.edit',
+  'workspace.run',
+  'swarm.launch',
+  'swarm.post',
   'notify.user',
   ...ABILITY_NAMES,
 ] as const
@@ -189,13 +194,18 @@ const SPECS: readonly SupervisorToolSpec[] = [
     name: 'task.start',
     providerName: 'task_start',
     gate: 'confirm',
-    description: 'Start a new task (or a new turn in an existing idle task). For the Hub owner it runs at once; for anyone else it waits for their Confirm.',
+    description: 'Start a new task (or a new turn in an existing idle task). Optionally set runtime to claude-code, codex, or (local owner-only) antigravity (default xerxes) separately from preset. Antigravity runs unmodified local agy acp with plain prompt text only. For the Hub owner it runs at once; for anyone else it waits for their Confirm.',
     parameters: object(
       {
         workspace_id: WORKSPACE_ID,
         task_id: TASK_ID,
         text: { type: 'string', minLength: 1, maxLength: 4000 },
         preset: ID,
+        runtime: {
+          type: 'string',
+          enum: ['xerxes', 'claude-code', 'codex', 'antigravity'],
+          description: 'Execution runtime for a new task (default xerxes). Use claude-code, codex, or (local owner-only, plain prompt via unmodified local agy acp) antigravity for external ACP runtimes; never pass a runtime name as preset.',
+        },
       },
       ['workspace_id', 'text'],
     ),
@@ -266,6 +276,84 @@ const SPECS: readonly SupervisorToolSpec[] = [
     parameters: object(
       { workspace_id: WORKSPACE_ID, task_id: TASK_ID, provider_profile: ID, model: { type: 'string', minLength: 1, maxLength: 512 } },
       ['workspace_id', 'task_id', 'provider_profile', 'model'],
+    ),
+  },
+  {
+    name: 'workspace.write',
+    providerName: 'workspace_write',
+    gate: 'confirm',
+    description: 'Create or overwrite a UTF-8 file inside a workspace (<=256 KiB; refuses symlinks, .., .git, .env, .ssh, and credentials). Runs directly on a private live-owner turn; waits for explicit owner Confirm on wake or multi-user turns.',
+    parameters: object(
+      {
+        workspace_id: WORKSPACE_ID,
+        path: { type: 'string', minLength: 1, maxLength: 4096 },
+        content: { type: 'string', maxLength: 262144 },
+        create_dirs: { type: 'boolean', default: true },
+      },
+      ['workspace_id', 'path', 'content'],
+    ),
+  },
+  {
+    name: 'workspace.edit',
+    providerName: 'workspace_edit',
+    gate: 'confirm',
+    description: 'Apply an exact literal string replacement to an existing UTF-8 file inside a workspace (<=1 MiB; refuses binary/symlinks/protected paths and ambiguous matches unless replace_all is true). Runs directly on a private live-owner turn; waits for owner Confirm on wake or multi-user turns.',
+    parameters: object(
+      {
+        workspace_id: WORKSPACE_ID,
+        path: { type: 'string', minLength: 1, maxLength: 4096 },
+        old_text: { type: 'string', minLength: 1, maxLength: 262144 },
+        new_text: { type: 'string', maxLength: 262144 },
+        replace_all: { type: 'boolean', default: false },
+      },
+      ['workspace_id', 'path', 'old_text', 'new_text'],
+    ),
+  },
+  {
+    name: 'workspace.run',
+    providerName: 'workspace_run',
+    gate: 'confirm',
+    description: 'Run a command inside a workspace (up to 300s, <=64 KiB redacted output, optional relative cwd). Pass EITHER command (+ optional args) for argv-only execution OR script for a guarded shell pipeline/chain (supports |, &&, globs; blocks sudo/su/doas, mkfs/dd/shutdown/rm -rf /, git push, publish, and .env/.ssh reads). Runs directly on a private live-owner turn; waits for owner Confirm on wake or multi-user turns.',
+    parameters: object(
+      {
+        workspace_id: WORKSPACE_ID,
+        command: { type: 'string', minLength: 1, maxLength: 256 },
+        args: { type: 'array', maxItems: 64, items: { type: 'string', maxLength: 4096 } },
+        script: { type: 'string', minLength: 1, maxLength: 4096 },
+        cwd: { type: 'string', minLength: 1, maxLength: 1024 },
+        timeout_seconds: { type: 'integer', minimum: 1, maximum: 300, default: 30 },
+      },
+      ['workspace_id'],
+    ),
+  },
+  {
+    name: 'swarm.launch',
+    providerName: 'swarm_launch',
+    gate: 'confirm',
+    description: 'Spawn a named Immortals Swarm worker inside a native workspace session via daemon swarm.add (refused on Antigravity/external ACP). Runs directly on a private live-owner turn; waits for explicit owner Confirm on wake or multi-user turns.',
+    parameters: object(
+      {
+        workspace_id: WORKSPACE_ID,
+        name: { type: 'string', minLength: 1, maxLength: 24 },
+        brief: { type: 'string', minLength: 1, maxLength: 4000 },
+        workspace_mode: { type: 'string', enum: ['inherit', 'share', 'branch'] },
+        model: { type: 'string', minLength: 1, maxLength: 200 },
+      },
+      ['workspace_id', 'name', 'brief'],
+    ),
+  },
+  {
+    name: 'swarm.post',
+    providerName: 'swarm_post',
+    gate: 'confirm',
+    description: 'Post a directive or @mention message onto a workspace’s Immortals Swarm board via daemon swarm.post (refused on Antigravity/external ACP). Runs directly on a private live-owner turn; waits for explicit owner Confirm on wake or multi-user turns.',
+    parameters: object(
+      {
+        workspace_id: WORKSPACE_ID,
+        text: { type: 'string', minLength: 1, maxLength: 4000 },
+        channel: { type: 'string', minLength: 1, maxLength: 64 },
+      },
+      ['workspace_id', 'text'],
     ),
   },
   {
@@ -342,6 +430,16 @@ export function validateSupervisorArguments(name: string, args: unknown): Superv
   const coerced = base.coerced ?? {}
   const error = boundsError('', coerced, tool.parameters)
   if (error) return { ok: false, error }
+  if (tool.name === 'workspace.run') {
+    const hasCommand = typeof coerced.command === 'string' && coerced.command.trim() !== ''
+    const hasScript = typeof coerced.script === 'string' && coerced.script.trim() !== ''
+    if (hasCommand === hasScript) {
+      return { ok: false, error: 'workspace_run requires exactly one of command or script' }
+    }
+    if (hasScript && coerced.args !== undefined) {
+      return { ok: false, error: 'workspace_run cannot combine script with args' }
+    }
+  }
   return { ok: true, tool, args: coerced }
 }
 

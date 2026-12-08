@@ -35,7 +35,12 @@ describe('supervisor tool ceiling', () => {
     }
     const world = makeWorld()
     const names = world.registry.definitions().map(definition => definition.function.name)
-    expect(names).toHaveLength(17)
+    expect(names).toHaveLength(22)
+    expect(names).toContain('workspace_write')
+    expect(names).toContain('workspace_edit')
+    expect(names).toContain('workspace_run')
+    expect(names).toContain('swarm_launch')
+    expect(names).toContain('swarm_post')
     expect(names).toContain('answer_permission')
     expect(names).toContain('tasks_search')
     expect(names).toContain('task_records')
@@ -78,7 +83,7 @@ describe('supervisor runner', () => {
     expect(result.stop).toBe('completed')
     expect(result.reply?.text).toBe('Two tasks; one is working.')
     expect(scripted.requests[0]!.system).toContain('test persona')
-    expect(scripted.requests[0]!.tools).toHaveLength(17)
+    expect(scripted.requests[0]!.tools).toHaveLength(22)
     expect(world.threads.messagesFor('shared', 'alice').at(-1)).toMatchObject({ role: 'xerxes', text: 'Two tasks; one is working.' })
   })
 

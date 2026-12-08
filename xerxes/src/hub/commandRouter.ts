@@ -275,6 +275,17 @@ export const COMMAND_SPECS: Readonly<Record<HubCommandAction, CommandSpec>> = Ob
       return {}
     },
   },
+  'acp.connect': {
+    scope: 'session.submit', method: 'acp.connect', needsSession: true, interaction: false,
+    build: args => {
+      shape(args, ['agent_id'], ['agent_id'])
+      const agentId = text(args.agent_id, 'agent_id', MAX_ID)
+      if (agentId !== 'claude-code' && agentId !== 'codex') {
+        throw invalid("args.agent_id must be 'claude-code' or 'codex'")
+      }
+      return { agent_id: agentId }
+    },
+  },
   'acp.reconnect': {
     scope: 'session.submit', method: 'acp.reconnect', needsSession: true, interaction: false,
     build: args => {
@@ -384,9 +395,14 @@ function sanitizeResult(action: HubCommandAction, result: Readonly<Record<string
   for (const key of ['duplicate', 'delivered', 'cancelled', 'connected'] as const) {
     if (typeof result[key] === 'boolean') out[key] = result[key]
   }
-  if (action === 'acp.reconnect') {
+  if (action === 'acp.reconnect' || action === 'acp.connect') {
     for (const key of ['agent_id', 'name'] as const) {
       if (typeof result[key] === 'string') out[key] = result[key]
+    }
+    if (isRecord(result.binding)) {
+      if (typeof out.agent_id !== 'string' && typeof result.binding.agent_id === 'string') out.agent_id = result.binding.agent_id
+      if (typeof out.name !== 'string' && typeof result.binding.name === 'string') out.name = result.binding.name
+      if (typeof out.connected !== 'boolean' && typeof result.binding.connected === 'boolean') out.connected = result.binding.connected
     }
   }
   if (action === 'session.open') {

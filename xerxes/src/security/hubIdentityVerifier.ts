@@ -319,6 +319,13 @@ export function hubMethodPolicy(method: string, params: Readonly<Record<string, 
     const input = params.input ?? params.text
     return { kind: 'scope', scope: goalInputIsRead(input) ? 'session.read' : 'goal.write' }
   }
+  if (method === 'acp.connect') {
+    const agentId = typeof params.agent_id === 'string' ? params.agent_id.trim() : ''
+    if ((agentId === 'claude-code' || agentId === 'codex') && params.command === undefined && params.args === undefined) {
+      return { kind: 'scope', scope: 'session.submit' }
+    }
+    return { kind: 'refused', reason: 'hub_auth acp.connect only permits built-in claude-code or codex without custom command args' }
+  }
   if (HUB_MODEL_METHODS.has(method)) return { kind: 'scope', scope: 'supervisor.model' }
   const write = Object.hasOwn(WRITE_METHODS, method) ? WRITE_METHODS[method] : undefined
   if (write) return { kind: 'scope', scope: write }

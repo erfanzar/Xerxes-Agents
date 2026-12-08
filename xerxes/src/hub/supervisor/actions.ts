@@ -7,6 +7,7 @@ import type { Database } from 'bun:sqlite'
 
 import { canonicalJson } from '../../security/hubAuthEnvelope.js'
 import { validateAbilityInput } from './abilities/catalog.js'
+import { executeWorkspaceEdit, executeWorkspaceRun, executeWorkspaceWrite } from './abilities/workspaceActuators.js'
 import { hasScope, type HubGrant, type HubPrincipal, type HubScope } from '../../security/principal.js'
 import type { JsonObject } from '../../types/toolCalls.js'
 import type { AuthenticatedContext, HubIdentityPort } from '../identityPort.js'
@@ -39,8 +40,27 @@ import {
  * An outcome of `unknown` is never retried by anything in this module.
  */
 
-export const ACTION_TOOLS = ['task.start', 'task.steer', 'task.stop', 'agent.message', 'goal.set', 'model.set', 'risk.execute'] as const
+export const ACTION_TOOLS = ['task.start', 'task.steer', 'task.stop', 'agent.message', 'goal.set', 'model.set', 'workspace.write', 'workspace.edit', 'workspace.run', 'swarm.launch', 'swarm.post', 'risk.execute'] as const
 export type ActionTool = (typeof ACTION_TOOLS)[number]
+
+export const WORKSPACE_ACTUATOR_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>([
+  'workspace.write',
+  'workspace.edit',
+  'workspace.run',
+])
+
+export const SWARM_ACTION_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>([
+  'swarm.launch',
+  'swarm.post',
+])
+
+function isWorkspaceActuatorTool(tool: ActionTool): tool is 'workspace.write' | 'workspace.edit' | 'workspace.run' {
+  return tool === 'workspace.write' || tool === 'workspace.edit' || tool === 'workspace.run'
+}
+
+function isSwarmActionTool(tool: ActionTool): tool is 'swarm.launch' | 'swarm.post' {
+  return tool === 'swarm.launch' || tool === 'swarm.post'
+}
 
 export function isActionTool(name: string): name is ActionTool {
   return (ACTION_TOOLS as readonly string[]).includes(name)
@@ -54,6 +74,11 @@ export const ACTION_SCOPE: Readonly<Record<ActionTool, HubScope>> = Object.freez
   'agent.message': 'session.steer',
   'goal.set': 'goal.write',
   'model.set': 'session.configure',
+  'workspace.write': 'session.submit',
+  'workspace.edit': 'session.submit',
+  'workspace.run': 'session.submit',
+  'swarm.launch': 'session.submit',
+  'swarm.post': 'session.submit',
   'risk.execute': 'session.submit',
 })
 
@@ -202,6 +227,27 @@ export interface RiskActionHost {
   execute(action: ActionRecord, owner: UserPrincipal, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>>
 }
 
+export interface SwarmActionPort {
+  launch(
+    input: {
+      readonly workspaceId: string
+      readonly name: string
+      readonly brief: string
+      readonly workspaceMode?: 'inherit' | 'share' | 'branch'
+      readonly model?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<Readonly<Record<string, unknown>>>
+  post(
+    input: {
+      readonly workspaceId: string
+      readonly text: string
+      readonly channel?: string
+    },
+    signal?: AbortSignal,
+  ): Promise<Readonly<Record<string, unknown>>>
+}
+
 export interface ActionServiceOptions {
   /** Durable pause/budget admission, rechecked after awaited confirmation audits. */
   readonly beforeDispatch?: (action: ActionRecord) => Promise<void>
@@ -211,6 +257,10 @@ export interface ActionServiceOptions {
   readonly dispatchSignal?: () => AbortSignal
   readonly isHubOwner?: (userId: string) => boolean
   readonly risk?: RiskActionHost
+  /** Resolves a registered workspace id to its canonical local filesystem root for direct workspace actuators. */
+  readonly resolveWorkspaceRoot?: (workspaceId: string) => string | undefined
+  /** Dispatches Immortals Swarm worker launches and board posts to the workspace daemon. */
+  readonly swarm?: SwarmActionPort
   readonly db: Database
   readonly threads: Pick<SupervisorThreads, 'append' | 'emit' | 'get'>
   readonly identity: Pick<HubIdentityPort, 'grantsFor' | 'audit'>
@@ -492,7 +542,8 @@ export class ActionService {
     }
     if (sessionId !== undefined && isSupervisorThreadId(sessionId)) throw new Error('refused: that is a supervisor thread, not a task')
     if (sessionId !== undefined && targets.revision(workspaceId, sessionId) === undefined) throw new Error(`no such task ${JSON.stringify(sessionId)} in this workspace`)
-    if (sessionId === undefined && tool !== 'task.start' && tool !== 'risk.execute') throw new Error('task_id is required')
+    if (sessionId === undefined && tool !== 'task.start' && tool !== 'risk.execute' && !WORKSPACE_ACTUATOR_TOOLS.has(tool) && !SWARM_ACTION_TOOLS.has(tool)) throw new Error('task_id is required')
+    let canonicalArgs: JsonObject = args
     if (tool === 'risk.execute') {
       const checked = validateAbilityInput(tool, args)
       if (!checked.ok) throw new Error(checked.error)
@@ -501,8 +552,15 @@ export class ActionService {
       if (host === undefined) throw new Error('Risky action host is not configured')
       if (!host.isOwner(requester.id) || thread?.kind !== 'private' || thread.ownerId !== requester.id) throw new SupervisorDenied('Risky actions require the current Hub owner in their private thread')
       const target = stringArg(args, 'target')
+      const liveRevision = target ? host.revision(workspaceId, target) : undefined
       const expected = stringArg(args, 'expected_revision')
-      if (!target || !expected || host.revision(workspaceId, target) !== expected) throw new Error('Risky action target revision is stale or unavailable')
+      if (!target || liveRevision === undefined) throw new Error('Risky action target revision is stale or unavailable')
+      if (expected !== undefined && expected !== 'current' && expected !== liveRevision) {
+        throw new Error('Risky action target revision is stale or unavailable')
+      }
+      if (expected === undefined || expected === 'current') {
+        canonicalArgs = { ...args, expected_revision: liveRevision }
+      }
     }
 
     const scope = ACTION_SCOPE[tool]
@@ -511,15 +569,15 @@ export class ActionService {
       throw new SupervisorDenied(`you cannot ${tool} here: ${scope} is required on this target for everyone in this thread`)
     }
     if (tool === 'goal.set' && sessionId !== undefined) {
-      const expected = args.expected_revision
+      const expected = canonicalArgs.expected_revision
       const hasGoal = targets.hasGoal(workspaceId, sessionId)
       if (hasGoal !== undefined && ((expected === 0 && hasGoal) || (typeof expected === 'number' && expected > 0 && !hasGoal))) {
         throw new Error('stale: expected_revision does not match the current goal; read the task digest and propose again')
       }
     }
 
-    const argsJson = canonicalJson(args)
-    const argsHash = supervisorRequestHash(tool, workspaceId, sessionId, args)
+    const argsJson = canonicalJson(canonicalArgs)
+    const argsHash = supervisorRequestHash(tool, workspaceId, sessionId, canonicalArgs)
     const now = this.clock()
     const existing = this.db.query<ActionRow, [string, string, string]>(
       "SELECT * FROM hub_supervisor_actions WHERE thread_id = ? AND args_hash = ? AND tool = ? AND state = 'pending' AND expires_at > " + now,
@@ -544,9 +602,9 @@ export class ActionService {
       tool,
       workspaceId,
       ...(sessionId === undefined ? {} : { sessionId }),
-      args,
+      args: canonicalArgs,
       argsHash,
-      summary: summarize(tool, args, title),
+      summary: summarize(tool, canonicalArgs, title),
       targets: [sessionId === undefined ? label : `${label} / ${title ?? sessionId}`],
       ...(targets.instanceId(workspaceId) === undefined ? {} : { instanceId: targets.instanceId(workspaceId)! }),
       ...(sessionId === undefined ? {} : { targetRevision: targets.revision(workspaceId, sessionId)! }),
@@ -560,11 +618,23 @@ export class ActionService {
       auto: false,
     }
     // XERXES Autopilot: decide before anything is stored whether this runs without a Confirm tap.
-    const grant = tool === 'risk.execute' ? undefined : this.options.autopilot?.({
-      workspaceId, threadId: input.threadId, requester,
-      // Any Hub-started turn counts as a wake: it can never fall into the "owner alone" rule.
-      trigger: input.turn?.trigger !== undefined, othersInContext: input.turn?.othersInContext ?? true,
-    })
+    // Direct workspace write/edit/run and Immortals Swarm launch/post NEVER auto-dispatch on
+    // autonomous wake turns or multi-user threads: untrusted wake/task text must always go
+    // through an explicit owner Confirm card.
+    const requiresPrivateOwnerTurn = WORKSPACE_ACTUATOR_TOOLS.has(tool) || SWARM_ACTION_TOOLS.has(tool)
+    const intentThread = this.options.threads.get(input.threadId)
+    const privateLiveOwnerTurn =
+      input.turn?.trigger === undefined &&
+      input.turn?.othersInContext === false &&
+      intentThread?.kind === 'private' &&
+      intentThread.ownerId === requester.id
+    const grant = tool === 'risk.execute' || (requiresPrivateOwnerTurn && !privateLiveOwnerTurn)
+      ? undefined
+      : this.options.autopilot?.({
+          workspaceId, threadId: input.threadId, requester,
+          // Any Hub-started turn counts as a wake: it can never fall into the "owner alone" rule.
+          trigger: input.turn?.trigger !== undefined, othersInContext: input.turn?.othersInContext ?? true,
+        })
     const ownerGrants = grant === undefined ? [] : this.options.identity.grantsFor(grant.owner.id)
     // A Hub wake-up may act without Confirm only on the exact task it is about. No target: nothing auto-runs.
     const wakeTarget = input.turn?.trigger === undefined ? undefined : input.turn.target
@@ -886,6 +956,125 @@ export class ActionService {
         return { state: 'unknown', detail: { reason: 'execution_outcome_unknown' } }
       }
     }
+    if (isWorkspaceActuatorTool(action.tool)) {
+      if (this.disposed) return { state: 'rejected', detail: { reason: 'closed' }, error: { code: 'unavailable', message: 'Superagent actions are closed' } }
+      try { signal?.throwIfAborted(); this.options.dispatchFence?.() } catch {
+        return { state: 'rejected', detail: { reason: 'paused' }, error: { code: 'unavailable', message: 'Superagent dispatch is paused or killed' } }
+      }
+      const live = this.currentHuman(confirmer)
+      const liveGrants = this.options.identity.grantsFor(confirmer.id)
+      const wsTarget = { workspaceId: action.workspaceId }
+      if ((action.auto && live.hubOwner !== true) || !hasScope(live, liveGrants, wsTarget, ACTION_SCOPE[action.tool], this.clock())) {
+        return { state: 'rejected', detail: { reason: 'authority_changed' }, error: { code: 'forbidden', message: 'The confirmer’s current authority changed' } }
+      }
+      const workspaceRoot = this.options.resolveWorkspaceRoot?.(action.workspaceId)
+      if (workspaceRoot === undefined || workspaceRoot.trim() === '') {
+        return {
+          state: 'rejected',
+          detail: { reason: 'unavailable' },
+          error: { code: 'unavailable', message: 'Direct workspace execution is not configured for this workspace.' },
+        }
+      }
+      const args = action.args
+      try {
+        let result: Readonly<Record<string, unknown>>
+        if (action.tool === 'workspace.write') {
+          result = (await executeWorkspaceWrite(workspaceRoot, {
+            path: stringArg(args, 'path') ?? '',
+            content: typeof args.content === 'string' ? args.content : '',
+            ...(typeof args.create_dirs === 'boolean' ? { create_dirs: args.create_dirs } : {}),
+          })) as unknown as Readonly<Record<string, unknown>>
+        } else if (action.tool === 'workspace.edit') {
+          result = (await executeWorkspaceEdit(workspaceRoot, {
+            path: stringArg(args, 'path') ?? '',
+            old_text: typeof args.old_text === 'string' ? args.old_text : '',
+            new_text: typeof args.new_text === 'string' ? args.new_text : '',
+            ...(typeof args.replace_all === 'boolean' ? { replace_all: args.replace_all } : {}),
+          })) as unknown as Readonly<Record<string, unknown>>
+        } else {
+          const command = stringArg(args, 'command')
+          const script = stringArg(args, 'script')
+          const cwd = stringArg(args, 'cwd')
+          const runArgs = Array.isArray(args.args)
+            ? args.args.filter((item): item is string => typeof item === 'string')
+            : undefined
+          result = (await executeWorkspaceRun(
+            workspaceRoot,
+            {
+              ...(command === undefined ? {} : { command }),
+              ...(runArgs === undefined ? {} : { args: runArgs }),
+              ...(script === undefined ? {} : { script }),
+              ...(cwd === undefined ? {} : { cwd }),
+              ...(typeof args.timeout_seconds === 'number' ? { timeout_seconds: args.timeout_seconds } : {}),
+            },
+            { ...(signal === undefined ? {} : { signal }) },
+          )) as unknown as Readonly<Record<string, unknown>>
+        }
+        return { state: 'accepted', detail: { result } }
+      } catch (error) {
+        return {
+          state: 'rejected',
+          detail: { reason: 'refused' },
+          error: { code: 'forbidden', message: error instanceof Error ? error.message : String(error) },
+        }
+      }
+    }
+    if (isSwarmActionTool(action.tool)) {
+      if (this.disposed) return { state: 'rejected', detail: { reason: 'closed' }, error: { code: 'unavailable', message: 'Superagent actions are closed' } }
+      try { signal?.throwIfAborted(); this.options.dispatchFence?.() } catch {
+        return { state: 'rejected', detail: { reason: 'paused' }, error: { code: 'unavailable', message: 'Superagent dispatch is paused or killed' } }
+      }
+      const live = this.currentHuman(confirmer)
+      const liveGrants = this.options.identity.grantsFor(confirmer.id)
+      const wsTarget = { workspaceId: action.workspaceId }
+      if ((action.auto && live.hubOwner !== true) || !hasScope(live, liveGrants, wsTarget, ACTION_SCOPE[action.tool], this.clock())) {
+        return { state: 'rejected', detail: { reason: 'authority_changed' }, error: { code: 'forbidden', message: 'The confirmer’s current authority changed' } }
+      }
+      const swarmPort = this.options.swarm
+      if (swarmPort === undefined) {
+        return {
+          state: 'rejected',
+          detail: { reason: 'unavailable' },
+          error: { code: 'unavailable', message: 'Immortals Swarm control is not configured for this workspace.' },
+        }
+      }
+      const args = action.args
+      try {
+        let result: Readonly<Record<string, unknown>>
+        if (action.tool === 'swarm.launch') {
+          const rawMode = stringArg(args, 'workspace_mode')
+          const workspaceMode = rawMode === 'inherit' || rawMode === 'share' || rawMode === 'branch' ? rawMode : undefined
+          const model = stringArg(args, 'model')
+          result = await swarmPort.launch(
+            {
+              workspaceId: action.workspaceId,
+              name: stringArg(args, 'name') ?? '',
+              brief: stringArg(args, 'brief') ?? '',
+              ...(workspaceMode === undefined ? {} : { workspaceMode }),
+              ...(model === undefined ? {} : { model }),
+            },
+            signal,
+          )
+        } else {
+          const channel = stringArg(args, 'channel')
+          result = await swarmPort.post(
+            {
+              workspaceId: action.workspaceId,
+              text: stringArg(args, 'text') ?? '',
+              ...(channel === undefined ? {} : { channel }),
+            },
+            signal,
+          )
+        }
+        return { state: 'accepted', detail: { result } }
+      } catch (error) {
+        return {
+          state: 'rejected',
+          detail: { reason: 'refused' },
+          error: { code: 'unavailable', message: error instanceof Error ? error.message : String(error) },
+        }
+      }
+    }
     const target = { workspaceId: action.workspaceId, ...(action.sessionId === undefined ? {} : { sessionId: action.sessionId }) }
     const principal: HubPrincipal = { kind: 'agent', id: SUPERVISOR_PRINCIPAL_ID, displayName: SUPERVISOR_DISPLAY_NAME, onBehalfOf: action.requestedBy }
     let step = 0
@@ -942,6 +1131,7 @@ export class ActionService {
       case 'task.start': {
         let sessionId = action.sessionId
         let opened = false
+        const runtime = stringArg(args, 'runtime')
         if (sessionId === undefined) {
           const preset = stringArg(args, 'preset')
           const open = await send('session.open', undefined, preset === undefined ? {} : { agent_id: preset })
@@ -953,8 +1143,14 @@ export class ActionService {
           sessionId = created
           opened = true
         }
+        if (runtime === 'claude-code' || runtime === 'codex' || runtime === 'antigravity') {
+          const connected = await send('acp.connect', sessionId, { agent_id: runtime })
+          if (connected.state !== 'accepted') {
+            return done(connected, { step: 'acp.connect', session_id: sessionId, session_opened: opened, runtime })
+          }
+        }
         const submit = await send('turn.submit', sessionId, { text })
-        return done(submit, { session_id: sessionId, session_opened: opened })
+        return done(submit, { session_id: sessionId, session_opened: opened, ...(runtime === undefined ? {} : { runtime }) })
       }
       case 'task.steer': {
         const steer = await send('turn.steer', action.sessionId, { text })
@@ -1013,12 +1209,31 @@ function summarize(tool: ActionTool, args: JsonObject, title: string | undefined
   const text = clip(stringArg(args, 'text') ?? '', 160)
   switch (tool) {
     case 'risk.execute': return `Owner confirmation required for this exact risky action: ${canonicalJson(args)}`
-    case 'task.start': return args.task_id === undefined ? `Start a new task: ${text}` : `Start a new turn in ${task}: ${text}`
+    case 'task.start': {
+      const runtime = stringArg(args, 'runtime')
+      const rtLabel = runtime === 'claude-code' || runtime === 'codex' || runtime === 'antigravity' ? `${runtime} ` : ''
+      return args.task_id === undefined ? `Start a new ${rtLabel}task: ${text}` : `Start a new ${rtLabel}turn in ${task}: ${text}`
+    }
     case 'task.steer': return `Steer ${task}: ${text}`
     case 'task.stop': return `Pause the goal and stop the current turn of ${task}${args.cascade === true ? ' and ask its agents to stop' : ''}.`
     case 'agent.message': return `Message agent ${clip(stringArg(args, 'agent_id') ?? '', 60)} in ${task}: ${text}`
     case 'goal.set': return `Set the goal of ${task}: ${clip(stringArg(args, 'objective') ?? '', 160)}`
     case 'model.set': return `Change the model of ${task} to ${clip(stringArg(args, 'model') ?? '', 80)} (${clip(stringArg(args, 'provider_profile') ?? '', 60)}), for this task only.`
+    case 'workspace.write': return `Write workspace file ${clip(stringArg(args, 'path') ?? '', 120)}`
+    case 'workspace.edit': return `Edit workspace file ${clip(stringArg(args, 'path') ?? '', 120)}`
+    case 'workspace.run': {
+      const script = stringArg(args, 'script')
+      if (script !== undefined) {
+        const cwd = stringArg(args, 'cwd')
+        return `Run workspace script${cwd ? ` in ${clip(cwd, 40)}` : ''}: ${clip(script, 140)}`
+      }
+      const cmd = clip(stringArg(args, 'command') ?? '', 40)
+      const argv = Array.isArray(args.args) ? args.args.filter((item): item is string => typeof item === 'string').join(' ') : ''
+      const cwd = stringArg(args, 'cwd')
+      return `Run workspace command${cwd ? ` in ${clip(cwd, 40)}` : ''}: ${clip(argv ? `${cmd} ${argv}` : cmd, 140)}`
+    }
+    case 'swarm.launch': return `Launch swarm worker "${clip(stringArg(args, 'name') ?? '', 24)}": ${clip(stringArg(args, 'brief') ?? '', 120)}`
+    case 'swarm.post': return `Post to swarm board${stringArg(args, 'channel') ? ` (#${clip(stringArg(args, 'channel')!, 32)})` : ''}: ${clip(stringArg(args, 'text') ?? '', 140)}`
   }
 }
 

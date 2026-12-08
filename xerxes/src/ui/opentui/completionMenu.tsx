@@ -31,6 +31,7 @@ import type { CompletionItem } from '../app/interfaces.js'
 import { $uiTheme } from '../app/uiStore.js'
 import { GLYPH } from '../domain/nocturne.js'
 import { completionColumns, completionMenuRows, completionMeta, COMPLETION_MENU_MAX_ROWS, isCompletionMenuVisible } from '../lib/completion.js'
+import { stringWidth } from '../lib/terminalRuntime.opentui.js'
 import { compactPreview } from '../lib/text.js'
 
 import { windowItems } from './overlayLayout.js'
@@ -107,7 +108,7 @@ export function CompletionMenu({ compIdx, completions, query = '', width }: Comp
         const meta = metaWidth > 0 ? completionMeta(item.meta, metaWidth) : ''
         const name = compactPreview(item.display.replace(/^[/@]/, ''), nameWidth)
         const [before, hit, after] = matchParts(name, token)
-        const pad = ' '.repeat(Math.max(0, nameWidth - (before.length + hit.length + after.length)))
+        const pad = ' '.repeat(Math.max(0, nameWidth - stringWidth(name)))
 
         return (
           <box

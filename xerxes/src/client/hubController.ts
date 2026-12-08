@@ -11,7 +11,7 @@ import {
 } from './hubParsers.js'
 import { IDLE_AGENT_DETAIL, canMutate, isHubOwner, watchKey, type DecisionKind, type HubStore } from './hubStore.js'
 import { taskKey, type DeviceView, type WorkspaceView } from './hubTypes.js'
-import type { PreparedImage } from './imagePrep.js'
+import type { PreparedImage } from './preparedImage.js'
 import { arr, rec, str } from './parse.js'
 import { usageExtrasFromResult, usageFromResult } from './usageMerge.js'
 import { EMPTY_TAIL, foldSessionEvent } from './sessionFold.js'

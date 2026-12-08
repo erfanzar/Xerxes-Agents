@@ -70,6 +70,8 @@ export interface HubCockpitDeps {
   readonly restoreWaitMs?: number
   /** Notified whenever a Hub is saved or set up locally, so open SSH workspaces can share immediately. */
   readonly onHubConfigured?: () => void
+  /** Label this client pairs under; defaults to DESKTOP_DEVICE_LABEL. The terminal pairs as `Terminal`. */
+  readonly deviceLabel?: string
 }
 
 export interface HubCockpit {
@@ -766,9 +768,10 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
   }
 
   async function pairDesktop(current: StoredHub): Promise<CockpitResult> {
+    const deviceLabel = deps.deviceLabel ?? DESKTOP_DEVICE_LABEL
     const args = modeOf(current) === 'local'
-      ? ['pair', '--no-confirm', '--direct', '--origin', current.origin, '--label', DESKTOP_DEVICE_LABEL, '--json']
-      : ['remote', current.target!, 'pair', '--no-confirm', '--label', DESKTOP_DEVICE_LABEL, '--json']
+      ? ['pair', '--no-confirm', '--direct', '--origin', current.origin, '--label', deviceLabel, '--json']
+      : ['remote', current.target!, 'pair', '--no-confirm', '--label', deviceLabel, '--json']
     const outcome = await deps.runner.run(args, { timeoutMs: PAIR_TIMEOUT_MS })
     const json = jsonOf(outcome, 'sign this desktop in to the Hub')
     if (!json.ok) return json
@@ -781,7 +784,7 @@ export function createHubCockpit(deps: HubCockpitDeps): HubCockpit {
       response = await deps.http({
         url: `${current.origin}${CONSUME_PATH}`,
         headers: { origin: current.origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ pairing_id: ticket.pairingId, code: ticket.code, device_label: DESKTOP_DEVICE_LABEL }),
+        body: JSON.stringify({ pairing_id: ticket.pairingId, code: ticket.code, device_label: deviceLabel }),
         timeoutMs: HTTP_TIMEOUT_MS,
       })
     } catch (error) {

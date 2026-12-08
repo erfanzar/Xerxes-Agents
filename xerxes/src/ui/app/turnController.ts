@@ -395,8 +395,18 @@ class TurnController {
     this.turnTools = this.turnTools.filter(line => !isTransientTrailLine(line))
     patchTurnState(state => {
       const next = state.turnTrail.filter(line => !isTransientTrailLine(line))
+      const trailChanged = next.length !== state.turnTrail.length
+      const outcomeChanged = state.outcome !== ''
 
-      return next.length === state.turnTrail.length ? state : { ...state, turnTrail: next }
+      if (!trailChanged && !outcomeChanged) {
+        return state
+      }
+
+      return {
+        ...state,
+        ...(trailChanged ? { turnTrail: next } : {}),
+        ...(outcomeChanged ? { outcome: '' } : {})
+      }
     })
   }
 

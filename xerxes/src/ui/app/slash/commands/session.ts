@@ -73,6 +73,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
+    group: 'config',
     help: 'change or show model',
     name: 'model',
     run: (arg, ctx) => {
@@ -143,6 +144,7 @@ export const sessionCommands: SlashCommand[] = [
 
   {
     aliases: ['switch', 'session', 'resume'],
+    group: 'session',
     help: 'browse, switch, or resume sessions',
     name: 'sessions',
     run: (arg, ctx) => {
@@ -502,6 +504,7 @@ export const sessionCommands: SlashCommand[] = [
   },
 
   {
+    group: 'info',
     help: 'session statistics + plan limits for every imported provider (opens a popup; works mid-turn)',
     name: 'usage',
     // A popup, not a transcript panel: it opens instantly while a turn is

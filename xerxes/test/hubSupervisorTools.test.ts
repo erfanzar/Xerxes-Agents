@@ -65,7 +65,10 @@ describe('supervisor read tools', () => {
     expect(tail.steps.at(-1).startsWith('assistant: 159:')).toBe(true)
     const history = world.backendCalls.find(call => call.method === 'session.history')!
     expect(history.params).toMatchObject({ session_key: 'k1', history_limit: 20 })
-    await expect(run(world, 'task_tail', { workspace_id: 'w1', task_id: 's1', after: 3 })).rejects.toThrow('not supported')
+    const sliced = await run(world, 'task_tail', { workspace_id: 'w1', task_id: 's1', after: 3 })
+    expect(sliced.after).toBe(3)
+    expect(sliced.total_steps).toBe(tail.steps.length)
+    expect(sliced.steps).toEqual(tail.steps.slice(3))
   })
 
   test('renderTail reports tool steps without arguments or output', () => {

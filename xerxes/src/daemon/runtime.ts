@@ -374,6 +374,14 @@ export interface SubmitTurnOptions {
    * board wakes, /init, schedule follow-up instructions, …).
    */
   readonly userAuthored?: boolean;
+  /**
+   * Internal-only flag set exclusively by in-process Local Superagent
+   * delegation (`task_start` with `runtime: 'antigravity'`), never settable
+   * over external JSON-RPC or `hub_auth`. Forwards only plain prompt text to
+   * unmodified local `agy acp` with zero Xerxes system instructions, skills,
+   * goals, or workspace context injection.
+   */
+  readonly localSuperagentDelegated?: boolean;
 }
 
 export interface SubagentRetryRequest {

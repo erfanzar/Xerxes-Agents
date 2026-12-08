@@ -2,6 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { HUB_LIMITS } from '../hub/protocol.js'
+import type { PreparedImage } from './preparedImage.js'
+
+export type { PreparedImage } from './preparedImage.js'
 
 /**
  * Image attachments for the phone composer. Images travel inside the
@@ -25,19 +28,6 @@ export const IMAGE_LIMITS = Object.freeze({
 })
 
 export const ACCEPTED_IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-
-export interface PreparedImage {
-  readonly id: string
-  readonly media_type: 'image/jpeg'
-  /** Base64, no data-URL prefix. */
-  readonly data: string
-  readonly width: number
-  readonly height: number
-  /** Raw JPEG size. */
-  readonly bytes: number
-  /** Data URL for the preview thumbnail (blob: URLs are blocked by the Hub's CSP). */
-  readonly previewUrl: string
-}
 
 export type ImageCheck = { readonly ok: true } | { readonly ok: false; readonly message: string }
 

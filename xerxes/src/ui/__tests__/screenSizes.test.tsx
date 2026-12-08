@@ -686,4 +686,13 @@ describe('smooth transcript scrolling (openTuiScrollAdapter & MacOSScrollAccel)'
       act(() => s.renderer.destroy())
     }
   })
+
+  it('renders Compacting context… once in LiveProgressPill without duplicating it in CompactLiveProgress', async () => {
+    setState({ busy: true })
+    patchTurnState({ compacting: true })
+    const p = withRows(props(120), { progress: { showProgressArea: true } })
+    const frame = await render('compacting-single', p, 120, 36)
+    const compactLines = frame.split('\n').filter(line => line.includes('Compacting context…'))
+    expect(compactLines).toHaveLength(1)
+  })
 })

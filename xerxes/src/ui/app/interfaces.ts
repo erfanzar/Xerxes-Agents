@@ -3,7 +3,12 @@
 import type { MutableRefObject, ReactNode, RefObject, SetStateAction } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
-import type { AcpSessionBinding, SessionCloseResponse, LiveSessionStatus } from '../gatewayTypes.js'
+import type {
+  AcpSessionBinding,
+  LiveSessionStatus,
+  LocalSuperagentEventPayload,
+  SessionCloseResponse
+} from '../gatewayTypes.js'
 import type { QueuedMessage } from '../domain/queuedMessage.js'
 import type { ParsedVoiceRecordKey } from '../lib/platform.js'
 import type { RpcResult } from '../lib/rpc.js'
@@ -122,6 +127,8 @@ export interface OverlayState {
   runs: boolean
   sideQuestion: boolean
   snapshots: boolean
+  /** `/superagent` or `xerxes --superagent`: full-screen chat with XERXES on the Hub. */
+  superagent: boolean
   swarm: boolean
   workspaces: boolean
   modelPicker: boolean
@@ -342,6 +349,7 @@ export interface GatewayEventHandlerContext {
     setInput: StateSetter<string>
   }
   gateway: GatewayServices
+  onSuperagentEvent?: (payload: LocalSuperagentEventPayload) => void
   session: {
     STARTUP_RESUME_ID: string
     colsRef: MutableRefObject<number>

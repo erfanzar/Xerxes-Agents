@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { ctxMeterBar, sessionDisplayTitle, sessionTelemetryLine, statusIdentity, telemetryDuration } from '../domain/statusFormat.js'
-import { displayModeLabel } from '../opentui/appChrome.js'
+import { configuredModelLabel, displayModeLabel, planComposerStatusBar } from '../opentui/appChrome.js'
 
 describe('session chrome', () => {
   it('keeps model and mode as the compact status identity', () => {
@@ -98,5 +98,29 @@ describe('session chrome', () => {
     expect(telemetryDuration(14 * 3_600_000 + 45 * 60_000)).toBe('885m00s')
     expect(telemetryDuration(9_400)).toBe('9s')
     expect(telemetryDuration(0)).toBe('0s')
+  })
+
+  it('strips duplicate provider prefixes in configuredModelLabel while preserving ACP runtime labels', () => {
+    expect(configuredModelLabel('anthropic/claude-sonnet-4.6')).toBe('claude-sonnet-4.6')
+    expect(configuredModelLabel('claude-code/claude-code/opus')).toBe('opus')
+    expect(configuredModelLabel('Claude Code: claude-code/claude-code/opus')).toBe('Claude Code: opus')
+    expect(configuredModelLabel('Claude Code: Claude Sonnet 4.6')).toBe('Claude Code: Claude Sonnet 4.6')
+    expect(configuredModelLabel('Claude Code: Claude Code')).toBe('Claude Code')
+  })
+
+  it('sheds idle mode tag cleanly when mode + model exceeds a narrow status bar budget', () => {
+    const plan = planComposerStatusBar({
+      width: 36,
+      mode: { label: 'bypass', tone: 'warn' },
+      model: 'Claude Code: claude-sonnet-4.6',
+      reasoning: '',
+      subagentLabel: '',
+      ctxLabel: '',
+      busy: false,
+      busyLeftFull: 'esc to cancel',
+      busyLeftShort: 'esc to cancel'
+    })
+    expect(plan.showMode).toBe(false)
+    expect(plan.showModel).toBe(true)
   })
 })

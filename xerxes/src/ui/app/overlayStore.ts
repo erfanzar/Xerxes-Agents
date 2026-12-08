@@ -2,7 +2,20 @@
 // Licensed under the Apache License, Version 2.0.
 import { atom, computed } from 'nanostores'
 
+import { STARTUP_SUPERAGENT } from '../config/env.js'
 import type { OverlayState } from './interfaces.js'
+
+/**
+ * `xerxes --superagent` opens the chat at launch. Session start resets every
+ * overlay, so the launch request is held here and survives those resets until
+ * the user closes the chat once.
+ */
+let startupSuperagent = STARTUP_SUPERAGENT
+
+/** The user closed the superagent chat: later resets no longer reopen it. */
+export const releaseStartupSuperagent = () => {
+  startupSuperagent = false
+}
 
 const buildOverlayState = (): OverlayState => ({
   agents: false,
@@ -32,6 +45,7 @@ const buildOverlayState = (): OverlayState => ({
   runs: false,
   sideQuestion: false,
   snapshots: false,
+  superagent: startupSuperagent,
   swarm: false,
   workspaces: false,
   modelPicker: false,
@@ -82,6 +96,7 @@ export const OVERLAY_FLAG_KEYS = [
   'runs',
   'sideQuestion',
   'snapshots',
+  'superagent',
   'swarm',
   'workspaces',
   'modelPicker',
@@ -139,6 +154,7 @@ export const OVERLAY_BLOCKS_BACKGROUND_HOTKEYS: Record<OverlayFlagKey, boolean> 
   runs: true,
   sideQuestion: true,
   snapshots: true,
+  superagent: true,
   swarm: true,
   workspaces: true,
   modelPicker: true,
@@ -199,6 +215,7 @@ export const OVERLAY_CLOSED_VALUES: Pick<OverlayState, OverlayFlagKey> = {
   runs: false,
   sideQuestion: false,
   snapshots: false,
+  superagent: false,
   swarm: false,
   workspaces: false,
   modelPicker: false,

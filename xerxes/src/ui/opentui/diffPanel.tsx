@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
-import { CliRenderEvents, RGBA, type CliRenderer, type ScrollBoxRenderable } from '@opentui/core'
+import { CliRenderEvents, MacOSScrollAccel, RGBA, type CliRenderer, type ScrollBoxRenderable } from '@opentui/core'
 import { useStore } from '@nanostores/react'
 import { useKeyboard, useRenderer, useTerminalDimensions } from '@opentui/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -29,6 +29,7 @@ import { TopIdentityBar } from './appChrome.js'
 import { SectionRuleHeader } from './immortalSprites.js'
 import { GroupCaption } from './nocturne.js'
 import { Box, Span, Text } from './primitives.js'
+import { BrailleSpinner, ShimmerText } from './shimmerText.js'
 
 export interface KeyboardHintItem {
   readonly action: string
@@ -319,6 +320,7 @@ export function DiffPanelOverlay({
   const [allResult, setAllResult] = useState<GitDiffResult | null>(null)
   const [detailPath, setDetailPath] = useState('')
   const overviewScroll = useRef(0)
+  const scrollAcceleration = useMemo(() => new MacOSScrollAccel({ A: 0.75, maxMultiplier: 5, tau: 3.2 }), [])
   const [loading, setLoading] = useState(true)
   const [fileIdx, setFileIdx] = useState(0)
   const generation = useRef(0)
@@ -592,7 +594,7 @@ export function DiffPanelOverlay({
             width={filePaneWidth}
           >
             <GroupCaption count={files.length} label="FILE INDEX" t={t} width={filePaneWidth} />
-            <scrollbox key={files.length} ref={indexScrollRef} flexGrow={1} flexShrink={1} minHeight={0} scrollY scrollX={false}>
+            <scrollbox key={files.length} ref={indexScrollRef} scrollAcceleration={scrollAcceleration} flexGrow={1} flexShrink={1} minHeight={0} scrollY scrollX={false}>
             <Box flexDirection="column" flexShrink={0} height={files.length}>
             {files.map((file, index) => (
               <Box
@@ -626,9 +628,14 @@ export function DiffPanelOverlay({
             </scrollbox>
           </Box>
         ) : null}
-        <scrollbox ref={scrollRef} scrollX style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} viewportCulling>
+        <scrollbox ref={scrollRef} scrollAcceleration={scrollAcceleration} scrollX style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }} viewportCulling>
           <Box flexDirection="column" width={codeWidth}>
-            {loading ? <Text color={t.color.muted}>◌ Refreshing worktree changes…</Text> : null}
+            {loading ? (
+              <Text wrap="truncate-end">
+                <BrailleSpinner active t={t} />
+                <ShimmerText active t={t} text="Refreshing worktree changes…" />
+              </Text>
+            ) : null}
             {!loading && result?.kind === 'clean' ? (
               <Text color={t.color.muted}>working tree clean — nothing removed or replaced</Text>
             ) : null}

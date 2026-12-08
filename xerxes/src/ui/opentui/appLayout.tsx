@@ -105,6 +105,7 @@ import { Box, Span, Text } from './primitives.js'
 import { SessionPicker } from './sessionPicker.js'
 import { BrailleSpinner, ShimmerText, useShimmerTick } from './shimmerText.js'
 import { SideQuestionOverlay } from './sideQuestionOverlay.js'
+import { SuperagentOverlay } from './superagentOverlay.js'
 import { SwarmOverlay } from './swarmOverlay.js'
 import { LearningOverlay } from './learningOverlay.js'
 
@@ -304,21 +305,17 @@ function progressToneColor(tone: CompactProgressRow['tone'], t: Theme): string {
 }
 
 function CompactLiveProgress({ show }: { show: boolean }) {
-  const compact = useTerminalDimensions().height < 24
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
   const activity = useTurnSelector(state => state.activity)
-  const compacting = useTurnSelector(state => state.compacting)
   const outcome = useTurnSelector(state => state.outcome)
   const todos = useTurnSelector(state => state.todos)
   const turnTrail = useTurnSelector(state => state.turnTrail)
   const activityVisible =
     sectionMode('activity', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
   const toolsVisible = sectionMode('tools', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
-  // The pill owns verb/elapsed/tool-count while the turn runs, so the
-  // detailed rows stay only for what one row cannot say: the todo checklist,
-  // the outcome, and warnings/errors. Settled turns fall back to the full
-  // list so a post-turn outcome summary survives completion exactly as before.
+  // LiveProgressPill owns the active verb and compacting indicator while a turn
+  // runs, so detailed rows stay only for warnings/errors and transient outcomes.
   const live = useStore($turnLive)
   const rows = useMemo(
     () => compactProgressRows({ activity, outcome, todos, turnTrail }, { activityVisible, toolsVisible }),
@@ -326,31 +323,24 @@ function CompactLiveProgress({ show }: { show: boolean }) {
   )
   const visibleRows = useMemo(
     () =>
-      live
-        ? rows.filter(row => row.kind === 'todo' || row.kind === 'outcome' || (row.kind === 'activity' && row.tone !== 'info'))
-        : rows,
+      (live
+        ? rows.filter(row => row.kind === 'outcome' || (row.kind === 'activity' && row.tone !== 'info'))
+        : rows.filter(row => row.kind !== 'todo')),
     [live, rows]
   )
 
-
-  if (!show || (!visibleRows.some(row => row.kind !== 'todo') && !compacting)) {
+  if (!show || !visibleRows.length) {
     return null
   }
 
   return (
     <Box flexDirection="column" flexShrink={0} marginTop={1} paddingLeft={3}>
-      {compacting ? (
-        <Text wrap="truncate-end">
-          <BrailleSpinner active t={t} />
-          <ShimmerText active t={t} text="Compacting context…" />
-        </Text>
-      ) : null}
-      {visibleRows.filter(row => row.kind !== 'todo').map((row, index) => {
+      {visibleRows.map((row, index) => {
         const color = progressToneColor(row.tone, t)
-        const glyph = row.kind === 'todo' ? '◇' : row.kind === 'outcome' ? '✓' : row.kind === 'activity' ? '·' : '→'
+        const glyph = row.kind === 'outcome' ? '✓' : row.kind === 'activity' ? '·' : '→'
 
         return (
-          <Box key={`${row.kind}:${index}:${row.text}`} onClick={row.kind === 'todo' ? () => openOverlayIfUnblocked({ goal: true }) : undefined}>
+          <Box key={`${row.kind}:${index}:${row.text}`}>
             <Text color={color} wrap="truncate-end">
               <Span color={color}>{glyph} </Span>
               {row.text}
@@ -393,8 +383,10 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
   const goal = ui.info?.goal?.trim()
   const unfinished = todos.filter(todo => todo.status !== 'completed' && todo.status !== 'cancelled')
   const hasInProgressTodo = unfinished.some(todo => todo.status === 'in_progress')
+  const todoSpinning = live && hasInProgressTodo
   const goalActive = Boolean(goal && (!ui.info?.goal_phase || ui.info.goal_phase === 'active')) || live
-  const shouldShimmer = Boolean((goal || todos.length) && (goalActive || hasInProgressTodo))
+  const headerShimmer = Boolean(goal && goalActive && !todoSpinning)
+  const shouldShimmer = headerShimmer || todoSpinning
   const liveTick = useShimmerTick(shouldShimmer && tick === undefined)
   const effectiveTick = tick ?? liveTick
   if (!goal && !todos.length) return null
@@ -423,7 +415,7 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
         <Box flexDirection="row" flexShrink={1} minWidth={0} overflow="hidden">
           <Text wrap="truncate-end">
             <Span color={t.color.accent}>{`${GLYPH.state} `}</Span>
-            {goalActive ? (
+            {headerShimmer ? (
               <ShimmerText active t={t} text={headerText} tick={effectiveTick} />
             ) : (
               <>
@@ -442,11 +434,19 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
       {unfinished.slice(0, compact ? 1 : 2).map(todo => {
         const todoText = truncateEnd(todo.content, todoBudget)
         if (todo.status === 'in_progress') {
+          if (live) {
+            return (
+              <Text key={todo.id} wrap="truncate-end">
+                <Span color={t.ds.meta}>{'  '}</Span>
+                <BrailleSpinner active t={t} tick={effectiveTick} />
+                <ShimmerText active t={t} text={todoText} tick={effectiveTick} />
+              </Text>
+            )
+          }
           return (
             <Text key={todo.id} wrap="truncate-end">
-              <Span color={t.ds.meta}>{'  '}</Span>
-              <BrailleSpinner active t={t} tick={effectiveTick} />
-              <ShimmerText active t={t} text={todoText} tick={effectiveTick} />
+              <Span color={t.color.accent}>{'  ○ '}</Span>
+              <Span color={t.ds.title}>{todoText}</Span>
             </Text>
           )
         }
@@ -2662,25 +2662,6 @@ export function AppLayout({
       patchOverlayState({ swarm: !overlay.swarm })
       return
     }
-    if (agentHotkeyBlocked || overlay.agents || composer.completions.length > 0) {
-      return
-    }
-    const scroll = transcript.scrollRef.current
-    if (!scroll) {
-      return
-    }
-    if (event.name === 'pageup' || event.name === 'pagedown') {
-      const step = Math.max(4, Math.floor(Math.max(8, scroll.getViewportHeight()) * 0.75))
-      event.preventDefault()
-      event.stopPropagation()
-      scroll.scrollBy(event.name === 'pageup' ? -step : step)
-      return
-    }
-    if (event.shift && !event.ctrl && !event.meta && !event.super && (event.name === 'up' || event.name === 'down')) {
-      event.preventDefault()
-      event.stopPropagation()
-      scroll.scrollBy(event.name === 'up' ? -3 : 3)
-    }
   })
   const pendingInteraction = Boolean(
     overlay.approval || overlay.clarify || overlay.confirm || overlay.secret || overlay.sudo
@@ -2758,7 +2739,8 @@ export function AppLayout({
       overlay.runs ||
       overlay.snapshots ||
       overlay.workspaces ||
-      overlay.artifacts
+      overlay.artifacts ||
+      overlay.superagent
   )
 
   return (
@@ -2942,6 +2924,7 @@ export function AppLayout({
           {overlay.swarm ? (
             <SwarmOverlay key={ui.sid ?? ui.info?.session_id ?? 'swarm'} sessionId={ui.sid ?? ui.info?.session_id} t={t} />
           ) : null}
+          {overlay.superagent ? <SuperagentOverlay t={t} /> : null}
           {overlay.pager ? <PagerOverlay composer={composer} cwdLabel={status.cwdLabel} /> : null}
           {overlay.capabilities ? <CapabilitiesOverlay t={t} /> : null}
           {overlay.mcpSettings ? <McpSettingsOverlay t={t} /> : null}

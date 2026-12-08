@@ -1380,6 +1380,137 @@ export interface AcpStatusEventPayload {
   agents?: AcpExternalAgentInfo[]
 }
 
+export type LocalSuperagentTaskRelation =
+  | 'started'
+  | 'steered'
+  | 'stopped'
+  | 'goal'
+  | 'model'
+  | 'messaged'
+  | 'job'
+
+export interface LocalSuperagentTaskSnapshot {
+  readonly id: string
+  readonly workspace_id: string
+  readonly workspace_label: string
+  readonly title: string
+  readonly status: 'working' | 'idle' | 'blocked' | 'waiting' | 'failed'
+  readonly model: string
+  readonly activity?: string
+  readonly active_subagents: number
+  readonly total_subagents: number
+  readonly pending_count: number
+  readonly updated_at: string
+  readonly relation?: LocalSuperagentTaskRelation
+  readonly touched_at?: number
+}
+
+export interface LocalSuperagentStepPayload {
+  readonly id?: string
+  readonly kind?: 'say' | 'tool'
+  readonly tool?: string
+  readonly text: string
+  readonly state?: 'running' | 'done' | 'error'
+  readonly at: number
+}
+
+export interface LocalSuperagentDotWire {
+  readonly id: string
+  readonly name: string
+  readonly charter: string
+  readonly status: 'active' | 'paused' | 'retired'
+  readonly workspace_id: string | null
+  readonly cadence_cron: string | null
+  readonly timezone: string
+  readonly next_wake_at: number | null
+  readonly last_wake_at: number | null
+  readonly last_outcome: 'silent_noop' | 'notified' | 'acted' | 'error' | null
+  readonly last_summary: string | null
+  readonly silent_ticks: number
+  readonly wake_count: number
+  readonly depth: number
+  readonly memory_count: number
+}
+
+export interface LocalSuperagentWatchWire {
+  readonly id: string
+  readonly dot_id: string | null
+  readonly name: string
+  readonly kind: 'github' | 'web' | 'webhook'
+  readonly target: string
+  readonly view: string | null
+  readonly interval_seconds: number
+  readonly enabled: boolean
+  readonly last_checked_at: number | null
+  readonly last_changed_at: number | null
+  readonly change_count: number
+  readonly last_preview: string | null
+  readonly last_error: string | null
+}
+
+export interface LocalSuperagentInboxWire {
+  readonly id: string
+  readonly dot_id: string | null
+  readonly dot_name: string
+  readonly kind: 'briefing' | 'alert' | 'decision' | 'result'
+  readonly title: string
+  readonly body: string
+  readonly read: boolean
+  readonly created_at: number
+}
+
+export type LocalSuperagentEventPayload =
+  | {
+      readonly kind: 'message'
+      readonly message: {
+        readonly id: string
+        readonly role: 'user' | 'xerxes' | 'system'
+        readonly text: string
+        readonly created_at: number
+        readonly author_name?: string
+      }
+    }
+  | {
+      readonly kind: 'step'
+      readonly step: LocalSuperagentStepPayload
+    }
+  | {
+      readonly kind: 'status'
+      readonly working: boolean
+    }
+  | {
+      readonly kind: 'confirmation'
+      readonly confirmation: {
+        readonly id: string
+        readonly tool: string
+        readonly summary: string
+        readonly targets: readonly string[]
+        readonly state: string
+        readonly expires_at: number
+      }
+    }
+  | {
+      readonly kind: 'config'
+      readonly config: {
+        readonly profile: string
+        readonly model: string
+        readonly effort: string | null
+      } | null
+    }
+  | {
+      readonly kind: 'tasks'
+      readonly tasks: readonly LocalSuperagentTaskSnapshot[]
+    }
+  | {
+      readonly kind: 'dots'
+      readonly dots: readonly LocalSuperagentDotWire[]
+    }
+  | {
+      readonly kind: 'inbox'
+      readonly item: LocalSuperagentInboxWire
+      readonly unread_count: number
+    }
+
 export type GatewayEvent =
   | { payload: { workspace: string; counts: LearningCounts }; type: 'learning.changed'; session_id?: string }
   | { payload?: { skin?: GatewaySkin }; session_id?: string; type: 'gateway.ready' }
@@ -1542,5 +1673,6 @@ export type GatewayEvent =
   | { payload: SwarmEventPayload; session_id?: string; type: 'swarm_event' }
   | { payload: BtwEventPayload; session_id?: string; type: 'btw_event' }
   | { payload: AcpStatusEventPayload; session_id?: string; type: 'acp_status' }
+  | { payload: LocalSuperagentEventPayload; session_id?: string; type: 'superagent_event' }
 
 export type AnyEvent = GatewayEvent | { payload?: Record<string, unknown>; session_id?: string; type: string }

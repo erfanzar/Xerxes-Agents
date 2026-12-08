@@ -33,7 +33,7 @@ import { validateCaptureImage } from '../hub/supervisor/abilities/captureImage.j
 
 /** Largest accepted `hub.model.complete` request, as JSON. */
 export const HUB_MODEL_MAX_REQUEST_BYTES = 1024 * 1024
-export const HUB_MODEL_DEFAULT_MAX_TOKENS = 2048
+export const HUB_MODEL_DEFAULT_MAX_TOKENS = 8192
 export const HUB_MODEL_MAX_TOKENS = 8192
 export const HUB_MODEL_MAX_CONCURRENT = 2
 /**
@@ -55,7 +55,7 @@ export function hubModelTimeoutMs(environment: Readonly<Record<string, string | 
 }
 
 const MAX_MESSAGES = 500
-const MAX_TOOLS = 64
+const MAX_TOOLS = 128
 const MAX_LISTED_MODELS = 500
 const MAX_ERROR_CHARS = 240
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/
@@ -296,7 +296,8 @@ export class HubModelService {
     }
   }
 
-  async complete(owner: object, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+  async complete(owner: object, params: JsonRpcPayload, signal?: AbortSignal): Promise<JsonRpcPayload> {
+    if (signal?.aborted) return failure('provider_failed', 'the request was cancelled')
     if (Buffer.byteLength(JSON.stringify(params), 'utf8') > HUB_MODEL_MAX_REQUEST_BYTES) {
       return failure('invalid_request', `the request exceeds ${HUB_MODEL_MAX_REQUEST_BYTES} bytes`)
     }
@@ -315,6 +316,16 @@ export class HubModelService {
     if (this.active >= HUB_MODEL_MAX_CONCURRENT) return failure('busy', 'Too many model completions are running on this machine; retry shortly')
 
     const controller = new AbortController()
+    const onCallerAbort = (): void => {
+      controller.abort(signal?.reason ?? new Error('cancelled'))
+    }
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onCallerAbort()
+        return failure('provider_failed', 'the request was cancelled')
+      }
+      signal.addEventListener('abort', onCallerAbort, { once: true })
+    }
     this.active += 1
     let set = this.controllers.get(owner)
     if (!set) this.controllers.set(owner, set = new Set())
@@ -366,6 +377,7 @@ export class HubModelService {
       if (controller.signal.aborted) return failure('provider_failed', 'the request was cancelled')
       return failure('provider_failed', this.safe(error, profile))
     } finally {
+      signal?.removeEventListener('abort', onCallerAbort)
       this.active -= 1
       set.delete(controller)
       if (set.size === 0 && this.controllers.get(owner) === set) this.controllers.delete(owner)

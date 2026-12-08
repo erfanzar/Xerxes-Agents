@@ -312,12 +312,24 @@ function isExternalAcpBinding(binding: AcpSessionBinding | null | undefined): bi
   return Boolean(binding && binding.connected && binding.transport !== 'native' && binding.agent_id && binding.agent_id !== 'xerxes')
 }
 
+export interface ModelPickerTarget {
+  readonly title?: string
+  readonly activeProfile?: string
+  readonly activeModel?: string
+  readonly hideAcp?: boolean
+  readonly scopeLabel?: string
+  readonly onEffort?: () => void
+  readonly onPick: (choice: { profile: string; model: string }) => Promise<void> | void
+}
+
 export interface ModelPickerProps {
   allowPersistGlobal?: boolean
+  initialFilter?: string
   onCancel?: () => void
   onSelect: (value: string) => void
   sessionId?: null | string
   t?: Theme
+  target?: ModelPickerTarget
 }
 
 const consume = (event: KeyEvent) => {
@@ -413,10 +425,12 @@ const familyDisplayRows = (
 
 export function ModelPicker({
   allowPersistGlobal = false,
+  initialFilter = '',
   onCancel,
   onSelect,
   sessionId,
-  t: suppliedTheme
+  t: suppliedTheme,
+  target
 }: ModelPickerProps) {
   const { gw } = useGateway()
   const storeSessionId = useStore($uiSessionId)
@@ -425,6 +439,8 @@ export function ModelPicker({
   const { height, width } = useTerminalDimensions()
   const t = suppliedTheme ?? storeTheme
   const effectiveSessionId = sessionId === undefined ? storeSessionId : sessionId
+  const hideAcp = target?.hideAcp === true
+  const pickerTitle = target?.title ?? 'Model'
 
   // Mockup 09: on a wide terminal both stages sit side by side. Narrow
   // terminals keep the sequential wizard.
@@ -497,21 +513,33 @@ export function ModelPicker({
 
   const close = useCallback(() => {
     cancelActiveLogin()
-    patchOverlayState({ modelPicker: false })
+    if (!target) {
+      patchOverlayState({ modelPicker: false })
+    }
     onCancel?.()
-  }, [cancelActiveLogin, onCancel])
+  }, [cancelActiveLogin, onCancel, target])
 
   const select = useCallback(
     (value: string) => {
       cancelActiveLogin()
-      patchOverlayState({ modelPicker: false })
+      if (!target) {
+        patchOverlayState({ modelPicker: false })
+      }
       onSelect(value)
     },
-    [cancelActiveLogin, onSelect]
+    [cancelActiveLogin, onSelect, target]
   )
 
   const selectNativeModel = useCallback(
-    (value: string) => {
+    (profileSlug: string, model: string) => {
+      if (target) {
+        cancelActiveLogin()
+        void Promise.resolve(target.onPick({ profile: profileSlug, model }))
+        return
+      }
+      const value = `${model} --provider ${profileSlug}${
+        allowPersistGlobal && persistGlobal ? ' --global' : ` ${TUI_SESSION_MODEL_FLAG}`
+      }`
       if (isExternalAcpBinding(acpActiveBinding)) {
         setAcpBusy(true)
         void gw
@@ -529,7 +557,7 @@ export function ModelPicker({
       }
       select(value)
     },
-    [acpActiveBinding, gw, select, sessionParams]
+    [acpActiveBinding, allowPersistGlobal, cancelActiveLogin, gw, persistGlobal, select, sessionParams, target]
   )
 
   const patchAcpState = useCallback(
@@ -621,16 +649,20 @@ export function ModelPicker({
       .then(raw => ({ ok: true as const, raw }))
       .catch((reason: unknown) => ({ ok: false as const, reason }))
 
-    const acpPromise = refreshAcpAgents()
+    const acpPromise = hideAcp
+      ? Promise.resolve({ agents: [] as AcpExternalAgentInfo[], active: null, supported: false })
+      : refreshAcpAgents()
 
     void Promise.all([optionsPromise, acpPromise]).then(([optRes, acpRes]) => {
       if (!active) return
 
-      const resolvedActive = acpRes.supported
-        ? acpRes.active
-        : isExternalAcpBinding(storeUiState.acpBinding)
-          ? storeUiState.acpBinding
-          : null
+      const resolvedActive = hideAcp
+        ? null
+        : acpRes.supported
+          ? acpRes.active
+          : isExternalAcpBinding(storeUiState.acpBinding)
+            ? storeUiState.acpBinding
+            : null
 
       setAcpSupported(acpRes.supported)
       setAcpAgents(acpRes.agents)
@@ -670,37 +702,46 @@ export function ModelPicker({
         return
       }
 
-      const next = result.providers ?? []
+      const rawNext = result.providers ?? []
+      const next = target?.activeProfile
+        ? rawNext.map(item => ({ ...item, is_current: item.slug === target.activeProfile }))
+        : rawNext
       discoveries.current.clear()
       setDiscoveryVersion(version => version + 1)
       setProviders(next)
-      setCurrentModel(String(result.model ?? ''))
+      setCurrentModel(target?.activeModel !== undefined ? target.activeModel : String(result.model ?? ''))
+
+      const initialIdx = resolvedActive
+        ? (() => {
+            const acpRows = buildAcpSourceRows(acpRes.agents, resolvedActive)
+            const activeAcpPos = acpRows.findIndex(row => row.agentId === resolvedActive.agent_id)
+            return activeAcpPos >= 0 ? next.length + activeAcpPos : 0
+          })()
+        : Math.max(0, next.findIndex(provider => provider.is_current))
 
       if (resolvedActive) {
-        const acpRows = buildAcpSourceRows(acpRes.agents, resolvedActive)
-        const activeAcpPos = acpRows.findIndex(row => row.agentId === resolvedActive.agent_id)
-        setProviderIdx(activeAcpPos >= 0 ? next.length + activeAcpPos : 0)
         void loadAcpCatalog(resolvedActive.agent_id, resolvedActive)
-      } else {
-        setProviderIdx(
-          Math.max(
-            0,
-            next.findIndex(provider => provider.is_current)
-          )
-        )
       }
 
+      setProviderIdx(initialIdx)
       setModelIdx(0)
-      setSelectedSourceKey(null)
-      setStage('provider')
-      setFilter('')
+      const trimmedInitFilter = initialFilter.trim()
+      if (trimmedInitFilter && next[initialIdx]) {
+        setSelectedSourceKey(next[initialIdx]!.slug)
+        setStage('model')
+        setFilter(trimmedInitFilter)
+      } else {
+        setSelectedSourceKey(null)
+        setStage('provider')
+        setFilter('')
+      }
       setOptionsLoading(false)
     })
 
     return () => {
       active = false
     }
-  }, [effectiveSessionId, gw, loadAcpCatalog, optionsRequest, refreshAcpAgents, sessionParams])
+  }, [effectiveSessionId, gw, hideAcp, initialFilter, loadAcpCatalog, optionsRequest, refreshAcpAgents, sessionParams, target?.activeModel, target?.activeProfile])
 
   const discoverModels = useCallback(
     (selected: ModelOptionProvider, refresh = false) => {
@@ -1237,7 +1278,7 @@ export function ModelPicker({
     [providerNames, providers]
   )
 
-  const showAcpRows = acpSupported || providers.length > 0 || Boolean(acpActiveBinding) || !optionsError
+  const showAcpRows = !hideAcp && (acpSupported || providers.length > 0 || Boolean(acpActiveBinding) || !optionsError)
   const acpSourceRows = useMemo<AcpSourceRow[]>(
     () => (showAcpRows ? buildAcpSourceRows(acpAgents, acpActiveBinding) : []),
     [acpActiveBinding, acpAgents, showAcpRows]
@@ -1682,6 +1723,12 @@ export function ModelPicker({
         return
       }
 
+      if (event.ctrl && name === 'e' && target?.onEffort) {
+        consume(event)
+        target.onEffort()
+        return
+      }
+
       if (event.ctrl && name === 'e' && stage === 'model' && activeSource?.kind === 'native') {
         const selectedModel = modelRows[modelIdx]?.model
         if (selectedSourceKey && selectedModel) {
@@ -1770,11 +1817,7 @@ export function ModelPicker({
           const model = event.ctrl && filter.trim() ? filter.trim() : modelRows[modelIdx]?.model
 
           if (selectedSourceKey && model) {
-            selectNativeModel(
-              `${model} --provider ${selectedSourceKey}${
-                allowPersistGlobal && persistGlobal ? ' --global' : ` ${TUI_SESSION_MODEL_FLAG}`
-              }`
-            )
+            selectNativeModel(selectedSourceKey, model)
           }
 
           return
@@ -1859,11 +1902,7 @@ export function ModelPicker({
         const model = event.ctrl && filter.trim() ? filter.trim() : modelRows[modelIdx]?.model
         if (!provider || !model) return
 
-        selectNativeModel(
-          `${model} --provider ${provider.slug}${
-            allowPersistGlobal && persistGlobal ? ' --global' : ` ${TUI_SESSION_MODEL_FLAG}`
-          }`
-        )
+        selectNativeModel(provider.slug, model)
 
         return
       }
@@ -1941,6 +1980,7 @@ export function ModelPicker({
       stage,
       startAcpLoginFlow,
       submitAcpLoginCode,
+      target,
       twoPane
     ]
   )
@@ -1979,7 +2019,8 @@ export function ModelPicker({
   }, [filteredSourceRows, optionsLoading, providerIdx, selectedSourceKey, stage, twoPane])
 
   useEffect(() => {
-    if (!twoPane || stage !== 'provider' || optionsLoading || !selectedSourceKey) {
+    const discoverForInitFilter = stage === 'model' && Boolean(initialFilter.trim())
+    if ((!twoPane && !discoverForInitFilter) || (stage !== 'provider' && !discoverForInitFilter) || optionsLoading || !selectedSourceKey) {
       return
     }
 
@@ -1988,12 +2029,12 @@ export function ModelPicker({
       return
     }
 
-    const delay = browsedRef.current ? DISCOVERY_DEBOUNCE_MS : 0
+    const delay = browsedRef.current && !discoverForInitFilter ? DISCOVERY_DEBOUNCE_MS : 0
     browsedRef.current = true
     const timer = setTimeout(() => discoverModels(focused.provider), delay)
 
     return () => clearTimeout(timer)
-  }, [discoverModels, optionsLoading, selectedSourceKey, sourceRows, stage, twoPane])
+  }, [discoverModels, initialFilter, optionsLoading, selectedSourceKey, sourceRows, stage, twoPane])
 
   const renderAcpStep2Body = (row: AcpSourceRow, isFocusedPane: boolean, maxRows: number) => {
     const runtime = acpStates[row.agentId]
@@ -2294,7 +2335,7 @@ export function ModelPicker({
         panelHeight={Math.min(drawerCap, 6)}
         panelWidth={panelWidth}
         t={t}
-        title="Select model"
+        title={target?.title ?? 'Select model'}
         width={width}
       >
         <InfoRow color={t.color.muted}>loading provider profiles…</InfoRow>
@@ -2394,9 +2435,10 @@ export function ModelPicker({
                   focused.kind === 'acp' && !isAcpRowActive(focused.agentId) && focused.agent.available
                     ? 'Connect'
                     : 'Browse'
-              }
+              },
+              ...(target?.onEffort ? [{ key: 'Ctrl+E', label: 'effort' }] : [])
             ]
-          : []
+          : [...(target?.onEffort ? [{ key: 'Ctrl+E', label: 'effort' }] : [])]
         : rightAcp
           ? activeAcpLogin
             ? [
@@ -2418,14 +2460,24 @@ export function ModelPicker({
               { key: '←', label: 'providers' },
               { key: '↑/↓', label: 'Navigate' },
               { key: 'Enter', label: 'use' },
-              isLocalLimits ? { key: '', label: 'limits set locally' } : { key: 'Ctrl+E', label: 'edit limits' }
+              target?.onEffort
+                ? { key: 'Ctrl+E', label: 'effort' }
+                : isLocalLimits
+                  ? { key: '', label: 'limits set locally' }
+                  : { key: 'Ctrl+E', label: 'edit limits' }
             ]),
       ...(allowPersistGlobal && !rightAcp ? [{ key: 'Ctrl+G', label: 'set as default' }] : []),
       ...(rightNative && rightDiscovery?.status === 'error' ? [{ key: 'Ctrl+R', label: 'retry' }] : []),
       {
         key: 'current',
         label: `${compactPreview(displayedCurrentModel, 18)} (${
-          isExternalAcpBinding(acpActiveBinding) ? 'acp' : persistGlobal ? 'default' : 'session'
+          isExternalAcpBinding(acpActiveBinding)
+            ? 'acp'
+            : target
+              ? (target.scopeLabel ?? 'superagent')
+              : persistGlobal
+                ? 'default'
+                : 'session'
         })`
       },
       ...(activeAcpLogin || (rightAcp && !rightAcp.agent.available && !isAcpRowActive(rightAcp.agentId) && stage === 'model')
@@ -2445,7 +2497,7 @@ export function ModelPicker({
         panelHeight={widePanelHeight}
         panelWidth={panelWidth}
         t={t}
-        title="Model"
+        title={pickerTitle}
         titleDetail={activeSourceTitle}
         width={width}
       >
@@ -2688,7 +2740,7 @@ export function ModelPicker({
         panelHeight={panelHeight}
         panelWidth={panelWidth}
         t={t}
-        title="Model"
+        title={pickerTitle}
         width={width}
       >
         <InfoRow color={t.ds.secondary}>step 1/2 · provider · Enter to continue</InfoRow>
@@ -2814,9 +2866,11 @@ export function ModelPicker({
           <InfoRow color={t.color.muted}>{`↓ ${filteredSourceRows.length - offset - visible} more`}</InfoRow>
         ) : null}
         <InfoRow color={t.color.muted}>
-          {allowPersistGlobal
-            ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
-            : 'scope: live runtime'}
+          {target
+            ? `scope: ${target.scopeLabel ?? 'superagent'}${target.onEffort ? ' · Ctrl+E effort' : ''}`
+            : allowPersistGlobal
+              ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
+              : 'scope: live runtime'}
         </InfoRow>
       </ModalShell>
     )
@@ -2848,7 +2902,7 @@ export function ModelPicker({
         panelHeight={Math.min(drawerCap, 13)}
         panelWidth={panelWidth}
         t={t}
-        title="Model"
+        title={pickerTitle}
         titleDetail={activeAcpSource.label}
         width={width}
       >
@@ -2902,11 +2956,11 @@ export function ModelPicker({
         : discovery?.source === 'approved_local_setup'
           ? [
               { key: 'Enter', label: 'switch' },
-              { key: '', label: 'limits set locally' }
+              target?.onEffort ? { key: 'Ctrl+E', label: 'effort' } : { key: '', label: 'limits set locally' }
             ]
           : [
               { key: 'Enter', label: 'switch' },
-              { key: 'Ctrl+E', label: 'edit limits' },
+              target?.onEffort ? { key: 'Ctrl+E', label: 'effort' } : { key: 'Ctrl+E', label: 'edit limits' },
               { key: 'Ctrl+R', label: 'refresh' },
               { key: 'Ctrl+Enter', label: 'typed ID' }
             ]),
@@ -2920,7 +2974,7 @@ export function ModelPicker({
       panelHeight={panelHeight}
       panelWidth={panelWidth}
       t={t}
-      title="Model"
+      title={pickerTitle}
       titleDetail={activeSourceTitle}
       width={width}
     >
@@ -2992,9 +3046,11 @@ export function ModelPicker({
         <InfoRow color={t.color.muted}>{`↓ ${allDisplayRows.length - offset - visible} more`}</InfoRow>
       ) : null}
       <InfoRow color={t.color.muted}>
-        {allowPersistGlobal
-          ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
-          : 'scope: live runtime'}
+        {target
+          ? `scope: ${target.scopeLabel ?? 'superagent'}${target.onEffort ? ' · Ctrl+E effort' : ''}`
+          : allowPersistGlobal
+            ? `persist: ${persistGlobal ? 'global' : 'live runtime'} · Ctrl+G set as default`
+            : 'scope: live runtime'}
       </InfoRow>
     </ModalShell>
   )

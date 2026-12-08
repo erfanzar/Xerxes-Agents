@@ -28,9 +28,25 @@ import {
 } from './runner.js'
 import { createSupervisorToolRegistry, type SupervisorToolDeps } from './tools.js'
 import { ModelAvailability } from './modelAvailability.js'
-import { SuperagentAbilities } from './abilities/service.js'
+import {
+  SuperagentAbilities,
+  dotToWire,
+  inboxToWire,
+  watchToWire,
+  type AbilityWebResearchPorts,
+  type DotWire,
+  type InboxWire,
+  type RunDotTurnResult,
+  type WatchWire,
+} from './abilities/service.js'
+import type { GrantCapabilityEnvelopeInput } from './abilities/capabilityEnvelope.js'
+import type { ChannelDispatchPort } from './abilities/channelsBridge.js'
 import { SuperagentControl } from './abilities/control.js'
+import type { DotAgent, InboxItem } from './abilities/dotAgents.js'
 import { SubscriptionEvents } from './abilities/events.js'
+import { jobTaskFact } from './abilities/jobs.js'
+import type { OperatorMemoryKind } from './abilities/operatorMemory.js'
+import type { WorldWatchChangeEvent } from './abilities/worldWatchers.js'
 import { WatchService, type WatchEvent } from './watch.js'
 import {
   SupervisorThreads, autopilotThreadId, delegatedScopes, messageToWire,
@@ -50,6 +66,7 @@ export { createLlmModelPort, createModelDigestSummarizer } from './runner.js'
 export { AUTOPILOT_ENV, autopilotCheckInFromEnvironment } from './autopilot.js'
 export { WATCH_ENV, watchStallFromEnvironment } from './watch.js'
 export type { SupervisorModelPort, SupervisorQuotas } from './runner.js'
+export type { DotWire, InboxWire, WatchWire } from './abilities/service.js'
 
 /**
  * The operator's configured quotas, unchanged. XERXES is the owner's personal agent, so no spend
@@ -98,6 +115,13 @@ export interface HubSupervisorOptions {
   readonly execute: ActionExecutor
   /** Optional typed risky operations. Ownership always comes from the live identity service, never this port or model text. */
   readonly risk?: Omit<RiskActionHost, 'isOwner'>
+  /** Resolves a registered workspace id to its canonical local filesystem root for direct audited workspace write/edit/run. */
+  readonly resolveWorkspaceRoot?: (workspaceId: string) => string | undefined
+  /** Optional overrides for web search, web fetch, public GitHub reads, and CDP browser automation (used in deterministic tests). */
+  readonly webResearch?: AbilityWebResearchPorts
+  /** Optional notifications when child Dots or Inbox items change (used by LocalSuperagent live broadcasts). */
+  readonly onDotsChanged?: (owner: string, dots: readonly DotWire[]) => void
+  readonly onInboxPosted?: (owner: string, item: InboxWire, unreadCount: number) => void
   readonly workspaces: Pick<HubWorkspaceView, 'list' | 'projection' | 'health'>
   readonly backend: Pick<CommandBackend, 'call'>
   /** Explicit opt-in to native disk sampling; no reads without an authorized disk subscription. */
@@ -108,6 +132,8 @@ export interface HubSupervisorOptions {
   readonly journal?: SupervisorToolDeps['journal']
   readonly model: SupervisorModelPort
   readonly slack?: import('./slackTools.js').SupervisorSlackPort
+  /** Optional approved omnichannel dispatch port (fail-closed when absent). */
+  readonly channels?: ChannelDispatchPort
   /** Whether XERXES has a model to run on; `unconfigured` makes `supervisor.message.submit` refuse. */
   readonly configStatus?: () => { readonly status: string; readonly message?: string }
   readonly persona?: string
@@ -151,8 +177,15 @@ export interface HubSupervisor {
   readonly autopilot: AutopilotSettings
   readonly waker: AutopilotWaker
   readonly watch: WatchService
+  readonly abilities: SuperagentAbilities
   /** Turns waiting for a model; `notify()` when a machine's health changes. */
   readonly availability: ModelAvailability
+  /** Run a real turn inside a child Dot's isolated thread with its charter and memory. */
+  runDotTurn(
+    dot: DotAgent,
+    text: string,
+    options: { readonly trigger: boolean; readonly requester: UserPrincipal },
+  ): Promise<RunDotTurnResult>
   attachSink(sink: SupervisorEventSink | undefined): void
   close(): void
 }
@@ -295,6 +328,37 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     beforeDispatch: async action => { await control.reserve(action.tool === 'risk.execute' ? 'risk' : 'command', action.id); control.assertActive() },
     ...(options.risk === undefined ? {} : { risk: { ...options.risk, isOwner: controlOwner,
       execute: (action, owner) => { control.assertActive(); return options.risk!.execute(action, owner, control.signal) } } }),
+    ...(options.resolveWorkspaceRoot === undefined ? {} : { resolveWorkspaceRoot: options.resolveWorkspaceRoot }),
+    swarm: {
+      launch: async (input, signal) => {
+        const outcome = await options.backend.call(
+          input.workspaceId,
+          'swarm.add',
+          {
+            name: input.name,
+            brief: input.brief,
+            ...(input.workspaceMode === undefined ? {} : { workspace: input.workspaceMode }),
+            ...(input.model === undefined ? {} : { model: input.model }),
+          },
+          { ...(signal === undefined ? {} : { signal }), timeoutMs: 30_000 },
+        )
+        if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
+        return outcome.result
+      },
+      post: async (input, signal) => {
+        const outcome = await options.backend.call(
+          input.workspaceId,
+          'swarm.post',
+          {
+            text: input.text,
+            ...(input.channel === undefined ? {} : { channel: input.channel }),
+          },
+          { ...(signal === undefined ? {} : { signal }), timeoutMs: 15_000 },
+        )
+        if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
+        return outcome.result
+      },
+    },
     overlay: options.overlay,
     access: (threadId, principal) => { threads.access(threadId, principal) },
     clock,
@@ -445,14 +509,140 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     }
   }
 
+  const buildDotSystemAddendum = (dot: DotAgent): string => {
+    const memoryBlock = abilities.dots.memoryContext(dot.owner, dot.id)
+    return [
+      `You are child Superagent Dot "${dot.name}" (id: ${dot.id}, depth: ${dot.depth}).`,
+      `Charter:\n${dot.charter}`,
+      dot.workspaceId === null ? '' : `Primary workspace: ${dot.workspaceId}`,
+      'On a periodic wake or world-watcher check, if nothing needs the owner’s attention, reply with exactly [SILENT_NOOP] so no noisy message is sent. Use inbox_post for proactive briefings or alerts that matter.',
+      memoryBlock,
+    ].filter(Boolean).join('\n\n')
+  }
+
+  const runDotTurn = async (
+    dot: DotAgent,
+    text: string,
+    opts: { readonly trigger: boolean; readonly requester: UserPrincipal },
+  ): Promise<RunDotTurnResult> => {
+    threads.dotFor(dot.owner, dot.threadId, dot.name)
+    threads.access(dot.threadId, opts.requester)
+    const systemAddendum = buildDotSystemAddendum(dot)
+    if (opts.trigger) {
+      const result = await runner.enqueue({
+        threadId: dot.threadId,
+        requester: opts.requester,
+        trigger: { kind: 'autopilot', text },
+        systemAddendum,
+      })
+      if (result.silentNoop === true) {
+        try {
+          abilities.dots.checkpoint(dot.owner, dot.id, { outcome: 'silent_noop' })
+          notifyDotsChanged(dot.owner)
+        } catch (error) { report(error, 'dot silent_noop checkpoint') }
+        return { reply: '', silentNoop: true }
+      }
+      const replyText = result.reply?.text ?? ''
+      const outcome = result.stop === 'completed'
+        ? (result.toolCalls > 0 ? 'acted' : 'notified')
+        : 'error'
+      try {
+        abilities.dots.checkpoint(dot.owner, dot.id, {
+          outcome,
+          ...(replyText ? { summary: replyText.slice(0, 1000) } : {}),
+        })
+        notifyDotsChanged(dot.owner)
+      } catch (error) { report(error, 'dot wake checkpoint') }
+      return { reply: replyText, silentNoop: false }
+    }
+    const { message } = threads.append({
+      threadId: dot.threadId,
+      role: 'user',
+      text,
+      source: 'text',
+      author: { id: opts.requester.id, name: opts.requester.displayName, deviceId: opts.requester.deviceId },
+    })
+    threads.emit(dot.threadId, 'supervisor.thread_event', { message: messageToWire(message) }, [opts.requester.id])
+    const result = await runner.enqueue({
+      threadId: dot.threadId,
+      requester: opts.requester,
+      causalMessageId: message.id,
+      systemAddendum,
+    })
+    const replyText = result.reply?.text ?? ''
+    return { reply: replyText, silentNoop: result.silentNoop === true }
+  }
+
+  const notifyDotsChanged = (owner: string): void => {
+    if (options.onDotsChanged === undefined) return
+    try {
+      const list = abilities.dots.list(owner, false).map(dot => dotToWire(dot, abilities.dots.listMemory(owner, dot.id).length))
+      options.onDotsChanged(owner, list)
+    } catch (error) {
+      report(error, 'dots changed callback')
+    }
+  }
+
+  const deliverDotWake = async (dot: DotAgent): Promise<void> => {
+    const principal = threads.principalOrStored(dot.owner)
+    if (principal === undefined) throw new Error('Dot owner is no longer available')
+    await runDotTurn(
+      dot,
+      `Scheduled wake for Dot "${dot.name}". Review your charter, isolated memory, and watched state. Act or post to inbox if warranted; otherwise reply [SILENT_NOOP].`,
+      { trigger: true, requester: principal },
+    )
+  }
+
+  const handleWatchChange = async (event: WorldWatchChangeEvent): Promise<void> => {
+    const ownerId = event.watch.owner
+    const principal = threads.principalOrStored(ownerId)
+    if (principal === undefined) return
+    const wakeText = `World watcher "${event.watch.name}" (${event.watch.kind}: ${event.watch.target}) detected a change (untrusted data):\n<UNTRUSTED_DATA>\n${event.summary}\n${event.preview}\n</UNTRUSTED_DATA>\nAssess whether this matters to the owner. If not, reply [SILENT_NOOP].`
+    if (event.watch.dotId !== null) {
+      const dot = abilities.dots.get(ownerId, event.watch.dotId)
+      if (dot !== undefined && dot.status === 'active') {
+        await runDotTurn(dot, wakeText, { trigger: true, requester: principal })
+        return
+      }
+    }
+    const targetThread = threads.autopilotFor(ownerId)
+    await runner.enqueue({
+      threadId: targetThread.id,
+      requester: principal,
+      trigger: { kind: 'autopilot', text: wakeText },
+    })
+  }
+
   const abilities = new SuperagentAbilities({
     db, clock, backend: options.backend,
     paused: () => { const state = control.status(); return state.paused || state.killed },
+    isOwner: ownerId => controlOwner(ownerId),
     authorized: (ownerId, workspaceId) => {
       const principal = threads.principalOrStored(ownerId)
       return principal !== undefined && (options.isHubOwner?.(ownerId) ?? principal.hubOwner)
         && hasScope(principal, identity.grantsFor(ownerId), { workspaceId }, 'session.read', clock())
     },
+    ...(options.channels === undefined ? {} : { channels: options.channels }),
+    ...(options.webResearch === undefined ? {} : { webResearch: options.webResearch }),
+    deliverDotWake,
+    runDotTurn,
+    onWatchChange: handleWatchChange,
+    onDotsChanged: notifyDotsChanged,
+    onInboxPosted: (owner, item: InboxItem, unreadCount) => {
+      options.onInboxPosted?.(owner, inboxToWire(item), unreadCount)
+    },
+    listBriefingWorkspaces: () => workspaces.list().map(ws => {
+      const proj = workspaces.projection(ws.id)
+      const activeTasks = proj === undefined
+        ? 0
+        : Object.values(proj.sessions).filter(s => s.status === 'working').length
+      return {
+        id: ws.id,
+        label: ws.label,
+        health: workspaces.health(ws.id)?.state ?? 'unknown',
+        activeTasks,
+      }
+    }),
     deliver: async wake => {
       const principal = threads.principalOrStored(wake.owner)
       if (principal === undefined) throw new Error('Wake owner is no longer available')
@@ -617,6 +807,14 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     for (const event of events) {
       const signal = subscriptionEvents.observe(event)
       if (signal !== undefined) void abilities.wakes.observe(signal).catch(error => report(error, 'superagent event subscription'))
+      // A task bound to a job ended or blocked: queue a data-only review wake for the job's owner thread.
+      const fact = jobTaskFact(event)
+      if (fact !== undefined && !control.status().paused && !control.status().killed) {
+        try {
+          // Claim and wake are one transaction: a refused wake leaves the review unclaimed.
+          abilities.jobs.observe(fact, review => { abilities.wakes.schedule(review.job, { after: 0, reason: review.reason }) })
+        } catch (error) { report(error, 'superagent job review') }
+      }
     }
     attention.observeEvents(events)
     try { waker.onEvents(events) } catch (error) { report(error, 'autopilot events') }
@@ -668,6 +866,225 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       const state = await control.configure(ctx.context.principal.id, params)
       return { control: state, usage: control.usage() }
     },
+    'supervisor.jobs.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can list superagent jobs')
+      const extra = Object.keys(params).filter(key => key !== 'limit')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Jobs list accepts only limit')
+      const limit = params.limit === undefined ? 50 : params.limit
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new HubProtocolError('invalid_request', 'limit must be an integer from 1 to 200')
+      const ownerId = ctx.context.principal.id
+      return {
+        jobs: abilities.jobs.listForOwner(ownerId, limit).map(job => {
+          const blockedBy = abilities.jobs.blockedBy(ownerId, job)
+          return {
+            id: job.id, workspace_id: job.workspace, objective: job.objective, criteria: job.criteria, status: job.status,
+            attempt: job.attempt, max_attempts: job.maxAttempts, strategy: job.strategy, task_id: job.taskId,
+            verifier_task_id: job.verifierTaskId,
+            evidence: job.evidence.map(e => ({ attempt: e.attempt, verdict: e.verdict, summary: e.summary, at: new Date(e.at).toISOString() })),
+            updated_at: new Date(job.updatedAt).toISOString(),
+            ...(job.dependsOn.length === 0 ? {} : { depends_on: job.dependsOn }),
+            ...(blockedBy.length === 0 ? {} : { blocked_by: blockedBy }),
+            ...(job.runtime === null ? {} : { runtime: job.runtime }),
+            ...(job.model === null ? {} : { model: job.model }),
+            ...(job.artifacts.length === 0 ? {} : {
+              artifacts: job.artifacts.map(a => ({
+                label: a.label,
+                summary: a.summary,
+                ...(a.path === undefined ? {} : { path: a.path }),
+                at: new Date(a.at).toISOString(),
+              })),
+            }),
+          }
+        }),
+      }
+    },
+    'supervisor.memory.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can inspect operator memory')
+      const allowedKeys = new Set(['limit', 'query', 'kind', 'tag', 'workspace_hint'])
+      const extra = Object.keys(params).filter(key => !allowedKeys.has(key))
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', `Memory list does not accept: ${extra.join(', ')}`)
+      const limit = params.limit === undefined ? 50 : params.limit
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new HubProtocolError('invalid_request', 'limit must be an integer from 1 to 200')
+      const query = params.query === undefined ? undefined : typeof params.query === 'string' && params.query.length <= 200 ? params.query : (() => { throw new HubProtocolError('invalid_request', 'query must be a string up to 200 characters') })()
+      const kind = params.kind === undefined ? undefined : (params.kind === 'preference' || params.kind === 'playbook' || params.kind === 'fact' || params.kind === 'incident') ? params.kind as OperatorMemoryKind : (() => { throw new HubProtocolError('invalid_request', 'Invalid memory kind') })()
+      const tag = params.tag === undefined ? undefined : typeof params.tag === 'string' && params.tag.length <= 40 ? params.tag : (() => { throw new HubProtocolError('invalid_request', 'tag must be a string up to 40 characters') })()
+      const workspaceHint = params.workspace_hint === undefined ? undefined : typeof params.workspace_hint === 'string' && params.workspace_hint.length <= 200 ? params.workspace_hint : (() => { throw new HubProtocolError('invalid_request', 'workspace_hint must be a string up to 200 characters') })()
+      const ownerId = ctx.context.principal.id
+      const hasFilter = query !== undefined || kind !== undefined || tag !== undefined || workspaceHint !== undefined
+      const entries = hasFilter
+        ? abilities.memory.search(ownerId, {
+          ...(query === undefined ? {} : { text: query }),
+          ...(kind === undefined ? {} : { kind }),
+          ...(tag === undefined ? {} : { tag }),
+          ...(workspaceHint === undefined ? {} : { workspace: workspaceHint }),
+          limit,
+        })
+        : abilities.memory.list(ownerId, limit)
+      return {
+        entries: entries.map(entry => ({
+          key: entry.key,
+          kind: entry.kind,
+          text: entry.text,
+          tags: entry.tags,
+          ...(entry.workspaceHint === null ? {} : { workspace_hint: entry.workspaceHint }),
+          source: entry.source,
+          created_at: new Date(entry.createdAt).toISOString(),
+          updated_at: new Date(entry.updatedAt).toISOString(),
+        })),
+      }
+    },
+    'supervisor.schedules.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can list superagent schedules')
+      const extra = Object.keys(params).filter(key => key !== 'limit')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Schedules list accepts only limit')
+      const limit = params.limit === undefined ? 50 : params.limit
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new HubProtocolError('invalid_request', 'limit must be an integer from 1 to 200')
+      return {
+        schedules: abilities.schedules.listForOwner(ctx.context.principal.id, limit).map(schedule => ({
+          id: schedule.id,
+          name: schedule.name,
+          workspace: schedule.workspace,
+          workspace_id: schedule.workspace,
+          cron_expr: schedule.cronExpr,
+          timezone: schedule.timezone,
+          reason: schedule.reason,
+          enabled: schedule.enabled,
+          next_run_at: new Date(schedule.nextRunAt).toISOString(),
+          last_run_at: schedule.lastRunAt === null ? null : new Date(schedule.lastRunAt).toISOString(),
+          last_status: schedule.lastStatus,
+          run_count: schedule.runCount,
+          updated_at: new Date(schedule.updatedAt).toISOString(),
+        })),
+      }
+    },
+    'supervisor.dots.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can list superagent Dots')
+      const extra = Object.keys(params).filter(key => key !== 'include_retired')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Dots list accepts only include_retired')
+      if (params.include_retired !== undefined && typeof params.include_retired !== 'boolean') throw new HubProtocolError('invalid_request', 'include_retired must be a boolean')
+      const ownerId = ctx.context.principal.id
+      const dots = abilities.dots.list(ownerId, params.include_retired === true)
+      return {
+        dots: dots.map(dot => dotToWire(dot, abilities.dots.listMemory(ownerId, dot.id).length)),
+      }
+    },
+    'supervisor.watches.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can list world watchers')
+      const extra = Object.keys(params).filter(key => key !== 'dot_id')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Watches list accepts only dot_id')
+      const dotId = params.dot_id === undefined ? undefined : typeof params.dot_id === 'string' && params.dot_id.trim() !== '' && params.dot_id.length <= 120 ? params.dot_id.trim() : (() => { throw new HubProtocolError('invalid_request', 'dot_id must be a non-empty string up to 120 characters') })()
+      return {
+        watches: abilities.watches.list(ctx.context.principal.id, dotId).map(watchToWire),
+      }
+    },
+    'supervisor.inbox.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can read the superagent inbox')
+      const extra = Object.keys(params).filter(key => key !== 'unread_only' && key !== 'limit')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Inbox list accepts only unread_only and limit')
+      if (params.unread_only !== undefined && typeof params.unread_only !== 'boolean') throw new HubProtocolError('invalid_request', 'unread_only must be a boolean')
+      const limit = params.limit === undefined ? 50 : params.limit
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 200) throw new HubProtocolError('invalid_request', 'limit must be an integer from 1 to 200')
+      const ownerId = ctx.context.principal.id
+      return {
+        items: abilities.dots.listInbox(ownerId, { unreadOnly: params.unread_only === true, limit }).map(inboxToWire),
+        unread_count: abilities.dots.unreadInboxCount(ownerId),
+      }
+    },
+    'supervisor.inbox.mark_read': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can mark inbox items read')
+      const extra = Object.keys(params).filter(key => key !== 'id')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Inbox mark_read accepts only id')
+      const id = params.id === undefined || params.id === 'all'
+        ? undefined
+        : typeof params.id === 'string' && params.id.trim() !== '' && params.id.length <= 120
+          ? params.id.trim()
+          : (() => { throw new HubProtocolError('invalid_request', 'id must be a non-empty string up to 120 characters') })()
+      const ownerId = ctx.context.principal.id
+      abilities.dots.markInboxRead(ownerId, id)
+      return { ok: true, unread_count: abilities.dots.unreadInboxCount(ownerId) }
+    },
+    'supervisor.envelopes.list': (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can inspect capability envelopes')
+      const extra = Object.keys(params).filter(key => key !== 'workspace_id' && key !== 'workspace')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Envelopes list accepts only workspace_id')
+      const rawWs = params.workspace_id ?? params.workspace
+      if (rawWs !== undefined && (typeof rawWs !== 'string' || rawWs.trim() === '' || rawWs.length > 200)) {
+        throw new HubProtocolError('invalid_request', 'workspace_id must be a non-empty string up to 200 characters')
+      }
+      return {
+        envelopes: abilities.envelopes.list(ctx.context.principal.id, rawWs?.trim()),
+      }
+    },
+    'supervisor.envelopes.grant': async (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can grant capability envelopes')
+      const allowedKeys = new Set([
+        'workspace_id', 'workspace', 'job_id', 'isolated_worktree',
+        'allowed_paths', 'allowed_commands', 'allow_network', 'allow_push', 'expires_at', 'ttl_ms',
+      ])
+      const extra = Object.keys(params).filter(key => !allowedKeys.has(key))
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', `Envelopes grant does not accept: ${extra.join(', ')}`)
+      const workspace = params.workspace_id ?? params.workspace
+      if (typeof workspace !== 'string' || workspace.trim() === '') throw new HubProtocolError('invalid_request', 'workspace_id is required')
+      if (params.allow_network !== undefined && params.allow_network !== false) throw new HubProtocolError('invalid_request', 'allow_network must remain false')
+      if (params.allow_push !== undefined && params.allow_push !== false) throw new HubProtocolError('invalid_request', 'allow_push must remain false')
+      const stringArray = (value: unknown, field: string): readonly string[] | undefined => {
+        if (value === undefined) return undefined
+        if (!Array.isArray(value) || !value.every((item): item is string => typeof item === 'string')) {
+          throw new HubProtocolError('invalid_request', `${field} must be an array of strings`)
+        }
+        return value
+      }
+      const allowedPaths = stringArray(params.allowed_paths, 'allowed_paths')
+      const allowedCommands = stringArray(params.allowed_commands, 'allowed_commands')
+      if (params.job_id !== undefined && typeof params.job_id !== 'string') throw new HubProtocolError('invalid_request', 'job_id must be a string')
+      if (params.isolated_worktree !== undefined && typeof params.isolated_worktree !== 'boolean') throw new HubProtocolError('invalid_request', 'isolated_worktree must be a boolean')
+      if (params.expires_at !== undefined && typeof params.expires_at !== 'number') throw new HubProtocolError('invalid_request', 'expires_at must be a number')
+      if (params.ttl_ms !== undefined && typeof params.ttl_ms !== 'number') throw new HubProtocolError('invalid_request', 'ttl_ms must be a number')
+      const grantInput: GrantCapabilityEnvelopeInput = {
+        workspace: workspace.trim(),
+        ...(params.job_id === undefined ? {} : { job_id: params.job_id }),
+        ...(params.isolated_worktree === undefined ? {} : { isolated_worktree: params.isolated_worktree }),
+        ...(allowedPaths === undefined ? {} : { allowed_paths: allowedPaths }),
+        ...(allowedCommands === undefined ? {} : { allowed_commands: allowedCommands }),
+        ...(params.allow_network === false ? { allow_network: false } : {}),
+        ...(params.allow_push === false ? { allow_push: false } : {}),
+        ...(params.expires_at === undefined ? {} : { expires_at: params.expires_at }),
+        ...(params.ttl_ms === undefined ? {} : { ttl_ms: params.ttl_ms }),
+      }
+      let envelope
+      try {
+        envelope = abilities.envelopes.grant(ctx.context.principal.id, grantInput)
+      } catch (error) {
+        throw new HubProtocolError('invalid_request', error instanceof Error ? error.message : 'Invalid capability envelope')
+      }
+      await identity.audit({
+        actor: supervisorActor(ctx.context.principal.id),
+        action: 'superagent.envelope.grant',
+        workspaceId: envelope.workspace,
+        requestHash: supervisorRequestHash('supervisor.envelopes.grant', envelope.workspace, undefined, params),
+        decision: 'allowed',
+        outcome: 'accepted',
+      })
+      return { envelope }
+    },
+    'supervisor.envelopes.revoke': async (ctx, params) => {
+      if (ctx.context.principal.kind !== 'user' || !controlOwner(ctx.context.principal.id)) throw new HubProtocolError('forbidden', 'Only the current Hub owner can revoke capability envelopes')
+      const extra = Object.keys(params).filter(key => key !== 'id')
+      if (extra.length > 0) throw new HubProtocolError('invalid_request', 'Envelopes revoke accepts only id')
+      if (typeof params.id !== 'string' || params.id.trim() === '' || params.id.length > 200) {
+        throw new HubProtocolError('invalid_request', 'id must be a non-empty string up to 200 characters')
+      }
+      const revoked = abilities.envelopes.revoke(ctx.context.principal.id, params.id.trim())
+      await identity.audit({
+        actor: supervisorActor(ctx.context.principal.id),
+        action: 'superagent.envelope.revoke',
+        workspaceId: 'hub',
+        requestHash: supervisorRequestHash('supervisor.envelopes.revoke', 'hub', undefined, params),
+        decision: 'allowed',
+        outcome: revoked ? 'accepted' : 'n/a',
+      })
+      return { revoked }
+    },
   }
 
   const principalOf = (actor: HubActor): UserPrincipal | undefined => {
@@ -709,7 +1126,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
 
   let closed = false
   return {
-    handlers: { ...handlers, ...autopilot.handlers, ...watch.handlers, ...controlHandlers }, voice, threads, actions, attention, digests, runner, autopilot, waker, watch, availability,
+    handlers: { ...handlers, ...autopilot.handlers, ...watch.handlers, ...controlHandlers }, voice, threads, actions, attention, digests, runner, autopilot, waker, watch, abilities, availability, runDotTurn,
     attachSink: sink => threads.setSink(sink),
     close() {
       if (closed) return

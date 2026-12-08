@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
-import type { ScrollBoxRenderable } from '@opentui/core'
+import { MacOSScrollAccel, type ScrollBoxRenderable } from '@opentui/core'
 import { useKeyboard, usePaste, useTerminalDimensions } from '@opentui/react'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -234,6 +234,7 @@ export function ArtifactOverlay({ copyFn, initialQuery, t }: ArtifactOverlayProp
 
   const activeSummary = selectedIndex >= 0 ? filtered[selectedIndex] : undefined
   const activeId = activeSummary?.id ?? ''
+  const scrollAcceleration = useMemo(() => new MacOSScrollAccel({ A: 0.75, maxMultiplier: 5, tau: 3.2 }), [])
 
   useEffect(() => {
     let current = true
@@ -519,6 +520,7 @@ export function ArtifactOverlay({ copyFn, initialQuery, t }: ArtifactOverlayProp
               flexGrow={1}
               minHeight={0}
               ref={scrollRef}
+              scrollAcceleration={scrollAcceleration}
               verticalScrollbarOptions={{ visible: false }}
             >
               {activeSummary ? (
