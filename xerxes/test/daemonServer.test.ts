@@ -3698,7 +3698,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
       ok: true,
       daemon_protocol: 35,
       daemon_build_id: expect.any(String),
-      daemon_version: "0.8.73",
+      daemon_version: "0.9.0",
       provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 },
     });
@@ -5704,14 +5704,15 @@ test("initialize re-checks admitted turns across its flush and leaves them runni
     directory: join(directory, "sessions"),
   });
   const runner = new GatedRunner();
+  const runtime = new InMemoryDaemonRuntime(runner, {
+    currentProjectDirectory: directory,
+    model: "race-model",
+    transcriptStore: store,
+  });
   const server = new DaemonServer({
     socketPath,
     autoTitle: false,
-    runtime: new InMemoryDaemonRuntime(runner, {
-      currentProjectDirectory: directory,
-      model: "race-model",
-      transcriptStore: store,
-    }),
+    runtime,
   });
   await server.start();
   const initializer = await SocketTestClient.connect(socketPath);
@@ -5742,6 +5743,12 @@ test("initialize re-checks admitted turns across its flush and leaves them runni
     runner.release();
     await initializer.next((frame) => frame.id === 90);
     await initializer.next(eventFrame("turn_end"));
+
+    // Dirty the session so initialize's eviction flush performs a real save
+    // (clean sessions skip redundant disk rewrites) and parks on the gate.
+    const live = runtime.sessionStatus("evict-race");
+    expect(live).toBeDefined();
+    live!.metadata.title = "unsaved edit before eviction";
 
     // Block flushSessions inside the second initialize's eviction branch.
     store.armSaveGate();

@@ -10,7 +10,7 @@ export class ProviderTokenCounter {
   static countTokensForProvider(input: TokenCountInput, provider?: string, model?: string): number {
     const text = typeof input === 'string' ? input : this.messagesToText(input)
     const resolved = provider ?? (model ? this.detectProvider(model) : undefined)
-    const fallback = estimateTokens(text)
+    const fallback = estimateTextTokens(text)
     const images = typeof input === 'string' ? 0 : countImageParts(input) * TOKENS_PER_IMAGE
     return (resolved === 'google' ? Math.ceil(fallback * 1.1) : fallback) + images
   }
@@ -124,16 +124,100 @@ function contentToText(value: unknown): string {
  */
 const CJK_CODE_POINT_PATTERN =
   /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/gu
+const CJK_TEST_PATTERN =
+  /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/u
+const LEXICAL_TOKEN_PATTERN = /\p{L}+[\p{L}\p{N}_-]*|\p{N}+|[^\s\p{L}\p{N}]+/gu
+
+const TOKENS_PER_CJK_CODE_POINT = 0.75
 
 /**
- * Estimated tokens per CJK code point.
- *
- * Word-splitting heuristics collapse an entire Han run into a single lexical
- * token while measured BPE tokenizers emit roughly 0.6-1.0 tokens per CJK
- * character; 3/4 sits in the middle of that band and keeps the math exact
- * enough to stay deterministic (`Math.ceil(cjkCodePoints * 0.75)`).
+ * Single-pass zero-allocation ASCII lexical counter matching
+ * `/\p{L}+[\p{L}\p{N}_-]*|\p{N}+|[^\s\p{L}\p{N}]+/gu` exactly.
+ * Returns `-1` immediately if any non-ASCII code unit (>= 128) is encountered.
  */
-const TOKENS_PER_CJK_CODE_POINT = 0.75
+function countAsciiLexicalTokens(text: string): number {
+  const len = text.length
+  let i = 0
+  let count = 0
+  while (i < len) {
+    const c = text.charCodeAt(i)
+    if (c >= 128) return -1
+    // ASCII whitespace: space (32), \t (9), \n (10), \v (11), \f (12), \r (13)
+    if (c === 32 || (c >= 9 && c <= 13)) {
+      i += 1
+      continue
+    }
+    // ASCII letter: A-Z (65-90) or a-z (97-122)
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      count += 1
+      i += 1
+      while (i < len) {
+        const n = text.charCodeAt(i)
+        if (n >= 128) return -1
+        if (
+          (n >= 65 && n <= 90) ||
+          (n >= 97 && n <= 122) ||
+          (n >= 48 && n <= 57) ||
+          n === 95 ||
+          n === 45
+        ) {
+          i += 1
+        } else {
+          break
+        }
+      }
+      continue
+    }
+    // ASCII digit: 0-9 (48-57)
+    if (c >= 48 && c <= 57) {
+      count += 1
+      i += 1
+      while (i < len) {
+        const n = text.charCodeAt(i)
+        if (n >= 128) return -1
+        if (n >= 48 && n <= 57) i += 1
+        else break
+      }
+      continue
+    }
+    // Run of ASCII punctuation/symbols (non-space, non-letter, non-digit)
+    count += 1
+    i += 1
+    while (i < len) {
+      const n = text.charCodeAt(i)
+      if (n >= 128) return -1
+      if (
+        n === 32 ||
+        (n >= 9 && n <= 13) ||
+        (n >= 65 && n <= 90) ||
+        (n >= 97 && n <= 122) ||
+        (n >= 48 && n <= 57)
+      ) {
+        break
+      }
+      i += 1
+    }
+  }
+  return count
+}
+
+function countUnicodeLexicalTokens(text: string): number {
+  LEXICAL_TOKEN_PATTERN.lastIndex = 0
+  let count = 0
+  while (LEXICAL_TOKEN_PATTERN.exec(text) !== null) {
+    count += 1
+  }
+  return count
+}
+
+function countCjkCodePoints(text: string): number {
+  CJK_CODE_POINT_PATTERN.lastIndex = 0
+  let count = 0
+  while (CJK_CODE_POINT_PATTERN.exec(text) !== null) {
+    count += 1
+  }
+  return count
+}
 
 /**
  * Deterministic provider-independent token estimate.
@@ -151,14 +235,19 @@ const TOKENS_PER_CJK_CODE_POINT = 0.75
  *    code points removed. Inputs without CJK characters therefore keep their
  *    exact previous estimates; empty input still estimates 0.
  */
-function estimateTokens(text: string): number {
+export function estimateTextTokens(text: string): number {
   if (!text) return 0
+  const asciiLexical = countAsciiLexicalTokens(text)
+  if (asciiLexical >= 0) {
+    // Pure ASCII has zero CJK code points by definition.
+    return Math.max(1, asciiLexical, Math.ceil(text.length / 4))
+  }
   const baseline = heuristicEstimate(text)
-  const cjkMatches = text.match(CJK_CODE_POINT_PATTERN)
-  if (!cjkMatches?.length) {
+  if (!CJK_TEST_PATTERN.test(text)) {
     return baseline
   }
-  const cjkContribution = Math.ceil(cjkMatches.length * TOKENS_PER_CJK_CODE_POINT)
+  const cjkCount = countCjkCodePoints(text)
+  const cjkContribution = Math.ceil(cjkCount * TOKENS_PER_CJK_CODE_POINT)
   const nonCjkText = text.replace(CJK_CODE_POINT_PATTERN, '')
   return Math.max(baseline, cjkContribution + heuristicEstimate(nonCjkText))
 }
@@ -166,9 +255,7 @@ function estimateTokens(text: string): number {
 /** Lexical-token plus chars-per-4 estimate for a single script run. */
 function heuristicEstimate(text: string): number {
   if (!text) return 0
-  // Words and numbers count individually while a run of punctuation/symbols counts once
-  // per run. One token per non-space character over-counted punctuation-dense content
-  // (code, JSON, diffs) by roughly 2x versus BPE merge behavior.
-  const lexical = text.match(/\p{L}+[\p{L}\p{N}_-]*|\p{N}+|[^\s\p{L}\p{N}]+/gu)?.length ?? 0
+  const asciiLexical = countAsciiLexicalTokens(text)
+  const lexical = asciiLexical >= 0 ? asciiLexical : countUnicodeLexicalTokens(text)
   return Math.max(1, lexical, Math.ceil(text.length / 4))
 }

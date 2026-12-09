@@ -46,6 +46,22 @@ const METHOD = /^[A-Za-z0-9_.]{1,128}$/
 
 const EVENT_CHANNEL = 'daemon:event'
 const CALL_CHANNEL = 'daemon:call'
+export const SUPERAGENT_CALL_CHANNEL = 'superagent:call'
+export const SUPERAGENT_EVENT_CHANNEL = 'superagent:event'
+/** Local Mac-only Superagent RPCs allowed over `superagent:call` (never routed to SSH remote daemons). */
+export const SUPERAGENT_ALLOWED_METHODS: ReadonlySet<string> = new Set([
+  'superagent.open',
+  'superagent.send',
+  'superagent.cancel',
+  'superagent.respond',
+  'superagent.config',
+  'superagent.list',
+  'superagent.control',
+  'provider_list',
+  'provider_models',
+  'provider.list',
+  'model.catalog',
+])
 const WORKSPACE_CHANNEL = 'desktop:choose-workspace'
 const USE_WORKSPACE_CHANNEL = 'desktop:use-workspace'
 const WORKSPACE_STATE_CHANNEL = 'desktop:workspace'
@@ -564,6 +580,27 @@ export function createBridge(transport: BridgeTransport) {
     if (typeof path !== 'string' || !path)
       return Promise.reject(new TypeError('invalid preset path'))
     return transport.invoke(OPEN_PRESET_PATH_CHANNEL, path) as Promise<boolean>
+  },
+
+  /**
+   * Call the local Mac daemon's Superagent RPCs (`superagent.*`, `provider.list`,
+   * `model.catalog`), even when the active workspace tab is attached to an SSH
+   * remote host.
+   */
+  superagentCall(method: unknown, params?: unknown): Promise<Record<string, unknown>> {
+    if (typeof method !== 'string' || !SUPERAGENT_ALLOWED_METHODS.has(method)) {
+      return Promise.reject(new TypeError('invalid superagent rpc method'))
+    }
+    return transport.invoke(SUPERAGENT_CALL_CHANNEL, method, cleanParams(params)) as Promise<Record<string, unknown>>
+  },
+
+  /** Subscribe to live `superagent_event` frames from the local Mac daemon. */
+  onSuperagentEvent(handler: (event: { type: string; payload: Record<string, unknown> }) => void): () => void {
+    if (typeof handler !== 'function') throw new TypeError('handler must be a function')
+    return transport.on(SUPERAGENT_EVENT_CHANNEL, frame => {
+      const clean = cleanEvent(frame)
+      if (clean && clean.type === 'superagent_event') handler(clean)
+    })
   },
   }
 }

@@ -84,8 +84,8 @@ export class DaemonRpc extends EventEmitter {
   private readonly env: Env
   private readonly deadlineMs: number
   private socket: Socket | null = null
-  private buffer = ''
-  private scanOffset = 0
+  private pendingChunks: string[] = []
+  private pendingBytes = 0
   private seq = 1
   private readonly waiters = new Map<number, Waiter>()
   private initializeWaiters = 0
@@ -290,8 +290,8 @@ export class DaemonRpc extends EventEmitter {
     const socket = this.socket
     this.socket = null
     socket?.destroy()
-    this.buffer = ''
-    this.scanOffset = 0
+    this.pendingChunks = []
+    this.pendingBytes = 0
     this.stderrRing = []
     this.failWaiters(new Error('connection disposed'))
     this.removeAllListeners()
@@ -425,8 +425,8 @@ export class DaemonRpc extends EventEmitter {
   private attach(sock: Socket): void {
     this.socket = sock
     this.connectionLeaseAttached = false
-    this.buffer = ''
-    this.scanOffset = 0
+    this.pendingChunks = []
+    this.pendingBytes = 0
     this.attachedAt = Date.now()
     this.heardSinceAttach = false
     // Up to 16 concurrent provider.remote.request streams register once('close') alongside attach().
@@ -484,43 +484,63 @@ export class DaemonRpc extends EventEmitter {
       this.retries = 0
       this.silentCloses = 0
     }
-    const previousLen = this.buffer.length
-    this.buffer = previousLen === 0 ? chunk : this.buffer + chunk
+    if (!chunk) return
+    let nl = chunk.indexOf('\n')
+    if (nl === -1) {
+      // No frame terminator in this chunk: accumulate in O(1) without O(N^2) string copying.
+      this.pendingChunks.push(chunk)
+      this.pendingBytes += Buffer.byteLength(chunk, 'utf8')
+      if (this.pendingBytes > MAX_FRAME_BYTES) {
+        this.breakOversized()
+      }
+      return
+    }
     let start = 0
-    let nl = this.buffer.indexOf('\n', Math.max(start, this.scanOffset))
+    // Complete the first line by joining any prior pending chunks once.
+    const firstSegment = chunk.slice(0, nl)
+    const firstLine = this.pendingChunks.length === 0
+      ? firstSegment
+      : `${this.pendingChunks.join('')}${firstSegment}`
+    this.pendingChunks = []
+    this.pendingBytes = 0
+    if (this.exceedsFrameLimit(firstLine)) {
+      this.breakOversized()
+      return
+    }
+    if (firstLine.trim()) this.onFrame(firstLine)
+    if (this.stopped) return
+    start = nl + 1
+    nl = chunk.indexOf('\n', start)
     while (nl !== -1) {
-      const line = this.buffer.slice(start, nl)
+      const line = chunk.slice(start, nl)
       start = nl + 1
       if (this.exceedsFrameLimit(line)) {
         this.breakOversized()
         return
       }
       if (line.trim()) this.onFrame(line)
-      if (this.stopped) {
-        this.buffer = ''
-        this.scanOffset = 0
+      if (this.stopped) return
+      nl = chunk.indexOf('\n', start)
+    }
+    if (start < chunk.length) {
+      const remainder = chunk.slice(start)
+      // Detach small trailing fragments from large multi-KB/MB chunks so V8 does not pin the parent buffer.
+      const detached = chunk.length > 65_536 && remainder.length < 4_096
+        ? Buffer.from(remainder, 'utf8').toString('utf8')
+        : remainder
+      const detachedBytes = Buffer.byteLength(detached, 'utf8')
+      if (detachedBytes > MAX_FRAME_BYTES) {
+        this.breakOversized()
         return
       }
-      nl = this.buffer.indexOf('\n', start)
+      this.pendingChunks = [detached]
+      this.pendingBytes = detachedBytes
     }
-    if (start > 0) {
-      if (start >= this.buffer.length) {
-        this.buffer = ''
-      } else {
-        const remainder = this.buffer.slice(start)
-        // Detach small trailing fragments from large multi-KB/MB chunks so V8 does not pin the parent buffer.
-        this.buffer = this.buffer.length > 65_536 && remainder.length < 4_096
-          ? Buffer.from(remainder, 'utf8').toString('utf8')
-          : remainder
-      }
-    }
-    this.scanOffset = this.buffer.length
-    if (this.exceedsFrameLimit(this.buffer)) this.breakOversized()
   }
 
   private breakOversized(): void {
-    this.buffer = ''
-    this.scanOffset = 0
+    this.pendingChunks = []
+    this.pendingBytes = 0
     this.emit('protocol_error', {
       message: `gateway frame exceeds maximum size of ${MAX_FRAME_BYTES} bytes`,
     })

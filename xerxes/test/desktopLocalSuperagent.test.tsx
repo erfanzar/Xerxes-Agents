@@ -1,0 +1,259 @@
+// Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
+// Licensed under the Apache License, Version 2.0.
+
+import { expect, test } from 'bun:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import { initialHubState, initialSupervisorConfig, type HubState } from '../src/client/hubStore.js'
+import type { SupervisorStep } from '../src/client/hubParsers.js'
+import {
+  createLocalSuperagentSession,
+  type DesktopDotEntry,
+  type DesktopInboxEntry,
+  type DesktopJobEntry,
+  type DesktopMemoryEntry,
+  type DesktopWatchEntry,
+  type LocalDaemonBridge,
+} from '../src/desktop/renderer/localSuperagentClient.js'
+import {
+  SuperagentAgentsPanel,
+  SuperagentInboxPanel,
+  SuperagentJobsPanel,
+  SuperagentWatchesPanel,
+} from '../src/desktop/renderer/SuperagentPanels.js'
+import { SupervisorView, type SuperagentExtras } from '../src/desktop/renderer/SupervisorPage.js'
+import { LiveSteps } from '../src/desktop/renderer/SupervisorThread.js'
+
+const noop = (): void => {}
+const plain = (html: string): string => html.replaceAll('<!-- -->', '')
+
+function makeFakeBridge() {
+  const calls: Array<{ method: string; params: Record<string, unknown> | undefined }> = []
+  const listeners = new Set<(event: { type: string; payload: Record<string, unknown> }) => void>()
+  const bridge: LocalDaemonBridge = {
+    async call(method, params) {
+      calls.push({ method, params })
+      if (method === 'superagent.open') {
+        return {
+          ok: true,
+          hostname: 'erfans-macbook',
+          config: { profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' },
+          messages: [{ id: 'm1', role: 'xerxes', text: 'Ready locally.', at: '2026-12-08T21:00:00.000Z', source: 'text' }],
+          confirmations: [],
+          working: false,
+          steps: [],
+          workspaces: [{ id: 'ws1', label: 'Xerxes-Agents', session_count: 2 }],
+          dots: [{ id: 'dot-1', name: 'easydel-watcher', role: 'Monitor EasyDeL releases', status: 'active', depth: 1, cadence_cron: '0 */2 * * *', silent_ticks: 3, wake_count: 5, memory_count: 2, created_at: '2026-12-08T20:00:00.000Z' }],
+          inbox_unread: 2,
+          active_dot: params?.dot_id === 'dot-1'
+            ? { id: 'dot-1', name: 'easydel-watcher', role: 'Monitor EasyDeL releases', status: 'active', depth: 1, cadence_cron: '0 */2 * * *', silent_ticks: 3, wake_count: 5, memory_count: 2, created_at: '2026-12-08T20:00:00.000Z' }
+            : null,
+          autopilot: { enabled: true, mode: 'auto' },
+          control: { revision: 1, paused: false, killed: false, usage: { actions: 2, wakes: 1, model_calls: 4, tokens: 1200, usd: null } },
+        }
+      }
+      if (method === 'superagent.send') return { ok: true, accepted: true, message_id: 'm2' }
+      if (method === 'superagent.list') {
+        if (params?.kind === 'inbox') {
+          return {
+            ok: true,
+            unread_count: 1,
+            items: [{ id: 'inb-1', source_kind: 'dot', source_name: 'easydel-watcher', kind: 'briefing', priority: 'normal', title: 'EasyDeL v0.3.0 released', body: 'New tag detected.', read: false, created_at: '2026-12-08T21:10:00.000Z' }],
+          }
+        }
+        if (params?.kind === 'watches') {
+          return {
+            ok: true,
+            watches: [{ id: 'w-1', name: 'EasyDeL Releases', kind: 'github', target: 'erfanzar/EasyDeL#releases', cadence_seconds: 600, enabled: true, check_count: 4, change_count: 1 }],
+          }
+        }
+        if (params?.kind === 'memory') return { ok: true, entries: [{ key: 'runtime', value: 'Bun only', scope: 'global' }] }
+        if (params?.kind === 'schedules') return { ok: true, schedules: [{ id: 'sc-1', cron: '0 9 * * *', prompt: 'Morning briefing', enabled: true }] }
+        if (params?.kind === 'jobs') return { ok: true, jobs: [{ id: 'job-1', title: 'Ship v0.8.73', status: 'running', workspace_label: 'Xerxes-Agents' }] }
+        if (params?.kind === 'dots') return { ok: true, dots: [] }
+      }
+      if (method === 'superagent.control') return { ok: true, unread_count: 0 }
+      if (method === 'provider.list') return { ok: true, profiles: [{ name: 'anthropic', provider: 'anthropic', model: 'claude-sonnet-4-6' }] }
+      if (method === 'model.catalog') return { ok: true, models: [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', supports_thinking: true }] }
+      return { ok: true }
+    },
+    onEvent(handler) {
+      listeners.add(handler)
+      return () => { listeners.delete(handler) }
+    },
+  }
+  const emit = (type: string, payload: Record<string, unknown>) => {
+    for (const listener of listeners) listener({ type, payload })
+  }
+  return { bridge, calls, emit }
+}
+
+test('createLocalSuperagentSession hydrates state, handles live superagent_event, and routes dot sends', async () => {
+  const { bridge, calls, emit } = makeFakeBridge()
+  const session = createLocalSuperagentSession(bridge)
+  await session.open()
+
+  const snap = session.getSnapshot()
+  expect(snap.hostname).toBe('erfans-macbook')
+  expect(snap.hub.supervisor.phase).toBe('ready')
+  expect(snap.hub.supervisor.messages).toHaveLength(1)
+  expect(snap.hub.supervisorConfig.status).toBe('configured')
+  expect(snap.hub.supervisorConfig.config?.model).toBe('claude-sonnet-4-6')
+  expect(snap.dots).toHaveLength(1)
+  expect(snap.inboxUnread).toBe(2)
+
+  emit('superagent_event', {
+    kind: 'message',
+    message: { id: 'm-live', role: 'xerxes', text: 'Live delta landed.', at: '2026-12-08T21:15:00.000Z', source: 'text' },
+  })
+  expect(session.getSnapshot().hub.supervisor.messages.map(m => m.id)).toEqual(['m1', 'm-live'])
+
+  await session.selectDot('dot-1')
+  expect(session.getSnapshot().activeDot?.name).toBe('easydel-watcher')
+  await session.send('Check releases')
+  expect(calls.at(-1)).toEqual({ method: 'superagent.send', params: { text: 'Check releases', dot_id: 'dot-1' } })
+
+  await session.loadInbox()
+  expect(session.getSnapshot().inbox).toHaveLength(1)
+  await session.markInboxRead('inb-1')
+  expect(session.getSnapshot().inboxUnread).toBe(0)
+  expect(session.getSnapshot().inbox[0]?.read).toBe(true)
+
+  await session.loadWatches()
+  expect(session.getSnapshot().watches).toHaveLength(1)
+  expect(session.getSnapshot().memory).toHaveLength(1)
+  expect(session.getSnapshot().schedules).toHaveLength(1)
+
+  await session.loadJobs()
+  expect(session.getSnapshot().jobs).toHaveLength(1)
+
+  await session.loadModelOptions({ machineId: 'local' })
+  expect(session.getSnapshot().hub.supervisorConfig.options.options?.profiles[0]?.name).toBe('anthropic')
+  expect(session.getSnapshot().hub.supervisorConfig.options.options?.models?.[0]?.id).toBe('claude-sonnet-4-6')
+
+  session.dispose()
+})
+
+test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and active Dot context bar', () => {
+  const dot: DesktopDotEntry = {
+    id: 'dot-1',
+    name: 'easydel-watcher',
+    role: 'Tracks EasyDeL releases and CI regressions',
+    status: 'active',
+    depth: 1,
+    cadenceCron: '0 */2 * * *',
+    silentTicks: 4,
+    wakeCount: 6,
+    memoryCount: 3,
+    createdAt: '2026-12-08T20:00:00.000Z',
+  }
+  const extras: SuperagentExtras = {
+    mode: 'local',
+    onSwitchMode: noop,
+    dots: [dot],
+    activeDotId: dot.id,
+    activeDot: dot,
+    onSelectDot: noop,
+    onControlDot: noop,
+    onRefreshDots: noop,
+    inbox: [],
+    inboxUnread: 3,
+    onMarkInboxRead: noop,
+    onGenerateBriefing: noop,
+    onRefreshInbox: noop,
+    watches: [],
+    memory: [],
+    schedules: [],
+    onControlWatch: noop,
+    onRefreshWatches: noop,
+    jobs: [],
+    onRefreshJobs: noop,
+  }
+  const state: HubState = {
+    ...initialHubState(),
+    connection: { state: 'live' },
+    supervisor: {
+      phase: 'ready',
+      busy: false,
+      messages: [{ id: 'm1', role: 'xerxes', text: 'All green.', at: '2026-12-08T21:00:00.000Z', source: 'text' }],
+      confirmations: [],
+    },
+    supervisorConfig: {
+      ...initialSupervisorConfig(),
+      phase: 'ready',
+      status: 'configured',
+      canEdit: true,
+      config: { machineId: 'local', machineLabel: 'erfans-macbook', profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' },
+    },
+  }
+  const html = plain(renderToStaticMarkup(createElement(SupervisorView, {
+    state,
+    superagent: extras,
+    hubLabel: 'erfans-macbook',
+    now: Date.parse('2026-12-08T21:30:00.000Z'),
+    onSend: async () => true,
+    onRespond: noop,
+    onReopen: noop,
+    onOpenSettings: noop,
+    chooserOpen: false,
+    onChooserChange: noop,
+    onChooserShown: noop,
+    onOptions: noop,
+    onSaveModel: async () => true,
+  })))
+
+  expect(html).toContain('>Agents<span class="supervisor__count">1</span>')
+  expect(html).toContain('>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>')
+  expect(html).toContain('>Watches<')
+  expect(html).toContain('>Jobs<')
+  expect(html).toContain('aria-label="Superagent host"')
+  expect(html).toContain('← Main XERXES')
+  expect(html).toContain('placeholder="Message easydel-watcher…"')
+  expect(html).toContain('<span class="xmsg__who">easydel-watcher</span>')
+})
+
+test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly', () => {
+  const now = Date.parse('2026-12-08T22:00:00.000Z')
+  const dot: DesktopDotEntry = { id: 'd1', name: 'ci-guard', role: 'Watch CI', status: 'active', depth: 1, cadenceCron: '*/30 * * * *', silentTicks: 2, wakeCount: 3, memoryCount: 1, createdAt: '2026-12-08T20:00:00.000Z' }
+  const inboxItem: DesktopInboxEntry = { id: 'i1', sourceKind: 'dot', sourceName: 'ci-guard', kind: 'alert', priority: 'high', title: 'Build green', body: 'All checks passed.', read: false, createdAt: '2026-12-08T21:55:00.000Z' }
+  const watch: DesktopWatchEntry = { id: 'w1', name: 'Repo', kind: 'github', target: 'erfanzar/EasyDeL', cadenceSeconds: 600, enabled: true, checkCount: 5, changeCount: 1 }
+  const memory: DesktopMemoryEntry = { key: 'pref:bun', value: 'Always use Bun', scope: 'global' }
+  const job: DesktopJobEntry = { id: 'j1', title: 'Release v0.8.73', status: 'running', workspaceLabel: 'Xerxes-Agents' }
+
+  const agentsHtml = plain(renderToStaticMarkup(createElement(SuperagentAgentsPanel, { dots: [dot], activeDotId: null, loading: false, now, onSelectDot: noop, onControlDot: noop, onRefresh: noop, onAskSpawn: noop })))
+  expect(agentsHtml).toContain('ci-guard')
+  expect(agentsHtml).toContain('3 wakes (2 quiet)')
+  expect(agentsHtml).toContain('>Wake<')
+
+  const inboxHtml = plain(renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [inboxItem], unreadCount: 1, loading: false, now, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop })))
+  expect(inboxHtml).toContain('Build green')
+  expect(inboxHtml).toContain('Mark all read')
+  expect(inboxHtml).toContain('Generate briefing')
+
+  const watchesHtml = plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop })))
+  expect(watchesHtml).toContain('erfanzar/EasyDeL')
+  expect(watchesHtml).toContain('Check now')
+  expect(watchesHtml).toContain('Always use Bun')
+
+  const jobsHtml = plain(renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs: [job], loading: false, now, onRefresh: noop })))
+  expect(jobsHtml).toContain('Release v0.8.73')
+})
+
+test('LiveSteps collapses bursts of >3 completed tool steps into a quiet disclosure while keeping running steps live', () => {
+  const mk = (id: string, text: string, state: SupervisorStep['state']): SupervisorStep => ({
+    id, turnId: 't1', kind: 'tool', text, state, at: '2026-12-08T22:00:00.000Z',
+  })
+  const html = plain(renderToStaticMarkup(createElement(LiveSteps, {
+    steps: [
+      mk('1', 'Searching the web', 'done'),
+      mk('2', 'Fetching a web page', 'done'),
+      mk('3', 'Fetching a web page', 'done'),
+      mk('4', 'Reading GitHub', 'done'),
+      mk('5', 'Fetching a web page', 'running'),
+    ],
+    seconds: 12,
+  })))
+  expect(html).toContain('Used 4 tools')
+  expect(html).toContain('class="xstep" data-state="running"')
+})

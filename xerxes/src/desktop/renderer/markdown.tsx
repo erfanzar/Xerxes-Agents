@@ -577,6 +577,58 @@ export function splitTableRow(line: string): string[] {
   return cells
 }
 
+/**
+ * Split streaming markdown into `[settledPrefix, liveTail]` at the last
+ * top-level blank line outside any open fenced code block or display math
+ * block (`$$` / `\[`). Because `markdownBlocks` flushes every paragraph, list,
+ * blockquote, and table at a top-level blank line and never looks back across
+ * it, `settledPrefix` can be parsed once and served from `markdownBlockCache`
+ * in O(1) while only `liveTail` is re-parsed on subsequent streaming frames.
+ */
+export function splitStableMarkdownPrefix(markdown: string): readonly [settled: string, tail: string] {
+  if (!markdown) return ['', '']
+  const normalized = markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown
+  const lines = normalized.split('\n')
+  let openFence: { char: string; length: number } | null = null
+  let openMathClose: '$$' | '\\]' | null = null
+  let hasContent = false
+  let lastSafeBlank = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? ''
+    if (openFence) {
+      const closeMatch = FENCE_CLOSE_RE.exec(line)
+      if (closeMatch && closeMatch[1]![0] === openFence.char && closeMatch[1]!.length >= openFence.length) {
+        openFence = null
+      }
+      continue
+    }
+    if (openMathClose) {
+      if (line.includes(openMathClose)) openMathClose = null
+      continue
+    }
+    if (!line.trim()) {
+      if (hasContent) lastSafeBlank = i
+      continue
+    }
+    hasContent = true
+    const fence = FENCE_RE.exec(line)
+    if (fence) {
+      openFence = { char: fence[1]![0]!, length: fence[1]!.length }
+      continue
+    }
+    const mathOpen = /^\s*(\$\$|\\\[)(.*)$/.exec(line)
+    if (mathOpen) {
+      const close = mathOpen[1] === '$$' ? '$$' : '\\]'
+      const rest = mathOpen[2] ?? ''
+      const closeAt = rest.lastIndexOf(close)
+      if (closeAt >= 0 && rest.slice(closeAt + close.length).trim() === '') continue
+      openMathClose = close
+    }
+  }
+  if (lastSafeBlank <= 0) return ['', normalized]
+  return [lines.slice(0, lastSafeBlank).join('\n'), lines.slice(lastSafeBlank + 1).join('\n')]
+}
+
 /** True when `lines` ends inside an unclosed fenced code block or display math block (`$$` / `\[`). */
 export function hasOpenStreamingBlock(lines: readonly string[]): boolean {
   let openFence: { char: string; length: number } | null = null
@@ -642,7 +694,7 @@ export function markdownBlocks(markdown: string, prefix = 'md', cacheable = true
       return cached
     }
   }
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const lines = (markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown).split('\n')
   const out: ReactElement[] = []
   let paragraph: Array<{ readonly text: string; readonly hardBreak: boolean }> = []
   let list: DesktopListLine[] = []
@@ -929,16 +981,30 @@ export const Markdown = memo(function Markdown({ text, className, tail }: { text
   // fold into one paragraph that carries the tail inline. Structural endings
   // (fences, tables, lists, headings, quotes, or an unclosed code/math block)
   // can't — the tail follows them without collapsing code or math into `<p>`.
-  const lines = text.split('\n')
+  const renderStreamingSplit = (): ReactElement => {
+    const [settled, liveTail] = splitStableMarkdownPrefix(text)
+    if (!settled) {
+      return <div className={cls}>{markdownBlocks(text, 'md', false, true)}{tail}</div>
+    }
+    return (
+      <div className={cls}>
+        {markdownBlocks(settled, 'md', true, false)}
+        {liveTail ? markdownBlocks(liveTail, 'md-t', false, true) : null}
+        {tail}
+      </div>
+    )
+  }
+
+  const lines = (text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text).split('\n')
   if (hasOpenStreamingBlock(lines)) {
-    return <div className={cls}>{markdownBlocks(text, 'md', false, true)}{tail}</div>
+    return renderStreamingSplit()
   }
   let last = lines.length - 1
   while (last >= 0 && !lines[last]!.trim()) last -= 1
   const STRUCTURAL = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b)/i
   const plain = (line: string): boolean => line.trim() !== '' && !STRUCTURAL.test(line)
   if (last < 0 || !plain(lines[last]!)) {
-    return <div className={cls}>{markdownBlocks(text, 'md', false, true)}{tail}</div>
+    return renderStreamingSplit()
   }
   let start = last
   while (start > 0 && plain(lines[start - 1]!)) start -= 1

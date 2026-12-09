@@ -1255,6 +1255,7 @@ methods refuse signed `hub_auth` callers (local clients only) and stream live up
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
 | `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
 | `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
+| `superagent.remotes.sync` | `{workspaces:[{id,label,host,project_dir,socket_path}]}` | `{ok:true,count}` — local-only RPC used by Desktop to federate currently connected SSH remote workspaces (via Desktop's live local forwarded Unix sockets) into the Mac's local Superagent so it can inspect and control remote sessions without running Superagent on the remote host. |
 
 `workspace.filePreview` accepts `{session_key,path}` for an active session and returns
 `{ok:true,path,content,truncated}`. Paths resolve inside that session's workspace;

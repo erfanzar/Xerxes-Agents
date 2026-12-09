@@ -326,4 +326,40 @@ describe('Desktop CSS & design system fixes', () => {
     expect(vibesCss).toContain(".atelier .vq__card{border-radius:14px;box-shadow:none}")
     expect(vibesCss).toContain(".atelier .welcome__logo{width:40px;height:40px;border-radius:10px;object-fit:cover;box-shadow:none;")
   })
+
+  test('SupervisorControls, Safety fieldset, Superagent panels, Setup, Shortcuts, ImportChat, FindBar, and AppBanner follow Paseo design grammar across surfaces', async () => {
+    const vscodeCss = await Bun.file(new URL('../src/vscode/ui/vscode.css', import.meta.url)).text()
+    const mobileCss = await Bun.file(new URL('../src/mobile/mobile.css', import.meta.url)).text()
+
+    // SupervisorControls tabs keep flexible height and left alignment instead of 32px Settings .mtab clipping.
+    expect(vibesCss).toContain('.modal.xcontrols .modal__side .mtab.xcontrols__tab{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;width:100%;height:auto;min-height:48px;')
+    expect(vibesCss).toContain('.modal.xcontrols>.modal__main:not(:has(>.settings-topbar)){padding:24px 32px 40px}')
+
+    // SuperagentPanels .xlist rules are scoped to .xpanel so XChoice dropdown rows are never clobbered.
+    expect(vibesCss).toContain('.atelier .xpanel .xlist{')
+    expect(vibesCss).toContain('.atelier .xpanel .xlist__row{')
+    expect(vibesCss).not.toContain('.atelier .xlist__row{display:flex;align-items:flex-start;')
+
+    // Supervisor Inbox badge uses semantic contrast tokens (legible in both light & dark modes).
+    expect(vibesCss).toContain('.atelier .supervisor__badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;border:1px solid var(--x-needs-border);background:var(--x-needs-bg);color:var(--x-needs-text);')
+
+    // Superagent Safety Owner controls replace raw browser-default <fieldset> chrome in Desktop, VS Code, and Mobile.
+    expect(vibesCss).toContain('.atelier .superagent-controls fieldset{margin:0;padding:16px 18px;border:1px solid var(--x-hairline);border-radius:var(--r-md,12px);background:var(--x-card);')
+    expect(vibesCss).toContain('.atelier .superagent-controls fieldset>legend{float:left;width:100%;')
+    expect(vscodeCss).toContain('.atelier.xv .superagent-controls fieldset{padding:12px 14px}')
+    expect(mobileCss).toContain('.superagent-controls fieldset {')
+    expect(mobileCss).toContain('.superagent-controls fieldset > legend {')
+
+    // Text-input containers (FindBar, ImportChat search, SideQuestion composer) never draw loud blue focus rings.
+    expect(vibesCss).toContain('.atelier .findbar:focus-within{border-color:var(--x-separator);')
+    expect(vibesCss).toContain('.atelier .import-chat-modal__search:focus-within{border-color:var(--x-separator);box-shadow:none;')
+    expect(vibesCss).toContain('.atelier .side-question__composer-box:focus-within{border-color:var(--x-separator);box-shadow:none}')
+
+    // Update banner docks below the 46px workspace header instead of obscuring the breadcrumb bar.
+    expect(vibesCss).toContain('.atelier .appbanner{top:52px;')
+
+    // Setup and Shortcuts modals share Paseo card framing and quiet typography.
+    expect(vibesCss).toContain('.atelier .setup-steps{margin:0 0 18px;border:1px solid var(--x-hairline);border-radius:12px;background:var(--x-card);overflow:hidden}')
+    expect(vibesCss).toContain('.atelier .shortcuts__head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}')
+  })
 })

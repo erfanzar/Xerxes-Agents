@@ -17,7 +17,7 @@ import katex from 'katex'
 import type { ReactElement, ReactNode } from 'react'
 import { createElement, memo, useEffect, useState } from 'react'
 
-import { classOf, HIGHLIGHT_LIMIT, lowlight, type HastNode } from './codeHighlight.js'
+import { classOf, getLowlight, HIGHLIGHT_LIMIT, type HastNode } from './codeHighlight.js'
 import { CopyButton } from './CopyButton.js'
 import { readDocumentTheme, subscribeDocumentTheme } from './pageVisibility.js'
 
@@ -56,12 +56,14 @@ function hastToReact(nodes: readonly HastNode[], prefix: string): ReactNode[] {
 /** Highlighted code as React nodes, or the plain text for an unknown language. */
 export function highlightCode(code: string, language: string): ReactNode {
   const lang = language.toLowerCase()
-  if (!lang || code.length > HIGHLIGHT_LIMIT || !lowlight.registered(lang)) return code
+  if (!lang || code.length > HIGHLIGHT_LIMIT) return code
+  const hl = getLowlight()
+  if (!hl.registered(lang)) return code
   const cacheKey = `${lang}\0${code}`
   const cached = lruGet(highlightCache, cacheKey)
   if (cached !== undefined) return cached
   try {
-    const nodes = hastToReact(lowlight.highlight(lang, code).children, 'h')
+    const nodes = hastToReact(hl.highlight(lang, code).children, 'h')
     lruSet(highlightCache, cacheKey, nodes, HIGHLIGHT_CACHE_LIMIT)
     return nodes
   } catch {

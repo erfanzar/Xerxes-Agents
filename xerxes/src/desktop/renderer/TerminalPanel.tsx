@@ -15,8 +15,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import { Terminal as XTerm, type ITheme } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
+import type { Terminal as XTerm, ITheme } from '@xterm/xterm'
+import type { FitAddon } from '@xterm/addon-fit'
 
 
 import { externalUrlOf } from '../chatMediaShared.js'
@@ -60,6 +60,30 @@ function terminalTheme(host: HTMLElement): ITheme {
 }
 
 const terminalAttachCounts = new Map<string, number>()
+
+interface XtermModules {
+  readonly Terminal: typeof import('@xterm/xterm').Terminal
+  readonly FitAddon: typeof import('@xterm/addon-fit').FitAddon
+}
+
+let xtermModulesPromise: Promise<XtermModules> | null = null
+
+/** Load @xterm/xterm and its FitAddon on demand when a terminal pane mounts. */
+function loadXtermModules(): Promise<XtermModules> {
+  if (!xtermModulesPromise) {
+    xtermModulesPromise = Promise.all([
+      import('@xterm/xterm'),
+      import('@xterm/addon-fit'),
+    ]).then(([xtermMod, fitMod]) => ({
+      Terminal: xtermMod.Terminal,
+      FitAddon: fitMod.FitAddon,
+    })).catch(error => {
+      xtermModulesPromise = null
+      throw error
+    })
+  }
+  return xtermModulesPromise
+}
 
 export function TerminalPanel({ snap }: { snap: Snapshot }): ReactElement {
   const [shells, setShells] = useState<ShellRow[] | null>(null)
@@ -255,114 +279,129 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
     const attachKey = `${snap.sessionKey}:${terminalId}`
     terminalAttachCounts.set(attachKey, (terminalAttachCounts.get(attachKey) ?? 0) + 1)
     let alive = true
+    let disposeMounted: (() => void) | null = null
     setLinkError(null)
     setPendingLink(null)
-    const xterm = new XTerm({
-      allowProposedApi: false,
-      convertEol: false,
-      cursorBlink: true,
-      fontFamily: terminalFont(element),
-      fontSize: 12.5,
-      // Exactly 1: box-drawing and block glyphs (Claude Code's frame, vim
-      // splits, htop bars) must touch the next row, or every border dashes.
-      lineHeight: 1,
-      letterSpacing: 0,
-      scrollback: 5000,
-      macOptionIsMeta: true,
-      theme: terminalTheme(element),
-      linkHandler: {
-        allowNonHttpProtocols: false,
-        activate: (_event, uri) => {
-          setLinkError(null)
-          const url = externalUrlOf(uri)
-          if (!url || !/^https?:/i.test(url)) {
-            if (alive) setLinkError('Only valid HTTP and HTTPS terminal links can be opened.')
-            return
-          }
-          if (alive) setPendingLink(url)
+
+    void loadXtermModules().then(({ Terminal, FitAddon: FitAddonCtor }) => {
+      if (!alive) return
+      const xterm = new Terminal({
+        allowProposedApi: false,
+        convertEol: false,
+        cursorBlink: true,
+        fontFamily: terminalFont(element),
+        fontSize: 12.5,
+        // Exactly 1: box-drawing and block glyphs (Claude Code's frame, vim
+        // splits, htop bars) must touch the next row, or every border dashes.
+        lineHeight: 1,
+        letterSpacing: 0,
+        scrollback: 5000,
+        macOptionIsMeta: true,
+        theme: terminalTheme(element),
+        linkHandler: {
+          allowNonHttpProtocols: false,
+          activate: (_event, uri) => {
+            setLinkError(null)
+            const url = externalUrlOf(uri)
+            if (!url || !/^https?:/i.test(url)) {
+              if (alive) setLinkError('Only valid HTTP and HTTPS terminal links can be opened.')
+              return
+            }
+            if (alive) setPendingLink(url)
+          },
         },
-      },
-    })
-    const fitter = new FitAddon()
-    xterm.loadAddon(fitter)
-    xterm.open(element)
-    term.current = xterm
-    fit.current = fitter
-    let exited = false
+      })
+      const fitter = new FitAddonCtor()
+      xterm.loadAddon(fitter)
+      xterm.open(element)
+      term.current = xterm
+      fit.current = fitter
+      let exited = false
 
-    // Subscribe before attaching: an event that races the attach reply is
-    // buffered and flushed after the replay, never lost and never duplicated
-    // (the daemon subscribes and snapshots in one synchronous step).
-    const pending: string[] = []
-    let attached = false
-    const unsubscribe = window.xerxes.onEvent(event => {
-      if (event.type !== 'terminal_output' || event.payload.terminal_id !== terminalId) return
-      const data = text(event.payload.data)
-      if (!attached) { if (data) pending.push(data); return }
-      if (data) xterm.write(data)
-      if (event.payload.closed === true && !exited) {
-        exited = true
-        xterm.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n')
-        onExit(terminalId)
+      // Subscribe before attaching: an event that races the attach reply is
+      // buffered and flushed after the replay, never lost and never duplicated
+      // (the daemon subscribes and snapshots in one synchronous step).
+      const pending: string[] = []
+      let attached = false
+      const unsubscribe = window.xerxes.onEvent(event => {
+        if (event.type !== 'terminal_output' || event.payload.terminal_id !== terminalId) return
+        const data = text(event.payload.data)
+        if (!attached) { if (data) pending.push(data); return }
+        if (data) xterm.write(data)
+        if (event.payload.closed === true && !exited) {
+          exited = true
+          xterm.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n')
+          onExit(terminalId)
+        }
+      })
+      // Fit before replaying: xterm starts at a 2-column minimum until its font
+      // is measured, and history written at that width never re-wraps.
+      const fitNow = (): boolean => {
+        if (!element.offsetWidth || !element.offsetHeight) return false
+        try { fitter.fit(); return xterm.cols > 2 } catch { return false }
       }
-    })
-    // Fit before replaying: xterm starts at a 2-column minimum until its font
-    // is measured, and history written at that width never re-wraps.
-    const fitNow = (): boolean => {
-      if (!element.offsetWidth || !element.offsetHeight) return false
-      try { fitter.fit(); return xterm.cols > 2 } catch { return false }
-    }
-    const attach = async (): Promise<void> => {
-      await document.fonts?.ready
-      for (let tries = 0; tries < 20 && alive && !fitNow(); tries += 1) await new Promise(resolve => requestAnimationFrame(resolve))
-      if (!alive) return
-      void call('terminal.resize', { cols: xterm.cols, rows: xterm.rows }).catch(() => {})
-      const result = await call('terminal.attach')
-      if (!alive) return
-      xterm.write(text(result.data))
-      attached = true
-      for (const chunk of pending.splice(0)) xterm.write(chunk)
-      if (result.running === false) { exited = true; xterm.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n'); onExit(terminalId) }
-    }
-    void attach().catch(failure => { if (alive) xterm.write(`\r\n\x1b[31m${failure instanceof Error ? failure.message : String(failure)}\x1b[0m\r\n`) })
+      const attach = async (): Promise<void> => {
+        await document.fonts?.ready
+        for (let tries = 0; tries < 20 && alive && !fitNow(); tries += 1) await new Promise(resolve => requestAnimationFrame(resolve))
+        if (!alive) return
+        void call('terminal.resize', { cols: xterm.cols, rows: xterm.rows }).catch(() => {})
+        const result = await call('terminal.attach')
+        if (!alive) return
+        xterm.write(text(result.data))
+        attached = true
+        for (const chunk of pending.splice(0)) xterm.write(chunk)
+        if (result.running === false) { exited = true; xterm.write('\r\n\x1b[2m[process exited]\x1b[0m\r\n'); onExit(terminalId) }
+      }
+      void attach().catch(failure => { if (alive) xterm.write(`\r\n\x1b[31m${failure instanceof Error ? failure.message : String(failure)}\x1b[0m\r\n`) })
 
-    let branchTimer: ReturnType<typeof setTimeout> | undefined
-    const input = xterm.onData(data => {
-      if (exited) return
-      void call('terminal.control', { action: 'write', chars: data }).catch(() => {})
-      if (data.includes('\r') || data.includes('\n')) {
+      let branchTimer: ReturnType<typeof setTimeout> | undefined
+      const input = xterm.onData(data => {
+        if (exited) return
+        void call('terminal.control', { action: 'write', chars: data }).catch(() => {})
+        if (data.includes('\r') || data.includes('\n')) {
+          clearTimeout(branchTimer)
+          branchTimer = setTimeout(() => { if (alive) void store.refreshBranch() }, 500)
+        }
+      })
+
+      let resizeTimer: ReturnType<typeof setTimeout> | undefined
+      const syncSize = (): void => {
+        if (!element.offsetWidth || !element.offsetHeight) return
+        try { fitter.fit() } catch { return }
+        clearTimeout(resizeTimer)
+        resizeTimer = setTimeout(() => { if (!exited) void call('terminal.resize', { cols: xterm.cols, rows: xterm.rows }).catch(() => {}) }, 120)
+      }
+      const observer = new ResizeObserver(syncSize)
+      observer.observe(element)
+      requestAnimationFrame(syncSize)
+
+      // Follow the app's light/dark switch.
+      const themeWatch = new MutationObserver(() => {
+        xterm.options.theme = terminalTheme(element)
+        const font = terminalFont(element)
+        if (xterm.options.fontFamily !== font) { xterm.options.fontFamily = font; fitter.fit() }
+      })
+      themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-style', 'data-terminal-font'] })
+
+      disposeMounted = () => {
+        clearTimeout(resizeTimer)
         clearTimeout(branchTimer)
-        branchTimer = setTimeout(() => { if (alive) void store.refreshBranch() }, 500)
+        observer.disconnect()
+        themeWatch.disconnect()
+        input.dispose()
+        unsubscribe()
+        xterm.dispose()
+        term.current = null
+        fit.current = null
       }
+    }).catch(failure => {
+      if (alive) setLinkError(failure instanceof Error ? failure.message : String(failure))
     })
-
-    let resizeTimer: ReturnType<typeof setTimeout> | undefined
-    const syncSize = (): void => {
-      if (!element.offsetWidth || !element.offsetHeight) return
-      try { fitter.fit() } catch { return }
-      clearTimeout(resizeTimer)
-      resizeTimer = setTimeout(() => { if (!exited) void call('terminal.resize', { cols: xterm.cols, rows: xterm.rows }).catch(() => {}) }, 120)
-    }
-    const observer = new ResizeObserver(syncSize)
-    observer.observe(element)
-    requestAnimationFrame(syncSize)
-
-    // Follow the app's light/dark switch.
-    const themeWatch = new MutationObserver(() => {
-      xterm.options.theme = terminalTheme(element)
-      const font = terminalFont(element)
-      if (xterm.options.fontFamily !== font) { xterm.options.fontFamily = font; fitter.fit() }
-    })
-    themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette', 'data-style', 'data-terminal-font'] })
 
     return () => {
       alive = false
-      clearTimeout(resizeTimer)
-      clearTimeout(branchTimer)
-      observer.disconnect()
-      themeWatch.disconnect()
-      input.dispose()
-      unsubscribe()
+      disposeMounted?.()
+      disposeMounted = null
       const remainingMounts = Math.max(0, (terminalAttachCounts.get(attachKey) ?? 1) - 1)
       if (remainingMounts === 0) {
         terminalAttachCounts.delete(attachKey)
@@ -370,9 +409,6 @@ function XtermView({ snap, terminalId, visible, onExit, clears = 0, onFocusPane,
       } else {
         terminalAttachCounts.set(attachKey, remainingMounts)
       }
-      xterm.dispose()
-      term.current = null
-      fit.current = null
     }
   }, [call, terminalId, onExit])
 

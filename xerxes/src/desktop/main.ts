@@ -9,6 +9,7 @@
  */
 
 import { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, webContents, type IpcMainInvokeEvent } from 'electron'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -45,7 +46,7 @@ import { runBunProviderAccountLogin } from './main/providerAccountLogin.js'
 import { RemoteNetwork } from './main/remoteNetwork.js'
 import { BrowserTab } from './main/browserTab.js'
 import { startAppUpdates } from './main/appUpdateController.js'
-import { registerDaemonBridge, detachDaemon } from './main/ipc.js'
+import { registerDaemonBridge, registerSuperagentBridge, detachDaemon } from './main/ipc.js'
 import { dictationPort, transcribeDictation } from './main/voice.js'
 import { localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
 import {
@@ -93,6 +94,53 @@ async function followLocalProviders(forwarding: DesktopProviderForwarding): Prom
 }
 
 const APP_NAME = 'Xerxes Agents'
+/** Always-local Mac daemon dedicated to Superagent RPCs + remote SSH workspace federation. */
+let localSuperagentDaemon: DaemonRpc | null = null
+interface SuperagentRemoteEntry {
+  readonly id: string
+  readonly label: string
+  readonly host: string
+  readonly project_dir: string
+  readonly socket_path: string
+}
+const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>()
+
+function collectSuperagentRemotes(): SuperagentRemoteEntry[] {
+  const deduped = new Map<string, SuperagentRemoteEntry>()
+  for (const entry of superagentRemotesBySurface.values()) {
+    deduped.set(entry.id, entry)
+  }
+  return [...deduped.values()]
+}
+
+function syncSuperagentRemotesToLocalDaemon(): void {
+  const remotes = collectSuperagentRemotes()
+  if (localSuperagentDaemon === null && remotes.length === 0) return
+  const daemon = getLocalSuperagentDaemon()
+  void daemon.call('superagent.remotes.sync', { workspaces: remotes }).catch(() => {
+    // Best-effort sync; retries on reconnect or next remote change.
+  })
+}
+
+function getLocalSuperagentDaemon(): DaemonRpc {
+  if (localSuperagentDaemon !== null) return localSuperagentDaemon
+  localSuperagentDaemon = new DaemonRpc({ projectDir: homedir() })
+  localSuperagentDaemon.onConnection(online => {
+    if (online && superagentRemotesBySurface.size > 0) {
+      syncSuperagentRemotesToLocalDaemon()
+    }
+  })
+  if (superagentRemotesBySurface.size > 0) {
+    syncSuperagentRemotesToLocalDaemon()
+  }
+  return localSuperagentDaemon
+}
+
+function superagentRemoteId(host: string, projectDir: string): string {
+  const safeHost = host.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'remote'
+  const hash = createHash('sha256').update(`${host}:${projectDir}`).digest('hex').slice(0, 12)
+  return `ssh:${safeHost}:${hash}`
+}
 /** Longer than the runtime's 30 s connection-lease grace, so a reattach always wins. */
 const REATTACH_GRACE_MS = 35_000
 const here = dirname(fileURLToPath(import.meta.url))
@@ -659,12 +707,24 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     if (hubShareRefresher) { activeHubShares.delete(hubShareRefresher); hubShareRefresher = null }
     void hubShare?.close()
     hubShare = null
+    if (superagentRemotesBySurface.delete(id)) syncSuperagentRemotesToLocalDaemon()
   }
-  const startHubShare = (label: string, socketPath: string) => {
+  const startHubShare = (label: string, socketPath: string, projectDir?: string) => {
     stopHubShare()
     hubShare = shareWithHub({ label, localSocket: socketPath })
-    hubShareRefresher = () => { startHubShare(label, socketPath) }
+    hubShareRefresher = () => { startHubShare(label, socketPath, projectDir) }
     activeHubShares.add(hubShareRefresher)
+    if (projectDir) {
+      const folder = basename(projectDir) || projectDir
+      superagentRemotesBySurface.set(id, {
+        id: superagentRemoteId(label, projectDir),
+        label: `${folder} (ssh: ${label})`,
+        host: label,
+        project_dir: projectDir,
+        socket_path: socketPath,
+      })
+      syncSuperagentRemotesToLocalDaemon()
+    }
   }
   let providerForwarding: DesktopProviderForwarding | null = null
   let localProviderDaemon: DaemonRpc | null = null
@@ -809,6 +869,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         offlineTurnClearTimer.unref?.()
       }
     })
+    registerSuperagentBridge(contents, getLocalSuperagentDaemon)
     registerDaemonBridge(contents, next, (type, payload) => {
       const eventSessionId = typeof payload.session_id === 'string' ? payload.session_id : ''
       const matchesCurrent = !eventSessionId || !session.current || eventSessionId === session.current
@@ -1144,7 +1205,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
           next = replacement
           if (remote === previous) remote = replacement
           // The forward socket moved: relay the new one.
-          if (remote === replacement && remoteMachine) startHubShare(remoteMachine.alias, replacement.socketPath)
+          if (remote === replacement && remoteMachine) startHubShare(remoteMachine.alias, replacement.socketPath, replacement.projectDir)
           remoteError = ''
           await previous.close()
           return replacement.socketPath
@@ -1204,7 +1265,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       )
       remote = next
       remoteMachine = machine
-      startHubShare(machine.alias, next.socketPath)
+      startHubShare(machine.alias, next.socketPath, next.projectDir)
       selectedWorkspace = next.projectDir
       scheduleWindowSave()
       if (activeSurfaces.get(window.id) === id) window.setTitle(`${machine.alias} · ${basename(next.projectDir)} — ${APP_NAME}`)
@@ -1684,7 +1745,13 @@ void app.whenReady().then(async () => {
       else callback()
     },
   })
-  app.on('will-quit', () => { appUpdates.dispose(); hubCockpit.dispose(); cacheTrimmer.dispose() })
+  app.on('will-quit', () => {
+    appUpdates.dispose()
+    hubCockpit.dispose()
+    cacheTrimmer.dispose()
+    localSuperagentDaemon?.dispose()
+    localSuperagentDaemon = null
+  })
   // macOS privacy permissions for computer use and dictation. Read silently at
   // start (no prompt), again when a window regains focus (throttled, so coming
   // back from System Settings updates the notice), and pushed to every workspace page.

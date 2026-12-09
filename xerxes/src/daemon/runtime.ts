@@ -28,6 +28,7 @@ import {
   contextDeltaFor,
 } from "../runtime/contextDeltas.js";
 import {
+  compactPersistedToolExecution,
   DaemonTranscriptStore,
   looksLikeSessionId,
   transcriptHasHistory,
@@ -453,11 +454,13 @@ export interface DaemonRuntime {
   removeSavedTranscript?(sessionId: string): Promise<boolean>;
   evictSession(sessionKey: string): void;
   /**
-   * Save every live session. A `rewrite` applies only to `rewriteSessionKey`
-   * when one is named — the session whose history was actually replaced —
-   * and every other session is appended.
+   * Save live sessions (or a single named session when `onlySessionKey` is
+   * provided). A `rewrite` applies only to `rewriteSessionKey` when one is
+   * named — the session whose history was actually replaced — and every other
+   * session is appended. Unchanged idle sessions are skipped without reading
+   * or rewriting their transcript files.
    */
-  flushSessions(mode?: 'append' | 'rewrite', rewriteSessionKey?: string): Promise<void>;
+  flushSessions(mode?: 'append' | 'rewrite', rewriteSessionKey?: string, onlySessionKey?: string): Promise<void>;
   saveSessionContextControls?(sessionKey: string, controls: ContextControls): Promise<void>;
   /** Reset optimistic persistence baselines after the saved store is wiped. */
   resetSavedTranscriptState?(): void;
@@ -690,6 +693,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
   // would then pin the wrong model), so application is deferred to the
   // turn's settle edge, after the final save.
   private readonly pendingDefaultSessions = new Set<string>();
+  private readonly savedSessionFingerprints = new WeakMap<DaemonSession, SessionSaveFingerprint>();
   private shutdownPromise: Promise<void> | undefined;
   private readonly steerQueues = new Map<string, SteerInput[]>();
   private readonly transcriptStore: DaemonTranscriptStore;
@@ -1051,67 +1055,78 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     finally { this.exclusiveSessionWrites.delete(session.id); }
   }
 
-  async flushSessions(mode: 'append' | 'rewrite' = 'append', rewriteSessionKey?: string): Promise<void> {
-    await Promise.all(
-      [...this.sessions.values()].map(async (session) => {
-        // Rewriting a session claims its whole journal as saved. One session's
-        // /compact or /undo used to rewrite every live session, so another
-        // session's running turn — present only in its journal — was marked
-        // saved and lost if the daemon stopped before that turn's own save.
-        const sessionMode = mode === 'rewrite' && rewriteSessionKey !== undefined && session.sessionKey !== rewriteSessionKey
-          ? 'append'
-          : mode;
-        try {
-          await this.saveSession(session, sessionMode);
-        } catch (error) {
-          // A session whose in-memory state diverges from disk (transcripts
-          // removed or restored under a live daemon) must never wedge the
-          // connection: initialize flushes before every bind, so one stale
-          // session would reject every new session the client tries to
-          // create. Disk is the source of truth — drop the stale memory and
-          // keep the flush moving. Sessions with a live turn are real
-          // failures, not staleness; let them propagate.
-          const message = error instanceof Error ? error.message : String(error);
-          if (session.activeTurnId || !message.includes("conflicts with persisted history")) {
-            throw error;
-          }
-          // Disk is not always the newer side. Keep the live copy before
-          // dropping it, so work done since the last good save survives.
-          const preserved = await this.transcriptStore.preserveDivergent(session.id, {
-            key: session.sessionKey,
-            cwd: session.cwd,
-            turn_count: session.turnCount,
-            transcript_generation: session.transcriptGeneration ?? 0,
-            messages: session.messages,
-            metadata: session.metadata,
-            tool_executions: session.toolExecutions,
-            thinking_content: session.thinkingContent,
-          }, message);
-          this.evictSession(session.sessionKey);
-          // Reload the saved copy under the same key. A window still shows this
-          // session by that key, and a slot key (`desktop-…`, `tui:…`) is not an
-          // id: left evicted, the window's next message opened a brand-new,
-          // empty session whose replies were routed away from the window.
-          try {
-            await this.openSession(session.sessionKey, session.agentId, {
-              cwd: sessionProjectDirectory(session),
-              resume: true,
-              resumeSessionId: session.id,
-            });
-          } catch (reloadError) {
-            console.warn(`Session ${session.id} conflicted with its saved transcript (${message}); kept the live copy at ${preserved}, but could not reload the saved one: ${errorMessage(reloadError)}`);
-            return;
-          }
-          console.warn(`Session ${session.id} conflicted with its saved transcript (${message}); kept the live copy at ${preserved} and reloaded the saved one`);
+  async flushSessions(
+    mode: 'append' | 'rewrite' = 'append',
+    rewriteSessionKey?: string,
+    onlySessionKey?: string,
+  ): Promise<void> {
+    const targets = onlySessionKey !== undefined
+      ? (() => {
+          const match = this.sessions.get(onlySessionKey);
+          return match ? [match] : [];
+        })()
+      : [...this.sessions.values()];
+    // Flush sequentially so multi-megabyte sessions never serialize in parallel
+    // and multiply peak JSON string memory across every open session at once.
+    for (const session of targets) {
+      // Rewriting a session claims its whole journal as saved. One session's
+      // /compact or /undo used to rewrite every live session, so another
+      // session's running turn — present only in its journal — was marked
+      // saved and lost if the daemon stopped before that turn's own save.
+      const sessionMode = mode === 'rewrite' && rewriteSessionKey !== undefined && session.sessionKey !== rewriteSessionKey
+        ? 'append'
+        : mode;
+      try {
+        await this.saveSession(session, sessionMode);
+      } catch (error) {
+        // A session whose in-memory state diverges from disk (transcripts
+        // removed or restored under a live daemon) must never wedge the
+        // connection: initialize flushes before every bind, so one stale
+        // session would reject every new session the client tries to
+        // create. Disk is the source of truth — drop the stale memory and
+        // keep the flush moving. Sessions with a live turn are real
+        // failures, not staleness; let them propagate.
+        const message = error instanceof Error ? error.message : String(error);
+        if (session.activeTurnId || !message.includes("conflicts with persisted history")) {
+          throw error;
         }
-      }),
-    );
+        // Disk is not always the newer side. Keep the live copy before
+        // dropping it, so work done since the last good save survives.
+        const preserved = await this.transcriptStore.preserveDivergent(session.id, {
+          key: session.sessionKey,
+          cwd: session.cwd,
+          turn_count: session.turnCount,
+          transcript_generation: session.transcriptGeneration ?? 0,
+          messages: session.messages,
+          metadata: session.metadata,
+          tool_executions: session.toolExecutions,
+          thinking_content: session.thinkingContent,
+        }, message);
+        this.evictSession(session.sessionKey);
+        // Reload the saved copy under the same key. A window still shows this
+        // session by that key, and a slot key (`desktop-…`, `tui:…`) is not an
+        // id: left evicted, the window's next message opened a brand-new,
+        // empty session whose replies were routed away from the window.
+        try {
+          await this.openSession(session.sessionKey, session.agentId, {
+            cwd: sessionProjectDirectory(session),
+            resume: true,
+            resumeSessionId: session.id,
+          });
+        } catch (reloadError) {
+          console.warn(`Session ${session.id} conflicted with its saved transcript (${message}); kept the live copy at ${preserved}, but could not reload the saved one: ${errorMessage(reloadError)}`);
+          continue;
+        }
+        console.warn(`Session ${session.id} conflicted with its saved transcript (${message}); kept the live copy at ${preserved} and reloaded the saved one`);
+      }
+    }
   }
 
   resetSavedTranscriptState(): void {
     for (const session of this.sessions.values()) {
       session.transcriptGeneration = 0;
       session.persistedMessageCount = 0;
+      this.savedSessionFingerprints.delete(session);
     }
   }
 
@@ -2400,6 +2415,26 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         delete session.metadata.xerxes_todos_v1
       }
     }
+    const persistedMetadata: Record<string, unknown> = {
+      ...metadata,
+      model: session.model,
+      // The read-before-edit guard's per-session state rides with the
+      // transcript so a resumed session still knows which files the model
+      // has current knowledge of. Refreshed on every save, so a daemon
+      // restart loses at most the reads of the turn that was in flight.
+      [FILE_READS_METADATA_KEY]: fileReadsForMetadata(session.id),
+      ...(session.reasoningEffort ? { reasoning_effort: session.reasoningEffort } : {}),
+      ...(session.permissionMode ? { permission_mode: session.permissionMode } : {}),
+    };
+    const fingerprint = computeSessionSaveFingerprint(session, persistedMetadata);
+    if (
+      mode === "append" &&
+      !session.activeTurnId &&
+      (session.transcriptGeneration ?? 0) > 0 &&
+      fingerprintsEqual(this.savedSessionFingerprints.get(session), fingerprint)
+    ) {
+      return;
+    }
     await this.transcriptStore.save({
       agentId: session.agentId,
       ...(session.apiCallsComplete === undefined
@@ -2415,17 +2450,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       // Stamped so a later resume can restore the model this history was
       // written with instead of silently adopting whatever the profile last
       // stored, which could be a different provider entirely.
-      metadata: {
-        ...metadata,
-        model: session.model,
-        // The read-before-edit guard's per-session state rides with the
-        // transcript so a resumed session still knows which files the model
-        // has current knowledge of. Refreshed on every save, so a daemon
-        // restart loses at most the reads of the turn that was in flight.
-        [FILE_READS_METADATA_KEY]: fileReadsForMetadata(session.id),
-        ...(session.reasoningEffort ? { reasoning_effort: session.reasoningEffort } : {}),
-        ...(session.permissionMode ? { permission_mode: session.permissionMode } : {}),
-      },
+      metadata: persistedMetadata,
       pendingResumeReplays: [],
       planMode: session.planMode,
       schemaVersion: undefined,
@@ -2451,7 +2476,100 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         session.persistedMessageCount = session.messages.length;
       },
     });
+    if (!session.activeTurnId && (session.transcriptGeneration ?? 0) > 0) {
+      this.savedSessionFingerprints.set(session, {
+        ...fingerprint,
+        generation: session.transcriptGeneration ?? 0,
+      });
+    } else {
+      this.savedSessionFingerprints.delete(session);
+    }
   }
+}
+
+interface SessionSaveFingerprint {
+  readonly generation: number;
+  readonly messagesRef: unknown;
+  readonly messagesLen: number;
+  readonly firstMsgRef: unknown;
+  readonly lastMsgRef: unknown;
+  readonly lastMsgJson: string;
+  readonly toolExecutionsRef: unknown;
+  readonly toolExecutionsLen: number;
+  readonly lastToolExecRef: unknown;
+  readonly lastToolExecJson: string;
+  readonly thinkingRef: unknown;
+  readonly thinkingLen: number;
+  readonly lastThinking: unknown;
+  readonly metadataJson: string;
+  readonly extraJson: string;
+  readonly scalarsJson: string;
+}
+
+function computeSessionSaveFingerprint(
+  session: DaemonSession,
+  persistedMetadata: Record<string, unknown>,
+): SessionSaveFingerprint {
+  const mLen = session.messages.length;
+  const lastMsg = mLen > 0 ? session.messages[mLen - 1] : undefined;
+  const tLen = session.toolExecutions.length;
+  const lastToolExec = tLen > 0 ? session.toolExecutions[tLen - 1] : undefined;
+  const thLen = session.thinkingContent.length;
+  return {
+    generation: session.transcriptGeneration ?? 0,
+    messagesRef: session.messages,
+    messagesLen: mLen,
+    firstMsgRef: mLen > 0 ? session.messages[0] : undefined,
+    lastMsgRef: lastMsg,
+    lastMsgJson: lastMsg === undefined ? "" : JSON.stringify(lastMsg),
+    toolExecutionsRef: session.toolExecutions,
+    toolExecutionsLen: tLen,
+    lastToolExecRef: lastToolExec,
+    lastToolExecJson: lastToolExec === undefined ? "" : JSON.stringify(lastToolExec),
+    thinkingRef: session.thinkingContent,
+    thinkingLen: thLen,
+    lastThinking: thLen > 0 ? session.thinkingContent[thLen - 1] : undefined,
+    metadataJson: JSON.stringify(persistedMetadata),
+    extraJson: JSON.stringify(session.extra),
+    scalarsJson: JSON.stringify([
+      session.id,
+      session.sessionKey,
+      session.agentId,
+      session.cwd,
+      session.workspace,
+      session.interactionMode,
+      session.planMode,
+      session.turnCount,
+      session.totalInputTokens,
+      session.totalOutputTokens,
+      session.totalApiCalls ?? null,
+      session.apiCallsComplete ?? null,
+      session.usageComplete ?? null,
+    ]),
+  };
+}
+
+function fingerprintsEqual(
+  left: SessionSaveFingerprint | undefined,
+  right: SessionSaveFingerprint,
+): boolean {
+  return left !== undefined
+    && left.generation === right.generation
+    && left.messagesRef === right.messagesRef
+    && left.messagesLen === right.messagesLen
+    && left.firstMsgRef === right.firstMsgRef
+    && left.lastMsgRef === right.lastMsgRef
+    && left.lastMsgJson === right.lastMsgJson
+    && left.toolExecutionsRef === right.toolExecutionsRef
+    && left.toolExecutionsLen === right.toolExecutionsLen
+    && left.lastToolExecRef === right.lastToolExecRef
+    && left.lastToolExecJson === right.lastToolExecJson
+    && left.thinkingRef === right.thinkingRef
+    && left.thinkingLen === right.thinkingLen
+    && left.lastThinking === right.lastThinking
+    && left.metadataJson === right.metadataJson
+    && left.extraJson === right.extraJson
+    && left.scalarsJson === right.scalarsJson;
 }
 
 class EchoTurnRunner implements TurnRunner {
@@ -2934,14 +3052,14 @@ export function inflightToolContext(name: string, value: unknown): string {
  */
 function recordInflightTrail(session: DaemonSession, event: DaemonEvent): void {
   if (event.type === "text_part") {
-    const text = stringValue(event.payload.text);
+    const text = typeof event.payload.text === "string" ? event.payload.text : "";
     if (text) {
       session.inflightAssistant = (session.inflightAssistant ?? "") + text;
     }
     return;
   }
   if (event.type === "think_part") {
-    const think = stringValue(event.payload.think);
+    const think = typeof event.payload.think === "string" ? event.payload.think : "";
     if (think) {
       const next = (session.inflightThinking ?? "") + think;
       session.inflightThinking =
@@ -3028,7 +3146,6 @@ function updateFallbackSession(
     const text = typeof event.payload.text === "string" ? event.payload.text : "";
     if (text) {
       assistantParts.push(text);
-      session.inflightAssistant = assistantParts.join("");
     }
     return;
   }
@@ -3037,11 +3154,17 @@ function updateFallbackSession(
     if (thinking) {
       thinkingParts.push(thinking);
       session.thinkingContent.push(thinking);
+      if (session.thinkingContent.length > 32) {
+        session.thinkingContent.splice(0, session.thinkingContent.length - 32);
+      }
     }
     return;
   }
   if (event.type === "tool_result") {
-    session.toolExecutions.push({ ...event.payload });
+    session.toolExecutions.push(compactPersistedToolExecution({ ...event.payload }));
+    if (session.toolExecutions.length > 200) {
+      session.toolExecutions.splice(0, session.toolExecutions.length - 200);
+    }
     return;
   }
   if (event.type === "status_update") {

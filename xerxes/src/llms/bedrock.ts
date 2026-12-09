@@ -16,16 +16,43 @@ import { assertOutputTokenLimit } from './outputTokenLimit.js'
  * container/web-identity chain (SDK default).
  */
 
-import {
-  BedrockRuntimeClient,
-  BedrockRuntimeServiceException,
-  CachePointType,
-  CacheTTL,
-  ConverseStreamCommand,
-  ImageFormat,
+import type {
+  BedrockRuntimeClient as BedrockRuntimeClientType,
+  ConverseStreamCommand as ConverseStreamCommandType,
 } from '@aws-sdk/client-bedrock-runtime'
-import { NodeHttpHandler } from '@smithy/node-http-handler'
 import { parseStreamingJson } from '@earendil-works/pi-ai'
+
+type BedrockImageFormat = 'jpeg' | 'png' | 'gif' | 'webp'
+const BEDROCK_CACHE_POINT_DEFAULT = 'default' as const
+const BEDROCK_CACHE_TTL_ONE_HOUR = '1h' as const
+
+interface LoadedBedrockSdk {
+  readonly BedrockRuntimeClient: typeof BedrockRuntimeClientType
+  readonly ConverseStreamCommand: typeof ConverseStreamCommandType
+  readonly BedrockRuntimeServiceException: abstract new (...args: never[]) => Error
+  readonly NodeHttpHandler: new () => unknown
+}
+
+let loadedBedrockSdkPromise: Promise<LoadedBedrockSdk> | undefined
+let loadedBedrockExceptionCtor: (abstract new (...args: never[]) => Error) | undefined
+
+async function loadBedrockSdk(): Promise<LoadedBedrockSdk> {
+  if (!loadedBedrockSdkPromise) {
+    loadedBedrockSdkPromise = Promise.all([
+      import('@aws-sdk/client-bedrock-runtime'),
+      import('@smithy/node-http-handler'),
+    ]).then(([bedrockMod, handlerMod]) => {
+      loadedBedrockExceptionCtor = bedrockMod.BedrockRuntimeServiceException as unknown as abstract new (...args: never[]) => Error
+      return {
+        BedrockRuntimeClient: bedrockMod.BedrockRuntimeClient,
+        ConverseStreamCommand: bedrockMod.ConverseStreamCommand,
+        BedrockRuntimeServiceException: loadedBedrockExceptionCtor,
+        NodeHttpHandler: handlerMod.NodeHttpHandler as unknown as new () => unknown,
+      }
+    })
+  }
+  return loadedBedrockSdkPromise
+}
 
 import { ProviderError } from '../core/errors.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
@@ -293,19 +320,29 @@ export function resolveBedrockConfig(options: {
 }
 
 function createProductionClient(config: BedrockResolvedConfig): BedrockConverseTransport {
-  const client = new BedrockRuntimeClient({
-    ...(config.authSchemePreference ? { authSchemePreference: [...config.authSchemePreference] } : {}),
-    ...(config.credentials ? { credentials: { ...config.credentials } } : {}),
-    ...(config.endpoint ? { endpoint: config.endpoint } : {}),
-    ...(config.profile ? { profile: config.profile } : {}),
-    ...(config.region ? { region: config.region } : {}),
-    ...(config.token ? { token: { ...config.token } } : {}),
-    ...(config.requestHandler === 'http1' ? { requestHandler: new NodeHttpHandler() } : {}),
-  })
+  let clientPromise: Promise<{ readonly client: BedrockRuntimeClientType; readonly ConverseStreamCommand: typeof ConverseStreamCommandType }> | undefined
+  const getClient = async () => {
+    if (!clientPromise) {
+      clientPromise = loadBedrockSdk().then(sdk => ({
+        client: new sdk.BedrockRuntimeClient({
+          ...(config.authSchemePreference ? { authSchemePreference: [...config.authSchemePreference] } : {}),
+          ...(config.credentials ? { credentials: { ...config.credentials } } : {}),
+          ...(config.endpoint ? { endpoint: config.endpoint } : {}),
+          ...(config.profile ? { profile: config.profile } : {}),
+          ...(config.region ? { region: config.region } : {}),
+          ...(config.token ? { token: { ...config.token } } : {}),
+          ...(config.requestHandler === 'http1' ? { requestHandler: new sdk.NodeHttpHandler() as never } : {}),
+        }),
+        ConverseStreamCommand: sdk.ConverseStreamCommand,
+      }))
+    }
+    return clientPromise
+  }
   // The single SDK-boundary cast: assembled plain JSON → command input.
-  type CommandInput = ConstructorParameters<typeof ConverseStreamCommand>[0]
+  type CommandInput = ConstructorParameters<typeof ConverseStreamCommandType>[0]
   return {
     async send(input, signal) {
+      const { client, ConverseStreamCommand } = await getClient()
       const response = await client.send(
         new ConverseStreamCommand(input as unknown as CommandInput),
         ...(signal ? [{ abortSignal: signal }] as const : []),
@@ -319,17 +356,17 @@ function createProductionClient(config: BedrockResolvedConfig): BedrockConverseT
   }
 }
 
-function imageFormat(mimeType: string): (typeof ImageFormat)[keyof typeof ImageFormat] {
+function imageFormat(mimeType: string): BedrockImageFormat {
   switch (mimeType) {
     case 'image/jpeg':
     case 'image/jpg':
-      return ImageFormat.JPEG
+      return 'jpeg'
     case 'image/png':
-      return ImageFormat.PNG
+      return 'png'
     case 'image/gif':
-      return ImageFormat.GIF
+      return 'gif'
     case 'image/webp':
-      return ImageFormat.WEBP
+      return 'webp'
     default:
       throw new ProviderError(PROVIDER_LABEL, `unsupported image type: ${mimeType}`)
   }
@@ -448,7 +485,7 @@ export function buildBedrockMessages(
   const longTermCaching = envValue(env, 'PI_CACHE_RETENTION') === 'long'
   const cachingEnabled = model.supportsCaching
   const cachePoint: BedrockContentBlock | undefined = cachingEnabled
-    ? { cachePoint: { type: CachePointType.DEFAULT, ...(longTermCaching ? { ttl: CacheTTL.ONE_HOUR } : {}) } }
+    ? { cachePoint: { type: BEDROCK_CACHE_POINT_DEFAULT, ...(longTermCaching ? { ttl: BEDROCK_CACHE_TTL_ONE_HOUR } : {}) } }
     : undefined
 
   const messages: BedrockMessage[] = []
@@ -587,7 +624,7 @@ export function buildBedrockConverseInput(
     ? [
       { text: sanitizeSurrogates(systemJoined) },
       ...(model.supportsCaching
-        ? [{ cachePoint: { type: CachePointType.DEFAULT, ...(longTermCaching ? { ttl: CacheTTL.ONE_HOUR } : {}) } } satisfies BedrockContentBlock]
+        ? [{ cachePoint: { type: BEDROCK_CACHE_POINT_DEFAULT, ...(longTermCaching ? { ttl: BEDROCK_CACHE_TTL_ONE_HOUR } : {}) } } satisfies BedrockContentBlock]
         : []),
     ]
     : undefined
@@ -661,7 +698,10 @@ export function formatBedrockError(error: unknown): string {
   const hint = /data retention mode/i.test(message)
     ? ` See ${BEDROCK_DATA_RETENTION_DOCS_URL} for supported data retention modes.`
     : ''
-  if (error instanceof BedrockRuntimeServiceException) {
+  const isServiceError =
+    (loadedBedrockExceptionCtor !== undefined && error instanceof loadedBedrockExceptionCtor) ||
+    (error instanceof Error && '$fault' in error && '$metadata' in error)
+  if (isServiceError) {
     const prefix = BEDROCK_ERROR_PREFIXES[error.name] ?? error.name
     return `${prefix}: ${message}${hint}`
   }

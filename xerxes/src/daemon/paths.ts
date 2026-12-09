@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 
 import { controlChannelPath } from '../core/hostPlatform.js'
 
@@ -80,4 +80,34 @@ export function legacyProjectDaemonPaths(
     socketPath: configuredSocket || controlChannelPath(base, digest, platform),
     pidPath: join(base, `${digest}.pid`),
   }
+}
+
+const POSIX_BUILD_SCOPED_RE = /^(global-[0-9a-f]{16})-([a-zA-Z0-9_-]{1,32})\.sock$/
+const WIN_BUILD_SCOPED_RE = /^\\\\\.\\pipe\\xerxes-daemon-(global-[0-9a-f]{16})-([a-zA-Z0-9_-]{1,32})$/i
+
+/**
+ * Parse a deterministic per-build fallback daemon socket path
+ * (`global-<homeHash16>-<buildTag>.sock` on POSIX or its Windows named-pipe twin).
+ * Returns undefined for the primary shared global socket or explicit custom paths.
+ */
+export function parseBuildScopedDaemonSocket(
+  socketPath: string,
+): { readonly globalDigest: string; readonly buildTag: string } | undefined {
+  const trimmed = socketPath.trim()
+  if (!trimmed) return undefined
+  const winMatch = WIN_BUILD_SCOPED_RE.exec(trimmed)
+  if (winMatch?.[1] && winMatch[2]) {
+    return { globalDigest: winMatch[1], buildTag: winMatch[2] }
+  }
+  const base = basename(trimmed)
+  const posixMatch = POSIX_BUILD_SCOPED_RE.exec(base)
+  if (posixMatch?.[1] && posixMatch[2]) {
+    return { globalDigest: posixMatch[1], buildTag: posixMatch[2] }
+  }
+  return undefined
+}
+
+/** Whether `socketPath` is an isolated build-scoped fallback daemon address. */
+export function isBuildScopedDaemonSocket(socketPath: string): boolean {
+  return parseBuildScopedDaemonSocket(socketPath) !== undefined
 }

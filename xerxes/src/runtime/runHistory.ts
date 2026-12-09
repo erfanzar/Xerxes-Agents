@@ -69,6 +69,7 @@ interface Row {
   token_usage: string | null
 }
 const OUTPUT_LIMIT = 64_000
+const DEFAULT_MAX_COMPLETED_RUNS = 5_000
 const TERMINAL_STATES: readonly RunState[] = ['succeeded', 'failed', 'cancelled', 'interrupted']
 
 function validateMonitorConfiguration(configuration: MonitorConfiguration): void {
@@ -123,7 +124,7 @@ export class RunHistory {
   private readonly ownerCommand: string
   private readonly listeners = new Set<(run: RunRecord) => void>()
 
-  constructor(path: string, options: { now?: () => number; pid?: number; isAlive?: (pid: number) => boolean; commandOf?: (pid: number) => string; startOf?: (pid: number) => string } = {}) {
+  constructor(path: string, options: { now?: () => number; pid?: number; isAlive?: (pid: number) => boolean; commandOf?: (pid: number) => string; startOf?: (pid: number) => string; maxCompletedRows?: number } = {}) {
     this.now = options.now ?? Date.now
     this.pid = options.pid ?? process.pid
     const commandOf = options.commandOf ?? processCommand
@@ -187,6 +188,42 @@ export class RunHistory {
         if (observed && observed !== row.owner_command) this.finish(row.owner, row.id, 'interrupted', { error: 'Owning process identity changed; the recorded PID now belongs to a different command.' })
       }
     }
+    const cap = options.maxCompletedRows ?? DEFAULT_MAX_COMPLETED_RUNS
+    if (Number.isSafeInteger(cap) && cap > 0) {
+      this.pruneCompleted(cap)
+    }
+  }
+
+  /**
+   * Retain at most `maxCompletedRows` most recent finished runs (never deleting
+   * active `running` rows) and clean their child rows in `terminal_output`,
+   * `monitor_configurations`, and `run_events` so `history.sqlite` cannot grow
+   * unboundedly over months of usage.
+   */
+  pruneCompleted(maxCompletedRows = DEFAULT_MAX_COMPLETED_RUNS): number {
+    if (!Number.isSafeInteger(maxCompletedRows) || maxCompletedRows < 0) return 0
+    const countRow = this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM run_history WHERE state != 'running'").get()
+    const total = countRow?.n ?? 0
+    if (total <= maxCompletedRows) return 0
+    let removed = 0
+    this.db.transaction(() => {
+      const doomed = this.db.query<{ id: string }, [number]>(
+        "SELECT id FROM run_history WHERE state != 'running' ORDER BY started DESC, rowid DESC LIMIT -1 OFFSET ?",
+      ).all(maxCompletedRows)
+      if (doomed.length === 0) return
+      const delOutput = this.db.query('DELETE FROM terminal_output WHERE run_id = ?')
+      const delMonitor = this.db.query('DELETE FROM monitor_configurations WHERE run_id = ?')
+      const delEvents = this.db.query('DELETE FROM run_events WHERE run_id = ?')
+      const delRun = this.db.query('DELETE FROM run_history WHERE id = ?')
+      for (const { id } of doomed) {
+        delOutput.run(id)
+        delMonitor.run(id)
+        delEvents.run(id)
+        delRun.run(id)
+      }
+      removed = doomed.length
+    }).immediate()
+    return removed
   }
 
   start(input: RunStart): RunRecord {

@@ -10,9 +10,20 @@
 
 import { common, createLowlight } from 'lowlight'
 
-export const lowlight = createLowlight(common)
+type LowlightInstance = ReturnType<typeof createLowlight>
+let cachedLowlight: LowlightInstance | null = null
+
+/** Lazily register highlight.js common grammars on first syntax-highlight use. */
+export function getLowlight(): LowlightInstance {
+  if (!cachedLowlight) {
+    cachedLowlight = createLowlight(common)
+  }
+  return cachedLowlight
+}
 /** Above this, highlighting costs more than it gives; the code stays plain. */
 export const HIGHLIGHT_LIMIT = 100_000
+const HIGHLIGHT_LINES_CACHE_LIMIT = 64
+const highlightLinesCache = new Map<string, LineSpan[][]>()
 
 export interface HastNode {
   readonly type: string
@@ -35,9 +46,18 @@ export interface LineSpan { readonly text: string; readonly className?: string }
  */
 export function highlightLines(code: string, language: string): LineSpan[][] | null {
   const lang = language.toLowerCase()
-  if (!lang || code.length > HIGHLIGHT_LIMIT || !lowlight.registered(lang)) return null
+  if (!lang || code.length > HIGHLIGHT_LIMIT) return null
+  const hl = getLowlight()
+  if (!hl.registered(lang)) return null
+  const cacheKey = `${lang}\0${code}`
+  const cached = highlightLinesCache.get(cacheKey)
+  if (cached !== undefined) {
+    highlightLinesCache.delete(cacheKey)
+    highlightLinesCache.set(cacheKey, cached)
+    return cached
+  }
   let nodes: readonly HastNode[]
-  try { nodes = lowlight.highlight(lang, code).children } catch { return null }
+  try { nodes = hl.highlight(lang, code).children } catch { return null }
   const lines: LineSpan[][] = [[]]
   const walk = (list: readonly HastNode[], classes: string): void => {
     for (const node of list) {
@@ -54,5 +74,10 @@ export function highlightLines(code: string, language: string): LineSpan[][] | n
     }
   }
   walk(nodes, '')
+  if (highlightLinesCache.size >= HIGHLIGHT_LINES_CACHE_LIMIT) {
+    const oldest = highlightLinesCache.keys().next().value
+    if (oldest !== undefined) highlightLinesCache.delete(oldest)
+  }
+  highlightLinesCache.set(cacheKey, lines)
   return lines
 }

@@ -4,6 +4,7 @@
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { hostname as osHostname } from 'node:os'
 import { basename, dirname } from 'node:path'
 
@@ -82,6 +83,87 @@ export interface LocalSuperagentWorkspaceInfo {
   readonly label: string
   readonly projectDir: string
   readonly sessions: readonly Record<string, unknown>[]
+  /** True when federated from a connected Desktop SSH workspace tunnel. */
+  readonly isRemote?: boolean
+  readonly remoteHost?: string
+  readonly socketPath?: string
+}
+
+interface RemoteWorkspaceEntry {
+  readonly id: string
+  readonly label: string
+  readonly host: string
+  readonly projectDir: string
+  readonly socketPath: string
+  sessions: readonly Record<string, unknown>[]
+  fetchedOnce: boolean
+}
+
+const MAX_REMOTE_WORKSPACES = 32
+const REMOTE_RPC_DEFAULT_TIMEOUT_MS = 15_000
+const REMOTE_POLL_TIMEOUT_MS = 3_000
+const REMOTE_MAX_FRAME_BYTES = 4 * 1024 * 1024
+
+/** Send one NDJSON JSON-RPC 2.0 call over a local SSH-forwarded daemon Unix socket. */
+async function callUnixSocketDaemonRpc(
+  socketPath: string,
+  method: string,
+  params: Readonly<Record<string, unknown>>,
+  timeoutMs = REMOTE_RPC_DEFAULT_TIMEOUT_MS,
+): Promise<JsonRpcPayload> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath)
+    let settled = false
+    let buffer = ''
+    const finish = (err?: Error, value?: JsonRpcPayload) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { socket.destroy() } catch { /* ignore */ }
+      if (err) reject(err)
+      else resolve(value ?? { ok: false, error: 'Empty daemon response' })
+    }
+    const timer = setTimeout(() => finish(new Error(`Remote daemon RPC ${method} timed out`)), timeoutMs)
+    timer.unref?.()
+    socket.on('error', err => finish(err instanceof Error ? err : new Error(String(err))))
+    socket.on('close', () => {
+      if (!settled) finish(new Error(`Remote daemon socket closed before ${method} answered`))
+    })
+    socket.on('connect', () => {
+      const initReq = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { client_protocol: 35, client_name: 'local-superagent-remote-bridge' } })
+      const callReq = JSON.stringify({ jsonrpc: '2.0', id: 2, method, params })
+      socket.write(`${initReq}\n${callReq}\n`)
+    })
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8')
+      if (Buffer.byteLength(buffer, 'utf8') > REMOTE_MAX_FRAME_BYTES) {
+        finish(new Error('Remote daemon response exceeded size limit'))
+        return
+      }
+      let nl = buffer.indexOf('\n')
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).trim()
+        buffer = buffer.slice(nl + 1)
+        if (line) {
+          try {
+            const parsed: unknown = JSON.parse(line)
+            if (isRecord(parsed) && parsed.id === 2) {
+              if (isRecord(parsed.error)) {
+                const msg = typeof parsed.error.message === 'string' ? parsed.error.message : `Remote RPC ${method} failed`
+                finish(undefined, { ok: false, error: msg })
+                return
+              }
+              finish(undefined, isRecord(parsed.result) ? parsed.result : { ok: true })
+              return
+            }
+          } catch {
+            // Ignore malformed or partial notification lines.
+          }
+        }
+        nl = buffer.indexOf('\n')
+      }
+    })
+  })
 }
 
 export interface LocalSuperagentMessageWire {
@@ -177,6 +259,13 @@ export interface LocalSuperagentHost {
     method: string,
     params: Readonly<Record<string, unknown>>,
     projectDir?: string,
+  ) => Promise<JsonRpcPayload>
+  /** Optional override for federated SSH remote daemon Unix-socket RPCs (for tests). */
+  readonly callRemoteRpc?: (
+    socketPath: string,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    timeoutMs?: number,
   ) => Promise<JsonRpcPayload>
   readonly completeModel: (params: JsonRpcPayload, signal?: AbortSignal) => Promise<JsonRpcPayload>
   readonly reasoningLevels?: (model: string, profile: ProviderProfile) => Promise<ReasoningLevelSet>
@@ -477,6 +566,8 @@ export class LocalSuperagent {
   private readonly supervisor: HubSupervisor
   private readonly threadId: string
   private readonly touchedSessions = new Map<string, TouchedSessionRecord>()
+  private readonly remoteWorkspaces = new Map<string, RemoteWorkspaceEntry>()
+  private remoteRefreshInFlight = false
   private readonly eventObservers = new Set<(events: readonly WatchEvent[]) => void>()
   private readonly lastTaskStates = new Map<string, { readonly status: LocalSuperagentTaskSnapshot['status']; readonly pendingCount: number; readonly workspaceId: string }>()
   private liveSteps: LocalSuperagentStepWire[] = []
@@ -580,7 +671,7 @@ export class LocalSuperagent {
             ...(swarmSessionKey === undefined ? {} : { session_key: swarmSessionKey }),
             ...params,
           }
-          const response = await this.host.callLocalRpc(method, merged, projectDir)
+          const response = await this.callWorkspaceRpc(ws, method, merged)
           if (response.ok === false) {
             return {
               state: 'rejected' as const,
@@ -639,6 +730,9 @@ export class LocalSuperagent {
         // Local owner-only Antigravity delegation (Antigravity Additional Terms §6):
         // allow unmodified built-in `antigravity` without widening remote Hub `COMMAND_SPECS`.
         if (action === 'acp.connect' && args.agent_id === 'antigravity') {
+          if (ws?.isRemote) {
+            throw new Error('Antigravity delegation is only available on local Mac workspaces')
+          }
           const keys = Object.keys(args)
           if (keys.length !== 1 || keys[0] !== 'agent_id') {
             throw new Error('local acp.connect for antigravity only accepts agent_id')
@@ -668,14 +762,14 @@ export class LocalSuperagent {
           targetSessionKey = sessionId
         } else if (action === 'turn.submit') {
           // Allow starting a new turn on an existing saved/idle session id by opening it first.
-          const reopened = await this.host.callLocalRpc(
+          const reopened = await this.callWorkspaceRpc(
+            ws,
             'session.open',
             {
               session_key: sessionId,
               ...(projectDir === undefined ? {} : { project_dir: projectDir }),
               history_limit: 0,
             },
-            projectDir,
           )
           const reopenedKey = isRecord(reopened.session) && typeof reopened.session.key === 'string' && reopened.session.key
             ? reopened.session.key
@@ -708,7 +802,7 @@ export class LocalSuperagent {
       }
 
       try {
-        const response = await this.host.callLocalRpc(spec.method, rpcParams, projectDir)
+        const response = await this.callWorkspaceRpc(ws, spec.method, rpcParams)
         // `turn.cancel` returns `{ ok: false }` (with no error string) when the session was already idle.
         if (action === 'turn.cancel' && response.ok === false && typeof response.error !== 'string') {
           return {
@@ -894,16 +988,22 @@ export class LocalSuperagent {
       overlay,
       execute,
       risk: createProductionRiskHost({
-        resolveWorkspaceRoot: workspaceId => resolveWorkspace(workspaceId)?.projectDir,
+        resolveWorkspaceRoot: workspaceId => {
+          const resolved = resolveWorkspace(workspaceId)
+          return resolved?.isRemote ? undefined : resolved?.projectDir
+        },
         serviceControl: {
           hubStatus: async () => ({
             mode: 'local',
             hostname: this.machineHostname,
-            workspaces: this.workspacesSnapshot().map(ws => ({ id: ws.id, label: ws.label, project_dir: ws.projectDir })),
+            workspaces: this.workspacesSnapshot().map(ws => ({ id: ws.id, label: ws.label, project_dir: ws.projectDir, ...(ws.isRemote ? { remote_host: ws.remoteHost } : {}) })),
           }),
         },
       }),
-      resolveWorkspaceRoot: workspaceId => resolveWorkspace(workspaceId)?.projectDir,
+      resolveWorkspaceRoot: workspaceId => {
+        const resolved = resolveWorkspace(workspaceId)
+        return resolved?.isRemote ? undefined : resolved?.projectDir
+      },
       ...(host.webResearch === undefined ? {} : { webResearch: host.webResearch }),
       onDotsChanged: (_owner, dots) => {
         if (!this.closed) this.host.broadcast('superagent_event', { kind: 'dots', dots })
@@ -979,11 +1079,116 @@ export class LocalSuperagent {
     return { context: LOCAL_OWNER_CONTEXT, grants: LOCAL_OWNER_GRANTS }
   }
 
+  private callWorkspaceRpc(
+    ws: LocalSuperagentWorkspaceInfo | undefined,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+    timeoutMs?: number,
+  ): Promise<JsonRpcPayload> {
+    if (ws?.isRemote && ws.socketPath) {
+      const remoteCaller = this.host.callRemoteRpc ?? callUnixSocketDaemonRpc
+      return remoteCaller(ws.socketPath, method, params, timeoutMs)
+    }
+    return this.host.callLocalRpc(method, params, ws?.projectDir)
+  }
+
   private workspacesSnapshot(): readonly LocalSuperagentWorkspaceInfo[] {
     const listed = this.host.listWorkspaces()
-    if (listed.length > 0) return listed
-    const fallbackDir = process.cwd()
-    return [{ id: 'local', label: basename(fallbackDir) || 'local', projectDir: fallbackDir, sessions: [] }]
+    const base: LocalSuperagentWorkspaceInfo[] = listed.length > 0
+      ? [...listed]
+      : [{ id: 'local', label: basename(process.cwd()) || 'local', projectDir: process.cwd(), sessions: [] }]
+    for (const remote of this.remoteWorkspaces.values()) {
+      base.push({
+        id: remote.id,
+        label: remote.label,
+        projectDir: remote.projectDir,
+        sessions: remote.sessions,
+        isRemote: true,
+        remoteHost: remote.host,
+        socketPath: remote.socketPath,
+      })
+    }
+    return base
+  }
+
+  async refreshRemoteSessions(): Promise<void> {
+    if (this.closed || this.remoteRefreshInFlight || this.remoteWorkspaces.size === 0) return
+    this.remoteRefreshInFlight = true
+    try {
+      const remoteCaller = this.host.callRemoteRpc ?? callUnixSocketDaemonRpc
+      const entries = [...this.remoteWorkspaces.values()]
+      await Promise.all(entries.map(async entry => {
+        try {
+          let res = await remoteCaller(entry.socketPath, 'session.active_list', { project_dir: entry.projectDir, history_limit: 0 }, REMOTE_POLL_TIMEOUT_MS)
+          if (res.ok === false && !Array.isArray(res.sessions)) {
+            res = await remoteCaller(entry.socketPath, 'session.list', { project_dir: entry.projectDir }, REMOTE_POLL_TIMEOUT_MS)
+          }
+          if (this.closed) return
+          const rawSessions = Array.isArray(res.sessions) ? res.sessions : []
+          entry.sessions = rawSessions.filter((row): row is Record<string, unknown> => isRecord(row))
+          entry.fetchedOnce = true
+        } catch {
+          // Keep last known sessions if the SSH tunnel hiccups transiently.
+          entry.fetchedOnce = true
+        }
+      }))
+      if (!this.closed) this.emitTasksIfChanged(false)
+    } finally {
+      this.remoteRefreshInFlight = false
+    }
+  }
+
+  /**
+   * Register currently connected Desktop SSH remote workspaces so this Mac's
+   * Local Superagent can inspect and control remote sessions directly over
+   * Desktop's live forwarded Unix sockets.
+   */
+  syncRemoteWorkspaces(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
+    const raw = params.workspaces
+    if (!Array.isArray(raw)) throw new Error('workspaces must be an array')
+    if (raw.length > MAX_REMOTE_WORKSPACES) throw new Error(`at most ${MAX_REMOTE_WORKSPACES} remote workspaces may be synced`)
+    const nextIds = new Set<string>()
+    for (const item of raw) {
+      if (!isRecord(item)) throw new Error('each remote workspace must be an object')
+      const id = optionalText(item.id)
+      const label = optionalText(item.label)
+      const host = optionalText(item.host)
+      const projectDir = optionalText(item.project_dir)
+      const socketPath = optionalText(item.socket_path)
+      if (!id || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) throw new Error('invalid remote workspace id')
+      if (!label || label.length > 160 || /[\x00-\x1f\x7f]/.test(label)) throw new Error('invalid remote workspace label')
+      if (!host || host.length > 64 || /[\x00-\x1f\x7f]/.test(host)) throw new Error('invalid remote workspace host')
+      if (!projectDir || !projectDir.startsWith('/') || projectDir.length > 4096 || /[\x00-\x1f\x7f]/.test(projectDir)) {
+        throw new Error('invalid remote workspace project_dir')
+      }
+      if (!socketPath || !socketPath.startsWith('/') || socketPath.includes('..') || socketPath.length > 4096 || /[\x00-\x1f\x7f]/.test(socketPath)) {
+        throw new Error('invalid remote workspace socket_path')
+      }
+      nextIds.add(id)
+      const existing = this.remoteWorkspaces.get(id)
+      if (existing && existing.socketPath === socketPath && existing.projectDir === projectDir) {
+        this.remoteWorkspaces.set(id, { ...existing, label, host })
+      } else {
+        this.remoteWorkspaces.set(id, {
+          id,
+          label,
+          host,
+          projectDir,
+          socketPath,
+          sessions: [],
+          fetchedOnce: false,
+        })
+      }
+    }
+    for (const existingId of [...this.remoteWorkspaces.keys()]) {
+      if (!nextIds.has(existingId)) this.remoteWorkspaces.delete(existingId)
+    }
+    if (this.remoteWorkspaces.size > 0) {
+      void this.refreshRemoteSessions()
+    } else {
+      this.emitTasksIfChanged(false)
+    }
+    return { ok: true, count: this.remoteWorkspaces.size }
   }
 
   private loadStoredConfig(): LocalSuperagentConfig | null {
@@ -1300,6 +1505,7 @@ export class LocalSuperagent {
         return
       }
       this.emitTasksIfChanged(false)
+      if (this.remoteWorkspaces.size > 0) void this.refreshRemoteSessions()
     }, this.taskPollMs)
     timer.unref?.()
     this.taskWatcher = timer
@@ -1451,6 +1657,9 @@ export class LocalSuperagent {
 
   open(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
     this.opened = true
+    if (this.remoteWorkspaces.size > 0) {
+      void this.refreshRemoteSessions()
+    }
     const sessionKey = optionalText(params.session_key)
     const config = this.ensureConfig(sessionKey)
     const now = this.clock()

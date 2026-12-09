@@ -130,7 +130,7 @@ function CopyReplyButton({ text }: { readonly text: string }): ReactElement {
   )
 }
 
-function MessageRow({ message, now, pending = false }: { readonly message: SupervisorMessage; readonly now: number; readonly pending?: boolean }): ReactElement {
+function MessageRow({ message, now, pending = false, assistantLabel = 'XERXES' }: { readonly message: SupervisorMessage; readonly now: number; readonly pending?: boolean; readonly assistantLabel?: string }): ReactElement {
   const time = <time dateTime={message.at}>{pending ? 'just now' : relativeTime(message.at, now)}</time>
   const voice = message.source === 'voice' ? ' · voice' : ''
   if (message.role === 'xerxes') {
@@ -138,7 +138,7 @@ function MessageRow({ message, now, pending = false }: { readonly message: Super
       <li className="supervisor__message supervisor__message--xerxes">
         <div className="xmsg__head">
           <XerxesLogoMark size={18} className="xmsg__crest" decorative />
-          <span className="xmsg__who">XERXES</span>
+          <span className="xmsg__who">{assistantLabel}</span>
           {message.source === 'voice' ? <span className="xmsg__tag">voice</span> : null}
           <span className="xmsg__time">{time}</span>
           <CopyReplyButton text={message.text} />
@@ -159,19 +159,57 @@ function MessageRow({ message, now, pending = false }: { readonly message: Super
 
 const STEP_ICON = { running: 'spinner', done: 'check', error: 'error' } as const
 
-export function StepList({ steps }: { readonly steps: readonly SupervisorStep[] }): ReactElement {
+export function StepList({ steps, collapseCompleted = false }: { readonly steps: readonly SupervisorStep[]; readonly collapseCompleted?: boolean }): ReactElement {
+  const renderStep = (step: SupervisorStep): ReactElement => step.kind === 'say'
+    ? <li key={step.id} className="xstep xstep--say">{step.text}</li>
+    : (
+      <li key={step.id} className="xstep" data-state={step.state}>
+        {step.state === 'running'
+          ? <XerxesStatusMark state="working" size={14} live />
+          : <Icon name={STEP_ICON[step.state]} size={13} />}
+        <span>{step.text}</span>
+      </li>
+    )
+
+  if (!collapseCompleted) {
+    return <ol className="xsteps__list" aria-label="Steps">{steps.map(renderStep)}</ol>
+  }
+
+  // Group runs of >3 settled tool steps into a quiet collapsible disclosure so
+  // multi-step research turns never spam vertical lines while live.
+  const entries: Array<{ readonly kind: 'single'; readonly step: SupervisorStep } | { readonly kind: 'group'; readonly steps: readonly SupervisorStep[] }> = []
+  let buffer: SupervisorStep[] = []
+  const flush = (): void => {
+    if (buffer.length > 3) entries.push({ kind: 'group', steps: buffer })
+    else for (const s of buffer) entries.push({ kind: 'single', step: s })
+    buffer = []
+  }
+  for (const step of steps) {
+    if (step.kind === 'tool' && step.state !== 'running') {
+      buffer.push(step)
+    } else {
+      flush()
+      entries.push({ kind: 'single', step })
+    }
+  }
+  flush()
+
   return (
     <ol className="xsteps__list" aria-label="Steps">
-      {steps.map(step => step.kind === 'say'
-        ? <li key={step.id} className="xstep xstep--say">{step.text}</li>
-        : (
-          <li key={step.id} className="xstep" data-state={step.state}>
-            {step.state === 'running'
-              ? <XerxesStatusMark state="working" size={14} live />
-              : <Icon name={STEP_ICON[step.state]} size={13} />}
-            <span>{step.text}</span>
+      {entries.map(entry => {
+        if (entry.kind === 'single') return renderStep(entry.step)
+        const failed = entry.steps.filter(s => s.state === 'error').length
+        const names = [...new Set(entry.steps.map(s => s.text))].slice(0, 3)
+        const detail = names.length ? ` (${names.join(', ')}${entry.steps.length > names.length ? ', …' : ''})` : ''
+        return (
+          <li key={`group:${entry.steps[0]!.id}`} className="xstep xstep--group">
+            <details className="xsteps__group">
+              <summary>Used {entry.steps.length} tools{failed > 0 ? ` · ${failed} failed` : ''}{detail}</summary>
+              <ol className="xsteps__list">{entry.steps.map(renderStep)}</ol>
+            </details>
           </li>
-        ))}
+        )
+      })}
     </ol>
   )
 }
@@ -190,7 +228,7 @@ export function LiveSteps({ steps, seconds, idle = 'Thinking…' }: {
         <span className="streamstatus__phrase" role="status" aria-live="polite">{stepPhrase(steps) ?? idle}</span>
         {seconds === undefined ? null : <span className="streamstatus__clock">{elapsedOf(seconds)}</span>}
       </div>
-      {steps.length === 0 ? null : <StepList steps={steps} />}
+      {steps.length === 0 ? null : <StepList steps={steps} collapseCompleted />}
     </div>
   )
 }
@@ -222,13 +260,15 @@ export interface ThreadMessagesProps {
   readonly pending?: { readonly text: string; readonly at: string }
   readonly now: number
   readonly label: string
+  /** Display name for assistant replies (defaults to 'XERXES'). */
+  readonly assistantLabel?: string
   /** The latest turn's steps: folded above the reply that finished them. */
   readonly steps?: readonly SupervisorStep[]
   /** Settled action cards: shown as event lines at the time they were made. */
   readonly records?: readonly SupervisorConfirmation[]
 }
 
-export function ThreadMessages({ messages, pending, now, label, steps, records }: ThreadMessagesProps): ReactElement | null {
+export function ThreadMessages({ messages, pending, now, label, assistantLabel = 'XERXES', steps, records }: ThreadMessagesProps): ReactElement | null {
   const all = withRecords(messages, records ?? [])
   const items = threadItems(all)
   if (items.length === 0 && pending === undefined) return null
@@ -239,12 +279,12 @@ export function ThreadMessages({ messages, pending, now, label, steps, records }
         <Fragment key={item.kind === 'message' ? item.message.id : item.id}>
           {index === finished && steps !== undefined ? <li className="xsteps-item"><StepsSummary steps={steps} /></li> : null}
           {item.kind === 'message'
-            ? <MessageRow message={item.message} now={now} />
+            ? <MessageRow message={item.message} now={now} assistantLabel={assistantLabel} />
             : <li className="xevents"><Events lines={item.lines} now={now} /></li>}
         </Fragment>
       ))}
       {pending === undefined ? null : (
-        <MessageRow key="pending" message={{ id: 'pending', role: 'user', text: pending.text, at: pending.at, source: 'text' }} now={now} pending />
+        <MessageRow key="pending" message={{ id: 'pending', role: 'user', text: pending.text, at: pending.at, source: 'text' }} now={now} pending assistantLabel={assistantLabel} />
       )}
     </ol>
   )

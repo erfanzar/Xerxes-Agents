@@ -1419,10 +1419,25 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .ap-settings[open] > summary::before { content: '▾ '; }
 .ap-settings .composer-row { justify-content: space-between; align-items: center; }
 
-.superagent-controls { display: grid; gap: 0.7rem; min-width: 0; }
+.superagent-controls { display: grid; gap: 0.75rem; min-width: 0; }
+.superagent-controls > h3 { margin: 0; font-size: 1rem; font-weight: 500; color: var(--x-title); }
+.superagent-controls > p { margin: 0; font-size: 0.875rem; color: var(--x-secondary); line-height: 1.5; }
+.superagent-controls fieldset {
+  margin: 0; padding: 0.9rem 1rem; min-width: 0;
+  border: 1px solid var(--x-hairline); border-radius: var(--r);
+  background: var(--x-card);
+}
+.superagent-controls fieldset > legend {
+  float: left; width: 100%; margin: 0 0 0.55rem; padding: 0;
+  font-size: 0.875rem; font-weight: 500; color: var(--x-title);
+}
+.superagent-controls fieldset > *:not(legend) { clear: both; }
+.superagent-controls fieldset > p { margin: 0 0 0.7rem; font-size: 0.8125rem; color: var(--x-secondary); line-height: 1.45; }
 .superagent-controls__actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
-.superagent-controls__confirm { display: grid; gap: 0.6rem; padding: 0.75rem 0.85rem; border: 1px solid var(--x-failed-border); border-radius: var(--r); background: var(--x-failed-bg); }
-.superagent-controls__field { display: grid; gap: 0.3rem; font-size: 13px; color: var(--x-prose); }
+.superagent-controls fieldset .superagent-controls__actions:last-child { margin-top: 0.75rem; }
+.superagent-controls__confirm { display: grid; gap: 0.6rem; margin-top: 0.7rem; padding: 0.75rem 0.85rem; border: 1px solid var(--x-failed-border); border-radius: var(--r-sm); background: var(--x-failed-bg); }
+.superagent-controls__field { display: grid; gap: 0.3rem; padding: 0.55rem 0; border-top: 1px solid var(--x-divider); font-size: 13px; color: var(--x-prose); }
+.superagent-controls__field > input { min-height: 38px; padding: 0 0.7rem; border: 1px solid var(--x-input); border-radius: var(--r-sm); background: var(--x-input-bg); color: var(--x-title); font: inherit; }
 .superagent-controls__usage { margin: 0; font-size: 12.5px; color: var(--x-meta); font-variant-numeric: tabular-nums; }
 
 /* ── Tablet & Mid-Width (680px+) ───────────────────────────────────── */

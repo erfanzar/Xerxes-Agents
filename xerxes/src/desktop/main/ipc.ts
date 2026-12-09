@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { ipcMain, type WebContents } from 'electron'
+import { SUPERAGENT_ALLOWED_METHODS, SUPERAGENT_CALL_CHANNEL, SUPERAGENT_EVENT_CHANNEL } from '../bridgeApi.js'
 import { WindowConnections, isAllowedRendererDaemonMethod } from "./windowRoutes.js"
 import type { DaemonRpc } from './daemon.js'
 import { DAEMON_EVENT_BATCH_CHANNEL, DaemonEventBatcher } from './ipcEventBatcher.js'
@@ -9,7 +10,61 @@ import { DAEMON_EVENT_BATCH_CHANNEL, DaemonEventBatcher } from './ipcEventBatche
 const connections = new WindowConnections<DaemonRpc>()
 const results = new Map<number, (method: string, result: Record<string, unknown>) => void>()
 const batchers = new Map<number, { readonly batcher: DaemonEventBatcher; readonly cleanup: () => void }>()
+const superagentTargets = new Map<number, WebContents>()
 let registered = false
+let superagentRegistered = false
+let superagentDaemonGetter: (() => DaemonRpc) | null = null
+let superagentSubscribedDaemon: DaemonRpc | null = null
+let superagentForwardListener: ((type: string, payload: Record<string, unknown>) => void) | null = null
+
+function ensureSuperagentEventSubscription(daemon: DaemonRpc): void {
+  if (superagentSubscribedDaemon === daemon) return
+  if (superagentSubscribedDaemon && superagentForwardListener) {
+    superagentSubscribedDaemon.offEvent(superagentForwardListener)
+  }
+  const listener = (type: string, payload: Record<string, unknown>) => {
+    if (type !== 'superagent_event') return
+    for (const [id, target] of [...superagentTargets]) {
+      if (target.isDestroyed()) {
+        superagentTargets.delete(id)
+        continue
+      }
+      target.send(SUPERAGENT_EVENT_CHANNEL, { type, payload })
+    }
+  }
+  superagentSubscribedDaemon = daemon
+  superagentForwardListener = listener
+  daemon.onEvent(listener)
+}
+
+/**
+ * Bind a renderer view to the always-local Mac Superagent daemon so opening
+ * Superagent from any local or SSH remote tab uses this Mac's history, models,
+ * Dots, Watches, and Inbox.
+ */
+export function registerSuperagentBridge(target: WebContents, getLocalDaemon: () => DaemonRpc): void {
+  superagentDaemonGetter = getLocalDaemon
+  if (!superagentRegistered) {
+    superagentRegistered = true
+    ipcMain.handle(SUPERAGENT_CALL_CHANNEL, (_event, method: unknown, params: unknown) => {
+      if (typeof method !== 'string' || !SUPERAGENT_ALLOWED_METHODS.has(method)) {
+        throw new TypeError(`invalid superagent rpc method: ${String(method).slice(0, 32)}`)
+      }
+      if (params !== undefined && params !== null && (typeof params !== 'object' || Array.isArray(params))) {
+        throw new TypeError('params must be an object')
+      }
+      const getter = superagentDaemonGetter
+      if (!getter) throw new Error('Local Superagent daemon is unavailable')
+      const localDaemon = getter()
+      ensureSuperagentEventSubscription(localDaemon)
+      return localDaemon.call(method, (params ?? {}) as Record<string, unknown>)
+    })
+  }
+  if (!superagentTargets.has(target.id)) {
+    superagentTargets.set(target.id, target)
+    target.once('destroyed', () => { superagentTargets.delete(target.id) })
+  }
+}
 
 /** Remove only this renderer's event subscription. The caller owns its connection. */
 export function detachDaemon(id: number): void {

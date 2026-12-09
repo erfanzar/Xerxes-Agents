@@ -22,11 +22,11 @@ const outputDirectory = join(packageDirectory, 'dist', 'desktop')
 const rendererOutput = join(outputDirectory, 'renderer')
 
 async function buildDesktop(): Promise<void> {
+  // Clean stale hashed chunks and retired sheets so prior builds never bloat
+  // the shipped Desktop app or VS Code VSIX.
+  await rm(rendererOutput, { recursive: true, force: true })
   await mkdir(rendererOutput, { recursive: true })
   await rm(join(outputDirectory, 'machineHelper.js'), { force: true })
-  // Retired style sheets: the output folder is reused between builds, so a sheet
-  // dropped from the asset list below would otherwise ship forever.
-  for (const retired of ['shading.css']) await rm(join(rendererOutput, retired), { force: true })
   const packageRecord = JSON.parse(await readFile(join(packageDirectory, 'package.json'), 'utf8')) as {
     readonly version?: unknown
   }
@@ -74,6 +74,7 @@ async function buildDesktop(): Promise<void> {
     outdir: outputDirectory,
     target: 'node',
     format: 'esm',
+    minify: true,
     // Electron supplies its own runtime; bundling it would ship a second copy.
     external: ['electron'],
   })

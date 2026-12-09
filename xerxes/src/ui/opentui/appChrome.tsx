@@ -593,13 +593,14 @@ export interface ComposerStatusPlan {
   showModel: boolean
   showReasoning: boolean
   showSubagents: boolean
+  showTasks: boolean
   showCtx: boolean
 }
 
 /**
  * Plan the single whisper-quiet bottom status row:
  * - Left: `esc to cancel` (or queued variant) when busy, clean/empty when idle.
- * - Right: `<mode> · <model> · <reasoning> · <N subagent(s)> · <pct% ctx>`,
+ * - Right: `<mode> · <model> · <reasoning> · <N subagent(s)> · <N task(s) · /activity> · <pct% ctx>`,
  *   shedding gracefully on narrow widths so nothing clips mid-word or leaves a
  *   dangling `·`.
  */
@@ -609,6 +610,7 @@ export function planComposerStatusBar(input: {
   model: string
   reasoning: string
   subagentLabel: string
+  taskLabel?: string
   ctxLabel: string
   busy: boolean
   busyLeftFull: string
@@ -620,6 +622,7 @@ export function planComposerStatusBar(input: {
   let showModel = Boolean(input.model)
   let showReasoning = Boolean(input.reasoning)
   let showSubagents = Boolean(input.subagentLabel)
+  let showTasks = Boolean(input.taskLabel)
   let showCtx = Boolean(input.ctxLabel)
 
   const measure = () => {
@@ -628,6 +631,7 @@ export function planComposerStatusBar(input: {
       showModel ? input.model : '',
       showReasoning ? input.reasoning : '',
       showSubagents ? input.subagentLabel : '',
+      showTasks ? (input.taskLabel ?? '') : '',
       showCtx ? input.ctxLabel : ''
     ].filter(Boolean)
     const leftWidth = stringWidth(leftText)
@@ -637,6 +641,7 @@ export function planComposerStatusBar(input: {
 
   if (measure() > budget && showCtx) showCtx = false
   if (measure() > budget && showSubagents) showSubagents = false
+  if (measure() > budget && showTasks) showTasks = false
   if (measure() > budget && showReasoning) showReasoning = false
   if (input.busy) {
     if (measure() > budget && leftText !== input.busyLeftShort) leftText = input.busyLeftShort
@@ -652,6 +657,7 @@ export function planComposerStatusBar(input: {
     showModel,
     showReasoning,
     showSubagents,
+    showTasks,
     showCtx
   }
 }

@@ -10,6 +10,16 @@ export interface WindowUsageOptions {
   readonly toolSchemas?: readonly Readonly<Record<string, unknown>>[]
 }
 
+const toolSchemasJsonCache = new WeakMap<readonly Readonly<Record<string, unknown>>[], string>()
+
+function cachedToolSchemasJson(toolSchemas: readonly Readonly<Record<string, unknown>>[]): string {
+  const cached = toolSchemasJsonCache.get(toolSchemas)
+  if (cached !== undefined) return cached
+  const serialized = '[available tool schemas]\n' + stableJson(toolSchemas)
+  toolSchemasJsonCache.set(toolSchemas, serialized)
+  return serialized
+}
+
 /** Return provider-request messages that sit outside the persisted chat transcript. */
 export function requestScaffoldingMessages(
   options: Pick<WindowUsageOptions, 'systemPrompt' | 'toolSchemas'> = {},
@@ -19,7 +29,7 @@ export function requestScaffoldingMessages(
   if (options.toolSchemas?.length) {
     messages.push({
       role: 'system',
-      content: '[available tool schemas]\n' + stableJson(options.toolSchemas),
+      content: cachedToolSchemasJson(options.toolSchemas),
     })
   }
   return messages

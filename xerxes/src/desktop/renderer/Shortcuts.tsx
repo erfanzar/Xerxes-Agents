@@ -14,6 +14,7 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 
 import { useDialogFocus } from './dialogFocus.js'
+import { Icon } from './Icon.js'
 
 interface Binding {
   readonly keys: string
@@ -94,8 +95,15 @@ export function Shortcuts(): ReactElement | null {
     <div className="backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setOpen(false) }}>
       <div ref={card} className="modal shortcuts" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="modal__main">
-          <h2 id={titleId} className="modal__title">Keyboard shortcuts</h2>
-          <p className="modal__sub">On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.</p>
+          <div className="shortcuts__head">
+            <div>
+              <h2 id={titleId} className="modal__title">Keyboard shortcuts</h2>
+              <p className="modal__sub">On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.</p>
+            </div>
+            <button type="button" className="settings-topbar__close" aria-label="Close" title="Close (Esc)" onClick={() => setOpen(false)}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
           {GROUPS.map(group => (
             <section key={group.title} className="shortcuts__group">
               <h3>{group.title}</h3>

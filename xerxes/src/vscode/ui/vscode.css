@@ -758,6 +758,17 @@
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-board__graph{background:var(--x-screen);border-top:1px solid var(--x-hairline)}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__replay{padding:7px 4px;background:transparent}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__controls{padding:6px 4px}
+
+/* ── XERXES Supervisor Controls & Safety Panel in narrow VS Code panes ─── */
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols{flex-direction:column;width:calc(100vw - 16px);height:calc(100dvh - 16px);max-width:none;max-height:none}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side{flex:none;flex-direction:row;align-items:stretch;gap:4px;padding:8px 10px;border-right:0;border-bottom:1px solid var(--x-divider);overflow-x:auto}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .cap{display:none}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .mtab.xcontrols__tab{width:auto;flex:none;min-height:36px;padding:6px 10px}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .mtab.xcontrols__tab .xcontrols__hint{display:none}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols .xcontrols__body{padding:16px 14px 28px}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls fieldset{padding:12px 14px}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls__field{grid-template-columns:minmax(0,1fr);gap:4px}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls__field>.superagent-controls__usage{grid-column:1}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__select{background:var(--x-sunken);color:var(--x-title);border-color:var(--x-hairline)}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__stage{padding:6px 4px}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-battlefield__zone-outer{fill:var(--x-card)}

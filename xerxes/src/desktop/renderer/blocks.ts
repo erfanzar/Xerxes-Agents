@@ -21,6 +21,7 @@ import { transcriptContent, isLegacyHarnessPrompt } from './transcriptContent.js
 interface ToolRun {
   readonly kind: 'tools'
   readonly order: string[]
+  readonly seen: Set<string>
 }
 interface TextRun {
   readonly kind: 'text'
@@ -92,11 +93,17 @@ function detailOf(value: unknown): string {
     const trimmed = value.trim()
     if (!trimmed) return ''
     if (value.length > MAX_TOOL_DETAIL_CHARS) return capToolDetail(value)
-    try {
-      return capToolDetail(JSON.stringify(JSON.parse(trimmed) as unknown, null, 2))
-    } catch {
-      return capToolDetail(value)
+    // Only JSON objects/arrays benefit from pretty-printing; skip JSON.parse on
+    // plain text / shell / diff strings to avoid thousands of SyntaxErrors.
+    const first = trimmed.charCodeAt(0)
+    if (first === 123 || first === 91) {
+      try {
+        return capToolDetail(JSON.stringify(JSON.parse(trimmed) as unknown, null, 2))
+      } catch {
+        return capToolDetail(value)
+      }
     }
+    return capToolDetail(value)
   }
   if (value === undefined || value === null) return ''
   try {
@@ -640,6 +647,10 @@ export class BlockBuilder {
   private cachedSnapshotActive: boolean | null = null
   /** Every tool call/result of the turn by id, regardless of which run holds the row. */
   private tools = new Map<string, ToolItem>()
+  /** O(1) reverse index from live tool id to its owning ToolRun in `this.runs`. */
+  private toolRunById = new Map<string, ToolRun>()
+  /** O(1) membership index of tool ids already committed inside `this.blocks`. */
+  private committedToolIds = new Set<string>()
   /**
    * The turn's spawned-subagents card. Deliberately NOT a run: it updates in
    * place as members start/finish, mid-turn and (via the committed copy)
@@ -697,19 +708,41 @@ export class BlockBuilder {
     const last = this.runs[this.runs.length - 1]
     if (last && last.kind === kind) return last
     const run: Run =
-      kind === 'tools' ? { kind: 'tools', order: [] } : kind === 'thinking' ? { kind: 'thinking', text: '' } : { kind: 'text', text: '' }
+      kind === 'tools'
+        ? { kind: 'tools', order: [], seen: new Set<string>() }
+        : kind === 'thinking'
+          ? { kind: 'thinking', text: '' }
+          : { kind: 'text', text: '' }
     this.runIds.set(run, this.nextId())
     this.runs.push(run)
     return run
   }
 
-  /** The run whose trail holds this tool id, scanning newest first. */
-  private runHolding(id: string): ToolRun | undefined {
-    for (let i = this.runs.length - 1; i >= 0; i--) {
-      const run = this.runs[i]
-      if (run && run.kind === 'tools' && run.order.includes(id)) return run
+  private recordToolInRun(run: Run, id: string): void {
+    if (run.kind !== 'tools') return
+    if (!run.seen.has(id)) {
+      run.seen.add(id)
+      run.order.push(id)
     }
-    return undefined
+    this.toolRunById.set(id, run)
+  }
+
+  /** The run whose trail holds this tool id in O(1). */
+  private runHolding(id: string): ToolRun | undefined {
+    return this.toolRunById.get(id)
+  }
+
+  private indexCommittedBlocks(blocks: readonly Block[]): void {
+    for (const block of blocks) {
+      if (block.kind === 'tools') {
+        for (const item of block.items) this.committedToolIds.add(item.id)
+      }
+    }
+  }
+
+  private rebuildCommittedToolIds(): void {
+    this.committedToolIds.clear()
+    this.indexCommittedBlocks(this.blocks)
   }
 
   /** Consume one wire event. Unknown types are ignored, not errors. */
@@ -767,7 +800,7 @@ export class BlockBuilder {
       case 'tool_call': {
         const id = typeof payload.id === 'string' ? payload.id : typeof payload.tool_call_id === 'string' ? payload.tool_call_id : `t${this.seq++}`
         const run = this.openRun('tools')
-        if (run.kind === 'tools' && !run.order.includes(id)) run.order.push(id)
+        this.recordToolInRun(run, id)
         const parsedDiffs = parseStructuredDiffs(payload.diffs, payload.diff)
         const structuredDiff = parsedDiffs[0] ?? null
         const diffEntries = parsedDiffs.length > 0 ? toToolDiffEntries(parsedDiffs) : undefined
@@ -892,11 +925,11 @@ export class BlockBuilder {
           if (owner) this.settledRunBlocks.delete(owner)
         } else {
           const run = this.openRun('tools')
-          if (run.kind === 'tools' && !run.order.includes(id)) run.order.push(id)
+          this.recordToolInRun(run, id)
           this.tools.set(id, item)
           this.settledRunBlocks.delete(run)
         }
-        if (this.blocks.some(block => block.kind === 'tools' && block.items.some(tool => tool.id === id))) {
+        if (this.committedToolIds.has(id)) {
           this.blocks = this.blocks.map(block => {
             if (block.kind !== 'tools' || !block.items.some(tool => tool.id === id)) return block
             const items = block.items.map(tool => tool.id === id ? item : tool)
@@ -970,14 +1003,14 @@ export class BlockBuilder {
           // A result with no matching call (replay quirks): the row lands on
           // the trailing tools run, opening one if the stream just switched.
           const run = this.openRun('tools')
-          if (run.kind === 'tools' && !run.order.includes(id)) run.order.push(id)
+          this.recordToolInRun(run, id)
           this.tools.set(id, item)
           this.settledRunBlocks.delete(run)
         }
         // Steering can place a user bubble after a still-running tool group.
         // Its eventual result updates that original group, not a duplicate.
         // Avoid O(N) array cloning when no committed block holds this tool id.
-        if (this.blocks.some(block => block.kind === 'tools' && block.items.some(tool => tool.id === id))) {
+        if (this.committedToolIds.has(id)) {
           this.blocks = this.blocks.map(block => {
             if (block.kind !== 'tools' || !block.items.some(tool => tool.id === id)) return block
             const items = block.items.map(tool => tool.id === id ? item : tool)
@@ -1110,7 +1143,9 @@ export class BlockBuilder {
   removeBlockById(blockId: number): boolean {
     const index = this.blocks.findIndex(block => block.id === blockId)
     if (index < 0) return false
+    const removed = this.blocks[index]
     this.blocks = [...this.blocks.slice(0, index), ...this.blocks.slice(index + 1)]
+    if (removed?.kind === 'tools') this.rebuildCommittedToolIds()
     this.invalidateSnapshot()
     return true
   }
@@ -1222,7 +1257,16 @@ export class BlockBuilder {
         }
       }
     }
-    if (this.tools.size > 0 && this.blocks.some(block => block.kind === 'tools' && block.items.some(item => this.tools.has(item.id)))) {
+    let hasCommittedToolOverlap = false
+    if (this.tools.size > 0 && this.committedToolIds.size > 0) {
+      for (const id of this.tools.keys()) {
+        if (this.committedToolIds.has(id)) {
+          hasCommittedToolOverlap = true
+          break
+        }
+      }
+    }
+    if (hasCommittedToolOverlap) {
       this.blocks = this.blocks.map(block => {
         if (block.kind !== 'tools') return block
         let blockChanged = false
@@ -1250,7 +1294,9 @@ export class BlockBuilder {
         }
       }
       this.blocks = [...this.blocks, ...appended]
+      this.indexCommittedBlocks(appended)
       this.runs = []
+      this.toolRunById.clear()
       mutated = true
     }
     if (ended && this.tools.size > 0) {
@@ -1286,6 +1332,8 @@ export class BlockBuilder {
     for (const block of blocks) if (block.id >= this.seq) this.seq = block.id + 1
     this.runs = []
     this.tools.clear()
+    this.toolRunById.clear()
+    this.rebuildCommittedToolIds()
     this.agentsCard = null
     this.agentsAnchor = null
     this.invalidateSnapshot()
@@ -1294,6 +1342,7 @@ export class BlockBuilder {
   /** Older pages must not finalize or replace the active streaming buffers. */
   prepend(blocks: Block[]): void {
     this.blocks = [...blocks, ...this.blocks]
+    this.indexCommittedBlocks(blocks)
     this.invalidateSnapshot()
   }
 

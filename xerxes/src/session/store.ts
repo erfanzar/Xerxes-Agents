@@ -150,10 +150,13 @@ export class FileSessionStore implements SessionStore {
       const candidate = join(this.baseDirectory, entry.name, `${safeId}.json`)
       if (existsSync(candidate)) paths.push(candidate)
     }
-    return paths.sort((left, right) => {
-      const modified = statSync(right).mtimeMs - statSync(left).mtimeMs
-      return modified === 0 ? right.localeCompare(left) : modified
+    if (paths.length <= 1) return paths
+    const statted = paths.map(path => ({ path, mtimeMs: statSync(path).mtimeMs }))
+    statted.sort((left, right) => {
+      const modified = right.mtimeMs - left.mtimeMs
+      return modified === 0 ? right.path.localeCompare(left.path) : modified
     })
+    return statted.map(entry => entry.path)
   }
 
   private migrateIfNeeded(record: SessionRecordData): SessionRecordData {

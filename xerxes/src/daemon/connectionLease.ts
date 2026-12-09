@@ -9,7 +9,8 @@ interface Lease {
   owner: DaemonTransportConnection
   transport: DaemonTransportConnection | null
   restoring: boolean
-  frames: object[]
+  /** Compact serialized JSON frames: avoids V8 object-graph overhead and skips JSON.parse unless replayed. */
+  encodedFrames: string[]
   bytes: number
   timer?: ReturnType<typeof setTimeout>
 }
@@ -47,7 +48,7 @@ export class ConnectionLeases {
     const existing = this.transports.get(transport)
     if (existing) return existing.token
     const lease: Lease = {
-      token: randomBytes(32).toString('hex'), transport, restoring: false, frames: [], bytes: 0,
+      token: randomBytes(32).toString('hex'), transport, restoring: false, encodedFrames: [], bytes: 0,
       owner: { activeSessionKey: transport.activeSessionKey, send: frame => {
         if (lease.transport && !lease.restoring) { lease.transport.send(frame); return }
         if (!this.tokens.has(lease.token)) return
@@ -60,7 +61,7 @@ export class ConnectionLeases {
           if (lease.transport) { this.abandonRestore(lease); lease.transport.send(frame) } else this.release(lease)
           return
         }
-        lease.frames.push(JSON.parse(encoded) as object); lease.bytes += bytes
+        lease.encodedFrames.push(encoded); lease.bytes += bytes
       } },
     }
     this.tokens.set(lease.token, lease)
@@ -94,9 +95,9 @@ export class ConnectionLeases {
     lease.restoring = false
     if (lease.timer) clearTimeout(lease.timer)
     delete lease.timer
-    const frames = lease.frames
-    lease.frames = []; lease.bytes = 0
-    return frames
+    const encoded = lease.encodedFrames
+    lease.encodedFrames = []; lease.bytes = 0
+    return encoded.map(item => JSON.parse(item) as object)
   }
 
   /** Deliver live frames without a replay; initialize then reports none, so
@@ -105,7 +106,7 @@ export class ConnectionLeases {
     lease.restoring = false
     if (lease.timer) clearTimeout(lease.timer)
     delete lease.timer
-    lease.frames = []; lease.bytes = 0
+    lease.encodedFrames = []; lease.bytes = 0
   }
 
   /** Returns true when the lease, rather than the caller, owns cleanup. */
@@ -141,7 +142,7 @@ export class ConnectionLeases {
     if (lease.timer) clearTimeout(lease.timer)
     if (lease.transport) this.transports.delete(lease.transport)
     this.owners.delete(lease.owner)
-    lease.frames = []; lease.bytes = 0
+    lease.encodedFrames = []; lease.bytes = 0
     lease.transport = null
     this.expire(lease.owner)
   }

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 
 export interface ActivityRow {
-  id: string; kind: 'shell' | 'watcher' | 'schedule'; title: string; detail: string; state: string
+  id: string; kind: 'shell' | 'watcher' | 'schedule' | 'task'; title: string; detail: string; state: string
   startedAt: number | null; endedAt: number | null; action: 'stop' | 'pause' | 'cancel' | null
   scope: 'session' | 'workspace'; revision?: string; nextRunAt?: string | null
   lastState?: string | null; lastEndedAt?: number | null; exitCode?: number | null
@@ -17,7 +17,7 @@ export function parseActivity(value: unknown): ActivitySnapshot {
   const rows = response.rows.map((value: unknown): ActivityRow => {
     if (!value || typeof value !== 'object') throw new Error('Invalid activity row')
     const r = value as Record<string, unknown>
-    if (typeof r.id !== 'string' || !r.id || !['shell','watcher','schedule'].includes(String(r.kind)) || typeof r.title !== 'string' || typeof r.state !== 'string' || typeof r.detail !== 'string' || !['session','workspace'].includes(String(r.scope)) || ![null,'stop','pause','cancel'].includes(r.action as null | string)) throw new Error('Invalid activity row')
+    if (typeof r.id !== 'string' || !r.id || !['shell','watcher','schedule','task'].includes(String(r.kind)) || typeof r.title !== 'string' || typeof r.state !== 'string' || typeof r.detail !== 'string' || !['session','workspace'].includes(String(r.scope)) || ![null,'stop','pause','cancel'].includes(r.action as null | string)) throw new Error('Invalid activity row')
     for (const key of ['startedAt','endedAt']) if (r[key] !== null && (typeof r[key] !== 'number' || !Number.isFinite(r[key]) || Number(r[key]) < 0)) throw new Error('Invalid activity timestamp')
     return r as unknown as ActivityRow
   })

@@ -80,6 +80,197 @@ const MESSAGES_KEY_MARKER = '\n  "messages": ['
 /** Journal mutations are serialized by canonical transcript path across store instances. */
 const transcriptWrites = new Map<string, Promise<void>>()
 
+export const MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES = 16 * 1024
+export const MAX_PERSISTED_EXEC_DIFFS = 8
+export const MAX_PERSISTED_EXEC_TOTAL_DIFFS_BYTES = 48 * 1024
+export const MAX_PERSISTED_EXEC_CONTENT_BLOCKS = 8
+export const MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES = 4 * 1024
+export const MAX_PERSISTED_EXEC_RESULT_BYTES = 32 * 1024
+export const MAX_PERSISTED_EXEC_INPUTS_BYTES = 32 * 1024
+const MAX_PERSISTED_EXEC_INPUT_STRING_BYTES = 8 * 1024
+const PERSISTED_DIFF_CONTEXT_LINES = 3
+
+function truncateUtf8ForTranscript(text: string, maxBytes: number): string {
+  const totalBytes = Buffer.byteLength(text, 'utf8')
+  if (totalBytes <= maxBytes) return text
+  const marker = `\n… [truncated ${Math.max(1, Math.round((totalBytes - maxBytes) / 1024))} KB]`
+  // Reserve 1 extra byte for the `\n` separator when a non-empty tail is appended.
+  const budget = Math.max(64, maxBytes - Buffer.byteLength(marker, 'utf8') - 1)
+  const headBudget = Math.floor(budget * 0.7)
+  const tailBudget = Math.max(0, budget - headBudget)
+  const buf = Buffer.from(text, 'utf8')
+  const head = buf.subarray(0, headBudget).toString('utf8').replace(/\uFFFD+$/u, '')
+  const tail = tailBudget > 0
+    ? buf.subarray(Math.max(headBudget, buf.length - tailBudget)).toString('utf8').replace(/^\uFFFD+/u, '')
+    : ''
+  return tail ? `${head}${marker}\n${tail}` : `${head}${marker}`
+}
+
+/**
+ * When a diff carries full-file before/after text that exceeds the persistence
+ * budget, strip identical leading and trailing lines (preserving a small
+ * context window) so the actual edit survives without storing megabytes of
+ * unchanged file content on every tool execution.
+ */
+function trimUnchangedDiffPair(
+  before: string,
+  after: string,
+  maxPerSideBytes: number,
+): { readonly before: string; readonly after: string } {
+  const beforeBytes = Buffer.byteLength(before, 'utf8')
+  const afterBytes = Buffer.byteLength(after, 'utf8')
+  if (beforeBytes <= maxPerSideBytes && afterBytes <= maxPerSideBytes) {
+    return { before, after }
+  }
+  const beforeLines = before.split('\n')
+  const afterLines = after.split('\n')
+  const minLen = Math.min(beforeLines.length, afterLines.length)
+  let prefix = 0
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < minLen - prefix
+    && beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const start = Math.max(0, prefix - PERSISTED_DIFF_CONTEXT_LINES)
+  const endBefore = Math.min(beforeLines.length, beforeLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)
+  const endAfter = Math.min(afterLines.length, afterLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)
+  const trimmedBefore = beforeLines.slice(start, endBefore).join('\n')
+  const trimmedAfter = afterLines.slice(start, endAfter).join('\n')
+  return {
+    before: truncateUtf8ForTranscript(trimmedBefore, maxPerSideBytes),
+    after: truncateUtf8ForTranscript(trimmedAfter, maxPerSideBytes),
+  }
+}
+
+function compactPersistedDiff(diff: unknown, maxFieldBytes = MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES): unknown {
+  if (!isRecord(diff)) return diff
+  const next: Record<string, unknown> = { ...diff }
+  if (typeof next.old_text === 'string' && typeof next.new_text === 'string') {
+    const trimmed = trimUnchangedDiffPair(next.old_text, next.new_text, maxFieldBytes)
+    next.old_text = trimmed.before
+    next.new_text = trimmed.after
+  }
+  if (typeof next.before === 'string' && typeof next.after === 'string') {
+    const trimmed = trimUnchangedDiffPair(next.before, next.after, maxFieldBytes)
+    next.before = trimmed.before
+    next.after = trimmed.after
+  }
+  for (const field of ['old_text', 'new_text', 'before', 'after', 'patch', 'unified'] as const) {
+    const raw = next[field]
+    if (typeof raw === 'string' && Buffer.byteLength(raw, 'utf8') > maxFieldBytes) {
+      next[field] = truncateUtf8ForTranscript(raw, maxFieldBytes)
+    }
+  }
+  return next
+}
+
+function compactPersistedContentBlock(block: unknown): unknown {
+  if (!isRecord(block)) return block
+  const next: Record<string, unknown> = { ...block }
+  for (const field of ['text', 'content', 'uri', 'data'] as const) {
+    const raw = next[field]
+    if (typeof raw === 'string' && Buffer.byteLength(raw, 'utf8') > MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES) {
+      const bytes = Buffer.byteLength(raw, 'utf8')
+      next[field] = raw.startsWith('data:')
+        ? `[omitted inline data: ${Math.max(1, Math.round(bytes / 1024))} KB]`
+        : truncateUtf8ForTranscript(raw, MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES)
+    }
+  }
+  if (isRecord(next.resource)) {
+    next.resource = compactPersistedContentBlock(next.resource)
+  }
+  return next
+}
+
+function compactPersistedValue(value: unknown, maxStringBytes: number, depth = 0): unknown {
+  if (typeof value === 'string') {
+    return Buffer.byteLength(value, 'utf8') > maxStringBytes
+      ? truncateUtf8ForTranscript(value, maxStringBytes)
+      : value
+  }
+  if (depth >= 4 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.slice(0, 32).map(item => compactPersistedValue(item, maxStringBytes, depth + 1))
+  }
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = compactPersistedValue(entry, maxStringBytes, depth + 1)
+  }
+  return out
+}
+
+/**
+ * Bound and deduplicate one tool execution record before keeping it in memory
+ * or writing it to a transcript snapshot.
+ *
+ * Prevents megabyte full-file edits from bloating `tool_executions` (and from
+ * being duplicated twice under both `diff` and `diffs: [diff]`).
+ */
+export function compactPersistedToolExecution(exec: unknown): unknown {
+  if (!isRecord(exec)) return exec
+  const next: Record<string, unknown> = { ...exec }
+  if (typeof next.result === 'string' && Buffer.byteLength(next.result, 'utf8') > MAX_PERSISTED_EXEC_RESULT_BYTES) {
+    next.result = truncateUtf8ForTranscript(next.result, MAX_PERSISTED_EXEC_RESULT_BYTES)
+  }
+  if (next.inputs !== undefined) {
+    const compacted = compactPersistedValue(next.inputs, MAX_PERSISTED_EXEC_INPUT_STRING_BYTES)
+    const bytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
+    next.inputs = bytes > MAX_PERSISTED_EXEC_INPUTS_BYTES
+      ? { _truncated: `${Math.max(1, Math.round(bytes / 1024))} KB` }
+      : compacted
+  }
+  const rawDiff = exec.diff
+  if (Array.isArray(next.diffs)) {
+    const sliced = next.diffs.slice(0, MAX_PERSISTED_EXEC_DIFFS)
+    const perDiffFieldBytes = sliced.length > 1
+      ? Math.min(MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES, Math.max(2048, Math.floor(MAX_PERSISTED_EXEC_TOTAL_DIFFS_BYTES / (2 * sliced.length))))
+      : MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES
+    const compactedDiffs = sliced.map(entry => compactPersistedDiff(entry, perDiffFieldBytes))
+    if (compactedDiffs.length === 0) {
+      delete next.diffs
+      if (next.diff !== undefined) next.diff = compactPersistedDiff(next.diff)
+    } else if (compactedDiffs.length === 1) {
+      // Avoid 2x duplication: store a single diff under `diff` only.
+      const sameRaw = rawDiff === sliced[0] || (rawDiff !== undefined && JSON.stringify(rawDiff) === JSON.stringify(sliced[0]))
+      if (rawDiff === undefined || sameRaw) {
+        next.diff = compactedDiffs[0]
+        delete next.diffs
+      } else {
+        next.diff = compactPersistedDiff(rawDiff)
+        if (JSON.stringify(next.diff) === JSON.stringify(compactedDiffs[0])) {
+          delete next.diffs
+        } else {
+          next.diffs = compactedDiffs
+        }
+      }
+    } else {
+      next.diffs = compactedDiffs
+      // Multi-file diff: drop redundant `diff` when it duplicates `diffs[0]`.
+      const sameFirst = rawDiff === sliced[0]
+        || (rawDiff !== undefined && JSON.stringify(rawDiff) === JSON.stringify(sliced[0]))
+        || (rawDiff !== undefined && JSON.stringify(compactPersistedDiff(rawDiff, perDiffFieldBytes)) === JSON.stringify(compactedDiffs[0]))
+      if (sameFirst) {
+        delete next.diff
+      } else if (rawDiff !== undefined) {
+        next.diff = compactPersistedDiff(rawDiff, perDiffFieldBytes)
+      }
+    }
+  } else if (next.diff !== undefined) {
+    next.diff = compactPersistedDiff(next.diff)
+  }
+  if (Array.isArray(next.content_blocks)) {
+    next.content_blocks = next.content_blocks
+      .slice(0, MAX_PERSISTED_EXEC_CONTENT_BLOCKS)
+      .map(compactPersistedContentBlock)
+  }
+  return next
+}
+
 export interface DaemonTranscript {
   readonly agentId: string
   /** False when imported history predates exact cumulative API-call accounting. */
@@ -133,6 +324,8 @@ export interface DaemonTranscriptStoreOptions {
   readonly lockStaleMs?: number
   /** Maximum time a writer waits for an active cross-process owner. */
   readonly lockWaitMs?: number
+  /** Optional diagnostic callback reporting whether save() used missing, header-only, or full read. */
+  readonly onSaveReadMode?: (mode: 'missing' | 'header' | 'full') => void
   readonly workspaceRoot?: string
 }
 
@@ -249,7 +442,9 @@ export function normalizeDaemonTranscript(raw: unknown, options: TranscriptLoadO
     ...(typeof raw.usage_complete === 'boolean' ? { usageComplete: raw.usage_complete } : {}),
     metadata,
     thinkingContent: Array.isArray(raw.thinking_content) ? raw.thinking_content.slice(-32) : [],
-    toolExecutions: Array.isArray(raw.tool_executions) ? raw.tool_executions.slice(-200) : [],
+    toolExecutions: Array.isArray(raw.tool_executions)
+      ? raw.tool_executions.slice(-200).map(compactPersistedToolExecution)
+      : [],
     extra,
   }
 }
@@ -299,7 +494,7 @@ export function daemonTranscriptRecord(transcript: DaemonTranscript): Record<str
     metadata: transcript.metadata,
     messages: transcript.messages,
     thinking_content: transcript.thinkingContent.slice(-32),
-    tool_executions: transcript.toolExecutions.slice(-200),
+    tool_executions: transcript.toolExecutions.slice(-200).map(compactPersistedToolExecution),
   }
 }
 
@@ -381,6 +576,7 @@ export class DaemonTranscriptStore {
   }>()
   private readonly lockStaleMs: number
   private readonly lockWaitMs: number
+  private readonly onSaveReadMode: ((mode: 'missing' | 'header' | 'full') => void) | undefined
   private readonly workspaceRoot: string | undefined
 
   constructor(options: DaemonTranscriptStoreOptions) {
@@ -388,6 +584,7 @@ export class DaemonTranscriptStore {
     this.currentProjectDirectory = options.currentProjectDirectory ?? process.cwd()
     this.lockStaleMs = positiveDuration(options.lockStaleMs, 30_000)
     this.lockWaitMs = positiveDuration(options.lockWaitMs, 10_000)
+    this.onSaveReadMode = options.onSaveReadMode
     this.workspaceRoot = options.workspaceRoot
   }
 
@@ -632,7 +829,7 @@ export class DaemonTranscriptStore {
       return
     }
     return this.serializeTranscriptWrite(transcript.sessionId, async () => {
-      const persisted = await this.readPersistedState(transcript.sessionId)
+      const persisted = await this.readPersistedStateForSave(transcript.sessionId, options.expectedGeneration)
       if (persisted.generation !== options.expectedGeneration
         && JSON.stringify(persisted.contextControls ?? null) !== JSON.stringify(transcript.metadata.context_controls ?? null)) {
         throw new ValidationError('context_controls', 'changed in another writer; reload the session before saving', options.expectedGeneration)
@@ -805,6 +1002,102 @@ export class DaemonTranscriptStore {
       if (isMissing(error)) return false
       throw error
     }
+  }
+
+  /**
+   * Read only the persisted header (generation, event_log_offset, metadata)
+   * without reading or parsing the `messages` array. Returns `fallback` when
+   * the file was written compactly, pre-hoist, or exceeds the head window.
+   */
+  private async readPersistedHeader(
+    sessionId: string,
+  ): Promise<
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'header'; readonly eventLogOffset: number; readonly generation: number; readonly contextControls?: unknown }
+    | { readonly kind: 'fallback' }
+  > {
+    let head = ''
+    try {
+      const handle = await open(this.pathFor(sessionId), 'r')
+      try {
+        let totalRead = 0
+        const chunks: Buffer[] = []
+        for (const targetBytes of TRANSCRIPT_HEAD_STEP_BYTES) {
+          const toRead = targetBytes - totalRead
+          if (toRead <= 0) break
+          const chunk = Buffer.allocUnsafe(toRead)
+          let chunkRead = 0
+          while (chunkRead < toRead) {
+            const { bytesRead } = await handle.read(chunk, chunkRead, toRead - chunkRead, totalRead + chunkRead)
+            if (bytesRead === 0) break
+            chunkRead += bytesRead
+          }
+          if (chunkRead > 0) {
+            chunks.push(chunkRead === toRead ? chunk : chunk.subarray(0, chunkRead))
+            totalRead += chunkRead
+          }
+          head = chunks.length === 1 ? chunks[0]!.toString('utf8') : Buffer.concat(chunks, totalRead).toString('utf8')
+          if (!head.trimStart().startsWith('{')) {
+            return { kind: 'fallback' }
+          }
+          if (head.includes(MESSAGES_KEY_MARKER) || chunkRead < toRead) {
+            break
+          }
+        }
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      if (isMissing(error)) return { kind: 'missing' }
+      return { kind: 'fallback' }
+    }
+    const marker = head.indexOf(MESSAGES_KEY_MARKER)
+    if (marker < 0) return { kind: 'fallback' }
+    let raw: unknown
+    try {
+      raw = JSON.parse(`${head.slice(0, marker)}\n  "message_count_probe": 0\n}`) as unknown
+    } catch {
+      return { kind: 'fallback' }
+    }
+    if (!isRecord(raw) || typeof raw.generation !== 'number' || !Number.isFinite(raw.generation)) {
+      return { kind: 'fallback' }
+    }
+    return {
+      kind: 'header',
+      eventLogOffset: optionalNonNegativeInteger(raw.event_log_offset) ?? 0,
+      generation: integerValue(raw.generation),
+      ...(isRecord(raw.metadata) && raw.metadata.context_controls !== undefined
+        ? { contextControls: raw.metadata.context_controls }
+        : {}),
+    }
+  }
+
+  /**
+   * Fast-path persistence check for save(): when the header's generation
+   * matches `expectedGeneration`, `resolveMessages()` returns `transcript.messages`
+   * untouched and never inspects `persisted.messages` — avoiding a full-file
+   * read and `JSON.parse()` of multi-megabyte session histories.
+   */
+  private async readPersistedStateForSave(
+    sessionId: string,
+    expectedGeneration: number,
+  ): Promise<{ readonly eventLogOffset: number; readonly generation: number; readonly messages: readonly RawMessage[]; readonly contextControls?: unknown }> {
+    const fast = await this.readPersistedHeader(sessionId)
+    if (fast.kind === 'missing') {
+      this.onSaveReadMode?.('missing')
+      return { eventLogOffset: 0, generation: 0, messages: [] }
+    }
+    if (fast.kind === 'header' && fast.generation === expectedGeneration) {
+      this.onSaveReadMode?.('header')
+      return {
+        eventLogOffset: fast.eventLogOffset,
+        generation: fast.generation,
+        messages: [],
+        ...(fast.contextControls === undefined ? {} : { contextControls: fast.contextControls }),
+      }
+    }
+    this.onSaveReadMode?.('full')
+    return this.readPersistedState(sessionId)
   }
 
   private async readPersistedState(

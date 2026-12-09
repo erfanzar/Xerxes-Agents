@@ -4,9 +4,11 @@
 // Native OpenTUI view consuming the controller's AppLayoutProps contract:
 // scrollbox transcript (native sticky-scroll), a native <textarea>
 // composer, approval/confirm/clarify prompts, and compact application chrome.
+import { BackgroundStatus } from './backgroundStatus.js'
 import { ActivityOverlay } from './activityOverlay.js'
 import { ArtifactOverlay } from './artifactOverlay.js'
-import { BackgroundStatus } from './backgroundStatus.js'
+import { selectDockBackgroundTasks } from '../lib/backgroundDock.js'
+import { useActivity, type ActivityRow } from './useActivity.js'
 import {
   MacOSScrollAccel,
   type KeyBinding,
@@ -1589,10 +1591,16 @@ function activeSwarmWorkersForDock(
 }
 
 /**
- * Compact Live Swarm + Subagent Dock inside the composer band (below input,
- * above bottom edge-to-edge hairline). Returns null (0 rows) when idle.
+ * Compact Live Swarm + Subagent + Background Task Dock inside the composer band
+ * (below input, above bottom edge-to-edge hairline). Returns null (0 rows) when idle.
  */
-function ComposerLiveDock() {
+function ComposerLiveDock({
+  activityNow,
+  activityRows
+}: {
+  activityNow: number
+  activityRows: readonly ActivityRow[]
+}) {
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
   const { height, width } = useTerminalDimensions()
@@ -1618,6 +1626,12 @@ function ComposerLiveDock() {
   const workingSwarmWorkers = useMemo(
     () => activeSwarmWorkersForDock(swarmStatus, activeAgents),
     [activeAgents, swarmStatus]
+  )
+
+  const maxTaskRows = height < 20 ? 1 : height < 28 ? 2 : 3
+  const backgroundTasks = useMemo(
+    () => selectDockBackgroundTasks(activityRows, activityNow, maxTaskRows),
+    [activityNow, activityRows, maxTaskRows]
   )
 
   const swarmHead = Math.max(swarmStatus?.head ?? 0, swarmSlice.head)
@@ -1646,7 +1660,7 @@ function ComposerLiveDock() {
   const showSwarmRow = hasSwarm && !swarmDismissed
   const hasWorkingAgent = workingSwarmWorkers.length > 0 || activeAgents.some(agent => agentGroup(agent.status) === 'working')
   const dockTick = useShimmerTick((showSwarmRow && swarmWorking) || hasWorkingAgent)
-  if (!showSwarmRow && !workingSwarmWorkers.length && !activeAgents.length) {
+  if (!showSwarmRow && !workingSwarmWorkers.length && !activeAgents.length && !backgroundTasks.visible.length) {
     return null
   }
 
@@ -1767,6 +1781,31 @@ function ComposerLiveDock() {
           <Text color={t.ds.caption} wrap="truncate-end">{`↓ ${hiddenAgents} more`}</Text>
         </Box>
       ) : null}
+      {backgroundTasks.visible.map(task => {
+        const toneColor = task.tone === 'failed' ? t.color.error : task.tone === 'done' ? t.color.ok : t.color.warn
+        const clockPrefix = task.clock ? `${task.clock} ` : ''
+        const stateSuffix = ` ${task.stateLabel}`
+        const commandBudget = Math.max(
+          10,
+          dockCols - stringWidth(`${GLYPH.state} ${clockPrefix}${stateSuffix}`)
+        )
+        const commandText = truncateEnd(task.command, commandBudget)
+        return (
+          <Box flexShrink={0} key={`bg-task:${task.id}`} onClick={() => openOverlayIfUnblocked({ activity: true })} width="100%">
+            <Text wrap="truncate-end">
+              <Span color={toneColor}>{`${GLYPH.state} `}</Span>
+              {clockPrefix ? <Span color={t.ds.meta}>{clockPrefix}</Span> : null}
+              <Span color={t.color.accent}>{commandText}</Span>
+              <Span color={toneColor}>{stateSuffix}</Span>
+            </Text>
+          </Box>
+        )
+      })}
+      {backgroundTasks.hiddenCount > 0 ? (
+        <Box flexShrink={0} onClick={() => openOverlayIfUnblocked({ activity: true })}>
+          <Text color={t.ds.caption} wrap="truncate-end">{`↓ ${backgroundTasks.hiddenCount} more task(s) · /activity`}</Text>
+        </Box>
+      ) : null}
     </Box>
   )
 }
@@ -1801,6 +1840,12 @@ export function Composer({
   })
   const composerSwarmStatus = getSwarmSliceForSession(swarmStore, ui.sid ?? ui.info?.session_id).status
   const activeSwarmWorkerCount = activeSwarmWorkersForDock(composerSwarmStatus, activeSubagents).length
+  const activity = useActivity(ui.sid ?? ui.info?.session_id ?? null)
+  const activeTaskCount = useMemo(
+    () => selectDockBackgroundTasks(activity.rows, activity.now, 0).activeCount,
+    [activity.now, activity.rows]
+  )
+  const taskLabel = activeTaskCount > 0 ? `${activeTaskCount} task(s) · /activity` : ''
   const activeSubagentCount = activeSubagents.length + activeSwarmWorkerCount
   const subagentLabel = activeSubagentCount > 0 ? `${activeSubagentCount} subagent(s)` : ''
   const modeDisplay = composerModeDisplay(ui.info?.mode, ui.info?.permission_mode)
@@ -1963,6 +2008,7 @@ export function Composer({
     model: modelLabel,
     reasoning: effort,
     subagentLabel,
+    taskLabel,
     ctxLabel,
     busy: ui.busy,
     busyLeftFull,
@@ -2000,6 +2046,14 @@ export function Composer({
       text: subagentLabel,
       color: t.ds.meta,
       onMouseDown: () => openOverlayIfUnblocked({ agents: true })
+    })
+  }
+  if (statusPlan.showTasks && taskLabel) {
+    rightSegments.push({
+      key: 'tasks',
+      text: taskLabel,
+      color: t.ds.meta,
+      onMouseDown: () => openOverlayIfUnblocked({ activity: true })
     })
   }
   if (statusPlan.showCtx && ctxLabel) {
@@ -2052,7 +2106,7 @@ export function Composer({
             />
           </Box>
         </Box>
-        {inlineDrawer ? null : <ComposerLiveDock />}
+        {inlineDrawer ? null : <ComposerLiveDock activityNow={activity.now} activityRows={activity.rows} />}
         <box height={1} width="100%" flexShrink={0} border={['bottom']} borderColor={t.ds.hairline} />
         {inlineDrawer ? (
           <Box
@@ -2104,7 +2158,9 @@ export function Composer({
                     {statusPlan.leftText}
                   </Text>
                 ) : null}
-                <BackgroundStatus gapBefore={statusPlan.leftText ? 2 : 0} leadingSeparator={false} sessionId={ui.sid} t={t} />
+                {inlineDrawer || activity.error ? (
+                  <BackgroundStatus gapBefore={statusPlan.leftText ? 2 : 0} leadingSeparator={false} sessionId={ui.sid} t={t} />
+                ) : null}
               </Box>
               {rightSegments.length > 0 ? (
                 <Box alignItems="center" flexDirection="row" flexShrink={0} justifyContent="flex-end" overflow="hidden">

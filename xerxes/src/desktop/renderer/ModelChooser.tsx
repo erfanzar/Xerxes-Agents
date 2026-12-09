@@ -30,6 +30,14 @@ export interface ModelChooserProps {
   readonly embedded?: boolean
 }
 
+function effortLabelOf(effort: string, label?: string): string {
+  if (label && label.trim()) return label.trim()
+  const key = effort.trim().toLowerCase()
+  if (key === 'xhigh') return 'Extra high'
+  if (key === 'none' || key === 'off') return 'Off'
+  return key ? `${key[0]!.toUpperCase()}${key.slice(1)}` : effort
+}
+
 export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onClose, embedded }: ModelChooserProps): ReactElement {
   const only = machines.list.length === 1 ? machines.list[0]!.id : ''
   const machineLabelId = useId()
@@ -190,7 +198,7 @@ export function ModelChooser({ machines, config, onOptions, onSave, onOpen, onCl
             value={effort}
             options={[
               { value: '', label: forModel?.defaultEffort ? `Default (${forModel.defaultEffort})` : 'Default' },
-              ...(forModel?.efforts ?? []).map(item => ({ value: item.effort, label: item.effort, ...(item.description ? { hint: item.description } : {}) })),
+              ...(forModel?.efforts ?? []).map(item => ({ value: item.effort, label: effortLabelOf(item.effort, item.label), ...(item.description ? { hint: item.description } : {}) })),
             ]}
             disabled={!editable}
             onChange={setEffort}

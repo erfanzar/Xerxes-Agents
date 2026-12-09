@@ -1289,8 +1289,14 @@
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__step[data-state='working']>.tool-timeline__node{display:block;background:var(--x-meta)}
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__step[data-state='failed']>.tool-timeline__node{display:block;background:var(--x-failed-text)}
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__content{min-width:0}
-:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__think>summary{padding:2px 0;border:0;border-radius:0;background:transparent;font:400 calc(var(--ui-font) + 0.5px)/1.4 var(--sans);color:var(--x-meta);transition:color 120ms ease}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__body .thinkrow.tool-timeline__think{margin:0;padding:0;border:0;background:transparent}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__think>summary{display:flex;align-items:center;gap:6px;min-height:22px;padding:2px 0;border:0;border-radius:0;background:transparent;font:400 calc(var(--ui-font) + 0.5px)/1.4 var(--sans);color:var(--x-meta);transition:color 120ms ease}
 :root:not(#layout):not(#tool-ux) .atelier .tool-timeline__think>summary:hover{background:transparent;color:var(--x-prose)}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__think>summary>.frow__icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;height:14px}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__body .thinkrow__body{margin:4px 0 4px 20px;padding:0}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__body .frow--sys{align-items:center;gap:6px;min-height:22px;padding:2px 0;border:0;background:transparent;font:400 calc(var(--ui-font) + 0.5px)/1.4 var(--sans)}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__body .frow--sys>.frow__icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 14px;width:14px;height:14px}
+:root:not(#layout):not(#tool-ux) .atelier .tool-timeline__body .activity-notice>summary{min-height:22px;padding:2px 0;gap:6px}
 
 /* ── Flat Swarm Tool Rows & Framed Expanded Details / Spawn Summary ─── */
 :root:not(#layout):not(#tool-ux) .atelier .swarm-tool{display:flex;flex-direction:column;gap:4px;padding:2px 0;border:0;border-radius:0;background:transparent;min-width:0}

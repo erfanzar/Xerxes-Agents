@@ -12,6 +12,7 @@ import * as nodePath from 'node:path'
 
 import { notificationFor } from '../desktop/main/notify.js'
 import { readLocalChatImage } from '../desktop/main/chatMedia.js'
+import { SUPERAGENT_ALLOWED_METHODS, SUPERAGENT_CALL_CHANNEL, SUPERAGENT_EVENT_CHANNEL } from '../desktop/bridgeApi.js'
 import { isAllowedRendererDaemonMethod } from '../desktop/main/windowRoutes.js'
 import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatImageRequestOf, externalUrlOf } from '../desktop/chatMediaShared.js'
 import { FILE_ACTION_CHANNEL, fileActionRequestOf } from '../desktop/fileActionShared.js'
@@ -123,6 +124,9 @@ export class PanelHost {
   private readonly forward = (type: string, payload: Record<string, unknown>): void => {
     if (this.disposed) return
     this.post({ kind: 'push', channel: 'daemon:event', value: { type, payload } })
+    if (type === 'superagent_event') {
+      this.post({ kind: 'push', channel: SUPERAGENT_EVENT_CHANNEL, value: { type, payload } })
+    }
     // The same moments the desktop pings for, only while the panel is out of sight.
     const note = this.notifications && !this.ports.visible() ? notificationFor({ type, payload }) : null
     if (note) this.ports.notify(`Xerxes — ${note.title}: ${note.body}`)
@@ -168,6 +172,13 @@ export class PanelHost {
   private async answer(channel: string, args: readonly unknown[]): Promise<unknown> {
     switch (channel) {
       case 'daemon:call': return this.call(args[0], args[1])
+      case SUPERAGENT_CALL_CHANNEL: {
+        const method = args[0]
+        if (typeof method !== 'string' || !SUPERAGENT_ALLOWED_METHODS.has(method)) {
+          throw new TypeError(`invalid superagent rpc method: ${String(method).slice(0, 32)}`)
+        }
+        return this.call(method, args[1])
+      }
       case 'desktop:workspace': return this.ports.workspace
       case 'desktop:workspaces': return [...this.ports.workspaceFolders()]
       case 'desktop:resume': return this.session

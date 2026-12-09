@@ -48,7 +48,7 @@ import {
 } from "./daemon/channels.js";
 import { daemonConfigPath, loadSystemDaemonConfig, type DaemonConfig } from "./daemon/config.js";
 import type { DaemonInteractionBoard } from "./daemon/interactions.js";
-import { daemonPaths, recallMemoryDirectory, xerxesHome } from "./daemon/paths.js";
+import { daemonPaths, isBuildScopedDaemonSocket, recallMemoryDirectory, xerxesHome } from "./daemon/paths.js";
 import { createProductionInteractionBoard } from "./daemon/productionInteractions.js";
 import { agentProvider, profileAcceptsModel, sessionProvider } from './daemon/sessionProvider.js';
 import { createAccountFailover } from './daemon/accountFailoverWiring.js';
@@ -1435,6 +1435,22 @@ async function runDaemonOwned(
     // which is why the server leaves them off by default. This IS that host, and
     // without them a crash loses the whole in-flight turn.
     crashHandlers: true,
+    ...(() => {
+      const envIdleExit = process.env.XERXES_DAEMON_IDLE_EXIT_MS?.trim();
+      const parsedIdleExit = envIdleExit !== undefined && envIdleExit !== "" ? Number(envIdleExit) : undefined;
+      const idleExitMs = parsedIdleExit !== undefined && Number.isFinite(parsedIdleExit)
+        ? (parsedIdleExit > 0 ? Math.trunc(parsedIdleExit) : undefined)
+        : (isBuildScopedDaemonSocket(socketPath) ? 120_000 : undefined);
+      const envEvict = process.env.XERXES_DAEMON_IDLE_SESSION_EVICT_MS?.trim();
+      const parsedEvict = envEvict !== undefined && envEvict !== "" ? Number(envEvict) : undefined;
+      const idleSessionEvictMs = parsedEvict !== undefined && Number.isFinite(parsedEvict)
+        ? (parsedEvict > 0 ? Math.trunc(parsedEvict) : undefined)
+        : 10 * 60 * 1000;
+      return {
+        ...(idleExitMs === undefined ? {} : { idleExitMs }),
+        ...(idleSessionEvictMs === undefined ? {} : { idleSessionEvictMs }),
+      };
+    })(),
     websocket: websocketOptions(config),
     ...(channelManager.hasConfiguredChannels ? { channelManager } : {}),
     ...(channelManager.hasWebhookChannels()
@@ -1457,12 +1473,13 @@ async function runDaemonOwned(
   }
   process.stderr?.on("error", ignoreBrokenPipe);
   process.stdout?.on("error", ignoreBrokenPipe);
+  let memoryGuard: MemoryGuard | undefined;
   try {
     await daemon.start();
     // Stop any agent command whose process tree outgrows the memory limit: a
     // leaking test suite once took a 16 GB Mac past 17 GB and froze it.
     if (memoryGuardSupported()) {
-      new MemoryGuard({
+      memoryGuard = new MemoryGuard({
         rootPid: process.pid,
         limitBytes: () => resolveMemoryLimitBytes(memoryGuardSettings),
         ports: hostMemoryGuardPorts(),
@@ -1475,7 +1492,8 @@ async function runDaemonOwned(
           level: "warning",
           message: `Memory guard stopped \`${stop.command.slice(0, 160)}\`: it used ${formatBytes(stop.bytes)}, over the ${formatBytes(stop.limitBytes)} limit. Change the limit in Settings → General.`,
         }),
-      }).start();
+      });
+      memoryGuard.start();
     }
     // Model capabilities come from providers and models.dev at runtime
     // (nothing is bundled); warm the shared catalog in the background.
@@ -1536,6 +1554,7 @@ async function runDaemonOwned(
     process.off("SIGINT", finish);
     process.off("SIGTERM", finish);
     try {
+      memoryGuard?.stop();
       await daemon.stop();
       await workspaces.close();
       reactionMailbox.close();

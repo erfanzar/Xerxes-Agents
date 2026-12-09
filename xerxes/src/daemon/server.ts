@@ -334,7 +334,7 @@ import { previewWorkspaceHooks, workspaceHookFailures } from "../extensions/work
 import type { ReactionMailbox, ReactionClaim, ReactionUsage } from "../runtime/reactionMailbox.js";
 import type { RunHistory, RunRecord } from "../runtime/runHistory.js";
 import type { TerminalMonitors, MonitorSummary, MonitorEvent } from "../runtime/terminalMonitors.js";
-import { looksLikeSessionId, transcriptHasHistory } from "../session/daemonTranscript.js";
+import { compactPersistedToolExecution, looksLikeSessionId, transcriptHasHistory } from "../session/daemonTranscript.js";
 import { subagentHistoryPayload } from "./subagentHistory.js";
 import {
   describeTranscriptRepair,
@@ -1214,6 +1214,21 @@ export interface DaemonServerOptions {
   /** Refresh provider-reported model capabilities after initialize. Host opt-in avoids ambient network calls. */
   readonly autoDiscoverModelCapabilities?: boolean;
   /**
+   * Optional idle auto-shutdown window (ms) for build-scoped fallback daemons.
+   * When positive and the daemon has zero connected clients and zero active
+   * work for at least this duration, it shuts down cleanly instead of lingering
+   * indefinitely. Undefined or <= 0 disables auto-exit.
+   */
+  readonly idleExitMs?: number;
+  /**
+   * Optional idle session eviction window (ms). Unattached idle sessions whose
+   * `lastActive` is older than this window are flushed if dirty and evicted
+   * from in-memory RAM back to disk, followed by a gentle GC reclaim.
+   */
+  readonly idleSessionEvictMs?: number;
+  /** Optional sweep cadence (ms) for idle eviction / idle auto-exit (test seam). */
+  readonly idleCheckIntervalMs?: number;
+  /**
    * Ask a loopback engine (LM Studio, llama-server) for the window it loaded,
    * during model discovery for a profile whose base URL is on this machine.
    * Their `/v1/models` does not report it. Absent, discovery is unchanged.
@@ -1571,10 +1586,18 @@ export class AcpTurnTranscriptRecorder {
       session.messages.push(...this.messages);
     }
     if (this.toolExecutions.length > 0) {
-      session.toolExecutions.push(...this.toolExecutions);
+      session.toolExecutions.push(
+        ...this.toolExecutions.map((exec) => compactPersistedToolExecution(exec) as Record<string, unknown>),
+      );
+      if (session.toolExecutions.length > 200) {
+        session.toolExecutions.splice(0, session.toolExecutions.length - 200);
+      }
     }
     if (this.thinkingEntries.length > 0) {
       session.thinkingContent.push(...this.thinkingEntries);
+      if (session.thinkingContent.length > 32) {
+        session.thinkingContent.splice(0, session.thinkingContent.length - 32);
+      }
     }
     return this.messages.length > 0 || this.toolExecutions.length > 0;
   }
@@ -1897,6 +1920,13 @@ export class DaemonServer {
   private readonly uiControl: DaemonUiControlPort | undefined;
   private readonly websocketOptions: DaemonWebSocketGatewayOptions | undefined;
   private websocketGateway: DaemonWebSocketGateway | undefined;
+  private readonly idleExitMs: number | undefined;
+  private readonly idleSessionEvictMs: number | undefined;
+  private readonly idleCheckIntervalMs: number | undefined;
+  private idleLifecycleTimer: ReturnType<typeof setInterval> | undefined;
+  private lastActivityAt = Date.now();
+  private idleEvictRunning = false;
+  private idleExitTriggered = false;
 
   private readonly activityUnsubscribe: Array<() => void> = [];
   private activityPending = false;
@@ -1940,6 +1970,18 @@ export class DaemonServer {
     this.localSuperagentDbPath = options.localSuperagentDbPath ?? join(xerxesHome(), 'local-superagent.sqlite');
     this.localSuperagentPersona = options.localSuperagentPersona;
     this.localSuperagentTaskPollMs = options.localSuperagentTaskPollMs;
+    this.idleExitMs =
+      typeof options.idleExitMs === "number" && Number.isFinite(options.idleExitMs) && options.idleExitMs > 0
+        ? Math.trunc(options.idleExitMs)
+        : undefined;
+    this.idleSessionEvictMs =
+      typeof options.idleSessionEvictMs === "number" && Number.isFinite(options.idleSessionEvictMs) && options.idleSessionEvictMs > 0
+        ? Math.trunc(options.idleSessionEvictMs)
+        : undefined;
+    this.idleCheckIntervalMs =
+      typeof options.idleCheckIntervalMs === "number" && Number.isFinite(options.idleCheckIntervalMs) && options.idleCheckIntervalMs > 0
+        ? Math.trunc(options.idleCheckIntervalMs)
+        : undefined;
     this.socketPath = options.socketPath;
     this.pidPath = options.pidPath;
     // Never fall back to the socket's own folder: a socket may live inside a
@@ -2181,7 +2223,7 @@ export class DaemonServer {
       const live = this.runtime.listSessions().find((item) => item.id === sessionId);
       if (live) {
         live.metadata.acp_binding = binding.connected ? binding : { ...binding, connected: false };
-        void this.runtime.flushSessions().catch(() => undefined);
+        void this.runtime.flushSessions("append", undefined, live.sessionKey).catch(() => undefined);
       }
       if (!binding.connected) {
         this.acpBackgroundTasks.delete(sessionId);
@@ -2398,6 +2440,7 @@ export class DaemonServer {
       this.startCronSchedulerIfOwned();
       this.pruneSnapshotStore();
       this.resumeGoalsAfterRestart();
+      this.startIdleLifecycleTimer();
     } catch (error) {
       try {
         await this.stop();
@@ -2576,6 +2619,171 @@ export class DaemonServer {
     }).catch(error => console.error(`Could not drain cron ownership: ${errorMessage(error)}`));
   }
 
+  private startIdleLifecycleTimer(): void {
+    if (this.idleExitMs === undefined && this.idleSessionEvictMs === undefined) {
+      return;
+    }
+    this.stopIdleLifecycleTimer();
+    this.lastActivityAt = Date.now();
+    const minWindow = Math.min(
+      this.idleExitMs ?? Number.POSITIVE_INFINITY,
+      this.idleSessionEvictMs ?? Number.POSITIVE_INFINITY,
+    );
+    const intervalMs = this.idleCheckIntervalMs
+      ?? Math.max(5_000, Math.min(30_000, Math.floor(minWindow / 2)));
+    this.idleLifecycleTimer = setInterval(() => {
+      void this.runIdleLifecycleSweep();
+    }, intervalMs);
+    this.idleLifecycleTimer.unref?.();
+  }
+
+  private stopIdleLifecycleTimer(): void {
+    if (this.idleLifecycleTimer !== undefined) {
+      clearInterval(this.idleLifecycleTimer);
+      this.idleLifecycleTimer = undefined;
+    }
+  }
+
+  /** True only when no clients, turns, bridges, swarms, schedules, or background jobs are active. */
+  isDaemonCompletelyIdle(): boolean {
+    if (
+      this.connections.size > 0
+      || this.sessionObservers.size > 0
+      || this.inFlightTurns.size > 0
+      || this.turnOwners.size > 0
+      || this.activeScheduleRuns.size > 0
+      || this.providerRelays.hasLiveGrants()
+      || this.agentPresetSwitches.size > 0
+      || this.channelStatusData().configured
+      || numberValue(this.runtime.status().active_subagents) > 0
+    ) {
+      return false;
+    }
+    for (const session of this.runtime.listSessions()) {
+      if (this.isSessionBusyOrPinnedForEviction(session, false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isSessionBusyOrPinnedForEviction(
+    session: DaemonSession,
+    checkAttachedConnections = true,
+  ): boolean {
+    if (
+      session.activeTurnId
+      || session.status !== "idle"
+      || this.turnOwners.has(session.sessionKey)
+      || this.sessionOperations.has(session.sessionKey)
+      || this.acpBridgeHost.hasActiveBridge(session.id)
+      || this.hasActiveAcpOrSwarmWork(session)
+      || hasQueuedSteers(session.metadata)
+    ) {
+      return true;
+    }
+    if (checkAttachedConnections) {
+      for (const conn of this.connections) {
+        if (conn.activeSessionKey === session.sessionKey) return true;
+      }
+      for (const conn of this.sessionObservers) {
+        if (conn.activeSessionKey === session.sessionKey) return true;
+      }
+    }
+    const goal = getGoal(session.metadata, session.id);
+    if (goal?.phase === "active" && goal.activation === "armed") {
+      return true;
+    }
+    if (
+      (this.terminalRegistry?.list(session.id) ?? []).some(
+        (terminal) =>
+          terminal.running
+          && !(terminal.label === USER_SHELL_LABEL && this.ptySessions?.isAtPrompt(terminal.id)),
+      )
+    ) {
+      return true;
+    }
+    if ((this.monitors?.list(session.id) ?? []).some((monitor) => monitor.state === "watching")) {
+      return true;
+    }
+    if (
+      subagentSnapshotPanelPayloads(session.metadata).some(
+        (agent) => agent.status === "running" || agent.status === "queued",
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Flush (if dirty) and evict unattached idle sessions that have been inactive
+   * longer than `idleSessionEvictMs` back to disk so multi-megabyte transcripts
+   * do not stay pinned in daemon RAM indefinitely.
+   */
+  async evictIdleSessions(now = Date.now()): Promise<number> {
+    const windowMs = this.idleSessionEvictMs;
+    if (windowMs === undefined || this.idleEvictRunning || this.runtimeShutdown) {
+      return 0;
+    }
+    this.idleEvictRunning = true;
+    let evicted = 0;
+    try {
+      const candidates = this.runtime.listSessions().filter(
+        (session) =>
+          now - session.lastActive >= windowMs
+          && !this.isSessionBusyOrPinnedForEviction(session, true),
+      );
+      for (const session of candidates) {
+        if (this.runtimeShutdown) break;
+        const key = session.sessionKey;
+        try {
+          await this.runtime.flushSessions("append", undefined, key);
+        } catch {
+          continue;
+        }
+        const current = this.runtime.sessionStatus(key);
+        if (!current || current !== session) continue;
+        if (now - current.lastActive < windowMs || this.isSessionBusyOrPinnedForEviction(current, true)) {
+          continue;
+        }
+        this.forgetAcceptedSubmissions([key]);
+        this.endSessionLifetime([key]);
+        this.runtime.evictSession(key);
+        evicted += 1;
+      }
+      if (evicted > 0 && typeof Bun !== "undefined" && typeof Bun.gc === "function") {
+        Bun.gc(false);
+      }
+    } finally {
+      this.idleEvictRunning = false;
+    }
+    return evicted;
+  }
+
+  private async runIdleLifecycleSweep(): Promise<void> {
+    if (this.runtimeShutdown) return;
+    const now = Date.now();
+    if (this.idleSessionEvictMs !== undefined) {
+      await this.evictIdleSessions(now).catch(() => undefined);
+    }
+    if (this.idleExitMs !== undefined && !this.idleExitTriggered) {
+      if (!this.isDaemonCompletelyIdle()) {
+        this.lastActivityAt = now;
+        return;
+      }
+      if (now - this.lastActivityAt >= this.idleExitMs) {
+        this.idleExitTriggered = true;
+        this.stopIdleLifecycleTimer();
+        this.noteExit("shutdown", "idle build-scoped daemon auto-exit");
+        const shutdown = this.onShutdown ? this.onShutdown() : this.stop();
+        void Promise.resolve(shutdown).catch((error: unknown) => {
+          console.error(`Idle daemon shutdown failed: ${errorMessage(error)}`);
+        });
+      }
+    }
+  }
+
   /**
    * Turn an unhandled failure into a saved transcript.
    *
@@ -2712,6 +2920,7 @@ export class DaemonServer {
       catch (error) { failures.push(error); }
     };
     try {
+      this.stopIdleLifecycleTimer();
       this.stopCronScheduler();
       void this.reactionDispatcher?.close();
       await cleanup(() => this.runtime.cancelAllTurns());
@@ -2757,6 +2966,7 @@ export class DaemonServer {
   private async shutdownRuntime(): Promise<void> {
     if (this.runtimeShutdown) return;
     this.runtimeShutdown = true;
+    this.stopIdleLifecycleTimer();
     this.unsubscribeRunHistory?.();
     // Pooled Codex WebSocket sessions outlive individual turns; drop them so
     // the daemon exits without waiting on an idle-timeout close.
@@ -2797,6 +3007,7 @@ export class DaemonServer {
       send: (frame) => this.sendSocketFrame(connection, frame),
     };
     this.connections.add(connection);
+    this.lastActivityAt = Date.now();
     socket.on("data", (chunk) => this.receive(connection, chunk));
     socket.on("drain", () => this.flushSocketOutput(connection));
     socket.on("error", () => socket.destroy());
@@ -3116,6 +3327,7 @@ export class DaemonServer {
     line: string,
     releaseQueue: () => void = () => undefined,
   ): Promise<void> {
+    this.lastActivityAt = Date.now();
     // RPC ids belong to a physical transport. A slow response from the old
     // socket must never resolve a reused id on its replacement.
     const responseConnection = connection;
@@ -3524,7 +3736,8 @@ export class DaemonServer {
       method === 'superagent.respond' ||
       method === 'superagent.config' ||
       method === 'superagent.list' ||
-      method === 'superagent.control'
+      method === 'superagent.control' ||
+      method === 'superagent.remotes.sync'
     ) {
       if (this.hubContexts.getStore()) {
         return { ok: false, error: 'local superagent is only available to local clients' };
@@ -3536,6 +3749,7 @@ export class DaemonServer {
       if (method === 'superagent.respond') return agent.respond(params);
       if (method === 'superagent.config') return agent.config(params);
       if (method === 'superagent.list') return agent.list(params);
+      if (method === 'superagent.remotes.sync') return agent.syncRemoteWorkspaces(params);
       return agent.control(params);
     }
     if (method === "workspace.filePreview") {
@@ -11067,7 +11281,7 @@ export class DaemonServer {
     }
     session.metadata.title = title;
     delete session.metadata.title_derived;
-    void this.runtime.flushSessions().catch(() => undefined);
+    void this.runtime.flushSessions("append", undefined, session.sessionKey).catch(() => undefined);
     this.broadcast("session_title", { session_id: session.id, title });
   }
 
@@ -14305,9 +14519,9 @@ export class DaemonServer {
       };
       if (!busy(key)) {
         // Eviction drops every mutation not yet persisted (idle steers,
-        // title and mode edits); flush first so a reconnect cannot silently
-        // lose them.
-        await this.runtime.flushSessions();
+        // title and mode edits); flush only the target session first so a
+        // reconnect never rewrites unrelated multi-megabyte idle sessions.
+        await this.runtime.flushSessions("append", undefined, key);
         // Re-check across the flush await: a turn admitted while it was in
         // flight registers its controller and session state, and evicting
         // now would abort just-admitted work. With no further yield between
@@ -15687,6 +15901,7 @@ export class DaemonServer {
   }
 
   private disconnect(connection: DaemonTransportConnection): void {
+    this.lastActivityAt = Date.now();
     this.observations.cancel(connection);
     this.eventSubscriptions.disconnect(connection);
     // A completion nobody can receive any more must stop spending tokens.
@@ -19044,7 +19259,7 @@ export class DaemonServer {
       }
       delete session.inflightTodoResult;
       this.refreshAcpRuntimeFeaturesForSession(session);
-      await this.runtime.flushSessions().catch(error => {
+      await this.runtime.flushSessions("append", undefined, session.sessionKey).catch(error => {
         console.error(`Could not persist external ACP turn: ${errorMessage(error)}`);
       });
       emit({
@@ -19954,7 +20169,7 @@ export class DaemonServer {
     session.lastActive = Date.now();
     this.refreshAcpRuntimeFeaturesForSession(session);
 
-    await this.runtime.flushSessions().catch((error) => {
+    await this.runtime.flushSessions("append", undefined, session.sessionKey).catch((error) => {
       console.error(`Could not persist autonomous ACP coordinator wakeup: ${errorMessage(error)}`);
     });
 
@@ -21247,7 +21462,11 @@ function replayExecutionPayload(exec: unknown, minimal = false): unknown {
     rest.diff = compactReplayDiff(rest.diff);
   }
   if (Array.isArray(rest.diffs)) {
-    rest.diffs = rest.diffs.slice(0, MAX_REPLAY_EXEC_DIFFS).map(compactReplayDiff);
+    const compactedDiffs = rest.diffs.slice(0, MAX_REPLAY_EXEC_DIFFS).map(compactReplayDiff);
+    rest.diffs = compactedDiffs;
+    if (rest.diff === undefined && compactedDiffs.length > 0) {
+      rest.diff = compactedDiffs[0];
+    }
   }
   if (Array.isArray(rest.content_blocks)) {
     rest.content_blocks = rest.content_blocks

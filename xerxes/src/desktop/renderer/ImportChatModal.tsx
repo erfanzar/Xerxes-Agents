@@ -112,6 +112,18 @@ export function ImportChatModal({
     if (open) searchRef.current?.focus()
   }, [open])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!importingId) onClose()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [open, importingId, onClose])
+
   const visibleSessions = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return sessions.filter(item => {

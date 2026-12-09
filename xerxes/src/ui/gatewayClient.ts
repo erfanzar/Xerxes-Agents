@@ -13,11 +13,11 @@ import { releaseIdleProjectDaemon } from './lib/daemonMigration.js'
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { connect, type Socket } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -208,6 +208,170 @@ export function buildScopedDaemonPaths(
     socketPath: controlChannelPath(base, scopedDigest, platform),
     pidPath: join(base, `${scopedDigest}.pid`)
   }
+}
+
+const SCOPED_PID_FILE_RE = /^(global-[0-9a-f]{16})-([a-zA-Z0-9_-]{1,32})\.pid$/
+const SCOPED_SOCK_FILE_RE = /^(global-[0-9a-f]{16})-([a-zA-Z0-9_-]{1,32})\.sock$/
+
+export interface ReapBuildScopedDaemonsResult {
+  readonly cleanedFiles: readonly string[]
+  readonly requestedShutdown: readonly number[]
+  readonly skippedBusyOrForeign: readonly number[]
+}
+
+export interface ReapBuildScopedDaemonsInput {
+  readonly daemonDir: string
+  readonly launch: BunDaemonLaunch
+  readonly platform?: NodeJS.Platform
+  readonly targetPidPath: string
+  readonly targetSocketPath: string
+  readonly isAlive?: (pid: number) => boolean
+  readonly listDir?: (dir: string) => readonly string[]
+  readonly probeCommand?: (pid: number) => Promise<string>
+  readonly readPid?: (pidPath: string) => number | undefined
+  readonly removeFile?: (filePath: string) => void
+  readonly requestRestartIfIdle?: (socketPath: string, reason: string) => Promise<boolean>
+}
+
+function sendOneShotRestartIfIdle(socketPath: string, reason: string, timeoutMs = 1500): Promise<boolean> {
+  return new Promise<boolean>(res => {
+    const sock = connect({ path: socketPath })
+    let settled = false
+    let buf = ''
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      sock.destroy()
+      res(ok)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    timer.unref?.()
+    sock.once('error', () => finish(false))
+    sock.once('close', () => finish(false))
+    sock.once('connect', () => {
+      sock.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'runtime.restart_if_idle',
+          params: { requested_by: reason }
+        }) + '\n'
+      )
+    })
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      const nl = buf.indexOf('\n')
+      if (nl < 0) return
+      try {
+        const frame = JSON.parse(buf.slice(0, nl)) as { result?: { ok?: unknown } }
+        finish(frame?.result?.ok === true)
+      } catch {
+        finish(false)
+      }
+    })
+  })
+}
+
+/**
+ * Reap superseded build-scoped fallback daemons from the same Xerxes install.
+ *
+ * Every source-checkout edit changes `buildId`, which used to spawn a brand-new
+ * detached build-scoped daemon (`global-<hash>-<buildTag>.sock`) and leave all
+ * previous ones alive indefinitely. Before spawning/attaching to a new build
+ * tag, ask idle older siblings owned by the same install to shut down cleanly
+ * and remove dead `.pid`/`.sock` artifacts. Foreign installs (such as Desktop's
+ * bundled runtime) and busy daemons are never touched.
+ */
+export async function reapSupersededBuildScopedDaemons(
+  input: ReapBuildScopedDaemonsInput
+): Promise<ReapBuildScopedDaemonsResult> {
+  const platform = input.platform ?? process.platform
+  const targetPidName = basename(input.targetPidPath)
+  const targetMatch = SCOPED_PID_FILE_RE.exec(targetPidName)
+  if (!targetMatch?.[1] || !targetMatch[2]) {
+    return { cleanedFiles: [], requestedShutdown: [], skippedBusyOrForeign: [] }
+  }
+  const targetGlobalDigest = targetMatch[1]
+  const targetBuildTag = targetMatch[2]
+  const listDir = input.listDir ?? ((dir: string) => {
+    try { return readdirSync(dir) } catch { return [] }
+  })
+  const readPid = input.readPid ?? pidFromFile
+  const isAlive = input.isAlive ?? processIsAlive
+  const probeCommand = input.probeCommand ?? daemonProcessCommand
+  const removeFile = input.removeFile ?? ((filePath: string) => {
+    try { rmSync(filePath, { force: true }) } catch { /* ignore */ }
+  })
+  const requestRestartIfIdle = input.requestRestartIfIdle ?? sendOneShotRestartIfIdle
+
+  const entries = listDir(input.daemonDir)
+  const siblingTags = new Set<string>()
+  for (const name of entries) {
+    const pm = SCOPED_PID_FILE_RE.exec(name)
+    if (pm?.[1] === targetGlobalDigest && pm[2] && pm[2] !== targetBuildTag) {
+      siblingTags.add(pm[2])
+      continue
+    }
+    const sm = SCOPED_SOCK_FILE_RE.exec(name)
+    if (sm?.[1] === targetGlobalDigest && sm[2] && sm[2] !== targetBuildTag) {
+      siblingTags.add(sm[2])
+    }
+  }
+
+  const cleanedFiles: string[] = []
+  const requestedShutdown: number[] = []
+  const skippedBusyOrForeign: number[] = []
+
+  await Promise.all(
+    [...siblingTags].map(async tag => {
+      const siblingDigest = `${targetGlobalDigest}-${tag}`
+      const siblingPidPath = join(input.daemonDir, `${siblingDigest}.pid`)
+      const siblingSocketPath = controlChannelPath(input.daemonDir, siblingDigest, platform)
+      const pid = readPid(siblingPidPath)
+      if (pid === undefined || !isAlive(pid)) {
+        if (entries.includes(`${siblingDigest}.pid`)) {
+          removeFile(siblingPidPath)
+          cleanedFiles.push(siblingPidPath)
+        }
+        if (entries.includes(`${siblingDigest}.sock`)) {
+          removeFile(siblingSocketPath)
+          cleanedFiles.push(siblingSocketPath)
+        }
+        return
+      }
+      const command = await probeCommand(pid).catch(() => '')
+      const siblingLaunch: BunDaemonLaunch = {
+        binary: input.launch.binary,
+        entryPath: input.launch.entryPath,
+        args: [
+          input.launch.entryPath,
+          'daemon',
+          '--project-dir',
+          input.launch.args[3] ?? '.',
+          '--socket',
+          siblingSocketPath,
+          '--pid-file',
+          siblingPidPath
+        ]
+      }
+      if (!daemonCommandMatches(command, siblingLaunch, platform)) {
+        skippedBusyOrForeign.push(pid)
+        return
+      }
+      const ok = await requestRestartIfIdle(
+        siblingSocketPath,
+        `superseded build-scoped daemon replaced by build ${targetBuildTag}`
+      ).catch(() => false)
+      if (ok) {
+        requestedShutdown.push(pid)
+      } else {
+        skippedBusyOrForeign.push(pid)
+      }
+    })
+  )
+
+  return { cleanedFiles, requestedShutdown, skippedBusyOrForeign }
 }
 
 /** Read-only migration address for an already-running project daemon. */
@@ -743,6 +907,17 @@ export class GatewayClient extends EventEmitter {
       if (scoped) {
         socketPath = scoped.socketPath
         pidPath = scoped.pidPath
+        const scopedLaunch = bunDaemonLaunch(this.projectDir, socketPath, pidPath, {
+          ...process.env,
+          ...(this.bunBinary ? { XERXES_TUI_BUN: this.bunBinary } : {}),
+          ...(this.bunDaemonPath ? { XERXES_TUI_BUN_DAEMON: this.bunDaemonPath } : {})
+        })
+        void reapSupersededBuildScopedDaemons({
+          daemonDir: dirname(pidPath),
+          launch: scopedLaunch,
+          targetPidPath: pidPath,
+          targetSocketPath: socketPath
+        }).catch(() => undefined)
         if (await this.tryConnect(socketPath)) {
           if (await this.ensureConnectedDaemonCurrent(socketPath, pidPath, false)) {
             this.emitClient('gateway.ready', { socketPath, spawned: false })
