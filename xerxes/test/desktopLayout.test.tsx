@@ -20,6 +20,8 @@ test('each side panel keeps its own width, with its own default and minimum', ()
   const fresh = parsePanelLayout(null)
   // Activity opens at the width Erfan chose; Files, Changes, Terminal and Browser at Claude's.
   expect(panelWidthOf(fresh, 'activity')).toBe(366)
+  // Immortals opens wide enough for its Graph tab: a 560px map floor plus the stage padding.
+  expect(panelWidthOf(fresh, 'swarm')).toBeGreaterThanOrEqual(560 + 24)
   expect(panelWidthOf(fresh, 'files')).toBe(PANEL_SIZES.files.width)
   expect(panelWidthOf(fresh, 'review')).toBe(PANEL_SIZES.review.width)
   // An old single saved width still opens Activity where it was.

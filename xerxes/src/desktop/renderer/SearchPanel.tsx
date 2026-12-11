@@ -155,7 +155,8 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
           <span><kbd>↑↓</kbd> select</span>
           <span><kbd>⏎</kbd> open</span>
           <span><kbd>Esc</kbd> close</span>
-          <span className="palette__hint">{statsLine}</span>
+          {/* The list already says why a search failed; do not repeat the same sentence beside the keys. */}
+          <span className="palette__hint">{snap.searchError && hits.length === 0 && needle.trim().length >= 2 && !snap.searchSearching ? '' : statsLine}</span>
         </div>
       </div>
     </>

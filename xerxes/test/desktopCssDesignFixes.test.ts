@@ -307,6 +307,16 @@ describe('Desktop CSS & design system fixes', () => {
     expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
     // Four whole-pixel roles: meta 12, interface 13, emphasis 14, conversation prose 15.
     expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:15px}')
+    // The motion layer: spring easings exist, entrances run once on mount, and every
+    // looping animation is paused while the window is hidden, unfocused or occluded.
+    expect(vibesCss).toContain('--m-soft:linear(')
+    expect(vibesCss).toContain('@keyframes x-aurora')
+    expect(vibesCss).toContain('@starting-style{opacity:0;translate:0 12px}')
+    expect(vibesCss).toContain(":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after")
+    for (const loop of ['x-aurora', 'x-ping', 'x-stop-ring', 'x-shine']) {
+      expect(vibesCss).toContain(`@keyframes ${loop}`)
+    }
+    expect(vibesCss).not.toMatch(/transition:\s*all\b/)
     // No half-pixel steps between the roles: they read as noise, not hierarchy.
     for (const sheet of [appCss, readCss('layout.css'), readCss('vibes.css'), readCss('atelier.css'), readCss('neo.css')]) {
       expect(sheet).not.toMatch(/calc\(var\(--ui-(?:small|font|large)\) [+-] \d*\.5px\)/)
@@ -366,5 +376,21 @@ describe('Desktop CSS & design system fixes', () => {
     // Setup and Shortcuts modals share Paseo card framing and quiet typography.
     expect(vibesCss).toContain('.atelier .setup-steps{margin:0 0 18px;border:1px solid var(--x-hairline);border-radius:var(--r-md);background:var(--x-card);overflow:hidden}')
     expect(vibesCss).toContain('.atelier .shortcuts__head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}')
+  })
+
+  test('scroll edges, approval grouping, output previews and keyboard focus marks stay wired', () => {
+    // The thread list fades at whichever edge still has rows, from its own scroll position.
+    expect(vibesCss).toContain("@property --x-fade-t{syntax:'<length>';inherits:false;initial-value:0px}")
+    expect(vibesCss).toContain('@keyframes x-scroll-fade{')
+    expect(vibesCss).toContain('animation:x-scroll-fade linear both;animation-timeline:scroll(self);')
+    // Deny sits alone on the left; the two ways to allow are grouped on the right.
+    expect(vibesCss).toContain('& .vq--approval .vq__actions>.vq__skip:first-child{margin-right:auto}')
+    // A capped output preview fades out instead of slicing its last line.
+    expect(vibesCss).toContain('&:not([data-full]):has(>.output-viewer__more) .output-viewer__text{mask-image:linear-gradient(#000 calc(100% - 36px),transparent)')
+    // The transcript keeps a keyboard focus mark, and selected-row meta text keeps AA contrast in light.
+    expect(vibesCss).toContain('.atelier .stream:focus-visible{box-shadow:inset 0 0 0 1px')
+    expect(vibesCss).toContain(':is(.sess__age,.t3-thread__age,.t3-thread__branch){color:var(--x-secondary)}')
+    // Neo prompt glyph tracks the input size so the two share a baseline.
+    expect(neoCss).toContain("content:'❯';font:700 calc(var(--ui-font) + 4px)/1.45 var(--mono)")
   })
 })

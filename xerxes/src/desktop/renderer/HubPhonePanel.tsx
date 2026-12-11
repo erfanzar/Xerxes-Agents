@@ -559,7 +559,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                       </div>
                       <div className="hubphone__actions">
                         {localRunning && props.onLocalStop ? (
-                          <button type="button" className="btn" disabled={props.localBusy === true} onClick={props.onLocalStop}>
+                          <button type="button" className="btn hubphone__quiet-danger" disabled={props.localBusy === true} onClick={props.onLocalStop}>
                             {props.localBusy ? 'Working…' : 'Stop Hub'}
                           </button>
                         ) : !localRunning && props.onLocalStart ? (
@@ -591,7 +591,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                             </button>
                           </>
                         ) : (
-                          <button type="button" className="btn" disabled={props.saving} onClick={() => setConfirmForget(true)}>
+                          <button type="button" className="btn hubphone__quiet-danger" disabled={props.saving} onClick={() => setConfirmForget(true)}>
                             Forget this Hub
                           </button>
                         )}
@@ -658,7 +658,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                             </button>
                           </>
                         ) : (
-                          <button type="button" className="btn" disabled={props.saving} onClick={() => setConfirmForget(true)}>
+                          <button type="button" className="btn hubphone__quiet-danger" disabled={props.saving} onClick={() => setConfirmForget(true)}>
                             Forget this Hub
                           </button>
                         )

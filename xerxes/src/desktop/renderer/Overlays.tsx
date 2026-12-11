@@ -14,11 +14,11 @@
 import { createPortal } from 'react-dom'
 import { Fragment, createContext, useContext, useId, type ReactNode, useLayoutEffect, useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 
-import { saveAppearance, loadAppearance, isStyleChoice, DEFAULT_FONT_SIZE, DEFAULT_STYLE, FONT_SIZES, FONT_LABELS, STYLES, STYLE_LABELS, styleFromSaved, type StyleChoice } from './appearance.js'
+import { saveAppearance, loadAppearance, isStyleChoice, DEFAULT_FONT_SIZE, DEFAULT_STYLE, FONT_SIZES, FONT_LABELS, STYLES, STYLE_LABELS, styleFromSaved, type StyleChoice, withAppearanceTransition } from './appearance.js'
 import { chooseStyle } from './appearanceSync.js'
 import { applySessionDensity, applyTerminalFont, applyUiScale, loadSessionDensity, loadTerminalFont, loadUiScale, parseTerminalFont, SESSION_DENSITIES, UI_SCALES, type SessionDensity } from './displayPrefs.js'
 import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
-import { loadPalette, PALETTES, paletteVariant, savePalette, type Palette } from './palettes.js'
+import { BUILT_IN_PALETTE_NAME, DEFAULT_PALETTE_NAME, loadPalette, PALETTES, paletteVariant, savePalette, type Palette } from './palettes.js'
 import {
   VSCODE_APPEARANCE_DEFAULTS,
   normalizeVscodeFontSize,
@@ -334,7 +334,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
 
 function resolveVscodeActivePalette(root: HTMLElement): Palette | undefined {
   const name = normalizeVscodePalette(root.getAttribute?.('data-palette-choice') ?? root.getAttribute?.('data-palette'))
-  if (!name || name === 'xerxes') return undefined
+  if (!name || name === BUILT_IN_PALETTE_NAME) return undefined
   return PALETTES.find(entry => entry.name === name)
 }
 
@@ -382,25 +382,28 @@ function useThemeChoice(): [string, (next: string) => void] {
       setChoice(normalized)
       return
     }
-    // Picking light or dark by hand takes precedence over a background's
-    // derived mode. With a palette the background stays: the mode only picks
-    // the palette's variant.
-    // Under Neo a background lends only its colours (data-backdrop-colors); a
-    // hand-picked mode overrides it exactly as it does in Classic.
-    if ((root.hasAttribute('data-backdrop') || root.hasAttribute('data-backdrop-colors')) && !loadPalette()) { applyBackdrop({ kind: 'none' }); saveBackdrop({ kind: 'none' }) }
-    if (normalized === 'system') {
-      document.documentElement.removeAttribute('data-user-theme')
-      document.documentElement.setAttribute(
-        'data-theme',
-        window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
-      )
-    } else {
-      document.documentElement.setAttribute('data-user-theme', normalized)
-      document.documentElement.setAttribute('data-theme', normalized)
-    }
-    applyBackdrop(loadBackdrop())
-    saveAppearance({ theme: normalized })
-    setChoice(normalized)
+    // The whole window changes colour at once, so let it cross-fade instead of snapping.
+    withAppearanceTransition(() => {
+      // Picking light or dark by hand takes precedence over a background's
+      // derived mode. With a palette the background stays: the mode only picks
+      // the palette's variant.
+      // Under Neo a background lends only its colours (data-backdrop-colors); a
+      // hand-picked mode overrides it exactly as it does in Classic.
+      if ((root.hasAttribute('data-backdrop') || root.hasAttribute('data-backdrop-colors')) && !loadPalette()) { applyBackdrop({ kind: 'none' }); saveBackdrop({ kind: 'none' }) }
+      if (normalized === 'system') {
+        document.documentElement.removeAttribute('data-user-theme')
+        document.documentElement.setAttribute(
+          'data-theme',
+          window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+        )
+      } else {
+        document.documentElement.setAttribute('data-user-theme', normalized)
+        document.documentElement.setAttribute('data-theme', normalized)
+      }
+      applyBackdrop(loadBackdrop())
+      saveAppearance({ theme: normalized })
+      setChoice(normalized)
+    })
   }
   return [choice, set]
 }
@@ -670,7 +673,7 @@ function BackdropField(): ReactElement {
 }
 
 const STYLE_NOTES: Record<StyleChoice, string> = {
-  vibes: 'Quiet tonal charcoal and crisp paper planes, hairline dividers, pill controls, and calm cobalt accents',
+  vibes: 'Calm surfaces, hairline dividers, pill controls, and gold where something needs you',
   neo: 'Terminal-console layout with monospace typography, crisp corners, and high-contrast cobalt accents',
 }
 
@@ -718,13 +721,13 @@ function PalettePreview({ palette, mode }: { palette: Palette | undefined; mode:
     '--pv-bg': colors.background, '--pv-side': colors.sidebarBackground ?? colors.card, '--pv-fg': colors.foreground,
     '--pv-muted': colors.mutedForeground, '--pv-primary': colors.primary, '--pv-border': colors.border,
   } as React.CSSProperties : undefined
-  return <span className={`palette-preview${colors ? '' : ' palette-preview--xerxes'}`} style={style} aria-hidden><span className="palette-preview__side" /><span className="palette-preview__main"><span className="palette-preview__bar" /><span className="palette-preview__bar palette-preview__bar--muted" /><span className="palette-preview__pill" /></span></span>
+  return <span className={`palette-preview${colors ? '' : ' palette-preview--builtin'}`} style={style} aria-hidden><span className="palette-preview__side" /><span className="palette-preview__main"><span className="palette-preview__bar" /><span className="palette-preview__bar palette-preview__bar--muted" /><span className="palette-preview__pill" /></span></span>
 }
 
 /**
  * Colour themes (Hermes's palettes). With a background they tint the glass;
- * without one the surfaces are solid. Xerxes keeps its own colours, or the
- * background's, when none is chosen.
+ * without one the surfaces are solid. Obsidian is the built-in colours, or
+ * the background's; Xerxes (pure black) is the default.
  */
 /** Colour themes shown before "Show all": two rows of three at the settings width. */
 const COLLAPSED_PALETTE_COUNT = 6
@@ -737,7 +740,7 @@ function PaletteField(): ReactElement {
     if (vscode) {
       const raw = document.documentElement.getAttribute?.('data-palette-choice') ?? document.documentElement.dataset?.paletteChoice ?? document.documentElement.getAttribute?.('data-palette')
       const normalized = normalizeVscodePalette(raw) ?? VSCODE_APPEARANCE_DEFAULTS.palette
-      return normalized !== 'xerxes' ? normalized : undefined
+      return normalized !== BUILT_IN_PALETTE_NAME ? normalized : undefined
     }
     return loadPalette()?.name
   }
@@ -757,22 +760,26 @@ function PaletteField(): ReactElement {
   }, [vscode])
   const choose = (name: string | undefined): void => {
     if (vscode && typeof document !== 'undefined') {
-      const normalized = normalizeVscodePalette(name ?? 'xerxes') ?? 'xerxes'
+      const normalized = normalizeVscodePalette(name ?? BUILT_IN_PALETTE_NAME) ?? DEFAULT_PALETTE_NAME
       const root = document.documentElement
       root.setAttribute?.('data-palette-choice', normalized)
-      const picked = normalized === 'xerxes' ? undefined : PALETTES.find(entry => entry.name === normalized)
+      const picked = normalized === BUILT_IN_PALETTE_NAME ? undefined : PALETTES.find(entry => entry.name === normalized)
       applyBackdrop({ kind: 'none' }, root, picked)
       void window.xerxes?.setAppearance?.({ palette: normalized })
       setCurrent(picked?.name)
       return
     }
-    savePalette(name)
-    applyBackdrop(loadBackdrop())
-    setCurrent(name)
+    withAppearanceTransition(() => {
+      savePalette(name)
+      applyBackdrop(loadBackdrop())
+      setCurrent(name)
+    })
   }
   const options: ReadonlyArray<{ name: string | undefined; label: string; description: string; palette: Palette | undefined }> = [
-    { name: undefined, label: 'Xerxes', description: vscode ? 'VS Code\'s own colours' : 'Built-in colours, or the background\'s', palette: undefined },
-    ...PALETTES.map(palette => ({ name: palette.name, label: palette.label, description: palette.description, palette })),
+    // The default theme leads; Obsidian (the built-in stylesheet colours, no palette object) follows it.
+    ...PALETTES.filter(palette => palette.name === DEFAULT_PALETTE_NAME).map(palette => ({ name: palette.name, label: palette.label, description: palette.description, palette })),
+    { name: undefined, label: 'Obsidian', description: vscode ? 'VS Code\'s own colours' : neo ? 'Neo\'s own colours, or the background\'s' : 'Lapis ink, limestone and gold, or the background\'s colours', palette: undefined },
+    ...PALETTES.filter(palette => palette.name !== DEFAULT_PALETTE_NAME).map(palette => ({ name: palette.name, label: palette.label, description: palette.description, palette })),
   ]
   // Two rows by default: the full set is eight rows of cards and pushed every other
   // General setting far down the page. The chosen theme always stays in view.
@@ -785,9 +792,9 @@ function PaletteField(): ReactElement {
     <div className="field palette-field">
       <label id="palette-label">Colour theme</label>
       <p className="field__note">{vscode
-        ? 'Applies to Xerxes surfaces in VS Code; Light / Dark picks the theme\'s variant. Xerxes follows your VS Code theme (high-contrast themes always keep VS Code\'s colours).'
+        ? 'Applies to Xerxes surfaces in VS Code; Light / Dark picks the theme\'s variant. Obsidian follows your VS Code theme (high-contrast themes always keep VS Code\'s colours).'
         : neo
-          ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Xerxes keeps Neo\'s default cobalt accents.'
+          ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Obsidian keeps Neo\'s own colours.'
           : 'With a background, the theme tints the glass over it; Light / Dark picks the theme\'s variant.'}</p>
       <div className="palette-grid" role="radiogroup" aria-labelledby="palette-label">
         {shown.map(option => (
@@ -2493,6 +2500,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
 
   const mac = isMacPlatform()
   const navigate = useDesktopNavigation()
+  const [themeChoice, setThemeChoice] = useThemeChoice()
   const actions: PaletteAction[] = useMemo(() => {
     // 'new' and session rows join below, gated on turn/connection state.
     const list: PaletteAction[] = [
@@ -2522,6 +2530,10 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
           { id: `style:${next}`, icon: 'half', label: `Switch to ${STYLE_LABELS[next]} style`, run: () => chooseStyle(next) } satisfies PaletteAction
         ))
       })(),
+      // Typing "theme", "dark" or "light" used to find nothing; one entry per theme the app is not in now.
+      ...([['light', 'Use the light theme'], ['dark', 'Use the dark theme'], ['system', 'Follow the system theme']] as const)
+        .filter(([choice]) => choice !== themeChoice)
+        .map(([choice, label]) => ({ id: `theme:${choice}`, icon: 'half', label, run: () => setThemeChoice(choice) } satisfies PaletteAction)),
       { id: 'settings', icon: 'settings', label: 'Settings…', hint: mac ? '⌘,' : 'Ctrl+,', run: () => store.openSettings() },
       { id: 'models-settings', icon: 'spark', label: 'Models & Providers settings…', run: () => store.openSettings('models') },
       { id: 'intelligence-settings', icon: 'spark', label: 'Agent intelligence settings…', run: () => store.openSettings('intelligence') },
@@ -2619,7 +2631,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
       })
     }
     return list
-  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, navigate])
+  }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, navigate, themeChoice])
 
   const lower = needle.trim().toLowerCase()
   const filtered = actions.filter(action =>

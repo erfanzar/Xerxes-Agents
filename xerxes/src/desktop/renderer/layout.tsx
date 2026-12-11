@@ -18,12 +18,14 @@ const defaults: PanelLayout = { sidebarWidth: 272, inspectorWidth: 340, sidebarH
  * Default and minimum width per side panel. Files, Changes, Terminal and Browser
  * defaults are Claude Code's measured panel widths (1800pt window, full-height
  * divider in .xerxes/review/claude-app 02–05); Activity is the width Erfan set.
+ * Immortals is as wide as its Graph tab needs: the map keeps a 560px floor so
+ * its labels stay readable, and a narrower panel made it scroll sideways.
  * The minimums keep each panel's own controls usable.
  */
 export const PANEL_SIZES: Readonly<Record<RailPanel, { readonly width: number; readonly min: number }>> = {
   activity: { width: 366, min: 300 },
   subagents: { width: 366, min: 300 },
-  swarm: { width: 520, min: 360 },
+  swarm: { width: 588, min: 360 },
   btw: { width: 420, min: 320 },
   background: { width: 366, min: 300 },
   outputs: { width: 366, min: 300 },

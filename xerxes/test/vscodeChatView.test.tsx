@@ -247,6 +247,10 @@ test('VS Code command palette hides Desktop-only layout and integration actions'
   const html = renderToStaticMarkup(createElement(CommandPalette, { snap: snapshot({ paletteOpen: true }) }))
   expect(html).toContain('Agent intelligence settings')
   expect(html).toContain('Models &amp; Providers settings')
+  // Typing "theme" finds a command: one entry per theme the app is not following now.
+  expect(html).toContain('Use the light theme')
+  expect(html).toContain('Use the dark theme')
+  expect(html).not.toContain('Follow the system theme')
   expect(html).toContain('Permissions settings')
   expect(html).toContain('Artifacts')
   expect(html).toContain('Subagents')
@@ -327,11 +331,11 @@ test('VS Code Settings exposes full Appearance controls (Theme, text size, Sideb
   expect(mainSrc).toContain('installPerfPauseListeners(window, document)')
 })
 
-test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable + Obsidian and uses a left-aligned workspace nav bar', () => {
+test('VS Code defaults to Vibes + System + S (12px) + Inbox + 100% + Comfortable + Xerxes (pure black) and uses a left-aligned workspace nav bar', () => {
   const buildSrc = readFileSync(join(import.meta.dir, '../scripts/buildVscode.ts'), 'utf8')
   expect(buildSrc).toContain("['artifacts', 'Artifacts']")
   expect(buildSrc).toContain("artifacts: '$(layers)'")
-  expect(buildSrc).toContain("default: 'obsidian'")
+  expect(buildSrc).toContain("default: 'xerxes'")
   expect(buildSrc).toContain("default: '12'")
   expect(buildSrc).toContain("default: 'inbox'")
 

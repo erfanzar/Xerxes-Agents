@@ -262,8 +262,15 @@ const PAINTED = new Set<string>()
  * Paint the background and every token it drives; `none` (the default) keeps
  * the style's own solid surfaces. Vibes and Neo both show a picture, a
  * gradient or the transparent window when one is chosen.
+ *
+ * The colour theme is the stored one unless a third argument is given. An
+ * explicit `undefined` there means the built-in colours (Obsidian, or VS
+ * Code's own), so it is read by arity, not as a default parameter: the stored
+ * default is now a palette, and a default parameter would turn every
+ * "no palette" caller (VS Code's follow-the-editor choice) into Xerxes.
  */
-export function applyBackdrop(backdrop: Backdrop, root: HTMLElement = document.documentElement, palette: Palette | undefined = loadPalette()): void {
+export function applyBackdrop(backdrop: Backdrop, root: HTMLElement = document.documentElement, ...explicitPalette: [palette?: Palette | undefined]): void {
+  const palette = explicitPalette.length > 0 ? explicitPalette[0] : loadPalette()
   for (const name of PAINTED) root.style.removeProperty(name)
   PAINTED.clear()
   root.style.removeProperty('--x-backdrop-paint')

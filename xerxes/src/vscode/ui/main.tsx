@@ -17,7 +17,7 @@ import { applyBackdrop } from '../../desktop/renderer/backdrop.js'
 import { applySessionDensity, applyTerminalFont, applyUiScale } from '../../desktop/renderer/displayPrefs.js'
 import { ErrorBoundary } from '../../desktop/renderer/ErrorBoundary.js'
 import { installPerfPauseListeners } from '../../desktop/renderer/pageVisibility.js'
-import { PALETTES } from '../../desktop/renderer/palettes.js'
+import { BUILT_IN_PALETTE_NAME, PALETTES } from '../../desktop/renderer/palettes.js'
 import { setSidebarViewMode } from '../../desktop/renderer/threadInbox.js'
 import {
   normalizeVscodeAppearance,
@@ -70,7 +70,7 @@ const applyVscodeAppearance = (next: VscodeAppearance): void => {
     root.setAttribute('data-theme', next.theme)
   }
 
-  const palette = highContrast || next.palette === 'xerxes'
+  const palette = highContrast || next.palette === BUILT_IN_PALETTE_NAME
     ? undefined
     : PALETTES.find(entry => entry.name === next.palette)
   applyBackdrop({ kind: 'none' }, root, palette)

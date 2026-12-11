@@ -180,6 +180,23 @@ test('a colour theme applies in Neo, with or without a background', () => {
   })
 })
 
+test('the stored theme applies by default, and an explicit no-palette keeps the built-in colours', () => {
+  withPage(root => {
+    const page = root as unknown as HTMLElement
+    root.setAttribute('data-user-theme', 'dark')
+    // Nothing stored: the default theme is the pure-black Xerxes palette.
+    applyBackdrop({ kind: 'none' }, page)
+    expect(root.attributes.get('data-palette')).toBe('xerxes')
+    expect(root.styles.get('--x-screen')).toBe('#000000')
+    // VS Code's follow-the-editor choice and Obsidian pass no palette on purpose:
+    // that must not fall back to the stored default.
+    applyBackdrop({ kind: 'none' }, page, undefined)
+    expect(root.attributes.has('data-palette')).toBe(false)
+    expect(root.styles.has('--x-screen')).toBe(false)
+    expect(root.styles.has('--x-accent')).toBe(false)
+  })
+})
+
 test('Neo still follows the Theme setting for light and dark', () => {
   withPage(root => {
     const page = root as unknown as HTMLElement

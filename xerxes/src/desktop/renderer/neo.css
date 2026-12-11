@@ -112,7 +112,7 @@
    unframed below it. Neo only adds its prompt glyph `❯` and mono type. The old Neo card (a fill on
    the toolbar and one frame drawn around input and toolbar together) fought that layout and boxed
    the controls inside the prompt. */
-:root[data-style='neo']:not(#neo) .atelier .composer::before{content:'❯';font:700 14px/1.45 var(--mono);color:var(--x-accent)}
+:root[data-style='neo']:not(#neo) .atelier .composer::before{content:'❯';font:700 calc(var(--ui-font) + 4px)/1.45 var(--mono);color:var(--x-accent)}
 /* The composer is a grid (layout.css) and .composer is display:contents, so the
    prompt glyph is its own grid item: sit right after the + attach button (left:8px, 28px wide). */
 :root[data-style='neo']:not(#neo) .atelier .composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{grid-column:1;grid-row:5;align-self:start;justify-self:start;padding:11px 0 0 38px;pointer-events:none;z-index:1}
@@ -159,3 +159,7 @@
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark,
 :root[data-style='neo']:not(#neo) .atelier .sidebar-wordmark{font-family:var(--mono);font-weight:800;letter-spacing:-.06em;line-height:.94}
 :root[data-style='neo']:not(#neo) .atelier .welcome h1.welcome__wordmark::after{content:'_';color:var(--x-accent)}
+
+/* Obsidian's preview card shows Neo's own colours, not the live (theme-overridden) tokens. */
+:root[data-style='neo']:not([data-host='vscode']):not(#neo) .atelier .palette-preview--builtin{--pv-bg:#08090d;--pv-side:#06070b;--pv-fg:#e4e8f7;--pv-muted:#7a82a6;--pv-primary:#60a5fa;--pv-border:#c0caf517}
+:root[data-style='neo'][data-theme='light']:not([data-host='vscode']):not(#neo) .atelier .palette-preview--builtin{--pv-bg:#fafbfc;--pv-side:#f4f5f8;--pv-fg:#0b0d14;--pv-muted:#5f6779;--pv-primary:#1d4ed8;--pv-border:#0b0d141a}

@@ -1842,12 +1842,12 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
           </div>
           {loaded && !jobs.length && <Empty>No scheduled work in this workspace yet.</Empty>}
           {jobs.map((job) => (
-            <div className="studio-item schedule-row" key={text(job.id)}>
+            <div className="studio-item schedule-row" key={text(job.id)} {...(job.paused ? { 'data-paused': 'true' } : {})}>
               {/* The heading was the whole prompt, the schedule was a raw
                   cron expression, and an empty execution_state left a
                   dangling separator at the end of the line. */}
               <div>
-                <strong>{text(job.name) || text(job.prompt)}</strong>
+                <strong title={text(job.name) || text(job.prompt)}>{text(job.name) || text(job.prompt)}</strong>
                 {text(job.name) && text(job.prompt) ? <p className="schedule-row__prompt" title={text(job.prompt)}>{text(job.prompt)}</p> : null}
                 <p>
                   {[cronInEnglish(text(job.schedule)), text(job.timezone), job.paused ? 'Paused' : text(job.execution_state)].filter(Boolean).join(' · ')}

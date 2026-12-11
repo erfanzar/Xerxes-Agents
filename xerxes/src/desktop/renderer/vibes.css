@@ -3,80 +3,83 @@
 
    Vibes visual & layout stylesheet (default style `vibes`, shared
    structural layout with `neo`), aligned with `docs/design.md` (Paseo craft):
-   - Dark mode: quiet tonal surface ladder — `#131516` sidebar, `#17191a` canvas,
-     `#1d2021` cards & composer, `#202325` popovers, `#25292a` active selection,
-     `#262b2a` hairlines, `#346bf1` cobalt accent, normalized muted status hues
-     with dedicated solid status-dot chroma. (Pure `#000000` lives in `Obsidian`.)
-   - Light mode: `#f4f4f5` sidebar, `#ffffff` canvas, `#fafafa` cards,
-     `#eceef0` active selection, `#e4e4e7` hairlines, `#1b4ed8` blue accent.
+   - Dark mode (the built-in colours, shown as the Obsidian theme): a lapis-ink surface ladder — `#0d1016` sidebar,
+     `#11141b` canvas, `#171b24` cards & composer, `#1a1f2a` popovers, `#1f2532` selection,
+     `#232936` hairlines — under limestone text, with a `#4a63e8` lapis accent, gold for
+     attention and turquoise for done. (Pure `#000000` is the default `Xerxes` palette in `palettes.ts`.)
+   - Light mode: limestone paper — `#f3f1ec` sidebar, `#fcfbf8` canvas, `#f8f6f2` cards,
+     `#e9e6df` selection, `#e3e0d8` hairlines, `#2c46c8` lapis accent.
    - Every selector is gated on `data-style` with `:not(#vibes)` to outrank
      `layout.css` cleanly while remaining subordinate to `neo.css` and user
      backdrops/palettes (`:not([data-backdrop]):not([data-palette])`).
 */
 
-/* ── Vibes Dark Tokens (Default — Paseo Tonal Surface Ladder) ──────────── */
+/* ── Vibes Dark Tokens (Default — the Xerxes theme: lapis ink, limestone text, gold) ── */
 :root[data-style='vibes']:not([data-host='vscode']):not(#vibes){
   color-scheme:dark;
-  --x-backdrop:#17191a;--x-screen:#17191a;--x-chrome:#131516;--x-card:#1d2021;
-  --x-selected:#25292a;--x-chip:#1c1f20;--x-sunken:#121415;
-  --x-popover:#202325;--x-dialog:#17191a;
-  --x-title:#f4f5f5;--x-prose:#dfe2e1;--x-strong:#ffffff;
-  --x-secondary:#a1a5a4;--x-meta:#969b99;--x-caption:#969b99;--x-numeric:#9ea3a1;
-  --x-hairline:#262b2a;--x-divider:rgb(255 255 255 / 6%);--x-separator:#303635;--x-seam:#262b2a;
-  --x-accent:#346bf1;--x-accent-hover:#2b60e6;--x-accent-text:#60a5fa;--x-accent-soft:rgb(52 107 241 / 14%);--x-focus:#60a5fa;
-  --x-working:#60a5fa;--x-activity:#60a5fa;--x-structure:#60a5fa;--x-fleet-blue:#60a5fa;
-  --x-local:#60a5fa;--x-cloud:#38bdf8;
-  --x-on-accent:#ffffff;--x-inverse:#0f1112;
-  --x-done:#6cb17b;--x-bridge:#6cb17b;
-  --x-failed:#d8847b;--x-danger:#d8847b;--x-failed-text:#d8847b;
+  --x-backdrop:#11141b;--x-screen:#11141b;--x-chrome:#0d1016;--x-card:#171b24;
+  --x-selected:#1f2532;--x-chip:#161a23;--x-sunken:#0b0d13;
+  --x-popover:#1a1f2a;--x-dialog:#11141b;
+  --x-title:#f1eee8;--x-prose:#dedbd4;--x-strong:#ffffff;
+  --x-secondary:#a6a8ae;--x-meta:#9499a3;--x-caption:#9499a3;--x-numeric:#9da1ab;
+  --x-hairline:#232936;--x-divider:rgb(255 255 255 / 6%);--x-separator:#2e3545;--x-seam:#232936;
+  --x-accent:#4a63e8;--x-accent-hover:#3f56d6;--x-accent-text:#93a5ff;--x-accent-soft:rgb(86 110 240 / 16%);--x-focus:#93a5ff;
+  --x-working:#93a5ff;--x-activity:#93a5ff;--x-structure:#93a5ff;--x-fleet-blue:#93a5ff;
+  --x-local:#93a5ff;--x-cloud:#5cc8d6;
+  --x-on-accent:#ffffff;--x-inverse:#0b0d13;
+  --x-done:#62c0a0;--x-bridge:#62c0a0;
+  --x-failed:#e08a7e;--x-danger:#e08a7e;--x-failed-text:#e08a7e;
   --x-stop-bg:#b82937;--x-stop-hover:#c93342;--x-stop-fg:#fff5f6;
-  --x-failed-bg:#2b1a19;--x-failed-border:rgb(216 132 123 / 30%);
-  --x-needs:#c09664;--x-needs-text:#c09664;--x-needs-bg:#292116;--x-needs-border:rgb(192 150 100 / 30%);
-  --x-dot-done:#35c264;--x-dot-failed:#f7796d;--x-dot-needs:#db932e;--x-dot-working:#5caaf6;
-  --x-diff-add:rgb(108 177 123 / 14%);--x-diff-del:rgb(216 132 123 / 14%);--x-user-bubble:#1f2324;
+  --x-failed-bg:#2a191a;--x-failed-border:rgb(224 138 126 / 30%);
+  --x-needs:#d8b25e;--x-needs-text:#dfbd72;--x-needs-bg:#262011;--x-needs-border:rgb(216 178 94 / 32%);
+  --x-dot-done:#3dcf9f;--x-dot-failed:#f47a6e;--x-dot-needs:#e2b04a;--x-dot-working:#7f95ff;
+  --x-diff-add:rgb(98 192 160 / 14%);--x-diff-del:rgb(224 138 126 / 14%);--x-user-bubble:#1a1f2d;
   --x-menubar:var(--x-chrome);--x-menubar-edge:var(--x-hairline);
   --x-menubar-fg:var(--x-secondary);--x-menubar-strong:var(--x-title);--x-menubar-meta:var(--x-meta);
   --x-lit:transparent;--x-elev:none;--mac-control:rgb(255 255 255 / 7%);--mac-toolbar:var(--x-chrome);
   --glass-navigation:var(--x-chrome);--glass-overlay:var(--x-popover);--glass-edge:var(--x-hairline);
   --glass-highlight:inset 0 1px 0 rgb(255 255 255 / 5%);--glass-blur:blur(18px);--glass-control:none;--glass-shadow:none;
   --mac-shadow:0 20px 56px rgb(0 0 0 / 56%),0 4px 16px rgb(0 0 0 / 34%);
-  --sh-composer:#1d2021;--sh-composer-shadow:0 8px 24px rgb(0 0 0 / 28%);--sh-pill:var(--x-selected);
-  --sh-card-edge:var(--x-hairline);--sh-switch-off:#3f4443;
+  --sh-composer:#171b24;--sh-composer-shadow:0 8px 24px rgb(0 0 0 / 28%);--sh-pill:var(--x-selected);
+  --sh-card-edge:var(--x-hairline);--sh-switch-off:#3a4150;
   --sh-input:var(--x-separator);--sh-input-bg:var(--x-sunken);--sh-ring:var(--x-focus);
   --sh-shadow-xs:none;--sh-shadow-sm:none;--sh-shadow-lg:var(--mac-shadow);
   --grad:none;--accent-soft:var(--mac-control);
-  --t3-topbar-h:52px;--t3-glass-bg:#202325;--t3-glass-border:#2c3130;
+  --t3-topbar-h:52px;--t3-glass-bg:#1a1f2a;--t3-glass-border:#2a3140;
   --sans:-apple-system,BlinkMacSystemFont,'Inter Variable','Inter','SF Pro Text','Segoe UI',system-ui,sans-serif;
   --prose:var(--sans);--mono:'JetBrains Mono',ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace;
   --ease-out:cubic-bezier(0.22,1,0.36,1);--dur-fast:150ms;--dur-med:200ms;
   --text-heading:calc(var(--ui-font) + 4px);--text-body:var(--ui-font);--text-sm:var(--ui-small);
   --r-xs:4px;--r-sm:6px;--r-md:10px;--r-lg:16px;
+  /* Code reads in the theme's own voices: lapis keywords, gold strings, turquoise types. */
+  --syn-keyword:#93a5ff;--syn-literal:#5cc8d6;--syn-string:#dfbd72;--syn-number:#e3a685;--syn-comment:#737a88;--syn-function:#bcc7ff;--syn-type:#62c0a0;--syn-builtin:#5cc8d6;--syn-variable:#dedbd4;--syn-meta:#9499a3;
 }
 
-/* ── Vibes Light Tokens (Paseo Tonal Surface Ladder) ───────────────────── */
+/* ── Vibes Light Tokens (the Xerxes theme on limestone paper) ───────────── */
 :root[data-style='vibes'][data-theme='light']:not([data-host='vscode']):not(#vibes){
   color-scheme:light;
-  --x-backdrop:#ffffff;--x-screen:#ffffff;--x-chrome:#f4f4f5;--x-card:#fafafa;
-  --x-selected:#eceef0;--x-chip:#f2f3f5;--x-sunken:#f4f4f6;
-  --x-popover:#ffffff;--x-dialog:#ffffff;
-  --x-title:#1a1a1e;--x-prose:#222328;--x-strong:#09090b;
-  --x-secondary:#585862;--x-meta:#62626b;--x-caption:#62626b;--x-numeric:#585862;
-  --x-hairline:#e4e4e7;--x-divider:rgb(24 24 27 / 6%);--x-separator:#d8d8de;--x-seam:#e4e4e7;
-  --x-accent:#1b4ed8;--x-accent-hover:#1641b8;--x-accent-text:#1b4ed8;--x-accent-soft:rgb(27 78 216 / 9%);--x-focus:#1b4ed8;
-  --x-working:#1b4ed8;--x-activity:#1d4ed8;--x-structure:#2563eb;--x-fleet-blue:#2563eb;
-  --x-local:#2563eb;--x-cloud:#0369a1;
+  --x-backdrop:#fcfbf8;--x-screen:#fcfbf8;--x-chrome:#f3f1ec;--x-card:#f8f6f2;
+  --x-selected:#e9e6df;--x-chip:#f0eee8;--x-sunken:#f2f0eb;
+  --x-popover:#ffffff;--x-dialog:#fcfbf8;
+  --x-title:#161922;--x-prose:#1f232d;--x-strong:#090b10;
+  --x-secondary:#545964;--x-meta:#5e636e;--x-caption:#5e636e;--x-numeric:#545964;
+  --x-hairline:#e3e0d8;--x-divider:rgb(22 25 34 / 7%);--x-separator:#d5d1c8;--x-seam:#e3e0d8;
+  --x-accent:#2c46c8;--x-accent-hover:#2339a8;--x-accent-text:#2c46c8;--x-accent-soft:rgb(44 70 200 / 9%);--x-focus:#2c46c8;
+  --x-working:#2c46c8;--x-activity:#2c46c8;--x-structure:#3552d6;--x-fleet-blue:#3552d6;
+  --x-local:#3552d6;--x-cloud:#0b7285;
   --x-on-accent:#ffffff;--x-inverse:#ffffff;
-  --x-done:#3e704a;--x-bridge:#3e704a;
-  --x-failed:#9d433b;--x-danger:#9d433b;--x-failed-text:#9d433b;
+  --x-done:#2b7460;--x-bridge:#2b7460;
+  --x-failed:#a0443b;--x-danger:#a0443b;--x-failed-text:#a0443b;
   --x-stop-bg:#c42838;--x-stop-hover:#ae2230;--x-stop-fg:#ffffff;
-  --x-failed-bg:#fdf2f2;--x-failed-border:#f5d0ce;
-  --x-needs:#7b5d39;--x-needs-text:#7b5d39;--x-needs-bg:#fffbeb;--x-needs-border:#f3dfad;
-  --x-dot-done:#299f51;--x-dot-failed:#f12e2f;--x-dot-needs:#b37824;--x-dot-working:#268ae0;
-  --x-diff-add:rgb(62 112 74 / 11%);--x-diff-del:rgb(157 67 59 / 11%);--x-user-bubble:#f3f4f6;
-  --mac-control:rgb(0 0 0 / 5%);--mac-shadow:0 16px 40px rgb(24 24 27 / 12%),0 2px 8px rgb(24 24 27 / 7%);
+  --x-failed-bg:#fcf1ef;--x-failed-border:#f2d2cd;
+  --x-needs:#7a5a1c;--x-needs-text:#7a5a1c;--x-needs-bg:#fbf4df;--x-needs-border:#ead7a2;
+  --x-dot-done:#1f9d78;--x-dot-failed:#e5463c;--x-dot-needs:#b9892a;--x-dot-working:#3d5ce6;
+  --x-diff-add:rgb(43 116 96 / 11%);--x-diff-del:rgb(160 68 59 / 11%);--x-user-bubble:#f0ede6;
+  --mac-control:rgb(22 25 34 / 5%);--mac-shadow:0 16px 40px rgb(24 24 27 / 12%),0 2px 8px rgb(24 24 27 / 7%);
   --glass-highlight:inset 0 1px 0 rgb(255 255 255 / 92%);
-  --sh-composer:#ffffff;--sh-composer-shadow:0 6px 20px rgb(24 24 27 / 6%),0 1px 2px rgb(24 24 27 / 4%);--sh-switch-off:#a1a1aa;
-  --t3-glass-bg:#ffffff;--t3-glass-border:#e4e4e7;
+  --sh-composer:#ffffff;--sh-composer-shadow:0 6px 20px rgb(24 24 27 / 6%),0 1px 2px rgb(24 24 27 / 4%);--sh-switch-off:#a6a39b;
+  --t3-glass-bg:#ffffff;--t3-glass-border:#e3e0d8;
+  --syn-keyword:#2c46c8;--syn-literal:#0b7285;--syn-string:#7a5a1c;--syn-number:#9a4f2c;--syn-comment:#767b85;--syn-function:#1f3aa6;--syn-type:#2b7460;--syn-builtin:#0b7285;--syn-variable:#1f232d;--syn-meta:#5e636e;
 }
 
 /* ── Real Project Logo / Favicon Badge (Zero 2-Letter Fallback Boxes) ──── */
@@ -334,7 +337,8 @@
    then a readable context row under it. No logo, no second task list. */
 :root[data-style='vibes']:not(#vibes) .atelier .welcome h1.welcome__wordmark{font:400 calc(var(--ui-font) + 13px)/1.25 var(--sans);letter-spacing:-.015em;margin:0 0 4px;color:var(--x-title)}
 :root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome .welcome__desk{text-align:center}
-:root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome__project{font-weight:500}
+:root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome__project{font-weight:500;display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+:root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome h1.welcome__wordmark{text-wrap:balance}
 :root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome__hint{margin:0;color:var(--x-secondary);font:400 var(--ui-font)/1.4 var(--sans)}
 :root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome__context{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:26px;padding:0 12px;margin-top:6px;color:var(--x-secondary);font:400 var(--ui-font)/1 var(--sans)}
 :root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .welcome__ctx{display:inline-flex;align-items:center;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -2016,3 +2020,468 @@
 /* One-line labels set at line-height 1 inside overflow:hidden lose the bottom pixel of g, p and y.
    They sit in fixed-height rows, so a real line box costs no space. */
 :root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier :is(.t3-wordmark__sub,.t3-machine__name,.t3-folder__name,.t3-foot-link>span,.runtime-status>span,.t3-breadcrumb__thread-text,.t3-changed-dir__name,.xpill__value,.welcome__ctx,.t3-surface-launcher__label,.t3-mpop__col-model,.mtab__label,.desktop-rail__tablabel){line-height:1.35}
+
+/* ── The Xerxes theme's finishing touches ──────────────────────────────── */
+/* The empty conversation is the one place the theme shows itself: a low lapis horizon behind the
+   question. It follows --x-accent, so another colour theme tints it its own way. */
+:root[data-style='vibes']:not([data-backdrop]):not([data-host='vscode']):not(#vibes) .atelier .chat__body.chat__body--home{background:radial-gradient(120% 62% at 50% -12%,color-mix(in srgb,var(--x-accent) 17%,transparent),transparent 72%)}
+:root[data-style='vibes'][data-theme='light']:not([data-backdrop]):not([data-host='vscode']):not(#vibes) .atelier .chat__body.chat__body--home{background:radial-gradient(120% 62% at 50% -12%,color-mix(in srgb,var(--x-accent) 9%,transparent),transparent 72%)}
+/* Accent-filled actions get a lit top edge and a short shadow, so the one primary action on a
+   surface reads as pressable against the flat pills around it. */
+:root[data-style='vibes']:not(#vibes) .atelier :is(.btn--solid:not(.modelchooser .btn--solid),.vq__submit,.plancard__submit,.wsgate__btn,.studio-primary){box-shadow:inset 0 1px 0 rgb(255 255 255 / 18%),0 1px 2px rgb(0 0 0 / 22%)}
+:root[data-style='vibes']:not(#vibes) .atelier :is(.btn--solid,.vq__submit,.plancard__submit,.wsgate__btn,.studio-primary):active:not(:disabled){box-shadow:inset 0 1px 2px rgb(0 0 0 / 24%)}
+
+/* ══ Motion & colour layer (Vibes, desktop) ═══════════════════════════════
+   Everything that moves does so for a reason: something arrived, something is
+   working, or something answered a press. Entrances use @starting-style, so
+   they run once when an element mounts and never on re-render. Only opacity
+   and the translate / scale properties animate (compositor work, and no clash
+   with transforms used for positioning). Looping animations stop whenever the
+   window is hidden, unfocused or occluded, and `prefers-reduced-motion`
+   removes movement app-wide (atelier.css) leaving plain fades. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion){
+  --m-out:cubic-bezier(.16,1,.3,1);
+  --m-soft:linear(0,.007,.029 2.2%,.118 4.7%,.625 14.4%,.826 19%,.902,.962,1.008 26.1%,1.041 28.7%,1.064 32.1%,1.07 36%,1.061 40.5%,1.015 53.4%,.999 61.6%,.995 71.2%,1);
+  --m-spring:linear(0,.009,.035 2.1%,.141 4.4%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1);
+  --x-accent-grad:linear-gradient(180deg,color-mix(in srgb,var(--x-accent) 80%,#fff),var(--x-accent) 55%,color-mix(in srgb,var(--x-accent) 90%,#000));
+  --x-accent-glow:color-mix(in srgb,var(--x-accent) 42%,transparent);
+  --x-aurora:linear-gradient(90deg,var(--x-accent-text),var(--x-cloud),var(--x-needs),var(--x-accent-text),var(--x-cloud),var(--x-needs),var(--x-accent-text));
+}
+@keyframes x-aurora{to{background-position:100% 0}}
+@keyframes x-ping{0%{scale:1;opacity:.6}80%,100%{scale:2.8;opacity:0}}
+@keyframes x-stop-ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--x-stop-bg) 65%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
+@keyframes x-shine{from{background-position:-70% 0}to{background-position:170% 0}}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier{
+  /* Conversation: a turn rises into place; within the live turn each new reply or tool row follows. */
+  & .stream__col>.stream__group{transition:opacity .36s ease-out,translate .52s var(--m-soft);@starting-style{opacity:0;translate:0 12px}}
+  & .stream__col>.stream__group:last-child>:not(.msg-turn--user){transition:opacity .3s ease-out,translate .44s var(--m-soft);@starting-style{opacity:0;translate:0 8px}}
+  /* Your own message pops up from the composer corner and carries a faint lapis sheen. */
+  & .msg--user{transform-origin:100% 100%;transition:opacity .2s ease-out,scale .46s var(--m-spring),translate .4s var(--m-soft);background-image:linear-gradient(135deg,color-mix(in srgb,var(--x-accent) 15%,transparent),transparent 62%);border-color:color-mix(in srgb,var(--x-accent) 24%,var(--x-hairline));@starting-style{opacity:0;scale:.93;translate:0 16px}}
+  /* Anything that needs a decision arrives with a little weight, and its marker keeps calling. */
+  & :is(.vq,.plancard,.qcard,.terr){transform-origin:50% 100%;transition:opacity .28s ease-out,translate .5s var(--m-soft),scale .5s var(--m-soft);@starting-style{opacity:0;translate:0 14px;scale:.985}}
+  & .vq__ring{position:relative}
+  & .vq__ring::after{content:'';position:absolute;inset:-1px;border-radius:50%;border:1.5px solid var(--x-needs);pointer-events:none;animation:x-ping 1.9s cubic-bezier(0,0,.2,1) infinite}
+  & .jump-latest{transition:opacity .2s ease-out,translate .4s var(--m-spring),background-color .15s,border-color .15s;@starting-style{opacity:0;translate:0 10px}}
+  & .acard__node{transition:opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:-8px 0}}
+  & .acard__progress>span{transition:flex-grow .6s var(--m-out)}
+  & .acard__progress>span[data-tone='working']{background-image:linear-gradient(90deg,transparent,rgb(255 255 255 / 50%),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:x-shine 1.8s ease-in-out infinite}
+
+  /* Composer: a frame laid over the box (rows 3–6 of its grid). Focus lights it lapis;
+     while Xerxes works, lapis, turquoise and gold run around it. */
+  & .composer-wrap:not(.agent-dock)::after{content:'';grid-row:3 / 7;grid-column:1 / -1;z-index:3;pointer-events:none;border-radius:18px;padding:1.5px;opacity:0;background:var(--x-accent-text);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);transition:opacity .35s ease}
+  & .composer-wrap:not(.agent-dock):focus-within::after{opacity:.7}
+  & .composer-wrap:not(.agent-dock):has(>.composer-status)::after{opacity:1;background:var(--x-aurora) 0 0 / 200% 100%;animation:x-aurora 5s linear infinite}
+  & .composer-status{transition:opacity .25s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 6px}}
+  & .composer-wrap:not(.agent-dock) .composer__send{transition:background-color .16s,color .16s,opacity .16s,scale .3s var(--m-spring),box-shadow .2s,filter .16s}
+  & .composer-wrap:not(.agent-dock) .composer__send:not(:disabled):not(.composer__send--stop){background-image:var(--x-accent-grad);box-shadow:0 4px 14px var(--x-accent-glow),inset 0 1px 0 rgb(255 255 255 / 24%)}
+  & .composer-wrap:not(.agent-dock) .composer__send:hover:not(:disabled){scale:1.09;filter:brightness(1.08)}
+  & .composer-wrap:not(.agent-dock) .composer__send:active:not(:disabled){scale:.9}
+  & .composer-wrap:not(.agent-dock) .composer__send--stop{animation:x-stop-ring 1.6s ease-out infinite}
+
+  /* Menus and pickers open from their anchor; dialogs settle; pages and side views slide in. */
+  & :is(.palette[role='dialog'],.menu,.ctxpop,.rail-add__menu,.vibes-nav__menu,.fleetpop){transform-origin:50% 0;transition:opacity .16s ease-out,scale .3s var(--m-soft),translate .3s var(--m-soft);@starting-style{opacity:0;scale:.96;translate:0 -8px}}
+  & :is(.t3-mpop,.modelpop,.hints){transform-origin:50% 100%;transition:opacity .16s ease-out,scale .3s var(--m-soft),translate .3s var(--m-soft);@starting-style{opacity:0;scale:.96;translate:0 10px}}
+  & .backdrop{transition:opacity .2s ease-out;@starting-style{opacity:0}}
+  & :is(.backdrop>.modal,[role='dialog'][aria-modal='true']:not(.palette)){transition:opacity .2s ease-out,scale .38s var(--m-soft),translate .38s var(--m-soft);@starting-style{opacity:0;scale:.97;translate:0 14px}}
+  & .desktop-page{transition:opacity .24s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 10px}}
+  & .app__body>.desktop-rail{transition:opacity .22s ease-out,translate .36s var(--m-soft);@starting-style{opacity:0;translate:20px 0}}
+  & :is(.notify-toast,.artifact-toast){transition:opacity .2s ease-out,translate .42s var(--m-spring);@starting-style{opacity:0;translate:24px 0}}
+
+  /* The empty home composes itself once: question, composer, then context. */
+  & .chat__body--home>.welcome .welcome__desk{transition:opacity .5s ease-out,translate .7s var(--m-soft);@starting-style{opacity:0;translate:0 14px}}
+  & .chat__body--home>.welcome__next{transition:opacity .5s ease-out .14s,translate .7s var(--m-soft) .14s;@starting-style{opacity:0;translate:0 14px}}
+
+  /* Controls answer a press, and the one accent-filled action on a surface has depth. */
+  & :is(.btn,.chipbtn,.t3-icon-btn,.t3-foot-link,.vq__submit,.vq__skip,.plancard__submit,.t3-changed-card__btn,.rail-add__trigger,.wsgate__btn,.studio-primary,.task-views-trigger){transition:background-color .15s,border-color .15s,color .15s,opacity .15s,box-shadow .2s,scale .22s var(--m-out),filter .15s}
+  & :is(.btn,.chipbtn,.t3-icon-btn,.t3-foot-link,.vq__submit,.vq__skip,.plancard__submit,.t3-changed-card__btn,.rail-add__trigger,.wsgate__btn,.studio-primary,.task-views-trigger):active:not(:disabled){scale:.96}
+  & :is(.btn--solid:not(.modelchooser .btn--solid),.vq__submit,.plancard__submit,.wsgate__btn,.studio-primary){background-image:var(--x-accent-grad)}
+  & :is(.btn--solid:not(.modelchooser .btn--solid),.vq__submit,.plancard__submit,.wsgate__btn,.studio-primary):hover:not(:disabled){filter:brightness(1.1);box-shadow:inset 0 1px 0 rgb(255 255 255 / 22%),0 6px 18px var(--x-accent-glow)}
+  & :is(.mtab,.prow,.t3-mpop__row,.vibes-nav__row,.plancard__opt){transition:background-color .12s,border-color .12s,color .12s}
+  & .seg button{transition:background-color .2s var(--m-out),color .2s,box-shadow .2s}
+  & .switch{transition:background-color .2s}
+  & .switch::after{transition:translate .28s var(--m-spring),transform .28s var(--m-spring),left .28s var(--m-spring)}
+  & .palette-card{transition:translate .3s var(--m-soft),box-shadow .25s,border-color .2s,background-color .2s}
+  & .palette-card:hover{translate:0 -3px;box-shadow:0 10px 26px rgb(0 0 0 / 20%)}
+  & .palette-card.is-on{box-shadow:0 0 0 1px var(--x-accent),0 10px 28px var(--x-accent-glow)}
+
+  /* Sidebar: the current thread takes a lapis tint; a working thread's dot pings. */
+  & .t3-thread{transition:background-color .16s,color .16s}
+  & .t3-thread.is-current{background-color:color-mix(in srgb,var(--x-accent) 12%,var(--x-selected))}
+  & .sess__dot[data-status='working']{position:relative}
+  & .sess__dot[data-status='working']::after{content:'';position:absolute;inset:0;border-radius:50%;background:inherit;pointer-events:none;animation:x-ping 1.9s cubic-bezier(0,0,.2,1) infinite}
+}
+/* Loops rest whenever nobody is looking. */
+:root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after,
+:root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer__send--stop,.acard__progress>span){animation-play-state:paused}
+
+/* ── Fine detail: reading, keys, inputs, counters, small feedback ───────── */
+@keyframes x-pop{0%{scale:.6}55%{scale:1.18}100%{scale:1}}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.3s;animation-timing-function:cubic-bezier(.16,1,.3,1)}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion){interpolate-size:allow-keywords}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier{
+  /* Reading: lists, quotes, inline code, rules and tables pick up the theme's voices. */
+  & .md li::marker{color:var(--x-accent-text)}
+  & .md blockquote{border-left-color:color-mix(in srgb,var(--x-accent-text) 60%,transparent);border-radius:0 var(--r-sm) var(--r-sm) 0;background:linear-gradient(90deg,color-mix(in srgb,var(--x-accent) 8%,transparent),transparent 72%)}
+  & .md :not(pre)>code{padding:.08em .36em;border:1px solid color-mix(in srgb,var(--x-accent) 16%,var(--x-hairline));border-radius:5px;background:color-mix(in srgb,var(--x-accent) 9%,var(--x-chip));color:var(--x-title)}
+  & .md hr{height:1px;border:0;background:linear-gradient(90deg,transparent,var(--x-separator) 16%,var(--x-separator) 84%,transparent)}
+  & .md :is(a,a.md__link):not(.md__link--file,.md__link--code){text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color .2s,color .15s}
+  & .md .md__table tbody tr{transition:background-color .12s}
+  & .md .md__table tbody tr:hover{background-color:color-mix(in srgb,var(--x-accent) 6%,transparent)}
+  /* Key caps look pressable: a lit top edge and a darker foot. */
+  & :is(kbd,.t3-surface-launcher__kbd,.t3-mpop__kbd,.settings-search__kbd,.opt__kbd){box-shadow:inset 0 1px 0 rgb(255 255 255 / 7%),inset 0 -1px 0 rgb(0 0 0 / 26%)}
+  /* Typing: the caret is lapis everywhere; standalone fields gain a soft halo on focus. */
+  & :is(input,textarea,[contenteditable]){caret-color:var(--x-accent-text)}
+  & .modal__main :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),textarea),& :is(.catalog-search,.side__search,.plancard__note,.vq textarea,.qcard input){transition:border-color .15s,box-shadow .2s,background-color .15s}
+  & .modal__main :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),textarea):focus-visible,& :is(.catalog-search,.side__search,.plancard__note,.vq textarea,.qcard input):focus-visible{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft);outline:none}
+  & :is(.settings-search,.t3-side__search){transition:border-color .15s,box-shadow .2s,background-color .15s}
+  & :is(.settings-search,.t3-side__search):focus-within{box-shadow:0 0 0 3px var(--x-accent-soft)}
+  /* Counters and clocks keep their width as they tick. */
+  & :is(.sess__age,.streamstatus__clock,.acard__counts,.acard__stats,.t3-changed-card__stats,.t3-changed-dir__stats,.t3-changed-file__stats,.xpill__value,.t3-folder__count,.tool-timeline__recap,.composer-task-summary__count){font-variant-numeric:tabular-nums}
+  /* Disclosures open and close instead of snapping. */
+  & .stream details::details-content{block-size:0;overflow:clip;transition:block-size .3s var(--m-out),content-visibility .3s allow-discrete}
+  & .stream details[open]::details-content{block-size:auto}
+  & :is(.acard__chev,.t3-folder__chev,.t3-machine__chev,.wgroup__caret,.rail-add__trigger) svg,& summary svg{transition:rotate .25s var(--m-soft),transform .25s var(--m-soft)}
+  & .tool-timeline__step{transition:opacity .28s ease-out,translate .36s var(--m-soft);@starting-style{opacity:0;translate:-6px 0}}
+  /* Small confirmations: a tick pops when an agent finishes or text is copied. */
+  & .acard__glyph>*{transition:scale .42s var(--m-spring),opacity .2s;@starting-style{scale:.3;opacity:0}}
+  & .copybtn[aria-label='Copied']{color:var(--x-done)}
+  & .copybtn[aria-label='Copied'] svg{animation:x-pop .42s var(--m-out)}
+  /* Icons lean into the pointer. */
+  & :is(.t3-icon-btn,.cchip,.t3-thread__act,.copybtn,.settings-topbar__close) svg{transition:scale .22s var(--m-spring),translate .22s var(--m-spring),rotate .3s var(--m-soft)}
+  & :is(.t3-icon-btn,.cchip,.t3-thread__act,.copybtn,.settings-topbar__close):hover:not(:disabled) svg{scale:1.1}
+  & .composer-wrap:not(.agent-dock) .composer__send svg{transition:translate .24s var(--m-spring)}
+  & .composer-wrap:not(.agent-dock) .composer__send:hover:not(:disabled):not(.composer__send--stop) svg{translate:0 -1.5px}
+  & .settings-topbar__close:hover svg{rotate:90deg}
+  /* Selection reads the same everywhere: the chosen row takes the lapis tint. */
+  & .mtab.is-on{background-color:color-mix(in srgb,var(--x-accent) 12%,var(--x-selected))}
+  & .mtab.is-on svg{color:var(--x-accent-text)}
+  & .prow.is-sel{background-color:color-mix(in srgb,var(--x-accent) 14%,var(--x-selected))}
+  & .t3-foot-link.is-selected{background-color:color-mix(in srgb,var(--x-accent) 12%,var(--x-selected))}
+  & .t3-foot-link.is-selected svg{color:var(--x-accent-text)}
+  /* Resize handles light up lapis while hovered or dragged. */
+  & .panel-divider{transition:background-color .18s}
+  & .panel-divider:is(:hover,:focus-visible,[data-dragging='true']){background:color-mix(in srgb,var(--x-accent-text) 38%,transparent)}
+  /* Scrollbars: slim pills that take the accent while dragged. */
+  & ::-webkit-scrollbar-thumb{border-radius:999px}
+  & ::-webkit-scrollbar-thumb:active{background-color:color-mix(in srgb,var(--x-accent-text) 55%,transparent)}
+}
+
+/* ── Immortals: Activity's grammar ───────────────────────────────────────
+   Flat sections divided by hairlines instead of boxes inside boxes; status as
+   coloured text instead of five kinds of chip; quiet avatars; posts and
+   members that arrive rather than appear. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .swarm-board{
+  & .swarm-board__header{padding:12px 16px 0;border-bottom-color:var(--x-divider);background:transparent}
+  & .swarm-board__title{font:500 var(--ui-large)/1.3 var(--sans);letter-spacing:-.01em;color:var(--x-title)}
+  & .swarm-board__live{padding:0;font:400 var(--ui-small)/1 var(--sans)}
+  & .swarm-board__live-dot{position:relative}
+  & .swarm-board__live-dot::after{content:'';position:absolute;inset:0;border-radius:50%;background:inherit;pointer-events:none;animation:x-ping 1.9s cubic-bezier(0,0,.2,1) infinite}
+  & :is(.swarm-board__stop-btn,button.swarm-board__stop-btn){border-color:transparent;border-radius:999px;color:var(--x-secondary);transition:background-color .15s,border-color .15s,color .15s,scale .22s var(--m-out)}
+  & :is(.swarm-board__stop-btn,button.swarm-board__stop-btn):hover:not(:disabled){border-color:var(--x-failed-border);background:var(--x-failed-bg);color:var(--x-failed-text)}
+  & :is(.swarm-board__stop-btn,button.swarm-board__stop-btn):active:not(:disabled){scale:.96}
+  & .swarm-tab{transition:color .15s,background-color .15s}
+
+  /* Overview */
+  & .swarm-ov-stack{gap:0}
+  & .swarm-ov-stack>*{padding:14px 0;border-top:1px solid var(--x-divider)}
+  & .swarm-ov-stack>:first-child{padding-top:2px;border-top:0}
+  & .swarm-ov-card{border-width:0;border-top-width:1px;border-radius:0;background:transparent;overflow:visible}
+  & .swarm-ov-stack>.swarm-ov-card:first-child{border-top-width:0}
+  & .swarm-ov-card__head{padding:0 0 6px;font:500 var(--ui-font)/1.3 var(--sans)}
+  & details.swarm-ov-card[open]>.swarm-ov-card__head{border-bottom:0}
+  & .swarm-ov-card__count,& .swarm-ov-thread__status{color:var(--x-meta);font:400 var(--ui-small)/1.3 var(--sans)}
+  & .swarm-ov-section-title{margin:0 0 4px;font:500 var(--ui-font)/1.3 var(--sans);letter-spacing:0}
+  & .swarm-ov-section{display:block}
+  & .swarm-ov-threads{display:block}
+  & .swarm-ov-threads>.swarm-ov-thread{padding:10px 0;border-top:1px solid var(--x-divider)}
+  & .swarm-ov-threads>.swarm-ov-thread:first-child{border-top:0}
+  & .swarm-ov-task-row{width:calc(100% + 16px);margin-inline:-8px;padding:7px 8px;border:0;border-radius:var(--r-sm);transition:background-color .14s}
+  & .swarm-ov-task-row:hover{background:var(--mac-control)}
+  & .swarm-ov-pill{height:auto;padding:0;border-radius:0;background:transparent;font:400 var(--ui-small)/1.3 var(--sans)}
+  & .swarm-ov-pill--working{color:var(--x-working)}
+  & .swarm-ov-pill--done{color:var(--x-done)}
+  & .swarm-ov-member-chip{height:20px;border:0;background:var(--mac-control)}
+  & .swarm-overview-doc .artdoc__chips{display:flex;align-items:baseline;gap:8px;font:400 var(--ui-small)/1.3 var(--sans);color:var(--x-meta)}
+  & .swarm-overview-doc .artdoc__chip{padding:0;border:0;background:transparent}
+  & .swarm-overview-doc .artdoc__chip:first-child{color:var(--x-title);font-weight:500}
+
+  /* Members */
+  & .swarm-avatar-tile{border-color:transparent;background:var(--mac-control)}
+  & .swarm-avatar-tile--md{width:30px;height:30px;border-radius:var(--r-sm)}
+  & .swarm-avatar-tile.is-active{border-color:color-mix(in srgb,var(--x-accent-text) 55%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft)}
+  & .swarm-member{gap:10px;padding:10px 16px;border-bottom-color:var(--x-divider);transition:opacity .3s ease-out,translate .4s var(--m-soft),background-color .14s;@starting-style{opacity:0;translate:0 6px}}
+  & .swarm-member:hover{background:color-mix(in srgb,var(--mac-control) 60%,transparent)}
+  & .swarm-roster__group-head{padding:14px 16px 4px;border-top:0;font:500 var(--ui-small)/1.2 var(--sans);color:var(--x-meta)}
+  & .swarm-roster__group-head>span:first-child{display:inline-block;text-transform:lowercase}
+  & .swarm-roster__group-head>span:first-child::first-letter{text-transform:uppercase}
+  & .swarm-member__model{font-family:var(--sans)}
+
+  /* Board */
+  & .swarm-msg{transition:opacity .3s ease-out,translate .42s var(--m-soft),background-color .14s,border-color .14s;@starting-style{opacity:0;translate:0 8px}}
+}
+:root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier .swarm-board__live-dot::after{animation-play-state:paused}
+
+/* ── Side lists (Subagents, Artifacts, …): the same row as Activity ───────
+   The name gets the room, the model gives way first, and the state is coloured
+   by what it means instead of sitting in one grey. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .desktop-rail .rsec{
+  & .rsec__search{height:38px;border-bottom-color:var(--x-divider);transition:border-color .15s}
+  & .rsec__search:focus-within{border-bottom-color:color-mix(in srgb,var(--x-accent-text) 60%,transparent)}
+  & .rsec__group{height:auto;padding:12px 10px 4px;font:500 var(--ui-small)/1.3 var(--sans);color:var(--x-secondary)}
+  & .rsec__count{color:var(--x-meta);font-weight:400;font-variant-numeric:tabular-nums}
+  & .rsec__row{min-height:32px;border-radius:var(--r-sm);transition:background-color .14s,opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 6px}}
+  & :is(button.rsec__row,.rsec__row>.rsec__open):hover{background-color:var(--mac-control)}
+  & .rsec__name{flex:1 1 auto}
+  & .rsec__kind{flex:0 6 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--x-meta)}
+  & .rsec__state[data-tone='working']{color:var(--x-working)}
+  & .rsec__state[data-tone='failed']{color:var(--x-failed-text)}
+  & .rsec__state[data-tone='needs']{color:var(--x-needs-text)}
+  & .rsec__row[data-tone='failed'] .rsec__agent-ico{color:var(--x-failed-text)}
+  & .rsec__done-ico{color:var(--x-done)}
+  & .rsec__age{font-variant-numeric:tabular-nums}
+}
+
+/* ── Files and the other side views: same search field, same rows ─────── */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .desktop-rail{
+  & .file-browser__search{height:32px;margin:6px 2px 8px;padding:0 10px;border-color:transparent;background:var(--x-sunken);transition:border-color .15s,box-shadow .2s}
+  & .file-browser__search:focus-within{border-color:color-mix(in srgb,var(--x-accent-text) 60%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft)}
+  & :is(.file-browser__entry,.file-browser__dir){border-radius:var(--r-xs);transition:background-color .12s,color .12s}
+  & :is(.file-browser__entry,.file-browser__dir):hover{background-color:var(--mac-control)}
+  & .file-browser__changed-head{font:500 var(--ui-small)/1.3 var(--sans);color:var(--x-secondary)}
+  /* Every side view's own header tab and controls answer the pointer the same way. */
+  & .desktop-rail__tabmain,& .desktop-rail__tabclose{transition:background-color .14s,color .14s,opacity .14s}
+  /* Empty and error states sit as quiet notes, not alarms. */
+  & .studio-error{border-radius:var(--r-sm);transition:opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 -4px}}
+}
+
+/* ── Settings: one card, one field, one rhythm ────────────────────────────
+   Fields were near-black holes in their cards, tier titles carried a heading's
+   default margins (so "Clear" floated above them), provider cards were padded
+   twice, and the permission modes gave no sign of being a choice. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .modal__main{
+  /* Fields: a soft inset in the card's own tone, one height, one focus state. */
+  & :is(.select-field__trigger,input.palette__in,.combo-field__input,.terminal-font-field__row input){height:34px;min-height:34px}
+  & :is(.select-field__trigger,input.palette__in,.combo-field__input,.terminal-font-field__row input,.field textarea,.lsp-editor input,.provform input){border-color:color-mix(in srgb,var(--x-separator) 70%,transparent);border-radius:var(--r-sm);background:color-mix(in srgb,var(--x-sunken) 42%,var(--x-card));transition:border-color .15s,box-shadow .2s,background-color .15s}
+  & :is(.select-field__trigger,input.palette__in,.combo-field__input,.terminal-font-field__row input):hover:not(:disabled){border-color:var(--x-separator)}
+  & .combo-field__input:focus-visible{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft);outline:none}
+  & .select-field.is-open .select-field__trigger,& .select-field__trigger:focus-visible{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft);outline:none}
+  & .select-field__caret{transition:rotate .25s var(--m-soft)}
+  & .select-field.is-open .select-field__caret{rotate:180deg}
+  /* Tier cards: title and hint stack tightly; Clear sits level with them. */
+  & .tiercard{padding:14px 16px 16px}
+  & .tiercard__head{align-items:center;margin:0 0 12px}
+  & .tiercard__title-group{display:flex;flex-direction:column;gap:2px;min-width:0}
+  & .tiercard__name{margin:0}
+  & .tierdefault-card{margin-top:10px;padding:14px 16px}
+  /* Provider cards: one layer of padding; the one in use is tinted, not just outlined. */
+  & .provcard{padding:12px 16px}
+  & .provcard .provcard__main{padding:0}
+  & .provcard.is-current{border-color:color-mix(in srgb,var(--x-accent-text) 50%,var(--x-hairline));background:color-mix(in srgb,var(--x-accent) 6%,var(--x-card))}
+  & :is(.setsec,.provgroup,.runmode>h3,.provider-accounts__title,.settings-page-body>.field>label){padding-inline:0}
+  & .provgrid>.provgroup{margin-inline:0}
+  /* Permission modes read as a choice: a radio on each row, lapis on the one in force. */
+  & .optlist>.opt{padding-left:46px;transition:background-color .15s}
+  & .optlist>.opt::before{content:'';position:absolute;left:16px;top:50%;width:16px;height:16px;margin-top:-8px;border:1.5px solid var(--x-separator);border-radius:50%;box-sizing:border-box;transition:border-color .15s,box-shadow .2s,background .15s}
+  & .optlist>.opt:hover::before{border-color:var(--x-secondary)}
+  & .optlist>.opt.is-approve{background-color:color-mix(in srgb,var(--x-accent) 7%,transparent)}
+  /* The radio now says which mode is in force; the old tick badge at the far end only repeated it. */
+  & .optlist>.opt.is-approve>.opt__kbd{display:none}
+  & .optlist>.opt.is-approve::before{border-color:var(--x-accent-text);background:radial-gradient(circle,var(--x-accent-text) 0 3.5px,transparent 4px);box-shadow:0 0 0 3px var(--x-accent-soft)}
+  & .modal__sub{max-width:64ch}
+}
+/* A primary action that cannot be pressed is neutral, not a washed-out accent. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier :is(.btn--solid,.vq__submit,.plancard__submit,.studio-primary,.wsgate__btn):disabled{border-color:var(--x-hairline);background:var(--x-chip);background-image:none;box-shadow:none;color:var(--x-meta);opacity:1}
+/* A long command stays on one line and trims at the end; its title holds the rest.
+   Breaking it anywhere left a lone last letter on its own row. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .modal__main .terminal-row__command{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;overflow-wrap:normal;word-break:normal}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .modal__main .terminal-row__identity{min-width:0}
+
+/* ── Settings, second pass: every field alike, forms, Hub ─────────────── */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .modal__main{
+  /* Any text field or native select in Settings gets the same inset as the ones above. */
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file'],[type='search']),select,textarea){border-color:color-mix(in srgb,var(--x-separator) 70%,transparent);border-radius:var(--r-sm);background-color:color-mix(in srgb,var(--x-sunken) 42%,var(--x-card));transition:border-color .15s,box-shadow .2s,background-color .15s}
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file'],[type='search']),select):not(.combo-field__input){min-height:34px}
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file'],[type='search']),select,textarea):hover:not(:disabled){border-color:var(--x-separator)}
+  /* Form labels are one size and weight wherever the form lives. */
+  & :is(.provform,.lsp-editor,.hubphone__card,.provider-accounts__gemini) .field>label{margin:0 0 6px;padding:0;font:500 var(--ui-small)/1.3 var(--sans);color:var(--x-secondary)}
+  & .field__optional{font-weight:400;color:var(--x-meta)}
+  /* A disclosure shows one caret, not the browser's and the app's. */
+  & .provform details>summary{list-style:none;cursor:pointer}
+  & .provform details>summary::-webkit-details-marker{display:none}
+  /* Hub: stopping or forgetting sits apart and only shows its colour under the pointer. */
+  & .hubphone__actions{flex-wrap:wrap}
+  & .hubphone__actions::after{content:'';order:8;flex:1 1 0}
+  & .hubphone__quiet-danger{order:9;border-color:transparent;background:transparent;color:var(--x-secondary)}
+  & .hubphone__quiet-danger:hover:not(:disabled){border-color:var(--x-failed-border);background:var(--x-failed-bg);color:var(--x-failed-text)}
+  & .hubphone__pill{color:var(--x-meta);font:400 var(--ui-small)/1.3 var(--sans)}
+}
+/* Native checkboxes, radios and sliders take the theme's accent instead of the system blue. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier :is(input[type='checkbox'],input[type='radio'],input[type='range'],progress){accent-color:var(--x-accent)}
+/* A permission macOS has not been asked about yet is pending, not failing. */
+:root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .dot.dot--needs{background:var(--x-dot-needs,var(--x-needs))}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .modal__main .macperm-status--not_determined{color:var(--x-needs-text)}
+
+/* ── Pages: the same fields and tabs as Settings ──────────────────────────
+   Scheduled jobs, Agents and Skills & tools had their own field look (a
+   borderless select beside boxed inputs) and a third tab design. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .desktop-page{
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),textarea,select,.select-field__trigger,.combo-field__input){border:1px solid color-mix(in srgb,var(--x-separator) 70%,transparent);border-radius:var(--r-sm);background-color:color-mix(in srgb,var(--x-sunken) 42%,var(--x-card));transition:border-color .15s,box-shadow .2s,background-color .15s}
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),select,.select-field__trigger,.combo-field__input){min-height:34px}
+  & .select-field__trigger{padding:0 10px 0 12px}
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),textarea,select,.select-field__trigger,.combo-field__input):hover:not(:disabled){border-color:var(--x-separator)}
+  & :is(input:not([type='range'],[type='color'],[type='checkbox'],[type='radio'],[type='file']),textarea,select,.select-field__trigger,.combo-field__input):focus-visible,& .select-field.is-open .select-field__trigger{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft);outline:none}
+  & .select-field__caret{transition:rotate .25s var(--m-soft)}
+  & .select-field.is-open .select-field__caret{rotate:180deg}
+  & .studio-form :is(label,.studio-label){font:500 var(--ui-small)/1.3 var(--sans);color:var(--x-secondary)}
+  /* Tabs match the Supervisor's: a filled pill for the current one, no boxes or rules. */
+  & .catalog-tabs{gap:2px;border-bottom:0}
+  & .catalog-tabs button{padding:6px 10px;border:0;border-radius:var(--r-sm);background:transparent;box-shadow:none;color:var(--x-secondary);transition:background-color .15s,color .15s}
+  & .catalog-tabs button:hover{background:var(--mac-control);color:var(--x-title)}
+  & .catalog-tabs button.is-selected{background:var(--x-selected);color:var(--x-title)}
+  & .catalog-form>.studio-actions{margin:10px 0 8px}
+}
+
+/* ── Dialogs: Import chat uses the shared field, tab and row treatment ── */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .import-chat-modal{
+  & .import-chat-modal__search{border-color:color-mix(in srgb,var(--x-separator) 70%,transparent);border-radius:var(--r-sm);background-color:color-mix(in srgb,var(--x-sunken) 42%,var(--x-card));transition:border-color .15s,box-shadow .2s}
+  & .import-chat-modal__search:focus-within{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft)}
+  & .import-chat-modal__tabs button{border-color:transparent;border-radius:var(--r-sm);transition:background-color .15s,color .15s}
+  & .import-chat-modal__tabs button:hover{background:var(--mac-control)}
+  & .import-chat-modal__tabs button:is(.is-selected,.is-on,[aria-selected='true'],[aria-pressed='true']){background:var(--x-selected);border-color:transparent;color:var(--x-title)}
+  & .import-chat-modal__row{transition:background-color .14s,opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 6px}}
+  & .import-chat-modal__err{border-radius:var(--r-sm)}
+}
+
+/* ── Learned and the Supervisor lists ───────────────────────────────────── */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier{
+  /* A count beside a tab label needs air ("Learned 2", not "Learned2"). */
+  & :is(.catalog-tabs,.learned-panel__tabs) button>.learned-badge{margin-left:6px}
+  /* MCP servers have nothing to do with reviewing what was learned. */
+  & .catalog-form:has(.learned-panel)>.studio-actions{display:none}
+  /* Page titles are one size; card headings and their small labels sit on the scale. */
+  & :is(.xpanel__title,.learned-panel__intro h2){font:500 calc(var(--ui-font) + 6px)/1.25 var(--sans);letter-spacing:-.01em}
+  & .learned-group__heading h3{font:500 var(--ui-large)/1.3 var(--sans)}
+  & .learned-card :is(h4,h5){font:500 var(--ui-small)/1.3 var(--sans);color:var(--x-secondary)}
+  /* Evidence is a quiet inset, and the decision row is part of the card, not a black bar in it. */
+  & .learned-card pre.studio-source{border-color:color-mix(in srgb,var(--x-separator) 60%,transparent);border-radius:var(--r-sm);background:color-mix(in srgb,var(--x-sunken) 50%,var(--x-card))}
+  & .learned-card .learning-review{margin-top:4px;padding:12px 0 0;border:0;border-top:1px solid var(--x-divider);border-radius:0;background:transparent}
+  & .learned-card{transition:opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 8px}}
+  /* Supervisor rows arrive and answer the pointer like every other list. */
+  & .xlist__row{transition:background-color .14s,opacity .3s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 6px}}
+  & .xlist__row:hover{background-color:color-mix(in srgb,var(--mac-control) 55%,transparent)}
+  & .xlist__foot{font-variant-numeric:tabular-nums}
+}
+
+/* ── Small dialogs: rename ────────────────────────────────────────────────
+   The rename popover was a bare input and a square button; it gets the shared
+   field and the same pill primary as every other dialog. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .menu__rename{
+  display:flex;align-items:center;gap:8px;padding:6px;
+  & input{flex:1 1 220px;min-width:0;height:30px;padding:0 10px;border:1px solid color-mix(in srgb,var(--x-separator) 70%,transparent);border-radius:var(--r-sm);background-color:color-mix(in srgb,var(--x-sunken) 42%,var(--x-popover));color:var(--x-title);font:400 var(--ui-font)/1 var(--sans);transition:border-color .15s,box-shadow .2s}
+  & input:focus-visible{border-color:color-mix(in srgb,var(--x-accent-text) 70%,transparent);box-shadow:0 0 0 3px var(--x-accent-soft);outline:none}
+  & :is(button,.menu__item){flex:none;width:auto;height:30px;padding:0 14px;border:0;border-radius:999px;background:var(--x-accent);background-image:var(--x-accent-grad);color:var(--x-on-accent);font:500 var(--ui-font)/1 var(--sans);transition:filter .15s,scale .22s var(--m-out)}
+  & :is(button,.menu__item):hover:not(:disabled){filter:brightness(1.1)}
+  & :is(button,.menu__item):active:not(:disabled){scale:.96}
+}
+
+/* ── App update prompt ────────────────────────────────────────────────────
+   One primary; "What's new", "Later" and "Skip" are quiet text actions so the
+   strip reads as a sentence with a button, not four equal pills. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .appbanner{
+  gap:6px 12px;box-shadow:0 14px 34px -18px rgb(0 0 0/.55);transition:opacity .25s ease-out,translate .45s var(--m-soft);
+  @starting-style{opacity:0;translate:0 -10px}
+  & .appbanner__text{font-size:var(--ui-font);line-height:1.4}
+  & .appbanner__actions{align-items:center;gap:2px}
+  & .appbanner__actions .btn{height:26px;padding:0 10px;font:500 var(--ui-small)/1 var(--sans)}
+  & .appbanner__actions .btn.btn--ghost{border-color:transparent;background:transparent;color:var(--x-secondary);box-shadow:none}
+  & .appbanner__actions .btn.btn--ghost:hover{background:var(--mac-control);color:var(--x-title)}
+  & .appbanner__actions .btn.btn--solid{margin:0 4px}
+  & .appbanner__progress span{background-image:var(--x-accent-grad)}
+}
+
+/* A Hub that was never set up, or is stopped, is not an error: neutral dot, not red. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .hubphone__status-badge:not(.hubphone__status-badge--live) .hubphone__dot{background:var(--x-meta);opacity:.55;box-shadow:none}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .hubphone{
+  & strong:not(.hubphone__code){font-weight:500}
+  & .hubphone__copy-row .copybtn{flex:none;height:30px;padding:0 12px;border:1px solid var(--x-separator);border-radius:999px;background:var(--mac-control);color:var(--x-title);font:500 var(--ui-small)/1 var(--sans);transition:background-color .15s,scale .2s var(--m-out)}
+  & .hubphone__copy-row .copybtn:hover{background:var(--mac-control-hover,var(--x-selected))}
+  & .hubphone__copy-row .copybtn:active{scale:.96}
+}
+
+/* ── Transcript cards ─────────────────────────────────────────────────────
+   Approval: the refusal sits alone on the left and the two ways to allow are
+   grouped on the right, instead of three buttons spread evenly. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier{
+  & .vq--approval .vq__actions{justify-content:flex-end;gap:8px}
+  & .vq--approval .vq__actions>.vq__skip:first-child{margin-right:auto}
+  & .vq--approval .vq__body{padding-bottom:12px}
+  /* A queued message's Hide is a quiet text action, not a heavy pill beside the note. */
+  & .composer-queue__actions button{height:24px;padding:0 9px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--x-secondary);font:500 var(--ui-small)/1 var(--sans);box-shadow:none;transition:background-color .14s,color .14s}
+  & .composer-queue__actions button:hover{background:var(--mac-control);color:var(--x-title)}
+}
+/* A capped output preview fades out instead of slicing its last line in half,
+   and the way to see the rest reads as a link. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .output-viewer--compact{
+  &:not([data-full]):has(>.output-viewer__more) .output-viewer__text{mask-image:linear-gradient(#000 calc(100% - 36px),transparent);-webkit-mask-image:linear-gradient(#000 calc(100% - 36px),transparent)}
+  & .output-viewer__more{color:var(--x-accent-text);font:500 var(--ui-small)/1.3 var(--sans)}
+  & .output-viewer__more:hover{color:var(--x-title)}
+}
+
+/* ── Scroll edges ─────────────────────────────────────────────────────────
+   A long thread list ran straight into the footer and under the search row
+   with a hard cut. It now fades at whichever edge still has rows beyond it,
+   driven by the list's own scroll position (no script, nothing when it fits). */
+@property --x-fade-t{syntax:'<length>';inherits:false;initial-value:0px}
+@property --x-fade-b{syntax:'<length>';inherits:false;initial-value:0px}
+@keyframes x-scroll-fade{0%{--x-fade-t:0px;--x-fade-b:20px}6%{--x-fade-t:20px;--x-fade-b:20px}94%{--x-fade-t:20px;--x-fade-b:20px}100%{--x-fade-t:20px;--x-fade-b:0px}}
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .t3-side__list{
+  mask-image:linear-gradient(transparent,#000 var(--x-fade-t),#000 calc(100% - var(--x-fade-b)),transparent);
+  -webkit-mask-image:linear-gradient(transparent,#000 var(--x-fade-t),#000 calc(100% - var(--x-fade-b)),transparent);
+  animation:x-scroll-fade linear both;animation-timeline:scroll(self);
+}
+
+/* ── Changes panel ────────────────────────────────────────────────────────
+   The commit message stays frameless, but it was the same colour as the panel
+   so nothing said "type here". A quiet fill and the shared focus halo do. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .scm__commit{
+  & textarea{border-radius:var(--r-sm);background-color:color-mix(in srgb,var(--x-sunken) 55%,var(--x-screen));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--x-separator) 45%,transparent);transition:box-shadow .2s,background-color .15s}
+  & textarea:focus-visible{outline:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--x-accent-text) 70%,transparent),0 0 0 3px var(--x-accent-soft)}
+  & .scm__commit-hint{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+  & .scm__commit-hint>.scm-link{flex:none;margin:0;padding:0;min-height:0;line-height:inherit}
+}
+
+/* ── Setup checklist and New task ─────────────────────────────────────────
+   A finished step shows the same green tick as everywhere else, and the
+   approvals note under the model is a sentence, not a second input box. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier{
+  & .setup-steps>div>span:has(>svg){background:color-mix(in srgb,var(--x-done) 16%,transparent);border-color:transparent;color:var(--x-done)}
+  & .modal .fieldnote:has(>.linkish){padding:0;border:0;border-radius:0;background:transparent;color:var(--x-meta)}
+}
+
+/* ── Scheduled jobs ───────────────────────────────────────────────────────
+   An unnamed job's heading is its whole prompt: two lines are enough to tell
+   jobs apart (the full text is in the tooltip and the editor). A paused job
+   steps back so the ones that will run stand out. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion):not(#settings-polish) .atelier .schedule-row{
+  &>div:first-child>strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:500}
+  &[data-paused='true']>div:first-child>strong{color:var(--x-secondary)}
+  &[data-paused='true']>div:first-child>small{color:var(--x-needs-text)}
+}
+
+/* The selected thread's tint darkened its row enough that the time and branch
+   (meta grey) fell to 4.0:1 in the light theme; on that row they use the
+   secondary ink instead. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .t3-thread:is(.is-current,.is-selected,[aria-current]) :is(.sess__age,.t3-thread__age,.t3-thread__branch){color:var(--x-secondary)}
+/* The transcript is a keyboard scroll stop; reached with Tab it had no focus mark at all. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion) .atelier .stream:focus-visible{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--x-accent-text) 50%,transparent)}
+
+/* Failure as text uses the text form of the colour (the fill is too bright on
+   paper and too deep on black to read at this size). */
+:root:is([data-style='vibes'],[data-style='neo']):not(#vibes):not(#motion) .atelier :is(.acard__counts [data-tone='failed'],.acard__outcome--failed){color:var(--x-failed-text)}
+
+/* ── Obsidian's preview card ──────────────────────────────────────────────
+   Obsidian is the stylesheet's own colours, so its preview used to read the
+   live tokens — which a chosen theme (the default Xerxes included) overrides,
+   making the card mirror whichever theme was on. It shows its own colours. */
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes) .atelier .palette-preview--builtin{--pv-bg:#11141b;--pv-side:#0d1016;--pv-fg:#f1eee8;--pv-muted:#9499a3;--pv-primary:#4a63e8;--pv-border:#232936}
+:root[data-style='vibes'][data-theme='light']:not([data-host='vscode']):not(#vibes) .atelier .palette-preview--builtin{--pv-bg:#fcfbf8;--pv-side:#f3f1ec;--pv-fg:#161922;--pv-muted:#5e636e;--pv-primary:#2c46c8;--pv-border:#e3e0d8}

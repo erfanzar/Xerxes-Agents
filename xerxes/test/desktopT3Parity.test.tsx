@@ -593,15 +593,15 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
 
   test('built-in two-mode themes ship in PALETTES and vibes.css defines Paseo tonal surface ladder tokens', async () => {
     const names = PALETTES.map(palette => palette.name)
-    for (const id of ['paseo', 'zinc', 'obsidian', 'rose', 'grove', 'ocean', 'copper', 'iris']) {
+    for (const id of ['xerxes', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris']) {
       expect(names).toContain(id)
     }
     const css = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
-    expect(css).toContain('--x-screen:#17191a;--x-chrome:#131516')
-    expect(css).toContain('--x-accent:#346bf1')
-    expect(css).toContain('--x-screen:#ffffff;--x-chrome:#f4f4f5')
-    expect(css).toContain('--x-accent:#1b4ed8')
-    expect(css).toContain('--x-dot-done:#35c264')
+    expect(css).toContain('--x-screen:#11141b;--x-chrome:#0d1016')
+    expect(css).toContain('--x-accent:#4a63e8')
+    expect(css).toContain('--x-screen:#fcfbf8;--x-chrome:#f3f1ec')
+    expect(css).toContain('--x-accent:#2c46c8')
+    expect(css).toContain('--x-dot-done:#3dcf9f')
     expect(css).toContain('height:52px;min-height:52px')
     expect(css).toContain('@keyframes t3-live-shine')
     expect(css).toContain('.t3-term-drawer{')

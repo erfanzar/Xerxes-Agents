@@ -2370,7 +2370,7 @@ html,body,#root,.app.atelier{background:transparent}
 /* Descriptions wrap: on one line "Artwork · colours only in Shading" was cut to "…Shadi…" on every card. */
 .atelier .palette-card__desc{font:var(--t-caption);color:var(--x-meta);overflow-wrap:anywhere}
 .atelier .palette-preview{display:flex;height:64px;border-radius:var(--r-sm);overflow:hidden;border:1px solid var(--pv-border,var(--x-hairline));background:var(--pv-bg)}
-.atelier .palette-preview--xerxes{--pv-bg:var(--x-screen);--pv-side:var(--x-chrome);--pv-fg:var(--x-title);--pv-muted:var(--x-meta);--pv-primary:var(--x-accent)}
+.atelier .palette-preview--builtin{--pv-bg:var(--x-screen);--pv-side:var(--x-chrome);--pv-fg:var(--x-title);--pv-muted:var(--x-meta);--pv-primary:var(--x-accent)}
 .atelier .palette-preview__side{flex:0 0 22%;background:var(--pv-side);border-right:1px solid var(--pv-border,var(--x-hairline))}
 .atelier .palette-preview__main{position:relative;flex:1;display:flex;flex-direction:column;gap:6px;padding:10px 12px}
 .atelier .palette-preview__bar{width:34%;height:6px;border-radius:var(--r-xs);background:var(--pv-fg)}

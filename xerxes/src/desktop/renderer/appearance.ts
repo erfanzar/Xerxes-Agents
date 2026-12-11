@@ -84,3 +84,21 @@ export function applyAppearance(value: Appearance, root: Pick<HTMLElement, 'setA
 export function restoreAppearance(): void {
   try { applyAppearance(loadAppearance()) } catch { /* System appearance remains the default for invalid storage. */ }
 }
+
+/**
+ * Run a whole-window appearance change (theme, colour theme) as one cross-fade.
+ *
+ * Uses the View Transitions API where the engine has it; elsewhere, and when the
+ * person asked for reduced motion, the change simply applies.
+ */
+export function withAppearanceTransition(run: () => void): void {
+  const doc = typeof document === 'undefined'
+    ? undefined
+    : (document as Document & { startViewTransition?: (callback: () => void) => unknown })
+  const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true
+  if (!doc || typeof doc.startViewTransition !== 'function' || reduced) {
+    run()
+    return
+  }
+  doc.startViewTransition(run)
+}

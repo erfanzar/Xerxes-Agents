@@ -18,19 +18,21 @@ Consistency comes from shared tokens and primitives, never from hand-matching st
 
 ## 2. Surface Ladder & Color Calibration
 
-Avoid flat pitch-black voids (`#000000` on every pane) as the default workspace surface. Separate planes with quiet, 1-step tonal shifts instead of heavy borders or muddy shadows (pure `#000000` remains available as the explicit `Obsidian` palette):
+Avoid flat pitch-black voids (`#000000` on every pane). The default `Xerxes` theme has a pure-black canvas, so its planes separate with quiet, 1-step tonal shifts (`#111111` cards and popovers, `#141414` fills, `#242424` hairlines) instead of heavy borders or muddy shadows. The built-in stylesheet ladder below is the `Obsidian` theme (the default until 2026-12, when the two traded names):
 
-| Surface Role | Token | Dark Vibes Default | Paseo Dark | Light Vibes Default |
+| Surface Role | Token | Obsidian Dark (built-in) | Paseo Dark | Obsidian Light (built-in) |
 | --- | --- | --- | --- | --- |
-| Sidebar / navigation rail | `--x-chrome` | `#131516` | `#141716` | `#f4f4f5` |
-| Main workspace canvas | `--x-screen` | `#17191a` | `#181b1a` | `#ffffff` |
-| Raised cards & composer | `--x-card`, `--sh-composer` | `#1d2021` | `#1e2120` | `#fafafa` |
-| Popovers & menus | `--x-popover` | `#202325` | `#242827` | `#ffffff` |
-| Active / selected surface | `--x-selected` | `#25292a` | `#272a29` | `#eceef0` |
-| Sunken inputs & code | `--x-sunken` | `#121415` | `#131615` | `#f4f4f6` |
-| Translucent hover / press | `--mac-control` | `rgb(255 255 255 / 7%)` | `rgb(255 255 255 / 8%)` | `rgb(0 0 0 / 5%)` |
-| Structural hairline | `--x-hairline` | `#262b2a` | `#252b2a` | `#e4e4e7` |
-| Accent / popover border | `--x-separator` | `#303635` | `#2f3534` | `#d8d8de` |
+| Sidebar / navigation rail | `--x-chrome` | `#0d1016` | `#141716` | `#f3f1ec` |
+| Main workspace canvas | `--x-screen` | `#11141b` | `#181b1a` | `#fcfbf8` |
+| Raised cards & composer | `--x-card`, `--sh-composer` | `#171b24` | `#1e2120` | `#f8f6f2` |
+| Popovers & menus | `--x-popover` | `#1a1f2a` | `#242827` | `#ffffff` |
+| Active / selected surface | `--x-selected` | `#1f2532` | `#272a29` | `#e9e6df` |
+| Sunken inputs & code | `--x-sunken` | `#0b0d13` | `#131615` | `#f2f0eb` |
+| Translucent hover / press | `--mac-control` | `rgb(255 255 255 / 7%)` | `rgb(255 255 255 / 8%)` | `rgb(22 25 34 / 5%)` |
+| Structural hairline | `--x-hairline` | `#232936` | `#252b2a` | `#e3e0d8` |
+| Accent / popover border | `--x-separator` | `#2e3545` | `#2f3534` | `#d5d1c8` |
+
+The default theme is `Xerxes`: the pure-black palette in `palettes.ts` (`#000000` canvas, `#f5f5f5` text, cobalt `#346bf1` accent; crisp paper `#fcfcfc` with `#1b4ed8` in light), applied as inline tokens over the stylesheet. The built-in stylesheet colours are the `Obsidian` theme: a lapis-ink ladder under limestone text in dark, limestone paper under ink text in light. Its voices are a lapis accent (`#4a63e8` dark, `#2c46c8` light), gold for anything waiting on the user (`--x-needs`), turquoise for done (`--x-done`) and coral for failure. Code syntax (`--syn-*`) uses the same four voices.
 
 Every foreground/surface pair and every muted text token against `--x-screen`, `--x-card`, `--x-selected`, and `--x-user-bubble` must pass **WCAG AA (`>= 4.5:1`)** in both dark and light modes (`desktopCssDesignFixes.test.ts` and `desktopNeoStyle.test.ts`).
 
@@ -119,7 +121,7 @@ Separate **text/icon status colors** from **6px status dots** so dense lists sta
 
 ## 9. Forbidden Patterns
 
-- Flat `#000000` on every pane in the default Vibes theme (keep pure black scoped to the `Obsidian` palette).
+- Flat `#000000` on every pane: the default `Xerxes` theme keeps pure black to the canvas and sidebar, with cards, fills and hairlines one step up.
 - `font-weight: 500` or `600` on ordinary sidebar thread rows or Settings card row titles (`400` in `--x-title` carries the row; `500` belongs to section headers, titles, and buttons).
 - Double-bordered segmented controls (a bordered active item inside a bordered segmented rail).
 - Neon bloom `box-shadow` halos around 6px status dots.
@@ -136,7 +138,7 @@ Separate **text/icon status colors** from **6px status dots** so dense lists sta
 | Pattern | Desktop Reference | VS Code Reference |
 | --- | --- | --- |
 | Surface tokens & Vibes layout | `xerxes/src/desktop/renderer/vibes.css` | `xerxes/src/vscode/ui/vscode.css` |
-| Colour themes (incl. `paseo`, `zinc`, `obsidian`) | `xerxes/src/desktop/renderer/palettes.ts` | `xerxes/src/desktop/vscodeAppearanceShared.ts` |
+| Colour themes (default `xerxes`, built-in `obsidian`, plus `paseo`, `zinc`, …) | `xerxes/src/desktop/renderer/palettes.ts` | `xerxes/src/desktop/vscodeAppearanceShared.ts` |
 | Sidebar & thread lists | `xerxes/src/desktop/renderer/T3Sidebar.tsx` | `VscodeApp.tsx` (`History`) |
 | Workspace chrome & navigation | `xerxes/src/desktop/renderer/App.tsx` | `xerxes/src/vscode/ui/VscodeApp.tsx` (`.xv-head`, `.xv-nav`) |
 | Settings & Appearance | `xerxes/src/desktop/renderer/Overlays.tsx` | `Overlays.tsx` (`modal--single`) + `vscode.css` |

@@ -30,9 +30,9 @@ export type VscodeSessionDensity = typeof VSCODE_SESSION_DENSITIES[number]
 
 export const VSCODE_PALETTE_NAMES = [
   'xerxes',
+  'obsidian',
   'paseo',
   'zinc',
-  'obsidian',
   'rose',
   'grove',
   'ocean',
@@ -58,7 +58,7 @@ export const VSCODE_PALETTE_NAMES = [
 export type VscodePaletteName = typeof VSCODE_PALETTE_NAMES[number]
 
 const LEGACY_PALETTE_ALIASES: Readonly<Record<string, VscodePaletteName>> = {
-  't3-code': 'obsidian',
+  't3-code': 'xerxes',
   't3-chat': 'rose',
   't3-ember': 'copper',
 }
@@ -93,7 +93,7 @@ export const VSCODE_APPEARANCE_DEFAULTS: VscodeAppearance = {
   uiScale: 100,
   sessionDensity: 'comfortable',
   terminalFont: '',
-  palette: 'obsidian',
+  palette: 'xerxes',
 }
 
 export function normalizeVscodeStyle(value: unknown): VscodeStyleChoice | undefined {

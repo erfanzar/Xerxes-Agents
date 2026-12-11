@@ -61,7 +61,9 @@ const STATUS_TEXT: Record<MacPermissionStatus, string> = {
 
 function statusDot(status: MacPermissionStatus): string {
   if (status === 'granted') return 'dot dot--done'
-  if (status === 'denied' || status === 'not_determined') return 'dot dot--fail'
+  if (status === 'denied') return 'dot dot--fail'
+  // Not asked yet is pending, not refused: it takes the attention colour, not the failure one.
+  if (status === 'not_determined') return 'dot dot--needs'
   return 'dot'
 }
 

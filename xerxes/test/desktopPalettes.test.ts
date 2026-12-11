@@ -7,7 +7,7 @@ import { parseTerminalFont, UI_SCALES } from '../src/desktop/renderer/displayPre
 import { PALETTES, paletteTokens, paletteVariant } from '../src/desktop/renderer/palettes.js'
 
 test('every theme has the colours the app paints, in both variants it offers', () => {
-  expect(PALETTES.map(palette => palette.name)).toEqual(['paseo', 'zinc', 'obsidian', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember', 'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany'])
+  expect(PALETTES.map(palette => palette.name)).toEqual(['xerxes', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude', 'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember', 'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany'])
   for (const palette of PALETTES) {
     for (const wanted of ['light', 'dark'] as const) {
       const { colors } = paletteVariant(palette, wanted)
@@ -64,25 +64,42 @@ test('the terminal font accepts font lists and refuses anything that could escap
   expect(UI_SCALES).toEqual([90, 100, 110, 125, 150, 175])
 })
 
-test('a fresh install uses Xerxes\'s own colours; a picked theme is remembered', async () => {
-  const { loadPalette, savePalette } = await import('../src/desktop/renderer/palettes.js')
+test('a fresh install uses the Xerxes theme; Obsidian is the built-in colours; a picked theme is remembered', async () => {
+  const { loadPalette, savePalette, PALETTE_KEY } = await import('../src/desktop/renderer/palettes.js')
   const store = new Map<string, string>()
   const original = globalThis.localStorage
   globalThis.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v) }, removeItem: (k: string) => { store.delete(k) } } as unknown as Storage
   try {
-    expect(loadPalette()).toBeUndefined()
+    // Fresh install: the default theme is the pure-black palette, named Xerxes.
+    expect(loadPalette()?.name).toBe('xerxes')
+    expect(loadPalette()?.label).toBe('Xerxes')
+    expect(paletteVariant(loadPalette()!, 'dark').colors.background).toBe('#000000')
+    // Choices made while the names were the other way round carry over: the old
+    // Obsidian (pure black) and the old default both land on today's Xerxes.
+    store.set('xerxes.desktop.palette.v1', 'obsidian')
+    expect(loadPalette()?.name).toBe('xerxes')
+    store.set('xerxes.desktop.palette.v1', 'xerxes')
+    expect(loadPalette()?.name).toBe('xerxes')
+    store.set('xerxes.desktop.palette.v1', 'nous')
+    expect(loadPalette()?.name).toBe('nous')
+    store.delete('xerxes.desktop.palette.v1')
     savePalette('nous')
     expect(loadPalette()?.name).toBe('nous')
+    // Obsidian is the built-in stylesheet colours: stored by name, no palette object.
     savePalette(undefined)
+    expect(store.get(PALETTE_KEY)).toBe('obsidian')
     expect(loadPalette()).toBeUndefined()
+    // A stored name that is no longer shipped falls back to the default theme.
+    store.set(PALETTE_KEY, 'long-gone')
+    expect(loadPalette()?.name).toBe('xerxes')
     savePalette('cyberpunk')
     expect(loadPalette()?.name).toBe('cyberpunk')
     // Legacy saved palette IDs resolve cleanly to their renamed equivalents.
-    store.set('xerxes.desktop.palette.v1', 't3-code')
-    expect(loadPalette()?.name).toBe('obsidian')
-    store.set('xerxes.desktop.palette.v1', 't3-chat')
+    store.set(PALETTE_KEY, 't3-code')
+    expect(loadPalette()?.name).toBe('xerxes')
+    store.set(PALETTE_KEY, 't3-chat')
     expect(loadPalette()?.name).toBe('rose')
-    store.set('xerxes.desktop.palette.v1', 't3-ember')
+    store.set(PALETTE_KEY, 't3-ember')
     expect(loadPalette()?.name).toBe('copper')
   } finally { globalThis.localStorage = original }
 })
@@ -99,4 +116,33 @@ test('button ink is chosen for contrast on the theme accent, and is always opaqu
       expect(tokens['--x-inverse']).not.toContain('transparent')
     }
   }
+})
+
+test('the default Xerxes theme reads at AA on every surface it paints text on, in both variants', async () => {
+  const { contrast, parseHex } = await import('../src/desktop/renderer/backdrop.js')
+  const xerxes = PALETTES[0]!
+  // The default leads the list: the theme picker shows it first.
+  expect(xerxes.name).toBe('xerxes')
+  const on = (fg: string, bg: string) => contrast(parseHex(fg)!, parseHex(bg)!)
+  for (const wanted of ['light', 'dark'] as const) {
+    const { colors, mode } = paletteVariant(xerxes, wanted)
+    expect(mode).toBe(wanted)
+    for (const surface of [colors.background, colors.card, colors.muted, colors.accent, colors.popover, colors.userBubble!, colors.sidebarBackground!]) {
+      // Small grey labels, links and the "working" voice, and failure text.
+      expect(on(colors.mutedForeground, surface)).toBeGreaterThanOrEqual(4.5)
+      expect(on(colors.primaryText!, surface)).toBeGreaterThanOrEqual(4.5)
+      expect(on(colors.destructiveText!, surface)).toBeGreaterThanOrEqual(4.5)
+    }
+    const tokens = paletteTokens(colors)
+    expect(tokens['--x-accent-text']).toBe(colors.primaryText!)
+    expect(tokens['--x-working']).toBe(colors.primaryText!)
+    expect(tokens['--x-failed-text']).toBe(colors.destructiveText!)
+    // Fills keep the swatch itself.
+    expect(tokens['--x-accent']).toBe(colors.primary)
+    expect(tokens['--x-failed']).toBe(colors.destructive)
+  }
+  // A theme without text forms leaves the stylesheet's own in place.
+  const paseo = paletteTokens(paletteVariant(PALETTES.find(entry => entry.name === 'paseo')!, 'dark').colors)
+  expect(paseo['--x-accent-text']).toBeUndefined()
+  expect(paseo['--x-failed-text']).toBeUndefined()
 })

@@ -199,7 +199,7 @@ test('a failure opening a file in VS Code reaches the view as an error', async (
 })
 
 test('Appearance settings bridge validates, persists, and keeps all 22 Desktop colour themes in lockstep', async () => {
-  expect<string[]>([...VSCODE_PALETTE_NAMES]).toEqual(['xerxes', ...PALETTES.map(palette => palette.name)])
+  expect<string[]>([...VSCODE_PALETTE_NAMES]).toEqual(['xerxes', 'obsidian', ...PALETTES.map(palette => palette.name).filter(name => name !== 'xerxes')])
 
   const saved: VscodeAppearancePatch[] = []
   const env = ports({

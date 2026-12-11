@@ -219,7 +219,7 @@ describe('Desktop GUI visual and CSS regression audit', () => {
   })
 
   test('Neo composer prompt clears the + attach button and preserves round Swarm/Sections status dots', () => {
-    expect(neoCss).toContain(':root[data-style=\'neo\']:not(#neo) .atelier .composer::before{content:\'❯\';font:700 14px/1.45 var(--mono);color:var(--x-accent)}')
+    expect(neoCss).toContain(':root[data-style=\'neo\']:not(#neo) .atelier .composer::before{content:\'❯\';font:700 calc(var(--ui-font) + 4px)/1.45 var(--mono);color:var(--x-accent)}')
     expect(neoCss).toContain(':root[data-style=\'neo\']:not(#neo) .atelier .composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{grid-column:1;grid-row:5;align-self:start;justify-self:start;padding:11px 0 0 38px;pointer-events:none;z-index:1}')
     expect(neoCss).toContain(':root[data-style=\'neo\']:not(#neo) .atelier .composer-wrap:not(.agent-dock) .composer__input{padding-left:54px}')
     expect(neoCss).toContain('.swarm-board__dot,.swarm-member__dot,.sections-menu__dot')

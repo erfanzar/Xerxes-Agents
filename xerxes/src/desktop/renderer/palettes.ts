@@ -35,6 +35,10 @@ export interface PaletteColors {
   readonly destructive: string
   readonly sidebarBackground?: string
   readonly userBubble?: string
+  /** `primary` as small text (links, the "working" voice), when the fill itself reads under AA on cards. */
+  readonly primaryText?: string
+  /** `destructive` as small text, when the fill itself reads under AA on cards. */
+  readonly destructiveText?: string
 }
 
 export type Palette =
@@ -42,10 +46,13 @@ export type Palette =
   | { readonly name: string; readonly label: string; readonly description: string; readonly only: PaletteColors }
 
 export const PALETTES: readonly Palette[] = [
+  // The default theme. Until 2026-12 this palette was called Obsidian and the name Xerxes meant the
+  // renderer's built-in stylesheet colours; the two traded names (see BUILT_IN_PALETTE_NAME below).
+  // Its greys and text accents are tuned so small labels read at AA on its cards and selected rows.
+  { name: 'xerxes', label: 'Xerxes', description: 'Pure black, crisp light paper, and cobalt blue', light: { background: '#fcfcfc', foreground: '#18181b', card: '#ffffff', muted: '#f4f4f5', mutedForeground: '#66666f', popover: '#ffffff', primary: '#1b4ed8', primaryForeground: '#ffffff', accent: '#f4f4f5', border: '#e4e4e7', destructive: '#ef4444', sidebarBackground: '#fafafa', userBubble: '#f4f4f5', primaryText: '#1b4ed8', destructiveText: '#c4262c' }, dark: { background: '#000000', foreground: '#f5f5f5', card: '#111111', muted: '#141414', mutedForeground: '#8d8d8d', popover: '#111111', primary: '#346bf1', primaryForeground: '#ffffff', accent: '#1a1b1b', border: '#242424', destructive: '#fb414a', sidebarBackground: '#000000', userBubble: '#141414', primaryText: '#6b93f5', destructiveText: '#fc6a71' } },
   // Built-in two-mode themes
   { name: 'paseo', label: 'Paseo', description: 'Quiet teal-obsidian charcoal, crisp paper, and forest emerald', light: { background: '#ffffff', foreground: '#1a1a1e', card: '#fafafa', muted: '#f4f4f5', mutedForeground: '#64646d', popover: '#ffffff', primary: '#20744a', primaryForeground: '#ffffff', accent: '#eceef0', border: '#e4e4e7', destructive: '#b04138', sidebarBackground: '#f4f4f5', userBubble: '#f4f4f5' }, dark: { background: '#181b1a', foreground: '#fafafa', card: '#1e2120', muted: '#232726', mutedForeground: '#a1a5a4', popover: '#222625', primary: '#20744a', primaryForeground: '#ffffff', accent: '#272a29', border: '#252b2a', destructive: '#c64f43', sidebarBackground: '#141716', userBubble: '#222625' } },
   { name: 'zinc', label: 'Zinc', description: 'Quiet neutral zinc graphite with monochrome accents', light: { background: '#ffffff', foreground: '#18181b', card: '#fafafa', muted: '#f4f4f5', mutedForeground: '#63636c', popover: '#ffffff', primary: '#18181b', primaryForeground: '#fafafa', accent: '#eceef0', border: '#e4e4e7', destructive: '#b04138', sidebarBackground: '#f4f4f5', userBubble: '#f4f4f5' }, dark: { background: '#18181b', foreground: '#fafafa', card: '#1f1f22', muted: '#27272a', mutedForeground: '#a1a1aa', popover: '#222226', primary: '#e4e4e7', primaryForeground: '#18181b', accent: '#27272a', border: '#27272a', destructive: '#c44a4a', sidebarBackground: '#131316', userBubble: '#222225' } },
-  { name: 'obsidian', label: 'Obsidian', description: 'Pure obsidian black, crisp light paper, and cobalt blue', light: { background: '#fcfcfc', foreground: '#18181b', card: '#ffffff', muted: '#f4f4f5', mutedForeground: '#71717b', popover: '#ffffff', primary: '#1b4ed8', primaryForeground: '#ffffff', accent: '#f4f4f5', border: '#e4e4e7', destructive: '#ef4444', sidebarBackground: '#fafafa', userBubble: '#f4f4f5' }, dark: { background: '#000000', foreground: '#f5f5f5', card: '#111111', muted: '#141414', mutedForeground: '#818181', popover: '#111111', primary: '#346bf1', primaryForeground: '#ffffff', accent: '#1a1b1b', border: '#242424', destructive: '#fb414a', sidebarBackground: '#000000', userBubble: '#141414' } },
   { name: 'rose', label: 'Rose', description: 'Soft rose vellum and deep plum ink with magenta accents', light: { background: '#fcf6fa', foreground: '#221426', card: '#f7ecf3', muted: '#f4e6f0', mutedForeground: '#765f75', popover: '#f5e8f1', primary: '#ca0277', primaryForeground: '#fffbfe', accent: '#ebd7e6', border: '#dfc8d8', destructive: '#e12d39', sidebarBackground: '#f4e6f0', userBubble: '#eed9e8' }, dark: { background: '#1c151d', foreground: '#fdfafd', card: '#281f29', muted: '#2e212e', mutedForeground: '#9e8c9d', popover: '#312533', primary: '#dc749e', primaryForeground: '#1c151d', accent: '#3e293d', border: '#4c384b', destructive: '#f05252', sidebarBackground: '#241a25', userBubble: '#382538' } },
   { name: 'grove', label: 'Grove', description: 'Botanical stone and deep pine greens', light: { background: '#f6f8f6', foreground: '#1e2420', card: '#eef2ef', muted: '#eaeff0', mutedForeground: '#5f6b63', popover: '#e9efea', primary: '#2d7a57', primaryForeground: '#ffffff', accent: '#dce8e0', border: '#ccd8cf', destructive: '#dc2626', sidebarBackground: '#edf2ee', userBubble: '#dfebe3' }, dark: { background: '#17231e', foreground: '#f6faf7', card: '#22312a', muted: '#23352c', mutedForeground: '#8ea396', popover: '#293b33', primary: '#63d297', primaryForeground: '#14211b', accent: '#2f493c', border: '#3c5a4b', destructive: '#ef4444', sidebarBackground: '#1d2b24', userBubble: '#2d473a' } },
   { name: 'ocean', label: 'Ocean', description: 'Misty slate and abyss marine blue', light: { background: '#f5f8fc', foreground: '#1b2230', card: '#edf2f8', muted: '#eaeff7', mutedForeground: '#5e6b7e', popover: '#e7eef6', primary: '#2563ab', primaryForeground: '#ffffff', accent: '#dce6f3', border: '#cad6e6', destructive: '#dc2626', sidebarBackground: '#ecf1f8', userBubble: '#dfeaf7' }, dark: { background: '#131d2b', foreground: '#f6f9fd', card: '#1e2c40', muted: '#1f3047', mutedForeground: '#8d9db5', popover: '#25364e', primary: '#69a9f5', primaryForeground: '#111a28', accent: '#29405e', border: '#385276', destructive: '#ef4444', sidebarBackground: '#182436', userBubble: '#263e5c' } },
@@ -75,32 +82,58 @@ export const PALETTES: readonly Palette[] = [
   { name: 'mahogany', label: 'Mahogany', description: 'Rich mahogany and espresso, lavender and amethyst', only: { background: '#3d1919', foreground: '#efeaf6', card: '#4a2020', muted: '#542727', mutedForeground: '#c6b2c8', popover: '#462020', primary: '#9798c5', primaryForeground: '#3d1919', accent: '#5e2c2c', border: '#6d4f48', destructive: '#ff8f8a', sidebarBackground: '#331414', userBubble: '#5a2f4f' } },
 ]
 
-export const PALETTE_KEY = 'xerxes.desktop.palette.v1'
+export const PALETTE_KEY = 'xerxes.desktop.palette.v2'
 
-/** Stored when the user picks Xerxes's own colours — also what a fresh install uses. */
-const XERXES_COLOURS = 'xerxes'
+/**
+ * Where the choice was stored while the names were the other way round: there
+ * `obsidian` was the pure-black palette and `xerxes` the built-in colours.
+ */
+const PALETTE_KEY_V1 = 'xerxes.desktop.palette.v1'
+
+/** The default theme: the pure-black palette, which a fresh install uses. */
+export const DEFAULT_PALETTE_NAME = 'xerxes'
+
+/**
+ * The renderer's built-in stylesheet colours (lapis ink in Vibes, Neo's own in
+ * Neo, the editor's in VS Code), shown as Obsidian. It has no palette object:
+ * `loadPalette()` returns undefined for it.
+ */
+export const BUILT_IN_PALETTE_NAME = 'obsidian'
 
 const LEGACY_PALETTE_ALIASES: Record<string, string> = {
-  't3-code': 'obsidian',
+  't3-code': 'xerxes',
   't3-chat': 'rose',
   't3-ember': 'copper',
 }
 
 /**
- * The stored palette, or undefined for Xerxes's own colours: a fresh
- * install, an explicit Xerxes choice, and a stored name no longer shipped.
+ * The stored theme name. A v1 choice carries over by look, except the old
+ * default: v1 `obsidian` (pure black) is today's `xerxes`, and v1 `xerxes`
+ * (the old default) follows the default to the new Xerxes too.
  */
-export function loadPalette(): Palette | undefined {
-  let name: string | null
-  try { name = localStorage.getItem(PALETTE_KEY) } catch { name = null }
-  if (name === null || name === XERXES_COLOURS) return undefined
-  const resolved = LEGACY_PALETTE_ALIASES[name] ?? name
-  return PALETTES.find(palette => palette.name === resolved)
+function storedPaletteName(): string | null {
+  try {
+    const current = localStorage.getItem(PALETTE_KEY)
+    if (current !== null) return current
+    const previous = localStorage.getItem(PALETTE_KEY_V1)
+    return previous === 'obsidian' ? DEFAULT_PALETTE_NAME : previous
+  } catch { return null }
 }
 
-/** Remember a palette; undefined means Xerxes's own colours (kept explicitly). */
+/**
+ * The stored palette, or undefined for the built-in colours (Obsidian). A
+ * fresh install and a stored name no longer shipped get the default theme.
+ */
+export function loadPalette(): Palette | undefined {
+  const name = storedPaletteName()
+  if (name === BUILT_IN_PALETTE_NAME) return undefined
+  const resolved = name === null ? DEFAULT_PALETTE_NAME : LEGACY_PALETTE_ALIASES[name] ?? name
+  return PALETTES.find(palette => palette.name === resolved) ?? PALETTES.find(palette => palette.name === DEFAULT_PALETTE_NAME)
+}
+
+/** Remember a palette; undefined means the built-in colours (Obsidian), kept explicitly. */
 export function savePalette(name: string | undefined): void {
-  try { localStorage.setItem(PALETTE_KEY, name ?? XERXES_COLOURS) } catch { /* The choice still applies to this window. */ }
+  try { localStorage.setItem(PALETTE_KEY, name ?? BUILT_IN_PALETTE_NAME) } catch { /* The choice still applies to this window. */ }
 }
 
 /** Relative luminance of a #rgb/#rrggbb colour; undefined for anything else. */
@@ -168,7 +201,7 @@ export function paletteTokens(colors: PaletteColors, levels?: { readonly chat: n
     '--x-numeric': colors.mutedForeground,
     '--x-accent': colors.primary,
     '--x-focus': colors.primary,
-    '--x-working': colors.primary,
+    '--x-working': colors.primaryText ?? colors.primary,
     '--x-accent-soft': translucent(colors.primary, 0.12),
     // Opaque ink on filled buttons, never a translucent surface. Picked by
     // contrast: some themes' own (white on Mocha's pale lavender) is unreadable.
@@ -176,9 +209,13 @@ export function paletteTokens(colors: PaletteColors, levels?: { readonly chat: n
     '--x-inverse': inkOn(colors.foreground, colors.background),
     // "Working" and the subagents chip have their own tokens (purple and a
     // fixed blue); a theme owns them too, or they stay off-palette.
-    '--x-activity': colors.primary,
+    '--x-activity': colors.primaryText ?? colors.primary,
     '--x-fleet-blue': colors.primary,
     '--x-failed': colors.destructive,
+    // The text forms of the accent and failure colours, for a theme whose fills are too dark or too
+    // bright to read as small text on its own cards and selected rows. Without them the stylesheet's stay.
+    ...(colors.primaryText ? { '--x-accent-text': colors.primaryText, '--x-structure': colors.primaryText } : {}),
+    ...(colors.destructiveText ? { '--x-failed-text': colors.destructiveText } : {}),
     ...(colors.userBubble ? { '--x-user-bubble': colors.userBubble } : {}),
   }
 }
