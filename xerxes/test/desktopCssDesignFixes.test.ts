@@ -394,19 +394,20 @@ describe('Desktop CSS & design system fixes', () => {
     expect(neoCss).toContain("content:'❯';font:700 calc(var(--ui-font) + 4px)/1.45 var(--mono)")
   })
 
-  test('the Xerxes theme lights the top of the window instead of leaving it flat black', () => {
+  test('the Xerxes theme lights the top of the Home screen, and only the Home screen', () => {
     const scope = ":root[data-style='vibes'][data-palette='xerxes']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier"
-    // The light is painted once on the window body, and the chrome is transparent over it, so it
-    // runs from the window edge down through the title bar, sidebar top and side-panel header.
-    expect(vibesCss).toContain(`${scope}{\n  & .app__body{background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 38%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(`)
-    expect(vibesCss).toContain('& :is(.side,.chat),& .app__body>.desktop-rail,& .app__body>.desktop-rail:not(.t3-surface-launcher)>header{background:transparent}')
+    // The light is painted once on the window body while Home is showing, and the chrome is
+    // transparent over it, so it runs from the window edge down through the title bar and sidebar top.
+    expect(vibesCss).toContain(`${scope} .app__body:has(.chat__body--home){\n  background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 42%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(`)
+    expect(vibesCss).toContain('  & :is(.side,.chat),&>.desktop-rail,&>.desktop-rail:not(.t3-surface-launcher)>header{background:transparent}')
+    // A conversation stays flat: nothing lights or clears the chrome outside the Home scope.
+    expect(vibesCss).not.toContain(`${scope}{\n  & .app__body{background:`)
+    expect(vibesCss).not.toContain('& :is(.side,.chat){background:transparent}')
     // Only the 52px header strip animates, and it stops when the window is not in use.
     expect(vibesCss).toContain('@keyframes x-edge-drift{from{background-position:0% 0}to{background-position:100% 0}}')
-    expect(vibesCss).toContain('animation:x-edge-drift 26s ease-in-out infinite alternate}')
-    expect(vibesCss).toContain(":root[data-style='vibes'][data-palette='xerxes']:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .chat__head{animation-play-state:paused}")
+    expect(vibesCss.split('x-edge-drift 26s').length).toBe(2)
+    expect(vibesCss).toContain(":root[data-style='vibes'][data-palette='xerxes']:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .app__body:has(.chat__body--home) .chat__head{animation-play-state:paused}")
     // Settings is a solid sheet: its lit top bar keeps a solid base because content scrolls under it.
     expect(vibesCss).toMatch(/& \.settings-topbar\{background:linear-gradient\([^}]+,var\(--x-screen\)\}/)
-    // Chosen backgrounds, VS Code and other themes are untouched.
-    expect(vibesCss.split('x-edge-drift 26s').length).toBe(2)
   })
 })

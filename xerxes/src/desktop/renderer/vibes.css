@@ -2486,23 +2486,28 @@
 :root[data-style='vibes']:not([data-host='vscode']):not(#vibes) .atelier .palette-preview--builtin{--pv-bg:#11141b;--pv-side:#0d1016;--pv-fg:#f1eee8;--pv-muted:#9499a3;--pv-primary:#4a63e8;--pv-border:#232936}
 :root[data-style='vibes'][data-theme='light']:not([data-host='vscode']):not(#vibes) .atelier .palette-preview--builtin{--pv-bg:#fcfbf8;--pv-side:#f3f1ec;--pv-fg:#161922;--pv-muted:#5e636e;--pv-primary:#2c46c8;--pv-border:#e3e0d8}
 
-/* ── Xerxes theme: ambient top light ──────────────────────────────────────
-   Pure black has no tonal planes, so the title bar, header and sidebar top
-   read as one dead slab. The window gets a soft cobalt light from above, a
-   fainter violet one over the sidebar corner, a lit line along the top edge
-   and a thin sheen under it; the chrome is transparent over all of it, so the
-   light is continuous from the window edge down instead of starting under the
-   header. Cards, menus and dialogs stay solid: they sit in front of the light.
-   The header also carries one small highlight that drifts along the edge very
-   slowly: only that 52px strip repaints, and it stops with the other ambient
-   animations when the window is hidden, unfocused, or motion is reduced. */
+/* ── Xerxes theme: ambient top light on Home ──────────────────────────────
+   On pure black the Home screen had its glow starting under the header, with
+   the title bar, header and sidebar top left as one dead slab above it. While
+   Home is showing, the window body carries a soft cobalt light from the top
+   edge (a fainter violet one over the sidebar corner, a lit line along the
+   edge and a thin sheen under it), and the chrome is transparent over it so
+   the light is continuous from the window edge down. The header also carries
+   one small highlight that drifts along the edge very slowly: only that 52px
+   strip repaints, and it stops with the other ambient animations when the
+   window is hidden, unfocused, or motion is reduced.
+   Inside a conversation none of this applies: the work is the content there,
+   so the window goes back to flat black. */
 @keyframes x-edge-drift{from{background-position:0% 0}to{background-position:100% 0}}
-:root[data-style='vibes'][data-palette='xerxes']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier{
-  & .app__body{background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 38%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(64% 360px at 58% -70px,rgb(52 107 241 / 30%),transparent 72%),radial-gradient(42% 280px at 4% -100px,rgb(124 92 255 / 17%),transparent 70%),linear-gradient(rgb(255 255 255 / 3.5%),transparent 96px),var(--x-screen)}
-  & .app__body:has(.chat__body--home){background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 42%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(78% 540px at 58% -110px,rgb(52 107 241 / 34%),transparent 72%),radial-gradient(42% 320px at 4% -100px,rgb(124 92 255 / 18%),transparent 70%),linear-gradient(rgb(255 255 255 / 3.5%),transparent 96px),var(--x-screen)}
-  & :is(.side,.chat),& .app__body>.desktop-rail,& .app__body>.desktop-rail:not(.t3-surface-launcher)>header{background:transparent}
+:root[data-style='vibes'][data-palette='xerxes']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .app__body:has(.chat__body--home){
+  background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 42%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(78% 540px at 58% -110px,rgb(52 107 241 / 34%),transparent 72%),radial-gradient(42% 320px at 4% -100px,rgb(124 92 255 / 18%),transparent 70%),linear-gradient(rgb(255 255 255 / 3.5%),transparent 96px),var(--x-screen);
+  & :is(.side,.chat),&>.desktop-rail,&>.desktop-rail:not(.t3-surface-launcher)>header{background:transparent}
   & .chat__head{background:radial-gradient(22% 190% at 50% 0,rgb(107 147 245 / 15%),transparent 70%) 0% 0/220% 100% no-repeat;animation:x-edge-drift 26s ease-in-out infinite alternate}
   & .chat__body.chat__body--home{background:none}
+}
+:root[data-style='vibes'][data-palette='xerxes'][data-theme='light']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .app__body:has(.chat__body--home){
+  background:radial-gradient(78% 540px at 58% -110px,rgb(27 78 216 / 13%),transparent 72%),radial-gradient(42% 320px at 4% -100px,rgb(109 76 230 / 7%),transparent 70%),var(--x-screen);
+  & .chat__head{background:radial-gradient(22% 190% at 50% 0,rgb(27 78 216 / 7%),transparent 70%) 0% 0/220% 100% no-repeat}
 }
 /* Settings is a solid sheet in front of the window, so it carries its own
    smaller version of the same light: a lit crown on its sticky top bar and a
@@ -2516,7 +2521,7 @@
   &>.modal__side{background:radial-gradient(170% 250px at 30% -50px,rgb(109 76 230 / 7%),transparent 70%),var(--x-screen)}
   & .settings-topbar{background:radial-gradient(64% 260% at 46% -30%,rgb(27 78 216 / 10%),transparent 72%),var(--x-screen)}
 }
-:root[data-style='vibes'][data-palette='xerxes']:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .chat__head{animation-play-state:paused}
+:root[data-style='vibes'][data-palette='xerxes']:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .app__body:has(.chat__body--home) .chat__head{animation-play-state:paused}
 :root[data-style='vibes'][data-palette='xerxes'][data-theme='light']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier{
   & .app__body{background:radial-gradient(64% 360px at 58% -70px,rgb(27 78 216 / 10%),transparent 72%),radial-gradient(42% 280px at 4% -100px,rgb(109 76 230 / 6%),transparent 70%),var(--x-screen)}
   & .app__body:has(.chat__body--home){background:radial-gradient(78% 540px at 58% -110px,rgb(27 78 216 / 13%),transparent 72%),radial-gradient(42% 320px at 4% -100px,rgb(109 76 230 / 7%),transparent 70%),var(--x-screen)}
