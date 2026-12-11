@@ -13,7 +13,13 @@ export function registerConfiguredLspTool(registry: ToolRegistry, manager: LspMa
       action: { type: 'string', enum: ['definition', 'references', 'hover', 'symbols', 'diagnostics'] },
       file_path: { type: 'string', minLength: 1 }, line: { type: 'integer', minimum: 0, default: 0 }, character: { type: 'integer', minimum: 0, default: 0 },
     }, required: ['action', 'file_path'] },
-  } }, (inputs, context, signal) => new ClaudeSearchTools({ lspAdapter: { execute: (request, abort) => manager.forWorkspace(workspace()).execute({ ...request, diagnosticsWaitMs: 1000 }, abort) } }).execute(inputs, context, signal))
+  } }, (inputs, context, signal) => new ClaudeSearchTools({ lspAdapter: { execute: (request, abort) => manager.forWorkspace(workspace()).execute({ ...request, diagnosticsWaitMs: 1000 }, abort) } }).execute(inputs, context, signal), 'default', {
+    concurrencySafe: true,
+    defer: false,
+    destructive: false,
+    openWorld: false,
+    readOnly: true,
+  })
 }
 
 /** The tool {@link addLspToolToBuiltinAgents} adds while a language server is configured. */
@@ -24,6 +30,7 @@ export const LSP_BUILTIN_AGENT_NAMES = [
   'default',
   'creator',
   'coder',
+  'planner',
   'researcher',
   'reviewer',
   'tester',

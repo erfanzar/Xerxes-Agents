@@ -478,10 +478,10 @@ test('bundled generative-ui skill loads cleanly with zero lint findings', async 
   expect(registry.get('generative-ui')).toBeDefined()
 })
 
-test('WorkspaceGate and Offline render Xerxes brand emblem and AgentOrb with zero hex literals', () => {
+test('WorkspaceGate omits the decorative mark and Offline renders the AgentOrb with zero hex literals', () => {
   const gateHtml = renderToStaticMarkup(createElement(Shell, { snap: baseSnapshot({ noWorkspace: true }) }))
-  expect(gateHtml).toContain('wsgate__mark')
-  expect(gateHtml).toContain('./logo-128.png')
+  expect(gateHtml).not.toContain('wsgate__mark')
+  expect(gateHtml).toContain('Open your first workspace')
   expect(gateHtml.match(/#[0-9a-fA-F]{6}\b/g) ?? []).toEqual([])
 
   const offlineHtml = renderToStaticMarkup(

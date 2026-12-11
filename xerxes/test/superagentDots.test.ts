@@ -451,17 +451,27 @@ describe('autoDistill & composeExecutiveBriefing', () => {
         inbox: { total: 2, unread: 1, alerts: 1 },
       })
 
-      // Nominal case when no issues exist
+      // Nominal case when no issues exist — including health: 'online' workspaces & already-read inbox items
       const nominal = composeExecutiveBriefing({
         owner: 'owner-1',
         now,
         dots: [],
         jobs: [],
         watches: [],
-        inbox: [],
-        workspaces: [{ id: 'ws-1', label: 'Backend', health: 'healthy', activeTasks: 0 }],
+        inbox: [dotsStore.listInbox('owner-1').find(item => item.id === readItem.id)!],
+        workspaces: [
+          { id: 'ws-1', label: 'Backend', health: 'healthy', activeTasks: 0 },
+          { id: 'ws-2', label: 'EasyDeL', health: 'online', activeTasks: 1 },
+        ],
       })
       expect(nominal.title).toContain('All systems nominal')
+      expect(nominal.summary).toContain('2/2 healthy, 1 active tasks')
+      expect(nominal.summary).toContain('## Satraps')
+      expect(nominal.summary).toContain('0 unread (1 recent read item)')
+      expect(nominal.summary).toContain(readItem.title)
+      expect(nominal.sections).toMatchObject({
+        fleet: { total: 2, healthy: 2, degraded: 0, activeTasks: 1 },
+      })
     } finally {
       dotsStore.dispose()
       db.close()

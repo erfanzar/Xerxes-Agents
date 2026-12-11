@@ -3,7 +3,7 @@
 
 import { GoalInspectorDisclosure } from "./GoalInspector.js"
 import { createPortal } from 'react-dom'
-import { Fragment, createContext, memo, useCallback, useContext, useLayoutEffect, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { Fragment, createContext, memo, useCallback, useContext, useLayoutEffect, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 
 import { CommandPalette, PickerLayer, DelegationMenu, ModelMenu, ModelPicker, ReasoningPicker, SettingsModal, bareModelName } from './Overlays.js'
 import { SessionSearch } from './SearchPanel.js'
@@ -22,7 +22,7 @@ import { WidgetOpenArtifactContext, WidgetSessionContext } from './WidgetFrame.j
 import { CodeRunContext } from './codeRun.js'
 import { Dictation } from './Dictation.js'
 import { draftKey, readDraft, transitionDraft, writeDraft, acceptedDraft } from './drafts.js'
-import { PANEL_SIZES, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
+import { CHAT_MIN_WIDTH, PANEL_SIZES, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 import { keyedActivityGroups, isDisclosedActivity } from "./activityGroups.js"
 import { approvalTitle, thinkingHeadingOf } from './activityPhrase.js'
@@ -73,7 +73,7 @@ import { Shortcuts } from './Shortcuts.js'
 import { FirstRunSetup } from './Setup.js'
 import { ModelSplitChip } from './TaskModels.js'
 import { RemoteWorkspaceGate } from './RemoteWorkspaceGate.js'
-import { DesktopNavigation, DesktopSheet, DesktopPage, DesktopRail, PAGE_TITLES, RAIL_PANELS, useDesktopNavigation, useVibesStyle, workspaceFilePath, type DesktopPageName, type DesktopPanel, type RailPanel } from './DesktopPanels.js'
+import { DesktopNavigation, DesktopSheet, DesktopPage, DesktopRail, desktopPageTitle, RAIL_PANELS, useDesktopNavigation, useVibesStyle, workspaceFilePath, type DesktopPageName, type DesktopPanel, type RailPanel } from './DesktopPanels.js'
 import { desktopCall } from './desktopRpc.js'
 import { ConnectedReflectionCard, LearnedBadge } from './LearnedPanel.js'
 import {
@@ -408,14 +408,14 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const [selectedAgent, setSelectedAgent] = useState('')
   const [page, setPage] = useState<DesktopPageName | null>(null)
   // Each side panel has its own default and minimum width (layout.tsx PANEL_SIZES);
-  // the chat always keeps 320px, so a wide default narrows to fit instead of
+  // the chat always keeps CHAT_MIN_WIDTH, so a wide default narrows to fit instead of
   // taking the window. Only when even the panel's minimum does not fit does
   // the panel go full width.
   const shownPanel: RailPanel = railChoice ? panelOfKey(railChoice) : 'activity'
   const panelMin = PANEL_SIZES[shownPanel].min
-  const inspectorMax = Math.max(panelMin, windowWidth - (focused ? 0 : layout.sidebarWidth) - 320)
+  const inspectorMax = Math.max(panelMin, windowWidth - (focused ? 0 : layout.sidebarWidth) - CHAT_MIN_WIDTH)
   const panelWidth = Math.max(panelMin, Math.min(inspectorMax, panelWidthOf(layout, shownPanel)))
-  const contextRequiresFullWidth = windowWidth < (focused ? 0 : layout.sidebarWidth) + panelWidth + 320
+  const contextRequiresFullWidth = windowWidth < (focused ? 0 : layout.sidebarWidth) + panelWidth + CHAT_MIN_WIDTH
   // In Vibes/Neo, the right panel starts closed and the floating ThreadDetailsCard
   // occupies the top-right gutter on wide windows. Classic keeps Activity open on entry.
   const railKey = railChoice === undefined ? (vibesStyle ? null : (!snap.noWorkspace && !contextRequiresFullWidth ? 'activity' : null)) : railChoice
@@ -566,16 +566,16 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     goForward,
     inbox,
   }
-  // XERXES supervisor is its own full view, so the task's side panel steps aside while it is shown.
-  const xerxesMode = vibesStyle && page === 'xerxes'
+  // Workspace pages temporarily take the task context's place, without discarding its tabs.
+  const taskSurface = page === null
   // Which stylesheet takeovers are in effect, named once so the decision
   // dock below and the CSS cannot disagree about when .chat is gone.
   // Git sits in the rail like the others; only its expanded diff view takes the window.
-  const contextFull = Boolean((rail || railLauncherOpen) && (filesExpanded || contextRequiresFullWidth))
+  const contextFull = taskSurface && Boolean((rail || railLauncherOpen) && (filesExpanded || contextRequiresFullWidth))
   // An open sub-agent takes the conversation's place, composer and cards included.
   const chatHidden = { contextFull, any: contextFull || agentOpen }
   // The divider never drags past the width that hides the divider itself
-  // (inspectorMax above): the chat always keeps 320px.
+  // (inspectorMax above): the chat always keeps CHAT_MIN_WIDTH.
   const navigate = (next: DesktopPanel, filePath?: string): void => {
     if (next === 'review') setReviewPath(filePath ?? '')
     if (next === 'files' && filePath) setFilesTarget(target => ({ path: filePath, count: target.count + 1 }))
@@ -592,9 +592,12 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     // Every file gets its own tab, so two files stay open side by side.
     if (next === 'files' && filePath) { const path = workspaceFilePath(filePath, snap.cwd); setRail('files', path, path.split('/').filter(Boolean).at(-1) ?? path) }
     // Every right-panel view opens as a tab; the list is the one source, so a new view cannot fall through to a dialog.
-    else if (next !== null && (RAIL_PANELS as readonly string[]).includes(next)) setRail(next as RailPanel, next === 'docs' ? filePath : undefined)
+    else if (next !== null && (RAIL_PANELS as readonly string[]).includes(next)) { setPage(null); setRail(next as RailPanel, next === 'docs' ? filePath : undefined) }
     else if (next === 'agents' || next === 'xerxes' || next === 'extensions' || next === 'artifacts' || next === 'schedules') { setPage(next); setPanel(null); setSelectedAgent('') }
-    else if (next === null) { setPage(null); setPanel(null); setSelectedAgent(''); store.closeLearning(); store.closeSwarmBoard() }
+    else if (next === null) {
+      if (page && (filesExpanded || contextRequiresFullWidth)) setRail(null)
+      setPage(null); setPanel(null); setSelectedAgent(''); store.closeLearning(); store.closeSwarmBoard()
+    }
     else setPanel(next)
   }
   // Tasks, Agents and XERXES are independent destinations. Every explicit
@@ -663,9 +666,9 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
         {narrow && narrowNavigation && <div className="side-scrim" aria-hidden="true" onClick={() => setNarrowNavigation(false)} />}
         {!focused && <PanelDivider label="Resize sessions" value={layout.sidebarWidth} min={180} max={360} onChange={sidebarWidth => setLayout({ sidebarWidth })} />}
         {snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? <RemoteWorkspaceGate /> : <WorkspaceGate /> : <ErrorBoundary label="This conversation"><Chat snap={snap} page={page} agent={agentOpen ? selectedAgent : ''} openAgent={setSelectedAgent} /></ErrorBoundary>}
-        {!rail && !railLauncherOpen && !snap.noWorkspace && !xerxesMode && !vibesStyle && <FloatingRail open={navigate} swarmActive={Boolean(snap.swarm?.active)} externalAcp={isExternalAcpBinding(snap.acpBinding)} showImmortals={showsImmortalsForSession(snap)} />}
-        {(rail || railLauncherOpen) && !xerxesMode && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout({ panelWidths: { ...layout.panelWidths, [rail ?? 'activity']: width } })} />}
-        {rail && !xerxesMode && <ErrorBoundary label={railLabel(rail)}><DesktopRail panel={rail} snap={snap} close={() => { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }} filesExpanded={filesExpanded} reviewPath={reviewPath} filesTarget={filesTarget} artifactTarget={artifactTarget} tabs={shownTabs} activeKey={railKey ?? rail}
+        {!rail && !railLauncherOpen && !snap.noWorkspace && taskSurface && !vibesStyle && <FloatingRail open={navigate} swarmActive={Boolean(snap.swarm?.active)} externalAcp={isExternalAcpBinding(snap.acpBinding)} showImmortals={showsImmortalsForSession(snap)} />}
+        {(rail || railLauncherOpen) && taskSurface && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout({ panelWidths: { ...layout.panelWidths, [rail ?? 'activity']: width } })} />}
+        {rail && taskSurface && <ErrorBoundary label={railLabel(rail)}><DesktopRail panel={rail} snap={snap} close={() => { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }} filesExpanded={filesExpanded} fullWidth={contextFull} reviewPath={reviewPath} filesTarget={filesTarget} artifactTarget={artifactTarget} tabs={shownTabs} activeKey={railKey ?? rail}
           onSelectTab={key => setRailChoice(key)}
           onCloseTab={key => {
             if (key === 'swarm') { store.closeSwarmBoard(); if (activeSwarmIdentity) setDismissedActiveSwarmId(activeSwarmIdentity) }
@@ -680,13 +683,12 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
             }
           }}
           onRetitle={(key, title) => setRailTabs(tabs => retitleTab(tabs, key, title))} {...(!contextRequiresFullWidth ? { toggleFilesExpanded: () => setFilesExpanded(value => !value), setExpanded: setFilesExpanded } : {})} activityDetails={<ActivityDetails snap={snap} selectedAgent={agentOpen ? selectedAgent : ''} />} /></ErrorBoundary>}
-        {!rail && railLauncherOpen && !xerxesMode && (
+        {!rail && railLauncherOpen && taskSurface && (
           <RightPanelLauncher
             snap={snap}
             onPick={surface => navigate(surface)}
             onClose={() => { setFilesExpanded(false); setRailLauncherOpen(false) }}
-            filesExpanded={filesExpanded}
-            {...(!contextRequiresFullWidth ? { toggleFilesExpanded: () => setFilesExpanded(value => !value) } : {})}
+            fullWidth={contextFull}
           />
         )}
         {!snap.noWorkspace && (typeof window === 'undefined' || typeof window.xerxes?.onToast !== 'function') && (
@@ -894,7 +896,7 @@ function RuntimeStatus({ snap, compact = false, iconOnly = false }: { snap: Snap
       </> : snap.daemonWarning?.startsWith('The app is older')
         // The runtime is newer than this app: restarting it cannot help (the
         // app would refuse, or reinstall the same newer runtime). Update the app.
-        ? <><p>{isVscodeHost() ? 'Update the Xerxes extension, then reload the window. Your tasks keep running meanwhile.' : 'Update this app to match the runtime. Your tasks keep running meanwhile.'}</p>{!isVscodeHost() && <div className="runtime-popover__actions"><button type="button" disabled={snap.appUpdate?.phase === 'checking' || snap.appUpdate?.phase === 'downloading'} onClick={() => { setExpanded(false); void store.appUpdateAction('check') }}>Update the app</button></div>}</>
+        ? <><p>{isVscodeHost() ? 'Update the Xerxes extension, then reload the window. Your tasks keep running meanwhile.' : 'Update this app to match the runtime. Your tasks keep running meanwhile.'}</p>{!isVscodeHost() && <div className="runtime-popover__actions"><button type="button" disabled={snap.appUpdate?.phase === 'checking' || snap.appUpdate?.phase === 'downloading'} onClick={() => { setExpanded(false); void store.appUpdateAction('check') }}>Check for app updates</button></div>}</>
         : snap.daemonWarning && <><p>The current runtime keeps your tasks running. Review activity before restarting.</p><div className="runtime-popover__actions"><button type="button" onClick={() => { setExpanded(false); navigate('activity') }}>Review activity</button><button type="button" disabled={busy} onClick={() => void store.restartDaemon()}>Restart workspace runtime</button></div></>}
       {!snap.daemonWarning && snap.connection !== 'online' && <button type="button" onClick={() => { setExpanded(false); navigate('workspace') }}>Open workspace settings</button>}
     </div>, document.body)}
@@ -915,11 +917,6 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
     const clean = group.cwd.replace(/\/+$/, '') || '/'
     return clean === (snap.cwd.replace(/\/+$/, '') || '/') || !hiddenSet.has(clean)
   })
-  const statusFor = (cwd: string): string => {
-    if (cwd === snap.cwd) return 'current'
-    const count = groups.find(g => g.cwd === cwd)?.rows.length ?? 0
-    return `${count} ${count === 1 ? 'task' : 'tasks'}`
-  }
   return (
     <>
       <div className="backdrop backdrop--clear" onClick={() => store.closeWorkspaceMenu()} />
@@ -929,33 +926,28 @@ function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
           rendered. */}
       <div className="wsmenu" role="group" aria-label="Workspaces">
         <div className="cap wsmenu__cap">Workspaces</div>
-        {groups.map(group => (
+        <div className="wsrow is-cur" aria-current="true">
+          <span className="wsrow__main">
+            <span className="wsrow__t">{workspaceLabel(snap.cwd) || 'No workspace'}</span>
+            <span className="wsrow__s">{snap.cwd || 'Choose a folder to begin'}</span>
+          </span>
+          <span className="kbd" aria-hidden="true"><Icon name="check" size={11} /></span>
+        </div>
+        {groups.filter(group => group.cwd && group.cwd !== snap.cwd).map(group => (
           <button
             key={group.cwd || group.name}
             type="button"
-            aria-current={group.cwd === snap.cwd ? 'true' : undefined}
-            className={`wsrow${group.cwd === snap.cwd ? ' is-cur' : ''}`}
-            title={group.cwd === snap.cwd ? `${group.cwd} · current workspace` : `Switch to ${group.cwd}`}
-            onClick={() => { if (group.cwd !== snap.cwd) store.enterWorkspace(group.cwd) }}
+            className="wsrow"
+            title={`Switch to ${group.cwd}`}
+            onClick={() => store.enterWorkspace(group.cwd)}
           >
-            <span className={`dot ${group.cwd === snap.cwd ? 'dot--live' : 'dot--idle'}`} aria-hidden="true" />
+            <span className="dot dot--idle" aria-hidden="true" />
             <span className="wsrow__main">
               <span className="wsrow__t">{group.name}</span>
-              <span className="wsrow__s">{group.cwd || group.name} · {statusFor(group.cwd)}</span>
+              <span className="wsrow__s">{group.cwd} · {group.rows.length} {group.rows.length === 1 ? 'task' : 'tasks'}</span>
             </span>
-            {group.cwd === snap.cwd && <span className="kbd"><Icon name="check" size={11} /></span>}
           </button>
         ))}
-        {groups.length === 0 && (
-          <div className="wsrow is-cur">
-            <span className="dot dot--live" aria-hidden="true" />
-            <span className="wsrow__main">
-              <span className="wsrow__t">{workspaceLabel(snap.cwd) || 'No workspace'}</span>
-              <span className="wsrow__s">{snap.cwd || 'Choose a folder to begin'}</span>
-            </span>
-            <span className="kbd"><Icon name="check" size={11} /></span>
-          </div>
-        )}
         <div className="menu__sep" />
         <button type="button" className="menu__item" onClick={() => { store.closeWorkspaceMenu(); store.chooseWorkspace() }}>
           <Icon name="plus" size={13} /> Add workspace…
@@ -1046,17 +1038,17 @@ function TaskModal({ snap }: { snap: Snapshot }): ReactElement | null {
           <p className="modal__sub">Choose how you want to work, then describe your task.</p>
 
           <div className="field">
-            <label htmlFor="task-workspace-btn">Workspace</label>
-            <div className="seg" style={{ flexWrap: 'wrap' }}>
-              <button id="task-workspace-btn" type="button" className="is-on" title={snap.cwd}><Icon name="folder" size={13} /> {workspaceLabel(snap.cwd) || 'no workspace'}</button>
-              <button type="button" onClick={() => store.chooseWorkspace()} title="Open a different folder as the workspace"><Icon name="plus" size={13} /> different folder…</button>
+            <div className="row__t" title={snap.cwd}>Workspace: {workspaceLabel(snap.cwd) || 'No workspace'}</div>
+            <div className="taskmodal__workspace-actions">
+              <button type="button" className="btn btn--ghost" onClick={() => store.chooseWorkspace()} title="Open a different folder as the workspace">Choose folder…</button>
               <button
                 type="button"
+                className="btn btn--ghost"
                 aria-expanded={namingWorktree}
                 onClick={() => setNamingWorktree(value => !value)}
                 title="Create an isolated git worktree next to the repo and switch into it"
               >
-                <Icon name="plus" size={12} /> new worktree…
+                Create worktree…
               </button>
               {namingWorktree && (
                 <>
@@ -1073,7 +1065,7 @@ function TaskModal({ snap }: { snap: Snapshot }): ReactElement | null {
                       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setNamingWorktree(false); setWorktreeName('') }
                     }}
                   />
-                  <button type="button" className="btn btn--solid" disabled={!worktreeName.trim()} onClick={submitWorktree}>Create</button>
+                  <button type="button" className="btn" disabled={!worktreeName.trim()} onClick={submitWorktree}>Create worktree</button>
                   <button type="button" className="btn btn--ghost" onClick={() => { setNamingWorktree(false); setWorktreeName('') }}>Cancel</button>
                 </>
               )}
@@ -1145,7 +1137,7 @@ function TaskModal({ snap }: { snap: Snapshot }): ReactElement | null {
               And the affordance was a bare <u>: not focusable, not a
               button, the only one of its kind in the renderer. */}
           <div className="fieldnote" style={{ marginBottom: 16 }}>
-            approvals for this task: {snap.permissionMode || 'daemon policy'} ·{' '}
+            Approvals for this task: {snap.permissionMode || 'daemon policy'} ·{' '}
             <button className="linkish" onClick={() => { store.closeTaskModal(); store.openSettings('permissions') }}>change</button>
           </div>
 
@@ -1347,7 +1339,7 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
                 </button>
               </>
             ) : (
-              <button type="button" role="menuitem" className="menu__item menu__item--danger" onClick={() => setConfirmingDelete(true)}>
+              <button type="button" role="menuitem" className="menu__item" onClick={() => setConfirmingDelete(true)}>
                 <Icon name="trash" size={13} /> Delete…
               </button>
             )}
@@ -1832,13 +1824,35 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
   // its own place: the task's title, status line and steer box under it read
   // as part of the page, so the header names the page and the composer hides.
   const onPage = page !== null
+  const home = !onPage && !agent && !isVscodeHost() && snap.tab === 'activity' && isEmptyConversation(snap)
+    && !parseGoal(snap.goal) && !snap.fleet.length && !snap.todos?.length && !snap.plan
+  const pageHeading = page === null ? null : desktopPageTitle(page, snap)
+  const reviewRequest = (): void => {
+    store.showInteraction()
+    store.setTab('activity')
+    if (page) open(null)
+    if (agent) openAgent('')
+    requestAnimationFrame(() => {
+      const card = document.querySelector<HTMLElement>('.conversation-surface:not([hidden]) .stream :is(.approval, .plancard, .qcard, .vq)')
+      card?.scrollIntoView({ block: 'nearest' })
+      card?.focus({ preventScroll: true })
+    })
+  }
 
   return (
     <main className="chat">
       <header className={`chat__head chat__head--minimal${vibes ? ' t3-topbar' : ''}`} data-workspace-header={vibes ? 'true' : undefined}>
         {!chrome.sidebarVisible && <SidebarToggle />}
-        {vibes ? (
-          agent && !onPage ? (
+        {pageHeading ? (
+          <div className="workspace-page-nav">
+            <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" title="Back to conversation (Esc)" onClick={() => { store.setTab('activity'); open(null) }}>
+              <span aria-hidden="true">←</span> Back to conversation
+            </button>
+            <span className="workspace-page-nav__separator" aria-hidden="true">/</span>
+            <h1 className="workspace-page-nav__title">{pageHeading}</h1>
+          </div>
+        ) : vibes ? (
+          agent ? (
             <nav className="t3-breadcrumb agent-crumb" aria-label="Sub-agent">
               {snap.cwd && (
                 <>
@@ -1852,24 +1866,6 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
               <button type="button" className="agent-crumb__parent" title="Back to the task's conversation" onClick={() => openAgent('')}>{taskTitle}</button>
               <span className="t3-breadcrumb__sep" aria-hidden="true">/</span>
               <AgentMenu rows={fleet} {...(agentRow ? { currentId: agentRow.id } : {})} label={agentRow?.title ?? 'Agent'} title="Switch agent" onPick={openAgent} />
-            </nav>
-          ) : onPage ? (
-            <nav className="t3-breadcrumb" aria-label="Page breadcrumb">
-              {snap.cwd && (
-                <>
-                  <button
-                    type="button"
-                    className="t3-breadcrumb__project"
-                    title={`Back to ${projectLabel}`}
-                    onClick={() => open(null)}
-                  >
-                    <ProjectMonogram name={projectLabel} seed={snap.cwd} size={16} />
-                    <span>{projectLabel}</span>
-                  </button>
-                  <span className="t3-breadcrumb__sep" aria-hidden="true">/</span>
-                </>
-              )}
-              <span className="chat__title t3-breadcrumb__title">{page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]}</span>
             </nav>
           ) : (
             <nav className="t3-breadcrumb" aria-label="Workspace breadcrumb">
@@ -1936,11 +1932,11 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
             </nav>
           )
         ) : (
-          agent && !onPage ? <nav className="agent-crumb" aria-label="Sub-agent">
+          agent ? <nav className="agent-crumb" aria-label="Sub-agent">
             <button className="agent-crumb__parent" title="Back to the task's conversation" onClick={() => openAgent('')}>{taskTitle}</button>
             <span className="agent-crumb__sep" aria-hidden="true">/</span>
             <AgentMenu rows={fleet} {...(agentRow ? { currentId: agentRow.id } : {})} label={agentRow?.title ?? 'Agent'} title="Switch agent" onPick={openAgent} />
-          </nav> : <span className="chat__title">{page ? (page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]) : taskTitle}</span>
+          </nav> : <span className="chat__title">{taskTitle}</span>
         )}
         {!onPage && !agent && fleet.length > 0 && <AgentMenu variant="count" rows={fleet} label={<>{fleet.length} agent{fleet.length === 1 ? '' : 's'}{working > 0 && <span className="agent-menu__live">{working} working</span>}</>} title="Open a sub-agent" onPick={openAgent} />}
         {!onPage && !agent && (isExternalAcpBinding(snap.acpBinding) ? (() => {
@@ -1960,7 +1956,7 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
         ))}
         <span className="composer__flex" />
         {/* On Session edits or the plan, the approval card is off screen: this is the signal. */}
-        {needsInput && <button className="badge badge--need" title={snap.interactionHidden ? 'Show the request waiting for you' : undefined} onClick={() => { store.showInteraction(); store.setTab('activity'); if (page) open(null); if (agent) openAgent('') }}>needs input{snap.turnActive ? ' · acting paused' : ''}</button>}
+        {needsInput && <button type="button" className="badge badge--need" title={snap.turnActive ? 'Needs input · acting paused' : 'Needs input'} onClick={reviewRequest}>Review request</button>}
         {page === null && snap.tab !== 'activity' && (
           <button
             type="button"
@@ -1969,7 +1965,7 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
             title="Back to conversation (Esc)"
             onClick={() => store.setTab('activity')}
           >
-            <span aria-hidden="true">←</span> Conversation
+            <span aria-hidden="true">←</span> Back to conversation
           </button>
         )}
         {!onPage && !agent && snap.swarm?.active && (() => {
@@ -1998,17 +1994,6 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
             <div className="t3-panel-controls" data-panel-layout-controls="true" role="group" aria-label="Panel layout controls">
               <button
                 type="button"
-                className={`t3-icon-btn${chrome.detailsOpen ? ' is-selected' : ''}`}
-                data-thread-details-toggle="true"
-                aria-pressed={Boolean(chrome.detailsOpen)}
-                aria-label="Toggle thread details"
-                title="Thread details"
-                onClick={() => chrome.toggleDetails?.()}
-              >
-                <T3Icon name="squareMenu" size={15} />
-              </button>
-              <button
-                type="button"
                 className={`t3-icon-btn${chrome.terminalDrawerOpen ? ' is-selected' : ''}`}
                 aria-pressed={Boolean(chrome.terminalDrawerOpen)}
                 aria-label="Toggle terminal drawer"
@@ -2019,13 +2004,13 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
               </button>
               <button
                 type="button"
-                className={`t3-icon-btn${chrome.inspectorOpen ? ' is-selected' : ''}`}
+                className={`t3-icon-btn task-views-trigger${chrome.inspectorOpen ? ' is-selected' : ''}`}
                 aria-pressed={chrome.inspectorOpen}
-                aria-label="Toggle right panel"
-                title="Toggle right panel (⌘\)"
+                aria-label="Views"
+                title="Toggle views (⌘\)"
                 onClick={() => chrome.toggleRightPanel?.()}
               >
-                <T3Icon name="panelRight" size={15} />
+                <T3Icon name="panelRight" size={15} /> Views
               </button>
             </div>
           )
@@ -2040,7 +2025,7 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
 
       {!onPage && !agent && snap.connection !== 'online' && snap.blocks.length > 0 && <ConnectionBanner snap={snap} />}
 
-      <div className="chat__body">
+      <div className={`chat__body${home ? ' chat__body--home' : ''}`}>
         {vibes && !onPage && !agent && chrome.detailsOpen && (
           <ThreadDetailsCard
             snap={snap}
@@ -2059,16 +2044,18 @@ function Chat({ snap, page, agent = '', openAgent = () => {} }: { snap: Snapshot
               <p role="status">This agent is no longer available in this session.</p>
               <button className="btn" onClick={() => openAgent('')}>Back to the conversation</button>
             </div></div></section>)}
-        <div className="conversation-surface" hidden={page !== null || Boolean(agent)}>
+        <div className="conversation-surface" hidden={onPage || Boolean(agent) || home}>
         {vibes && <div className="t3-topbar-fade" aria-hidden="true" />}
-        {snap.tab === 'activity' && <Stream snap={snap} />}
+        {!home && snap.tab === 'activity' && <Stream snap={snap} />}
         {snap.tab === 'changes' && <div className="workspace"><ChangesTab snap={snap} /></div>}
         {snap.tab === 'plan' && <div className="workspace"><PlanTab snap={snap} /></div>}
         {snap.tab === 'log' && <div className="workspace workspace--log"><LogTab snap={snap} /></div>}
 
         </div>
+        {home && <div className="welcome welcome--dispatch"><DesktopWelcomeIntro snap={snap} /></div>}
         {/* Hidden, not unmounted, so a half-typed task message survives a visit to a page. */}
         <div className="chat__composer-host" hidden={onPage || Boolean(agent)}><Composer snap={snap} /></div>
+        {home && <WelcomeTasks snap={snap} />}
       </div>
       {vibes && !onPage && !agent && chrome.terminalDrawerOpen && (
         <TerminalDrawer
@@ -2209,7 +2196,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
   )
   const offline = snap.connection === 'offline'
   const existingWork = Boolean(parseGoal(snap.goal) || snap.fleet.length || snap.todos?.length || snap.plan)
-  const empty = snap.connection === 'online' && blocks.every(block => block.kind === 'notice' && !block.error) && !snap.turnActive
+  const empty = isEmptyConversation(snap)
   const ends = useMemo(() => replyEnds(blocks, snap.turnActive), [blocks, snap.turnActive])
 
   // dsh: the approval attaches to the tool call it is about — render it
@@ -2225,7 +2212,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
   }
   const inlineApproval = approval !== null && approvalIndex !== -1
   const floatApproval = approval !== null && !inlineApproval
-  const failedCard = snap.failed && !snap.turnActive ? <FailedCard failed={snap.failed} /> : null
+  const failedCard = snap.failed && !snap.turnActive ? <FailedCard key={`${snap.sessionKey}:${snap.failed.turn}`} failed={snap.failed} /> : null
 
   // Preserve `===` group array references for settled historical groups so
   // streaming deltas at the bottom never re-render older ToolTimelineGroups.
@@ -2305,7 +2292,8 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     )
   }, [hiddenGroupCount, allGroups.length, ref, expandWindow])
 
-  const [rewindTarget, setRewindTarget] = useState<RewindTarget | null>(null)
+  const [rewindRequest, setRewindRequest] = useState<{ target: RewindTarget; sessionKey: string; scope: string } | null>(null)
+  const rewindTarget = rewindRequest?.scope === sessionScope && rewindRequest.sessionKey === snap.sessionKey ? rewindRequest.target : null
   const [rewindRestorePrompt, setRewindRestorePrompt] = useState(true)
   const [rewindBusy, setRewindBusy] = useState(false)
   const [rewindError, setRewindError] = useState<string | null>(null)
@@ -2314,17 +2302,17 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     || (snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native'),
   )
   const openRewindDialog = useCallback((target: RewindTarget): void => {
-    setRewindTarget(target)
+    setRewindRequest({ target, sessionKey: snap.sessionKey, scope: sessionScope })
     setRewindError(null)
     const trimmed = target.text.trim()
     setRewindRestorePrompt(Boolean(trimmed && trimmed !== 'Continue after the runtime restart'))
-  }, [])
+  }, [sessionScope, snap.sessionKey])
   const rewindCtx = useMemo(
-    () => ({ disabled: snap.turnActive || snap.connection !== 'online', onRequest: openRewindDialog }),
-    [snap.turnActive, snap.connection, openRewindDialog],
+    () => ({ disabled: snap.turnActive || snap.connection !== 'online' || snap.navigating !== null, onRequest: openRewindDialog }),
+    [snap.turnActive, snap.connection, snap.navigating, openRewindDialog],
   )
 
-  if (offline && blocks.length === 0 && !question) {
+  if (offline && blocks.length === 0 && !question && !approval && !failedCard) {
     return <div className="stream" ref={ref}><Offline cwd={snap.cwd} error={snap.error} /></div>
   }
 
@@ -2332,7 +2320,11 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
   // the transcript itself is still empty — an empty welcome must not bury
   // the thing asking for a decision.
   const confirmRewind = async (): Promise<void> => {
-    if (!rewindTarget || rewindBusy) return
+    const sameSession = (): boolean => {
+      const current = store.getSnapshot()
+      return current.navigating === null && current.sessionKey === snap.sessionKey && `${current.currentId}:${current.sessionOpenRevision}` === sessionScope
+    }
+    if (!rewindTarget || rewindBusy || !sameSession()) return
     setRewindBusy(true)
     setRewindError(null)
     try {
@@ -2341,15 +2333,14 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
         ...(rewindTarget.text ? { text: rewindTarget.text } : {}),
         inclusive: true,
       })
+      if (result.superseded || !sameSession()) return
       if (!result.ok) {
         setRewindError(result.error || 'Could not rewind this conversation.')
         return
       }
-      const restore = rewindRestorePrompt ? (result.restoredPrompt ?? rewindTarget.text.trim()) : ''
-      setRewindTarget(null)
-      if (restore && restore !== 'Continue after the runtime restart') {
-        prefillComposerPrompt(restore)
-      }
+      const restore = rewindPromptToRestore(result, rewindRestorePrompt, rewindTarget.text)
+      setRewindRequest(null)
+      if (restore) prefillComposerPrompt(restore)
     } finally {
       setRewindBusy(false)
     }
@@ -2366,7 +2357,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     <div className={`stream${empty && !failedCard && !question && !approval ? ' stream--welcome' : ''}`} ref={ref} tabIndex={0} role="region" aria-label="Conversation">
       {empty && !failedCard && !question && !approval ? <>
         {blocks.length > 0 && <div className="welcome-notices" aria-live="polite">{blocks.map(block => <BlockView key={block.id} block={block} />)}</div>}
-        {existingWork ? <TaskContinuation snap={snap} /> : <Welcome snap={snap} />}
+        {existingWork ? <TaskContinuation snap={snap} /> : <CompactWelcome snap={snap} />}
       </> : (
         <div className="stream__col">
           {(snap.historyMore || snap.historyError) && hiddenGroupCount === 0 && <div className="history-pager">
@@ -2427,9 +2418,10 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
         confirmLabel="Rewind"
         busyLabel="Rewinding…"
         busy={rewindBusy}
+        disabled={snap.navigating !== null}
         destructive
         {...(rewindError ? { error: rewindError } : {})}
-        onCancel={() => { if (!rewindBusy) { setRewindTarget(null); setRewindError(null) } }}
+        onCancel={() => { if (!rewindBusy) { setRewindRequest(null); setRewindError(null) } }}
         onConfirm={() => void confirmRewind()}
       >
         <p>Removes this message and every reply after it from this conversation.</p>
@@ -2471,35 +2463,26 @@ function TaskContinuation({ snap }: { snap: Snapshot }): ReactElement {
   return <section className="task-continuation"><Icon name="activity" size={24}/><h1>Continue this task</h1><p>This session has saved work. Review its progress or send your next instruction below.</p><div><button type="button" className="btn" onClick={() => open('activity')}>Review activity</button>{(snap.todos?.length || snap.plan) ? <button type="button" className="btn" onClick={() => store.setTab('plan')}>View plan &amp; to-dos</button> : null}</div></section>
 }
 
-/** Most recent first; the daemon already returns them in that order. */
-const RESUMABLE = 4
+function isEmptyConversation(snap: Snapshot): boolean {
+  return snap.connection === 'online' && !snap.turnActive && !snap.approval && !snap.question && !snap.failed
+    && !snap.historyMore && !snap.historyError
+    && snap.blocks.every(block => (block.kind === 'notice' && !block.error) || (!snap.streamThinking && block.kind === 'thinking'))
+}
 
-/**
- * The home screen.
- *
- * This used to be a wordmark, a tagline and three verbs — "Research a
- * question", "Make a plan", "Build something" — that prefilled the composer
- * with "Help me research ". It was the same screen whether you had opened a
- * fresh folder or had eleven sessions and a dirty tree, which meant the one
- * surface you see on every launch knew nothing about your work.
- *
- * Everything below comes from the snapshot the store already holds. No new
- * wire calls: the sidebar is rendering these same sessions a few hundred
- * pixels to the left.
- */
-function Welcome({ snap }: { snap: Snapshot }): ReactElement {
+function workspaceTasks(snap: Snapshot) {
+  return snap.sessions.filter(row => row.kind === 'main' && !row.current && (!snap.cwd || row.cwd === snap.cwd))
+}
+
+/** VS Code shares the transcript, but uses its own header and composer layout. */
+function CompactWelcome({ snap }: { snap: Snapshot }): ReactElement {
   const here = snap.cwd
-  // Sessions from other folders belong to those folders' home screens.
-  const resumable = snap.sessions
-    .filter(row => row.kind === 'main' && !row.current && (!here || row.cwd === here))
-    .slice(0, RESUMABLE)
+  const resumable = workspaceTasks(snap).slice(0, 4)
   const dirty = snap.changes.length
   const adds = snap.changes.reduce((sum, file) => sum + file.adds, 0)
   const dels = snap.changes.reduce((sum, file) => sum + file.dels, 0)
   const place = workspaceLabel(here)
 
-  // VS Code: compact welcome sharing Desktop's hero polish and meta chips.
-  if (isVscodeHost()) return <div className="welcome welcome--compact">
+  return <div className="welcome welcome--compact">
     <XerxesLogoMark size={48} className="welcome__logo welcome__logo--compact" alt="Xerxes Agents" />
     <h1 className="welcome__compact-title">What should Xerxes do{place ? <> in <b>{place}</b></> : ''}?</h1>
     {(snap.branch || dirty > 0) && <div className="t3-hero__meta welcome__compact-meta">
@@ -2515,49 +2498,56 @@ function Welcome({ snap }: { snap: Snapshot }): ReactElement {
       </button>)}
     </section>}
   </div>
+}
 
-  return <div className="welcome">
-    <XerxesLogoMark size={40} className="welcome__logo" alt="Xerxes Agents" />
-    <h1 className="welcome__wordmark">Xerxes</h1>
+function DesktopWelcomeIntro({ snap }: { snap: Snapshot }): ReactElement {
+  const notices = snap.blocks.filter(block => block.kind === 'notice')
+  const project = snap.cwd ? workspaceLabel(snap.cwd) : ''
+  return <div className="welcome__desk">
+    <h1 className="welcome__wordmark">
+      {project ? <>What should we work on in <span className="welcome__project">{project}</span>?</> : 'What are we working on?'}
+    </h1>
+    {!project && <p className="welcome__hint">Choose a project or start a task below</p>}
+    {notices.length > 0 && <div className="welcome-notices" aria-live="polite">{notices.map(block => <BlockView key={block.id} block={block} />)}</div>}
+  </div>
+}
 
-    {place ? (
-      <p className="welcome__where">
-        <Icon name="folder" size={14} />{place}
-        {snap.branch && <><span className="welcome__sep" aria-hidden="true" /><Icon name="branch" size={14} />{snap.branch}</>}
-        {dirty > 0 && <><span className="welcome__sep" aria-hidden="true" />
-          <span className="welcome__dirty">{dirty} uncommitted {dirty === 1 ? 'file' : 'files'} <b>+{adds}</b> <i>−{dels}</i></span>
-        </>}
-      </p>
-    ) : <p>Choose a project or start a task below.</p>}
-
-    {/* Your own work outranks our suggestions — but only if you have any.
-        A genuinely fresh folder still needs somewhere to start, so the
-        starters remain the fallback rather than being deleted outright. */}
-    {resumable.length > 0 ? (
-      <section className="welcome__resume" aria-label="Recent tasks here">
-        <h2>Pick up where you left off</h2>
-        {resumable.map(row => {
-          const state = agentState(row.status)
+/**
+ * Under the home composer, as in T3 Code: where the task will run (folder,
+ * branch, approval policy) in one readable row, then any work that needs
+ * attention. Idle history stays in the sidebar instead of being listed twice.
+ */
+function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
+  const rows = workspaceTasks(snap).map(row => ({ row, state: agentState(row.status) }))
+  const active = rows.filter(({ state }) => state.priority < 2).sort((a, b) => b.state.priority - a.state.priority)
+  const resumable = active.slice(0, 4)
+  return <div className="welcome--dispatch welcome__next">
+    <div className="welcome__context" role="group" aria-label="Where this task runs">
+      <span className="welcome__ctx" title={snap.cwd || undefined}><Icon name="folder" size={13} />{snap.cwd ? workspaceLabel(snap.cwd) : 'No project'}</span>
+      <span className="welcome__ctx-end">
+        {snap.branch && <span className="welcome__ctx"><Icon name="branch" size={13} />{snap.branch}</span>}
+        {snap.permissionMode && !isExternalAcpBinding(snap.acpBinding) && (
+          <button type="button" className="welcome__ctx welcome__ctx--btn" title="Approval policy · open settings" onClick={() => store.openSettings('permissions')}>
+            {/* Like the folder and branch beside it, the mode needs a mark: a bare "Ask" names nothing. */}
+            <Icon name="shield" size={13} />{permissionLabel(snap.permissionMode)}
+          </button>
+        )}
+      </span>
+    </div>
+    {resumable.length > 0 && (
+      <section className="welcome__resume" aria-label="In progress">
+        <h2>In progress</h2>
+        {resumable.map(({ row, state }) => {
           return (
-            <button type="button" className="resumerow" key={row.id} onClick={() => void store.openSession(row.id)}>
+            <button type="button" className="resumerow" key={row.id} title={row.age} onClick={() => void store.openSession(row.id)}>
               <span className="resumerow__dot" data-state={state.tone} aria-hidden="true" />
               <span className="resumerow__name">{row.title}</span>
-              <span className="resumerow__age">{row.age}</span>
+              <span className="resumerow__age">{state.label}</span>
               <Icon name="chevron" size={12} />
             </button>
           )
         })}
       </section>
-    ) : (
-      <div className="welcome__ideas">{([
-        ['Research a question', 'Help me research '],
-        ['Make a plan', 'Help me plan '],
-        ['Build something', 'Help me implement '],
-      ] as const).map(([label, prompt]) => (
-        <button type="button" className="idea" key={label} onClick={() => window.dispatchEvent(new CustomEvent('xerxes:add-context', { detail: prompt }))}>
-          <span>{label}</span><Icon name="arrow" size={14} />
-        </button>
-      ))}</div>
     )}
   </div>
 }
@@ -2572,17 +2562,14 @@ function WorkspaceGate(): ReactElement {
   return (
     <main className="chat">
       <div className="wsgate">
-        <div className="wsgate__mark">
-          <XerxesLogoMark size={40} className="welcome__logo" alt="Xerxes" />
-        </div>
-        <h1>Welcome to Xerxes</h1>
+        <h1>Open your first workspace</h1>
         <p>
-          Choose the folder you want to work in. Next, connect a model provider and start your first task. Your existing files stay in place.
+          Pick the folder where you want Xerxes to work. Your files stay where they are.
         </p>
         <button type="button" className="btn btn--solid wsgate__btn" onClick={() => store.chooseWorkspace()}>
-          Choose your first folder…
+          Choose folder…
         </button>
-        <p className="studio-muted">Bun is bundled on macOS. Git and SSH are optional and only needed for Git or remote workspaces.</p>
+        <p className="studio-muted">Next: connect a model provider, then start a task</p>
       </div>
     </main>
   )
@@ -2595,9 +2582,11 @@ function Offline({ cwd, error }: { cwd: string; error: string | null }): ReactEl
       <div className="offline__mark"><AgentOrb size={32} state={kind === 'transport' ? 'connecting' : 'breathing'} live={kind === 'transport'} /></div>
       <h1>{kind === 'transport' ? 'Connecting to the shared daemon' : kind === 'session' ? 'Session belongs to another workspace' : 'Could not open this workspace'}</h1>
       {error && <p className="connection-error" role="alert">{error}</p>}
-      <p>
-        The terminal, TUI and desktop app share a daemon across workspaces. Each task keeps its own workspace and session. The app connects automatically when the daemon is available.
-      </p>
+      <p>{kind === 'transport'
+        ? 'Xerxes will reconnect automatically when the shared runtime is available.'
+        : kind === 'session'
+          ? 'Open the workspace that owns this conversation, or retry if you’ve just switched folders.'
+          : 'Check that you can access the folder, then retry.'}</p>
       <button type="button" className="btn" onClick={() => store.retryConnection()}><Icon name="retry" size={13} /> Retry now</button>
       {cwd && <div className="cmd">Workspace: {cwd}</div>}
     </div>
@@ -3081,7 +3070,7 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
   }
   const canSubmit = choice !== 'keep' || note.trim() !== ''
   return (
-    <div ref={card} tabIndex={-1} className="plancard" role="alertdialog" aria-modal="false" aria-label="Plan ready"
+    <div ref={card} tabIndex={-1} className="plancard" role="alertdialog" aria-modal="false" aria-label="Review plan"
       onKeyDown={event => {
         if (event.defaultPrevented) return
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); submit(); return }
@@ -3091,8 +3080,7 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
       }}>
       <div className="plancard__head">
         <span className="plancard__dot" aria-hidden="true" />
-        <span className="plancard__title">Ready to code?</span>
-        <span className="plancard__tag">Plan ready</span>
+        <h2 className="plancard__title">Review plan</h2>
         <button type="button" className="plancard__hide" title="Hide this card without stopping the plan timer" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button>
       </div>
       {plan
@@ -3105,7 +3093,6 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
           </section>
         // Opens the plan itself (the newest plan artifact of this round), not just the list.
         : <button type="button" className="plancard__open" onClick={() => open('docs', planId)}><Icon name="file" size={13} /> Open the plan</button>}
-      <p className="plancard__ask">Would you like to proceed?</p>
       {approval.autoAcceptAt !== undefined && <p>If you don’t respond by {new Date(approval.autoAcceptAt).toLocaleTimeString()}, the plan will proceed with edits and commands automatically approved (3-minute timeout).</p>}
       <div className="plancard__opts" role="radiogroup" aria-label="How to proceed">
         {PLAN_CHOICES.map((option, index) => (
@@ -3267,9 +3254,23 @@ export function withoutDuplicateFailure(blocks: readonly Block[], error: string)
   ))
 }
 
+/** Only a current, successful rewind may replace composer text. */
+export function rewindPromptToRestore(result: {
+  readonly ok: boolean
+  readonly superseded?: boolean
+  readonly restoredPrompt?: string
+}, requested: boolean, fallback = ''): string | null {
+  if (!result.ok || result.superseded || !requested) return null
+  const prompt = result.restoredPrompt ?? fallback.trim()
+  return prompt && prompt !== 'Continue after the runtime restart' ? prompt : null
+}
+
 export function FailedCard({ failed }: { failed: NonNullable<Snapshot['failed']> }): ReactElement {
+  const retryHintId = useId()
   const [compacting, setCompacting] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const [rewinding, setRewinding] = useState(false)
+  const [rewindError, setRewindError] = useState<string>()
   // The old check only knew about credentials, so the single most common
   // recoverable failure — a provider usage limit — rendered as raw JSON
   // with a unix timestamp and offered a Retry that could only fail again.
@@ -3289,32 +3290,51 @@ export function FailedCard({ failed }: { failed: NonNullable<Snapshot['failed']>
               // Still offered when futile — the limit may have reset, and
               // hiding it would strand a user who knows it has — but never
               // as the obvious next thing to click.
-              title={view.retryIsFutile ? 'This will fail again until the cause above is resolved' : 'Continue from where the turn stopped'}
+              {...(view.retryIsFutile ? { 'aria-describedby': retryHintId } : { title: 'Continue from where the turn stopped' })}
               onClick={() => store.retryFailed()}
             >
               <Icon name="retry" size={13} /> Retry
             </button>}
+        {view.retryIsFutile && <small className="studio-muted" id={retryHintId}>Retry after resolving the issue above</small>}
         <button
           type="button"
           className="btn"
-          disabled={rewinding}
           title="Remove the failed turn from this conversation"
-          onClick={async () => {
-            setRewinding(true)
-            try {
-              const res = await store.rewindToMessage({ inclusive: true })
-              if (res.ok && res.restoredPrompt && res.restoredPrompt !== 'Continue after the runtime restart') {
-                prefillComposerPrompt(res.restoredPrompt)
-              }
-            } finally {
-              setRewinding(false)
-            }
-          }}
+          onClick={() => { setRewindError(undefined); setConfirming(true) }}
         >
-          <T3Icon name="undo" size={13} /> {rewinding ? 'Rewinding…' : 'Rewind last turn'}
+          <T3Icon name="undo" size={13} /> Rewind last turn
         </button>
         <button className="btn btn--ghost" onClick={() => store.resolveFailure()}>Dismiss</button>
       </div>
+      {confirming && <ActionDialog
+        title="Rewind the last turn?"
+        confirmLabel="Rewind last turn"
+        busyLabel="Rewinding…"
+        busy={rewinding}
+        destructive
+        {...(rewindError === undefined ? {} : { error: rewindError })}
+        onCancel={() => setConfirming(false)}
+        onConfirm={async () => {
+          if (rewinding) return
+          setRewinding(true)
+          setRewindError(undefined)
+          try {
+            const result = await store.rewindToMessage({ inclusive: true })
+            if (result.superseded) return
+            if (!result.ok) {
+              setRewindError(result.error || 'Could not rewind this conversation.')
+              return
+            }
+            setConfirming(false)
+            const restore = rewindPromptToRestore(result, true)
+            if (restore) prefillComposerPrompt(restore)
+          } finally {
+            setRewinding(false)
+          }
+        }}
+      >
+        <p>This removes the last turn from the conversation. It does not undo changes to workspace files.</p>
+      </ActionDialog>}
     </div>
   )
 }
@@ -4039,8 +4059,8 @@ function PlanReviewCard({
   return (
     <div className="qcard qcard--plan" role="form" aria-label="Plan review">
       <div className="qcard__head">
-        <span className="qcard__header-tag">plan review</span>
-        <span className="appr-policy">Exit plan · execution waits for your decision</span>
+        <span className="qcard__header-tag">Plan review</span>
+        <span className="appr-policy">Nothing runs until you decide</span>
       </div>
       <div className="qcard__q">{item.question}</div>
       {plan && <Markdown text={plan.markdown} />}
@@ -5105,7 +5125,7 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
           )}
         </div>
       )}
-      {snap.queue.length > 0 && <div className="composer-queue"><div className="composer-queue__heading">Queued messages <span>{snap.queue.length}</span></div><div className="composer-queue__list">{snap.queue.map(item => <div className="composer-queue__message" key={item.id}><p>{item.text}</p><div className="composer-queue__actions">{snap.turnActive && <button type="button" className="composer-queue__steer" title="Stop the running step and send this message now" onClick={() => void store.promoteQueued(item.id)}>Steer now</button>}<button type="button" className="composer-queue__drop" aria-label="Hide queued message from view" title="Hide from view only. This does not cancel the queued message." onClick={() => store.dropQueued(item.id)}><T3Icon name="close" size={13} /></button></div></div>)}</div></div>}
+      {snap.queue.length > 0 && <div className="composer-queue"><div className="composer-queue__heading">Queued messages <span>{snap.queue.length}</span></div><div className="composer-queue__list">{snap.queue.map(item => <div className="composer-queue__message" key={item.id}><p>{item.text}</p><div className="composer-queue__actions">{snap.turnActive && <button type="button" className="composer-queue__steer" title="Stop the running step and send this message now" onClick={() => void store.promoteQueued(item.id)}>Steer now</button>}<button type="button" className="btn btn--ghost" aria-label="Hide queued message from view" title="Hide from view only. The message will still be sent." onClick={() => store.dropQueued(item.id)}>Hide</button></div></div>)}</div></div>}
     </section>
 }
 

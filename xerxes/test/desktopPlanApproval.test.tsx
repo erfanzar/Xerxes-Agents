@@ -14,13 +14,13 @@ test('only an ExitPlanMode request is a plan decision', () => {
   expect(isPlanExitApproval({ toolName: 'ExitPlanModeToolX', action: '' })).toBe(false)
 })
 
-test('the plan card asks like Claude Code: Ready to code?, Would you like to proceed?, three numbered answers, not Allow/Deny', () => {
+test('the plan card shows a single review heading and three numbered choices', () => {
   const html = renderToStaticMarkup(createElement(PlanApprovalCard, {
     approval: { id: 'r1', action: '', description: '', toolName: 'ExitPlanModeTool' },
   }))
-  expect(html).toContain('Ready to code?')
-  expect(html).toContain('Plan ready')
-  expect(html).toContain('Would you like to proceed?')
+  expect(html).toContain('<h2 class="plancard__title">Review plan</h2>')
+  expect(html).not.toContain('Plan ready')
+  expect(html).not.toContain('Would you like to proceed?')
   expect(html).toContain('Yes, and auto-accept edits')
   expect(html).toContain('Yes, manually approve edits')
   expect(html).toContain('No, keep planning')

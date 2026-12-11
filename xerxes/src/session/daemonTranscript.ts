@@ -22,6 +22,12 @@ import {
   type PendingResumeReplay,
 } from './resumeRepair.js'
 import {
+  decodeTranscriptBuffer,
+  encodeZstdTranscript,
+  readZstdSkippableHeader,
+  type ZstdTranscriptHeader,
+} from './zstdTranscriptCodec.js'
+import {
   encodeTranscriptEvent,
   readTranscriptEventRecords,
   transcriptMessageAppendedEvent,
@@ -320,6 +326,10 @@ export interface TranscriptLoadOptions {
 export interface DaemonTranscriptStoreOptions {
   readonly currentProjectDirectory?: string
   readonly directory: string
+  /** Write snapshots as Zstd-3 framed `.json.zst` with an RFC 8878 skippable header. */
+  readonly compressSnapshots?: boolean
+  /** Reclaim fully-covered `.jsonl` crash journals after an atomic snapshot commit. */
+  readonly reclaimCoveredJournal?: boolean
   /** Maximum age before an unverifiable lock may be recovered. */
   readonly lockStaleMs?: number
   /** Maximum time a writer waits for an active cross-process owner. */
@@ -568,6 +578,8 @@ function validateGoalMetadata(metadata: Readonly<Record<string, unknown>>): bool
 export class DaemonTranscriptStore {
   private readonly currentProjectDirectory: string
   private readonly directory: string
+  private readonly compressSnapshots: boolean
+  private readonly reclaimCoveredJournal: boolean
   private readonly sidecars = new MetadataSidecarStore()
   private readonly listingHeaderCache = new Map<string, {
     readonly modifiedAtMillis: number
@@ -582,6 +594,8 @@ export class DaemonTranscriptStore {
   constructor(options: DaemonTranscriptStoreOptions) {
     this.directory = options.directory
     this.currentProjectDirectory = options.currentProjectDirectory ?? process.cwd()
+    this.compressSnapshots = options.compressSnapshots === true
+    this.reclaimCoveredJournal = options.reclaimCoveredJournal === true
     this.lockStaleMs = positiveDuration(options.lockStaleMs, 30_000)
     this.lockWaitMs = positiveDuration(options.lockWaitMs, 10_000)
     this.onSaveReadMode = options.onSaveReadMode
@@ -610,12 +624,9 @@ export class DaemonTranscriptStore {
     const transcript = await this.load(sessionKey, options)
     if (transcript) return { kind: 'loaded', transcript }
     if (!looksLikeSessionId(sessionKey)) return { kind: 'missing' }
-    try {
-      await stat(this.pathFor(sessionKey))
-      return { kind: 'corrupt' }
-    } catch (error) {
-      return isMissing(error) ? { kind: 'missing' } : { kind: 'corrupt' }
-    }
+    const existingPath = await this.resolveSnapshotPath(sessionKey)
+    if (existingPath) return { kind: 'corrupt' }
+    return { kind: 'missing' }
   }
 
   /**
@@ -626,6 +637,11 @@ export class DaemonTranscriptStore {
    * sessions or reloads every file to be safe.
    */
   async readHeader(sessionId: string): Promise<DaemonTranscriptHeaderResult> {
+    const zstPath = this.zstdPathFor(sessionId)
+    const zstHeader = await readZstdSkippableHeader(zstPath)
+    if (zstHeader) {
+      return this.headerFromZstd(zstHeader, sessionId)
+    }
     let head = ''
     try {
       const handle = await open(this.pathFor(sessionId), 'r')
@@ -718,7 +734,9 @@ export class DaemonTranscriptStore {
     } catch {
       return []
     }
-    const snapshots = new Set(entries.filter(entry => entry.endsWith('.json')).map(entry => basename(entry, '.json')))
+    const zstIds = new Set(entries.filter(entry => entry.endsWith('.json.zst')).map(entry => basename(entry, '.json.zst')))
+    const jsonIds = new Set(entries.filter(entry => entry.endsWith('.json')).map(entry => basename(entry, '.json')))
+    const snapshots = new Set([...zstIds, ...jsonIds])
     // A journal with no snapshot beside it is a session whose first turn never
     // finished saving; it lists through its journal until the first save.
     const orphanedJournals = entries
@@ -726,10 +744,14 @@ export class DaemonTranscriptStore {
       .map(entry => basename(entry, '.jsonl'))
       .filter(looksLikeSessionId)
     const stats = await Promise.all(
-      [...[...snapshots].filter(looksLikeSessionId).map(sessionId => ({ sessionId, orphaned: false })),
-        ...orphanedJournals.map(sessionId => ({ sessionId, orphaned: true }))]
-        .map(async ({ sessionId, orphaned }): Promise<DaemonTranscriptEntry | undefined> => {
-          const path = orphaned ? this.journalPathFor(sessionId) : this.pathFor(sessionId)
+      [...[...snapshots].filter(looksLikeSessionId).map(sessionId => ({ sessionId, orphaned: false, compressed: zstIds.has(sessionId) })),
+        ...orphanedJournals.map(sessionId => ({ sessionId, orphaned: true, compressed: false }))]
+        .map(async ({ sessionId, orphaned, compressed }): Promise<DaemonTranscriptEntry | undefined> => {
+          const path = orphaned
+            ? this.journalPathFor(sessionId)
+            : compressed
+              ? this.zstdPathFor(sessionId)
+              : this.pathFor(sessionId)
           try {
             const info = await stat(path)
             return { modifiedAtMillis: info.mtimeMs, path, sessionId, sizeBytes: info.size }
@@ -852,16 +874,46 @@ export class DaemonTranscriptStore {
         ? await this.eventLogSize(transcript.sessionId)
         : inheritedOffset
       const path = this.pathFor(transcript.sessionId)
+      const zstPath = this.zstdPathFor(transcript.sessionId)
       const sidecarPath = sidecarPathFor(path)
       // Growing metadata (agents, goal history, workflow runs) is stored once
       // per element in the sidecar. Its new elements must be durable before a
       // transcript that names them exists, so they are appended first.
       const split = splitMetadata(transcript.metadata)
       await this.sidecars.append(sidecarPath, split.entries)
-      await atomicJsonWrite(
-        path,
-        recordWithSidecar(daemonTranscriptRecord({ ...transcript, generation, eventLogOffset: coveredOffset, messages }), split),
+      const updatedAt = transcript.updatedAt || new Date().toISOString()
+      const finalRecord = recordWithSidecar(
+        daemonTranscriptRecord({ ...transcript, updatedAt, generation, eventLogOffset: coveredOffset, messages }),
+        split,
       )
+      if (this.compressSnapshots) {
+        const zstdHeader: ZstdTranscriptHeader = {
+          v: 3,
+          session_id: transcript.sessionId,
+          key: transcript.key,
+          agent_id: transcript.agentId,
+          cwd: transcript.cwd,
+          workspace: transcript.workspace,
+          updated_at: updatedAt,
+          generation,
+          event_log_offset: coveredOffset,
+          turn_count: transcript.turnCount,
+          message_count: messages.length,
+          ...(transcript.metadata.context_controls !== undefined ? { context_controls: transcript.metadata.context_controls } : {}),
+          metadata: compactListingMetadata(transcript.metadata),
+        }
+        await atomicBinaryWrite(zstPath, encodeZstdTranscript(finalRecord, zstdHeader))
+        await rm(path, { force: true })
+      } else {
+        await atomicJsonWrite(path, finalRecord)
+        await rm(zstPath, { force: true })
+      }
+      if (this.reclaimCoveredJournal && coversEventLog && coveredOffset > 0) {
+        // Snapshot is already durably fsynced and renamed; unlink the covered
+        // crash journal so multi-compaction sessions never leave 50-130 MiB
+        // `.jsonl` files behind. Any subsequent turn starts a fresh journal.
+        await rm(this.journalPathFor(transcript.sessionId), { force: true }).catch(() => undefined)
+      }
       // Superseded versions (an agent's earlier progress) are reclaimed only
       // once the transcript naming the live set is on disk.
       await this.sidecars.compact(sidecarPath, new Set(split.entries.keys())).catch((error: unknown) => {
@@ -928,19 +980,27 @@ export class DaemonTranscriptStore {
     return this.serializeTranscriptWrite(sessionId, async () => {
       this.listingHeaderCache.delete(sessionId)
       const path = this.pathFor(sessionId)
+      const zstPath = this.zstdPathFor(sessionId)
       // An orphaned journal would resurrect the deleted history the next time
       // this id is opened, so it goes with the snapshot. A journal alone is a
       // session too (one whose first turn never saved), so removing it counts.
       const hadJournal = await this.hasEventLog(sessionId)
       await rm(this.journalPathFor(sessionId), { force: true })
       await this.sidecars.remove(sidecarPathFor(path))
-      try {
-        await rm(path)
-        return true
-      } catch (error) {
-        if (isMissing(error)) return hadJournal
-        throw error
+      // Also clean up pre-compaction archives so deleted sessions leave zero orphans.
+      const precompactBase = `${path.replace(/\.json$/u, '')}.precompact.jsonl`
+      await rm(precompactBase, { force: true })
+      await rm(`${precompactBase}.zst`, { force: true })
+      let removedSnapshot = false
+      for (const candidate of [zstPath, path]) {
+        try {
+          await rm(candidate)
+          removedSnapshot = true
+        } catch (error) {
+          if (!isMissing(error)) throw error
+        }
       }
+      return removedSnapshot || hadJournal
     })
   }
 
@@ -949,6 +1009,104 @@ export class DaemonTranscriptStore {
       throw new ValidationError('session_id', 'must be an 8-32 character hexadecimal resume ID', sessionId)
     }
     return resolve(this.directory, `${sessionId}.json`)
+  }
+
+  zstdPathFor(sessionId: string): string {
+    if (!looksLikeSessionId(sessionId)) {
+      throw new ValidationError('session_id', 'must be an 8-32 character hexadecimal resume ID', sessionId)
+    }
+    return resolve(this.directory, `${sessionId}.json.zst`)
+  }
+
+  /**
+   * Safely compact an existing legacy `.json` transcript into Zstd-3 `.json.zst`
+   * and reclaim its fully-covered `.jsonl` crash journal, under the per-session lock.
+   */
+  async compactTranscriptOnDisk(sessionId: string): Promise<{ readonly bytesBefore: number; readonly bytesAfter: number; readonly compacted: boolean }> {
+    return this.serializeTranscriptWrite(sessionId, async () => {
+      const jsonPath = this.pathFor(sessionId)
+      const zstPath = this.zstdPathFor(sessionId)
+      const journalPath = this.journalPathFor(sessionId)
+      const jsonInfo = await stat(jsonPath).catch(() => undefined)
+      const zstInfo = await stat(zstPath).catch(() => undefined)
+      const journalInfo = await stat(journalPath).catch(() => undefined)
+      const bytesBefore = (jsonInfo?.size ?? 0) + (zstInfo?.size ?? 0) + (journalInfo?.size ?? 0)
+
+      let raw: unknown
+      let converted = false
+      if (jsonInfo?.isFile()) {
+        try {
+          raw = decodeTranscriptBuffer(await readFile(jsonPath))
+        } catch {
+          return { bytesBefore, bytesAfter: bytesBefore, compacted: false }
+        }
+        if (!isRecord(raw)) return { bytesBefore, bytesAfter: bytesBefore, compacted: false }
+        const metadata = isRecord(raw.metadata) ? raw.metadata : {}
+        const zstdHeader: ZstdTranscriptHeader = {
+          v: 3,
+          session_id: stringValue(raw.session_id) || sessionId,
+          key: stringValue(raw.key) || sessionId,
+          agent_id: stringValue(raw.agent_id) || 'default',
+          cwd: stringValue(raw.cwd) || stringValue(raw.project_dir) || this.currentProjectDirectory,
+          workspace: stringValue(raw.workspace) || '',
+          updated_at: stringValue(raw.updated_at) || new Date(jsonInfo.mtimeMs).toISOString(),
+          generation: integerValue(raw.generation),
+          event_log_offset: optionalNonNegativeInteger(raw.event_log_offset) ?? 0,
+          turn_count: integerValue(raw.turn_count),
+          message_count: Array.isArray(raw.messages) ? raw.messages.length : integerValue(raw.message_count),
+          ...(metadata.context_controls !== undefined ? { context_controls: metadata.context_controls } : {}),
+          metadata: compactListingMetadata(metadata),
+        }
+        await atomicBinaryWrite(zstPath, encodeZstdTranscript(raw, zstdHeader))
+        await utimes(zstPath, new Date(jsonInfo.atimeMs), new Date(jsonInfo.mtimeMs)).catch(() => undefined)
+        await rm(jsonPath, { force: true })
+        this.listingHeaderCache.delete(sessionId)
+        converted = true
+      }
+
+      // Reclaim covered `.jsonl` crash journal if snapshot offset >= journal size.
+      let journalReclaimed = false
+      if (journalInfo?.isFile() && journalInfo.size > 0) {
+        const header = await readZstdSkippableHeader(zstPath)
+        const coveredOffset = header?.event_log_offset
+          ?? (isRecord(raw) ? optionalNonNegativeInteger(raw.event_log_offset) ?? 0 : 0)
+        if (coveredOffset >= journalInfo.size) {
+          await rm(journalPath, { force: true }).catch(() => undefined)
+          journalReclaimed = true
+        }
+      }
+
+      const nextZst = await stat(zstPath).catch(() => undefined)
+      const nextJson = await stat(jsonPath).catch(() => undefined)
+      const nextJournal = await stat(journalPath).catch(() => undefined)
+      const bytesAfter = (nextZst?.size ?? 0) + (nextJson?.size ?? 0) + (nextJournal?.size ?? 0)
+      return { bytesBefore, bytesAfter, compacted: converted || journalReclaimed }
+    })
+  }
+
+  private async resolveSnapshotPath(sessionId: string): Promise<string | undefined> {
+    for (const candidate of [this.zstdPathFor(sessionId), this.pathFor(sessionId)]) {
+      const info = await stat(candidate).catch(() => undefined)
+      if (info?.isFile()) return candidate
+    }
+    return undefined
+  }
+
+  private headerFromZstd(header: ZstdTranscriptHeader, sessionId: string): DaemonTranscriptHeaderResult {
+    const cwdRaw = header.cwd || this.currentProjectDirectory
+    return {
+      kind: 'header',
+      header: {
+        agentId: header.agent_id || 'default',
+        cwd: normalizeProjectDirectory(cwdRaw, this.currentProjectDirectory, this.workspaceRoot),
+        key: header.key || sessionId,
+        messageCount: integerValue(header.message_count),
+        metadata: isRecord(header.metadata) ? header.metadata : {},
+        sessionId: header.session_id || sessionId,
+        turnCount: integerValue(header.turn_count),
+        updatedAt: header.updated_at || '',
+      },
+    }
   }
 
   /**
@@ -973,7 +1131,14 @@ export class DaemonTranscriptStore {
     for (let attempt = 0; ; attempt += 1) {
       orphaned = false
       try {
-        raw = JSON.parse(await readFile(this.pathFor(sessionId), 'utf8')) as unknown
+        const snapshotPath = await this.resolveSnapshotPath(sessionId)
+        if (!snapshotPath) {
+          if (!(await this.hasEventLog(sessionId))) return undefined
+          raw = { session_id: sessionId, messages: [] }
+          orphaned = true
+        } else {
+          raw = decodeTranscriptBuffer(await readFile(snapshotPath))
+        }
       } catch (error) {
         if (!isMissing(error) || !(await this.hasEventLog(sessionId))) return undefined
         raw = { session_id: sessionId, messages: [] }
@@ -1016,6 +1181,15 @@ export class DaemonTranscriptStore {
     | { readonly kind: 'header'; readonly eventLogOffset: number; readonly generation: number; readonly contextControls?: unknown }
     | { readonly kind: 'fallback' }
   > {
+    const zstHeader = await readZstdSkippableHeader(this.zstdPathFor(sessionId))
+    if (zstHeader && typeof zstHeader.generation === 'number' && Number.isFinite(zstHeader.generation)) {
+      return {
+        kind: 'header',
+        eventLogOffset: optionalNonNegativeInteger(zstHeader.event_log_offset) ?? 0,
+        generation: integerValue(zstHeader.generation),
+        ...(zstHeader.context_controls !== undefined ? { contextControls: zstHeader.context_controls } : {}),
+      }
+    }
     let head = ''
     try {
       const handle = await open(this.pathFor(sessionId), 'r')
@@ -1104,7 +1278,9 @@ export class DaemonTranscriptStore {
     sessionId: string,
   ): Promise<{ readonly eventLogOffset: number; readonly generation: number; readonly messages: readonly RawMessage[]; readonly contextControls?: unknown }> {
     try {
-      const raw = JSON.parse(await readFile(this.pathFor(sessionId), 'utf8')) as unknown
+      const snapshotPath = await this.resolveSnapshotPath(sessionId)
+      if (!snapshotPath) return { eventLogOffset: 0, generation: 0, messages: [] }
+      const raw = decodeTranscriptBuffer(await readFile(snapshotPath))
       return {
         eventLogOffset: isRecord(raw) ? optionalNonNegativeInteger(raw.event_log_offset) ?? 0 : 0,
         generation: isRecord(raw) ? integerValue(raw.generation) : 0,
@@ -1603,6 +1779,32 @@ function lockToken(contents: string): string | undefined {
 
 async function atomicJsonWrite(path: string, value: Record<string, unknown>): Promise<void> {
   await atomicTextWrite(path, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+async function atomicBinaryWrite(path: string, bytes: Uint8Array): Promise<void> {
+  await mkdir(dirname(path), { recursive: true })
+  const temporaryPath = resolve(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`)
+  try {
+    const handle = await open(temporaryPath, 'w')
+    try {
+      await handle.writeFile(bytes)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporaryPath, path)
+    if (process.platform !== 'win32') {
+      const directoryHandle = await open(dirname(path), 'r')
+      try {
+        await directoryHandle.sync()
+      } finally {
+        await directoryHandle.close()
+      }
+    }
+  } catch (error) {
+    await rm(temporaryPath, { force: true })
+    throw error
+  }
 }
 
 async function atomicTextWrite(path: string, contents: string): Promise<void> {

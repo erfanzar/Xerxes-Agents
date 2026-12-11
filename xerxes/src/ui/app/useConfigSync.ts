@@ -9,6 +9,7 @@ import type { GatewayClient } from '../gatewayClient.js'
 import type { ConfigFullResponse, ConfigMtimeResponse } from '../gatewayTypes.js'
 import { DEFAULT_VOICE_RECORD_KEY, type ParsedVoiceRecordKey, parseVoiceRecordKey } from '../lib/platform.js'
 import { asRpcResult } from '../lib/rpc.js'
+import { envDisablesTerminalNotifications } from '../lib/terminalNotify.js'
 import { applyMouseTracking } from '../lib/terminalRuntime.opentui.js'
 
 import {
@@ -186,7 +187,7 @@ export const applyDisplay = (
 ) => {
   const d = cfg?.config?.display ?? {}
 
-  setBell(!!d.bell_on_complete)
+  setBell(d.bell_on_complete !== false && !envDisablesTerminalNotifications())
 
   // Only push the voice record key when the RPC actually returned a
   // config payload. ``quietRpc()`` collapses failures to ``null``; if we

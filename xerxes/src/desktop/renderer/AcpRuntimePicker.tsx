@@ -610,25 +610,29 @@ export function AcpRuntimePicker({
                       <RuntimeBrandIcon provider="acp" size={14} />
                       <strong>Connect custom ACP</strong>
                     </div>
-                    <input
-                      ref={commandInputRef}
-                      type="text"
-                      className="acp-custom__input"
-                      aria-label="ACP command"
-                      placeholder="Command (e.g. agy, hermes-acp, codex)"
-                      spellCheck={false}
-                      value={customCommand}
-                      onChange={event => setCustomCommand(event.target.value)}
-                    />
-                    <input
-                      type="text"
-                      className="acp-custom__input"
-                      aria-label="ACP arguments"
-                      placeholder="Args (optional, e.g. acp --stdio)"
-                      spellCheck={false}
-                      value={customArgs}
-                      onChange={event => setCustomArgs(event.target.value)}
-                    />
+                    <label>
+                      Command
+                      <input
+                        ref={commandInputRef}
+                        type="text"
+                        className="acp-custom__input"
+                        placeholder="e.g. agy"
+                        spellCheck={false}
+                        value={customCommand}
+                        onChange={event => setCustomCommand(event.target.value)}
+                      />
+                    </label>
+                    <label>
+                      Arguments (optional)
+                      <input
+                        type="text"
+                        className="acp-custom__input"
+                        placeholder="e.g. acp --stdio"
+                        spellCheck={false}
+                        value={customArgs}
+                        onChange={event => setCustomArgs(event.target.value)}
+                      />
+                    </label>
                     <div className="acp-custom__actions">
                       <button
                         type="button"

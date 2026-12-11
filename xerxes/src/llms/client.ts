@@ -2169,7 +2169,7 @@ function responsesPayload(
   if (request.serviceTier !== undefined) {
     payload.service_tier = request.serviceTier
   }
-  if (request.thinking?.effort) {
+  if (isGradedEffort(request.thinking?.effort) && request.thinking?.effort !== 'none') {
     payload.include = ['reasoning.encrypted_content']
   }
   if (request.tools?.length) {
@@ -2460,11 +2460,56 @@ function addResponsesSampling(
     payload.top_p = request.topP
   }
   const effort = request.thinking?.effort
-  if (isGradedEffort(effort)) {
-    // Pi's Responses adapter requests only the effort; `summary: 'auto'` is a
-    // native Responses extension that strict third-party hosts reject.
-    payload.reasoning = { effort }
+  const reasoning = wireCapability({ provider: providerName, model: request.model }).reasoning
+  if (reasoning?.supported === false) {
+    return
   }
+  const thinkingEnabled = request.thinking !== undefined && effort !== 'off' && effort !== 'none'
+  if (thinkingEnabled && effort && isGradedEffort(effort) && effort !== 'none') {
+    const validEffort = fitReasoningEffort(effort, reasoning?.efforts)
+    if (validEffort) {
+      // Pi's Responses adapter requests only the effort; `summary: 'auto'` is a
+      // native Responses extension that strict third-party hosts reject.
+      payload.reasoning = { effort: validEffort }
+    }
+  } else if (!thinkingEnabled && request.thinking !== undefined && reasoning?.canDisable !== false && reasoning?.offEffort) {
+    payload.reasoning = { effort: reasoning.offEffort }
+  }
+}
+
+const EFFORT_LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/** Clamp a requested effort word to the model's published efforts when known, preventing HTTP 400 after /model switches. */
+function fitReasoningEffort(effort: string, supported: readonly string[] | undefined): string | undefined {
+  if (!supported || supported.length === 0) return effort
+  if (supported.includes(effort)) return effort
+  const targetRank = EFFORT_LADDER.indexOf(effort as (typeof EFFORT_LADDER)[number])
+  if (targetRank < 0) return undefined
+  // Walk downward first (e.g. xhigh -> high on o3/gpt-5-mini), then upward if only higher exists.
+  for (let i = targetRank - 1; i >= 0; i -= 1) {
+    if (supported.includes(EFFORT_LADDER[i]!)) return EFFORT_LADDER[i]
+  }
+  for (let i = targetRank + 1; i < EFFORT_LADDER.length; i += 1) {
+    if (supported.includes(EFFORT_LADDER[i]!)) return EFFORT_LADDER[i]
+  }
+  return undefined
+}
+
+const STRICT_OPENAI_NO_THINKING_BUDGET = new Set<ProviderName>([
+  'openai',
+  'openai-codex',
+  'xai',
+  'groq',
+  'cerebras',
+  'together',
+  'mistral',
+  'openrouter',
+])
+
+function isOpenAiReasoningChatModel(providerName: ProviderName, model: string): boolean {
+  if (providerName !== 'openai') return false
+  const id = model.trim().toLowerCase().replace(/^openai\//, '')
+  return /^(?:o[134](?:$|-)|gpt-5(?:$|-))/.test(id)
 }
 
 function addSampling(
@@ -2475,11 +2520,12 @@ function addSampling(
   if (request.temperature !== undefined && supportsTemperature(providerName, request.model, request.temperature)) {
     payload.temperature = request.temperature
   }
+  const useMaxCompletionTokens = isOpenAiReasoningChatModel(providerName, request.model)
   if (isOpenAiOutputTokenProvider(providerName)) {
     const maxTokens = resolveMaxOutputTokens(request.maxTokens, wireCapability({ provider: providerName, model: request.model }).maxOutputTokens)
-    if (maxTokens !== -1) payload.max_tokens = maxTokens
+    if (maxTokens !== -1) payload[useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = maxTokens
   } else if (request.maxTokens !== undefined) {
-    payload.max_tokens = request.maxTokens
+    payload[useMaxCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = request.maxTokens
   }
   if (request.topP !== undefined) {
     payload.top_p = request.topP
@@ -2497,7 +2543,8 @@ function addSampling(
   // How this model reasons, as its provider (else models.dev) reports it. The
   // effort offered was the provider's own word, so it goes out as chosen.
   const reasoning = wireCapability({ provider: providerName, model: request.model }).reasoning
-  const reasoningEffort = isGradedEffort(effort) && effort !== 'none' ? effort : undefined
+  const rawReasoningEffort = isGradedEffort(effort) && effort !== 'none' ? effort : undefined
+  const reasoningEffort = rawReasoningEffort ? fitReasoningEffort(rawReasoningEffort, reasoning?.efforts) : undefined
   const thinkingEnabled = request.thinking !== undefined && effort !== 'off' && effort !== 'none'
   // Reported "cannot be switched off": never send a disable the provider would reject.
   const canDisable = reasoning?.canDisable !== false
@@ -2542,7 +2589,12 @@ function addSampling(
     // OpenAI-style: off is the model's own off effort (e.g. `none`).
     payload.reasoning_effort = reasoning.offEffort
   }
-  if (request.thinking?.budgetTokens !== undefined) {
+  if (
+    request.thinking?.budgetTokens !== undefined
+    && thinkingEnabled
+    && reasoning?.supported !== false
+    && !STRICT_OPENAI_NO_THINKING_BUDGET.has(providerName)
+  ) {
     payload.thinking_budget = request.thinking.budgetTokens
   }
   if (request.extraBody) {

@@ -272,7 +272,7 @@ test('complete maps the thinking effort onto the request and refuses an unsuppor
     await r.client.call('hub.model.complete', completion({ effort: 'high', max_tokens: 500 }))
     expect(r.fake.requests[0]).toMatchObject({ maxTokens: 500, thinking: { effort: 'high' } })
     await r.client.call('hub.model.complete', completion({ effort: 'off' }))
-    expect(r.fake.requests[1]!.thinking).toBeUndefined()
+    expect(r.fake.requests[1]!.thinking).toEqual({ effort: 'none' })
     const refused = await r.client.call('hub.model.complete', completion({ effort: 'ultra-mega' }))
     expect(refused).toMatchObject({ ok: false, code: 'invalid_request' })
     expect(r.fake.requests).toHaveLength(2)

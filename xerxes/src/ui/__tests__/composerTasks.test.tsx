@@ -16,8 +16,8 @@ for(const width of [42,100,160])test(`task context is absent when empty and stay
   await screen.flush();expect(screen.captureCharFrame()).not.toContain('Tasks');expect(screen.captureCharFrame()).not.toContain('Goal')
   act(()=>{$uiState.set({...$uiState.get(),info:{goal:'Review the project',goal_phase:'active'} as never})})
   await screen.flush();let frame=screen.captureCharFrame();expect(frame).toContain('Goal');expect(frame).not.toContain('0/0');expect(frame.indexOf('Review the project')).toBeLessThan(frame.indexOf('Prompt input'))
-  act(()=>patchTurnState({todos:[{id:'one',content:'Inspect dependencies',status:'in_progress'},{id:'two',content:'Read instructions',status:'completed'}]}))
-  await screen.flush();frame=screen.captureCharFrame();expect(frame).toContain('Tasks 1/2');expect(frame).toContain('Inspect dependencies')
+  act(()=>patchTurnState({todos:[{id:'one',content:'Read instructions',status:'completed'},{id:'two',content:'Inspect dependencies',status:'in_progress'},{id:'three',content:'Run verification',status:'pending'}]}))
+  await screen.flush();frame=screen.captureCharFrame();expect(frame).toContain('Tasks 1/3');expect(frame).toContain('✓ Read instructions');expect(frame).toContain('Inspect dependencies');expect(frame).toContain('○ Run verification')
   // While idle, an unfinished in_progress todo renders a calm static ○ (never a stuck spinning Braille glyph).
   expect(frame).toContain('○ Inspect dependencies')
   expect(BRAILLE_SPINNER_FRAMES.some(glyph => frame.includes(glyph))).toBe(false)

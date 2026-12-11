@@ -12,7 +12,7 @@ import { DesktopRail, FilesPanel, WorkspacePanel } from '../src/desktop/renderer
 import { FileActions } from '../src/desktop/renderer/FilePreview.js'
 import { primaryAction } from '../src/desktop/renderer/GitPanel.js'
 import { GoalInspector } from '../src/desktop/renderer/GoalInspector.js'
-import { ArtifactsSection, SubagentsSection, type ArtifactRow } from '../src/desktop/renderer/RailSections.js'
+import { ArtifactsSection, SubagentsSection, artifactDraftKey, unsavedArtifactDrafts, type ArtifactRow } from '../src/desktop/renderer/RailSections.js'
 import {
   RightPanelLauncher,
   isEditableEventTarget,
@@ -380,8 +380,6 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
         snap: makeSnap(),
         onPick: () => undefined,
         onClose: () => undefined,
-        filesExpanded: false,
-        toggleFilesExpanded: () => undefined,
       }),
     )
     expect(html).toContain('aria-label="Close right panel"')
@@ -531,6 +529,23 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
     expect(mdDetailHtml).not.toContain('class="rsec__kind-pill"')
     expect(mdDetailHtml).not.toContain('class="rsec__ver-pill"')
     expect(mdDetailHtml).toContain('<h1 class="artdoc__title">Architecture Notes</h1>')
+
+    // An unsaved draft survives the remount that a rail tab switch causes.
+    unsavedArtifactDrafts.set(artifactDraftKey('sess-1', mdRow.id), 'Unsaved draft body')
+    try {
+      const remountedHtml = renderToStaticMarkup(
+        createElement(ArtifactsSection, {
+          sessionKey: 'sess-1',
+          online: true,
+          target: { id: mdRow.id, count: 1 },
+          initialDocument: { row: mdRow, content: '# Architecture Notes\n\nClean body.' },
+        }),
+      )
+      expect(remountedHtml).toContain('class="rsec__editor"')
+      expect(remountedHtml).toContain('Unsaved draft body')
+    } finally {
+      unsavedArtifactDrafts.clear()
+    }
 
     const railSectionsSrc = readFileSync(join(rendererDir, 'RailSections.tsx'), 'utf8')
     expect(railSectionsSrc).toContain('Discard unsaved changes to this artifact?')

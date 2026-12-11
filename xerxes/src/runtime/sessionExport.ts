@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 
 import { xerxesHome } from '../daemon/paths.js'
 import { displayTitle } from '../daemon/titleGenerator.js'
+import { decodeTranscriptBuffer } from '../session/zstdTranscriptCodec.js'
 import { joinMetadataSidecar, sidecarPathFor } from '../session/metadataSidecar.js'
 
 export const EXPORT_SCHEMA = 'xerxes.session.export.v1'
@@ -102,14 +103,24 @@ export async function listSavedSessions(options: ListSavedSessionsOptions = {}):
   const entries = await directoryEntries(root)
 
   const sessions: SavedSession[] = []
-  for (const entry of entries) {
-    if (!entry.isFile() || entry.name.startsWith('.') || !entry.name.endsWith('.json')) {
+  const seenIds = new Set<string>()
+  // Prefer compressed `.json.zst` over legacy `.json` when both exist transiently.
+  const ordered = [...entries].sort((left, right) => {
+    const leftZst = left.name.endsWith('.json.zst') ? 0 : 1
+    const rightZst = right.name.endsWith('.json.zst') ? 0 : 1
+    return leftZst - rightZst || left.name.localeCompare(right.name)
+  })
+  for (const entry of ordered) {
+    if (!entry.isFile() || entry.name.startsWith('.') || (!entry.name.endsWith('.json') && !entry.name.endsWith('.json.zst'))) {
       continue
     }
+    const id = entry.name.replace(/\.json(?:\.zst)?$/u, '')
+    if (seenIds.has(id)) continue
     const saved = await readSavedSession(join(root, entry.name), options.pathResolver)
     if (!saved || (projectDirectory !== undefined && saved.projectDirectory !== projectDirectory)) {
       continue
     }
+    seenIds.add(id)
     sessions.push(saved)
   }
   return sessions.sort(compareSavedSessions)
@@ -118,7 +129,7 @@ export async function listSavedSessions(options: ListSavedSessionsOptions = {}):
 /** Produce compact metadata for lists and selection diagnostics. */
 export function savedSessionSummary(saved: SavedSession): SavedSessionSummary {
   const record = saved.record
-  const sessionId = firstText(record.session_id) || basename(saved.path, '.json')
+  const sessionId = firstText(record.session_id) || basename(saved.path).replace(/\.json(?:\.zst)?$/u, '')
   return {
     id: sessionId,
     session_id: sessionId,
@@ -178,7 +189,7 @@ export async function selectSavedSession(
 
 /** Return the adjacent archive path used for a legacy session record. */
 export function archivePathFor(recordPath: string): string {
-  const name = basename(recordPath, '.json')
+  const name = basename(recordPath).replace(/\.json(?:\.zst)?$/u, '')
   return join(dirname(recordPath), name + '.archive.jsonl')
 }
 
@@ -284,8 +295,8 @@ async function readSavedSession(
   pathResolver: SessionExportPathResolver | undefined,
 ): Promise<SavedSession | undefined> {
   try {
-    const [text, details] = await Promise.all([readFile(path, 'utf8'), stat(path)])
-    const parsed: unknown = JSON.parse(text)
+    const [bytes, details] = await Promise.all([readFile(path), stat(path)])
+    const parsed: unknown = decodeTranscriptBuffer(bytes)
     if (!isRecord(parsed) || !recordHasHistory(parsed)) {
       return undefined
     }

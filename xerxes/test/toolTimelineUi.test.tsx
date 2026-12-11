@@ -143,7 +143,7 @@ describe('ToolTimelineGroup', () => {
     expect(expandedHtml).toContain('5 steps')
     expect(expandedHtml).toContain('4.2s')
     expect(expandedHtml).toContain('Expand all diffs')
-    expect(expandedHtml).toContain('>Collapse<')
+    expect(expandedHtml).not.toContain('>Collapse<')
   })
 
   test('renders standalone error-notice-only groups directly inline without Runtime error box, triangle, or 1 failed pill', () => {
@@ -233,7 +233,7 @@ describe('ToolTimelineGroup', () => {
     const html = renderToStaticMarkup(createElement(ToolTimelineGroup, { blocks, active: false, turnActive: false, defaultOpen: true }))
     expect(html).toContain('tool-timeline__toolbar')
     expect(html).toContain('Expand all diffs')
-    expect(html).toContain('>Collapse<')
+    expect(html).not.toContain('>Collapse<')
     expect(html).toContain('tool-timeline__rail')
     // Normal settled steps carry zero cartoon dots/diamonds
     expect(html).not.toContain('tool-timeline__node')
@@ -431,7 +431,7 @@ describe('FileToolRow (Read, Edit, Write, ApplyPatchTool, FileOutlineTool)', () 
     expect(tool?.kind).toBe('patch')
     expect(fileToolStats(patchItem)).toEqual({ adds: 3, dels: 1 })
 
-    const html = renderToStaticMarkup(createElement(FileToolRow, { item: patchItem, tool: tool!, failed: false }))
+    const html = renderToStaticMarkup(createElement(FileToolRow, { item: patchItem, tool: tool!, failed: false, defaultExpanded: true }))
     expect(html).toContain('>Patch<')
     expect(html).toContain('Execution.tsx')
     expect(html).toContain('+1 file')
@@ -596,7 +596,7 @@ describe('Semantic Tool Formatting (Shell, Search, Web, Skill, MCP, Memory, Sche
     expect(css).toContain('.tool-timeline__meta{display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;')
     expect(css).toContain('.tool-timeline-wrap>.activity-group>.tool-timeline__body{margin:4px 0 8px 4px;padding:2px 0 2px 14px;border:0;border-left:1px solid var(--x-hairline);border-radius:0;background:transparent;')
     expect(css).toContain('.tool-timeline__live-strip{display:flex;flex-direction:column;gap:2px;margin:2px 0 4px 4px;padding:2px 0 2px 14px;border:0;border-left:1px solid var(--x-hairline);border-radius:0;background:transparent}')
-    expect(css).toContain('.swarm-spawn-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 12px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-card);')
+    expect(css).toContain('.swarm-spawn-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;padding:8px 12px;border:1px solid var(--x-hairline);border-radius:var(--r-md);background:var(--x-card);')
     expect(css).toContain('.swarm-spawn-summary button.swarm-tool__open{margin-left:auto;flex:none}')
     expect(css).toContain('.execution-row__main{display:flex;align-items:center;flex-wrap:nowrap;')
     expect(css).toContain('.execution-row[open][data-command] .execution-row__target')

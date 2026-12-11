@@ -1,8 +1,9 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { lstat } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { isCompactionSummaryMessage } from '../context/compressor.js'
+import { decodeMaybeZstdUtf8 } from '../session/zstdTranscriptCodec.js'
 import type { DaemonSession } from './runtime.js'
 
 type Message = DaemonSession['messages'][number]
@@ -144,47 +145,68 @@ export class ArchiveHistory {
    * await rather than splicing in messages that went stale during the read. */
   async archived(path: string | undefined): Promise<ArchivedHistory | undefined> {
     if (!path) return undefined
-    const info = await lstat(path).catch(error => {
+    let resolvedPath = path
+    let info = await lstat(resolvedPath).catch(error => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
     })
+    if (!info && !resolvedPath.endsWith('.zst')) {
+      const zstPath = `${resolvedPath}.zst`
+      const zstInfo = await lstat(zstPath).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw error
+      })
+      if (zstInfo) {
+        resolvedPath = zstPath
+        info = zstInfo
+      }
+    }
     if (!info) return undefined
     if (!info.isFile()) throw new Error('Conversation archive must be a regular file')
     if (info.size > 256 * 1024 * 1024) throw new Error('Conversation archive exceeds 256 MiB; export it before loading older history')
     const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`
-    let cached = this.cache.get(path)
+    let cached = this.cache.get(resolvedPath)
     if (cached?.stamp !== stamp) {
       const history: Stitched = { messages: [], keys: [] }
-      let pending = '', retained: number | undefined, skipped = 0
-      const reader = Bun.file(path).stream().pipeThrough(new TextDecoderStream()).getReader()
-      try {
-        for (;;) {
-          const chunk = await reader.read()
-          if (chunk.done) break
-          pending += chunk.value
-          let boundary: number
-          while ((boundary = pending.indexOf('\n')) >= 0) {
-            const line = pending.slice(0, boundary)
-            pending = pending.slice(boundary + 1)
-            if (!line.trim()) continue
-            const record = parseRecord(line)
-            const rows = record && 'messages' in record ? record.messages : undefined
-            if (!record || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || typeof row.role !== 'string')) {
-              // One bad record used to make the whole session unopenable. The
-              // file stays untouched for recovery; the view skips the record.
-              skipped++
-              continue
-            }
-            stitchWindow(history, rows as Message[], false, retained)
-            retained = retainedCount(record)
-          }
+      let retained: number | undefined, skipped = 0
+      const ingestLine = (line: string): void => {
+        if (!line.trim()) return
+        const record = parseRecord(line)
+        const rows = record && 'messages' in record ? record.messages : undefined
+        if (!record || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || typeof row.role !== 'string')) {
+          // One bad record used to make the whole session unopenable. The
+          // file stays untouched for recovery; the view skips the record.
+          skipped++
+          return
         }
-      } finally { await reader.cancel(); reader.releaseLock() }
-      if (skipped) this.report(`Conversation archive ${path}: skipped ${skipped} unreadable record${skipped === 1 ? '' : 's'}; the file is preserved for recovery`)
+        stitchWindow(history, rows as Message[], false, retained)
+        retained = retainedCount(record)
+      }
+      if (resolvedPath.endsWith('.zst')) {
+        const text = decodeMaybeZstdUtf8(await readFile(resolvedPath))
+        for (const line of text.split('\n')) ingestLine(line)
+      } else {
+        let pending = ''
+        const reader = Bun.file(resolvedPath).stream().pipeThrough(new TextDecoderStream()).getReader()
+        try {
+          for (;;) {
+            const chunk = await reader.read()
+            if (chunk.done) break
+            pending += chunk.value
+            let boundary: number
+            while ((boundary = pending.indexOf('\n')) >= 0) {
+              const line = pending.slice(0, boundary)
+              pending = pending.slice(boundary + 1)
+              ingestLine(line)
+            }
+          }
+        } finally { await reader.cancel(); reader.releaseLock() }
+      }
+      if (skipped) this.report(`Conversation archive ${resolvedPath}: skipped ${skipped} unreadable record${skipped === 1 ? '' : 's'}; the file is preserved for recovery`)
       // An append in progress is not a complete archive record yet.
       cached = { stamp, bytes: info.size, history, retained }
-      this.cache.delete(path)
-      if (info.size <= 64 * 1024 * 1024) this.cache.set(path, cached)
+      this.cache.delete(resolvedPath)
+      if (info.size <= 64 * 1024 * 1024) this.cache.set(resolvedPath, cached)
       while (this.cache.size > 2 || [...this.cache.values()].reduce((sum, entry) => sum + entry.bytes, 0) > 64 * 1024 * 1024) this.cache.delete(this.cache.keys().next().value!)
     }
     const { history, retained } = cached

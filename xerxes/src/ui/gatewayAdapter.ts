@@ -458,7 +458,14 @@ export function adaptDaemonEvent(type: string, payload: Record<string, unknown>)
         return [{ type: 'status.update', payload: { kind: payload.kind, text: str(payload.text), ...(promptTokens ? { prompt_tokens: promptTokens } : {}) } }]
       }
       if (payload.kind === 'compressing' || payload.kind === 'compaction') {
-        return [{ type: 'status.update', payload: { kind: payload.kind, text: str(payload.text) } }]
+        return [{
+          type: 'status.update',
+          payload: {
+            kind: payload.kind,
+            text: str(payload.text),
+            ...(payload.compacted === true ? { compacted: true } : {}),
+          },
+        }]
       }
       if (payload.kind === 'plan') {
         return [{ type: 'status.update', payload: { kind: 'info', text: str(payload.text, 'plan updated') } }]

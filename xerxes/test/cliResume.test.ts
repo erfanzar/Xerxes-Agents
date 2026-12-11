@@ -2,9 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { decodeTranscriptBuffer } from '../src/session/zstdTranscriptCodec.js'
 
 const CLI = join(import.meta.dir, '../src/cli.ts')
 
@@ -176,7 +178,9 @@ async function resumeWithAWrite(
       ]),
     )
 
-    const persisted = JSON.parse(await readFile(join(sessions, `${sessionId}.json`), 'utf8')) as {
+    const zstPath = join(sessions, `${sessionId}.json.zst`)
+    const transcriptPath = existsSync(zstPath) ? zstPath : join(sessions, `${sessionId}.json`)
+    const persisted = decodeTranscriptBuffer(new Uint8Array(await readFile(transcriptPath))) as {
       messages: Array<{ content?: string; role: string }>
       turn_count: number
     }

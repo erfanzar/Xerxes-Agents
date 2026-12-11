@@ -779,7 +779,7 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
         expect(fileTool.files.map(f => f.path)).toEqual(['src/a.ts', 'src/b.ts'])
       }
       expect(fileToolStats(liveItem)).toEqual({ adds: 3, dels: 2 })
-      const rowHtml = renderToStaticMarkup(createElement(FileToolRow, { item: liveItem, tool: fileTool!, failed: false }))
+      const rowHtml = renderToStaticMarkup(createElement(FileToolRow, { item: liveItem, tool: fileTool!, failed: false, defaultExpanded: true }))
       expect(rowHtml).toContain('src/a.ts')
       expect(rowHtml).toContain('src/b.ts')
     }

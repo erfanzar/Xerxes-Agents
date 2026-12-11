@@ -40,7 +40,18 @@ export const shiftQueuedMessage = (
 }
 
 /** The one canonical transcript shape for normal and mid-turn user input. */
-export const queuedUserMessage = (message: QueuedMessage): Msg => ({
-  role: 'user',
-  text: message.displayText
-})
+export const queuedUserMessage = (message: QueuedMessage): Msg => {
+  const images = message.images?.length
+    ? message.images.map(image => ({
+        mediaType: image.mediaType,
+        name: image.name,
+        size: image.size
+      }))
+    : undefined
+
+  return {
+    ...(images ? { images } : {}),
+    role: 'user',
+    text: message.displayText
+  }
+}

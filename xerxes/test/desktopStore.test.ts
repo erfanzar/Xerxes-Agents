@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.9.0',
+  daemon_version: '0.9.1',
   daemon_build_id: 'current-build',
 }
 
@@ -750,7 +750,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.0' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.1' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 
@@ -2601,6 +2601,33 @@ describe('interaction response ownership', () => {
 
 describe('rapid session navigation', () => {
   afterEach(() => { delete (globalThis as { window?: unknown }).window })
+  test('a rewind completed while another conversation opens is superseded and cannot restore its prompt', async () => {
+    const bridge = new FakeBridge(method => method === 'initialize' ? initializeResult : { ok: true, sessions: [] })
+    withWindow(bridge)
+    const store = new Store(); store.start(bridge); await Bun.sleep(10)
+    const rewind = Promise.withResolvers<Record<string, unknown>>()
+    const opening = Promise.withResolvers<Record<string, unknown>>()
+    bridge.respondWith((method, params) => {
+      if (method === 'session.rewind') return rewind.promise
+      if (method === 'initialize' && params.resume_session_id === 'next') return opening.promise
+      if (method === 'initialize') return initializeResult
+      return { ok: true, sessions: [] }
+    })
+    const rewinding = store.rewindToMessage({ text: 'Restore the old draft', inclusive: true })
+    const navigating = store.openSession('next')
+    await Bun.sleep(0)
+    expect(store.getSnapshot().navigating).toBe('session')
+    rewind.resolve({ ok: true, restored_prompt: 'Restore the old draft', session: { ...initializeResult.session, messages: [] } })
+    await Bun.sleep(0)
+    opening.resolve({ ...initializeResult, session_id: 'next', session: { ...initializeResult.session, id: 'next', key: 'next', messages: [] } })
+    await navigating
+    const result = await rewinding
+    expect(result.ok).toBe(false)
+    expect('superseded' in result && result.superseded).toBe(true)
+    expect(result.restoredPrompt).toBeUndefined()
+    expect(store.getSnapshot().currentId).toBe('next')
+  })
+
   for (const refused of [false, true]) test(`serializes daemon binding; final selection refused=${refused}`, async () => {
     const bridge = new FakeBridge(method => method === 'initialize' ? initializeResult : { ok: true, sessions: [] })
     withWindow(bridge)

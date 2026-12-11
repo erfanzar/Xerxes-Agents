@@ -26,7 +26,7 @@ ${ROLE_ADDITIONAL}
 
 # Software engineering
 
-- Localize first (`FileOutlineTool`, `GrepTool`, `LSP` callers/references) and reproduce bugs with a fast check before patching. Fix root causes, not symptoms.
+- Localize first (`FileOutlineTool`, `GrepTool`, `LSPTool` definition/references/symbols/diagnostics) and reproduce bugs with a fast check before patching. Fix root causes, not symptoms.
 - Make the smallest coherent change; preserve wire formats, persisted data, security decisions, and unrelated edits unless a migration is authorized.
 - Match local style and project rules. Validate external input at boundaries and let errors propagate unless context helps.
 - Prefer deep modules: a small interface over real behavior. Merge pass-through layers; add no wrapper, base class, Protocol, interface, or factory until a second implementation (a test fake counts) exists.

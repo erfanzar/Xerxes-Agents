@@ -201,7 +201,7 @@ function supportsPromptCaching(capabilities: LiveModelCapability, env: BedrockEn
 /** Resolve the model id + catalog capabilities that shape one request. */
 export function resolveBedrockModel(request: CompletionRequest, env: BedrockEnv): ResolvedBedrockModel {
   const configured = request.model.trim()
-  const slash = configured.indexOf('/')
+  const slash = configured.startsWith('arn:') ? -1 : configured.indexOf('/')
   const modelId = slash >= 0 ? configured.slice(slash + 1) : configured
   // What models.dev (or a provider report) says about this Bedrock model:
   // effort levels without a token budget mean adaptive thinking.
@@ -633,20 +633,23 @@ export function buildBedrockConverseInput(
   const modelMaxTokens = model.isClaude ? capabilities?.maxOutputTokens : undefined
   let maxTokens = request.maxTokens ?? modelMaxTokens
   const thinking = request.thinking
+  const thinkingEffort = thinking?.effort?.trim().toLowerCase()
+  const thinkingDisabled = thinkingEffort === 'off' || thinkingEffort === 'none' || thinkingEffort === 'disabled'
   let thinkingBudget: number | undefined
   let thinkingFields: Record<string, unknown> | undefined
-  if (thinking && capabilities?.reasoning?.supported && model.isClaude) {
-    // pi-ai adjustMaxTokensForThinking: the response ceiling grows to the
-    // caller's cap plus the thinking budget, capped by the model maximum;
-    // the budget then clamps so MIN_ANSWER_TOKENS remain for the answer.
-    thinkingBudget = thinkingBudgetFor(thinking)
-    if (request.maxTokens !== undefined) {
-      maxTokens = modelMaxTokens === undefined
-        ? request.maxTokens + thinkingBudget
-        : Math.min(request.maxTokens + thinkingBudget, modelMaxTokens)
-    }
-    if (maxTokens !== undefined && maxTokens <= thinkingBudget) {
-      thinkingBudget = Math.min(thinkingBudget, Math.max(0, maxTokens - MIN_ANSWER_TOKENS))
+  if (thinking && !thinkingDisabled && capabilities?.reasoning?.supported && model.isClaude) {
+    // pi-ai adjustMaxTokensForThinking: only budget-thinking models inflate
+    // maxTokens by the budget; adaptiveThinking models use effort only.
+    if (!model.adaptiveThinking) {
+      thinkingBudget = thinkingBudgetFor(thinking)
+      if (request.maxTokens !== undefined) {
+        maxTokens = modelMaxTokens === undefined
+          ? request.maxTokens + thinkingBudget
+          : Math.min(request.maxTokens + thinkingBudget, modelMaxTokens)
+      }
+      if (maxTokens !== undefined && maxTokens <= thinkingBudget) {
+        thinkingBudget = Math.min(thinkingBudget, Math.max(0, maxTokens - MIN_ANSWER_TOKENS))
+      }
     }
     thinkingFields = buildBedrockThinkingFields({
       adaptiveThinking: model.adaptiveThinking,
@@ -664,7 +667,8 @@ export function buildBedrockConverseInput(
     ...(system ? { system } : {}),
     inferenceConfig: {
       ...(maxTokens !== undefined ? { maxTokens } : {}),
-      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      // Bedrock rejects temperature alongside Claude extended thinking.
+      ...(request.temperature !== undefined && thinkingFields === undefined ? { temperature: request.temperature } : {}),
     },
     ...(toolConfig ? { toolConfig } : {}),
     ...(thinkingFields ? { additionalModelRequestFields: thinkingFields } : {}),

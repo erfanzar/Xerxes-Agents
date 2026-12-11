@@ -19,6 +19,14 @@ export function registerModelInventoryTool(registry: ToolRegistry, host: ModelIn
 /** Only widen built-in catalogs; user-defined allow/exclude rules still apply. */
 export function addModelInventoryToBuiltinAgents(definitions: Map<string, AgentDefinition>): void {
   for (const [name, definition] of definitions) {
-    if (definition.source === 'built-in') definitions.set(name, { ...definition, tools: [...new Set([...definition.tools, 'list_available_models'])] })
+    if (definition.source !== 'built-in') continue
+    if (definition.excludeTools.includes('list_available_models')) continue
+    definitions.set(name, {
+      ...definition,
+      tools: [...new Set([...definition.tools, 'list_available_models'])],
+      allowedTools: definition.allowedTools === null
+        ? null
+        : [...new Set([...definition.allowedTools, 'list_available_models'])],
+    })
   }
 }

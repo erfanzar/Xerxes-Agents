@@ -102,6 +102,8 @@
   --mono:var(--x-terminal-font,var(--vscode-editor-font-family,ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace));
   --x-mono:var(--mono);
   --ui-large:var(--vscode-font-size,13px);
+  /* VS Code reads at the editor's own size: the conversation size is the large size here. */
+  --ui-prose:var(--vscode-font-size,13px);
   --ui-font:var(--vscode-font-size,13px);
   --ui-small:calc(var(--vscode-font-size,13px) - 1px);
   --t-prose:400 var(--ui-large)/1.6 var(--sans);
@@ -113,11 +115,11 @@
   --xv-column:820px;
   background:var(--x-screen);
 }
-:root[data-host='vscode'][data-font='11']:not(#vscode-host):not(#vscode-layer){--ui-font:11px;--ui-small:10px;--ui-large:12px}
-:root[data-host='vscode'][data-font='12']:not(#vscode-host):not(#vscode-layer){--ui-font:12px;--ui-small:11px;--ui-large:13px}
-:root[data-host='vscode'][data-font='13']:not(#vscode-host):not(#vscode-layer){--ui-font:13px;--ui-small:12px;--ui-large:14px}
-:root[data-host='vscode'][data-font='15']:not(#vscode-host):not(#vscode-layer){--ui-font:15px;--ui-small:13px;--ui-large:16px}
-:root[data-host='vscode'][data-font='17']:not(#vscode-host):not(#vscode-layer){--ui-font:17px;--ui-small:15px;--ui-large:19px}
+:root[data-host='vscode'][data-font='11']:not(#vscode-host):not(#vscode-layer){--ui-font:11px;--ui-small:10px;--ui-large:12px;--ui-prose:12px}
+:root[data-host='vscode'][data-font='12']:not(#vscode-host):not(#vscode-layer){--ui-font:12px;--ui-small:11px;--ui-large:13px;--ui-prose:13px}
+:root[data-host='vscode'][data-font='13']:not(#vscode-host):not(#vscode-layer){--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:14px}
+:root[data-host='vscode'][data-font='15']:not(#vscode-host):not(#vscode-layer){--ui-font:15px;--ui-small:13px;--ui-large:16px;--ui-prose:16px}
+:root[data-host='vscode'][data-font='17']:not(#vscode-host):not(#vscode-layer){--ui-font:17px;--ui-small:15px;--ui-large:19px;--ui-prose:19px}
 :root[data-host='vscode'][data-theme='dark']:not(#vscode-host):not(#vscode-layer){color-scheme:dark}
 :root[data-host='vscode'][data-user-theme='dark']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
   --fg:#f4f5f5;

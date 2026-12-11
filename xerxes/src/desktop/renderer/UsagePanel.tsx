@@ -178,7 +178,7 @@ export function UsagePanel({ snap }: { snap: Snapshot }): ReactElement {
     <section className="usage__section" aria-labelledby="usage-plans" aria-busy={loading || undefined}>
       <header className="usage__head">
         <h3 id="usage-plans">Plans &amp; keys</h3>
-        {report && <span className="usage__sub">Updated {ago(report.fetchedAt, now)}</span>}
+        {report && <span className="usage__sub">{online ? 'Updated' : 'Offline · last updated'} {ago(report.fetchedAt, now)}</span>}
         <button type="button" className="usage__refresh" disabled={loading || !online} onClick={() => void load(true)} aria-label="Refresh plan usage" title="Refresh plan usage"><Icon name="retry" size={13} /></button>
       </header>
       {error && <p className="usage__error" role="alert">{error}</p>}

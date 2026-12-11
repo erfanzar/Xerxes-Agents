@@ -2,12 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 /**
- * Empty Right Panel launcher ("Open a surface") for Xerxes.
+ * Task views shared by the empty rail and the open-tab picker.
  *
  * Shown when the user opens the Right Panel via the top-right PanelRight toggle
  * and no specific surface tab is currently open (or after closing the last tab).
  * Single-letter shortcuts jump straight to any Xerxes surface; once a surface
- * is open, `DesktopRail` renders its tabs and the `+` RailAddMenu switcher.
+ * is open, `DesktopRail` renders its tabs and the Views switcher.
  */
 
 import { useEffect, useRef, type ReactElement } from 'react'
@@ -91,16 +91,43 @@ export const XERXES_SURFACES: readonly SurfaceLauncherItem[] = [
   { panel: 'usage', label: 'Usage', shortcut: 'U', group: 'runtime' },
 ]
 
+export function TaskViewList({ items, onPick, badgeFor, shortcuts = false }: {
+  items: readonly SurfaceLauncherItem[]
+  onPick: (panel: RailPanel) => void
+  badgeFor?: (panel: RailPanel) => string | null
+  shortcuts?: boolean
+}): ReactElement {
+  return <div className="t3-surface-launcher__list">
+    {SURFACE_GROUPS.map(group => {
+      const groupItems = items.filter(item => item.group === group.id)
+      return groupItems.length > 0 && <div key={group.id} className="t3-surface-launcher__group" role="group" aria-label={group.label}>
+        <span className="t3-surface-launcher__group-title">{group.label}</span>
+        <div className="t3-surface-launcher__rows">
+          {groupItems.map(item => {
+            const meta = badgeFor?.(item.panel)
+            return <button key={item.panel} type="button" role="menuitem" className="t3-surface-launcher__row" data-surface={item.panel} onClick={() => onPick(item.panel)}>
+              <span className="t3-surface-launcher__ico" aria-hidden="true"><T3Icon name={railT3IconOf(item.panel)} size={15} /></span>
+              <span className="t3-surface-launcher__label">{item.label}</span>
+              {meta && <span className="t3-surface-launcher__meta" data-live={meta.includes('working') || meta.includes('active') || undefined}>{meta}</span>}
+              {shortcuts && <kbd className="t3-surface-launcher__kbd" aria-hidden="true">{item.shortcut}</kbd>}
+            </button>
+          })}
+        </div>
+      </div>
+    })}
+  </div>
+}
+
 export function RightPanelLauncher({
   snap,
   onPick,
   onClose,
+  fullWidth = false,
 }: {
   readonly snap: Snapshot
   readonly onPick: (panel: RailPanel) => void
   readonly onClose: () => void
-  readonly filesExpanded?: boolean
-  readonly toggleFilesExpanded?: () => void
+  readonly fullWidth?: boolean
 }): ReactElement {
   const rootRef = useRef<HTMLElement>(null)
   const showSwarm = showsImmortalsForSession(snap)
@@ -169,51 +196,20 @@ export function RightPanelLauncher({
       aria-label="Open a surface"
     >
       <header className="t3-surface-launcher__head">
-        <span className="composer__flex" />
-        <button type="button" aria-label="Close right panel" title="Close right panel" onClick={onClose}>
+        {fullWidth ? <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" onClick={onClose}><span aria-hidden="true">←</span> Back to conversation</button> : <span className="composer__flex" />}
+        {!fullWidth && <button type="button" aria-label="Close right panel" title="Close right panel" onClick={onClose}>
           <T3Icon name="close" size={14} />
-        </button>
+        </button>}
       </header>
 
       <div className="t3-surface-launcher__body">
         <div className="t3-surface-launcher__inner">
           <div className="t3-surface-launcher__intro">
             <h2 className="t3-surface-launcher__title">Open a surface</h2>
-            <p className="t3-surface-launcher__sub">Press a key or pick a workspace view.</p>
+            <p className="t3-surface-launcher__sub">{fullWidth ? 'Pick a workspace view.' : 'Press a key or pick a workspace view.'}</p>
           </div>
           <div className="t3-surface-launcher__list" role="menu" aria-label="Available surfaces">
-            {SURFACE_GROUPS.map(group => {
-              const groupItems = items.filter(item => item.group === group.id)
-              if (groupItems.length === 0) return null
-              return (
-                <div key={group.id} className="t3-surface-launcher__group" role="group" aria-label={group.label}>
-                  <span className="t3-surface-launcher__group-title">{group.label}</span>
-                  <div className="t3-surface-launcher__rows">
-                    {groupItems.map(item => {
-                      const meta = badgeFor(item.panel)
-                      const isLive = Boolean(meta && (meta.includes('working') || meta.includes('active')))
-                      return (
-                        <button
-                          key={item.panel}
-                          type="button"
-                          role="menuitem"
-                          className="t3-surface-launcher__row"
-                          data-surface={item.panel}
-                          onClick={() => onPick(item.panel)}
-                        >
-                          <span className="t3-surface-launcher__ico" aria-hidden="true">
-                            <T3Icon name={railT3IconOf(item.panel)} size={15} />
-                          </span>
-                          <span className="t3-surface-launcher__label">{item.label}</span>
-                          {meta && <span className="t3-surface-launcher__meta" data-live={isLive || undefined}>{meta}</span>}
-                          <kbd className="t3-surface-launcher__kbd">{item.shortcut}</kbd>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              )
-            })}
+            <TaskViewList items={items} onPick={onPick} badgeFor={badgeFor} shortcuts={!fullWidth} />
           </div>
         </div>
       </div>

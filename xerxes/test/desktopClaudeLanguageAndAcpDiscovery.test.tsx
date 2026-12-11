@@ -682,9 +682,11 @@ describe('Part 2 — Automatic ACP Skill & Runtime Feature Discovery + Strict Is
     )
     expect(nativePageHtml).toContain('catalog-page')
     expect(nativePageHtml).not.toContain('acp-customize-page')
-    expect(nativePageHtml).toContain('>skills<')
-    expect(nativePageHtml).toContain('>plugins<')
-    expect(nativePageHtml).toContain('>learned<')
+    expect(nativePageHtml).toContain('>Skills<')
+    expect(nativePageHtml).toContain('>Tools<')
+    expect(nativePageHtml).toContain('>Plugins<')
+    expect(nativePageHtml).toContain('>Learned<')
+    expect(nativePageHtml).toContain('Manage MCP servers')
   })
 
   test('Capability-gated attach, Right Rail Environment section, and Xerxes-native chrome isolation (Immortals & Learned)', () => {

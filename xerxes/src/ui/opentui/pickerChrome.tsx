@@ -101,7 +101,7 @@ export function DrawerTabBar({
               key={tab.id}
               onMouseDown={onSelect ? () => onSelect(tab.id) : undefined}
             >
-              <text fg={active ? t.ds.strong : t.ds.meta} flexShrink={0}>
+              <text fg={active ? t.color.accent : t.ds.meta} flexShrink={0}>
                 {active ? <b>{tab.label}</b> : tab.label}
               </text>
               <text fg={active ? t.color.accent : t.ds.separator} flexShrink={0}>

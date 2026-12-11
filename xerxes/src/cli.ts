@@ -76,6 +76,7 @@ import { resolveMaxOutputTokens } from "./llms/outputTokens.js";
 import { InMemoryDaemonRuntime, type DaemonSession } from "./daemon/runtime.js";
 import { daemonBuildIdForEntry } from "./daemon/sourceBuild.js";
 import { compactionCompletionPort } from "./daemon/server.js";
+import { runStorageHygiene } from "./daemon/storageHygiene.js";
 import { DaemonSubagentEventBus } from "./daemon/subagentEvents.js";
 import { nativeSubagentWorktrees } from "./runtime/subagentWorktrees.js";
 import { createNativeSubagentHost, subagentRetryWirePayload, type NativeSubagentHostOptions } from "./daemon/subagentHost.js";
@@ -108,7 +109,7 @@ import { recordCompaction } from "./context/compactionHistory.js";
 import { FILE_READS_METADATA_KEY, fileStateTracker } from "./tools/fileState.js";
 import { AuditEmitter } from "./audit/emitter.js";
 import { JSONLSinkCollector } from "./audit/collector.js";
-import { contextCalibrationRatio, estimateContextTokens } from "./context/windowUsage.js";
+import { CONTEXT_CALIBRATION_METADATA_KEY, contextCalibrationRatio, estimateContextTokens } from "./context/windowUsage.js";
 import { createLlmClient } from "./llms/client.js";
 import { profileSessionOptions } from "./auth/profileSessionOptions.js";
 import type { ChatMessage } from "./types/messages.js";
@@ -2253,7 +2254,15 @@ function daemonRuntime(
     currentProjectDirectory: workspaceRoot,
     directory: join(home, "sessions"),
     workspaceRoot: join(home, "agents"),
+    compressSnapshots: true,
+    reclaimCoveredJournal: true,
   });
+  // Background lossless storage hygiene: shrinks legacy `.json` transcripts,
+  // covered `.jsonl` crash journals, old `.precompact.jsonl`, and stale swap files.
+  const hygieneTimer = setTimeout(() => {
+    void runStorageHygiene({ homeDir: home }).catch(() => undefined);
+  }, 5_000);
+  hygieneTimer.unref?.();
   const agentMemories = new Map<string, AgentMemory>();
   const memoryToolContext = memoryToolContextResolver(workspaceRoot);
   const memoryForProject = (root: string): AgentMemory => {
@@ -2996,6 +3005,11 @@ function daemonRuntime(
           midTurn: true,
           ...(overflowOutput === undefined ? {} : { maxOutputTokens: overflowOutput }),
         });
+        const toolOverhead = contextWindow ? estimateContextTokens([], { model, toolSchemas: tools.definitions() as unknown as readonly Readonly<Record<string, unknown>>[] }) : 0;
+        const calibration = active ? contextCalibrationRatio(active.metadata, model) : 1;
+        const midTurnBudget = contextWindow
+          ? Math.max(4096, Math.floor((contextWindow - overflowSummaryTokens - Math.min(toolOverhead, Math.floor(contextWindow * 0.35))) / calibration))
+          : undefined;
         const outcome = await compactMessagesIfNeeded({
           model,
           completion: compactionCompletionPort(compactionLlm, model, undefined, signal, localClient ? undefined : profile?.provider),
@@ -3004,8 +3018,8 @@ function daemonRuntime(
           reason: "mid-turn-auto-compact",
           // A failed summary sheds old tool outputs (archived first) rather than ending the turn.
           deterministicFallback: true,
-          // In compaction's units: the plain estimate, before the calibration the turn's meter applies.
-          ...(contextWindow ? { maxContextTokens: Math.max(4096, Math.floor((contextWindow - overflowSummaryTokens) / (active ? contextCalibrationRatio(active.metadata, model) : 1))) } : {}),
+          // In compaction's units: the plain estimate after tool overhead, before the calibration the turn's meter applies.
+          ...(midTurnBudget ? { maxContextTokens: midTurnBudget } : {}),
           ...(active ? { archivePath: precompactArchivePath(transcriptStore.pathFor(active.id)) } : {}),
         });
         // `ContextMessage` is deliberately `Record<string, unknown>` so
@@ -3013,6 +3027,11 @@ function daemonRuntime(
         // It only drops or replaces whole messages, so the typed shape the
         // loop handed in is preserved through the round trip.
         if (!outcome.compacted) {
+          if (outcome.reason === "unchanged" || outcome.reason === "below-threshold") {
+            // History is already minimal (e.g. immediately after /compact); do not
+            // record a failure or kill the turn.
+            return { messages, tokensFreed: 0, nothingToCompact: true };
+          }
           const reason = outcome.error ?? `Compaction ${outcome.reason}; history retained`;
           if (active) active.metadata.last_compaction_failure = { reason, at: new Date().toISOString() };
           throw new Error(`Automatic context compaction failed: ${reason}. Original conversation retained.`);
@@ -3022,17 +3041,17 @@ function daemonRuntime(
           recordCompaction(active.metadata, outcome.stamp);
           fileStateTracker.clearSession(active.id);
           active.metadata[FILE_READS_METADATA_KEY] = [];
+          // Retiring pre-compaction history invalidates any previous calibration ratio
+          // (e.g. a 3.5x ratio measured on screenshot-heavy turns before compaction).
+          delete active.metadata[CONTEXT_CALIBRATION_METADATA_KEY];
         }
         const reduced = outcome.messages as unknown as ChatMessage[];
+        const after = estimateContextTokens(reduced as unknown as Readonly<Record<string, unknown>>[], { model });
         return {
           messages: reduced,
-          tokensFreed: Math.max(
-            0,
-            before - estimateContextTokens(
-              reduced as unknown as Readonly<Record<string, unknown>>[],
-              { model },
-            ),
-          ),
+          tokensFreed: Math.max(0, before - after),
+          tokensBefore: outcome.stamp.tokens_before,
+          tokensAfter: outcome.stamp.tokens_after,
         };
       },
       ...(connection.topP !== undefined ? { topP: connection.topP } : {}),
@@ -3087,8 +3106,8 @@ function daemonRuntime(
     // Esc/Ctrl+C stops the parent turn only. Delegated agents keep running
     // and report to the next turn; the interrupt notice counts them. They
     // stop through subagent.interrupt, TaskStopTool, eviction or shutdown.
-    runningSubagents: sessionId => [...subagentHosts.values()].reduce((total, host) => total + host.managerPort.listHandles()
-      .filter(snapshot => snapshot.sourceAgentId === sessionId && snapshot.status === 'running').length, 0),
+    runningSubagents: sessionId => [...subagentHosts.values()].reduce((total, host) => total + host.manager.listTasks()
+      .filter(task => task.sourceId === sessionId && (task.status === 'running' || task.status === 'pending')).length, 0),
     // A mode change the MODEL made has to reach the clients too. Without this
     // the session left plan mode while every TUI kept rendering — and gating
     // on — the old mode, which is indistinguishable from the switch failing.
@@ -3184,11 +3203,13 @@ function daemonRuntime(
         return { ok: false, error: errorMessage(error) };
       }
     },
-    liveSubagentIds: () => [...subagentHosts.values()].flatMap(host => host.managerPort.listHandles()).filter(snapshot => ['running', 'pending'].includes(snapshot.status)).map(snapshot => snapshot.id),
+    liveSubagentIds: () => [...subagentHosts.values()].flatMap(host => host.manager.listTasks())
+      .filter(task => task.status === 'running' || task.status === 'pending')
+      .map(task => task.id),
     refreshSubagents: session => {
-      const host = subagentHosts.get(resolve(session.cwd));
-      if (!host) return;
-      const owned = host.managerPort.listHandles().filter(snapshot => snapshot.sourceAgentId === session.id);
+      const owned = [...subagentHosts.values()].flatMap(host =>
+        host.managerPort.listHandles().filter(snapshot => snapshot.sourceAgentId === session.id),
+      );
       if (owned.length) mergePersistedSubagentSnapshots(session.metadata, owned);
     },
     // An interaction-mode change (set_mode / set_plan_mode /

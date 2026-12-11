@@ -362,7 +362,7 @@ export class MistralClient implements LlmClient {
       Accept: accept,
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'xerxes-agents/0.9.0',
+      'User-Agent': 'xerxes-agents/0.9.1',
     }
     if (this.promptCaching && request.sessionId) {
       headers['x-affinity'] = request.sessionId
@@ -390,7 +390,7 @@ export class MistralClient implements LlmClient {
         finish_reason?: string | null
         message?: {
           content?: string
-          tool_calls?: { function?: { arguments?: string }; id?: string; name?: string }[]
+          tool_calls?: { function?: { arguments?: string; name?: string }; id?: string; name?: string }[]
         }
       }[]
       usage?: { completion_tokens?: number; prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
@@ -405,7 +405,7 @@ export class MistralClient implements LlmClient {
       id: normalizeToolCallId(call.id ?? ""),
       type: "function" as const,
       function: {
-        name: call.name ?? "",
+        name: call.function?.name ?? call.name ?? "",
         arguments: parseToolArguments(
           typeof call.function?.arguments === "string" ? call.function.arguments : "{}",
         ),

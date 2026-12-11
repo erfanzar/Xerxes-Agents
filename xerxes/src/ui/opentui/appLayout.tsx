@@ -24,10 +24,11 @@ import { useStore } from '@nanostores/react'
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { AppLayoutActions, AppLayoutProps, Notice, SessionTab } from '../app/interfaces.js'
-import { $attachments, attachmentsTotalBytes } from '../app/attachmentsStore.js'
+import { $attachments } from '../app/attachmentsStore.js'
 import { focusComposer, registerComposerFocusTarget } from '../app/composerFocus.js'
 import { setInputSelection } from '../app/inputSelectionStore.js'
 import { isLiveTailActive, liveTailScrollKey, shouldAutoScrollLiveTail } from '../app/liveTailScroll.js'
+import { useOptionalGateway } from '../app/gatewayContext.js'
 import { $isBlocked, $overlayState, openOverlayIfUnblocked, overlayBlocksBackgroundHotkeys, patchOverlayState } from '../app/overlayStore.js'
 import { $swarmStore, getSwarmSliceForSession } from '../app/swarmStore.js'
 import { $uiState, $uiTheme } from '../app/uiStore.js'
@@ -56,7 +57,7 @@ import {
   providerPromptTitle
 } from '../domain/providerPrompt.js'
 import { ctxBarColor, sessionTelemetryLine, telemetryDuration, usageCounts } from '../domain/statusFormat.js'
-import { formatBytes } from '../lib/imageAttachment.js'
+import { formatAttachmentBytes, formatAttachmentSummary } from '../lib/imageAttachment.js'
 import { describeLiveness } from '../lib/liveness.js'
 import { unarchivedToolLines } from '../lib/liveProgress.js'
 import { compactProgressRows, type CompactProgressRow } from '../lib/progressRows.js'
@@ -97,6 +98,7 @@ import {
 import { CompletionMenu } from './completionMenu.js'
 import { CopyPicker } from './copyPicker.js'
 import { DiffPanelHotkey, DiffPanelOverlay, KeyboardHintFooter, solidCanvasBg } from './diffPanel.js'
+import { StyledMarkdownDoc } from './pickerChrome.js'
 import { SectionRuleHeader } from './immortalSprites.js'
 import { TerminalPanelHotkey, TerminalPanelOverlay } from './terminalPanel.js'
 import { AssistantFrame, MessageLine, StreamingMarkdown } from './messageLine.js'
@@ -232,6 +234,41 @@ function InFlightLiveTools({
 }
 
 /**
+ * True when `StreamingAssistant` is currently rendering an active streaming
+ * `ThinkingBlock` (`:: Thinking… · ~N tok (...)`). Shared with
+ * `LiveProgressPill` so the transcript never stacks two `Thinking…` lines.
+ */
+export function hasActiveStreamingThinkingRow(state: {
+  busy: boolean
+  providerWaiting: boolean
+  reasoningStreaming: boolean
+  streamPendingTools: readonly string[]
+  streamSegments: readonly { text?: string; thinking?: string; tools?: readonly string[] }[]
+  streaming: string
+  thinkingVisible: boolean
+  tools: readonly unknown[]
+}): boolean {
+  if (!state.busy || !state.thinkingVisible) {
+    return false
+  }
+  if (!state.reasoningStreaming && !state.providerWaiting) {
+    return false
+  }
+  if (state.streaming || state.tools.length > 0 || state.streamSegments.length === 0) {
+    return false
+  }
+  const unsettledTools = unarchivedToolLines(state.streamSegments as never, state.streamPendingTools as string[])
+  if (unsettledTools.length > 0) {
+    return false
+  }
+  const last = state.streamSegments.at(-1)
+  if (!last) {
+    return false
+  }
+  return Boolean(last.thinking?.trim()) && !last.text?.trim() && !(last.tools?.length)
+}
+
+/**
  * Whisper-quiet inline live status line above the composer:
  * unified 8-frame Braille spinner + calm grey text illuminated by a smooth
  * ping-pong Nocturne blue light beam (`⣿ Thinking…`, `⣿ Generating…`,
@@ -239,14 +276,32 @@ function InFlightLiveTools({
  */
 export function LiveProgressPill({ cols, tick }: { cols?: number; tick?: number } = {}) {
   const t = useStore($uiTheme)
+  const ui = useStore($uiState)
   const live = useStore($turnLive)
   const compacting = useTurnSelector(state => state.compacting)
   const providerWaiting = useTurnSelector(state => state.providerWaiting)
   const reasoningStreaming = useTurnSelector(state => state.reasoningStreaming)
   const networkRetrying = useTurnSelector(state => state.networkRetrying)
-  const toolCount = useTurnSelector(state => state.tools.length)
+  const streaming = useTurnSelector(state => state.streaming)
+  const streamSegments = useTurnSelector(state => state.streamSegments)
+  const streamPendingTools = useTurnSelector(state => state.streamPendingTools)
+  const tools = useTurnSelector(state => state.tools)
+  const toolCount = tools.length
   const { height: terminalHeight, width: terminalWidth } = useTerminalDimensions()
-  const active = live || compacting
+  const thinkingVisible =
+    sectionMode('thinking', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
+  const thinkingInline = hasActiveStreamingThinkingRow({
+    busy: ui.busy,
+    providerWaiting,
+    reasoningStreaming,
+    streamPendingTools,
+    streamSegments,
+    streaming,
+    thinkingVisible,
+    tools
+  })
+  const suppressedByInlineThinking = !networkRetrying && !compacting && toolCount === 0 && thinkingInline
+  const active = (live || compacting) && !suppressedByInlineThinking
   const liveTick = useShimmerTick(active && tick === undefined)
   const effectiveTick = tick ?? liveTick
 
@@ -400,8 +455,22 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
   const hintReserve = hint ? stringWidth(hint) + 3 : 0
   const goalBudget = Math.max(10, cols - 2 - headerPrefixCols - hintReserve)
   const goalLine = goal ? truncateEnd(`${goal}${goalPhase}`, goalBudget) : ''
-  const todoBudget = Math.max(14, cols - 6)
+  const todoBudget = Math.max(14, cols - 8)
   const headerText = goalLine ? `${label}  ${goalLine}` : label
+  // Show the full todo checklist (completed, in-progress, and pending) like
+  // Antigravity CLI, only windowing when a list exceeds ~35% of terminal rows.
+  const maxVisibleTodos = compact
+    ? Math.min(todos.length, 4)
+    : Math.min(todos.length, Math.max(8, Math.floor(height * 0.35)))
+  const activeIdx = todos.findIndex(todo => todo.status === 'in_progress')
+  const startIdx = todos.length <= maxVisibleTodos
+    ? 0
+    : activeIdx >= 0
+      ? Math.max(0, Math.min(todos.length - maxVisibleTodos, activeIdx - Math.floor(maxVisibleTodos / 2)))
+      : Math.max(0, todos.length - maxVisibleTodos)
+  const visibleTodos = todos.slice(startIdx, startIdx + maxVisibleTodos)
+  const hiddenAbove = startIdx
+  const hiddenBelow = Math.max(0, todos.length - (startIdx + visibleTodos.length))
   return (
     <Box
       backgroundColor={t.color.statusBg}
@@ -433,13 +502,34 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
           </Box>
         ) : null}
       </Box>
-      {unfinished.slice(0, compact ? 1 : 2).map(todo => {
+      {hiddenAbove > 0 ? (
+        <Text color={t.ds.meta} wrap="truncate-end">{`  └ … +${hiddenAbove} completed earlier`}</Text>
+      ) : null}
+      {visibleTodos.map((todo, idx) => {
         const todoText = truncateEnd(todo.content, todoBudget)
+        const branch = idx === 0 && hiddenAbove === 0 ? '  └ ' : '    '
+        if (todo.status === 'completed') {
+          return (
+            <Text key={todo.id} wrap="truncate-end">
+              <Span color={t.ds.rule}>{branch}</Span>
+              <Span color={t.color.statusGood}>{'✓ '}</Span>
+              <Span color={t.ds.meta}>{todoText}</Span>
+            </Text>
+          )
+        }
+        if (todo.status === 'cancelled') {
+          return (
+            <Text key={todo.id} wrap="truncate-end">
+              <Span color={t.ds.rule}>{branch}</Span>
+              <Span color={t.ds.meta}>{`× ${todoText}`}</Span>
+            </Text>
+          )
+        }
         if (todo.status === 'in_progress') {
           if (live) {
             return (
               <Text key={todo.id} wrap="truncate-end">
-                <Span color={t.ds.meta}>{'  '}</Span>
+                <Span color={t.ds.rule}>{branch}</Span>
                 <BrailleSpinner active t={t} tick={effectiveTick} />
                 <ShimmerText active t={t} text={todoText} tick={effectiveTick} />
               </Text>
@@ -447,17 +537,23 @@ export function ComposerTaskSummary({ tick }: { tick?: number } = {}) {
           }
           return (
             <Text key={todo.id} wrap="truncate-end">
-              <Span color={t.color.accent}>{'  ○ '}</Span>
+              <Span color={t.ds.rule}>{branch}</Span>
+              <Span color={t.color.accent}>{'○ '}</Span>
               <Span color={t.ds.title}>{todoText}</Span>
             </Text>
           )
         }
         return (
-          <Text color={t.ds.secondary} key={todo.id} wrap="truncate-end">
-            {`  ○ ${todoText}`}
+          <Text key={todo.id} wrap="truncate-end">
+            <Span color={t.ds.rule}>{branch}</Span>
+            <Span color={t.ds.meta}>{'○ '}</Span>
+            <Span color={t.ds.prose}>{todoText}</Span>
           </Text>
         )
       })}
+      {hiddenBelow > 0 ? (
+        <Text color={t.ds.meta} wrap="truncate-end">{`    … +${hiddenBelow} more`}</Text>
+      ) : null}
     </Box>
   )
 }
@@ -500,6 +596,48 @@ export const APPROVAL_KEY_CHOICES: Readonly<Record<string, ApprovalKeyChoice>> =
 
 export const approvalKeyChoice = (key: string): null | ApprovalKeyChoice =>
   APPROVAL_KEY_CHOICES[key.toLowerCase()] ?? null
+
+export const isPlanExitCommand = (command: string | undefined): boolean =>
+  /^ExitPlanMode(Tool)?(\(|$)/.test((command ?? '').trim())
+
+const PLAN_APPROVAL_LABELS = {
+  once: 'Approve plan & start building',
+  deny: 'Keep planning'
+} as const
+const PLAN_APPROVAL_COMPACT_LABELS = {
+  once: 'Approve plan',
+  deny: 'Keep planning'
+} as const
+const PLAN_APPROVAL_CONSEQUENCE = {
+  once: 'exits plan mode',
+  deny: 'esc stays in plan mode'
+} as const
+
+interface PlanArtifactDoc {
+  readonly id: string
+  readonly title: string
+  readonly content: string
+}
+
+const pickLatestPlanArtifactId = (rows: readonly unknown[]): string | null => {
+  const parsed: Array<{ id: string; title: string; updatedAt: string }> = []
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue
+    const rec = row as Record<string, unknown>
+    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+    if (!id) continue
+    parsed.push({
+      id,
+      title: typeof rec.title === 'string' ? rec.title : '',
+      updatedAt: typeof rec.updated_at === 'string' ? rec.updated_at : ''
+    })
+  }
+  if (parsed.length === 0) return null
+  const planRows = parsed.filter(row => /\bplan\b/i.test(row.title) || /\bplan\b/i.test(row.id))
+  const pool = planRows.length > 0 ? planRows : parsed
+  pool.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  return pool[0]?.id ?? null
+}
 
 function InlinePromptPanel({ children }: { accent?: string; children: ReactNode }) {
   return (
@@ -572,9 +710,15 @@ function NoticeBanner({ cols, notice, t }: { cols?: number; notice: Notice | nul
   const textColor =
     notice.level === 'error' ? t.color.error : notice.level === 'warn' ? t.color.warn : t.ds.secondary
   const visibleLines = lines.slice(0, Math.max(1, Math.min(3, Math.floor(height / 6))))
-  const hint = notice.key === 'reflection' ? 'Alt+N full · next message dismisses' : 'Alt+N full'
+  const hasOverflow = lines.length > visibleLines.length
+    || visibleLines.some(line => stringWidth(line) + 2 > columnWidth)
+  const hint = notice.key === 'reflection'
+    ? 'Alt+N full · next message dismisses'
+    : hasOverflow || lines.length > 1 || notice.level === 'error'
+      ? 'Alt+N full'
+      : ''
   const inlineHint =
-    visibleLines.length === 1 && stringWidth(visibleLines[0] ?? '') + stringWidth(hint) + 4 <= columnWidth
+    Boolean(hint) && visibleLines.length === 1 && stringWidth(visibleLines[0] ?? '') + stringWidth(hint) + 4 <= columnWidth
 
   return (
     <Box flexDirection="column" flexShrink={0} marginBottom={height >= 24 ? 1 : 0} onClick={open} width="100%">
@@ -585,7 +729,7 @@ function NoticeBanner({ cols, notice, t }: { cols?: number; notice: Notice | nul
           {inlineHint && index === 0 ? <Span color={t.ds.caption}>{`  ${hint}`}</Span> : null}
         </Text>
       ))}
-      {!inlineHint ? <Text color={t.ds.caption} wrap="truncate-end">{`  ${hint}`}</Text> : null}
+      {hint && !inlineHint ? <Text color={t.ds.caption} wrap="truncate-end">{`  ${hint}`}</Text> : null}
     </Box>
   )
 }
@@ -761,7 +905,7 @@ function ProviderPromptOverlay({ actions }: Pick<AppLayoutProps, 'actions'>) {
 
               return (
                 <Box flexShrink={0} height={1} key={`${absoluteIndex}:${choice}`} width="100%">
-                  <Text bold={active} color={active ? t.ds.strong : absoluteIndex < choices.length ? t.ds.secondary : t.ds.meta} wrap="truncate-end">
+                  <Text bold={active} color={active ? t.color.accent : absoluteIndex < choices.length ? t.ds.secondary : t.ds.meta} wrap="truncate-end">
                     <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
                     {absoluteIndex < choices.length && absoluteIndex < 9 ? `${absoluteIndex + 1}. ` : ''}
                     {choice}
@@ -789,6 +933,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
   const overlay = useStore($overlayState)
   const ui = useStore($uiState)
   const t = useStore($uiTheme)
+  const gateway = useOptionalGateway()
   // The prompt zone renders across the full terminal width.
   const { width: terminalColumns, height: terminalRows } = useTerminalDimensions()
   const composerColumns = terminalColumns
@@ -799,9 +944,12 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
   const [collectedAnswers, setCollectedAnswers] = useState<Record<string, ClarifyAnswerValue>>({})
   const [selectedMulti, setSelectedMulti] = useState<string[]>([])
   const [maskedValue, setMaskedValue] = useState('')
+  const [planDoc, setPlanDoc] = useState<PlanArtifactDoc | null>(null)
+  const [planLoading, setPlanLoading] = useState(false)
   const clarifyRef = useRef<TextareaRenderable | null>(null)
 
   const approval = overlay.approval
+  const isPlanExit = Boolean(approval && isPlanExitCommand(approval.command))
   const confirm = overlay.confirm
   const clarify = overlay.clarify
   const secret = overlay.secret
@@ -836,10 +984,54 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
 
   const dynamicApprovalOptions = approval?.options && approval.options.length > 0 ? approval.options : null
   const opts = approval
-    ? approval.allowPermanent === false
-      ? APPROVAL_OPTS.filter(o => o !== 'always')
-      : APPROVAL_OPTS
+    ? isPlanExit
+      ? (['once', 'deny'] as const)
+      : approval.allowPermanent === false
+        ? APPROVAL_OPTS.filter(o => o !== 'always')
+        : APPROVAL_OPTS
     : []
+
+  useEffect(() => {
+    if (!isPlanExit || !approval?.requestId) {
+      setPlanDoc(null)
+      setPlanLoading(false)
+      return
+    }
+    if (!gateway) {
+      setPlanDoc(null)
+      setPlanLoading(false)
+      return
+    }
+    let alive = true
+    setPlanDoc(null)
+    setPlanLoading(true)
+    const sid = ui.sid ?? ui.info?.session_id
+    const baseParams = sid ? { session_id: sid } : {}
+    void gateway
+      .rpc<{ ok?: boolean; artifacts?: unknown[] }>('artifacts.list', baseParams, { reportError: false })
+      .then(async listRes => {
+        if (!alive) return
+        const targetId = listRes?.ok && Array.isArray(listRes.artifacts) ? pickLatestPlanArtifactId(listRes.artifacts) : null
+        if (!targetId) return
+        const readRes = await gateway.rpc<{ ok?: boolean; artifact?: Record<string, unknown> }>(
+          'artifacts.read',
+          { ...baseParams, id: targetId },
+          { reportError: false }
+        )
+        if (!alive || !readRes?.ok || !readRes.artifact || typeof readRes.artifact !== 'object') return
+        const content = typeof readRes.artifact.content === 'string' ? readRes.artifact.content : ''
+        if (!content.trim()) return
+        const title = typeof readRes.artifact.title === 'string' && readRes.artifact.title.trim() ? readRes.artifact.title.trim() : 'Plan'
+        setPlanDoc({ id: targetId, title, content })
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setPlanLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [approval?.requestId, gateway, isPlanExit, ui.info?.session_id, ui.sid])
 
   const chooseDynamicApprovalOption = useCallback(
     (opt: ApprovalOption) => {
@@ -901,8 +1093,19 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
     }
 
     if (approval) {
+      // If the user popped the full-screen artifact viewer open to read the plan,
+      // let ArtifactOverlay own all keys until they press Esc to return here.
+      if (overlay.artifacts) {
+        return
+      }
       if ((isPageUpKey(event) || isPageDownKey(event)) && !event.shift) {
         approvalScroll.current?.scrollBy(isPageUpKey(event) ? -3 : 3)
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
+      if (isPlanExit && (event.sequence ?? '').toLowerCase() === 'o' && !event.ctrl && !event.meta && !event.super) {
+        patchOverlayState({ artifacts: planDoc?.id || true })
         event.preventDefault()
         event.stopPropagation()
         return
@@ -952,7 +1155,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
 
       if (name === 'escape') {
         actions.answerApproval('deny')
-      } else if (letter) {
+      } else if (letter && (!isPlanExit || letter !== 'session')) {
         actions.answerApproval(letter)
       } else {
         const n = Number.parseInt(event.sequence ?? '', 10)
@@ -1122,6 +1325,101 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
     const previewHeight = Math.max(1, Math.min(previewLines, maxPreviewRows))
     const footerWidth = Math.max(16, composerColumns - 2)
 
+    if (isPlanExit) {
+      const planDrawerLimit = Math.min(28, Math.max(10, Math.floor(terminalRows * 0.58)))
+      const planLineEstimate = planDoc
+        ? Math.max(4, planDoc.content.split('\n').length + 2)
+        : 2
+      const planMaxRows = Math.max(3, planDrawerLimit - chromeRows)
+      const planPreviewHeight = Math.max(2, Math.min(planLineEstimate, planMaxRows))
+
+      return (
+        <InlinePromptPanel accent={t.ds.hairline}>
+          <Box flexShrink={0} justifyContent="space-between" width="100%">
+            <Text bold color={t.ds.title} wrap="truncate-end">
+              Plan ready{planDoc?.title ? ` — ${planDoc.title}` : ''}
+            </Text>
+            {!compact ? <Text color={t.ds.meta}>o full screen · ⌃b/⌃f scroll</Text> : null}
+          </Box>
+          <scrollbox ref={approvalScroll} style={{ height: planPreviewHeight, flexShrink: 0, width: '100%' }}>
+            <Box flexDirection="column" flexShrink={0} paddingLeft={1} paddingRight={1} width="100%">
+              {planDoc ? (
+                <StyledMarkdownDoc content={planDoc.content.trimStart()} marginTop={0} t={t} />
+              ) : planLoading ? (
+                <Text color={t.ds.meta}>Loading plan artifact…</Text>
+              ) : (
+                <Text color={t.ds.secondary} wrap="wrap">
+                  No saved plan artifact found in this session. Press o to open /artifacts, or approve below to exit plan mode.
+                </Text>
+              )}
+            </Box>
+          </scrollbox>
+          {dynamicApprovalOptions ? (
+            <>
+              {dynamicApprovalOptions.map((option, index) => {
+                const consequence = option.warning || approvalConsequenceForOptionKind(option.kind)
+                const active = sel === index
+                return (
+                  <Box
+                    flexShrink={0}
+                    justifyContent="space-between"
+                    key={option.option_id}
+                    onClick={() => chooseDynamicApprovalOption(option)}
+                  >
+                    <Text bold={active} color={active ? t.color.accent : t.ds.secondary} wrap="truncate-end">
+                      <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                      {`${index + 1}. ${option.name}`}
+                    </Text>
+                    {!compact && consequence ? <Text color={t.ds.meta} wrap="truncate-end">{consequence}</Text> : null}
+                  </Box>
+                )
+              })}
+            </>
+          ) : (
+            <>
+              {opts.map((option, index) => {
+                const active = sel === index
+                const label = option === 'once' || option === 'deny'
+                  ? (compact ? PLAN_APPROVAL_COMPACT_LABELS[option] : PLAN_APPROVAL_LABELS[option])
+                  : (compact ? APPROVAL_COMPACT_LABELS[option] : APPROVAL_LABELS[option])
+                const consequence = option === 'once' || option === 'deny'
+                  ? PLAN_APPROVAL_CONSEQUENCE[option]
+                  : APPROVAL_CONSEQUENCE[option]
+                return (
+                  <Box
+                    flexShrink={0}
+                    justifyContent="space-between"
+                    key={option}
+                    onClick={() => actions.answerApproval(option)}
+                  >
+                    <Text bold={active} color={active ? t.color.accent : t.ds.secondary} wrap="truncate-end">
+                      <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
+                      {`${index + 1}. ${label}`}
+                    </Text>
+                    {!compact ? <Text color={t.ds.meta} wrap="truncate-end">{consequence}</Text> : null}
+                  </Box>
+                )
+              })}
+            </>
+          )}
+          <Box flexShrink={0} marginTop={footerGap} width="100%">
+            <KeyboardHintFooter
+              optional={[
+                { key: 'o', action: 'full plan' },
+                { key: '⌃b/⌃f', action: 'scroll' },
+                { key: 'y/n', action: 'quick' },
+                { key: '↑↓', action: 'choose' },
+                { key: 'Enter', action: 'confirm' }
+              ]}
+              pinned={[{ key: 'Esc', action: 'keep planning' }]}
+              t={t}
+              width={footerWidth}
+            />
+          </Box>
+        </InlinePromptPanel>
+      )
+    }
+
     return (
       <InlinePromptPanel accent={t.ds.hairline}>
         <Text bold color={t.ds.title}>Approve action</Text>
@@ -1187,7 +1485,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                   key={option.option_id}
                   onClick={() => chooseDynamicApprovalOption(option)}
                 >
-                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="truncate-end">
+                  <Text bold={active} color={active ? t.color.accent : t.ds.secondary} wrap="truncate-end">
                     <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
                     {`${index + 1}. ${option.name}`}
                   </Text>
@@ -1225,7 +1523,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                   key={option}
                   onClick={() => actions.answerApproval(option)}
                 >
-                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="truncate-end">
+                  <Text bold={active} color={active ? t.color.accent : t.ds.secondary} wrap="truncate-end">
                     <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
                     {`${index + 1}. ` + (compact ? APPROVAL_COMPACT_LABELS[option] : APPROVAL_LABELS[option])}
                   </Text>
@@ -1360,7 +1658,7 @@ export function PromptZone({ actions }: Pick<AppLayoutProps, 'actions'>) {
                     }
                   }}
                 >
-                  <Text bold={active} color={active ? t.ds.strong : t.ds.secondary} wrap="wrap">
+                  <Text bold={active} color={active ? t.color.accent : t.ds.secondary} wrap="wrap">
                     <Span color={active ? t.color.accent : t.ds.meta}>{active ? `${t.brand.prompt} ` : '  '}</Span>
                     {`${i + 1}. ${checkbox}${choice}`}
                   </Text>
@@ -1462,22 +1760,32 @@ function QueuePanel({ composer }: Pick<AppLayoutProps, 'composer'>) {
   )
 }
 
-/** Pending /image attachments indicator: one muted line above the textarea. */
-function AttachmentsPanel() {
+/** Pending /image attachments indicator: clean AGY-style line above the textarea. */
+export function AttachmentsPanel() {
   const attachments = useStore($attachments)
   const t = useStore($uiTheme)
+  const [expanded, setExpanded] = useState(false)
 
   if (!attachments.length) {
     return null
   }
 
   return (
-    <Box backgroundColor={t.color.completionBg} flexDirection="column" flexShrink={0} paddingX={2}>
-      <Text color={t.color.muted} wrap="truncate-end">
-        {'📎 '}
-        {attachments.map(item => item.name).join(', ')}
-        {` · ${formatBytes(attachmentsTotalBytes(attachments))} · next message only · /image clear to drop`}
-      </Text>
+    <Box flexDirection="column" flexShrink={0} paddingX={1}>
+      <Box flexShrink={0} onClick={() => setExpanded(open => !open)}>
+        <Text color={t.color.muted} wrap="truncate-end">
+          <Span color={t.color.accent}>{expanded ? '▾ ' : '▸ '}</Span>
+          <Span color={t.ds.secondary}>{formatAttachmentSummary(attachments)}</Span>
+          <Span color={t.ds.caption}>{'  (/image clear to drop)'}</Span>
+        </Text>
+      </Box>
+      {expanded
+        ? attachments.map((item, idx) => (
+            <Text color={t.ds.caption} key={`${item.path}:${idx}`} wrap="truncate-end">
+              {`  ${item.name} · ${formatAttachmentBytes(item.size)} · ${item.mediaType}`}
+            </Text>
+          ))
+        : null}
     </Box>
   )
 }

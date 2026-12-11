@@ -140,16 +140,21 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().providerWaiting).toBe(false)
   })
   it('shows compaction until its lifecycle ends, despite intervening telemetry', () => {
-    const { handler } = buildHarness()
+    const { appended, handler } = buildHarness()
     const send = (payload: Record<string, unknown>) => {
       for (const event of adaptDaemonEvent('status_update', payload)) handler(event)
     }
     send({ kind: 'compressing', text: 'Compacting conversation…' })
     expect(getTurnState().compacting).toBe(true)
+    expect(appended).toHaveLength(0)
     send({ input_tokens: 123 })
     expect(getTurnState().compacting).toBe(true)
     send({ kind: 'compaction', text: 'Compaction ended.' })
     expect(getTurnState().compacting).toBe(false)
+    // A bare end event (failed or no-op) clears the spinner without faking a divider.
+    expect(appended).toHaveLength(0)
+    send({ kind: 'compaction', compacted: true, text: 'Conversation compacted · 34935 → 7959 tokens' })
+    expect(appended).toContainEqual({ kind: 'compaction', role: 'system', text: 'Conversation compacted · 34935 → 7959 tokens' })
   })
   it('updates and clears the shared goal display from live status without erasing it on telemetry', () => {
     const { handler } = buildHarness()
@@ -404,12 +409,45 @@ describe('createGatewayEventHandler', () => {
   })
 })
 
-for (const outcome of ['provider_failed', 'aborted', 'tool_budget_exhausted', 'completed'] as const) it('archives explicit '+outcome+' and rings only on success', () => {
+for (const outcome of ['provider_failed', 'aborted', 'tool_budget_exhausted', 'completed'] as const) it('archives explicit '+outcome+' and notifies appropriately', () => {
   const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
   const { handler, appended } = buildHarness({ bellOnComplete: true, isTTY: true })
   turnController.startMessage()
   for (const event of adaptDaemonEvent('turn_end', { stop_reason: outcome })) handler(event)
   expect(appended).toEqual([{ kind: 'outcome', role: 'assistant', text: '', outcome }])
-  expect(write).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0)
+  const chunks = write.mock.calls.map(call => String(call[0]))
+  if (outcome === 'completed') {
+    expect(chunks.some(c => c.includes('Task finished'))).toBe(true)
+    expect(chunks).toContain('\x07')
+  } else if (outcome === 'provider_failed') {
+    expect(chunks.some(c => c.includes('Task failed'))).toBe(true)
+    expect(chunks).not.toContain('\x07')
+  } else {
+    expect(chunks.filter(c => c === '\x07' || c.includes('Task '))).toEqual([])
+  }
+  write.mockRestore()
+})
+
+it('emits terminal notifications on approval, plan ready, and clarify requests', () => {
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+  const { handler } = buildHarness({ bellOnComplete: true, isTTY: true })
+
+  handler({
+    type: 'approval.request',
+    payload: { request_id: 'plan-1', command: 'ExitPlanModeTool', description: 'Exit plan mode' },
+  } as GatewayEvent)
+  handler({
+    type: 'approval.request',
+    payload: { request_id: 'cmd-1', command: 'rm -rf dist', description: 'Delete dist folder' },
+  } as GatewayEvent)
+  handler({
+    type: 'clarify.request',
+    payload: { request_id: 'q-1', question: 'Deploy to staging?' },
+  } as GatewayEvent)
+
+  const chunks = write.mock.calls.map(call => String(call[0]))
+  expect(chunks.some(c => c.includes('Plan ready'))).toBe(true)
+  expect(chunks.some(c => c.includes('Approval needed') && c.includes('Delete dist folder'))).toBe(true)
+  expect(chunks.some(c => c.includes('Xerxes has a question') && c.includes('Deploy to staging?'))).toBe(true)
   write.mockRestore()
 })

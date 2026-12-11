@@ -1,12 +1,15 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
+import { parseSupervisorMessage, type SupervisorStep } from '../src/client/hubParsers.js'
 import { initialHubState, initialSupervisorConfig, type HubState } from '../src/client/hubStore.js'
-import type { SupervisorStep } from '../src/client/hubParsers.js'
+import { isoOr } from '../src/client/parse.js'
 import {
   createLocalSuperagentSession,
   type DesktopDotEntry,
@@ -149,8 +152,6 @@ test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and a
     createdAt: '2026-12-08T20:00:00.000Z',
   }
   const extras: SuperagentExtras = {
-    mode: 'local',
-    onSwitchMode: noop,
     dots: [dot],
     activeDotId: dot.id,
     activeDot: dot,
@@ -190,6 +191,7 @@ test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and a
   const html = plain(renderToStaticMarkup(createElement(SupervisorView, {
     state,
     superagent: extras,
+    onSwitchHost: noop,
     hubLabel: 'erfans-macbook',
     now: Date.parse('2026-12-08T21:30:00.000Z'),
     onSend: async () => true,
@@ -203,7 +205,7 @@ test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and a
     onSaveModel: async () => true,
   })))
 
-  expect(html).toContain('>Agents<span class="supervisor__count">1</span>')
+  expect(html).toContain('>Satraps<span class="supervisor__count">1</span>')
   expect(html).toContain('>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>')
   expect(html).toContain('>Watches<')
   expect(html).toContain('>Jobs<')
@@ -228,8 +230,10 @@ test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly',
 
   const inboxHtml = plain(renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [inboxItem], unreadCount: 1, loading: false, now, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop })))
   expect(inboxHtml).toContain('Build green')
+  expect(inboxHtml).toContain('aria-label="Needs review"')
+  expect(inboxHtml).not.toContain('aria-label="Already read"')
   expect(inboxHtml).toContain('Mark all read')
-  expect(inboxHtml).toContain('Generate briefing')
+  expect(inboxHtml).toContain('Generate briefing in chat')
 
   const watchesHtml = plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop })))
   expect(watchesHtml).toContain('erfanzar/EasyDeL')
@@ -238,6 +242,30 @@ test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly',
 
   const jobsHtml = plain(renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs: [job], loading: false, now, onRefresh: noop })))
   expect(jobsHtml).toContain('Release v0.8.73')
+})
+
+test('parseSupervisorMessage and isoOr parse numeric created_at epoch ms without falling back to 1970-01-01', () => {
+  const epochMs = Date.UTC(2026, 11, 10, 0, 9, 27)
+  expect(isoOr(epochMs, '1970-01-01T00:00:00.000Z')).toBe('2026-12-10T00:09:27.000Z')
+  expect(isoOr(Math.floor(epochMs / 1000), '1970-01-01T00:00:00.000Z')).toBe('2026-12-10T00:09:27.000Z')
+
+  const msg = parseSupervisorMessage({
+    id: 'msg-1',
+    role: 'xerxes',
+    text: 'Briefing complete.',
+    created_at: epochMs,
+    source: 'text',
+  })
+  expect(msg).not.toBeNull()
+  expect(msg!.at).toBe('2026-12-10T00:09:27.000Z')
+  expect(msg!.at.startsWith('1970-')).toBe(false)
+})
+
+test('vibes.css unclips Desktop Inbox markdown bodies and removes phantom checkbox ::before gaps', () => {
+  const vibesCss = readFileSync(resolve(import.meta.dir, '../src/desktop/renderer/vibes.css'), 'utf8')
+  expect(vibesCss).toContain('.xpanel .xlist__body .md{max-height:none;overflow:visible;padding:0;background:transparent;border:0')
+  expect(vibesCss).toContain('.md li.md__check::before{content:none}')
+  expect(vibesCss).toContain('.md ul:has(>li.md__check){padding-inline-start:0;padding-left:0;list-style:none}')
 })
 
 test('LiveSteps collapses bursts of >3 completed tool steps into a quiet disclosure while keeping running steps live', () => {

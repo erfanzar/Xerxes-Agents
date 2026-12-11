@@ -9,6 +9,7 @@ agent:
     - WriteFile
     - FileEditTool
     - ApplyPatchTool
+    - NotebookEditTool
     - FileOutlineTool
     - GlobTool
     - GrepTool
@@ -24,6 +25,7 @@ agent:
     - DuckDuckGoSearch
     - GoogleSearch
     - vision_analyze
+    - generate_image
     - text_to_speech
     - transcribe_audio
     - WebScraper
@@ -62,9 +64,20 @@ agent:
     - SetInteractionModeTool
     - EnterPlanModeTool
     - ExitPlanModeTool
+    - EnterWorktreeTool
+    - ExitWorktreeTool
     - get_goal
     - create_goal
     - update_goal
+    - manage_schedule
+    - list_schedules
+    - monitor_terminal
+    - monitor_file
+    - monitor_websocket
+    - list_monitor_sources
+    - monitor_webhook
+    - list_monitors
+    - stop_monitor
     - SkillTool
     - TodoWriteTool
     - ArtifactTool

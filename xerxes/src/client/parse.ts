@@ -25,7 +25,13 @@ export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
-/** An ISO timestamp from a value, or the fallback when it does not parse. */
+/** An ISO timestamp from an ISO string or Unix epoch (ms/s), or the fallback when invalid. */
 export function isoOr(value: unknown, fallback: string): string {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : fallback
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Date.parse(value))) return value
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value > 1e11 ? value : value * 1000
+    const parsed = new Date(ms)
+    if (Number.isFinite(parsed.getTime())) return parsed.toISOString()
+  }
+  return fallback
 }

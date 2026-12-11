@@ -152,6 +152,14 @@ function SectionSearch({ placeholder, value, onChange }: { placeholder: string; 
   return <label className="rsec__search"><T3Icon name="search" size={13} /><input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} spellCheck={false} /></label>
 }
 
+/**
+ * Unsaved artifact edits, keyed by session and artifact. The rail remounts its
+ * content on every tab switch, so a draft kept only in component state would
+ * be lost by checking another open tab. Save and Discard remove the entry.
+ */
+export const unsavedArtifactDrafts = new Map<string, string>()
+export const artifactDraftKey = (sessionKey: string, artifactId: string): string => `${sessionKey}\u0000${artifactId}`
+
 export function ArtifactsSection({
   sessionKey,
   sessionId,
@@ -190,8 +198,16 @@ export function ArtifactsSection({
   const [widgetKey, setWidgetKey] = useState(0)
   const docBody = useRef<HTMLDivElement>(null)
   const [reload, setReload] = useState(0)
-  // Edit mode: a draft of the content, saved through artifacts.update.
-  const [draft, setDraft] = useState<string | null>(null)
+  // Edit mode: a draft of the content, saved through artifacts.update. It
+  // survives a remount (rail tab switch) through unsavedArtifactDrafts.
+  const [draft, setDraftState] = useState<string | null>(() => artifactId ? unsavedArtifactDrafts.get(artifactDraftKey(sessionKey, artifactId)) ?? null : null)
+  const setDraft = (next: string | null, id: string = artifactId): void => {
+    setDraftState(next)
+    if (!id) return
+    const key = artifactDraftKey(sessionKey, id)
+    if (next === null) unsavedArtifactDrafts.delete(key)
+    else unsavedArtifactDrafts.set(key, next)
+  }
   const [pendingDiscardAction, setPendingDiscardAction] = useState<'cancel' | 'back' | null>(null)
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -213,7 +229,7 @@ export function ArtifactsSection({
         const art = record(result.artifact)
         const row = artifactRowsOf([art])[0]
         if (row?.id === open.row.id) setDocument(current => !current || current.row.version <= row.version ? { row, content: text(art.content) } : current)
-        setDraft(null); setPendingDiscardAction(null); setError(''); setReload(value => value + 1)
+        setDraft(null, open.row.id); setPendingDiscardAction(null); setError(''); setReload(value => value + 1)
       })
       .catch(reason => setError(desktopError(reason)))
       .finally(() => setSaving(false))
@@ -498,7 +514,8 @@ export function ArtifactsSection({
     </div>
     {error ? <p className="studio-error" role="alert">{error}</p> : <p className="rsec__empty" role="status">{online ? 'Opening document…' : 'Waiting for workspace connection…'}</p>}
   </div>
-  const shown = rows.filter(row => !needle || row.title.toLowerCase().includes(needle.toLowerCase()))
+  const query = needle.trim().toLowerCase()
+  const shown = rows.filter(row => row.title.toLowerCase().includes(query))
   return <div className="rsec">
     <SectionSearch placeholder="Search artifacts" value={needle} onChange={setNeedle} />
     {listError === 'outdated'
@@ -511,7 +528,7 @@ export function ArtifactsSection({
         <p className="rsec__empty-sub">Reports, plans, and interactive documents the agent saves appear here.</p>
       </div>
     )}
-    {rows.length > 0 && shown.length === 0 && needle.trim() && (
+    {rows.length > 0 && shown.length === 0 && query && (
       <div className="rsec__empty rsec__empty--filter" role="status">
         <span>No matching artifacts</span>
         <button type="button" className="rsec__text" onClick={() => setNeedle('')}>Clear filter</button>
@@ -562,7 +579,7 @@ export function SubagentsSection({
         <button type="button" className="rsec__icon" aria-label="Back to subagents" onClick={() => setOpenId('')}><T3Icon name="arrowLeft" size={14} /></button>
         <span className="rsec__agent-ico" data-tone={agentState(openRow.status).tone} aria-hidden="true"><T3Icon name={subagentRoleIcon(openRow)} size={14} /></span>
         <strong className="rsec__title" title={openRow.title}>{openRow.title}</strong>
-        {onInspect && <button type="button" className="rsec__icon" aria-label="Open in the conversation" title="Open in the conversation" onClick={() => onInspect(openRow.id)}><T3Icon name="maximize" size={13} /></button>}
+        {onInspect && <button type="button" className="rsec__icon" aria-label="Inspect in Activity" title="Inspect in Activity" onClick={() => onInspect(openRow.id)}><T3Icon name="maximize" size={13} /></button>}
       </div>
       <div className="rsec__body rsec__agent"><AgentInspector row={openRow} rows={rows} sessionKey={sessionKey} online={online ?? false} /></div>
     </div>
@@ -585,7 +602,7 @@ export function SubagentsSection({
       {kind && <span className="rsec__kind">• {kind}</span>}
       {state.tone !== 'done'
         ? <span className="rsec__state" data-tone={state.tone}>{state.label.toLowerCase()}</span>
-        : <span className="rsec__done-ico" aria-hidden="true"><T3Icon name="check" size={12} /></span>}
+        : <><span className="rsec__done-ico" aria-hidden="true"><T3Icon name="check" size={12} /></span><span className="sr-only">Completed</span></>}
       <span className="rsec__age">{row.age}</span>
     </button>
   }

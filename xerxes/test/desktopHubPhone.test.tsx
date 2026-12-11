@@ -137,7 +137,7 @@ test('pairing: the QR renders as an inert data-URL image, with the link, the cod
   expect(html).not.toContain('<svg')
   expect(html).toContain('value="https://hub.example.ts.net/pair#abc"')
   expect(html).toContain('123-456')
-  expect(html).toContain('>The phone shows 123-456<')
+  expect(html).toContain('>Confirm code 123-456 matches<')
   expect(html).toContain('New pairing link')
 })
 
@@ -149,7 +149,7 @@ test('pairing without a QR falls back to the link; confirming and an error are s
   expect(confirming).toMatch(/<button[^>]*disabled=""[^>]*>Confirming…</)
   expect(confirming).toContain('The code did not match.')
   const auto = render({ status: saved, pair: { phase: 'ready', pairing: pairing({ confirmRequired: false }), confirming: false } })
-  expect(auto).not.toContain('The phone shows')
+  expect(auto).not.toContain('Confirm code')
   expect(auto).toContain('No confirmation is needed')
 })
 

@@ -60,10 +60,7 @@ const GROUPS: readonly { readonly title: string; readonly items: readonly Bindin
   {
     title: 'When the agent asks',
     items: [
-      { keys: '1', label: 'Allow once (while the approval card has focus)' },
-      { keys: '2', label: 'Allow for this task' },
-      { keys: '3', label: 'Deny' },
-      { keys: '1…9', label: 'Choose an answer on a question or plan card' },
+      { keys: '1–9', label: 'Choose the numbered action shown on the request' },
     ],
   },
 ]

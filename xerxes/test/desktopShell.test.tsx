@@ -139,7 +139,7 @@ test('a runtime newer than the app offers an app update, not a restart that cann
   const panel = app.slice(app.indexOf("snap.daemonWarning?.startsWith('The app is older')"), app.indexOf("{!snap.daemonWarning && snap.connection !== 'online'"))
   expect(panel.length).toBeGreaterThan(0)
   expect(panel).toContain("store.appUpdateAction('check')")
-  expect(panel).toContain('Update the app')
+  expect(panel).toContain('Check for app updates')
   // The restart button stays only in the branch for a runtime older than the app.
   expect(panel.slice(0, panel.indexOf(': snap.daemonWarning &&'))).not.toContain('restartDaemon')
 })
@@ -177,7 +177,8 @@ test('a mid-turn approval flips the header to needs-input even while acting', ()
       approval: { id: 'a1', action: 'bash', description: 'rm -rf tmp/' },
     }),
   )
-  expect(html).toContain('needs input · acting paused')
+  expect(html).toContain('Needs input · acting paused')
+  expect(html).toContain('>Review request</button>')
   expect(html).toContain('Stop')
 })
 
@@ -198,9 +199,9 @@ test('the main window does not render a diagnostic footer', () => {
  expect(html).not.toContain('ctx 0k/262k')
   // Statistics live in the Activity card, collapsed; the rail opens on Activity.
   expect(html).toContain('<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">')
- // The rail opens on an Activity tab; every other view is one + menu away.
+ // The rail opens on an Activity tab; every other view is one menu away.
  expect(html).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" title="Activity">')
- expect(html).toContain('aria-label="Open a view"')
+ expect(html).toContain('class="rail-add__trigger"')
  expect(html).toContain('Workspace runtime: Connected')
  expect(html).not.toContain('daemon connected')
  expect(html).not.toContain('build-notice')
@@ -335,7 +336,7 @@ test('a steering queue renders visibly above the composer', () => {
 
 test('the settings modal opens on its cards and reads daemon state', () => {
   const general = render(snapshot({ settingsOpen: true, settingsTab: 'general' }))
-  for (const needle of ['Settings', 'General', 'Theme', 'Models &amp; Providers', 'Permissions']) {
+  for (const needle of ['Settings', 'General', 'Theme', 'Models &amp; providers', 'Permissions']) {
     expect(general).toContain(needle)
   }
   const models = render(
@@ -358,11 +359,11 @@ test('the settings modal opens on its cards and reads daemon state', () => {
   expect(models).toContain('>Use</button>')
   expect(models).toContain('title="make zai the active profile"')
   // TUI parity: the profile CRUD surface the /provider flow offers.
-  expect(models).toContain('Add provider')
-  expect(models).toContain('title="Delete zai"')
+  expect(models).toContain('>Add provider profile<')
+  expect(models).toContain('title="Remove profile: zai"')
   // The active profile offers Edit but no Delete — switch away first.
   expect(models).toContain('title="Edit kimi"')
-  expect(models).not.toContain('title="Delete kimi"')
+  expect(models).not.toContain('title="Remove profile: kimi"')
   const unavailable = render(snapshot({ settingsOpen: true, settingsTab: 'models', providerError: 'Profile file is unreadable' }))
   expect(unavailable).toContain('Profile file is unreadable')
   expect(unavailable).toContain('Retry loading providers')
@@ -434,7 +435,7 @@ test('a plan-review question renders markdown with approve / keep-planning', () 
       },
     }),
   )
-  for (const needle of ['plan review', 'Cancel-safe loop', 'Approve plan — start acting', 'Keep planning', 'feedback for the next revision']) {
+  for (const needle of ['Plan review', 'Cancel-safe loop', 'Approve plan — start acting', 'Keep planning', 'feedback for the next revision']) {
     expect(html).toContain(needle)
   }
 })
@@ -589,11 +590,12 @@ test('the workspace menu lists known folders current-first with an add row', () 
     expect(html).toContain(needle)
   }
   // Current workspace is marked, and the home group leads the list.
-  expect(html).toContain('current')
-  expect(html.indexOf('repo')).toBeLessThan(html.indexOf('other'))
+  const menu = html.slice(html.indexOf('<div class="wsmenu"'))
+  expect(menu).toContain('<div class="wsrow is-cur" aria-current="true">')
+  expect(menu.indexOf('/repo')).toBeLessThan(menu.indexOf('Switch to /other'))
   // The tick used to be a literal '✓'; it is an SVG icon now, so assert on
   // the marker element rather than on a character the icon set owns.
-  expect(html).toContain('<span class="kbd"><svg')
+  expect(menu).toContain('<span class="kbd" aria-hidden="true"><svg')
 })
 
 // ── Right rail run list (mockup 01) ─────────────────────────────────────
@@ -830,14 +832,14 @@ test('the new-task modal renders accessible editable controls', () => {
   expect(html).toContain('switch is-on')
   // Per TASK, not per workspace: the daemon pins the mode to the session,
   // so "in this workspace" promised the next task would inherit it.
-  expect(html).toContain('approvals for this task: auto')
+  expect(html).toContain('Approvals for this task: auto')
   expect(html).not.toContain('approvals in this workspace')
   // The "change" affordance is a real control, not a bare <u>.
   expect(html).toContain('<button class="linkish">change</button>')
   // No fabricated worktree slots: the current folder, the folder picker,
   // and the worktree creator only — never a pretend list of slots.
   expect(html).not.toContain('· main')
-  expect(html).toContain('new worktree…')
+  expect(html).toContain('Create worktree…')
 })
 
 test('the task modal stays closed by default and keeps worktree wording out', () => {
@@ -872,11 +874,11 @@ test('the MCP card renders connected and failed servers from the daemon', () => 
       },
     }),
   )
-  expect(html).toContain('MCP Servers')
+  expect(html).toContain('MCP servers')
   expect(html).toContain('filesystem')
   expect(html).toContain('connected · 11 tools · 2 resources · 1 prompts')
   expect(html).toContain('not connected — connect ECONNREFUSED')
-  expect(html).toContain('Reload servers')
+  expect(html).toContain('Reconnect all servers')
   expect(html).toContain('~/.xerxes/mcp.json')
 })
 
@@ -1078,7 +1080,7 @@ test('skills and agents are durable pages, task context is nonmodal', () => {
   for (const panel of ['agents', 'extensions'] as const) {
     const html = renderToStaticMarkup(createElement(DesktopPage, { panel, snap }))
     expect(html).not.toContain('aria-modal')
-    expect(html).toContain(panel === 'agents' ? 'Generate' : 'Search skills and tools')
+    expect(html).toContain(panel === 'agents' ? 'Draft specialist' : 'Search skills and tools')
   }
   for (const panel of ['files', 'review', 'activity'] as const) {
     const html = renderToStaticMarkup(createElement(DesktopRail, { panel, snap, close() {}, activityDetails: null }))
@@ -1110,8 +1112,8 @@ test('Scheduled jobs is a full page like Agents, Skills & tools and Artifacts, n
   for (const [panel, label] of [['schedules', 'Scheduled jobs'], ['artifacts', 'Artifacts'], ['agents', 'Agents'], ['extensions', 'Skills &amp; tools']] as const) {
     const html = renderToStaticMarkup(createElement(DesktopPage, { panel, snap }))
     expect(html).toContain(`aria-label="${label}"`)
-    expect(html).toContain('class="desktop-page__bar"')
-    expect(html).toContain('Back to the conversation')
+    expect(html).toContain('class="desktop-page__note"')
+    expect(html).not.toContain('desktop-page__bar')
     expect(html).not.toContain('aria-modal')
   }
 })
@@ -1124,7 +1126,8 @@ test("agents page exposes its project scope and workspace switch", () => {
   expect(html).toContain('class="specialists"')
   expect(html).toContain('<h2>Specialists</h2>')
   expect(html).not.toContain('agents-hero__eyebrow')
-  expect(html).toContain('simurgh-mark')
+  expect(html).not.toContain('simurgh-mark')
+  expect(html).toContain('Write instructions')
 })
 
 test('opening any session resets independent pages to Tasks, including the same session', async () => {
@@ -1148,13 +1151,15 @@ test('navigation remains available while a turn starts, streams, fails, or compl
   }
 })
 
-test('welcome offers draft starters while navigation retains accessible button names', () => {
+test('welcome asks one question, then shows where the task runs under the composer', () => {
   const html = render(snapshot({}))
-  expect(html).toContain('<h1 class="welcome__wordmark">Xerxes</h1>')
-  expect(html).toContain('Research a question')
-  expect(html).toContain('Make a plan')
-  expect(html).toContain('Build something')
-  expect(html).toContain('aria-label="Open a view"')
+  expect(html).toMatch(/<h1 class="welcome__wordmark">What (should we work on in <span class="welcome__project">[^<]+<\/span>\?|are we working on\?)<\/h1>/)
+  expect(html).not.toContain('welcome__signature')
+  expect(html).not.toContain('aria-label="Task starters"')
+  expect(html).toContain('aria-label="Where this task runs"')
+  expect(html).toContain('class="rail-add__trigger"')
+  expect(html.indexOf('welcome__wordmark')).toBeLessThan(html.indexOf('chat__composer-host'))
+  expect(html.indexOf('chat__composer-host')).toBeLessThan(html.indexOf('aria-label="Where this task runs"'))
   expect(html).toContain('aria-label="Close Activity"')
   expect(html).toContain('aria-label="Toggle sidebar"')
   expect(html).toContain('aria-hidden="true"')
@@ -1459,7 +1464,7 @@ test('the Claude layout header is the task title and agent kind, with Session ed
   expect(head).toContain('Review vnext')
   expect(head).toContain('chat__kind')
   expect(head).toContain('Session edits')
-  expect(head).toContain('needs input · acting paused')
+  expect(head).toContain('Needs input · acting paused')
   for (const gone of ['Plan &amp; todos', '>Log<', 'Session log', 'subagent', 'Standard mode']) expect(head).not.toContain(gone)
 })
 

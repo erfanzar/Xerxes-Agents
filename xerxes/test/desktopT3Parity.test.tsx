@@ -241,7 +241,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'Settled',
       'Settled “Shipped release”',
       'Undo',
-      'aria-label="XERXES Supervisor"',
+      'aria-label="Supervisor"',
+      'aria-label="Skills"',
+      'aria-label="Schedules"',
       'aria-label="Settings"',
     ]) {
       expect(html).toContain(needle)
@@ -345,17 +347,17 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'data-workspace-header="true"',
       'aria-label="Workspace breadcrumb"',
       'data-panel-layout-controls="true"',
-      'aria-label="Toggle thread details"',
       'aria-label="Toggle terminal drawer"',
-      'aria-label="Toggle right panel"',
+      'aria-label="Views"',
       'welcome__wordmark',
-      '>Xerxes<',
-      './logo-128.png',
-      'Pick up where you left off',
+      'What should we work on in',
+      'aria-label="Where this task runs"',
       'data-t3-model-trigger="true"',
     ]) {
       expect(laptopHtml).toContain(needle)
     }
+    expect(laptopHtml).not.toContain('aria-label="Toggle thread details"')
+    expect(laptopHtml).not.toContain('data-thread-details-toggle="true"')
     expect(laptopHtml).not.toContain('data-thread-details-card="true"')
     expect(laptopHtml).not.toContain('data-context-strip="true"')
     expect(laptopHtml.match(HEX_RE) ?? []).toEqual([])
@@ -405,7 +407,8 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'data-t3-model-picker="true"',
       'data-brand-provider="xerxes"',
       'aria-label="Favorites"',
-      'placeholder="Search models..."',
+      'placeholder="Search models…"',
+      'class="t3-mpop__scope"',
       '⌘1',
       'Thinking level',
       'Extra high',
@@ -425,6 +428,15 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
 
     const atelier = await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()
     expect(atelier).toContain('.picker-layer>.acp-pop,.picker-layer>.acp-optpop,.picker-layer>.t3-mpop{pointer-events:auto;z-index:1}')
+  })
+
+  test('T3 model picker distinguishes native discovery failure from an empty catalog', () => {
+    const snap = makeSnapshot({ models: [], modelsLoading: false, modelsError: 'The provider could not be reached' })
+    const html = renderToStaticMarkup(createElement(T3ModelPicker, { snap, defaultOpen: true }))
+    expect(html).toContain('Could not load models')
+    expect(html).toContain('role="alert">The provider could not be reached')
+    expect(html).toContain('>Try again<')
+    expect(html).not.toContain('No models discovered')
   })
 
   test('FilesChangedCard under data-style="vibes" renders T3 collapsible folder-tree card', () => {
@@ -725,7 +737,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     const snap = makeSnapshot()
     for (const page of ['agents', 'extensions', 'schedules', 'artifacts'] as const) {
       const html = renderToStaticMarkup(createElement(DesktopPage, { panel: page, snap }))
-      expect(html).toContain('class="desktop-page__bar"')
+      expect(html).toContain('class="desktop-page__note"')
       expect(html.match(HEX_RE) ?? []).toEqual([])
     }
     const supervisorConnectHtml = renderToStaticMarkup(createElement(ConnectHub, { onOpenSettings: () => {} }))

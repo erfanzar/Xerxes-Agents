@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { attachDroppedImagePaths } from '../app/clipboardPaste.js'
 import { createSlashHandler } from '../app/createSlashHandler.js'
 import {
   $attachments,
@@ -21,6 +22,7 @@ import {
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { GatewayClient } from '../gatewayClient.js'
 import {
+  formatAttachmentSummary,
   formatBytes,
   ImageAttachmentError,
   loadImageAttachment,
@@ -343,5 +345,58 @@ describe('composer indicator formatting', () => {
   it('formats byte totals for the pending line', () => {
     expect(formatBytes(512)).toBe('1KB')
     expect(formatBytes(2 * 1024 * 1024)).toBe('2.0MB')
+  })
+
+  it('formats concise AGY-style summaries and hides generated clipboard UUID filenames', () => {
+    expect(
+      formatAttachmentSummary([
+        { name: 'rex-clipboard-01EF5484-DF58-468F-BCE9-461E65C7E72C.png', size: 249_856 }
+      ])
+    ).toBe('1 image (244 KB)')
+    expect(formatAttachmentSummary([{ name: 'mockup.png', size: 51_200 }])).toBe('1 image (mockup.png · 50 KB)')
+    expect(
+      formatAttachmentSummary([
+        { name: 'a.png', size: 102_400 },
+        { name: 'b.png', size: 204_800 }
+      ])
+    ).toBe('2 images (300 KB)')
+  })
+})
+
+describe('auto-attaching dropped or pasted image paths', () => {
+  let dir: string
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'xerxes-drop-img-'))
+    clearAttachments()
+  })
+
+  afterEach(() => {
+    clearAttachments()
+    rmSync(dir, { force: true, recursive: true })
+  })
+
+  it('consumes and attaches Rex clipboard PNG paths, quoted paths, and file:// URIs', async () => {
+    const rexPath = join(dir, 'rex-clipboard-01EF5484-DF58-468F-BCE9-461E65C7E72C.png')
+    const spacedPath = join(dir, 'My Shot.jpg')
+    writeFileSync(rexPath, PNG_BYTES)
+    writeFileSync(spacedPath, JPEG_BYTES)
+
+    const rexOutcome = await attachDroppedImagePaths(rexPath, dir)
+    expect(rexOutcome).toEqual({ attachedCount: 1, consumed: true, errors: [] })
+
+    const uriOutcome = await attachDroppedImagePaths(`file://${encodeURI(spacedPath)}`, dir)
+    expect(uriOutcome).toEqual({ attachedCount: 1, consumed: true, errors: [] })
+
+    expect(getAttachments().map(item => item.mediaType)).toEqual(['image/png', 'image/jpeg'])
+  })
+
+  it('leaves non-image code file paths untouched as prompt text', async () => {
+    const codePath = join(dir, 'app.ts')
+    writeFileSync(codePath, 'export const x = 1\n')
+
+    const outcome = await attachDroppedImagePaths(codePath, dir)
+    expect(outcome).toEqual({ attachedCount: 0, consumed: false, errors: [] })
+    expect(getAttachments()).toEqual([])
   })
 })

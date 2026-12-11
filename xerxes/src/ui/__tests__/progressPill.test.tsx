@@ -9,8 +9,12 @@ import { describe, expect, it } from 'vitest'
 import { beginTurnPulse, endTurnPulse, patchTurnState, resetTurnState } from '../app/turnStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { BRAILLE_SPINNER_FRAMES } from '../lib/liveness.js'
-import { LiveProgressPill } from '../opentui/appLayout.js'
+import { AttachmentsPanel, LiveProgressPill, StreamingAssistant } from '../opentui/appLayout.js'
+import { MessageLine } from '../opentui/messageLine.js'
 import { resetShimmerClockForTests } from '../opentui/shimmerText.js'
+import { getSyntaxStyle } from '../opentui/syntax.js'
+import { DARK_THEME } from '../theme.js'
+import { addAttachment, clearAttachments } from '../app/attachmentsStore.js'
 
 const renderPill = async (tick?: number) => {
   const session = await testRender(<LiveProgressPill {...(tick === undefined ? {} : { tick })} />, { height: 6, width: 90 })
@@ -123,5 +127,87 @@ describe('LiveProgressPill', () => {
     } finally {
       session.renderer.destroy()
     }
+  })
+
+  it('suppresses the duplicate Thinking… pill when StreamingAssistant already renders an active ThinkingBlock', async () => {
+    resetShimmerClockForTests()
+    patchUiState({ busy: true })
+    patchTurnState({
+      reasoningStreaming: true,
+      streamSegments: [{ role: 'assistant', text: '', thinking: 'Checking the layout before answering.' }]
+    })
+    const session = await testRender(
+      <>
+        <StreamingAssistant cols={90} />
+        <LiveProgressPill cols={90} tick={0} />
+      </>,
+      { height: 8, width: 90 }
+    )
+    await session.flush()
+    try {
+      const out = session.captureCharFrame()
+      const matches = out.match(/Thinking…/g) ?? []
+      expect(matches).toHaveLength(1)
+      expect(out).toContain('Checking the layout before answering.')
+
+      // If the user hides thinking rows, LiveProgressPill takes back ownership.
+      act(() => {
+        patchUiState({ sections: { thinking: 'hidden' } })
+      })
+      await session.flush()
+      const hiddenOut = session.captureCharFrame()
+      expect(hiddenOut.match(/Thinking…/g) ?? []).toHaveLength(1)
+      expect(hiddenOut).not.toContain('Checking the layout before answering.')
+    } finally {
+      resetTurnState()
+      resetUiState()
+      session.renderer.destroy()
+    }
+  })
+
+  it('renders clean AGY-style image summaries above the composer and under user messages', async () => {
+    clearAttachments()
+    addAttachment({
+      data: 'iVBORw0KGgo=',
+      mediaType: 'image/png',
+      name: 'rex-clipboard-01EF5484-DF58-468F-BCE9-461E65C7E72C.png',
+      path: '/tmp/rex-clipboard-01EF5484-DF58-468F-BCE9-461E65C7E72C.png',
+      size: 249_856
+    })
+    const session = await testRender(
+      <>
+        <MessageLine
+          cols={90}
+          msg={{
+            images: [{ mediaType: 'image/png', name: 'rex-clipboard-01EF5484-DF58-468F-BCE9-461E65C7E72C.png', size: 249_856 }],
+            role: 'user',
+            text: 'remove these 3 on top'
+          }}
+          t={DARK_THEME}
+        />
+        <AttachmentsPanel />
+      </>,
+      { height: 10, width: 90 }
+    )
+    await session.flush()
+    try {
+      const out = session.captureCharFrame()
+      expect(out).toContain('remove these 3 on top')
+      expect(out).toContain('▸ 1 image (244 KB)')
+      expect(out).not.toContain('rex-clipboard-01EF5484')
+      expect(out).not.toContain('📎')
+    } finally {
+      clearAttachments()
+      session.renderer.destroy()
+    }
+  })
+
+  it('uses AGY blue for markdown inline code and heading highlights in dark mode', () => {
+    const style = getSyntaxStyle(DARK_THEME)
+    const raw = style.getStyle('markup.raw')
+    const h1 = style.getStyle('markup.heading.1')
+    // #6ea8fe → r ≈ 110/255, g ≈ 168/255, b ≈ 254/255
+    expect(raw?.fg?.b ?? 0).toBeGreaterThan((raw?.fg?.r ?? 1) + 0.4)
+    expect(h1?.fg?.b ?? 0).toBeGreaterThan((h1?.fg?.r ?? 1) + 0.4)
   })
 })

@@ -111,6 +111,8 @@ export const estimatedMsgHeight = (
 ) => {
   if (msg.kind === 'outcome') return 1
 
+  if (msg.kind === 'compaction') return 3
+
   if (msg.kind === 'intro') {
     return msg.info?.version ? 9 : 5
   }

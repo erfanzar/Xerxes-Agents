@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 
+import { parseMacOsNotificationPlistXml } from '../src/desktop/main/macosNotifyStatus.js'
 import { notificationDedupKey, notificationFor, shouldNotify, unwrapAttentionEvent } from '../src/desktop/main/notify.js'
 
 describe('native notification decisions', () => {
@@ -206,8 +207,56 @@ describe('native notification decisions', () => {
 
     expect(mainSrc).not.toContain('sendToastToHost')
     expect(mainSrc).toContain("handle('native:notifications:open-settings'")
+    expect(mainSrc).toContain("handle('native:notifications:status'")
     expect(bridgeSrc).toContain('native:notifications:open-settings')
     expect(bridgeSrc).toContain('openNotificationSettings()')
+    expect(bridgeSrc).toContain('getNotificationStatus()')
     expect(appSrc).not.toContain('<NotificationToasts')
+  })
+
+  test('parses macOS Notification Center plist flags accurately for allowed, disabled, and alertStyle=none', () => {
+    const xml = `
+      <plist><dict><key>apps</key><array>
+        <dict><key>bundle-id</key><string>dev.xerxes.agents</string><key>flags</key><integer>276832270</integer></dict>
+        <dict><key>bundle-id</key><string>com.superlogical.rex</string><key>flags</key><integer>310386702</integer></dict>
+        <dict><key>bundle-id</key><string>dev.xerxes.none</string><key>flags</key><integer>33554438</integer></dict>
+      </array></dict></plist>
+    `
+    expect(parseMacOsNotificationPlistXml(xml, 'dev.xerxes.agents')).toMatchObject({
+      permission: 'disabled',
+      bundleId: 'dev.xerxes.agents',
+      alertStyle: 'banner',
+    })
+    expect(parseMacOsNotificationPlistXml(xml, 'com.superlogical.rex')).toMatchObject({
+      permission: 'allowed',
+      bundleId: 'com.superlogical.rex',
+      alertStyle: 'banner',
+    })
+    expect(parseMacOsNotificationPlistXml(xml, 'dev.xerxes.none')).toMatchObject({
+      permission: 'none_style',
+      alertStyle: 'none',
+    })
+    expect(parseMacOsNotificationPlistXml(xml, 'dev.xerxes.missing')).toMatchObject({
+      permission: 'not_determined',
+    })
+  })
+
+  test('maps superagent_event inbox decisions into urgent desktop notifications', () => {
+    const decision = shouldNotify(
+      {
+        type: 'superagent_event',
+        payload: {
+          kind: 'decision_needed',
+          data: { title: 'Approve deploy', body: 'Ready to promote v0.9.1' },
+        },
+      },
+      { enabled: true, anyWindowFocused: false },
+    )
+    expect(decision).toMatchObject({
+      title: 'Superagent — action needed',
+      body: 'Approve deploy — Ready to promote v0.9.1',
+      kind: 'attention',
+      urgent: true,
+    })
   })
 })

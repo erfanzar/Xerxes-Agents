@@ -13,6 +13,8 @@ export const REPIN_BOTTOM_THRESHOLD_PX = 24
 export const JUMP_LATEST_SHOW_THRESHOLD_PX = 96
 /** Tolerance (px) within which the viewport is considered resting on the bottom edge. */
 const BOTTOM_EDGE_TOLERANCE_PX = 2
+/** Smallest upward movement that counts as the reader scrolling away from the tail. */
+const UPWARD_SCROLL_MIN_PX = 1
 
 export interface JumpToLatestVisibilityInput {
   readonly following: boolean
@@ -75,7 +77,10 @@ export function nextTranscriptFollowState(input: TranscriptScrollDecisionInput):
   // Any genuine upward scroll (within valid [0, maxScrollTop] bounds) immediately unpins.
   // Elastic overscroll rebounds (`1035 -> 1020 -> 1000`) clamp to `maxScrollTop -> maxScrollTop`
   // so `clampedTop < clampedPrev` is false and they stay pinned at the bottom.
-  if (clampedTop < clampedPrev) {
+  // A difference under one pixel is not a scroll at all: on a 2x display scrollTop
+  // settles on half pixels while scrollHeight and clientHeight are whole numbers, so
+  // pinning to an odd maximum reads back half a pixel short of it.
+  if (clampedPrev - clampedTop >= UPWARD_SCROLL_MIN_PX) {
     return { following: false, nextLastFollowTop: null }
   }
   // Already at (or elastically overscrolled past) the very bottom edge: stay pinned.
@@ -201,7 +206,7 @@ export function useTranscriptScroll(
     const maxTop = Math.max(0, element.scrollHeight - element.clientHeight)
     element.scrollTop = maxTop
     lastFollowTop.current = maxTop
-    lastScrollTop.current = maxTop
+    lastScrollTop.current = clampScrollPosition(element)
   }, [syncPinned])
 
   const loadOlder = useCallback(async (preservePinned = false): Promise<void> => {
@@ -230,7 +235,7 @@ export function useTranscriptScroll(
           const maxTop = Math.max(0, element.scrollHeight - element.clientHeight)
           element.scrollTop = maxTop
           lastFollowTop.current = maxTop
-          lastScrollTop.current = maxTop
+          lastScrollTop.current = clampScrollPosition(element)
         } else {
           element.scrollTop = restoreHistoryScrollAnchor(element, anchor)
           lastScrollTop.current = clampScrollPosition(element)
@@ -264,7 +269,8 @@ export function useTranscriptScroll(
           element.scrollTop = maxTop
         }
         lastFollowTop.current = maxTop
-        lastScrollTop.current = maxTop
+        // Read the position back: the browser may land half a pixel short of maxTop.
+        lastScrollTop.current = clampScrollPosition(element)
         return
       }
       // Only re-pin automatically if the transcript genuinely fits inside the viewport.
@@ -370,7 +376,7 @@ export function useTranscriptScroll(
         element.scrollTop = maxTop
       }
       lastFollowTop.current = maxTop
-      lastScrollTop.current = maxTop
+      lastScrollTop.current = clampScrollPosition(element)
     } else if (!pending.current && maxTop <= BOTTOM_EDGE_TOLERANCE_PX) {
       syncPinned(true)
       lastFollowTop.current = 0

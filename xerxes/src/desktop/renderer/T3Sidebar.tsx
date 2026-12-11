@@ -800,7 +800,9 @@ export function T3Sidebar({
                   ) : displayAge ? (
                     <span className="sess__age t3-thread__age">{displayAge}</span>
                   ) : null}
-                  {!showNestedSubline && (
+                  {/* One-line rows mark only a runtime that differs from the built-in one:
+                      the same emblem on every row says nothing and costs the title room. */}
+                  {!showNestedSubline && rowProvider !== 'xerxes' && (
                     <span className="t3-thread__provider t3-thread__provider--inline" aria-hidden="true">
                       <RuntimeBrandIcon provider={rowProvider} size={12} />
                     </span>
@@ -1589,7 +1591,7 @@ export function T3Sidebar({
                         className="t3-folder__more"
                         onClick={() => setSettledLimit(limit => limit + 12)}
                       >
-                        Show {hiddenSettled} more
+                        Show {Math.min(hiddenSettled, 12)} more
                       </button>
                     )}
                   </div>
@@ -1767,7 +1769,7 @@ export function T3Sidebar({
         </div>
       )}
 
-      {/* Clean Labeled T3 Sidebar Footer: 2-column workspace navigation + calm Runtime Status row */}
+      {/* Sidebar footer: a 2-column grid of pages, then runtime status with the app controls. */}
       <footer className="studio-side-bottom t3-side__foot">
         <div className="t3-side__foot-grid" role="group" aria-label="Workspace destinations">
           <button
@@ -1775,7 +1777,7 @@ export function T3Sidebar({
             className={`t3-foot-link${page === 'xerxes' ? ' is-selected' : ''}`}
             aria-pressed={page === 'xerxes'}
             title="XERXES Supervisor"
-            aria-label="XERXES Supervisor"
+            aria-label="Supervisor"
             onClick={() => onOpen(page === 'xerxes' ? null : 'xerxes')}
           >
             <T3Icon name="sparkles" size={14} />
@@ -1798,7 +1800,7 @@ export function T3Sidebar({
             aria-pressed={page === 'extensions'}
             disabled={!online}
             title="Skills & tools"
-            aria-label="Skills & tools"
+            aria-label="Skills"
             onClick={() => onOpen(page === 'extensions' ? null : 'extensions')}
           >
             <T3Icon name="workflow" size={14} />
@@ -1811,35 +1813,39 @@ export function T3Sidebar({
             aria-pressed={page === 'schedules'}
             disabled={!online}
             title="Scheduled jobs"
-            aria-label="Scheduled jobs"
+            aria-label="Schedules"
             onClick={() => onOpen(page === 'schedules' ? null : 'schedules')}
           >
             <T3Icon name="alarmClock" size={14} />
             <span>Schedules</span>
           </button>
-          <button
-            type="button"
-            className="t3-foot-link"
-            disabled={!online}
-            title="Usage & provider plans"
-            aria-label="Usage"
-            onClick={() => onOpen('usage')}
-          >
-            <T3Icon name="barChart" size={14} />
-            <span>Usage</span>
-          </button>
-          <button
-            type="button"
-            className="t3-foot-link vibes-foot__settings"
-            title="Settings (⌘,)"
-            aria-label="Settings"
-            onClick={() => store.openSettings()}
-          >
-            <T3Icon name="settingsGear" size={14} />
-            <span>Settings</span>
-          </button>
         </div>
-        <div className="t3-side__foot-status">{runtimeStatus}</div>
+        {/* The grid above is only pages. Usage opens a side view and Settings a dialog, so they
+            sit with the runtime status as app controls rather than posing as two more pages. */}
+        <div className="t3-side__foot-status">
+          {runtimeStatus}
+          <span className="t3-side__foot-utils" role="group" aria-label="App">
+            <button
+              type="button"
+              className="t3-foot-link t3-foot-link--icon"
+              disabled={!online}
+              title="Usage & provider plans"
+              aria-label="Usage"
+              onClick={() => onOpen('usage')}
+            >
+              <T3Icon name="barChart" size={14} />
+            </button>
+            <button
+              type="button"
+              className="t3-foot-link t3-foot-link--icon vibes-foot__settings"
+              title="Settings (⌘,)"
+              aria-label="Settings"
+              onClick={() => store.openSettings()}
+            >
+              <T3Icon name="settingsGear" size={14} />
+            </button>
+          </span>
+        </div>
       </footer>
     </aside>
   )

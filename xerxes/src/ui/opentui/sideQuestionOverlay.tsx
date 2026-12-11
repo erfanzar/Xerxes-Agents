@@ -670,7 +670,7 @@ export function SideQuestionOverlay({ sessionId, t }: { sessionId?: string | nul
                     >
                       <Text
                         bold={highlighted}
-                        color={highlighted ? t.ds.strong : active ? t.ds.title : t.color.text}
+                        color={highlighted ? t.color.accent : active ? t.ds.title : t.color.text}
                         wrap="truncate-end"
                       >
                         {`${highlighted ? '> ' : '  '}${active ? '✓ ' : '  '}${option.label}`}

@@ -12,6 +12,7 @@ await mkdir(out,{recursive:true})
 const result=await Bun.build({entrypoints:[root+'/xerxes/test/fixtures/desktop/preview.tsx'],outdir:out,target:'browser',format:'esm'})
 if(!result.success)throw new Error(result.logs.join('\n'))
 for(const file of ['app.css','atelier.css','layout.css','vibes.css','neo.css'])await copyFile(root+'/xerxes/src/desktop/renderer/'+file,out+'/'+file)
+await copyFile(join(root,'assets','logo-128.png'),join(out,'logo-128.png'))
 await writeFile(out+'/theme.css',themeStylesheet())
 // `--style=vibes|neo` seeds the fixture's appearance (validated by the page).
 const styleArg=Bun.argv.find(arg=>arg.startsWith('--style='))?.slice('--style='.length)
@@ -22,6 +23,7 @@ await writeFile(out+'/main.cjs',`const{app,BrowserWindow,Menu}=require('electron
 const verifyAgents=Bun.argv.includes("--verify-agent-inspection")
 const verifyMonitor=Bun.argv.includes('--verify-work-monitor')
 const verifyArtifacts=Bun.argv.includes('--verify-artifacts')
-const child=Bun.spawn([root+'/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',verifyAgents?root+"/xerxes/test/fixtures/desktop/agentInspectionVerification.cjs":verifyMonitor?root+'/xerxes/test/fixtures/desktop/workMonitorVerification.cjs':verifyArtifacts?root+'/xerxes/test/fixtures/desktop/artifactVerification.mjs':out+'/main.cjs'],{env:{...Bun.env,XERXES_QA_ROOT:out},stdout:Bun.file(out+'/stdout.log'),stderr:Bun.file(out+'/stderr.log')})
+const verifyDispatch=Bun.argv.includes('--verify-dispatch')
+const child=Bun.spawn([root+'/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',verifyAgents?root+"/xerxes/test/fixtures/desktop/agentInspectionVerification.cjs":verifyMonitor?root+'/xerxes/test/fixtures/desktop/workMonitorVerification.cjs':verifyArtifacts?root+'/xerxes/test/fixtures/desktop/artifactVerification.mjs':verifyDispatch?root+'/xerxes/test/fixtures/desktop/dispatchVerification.cjs':out+'/main.cjs'],{env:{...Bun.env,XERXES_QA_ROOT:out,XERXES_QA_STYLE:previewQuery.style ?? 'vibes'},stdout:Bun.file(out+'/stdout.log'),stderr:Bun.file(out+'/stderr.log')})
 console.log('Fixture PID',child.pid,'Artifacts:',out)
 process.exitCode=await child.exited

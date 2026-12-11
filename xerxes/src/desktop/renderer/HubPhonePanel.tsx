@@ -422,7 +422,7 @@ function PairingBlock({ pairing, confirming, error, onConfirm }: {
           </div>
           <p className="studio-muted">Open the link on the phone (or scan the QR code). If the phone shows the same code, confirm it here. The link works once and expires.</p>
           {pairing.confirmRequired
-            ? <button type="button" className="btn btn--solid" disabled={confirming} onClick={() => onConfirm(pairing.pairingId, pairing.comparisonCode)}>{confirming ? 'Confirming…' : `The phone shows ${pairing.comparisonCode}`}</button>
+            ? <button type="button" className="btn btn--solid" disabled={confirming} onClick={() => onConfirm(pairing.pairingId, pairing.comparisonCode)}>{confirming ? 'Confirming…' : `Confirm code ${pairing.comparisonCode} matches`}</button>
             : <p role="status">No confirmation is needed. The phone is ready once it opens the link.</p>}
         </div>
       </div>
@@ -478,7 +478,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
             </span>
           ) : null}
         </div>
-        <p className="modal__sub">Connect your phone and the XERXES tab to every project. Run a Hub on {machine} (with an E2EE Cloudflare Worker relay or Tailscale) or connect a remote Hub server over SSH.</p>
+        <p className="modal__sub">Connect your phone to your projects. Run a Hub on {machine} or connect to a remote Hub over SSH.</p>
       </header>
 
       {!available ? (
@@ -529,6 +529,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                       <label htmlFor="hub-local-relay-url">E2EE Cloudflare Worker URL (optional)</label>
                       <input
                         id="hub-local-relay-url"
+                        aria-describedby="hub-local-relay-hint"
                         type="text"
                         value={props.relayUrl ?? ''}
                         placeholder="https://xerxes-rc.yourname.workers.dev"
@@ -538,6 +539,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                         disabled={props.saving}
                         onChange={event => props.onRelayUrl?.(event.target.value)}
                       />
+                      <p id="hub-local-relay-hint" className="studio-muted hubphone__hint">Deploy your Cloudflare Worker with <code>cd relay &amp;&amp; bunx wrangler deploy</code>, then paste its URL here.</p>
                     </div>
                     <div className="hubphone__row">
                       <div className="hubphone__actions">
@@ -546,7 +548,6 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                         </button>
                       </div>
                     </div>
-                    <p className="studio-muted hubphone__hint">Deploy your own zero-knowledge worker once with <code>cd relay &amp;&amp; bunx wrangler deploy</code> (Cloudflare Free plan).</p>
                     {props.saveError ? <p id="hub-local-error" role="alert" className="action-card__error">{props.saveError}</p> : null}
                   </form>
                 ) : (

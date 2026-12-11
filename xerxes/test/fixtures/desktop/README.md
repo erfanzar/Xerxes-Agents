@@ -12,4 +12,13 @@ The application menu selects Welcome, Populated, Streaming, Reconnecting, Error,
 
 The populated state includes forty sessions, eight agents, a long goal, sixty models, 167 skills, deep file paths, and a 200-line diff. Exercise the real shell controls: paste and send a multiline draft; expand the goal and agent rows; filter/select models and skills; select/attach a file; open Changes; resize the dividers with keyboard arrows; switch sessions and workspaces. Scenario changes preserve the mounted shell's layout preferences.
 
-The bridge only supplies fixture responses for layout verification. This is not a live provider, SSH, credential, scheduler, or filesystem integration test. Separately build the app with `bun run --cwd xerxes build:desktop`, launch the packaged app, and inspect real saved sessions and file browsing against its existing daemon.
+For a repeatable smoke pass through the dispatch workflows (conversation, home, model picker, Settings, error recovery, workspace pages, context rail, and Inbox):
+
+```sh
+env -u ELECTRON_RUN_AS_NODE bun xerxes/scripts/previewDesktop.ts --verify-dispatch
+env -u ELECTRON_RUN_AS_NODE bun xerxes/scripts/previewDesktop.ts --verify-dispatch --style=neo
+```
+
+The headless Electron check writes screenshots and `dispatch-result.json` with the measured viewport and surface bounds. The check covers specific interactions and viewport widths, not every screen or integration. The bridge only supplies fixture responses; it does not exercise live providers, SSH, credentials, the scheduler, or filesystem integrations.
+
+For geometry at all six supported zoom levels, prefix either command with `XERXES_QA_SCALE=1`. This runs a separate matrix for Settings, the command palette and the model picker at 720×700 and 1200×820. It records bounds and hit-test results, not screenshots, and does not change saved display preferences.

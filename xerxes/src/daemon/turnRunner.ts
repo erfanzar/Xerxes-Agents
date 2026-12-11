@@ -587,7 +587,7 @@ export class AgentTurnRunner implements TurnRunner {
       sessionProjectRoot(session),
       session.metadata as Record<string, unknown>,
     )
-    if (instructionUpdates) {
+    if (session.metadata.instruction_file_digests !== undefined) {
       state.metadata.instruction_file_digests = session.metadata.instruction_file_digests
     }
     if (previous) {
@@ -667,8 +667,14 @@ export class AgentTurnRunner implements TurnRunner {
       ? mergeToolDefinitions(baseTools ?? [], swarmAdapter.tools)
       : baseTools
     // The session's own mode wins over the runner default, so the pin reaches
-    // the permission broker rather than only the status line.
-    const sessionPermissionMode = permissionModeValue(session.permissionMode) ?? this.options.permissionMode
+    // the permission broker rather than only the status line. Ignore a stale
+    // `'plan'` value left by older transcripts: plan enforcement comes from
+    // `interactionMode`, while the underlying permission policy defaults to auto/accept-all.
+    const underlyingSessionPermission = (raw: unknown): PermissionMode | undefined => {
+      const parsed = permissionModeValue(raw)
+      return parsed && parsed !== 'plan' ? parsed : undefined
+    }
+    const sessionPermissionMode = underlyingSessionPermission(session.permissionMode) ?? this.options.permissionMode
     const configuredPermissionMode = permissionModeForInteraction(session.interactionMode, sessionPermissionMode)
     const permissionMode = resumedSubagent
       ? permissionModeForResumedSubagent(configuredPermissionMode, session.metadata)
@@ -676,7 +682,7 @@ export class AgentTurnRunner implements TurnRunner {
     const permissionModeProvider = (): PermissionMode => {
       const liveConfigured = permissionModeForInteraction(
         session.interactionMode,
-        permissionModeValue(session.permissionMode) ?? sessionPermissionMode,
+        underlyingSessionPermission(session.permissionMode) ?? sessionPermissionMode,
       )
       const live = resumedSubagent
         ? permissionModeForResumedSubagent(liveConfigured, session.metadata)
@@ -776,10 +782,29 @@ export class AgentTurnRunner implements TurnRunner {
       && !(swarmAdapter.contextNotice?.includes('[Immortals Coordinator'))
       ? buildSwarmCoordinatorActivationNotice({ active: true, head: 0, explicitInvocation: true })
       : ''
+    const activeChecklistNotice = (() => {
+      const saved = session.metadata.xerxes_todos_v1
+      if (!Array.isArray(saved) || saved.length === 0) return ''
+      const items = saved.filter(
+        (item): item is { content: string; status: string } =>
+          Boolean(item && typeof item === 'object'
+            && typeof (item as Record<string, unknown>).content === 'string'
+            && typeof (item as Record<string, unknown>).status === 'string'),
+      )
+      if (!items.some(item => item.status === 'in_progress' || item.status === 'pending')) return ''
+      const hasTodoInTranscript = state.messages.some(msg => msg.role === 'tool' && msg.name === 'TodoWriteTool')
+      if (hasTodoInTranscript) return ''
+      const lines = items.slice(0, 12).map((item, idx) => {
+        const mark = item.status === 'completed' ? '[x]' : item.status === 'in_progress' ? '[~]' : '[ ]'
+        return `${idx + 1}. ${mark} ${item.content}`
+      })
+      return `Active checklist preserved across compaction (call TodoWriteTool to update or complete steps):\n${lines.join('\n')}`
+    })()
     const renderedContextDeltas = [
       renderContextDeltas(contextDeltas),
       swarmAdapter?.contextNotice?.trim() ?? '',
       explicitImmortalsDirective,
+      activeChecklistNotice,
     ].filter(Boolean).join('\n\n')
     const turnSegments = assembleTurnContext({
       approvedLessons,
@@ -894,7 +919,11 @@ export class AgentTurnRunner implements TurnRunner {
       ...(systemPrompt ? { systemPrompt } : {}),
       ...(tools ? { toolSchemas: tools.map(tool => tool as unknown as Readonly<Record<string, unknown>>) } : {}),
     }
-    const baseToolExecutor = interactiveToolExecutor(this.options.toolExecutor, this.options.interactions, session.id, this.options.questionAutoAnswerMs ?? DEFAULT_QUESTION_AUTO_ANSWER_MS)
+    const unattendedTurn = getGoal(session.metadata, session.id)?.phase === 'active'
+      || state.metadata.goal_turn_human !== true
+    const effectiveAutoAnswerMs = this.options.questionAutoAnswerMs
+      ?? (unattendedTurn ? DEFAULT_QUESTION_AUTO_ANSWER_MS : 0)
+    const baseToolExecutor = interactiveToolExecutor(this.options.toolExecutor, this.options.interactions, session.id, effectiveAutoAnswerMs)
     const editedToolExecutor = baseToolExecutor && editFeedback ? editFeedback.wrap(baseToolExecutor) : baseToolExecutor
     const toolExecutor: ToolExecutor | undefined = swarmAdapter
       ? {
@@ -1019,12 +1048,20 @@ export class AgentTurnRunner implements TurnRunner {
           baseUrl: typeof routeBaseUrl === 'string' ? routeBaseUrl : undefined,
           model: attemptModel,
         })
-        // An explicit off effort must cross the relay, otherwise absence
-        // would correctly mean "use the local profile's thinking default".
-        // Claude Code likewise thinks by default, so off has to be said.
-        const thinkingRequest = thinking ? { budgetTokens: thinking.budgetTokens, effort: thinking.effort }
-          : (requiresLocal || /^claude[-_]code\//i.test(attemptModel)) && sessionEffort ? { effort: 'none' } : undefined
-        const calibration = promptCalibration(contextCalibrationRatio(session.metadata, attemptModel))
+        // Forward explicit off/none efforts to every provider so server-default
+        // thinking (Gemini, Vertex, OpenAI Responses/Codex, Bonsai, Claude Code,
+        // and SSH relays) is actually disabled rather than silently ignored.
+        const explicitOffEffort = sessionEffort !== undefined
+          && ['off', 'none', 'disabled'].includes(sessionEffort.trim().toLowerCase())
+        const thinkingRequest = thinking
+          ? {
+              ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }),
+              effort: thinking.effort,
+            }
+          : explicitOffEffort
+            ? { effort: 'none' }
+            : undefined
+        let calibration = promptCalibration(contextCalibrationRatio(session.metadata, attemptModel))
         let projectedPrompt: number | undefined
         // Set when a quota error moved the session to a sibling account; announced with the retry.
         let failoverNotice: string | undefined
@@ -1051,10 +1088,10 @@ export class AgentTurnRunner implements TurnRunner {
         // delegation in this combination instead of asking for an exception.
         blockPlanDelegation: name => DELEGATING_TOOLS.has(name)
           && normalizeInteractionMode(session.interactionMode) === 'plan'
-          && (permissionModeValue(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
+          && (underlyingSessionPermission(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
         // Accept all means "don't ask": Plan first then refuses changes instead of prompting.
         planAcceptAll: () => ['plan', 'researcher'].includes(normalizeInteractionMode(session.interactionMode))
-          && (permissionModeValue(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
+          && (underlyingSessionPermission(session.permissionMode) ?? sessionPermissionMode ?? DEFAULT_PERMISSION_MODE) === 'accept-all',
         ...(providerDefaults?.temperature !== undefined ? { temperature: providerDefaults.temperature } : {}),
         ...(providerDefaults?.serviceTier !== undefined ? { serviceTier: providerDefaults.serviceTier } : {}),
         ...(thinkingRequest === undefined ? {} : { thinking: thinkingRequest }),
@@ -1108,17 +1145,31 @@ export class AgentTurnRunner implements TurnRunner {
         } : {}),
         // A local engine Xerxes started is reloaded once if it loses the model.
         ...(recoverEngine ? { recoverEngine } : {}),
-        // A plugin installed/removed or swarm board tools unlocked mid-turn
-        // update the tool list from the next step under the same filters.
+        // Refresh tools between rounds for: (1) mid-turn ToolSearchTool deferred
+        // reveals, (2) mid-turn interaction mode transitions (e.g. ExitPlanModeTool
+        // approved -> code mode), (3) plugin installs/removals, and (4) swarm tools.
         ...((this.options.toolRegistry || swarmAdapter?.refreshTools) ? {
           refreshTools: (current: readonly ToolDefinition[] | undefined) => {
             let next = current
             if (this.options.toolRegistry) {
               const registry = this.options.toolRegistry
-              const registered = registry.deferredToolLoading ? deferredSurfaceForAgent(registry, state.messages, agent, modeAgent) : registry.definitions()
-              const plugins = registered.filter(tool => isPluginToolName(tool.function.name))
-              const permitted = toolsForAgent(toolsForAgent(plugins, agent), modeAgent) ?? []
-              next = withPluginTools(next, resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted)
+              const liveModeAgent = interactionModeAgent(this.options.agentDefinitions, session.interactionMode) ?? modeAgent
+              const modeChanged = liveModeAgent !== modeAgent
+              const registered = registry.deferredToolLoading
+                ? lean
+                  ? registry.definitions()
+                  : deferredSurfaceForAgent(registry, state.messages, agent, liveModeAgent)
+                : registry.definitions()
+              if (modeChanged || (registry.deferredToolLoading && !lean)) {
+                const modePermitted = toolsForAgent(toolsForAgent(registered, agent), liveModeAgent)
+                const scoped = resumedSubagent ? toolsForResumedSubagent(modePermitted, session.metadata) : modePermitted
+                const rebuilt = lean && scoped ? selectLeanTools(scoped) : scoped
+                next = rebuilt
+              } else {
+                const plugins = registered.filter(tool => isPluginToolName(tool.function.name))
+                const permitted = toolsForAgent(toolsForAgent(plugins, agent), liveModeAgent) ?? []
+                next = withPluginTools(next, resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted)
+              }
             }
             if (swarmAdapter?.refreshTools) {
               const liveSwarmTools = swarmAdapter.refreshTools()
@@ -1146,10 +1197,14 @@ export class AgentTurnRunner implements TurnRunner {
           try {
             return await this.options.reduceContext!(messages, signal, session)
           } finally {
-            // The host records archive/failure metadata on the session. Keep it
-            // in the turn state too, which replaces session metadata on save.
-            for (const key of ['compaction_history', 'last_compaction', 'last_compaction_failure']) {
+            // The host records archive/failure metadata and clears file_reads on the
+            // session. Keep them in the turn state too, which replaces session metadata on save.
+            for (const key of ['compaction_history', 'last_compaction', 'last_compaction_failure', 'file_reads']) {
               if (session.metadata[key] !== undefined) state.metadata[key] = session.metadata[key]
+            }
+            if (!Object.hasOwn(session.metadata, CONTEXT_CALIBRATION_METADATA_KEY)) {
+              delete state.metadata[CONTEXT_CALIBRATION_METADATA_KEY]
+              calibration = promptCalibration(1)
             }
           }
         } } : {}),
@@ -2200,8 +2255,33 @@ function stateFromSession(session: DaemonSession): AgentState {
   return state
 }
 
+const WORKFLOW_RUNS_METADATA_KEY = 'xerxes_workflow_runs_v1'
+const TURN_RESUME_AFTER_RESTART_KEY = 'turn_resume_after_restart'
+
 function synchronizeLiveSubagentMetadata(session: DaemonSession, state: AgentState): void {
-  for (const key of [SUBAGENT_SNAPSHOT_METADATA_KEY, SUBAGENT_DELIVERY_METADATA_KEY] as const) {
+  const incoming = persistedSubagentSnapshotValues(state.metadata)
+  if (incoming.length) {
+    const existing = persistedSubagentSnapshotValues(session.metadata)
+    if (!existing.length) {
+      session.metadata[SUBAGENT_SNAPSHOT_METADATA_KEY] = [...incoming]
+    } else {
+      const byId = new Map<string, Readonly<Record<string, unknown>>>()
+      for (const row of existing) {
+        const id = typeof row.id === 'string' ? row.id : ''
+        if (id) byId.set(id, row)
+      }
+      for (const row of incoming) {
+        const id = typeof row.id === 'string' ? row.id : ''
+        if (!id) continue
+        const prev = byId.get(id)
+        const prevUpdated = typeof prev?.updated_at === 'string' ? prev.updated_at : ''
+        const nextUpdated = typeof row.updated_at === 'string' ? row.updated_at : ''
+        if (!prev || nextUpdated >= prevUpdated) byId.set(id, row)
+      }
+      session.metadata[SUBAGENT_SNAPSHOT_METADATA_KEY] = [...byId.values()]
+    }
+  }
+  for (const key of [SUBAGENT_DELIVERY_METADATA_KEY, WORKFLOW_RUNS_METADATA_KEY] as const) {
     const value = state.metadata[key]
     if (value !== undefined && session.metadata[key] !== value) {
       session.metadata[key] = value
@@ -2244,6 +2324,7 @@ function synchronizeSessionState(session: DaemonSession, state: AgentState): voi
   // is still unwinding; restoring the turn-start snapshot over it would make
   // the next process leave the armed goal stopped.
   const preservedRearm = session.metadata[GOAL_REARM_AFTER_RESTART_KEY]
+  const preservedTurnResume = session.metadata[TURN_RESUME_AFTER_RESTART_KEY]
   const hadTitleDerived = Object.hasOwn(session.metadata, 'title_derived')
   const preservedTitleDerived = session.metadata.title_derived
   // The Agents chip (/delegate) is not disabled while a turn runs; an Off or
@@ -2252,6 +2333,9 @@ function synchronizeSessionState(session: DaemonSession, state: AgentState): voi
   const hadDelegationMode = Object.hasOwn(session.metadata, DELEGATION_MODE_METADATA_KEY)
   const preservedDelegationMode = session.metadata[DELEGATION_MODE_METADATA_KEY]
   session.metadata = { ...state.metadata }
+  // Preserve live interaction/plan mode if a mid-turn mode tool transitioned it.
+  session.metadata.interaction_mode = session.interactionMode
+  session.metadata.plan_mode = session.planMode
   if (hadDelegationMode) session.metadata[DELEGATION_MODE_METADATA_KEY] = preservedDelegationMode
   else delete session.metadata[DELEGATION_MODE_METADATA_KEY]
   if (providerProfile !== undefined) session.metadata.provider_profile = providerProfile
@@ -2260,6 +2344,8 @@ function synchronizeSessionState(session: DaemonSession, state: AgentState): voi
   if (preservedCollaboration !== undefined) session.metadata[COLLAB_KEY] = preservedCollaboration
   if (preservedRearm !== undefined) session.metadata[GOAL_REARM_AFTER_RESTART_KEY] = preservedRearm
   else delete session.metadata[GOAL_REARM_AFTER_RESTART_KEY]
+  if (preservedTurnResume !== undefined) session.metadata[TURN_RESUME_AFTER_RESTART_KEY] = preservedTurnResume
+  else delete session.metadata[TURN_RESUME_AFTER_RESTART_KEY]
   if (hadTitleDerived) session.metadata.title_derived = preservedTitleDerived
   else delete session.metadata.title_derived
   if (mergedDeltas.length) session.metadata.context_deltas = mergedDeltas
@@ -2448,8 +2534,21 @@ function daemonEventFromStream(
           ...(event.active && event.promptTokens ? { prompt_tokens: event.promptTokens } : {}),
         },
       }
-    case 'compaction':
-      return { type: 'status_update', payload: { kind: event.active ? 'compressing' : 'compaction', text: event.active ? 'Compacting conversation…' : 'Compaction ended.' } }
+    case 'compaction': {
+      const compactedText = event.compacted
+        ? (event.tokensBefore !== undefined && event.tokensAfter !== undefined
+          ? `Conversation compacted · ${event.tokensBefore} → ${event.tokensAfter} tokens`
+          : 'Conversation compacted')
+        : 'Compaction ended.'
+      return {
+        type: 'status_update',
+        payload: {
+          kind: event.active ? 'compressing' : 'compaction',
+          ...(event.compacted ? { compacted: true } : {}),
+          text: event.active ? 'Compacting conversation…' : compactedText,
+        },
+      }
+    }
     case 'text':
       return { type: 'text_part', payload: { text: event.text } }
     case 'thinking':

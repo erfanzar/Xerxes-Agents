@@ -26,8 +26,9 @@ export interface AutopilotThreadViewProps {
 }
 
 export function AutopilotThreadView({ thread, live, now, onRespond }: AutopilotThreadViewProps): ReactElement {
-  const empty = thread.phase === 'ready' && thread.messages.length === 0 && thread.confirmations.length === 0
   const running = liveSteps(thread.steps, thread.messages)
+  const working = thread.working === true || running.length > 0
+  const empty = !working && thread.phase === 'ready' && thread.messages.length === 0 && thread.confirmations.length === 0
   // Cards waiting for the owner stay cards; settled ones are event lines in the timeline.
   const openCards = thread.confirmations.filter(isOpenCard)
   const records = thread.confirmations.filter(card => !isOpenCard(card))
@@ -50,7 +51,7 @@ export function AutopilotThreadView({ thread, live, now, onRespond }: AutopilotT
           ))}
         </ul>
       )}
-      {thread.working === true || running.length > 0 ? <LiveSteps steps={running} idle="Autopilot is working…" /> : null}
+      {working ? <LiveSteps steps={running} idle="Autopilot is working…" /> : null}
     </section>
   )
 }

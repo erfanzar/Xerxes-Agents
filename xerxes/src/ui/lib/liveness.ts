@@ -202,7 +202,7 @@ export interface ShimmerPalette {
   readonly peak: string
 }
 
-/** Nocturne blue shimmer palette: calm grey base with saturated sapphire → sky-blue light beam. */
+/** Nocturne blue shimmer palette: calm grey base with saturated AGY blue light beam. */
 export const shimmerPalette = (isLight: boolean, baseHex?: string): ShimmerPalette =>
   isLight
     ? {
@@ -213,7 +213,7 @@ export const shimmerPalette = (isLight: boolean, baseHex?: string): ShimmerPalet
     : {
         base: baseHex && parseHexRgb(baseHex) ? baseHex : '#6e7681',
         beam: '#3b82f6',
-        peak: '#7cc4ff'
+        peak: '#6ea8fe'
       }
 
 /**
@@ -261,12 +261,12 @@ export const shimmerWaveColor = (
   return lerpHex(beamHex, peakHex, (intensity - 0.45) / 0.55)
 }
 
-/** Crisp silver-white → sky-blue tint for the unified Braille spinner glyph. */
+/** Pure AGY blue breathing tint for the unified Braille spinner glyph. */
 export const shimmerSpinnerColor = (tick: number, isLight = false): string => {
   const period = 24
   const phase = ((tick % period) + period) % period
   const t = (1 - Math.cos((2 * Math.PI * phase) / period)) / 2
-  return isLight ? lerpHex('#1e293b', '#2563eb', t) : lerpHex('#dbe4ee', '#93c5fd', t)
+  return isLight ? lerpHex('#1f64b5', '#2563eb', t) : lerpHex('#3b82f6', '#6ea8fe', t)
 }
 
 export interface ShimmerRun {

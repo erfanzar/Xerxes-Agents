@@ -192,6 +192,6 @@ function profileDefaults(profile: ProviderProfile): LocalProviderDefaults {
     ...(topK === undefined ? {} : { topK }),
     ...(topP === undefined ? {} : { topP }),
     ...(typeof sampling.service_tier === 'string' && ['auto', 'default', 'flex', 'priority'].includes(sampling.service_tier) ? { serviceTier: sampling.service_tier } : {}),
-    ...(thinking ? { thinking: Object.freeze({ budgetTokens: thinking.budgetTokens, effort: thinking.effort }) } : {}),
+    ...(thinking ? { thinking: Object.freeze({ ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }) } : {}),
   })
 }

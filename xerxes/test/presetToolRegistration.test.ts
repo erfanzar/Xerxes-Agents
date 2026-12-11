@@ -16,20 +16,22 @@ import { registerCoreTools } from '../src/tools/index.js'
  * time with no production registration, and nothing failed.
  */
 const HOST_REGISTERED_TOOLS = new Set([
-  // Agent orchestration and workflow (claudeTools/agentOps, workflow).
-  'AgentTool', 'AwaitAgents', 'CheckAgentMessages', 'HandoffTool', 'PeekAgent', 'PlanTool', 'ResetAgent',
-  'SendMessageTool', 'SpawnAgents', 'TaskCreateTool', 'TaskGetTool', 'TaskListTool', 'TaskOutputTool',
-  'TaskStopTool', 'TaskUpdateTool', 'Workflow', 'SkillTool', 'ArtifactTool', 'TodoWriteTool', 'ToolSearchTool',
-  'AskUserQuestionTool',
-  // Modes and goals (runtime/interactionModeTool, goalTools).
+  // Agent orchestration and workflow (claudeTools/agentOps, workflow, notebook).
+  'AgentTool', 'AwaitAgents', 'CheckAgentMessages', 'EnterWorktreeTool', 'ExitWorktreeTool', 'HandoffTool',
+  'NotebookEditTool', 'PeekAgent', 'PlanTool', 'ResetAgent', 'SendMessageTool', 'SpawnAgents', 'TaskCreateTool',
+  'TaskGetTool', 'TaskListTool', 'TaskOutputTool', 'TaskStopTool', 'TaskUpdateTool', 'Workflow', 'SkillTool',
+  'ArtifactTool', 'TodoWriteTool', 'ToolSearchTool', 'AskUserQuestionTool',
+  // Modes, goals, schedules and monitors (runtime/interactionModeTool, goalTools, scheduleTools, monitorTools).
   'SetInteractionModeTool', 'EnterPlanModeTool', 'ExitPlanModeTool', 'get_goal', 'create_goal', 'update_goal',
+  'manage_schedule', 'list_schedules', 'monitor_terminal', 'monitor_file', 'monitor_websocket',
+  'list_monitor_sources', 'monitor_webhook', 'list_monitors', 'stop_monitor',
   // Memory, lessons and skills (agentMemoryTools, lessonTools, agentMetaTools).
   'agent_memory_append', 'agent_memory_journal', 'agent_memory_list', 'agent_memory_read', 'agent_memory_search',
   'agent_memory_status', 'agent_memory_write', 'lesson_list', 'lesson_recall', 'skill_view', 'skills_list',
   // Host-attached ports: PTY manager, computer use, advisor profile, Google CSE env credentials.
   'pty_close', 'pty_list', 'pty_open', 'pty_write', 'computer_use', 'AskAdvisor', 'GoogleSearch',
-  // XERXES_MEDIA_* env credentials (mediaToolsFromEnv).
-  'vision_analyze', 'text_to_speech', 'transcribe_audio',
+  // XERXES_MEDIA_* env credentials & image generation (mediaToolsFromEnv, imageGen).
+  'generate_image', 'vision_analyze', 'text_to_speech', 'transcribe_audio',
   // Creator mode (agentPresets, creatorForge).
   'AgentPresetInspectTool', 'AgentPresetTool', 'CreatorRuntimeTool',
   // Hub supervisor (hub/supervisor/schemas.ts providerName).

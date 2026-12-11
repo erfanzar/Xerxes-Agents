@@ -310,8 +310,7 @@ export function T3ModelPicker({
       const width = popup.getBoundingClientRect().width
       const height = popup.getBoundingClientRect().height
       const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))
-      const aboveTop = rect.top - height - 10
-      const top = aboveTop >= 12 ? aboveTop : Math.max(12, window.innerHeight - height - 12)
+      const top = Math.max(12, Math.min(rect.top - height - 10, window.innerHeight - height - 12))
       popup.style.left = `${left}px`
       popup.style.top = `${top}px`
     }
@@ -405,6 +404,9 @@ export function T3ModelPicker({
   }, [externalBinding])
 
   const selectedRailAgent: AcpExternalAgentInfo | undefined = agents.find(agent => agent.id === effectiveRail)
+  const nativeDiscoveryError = effectiveRail === 'xerxes' && !externalBinding && !snap.modelsLoading && snap.models.length === 0
+    ? snap.modelsError
+    : null
   const isBrowsingDisconnectedExternal =
     effectiveRail !== 'favorites' &&
     effectiveRail !== 'xerxes' &&
@@ -725,6 +727,10 @@ export function T3ModelPicker({
                   <div className="t3-mpop__cols">
                     {/* Middle Column: Search + Models List */}
                     <div className="t3-mpop__models">
+                      <div className="t3-mpop__scope">
+                        <span>{effectiveRail === 'favorites' ? 'Favorites' : selectedRailAgent?.name ?? 'Xerxes'}</span>
+                        {externalBinding && effectiveRail === 'xerxes' ? <small>Native runtime</small> : null}
+                      </div>
                       <label className="t3-mpop__search">
                         <T3Icon name="search" size={13} className="t3-mpop__search-ico" />
                         <input
@@ -737,7 +743,7 @@ export function T3ModelPicker({
                           aria-autocomplete="list"
                           aria-activedescendant={activeCursor >= 0 ? `${listId}-opt-${activeCursor}` : undefined}
                           spellCheck={false}
-                          placeholder="Search models..."
+                          placeholder="Search models…"
                           aria-label="Search models"
                           value={search}
                           onChange={event => setSearch(event.target.value)}
@@ -754,6 +760,13 @@ export function T3ModelPicker({
                         )}
                       </label>
 
+                      {nativeDiscoveryError && (
+                        <div className="t3-mpop__discovery">
+                          <span className="t3-mpop__empty-title">Could not load models</span>
+                          <button type="button" className="t3-mpop__link" onClick={() => void store.loadModels(true)}>Try again</button>
+                          <p className="t3-mpop__error" role="alert">{nativeDiscoveryError}</p>
+                        </div>
+                      )}
                       <div className="t3-mpop__list" id={`${listId}-list`} role="listbox" aria-label="Models">
                         {connecting ? (
                           <div className="t3-mpop__empty">
@@ -763,11 +776,9 @@ export function T3ModelPicker({
                           </div>
                         ) : isBrowsingDisconnectedExternal && selectedRailAgent ? (
                           <div className="t3-mpop__connect-box">
-                            <RuntimeBrandIcon provider={selectedRailAgent.provider} size={24} />
-                            <strong>{selectedRailAgent.name}</strong>
                             <p>
                               {selectedRailAgent.available
-                                ? runtimeSubtitle(selectedRailAgent)
+                                ? 'Available on this host'
                                 : selectedRailAgent.id === 'antigravity' || selectedRailAgent.id === 'claude-code'
                                   ? `${selectedRailAgent.name} CLI is not installed yet on this host. Xerxes will install it automatically when you switch.`
                                   : selectedRailAgent.installHint || 'Not installed on PATH'}
@@ -832,9 +843,10 @@ export function T3ModelPicker({
                               </button>
                             )}
                           </div>
-                        ) : visibleModels.length === 0 ? (
+                        ) : visibleModels.length === 0 && !nativeDiscoveryError ? (
                           <div className="t3-mpop__empty">
-                            {snap.modelsLoading ? 'Loading models…' : search ? 'No matching models' : 'No models discovered'}
+                            <span className="t3-mpop__empty-title" role="status">{snap.modelsLoading && effectiveRail === 'xerxes' ? 'Loading models…' : search ? 'No matching models' : effectiveRail === 'favorites' ? 'No favorite models yet' : 'No models discovered'}</span>
+                            {effectiveRail === 'favorites' && !search && <span>Star a model in its runtime list to find it here</span>}
                             {effectiveRail === 'xerxes' && Boolean(externalBinding) && !search && (
                               <button
                                 type="button"
@@ -845,10 +857,11 @@ export function T3ModelPicker({
                                 Switch to Xerxes
                               </button>
                             )}
-                            {effectiveRail === 'xerxes' && !search && (
+                            {effectiveRail === 'xerxes' && !externalBinding && !search && (
                               <button
                                 type="button"
                                 className="t3-mpop__link"
+                                disabled={snap.modelsLoading}
                                 onClick={() => void store.loadModels(true)}
                               >
                                 Refresh
@@ -1074,7 +1087,7 @@ export function T3ModelPicker({
 
                 {/* Expanded Permission / Mode Strip (only when native Xerxes or external ACP advertises modes) */}
                 {permissionsExpanded && (!externalBinding || acpModes.length > 0) && (
-                  <div className="t3-mpop__perms" role="radiogroup" aria-label="Permissions">
+                  <div className="t3-mpop__perms" role="radiogroup" aria-label={externalBinding ? 'Runtime mode' : 'Permissions'}>
                     {externalBinding && acpModes.length > 0
                       ? acpModes.map(mode => {
                           const active = mode.id === externalBinding.current_mode

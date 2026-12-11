@@ -78,10 +78,25 @@ let goalEvidence:unknown=undefined
 let contextRevision=1
 const contextControls=new Map<string,{pinned:boolean;excluded:boolean}>()
 let lspRevision=1
+const inboxFixture = [
+  { id: 'release-brief', kind: 'briefing', priority: 'normal', source_kind: 'main', source_name: 'Xerxes', title: 'Release readiness', body: 'The reconnect fix is ready for review. The cancellation checks passed.', read: false },
+  { id: 'migration-choice', kind: 'decision', priority: 'normal', source_kind: 'dot', source_name: 'Release reviewer', title: 'Keep the compatibility shim?', body: 'Two older clients still use the previous session format.', read: false },
+  { id: 'build-change', kind: 'alert', priority: 'normal', source_kind: 'watch', source_name: 'Build watch', title: 'The desktop build recovered', body: 'The packaging check passed on retry.', read: true },
+].map((item, index) => ({ ...item, created_at: new Date(Date.now() - index * 3_600_000).toISOString() }))
 let lspServers=[{name:'typescript',enabled:true,languageId:'typescript',extensions:['.ts','.tsx'],timeoutMs:30000,configuredFields:['command','args']}]
 const bridge: XerxesBridge={onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
+  else if (method === 'superagent.open') result = { ok: true, hostname: 'Fixture Mac', messages: [] }
+  else if (method === 'superagent.list') {
+    result = params.kind === 'inbox'
+      ? { ok: true, items: inboxFixture, unread_count: inboxFixture.filter(item => !item.read).length }
+      : { ok: true, items: [] }
+  }
+  else if (method === 'superagent.control' && typeof params.inbox_read === 'string') {
+    for (const item of inboxFixture) if (params.inbox_read === 'all' || params.inbox_read === item.id) item.read = true
+    result = { ok: true, unread_count: inboxFixture.filter(item => !item.read).length }
+  }
   else if(method==='monitor.list')result={ok:true,monitors:monitorRows}
   else if(method==='monitor.sources')result={ok:true,webhooks:[{name:'build-events'}]}
   else if(method==='monitor.create'){
@@ -286,6 +301,7 @@ const scenario = (name:string) => {
   if(name==='Command recover'){fixtureCommandError=false;return}
   if(name==='Command disconnect'){patch({connection:'offline'});return}
   if(name==='Command reconnect'){patch({connection:'online'});return}
+  if(name==='Choose workspace'){patch({noWorkspace:true,connection:'offline'});return}
   fixtureWorkMonitor=name==='Work monitor'
   if(fixtureWorkMonitor)fixtureTerminal={...fixtureTerminal,output:'Ready for input.\nRunning the workspace verification suite.\n'+Array.from({length:120},(_,i)=>i%12===0?'FAIL tests/runtime/recovery/session-reconnect.test.ts — expected retained session, received missing history':'PASS tests/runtime/persistence/checkpoint-'+i+'.test.ts · saved state retained').join('\n')}
   if (name.startsWith('Activity ')) {
@@ -307,7 +323,7 @@ const scenario = (name:string) => {
     return
   }
   fixtureExportDenied=name==='Export error'
-  patch({...base,blocks,turnActive:false,failed:null,networkRetrying:false,settingsOpen:false,pickerOpen:false,modelMenuOpen:false,reasoningPickerOpen:false})
+  patch({...base,blocks,turnActive:false,failed:null,approval:null,question:null,interactionHidden:false,networkRetrying:false,settingsOpen:false,pickerOpen:false,modelMenuOpen:false,reasoningPickerOpen:false})
   if(name==='Model discovery replay')patch({goal:'',fleet:[],currentTitle:'Model discovery recovery',blocks:blocksFromStoredMessages([
     {role:'user',content:'Show the configured models before delegating.'},
     {role:'assistant',content:'',tool_calls:[{id:'inventory-failed',type:'function',function:{name:'list_available_models',arguments:'{"provider_profile":""}'}}]},

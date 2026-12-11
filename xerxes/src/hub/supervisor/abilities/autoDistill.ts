@@ -242,7 +242,9 @@ export function composeExecutiveBriefing(input: ExecutiveBriefingInput): Executi
   const dateLabel = formatUtcDate(input.now)
 
   // Fleet rollup
-  const healthyWorkspaces = input.workspaces.filter(ws => ws.health === 'healthy' || ws.health === 'ok' || ws.health === 'connected')
+  const healthyWorkspaces = input.workspaces.filter(
+    ws => ws.health === 'online' || ws.health === 'healthy' || ws.health === 'ok' || ws.health === 'connected',
+  )
   const degradedWorkspaces = input.workspaces.filter(ws => !healthyWorkspaces.includes(ws))
   const totalActiveTasks = input.workspaces.reduce((sum, ws) => sum + (ws.activeTasks ?? 0), 0)
 
@@ -290,10 +292,10 @@ export function composeExecutiveBriefing(input: ExecutiveBriefingInput): Executi
 
   lines.push(
     '',
-    `## Dots (${activeDots.length} active, ${pausedDots.length} paused, ${totalSilentTicks} silent ticks, ${totalWakes} wakes)`,
+    `## Satraps (${activeDots.length} active, ${pausedDots.length} paused, ${totalSilentTicks} silent ticks, ${totalWakes} wakes)`,
   )
   if (activeDots.length === 0 && pausedDots.length === 0) {
-    lines.push('- No active or paused child Dots.')
+    lines.push('- No active or paused Satraps.')
   } else {
     for (const dot of [...activeDots, ...pausedDots].slice(0, 12)) {
       const outcomePart = dot.lastOutcome === null ? 'no runs yet' : dot.lastOutcome
@@ -328,12 +330,18 @@ export function composeExecutiveBriefing(input: ExecutiveBriefingInput): Executi
     }
   }
 
+  const recentReadInbox = input.inbox.filter(item => item.read)
   lines.push(
     '',
-    `## Unread Inbox (${unreadInbox.length} unread, ${unreadAlerts.length} alerts/decisions)`,
+    `## Inbox (${unreadInbox.length} unread, ${input.inbox.length} recent total, ${unreadAlerts.length} alerts/decisions)`,
   )
-  if (unreadInbox.length === 0) {
-    lines.push('- Inbox is clear.')
+  if (input.inbox.length === 0) {
+    lines.push('- Inbox is empty.')
+  } else if (unreadInbox.length === 0) {
+    lines.push(`- 0 unread (${recentReadInbox.length} recent read item${recentReadInbox.length === 1 ? '' : 's'}):`)
+    for (const item of recentReadInbox.slice(0, 8)) {
+      lines.push(`- [read · ${item.kind}] ${item.dotName}: ${truncateLine(item.title, 110)}`)
+    }
   } else {
     for (const item of unreadInbox.slice(0, 10)) {
       lines.push(`- [${item.kind}] ${item.dotName}: ${truncateLine(item.title, 110)}`)

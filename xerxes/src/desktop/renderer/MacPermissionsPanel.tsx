@@ -97,7 +97,7 @@ function PermissionRow({ item, busy, onOpen, onRequest }: { item: MacPermissionI
       </div>
       <div className="macperm-actions">
         {item.can_request && <button type="button" className="btn" aria-label={`Request ${item.label} permission`} disabled={busy} onClick={onRequest}>Request</button>}
-        <button type="button" className="btn" aria-label={`Open System Settings for ${item.label}`} disabled={busy} onClick={onOpen}>Open Settings</button>
+        <button type="button" className="btn" aria-label={`Open System Settings for ${item.label}`} disabled={busy} onClick={onOpen}>Open System Settings</button>
       </div>
     </div>
   )

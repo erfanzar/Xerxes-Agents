@@ -209,6 +209,34 @@ export function notificationFor(rawEvent: NotifyEvent): NotifyDecision | null {
         target: targetOf(payload),
       }
     }
+    case 'superagent_event': {
+      const kind = text(payload.kind)
+      const data = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+        ? (payload.data as Record<string, unknown>)
+        : {}
+      if (kind === 'inbox_item' || kind === 'decision_needed' || kind === 'alert') {
+        const title = text(data.title) || text(payload.title) || 'Superagent needs review'
+        const body = text(data.body) || text(data.summary) || text(payload.text) || title
+        const severity = text(data.severity || payload.severity).toLowerCase()
+        const urgent = kind === 'decision_needed' || kind === 'alert' || severity === 'urgent' || severity === 'high' || severity === 'critical'
+        return {
+          title: urgent ? 'Superagent — action needed' : 'Superagent inbox',
+          body: truncate(title === body ? title : `${title} — ${body}`),
+          kind: urgent ? 'attention' : 'finished',
+          ...(urgent ? { urgent: true } : {}),
+        }
+      }
+      if (kind === 'done' || kind === 'turn_end') {
+        const summary = text(data.summary) || text(data.text) || text(payload.text)
+        if (!summary) return null
+        return {
+          title: 'Superagent finished',
+          body: truncate(summary),
+          kind: 'finished',
+        }
+      }
+      return null
+    }
     default:
       return null
   }

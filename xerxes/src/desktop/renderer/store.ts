@@ -6151,10 +6151,13 @@ export class Store {
     readonly error?: string
     readonly restoredPrompt?: string
     readonly externalAcp?: boolean
+    /** Navigation invalidated this request while its daemon reply was in flight. */
+    readonly superseded?: boolean
   }> {
     if (this.frame.turnActive) {
       return { ok: false, error: 'Stop the active turn before rewinding.' }
     }
+    if (this.openingSession) return { ok: false, superseded: true }
     const key = this.sessionKey
     const { isCurrent } = this.captureSessionRequest()
     try {
@@ -6164,7 +6167,7 @@ export class Store {
         ...(target?.text ? { match_text: target.text } : {}),
         ...(target?.inclusive !== undefined ? { inclusive: target.inclusive } : {}),
       })
-      if (!isCurrent()) return { ok: result.ok === true }
+      if (!isCurrent()) return { ok: false, superseded: true }
       if (result.ok !== true) {
         return { ok: false, error: str(result.error) || 'Could not rewind this conversation.' }
       }
@@ -6190,6 +6193,7 @@ export class Store {
         ...(result.external_acp === true ? { externalAcp: true } : {}),
       }
     } catch (error) {
+      if (!isCurrent()) return { ok: false, superseded: true }
       return { ok: false, error: desktopError(error) }
     }
   }

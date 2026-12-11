@@ -303,11 +303,11 @@ describe('ping-pong blue light beam shimmer', () => {
     expect(cFull).toBeCloseTo(0, 5)
   })
 
-  it('keeps distant characters calm grey while illuminating the beam peak in vivid sky-blue', () => {
+  it('keeps distant characters calm grey while illuminating the beam peak in saturated AGY blue', () => {
     const dark = shimmerPalette(false)
     expect(dark.base).toBe('#6e7681')
     expect(dark.beam).toBe('#3b82f6')
-    expect(dark.peak).toBe('#7cc4ff')
+    expect(dark.peak).toBe('#6ea8fe')
 
     // At tick 0, beam center is at index 0: index 0 is vivid sky-blue peak, index 15 is calm grey.
     expect(shimmerWaveColor(0, 16, 0, dark.base, dark.beam, dark.peak)).toBe(dark.peak)
@@ -330,10 +330,10 @@ describe('ping-pong blue light beam shimmer', () => {
     expect(runs.at(-1)!.color).toBe(dark.base)
   })
 
-  it('tints the unified Braille spinner in crisp silver-white → sky-blue for dark and deep slate → blue for light themes', () => {
-    expect(shimmerSpinnerColor(0, false)).toBe('#dbe4ee')
-    expect(shimmerSpinnerColor(12, false)).toBe('#93c5fd')
-    expect(shimmerSpinnerColor(0, true)).toBe('#1e293b')
+  it('tints the unified Braille spinner in AGY blue for dark and deep blue for light themes', () => {
+    expect(shimmerSpinnerColor(0, false)).toBe('#3b82f6')
+    expect(shimmerSpinnerColor(12, false)).toBe('#6ea8fe')
+    expect(shimmerSpinnerColor(0, true)).toBe('#1f64b5')
     expect(shimmerSpinnerColor(12, true)).toBe('#2563eb')
   })
 })

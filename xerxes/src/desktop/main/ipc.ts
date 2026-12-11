@@ -11,6 +11,7 @@ const connections = new WindowConnections<DaemonRpc>()
 const results = new Map<number, (method: string, result: Record<string, unknown>) => void>()
 const batchers = new Map<number, { readonly batcher: DaemonEventBatcher; readonly cleanup: () => void }>()
 const superagentTargets = new Map<number, WebContents>()
+const superagentObservers = new Map<number, (type: string, payload: Record<string, unknown>) => void>()
 let registered = false
 let superagentRegistered = false
 let superagentDaemonGetter: (() => DaemonRpc) | null = null
@@ -27,8 +28,10 @@ function ensureSuperagentEventSubscription(daemon: DaemonRpc): void {
     for (const [id, target] of [...superagentTargets]) {
       if (target.isDestroyed()) {
         superagentTargets.delete(id)
+        superagentObservers.delete(id)
         continue
       }
+      superagentObservers.get(id)?.(type, payload)
       target.send(SUPERAGENT_EVENT_CHANNEL, { type, payload })
     }
   }
@@ -42,7 +45,11 @@ function ensureSuperagentEventSubscription(daemon: DaemonRpc): void {
  * Superagent from any local or SSH remote tab uses this Mac's history, models,
  * Dots, Watches, and Inbox.
  */
-export function registerSuperagentBridge(target: WebContents, getLocalDaemon: () => DaemonRpc): void {
+export function registerSuperagentBridge(
+  target: WebContents,
+  getLocalDaemon: () => DaemonRpc,
+  observer?: (type: string, payload: Record<string, unknown>) => void,
+): void {
   superagentDaemonGetter = getLocalDaemon
   if (!superagentRegistered) {
     superagentRegistered = true
@@ -60,9 +67,14 @@ export function registerSuperagentBridge(target: WebContents, getLocalDaemon: ()
       return localDaemon.call(method, (params ?? {}) as Record<string, unknown>)
     })
   }
+  if (observer) superagentObservers.set(target.id, observer)
+  else superagentObservers.delete(target.id)
   if (!superagentTargets.has(target.id)) {
     superagentTargets.set(target.id, target)
-    target.once('destroyed', () => { superagentTargets.delete(target.id) })
+    target.once('destroyed', () => {
+      superagentTargets.delete(target.id)
+      superagentObservers.delete(target.id)
+    })
   }
 }
 

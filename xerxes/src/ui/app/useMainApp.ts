@@ -46,8 +46,9 @@ import { toolTrailSeconds } from '../lib/toolRun.js'
 import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
 import type { ClarifyAnswerPayload, Msg, PanelSection, SlashCatalog } from '../types.js'
 
-import { attachClipboardImage } from './clipboardPaste.js'
+import { attachClipboardImage, attachDroppedImagePaths } from './clipboardPaste.js'
 import { createGatewayEventHandler } from './createGatewayEventHandler.js'
+import { envDisablesTerminalNotifications } from '../lib/terminalNotify.js'
 import { createSlashHandler } from './createSlashHandler.js'
 import { planGatewayRecovery } from './gatewayRecovery.js'
 import { getInputSelection } from './inputSelectionStore.js'
@@ -199,7 +200,7 @@ export function useMainApp(gw: GatewayClient) {
   const [lastTurnEndedAt, setLastTurnEndedAt] = useState<null | number>(null)
   const [lastTurnDurationMs, setLastTurnDurationMs] = useState<null | number>(null)
   const [goodVibesTick, setGoodVibesTick] = useState(0)
-  const [bellOnComplete, setBellOnComplete] = useState(false)
+  const [bellOnComplete, setBellOnComplete] = useState(() => !envDisablesTerminalNotifications())
 
   const ui = useStore($uiState)
   const theme = useStore($uiTheme)
@@ -278,7 +279,14 @@ export function useMainApp(gw: GatewayClient) {
     catalog,
     gw,
     onClipboardPaste: quiet => clipboardPasteRef.current(quiet),
-    onDroppedPath: path => sys(`kept the path as prompt text — attach it to your next message with /image ${path}`),
+    onDroppedPath: async path => {
+      const cwd = getUiState().info?.cwd || process.cwd()
+      const outcome = await attachDroppedImagePaths(path, cwd)
+      for (const err of outcome.errors) {
+        sys(err)
+      }
+      return outcome.consumed
+    },
     submitRef
   })
 
@@ -910,10 +918,9 @@ export function useMainApp(gw: GatewayClient) {
   const paste = useCallback(
     (quiet = false) => {
       void attachClipboardImage({ sessionId: ui.sid }).then(outcome => {
-        // Success is always confirmed; failure details stay quiet for the
-        // bracketed-paste fallback (the terminal may simply have delivered
-        // nothing) and surface for explicit Cmd+V / /paste invocations.
-        if (outcome.attached || !quiet) {
+        // Pending images already surface cleanly in AttachmentsPanel above the
+        // composer; only print failure details for explicit Ctrl+V / /paste.
+        if (!outcome.attached && !quiet) {
           sys(outcome.message)
         }
       })
@@ -1113,10 +1120,12 @@ export function useMainApp(gw: GatewayClient) {
         },
         gateway,
         local: {
+          bellOnComplete,
           catalog,
           getHistoryItems: () => historyItemsRef.current,
           getLastUserMsg: () => lastUserMsgRef.current,
           maybeWarn,
+          setBellOnComplete,
           setCatalog
         },
         session: {
@@ -1144,6 +1153,7 @@ export function useMainApp(gw: GatewayClient) {
         voice: { setVoiceEnabled, setVoiceRecordKey, setVoiceTts }
       }),
     [
+      bellOnComplete,
       catalog,
       composerActions,
       config,

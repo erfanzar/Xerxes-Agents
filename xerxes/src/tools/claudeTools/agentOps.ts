@@ -16,6 +16,7 @@ import { ValidationError } from '../../core/errors.js'
 import { preflightWorkflow, workflowPreflightPlan, type WorkflowPreflightPorts } from '../../runtime/preflight.js'
 import {
   mergePersistedSubagentSnapshots,
+  persistedSubagentSnapshotValues,
   replacePersistedSubagentDeliveries,
   type PersistedSubagentDelivery,
 } from '../../agents/subagentPersistence.js'
@@ -363,7 +364,7 @@ export const CLAUDE_AGENT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     + 'must be an exact id or name from the current TaskListTool result.', {
     task_id: stringSchema('Subagent id or stable name.'),
   }, ['task_id']),
-  definition('TaskUpdateTool', 'Queue a follow-up message for one subagent this conversation owns, the same delivery as '
+  definition('TaskUpdateTool', 'Queue a follow-up message for one running subagent this conversation owns (NOT for session checklists/todos — use TodoWriteTool to track your plan or checklist). Same delivery as '
     + 'SendMessageTool. A running agent reads it at its next step; it does not interrupt the current step (use '
     + 'ResetAgent to replace the task outright). The call returns the agent snapshot as soon as the message is '
     + 'accepted, not when it has been acted on, so collect the result with AwaitAgents and TaskOutputTool. The '
@@ -445,15 +446,38 @@ export function registerClaudeAgentTools(
     : tool)
   for (const tool of definitions) {
     const workflow = tool.function.name === 'Workflow'
+    const capabilities = workflow
+      ? WORKFLOW_CAPABILITIES
+      : READ_ONLY_AGENT_TOOLS.has(tool.function.name)
+        ? READ_ONLY_AGENT_CAPABILITIES
+        : undefined
     registry.replace(
       tool,
       (inputs, context, signal) => adapter.execute(tool.function.name, inputs, context, signal),
       agentId,
-      workflow ? WORKFLOW_CAPABILITIES : undefined,
+      capabilities,
       workflow ? WORKFLOW_GUIDANCE : undefined,
     )
   }
   return definitions
+}
+
+const READ_ONLY_AGENT_TOOLS = new Set([
+  'TaskListTool',
+  'TaskGetTool',
+  'TaskOutputTool',
+  'PeekAgent',
+  'CheckAgentMessages',
+  'AwaitAgents',
+])
+
+const READ_ONLY_AGENT_CAPABILITIES: Partial<ToolCapabilities> = {
+  concurrencySafe: true,
+  defer: false,
+  destructive: false,
+  interruptBehavior: 'cancel',
+  openWorld: false,
+  readOnly: true,
 }
 
 /**
@@ -908,6 +932,9 @@ export class ClaudeAgentTools {
     this.options.backgroundAgents?.consume([closed])
     this.options.manager.resume(current.id)
     const snapshot = await this.options.manager.sendInput(current.id, { message: replacement, interrupt: true })
+    if (snapshot.id !== current.id) {
+      this.rolledBackIds.add(current.id)
+    }
     this.capture()
     this.observeBackgroundState([snapshot])
     return { reset_target: target, new_task: agentSnapshotWire(snapshot) }
@@ -1023,7 +1050,15 @@ export class ClaudeAgentTools {
       preflight, agents: { started: 0, completed: 0, failed: 0, cancelled: 0 }, tokens: 0,
       ledger: { ...(expectAgents === undefined ? {} : { expected: expectAgents }), started: 0, completed: 0, failed: 0, resumed: 0, duplicateLabels: [], ok: false, problems: preflight.problems },
     }
-    rememberWorkflowRun(context.metadata, runId, { name, script, ...(inputs.args === undefined ? {} : { args: inputs.args }), ...(expectAgents === undefined ? {} : { expectAgents }) })
+    const selectionSeed = saved?.selectionSeed ?? crypto.randomUUID()
+    rememberWorkflowRun(context.metadata, runId, {
+      name,
+      script,
+      selectionSeed,
+      ...(inputs.args === undefined ? {} : { args: inputs.args }),
+      ...(expectAgents === undefined ? {} : { expectAgents }),
+    })
+    try { this.persistContext(context) } catch { /* best-effort */ }
     // An earlier run's agents, oldest first, by request: the same call in the
     // rerun takes its result (finished) or its conversation (interrupted).
     const prior = new Map<string, SpawnedAgentSnapshot[]>()
@@ -1051,6 +1086,7 @@ export class ClaudeAgentTools {
       // result. Without a delivery marker the next turn's cohort reattaches
       // every finished workflow agent and replays it as a new agent result.
       this.options.backgroundAgents?.consume([snapshot])
+      try { this.persistContext(context) } catch { /* best-effort */ }
       return this.priced(workflowOutcome(snapshot), snapshot)
     }
     const port: WorkflowAgentPort = {
@@ -1101,6 +1137,7 @@ export class ClaudeAgentTools {
       const result = await runWorkflowScript({
         script,
         name,
+        selectionSeed,
         ...(inputs.args === undefined ? {} : { args: inputs.args }),
         concurrency,
         maxAgents,
@@ -1323,9 +1360,12 @@ export class ClaudeAgentTools {
   private throwMissingTarget(target: string, context: ToolExecutionContext, inputField: string): never {
     const available = this.ownedHandles(context)
     if (!available.length) {
+      const todoHint = inputField === 'task_id'
+        ? ' (If you meant to update your session checklist/todos, use TodoWriteTool instead of TaskUpdateTool.)'
+        : ''
       throw new ValidationError(
         inputField,
-        'managed subagent not found; TaskListTool returned no tasks attached to the current runtime. Do not retry stale names or ids; respawn the required work if no persisted result is available',
+        `managed subagent not found; TaskListTool returned no tasks attached to the current runtime. Do not retry stale names or ids; respawn the required work if no persisted result is available${todoHint}`,
         target,
       )
     }
@@ -1342,9 +1382,17 @@ export class ClaudeAgentTools {
 
   private ownedHandles(context: ToolExecutionContext): SpawnedAgentSnapshot[] {
     const owner = contextOwnerId(context)
-    return this.options.manager.listHandles().filter(snapshot => (
+    const live = this.options.manager.listHandles().filter(snapshot => (
       normalizeOwnerId(snapshot.sourceAgentId) === owner && !this.rolledBackIds.has(snapshot.id)
     ))
+    const byId = new Map<string, SpawnedAgentSnapshot>(live.map(snapshot => [snapshot.id, snapshot]))
+    for (const raw of persistedSubagentSnapshotValues(context.metadata)) {
+      const persisted = snapshotFromArchivedRecord(raw)
+      if (!persisted || byId.has(persisted.id) || this.rolledBackIds.has(persisted.id)) continue
+      if (persisted.sourceAgentId && normalizeOwnerId(persisted.sourceAgentId) !== owner) continue
+      byId.set(persisted.id, persisted)
+    }
+    return [...byId.values()]
   }
 
   private capture(): void {
@@ -1358,6 +1406,61 @@ export class ClaudeAgentTools {
     mergePersistedSubagentSnapshots(context.metadata, this.ownedHandles(context), this.rolledBackIds)
     const delivered = this.options.backgroundAgents?.deliveredState?.()
     if (delivered !== undefined) replacePersistedSubagentDeliveries(context.metadata, delivered)
+  }
+}
+
+function snapshotFromArchivedRecord(record: Readonly<Record<string, unknown>>): SpawnedAgentSnapshot | undefined {
+  const id = typeof record.id === 'string' ? record.id.trim() : ''
+  const name = typeof record.name === 'string' ? record.name.trim() : ''
+  const agentId = typeof record.agent_id === 'string' ? record.agent_id.trim() : ''
+  const rawStatus = typeof record.status === 'string' ? record.status.trim() : ''
+  const normalizedStatus = rawStatus === 'failed' ? 'error' : rawStatus
+  if (!id || !name || !agentId || !normalizedStatus) return undefined
+  if (
+    normalizedStatus !== 'idle' && normalizedStatus !== 'running' && normalizedStatus !== 'completed'
+    && normalizedStatus !== 'error' && normalizedStatus !== 'cancelled'
+    && normalizedStatus !== 'interrupted' && normalizedStatus !== 'closed'
+  ) {
+    return undefined
+  }
+  const rawGroup = record.group && typeof record.group === 'object' && !Array.isArray(record.group)
+    ? (record.group as Readonly<Record<string, unknown>>)
+    : undefined
+  const group: SubAgentGroup | undefined = rawGroup && typeof rawGroup.id === 'string' && typeof rawGroup.label === 'string'
+    ? {
+        id: rawGroup.id,
+        label: rawGroup.label,
+        ...(typeof rawGroup.phase === 'string' ? { phase: rawGroup.phase } : {}),
+        ...(typeof rawGroup.key === 'string' ? { key: rawGroup.key } : {}),
+      }
+    : undefined
+  const createdAt = typeof record.created_at === 'string' ? record.created_at : new Date(0).toISOString()
+  const updatedAt = typeof record.updated_at === 'string' ? record.updated_at : createdAt
+  const promptProfile = record.prompt_profile === 'lean' ? 'lean' : 'default'
+  return {
+    id,
+    name,
+    title: typeof record.title === 'string' && record.title.trim() ? record.title : name,
+    ...(group ? { group } : {}),
+    agentId,
+    ...(typeof record.creator_id === 'string' ? { creatorAgentId: record.creator_id } : {}),
+    ...(typeof record.parent_id === 'string' ? { parentAgentId: record.parent_id } : {}),
+    ...(typeof record.source_agent_id === 'string' ? { sourceAgentId: record.source_agent_id } : {}),
+    ...(typeof record.model === 'string' ? { model: record.model } : {}),
+    ...(typeof record.history_session_id === 'string' ? { historySessionId: record.history_session_id } : {}),
+    ...(typeof record.last_input === 'string' ? { lastInput: record.last_input } : {}),
+    ...(typeof record.last_output === 'string' ? { lastOutput: record.last_output } : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.summary === 'string' ? { completionSummary: record.summary } : {}),
+    ...(typeof record.input_tokens === 'number' ? { inputTokens: record.input_tokens } : {}),
+    ...(typeof record.output_tokens === 'number' ? { outputTokens: record.output_tokens } : {}),
+    ...(typeof record.tool_count === 'number' ? { toolCalls: record.tool_count } : {}),
+    status: normalizedStatus,
+    promptProfile,
+    createdAt,
+    updatedAt,
+    queueSize: typeof record.queue_size === 'number' ? record.queue_size : 0,
+    closed: record.closed === true,
   }
 }
 
@@ -1784,7 +1887,7 @@ const WORKFLOW_RUNS_METADATA_KEY = 'xerxes_workflow_runs_v1'
 /** Runs whose scripts a session keeps; older ones can still resume by passing the script. */
 const MAX_SAVED_WORKFLOW_RUNS = 20
 
-interface SavedWorkflowRun { readonly name: string; readonly script: string; readonly args?: JsonValue; readonly expectAgents?: number }
+interface SavedWorkflowRun { readonly name: string; readonly script: string; readonly selectionSeed?: string; readonly args?: JsonValue; readonly expectAgents?: number }
 
 function savedWorkflowRuns(metadata: Record<string, unknown>): Record<string, SavedWorkflowRun> {
   const raw = metadata[WORKFLOW_RUNS_METADATA_KEY]
@@ -1794,7 +1897,13 @@ function savedWorkflowRuns(metadata: Record<string, unknown>): Record<string, Sa
     if (!value || typeof value !== 'object') continue
     const run = value as Record<string, unknown>
     if (typeof run.script !== 'string' || typeof run.name !== 'string') continue
-    runs[id] = { name: run.name, script: run.script, ...(run.args === undefined ? {} : { args: run.args as JsonValue }), ...(typeof run.expectAgents === 'number' && Number.isSafeInteger(run.expectAgents) && run.expectAgents > 0 ? { expectAgents: run.expectAgents } : {}) }
+    runs[id] = {
+      name: run.name,
+      script: run.script,
+      ...(typeof run.selectionSeed === 'string' && run.selectionSeed.trim() ? { selectionSeed: run.selectionSeed.trim() } : {}),
+      ...(run.args === undefined ? {} : { args: run.args as JsonValue }),
+      ...(typeof run.expectAgents === 'number' && Number.isSafeInteger(run.expectAgents) && run.expectAgents > 0 ? { expectAgents: run.expectAgents } : {}),
+    }
   }
   return runs
 }

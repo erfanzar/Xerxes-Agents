@@ -415,6 +415,18 @@ describe('Fix 9: Transcript Scroll anchoring, deduplication & trackpad disengage
     })
     expect(up1px.following).toBe(false)
 
+    // On a 2x display a pin to an odd maximum reads back half a pixel short of it.
+    // That is the browser rounding, not the reader scrolling up, and must stay pinned.
+    const halfPixelShort = nextTranscriptFollowState({
+      wasFollowing: true,
+      prevScrollTop: 519,
+      scrollTop: 518.5,
+      clientHeight: 696,
+      scrollHeight: 1215,
+      lastFollowTop: 519,
+    })
+    expect(halfPixelShort.following).toBe(true)
+
     const appSrc = readFileSync(join(RENDERER_DIR, 'App.tsx'), 'utf8')
     expect(appSrc).toContain('automatic: !snap.historyError && hiddenGroupCount === 0')
     const tsSrc = readFileSync(join(RENDERER_DIR, 'transcriptScroll.ts'), 'utf8')

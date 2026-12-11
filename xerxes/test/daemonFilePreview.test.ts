@@ -148,3 +148,49 @@ test('preview options are validated at the boundary; unknown kind names from new
   expect(formatBytes(48.2 * 1024 * 1024)).toBe('48 MB')
   expect(formatBytes(1.5 * 1024)).toBe('1.5 KB')
 })
+
+test('global read-only preview allows non-sensitive absolute files while blocking traversal, secrets, and protected brain roots', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'file-preview-global-'))
+  const workspace = join(root, 'workspace')
+  const configDir = join(root, '.gemini', 'config')
+  const brainRoot = join(root, '.gemini', 'antigravity-cli', 'brain')
+  const otherBrain = join(brainRoot, 'other-session')
+  const sshDir = join(root, '.ssh')
+  try {
+    await mkdir(workspace, { recursive: true })
+    await mkdir(configDir, { recursive: true })
+    await mkdir(otherBrain, { recursive: true })
+    await mkdir(sshDir, { recursive: true })
+    const geminiRule = join(configDir, 'GEMINI.md')
+    await Bun.write(geminiRule, '# Global Rules\nNo leaks.\n')
+    const brainNote = join(otherBrain, 'plan.md')
+    await Bun.write(brainNote, 'private brain note')
+    const sshKey = join(sshDir, 'id_rsa')
+    await Bun.write(sshKey, 'PRIVATE KEY')
+    const envFile = join(root, '.env')
+    await Bun.write(envFile, 'API_KEY=secret')
+
+    const policy = { allowGlobalRead: true, blockedExternalRoots: [brainRoot] }
+    const preview = await previewWorkspaceFile(workspace, geminiRule, [], policy)
+    expect(preview).toMatchObject({ ok: true, read_only: true, content: '# Global Rules\nNo leaks.\n', truncated: false })
+    expect('version' in preview).toBe(false)
+
+    const rich = await previewWorkspaceFileRich(workspace, geminiRule, ALL_KINDS, [], policy)
+    expect(rich).toMatchObject({ ok: true, kind: 'text', read_only: true, content: '# Global Rules\nNo leaks.\n' })
+
+    for (const blocked of [
+      brainNote,
+      sshKey,
+      envFile,
+      '../.gemini/config/GEMINI.md',
+      join(configDir, '..', 'config', 'GEMINI.md').replace('..', '..'),
+    ]) {
+      if (blocked.includes('..') || blocked === brainNote || blocked === sshKey || blocked === envFile) {
+        await expect(previewWorkspaceFile(workspace, blocked, [], policy)).rejects.toThrow('selected workspace')
+      }
+    }
+    await expect(previewWorkspaceFile(workspace, `${configDir}/../config/GEMINI.md`, [], policy)).rejects.toThrow('selected workspace')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

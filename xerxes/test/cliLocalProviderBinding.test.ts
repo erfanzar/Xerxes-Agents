@@ -12,6 +12,7 @@ import {localCapabilitySnapshot} from '../src/daemon/localReasoningCapabilities.
 import {catalogReasoningLevels} from '../src/llms/reasoningLevels.js'
 import type { CompletionRequest, LlmClient } from '../src/llms/client.js'
 import { seedModelsDev } from './fixtures/modelsDev.js'
+import { decodeMaybeZstdUtf8 } from '../src/session/zstdTranscriptCodec.js'
 
 // Model capabilities come from models.dev at runtime; tests use its fixture.
 seedModelsDev()
@@ -95,7 +96,12 @@ for (const configured of [false, true]) test(`production daemon ${configured ? '
     for (const request of mainRequests) expect(request).toMatchObject({ maxTokens: 4096, temperature: 0.2, topK: 20, topP: 0.8, serviceTier: 'flex', thinking: { effort: 'low', budgetTokens: 128 } })
     expect(received.find(request => String(request.messages.at(-1)?.content ?? '').endsWith('LOCAL_CHILD_TASK'))).toMatchObject({ maxTokens: 4096, temperature: 0.2, topK: 20, topP: 0.8, thinking: { effort: 'low', budgetTokens: 128 } })
     expect(await client.request('context_breakdown')).toMatchObject({ context_limit: 0 })
-    const saved = await Bun.file(join(home, 'sessions', session.session_id + '.json')).text()
+    const readSavedSession = async () => {
+      const zstPath = join(home, 'sessions', session.session_id + '.json.zst')
+      const path = existsSync(zstPath) ? zstPath : join(home, 'sessions', session.session_id + '.json')
+      return decodeMaybeZstdUtf8(new Uint8Array(await Bun.file(path).arrayBuffer()))
+    }
+    const saved = await readSavedSession()
     expect(saved).toContain('Local production child completed.')
     expect(saved).toContain('local_provider_binding')
     expect(saved).not.toContain(grant.token)
@@ -105,7 +111,7 @@ for (const configured of [false, true]) test(`production daemon ${configured ? '
     await client.request('turn.submit', { text: 'Use my explicit off effort.' })
     await until(() => ended > explicitBefore)
     expect(received.find(request => String(request.messages.at(-1)?.content ?? '').endsWith('Use my explicit off effort.'))?.thinking).toEqual({ effort: 'none' })
-    expect(await Bun.file(join(home, 'sessions', session.session_id + '.json')).json()).toMatchObject({ metadata: { reasoning_effort: 'off' } })
+    expect(JSON.parse(await readSavedSession())).toMatchObject({ metadata: { reasoning_effort: 'off' } })
     const cancelledBefore = ended
     await client.request('turn.submit', { text: 'Wait for cancellation' })
     await until(() => calls.includes('waiting'))

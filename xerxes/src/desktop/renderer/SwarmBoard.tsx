@@ -2955,7 +2955,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               {standingByMembers.length > 0 && (
                 <>
                   <div className="swarm-roster__group-head" role="presentation">
-                    <span>STANDING BY</span>
+                    <span>Standing by</span>
                     <span>{standingByMembers.length}</span>
                   </div>
                   {renderMemberList(standingByMembers)}
@@ -2987,8 +2987,8 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               <input
                 type="search"
                 className="swarm-searchbar__input"
-                aria-label="Search board messages"
-                placeholder="Search"
+                aria-label="Search board posts"
+                placeholder="Search board posts"
                 spellCheck={false}
                 value={boardQuery}
                 onChange={event => onChangeBoardQuery?.(event.target.value)}

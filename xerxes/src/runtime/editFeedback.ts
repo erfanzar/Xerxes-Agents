@@ -2,10 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 import { relative, resolve } from 'node:path'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
+import { inspectPatchTargets } from '../tools/applyPatchTool.js'
 import type { LspAdapter } from '../tools/claudeTools/search.js'
 import { EditDiagnostics, diagnosticKey, formatEditDiagnostics, type Diagnostic } from './editDiagnostics.js'
 
-const writes = new Set(['AppendFile', 'Edit', 'FileEditTool', 'NotebookEditTool', 'Write', 'WriteFile', 'append_file', 'edit_file', 'write_file'])
+const writes = new Set(['AppendFile', 'ApplyPatchTool', 'Edit', 'FileEditTool', 'NotebookEditTool', 'Write', 'WriteFile', 'append_file', 'apply_patch', 'edit_file', 'write_file'])
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** Turn-owned baselines. A server failure never suppresses the independent checker report. */
@@ -16,15 +17,22 @@ export class EditFeedback {
 
   wrap(executor: ToolExecutor): ToolExecutor {
     return { execute: async (call, context, signal) => {
-      let path: string | undefined
+      const paths: string[] = []
       if (writes.has(call.function.name)) {
         const inputs = call.function.arguments
         if (record(inputs)) {
-          const candidate = inputs.file_path ?? inputs.path ?? inputs.notebook_path
-          if (typeof candidate === 'string' && candidate.trim()) path = resolve(this.cwd, candidate)
+          if ((call.function.name === 'ApplyPatchTool' || call.function.name === 'apply_patch') && typeof inputs.patch === 'string') {
+            const targets = inspectPatchTargets(inputs.patch)
+            for (const target of targets.writePaths) {
+              if (target.trim()) paths.push(resolve(this.cwd, target))
+            }
+          } else {
+            const candidate = inputs.file_path ?? inputs.path ?? inputs.notebook_path
+            if (typeof candidate === 'string' && candidate.trim()) paths.push(resolve(this.cwd, candidate))
+          }
         }
       }
-      if (path) {
+      for (const path of paths) {
         await this.checker.noteFileWillChange(path)
         if (this.lsp && !this.before.has(path) && this.before.size < 32) {
           // Reserve before awaiting so repeated edits do not overwrite the original baseline.
@@ -34,7 +42,7 @@ export class EditFeedback {
         if (signal?.aborted) throw new DOMException('Edit cancelled', 'AbortError')
       }
       const result = await executor.execute(call, context, signal)
-      if (path) this.changed.add(path)
+      for (const path of paths) this.changed.add(path)
       return result
     } }
   }

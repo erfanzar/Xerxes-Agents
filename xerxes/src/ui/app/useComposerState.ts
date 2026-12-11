@@ -205,8 +205,18 @@ export function useComposerState({
         return null
       }
 
-      if (looksLikeDroppedPath(cleanedText)) {
-        onDroppedPath?.(cleanedText)
+      const maybeDropped =
+        looksLikeDroppedPath(cleanedText) ||
+        (cleanedText.includes('\n') &&
+          cleanedText
+            .split(/\r?\n/)
+            .every(line => !line.trim() || looksLikeDroppedPath(line)))
+
+      if (maybeDropped) {
+        const consumed = await onDroppedPath?.(cleanedText)
+        if (consumed) {
+          return null
+        }
       }
 
       const lineCount = cleanedText.split('\n').length

@@ -341,11 +341,15 @@ export class HubModelService {
           return failure('invalid_request', `Unsupported thinking effort for ${request.model}: ${request.effort}${offered.length ? ` (offered: ${offered.join(', ')})` : ''}`)
         }
         if (resolved === REASONING_OFF) {
-          // Claude Code thinks by default, so "off" has to be said explicitly (as the turn loop does).
-          if (/^claude[-_]code\//i.test(request.model)) thinking = { effort: 'none' }
+          thinking = { effort: 'none' }
         } else {
           const directive = resolveTurnThinking({ defaults: { effort: resolved }, prompt: '', ultraMode: false })
-          if (directive) thinking = { budgetTokens: directive.budgetTokens, effort: directive.effort }
+          if (directive) {
+            thinking = {
+              ...(directive.budgetTokens === undefined ? {} : { budgetTokens: directive.budgetTokens }),
+              effort: directive.effort,
+            }
+          }
         }
       }
       const completionRequest: CompletionRequest = {

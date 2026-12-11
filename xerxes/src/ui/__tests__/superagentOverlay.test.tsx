@@ -622,7 +622,7 @@ it('dedupes profile/model prefixes, strips .local from hostname, trims leading w
     expect(frame).toContain('claude-code/opus · high')
     expect(frame).not.toContain('claude-code/claude-code/opus')
     expect(frame).toContain('● Chat')
-    expect(frame).toContain('2 Agents')
+    expect(frame).toContain('2 Satraps')
     expect(frame).toContain('3 Jobs')
     expect(frame).toContain('4 Memory & Watches')
     expect(frame).toContain('5 Inbox')
@@ -1315,7 +1315,7 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
   )
   try {
     const chatFrame = await waitForFrame(screen, 'Main Superagent online.')
-    expect(chatFrame).toContain('2 Agents (1)')
+    expect(chatFrame).toContain('2 Satraps (1)')
     expect(chatFrame).toContain('5 Inbox (1)')
 
     // Switch to Tab 2 (Agents) via browse mode (`Tab` -> `2`)
@@ -1323,7 +1323,7 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
     await screen.flush()
     act(() => screen.mockInput.pressKey('2'))
     const agentsFrame = await waitForFrame(screen, 'easydel-watcher')
-    expect(agentsFrame).toContain('Persistent Agents (Dots)')
+    expect(agentsFrame).toContain('Satraps (Persistent Agents)')
     expect(agentsFrame).toContain('easydel-watcher')
     expect(agentsFrame).toContain('4 quiet · 6 wakes')
     expect(agentsFrame).toContain('[Chat]')
@@ -1378,6 +1378,38 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
     const clearedInboxFrame = await waitForFrame(screen, '0 unread')
     expect(controlCalls.some(c => c.inbox_read === 'all')).toBe(true)
     expect(clearedInboxFrame).not.toContain('[Mark all read]')
+
+    // Push a long Markdown inbox item, select it, press Enter to open the full reader, then Esc back to list.
+    const longTailMarker = 'UNIQUE_LONG_BODY_TAIL_987654321'
+    act(() => {
+      handleLocalSuperagentEvent({
+        kind: 'inbox',
+        item: {
+          id: 'in-long',
+          dot_id: 'superagent',
+          dot_name: 'superagent',
+          kind: 'result',
+          title: 'Long plan artifact',
+          body: `**Goal:** ${'Detailed strategy step. '.repeat(12)}\n\n## Final milestone\n${longTailMarker}`,
+          read: false,
+          created_at: 1700000020000
+        },
+        unread_count: 1
+      })
+    })
+    const withLongFrame = await waitForFrame(screen, 'Long plan artifact')
+    expect(withLongFrame).toContain('[Open]')
+    expect(withLongFrame).not.toContain(longTailMarker)
+
+    act(() => screen.mockInput.pressEnter())
+    const detailFrame = await waitForFrame(screen, longTailMarker)
+    expect(detailFrame).toContain('← Back to Inbox')
+    expect(detailFrame).toContain('Long plan artifact')
+    expect(detailFrame).toContain(longTailMarker)
+
+    act(() => screen.mockInput.pressEscape())
+    const backToListFrame = await waitForFrame(screen, 'Proactive Inbox')
+    expect(backToListFrame).toContain('Long plan artifact')
   } finally { act(() => screen.renderer.destroy()) }
 
   // Compact 84x26 with all 6 tabs + active Dot + badges: ZERO '...' middle-ellipsis collision!
@@ -1394,7 +1426,7 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
     const compactFrame = await waitForFrame(compactScreen, 'Superagent › easydel-watcher')
     expect(compactFrame).not.toContain('...')
     expect(compactFrame).toContain('● Chat')
-    expect(compactFrame).toContain('2 Agents')
+    expect(compactFrame).toContain('2 Satraps')
     expect(compactFrame).toContain('5 Inbox')
     expect(compactFrame).toContain('6 Fleet')
     expect(compactFrame).toContain('Esc close')

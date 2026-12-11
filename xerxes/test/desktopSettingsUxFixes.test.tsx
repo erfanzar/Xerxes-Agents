@@ -239,7 +239,7 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     const sshModelsHtml = renderToStaticMarkup(
       createElement(SettingsModal, { snap: makeSnapshot({ settingsOpen: true, settingsTab: 'models', storageScope: 'ssh:devbox' }) }),
     )
-    expect(sshModelsHtml).toContain('Models &amp; Providers')
+    expect(sshModelsHtml).toContain('Models &amp; providers')
     expect(sshModelsHtml).toContain('Provider source for this conversation')
 
     // VS Code honors snap.settingsTab via section markers while remaining single-page
@@ -454,10 +454,10 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
   test('Fix 8: Command Palette displays accurate New task wizard shortcut hint (not New window)', () => {
     const html = renderToStaticMarkup(createElement(CommandPalette, { snap: makeSnapshot({ paletteOpen: true }) }))
     const mac = process.platform === 'darwin'
-    expect(html).toContain(`New task…<span class="prow__kbd">${mac ? '⌥⌘N' : 'Ctrl+Alt+N'}</span>`)
-    expect(html).not.toContain(`New task…<span class="prow__kbd">${mac ? '⇧⌘N' : 'Ctrl+Shift+N'}</span>`)
-    expect(html).toContain(`New blank task<span class="prow__kbd">${mac ? '⌘N' : 'Ctrl+N'}</span>`)
-    expect(html).toContain(`Settings…<span class="prow__kbd">${mac ? '⌘,' : 'Ctrl+,'}</span>`)
+    expect(html).toContain(`<span class="command-palette__label">New task…</span><span class="prow__kbd">${mac ? '⌥⌘N' : 'Ctrl+Alt+N'}</span>`)
+    expect(html).not.toContain(`<span class="command-palette__label">New task…</span><span class="prow__kbd">${mac ? '⇧⌘N' : 'Ctrl+Shift+N'}</span>`)
+    expect(html).toContain(`<span class="command-palette__label">New blank task</span><span class="prow__kbd">${mac ? '⌘N' : 'Ctrl+N'}</span>`)
+    expect(html).toContain(`<span class="command-palette__label">Settings…</span><span class="prow__kbd">${mac ? '⌘,' : 'Ctrl+,'}</span>`)
   })
 
   test('Fix 9: Destructive & bulk actions use inline two-step confirmation without blocking window.confirm', () => {

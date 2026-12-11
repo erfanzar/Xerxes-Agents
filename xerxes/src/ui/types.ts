@@ -207,9 +207,16 @@ export interface ClarifyReq {
   url?: string
 }
 
+export interface MsgImageAttachment {
+  readonly mediaType?: string
+  readonly name: string
+  readonly size?: number
+}
+
 export interface Msg {
+  images?: readonly MsgImageAttachment[]
   info?: SessionInfo
-  kind?: 'config' | 'diff' | 'intro' | 'panel' | 'slash' | 'trail' | 'outcome'
+  kind?: 'compaction' | 'config' | 'diff' | 'intro' | 'panel' | 'slash' | 'trail' | 'outcome'
   outcome?: TurnOutcomeReason
   /** Problems the result checks still reported when the turn ended (outcome rows only). */
   checksFailing?: number

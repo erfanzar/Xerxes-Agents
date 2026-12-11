@@ -784,7 +784,17 @@ function WatchRow({ watch, t }: { watch: SuperagentWatchEntry; t: Theme }) {
   )
 }
 
-function InboxRow({ item, t }: { item: SuperagentInboxEntry; t: Theme }) {
+function InboxRow({
+  item,
+  onOpen,
+  selected,
+  t
+}: {
+  item: SuperagentInboxEntry
+  onOpen: () => void
+  selected: boolean
+  t: Theme
+}) {
   const kindColor =
     item.kind === 'alert' || item.kind === 'decision'
       ? t.color.warn
@@ -794,23 +804,80 @@ function InboxRow({ item, t }: { item: SuperagentInboxEntry; t: Theme }) {
   const when = item.createdAt > 0 ? formatRunTime(item.createdAt) : ''
 
   return (
-    <Box flexDirection="column" flexShrink={0} paddingLeft={2}>
+    <Box flexDirection="column" flexShrink={0} paddingLeft={1}>
+      <Box flexDirection="column" flexShrink={0} onMouseDown={onOpen}>
+        <Text wrap="wrap">
+          <Span bold={selected} color={t.color.accent}>{selected ? '> ' : '  '}</Span>
+          <Span color={item.read ? t.ds.meta : t.color.accent}>{item.read ? '○ ' : '● '}</Span>
+          <Span bold color={kindColor}>{`[${item.kind}] `}</Span>
+          <Span bold={selected || !item.read} color={selected ? t.color.accent : item.read ? t.ds.secondary : t.ds.strong}>
+            {item.title}
+          </Span>
+          <Span color={t.ds.meta}>{`  · ${item.dotName}${when ? ` · ${when}` : ''}`}</Span>
+        </Text>
+        {item.body ? (
+          <Text color={item.read ? t.ds.meta : t.ds.secondary} wrap="wrap">
+            {`    ${compactPreview(item.body, 140)}`}
+          </Text>
+        ) : null}
+      </Box>
+      <Box flexDirection="row" flexShrink={0} gap={2} paddingLeft={4}>
+        <Box flexShrink={0} onMouseDown={onOpen}>
+          <Text bold={selected} color={t.color.accent}>{'[Open]'}</Text>
+        </Box>
+        {!item.read ? (
+          <Box flexShrink={0} onMouseDown={() => void markSuperagentInboxRead(item.id)}>
+            <Text color={t.ds.secondary}>{'[Mark read]'}</Text>
+          </Box>
+        ) : null}
+      </Box>
+    </Box>
+  )
+}
+
+function InboxDetailView({
+  item,
+  onBack,
+  t
+}: {
+  item: SuperagentInboxEntry
+  onBack: () => void
+  t: Theme
+}) {
+  const kindColor =
+    item.kind === 'alert' || item.kind === 'decision'
+      ? t.color.warn
+      : item.kind === 'briefing'
+        ? t.color.accent
+        : t.color.ok
+  const when = item.createdAt > 0 ? formatRunTime(item.createdAt) : ''
+
+  return (
+    <Box flexDirection="column" flexShrink={0} gap={1}>
+      <Box flexDirection="row" flexShrink={0} justifyContent="space-between" width="100%">
+        <Box flexShrink={0} onMouseDown={onBack}>
+          <Text bold color={t.color.accent}>{'← Back to Inbox'}</Text>
+        </Box>
+        {!item.read ? (
+          <Box flexShrink={0} onMouseDown={() => void markSuperagentInboxRead(item.id)}>
+            <Text color={t.color.accent}>{'[Mark read]'}</Text>
+          </Box>
+        ) : null}
+      </Box>
       <Text wrap="wrap">
-        <Span color={item.read ? t.ds.meta : t.color.accent}>{item.read ? '○ ' : '● '}</Span>
         <Span bold color={kindColor}>{`[${item.kind}] `}</Span>
-        <Span bold={!item.read} color={item.read ? t.ds.secondary : t.ds.strong}>{item.title}</Span>
-        <Span color={t.ds.meta}>{`  · ${item.dotName}${when ? ` · ${when}` : ''}`}</Span>
+        <Span bold color={t.ds.strong}>{item.title}</Span>
+      </Text>
+      <Text color={t.ds.meta} wrap="wrap">
+        {`${item.dotName}${when ? ` · ${when}` : ''}`}
       </Text>
       {item.body ? (
-        <Text color={item.read ? t.ds.meta : t.ds.secondary} wrap="wrap">
-          {`  ${compactPreview(item.body, 140)}`}
-        </Text>
-      ) : null}
-      {!item.read ? (
-        <Box flexShrink={0} paddingLeft={2} onMouseDown={() => void markSuperagentInboxRead(item.id)}>
-          <Text color={t.color.accent}>{'[Mark read]'}</Text>
+        <Box flexDirection="column" flexShrink={0} paddingTop={1}>
+          <StreamingMarkdown t={t} text={item.body.trimStart()} />
         </Box>
-      ) : null}
+      ) : (
+        <Text color={t.ds.meta}>{'(No body content)'}</Text>
+      )}
     </Box>
   )
 }
@@ -1055,6 +1122,8 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
   const [composing, setComposing] = useState(pane === 'chat')
   const [slashIdx, setSlashIdx] = useState(0)
   const [agentIdx, setAgentIdx] = useState(0)
+  const [inboxIdx, setInboxIdx] = useState(0)
+  const [openInboxId, setOpenInboxId] = useState<string | null>(null)
   const scrollRef = useRef<ScrollBoxRenderable | null>(null)
   const scrollAcceleration = useMemo(() => new MacOSScrollAccel({ A: 0.75, maxMultiplier: 5, tau: 3.2 }), [])
 
@@ -1125,16 +1194,32 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
 
   const dotsList = view.dots?.list ?? []
   const activeDotsCount = dotsList.filter(dot => dot.status !== 'retired').length
+  const inboxList = view.inbox?.list ?? []
   const inboxUnreadCount = view.inbox?.unreadCount ?? view.inboxUnread ?? 0
+  const openInboxItem = openInboxId ? inboxList.find(item => item.id === openInboxId) ?? null : null
 
   useEffect(() => {
     const maxIdx = dotsList.length // 0 = main Superagent, 1..N = child Dots
     setAgentIdx(idx => Math.max(0, Math.min(idx, maxIdx)))
   }, [dotsList.length])
 
+  useEffect(() => {
+    const maxInbox = Math.max(0, inboxList.length - 1)
+    setInboxIdx(idx => Math.max(0, Math.min(idx, maxInbox)))
+  }, [inboxList.length])
+
+  const openInboxEntry = (item: SuperagentInboxEntry) => {
+    setOpenInboxId(item.id)
+    scrollRef.current?.scrollTo(0)
+    if (!item.read) {
+      void markSuperagentInboxRead(item.id)
+    }
+  }
+
   const switchPane = (next: SuperagentPane) => {
     setSuperagentPicker(null)
     setSuperagentPane(next)
+    setOpenInboxId(null)
     setComposing(false)
     if (next === 'agents') void loadSuperagentDots()
     else if (next === 'jobs') void loadSuperagentJobs()
@@ -1187,6 +1272,11 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
         return
       }
       if (!composing) {
+        if (pane === 'inbox' && openInboxItem !== null) {
+          setOpenInboxId(null)
+          scrollRef.current?.scrollTo(0)
+          return
+        }
         if (pane !== 'chat') {
           setSuperagentPane('chat')
         }
@@ -1310,7 +1400,20 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
       setComposing(true)
       return
     }
+    if (pane === 'inbox' && openInboxItem !== null && (key === 'backspace' || key === 'left')) {
+      setOpenInboxId(null)
+      scrollRef.current?.scrollTo(0)
+      return
+    }
+    if (pane === 'inbox' && openInboxItem === null && isAcceptKey(event)) {
+      const targetItem = inboxList[inboxIdx]
+      if (targetItem) {
+        openInboxEntry(targetItem)
+      }
+      return
+    }
     if (seq === 'i' || (pane === 'chat' && isAcceptKey(event))) {
+      setOpenInboxId(null)
       setSuperagentPane('chat')
       setComposing(true)
       return
@@ -1321,6 +1424,14 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
     }
     if (pane === 'agents' && (key === 'down' || seq === 'j')) {
       setAgentIdx(idx => Math.min(dotsList.length, idx + 1))
+      return
+    }
+    if (pane === 'inbox' && openInboxItem === null && inboxList.length > 0 && (key === 'up' || seq === 'k')) {
+      setInboxIdx(idx => Math.max(0, idx - 1))
+      return
+    }
+    if (pane === 'inbox' && openInboxItem === null && inboxList.length > 0 && (key === 'down' || seq === 'j')) {
+      setInboxIdx(idx => Math.min(inboxList.length - 1, idx + 1))
       return
     }
     if (key === 'up' || seq === 'k') scrollRef.current?.scrollBy(-2)
@@ -1354,12 +1465,14 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
     : [
         { key: '1-6', label: 'tabs' },
         ...(pane === 'agents' ? [{ key: 'Enter', label: 'chat' }] : []),
+        ...(pane === 'inbox' && openInboxItem === null && inboxList.length > 0 ? [{ key: 'Enter', label: 'open' }] : []),
+        ...(pane === 'inbox' && openInboxItem !== null ? [{ key: 'Esc', label: 'list' }] : []),
         ...(pane === 'inbox' && inboxUnreadCount > 0 ? [{ key: 'm', label: 'mark all read' }] : []),
         ...(cards.length > 0 ? [{ key: 'y/n', label: 'confirm/reject' }] : []),
-        { key: '↑/↓', label: pane === 'agents' ? 'select' : 'scroll' },
+        { key: '↑/↓', label: pane === 'agents' || (pane === 'inbox' && openInboxItem === null && inboxList.length > 0) ? 'select' : 'scroll' },
         { key: 'r', label: pane === 'chat' ? 'reconnect' : 'refresh' },
         { key: 'i', label: 'write' },
-        { key: 'Esc', label: sup.working ? 'stop' : 'back' }
+        ...(pane === 'inbox' && openInboxItem !== null ? [] : [{ key: 'Esc', label: sup.working ? 'stop' : 'back' }])
       ]
 
   const localMachineId = useMemo(
@@ -1441,7 +1554,7 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
 
   const fullTabs: readonly { id: SuperagentPane; keyNum: string; label: string; shortLabel: string; badge?: string; urgent?: boolean }[] = [
     { id: 'chat', keyNum: '1', label: 'Chat', shortLabel: 'Chat', ...(cards.length > 0 ? { badge: `${cards.length}` } : {}) },
-    { id: 'agents', keyNum: '2', label: 'Agents', shortLabel: 'Agents', ...(activeDotsCount > 0 ? { badge: `${activeDotsCount}` } : {}) },
+    { id: 'agents', keyNum: '2', label: 'Satraps', shortLabel: 'Satraps', ...(activeDotsCount > 0 ? { badge: `${activeDotsCount}` } : {}) },
     { id: 'jobs', keyNum: '3', label: 'Jobs', shortLabel: 'Jobs', ...(view.jobs?.list.length ? { badge: `${view.jobs.list.length}` } : {}) },
     { id: 'memory', keyNum: '4', label: 'Memory & Watches', shortLabel: 'Memory' },
     { id: 'inbox', keyNum: '5', label: 'Inbox', shortLabel: 'Inbox', ...(inboxUnreadCount > 0 ? { badge: `${inboxUnreadCount}`, urgent: true } : {}) },
@@ -1580,7 +1693,7 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
           scrollAcceleration={scrollAcceleration}
           style={{ flexGrow: 1, flexShrink: 1, minHeight: 1 }}
         >
-          <Text bold color={t.ds.strong}>{'Persistent Agents (Dots)'}</Text>
+          <Text bold color={t.ds.strong}>{'Satraps (Persistent Agents)'}</Text>
           {/* Main Superagent row (index 0) */}
           <Box flexDirection="column" flexShrink={0} paddingLeft={1}>
             <Text wrap="wrap">
@@ -1599,11 +1712,11 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
           {view.dots?.phase === 'loading' && dotsList.length === 0 ? (
             <Text color={t.ds.meta}>{'  Loading persistent agents…'}</Text>
           ) : view.dots?.phase === 'unsupported' ? (
-            <Text color={t.ds.meta} wrap="wrap">{'  Persistent child agents (Dots) are not supported by this Hub version.'}</Text>
+            <Text color={t.ds.meta} wrap="wrap">{'  Persistent Satraps are not supported by this Hub version.'}</Text>
           ) : view.dots?.error ? (
             <Text color={t.color.warn} wrap="wrap">{`  ${view.dots.error}`}</Text>
           ) : dotsList.length === 0 ? (
-            <Text color={t.ds.meta} wrap="wrap">{'  No child Dots spawned yet. Ask Superagent to spawn a dedicated watcher or specialist agent.'}</Text>
+            <Text color={t.ds.meta} wrap="wrap">{'  No Satraps commissioned yet. Ask XERXES to spawn a dedicated watcher or specialist Satrap.'}</Text>
           ) : (
             dotsList.map((dot, idx) => (
               <DotRow
@@ -1691,29 +1804,53 @@ export function SuperagentOverlay({ t }: { t: Theme }) {
           scrollAcceleration={scrollAcceleration}
           style={{ flexGrow: 1, flexShrink: 1, minHeight: 1 }}
         >
-          <Box flexDirection="row" flexShrink={0} justifyContent="space-between" width="100%">
-            <Text wrap="truncate-end">
-              <Span bold color={t.ds.strong}>{'Proactive Inbox'}</Span>
-              <Span color={inboxUnreadCount > 0 ? t.color.accent : t.ds.meta}>
-                {`  · ${inboxUnreadCount} unread`}
-              </Span>
-            </Text>
-            {inboxUnreadCount > 0 ? (
-              <Box flexShrink={0} onMouseDown={() => void markSuperagentInboxRead()}>
-                <Text color={t.color.accent}>{'[Mark all read]'}</Text>
-              </Box>
-            ) : null}
-          </Box>
-          {view.inbox?.phase === 'loading' && view.inbox.list.length === 0 ? (
-            <Text color={t.ds.meta}>{'  Loading inbox…'}</Text>
-          ) : view.inbox?.phase === 'unsupported' ? (
-            <Text color={t.ds.meta} wrap="wrap">{'  Proactive inbox is not supported by this Hub version.'}</Text>
-          ) : view.inbox?.error ? (
-            <Text color={t.color.warn} wrap="wrap">{`  ${view.inbox.error}`}</Text>
-          ) : view.inbox?.phase === 'ready' && view.inbox.list.length === 0 ? (
-            <Text color={t.ds.meta} wrap="wrap">{'  Inbox is clear. Briefings, alerts, decisions, and completed Dot results appear here.'}</Text>
+          {openInboxItem ? (
+            <InboxDetailView
+              item={openInboxItem}
+              onBack={() => {
+                setOpenInboxId(null)
+                scrollRef.current?.scrollTo(0)
+              }}
+              t={t}
+            />
           ) : (
-            (view.inbox?.list ?? []).map(item => <InboxRow item={item} key={item.id} t={t} />)
+            <>
+              <Box flexDirection="row" flexShrink={0} justifyContent="space-between" width="100%">
+                <Text wrap="truncate-end">
+                  <Span bold color={t.ds.strong}>{'Proactive Inbox'}</Span>
+                  <Span color={inboxUnreadCount > 0 ? t.color.accent : t.ds.meta}>
+                    {`  · ${inboxUnreadCount} unread`}
+                  </Span>
+                </Text>
+                {inboxUnreadCount > 0 ? (
+                  <Box flexShrink={0} onMouseDown={() => void markSuperagentInboxRead()}>
+                    <Text color={t.color.accent}>{'[Mark all read]'}</Text>
+                  </Box>
+                ) : null}
+              </Box>
+              {view.inbox?.phase === 'loading' && inboxList.length === 0 ? (
+                <Text color={t.ds.meta}>{'  Loading inbox…'}</Text>
+              ) : view.inbox?.phase === 'unsupported' ? (
+                <Text color={t.ds.meta} wrap="wrap">{'  Proactive inbox is not supported by this Hub version.'}</Text>
+              ) : view.inbox?.error ? (
+                <Text color={t.color.warn} wrap="wrap">{`  ${view.inbox.error}`}</Text>
+              ) : view.inbox?.phase === 'ready' && inboxList.length === 0 ? (
+                <Text color={t.ds.meta} wrap="wrap">{'  Inbox is clear. Briefings, alerts, decisions, and completed Satrap results appear here.'}</Text>
+              ) : (
+                inboxList.map((item, idx) => (
+                  <InboxRow
+                    item={item}
+                    key={item.id}
+                    onOpen={() => {
+                      setInboxIdx(idx)
+                      openInboxEntry(item)
+                    }}
+                    selected={idx === inboxIdx}
+                    t={t}
+                  />
+                ))
+              )}
+            </>
           )}
         </scrollbox>
       ) : pane === 'fleet' ? (

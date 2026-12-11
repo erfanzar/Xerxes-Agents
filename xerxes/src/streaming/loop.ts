@@ -38,6 +38,7 @@ import {
   type ObjectiveToolExecutionEvidence,
 } from '../runtime/objectiveGuard.js'
 import { getGoal } from '../runtime/goalDomain.js'
+import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
 import type { AutoReviewer } from '../security/autoReview.js'
 import { withoutXerxesAnnotations, type ChatMessage, type MessageContent, type HarnessOrigin, type XerxesActor } from '../types/messages.js'
@@ -139,6 +140,44 @@ export const MAX_EMPTY_REPLY_NUDGES = 2
 export const EMPTY_REPLY_NUDGE = '[harness] Your last reply had no visible text and no tool call the harness could '
   + 'read, so nothing was run and nothing was answered. Continue the task: call the next tool in the exact tool-call '
   + 'form your instructions give, or, if the work is done, write your final answer as plain text.'
+/** Times one turn nudges the model to close out a still-in_progress TodoWriteTool item. */
+export const MAX_TODO_COMPLETION_NUDGES = 1
+
+function initialInProgressTodos(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (rec.status === 'in_progress' && typeof rec.content === 'string' && rec.content.trim()) {
+      out.push(rec.content.trim())
+    }
+  }
+  return out
+}
+
+export function todoCompletionNudge(inProgress: readonly string[]): string {
+  const list = inProgress.slice(0, 3).map(step => `"${step}"`).join(', ')
+  return `[harness] Your TodoWriteTool checklist still has an in_progress step (${list}). `
+    + 'If that work is finished, call TodoWriteTool now to mark every finished step as completed before writing a brief final confirmation; '
+    + 'if you are blocked or waiting on the user, explain the blocker briefly without repeating completed work.'
+}
+
+const STRUCTURED_COMMAND_TOOLS = new Set(['exec_command', 'check_command'])
+
+function isStructuredToolFailure(name: string, output: string): boolean {
+  if (!STRUCTURED_COMMAND_TOOLS.has(name)) return false
+  const trimmed = output.trim()
+  if (!trimmed.startsWith('{') || (!trimmed.includes('"exitCode"') && !trimmed.includes('"timedOut"'))) return false
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>
+    if (parsed.timedOut === true) return true
+    if (typeof parsed.exitCode === 'number' && parsed.exitCode !== 0) return true
+  } catch {
+    return false
+  }
+  return false
+}
 /**
  * Replies per turn the reply budget may stop and re-ask; the next one that runs
  * past it ends the turn. Each stop already cost a full budget of waiting.
@@ -291,6 +330,10 @@ export function groupToolDecisions<T extends { readonly call: ToolCall; readonly
 export interface ContextReduction {
   readonly messages: readonly ChatMessage[]
   readonly tokensFreed: number
+  /** True when history is already minimal (`unchanged` / `below-threshold`); proactive compaction skips instead of aborting. */
+  readonly nothingToCompact?: boolean
+  readonly tokensBefore?: number
+  readonly tokensAfter?: number
 }
 
 /**
@@ -670,6 +713,10 @@ export async function* runTurn(
   let objectiveGuardRetries = 0
   /** Empty replies answered with a nudge this turn; see EMPTY_REPLY_NUDGE. */
   let emptyReplyNudges = 0
+  /** Unfinished in_progress todo nudges issued this turn (at most once). */
+  let todoCompletionNudges = 0
+  let latestInProgressTodos: string[] = initialInProgressTodos(state.metadata.xerxes_todos_v1)
+  let todoUpdatedThisTurn = false
   const objectiveToolExecutions: ObjectiveToolExecutionEvidence[] = []
   let toolCallsCount = 0
   let forceToolFreeSummary = false
@@ -741,6 +788,14 @@ export async function* runTurn(
   let contextReductionFailure: string | undefined
   /** The provider's count of the last completed round's prompt; see `contextCompactionDue`. */
   let observedPromptTokens: number | undefined
+  /**
+   * Hysteresis after a proactive compaction that freed real tokens (`tokensFreed > 0`)
+   * while the retained recent tool tail still sits above the soft trigger threshold
+   * (e.g. 71% ctx vs a 60% threshold): allow the turn to keep running instead of
+   * aborting it when plenty of context window remains; reactive overflow recovery
+   * still protects the hard provider limit.
+   */
+  let proactiveCompactCooldownUntil = 0
   // The client in use; swapped when a used-up account is replaced mid-turn.
   let llm = dependencies.llm
   let credentialSwitchAttempted = false
@@ -751,6 +806,7 @@ export async function* runTurn(
   // The tools offered this step; refreshed between steps (see refreshTools).
   let turnTools = request.tools
   let outputLimitEscalations = 0
+  let consecutiveTruncatedCallRounds = 0
   let outputTokenOverride: number | undefined
   // A terminally interrupted attempt still owns the output already shown to
   // the user. Keep only emitted text/reasoning, never incomplete tool calls or
@@ -783,16 +839,37 @@ export async function* runTurn(
       }
       const observedForRound = observedPromptTokens
       observedPromptTokens = undefined
-      if (dependencies.reduceContext && dependencies.contextCompactionDue?.(state.messages, observedForRound)) {
+      if (
+        dependencies.reduceContext
+        && state.messages.length >= proactiveCompactCooldownUntil
+        && dependencies.contextCompactionDue?.(state.messages, observedForRound)
+      ) {
         yield { type: 'compaction', active: true }
-        let reduced: Awaited<ReturnType<ContextReducer>>
+        let reduced: Awaited<ReturnType<ContextReducer>> | undefined
         try { reduced = await dependencies.reduceContext(state.messages, signal) }
-        finally { yield { type: 'compaction', active: false } }
-        signal?.throwIfAborted()
-        if (reduced.tokensFreed <= 0 || dependencies.contextCompactionDue(reduced.messages)) {
-          throw new Error('Automatic compaction could not make room for the next model round; history retained. Run /compact to retry.')
+        finally {
+          const didCompact = Boolean(reduced && reduced.tokensFreed > 0)
+          yield {
+            type: 'compaction',
+            active: false,
+            ...(didCompact ? { compacted: true } : {}),
+            ...(didCompact && reduced?.tokensBefore !== undefined ? { tokensBefore: reduced.tokensBefore } : {}),
+            ...(didCompact && reduced?.tokensAfter !== undefined ? { tokensAfter: reduced.tokensAfter } : {}),
+          }
         }
-        state.messages.splice(0, state.messages.length, ...reduced.messages)
+        signal?.throwIfAborted()
+        if (reduced.nothingToCompact) {
+          // History is already minimal (e.g. 2 messages right after /compact);
+          // proceed with the model round instead of bricking the conversation.
+          proactiveCompactCooldownUntil = state.messages.length + 6
+        } else if (reduced.tokensFreed <= 0 && dependencies.contextCompactionDue(reduced.messages)) {
+          throw new Error('Automatic compaction could not make room for the next model round; history retained. Run /compact to retry.')
+        } else if (reduced.tokensFreed > 0) {
+          state.messages.splice(0, state.messages.length, ...reduced.messages)
+          proactiveCompactCooldownUntil = dependencies.contextCompactionDue(reduced.messages)
+            ? state.messages.length + 6
+            : 0
+        }
       }
       // Per-attempt accumulators sit at round scope so the surviving attempt is
       // readable after the retry loop, but every attempt starts from a clean
@@ -1329,9 +1406,18 @@ export async function* runTurn(
       // partial arguments into a well-formed object (half a file's content),
       // so that call is answered with an error instead of run.
       const truncatedCall = finishReason === 'length' ? providerToolCalls.at(-1) : undefined
+      if (finishReason !== 'length') {
+        outputLimitEscalations = 0
+        consecutiveTruncatedCallRounds = 0
+      } else if (truncatedCall) {
+        consecutiveTruncatedCallRounds += 1
+      }
       if (truncatedCall && configuredMaxTokens(request) === undefined) outputTokenOverride = OUTPUT_LIMIT_RETRY_MAX_TOKENS
       if (finishReason === 'length' && providerToolCalls.length === 0) {
-        if (toolTurn + 1 >= maxModelTurns) break
+        if (toolTurn + 1 >= maxModelTurns) {
+          stopReason = 'tool_budget_exhausted'
+          break
+        }
         if (outputLimitEscalations >= MAX_OUTPUT_LIMIT_ESCALATIONS) {
           yield {
             type: 'text',
@@ -1458,9 +1544,28 @@ export async function* runTurn(
         // repeats the last round is deduplicated to nothing, but it did answer): ending there reported workflow
         // agents as "completed without a final response" (Claude Code writing a
         // call in a form the harness could not parse). Ask again, twice at most.
-        if (!rawAssistantText.trim() && toolTurn > 0 && emptyReplyNudges < MAX_EMPTY_REPLY_NUDGES) {
+        if (!rawAssistantText.trim() && (toolTurn > 0 || thinkingParts.some(part => part.trim().length > 0)) && emptyReplyNudges < MAX_EMPTY_REPLY_NUDGES) {
           emptyReplyNudges += 1
           state.messages.push({ role: 'user', content: EMPTY_REPLY_NUDGE, origin: 'harness' })
+          if (toolTurn + 1 >= turnLimit) turnLimit += 1
+          continue
+        }
+        // If the model tracked steps with TodoWriteTool and is finishing a turn
+        // with a step still marked `in_progress`, nudge it once so the final
+        // step does not stay stuck spinning in the UI.
+        if (
+          latestInProgressTodos.length > 0
+          && (todoUpdatedThisTurn || toolTurn > 0)
+          && todoCompletionNudges < MAX_TODO_COMPLETION_NUDGES
+          && !forceToolFreeSummary
+          && Boolean(visibleTools?.some(tool => tool.function.name === 'TodoWriteTool'))
+        ) {
+          todoCompletionNudges += 1
+          state.messages.push({
+            role: 'user',
+            content: todoCompletionNudge(latestInProgressTodos),
+            origin: 'harness',
+          })
           if (toolTurn + 1 >= turnLimit) turnLimit += 1
           continue
         }
@@ -1582,10 +1687,16 @@ export async function* runTurn(
           // Name Plan first only when it, not a policy or boundary, refused the call.
           const refusedByPlan = planAcceptAll && !blockPlanDelegation
             && permissionDisposition(effectiveCall, liveMode, dependencies.policy, request.agentId, gate) !== 'deny'
+          const activeMode = currentInteractionMode(state, request.interactionMode)
+          const readOnlyModeLabel = activeMode === 'researcher' ? 'Researcher mode' : 'Plan first'
           const detail = boundaryReason ?? (blockPlanDelegation
-            ? 'Plan first with Accept all does not start agents. Continue using the available read-only tools.'
+            ? `${readOnlyModeLabel} with Accept all does not start agents. Continue using the available read-only tools.`
             : refusedByPlan
-              ? 'Plan first is read-only: this call could change files or state, so it was refused without asking. Continue with read-only tools, or leave plan mode to make changes.'
+              ? effectiveCall.function.name === 'TaskUpdateTool'
+                ? `${readOnlyModeLabel} is read-only: TaskUpdateTool messages a running subagent and is not permitted here. Use TodoWriteTool to update your session checklist or ArtifactTool to write your plan.`
+                : activeMode === 'researcher'
+                  ? 'Researcher mode is read-only: this call could change files or state, so it was refused without asking. Continue with read-only tools, or switch to code mode to make changes.'
+                  : 'Plan first is read-only: this call could change files or state, so it was refused without asking. Continue with read-only tools, or leave plan mode to make changes.'
               : undefined)
           decisions.push({
             call,
@@ -1821,6 +1932,13 @@ export async function* runTurn(
             result = { ...result, result: mutatedOutput }
           }
           const recorded = await recordToolResult(result, effectiveCall)
+          if (recorded.name === 'TodoWriteTool' && recorded.permitted) {
+            todoUpdatedThisTurn = true
+            latestInProgressTodos = initialInProgressTodos(parseTodoList(recorded.result))
+          }
+          if (isStructuredToolFailure(recorded.name, recorded.result)) {
+            roundExecutionFailures += 1
+          }
           const reasoning = roundCallReasoning.get(effectiveCall.id)
           yield { type: 'tool_end', result: recorded, ...(reasoning ? { reasoning } : {}) }
         }
@@ -1828,6 +1946,18 @@ export async function* runTurn(
       pendingRoundToolCalls = []
       if (signal?.aborted) {
         stopReason = 'aborted'
+        break
+      }
+      if (consecutiveTruncatedCallRounds >= MAX_OUTPUT_LIMIT_ESCALATIONS) {
+        yield {
+          type: 'text',
+          text: renderIntervention({
+            kind: 'stop-guard',
+            attempts: MAX_OUTPUT_LIMIT_ESCALATIONS,
+            variant: 'output-limit-escalated',
+          }),
+        }
+        stopReason = 'output_limit'
         break
       }
       // Checked after the whole round rather than at the refusal site: every

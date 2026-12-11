@@ -638,7 +638,8 @@ export const FileToolRow = memo(function FileToolRow({ item, tool, failed, defau
   const open = useDesktopNavigation()
   const diffCmd = useContext(ToolTimelineDiffContext)
   const isDiffKind = tool.kind === 'edit' || tool.kind === 'write' || tool.kind === 'patch'
-  const [expanded, setExpanded] = useState(defaultExpanded ?? isDiffKind)
+  // Diffs start collapsed: the row's path and +N −M already say what changed.
+  const [expanded, setExpanded] = useState(defaultExpanded ?? false)
   const [forceAllLines, setForceAllLines] = useState(false)
 
   useEffect(() => {
@@ -738,10 +739,9 @@ export const FileToolRow = memo(function FileToolRow({ item, tool, failed, defau
           type="button"
           className="filetool__toggle filetool__toggle--diff"
           aria-expanded={expanded}
-          aria-label={expanded ? 'Hide diff' : 'Show diff'}
           onClick={() => setExpanded(value => !value)}
         >
-          <Icon name="chevron" size={11} />
+          {expanded ? 'Hide diff' : 'Show diff'}<Icon name="chevron" size={11} />
         </button>
       )}
       {stateLabel && <span className="filetool__state">{stateLabel}</span>}

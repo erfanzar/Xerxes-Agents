@@ -292,7 +292,7 @@ export function buildBootstrapSystemPrompt(
   if (toolNames.has('ReadFile') || toolNames.has('GrepTool')) {
     sections.push('- Cite code as path:line with line numbers taken from tool output, never guessed.')
   }
-  const writingTools = ['WriteFile', 'FileEditTool', 'AppendFile', 'apply_patch'].filter(name => toolNames.has(name))
+  const writingTools = ['WriteFile', 'FileEditTool', 'AppendFile', 'ApplyPatchTool', 'apply_patch'].filter(name => toolNames.has(name))
   if (writingTools.length) {
     sections.push(`- Available editing tools: ${writingTools.join(', ')}. Choose the narrowest one that fits the change.`)
   }

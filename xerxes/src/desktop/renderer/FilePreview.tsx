@@ -124,6 +124,8 @@ export function previewReplyOf(path: string, value: unknown): PreviewReply {
   }
 }
 
+const isAbsoluteFilePath = (path: string): boolean => path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)
+
 /** Ask the runtime for a preview of `path` as the panel shows it. */
 export async function requestPreview(
   bridge: { call(method: string, params?: RpcRecord): Promise<unknown> },
@@ -133,6 +135,7 @@ export async function requestPreview(
 ): Promise<PreviewReply> {
   const reply = await bridge.call('workspace.filePreview', {
     path, kinds: requestKinds(path, options.source), ...(options.sheet ? { sheet: options.sheet } : {}),
+    ...(isAbsoluteFilePath(path) ? { allow_global: true } : {}),
     ...(sessionKey ? { session_key: sessionKey } : {}),
   })
   return previewReplyOf(path, reply)

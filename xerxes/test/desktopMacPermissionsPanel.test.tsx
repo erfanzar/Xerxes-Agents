@@ -56,7 +56,7 @@ test('the settings section lists every permission with its status, purpose and a
   expect(html).toContain('Cannot be checked')
   expect(html).toContain('Dictation in the composer.')
   // Open Settings on every row, Request only where macOS has a prompt to show.
-  expect(html.match(/>Open Settings</g)).toHaveLength(6)
+  expect(html.match(/>Open System Settings</g)).toHaveLength(6)
   expect(html.match(/>Request</g)).toHaveLength(2)
   expect(html).toContain('Re-check')
   expect(html).toContain('Relaunch Xerxes Agents')
@@ -81,13 +81,13 @@ test('outside the desktop app, before the first answer, and off macOS', () => {
   expect(view({ state: undefined })).toContain('Checking permissions…')
   const other = view({ state: stateOf({ platform: 'linux' }) })
   expect(other).toContain('only exist on macOS')
-  expect(other).not.toContain('Open Settings')
+  expect(other).not.toContain('Open System Settings')
 })
 
 test('busy disables the buttons; an error is announced', () => {
   const html = view({ state: stateOf({ trusted: false }), busy: 'recheck', error: 'LaunchServices said no' })
   expect(html).toContain('Checking…')
-  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Open Settings</)
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Open System Settings</)
   expect(html).toContain('role="alert"')
   expect(html).toContain('LaunchServices said no')
 })

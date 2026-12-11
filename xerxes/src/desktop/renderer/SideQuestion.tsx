@@ -569,7 +569,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
     <section className="side-question" aria-label="Side question">
       <header className="side-question__bar">
         <div className="side-question__meta">
-          <span className="side-question__badge">Ephemeral · read-only</span>
+          <span className="side-question__badge">Read-only</span>
           {turnActive && <span className="side-question__parallel">Main task continues</span>}
         </div>
         {turns.length > 0 && (
@@ -588,7 +588,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
               type="button"
               className="rsec__text"
               aria-label="Clear side questions"
-              title="Clear ephemeral thread"
+              title="Clear side questions"
               disabled={streaming}
               onClick={onClear}
             >
@@ -602,7 +602,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
         {turns.length === 0 ? (
           <div className="side-question__empty">
             <p className="side-question__lead">
-              Ask a quick question about this conversation or workspace without interrupting a running task or adding to the chat history.
+              Ask a quick question about this conversation or workspace without interrupting a running task.
             </p>
             <div className="side-question__starters">
               {STARTER_ASIDES.map(prompt => (
@@ -719,6 +719,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
             rows={2}
             className="side-question__input"
             aria-label="Side question prompt"
+            aria-describedby="side-question-history-note"
             placeholder={
               !online
                 ? 'Connect to workspace runtime…'
@@ -767,6 +768,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
             </button>
           </div>
         </div>
+        <small id="side-question-history-note" className="studio-muted">Not added to chat history</small>
       </form>
     </section>
   )

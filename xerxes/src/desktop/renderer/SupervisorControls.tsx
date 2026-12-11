@@ -56,7 +56,6 @@ export function SupervisorControls({ tab, tabs, onTab, onClose, children }: Supe
     >
       <div ref={dialog} className="modal xcontrols" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <nav className="modal__side" aria-label="XERXES controls">
-          <div className="cap">XERXES</div>
           {tabs.map(entry => (
             <button
               key={entry.id}
@@ -72,18 +71,13 @@ export function SupervisorControls({ tab, tabs, onTab, onClose, children }: Supe
         </nav>
         <div ref={mainRef} className="modal__main">
           <div className="settings-topbar xcontrols__topbar">
-            <div className="settings-topbar__crumb">
-              <span className="settings-topbar__root">XERXES</span>
-              <span className="settings-topbar__sep" aria-hidden="true">/</span>
-              <span className="settings-topbar__current">{current?.label ?? 'Controls'}</span>
-            </div>
+            <h2 id={titleId} className="modal__title">{current?.label ?? 'XERXES controls'}</h2>
             <button type="button" className="settings-topbar__close" aria-label="Close" title="Close (Esc)" onClick={onClose}>
               <Icon name="close" size={14} />
               <span className="visually-hidden">Close</span>
             </button>
           </div>
           <div className="settings-page-body xcontrols__body">
-            <h2 id={titleId} className="modal__title">{current?.label ?? 'XERXES controls'}</h2>
             {children}
           </div>
         </div>

@@ -452,6 +452,8 @@ export interface DaemonRuntime {
    * the last remaining turn) use it because routine saves never delete.
    */
   removeSavedTranscript?(sessionId: string): Promise<boolean>;
+  /** True when the session still owns running or queued native subagents. */
+  hasRunningSubagents?(sessionId: string): boolean;
   evictSession(sessionKey: string): void;
   /**
    * Save live sessions (or a single named session when `onlySessionKey` is
@@ -849,6 +851,10 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
 
   async removeSavedTranscript(sessionId: string): Promise<boolean> {
     return this.transcriptStore.remove(sessionId);
+  }
+
+  hasRunningSubagents(sessionId: string): boolean {
+    return (this.options.runningSubagents?.(sessionId) ?? 0) > 0;
   }
 
   evictSession(sessionKey: string): void {
@@ -1436,6 +1442,17 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
             "is still running a turn under another connection; wait for it to finish before resuming it here",
             key,
           );
+        }
+        // Live subagents belong to `other.id`: calling evictSession(otherKey)
+        // would invoke onSessionEvict(other.id) and kill every running child.
+        // Re-key the live session object in place instead so subagents and
+        // in-memory state stay attached seamlessly.
+        if (this.hasRunningSubagents(other.id)) {
+          this.options.refreshSubagents?.(other);
+          const migrated: DaemonSession = { ...other, sessionKey: key };
+          this.sessions.delete(otherKey);
+          this.sessions.set(key, migrated);
+          return migrated;
         }
         this.evictSession(otherKey);
         const reloaded = await this.transcriptStore.load(transcriptId, {

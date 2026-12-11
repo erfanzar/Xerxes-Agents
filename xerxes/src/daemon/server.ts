@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { tmpdir } from 'node:os';
 import type { WorkspaceResources } from './workspaceResources.js';
 import { readTurnOutcome, turnOutcomeLabel } from '../types/turnOutcome.js';
 import { ConnectionLeases } from './connectionLease.js';
@@ -188,7 +189,7 @@ import {
 } from "../channels/webhookServer.js";
 import { subagentGroupOf } from "../agents/subagentManager.js";
 import { DELEGATION_MODE_METADATA_KEY, delegationModeOf, isDelegationMode } from "../agents/delegationMode.js";
-import { contextCalibrationRatio, estimateContextTokens } from "../context/windowUsage.js";
+import { CONTEXT_CALIBRATION_METADATA_KEY, contextCalibrationRatio, estimateContextTokens } from "../context/windowUsage.js";
 import { isNamedPipePath } from "../core/hostPlatform.js";
 import {
   createChannelMessage,
@@ -1916,7 +1917,7 @@ export class DaemonServer {
   private readonly toolCatalog: DaemonToolCatalogPort | undefined;
   private readonly turnOwners = new Map<string, DaemonTransportConnection>();
   private readonly connectionLeases: ConnectionLeases;
-  private readonly pendingInteractionFrames = new Map<string, { owner: DaemonTransportConnection; type: string; payload: JsonRpcPayload }>();
+  private readonly pendingInteractionFrames = new Map<string, { owner: DaemonTransportConnection; sessionId?: string; type: string; payload: JsonRpcPayload }>();
   private readonly uiControl: DaemonUiControlPort | undefined;
   private readonly websocketOptions: DaemonWebSocketGatewayOptions | undefined;
   private websocketGateway: DaemonWebSocketGateway | undefined;
@@ -3651,9 +3652,12 @@ export class DaemonServer {
         // watched another tab never reached it, and nothing re-sends it, so
         // the turn would wait forever on a dialog nobody can see.
         pending_interactions: [...this.pendingInteractionFrames.values()]
-          .filter(frame => this.sessionTurnOwners.has(frame.owner)
-            && frame.owner.activeSessionKey === key
-            && this.canAnswerInteraction(frame.owner, connection))
+          .filter(frame => {
+            const matchesSession = frame.sessionId
+              ? frame.sessionId === session.id
+              : frame.owner.activeSessionKey === key;
+            return matchesSession && this.canAnswerInteraction(frame.owner, connection, frame.sessionId);
+          })
           .map(({ type, payload }) => ({ type, payload })),
       };
     }
@@ -3757,9 +3761,15 @@ export class DaemonServer {
       if (!session) return { ok: false, error: "Select a session before previewing workspace files" };
       const options = previewOptionsOf(params);
       const allowedReadRoots = await this.resolveAllowedPreviewReadRootsForSession(session);
+      const previewPolicy = params.allow_global === true
+        ? {
+            allowGlobalRead: true,
+            blockedExternalRoots: this.agyBrainBridge.listProtectedBrainRoots(),
+          }
+        : undefined;
       return options
-        ? await previewWorkspaceFileRich(session.cwd, params.path, options, allowedReadRoots)
-        : await previewWorkspaceFile(session.cwd, params.path, allowedReadRoots);
+        ? await previewWorkspaceFileRich(session.cwd, params.path, options, allowedReadRoots, previewPolicy)
+        : await previewWorkspaceFile(session.cwd, params.path, allowedReadRoots, previewPolicy);
     }
     if (method === "workspace.fileWrite") {
       const session = this.runtime.sessionStatus(sessionKey(connection, params));
@@ -6732,8 +6742,14 @@ export class DaemonServer {
         }
         const primaryDir = resolve(this.projectDirectory ?? process.cwd());
         if (!byDir.has(primaryDir)) byDir.set(primaryDir, []);
+        const tempRoot = resolve(tmpdir());
         for (const dir of this.workspaceCatalog.keys()) {
           const resolved = resolve(dir);
+          // Skip ephemeral test temp directories with no live sessions so test runs never pollute the fleet.
+          const isEphemeralTestDir =
+            (resolved.startsWith(`${tempRoot}/`) || resolved.startsWith('/tmp/') || resolved.startsWith('/private/tmp/'))
+            && /^xerxes-/i.test(basename(resolved));
+          if (isEphemeralTestDir && !byDir.has(resolved)) continue;
           if (!byDir.has(resolved)) byDir.set(resolved, []);
         }
         const workspaces: LocalSuperagentWorkspaceInfo[] = [];
@@ -9102,7 +9118,11 @@ export class DaemonServer {
       case 'file': {
         if (!session) return { ok: false, error: 'Select a session first' };
         const allowedReadRoots = await this.resolveAllowedPreviewReadRootsForSession(session);
-        const result = await previewWorkspaceFile(session.cwd, args.trim(), allowedReadRoots);
+        const previewPolicy = {
+          allowGlobalRead: true,
+          blockedExternalRoots: this.agyBrainBridge.listProtectedBrainRoots(),
+        };
+        const result = await previewWorkspaceFile(session.cwd, args.trim(), allowedReadRoots, previewPolicy);
         return { ...result, output: `${result.path}${result.truncated ? '\nPreview limited to 128 KiB.' : ''}\n\n${result.content.split('\n').map((line, index) => `${index + 1}  ${line}`).join('\n')}` };
       }
       case 'undo-edits': {
@@ -10967,6 +10987,9 @@ export class DaemonServer {
       // edit. Covers /compact and auto-compact — both funnel through here.
       fileStateTracker.clearSession(session.id);
       session.metadata[FILE_READS_METADATA_KEY] = [];
+      // Clear pre-compaction calibration so a ratio measured on image-heavy history
+      // cannot inflate a freshly compacted text-only window into an immediate loop.
+      delete session.metadata[CONTEXT_CALIBRATION_METADATA_KEY];
       // A compaction that worked — by hand or automatically — retires the
       // failure evidence, so `/compact` is a way back from the bail-out.
       this.clearAutoCompactFailures(sessionKey);
@@ -11071,11 +11094,10 @@ export class DaemonServer {
     if (!looksLikeSessionId(sessionId)) return undefined;
     const directory = this.sessionArchiveDirectory;
     if (!this.sessionArchiveDirectoryConfigured) {
-      const transcript = join(directory, `${sessionId}.json`);
-      const found = await stat(transcript).then(
-        (entry) => entry.isFile(),
-        () => false,
-      );
+      const found = await Promise.any([
+        stat(join(directory, `${sessionId}.json.zst`)).then(entry => entry.isFile() || Promise.reject()),
+        stat(join(directory, `${sessionId}.json`)).then(entry => entry.isFile() || Promise.reject()),
+      ]).then(() => true, () => false);
       if (!found) return undefined;
     }
     return precompactArchivePathFor(directory, sessionId);
@@ -11173,6 +11195,7 @@ export class DaemonServer {
         `Context at ${((used / limit) * 100).toFixed(0)}% — auto-compacting before this turn…`,
       );
     }
+    let nothingToCompact = false;
     try {
       const result = await this.compactSessionByKeyUnlocked(
         sessionKey,
@@ -11181,10 +11204,12 @@ export class DaemonServer {
         "auto-compact",
         signal,
       );
-      // `compacted: false` counts as a failure. It leaves the window exactly
-      // as full as it was, so the next turn would re-run the same
-      // full-window summarization call and reach the same conclusion.
-      if (result.ok !== true || result.compacted !== true) {
+      // `compacted: false` with `ok: true` means too few messages existed to
+      // compact (e.g. only the protected tail). Never brick the session while
+      // real headroom still exists below the prompt budget.
+      if (result.ok === true && result.compacted !== true) {
+        nothingToCompact = true;
+      } else if (result.ok !== true) {
         const failure = stringValue(result.error) || "nothing to compact";
         this.recordAutoCompactFailure(sessionKey, owner, failure);
       }
@@ -11192,7 +11217,8 @@ export class DaemonServer {
       signal?.throwIfAborted();
       this.recordAutoCompactFailure(sessionKey, owner, errorMessage(error));
     }
-    if (sessionContextTokens(session, model) >= due) {
+    const postUsed = sessionContextTokens(session, model);
+    if (postUsed >= due && !(nothingToCompact && postUsed < limit)) {
       await this.runtime.flushSessions();
       throw new Error("Context remains above the automatic compaction threshold. History is preserved; run /compact to retry.");
     }
@@ -14513,6 +14539,7 @@ export class DaemonServer {
         return Boolean(
           candidate?.activeTurnId
           || this.turnOwners.has(sessionKey)
+          || (candidate && this.runtime.hasRunningSubagents?.(candidate.id))
           || (candidate && this.acpBridgeHost.hasActiveBridge(candidate.id))
           || (candidate && this.hasActiveAcpOrSwarmWork(candidate)),
         );
@@ -14695,7 +14722,12 @@ export class DaemonServer {
       ok: true,
       session: this.sessionWirePayload(session, contextLimit, this.mcpStatusRecord(session), requestedHistory, history),
       pending_interactions: [...this.pendingInteractionFrames.values()]
-        .filter(frame => this.canAnswerInteraction(frame.owner, connection))
+        .filter(frame => {
+          const matchesSession = frame.sessionId
+            ? frame.sessionId === session.id
+            : frame.owner.activeSessionKey === session.sessionKey;
+          return matchesSession && this.canAnswerInteraction(frame.owner, connection, frame.sessionId);
+        })
         .map(({ type, payload }) => ({ type, payload })),
       daemon_protocol: DAEMON_PROTOCOL_VERSION,
       daemon_build_id: this.daemonBuildId(),
@@ -15607,7 +15639,7 @@ export class DaemonServer {
         const turnSession = this.runtime.sessionStatus(sessionKey);
         this.emitSessionAttention(turnSession, event);
         // After the emitter, which records whichever raw socket it reached.
-        if (interactionOwner) this.recordInteractionOwner(interactionOwner, event.type, event.payload);
+        if (interactionOwner) this.recordEventInteraction(interactionOwner, event.type, event.payload);
         const live = ["turn_begin", "tool_result", "status_update", "turn_end"].includes(event.type)
           ? turnSession : undefined;
         if (live) {
@@ -15792,19 +15824,21 @@ export class DaemonServer {
 
   /** Who may answer an approval or question, and the frame a reopened client replays. */
   private recordInteractionOwner(owner: DaemonTransportConnection, type: string, payload: JsonRpcPayload): void {
+    const sessionId = optionalString(payload.session_id)
+      ?? this.runtime.sessionStatus(owner.activeSessionKey)?.id;
     if (type === "approval_request") {
       const requestId =
         optionalString(payload.id) ?? optionalString(payload.request_id);
       if (requestId) {
         this.approvalOwners.set(requestId, owner);
-        this.pendingInteractionFrames.set(requestId, { owner, type, payload });
+        this.pendingInteractionFrames.set(requestId, { owner, ...(sessionId ? { sessionId } : {}), type, payload });
       }
     }
     if (type === "question_request") {
       const requestId = optionalString(payload.id);
       if (requestId) {
         this.questionOwners.set(requestId, owner);
-        this.pendingInteractionFrames.set(requestId, { owner, type, payload });
+        this.pendingInteractionFrames.set(requestId, { owner, ...(sessionId ? { sessionId } : {}), type, payload });
       }
     }
   }
@@ -16076,8 +16110,9 @@ export class DaemonServer {
     if (this.turnOwners.has(session.sessionKey)) return true;
     if (this.steerContinuations.has(session.sessionKey)) return true;
     for (const frame of this.pendingInteractionFrames.values()) {
-      if (frame.owner.activeSessionKey === session.sessionKey) return true;
+      if (frame.sessionId ? frame.sessionId === session.id : frame.owner.activeSessionKey === session.sessionKey) return true;
     }
+    if (this.runtime.hasRunningSubagents?.(session.id)) return true;
     if (this.goalWakeDispatches.has(session.sessionKey) || this.heldGoalKicks.has(session.sessionKey)) {
       return true;
     }
@@ -16104,10 +16139,21 @@ export class DaemonServer {
     }
   }
 
-  private canAnswerInteraction(owner: DaemonTransportConnection, connection: DaemonTransportConnection): boolean {
-    return owner === connection || (this.sessionTurnOwners.has(owner)
-      && this.sessionObservers.has(connection)
-      && owner.activeSessionKey === connection.activeSessionKey);
+  private canAnswerInteraction(
+    owner: DaemonTransportConnection,
+    connection: DaemonTransportConnection,
+    frameSessionId?: string,
+  ): boolean {
+    if (owner === connection) return true;
+    if (!this.sessionTurnOwners.has(owner) || !this.sessionObservers.has(connection)) return false;
+    if (owner.activeSessionKey === connection.activeSessionKey) return true;
+    if (frameSessionId) {
+      const viewerSession = this.runtime.sessionStatus(connection.activeSessionKey);
+      if (viewerSession?.id === frameSessionId) return true;
+    }
+    const ownerSession = this.runtime.sessionStatus(owner.activeSessionKey);
+    const viewerSession = this.runtime.sessionStatus(connection.activeSessionKey);
+    return Boolean(ownerSession && viewerSession && ownerSession.id === viewerSession.id);
   }
 
   /**
@@ -19361,9 +19407,25 @@ export class DaemonServer {
   private async resolveAllowedPreviewReadRootsForSession(
     session: DaemonSession | undefined,
   ): Promise<readonly string[]> {
+    const roots: string[] = [];
     const location = this.resolveAgyBrainLocationForSession(session);
-    if (!location) return [];
-    return this.agyBrainBridge.listAllowedPreviewRoots(location);
+    if (location) {
+      roots.push(...(await this.agyBrainBridge.listAllowedPreviewRoots(location)));
+    }
+    // Always allow read-only preview of standard global agent config/rules/skills
+    // directories (explicitly excluding Antigravity `brain/` which stays per-session).
+    const home = homedir();
+    for (const candidate of [
+      join(home, ".gemini", "config"),
+      join(home, ".gemini", "antigravity-cli", "builtin"),
+      join(home, ".xerxes"),
+      join(home, ".agents"),
+      join(home, ".claude"),
+      join(home, ".codex"),
+    ]) {
+      if (!roots.includes(candidate)) roots.push(candidate);
+    }
+    return roots;
   }
 
   private resolveAgySwarmContext(

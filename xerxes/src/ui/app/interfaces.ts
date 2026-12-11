@@ -291,7 +291,7 @@ export interface UseComposerStateOptions {
   catalog: null | SlashCatalog
   gw: GatewayClient
   onClipboardPaste: (quiet?: boolean) => Promise<void> | void
-  onDroppedPath?: (path: string) => void
+  onDroppedPath?: (path: string) => boolean | void | Promise<boolean | void>
   submitRef: MutableRefObject<(value: string) => void>
 }
 
@@ -394,10 +394,12 @@ export interface SlashHandlerContext {
   }
   gateway: GatewayServices
   local: {
+    bellOnComplete?: boolean
     catalog: null | SlashCatalog
     getHistoryItems: () => Msg[]
     getLastUserMsg: () => string
     maybeWarn: (value: unknown) => void
+    setBellOnComplete?: StateSetter<boolean>
     setCatalog: StateSetter<null | SlashCatalog>
   }
   session: {

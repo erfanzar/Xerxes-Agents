@@ -1495,6 +1495,24 @@ export class AgyBrainBridge {
   }
 
   /**
+   * Antigravity brain root directories that require explicit per-session ownership
+   * (`listAllowedPreviewRoots`) and must never be bypassed by global file previews.
+   */
+  listProtectedBrainRoots(): string[] {
+    const homeDir = resolve(this.options.homeDir ?? this.options.env?.HOME ?? homedir())
+    const roots: string[] = []
+    const pushUnique = (candidate: string) => {
+      const normalized = resolve(candidate)
+      if (!roots.includes(normalized)) roots.push(normalized)
+    }
+    const explicit = this.options.env?.XERXES_AGY_BRAIN_ROOT?.trim()
+    if (explicit) pushUnique(expandHomePath(explicit, homeDir))
+    pushUnique(join(homeDir, '.gemini', 'antigravity-cli', 'brain'))
+    pushUnique(join(homeDir, '.gemini', 'antigravity', 'brain'))
+    return roots
+  }
+
+  /**
    * Resolve read-only preview roots for an Antigravity session: its own brain
    * session directory plus any swarm member brain directories strictly verified
    * to be direct child directories of `location.brainRoot` listed in `members.json`.

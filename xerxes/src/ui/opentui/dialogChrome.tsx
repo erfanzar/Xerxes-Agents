@@ -93,7 +93,7 @@ export function SettingRow({ t, label, children, selected = false }: { t: Theme;
         </Text>
       </Box>
       <Box flexGrow={1} minWidth={0}>
-        <Text bold={selected} color={selected ? t.ds.strong : t.color.text} wrap="wrap">
+        <Text bold={selected} color={selected ? t.color.accent : t.color.text} wrap="wrap">
           {children}
         </Text>
       </Box>

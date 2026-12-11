@@ -10,7 +10,7 @@
  * - Saved ArtifactCards & Swarm spawn summaries visible outside the fold when settled.
  * - Expanded whisper-thin vertical hairline rail connecting Reasoning, Tool,
  *   Subagent, Checkpoint, and Notice steps with a quiet metadata & bulk-action
- *   toolbar (`+N −M · steps · duration`, `Expand all diffs`, `Collapse`).
+ *   toolbar (`+N −M · steps · duration`, `Expand all diffs` / `Collapse all diffs`).
  */
 
 import { memo, useMemo, useState, type ReactElement } from 'react'
@@ -513,6 +513,12 @@ export const ToolTimelineGroup = memo(function ToolTimelineGroup({ blocks, activ
             <span>{stats.failures} failed</span>
           </span>
         )}
+        {!running && !expanded && (stats.adds > 0 || stats.dels > 0) && (
+          <span className="tool-timeline__recap" aria-label={`${stats.adds} additions, ${stats.dels} deletions`}>
+            {stats.adds > 0 && <span className="add">+{stats.adds}</span>}
+            {stats.dels > 0 && <span className="del">−{stats.dels}</span>}
+          </span>
+        )}
         <span className="tool-timeline__chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
       </summary>
 
@@ -542,22 +548,11 @@ export const ToolTimelineGroup = memo(function ToolTimelineGroup({ blocks, activ
                   {stats.durationLabel && (
                     <span className="tool-timeline__meta tool-timeline__meta--dur">{stats.durationLabel}</span>
                   )}
-                  {stats.failures > 0 && (
-                    <>
-                      <span className="tool-timeline__meta-sep" aria-hidden="true">·</span>
-                      <span className="tool-timeline__meta tool-timeline__meta--failed">{stats.failures} failed</span>
-                    </>
-                  )}
                 </span>
-                {showBulkToolbar && (
+                {showBulkToolbar && stats.hasDiffTools && (
                   <div className="tool-timeline__toolbar-actions">
-                    {stats.hasDiffTools && (
-                      <button type="button" className="tool-timeline__action" onClick={toggleAllDiffs}>
-                        {diffCmd.mode === 'expand' ? 'Collapse diffs' : 'Expand all diffs'}
-                      </button>
-                    )}
-                    <button type="button" className="tool-timeline__action" onClick={() => setExpanded(false)}>
-                      Collapse
+                    <button type="button" className="tool-timeline__action" onClick={toggleAllDiffs}>
+                      {diffCmd.mode === 'expand' ? 'Collapse all diffs' : 'Expand all diffs'}
                     </button>
                   </div>
                 )}

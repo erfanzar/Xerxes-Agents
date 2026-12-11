@@ -61,6 +61,7 @@ import { SharedRemoteTunnelPool } from './main/remoteTunnelPool.js'
 import { verifyRemoteHost } from './main/remoteHostTrust.js'
 import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
 import { sshFailure } from '../security/sshDiagnostics.js'
+import { readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
 import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
 import { createCliRunner } from './main/hubCli.js'
 import { createHubCockpit } from './main/hubCockpit.js'
@@ -264,7 +265,10 @@ function deliverNotification(
   activeNotifications.add(ping)
   const release = () => { activeNotifications.delete(ping) }
   ping.once('close', release)
-  ping.once('failed', release)
+  ping.once('failed', (_event, error) => {
+    release()
+    console.warn('[desktop:notify] system notification failed:', error)
+  })
   ping.on('click', () => {
     release()
     clearUnreadNotifications()
@@ -869,7 +873,9 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         offlineTurnClearTimer.unref?.()
       }
     })
-    registerSuperagentBridge(contents, getLocalSuperagentDaemon)
+    registerSuperagentBridge(contents, getLocalSuperagentDaemon, (type, payload) => {
+      maybeNotify(window, contents, type, payload, () => workspaceSurfaces.has(id), 'superagent')
+    })
     registerDaemonBridge(contents, next, (type, payload) => {
       const eventSessionId = typeof payload.session_id === 'string' ? payload.session_id : ''
       const matchesCurrent = !eventSessionId || !session.current || eventSessionId === session.current
@@ -1460,9 +1466,17 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       () => workspaceSurfaces.has(id),
     )
   })
+  handle('native:notifications:status', async () => {
+    const os = await readMacOsNotificationStatus()
+    return {
+      enabled: notificationsEnabled,
+      supported: Notification.isSupported(),
+      os,
+    }
+  })
   handle('native:notifications:open-settings', async () => {
     if (process.platform === 'darwin') {
-      await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension')
+      await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.xerxes.agents')
       return true
     }
     if (process.platform === 'win32') {

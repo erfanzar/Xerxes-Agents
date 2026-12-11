@@ -1448,7 +1448,7 @@ describe('sidecar://immortals & sidecar://swarm Markdown link interception, /imm
       }),
     )
     expect(btwRailHtml).toContain('aria-label="Side question"')
-    expect(btwRailHtml).toContain('Ephemeral · read-only')
+    expect(btwRailHtml).toContain('>Read-only<')
 
     const sidePanelDirect = renderToStaticMarkup(createElement(SideQuestionPanel, { snap: activeSnap }))
     expect(sidePanelDirect).toContain('aria-label="Side question prompt"')
@@ -2081,15 +2081,16 @@ describe('Large-scale Immortals board polish: ISO timestamps, inline Markdown, a
     expect(html).toContain('swarm-avatar-tile__sleep')
 
     // Board: AGY search bar, filter toggle, author -> recipient headers, and SimurghSprite avatars
-    expect(html).toContain('aria-label="Search board messages"')
+    expect(html).toContain('aria-label="Search board posts"')
+    expect(html).toContain('placeholder="Search board posts"')
     expect(html).toContain('aria-label="Filter board messages"')
     expect(html).toContain('swarm-msg__arrow')
     expect(html).toContain('swarm-msg__recipients')
     expect(html).toContain('swarm-msg__avatar')
 
-    // Members: Search members bar, STANDING BY / RETIRED section dividers, and latest post preview
+    // Members: search bar, status section dividers, and latest post preview
     expect(html).toContain('aria-label="Search members"')
-    expect(html).toContain('STANDING BY')
+    expect(html).toContain('>Standing by</span><span>')
     expect(html).toContain('RETIRED')
     expect(html).toContain('swarm-member__preview')
 

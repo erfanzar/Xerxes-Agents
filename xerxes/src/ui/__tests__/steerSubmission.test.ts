@@ -245,7 +245,13 @@ describe('steer submission acknowledgement', () => {
 
     try {
       act(() => fixture.submission.dispatchSubmission('inspect this image'))
-      expect(fixture.messages).toEqual([{ role: 'user', text: 'inspect this image' }])
+      expect(fixture.messages).toEqual([
+        {
+          images: [{ mediaType: attachment.mediaType, name: attachment.name, size: attachment.size }],
+          role: 'user',
+          text: 'inspect this image'
+        }
+      ])
       expect(getAttachments()).toEqual([])
 
       response.reject(new Error('transport unavailable'))

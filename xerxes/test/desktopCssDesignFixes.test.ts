@@ -178,7 +178,7 @@ describe('Desktop CSS & design system fixes', () => {
 
     // 4. No rounded 10px corner wedges on .file-browser__document in flush Vibes/Neo rails.
     expect(atelierCss).toContain(
-      ":root[data-layout='claude']:not([data-style='vibes']):not([data-style='neo']) .atelier .file-browser__document{border-radius:10px;overflow:hidden}",
+      ":root[data-layout='claude']:not([data-style='vibes']):not([data-style='neo']) .atelier .file-browser__document{border-radius:var(--r-md);overflow:hidden}",
     )
     expect(vibesCss).toContain('.desktop-rail :is(.file-browser__document,.file-preview){border-radius:0}')
 
@@ -305,7 +305,12 @@ describe('Desktop CSS & design system fixes', () => {
   test('desktop typography, palette-owned links, flat inline surfaces, and direct workspace headers stay enforced', () => {
     // Default chrome starts at 13px (M) with at most 2 font families (no 3rd Didot serif).
     expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
-    expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px}')
+    // Four whole-pixel roles: meta 12, interface 13, emphasis 14, conversation prose 15.
+    expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:15px}')
+    // No half-pixel steps between the roles: they read as noise, not hierarchy.
+    for (const sheet of [appCss, readCss('layout.css'), readCss('vibes.css'), readCss('atelier.css'), readCss('neo.css')]) {
+      expect(sheet).not.toMatch(/calc\(var\(--ui-(?:small|font|large)\) [+-] \d*\.5px\)/)
+    }
     expect(atelierCss).not.toContain('Didot')
 
     // Zero marketing hero banner on Specialists and zero decorative eyebrow kickers.
@@ -323,8 +328,8 @@ describe('Desktop CSS & design system fixes', () => {
 
     // Inline surfaces drop heavy shadows and calibrate interactive transitions onto --ease-out.
     expect(vibesCss).toContain('--ease-out:cubic-bezier(0.22,1,0.36,1)')
-    expect(vibesCss).toContain(".atelier .vq__card{border-radius:14px;box-shadow:none}")
-    expect(vibesCss).toContain(".atelier .welcome__logo{width:40px;height:40px;border-radius:10px;object-fit:cover;box-shadow:none;")
+    expect(vibesCss).toContain(".atelier .vq__card{border-radius:var(--r-lg);box-shadow:none}")
+    expect(vibesCss).toContain(".atelier .welcome__logo{width:40px;height:40px;border-radius:var(--r-md);object-fit:cover;box-shadow:none;")
   })
 
   test('SupervisorControls, Safety fieldset, Superagent panels, Setup, Shortcuts, ImportChat, FindBar, and AppBanner follow Paseo design grammar across surfaces', async () => {
@@ -359,7 +364,7 @@ describe('Desktop CSS & design system fixes', () => {
     expect(vibesCss).toContain('.atelier .appbanner{top:52px;')
 
     // Setup and Shortcuts modals share Paseo card framing and quiet typography.
-    expect(vibesCss).toContain('.atelier .setup-steps{margin:0 0 18px;border:1px solid var(--x-hairline);border-radius:12px;background:var(--x-card);overflow:hidden}')
+    expect(vibesCss).toContain('.atelier .setup-steps{margin:0 0 18px;border:1px solid var(--x-hairline);border-radius:var(--r-md);background:var(--x-card);overflow:hidden}')
     expect(vibesCss).toContain('.atelier .shortcuts__head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}')
   })
 })

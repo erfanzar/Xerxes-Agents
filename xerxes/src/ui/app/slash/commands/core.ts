@@ -22,6 +22,7 @@ import { configureDetectedTerminalKeybindings, configureTerminalKeybindings } fr
 import type { MouseTrackingMode } from '../../../lib/terminalTypes.js'
 import type { Msg, PanelSection } from '../../../types.js'
 import type { StatusBarMode } from '../../interfaces.js'
+import { detectTerminalNotifyProtocol, sendTerminalNotification } from '../../../lib/terminalNotify.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
@@ -221,6 +222,48 @@ export const coreCommands: SlashCommand[] = [
           })
         )
         .catch(ctx.guardedErr)
+    }
+  },
+
+  {
+    aliases: ['notifications', 'bell'],
+    help: 'configure or test terminal notifications [on|off|test|status]',
+    name: 'notify',
+    run: (arg, ctx) => {
+      const sub = arg.trim().toLowerCase()
+      const current = ctx.local.bellOnComplete !== false
+      const protocol = detectTerminalNotifyProtocol()
+      if (!sub || sub === 'status') {
+        const term = process.env.TERM_PROGRAM || process.env.TERM || 'unknown'
+        const mux = process.env.TMUX ? ' (tmux passthrough)' : process.env.STY ? ' (screen passthrough)' : ''
+        ctx.transcript.sys(
+          `notifications: ${current ? 'on' : 'off'} · protocol: ${protocol}${mux} · terminal: ${term} · use /notify test to send a banner`,
+        )
+        return
+      }
+      if (sub === 'test') {
+        const res = sendTerminalNotification({
+          title: 'Xerxes CLI',
+          body: 'Terminal notifications are working.',
+          bell: true,
+        })
+        if (!res.sent) {
+          ctx.transcript.sys('notifications: stdout is not a TTY; could not emit terminal notification')
+          return
+        }
+        ctx.transcript.sys(
+          `sent test notification via ${res.protocol}${res.wrapped ? ` (${res.wrapped} passthrough)` : ''}`,
+        )
+        return
+      }
+      const next = flagFromArg(sub, current)
+      if (next === null) {
+        ctx.transcript.sys('usage: /notify [on|off|toggle|test|status]')
+        return
+      }
+      ctx.local.setBellOnComplete?.(next)
+      persistDisplayPref(ctx, 'bell_on_complete', next ? 'true' : 'false', 'notify')
+      ctx.transcript.sys(`notifications ${next ? 'enabled' : 'disabled'} (${protocol})`)
     }
   },
 

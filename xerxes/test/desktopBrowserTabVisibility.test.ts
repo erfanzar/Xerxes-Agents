@@ -139,7 +139,7 @@ describe('BrowserTab visibility, stacking, and macOS repaint recovery', () => {
     const atelierCss = readFileSync(join(desktopDir, 'renderer', 'atelier.css'), 'utf8')
 
     const bannerIdx = appSrc.indexOf('<ConnectionBanner snap={snap} />')
-    const chatBodyIdx = appSrc.indexOf('<div className="chat__body">')
+    const chatBodyIdx = appSrc.search(/<div\s+className=(?:"chat__body"|\{`chat__body\$\{)/)
     const detailsIdx = appSrc.indexOf('<ThreadDetailsCard', chatBodyIdx)
     expect(bannerIdx).toBeGreaterThan(-1)
     expect(chatBodyIdx).toBeGreaterThan(bannerIdx)

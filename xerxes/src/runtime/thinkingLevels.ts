@@ -23,12 +23,12 @@ import { maskPromptLiterals } from './promptLiterals.js'
 export type ThinkingLevel = 'think' | 'think_hard' | 'think_harder' | 'ultrathink'
 
 /** Effort words providers publish; the session keeps whichever one was picked. */
-export type GradedEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-const GRADED_EFFORTS: ReadonlySet<string> = new Set<GradedEffort>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+export type GradedEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'on'
+const GRADED_EFFORTS: ReadonlySet<string> = new Set<GradedEffort>(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'on'])
 
 export interface ThinkingDirective {
-  /** Token budget requested from providers that accept one. */
-  readonly budgetTokens: number
+  /** Token budget requested from providers that accept one; omitted when only an effort level was chosen. */
+  readonly budgetTokens?: number
   /** Provider-neutral effort hint for effort-based reasoning APIs. */
   readonly effort: GradedEffort
   readonly level: ThinkingLevel
@@ -135,16 +135,23 @@ export function resolveTurnThinking(options: {
   readonly prompt: string
   readonly ultraMode: boolean
 }): ThinkingDirective | undefined {
-  if (options.ultraMode) return { ...ULTRA_THINKING_DIRECTIVE }
-  const keyword = detectThinkingDirective(options.prompt)
   const configured = sessionThinking(options.defaults)
+  if (options.ultraMode) {
+    // Ultra mode raises reasoning to at least high/32k, never downgrading an
+    // explicit xhigh or max effort the user already selected.
+    const effort = configured && effortRank(configured.effort) > effortRank(ULTRA_THINKING_DIRECTIVE.effort)
+      ? configured.effort
+      : ULTRA_THINKING_DIRECTIVE.effort
+    return { ...ULTRA_THINKING_DIRECTIVE, effort }
+  }
+  const keyword = detectThinkingDirective(options.prompt)
   // A keyword may only raise the level: "think hard" on a session already at
   // xhigh used to drop that turn to medium.
   if (keyword && (!configured || effortRank(keyword.effort) > effortRank(configured.effort))) return keyword
   return configured
 }
 
-const EFFORT_RANK: Readonly<Record<string, number>> = { minimal: 0, low: 1, medium: 2, high: 3, xhigh: 4, max: 5 }
+const EFFORT_RANK: Readonly<Record<string, number>> = { minimal: 0, low: 1, on: 2, medium: 2, high: 3, xhigh: 4, max: 5 }
 const effortRank = (effort: string | undefined) => EFFORT_RANK[effort ?? ''] ?? -1
 
 function sessionThinking(defaults: SessionThinkingDefaults | undefined): ThinkingDirective | undefined {
@@ -154,11 +161,14 @@ function sessionThinking(defaults: SessionThinkingDefaults | undefined): Thinkin
   // a configured 'low' effort is preserved instead of silently upgraded.
   const configuredEffort = defaults?.effort?.trim().toLowerCase()
   if (configuredEffort === 'off' || configuredEffort === 'none' || configuredEffort === 'disabled') return undefined
-  // Session defaults land on the think_hard rung (10k / medium) when a field
-  // is omitted, so a bare `enabled: true` toggle picks a mid-ladder budget
-  // rather than an extreme.
+  // Only synthesize the 10k default budget for a bare `enabled: true` toggle
+  // (no explicit effort or budget). When the user selected a graded effort
+  // (low/medium/high/xhigh/max), leave budgetTokens unset so budget-based
+  // providers scale from the effort level and strict OpenAI-compat APIs do not
+  // receive a fabricated top-level `thinking_budget`.
+  const budgetTokens = defaults.budgetTokens ?? (configuredEffort ? undefined : 10_000)
   return {
-    budgetTokens: defaults.budgetTokens ?? 10_000,
+    ...(budgetTokens === undefined ? {} : { budgetTokens }),
     // The effort picked from the provider's own list travels as picked:
     // clamping to low/medium/high silently ran `xhigh`/`max` at medium.
     effort: configuredEffort && GRADED_EFFORTS.has(configuredEffort) ? configuredEffort as GradedEffort : 'medium',

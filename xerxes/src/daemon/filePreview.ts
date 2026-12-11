@@ -71,6 +71,29 @@ export interface ResolvedPreviewPath {
   readonly readOnly: boolean
 }
 
+/** Optional policy controlling read-only access to absolute paths outside `cwd`. */
+export interface PreviewAccessPolicy {
+  /** Allow read-only preview of non-sensitive absolute paths anywhere on the host. */
+  readonly allowGlobalRead?: boolean
+  /**
+   * Canonical external root directories that remain protected even when
+   * `allowGlobalRead` is true (unless also explicitly granted via `allowedReadRoots`),
+   * e.g. Antigravity cross-session brain directories.
+   */
+  readonly blockedExternalRoots?: readonly string[]
+}
+
+const SENSITIVE_SYSTEM_PATHS: ReadonlySet<string> = new Set([
+  '/etc/passwd',
+  '/etc/shadow',
+  '/etc/master.passwd',
+  '/etc/sudoers',
+  '/private/etc/passwd',
+  '/private/etc/shadow',
+  '/private/etc/master.passwd',
+  '/private/etc/sudoers',
+])
+
 const SENSITIVE_EXTERNAL_DIR_SEGMENTS: ReadonlySet<string> = new Set([
   '.ssh',
   '.gnupg',
@@ -162,18 +185,28 @@ function isSensitiveExternalRelativePath(relPath: string): boolean {
   return false
 }
 
+/** True when an absolute path outside the workspace points to a sensitive system or credential location. */
+function isSensitiveGlobalPath(canonicalPath: string): boolean {
+  const normalized = canonicalPath.replaceAll('\\', '/').toLowerCase()
+  if (SENSITIVE_SYSTEM_PATHS.has(normalized)) return true
+  if (/(?:^|\/)etc\/(?:passwd|shadow|master\.passwd|sudoers)$/.test(normalized)) return true
+  return isSensitiveExternalRelativePath(normalized.replace(/^\/+/, ''))
+}
+
 /**
  * Resolve a file path for read-only preview.
  *
  * Workspace containment remains strictly primary: relative paths (and symlinks
  * inside `cwd`) resolve only inside `cwd`. Absolute paths outside `cwd` are
- * allowed read-only ONLY when their canonical `realpath` is strictly contained
- * within one of `allowedReadRoots` and does not touch sensitive internal dirs.
+ * allowed read-only when contained within `allowedReadRoots` OR when
+ * `policy.allowGlobalRead` is enabled (excluding sensitive credential/system
+ * locations, `..` traversals, and `policy.blockedExternalRoots`).
  */
 export async function resolvePreviewPath(
   cwd: string,
   path: unknown,
   allowedReadRoots?: readonly string[],
+  policy?: PreviewAccessPolicy,
 ): Promise<ResolvedPreviewPath> {
   if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0')) {
     throw new TypeError('Choose a valid workspace file path')
@@ -181,6 +214,8 @@ export async function resolvePreviewPath(
   const rawWorkspaceRoot = resolve(cwd)
   const root = await realpath(rawWorkspaceRoot)
   const rawIsAbsolute = isAbsolute(path)
+  const rawHasTraversal = path.split(/[\\/]+/).includes('..')
+  const allowGlobalRead = policy?.allowGlobalRead === true && rawIsAbsolute && !rawHasTraversal
   const candidate = resolve(root, path)
 
   const canonicalAllowedRoots: string[] = []
@@ -201,6 +236,26 @@ export async function resolvePreviewPath(
     }
   }
 
+  const canonicalBlockedRoots: string[] = []
+  const rawBlockedRoots: string[] = []
+  if (allowGlobalRead && policy?.blockedExternalRoots?.length) {
+    for (const rawRoot of policy.blockedExternalRoots) {
+      if (typeof rawRoot !== 'string' || !rawRoot.trim() || rawRoot.includes('\0')) continue
+      const normalizedRaw = resolve(rawRoot)
+      rawBlockedRoots.push(normalizedRaw)
+      try {
+        const realBlocked = await realpath(normalizedRaw)
+        if (!canonicalBlockedRoots.includes(realBlocked)) canonicalBlockedRoots.push(realBlocked)
+      } catch {
+        if (!canonicalBlockedRoots.includes(normalizedRaw)) canonicalBlockedRoots.push(normalizedRaw)
+      }
+    }
+  }
+
+  const inBlockedRoot = (target: string): boolean =>
+    canonicalBlockedRoots.some(blocked => target === blocked || relativeIfContained(blocked, target) !== undefined)
+    || rawBlockedRoots.some(blocked => target === blocked || relativeIfContained(blocked, target) !== undefined)
+
   let file: string
   try {
     file = await realpath(candidate)
@@ -214,12 +269,14 @@ export async function resolvePreviewPath(
       rawIsAbsolute &&
       (canonicalAllowedRoots.some(allowed => relativeIfContained(allowed, candidate) !== undefined) ||
         rawAllowedRoots.some(allowed => relativeIfContained(allowed, candidate) !== undefined))
-    if (!lexicallyInWorkspace && !lexicallyInAllowed) {
+    const lexicallyAllowedGlobal =
+      allowGlobalRead && !inBlockedRoot(candidate) && !isSensitiveGlobalPath(candidate)
+    if (!lexicallyInWorkspace && !lexicallyInAllowed && !lexicallyAllowedGlobal) {
       throw new Error('File preview is limited to the selected workspace')
     }
     try {
       const linkInfo = await lstat(candidate)
-      if (linkInfo.isSymbolicLink()) {
+      if (linkInfo.isSymbolicLink() && !lexicallyAllowedGlobal) {
         throw new Error('File preview is limited to the selected workspace')
       }
     } catch (lstatError) {
@@ -233,7 +290,9 @@ export async function resolvePreviewPath(
         const parentInAllowed =
           rawIsAbsolute &&
           canonicalAllowedRoots.some(allowed => realParent === allowed || relativeIfContained(allowed, realParent) !== undefined)
-        if (!parentInWorkspace && !parentInAllowed) {
+        const parentAllowedGlobal =
+          allowGlobalRead && !inBlockedRoot(realParent) && !isSensitiveGlobalPath(realParent)
+        if (!parentInWorkspace && !parentInAllowed && !parentAllowedGlobal) {
           throw new Error('File preview is limited to the selected workspace')
         }
       } catch (parentError) {
@@ -257,11 +316,22 @@ export async function resolvePreviewPath(
     throw new Error('File preview is limited to the selected workspace')
   }
 
-  // 3. External absolute paths are read-only and must stay strictly inside a verified allowed root.
+  // 3. External absolute paths inside verified session read roots (e.g. owned Antigravity brain dir).
   for (const allowedRoot of canonicalAllowedRoots) {
     const relInAllowed = relativeIfContained(allowedRoot, file)
     if (relInAllowed === undefined) continue
     if (isSensitiveExternalRelativePath(relInAllowed)) {
+      throw new Error('File preview is limited to the selected workspace')
+    }
+    if (!(await stat(file)).isFile()) throw new Error('Choose a regular file to preview')
+    return { file, local: file, readOnly: true }
+  }
+
+  // 4. Global read-only preview for non-sensitive absolute paths (e.g. ~/.gemini/config/GEMINI.md,
+  //    global rules/skills, or files in other local repos). Protected external roots (such as
+  //    another session's Antigravity brain directory) and symlink escapes out of them stay blocked.
+  if (allowGlobalRead) {
+    if (inBlockedRoot(candidate) || inBlockedRoot(file) || isSensitiveGlobalPath(file)) {
       throw new Error('File preview is limited to the selected workspace')
     }
     if (!(await stat(file)).isFile()) throw new Error('Choose a regular file to preview')
@@ -334,8 +404,9 @@ export async function previewWorkspaceFile(
   cwd: string,
   path: unknown,
   allowedReadRoots?: readonly string[],
+  policy?: PreviewAccessPolicy,
 ) {
-  const { file, local, readOnly } = await resolvePreviewPath(cwd, path, allowedReadRoots)
+  const { file, local, readOnly } = await resolvePreviewPath(cwd, path, allowedReadRoots, policy)
   try { return await textPreview(file, local, readOnly) }
   catch (error) { throw error instanceof NotTextError ? new Error(error.message) : error }
 }
@@ -346,8 +417,9 @@ export async function previewWorkspaceFileRich(
   path: unknown,
   options: PreviewOptions,
   allowedReadRoots?: readonly string[],
+  policy?: PreviewAccessPolicy,
 ) {
-  const { file, local, readOnly } = await resolvePreviewPath(cwd, path, allowedReadRoots)
+  const { file, local, readOnly } = await resolvePreviewPath(cwd, path, allowedReadRoots, policy)
   const size = (await stat(file)).size
   const kind = EXTENSION_KINDS[extname(local).toLowerCase()]
   if (kind === undefined || !options.kinds.has(kind)) {

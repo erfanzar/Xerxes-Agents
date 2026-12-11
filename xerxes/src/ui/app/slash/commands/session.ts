@@ -11,6 +11,7 @@ import type {
 import { capTranscriptHistory } from '../../../lib/messages.js'
 import { fmtK } from '../../../lib/text.js'
 import { DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle } from '../../interfaces.js'
+import { appendTranscriptMessage } from '../../../lib/messages.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { patchUiState } from '../../uiStore.js'
 import { runNativeSlash } from '../nativeSlash.js'
@@ -223,12 +224,22 @@ export const sessionCommands: SlashCommand[] = [
             }
 
             if (r.summary?.headline) {
-              const prefix = r.summary.noop ? '' : '✓ '
-
-              ctx.transcript.sys(`${prefix}${r.summary.headline}`)
-
-              if (r.summary.token_line) {
-                ctx.transcript.sys(`  ${r.summary.token_line}`)
+              if (!r.summary.noop) {
+                const detail = r.summary.token_line ? `Conversation compacted · ${r.summary.token_line}` : 'Conversation compacted'
+                ctx.transcript.setHistoryItems(prev => appendTranscriptMessage(prev, { kind: 'compaction', role: 'system', text: detail }))
+              } else {
+                // Remove a trailing generic "Compaction ended." divider if the status_update
+                // emitted one for a no-op /compact attempt.
+                ctx.transcript.setHistoryItems(prev => {
+                  const last = prev[prev.length - 1]
+                  return last?.kind === 'compaction' && /^Compaction ended\.?$/i.test(last.text.trim())
+                    ? prev.slice(0, -1)
+                    : prev
+                })
+                ctx.transcript.sys(r.summary.headline)
+                if (r.summary.token_line) {
+                  ctx.transcript.sys(`  ${r.summary.token_line}`)
+                }
               }
 
               if (r.summary.note) {

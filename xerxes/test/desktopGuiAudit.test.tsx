@@ -286,7 +286,8 @@ describe('Desktop GUI visual and CSS regression audit', () => {
         }}
       />,
     )
-    expect(sideQuestionHtml).toContain('Ephemeral · read-only')
+    expect(sideQuestionHtml).toContain('>Read-only<')
+    expect(sideQuestionHtml).toContain('Not added to chat history')
     expect(sideQuestionHtml).toContain('Main task continues')
     expect(sideQuestionHtml).toContain('It clones messages and pairs pending tool calls.')
   })

@@ -52,14 +52,16 @@ test('with no Hub saved the tab says Connect a Hub, points at Settings, and has 
   const html = renderToStaticMarkup(createElement(ConnectHub, { onOpenSettings: noop }))
   expect(html).toContain(CONNECT_HUB_TITLE)
   expect(html).toContain('Open Hub &amp; phone settings')
-  expect(html).toContain('Nothing is shown until a Hub is connected')
+  expect(html).toContain('Connect a Hub in Settings')
+  expect(html).not.toContain('continue with Local')
+  expect(renderToStaticMarkup(createElement(ConnectHub, { onOpenSettings: noop, onUseLocal: noop }))).toContain('continue with Local')
   expect(html).not.toContain('<input')
   expect(html).not.toContain('Conversation')
 })
 
 test('outside the desktop app the tab says so instead of offering a setup', () => {
   const html = renderToStaticMarkup(createElement(ConnectHub, { unavailable: true, onOpenSettings: noop }))
-  expect(html).toContain('only available in the Xerxes desktop app')
+  expect(html).toContain('>Open Xerxes Desktop</h2>')
   expect(html).not.toContain('Open Hub')
 })
 
@@ -69,9 +71,23 @@ test('a failed sign-in offers Try again, or Pair again when the Hub refused this
   expect(retry).toContain('The Hub did not answer: timeout')
   expect(retry).toContain('>Try again<')
   expect(retry).not.toContain('Pair this desktop again')
-  const denied = renderToStaticMarkup(createElement(SignInFailed, { message: 'pairing expired', denied: true, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop }))
+  const denied = renderToStaticMarkup(createElement(SignInFailed, { message: 'pairing expired', denied: true, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop, onUseLocal: noop }))
   expect(denied).toContain('Pair this desktop again')
   expect(denied).not.toContain('>Try again<')
+  expect(denied).toContain('>Use Local XERXES<')
+  expect(retry).not.toContain('Use Local XERXES')
+})
+
+test('switching hosts does not advertise local dashboards on a Hub', () => {
+  const html = view(ready(), { onSwitchHost: noop })
+  expect(html).toContain('aria-label="Superagent host"')
+  expect(html).toMatch(/aria-label="Connection"><div class="xseg xmode"/)
+  expect(html).toMatch(/aria-label="Hub settings"[^>]*>.*?<\/button><\/div><\/header>/)
+  expect(html).toContain('aria-pressed="true">Hub<')
+  expect(html).not.toContain('>Satraps<')
+  expect(html).not.toContain('>Inbox<')
+  expect(html).not.toContain('>Watches<')
+  expect(html).not.toContain('>Jobs<')
 })
 
 test('the old env-var instructions are gone; an old Hub gets a plain update notice', () => {

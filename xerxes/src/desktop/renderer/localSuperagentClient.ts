@@ -140,6 +140,16 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
 
+function isoTime(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Date.parse(value))) return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const ms = value > 1e11 ? value : value * 1000
+    const d = new Date(ms)
+    if (Number.isFinite(d.getTime())) return d.toISOString()
+  }
+  return undefined
+}
+
 function num(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
@@ -152,13 +162,13 @@ function parseDot(raw: unknown): DesktopDotEntry | undefined {
   const status = raw.status === 'paused' || raw.status === 'retired' ? raw.status : 'active'
   const parentDotId = str(raw.parent_dot_id ?? raw.parentDotId)
   const cadenceCron = str(raw.cadence_cron ?? raw.cadenceCron)
-  const nextWakeAt = str(raw.next_wake_at ?? raw.nextWakeAt)
-  const lastWakeAt = str(raw.last_wake_at ?? raw.lastWakeAt)
+    const nextWakeAt = isoTime(raw.next_wake_at ?? raw.nextWakeAt)
+  const lastWakeAt = isoTime(raw.last_wake_at ?? raw.lastWakeAt)
   const lastSummary = str(raw.last_summary ?? raw.lastSummary)
   return {
     id,
     name,
-    role: str(raw.role ?? raw.charter) ?? 'Autonomous child agent',
+    role: str(raw.role ?? raw.charter) ?? 'Autonomous Satrap',
     status,
     depth: num(raw.depth, 1),
     ...(parentDotId === undefined ? {} : { parentDotId }),
@@ -169,7 +179,7 @@ function parseDot(raw: unknown): DesktopDotEntry | undefined {
     silentTicks: num(raw.silent_ticks ?? raw.silentTicks, 0),
     wakeCount: num(raw.wake_count ?? raw.wakeCount, 0),
     memoryCount: num(raw.memory_count ?? raw.memoryCount, 0),
-    createdAt: str(raw.created_at ?? raw.createdAt) ?? new Date().toISOString(),
+    createdAt: isoTime(raw.created_at ?? raw.createdAt) ?? new Date().toISOString(),
   }
 }
 
@@ -188,13 +198,13 @@ function parseInboxItem(raw: unknown): DesktopInboxEntry | undefined {
     id,
     sourceKind,
     ...(sourceId === undefined ? {} : { sourceId }),
-    sourceName: str(raw.source_name ?? raw.sourceName) ?? (sourceKind === 'main' ? 'XERXES' : sourceKind),
+    sourceName: str(raw.source_name ?? raw.sourceName ?? raw.dot_name ?? raw.dotName) ?? (sourceKind === 'main' ? 'XERXES' : sourceKind),
     kind,
     priority,
     title,
     body: typeof raw.body === 'string' ? raw.body : '',
     read: raw.read === true || raw.read_at !== undefined && raw.read_at !== null,
-    createdAt: str(raw.created_at ?? raw.createdAt) ?? new Date().toISOString(),
+    createdAt: isoTime(raw.created_at ?? raw.createdAt) ?? new Date().toISOString(),
   }
 }
 
@@ -994,7 +1004,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
   }
 
   const generateBriefing = async (): Promise<void> => {
-    await send('Generate an executive briefing using briefing_generate covering active Dots, recent World Watch changes, unread Inbox alerts, and current workspace status.')
+    await send('Generate an executive briefing using briefing_generate covering active Satraps, recent World Watch changes, Inbox items, and current workspace status.')
   }
 
   const loadWatches = async (): Promise<void> => {

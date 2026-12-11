@@ -125,9 +125,9 @@ function OutputRow({ output, cwd, now }: { output: TaskOutput; cwd: string; now:
 
 /** The list itself, for the rail panel and the Artifacts page. */
 export function OutputsList({ snap }: { snap: Snapshot }): ReactElement {
-  const { outputs, error } = useTaskOutputs(snap)
+  const { outputs, error, refresh } = useTaskOutputs(snap)
   const now = Date.now()
-  if (error) return <p className="usage__error" role="alert">{error}</p>
+  if (error) return <><p className="usage__error" role="alert">{error}</p><button type="button" className="btn" disabled={snap.connection !== 'online'} onClick={refresh}>Retry</button></>
   if (!outputs) return <p className="usage__empty" role="status">{snap.connection === 'online' ? 'Looking for the files this task wrote…' : 'Outputs appear when the runtime is connected.'}</p>
   if (!outputs.outputs.length) return <p className="usage__empty">Nothing written yet. Files this task creates, by any tool or script, appear here.</p>
   const { results, scripts } = groupOutputs(outputs.outputs)

@@ -831,10 +831,11 @@ describe('External ACP Agent Runtime Switcher (Store, Desktop & VS Code)', () =>
     const bannerHtml = renderToStaticMarkup(createElement(AcpActiveBanner, { snap: boundSnap }))
     expect(bannerHtml).toBe('')
 
-    // Desktop Shell Welcome renders XerxesBrandEmblem + quiet borderless AcpRuntimePicker (no noisy connected banner)
+    // Desktop Shell Welcome asks one question (no logo) + quiet borderless AcpRuntimePicker (no noisy connected banner)
     ;(globalThis as Record<string, unknown>).window = { xerxes: createMockBridge().xerxes }
     const shellHtml = renderToStaticMarkup(createElement(Shell, { snap: boundSnap }))
-    expect(shellHtml).toContain('xerxes-brand-emblem')
+    expect(shellHtml).toContain('welcome__wordmark')
+    expect(shellHtml).not.toContain('welcome__signature')
     expect(shellHtml).toContain('composer__runtime')
     expect(shellHtml).toContain('Claude Code')
     expect(shellHtml).not.toContain('Connected via')
@@ -932,7 +933,7 @@ describe('Antigravity ACP (agy acp) Native UI Rendering, Approvals, Thinking & C
       wholeFile: false,
     })
     expect(fileToolStats(agyEditItem)).toEqual({ adds: 2, dels: 1 })
-    const editRowHtml = renderToStaticMarkup(createElement(FileToolRow, { item: agyEditItem, tool: agyEditTool!, failed: false }))
+    const editRowHtml = renderToStaticMarkup(createElement(FileToolRow, { item: agyEditItem, tool: agyEditTool!, failed: false, defaultExpanded: true }))
     expect(editRowHtml).toContain('index.ts')
     expect(editRowHtml).toContain('>+2<')
     expect(editRowHtml).toContain('>−1<')
@@ -960,10 +961,11 @@ describe('Antigravity ACP (agy acp) Native UI Rendering, Approvals, Thinking & C
     expect(fileToolStats(builtDiffItem)).toEqual({ adds: 1, dels: 1 })
     const diffOnlyRowHtml = renderToStaticMarkup(createElement(ToolCallRow, { item: builtDiffItem, label: 'Edit file' }))
     expect(diffOnlyRowHtml).toContain('onlyDiff.ts')
-    expect(diffOnlyRowHtml).toContain('filetool__line--del')
-    expect(diffOnlyRowHtml).toContain('filetool__line--add')
-    expect(diffOnlyRowHtml).toContain('OLD')
-    expect(diffOnlyRowHtml).toContain('NEW')
+    // Diffs start collapsed behind a labelled toggle; the stats still say what changed.
+    expect(diffOnlyRowHtml).toContain('>Show diff<')
+    expect(diffOnlyRowHtml).toContain('>+1<')
+    expect(diffOnlyRowHtml).toContain('>−1<')
+    expect(diffOnlyRowHtml).not.toContain('filetool__line')
 
     // 3. Execution.tsx AGY run_command + exit_code + envelope stripping
     const rawEnvelope = 'Created At: 2026-11-22T08:00:00+03:00\nCompleted At: 2026-11-22T08:00:01+03:00\nCommand exited with code 0.\n\nCommand output:\nprobe-shell-ok\n'

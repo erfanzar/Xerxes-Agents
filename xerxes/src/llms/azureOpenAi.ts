@@ -163,12 +163,16 @@ function azureResponsesPayload(
     store: false,
     ...(systemPrompt ? { instructions: systemPrompt } : {}),
   }
-  if (request.temperature !== undefined) payload.temperature = request.temperature
+  if (request.temperature !== undefined && !/^(?:o[134](?:$|-)|gpt-5(?:$|-))/i.test(deployment)) {
+    payload.temperature = request.temperature
+  }
   if (request.maxTokens !== undefined) payload.max_output_tokens = Math.max(16, request.maxTokens)
   if (request.topP !== undefined) payload.top_p = request.topP
   const effort = request.thinking?.effort
-  if (isGradedEffort(effort)) payload.reasoning = { effort }
-  if (effort) payload.include = ['reasoning.encrypted_content']
+  if (isGradedEffort(effort) && effort !== 'none') {
+    payload.reasoning = { effort }
+    payload.include = ['reasoning.encrypted_content']
+  }
   if (request.tools?.length) {
     payload.tools = request.tools.map(azureToolDefinition)
     if (request.toolChoice) payload.tool_choice = azureToolChoice(request.toolChoice)

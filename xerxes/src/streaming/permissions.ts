@@ -80,10 +80,12 @@ export interface PermissionBroker {
 
 export const SAFE_TOOLS = new Set([
   // FileOutlineTool only parses a file into symbols, like ReadFile.
-  'ReadFile', 'FileOutlineTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch', 'SystemInfo',
-  'skills_list', 'skill_view', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
+  'ReadFile', 'FileOutlineTool', 'LSPTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch', 'SystemInfo',
+  'skills_list', 'skill_view', 'SkillTool', 'TodoWriteTool', 'session_search', 'search_memory', 'get_memory_statistics', 'consolidate_agent_memories',
   'agent_memory_read', 'agent_memory_list', 'agent_memory_search', 'agent_memory_status', 'TaskListTool', 'TaskGetTool',
   'TaskOutputTool', 'AwaitAgents', 'CheckAgentMessages', 'PeekAgent', 'ToolSearchTool', 'AskUserQuestionTool',
+  'get_goal', 'lesson_list', 'lesson_recall', 'list_available_models', 'list_schedules', 'list_monitors', 'list_monitor_sources',
+  'pty_list', 'read_terminal_output',
   // Entering plan mode only narrows what the session may do; an artifact is a session document under
   // the Xerxes home, never a workspace file. ExitPlanModeTool is deliberately absent: leaving plan
   // mode is the user's approval of the plan.
@@ -106,10 +108,10 @@ const WRITING_TOOLS = new Set([
  * card; any other tool that is not already safe is refused there.
  */
 export const PLAN_ACCEPT_ALL_TOOLS = new Set([
-  'SkillTool', 'TodoWriteTool', 'lesson_list', 'lesson_recall', 'lesson_record',
+  'LSPTool', 'SkillTool', 'TodoWriteTool', 'lesson_list', 'lesson_recall', 'lesson_record',
   'get_goal', 'create_goal', 'update_goal', 'session_search', 'list_available_models',
   'agent_memory_write', 'agent_memory_append', 'agent_memory_journal',
-  'WebScraper', 'RSSReader', 'check_command', 'list_commands', 'pty_list',
+  'WebScraper', 'RSSReader', 'check_command', 'list_commands', 'pty_list', 'read_terminal_output',
 ])
 
 interface DirectCommand {
@@ -159,6 +161,25 @@ export function permissionDisposition(
   const boundary = options?.boundary?.toolDisposition(call, agentId)
   if (boundary === 'deny') return 'deny'
   if (boundary === 'prompt') return 'prompt'
+  // Leaving plan mode is the user's approval of the plan (the Plan ready card),
+  // not a tool permission: auto-allowing it under YOLO skipped the card entirely.
+  // Calling SetInteractionModeTool to leave plan mode must cross the exact same gate.
+  if (
+    (name === 'ExitPlanModeTool'
+      || (mode === 'plan' && name === 'SetInteractionModeTool' && (stringInput(call.function.arguments, 'mode') ?? '').trim().toLowerCase() !== 'plan'))
+    && options?.bypassAlwaysApprove !== true
+  ) {
+    return 'prompt'
+  }
+  // In Plan first with Accept all, always-approval mutation tools are refused
+  // cleanly instead of popping approval cards during read-only planning.
+  const isAlwaysApprovalAction = ALWAYS_APPROVAL_TOOLS.has(name)
+    || (name === 'manage_schedule' && ['create', 'update', 'resume', 'run'].includes(stringInput(call.function.arguments, 'action') ?? ''))
+    || (name === 'CreatorForgeTool' && (stringInput(call.function.arguments, 'action') === 'define' || stringInput(call.function.arguments, 'action') === 'undefine'))
+    || (name === 'PluginManageTool' && !['list', 'inspect'].includes(stringInput(call.function.arguments, 'action')))
+  if (mode === 'plan' && options?.planAcceptAll && isAlwaysApprovalAction) {
+    return 'deny'
+  }
   // The always-approval tier is consulted before the mode shortcut, so these
   // tools prompt even under `accept-all`. See ALWAYS_APPROVAL_TOOLS.
   if (ALWAYS_APPROVAL_TOOLS.has(name) && options?.bypassAlwaysApprove !== true) {
@@ -184,11 +205,6 @@ export function permissionDisposition(
     && options?.bypassAlwaysApprove !== true) {
     return 'prompt'
   }
-  // Leaving plan mode is the user's approval of the plan (the Plan ready card),
-  // not a tool permission: auto-allowing it under YOLO skipped the card entirely.
-  if (name === 'ExitPlanModeTool' && options?.bypassAlwaysApprove !== true) {
-    return 'prompt'
-  }
   if (mode === 'accept-all') {
     return 'allow'
   }
@@ -209,7 +225,9 @@ export function permissionDisposition(
   if (mode === 'plan') {
     if (options?.blockPlanDelegation) return 'deny'
     if (command && isSafeCommandInput(command)) return 'allow'
-    if (options?.planAcceptAll) return !command && PLAN_ACCEPT_ALL_TOOLS.has(name) ? 'allow' : 'deny'
+    // Plan mode defaults to auto (not manual) for non-mutating planning/session tools.
+    if (!command && PLAN_ACCEPT_ALL_TOOLS.has(name)) return 'allow'
+    if (options?.planAcceptAll) return 'deny'
     return 'prompt'
   }
   if (command) {
@@ -310,7 +328,12 @@ export type DenialSource = 'user' | 'policy' | 'hook' | 'reviewer'
 export function deniedResult(call: ToolCall, source: DenialSource = 'policy', detail?: string): string {
   const name = call.function.name
   const reason = detail?.trim() ? ` Reason: ${detail.trim()}` : ''
-  if (source === 'user') return `Permission denied for ${name}: approval was declined. Do not repeat it; adjust your approach or ask the user.${reason}`
+  if (source === 'user') {
+    if (name === 'ExitPlanModeTool') {
+      return `Plan approval was declined: stay in plan mode, revise the plan based on the user's feedback, and call ExitPlanModeTool again when ready.${reason}`
+    }
+    return `Permission denied for ${name}: approval was declined. Do not repeat it; adjust your approach or ask the user.${reason}`
+  }
   if (source === 'hook') return `Permission denied for ${name} by a configured hook.${reason} Do not retry it unchanged; follow the reason or report the blocker.`
   if (source === 'reviewer') return `Permission denied for ${name} by the automatic approval reviewer.${reason} Do not pursue the same outcome through a workaround, indirect execution or a reworded call. Continue only with a materially safer alternative, otherwise stop and ask the user.`
   return `Permission denied for ${name} by policy. Do not retry it unchanged; use a permitted alternative or report the blocker.${reason}`

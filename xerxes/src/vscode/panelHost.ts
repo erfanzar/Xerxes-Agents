@@ -222,6 +222,7 @@ export class PanelHost {
       }
       case 'native:notifications:set': this.notifications = args[0] === true; return this.notifications
       case 'native:notifications:test': return false
+      case 'native:notifications:status': return { enabled: this.notifications, supported: false, os: { permission: 'unknown', bundleId: 'dev.xerxes.agents' } }
       case 'native:notifications:open-settings': return false
       // VS Code itself starts with the system; extensions do not register login items.
       case 'native:login-item:get': return false

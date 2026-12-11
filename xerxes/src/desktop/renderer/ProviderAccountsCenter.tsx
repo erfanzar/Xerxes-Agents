@@ -373,7 +373,7 @@ export function ProviderAccountsCenter({accounts,onAccountLogin,sessionKey,turnA
   return <section className="provider-accounts" aria-label={merged?'Providers':'Provider accounts'}>
     <div className="row__t">{merged?'Providers':'Provider accounts'}</div>
     <p className="modal__sub">{merged
-      ? 'Sign in to Claude, Codex, or Gemini Subscription (Antigravity), or save a Gemini API key. Other API keys and endpoints use Add provider below.'
+      ? 'Sign in to a Claude, Codex, or Gemini subscription (Antigravity), or save a Gemini API key. For other API keys and endpoints, choose Add provider profile.'
       : `One account center for ${machine} and every SSH workspace. Each Claude/Codex login has isolated credentials. Gemini Subscription signs in via Antigravity (agy) on each computer that runs it; native Gemini is API-key only (no Gemini OAuth quota readback).`}</p>
     <form className="provider-accounts__login" onSubmit={event=>{event.preventDefault();if((kind==='claude'||kind==='codex')&&!busy&&accounts&&label.trim())void login()}}>
       <SelectField
@@ -388,7 +388,7 @@ export function ProviderAccountsCenter({accounts,onAccountLogin,sessionKey,turnA
         }}
       />
       {(kind==='claude'||kind==='codex')&&<><input className="palette__in" aria-label="OAuth account label" value={label} onChange={event=>setLabel(event.target.value)} placeholder="Account label (work, personal…)" disabled={busy}/>
-      <button type="submit" className="btn btn--solid" disabled={busy||!accounts||!label.trim()}>Sign in</button></>}
+      <button type="submit" className="btn btn--solid" disabled={busy||!accounts||!label.trim()}>Sign in to subscription</button></>}
       {kind==='gemini_subscription'&&<>
         <button type="button" className="btn" disabled={busy||!accounts} onClick={recheckAgySignIn}>Check again</button>
       </>}
@@ -415,7 +415,7 @@ export function ProviderAccountsCenter({accounts,onAccountLogin,sessionKey,turnA
           <span className="provcard__tools">
             <button type="button" className="btn" disabled={busy||turnActive||!account.available} onClick={()=>void activate(account.id)}>Use</button>
             {list?.can_sync&&<button type="button" className="btn" disabled={busy} onClick={()=>void reviewSync(account)}>Sync to SSH</button>}
-            {removable(account)&&<button type="button" className="btn" disabled={busy} onClick={()=>slots.get(account.profileName)?.remove?.()}>Remove</button>}
+            {removable(account)&&<button type="button" className="btn" disabled={busy} onClick={()=>slots.get(account.profileName)?.remove?.()}>Remove account</button>}
           </span>
         </div>
         {usageOf(account)}

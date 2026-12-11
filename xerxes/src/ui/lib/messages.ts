@@ -10,7 +10,37 @@ import {
   trailHasVisibleContent
 } from './liveProgress.js'
 
-export const appendTranscriptMessage = (prev: Msg[], msg: Msg): Msg[] => appendToolShelfMessage(prev, msg)
+const COMPACTION_NOTICE_RE = /^(?:Auto-compacted\b|Compacted\s+\d+\s+message|Conversation compacted\b|Context compacted\b)/
+const COMPACTION_FAIL_RE = /\b(?:fail(?:ed|ure)?|error|could not|unable|aborted|cancelled|canceled)\b/i
+const COMPACTION_GENERIC_RE = /^(?:Compaction ended\.?|Conversation compacted)$/i
+
+function isCompactionDivider(msg: Msg | undefined): boolean {
+  if (!msg) return false
+  if (msg.kind === 'compaction') return true
+  if (msg.role !== 'system' || msg.kind) return false
+  const text = msg.text.trim()
+  return COMPACTION_NOTICE_RE.test(text) && !COMPACTION_FAIL_RE.test(text)
+}
+
+export const appendTranscriptMessage = (prev: Msg[], msg: Msg): Msg[] => {
+  if (isCompactionDivider(msg)) {
+    const normalized: Msg = msg.kind === 'compaction' ? msg : { ...msg, kind: 'compaction' }
+    const last = prev[prev.length - 1]
+    if (isCompactionDivider(last)) {
+      // Collapse back-to-back compaction notices (e.g. status_update "Compaction ended."
+      // followed by the richer "Auto-compacted N message(s)..." notification or /compact
+      // RPC summary) into a single hairline divider, preferring the richer text.
+      const prevText = last!.text.trim()
+      const nextText = normalized.text.trim()
+      const chosen = !COMPACTION_GENERIC_RE.test(nextText) || COMPACTION_GENERIC_RE.test(prevText)
+        ? normalized
+        : { ...last!, kind: 'compaction' as const }
+      return [...prev.slice(0, -1), chosen]
+    }
+    return [...prev, normalized]
+  }
+  return appendToolShelfMessage(prev, msg)
+}
 
 /** Bound local rendering work while preserving the session metadata row. */
 export const capTranscriptHistory = (items: Msg[], max = MAX_HISTORY): Msg[] => {

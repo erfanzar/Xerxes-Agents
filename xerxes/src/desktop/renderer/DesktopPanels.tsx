@@ -7,7 +7,6 @@ import { railFitOf, tabKey, type RailFit, type RailPanel, type RailTab } from '.
 import { activityFleetRows } from './AgentRoster.js'
 import { pageIsInactive, subscribePerfPaused } from './pageVisibility.js'
 import { RemoteProviders } from './RemoteProviders.js'
-import { SimurghMark } from './SimurghMark.js'
 import { DiffPreview } from './DiffPreview.js'
 import { WorkspaceReview } from "./WorkspaceReview.js"
 import { CommandActivity } from './CommandActivity.js'
@@ -93,6 +92,7 @@ import { SelectField } from './SelectField.js'
 import { SideQuestionPanel } from './SideQuestion.js'
 import { SwarmBoard } from './SwarmBoard.js'
 import { ScrollableCombobox } from './ScrollableCombobox.js'
+import { TaskViewList, XERXES_SURFACES } from './RightPanelLauncher.js'
 
 export type DesktopPanel =
   | 'subagents'
@@ -120,8 +120,11 @@ export type DesktopPageName = 'agents' | 'xerxes' | 'extensions' | 'artifacts' |
 export const PAGE_TITLES: Readonly<Record<DesktopPageName, string>> = {
   agents: 'Agents', xerxes: 'XERXES', extensions: 'Skills & tools', artifacts: 'Artifacts', schedules: 'Scheduled jobs',
 }
+export function desktopPageTitle(page: DesktopPageName, snap: Snapshot): string {
+  return page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]
+}
 const PAGE_NOTES: Readonly<Record<Exclude<DesktopPageName, 'xerxes'>, string>> = {
-  agents: 'Specialists you can bring into a conversation.',
+  agents: 'Project agents with focused instructions for reviews, audits and recurring tasks. Bring one into a conversation when you need it.',
   extensions: 'Instructions and tools available in this workspace.',
   artifacts: 'Reports, plans and documents this task saved.',
   schedules: 'Jobs that run on their own in this workspace.',
@@ -212,49 +215,36 @@ function Empty({ children }: { children: ReactNode }) {
   return <div className="studio-empty">{children}</div>
 }
 
-/**
- * A full-page destination, laid out like the XERXES page: the chat header
- * names it (App.tsx), the task's composer is hidden, and this bar carries
- * the description and the way back.
- */
+/** Workspace page body. The shell owns the heading and return action. */
 export function DesktopPage({ panel, snap }: { panel: Exclude<DesktopPageName, 'xerxes'>; snap: Snapshot }): ReactElement {
-  // 'xerxes' is rendered by SupervisorPage in App.tsx, not here.
-  const close = useDesktopNavigation()
   const externalBinding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const pageTitle = panel === 'extensions' && externalBinding ? 'Customize' : PAGE_TITLES[panel]
+  const pageTitle = desktopPageTitle(panel, snap)
   const pageNote = panel === 'extensions' && externalBinding
     ? `Discovered skills, commands and capabilities from ${externalBinding.name}.`
     : PAGE_NOTES[panel]
-  return <section className={"desktop-page studio-sheet" + (panel === "extensions" ? (externalBinding ? " acp-customize-page" : " catalog-page") : "")} aria-label={pageTitle}>
-    {/* A full-page destination had no way out of itself: no close button,
-        and the tab bar is hidden while it is open, so Escape was the only
-        thing left to try — and Escape cancelled the running turn. */}
-    <header className="desktop-page__bar"><h2 className="visually-hidden">{pageTitle}</h2><p className="studio-muted">{pageNote}</p><button type="button" className="desktop-page__close" aria-label="Back to the conversation" title="Back to the conversation (Esc)" onClick={() => close(null)}><T3Icon name="close" size={14} /></button></header>
-    <div className="studio-sheet-content" key={`${panel}:${snap.cwd}:${snap.sessionKey}:${externalBinding?.agent_id ?? 'native'}`}>{panel === 'agents' ? <SpecialistsPanel snap={snap} /> : panel === 'artifacts' ? <ArtifactsPanel snap={snap} /> : panel === 'schedules' ? <SchedulesPanel snap={snap} /> : <ExtensionsPanel snap={snap} />}</div>
+  return <section className={"desktop-page studio-sheet" + (panel === "extensions" ? (externalBinding ? " acp-customize-page" : " catalog-page") : "")} aria-label={pageTitle} aria-describedby="workspace-page-description">
+    <div className="studio-sheet-content" key={`${panel}:${snap.cwd}:${snap.sessionKey}:${externalBinding?.agent_id ?? 'native'}`}>
+      <p className="desktop-page__note" id="workspace-page-description">{pageNote}</p>
+      {panel === 'agents' ? <SpecialistsPanel snap={snap} /> : panel === 'artifacts' ? <ArtifactsPanel snap={snap} /> : panel === 'schedules' ? <SchedulesPanel snap={snap} /> : <ExtensionsPanel snap={snap} />}
+    </div>
   </section>
 }
 
-/** Nonmodal task context: the conversation and draft remain interactive. */
-/** The rail's + button: a menu of every view, each opening (or focusing) its tab. */
+/** Open or focus a tab using the same view list as the empty rail. */
 export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: { onPick: (panel: RailPanel) => void; hideSwarm?: boolean; defaultOpen?: boolean }): ReactElement {
   const [open, setOpen] = useState(defaultOpen)
   const root = useRef<HTMLDivElement>(null)
-  const vibes = useVibesStyle()
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const away = (event: MouseEvent): void => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false) }
     // Escape closes the menu only; it must not reach the turn-cancel shortcut.
-    const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false) } }
+    const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() } }
     document.addEventListener('mousedown', away)
     window.addEventListener('keydown', escape, true)
     return () => { document.removeEventListener('mousedown', away); window.removeEventListener('keydown', escape, true) }
   }, [open])
-  const panelSet = new Set(hideSwarm ? RAIL_PANELS.filter(value => value !== 'swarm') : RAIL_PANELS)
-  const menuGroups: readonly { readonly label: string; readonly items: readonly RailPanel[] }[] = [
-    { label: 'Workspace', items: (['files', 'review', 'terminal', 'browser'] as const).filter(value => panelSet.has(value)) },
-    { label: 'Orchestration', items: (['activity', 'subagents', 'swarm', 'btw'] as const).filter(value => panelSet.has(value)) },
-    { label: 'Artifacts & runtime', items: (['docs', 'background', 'outputs', 'usage'] as const).filter(value => panelSet.has(value)) },
-  ]
+  const items = hideSwarm ? XERXES_SURFACES.filter(item => item.panel !== 'swarm') : XERXES_SURFACES
   return <div className="rail-add" ref={root} onKeyDown={event => {
     if (!open) return
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
@@ -265,29 +255,18 @@ export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: 
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : cur < 0 ? 0 : (cur + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length
     items[next]?.focus()
   }}>
-    <button type="button" className="rail-add__trigger" aria-label="Open a view" title="Open a view" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      {vibes ? <T3Icon name="plus" size={15} /> : <Icon name="plus" size={14} />}
+    <button ref={trigger} type="button" className="rail-add__trigger" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      Views <T3Icon name="chevronDown" size={12} />
     </button>
     {open && (
       <div className="rail-add__menu" role="menu" aria-label="Views">
-        {menuGroups.map((group, groupIndex) => group.items.length > 0 && (
-          <div key={group.label} className="rail-add__group" role="group" aria-label={group.label}>
-            {groupIndex > 0 && <div className="rail-add__sep" aria-hidden="true" />}
-            <span className="rail-add__group-label">{group.label}</span>
-            {group.items.map(value => (
-              <button type="button" key={value} role="menuitem" className="rail-add__item" onClick={() => { setOpen(false); onPick(value) }}>
-                {vibes ? <T3Icon name={railT3IconOf(value)} size={14} /> : <Icon name={railIconOf(value, vibes)} size={14} />}
-                <span>{railTabName(value)}</span>
-              </button>
-            ))}
-          </div>
-        ))}
+        <TaskViewList items={items} onPick={value => { setOpen(false); onPick(value); trigger.current?.focus() }} />
       </div>
     )}
   </div>
 }
 
-export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, toggleFilesExpanded, setExpanded, reviewPath = '', filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
+export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, fullWidth = false, toggleFilesExpanded, setExpanded, reviewPath = '', filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
   /** The open tabs (railTabs.ts) and the active one's key; without them the rail shows `panel` alone. */
   tabs?: readonly RailTab[]
   activeKey?: string
@@ -299,6 +278,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
   /** An artifact to open in Artifacts; a new `count` opens it again. */
   artifactTarget?: { readonly id: string; readonly count: number }
   panel: RailPanel; snap: Snapshot; close: () => void; activityDetails: ReactNode; filesExpanded?: boolean; toggleFilesExpanded?: () => void
+  fullWidth?: boolean
   /** Present when the window is wide enough to choose between rail and full width. */
   setExpanded?: (value: boolean) => void
   reviewPath?: string
@@ -310,7 +290,9 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
   // The open tabs: the default single section when the caller keeps none.
   const shownTabs: readonly RailTab[] = tabs && tabs.length ? tabs : [{ panel }]
   const currentKey = activeKey ?? panel
-  const item = shownTabs.find(tab => tabKey(tab) === currentKey)?.item
+  const activeTab = shownTabs.find(tab => tabKey(tab) === currentKey)
+  const item = activeTab?.item
+  const expandLabel = filesExpanded ? 'Restore conversation' : `Expand ${activeTab?.title || railTabName(panel)}`
   // A tab strip wider than the rail scrolls; keep the active tab in view.
   const strip = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -333,7 +315,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
     return () => observer.disconnect()
   }, [])
   return <aside ref={aside} data-fit={fit} className={`desktop-rail studio-sheet${panel === "review" ? ` desktop-rail--git${wide ? " desktop-rail--review" : ""}` : panel === "terminal" ? " desktop-rail--terminal" : ""}`} aria-label="Task context">
-    <header><nav ref={strip} className="desktop-rail__tabs" role="tablist" aria-label="Open views" onKeyDown={event => {
+    <header>{fullWidth && <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" onClick={close}><span aria-hidden="true">←</span> Back to conversation</button>}<nav ref={strip} className="desktop-rail__tabs" role="tablist" aria-label="Open views" onKeyDown={event => {
       if (shownTabs.length < 2) return
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return
       if ((event.target as HTMLElement | null)?.getAttribute('role') !== 'tab') return
@@ -362,7 +344,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
         }}>{vibes ? <T3Icon name={railT3IconOf(tab.panel)} size={15} /> : <Icon name={railIconOf(tab.panel, vibes)} size={14} />}<span className="desktop-rail__tablabel">{name}</span></button>
         <button type="button" className="desktop-rail__tabclose" aria-label={`Close ${name}`} title={`Close ${name}`} onClick={() => onCloseTab ? onCloseTab(key) : close()}>{vibes ? <T3Icon name="close" size={11} /> : <Icon name="close" size={10} />}</button>
       </div>
-    })}</nav><RailAddMenu onPick={value => open(value)} hideSwarm={!showsImmortalsForSession(snap)} />{toggleFilesExpanded && <button type="button" aria-label={filesExpanded ? 'Restore conversation' : panel === 'files' ? 'Expand files workspace' : panel === 'browser' ? 'Expand browser' : panel === 'swarm' ? 'Expand Immortals Board' : panel === 'btw' ? 'Expand side question' : panel === 'terminal' ? 'Expand terminal' : panel === 'review' ? 'Show changes' : panel === 'usage' ? 'Expand usage' : panel === 'outputs' ? 'Expand outputs' : 'Expand Activity workspace'} title={filesExpanded ? 'Restore conversation' : panel === 'files' ? 'Expand files workspace' : panel === 'browser' ? 'Expand browser' : panel === 'swarm' ? 'Expand Immortals Board' : panel === 'btw' ? 'Expand side question' : panel === 'terminal' ? 'Expand terminal' : panel === 'review' ? 'Show changes' : panel === 'usage' ? 'Expand usage' : panel === 'outputs' ? 'Expand outputs' : 'Expand Activity workspace'} aria-pressed={filesExpanded} onClick={toggleFilesExpanded}>{vibes ? <T3Icon name={filesExpanded ? 'minimize' : 'maximize'} size={14} /> : <Icon name={filesExpanded ? 'collapse' : 'expand'} size={15} />}</button>}<button type="button" aria-label="Close task context" onClick={close}>{vibes ? <T3Icon name="close" size={14} /> : <Icon name="close" size={13} />}</button></header>
+    })}</nav><RailAddMenu onPick={value => open(value)} hideSwarm={!showsImmortalsForSession(snap)} />{toggleFilesExpanded && <button type="button" aria-label={expandLabel} title={expandLabel} aria-pressed={filesExpanded} onClick={toggleFilesExpanded}>{vibes ? <T3Icon name={filesExpanded ? 'minimize' : 'maximize'} size={14} /> : <Icon name={filesExpanded ? 'collapse' : 'expand'} size={15} />}</button>}<button type="button" aria-label="Close task context" onClick={close}>{vibes ? <T3Icon name="close" size={14} /> : <Icon name="close" size={13} />}</button></header>
     <div className="studio-sheet-content" key={panel === 'browser' ? `${currentKey}:${snap.cwd}` : `${currentKey}:${snap.cwd}:${snap.sessionKey}`}>
       {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} sessionKey={snap.sessionKey} online={snap.connection === 'online'} swarm={snap.swarm ?? null} onOpenSwarm={() => { store.openSwarmBoard(); open('swarm') }} onInspect={id => open('activity', id)} />}
       {panel === 'swarm' && <SwarmBoard snap={snap} />}
@@ -576,11 +558,10 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
       <Feedback {...request} />
       <header className="agents-head" aria-label="Specialist overview">
         <div className="agents-head__copy">
+          {/* The page note above already says what specialists are; the heading only names the list. */}
           <h2>Specialists</h2>
-          <p>Project-scoped agents with focused instructions for reviews, audits, and recurring tasks.</p>
         </div>
         <span className="agents-head__meta">
-          <SimurghMark size={18} />
           <span>{loaded ? `${rows.length} ${rows.length === 1 ? 'specialist' : 'specialists'}` : 'Loading…'}</span>
         </span>
       </header>
@@ -657,7 +638,7 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
             <section className="agent-detail">
               {active ? (
                 <>
-                  <div className="agent-detail__heading"><span className="agent-detail__avatar" aria-hidden="true"><SimurghMark size={27} /></span><h3>{active.id}</h3></div>
+                  <div className="agent-detail__heading"><h3>{active.id}</h3></div>
                   <div className="studio-label">When to delegate</div>
                   <p>{active.description}</p>
                   {active.error && <p role="alert">{active.error}</p>}
@@ -692,15 +673,16 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
                 setMode('edit')
               }}
             >
-              New manually
+              Write instructions
             </button>
             <button
               type="button"
               className="btn btn--solid studio-primary"
               disabled={request.busy}
               onClick={() => setMode('generate')}
+              aria-keyshortcuts="G"
             >
-              Generate · G
+              Draft specialist <kbd aria-hidden="true">G</kbd>
             </button>
           </footer>
         </>
@@ -742,7 +724,7 @@ export function AcpCustomizePanel({
   const [tab, setTab] = useState<AcpCustomizeTab>(initialTab)
   const [needle, setNeedle] = useState('')
   const [catalog, setCatalog] = useState<AcpCatalogResult | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(snap.connection === 'online')
   const [disconnecting, setDisconnecting] = useState(false)
   const [sandboxDraft, setSandboxDraft] = useState<boolean>(binding.sandbox === true)
   const [dirsDraft, setDirsDraft] = useState<string[]>([...(binding.additional_directories ?? [])])
@@ -780,6 +762,9 @@ export function AcpCustomizePanel({
   const resolved = resolveExternalAcpCatalog(effectiveBinding)
   const skills: readonly AcpDiscoveredSkill[] = catalog?.skills.length ? catalog.skills : resolved.skills
   const commands: readonly AcpAvailableCommand[] = catalog?.commands.length ? catalog.commands : resolved.commands
+  const discoveryStatus = loading && snap.connection === 'online' ? (
+    <div className="studio-progress" role="status"><span className="studio-spinner" />Discovering {effectiveBinding.name} features…</div>
+  ) : null
   const capabilities: AcpRuntimeCapabilities | undefined = catalog?.capabilities ?? effectiveBinding.capabilities
   const configOptions: readonly AcpConfigOption[] = catalog?.config_options.length
     ? catalog.config_options
@@ -997,16 +982,9 @@ export function AcpCustomizePanel({
         )}
       </div>
 
-      {loading && skills.length === 0 && commands.length === 0 && (
-        <div className="studio-progress" role="status">
-          <span className="studio-spinner" />
-          Discovering {effectiveBinding.name} features…
-        </div>
-      )}
-
       {tab === 'skills' && (
         <div className="acp-customize__pane" role="tabpanel" aria-label={`${effectiveBinding.name} skills`}>
-          {filteredSkills.length === 0 ? (
+          {discoveryStatus && !skills.length ? discoveryStatus : filteredSkills.length === 0 ? (
             <Empty>
               {query
                 ? `No skills match “${needle.trim()}”.`
@@ -1047,7 +1025,7 @@ export function AcpCustomizePanel({
 
       {tab === 'commands' && (
         <div className="acp-customize__pane" role="tabpanel" aria-label={`${effectiveBinding.name} commands`}>
-          {filteredCommands.length === 0 ? (
+          {discoveryStatus && !commands.length ? discoveryStatus : filteredCommands.length === 0 ? (
             <Empty>
               {query
                 ? `No commands match “${needle.trim()}”.`
@@ -1421,6 +1399,7 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   let catalogError = ''
   try { list = catalog && tab !== 'plugins' && tab !== 'learned' ? records(catalog[tab] ?? []) : [] }
   catch (failure) { catalogError = desktopError(failure) }
+  const selectedRecord = list.find(row => text(row.name) === selectedSkill)
   const skillCount = ((): number | null => {
     try { return catalog ? records(catalog.skills).length : null } catch { return null }
   })()
@@ -1429,10 +1408,10 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
       {catalogError && <p className="studio-error" role="alert">This runtime returned a {tab} catalog this app build does not understand. {catalogError}</p>}
       <div className="studio-tabs catalog-tabs" role="group" aria-label="Catalog views">
         {([
-          { id: 'skills', label: 'skills' },
-          { id: 'tools', label: 'tools' },
-          { id: 'plugins', label: 'plugins' },
-          { id: 'learned', label: 'learned' },
+          { id: 'skills', label: 'Skills' },
+          { id: 'tools', label: 'Tools' },
+          { id: 'plugins', label: 'Plugins' },
+          { id: 'learned', label: 'Learned' },
         ] as const).map(({ id: name, label }) => (
           <button
             type="button"
@@ -1452,14 +1431,17 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
             {label}{name === 'skills' && skillCount !== null ? ' · ' + skillCount : ''}{name === 'learned' && <LearnedBadge snap={snap} />}
           </button>
         ))}
+      </div>
+      <div className="studio-actions">
         <button
           type="button"
+          className="btn btn--ghost"
           onClick={() => {
             open(null)
             store.openSettings('mcp')
           }}
         >
-          MCP servers
+          Manage MCP servers
         </button>
       </div>
       <Feedback {...request} />
@@ -1659,9 +1641,11 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
           ))}
           {list.length > 0 && !list.some(row => [text(row.name), text(row.description), text(row.source)].join(' ').toLowerCase().includes(needle.toLowerCase())) && <Empty>No matches.</Empty>}
           </nav><section key={selectedSkill} aria-label="Selected capability details" tabIndex={0}>
-            {selectedSkill ? <><h2>{selectedSkill}</h2><p className="studio-muted">{text(list.find(row => text(row.name) === selectedSkill)?.source)}</p>
+            {selectedSkill ? <><h2>{selectedSkill}</h2>
+              {tab === 'tools' && text(selectedRecord?.description) && <p>{text(selectedRecord?.description)}</p>}
+              <p className="studio-muted">{text(selectedRecord?.source)}</p>
               {tab === 'skills' && <button type="button" className="btn btn--solid" onClick={() => { window.dispatchEvent(new CustomEvent('xerxes:insert-command', { detail: '/skill ' + selectedSkill })); open(null) }}>Use in conversation <Icon name="arrow" size={12} /></button>}
-              {detail && <Markdown text={detail} />}
+              {detail && (tab === 'tools' ? <details><summary>Tool definition</summary><pre className="studio-source">{detail}</pre></details> : <Markdown text={detail} />)}
             </> : <Empty>Select a {tab === 'skills' ? 'skill' : 'tool'} to read its details.</Empty>}
           </section></div>
         </>
@@ -1934,6 +1918,7 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
                 <button type="button" disabled={request.busy} onClick={()=>setDeliverySchedule(text(job.id))}>Deliveries</button>
                 <button
                   type="button"
+                  className="schedule-row__remove"
                   disabled={request.busy}
                   onClick={() => {
                     setPendingRemoval(text(job.id))
@@ -2358,7 +2343,7 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
               Summarize
             </button>
           </div>
-          <button type="button" className="context-breakdown-toggle" aria-expanded={snap.contextMenuOpen} onClick={() => store.toggleContextMenu()}>Token breakdown</button>
+          <button type="button" className="context-breakdown-toggle" aria-expanded={snap.contextMenuOpen} onClick={() => store.toggleContextMenu()}>Estimated token breakdown</button>
           {snap.contextMenuOpen && (snap.contextBreakdownLoading ? <p role="status">Estimating token usage…</p> : snap.contextBreakdown ? <dl className="context-breakdown">
             <dt>System prompt</dt><dd>{snap.contextBreakdown.systemPromptTokens.toLocaleString()}</dd>
             <dt>Tools</dt><dd>{snap.contextBreakdown.toolsTokens.toLocaleString()}</dd>
@@ -2638,7 +2623,7 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
           <span>Back to {selectedName}</span>
         </button>
       )}
-      <div className="file-browser__location" title={snap.cwd}><T3Icon name="folder" size={15} /><strong>{needle.includes("/") ? needle : snap.cwd.split('/').filter(Boolean).at(-1) || 'Workspace'}</strong></div>
+      <div className="file-browser__location" title={snap.cwd}><T3Icon name="folder" size={15} /><strong>{snap.cwd.split('/').filter(Boolean).at(-1) || 'Workspace'}</strong></div>
       <label className="file-browser__search"><T3Icon name="search" size={14} />
         <input type="search" aria-label="Filter workspace files by path" value={needle} onChange={(event) => setNeedle(event.target.value)} placeholder="Find a file…" />
         {needle && (
@@ -3543,7 +3528,7 @@ function SnapshotsPanel({ snap }: { snap: Snapshot }): ReactElement {
         </button>
         <button
           type="button"
-          className="btn btn--solid"
+          className={preview ? 'btn' : 'btn btn--solid'}
           disabled={request.busy || snap.turnActive}
           onClick={() =>
             void request.run(async () => {
@@ -3624,7 +3609,7 @@ function SnapshotsPanel({ snap }: { snap: Snapshot }): ReactElement {
             disabled={request.busy || !path || reviewedPath !== path || snap.turnActive}
             onClick={() => setConfirmRestore(true)}
           >
-            Restore reviewed file
+            Restore file…
           </button>
           {confirmRestore && path && (
             <ActionDialog

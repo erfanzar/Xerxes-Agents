@@ -30,7 +30,10 @@ test('an edit diffs line by line: shared lines stay as context, removals come be
 
 test('an edit row shows its diff and stats; a failed one shows the reason and no counts', () => {
   const edit = item('FileEditTool', { file_path: 'src/a.ts', old_string: 'const a = 1\n', new_string: 'const a = 2\n' })
-  const html = renderToStaticMarkup(createElement(FileToolRow, { item: edit, tool: fileToolOf(edit)!, failed: false }))
+  const collapsed = renderToStaticMarkup(createElement(FileToolRow, { item: edit, tool: fileToolOf(edit)!, failed: false }))
+  expect(collapsed).toContain('>Show diff<')
+  expect(collapsed).not.toContain('filetool__line')
+  const html = renderToStaticMarkup(createElement(FileToolRow, { item: edit, tool: fileToolOf(edit)!, failed: false, defaultExpanded: true }))
   expect(html).toContain('>Edit<')
   expect(html).toContain('src/a.ts')
   expect(html).toContain('filetool__line--del')

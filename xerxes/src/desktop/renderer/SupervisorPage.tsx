@@ -147,12 +147,12 @@ export function ConnectHub({ unavailable = false, onOpenSettings, onUseLocal }: 
   return (
     <section className="supervisor supervisor--connect" aria-labelledby="supervisor-connect-title">
       <span className="xempty__mark" aria-hidden="true"><XerxesLogoMark size={52} className="xempty__logo" decorative /></span>
-      <h2 id="supervisor-connect-title">{CONNECT_HUB_TITLE}</h2>
+      <h2 id="supervisor-connect-title">{unavailable ? 'Open Xerxes Desktop' : CONNECT_HUB_TITLE}</h2>
       {unavailable ? (
-        <p className="studio-muted">XERXES is only available in the Xerxes desktop app.</p>
+        <p className="studio-muted">Open the desktop app and choose XERXES in the sidebar.</p>
       ) : (
         <>
-          <p className="studio-muted">XERXES lives on your Hub. Run one on this computer or connect a remote Hub in Settings and this app signs in by itself. Nothing is shown until a Hub is connected.</p>
+          <p className="studio-muted">Connect a Hub in Settings under Hub &amp; phone.{onUseLocal ? ' You can also continue with Local without a Hub.' : ''}</p>
           <div className="hubphone__row">
             <button type="button" className="btn btn--solid" onClick={onOpenSettings}>Open Hub &amp; phone settings</button>
             {onUseLocal ? <button type="button" className="btn" onClick={onUseLocal}>Use Local XERXES</button> : null}
@@ -163,13 +163,14 @@ export function ConnectHub({ unavailable = false, onOpenSettings, onUseLocal }: 
   )
 }
 
-export function SignInFailed({ message, denied, onRetry, onSignInAgain, onOpenSettings }: {
+export function SignInFailed({ message, denied, onRetry, onSignInAgain, onOpenSettings, onUseLocal }: {
   readonly message: string
   /** The Hub refused this desktop, so only a fresh pairing helps. */
   readonly denied: boolean
   readonly onRetry: () => void
   readonly onSignInAgain: () => void
   readonly onOpenSettings: () => void
+  readonly onUseLocal?: () => void
 }): ReactElement {
   return (
     <section className="supervisor supervisor--connect" aria-labelledby="supervisor-signin-title">
@@ -181,6 +182,7 @@ export function SignInFailed({ message, denied, onRetry, onSignInAgain, onOpenSe
           ? <button type="button" className="btn btn--solid" onClick={onSignInAgain}>Pair this desktop again</button>
           : <button type="button" className="btn btn--solid" onClick={onRetry}>Try again</button>}
         <button type="button" className="btn" onClick={onOpenSettings}>Hub &amp; phone settings</button>
+        {onUseLocal ? <button type="button" className="btn" onClick={onUseLocal}>Use Local XERXES</button> : null}
       </div>
     </section>
   )
@@ -189,9 +191,6 @@ export function SignInFailed({ message, denied, onRetry, onSignInAgain, onOpenSe
 export type SuperagentViewTab = 'chat' | 'agents' | 'inbox' | 'watches' | 'jobs' | 'activity' | 'slack'
 
 export interface SuperagentExtras {
-  readonly mode: 'local' | 'hub'
-  readonly canSwitchToHub?: boolean
-  readonly onSwitchMode?: (mode: 'local' | 'hub') => void
   readonly dots: readonly DesktopDotEntry[]
   readonly dotsLoading?: boolean
   readonly activeDotId: string | null
@@ -219,6 +218,7 @@ export interface SuperagentExtras {
 export interface SupervisorViewProps {
   readonly state: HubState
   readonly superagent?: SuperagentExtras
+  readonly onSwitchHost?: () => void
   readonly controlClient?: SuperagentControlClient
   readonly slack?: { readonly client: SupervisorSlackClient; readonly openOAuth: (url: string) => Promise<boolean> }
   readonly hubLabel: string
@@ -280,6 +280,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const [slackOpen, setSlackOpen] = useState(false)
   const [pane, setPane] = useState<'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'>('chat')
   const extras = props.superagent
+  const isLocal = extras !== undefined
   const slack = isHubOwner(state) && supervisor.phase !== 'unsupported' ? props.slack : undefined
   const showSlack = slackOpen && slack !== undefined
   useEffect(() => { if (slack === undefined) setSlackOpen(false) }, [slack])
@@ -379,12 +380,12 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     <section className="supervisor" aria-label="XERXES">
       <header className="supervisor__bar">
         {extras !== undefined || threadAvailable || slack !== undefined ? (
-          <div className="xseg" role="group" aria-label="XERXES view">
+          <div className="xseg supervisor__views" role="group" aria-label="XERXES view">
             <button type="button" aria-pressed={showChat} onClick={() => openExtrasPane('chat')}>Chat</button>
             {extras !== undefined ? (
               <>
                 <button type="button" aria-pressed={!showThread && !showSlack && pane === 'agents'} onClick={() => openExtrasPane('agents')}>
-                  Agents{extras.dots.length > 0 ? <span className="supervisor__count">{extras.dots.length}</span> : null}
+                  Satraps{extras.dots.length > 0 ? <span className="supervisor__count">{extras.dots.length}</span> : null}
                 </button>
                 <button type="button" aria-pressed={!showThread && !showSlack && pane === 'inbox'} onClick={() => openExtrasPane('inbox')}>
                   Inbox
@@ -405,7 +406,6 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             {slack !== undefined ? <button type="button" aria-pressed={showSlack} onClick={() => { closeControls(); setPane('chat'); setSlackOpen(true) }}>Slack</button> : null}
           </div>
         ) : null}
-        <span className="supervisor__flex" />
         <div className="xpills" role="group" aria-label="XERXES status">
           {autopilotAvailable ? (
             <ControlPill name="Autopilot" value={autopilotChip === undefined ? 'Off' : autopilotChip.replace(/^Autopilot on · /, '')}
@@ -425,20 +425,21 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             title={unconfigured ? 'Choose a model for XERXES' : `Model: ${modelChipText(config)}`}
             onClick={() => openTab('model')}
           />
-          {safetyAvailable ? <ControlPill name="Safety" value="Owner controls" tone="off" expanded={controlsTab === 'safety'} onClick={() => openTab('safety')} /> : null}
+          {safetyAvailable ? <button type="button" className="btn" aria-haspopup="dialog" aria-expanded={controlsTab === 'safety'} onClick={() => openTab('safety')}>Safety</button> : null}
         </div>
-        <span className="xbar__sep" aria-hidden="true" />
-        {extras?.onSwitchMode ? (
-          <div className="xmode" role="group" aria-label="Superagent host">
-            <button type="button" aria-pressed={extras.mode === 'local'} onClick={() => extras.onSwitchMode?.('local')}>Local</button>
-            <button type="button" aria-pressed={extras.mode === 'hub'} onClick={() => extras.onSwitchMode?.('hub')}>Hub</button>
-          </div>
-        ) : null}
-        <span className="supervisor__hub" title={`${extras?.mode === 'local' ? 'Local' : 'Hub'}: ${hubLabel}${live ? '' : ' (not connected)'}`}>
-          <span className={`supervisor__dot${live ? ' is-live' : ''}`} aria-hidden="true" />
-          <span className="supervisor__hubname">{hubLabel}</span>
-        </span>
-        <button type="button" className="xicon" aria-label="Hub settings" title="Hub settings" onClick={onOpenSettings}><T3Icon name="settingsGear" size={15} /></button>
+        <div className="supervisor__connection" role="group" aria-label="Connection">
+          {props.onSwitchHost ? (
+            <div className="xseg xmode" role="group" aria-label="Superagent host">
+              <button type="button" aria-pressed={isLocal} onClick={isLocal ? undefined : props.onSwitchHost}>Local</button>
+              <button type="button" aria-pressed={!isLocal} onClick={isLocal ? props.onSwitchHost : undefined}>Hub</button>
+            </div>
+          ) : null}
+          <span className="supervisor__hub" title={`${isLocal ? 'Local' : 'Hub'}: ${hubLabel}${live ? '' : ' (not connected)'}`}>
+            <span className={`supervisor__dot${live ? ' is-live' : ''}`} aria-hidden="true" />
+            <span className="supervisor__hubname">{hubLabel}</span>
+          </span>
+          <button type="button" className="xicon" aria-label="Hub settings" title="Hub settings" onClick={onOpenSettings}><T3Icon name="settingsGear" size={15} /></button>
+        </div>
       </header>
       {controlsTab === undefined ? null : (
         <SupervisorControls
@@ -511,7 +512,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   onRefresh={extras.onRefreshDots}
                   onAskSpawn={() => {
                     setPane('chat')
-                    setText('Spawn a persistent child agent (Dot) to monitor ')
+                    setText('Spawn a persistent Satrap to monitor ')
                     requestAnimationFrame(() => { inputRef.current?.focus(); grow() })
                   }}
                 />
@@ -710,8 +711,6 @@ function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: {
   }, [session])
 
   const extras: SuperagentExtras = {
-    mode: 'local',
-    ...(onSwitchToHub ? { canSwitchToHub: true, onSwitchMode: (m: 'local' | 'hub') => { if (m === 'hub') onSwitchToHub() } } : {}),
     dots: snap.dots,
     dotsLoading: snap.dotsLoading,
     activeDotId: snap.activeDotId,
@@ -740,6 +739,7 @@ function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: {
     <SupervisorView
       state={snap.hub}
       superagent={extras}
+      {...(onSwitchToHub ? { onSwitchHost: onSwitchToHub } : {})}
       controlClient={session.controlClient}
       hubLabel={snap.hostname}
       now={now}
@@ -788,30 +788,7 @@ function Connected({ api, origin, wsUrl, onOpenSettings, onSwitchToLocal }: {
   return (
     <SupervisorView
       state={state}
-      {...(onSwitchToLocal ? {
-        superagent: {
-          mode: 'hub' as const,
-          onSwitchMode: (m: 'local' | 'hub') => { if (m === 'local') onSwitchToLocal() },
-          dots: [],
-          activeDotId: null,
-          activeDot: null,
-          onSelectDot: () => undefined,
-          onControlDot: () => undefined,
-          onRefreshDots: () => undefined,
-          inbox: [],
-          inboxUnread: 0,
-          onMarkInboxRead: () => undefined,
-          onGenerateBriefing: () => undefined,
-          onRefreshInbox: () => undefined,
-          watches: [],
-          memory: [],
-          schedules: [],
-          onControlWatch: () => undefined,
-          onRefreshWatches: () => undefined,
-          jobs: [],
-          onRefreshJobs: () => undefined,
-        },
-      } : {})}
+      {...(onSwitchToLocal ? { onSwitchHost: onSwitchToLocal } : {})}
       controlClient={session.controller.superagentControl}
       slack={{ client: session.slack, openOAuth: openSlackOAuth }}
       hubLabel={hubLabelFor(origin)}
@@ -947,7 +924,8 @@ export function SupervisorPage(): ReactElement {
         />
       )
     case 'failed':
-      return <SignInFailed message={gate.message} denied={gate.denied} onRetry={() => { void load(false) }} onSignInAgain={() => { void load(true) }} onOpenSettings={openSettings} />
+      return <SignInFailed message={gate.message} denied={gate.denied} onRetry={() => { void load(false) }} onSignInAgain={() => { void load(true) }} onOpenSettings={openSettings}
+        {...(localBridge !== undefined ? { onUseLocal: () => setHostMode('local') } : {})} />
     case 'ready':
       return (
         <Connected

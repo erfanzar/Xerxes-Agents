@@ -4,11 +4,19 @@
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { FailedCard, withoutDuplicateFailure } from '../src/desktop/renderer/App.js'
+import { FailedCard, rewindPromptToRestore, withoutDuplicateFailure } from '../src/desktop/renderer/App.js'
 import type { Block } from '../src/desktop/renderer/types.js'
 import { failureView, resetTimeOf } from '../src/desktop/renderer/turnFailure.js'
 
 const error = 'Automatic context compaction failed: provider returned 400. Original conversation retained.'
+test('a superseded rewind cannot restore stale text into the composer', () => {
+  expect(rewindPromptToRestore({ ok: false, superseded: true }, true, 'Restore the old draft')).toBeNull()
+  expect(rewindPromptToRestore({ ok: true, superseded: true, restoredPrompt: 'Restore the old draft' }, true)).toBeNull()
+  expect(rewindPromptToRestore({ ok: true }, true, 'Restore the old draft')).toBe('Restore the old draft')
+  expect(rewindPromptToRestore({ ok: true, restoredPrompt: 'Continue after the runtime restart' }, true)).toBeNull()
+  expect(rewindPromptToRestore({ ok: true, restoredPrompt: 'Keep this draft' }, false)).toBeNull()
+})
+
 test('compaction failure keeps technical evidence and offers compaction instead of resubmitting work', () => {
   const html = renderToStaticMarkup(createElement(FailedCard, { failed: { error, turn: 109, lastUser: 'Continue the goal' } }))
   expect(html).toContain('Original history preserved')

@@ -367,7 +367,7 @@ export function parseSupervisorMessage(raw: unknown): SupervisorMessage | undefi
   const actor = asActor(m.actor)
   const threadId = str(m.thread_id)
   const causalMessageId = str(m.causal_message_id)
-  return { id, role, text: clip(text, 8000), at: isoOr(m.at ?? m.occurred_at, new Date(0).toISOString()), source: m.source === 'voice' ? 'voice' : 'text', ...(m.origin === 'wake' ? { origin: 'wake' as const } : {}), ...(threadId ? { threadId } : {}), ...(causalMessageId ? { causalMessageId } : {}), ...(actor ? { author: actor.display_name } : str(m.author) ? { author: str(m.author)! } : {}) }
+  return { id, role, text: clip(text, 8000), at: isoOr(m.at ?? m.occurred_at ?? m.created_at ?? m.createdAt, new Date(0).toISOString()), source: m.source === 'voice' ? 'voice' : 'text', ...(m.origin === 'wake' ? { origin: 'wake' as const } : {}), ...(threadId ? { threadId } : {}), ...(causalMessageId ? { causalMessageId } : {}), ...(actor ? { author: actor.display_name } : str(m.author) ? { author: str(m.author)! } : {}) }
 }
 
 export type SupervisorStepState = 'running' | 'done' | 'error'
@@ -399,7 +399,7 @@ export function parseSupervisorStep(raw: unknown): SupervisorStep | undefined {
   if (!id || !turnId || text === '' || kind === undefined) return undefined
   const state = typeof s.state === 'string' && LIVE_STEP_STATES.has(s.state) ? (s.state as SupervisorStepState) : 'done'
   const tool = str(s.tool)
-  return { id, turnId, kind, text: clip(text, 400), state, at: isoOr(s.at, new Date(0).toISOString()), ...(tool ? { tool } : {}) }
+  return { id, turnId, kind, text: clip(text, 400), state, at: isoOr(s.at ?? s.created_at ?? s.createdAt, new Date(0).toISOString()), ...(tool ? { tool } : {}) }
 }
 
 const CONFIRMATION_STATES: ReadonlySet<string> = new Set(['pending', 'confirming', 'confirmed', 'cancelled', 'expired', 'failed'])

@@ -1531,6 +1531,7 @@ export type GatewayEvent =
         /** `provider_wait` only: the daemon's estimate of the prompt the model is reading. */
         prompt_tokens?: number
         reasoning_effort?: string
+        compacted?: boolean
         telemetry_delta?: { llm_ms?: number; ttft_ms?: number }
         text?: string
         usage?: Usage

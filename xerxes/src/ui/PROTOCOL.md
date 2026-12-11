@@ -1257,10 +1257,13 @@ methods refuse signed `hub_auth` callers (local clients only) and stream live up
 | `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
 | `superagent.remotes.sync` | `{workspaces:[{id,label,host,project_dir,socket_path}]}` | `{ok:true,count}` — local-only RPC used by Desktop to federate currently connected SSH remote workspaces (via Desktop's live local forwarded Unix sockets) into the Mac's local Superagent so it can inspect and control remote sessions without running Superagent on the remote host. |
 
-`workspace.filePreview` accepts `{session_key,path}` for an active session and returns
-`{ok:true,path,content,truncated}`. Paths resolve inside that session's workspace;
-canonical paths outside it (including symlinks) and non-regular files are rejected.
-UTF-8 text is limited to 128 KiB and retains whitespace; binary or invalid UTF-8
+`workspace.filePreview` accepts `{session_key,path,allow_global?}` for an active session and returns
+`{ok:true,path,content,truncated}`. Relative paths resolve strictly inside that session's
+workspace (including symlinks); non-sensitive absolute paths inside global agent config/skills
+directories (or any non-sensitive absolute host path when `allow_global:true` is passed) open
+read-only (`read_only:true`, without `version`), while `..` traversals, sensitive
+credential/system files, non-owned Antigravity brain directories, and non-regular files
+are rejected. UTF-8 text is limited to 128 KiB and retains whitespace; binary or invalid UTF-8
 files return errors. This read-only operation does not append messages, execute a
 tool, or call a provider. Older daemons may report an unsupported method. A preview of
 a whole file (not `truncated`) also carries `version`, the SHA-256 of its bytes.
@@ -1907,8 +1910,8 @@ Compaction lifecycle uses `status_update` with `kind: "compressing"` and a
 user-facing `text` while work is in progress, followed by `kind: "compaction"`
 when the attempt ends. These events also cover mid-turn automatic compaction and
 context-overflow recovery. The end event clears the activity indicator; it does
-not imply success. Error reporting remains separate. Ordinary telemetry does not
-clear an active compaction indicator.
+not imply success unless `compacted: true` is present. Error reporting remains
+separate. Ordinary telemetry does not clear an active compaction indicator.
 
 Provider requests emit `status_update` with `kind: "provider_wait"` before
 waiting for output and `kind: "provider_ready"` when output begins or that

@@ -90,7 +90,8 @@ export function FirstRunSetup({ snap }: { snap: Snapshot }): ReactElement | null
               beats claiming there are "a few things" when there is one. */}
           <p>{state.ready ? 'Workspace, runtime, and model are all ready.' : `${setupTodo(state)}, then you can start.`}</p>
         </div>
-        <button type="button" className="btn btn--ghost" onClick={finish}>{state.ready ? 'Close' : 'Later'}</button>
+        {/* Once everything is ready the footer's Done is the way out; a second Close beside the title only repeated it. */}
+        {!state.ready && <button type="button" className="btn btn--ghost" onClick={finish}>Later</button>}
       </div>
       <div className="setup-steps">
         <div>

@@ -53,23 +53,23 @@ import { T3Icon, type T3IconName } from './T3Icons.js'
 
 // ── Settings modal ──────────────────────────────────────────────────────
 
-const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3IconName; group: 'App' | 'Models & Agents' | 'Integrations' }> = [
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3IconName; group: 'App' | 'Models & agents' | 'Integrations' }> = [
   { id: 'general', label: 'General', icon: 'sliders', group: 'App' },
   { id: 'permissions', label: 'Permissions', icon: 'shieldCheck', group: 'App' },
   { id: 'terminals', label: 'Terminals', icon: 'terminalSquare', group: 'App' },
   { id: 'macos', label: 'macOS permissions', icon: 'monitor', group: 'App' },
-  { id: 'models', label: 'Models & Providers', icon: 'sparkles', group: 'Models & Agents' },
-  { id: 'intelligence', label: 'Agent intelligence', icon: 'workflow', group: 'Models & Agents' },
-  { id: 'agents', label: 'Agent presets', icon: 'bot', group: 'Models & Agents' },
+  { id: 'models', label: 'Models & providers', icon: 'sparkles', group: 'Models & agents' },
+  { id: 'intelligence', label: 'Agent intelligence', icon: 'workflow', group: 'Models & agents' },
+  { id: 'agents', label: 'Agent presets', icon: 'bot', group: 'Models & agents' },
   { id: 'channels', label: 'Channels', icon: 'messagesSquare', group: 'Integrations' },
-  { id: 'mcp', label: 'MCP Servers', icon: 'server', group: 'Integrations' },
+  { id: 'mcp', label: 'MCP servers', icon: 'server', group: 'Integrations' },
   { id: 'lsp', label: 'Language servers', icon: 'codeEditor', group: 'Integrations' },
   { id: 'hub', label: 'Hub & phone', icon: 'globe', group: 'Integrations' },
 ]
 
-const SETTINGS_NAV_GROUPS: ReadonlyArray<'App' | 'Models & Agents' | 'Integrations'> = [
+const SETTINGS_NAV_GROUPS: ReadonlyArray<'App' | 'Models & agents' | 'Integrations'> = [
   'App',
-  'Models & Agents',
+  'Models & agents',
   'Integrations',
 ]
 
@@ -98,6 +98,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const ref = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const filterHintId = useId()
   useDialogFocus(ref, snap.settingsOpen)
   // Settings modal: quiet search bar (focused via / or ⌘F) + grouped left rail.
   const [tabFilter, setTabFilter] = useState('')
@@ -230,6 +231,11 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const activeTabMeta = SETTINGS_TABS.find(tab => tab.id === activeTab) ?? SETTINGS_TABS[0]!
   const filterQuery = tabFilter.trim().toLowerCase()
   const filteredTabs = SETTINGS_TABS.filter(tab => !filterQuery || tab.label.toLowerCase().includes(filterQuery) || tab.group.toLowerCase().includes(filterQuery))
+  const noMatchingSections = filteredTabs.length === 0
+  const clearSectionFilter = (): void => {
+    setTabFilter('')
+    searchInputRef.current?.focus()
+  }
   const renderTabButton = (tab: (typeof SETTINGS_TABS)[number]): ReactElement => (
     <button
       key={tab.id}
@@ -244,53 +250,53 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   )
   return (
     <div className="backdrop" onMouseDown={closeOnBackdrop}>
-      <div className="modal" ref={ref} role="dialog" aria-modal="true" aria-label="Settings">
+      <div className="modal" ref={ref} role="dialog" aria-modal="true" aria-label="Settings" data-active-tab={activeTab}>
         <nav className="modal__side" aria-label="Settings sections">
           <div className="settings-side__top">
-            <button type="button" className="settings-back" aria-label="Close settings" onClick={() => store.closeSettings()}>
-              <span className="settings-back__icon"><T3Icon name="arrowRight" size={14} /></span>
-              <span>Back</span>
-            </button>
-            <label className="settings-search">
+            <div className="settings-search">
               <T3Icon name="search" size={14} />
               <input
                 ref={searchInputRef}
                 type="search"
-                aria-label="Search settings"
-                placeholder="Search"
+                aria-label="Filter settings sections"
+                aria-describedby={filterHintId}
+                placeholder="Filter sections"
                 value={tabFilter}
                 onChange={event => setTabFilter(event.target.value)}
               />
               {tabFilter ? (
-                <button type="button" className="settings-search__clear" aria-label="Clear settings search" onClick={() => { setTabFilter(''); searchInputRef.current?.focus() }}>
+                <button type="button" className="settings-search__clear" aria-label="Clear section filter" onClick={clearSectionFilter}>
                   <T3Icon name="close" size={12} />
                 </button>
               ) : (
                 <kbd className="settings-search__kbd" aria-hidden="true">/</kbd>
               )}
-            </label>
-          </div>
-          {filterQuery ? (
-            <div className="settings-nav-groups">
-              {filteredTabs.map(renderTabButton)}
-              {filteredTabs.length === 0 && <p className="settings-nav-empty" role="status">No settings found</p>}
             </div>
-          ) : (
-            <div className="settings-nav-groups">
-              {SETTINGS_NAV_GROUPS.map(group => (
+            <p className="settings-search__hint" id={filterHintId}>Filter by section or group name</p>
+          </div>
+          <div className="settings-nav-groups">
+            <span className="sr-only" role="status">{noMatchingSections ? 'No matching sections' : ''}</span>
+            {noMatchingSections && (
+              <div className="settings-nav-recovery">
+                <p className="settings-nav-empty">No matching sections</p>
+                <button type="button" className="btn settings-nav-recovery__clear" onClick={clearSectionFilter}>Show all sections</button>
+              </div>
+            )}
+            {SETTINGS_NAV_GROUPS.map(group => {
+              const matchingTabs = filteredTabs.filter(tab => tab.group === group)
+              if (matchingTabs.length === 0) return null
+              return (
                 <div key={group} className="settings-nav-group" role="group" aria-label={group}>
                   <h3 className="settings-nav-group__title">{group}</h3>
-                  <div className="settings-nav-group__list">
-                    {SETTINGS_TABS.filter(tab => tab.group === group).map(renderTabButton)}
-                  </div>
+                  <div className="settings-nav-group__list">{matchingTabs.map(renderTabButton)}</div>
                 </div>
-              ))}
-            </div>
-          )}
+              )
+            })}
+          </div>
           <div className="modal__sidefoot">
             <span className={`appr-policy${snap.connection === 'online' ? ' is-online' : ''}`}>
               <span className="appr-policy__dot" aria-hidden="true" />
-              {snap.connection === 'online' ? 'Runtime connected' : 'Offline · Reconnect to edit'}
+              {snap.connection === 'online' ? 'Runtime connected' : 'Runtime offline'}
             </span>
           </div>
         </nav>
@@ -299,7 +305,9 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
             <nav className="settings-topbar__crumb" aria-label="Settings breadcrumb">
               <span className="settings-topbar__root">Settings</span>
               <span className="settings-topbar__sep" aria-hidden="true">/</span>
-              <span className="settings-topbar__current">{activeTabMeta.label}</span>
+              <span className="settings-topbar__group">{activeTabMeta.group}</span>
+              <span className="settings-topbar__sep" aria-hidden="true">/</span>
+              <span className="settings-topbar__current" aria-current="page">{activeTabMeta.label}</span>
             </nav>
             <button type="button" className="settings-topbar__close" aria-label="Close settings dialog" onClick={() => store.closeSettings()}>
               <T3Icon name="close" size={15} />
@@ -400,7 +408,15 @@ function useThemeChoice(): [string, (next: string) => void] {
 const NOTIFICATIONS_KEY = 'xerxes.notifications'
 
 /** GeneralCard's native switches: OS pings + launch-at-login (mockup 10). */
-function useNativeSwitches(): { notifications: boolean; loginItem: boolean | null; toggleNotifications: () => void; toggleLoginItem: () => void } {
+function useNativeSwitches(): {
+  notifications: boolean
+  loginItem: boolean | null
+  notifyOsStatus: { permission: string; alertStyle?: string; message?: string } | null
+  notifyTestNote: string
+  toggleNotifications: () => void
+  toggleLoginItem: () => void
+  runNotificationTest: () => void
+} {
   const [notifications, setNotifications] = useState(() => {
     try {
       return (typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTIFICATIONS_KEY)) !== '0'
@@ -409,17 +425,34 @@ function useNativeSwitches(): { notifications: boolean; loginItem: boolean | nul
     }
   })
   const [loginItem, setLoginItem] = useState<boolean | null>(null)
+  const [notifyOsStatus, setNotifyOsStatus] = useState<{ permission: string; alertStyle?: string; message?: string } | null>(null)
+  const [notifyTestNote, setNotifyTestNote] = useState('')
+  const refreshOsStatus = (): void => {
+    if (typeof window === 'undefined') return
+    void window.xerxes?.getNotificationStatus?.().then(status => {
+      setNotifyOsStatus(status?.os ? {
+        permission: status.os.permission,
+        ...(status.os.alertStyle ? { alertStyle: status.os.alertStyle } : {}),
+        ...(status.os.message ? { message: status.os.message } : {}),
+      } : null)
+    }).catch(() => {})
+  }
   // Push the persisted preference once the shell is live; effects do not run
   // in the SSR/test render, so this stays headless-safe.
   useEffect(() => {
     if (typeof window === 'undefined') return
     void window.xerxes?.setNotifications?.(notifications)
     void window.xerxes?.getLoginItem?.().then(state => setLoginItem(state)).catch(() => setLoginItem(null))
+    refreshOsStatus()
+    const onFocus = (): void => refreshOsStatus()
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const toggleNotifications = (): void => {
     const next = !notifications
     setNotifications(next)
+    setNotifyTestNote('')
     try {
       localStorage?.setItem(NOTIFICATIONS_KEY, next ? '1' : '0')
     } catch {
@@ -431,7 +464,31 @@ function useNativeSwitches(): { notifications: boolean; loginItem: boolean | nul
     if (typeof window === 'undefined') return
     void window.xerxes?.setLoginItem?.(!loginItem).then(state => setLoginItem(state)).catch(() => setLoginItem(null))
   }
-  return { notifications, loginItem, toggleNotifications, toggleLoginItem }
+  const runNotificationTest = (): void => {
+    if (typeof window === 'undefined') return
+    setNotifyTestNote('Sending…')
+    void Promise.all([
+      window.xerxes?.testNotification?.(),
+      window.xerxes?.getNotificationStatus?.(),
+    ]).then(([sent, status]) => {
+      const os = status?.os
+      if (os) {
+        setNotifyOsStatus({
+          permission: os.permission,
+          ...(os.alertStyle ? { alertStyle: os.alertStyle } : {}),
+          ...(os.message ? { message: os.message } : {}),
+        })
+      }
+      if (os?.permission === 'disabled' || os?.permission === 'none_style') {
+        setNotifyTestNote(os.message ?? 'Blocked by macOS System Settings — click System Settings to enable Banners for Xerxes Agents.')
+      } else if (sent) {
+        setNotifyTestNote('Sent to macOS Notification Center.')
+      } else {
+        setNotifyTestNote('System notifications are unavailable on this host.')
+      }
+    }).catch(() => setNotifyTestNote('Could not send test notification.'))
+  }
+  return { notifications, loginItem, notifyOsStatus, notifyTestNote, toggleNotifications, toggleLoginItem, runNotificationTest }
 }
 
 /** MCP server statuses (mockup 19) — the daemon is the source of truth. */
@@ -452,7 +509,7 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
   const entries = Object.entries(snap.mcpStatus)
   return (
     <>
-      <h2 className="modal__title">MCP Servers</h2>
+      <h2 className="modal__title">MCP servers</h2>
       {/* The error used to lead, so a first-time visitor read a failure
           before ever learning what the panel is for. */}
       <p className="modal__sub">External tools the agents may call. Tool calls still pass the permission policy; enabling a server is not an auto-approve.</p>
@@ -463,7 +520,6 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
         <div className="row">
           <div className="row__main">
             <div className="row__t">No MCP servers configured</div>
-            <div className="row__s">Add servers to <code>~/.xerxes/mcp.json</code>; the runtime connects them at startup.</div>
           </div>
         </div>
       )) : entries.map(([name, status]) => (
@@ -482,10 +538,10 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
       </div>
       <div className="settings-actions">
         <button type="button" className="btn btn--ghost" disabled={busy !== null || snap.connection !== 'online'} onClick={() => { void refresh() }}>Refresh status</button>
-        <button type="button" className="btn btn--ghost" disabled={busy !== null || snap.connection !== 'online'} onClick={() => { void refresh(true) }}>Reload servers</button>
+        <button type="button" className="btn btn--ghost" disabled={busy !== null || snap.connection !== 'online'} onClick={() => { void refresh(true) }}>{busy === 'reload' ? 'Reconnecting servers…' : 'Reconnect all servers'}</button>
       </div>
       <p className="modal__sub settings-footnote">
-        Config: <code>~/.xerxes/mcp.json</code> · A reload reconnects every configured server.
+        Add servers to <code>~/.xerxes/mcp.json</code>. The runtime connects them at startup.
       </p>
     </>
   )
@@ -670,6 +726,9 @@ function PalettePreview({ palette, mode }: { palette: Palette | undefined; mode:
  * without one the surfaces are solid. Xerxes keeps its own colours, or the
  * background's, when none is chosen.
  */
+/** Colour themes shown before "Show all": two rows of three at the settings width. */
+const COLLAPSED_PALETTE_COUNT = 6
+
 function PaletteField(): ReactElement {
   const vscode = isVscodeHost()
   const neo = useNeoStyle()
@@ -686,6 +745,7 @@ function PaletteField(): ReactElement {
     typeof document !== 'undefined' && (document.documentElement.getAttribute?.('data-theme') ?? document.documentElement.dataset?.theme) === 'light' ? 'light' : 'dark'
   const [current, setCurrent] = useState<string | undefined>(readPalette)
   const [mode, setMode] = useState<'light' | 'dark'>(readMode)
+  const [showAll, setShowAll] = useState(false)
   useEffect(() => {
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
     const observer = new MutationObserver(() => {
@@ -714,6 +774,13 @@ function PaletteField(): ReactElement {
     { name: undefined, label: 'Xerxes', description: vscode ? 'VS Code\'s own colours' : 'Built-in colours, or the background\'s', palette: undefined },
     ...PALETTES.map(palette => ({ name: palette.name, label: palette.label, description: palette.description, palette })),
   ]
+  // Two rows by default: the full set is eight rows of cards and pushed every other
+  // General setting far down the page. The chosen theme always stays in view.
+  // VS Code's single-page settings keep the whole list.
+  const collapsible = !vscode && options.length > COLLAPSED_PALETTE_COUNT
+  const shown = collapsible && !showAll
+    ? options.filter((option, index) => index < COLLAPSED_PALETTE_COUNT || option.name === current)
+    : options
   return (
     <div className="field palette-field">
       <label id="palette-label">Colour theme</label>
@@ -723,7 +790,7 @@ function PaletteField(): ReactElement {
           ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Xerxes keeps Neo\'s default cobalt accents.'
           : 'With a background, the theme tints the glass over it; Light / Dark picks the theme\'s variant.'}</p>
       <div className="palette-grid" role="radiogroup" aria-labelledby="palette-label">
-        {options.map(option => (
+        {shown.map(option => (
           <button type="button" key={option.label} role="radio" aria-checked={current === option.name} className={`palette-card${current === option.name ? ' is-on' : ''}`} onClick={() => choose(option.name)}>
             <PalettePreview palette={option.palette} mode={mode} />
             <span className="palette-card__label">{option.label}</span>
@@ -731,6 +798,11 @@ function PaletteField(): ReactElement {
           </button>
         ))}
       </div>
+      {collapsible && (
+        <button type="button" className="btn palette-grid__more" aria-expanded={showAll} onClick={() => setShowAll(value => !value)}>
+          {showAll ? 'Show fewer themes' : `Show all ${options.length} themes`}
+        </button>
+      )}
     </div>
   )
 }
@@ -943,7 +1015,7 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
   const [theme, setTheme] = useThemeChoice()
   const [fontSize, setFontSize] = useState(() =>
     typeof document === 'undefined' ? DEFAULT_FONT_SIZE : document.documentElement.getAttribute('data-font') ?? DEFAULT_FONT_SIZE)
-  const { notifications, loginItem, toggleNotifications, toggleLoginItem } = useNativeSwitches()
+  const { notifications, loginItem, notifyOsStatus, notifyTestNote, toggleNotifications, toggleLoginItem, runNotificationTest } = useNativeSwitches()
   const applyFont = (size: string): void => {
     if (typeof document !== 'undefined') document.documentElement.setAttribute('data-font', size)
     const font = FONT_SIZES.find(value => value === size)
@@ -953,7 +1025,7 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <>
       <h2 className="modal__title">General</h2>
-      <p className="modal__sub">Appearance, workspace, and runtime preferences apply immediately. Per-task controls are marked below.</p>
+      <p className="modal__sub">Customize how Xerxes looks and works, and review the current workspace and session.</p>
 
       <section className="settings-section-block" aria-labelledby="general-appearance-heading">
         <h3 id="general-appearance-heading" className="row__t settings-section">Appearance</h3>
@@ -1049,16 +1121,20 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
           <div className="row">
             <div className="row__main">
               <div className="row__t">Notifications</div>
-              <div className="row__s">Send system-wide OS notifications when an agent creates an artifact, needs input, stops, fails, or finishes. Allow alerts for Xerxes Agents in System Settings.</div>
+              <div className="row__s">
+                {notifyOsStatus?.permission === 'disabled' || notifyOsStatus?.permission === 'none_style'
+                  ? (notifyOsStatus.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.')
+                  : notifyTestNote || 'Send system-wide OS notifications when an agent creates an artifact, needs input, stops, fails, or finishes. Allow alerts for Xerxes Agents in System Settings.'}
+              </div>
             </div>
             <div className="row__controls">
               {typeof window !== 'undefined' && typeof window.xerxes?.openNotificationSettings === 'function' && (
                 <button
                   type="button"
-                  className="btn btn--ghost"
+                  className={notifyOsStatus?.permission === 'disabled' || notifyOsStatus?.permission === 'none_style' ? 'btn btn--primary' : 'btn btn--ghost'}
                   onClick={() => { void window.xerxes?.openNotificationSettings?.() }}
                 >
-                  System Settings
+                  Open System Settings
                 </button>
               )}
               {typeof window !== 'undefined' && typeof window.xerxes?.testNotification === 'function' && (
@@ -1066,9 +1142,9 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
                   type="button"
                   className="btn btn--ghost"
                   disabled={!notifications}
-                  onClick={() => { void window.xerxes?.testNotification?.() }}
+                  onClick={runNotificationTest}
                 >
-                  Test
+                  Send test notification
                 </button>
               )}
               <button
@@ -1188,7 +1264,7 @@ function AgentPresetsCard({ snap }: { snap: Snapshot }): ReactElement {
       <h2 className="modal__title">Agent presets</h2>
       {(readError || snap.agentPresetsError) && <p className="studio-error" role="alert">{readError || snap.agentPresetsError}</p>}
       <p className="modal__sub">
-        A preset is the tools, system prompt, and subagents one session runs. Duplicate a known-good preset and edit its files, or let Creator mode draft one. Running sessions keep the preset they started with.
+        A preset is the tools, system prompt, and subagents one session runs. Duplicate a known-good preset and edit its files, or let Creator mode draft one. Changing the default affects new sessions. To switch this session, choose Use here after the current turn finishes.
       </p>
       {!detailOpen && <><button type="button" className="pcard pcard--add" disabled={unavailable || !presets.some(row => row.id === 'creator' && !row.broken)} onClick={() => { void store.draftAgentPreset() }}>
         <span className="pcard__main"><span className="pcard__text"><span className="pcard__name"><Icon name="plus" size={12} /> Draft a custom preset with Creator mode</span><span className="pcard__meta">Starts a fresh Creator session that drafts it with you</span></span></span>
@@ -1316,7 +1392,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
     : null
   return (
     <>
-      <h2 className="modal__title">Models & Providers</h2>
+      <h2 className="modal__title">Models & providers</h2>
       {snap.storageScope?.startsWith('ssh:') && <RemoteProviders key={snap.sessionKey} remote={typeof window === 'undefined' ? undefined : window.xerxes?.remote} accounts={typeof window === 'undefined' ? undefined : window.xerxes?.accounts} relay={snap.providerRelay} changed={()=>store.loadModels(true)}/>}
       {/* Private and Hybrid run Bonsai on the workspace host, so the choice is offered for this Mac only. */}
       {!snap.storageScope?.startsWith('ssh:') && <RunModeSection snap={snap} />}
@@ -1374,6 +1450,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
         const group = USAGE_GROUP_LABEL[providerGroup(provider)]
         const heading = index === 0 || providerGroup(sorted[index - 1]!) !== providerGroup(provider)
         const name = provider.label || provider.name
+        const removeLabel = slot?.remove ? 'Remove account' : 'Remove profile'
         const tone = row.chip === 'Mac not connected' ? 'needs' : row.chip === 'host default' ? 'quiet' : 'accent'
         const useViaLabel = isMacPlatform() ? 'Use via Mac' : 'Use via this computer'
         return (
@@ -1396,7 +1473,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
             <span className="provcard__tools">
               {confirmDelete === provider.name ? (
                 <>
-                  <button type="button" className="btn btn--danger" disabled={snap.turnActive} onClick={() => { setConfirmDelete(null); store.deleteProvider(provider.name) }}>Delete for good</button>
+                  <button type="button" className="btn btn--danger" disabled={snap.turnActive} onClick={() => { setConfirmDelete(null); store.deleteProvider(provider.name) }}>Remove profile</button>
                   <button type="button" className="btn" onClick={() => setConfirmDelete(null)}>Keep</button>
                 </>
               ) : (
@@ -1415,7 +1492,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
                   <button type="button" className="btn" disabled={snap.turnActive} title={`Edit ${name}`} onClick={() => setForm(provider.name)}>Edit</button>
                   {/* A signed-in account's Remove also clears its credential; deleting only the profile would be relinked. */}
                   {!provider.active && (
-                    <button type="button" className="btn" disabled={snap.turnActive || slot?.busy === true} title={`Delete ${name}`} onClick={() => slot?.remove ? slot.remove() : setConfirmDelete(provider.name)}>Remove</button>
+                    <button type="button" className="btn" disabled={snap.turnActive || slot?.busy === true} title={`${removeLabel}: ${name}`} onClick={() => slot?.remove ? slot.remove() : setConfirmDelete(provider.name)}>{removeLabel}</button>
                   )}
                 </>
               )}
@@ -1428,7 +1505,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
       {form === false && (
         <button type="button" className="provcard provcard--add" disabled={snap.turnActive} onClick={() => setForm(true)}>
           <span className="provcard__avatar" aria-hidden="true"><Icon name="plus" size={15} /></span>
-          <span className="provcard__text"><span className="provcard__name">Add provider</span><span className="provcard__meta">An API key, a local endpoint or a sign-in</span></span>
+          <span className="provcard__text"><span className="provcard__name">Add provider profile</span><span className="provcard__meta">Configure an API key or endpoint</span></span>
         </button>
       )}
       </div>
@@ -1861,7 +1938,8 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
 
       <div className="field">
         <label id="perm-mode-label">{snap.planMode ? 'Saved permission mode' : 'Permission mode'}</label>
-        <div className="optlist" role="group" aria-labelledby="perm-mode-label">
+        <p className="row__s" id="perm-mode-scope">Applies to this session</p>
+        <div className="optlist" role="group" aria-labelledby="perm-mode-label" aria-describedby="perm-mode-scope">
           {PERMISSION_MODES.map(mode => (
             <button
               type="button"
@@ -1886,13 +1964,7 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
         <div className="row">
           <div className="row__main">
             <div className="row__t">Approval shortcuts</div>
-            <div className="row__s keyhints"><span><kbd>1</kbd> Allow once</span><span><kbd>2</kbd> This session</span><span><kbd>3</kbd> Deny</span><span>while a request is showing</span></div>
-          </div>
-        </div>
-        <div className="row">
-          <div className="row__main">
-            <div className="row__t">Scope</div>
-            <div className="row__s">Current session on the shared daemon</div>
+            <div className="row__s keyhints"><span><kbd>1</kbd> or <kbd>⌘</kbd><kbd>↵</kbd> Allow once</span><span><kbd>2</kbd> Allow for this session</span><span><kbd>3</kbd> Deny</span><span>while a request is showing</span></div>
           </div>
         </div>
       </div>
@@ -2212,12 +2284,11 @@ export function ModelMenu({ snap, onClose }: { snap: Snapshot; onClose: () => vo
 // ── Context usage popover ───────────────────────────────────────────────
 
 const compactTokens = (value: number): string =>
-  value >= 1000 ? `~${(value / 1000).toFixed(1).replace(/\.0$/, '')}K` : `~${Math.round(value)}`
+  value >= 1000 ? `${(value / 1000).toFixed(1).replace(/\.0$/, '')}K` : `${Math.round(value)}`
 
 /**
  * Context window split: the daemon estimates system-prompt, tool-schema, and
- * transcript tokens with the same counter that drives auto-compaction. Every
- * number carries `~` because it is an estimate, not provider telemetry.
+ * transcript tokens with the same counter that drives auto-compaction.
  */
 export function ContextMenu({ snap, onClose }: { snap: Snapshot; onClose: () => void }): ReactElement {
   const ref = useRef<HTMLDivElement>(null)
@@ -2262,7 +2333,7 @@ export function ContextMenu({ snap, onClose }: { snap: Snapshot; onClose: () => 
                 : `${percent}% of context used`}
           </span>
           {!snap.contextBreakdownLoading && limit > 0 && (
-            <span className="ctxpop__frac">{compactTokens(total)} / {compactTokens(limit)}</span>
+            <span className="ctxpop__frac">~{compactTokens(total)} / {compactTokens(limit)}</span>
           )}
         </div>
         {limit > 0 && (
@@ -2270,6 +2341,7 @@ export function ContextMenu({ snap, onClose }: { snap: Snapshot; onClose: () => 
             <div className="meter__fill" style={{ width: `${Math.min(100, (total / limit) * 100)}%` }} />
           </div>
         )}
+        {rows.length > 0 && <div className="row__t">Estimated token breakdown</div>}
         {rows.map(row => (
           <div key={row.label} className="ctxpop__row">
             <span className="ctxpop__swatch" style={{ background: row.tone }} />
@@ -2454,8 +2526,8 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
       { id: 'models-settings', icon: 'spark', label: 'Models & Providers settings…', run: () => store.openSettings('models') },
       { id: 'intelligence-settings', icon: 'spark', label: 'Agent intelligence settings…', run: () => store.openSettings('intelligence') },
       { id: 'permissions', icon: 'shield', label: 'Permissions settings…', run: () => store.openSettings('permissions') },
+      { id: 'panel:artifacts', icon: 'stack', label: 'Artifacts', hint: 'Reports, plans & widgets', run: () => navigate('artifacts') },
       ...(isVscodeHost() ? [
-        { id: 'panel:artifacts', icon: 'stack', label: 'Artifacts', hint: 'Reports, plans & widgets', run: () => navigate('artifacts') } satisfies PaletteAction,
         { id: 'panel:activity', icon: 'activity', label: 'Activity', hint: 'Live runs & tools', run: () => navigate('activity') } satisfies PaletteAction,
         { id: 'panel:subagents', icon: 'agents', label: 'Subagents', hint: 'Running & finished subagents', run: () => navigate('subagents') } satisfies PaletteAction,
         { id: 'panel:swarm', icon: 'tree', label: 'Immortals Board', hint: 'Multi-agent swarm', run: () => navigate('swarm') } satisfies PaletteAction,
@@ -2585,7 +2657,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <>
       <div className="backdrop backdrop--clear" onClick={() => store.closePalette()} />
-      <div className="palette" role="dialog" aria-label="Command palette">
+      <div className="palette command-palette" role="dialog" aria-label="Command palette">
         <input
           ref={ref}
           type="search"
@@ -2626,7 +2698,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
               onClick={() => run(action)}
             >
               <span className="prow__ico">{action.icon && <Icon name={action.icon} size={14} />}</span>
-              {action.label}
+              <span className="command-palette__label">{action.label}</span>
               {action.hint ? <span className="prow__kbd">{action.hint}</span> : null}
             </button>
           ))}

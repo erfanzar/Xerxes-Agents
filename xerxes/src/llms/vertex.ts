@@ -518,7 +518,7 @@ export function vertexContentsFromMessages(
 }
 
 function thinkingLevelFromEffort(effort: string | undefined): string | undefined {
-  switch (effort) {
+  switch (effort?.trim().toLowerCase()) {
     case 'minimal':
       return 'MINIMAL'
     case 'low':
@@ -526,7 +526,31 @@ function thinkingLevelFromEffort(effort: string | undefined): string | undefined
     case 'medium':
       return 'MEDIUM'
     case 'high':
+    case 'xhigh':
+    case 'max':
       return 'HIGH'
+    default:
+      return undefined
+  }
+}
+
+function usesThinkingLevel(modelId: string): boolean {
+  const id = modelId.toLowerCase()
+  return id.includes('gemini-3') || id.includes('gemma-4') || id === 'gemini-flash-latest' || id === 'gemini-flash-lite-latest'
+}
+
+function defaultVertexThinkingBudget(effort: string | undefined): number | undefined {
+  switch (effort?.trim().toLowerCase()) {
+    case 'minimal':
+      return 1024
+    case 'low':
+      return 2048
+    case 'medium':
+      return 8192
+    case 'high':
+    case 'xhigh':
+    case 'max':
+      return 16384
     default:
       return undefined
   }
@@ -612,19 +636,22 @@ export function vertexPayload(request: CompletionRequest): VertexPayload {
   }
 
   if (request.thinking && reasoningCapability?.supported !== false) {
-    const thinkingConfig: Record<string, unknown> = { includeThoughts: true }
-    // The effort offered was the model's own word; Gemini expresses it as a thinking level.
-    const level = thinkingLevelFromEffort(request.thinking.effort)
-    if (level) {
-      thinkingConfig.thinkingLevel = level
-    } else if (request.thinking.budgetTokens !== undefined) {
-      thinkingConfig.thinkingBudget = request.thinking.budgetTokens
+    const effortNorm = request.thinking.effort?.trim().toLowerCase()
+    const thinkingDisabled = effortNorm === 'off' || effortNorm === 'none' || effortNorm === 'disabled'
+    if (thinkingDisabled) {
+      // Explicitly disabled thinking on a reasoning model still needs a config
+      // so Gemini 3 models do not leak hidden thoughts into the reply.
+      generationConfig.thinkingConfig = disabledThinkingConfig(modelId)
+    } else {
+      const thinkingConfig: Record<string, unknown> = { includeThoughts: true }
+      const level = thinkingLevelFromEffort(request.thinking.effort)
+      if (level) {
+        thinkingConfig.thinkingLevel = level
+      } else if (request.thinking.budgetTokens !== undefined) {
+        thinkingConfig.thinkingBudget = request.thinking.budgetTokens
+      }
+      generationConfig.thinkingConfig = thinkingConfig
     }
-    generationConfig.thinkingConfig = thinkingConfig
-  } else if (request.thinking && reasoningCapability?.supported === false) {
-    // Explicitly disabled thinking on a reasoning model still needs a config
-    // so Gemini 3 models do not leak hidden thoughts into the reply.
-    generationConfig.thinkingConfig = disabledThinkingConfig(modelId)
   }
   if (Object.keys(generationConfig).length) config.generationConfig = generationConfig
 
@@ -771,6 +798,7 @@ export class GoogleVertexClient implements LlmClient {
     const toolCalls: ToolCall[] = []
     for (const part of candidate?.content?.parts ?? []) {
       if (part.functionCall) {
+        if (isValidThoughtSignature(part.thoughtSignature)) thinkingSignature = part.thoughtSignature
         const args = (part.functionCall.args ?? {}) as JsonObject
         toolCalls.push({
           id: part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? ''),
@@ -806,7 +834,8 @@ export class GoogleVertexClient implements LlmClient {
     if (!response.body) {
       throw new ProviderError('google-vertex', 'streamGenerateContent returned no response body')
     }
-    const pendingToolCalls = new Map<number, PendingVertexToolCall>()
+    const pendingToolCalls = new Map<string, PendingVertexToolCall>()
+    let nextToolCallSeq = 0
     let rawFinishReason: string | undefined
     let usage: TokenUsage | undefined
     let thinkingSignature: string | undefined
@@ -820,11 +849,15 @@ export class GoogleVertexClient implements LlmClient {
         throw new ProviderError('google-vertex', 'streamGenerateContent produced a malformed SSE event')
       }
       const candidate = chunk.candidates?.[0]
-      for (const [index, part] of (candidate?.content?.parts ?? []).entries()) {
+      for (const part of candidate?.content?.parts ?? []) {
         if (part.functionCall) {
+          const signature = isValidThoughtSignature(part.thoughtSignature) ? part.thoughtSignature : undefined
+          if (signature) thinkingSignature = signature
           const args = (part.functionCall.args ?? {}) as JsonObject
-          pendingToolCalls.set(index, {
-            id: part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? ''),
+          const id = part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? '')
+          const key = part.functionCall.id || `seq-${nextToolCallSeq++}`
+          pendingToolCalls.set(key, {
+            id,
             name: part.functionCall.name ?? '',
             arguments: args,
           })

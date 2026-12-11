@@ -124,13 +124,13 @@ export function CompletionMenu({ compIdx, completions, query = '', width }: Comp
               <span attributes={active ? BOLD : undefined} fg={active ? t.color.accent : t.ds.separator}>
                 {`${sigil} `}
               </span>
-              <span attributes={active ? BOLD : undefined} fg={active ? t.ds.strong : t.ds.secondary}>
+              <span attributes={active ? BOLD : undefined} fg={active ? t.color.accent : t.ds.secondary}>
                 {before}
               </span>
               <span attributes={hit || active ? BOLD : undefined} fg={t.color.accent}>
                 {hit}
               </span>
-              <span attributes={active ? BOLD : undefined} fg={active ? t.ds.strong : t.ds.secondary}>
+              <span attributes={active ? BOLD : undefined} fg={active ? t.color.accent : t.ds.secondary}>
                 {after + pad}
               </span>
               {meta ? <span fg={t.ds.meta}>{`  ${meta}`}</span> : null}

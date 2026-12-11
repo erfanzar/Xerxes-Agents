@@ -50,7 +50,7 @@ export function AppUpdatePrompt({ update }: { update: AppUpdateView | null }): R
     return (
       <div className="appbanner" role="status" aria-live="polite" onKeyDown={onEscape}>
         <span className="appbanner__icon" aria-hidden="true"><Icon name="check" size={13} /></span>
-        <span className="appbanner__text"><strong>Xerxes Agents is up to date.</strong> {update.version ? `${update.version} is the latest version.` : 'You have the latest version.'}</span>
+        <span className="appbanner__text"><strong>{update.version ? `Xerxes Agents ${update.version} is up to date` : 'Xerxes Agents is up to date'}</strong></span>
         <button type="button" className="btn btn--ghost" onClick={() => void store.appUpdateAction('dismiss')}>OK</button>
       </div>
     )

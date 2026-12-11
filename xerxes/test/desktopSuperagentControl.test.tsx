@@ -20,8 +20,8 @@ test('desktop Safety is an owner-only entry point wired to the shared control cl
     hubLabel: 'local', now: 0, onSend: async () => true, onRespond() {}, onReopen() {}, onOpenSettings() {},
     chooserOpen: false, onChooserChange() {}, onChooserShown() {}, onOptions() {}, onSaveModel: async () => true,
   }))
-  expect(render(true)).toContain('Safety: Owner controls')
-  expect(render(false)).not.toContain('Safety: Owner controls')
+  expect(render(true)).toContain('>Safety</button>')
+  expect(render(false)).not.toContain('>Safety</button>')
 })
 
 test('owner controls show explicit unknown usage, zero caps and human-only mutation buttons', async () => {

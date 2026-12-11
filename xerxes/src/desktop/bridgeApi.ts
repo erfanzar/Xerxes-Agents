@@ -67,6 +67,7 @@ const USE_WORKSPACE_CHANNEL = 'desktop:use-workspace'
 const WORKSPACE_STATE_CHANNEL = 'desktop:workspace'
 const NOTIFICATIONS_CHANNEL = 'native:notifications:set'
 const NOTIFICATIONS_TEST_CHANNEL = 'native:notifications:test'
+const NOTIFICATIONS_STATUS_CHANNEL = 'native:notifications:status'
 const NOTIFICATIONS_OPEN_SETTINGS_CHANNEL = 'native:notifications:open-settings'
 const TOAST_EVENT_CHANNEL = 'desktop:toast'
 const ACTIVATE_TOAST_CHANNEL = 'desktop:activate-toast'
@@ -469,6 +470,28 @@ export function createBridge(transport: BridgeTransport) {
   /** Trigger a sample OS notification so the user can verify system alert permissions. */
   testNotification(): Promise<boolean> {
     return transport.invoke(NOTIFICATIONS_TEST_CHANNEL) as Promise<boolean>
+  },
+  /** Read OS notification permission status (e.g. macOS Notification Center allow/banner flags). */
+  getNotificationStatus(): Promise<{
+    readonly enabled: boolean
+    readonly supported: boolean
+    readonly os?: {
+      readonly permission: 'allowed' | 'disabled' | 'none_style' | 'not_determined' | 'unknown'
+      readonly bundleId: string
+      readonly alertStyle?: 'banner' | 'alert' | 'none'
+      readonly message?: string
+    }
+  }> {
+    return transport.invoke(NOTIFICATIONS_STATUS_CHANNEL) as Promise<{
+      readonly enabled: boolean
+      readonly supported: boolean
+      readonly os?: {
+        readonly permission: 'allowed' | 'disabled' | 'none_style' | 'not_determined' | 'unknown'
+        readonly bundleId: string
+        readonly alertStyle?: 'banner' | 'alert' | 'none'
+        readonly message?: string
+      }
+    }>
   },
   /** Open the OS notification preferences pane so the user can enable banners for Xerxes Agents. */
   openNotificationSettings(): Promise<boolean> {

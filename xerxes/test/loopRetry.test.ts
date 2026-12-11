@@ -52,7 +52,7 @@ test('proactive compaction runs again after tool results grow the same turn', as
     toolExecutor: { execute: async () => 'large tool output' },
   }))
   expect(reductions).toBe(3)
-  expect(events.filter(event => event.type === 'compaction')).toEqual(Array.from({ length: 3 }, () => [{ type: 'compaction' as const, active: true }, { type: 'compaction' as const, active: false }]).flat())
+  expect(events.filter(event => event.type === 'compaction')).toEqual(Array.from({ length: 3 }, () => [{ type: 'compaction' as const, active: true }, { type: 'compaction' as const, active: false, compacted: true }]).flat())
   expect(requests).toBe(3)
   expect(events.filter(event => event.type === 'turn_done')).toHaveLength(1)
 })
@@ -70,6 +70,52 @@ test('failed proactive compaction prevents an oversized provider call and preser
   expect(state.messages[0]?.content).toBe('important request')
   expect(events.some(event => event.type === 'provider_retry' && event.error.includes('summary service unavailable'))).toBe(true)
   expect(events.filter(event => event.type === 'turn_done')).toHaveLength(1)
+})
+
+test('proactive compaction that frees tokens continues the turn even when retained tail stays above the soft threshold', async () => {
+  const state = createAgentState()
+  state.messages.push({ role: 'assistant', content: 'long history above soft threshold' })
+  let requests = 0
+  let reductions = 0
+  const events = await collect(runTurn({ model: 'gpt-test', state, userMessage: 'continue', tools: [READ_FILE], permissionMode: 'accept-all' }, {
+    // Still above soft threshold (e.g. 71% vs 60% trigger) even after compaction freed tokens.
+    contextCompactionDue: () => true,
+    reduceContext: async messages => {
+      reductions++
+      return { messages: [...messages.slice(-1)], tokensFreed: 25_000 }
+    },
+    llm: { async *stream() {
+      requests++
+      if (requests === 1) yield { toolCalls: [{ id: 'read-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'a.ts' } } }] }
+      else yield { content: 'finished cleanly' }
+    } },
+    toolExecutor: { execute: async () => 'ok' },
+  }))
+  expect(reductions).toBe(1)
+  expect(requests).toBe(2)
+  expect(events.at(-1)).toMatchObject({ type: 'turn_done', reason: 'completed' })
+  expect(events.some(event => event.type === 'text' && event.text.includes('finished cleanly'))).toBe(true)
+})
+
+test('proactive compaction that reports nothingToCompact proceeds to the model instead of failing the turn', async () => {
+  const state = createAgentState()
+  let requests = 0
+  let reductions = 0
+  const events = await collect(runTurn({ model: 'gpt-test', state, userMessage: 'continue' }, {
+    contextCompactionDue: () => true,
+    reduceContext: async messages => {
+      reductions++
+      return { messages, tokensFreed: 0, nothingToCompact: true }
+    },
+    llm: { async *stream() { requests++; yield { content: 'all good' } } },
+  }))
+  expect(reductions).toBe(1)
+  expect(requests).toBe(1)
+  expect(events.filter(event => event.type === 'compaction')).toEqual([
+    { type: 'compaction', active: true },
+    { type: 'compaction', active: false },
+  ])
+  expect(events.at(-1)).toMatchObject({ type: 'turn_done', reason: 'completed' })
 })
 
 test('tool calls emitted across separate deltas are assembled without duplicating cumulative batches', async () => {

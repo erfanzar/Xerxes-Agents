@@ -108,8 +108,8 @@ export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
         <div className="field"><label htmlFor="lsp-command">Executable</label><input id="lsp-command" name="command" required={!server} autoComplete="off"/></div>
         <div className="field"><label htmlFor="lsp-args">Arguments (JSON array)</label><textarea id="lsp-args" name="args" rows={2} placeholder={'["--stdio"]'}/></div>
         <div className="field"><label htmlFor="lsp-env">Environment (JSON object)</label><textarea id="lsp-env" name="env" rows={2} autoComplete="off" spellCheck={false}/></div>
-        <div className="lsp-actions"><button className="btn btn--solid" type="submit">Save server</button><button className="btn btn--ghost" type="button" onClick={() => setEditing(null)}>Cancel</button>{server && (confirmRemove === server.name
-          ? <><button className="btn btn--danger" type="button" onClick={() => { setConfirmRemove(null); void run('lsp.settings.save', { revision: view?.revision, name: server.name, action: 'remove' }) }}>Remove for good</button><button className="btn btn--ghost" type="button" onClick={() => setConfirmRemove(null)}>Keep</button></>
+        <div className="lsp-actions">{(!server || confirmRemove !== server.name) && <><button className="btn btn--solid" type="submit">Save server</button><button className="btn btn--ghost" type="button" onClick={() => setEditing(null)}>Cancel</button></>}{server && (confirmRemove === server.name
+          ? <><span role="status">Remove {server.name}?</span><button className="btn btn--danger" type="button" onClick={() => { setConfirmRemove(null); void run('lsp.settings.save', { revision: view?.revision, name: server.name, action: 'remove' }) }}>Remove server</button><button className="btn btn--ghost" type="button" onClick={() => setConfirmRemove(null)}>Cancel</button></>
           : <button className="btn btn--ghost" type="button" onClick={() => setConfirmRemove(server.name)}>Remove server</button>)}</div>
       </fieldset>
     </form>}

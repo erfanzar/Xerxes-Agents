@@ -460,7 +460,15 @@ export function registerSkillCatalogTools(registry: ToolRegistry, skillRegistry:
 export function addLearningToolsToBuiltinAgents(definitions: Map<string, AgentDefinition>, names: readonly string[]): void {
   for (const [name, definition] of definitions) {
     if (definition.source !== 'built-in' || definition.tools.length === 0) continue
-    definitions.set(name, { ...definition, tools: [...new Set([...definition.tools, ...names])] })
+    const admitted = names.filter(toolName => !definition.excludeTools.includes(toolName))
+    if (admitted.length === 0) continue
+    definitions.set(name, {
+      ...definition,
+      tools: [...new Set([...definition.tools, ...admitted])],
+      allowedTools: definition.allowedTools === null
+        ? null
+        : [...new Set([...definition.allowedTools, ...admitted])],
+    })
   }
 }
 

@@ -791,7 +791,7 @@ export class SuperagentAbilities {
           lastChangedAt: watch.lastChangedAt,
           lastError: watch.lastError,
         }))
-        const inboxItems = this.dots.listInbox(scope.owner, { unreadOnly: true, limit: 25 })
+        const inboxItems = this.dots.listInbox(scope.owner, { limit: 25 })
         const briefing = composeExecutiveBriefing({
           owner: scope.owner,
           now: this.options.clock(),

@@ -7,9 +7,10 @@ import { turnOutcomeLabel, type TurnOutcomeReason } from '../../types/turnOutcom
 // emphasis). Tool-call trail lines stay compact like Grok's transcript: the
 // call is always visible, while diagnostic and diff detail remains available
 // when it carries information the one-line result cannot safely summarize.
+import { useTerminalDimensions } from '@opentui/react'
 import { computed } from 'nanostores'
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useMemo, useRef } from 'react'
+import { memo, type ReactNode, useMemo, useRef, useState } from 'react'
 
 import {
   $thinkingVisibility,
@@ -27,6 +28,7 @@ import { GLYPH } from '../domain/nocturne.js'
 import { VOICE } from '../domain/roles.js'
 import { contentColumnWidth } from '../domain/startupLayout.js'
 import { withoutTurnContext } from '../gatewayAdapter.js'
+import { formatAttachmentBytes, formatAttachmentSummary } from '../lib/imageAttachment.js'
 import { messageHasVisibleDetails, trailHasRenderableContent } from '../lib/liveProgress.js'
 import { reconcileSpawnRoster, spawnRosterFromLine, workflowRunFromLine } from '../lib/toolStartDisplay.js'
 import { fmtDuration, subagentElapsedSeconds } from '../lib/subagentElapsed.js'
@@ -267,30 +269,51 @@ export function StreamingMarkdown({ text, t }: { text: string; t: Theme }) {
 }
 
 function UserMessage({ msg, t }: { msg: Msg; t: Theme }) {
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false)
   const text = withoutTurnContext(msg.text)
-  if (!text.trim()) {
+  const images = msg.images ?? []
+  if (!text.trim() && images.length === 0) {
     return null
   }
 
   return (
-    <Box flexDirection="row" flexShrink={0} marginBottom={1} marginTop={1}>
-      <Box
-        backgroundColor={t.color.userBandBg}
-        flexDirection="row"
-        flexGrow={1}
-        paddingLeft={1}
-        paddingRight={1}
-        paddingY={0}
-      >
-        <Box flexShrink={0}>
-          <Text bold color={t.color.accent}>{`${GLYPH.prompt} `}</Text>
+    <Box flexDirection="column" flexShrink={0} marginBottom={1} marginTop={1}>
+      {text.trim() ? (
+        <Box
+          backgroundColor={t.color.userBandBg}
+          flexDirection="row"
+          flexGrow={1}
+          paddingLeft={1}
+          paddingRight={1}
+          paddingY={0}
+        >
+          <Box flexShrink={0}>
+            <Text bold color={t.color.accent}>{`${GLYPH.prompt} `}</Text>
+          </Box>
+          <Box flexDirection="column" flexGrow={1} minWidth={0}>
+            <Text color={t.color.accent} wrap="wrap">
+              {text}
+            </Text>
+          </Box>
         </Box>
-        <Box flexDirection="column" flexGrow={1} minWidth={0}>
-          <Text color={t.color.accent} wrap="wrap">
-            {text}
-          </Text>
+      ) : null}
+      {images.length > 0 ? (
+        <Box flexDirection="column" flexShrink={0} paddingLeft={1}>
+          <Box flexShrink={0} onClick={() => setAttachmentsOpen(open => !open)}>
+            <Text color={t.color.muted} wrap="truncate-end">
+              <Span color={t.color.accent}>{attachmentsOpen ? '▾ ' : '▸ '}</Span>
+              <Span color={t.ds.secondary}>{formatAttachmentSummary(images)}</Span>
+            </Text>
+          </Box>
+          {attachmentsOpen
+            ? images.map((item, idx) => (
+                <Text color={t.ds.caption} key={`${item.name}:${idx}`} wrap="truncate-end">
+                  {`  ${item.name}${item.size ? ` · ${formatAttachmentBytes(item.size)}` : ''}${item.mediaType ? ` · ${item.mediaType}` : ''}`}
+                </Text>
+              ))
+            : null}
         </Box>
-      </Box>
+      ) : null}
     </Box>
   )
 }
@@ -412,6 +435,46 @@ function TurnLedger({
             <Span color={fact === checksFact ? t.color.warn : t.ds.caption}>{fact}</Span>
           </Span>
         ))}
+      </Text>
+    </Box>
+  )
+}
+
+const COMPACTION_REPLAY_RE = /^(?:Auto-compacted\b|Compacted\s+\d+\s+message|Conversation compacted\b|Context compacted\b)/
+const COMPACTION_FAIL_RE = /\b(?:fail(?:ed|ure)?|error|could not|unable|aborted|cancelled|canceled)\b/i
+const COMPACTION_TOKENS_RE = /(\d[\d,.]*[kKmM]?\s*(?:→|->)\s*\d[\d,.]*[kKmM]?\s*tokens?)/
+
+export const isCompactionDividerMessage = (msg: Msg): boolean => {
+  if (msg.role !== 'system') return false
+  const text = msg.text.trim()
+  if (COMPACTION_FAIL_RE.test(text)) return false
+  return msg.kind === 'compaction' || COMPACTION_REPLAY_RE.test(text)
+}
+
+export const formatCompactionDividerLabel = (rawText: string, maxLabelCols: number): string => {
+  const tokenMatch = COMPACTION_TOKENS_RE.exec(rawText)
+  const full = tokenMatch ? `Conversation compacted · ${tokenMatch[1]}` : 'Conversation compacted'
+  if (stringWidth(full) <= maxLabelCols) return full
+  return 'Conversation compacted'
+}
+
+function CompactionDivider({ cols, msg, t }: { cols?: number; msg: Msg; t: Theme }) {
+  const { width: terminalWidth } = useTerminalDimensions()
+  const totalWidth = Math.max(24, (cols ?? terminalWidth) - 4)
+  const label = formatCompactionDividerLabel(msg.text, Math.max(22, totalWidth - 10))
+  const labelCols = stringWidth(label)
+  const ruleBudget = Math.max(4, totalWidth - labelCols - 2)
+  const leftCols = Math.floor(ruleBudget / 2)
+  const rightCols = ruleBudget - leftCols
+  const leftRule = '─'.repeat(leftCols)
+  const rightRule = '─'.repeat(rightCols)
+
+  return (
+    <Box flexDirection="row" flexShrink={0} marginBottom={1} marginTop={1} width="100%">
+      <Text color={t.ds.rule} wrap="truncate-end">
+        {leftRule}
+        <Span color={t.ds.meta}>{` ${label} `}</Span>
+        {rightRule}
       </Text>
     </Box>
   )
@@ -1108,6 +1171,10 @@ function MessageLineView({
   const hasVisibleDetails = messageHasVisibleDetails(msg, visibility)
 
   if (msg.kind === 'outcome') return <TurnLedger checksFailing={msg.checksFailing} {...(cols === undefined ? {} : { cols })} outcome={msg.outcome} seconds={turnSeconds} tools={turnTools} t={t} />
+
+  if (isCompactionDividerMessage(msg)) {
+    return <CompactionDivider {...(cols === undefined ? {} : { cols })} msg={msg} t={t} />
+  }
 
   if (msg.kind === 'intro') {
     return null

@@ -76,6 +76,8 @@ export interface WorkflowRunOptions {
   readonly timeoutMs?: number
   readonly port: WorkflowAgentPort
   readonly signal?: AbortSignal
+  /** Deterministic seed for select() candidate shuffling across workflow resumes. */
+  readonly selectionSeed?: string
   /** Bun executable; the daemon's own by default. */
   readonly executable?: string
 }
@@ -161,7 +163,7 @@ const phase = title => {
   out({ t: 'phase', title: currentPhase })
 }
 const log = (...values) => out({ t: 'log', message: format(values) })
-const selectionRunId = crypto.randomUUID()
+const selectionRunId = (process.env.XERXES_WORKFLOW_SEED || '').trim() || crypto.randomUUID()
 let nextSelection = 0
 // Sort object keys without sorting arrays or invoking metadata-dependent toJSON
 // methods. Candidate wrappers are unwrapped before this serializer sees them.
@@ -373,7 +375,13 @@ export async function runWorkflowScript(options: WorkflowRunOptions): Promise<Wo
   const child = Bun.spawn([options.executable ?? process.execPath, harness], {
     cwd: directory,
     // No provider keys, tokens, or daemon sockets: the script only orchestrates.
-    env: { PATH: process.env.PATH ?? '', HOME: directory, TMPDIR: directory, NO_COLOR: '1' },
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: directory,
+      TMPDIR: directory,
+      NO_COLOR: '1',
+      ...(options.selectionSeed ? { XERXES_WORKFLOW_SEED: options.selectionSeed } : {}),
+    },
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',

@@ -112,6 +112,17 @@ export interface XerxesBridge {
   setNotifications?(on: boolean): Promise<boolean>
   /** Send a test system notification to confirm OS banner permissions. */
   testNotification?(): Promise<boolean>
+  /** Read OS notification permission state (macOS Allow Notifications / banner style). */
+  getNotificationStatus?(): Promise<{
+    readonly enabled: boolean
+    readonly supported: boolean
+    readonly os?: {
+      readonly permission: 'allowed' | 'disabled' | 'none_style' | 'not_determined' | 'unknown'
+      readonly bundleId: string
+      readonly alertStyle?: 'banner' | 'alert' | 'none'
+      readonly message?: string
+    }
+  }>
   /** Open the OS notification settings pane for Xerxes Agents. */
   openNotificationSettings?(): Promise<boolean>
   /** Launch-at-login registration (main-process login item). */

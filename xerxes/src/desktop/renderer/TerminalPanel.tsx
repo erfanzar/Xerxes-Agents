@@ -242,7 +242,7 @@ export function TerminalPanel({ snap }: { snap: Snapshot }): ReactElement {
         <button type="button" className="term__new" aria-label="New terminal" title="New terminal" disabled={opening} onClick={() => void open()}><Icon name="plus" size={13} /></button>
         <span className="term__spacer" />
         {split
-          ? <button type="button" className="term__tool" aria-label="Close split" title="Close split" onClick={() => setSplit(null)}><Icon name="close" size={12} /><span>Unsplit</span></button>
+          ? <button type="button" className="term__tool" aria-label="Unsplit" title="Unsplit" onClick={() => setSplit(null)}><Icon name="close" size={12} /><span>Unsplit</span></button>
           : <>
             <button type="button" className="term__tool" aria-label="Split side by side" title="Split side by side" disabled={opening || !active} onClick={() => void open('row')}><Icon name="half" size={13} /></button>
             <button type="button" className="term__tool term__tool--stack" aria-label="Split top and bottom" title="Split top and bottom" disabled={opening || !active} onClick={() => void open('column')}><Icon name="half" size={13} /></button>

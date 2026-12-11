@@ -28,7 +28,7 @@ export const SIDECAR_METADATA_KEYS: readonly string[] = Object.freeze([
 export const METADATA_SIDECAR_FIELD = 'metadata_sidecar'
 
 /** A sidecar this small is never worth rewriting. */
-const COMPACT_MIN_BYTES = 1024 * 1024
+const COMPACT_MIN_BYTES = 128 * 1024
 const MAX_SIDECAR_INDEX_CACHE = 64
 const HASH = /^[0-9a-f]{32}$/
 const LINE_PREFIX = /^\{"h":"([0-9a-f]{32})","v":/
@@ -46,9 +46,9 @@ export interface SplitMetadata {
   readonly entries: ReadonlyMap<string, string>
 }
 
-/** `<id>.json` → `<id>.metadata.jsonl`. Not `<id>.jsonl`, which is the message journal. */
+/** `<id>.json` or `<id>.json.zst` → `<id>.metadata.jsonl`. Not `<id>.jsonl`, which is the message journal. */
 export function sidecarPathFor(transcriptPath: string): string {
-  return `${transcriptPath.replace(/\.json$/u, '')}.metadata.jsonl`
+  return `${transcriptPath.replace(/\.json(?:\.zst)?$/u, '')}.metadata.jsonl`
 }
 
 function entryHash(json: string): string {

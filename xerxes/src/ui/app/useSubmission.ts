@@ -14,7 +14,7 @@ import { PASTE_SNIPPET_RE } from '../protocol/paste.js'
 import type { Msg } from '../types.js'
 
 import type { ComposerActions, ComposerRefs, ComposerState, PasteSnippet } from './interfaces.js'
-import { promptSubmitImages, restoreAttachments, takeAttachments } from './attachmentsStore.js'
+import { getAttachments, promptSubmitImages, restoreAttachments, takeAttachments } from './attachmentsStore.js'
 import { decideSubmit } from './queue.js'
 import { turnController } from './turnController.js'
 import { getTurnPulse } from './turnStore.js'
@@ -459,7 +459,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   const dispatchSubmission = useCallback(
     (full: string) => {
-      if (!full.trim()) {
+      if (!full.trim() && !getAttachments().length) {
         return
       }
 

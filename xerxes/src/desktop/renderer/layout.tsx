@@ -35,6 +35,13 @@ export const PANEL_SIZES: Readonly<Record<RailPanel, { readonly width: number; r
   browser: { width: 538, min: 420 },
 }
 const PANEL_MAX = 1400
+/**
+ * Width the conversation keeps beside an open side panel. Below this the
+ * composer controls stack and messages wrap every few words, so a wide panel
+ * narrows to leave it, and takes the whole window only when its own minimum
+ * no longer fits next to it.
+ */
+export const CHAT_MIN_WIDTH = 400
 
 /** The saved width of one panel, or its default; an old single width still counts for Activity. */
 export function panelWidthOf(layout: PanelLayout, panel: RailPanel): number {

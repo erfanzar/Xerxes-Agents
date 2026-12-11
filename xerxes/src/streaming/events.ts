@@ -69,7 +69,13 @@ export type StreamEvent =
    * must read before its first token: characters of messages and tools ÷ 4.
    */
   | { readonly type: 'provider_wait'; readonly active: boolean; readonly promptTokens?: number }
-  | { readonly type: 'compaction'; readonly active: boolean }
+  | {
+    readonly type: 'compaction'
+    readonly active: boolean
+    readonly compacted?: boolean
+    readonly tokensBefore?: number
+    readonly tokensAfter?: number
+  }
   | { readonly text: string; readonly type: 'text' }
   | { readonly text: string; readonly type: 'thinking' }
   | {

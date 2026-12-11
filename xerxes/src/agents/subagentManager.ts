@@ -38,6 +38,8 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
   'ResetAgent',
   'SendMessageTool',
   'SetInteractionModeTool',
+  'EnterPlanModeTool',
+  'ExitPlanModeTool',
   'SpawnAgents',
   // Immortals board tools resolve an unknown caller to `coordinator`, so a
   // subagent must never hold them. Swarm workers get their own per-worker

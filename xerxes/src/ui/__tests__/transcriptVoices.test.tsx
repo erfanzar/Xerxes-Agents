@@ -15,6 +15,7 @@ import { resetUiState } from '../app/uiStore.js'
 import { GLYPH } from '../domain/nocturne.js'
 import { VOICE } from '../domain/roles.js'
 import { buildToolTrailLine } from '../lib/text.js'
+import { appendTranscriptMessage } from '../lib/messages.js'
 import { MessageLine } from '../opentui/messageLine.js'
 import { DEFAULT_THEME, themeForMode } from '../theme.js'
 import type { Msg } from '../types.js'
@@ -183,6 +184,33 @@ describe('transcript voices', () => {
 
     expect(findText(spans, 'context compacted')?.fg).toBe(VOICE.system(theme).body)
     expect(findText(spans, VOICE.system(theme).glyph)?.fg).toBe(VOICE.system(theme).glyphColor)
+  })
+
+  it('renders compaction events as a centered full-width hairline divider', async () => {
+    const setup = await testRender(
+      <box flexDirection="column" height="100%" width="100%">
+        <MessageLine cols={80} msg={{ kind: 'compaction', role: 'system', text: 'Auto-compacted 42 message(s): 100K → 12K tokens.' }} t={theme} />
+      </box>,
+      { height: 8, width: 80 }
+    )
+    try {
+      await setup.flush()
+      const frame = setup.captureCharFrame()
+      expect(frame).toMatch(/────+\s+Conversation compacted · 100K → 12K tokens\s+────+/)
+      expect(frame).not.toContain('· Auto-compacted')
+    } finally {
+      setup.renderer.destroy()
+    }
+  })
+
+  it('collapses back-to-back compaction notices into a single divider preferring token stats', () => {
+    let items = appendTranscriptMessage([], { role: 'user', text: 'continue' })
+    items = appendTranscriptMessage(items, { kind: 'compaction', role: 'system', text: 'Compaction ended.' })
+    items = appendTranscriptMessage(items, { role: 'system', text: 'Auto-compacted 42 message(s): 100K → 12K tokens.' })
+    items = appendTranscriptMessage(items, { kind: 'compaction', role: 'system', text: 'Compaction ended.' })
+    const dividers = items.filter(msg => msg.kind === 'compaction')
+    expect(dividers).toHaveLength(1)
+    expect(dividers[0]?.text).toBe('Auto-compacted 42 message(s): 100K → 12K tokens.')
   })
 
   it('renders assistant turns with neutral prose and no left bar', async () => {

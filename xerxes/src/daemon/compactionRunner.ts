@@ -28,6 +28,7 @@ import {
 } from "../llms/client.js";
 import { classifyError, ErrorKind } from "../runtime/errorClassifier.js";
 import { catalogReasoningLevels, fallbackReasoningLevels } from "../llms/reasoningLevels.js";
+import { wireCapability } from "../llms/modelsDev.js";
 import { detectProvider, isProviderName, type ProviderName } from "../llms/providerRegistry.js";
 import { ConfigurationError } from "../core/errors.js";
 
@@ -159,11 +160,15 @@ export function compactionCompletionPort(
       }
     };
     let result = await complete(request.maxTokens);
-    if (result.finishReason === 'length' && request.maxTokens < COMPACTION_OUTPUT_RETRY_MAX_TOKENS) {
+    const modelOutputCap = hintProvider ? wireCapability({ provider: hintProvider, model }).maxOutputTokens : undefined
+    const retryCap = typeof modelOutputCap === 'number' && modelOutputCap > 0
+      ? Math.min(COMPACTION_OUTPUT_RETRY_MAX_TOKENS, modelOutputCap)
+      : COMPACTION_OUTPUT_RETRY_MAX_TOKENS
+    if (result.finishReason === 'length' && request.maxTokens < retryCap) {
       // Do not continue a severed summary or persist its prefix. Regenerate from the
-      // original prompt with the same wider output window the turn loop uses.
+      // original prompt with the wider output window, capped at the model's ceiling.
       throwIfCancelled(signal)
-      result = await complete(COMPACTION_OUTPUT_RETRY_MAX_TOKENS);
+      result = await complete(retryCap);
     }
     throwIfCancelled(signal)
     if (result.finishReason && !['stop', 'completed', 'end_turn'].includes(result.finishReason)) {
@@ -546,7 +551,7 @@ async function shedFallback(
  * mistake an archive for a session.
  */
 export function precompactArchivePath(transcriptPath: string): string {
-  return `${transcriptPath.replace(/\.json$/u, "")}.precompact.jsonl`;
+  return `${transcriptPath.replace(/\.json(?:\.zst)?$/u, "")}.precompact.jsonl`;
 }
 
 /** Archive path for a session id stored in `directory`, matching the transcript layout. */

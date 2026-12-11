@@ -38,7 +38,7 @@ export function ChannelsCard({ snap }: { snap: Snapshot }): ReactElement {
         Messaging gateways the runtime answers chats through: Telegram, Discord, Slack, WhatsApp, Email, and Signal. Credentials live outside this app; a gateway only runs when the runtime found its config at startup.
       </p>
       {(error || snap.channelsError) && <p className="studio-error" role="alert">{error || snap.channelsError}</p>}
-      {snap.channelsLoading && <p role="status">Refreshing channels…</p>}
+      <span className="sr-only" role="status">{snap.channelsLoading ? 'Refreshing channels…' : ''}</span>
       <div className="rowlist">
         {!snap.channelsLoading && !snap.channelsError && !snap.channelsAvailable && (
           <div className="row">
@@ -77,7 +77,7 @@ export function ChannelsCard({ snap }: { snap: Snapshot }): ReactElement {
               className={`switch${row.enabled ? ' is-on' : ''}`}
               role="switch"
               aria-checked={row.enabled}
-              aria-label={`${row.enabled ? 'Disable' : 'Enable'} ${row.name}`}
+              aria-label={`Receive messages through ${row.name}`}
               disabled={busy !== null || snap.channelsLoading || snap.connection !== 'online'}
               aria-busy={busy === row.name}
               onClick={() => toggle(row)}
@@ -86,7 +86,7 @@ export function ChannelsCard({ snap }: { snap: Snapshot }): ReactElement {
         ))}
       </div>
       <div className="settings-actions">
-        <button type="button" className="btn btn--ghost" disabled={snap.channelsLoading || busy !== null || snap.connection !== 'online'} onClick={() => { setError(''); store.loadChannels() }}><Icon name="retry" size={13} /> {snap.channelsLoading ? 'Refreshing…' : 'Refresh'}</button>
+        <button type="button" className="btn btn--ghost" aria-busy={snap.channelsLoading} disabled={snap.channelsLoading || busy !== null || snap.connection !== 'online'} onClick={() => { setError(''); store.loadChannels() }}><Icon name="retry" size={13} /> Refresh</button>
       </div>
     </>
   )

@@ -7,7 +7,7 @@
  * Briefings, World Watchers + Operator Memory + Schedules, and Jobs.
  */
 
-import type { ReactElement } from 'react'
+import { useId, useState, type ReactElement } from 'react'
 
 import { relativeTime } from '../../client/format.js'
 import { Icon } from './Icon.js'
@@ -34,6 +34,12 @@ function inboxTone(kind: DesktopInboxEntry['kind'], priority: DesktopInboxEntry[
   return 'off'
 }
 
+const INBOX_GROUPS = [
+  { title: 'Needs review', kind: 'review' },
+  { title: 'New updates', kind: 'new' },
+  { title: 'Already read', kind: 'read' },
+] as const
+
 export function SuperagentAgentsPanel({
   dots,
   activeDotId,
@@ -54,22 +60,22 @@ export function SuperagentAgentsPanel({
   readonly onAskSpawn: () => void
 }): ReactElement {
   return (
-    <div className="xpanel" aria-label="Superagent agents">
+    <div className="xpanel" aria-label="Superagent satraps">
       <div className="xpanel__head">
         <div>
-          <h2 className="xpanel__title">Agents</h2>
-          <p className="xpanel__sub">Persistent child agents with isolated memory, independent cron wakes, and quiet no-op suppression.</p>
+          <h2 className="xpanel__title">Satraps</h2>
+          <p className="xpanel__sub">Satraps check their assigned work on a schedule. Each keeps its own memory and reports when something changes.</p>
         </div>
         <div className="xpanel__actions">
           <button type="button" className="btn" onClick={onRefresh} disabled={loading}>Refresh</button>
-          <button type="button" className="btn btn--solid" onClick={onAskSpawn}>New agent</button>
+          <button type="button" className="btn btn--solid" onClick={onAskSpawn}>Create in chat</button>
         </div>
       </div>
 
       {dots.length === 0 ? (
         <div className="xpanel__empty">
-          <p>{loading ? 'Loading agents…' : 'No child agents spawned yet.'}</p>
-          <p className="xpanel__hint">Ask XERXES to spawn a persistent agent for a repo, inbox, release train, or daily check-in.</p>
+          <p>{loading ? 'Loading satraps…' : 'No satraps commissioned yet.'}</p>
+          <p className="xpanel__hint">Ask XERXES to commission a persistent Satrap for a repo, release train, cluster, or daily check-in.</p>
         </div>
       ) : (
         <ul className="xlist">
@@ -132,19 +138,29 @@ export function SuperagentInboxPanel({
   readonly onGenerateBriefing: () => void
   readonly onRefresh: () => void
 }): ReactElement {
+  const [toggledIds, setToggledIds] = useState<Readonly<Record<string, boolean>>>({})
+  const inboxId = useId()
+  const toggleItem = (id: string, currentlyOpen: boolean): void => {
+    setToggledIds(prev => ({ ...prev, [id]: !currentlyOpen }))
+  }
+  const grouped: Record<(typeof INBOX_GROUPS)[number]['kind'], DesktopInboxEntry[]> = { review: [], new: [], read: [] }
+  for (const item of items) {
+    const tone = inboxTone(item.kind, item.priority)
+    grouped[item.read ? 'read' : tone === 'warn' || tone === 'error' ? 'review' : 'new'].push(item)
+  }
   return (
-    <div className="xpanel" aria-label="Superagent inbox">
+    <div className="xpanel xpanel--inbox" aria-label="Superagent inbox">
       <div className="xpanel__head">
         <div>
-          <h2 className="xpanel__title">Inbox{unreadCount > 0 ? ` · ${unreadCount} unread` : ''}</h2>
-          <p className="xpanel__sub">Proactive briefings, watch diffs, decisions, and findings posted by XERXES and your child agents.</p>
+          <h2 className="xpanel__title">Inbox</h2>
+          <p className="xpanel__sub" role="status">{loading && !items.length ? 'Checking for updates…' : unreadCount === 0 ? 'No unread items' : `${unreadCount} unread${grouped.review.length > 0 ? ` · ${grouped.review.length} need review` : ''}`}</p>
         </div>
         <div className="xpanel__actions">
           <button type="button" className="btn" onClick={onRefresh} disabled={loading}>Refresh</button>
           {unreadCount > 0 ? (
             <button type="button" className="btn" onClick={() => onMarkRead('all')}>Mark all read</button>
           ) : null}
-          <button type="button" className="btn btn--solid" onClick={onGenerateBriefing}>Generate briefing</button>
+          <button type="button" className="btn btn--solid" onClick={onGenerateBriefing}>Generate briefing in chat</button>
         </div>
       </div>
 
@@ -153,32 +169,51 @@ export function SuperagentInboxPanel({
           <p>{loading ? 'Loading inbox…' : 'Your inbox is clear.'}</p>
           <p className="xpanel__hint">Quiet wakes stay silent. Only real changes, briefings, and items needing your decision land here.</p>
         </div>
-      ) : (
-        <ul className="xlist">
-          {items.map(item => (
-            <li key={item.id} className={`xlist__row xlist__row--inbox${item.read ? '' : ' is-unread'}`}>
-              <div className="xlist__main">
-                <div className="xlist__titleline">
-                  <span className="xlist__dot" data-tone={item.read ? 'off' : inboxTone(item.kind, item.priority)} aria-hidden="true" />
-                  <span className="xlist__title">{item.title}</span>
-                  <span className="xlist__meta">{item.kind}</span>
-                  <span className="xlist__meta">{item.sourceName}</span>
-                  <time className="xlist__meta" dateTime={item.createdAt}>{relativeTime(item.createdAt, now)}</time>
-                </div>
-                {item.body ? <div className="xlist__body"><Markdown text={item.body} className="msg__text" /></div> : null}
-              </div>
-              {!item.read ? (
-                <div className="xlist__controls">
-                  <button type="button" className="btn" onClick={() => onMarkRead(item.id)}>
-                    <Icon name="check" size={12} />
-                    <span>Mark read</span>
-                  </button>
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
+      ) : INBOX_GROUPS.map(({ title, kind }) => grouped[kind].length > 0 && (
+        <section key={kind} className="xpanel__section" aria-label={title}>
+          <h3 className="xpanel__section-title">{title}</h3>
+          <ul className="xlist">
+            {grouped[kind].map((item, idx) => {
+              const defaultOpen = items.length === 1 || idx === 0 || !item.read
+              const isOpen = toggledIds[item.id] ?? defaultOpen
+              const detailsId = `${inboxId}-${kind}-${idx}`
+              return (
+                <li key={item.id} className={`xlist__row xlist__row--inbox${item.read ? '' : ' is-unread'}`}>
+                  <div className="xlist__head">
+                    <div className="xlist__main">
+                      <div className="xlist__titleline">
+                        <span className="xlist__dot" data-tone={item.read ? 'off' : inboxTone(item.kind, item.priority)} aria-hidden="true" />
+                        <span className="xlist__title">{item.title}</span>
+                      </div>
+                      <div className="xlist__byline">
+                        <span className="xlist__kind">{item.kind}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.sourceName}</span>
+                        <span aria-hidden="true">·</span>
+                        <time dateTime={item.createdAt}>{relativeTime(item.createdAt, now)}</time>
+                      </div>
+                    </div>
+                    <div className="xlist__controls">
+                      {item.body && items.length > 1 ? (
+                        <button type="button" className="btn" aria-expanded={isOpen} aria-controls={detailsId} onClick={() => toggleItem(item.id, isOpen)}>
+                          {isOpen ? 'Hide details' : 'Show details'}
+                        </button>
+                      ) : null}
+                      {!item.read ? (
+                        <button type="button" className="btn" onClick={() => onMarkRead(item.id)}>
+                          <Icon name="check" size={12} />
+                          <span>Mark read</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  {item.body ? <div id={detailsId} className="xlist__body" hidden={!isOpen}>{isOpen ? <Markdown text={item.body} className="msg__text" /> : null}</div> : null}
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ))}
     </div>
   )
 }
@@ -205,7 +240,7 @@ export function SuperagentWatchesPanel({
       <div className="xpanel__head">
         <div>
           <h2 className="xpanel__title">Watches &amp; memory</h2>
-          <p className="xpanel__sub">Zero-cost SHA-256 external monitors (GitHub, web, webhooks) and durable preferences remembered across sessions.</p>
+          <p className="xpanel__sub">Review changes to the sources you follow and the preferences XERXES remembers.</p>
         </div>
         <div className="xpanel__actions">
           <button type="button" className="btn" onClick={onRefresh} disabled={loading}>Refresh</button>
@@ -251,7 +286,7 @@ export function SuperagentWatchesPanel({
       <section className="xpanel__section">
         <h3 className="xpanel__section-title">Operator memory ({memory.length})</h3>
         {memory.length === 0 ? (
-          <p className="xpanel__hint">No saved preferences yet. Preferences you mention in chat are distilled automatically.</p>
+          <p className="xpanel__hint">{loading ? 'Loading saved preferences…' : 'No saved preferences yet'}</p>
         ) : (
           <ul className="xlist">
             {memory.map(entry => (
@@ -280,6 +315,7 @@ export function SuperagentWatchesPanel({
                   <div className="xlist__titleline">
                     <span className="xlist__dot" data-tone={schedule.enabled ? 'on' : 'off'} aria-hidden="true" />
                     <span className="xlist__title">{schedule.prompt || schedule.id}</span>
+                    <span className="xlist__meta">{schedule.enabled ? 'Enabled' : 'Paused'}</span>
                     <span className="xlist__meta xlist__mono">{schedule.cron}</span>
                   </div>
                 </div>
@@ -317,7 +353,7 @@ export function SuperagentJobsPanel({
 
       {jobs.length === 0 ? (
         <div className="xpanel__empty">
-          <p>{loading ? 'Loading jobs…' : 'No active jobs.'}</p>
+          <p>{loading ? 'Loading jobs…' : 'No jobs to show'}</p>
           <p className="xpanel__hint">Ask XERXES to kick off a coding task, research run, or swarm across any connected workspace.</p>
         </div>
       ) : (
@@ -326,7 +362,11 @@ export function SuperagentJobsPanel({
             <li key={job.id} className="xlist__row">
               <div className="xlist__main">
                 <div className="xlist__titleline">
-                  <span className="xlist__dot" data-tone={job.status === 'failed' ? 'warn' : job.status === 'done' || job.status === 'completed' ? 'off' : 'on'} aria-hidden="true" />
+                  {job.status === 'running' || job.status === 'verifying' ? (
+                    <span className="swarm-ov-dot swarm-ov-dot--working" aria-hidden="true" />
+                  ) : (
+                    <span className="xlist__dot" data-tone={job.status === 'failed' ? 'error' : job.status === 'done' || job.status === 'completed' ? 'on' : 'off'} aria-hidden="true" />
+                  )}
                   <span className="xlist__title">{job.title}</span>
                   <span className="xlist__meta">{job.status}</span>
                   {job.workspaceLabel ? <span className="xlist__meta">{job.workspaceLabel}</span> : null}

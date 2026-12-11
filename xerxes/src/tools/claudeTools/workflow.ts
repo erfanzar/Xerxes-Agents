@@ -465,8 +465,9 @@ export const CLAUDE_WORKFLOW_TOOL_GUIDANCE: Readonly<Record<string, string>> = O
       + 'it declares that dependency.',
   TodoWriteTool:
     'Keep the todo list current: mark items in_progress when starting and completed the moment they '
-      + 'finish, so the user can audit progress mid-turn. Keep one item in_progress at a time, and mark '
-      + 'an item completed only after it is verified.',
+      + 'finish, so the user can audit progress mid-turn. Keep one item in_progress at a time, mark '
+      + 'an item completed only after it is verified, and when the final step finishes call TodoWriteTool '
+      + 'one last time with every finished step marked completed BEFORE writing your final reply.',
 })
 
 /** Register only the safe, read-only skill activation surface for a live registry. */
@@ -505,16 +506,34 @@ function capabilityRecord(axes: {
   })
 }
 
-/** Adapter that owns one session's Claude workflow state and host ports. */
+/** Adapter that owns Claude workflow state and host ports (todos isolated per session). */
 export class ClaudeWorkflowTools {
   readonly state: WorkflowState
+  private readonly todosBySession = new Map<string, WorkflowState>()
+  private readonly sharedState: boolean
   private readonly worktrees: WorktreeManager
   private artifactStore: ArtifactStore | undefined
 
   constructor(private readonly options: ClaudeWorkflowToolsOptions, private readonly registry: ToolRegistry) {
+    this.sharedState = options.state !== undefined
     this.state = options.state ?? new WorkflowState()
     this.artifactStore = options.artifactStore
     this.worktrees = options.worktreeManager ?? new NativeWorktreeManager(options.workspaceRoot ?? process.cwd())
+  }
+
+  private stateForSession(sessionId?: string): WorkflowState {
+    if (this.sharedState || !sessionId?.trim()) return this.state
+    const key = sessionId.trim()
+    let sessionState = this.todosBySession.get(key)
+    if (!sessionState) {
+      if (this.todosBySession.size >= 256) {
+        const oldest = this.todosBySession.keys().next().value
+        if (oldest !== undefined) this.todosBySession.delete(oldest)
+      }
+      sessionState = new WorkflowState()
+      this.todosBySession.set(key, sessionState)
+    }
+    return sessionState
   }
 
   async execute(
@@ -524,7 +543,7 @@ export class ClaudeWorkflowTools {
     signal?: AbortSignal,
   ): Promise<unknown> {
     switch (name) {
-      case 'TodoWriteTool': return this.todoWrite(inputs)
+      case 'TodoWriteTool': return this.todoWrite(inputs, context)
       case 'ArtifactTool': return this.artifact(inputs, context)
       case 'AskUserQuestionTool': return this.askUser(inputs, signal)
       case 'EnterPlanModeTool': return this.enterPlanMode()
@@ -534,13 +553,13 @@ export class ClaudeWorkflowTools {
       case 'ExitWorktreeTool': return this.exitWorktree(inputs)
       case 'ToolSearchTool': return this.searchTools(inputs, context)
       case 'SkillTool': return this.skill(inputs, context)
-      case 'PlanTool': return this.plan(inputs, signal)
+      case 'PlanTool': return this.plan(inputs, context, signal)
       default: throw new ValidationError('tool', 'is not handled by ClaudeWorkflowTools', name)
     }
   }
 
-  private todoWrite(inputs: JsonObject): string {
-    return this.state.replaceTodos(parseTodos(inputs.todos))
+  private todoWrite(inputs: JsonObject, context: ToolExecutionContext): string {
+    return this.stateForSession(context.sessionId).replaceTodos(parseTodos(inputs.todos))
   }
 
   /** Create or revise one artifact of the calling session. */
@@ -684,7 +703,7 @@ export class ClaudeWorkflowTools {
     return renderSkill(registry, inputs, skillCommandCwd(context, () => this.options.workspaceRoot ?? process.cwd()))
   }
 
-  private async plan(inputs: JsonObject, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  private async plan(inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const generator = this.options.planGenerator
     if (generator === undefined) {
       throw new ClientError(
@@ -715,15 +734,19 @@ export class ClaudeWorkflowTools {
     if (manager === undefined) {
       throw new ClientError('subagents', 'PlanTool execution requires an attached SpawnedAgentManager')
     }
-    return { ...summary, executed: true, results: await this.executePlan(manager, steps, signal, hybrid) }
+    return { ...summary, executed: true, results: await this.executePlan(manager, steps, context, objective, signal, hybrid) }
   }
 
   private async executePlan(
     manager: PlanSubagentManager,
     steps: readonly WorkflowPlanStep[],
+    context: ToolExecutionContext,
+    objective: string,
     signal?: AbortSignal,
     hybrid?: WorkflowHybridPlacement,
   ): Promise<readonly Record<string, unknown>[]> {
+    const planRunId = `plan_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
+    const planLabel = objective.trim().slice(0, 80) || 'Plan'
     const remaining = new Map(steps.map(step => [step.id, step]))
     const completed = new Map<string, string>()
     const results: Record<string, unknown>[] = []
@@ -743,6 +766,9 @@ export class ClaudeWorkflowTools {
           agent: localAgent ? { ...resolved, providerProfile: localAgent.providerProfile, model: localAgent.model } : resolved,
           message: prompt,
           nickname: `plan-${step.id}-${crypto.randomUUID().replaceAll('-', '').slice(0, 6)}`,
+          ...(context.sessionId ? { sourceAgentId: context.sessionId } : {}),
+          ...(context.agentId ? { creatorAgentId: context.agentId } : {}),
+          group: { id: planRunId, label: planLabel },
         })
         return { step, snapshot }
       }))

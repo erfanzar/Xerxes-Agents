@@ -18,6 +18,7 @@ import type {
   SwarmStatusSnapshot
 } from '../gatewayTypes.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
+import { sendTerminalNotification } from '../lib/terminalNotify.js'
 import { formatAbandonedClarify, formatToolCall, stripAnsi } from '../lib/text.js'
 import { summarizeToolStartDisplay } from '../lib/toolStartDisplay.js'
 import { fromSkin } from '../theme.js'
@@ -190,6 +191,27 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   const { setProcessing: setVoiceProcessing, setRecording: setVoiceRecording, setVoiceEnabled } = ctx.voice
 
   let startupPromptSubmitted = false
+  let lastNotifyKey = ''
+  let lastNotifyAt = 0
+
+  const notifyTerminal = (title: string, body: string, opts?: { bell?: boolean; dedupKey?: string }): void => {
+    if (!bellOnComplete || !stdout?.isTTY) return
+    const key = opts?.dedupKey ?? `${title}:${body}`
+    const now = Date.now()
+    if (key === lastNotifyKey && now - lastNotifyAt < 1_500) return
+    lastNotifyKey = key
+    lastNotifyAt = now
+    // `stdout` here is OpenTUI's guarded proxy, which swallows writes to protect
+    // the renderer's cell model. Terminal notifications (OSC 777 / 99 / 9) and
+    // BEL have no cell/cursor effect, so sendTerminalNotification writes to the
+    // real process.stdout directly.
+    sendTerminalNotification({
+      title,
+      body,
+      ...(opts?.bell ? { bell: true } : {}),
+      isTTY: true,
+    })
+  }
 
   const reconcileArchived = (payload: SubagentEventPayload, patch: SubagentProgressPatch) => {
     setHistoryItems(messages => reconcileArchivedSubagent(messages, payload, patch))
@@ -705,7 +727,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         setStatus(p.text)
 
         if (p.kind === 'compressing') {
-          sys(p.text)
           patchTurnState({ compacting: true })
 
           return
@@ -713,7 +734,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         if (p.kind === 'compaction') {
           patchTurnState({ compacting: false })
-          sys(p.text)
+          // Per PROTOCOL.md, status_update { kind: 'compaction' } always clears
+          // the spinner and does NOT imply success — only append the centered
+          // "Conversation compacted" divider when compaction actually succeeded.
+          if (p.compacted === true) {
+            appendMessage({ kind: 'compaction', role: 'system', text: p.text || 'Conversation compacted' })
+          }
 
           return
         }
@@ -1023,6 +1049,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           })
         })
         setStatus('waiting for input…')
+        {
+          const firstQuestion = questions?.[0]?.question ?? ev.payload.question ?? ev.payload.message ?? 'Input requested'
+          notifyTerminal('Xerxes has a question', String(firstQuestion), {
+            dedupKey: `clarify:${ev.payload.request_id}`,
+          })
+        }
 
         return
       }
@@ -1068,6 +1100,15 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           })
         })
         setStatus('approval needed')
+        {
+          const cmd = String(ev.payload.command ?? '').trim()
+          const isPlanReady = /^ExitPlanMode(?:Tool)?$/i.test(cmd) || /\bexit\s+plan\s+mode\b/i.test(description)
+          notifyTerminal(
+            isPlanReady ? 'Plan ready' : 'Approval needed',
+            isPlanReady ? 'Review and approve the plan to continue.' : description,
+            { dedupKey: `approval:${ev.payload.request_id}` },
+          )
+        }
 
         return
       }
@@ -1075,6 +1116,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       case 'sudo.request':
         patchOverlayState({ sudo: { requestId: ev.payload.request_id } })
         setStatus('sudo password needed')
+        notifyTerminal('Password needed', 'Sudo password requested.', {
+          dedupKey: `sudo:${ev.payload.request_id}`,
+        })
 
         return
 
@@ -1083,6 +1127,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           secret: { envVar: ev.payload.env_var, prompt: ev.payload.prompt, requestId: ev.payload.request_id }
         })
         setStatus('secret input needed')
+        notifyTerminal('Input needed', String(ev.payload.prompt || ev.payload.env_var || 'Secret value requested.'), {
+          dedupKey: `secret:${ev.payload.request_id}`,
+        })
 
         return
 
@@ -1275,11 +1322,14 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
             : finalText.trim()
               ? [{ role: 'assistant', text: finalText }]
               : []
-          if (!unstarted && (!ev.payload?.outcome || ev.payload.outcome === 'completed' || ev.payload.outcome === 'objective_verified') && bellOnComplete && stdout?.isTTY) {
-            // `stdout` here is OpenTUI's guarded proxy, which swallows writes
-            // to protect the renderer's cell model. BEL has no cell/cursor
-            // effect, so ring it on the real stdout directly.
-            process.stdout.write('\x07')
+          if (!unstarted && (!ev.payload?.outcome || ev.payload.outcome === 'completed' || ev.payload.outcome === 'objective_verified')) {
+            const preview = finalText.trim().split('\n').find(line => line.trim())?.trim() ?? 'Task completed.'
+            notifyTerminal('Task finished', preview, { bell: true, dedupKey: `complete:${preview.slice(0, 60)}` })
+          } else if (!unstarted && (ev.payload?.outcome === 'provider_failed' || ev.payload?.outcome === 'turn_failed')) {
+            const payloadError = (ev.payload as { error?: unknown } | undefined)?.error
+            notifyTerminal('Task failed', String(payloadError ?? 'The current task ended with an error.'), {
+              dedupKey: `failed:${ev.payload?.outcome}`,
+            })
           }
 
           msgs.forEach(appendMessage)
@@ -1320,6 +1370,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
 
           sys(`error: ${message}`)
+          notifyTerminal('Task failed', message, { dedupKey: `error:${message.slice(0, 60)}` })
           setStatus('ready')
         }
     }

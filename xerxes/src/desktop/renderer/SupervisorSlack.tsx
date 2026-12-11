@@ -388,7 +388,7 @@ export function SupervisorSlack({ client, openOAuth }: SlackWorkspaceProps): Rea
   const locked = busy || change !== undefined
   return <section className="xslack" aria-label="Slack controls" aria-busy={busy}>
     <header className="xslack__head">
-      <div><span className="cap">Hub owner · Private</span><h2>Slack</h2><p>Manage who XERXES can reply to in Slack DMs.</p></div>
+      <div><h2>Slack</h2><p>Only the Hub owner can manage Slack contacts</p></div>
       <button type="button" className="btn" onClick={refresh} disabled={busy}>Refresh</button>
     </header>
     {error ? <p className="notice is-error" role="alert">{error}</p> : null}
@@ -409,10 +409,10 @@ export function SupervisorSlack({ client, openOAuth }: SlackWorkspaceProps): Rea
         ? <SlackAppSetup redirectUrl={redirectUrl} disabled={locked} openApp={openCreateApp} openTokenPage={openTokenPage} onCreate={createApp} onSave={saveApp} /> : null}
       {account === null && pending === undefined && appSource === 'saved' && oauthUntil === 0
         ? <p className="studio-muted xslack__appnote">Using your XERXES Slack app.{' '}
-          <button type="button" className="btn btn--link" disabled={locked} onClick={() => setChange({ kind: 'remove_app' })}>Use a different app</button></p> : null}
-      {account === null && change?.kind === 'remove_app' ? <ConfirmSlack title="Remove saved Slack app?" action="Remove app" destructive disabled={busy}
+          <button type="button" className="btn btn--link" disabled={locked} onClick={() => setChange({ kind: 'remove_app' })}>Remove saved app</button></p> : null}
+      {account === null && change?.kind === 'remove_app' ? <ConfirmSlack title="Remove saved Slack app?" action="Remove saved app" destructive disabled={busy}
         onCancel={() => setChange(undefined)} onConfirm={() => { setChange(undefined); removeApp() }}>
-        <p>This removes the saved Slack app credentials from the Hub so you can configure a different app.</p>
+        <p>This removes the saved Slack app credentials from the Hub. You can connect another app afterward.</p>
       </ConfirmSlack> : null}
       {pending !== undefined ? <section className="xslack__card xslack__confirm" aria-label="Confirm your Slack account">
         <h4>Confirm your Slack account</h4>
@@ -516,13 +516,13 @@ export function SlackDirectMessage({ client, contact, onBack }: {
   }
   return <section className="xslack" aria-label="Private Slack direct message" aria-busy={busy}>
     <header className="xslack__head">
-      <div><span className="cap">Slack DM · Private</span><h2>{contact.display_name || contact.user_id}</h2><ExactIds contact={contact} /></div>
+      <div><h2>{contact.display_name || contact.user_id}</h2><ExactIds contact={contact} /></div>
       <div className="xslack__actions">
         <button type="button" className="btn" onClick={onBack} disabled={busy}>Back to Slack</button>
         <button type="button" className="btn" onClick={refresh} disabled={busy}>Refresh DM</button>
       </div>
     </header>
-    <p className="studio-muted">This conversation is separate from XERXES Chat and Activity.</p>
+    <p className="studio-muted">Private direct message · Separate from XERXES Chat and Activity</p>
     {error ? <p role="alert" className="notice is-error">{error}</p> : null}
     {sent ? <p role="status" className="notice">Draft sent to Slack.</p> : null}
     {dm === undefined ? (error ? null : <p role="status">Opening Slack DM…</p>) : <>

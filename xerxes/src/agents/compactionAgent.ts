@@ -215,12 +215,14 @@ export class CompactionAgent {
     if (original.length < 2) return original
 
     const currentTokens = Math.max(1, this.tokenCounter.countTokens(original))
+    const provisionMax = Math.max(1, this.maxContextTokens)
+    const effectiveTarget = Math.max(1, Math.floor(Math.min(currentTokens, provisionMax) / 2))
     let compactable: readonly ContextMessage[] | undefined
     const provision = new CompactionProvisioner({
       model: this.model,
-      maxContextTokens: Math.min(currentTokens, this.maxContextTokens),
-      targetTokens: Math.max(1, Math.floor(Math.min(currentTokens, this.maxContextTokens) / 2)),
-      thresholdTokens: Math.max(1, Math.floor(this.maxContextTokens * DEFAULT_COMPACTION_THRESHOLD_RATIO)),
+      maxContextTokens: provisionMax,
+      targetTokens: effectiveTarget,
+      thresholdTokens: Math.min(provisionMax, Math.max(1, Math.floor(provisionMax * DEFAULT_COMPACTION_THRESHOLD_RATIO))),
       tokenCounter: this.tokenCounter,
       summaryAgent: candidate => {
         compactable = candidate
@@ -310,10 +312,13 @@ function stripSummaryPrefixes(text: string): string {
   }
 }
 
-/** The placeholder message rewritten as one consolidated summary. */
+/** The placeholder message rewritten as one consolidated summary, preserving any trailing structured ledger (e.g. `<swe-working-set>`). */
 function consolidateSummary(message: ContextMessage, summary: string): ContextMessage {
   if (typeof message.content !== 'string' || !message.content.includes(COMPACTION_PROMPT_PLACEHOLDER)) return message
-  return { ...message, content: `${COMPACTION_SUMMARY_PREFIX}\n\n${stripSummaryPrefixes(summary)}` }
+  const placeholderEnd = message.content.indexOf(COMPACTION_PROMPT_PLACEHOLDER) + COMPACTION_PROMPT_PLACEHOLDER.length
+  const trailing = message.content.slice(placeholderEnd).trim()
+  const base = `${COMPACTION_SUMMARY_PREFIX}\n\n${stripSummaryPrefixes(summary)}`
+  return { ...message, content: trailing ? `${base}\n\n${trailing}` : base }
 }
 
 function replaceSummaryPlaceholder(message: ContextMessage, summary: string): ContextMessage {
