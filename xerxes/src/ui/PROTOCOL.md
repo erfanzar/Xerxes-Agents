@@ -3002,8 +3002,10 @@ return a null plan. Codex and Claude Code use their CLI sign-ins separately
 from named Xerxes accounts. Antigravity reads plan limits from the installed
 `agy usage --json` in an empty working directory with the CLI's own sign-in.
 Checks share a five-minute cache on the daemon host. A manual refresh or
-successful login bypasses the cache. Only a sign-in failure sets
-`canSignIn: true`. The client initiates sign-in separately on user action.
+successful login bypasses the cache. A failed quota request is independent
+of authentication. Only a separate `agy login --status` result can set
+`loginStatus` to `signed_in` or `signed_out`. The client offers sign-in only
+for a confirmed signed-out CLI without a connected Antigravity session.
 The daemon rejects Hub requests for agent plan limits.
 
 `session.usage` can include `acp_usage` for the connected agent. Optional

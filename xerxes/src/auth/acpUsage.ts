@@ -54,30 +54,41 @@ async function agyQuota(path: string): Promise<UsageWindow[]> {
   })
   try {
     const stdout = await run(['usage', '--json'], 30_000)
-    // Some releases emit a status line before the final command result.
+    // Some releases emit status lines around the JSON command result.
+    // Accept a single pretty-printed document as well as line-delimited JSON.
     let response: unknown
     try { response = JSON.parse(stdout) } catch {
-      for (const line of stdout.split(/\r?\n/).reverse()) {
-        if (!line.trimStart().startsWith('{')) continue
-        try {
-          const value = JSON.parse(line)
-          if (record(value).command) { response = value; break }
-        } catch { /* Not a JSON record. */ }
+      const first = stdout.indexOf('{'), last = stdout.lastIndexOf('}')
+      if (first >= 0 && last > first) {
+        try { response = JSON.parse(stdout.slice(first, last + 1)) } catch {
+          for (const line of stdout.split(/\r?\n/).reverse()) {
+            if (!line.trimStart().startsWith('{')) continue
+            try {
+              const value = JSON.parse(line)
+              if (record(value).command) { response = value; break }
+            } catch { /* Not a JSON record. */ }
+          }
+        }
       }
     }
     const windows = antigravityWindows(response)
     if (!windows.length) throw { stdout, code: 'NO_WINDOWS' }
     return windows
   } catch (failure) {
-    // When usage fails without a recognizable reason, ask the CLI for
-    // sign-in status. Older versions can reject the flag. Keep the original
-    // failure in that case, and never launch the interactive login flow.
-    if (agyFailure(failure).unknown && record(failure).code === 1) {
-      try { await run(['login', '--status'], 10_000) } catch (status) {
-        const { code, stdout, stderr } = record(status)
-        const detail = [stdout, stderr].join('').trim()
-        if (code === 1 && (!detail || agyFailure(status).canSignIn)) throw { code: 'SIGNED_OUT' }
+    // An integration can print its own auth error while agy is signed in.
+    // Only the official CLI's status command can establish a missing login.
+    const { code } = record(failure)
+    if ((typeof code === 'number' || code === 'NO_WINDOWS') && agyFailure(failure).checkLogin) {
+      try {
+        await run(['login', '--status'], 10_000)
+      } catch (status) {
+        const { code, stdout, stderr, killed } = record(status)
+        const detail = [stdout, stderr].join(' ').trim()
+        if (!killed && code === 1 && (!detail || /\b(?:not (?:logged|signed)[ -]in|signed[ -]out|no active (?:login|account))\b/i.test(detail)))
+          throw { code: 'SIGNED_OUT' }
+        throw failure
       }
+      throw { code: 'SIGNED_IN' }
     }
     throw failure
   } finally {
@@ -87,7 +98,7 @@ async function agyQuota(path: string): Promise<UsageWindow[]> {
 
 // Only static, actionable messages cross the daemon boundary. The CLI's
 // failure output can include local paths, account details and sign-in URLs.
-function agyFailure(failure: unknown): { message: string; canSignIn?: boolean; unknown?: boolean } {
+function agyFailure(failure: unknown): { message: string; loginStatus?: 'signed_in' | 'signed_out'; checkLogin?: boolean } {
   const { stdout, stderr, code, killed } = record(failure)
   const detail = [stdout, stderr].filter(v => typeof v === 'string').join('\n')
   if (code === 'ENOENT' || code === 'EACCES') return { message: 'Cannot start agy. Check the Antigravity CLI installation.' }
@@ -95,14 +106,16 @@ function agyFailure(failure: unknown): { message: string; canSignIn?: boolean; u
     return { message: 'Update the Antigravity CLI to use the usage command.' }
   if (/gemini[_ ]api[_ ]key|api key (?:auth|mode)/i.test(detail))
     return { message: 'Antigravity does not report plan limits for API keys. Check usage in Google AI Studio.' }
-  if (code === 'SIGNED_OUT' || /(?:not |no )(?:logged|signed)[ -]in|signed[ -]out|sign[ -]?in required|log[ -]?in required|unauthenticated|invalid_grant|expired (?:token|session)|authentication required|please (?:authenticate|log in|sign in)|agy (?:acp --login|login)\b/i.test(detail))
-    return { message: 'Sign in to see your Antigravity plan limits.', canSignIn: true }
+  if (code === 'SIGNED_OUT')
+    return { message: 'Sign in to see your Antigravity plan limits.', loginStatus: 'signed_out' }
+  if (code === 'SIGNED_IN')
+    return { message: 'Signed in to Antigravity. Plan limits are temporarily unavailable.', loginStatus: 'signed_in' }
   if (killed || code === 'ETIMEDOUT' || /timed out|deadline exceeded/i.test(detail))
     return { message: 'Antigravity timed out. Refresh to try again.' }
   if (/network|connection refused|no such host|offline|unreachable/i.test(detail))
     return { message: 'Antigravity couldn\u2019t reach its service. Check the connection and retry.' }
-  if (code === 'NO_WINDOWS') return { message: 'Antigravity returned no readable limits. Check your CLI version.' }
-  return { message: 'Antigravity couldn’t load plan limits. Refresh to try again.', unknown: true }
+  if (code === 'NO_WINDOWS') return { message: 'Antigravity returned no readable plan limits.', checkLogin: true }
+  return { message: 'Antigravity couldn’t load plan limits. Refresh to try again.', checkLogin: true }
 }
 
 async function readPlan(agent: AcpExternalAgentInfo): Promise<ProviderUsageReport> {
@@ -140,8 +153,9 @@ export async function companionPlan(
       source: result.provider, ...(result.planType ? { plan: result.planType } : {}) }
   } catch (failure) {
     if (agent.usageSource === 'antigravity') {
-      const { message, canSignIn } = agyFailure(failure)
-      return { ...base, status: 'error', windows: [], message, ...(canSignIn ? { canSignIn } : {}) }
+      const { message, loginStatus } = agyFailure(failure)
+      return { ...base, status: 'error', windows: [], message, ...(loginStatus ? { loginStatus } : {}),
+        ...(loginStatus === 'signed_out' ? { canSignIn: true } : {}) }
     }
     // Never forward CLI stderr, provider responses or sign-in details.
     return { ...base, status: 'error', windows: [], message: 'Plan limits unavailable. Check your CLI sign-in and refresh.' }

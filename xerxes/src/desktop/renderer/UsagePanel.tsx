@@ -177,6 +177,9 @@ function planSummary(plan: UsageProfileView | undefined): string | undefined {
 function AgentMetrics({ usage }: { usage: AgentUsage }): ReactElement {
   const used = usage.context_used
   const max = usage.context_max
+  const remaining = Math.max(0, (max ?? 0) - (used ?? 0))
+  const left = max && used && compactTokens(max) === compactTokens(remaining)
+    ? remaining.toLocaleString() : compactTokens(remaining)
   const rows = [
     ['Input', usage.input], ['Output', usage.output], ['Cached', usage.cached], ['Cache writes', usage.cache_write], ['Reasoning', usage.reasoning],
   ] as const
@@ -186,7 +189,7 @@ function AgentMetrics({ usage }: { usage: AgentUsage }): ReactElement {
   return <div className="usage-agent__metrics">
     {used === 0 && max !== undefined && max > 0 && <span className="usage-context-empty">Context window · 0 of {compactTokens(max)} tokens used</span>}
     {used !== undefined && used > 0 && max !== undefined && max > 0 && <LimitMeter label="Context window" used={used / max * 100}
-      note={`${compactTokens(used)} of ${compactTokens(max)} tokens used · ${compactTokens(Math.max(0, max - used))} left`} />}
+      note={`${compactTokens(used)} of ${compactTokens(max)} tokens used · ${left} left`} />}
     {(counts.length > 0 || usage.total !== undefined || cost || (used !== undefined && !max)) &&
       <dl className="usage-stats">
         {counts.map(({ label, count }) => <div key={label}><dt>{label}</dt><dd title={`${count.toLocaleString()} tokens`}>{compactTokens(count)}</dd></div>)}
@@ -216,7 +219,13 @@ export function AgentOverview({ binding, usage, plans, now }: {
   binding: AcpSessionBinding | null; usage: AgentUsage | undefined; plans: AgentPlans; now: number
 }): ReactElement {
   const current = companions.find(id => id === binding?.agent_id && id === binding.provider)
-  const state = current ? plans[current] : undefined
+  const source = current ? plans[current] : undefined
+  // Old daemons used canSignIn for any quota failure. A live ACP connection
+  // must never be shown as signed out, even while the daemon is upgrading.
+  const state = current === 'antigravity' && binding?.connected && source?.error &&
+    (source.canSignIn || /sign[ -]?in|log[ -]?in/i.test(source.error))
+    ? { ...source, canSignIn: false, error: 'Antigravity is connected. Plan limits are temporarily unavailable.' }
+    : source
   const others = companions.filter(id => id !== current && plans[id])
   const activeUsage = usage && usage.agentId === binding?.agent_id ? usage : undefined
   return <>
@@ -252,16 +261,29 @@ export function AgentOverview({ binding, usage, plans, now }: {
 type UsageView = 'Overview' | 'Accounts' | 'Models'
 const tabs: readonly UsageView[] = ['Overview', 'Accounts', 'Models']
 
+// During an in-place upgrade, the old daemon checks a blank temporary home
+// unless explicitly asked for the CLI's settings. Only retry that old reply.
+export async function readAgentLimits(bridge: Parameters<typeof desktopCall>[0], key: string, id: CompanionId, refresh: boolean) {
+  const raw = await desktopCall(bridge, key, 'usage.acp', { agent_id: id, refresh })
+  const plan = raw.plan
+  if (id === 'antigravity' && plan && typeof plan === 'object' &&
+      'canSignIn' in plan && plan.canSignIn === true && !('loginStatus' in plan))
+    return desktopCall(bridge, key, 'usage.acp', { agent_id: id, refresh: true, use_cli_settings: true })
+  return raw
+}
+
 async function loadAgentPlan(key: string, id: CompanionId, refresh: boolean): Promise<PlanState> {
   try {
-    const raw = await desktopCall(window.xerxes, key, 'usage.acp', { agent_id: id, refresh })
+    const raw = await readAgentLimits(window.xerxes, key, id, refresh)
     if (id === 'antigravity' && raw.plan === null)
-      return { needsCli: true, error: 'Install the official agy CLI and sign in on this host to see plan limits.' }
+      return { needsCli: true, error: 'The official agy CLI is needed on this host to read plan limits.' }
     const plan = parseUsageReport({ profiles: [raw.plan] }).profiles[0]
     if (plan && plan.profile === id && plan.status === 'ok') return { plan }
     const canSignIn = id === 'antigravity' && raw.plan != null && typeof raw.plan === 'object' &&
-      'canSignIn' in raw.plan && raw.plan.canSignIn === true
-    return { error: plan?.message ?? 'No plan limits reported by this agent.', canSignIn }
+      'loginStatus' in raw.plan && raw.plan.loginStatus === 'signed_out'
+    const message = plan?.message ?? 'No plan limits reported by this agent.'
+    return { error: id === 'antigravity' && !canSignIn && /sign[ -]?in|log[ -]?in/i.test(message)
+      ? 'Antigravity plan limits are temporarily unavailable.' : message, canSignIn }
   } catch (e) {
     return { error: /unknown method/i.test(String(e)) ? 'Update the workspace runtime to read agent limits.' : 'Couldn’t refresh agent limits.' }
   }
@@ -318,7 +340,7 @@ function UsageWorkspace({ snap }: { snap: Snapshot }): ReactElement {
   const agentPlans = hasAgy ? { ...plans, antigravity: {
     ...agy, ...(online ? { signIn: () => setLoginOpen(true) } : {}),
   } } : missingAgy ? { ...plans, antigravity: {
-    needsCli: true, error: 'Install the official agy CLI and sign in on this host to see plan limits.',
+    needsCli: true, error: 'The official agy CLI is needed on this host to read plan limits.',
   } } : plans
 
   const load = useCallback(async (refresh: boolean) => {

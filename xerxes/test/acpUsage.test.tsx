@@ -10,7 +10,7 @@ import { discoverExternalAcpAgents, type AcpExternalAgentInfo } from '../src/acp
 import { antigravityWindows, companionPlan } from '../src/auth/acpUsage.js'
 import { UsageReportCache } from '../src/auth/usageReport.js'
 import { agentUsage, recordAgentUsage } from '../src/daemon/acpUsage.js'
-import { AgentOverview, LimitMeter } from '../src/desktop/renderer/UsagePanel.js'
+import { AgentOverview, LimitMeter, readAgentLimits } from '../src/desktop/renderer/UsagePanel.js'
 import { agentUsageOf } from '../src/desktop/renderer/TaskModels.js'
 import type { AcpSessionBinding } from '../src/desktop/renderer/store.js'
 
@@ -115,7 +115,8 @@ test('Antigravity distinguishes sign-in, API key and network problems without le
   const timeout = await fail('keyringAuth: timed out after 10s, skipping keyring auth')
   expect(timeout).not.toHaveProperty('canSignIn')
   const expired = await fail('Not logged in. Use agy login')
-  expect(expired).toMatchObject({ status: 'error', canSignIn: true, windows: [] })
+  expect(expired).toMatchObject({ status: 'error', windows: [] })
+  expect(expired).not.toHaveProperty('canSignIn')
   expect(JSON.stringify(expired)).not.toContain('private diagnostic')
   expect(JSON.stringify(await fail('not available with a Gemini API key'))).toContain('Google AI Studio')
   expect(JSON.stringify(await fail('network unreachable'))).toContain('connection')
@@ -132,6 +133,38 @@ test('Antigravity distinguishes sign-in, API key and network problems without le
   expect(empty).not.toContain('Sign in to Antigravity')
 })
 
+test('a live Antigravity conversation never prompts a second login when limits fail', () => {
+  const agent = { ...binding, agent_id: 'antigravity', provider: 'antigravity', name: 'Antigravity', current_model_name: 'Gemini 4 Neon' } as const
+  const html = renderToStaticMarkup(<AgentOverview binding={agent} usage={{ agentId: 'antigravity',
+    input: 18000, output: 26, reasoning: 13, context_used: 18000, context_max: 1048576 }} now={now}
+    plans={{ antigravity: { error: 'Antigravity couldn’t load limits. Retry or sign in again.', signIn: () => {}, canSignIn: true } }} />)
+  expect(html).toContain('Antigravity is connected')
+  expect(html).toContain('98.3%')
+  expect(html).toContain('26')
+  expect(html).not.toMatch(/sign in|retry with agy settings|1.0M left/i)
+})
+
+test('old daemons retry a blank-profile result once and verified CLI status never prompts another lookup', async () => {
+  const calls: unknown[] = []
+  const bridge = {
+    call: async (_method: string, params?: Record<string, unknown>) => {
+      calls.push(params)
+      return calls.length === 1 ? { plan: { status: 'error', canSignIn: true } } : { plan }
+    },
+  }
+  expect((await readAgentLimits(bridge, 'task', 'antigravity', false)).plan).toEqual(plan)
+  expect(calls).toEqual([
+    { session_key: 'task', agent_id: 'antigravity', refresh: false },
+    { session_key: 'task', agent_id: 'antigravity', refresh: true, use_cli_settings: true },
+  ])
+  let reads = 0
+  await readAgentLimits({ call: async () => {
+    reads++
+    return { plan: { status: 'error', loginStatus: 'signed_out', canSignIn: true } }
+  } }, 'task', 'antigravity', false)
+  expect(reads).toBe(1)
+})
+
 test.skipIf(process.platform === 'win32')('agy reads its usual login in an empty workspace without a prompt or chat turn', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'xerxes-usage-fixture-'))
   const binaryPath = join(dir, 'agy')
@@ -144,7 +177,8 @@ case "$HOME" in */xerxes-agy-usage-*) exit 4 ;; esac
 [ -z "$ANTIGRAVITY_APP_DATA_DIR" ] && [ -z "$XERXES_HOME" ] || exit 5
 if read -r line; then exit 6; fi
 echo 'CLI update available'
-echo '{"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}'
+echo '{"command":{"data":{
+  "groups":[{"name":"Gemini","buckets":[{"window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}'
 `, { mode: 0o700 })
     const agent = discoverExternalAcpAgents({ env: {}, readConfigText: () => undefined,
       resolveBinary: name => name === 'agy' ? binaryPath : name === 'antigravity-acp' ? join(dir, name) : undefined,
@@ -169,12 +203,14 @@ test.skipIf(process.platform === 'win32')('an ambiguous failure checks only logi
   try {
     for (const [status, signedOut] of [['exit 1', true], ['exit 0', false], ['echo "unknown flag --status" >&2; exit 1', false]] as const) {
       await writeFile(binaryPath, `#!/bin/sh
-if [ "$*" = "usage --json" ]; then echo "private diagnostic" >&2; exit 1; fi
+if [ "$*" = "usage --json" ]; then echo "private diagnostic: not signed in, try agy login" >&2; exit 1; fi
 if [ "$*" = "login --status" ]; then ${status}; fi
 exit 9
 `, { mode: 0o700 })
       const result = await companionPlan(agent, new UsageReportCache(), false)
       expect(result?.status).toBe('error')
+      if (status === 'exit 0') expect(result).toMatchObject({ loginStatus: 'signed_in' })
+      if (signedOut) expect(result).toMatchObject({ loginStatus: 'signed_out' })
       expect(!!result && 'canSignIn' in result && result.canSignIn === true).toBe(signedOut)
       expect(JSON.stringify(result)).not.toContain('private diagnostic')
     }
