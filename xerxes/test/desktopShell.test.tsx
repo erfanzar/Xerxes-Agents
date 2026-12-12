@@ -200,7 +200,7 @@ test('the main window does not render a diagnostic footer', () => {
   // Statistics live in the Activity card, collapsed; the rail opens on Activity.
   expect(html).toContain('<dl class="session-diagnostics session-diagnostics__values" aria-label="Session statistics">')
  // The rail opens on an Activity tab; every other view is one menu away.
- expect(html).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" title="Activity">')
+ expect(html).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" tabindex="0" aria-label="Activity" title="Activity">')
  expect(html).toContain('class="rail-add__trigger"')
  expect(html).toContain('Workspace runtime: Connected')
  expect(html).not.toContain('daemon connected')
@@ -1080,7 +1080,7 @@ test('skills and agents are durable pages, task context is nonmodal', () => {
   for (const panel of ['agents', 'extensions'] as const) {
     const html = renderToStaticMarkup(createElement(DesktopPage, { panel, snap }))
     expect(html).not.toContain('aria-modal')
-    expect(html).toContain(panel === 'agents' ? 'Draft specialist' : 'Search skills and tools')
+    expect(html).toContain(panel === 'agents' ? 'Draft agent' : 'Search skills and tools')
   }
   for (const panel of ['files', 'review', 'activity'] as const) {
     const html = renderToStaticMarkup(createElement(DesktopRail, { panel, snap, close() {}, activityDetails: null }))
@@ -1124,7 +1124,7 @@ test("agents page exposes its project scope and workspace switch", () => {
   expect(html).toContain("Change workspace…")
   expect(html).toContain('aria-label="Agents"')
   expect(html).toContain('class="specialists"')
-  expect(html).toContain('<h2>Specialists</h2>')
+  expect(html).toContain('<h2>Project agents</h2>')
   expect(html).not.toContain('agents-hero__eyebrow')
   expect(html).not.toContain('simurgh-mark')
   expect(html).toContain('Write instructions')
@@ -1374,7 +1374,7 @@ test('every agent row carries a state word so the column edge stays straight', (
 test('the Usage tab is about accounts; this task\'s statistics live in the Activity card', () => {
   const snap = snapshot({ connection: 'online', model: 'gpt-5.3-codex', turnCount: 3, llmSteps: 4, toolSteps: 5, llmDurationMs: 42_000, toolDurationMs: 7_000, ttftMs: 640, tokensPerSecond: 58.4, cacheHitRate: 0.82, cacheReadTokens: 240_000, cacheWriteTokens: 12_000, inputTokens: 51_000, costUsd: 0.37, contextTokens: 64_000, contextMax: 256_000 } as Partial<Snapshot>)
   const usage = renderToStaticMarkup(createElement(DesktopRail, { panel: 'usage', snap, close: () => {}, activityDetails: null }))
-  expect(usage).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" title="Usage">')
+  expect(usage).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" tabindex="0" aria-label="Usage" title="Usage">')
   expect(usage).not.toContain('title="Activity"')
   expect(usage).toContain('Plans &amp; keys')
   expect(usage).toContain('Checking your plans')

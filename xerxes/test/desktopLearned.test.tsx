@@ -409,3 +409,15 @@ test('proposal batches ignore duplicate clicks and stop remaining writes after a
   expect(store.getSnapshot().learningResults).toEqual({})
   expect(store.getSnapshot().learningReviewBusy).toBe(false)
 })
+
+test('a pending or failed refresh never claims an empty review queue', async () => {
+  const { store } = await setup()
+  const base = { ...store.getSnapshot(), learning: { ...readLearningList(list()), proposals: [], lessons: [] } }
+  for (const snap of [{ ...base, learningLoading: true }, { ...base, learningError: 'Could not refresh' }]) {
+    const html = renderToStaticMarkup(createElement(LearnedPanel, { snap, actions: store }))
+    expect(html).not.toContain('No proposals yet')
+    expect(html).not.toContain('Nothing awaiting review')
+    expect(html).toContain(snap.learningError || 'Loading learned items')
+    expect(renderToStaticMarkup(createElement(LearnedLessons, { snap, actions: store }))).not.toContain('No pending lessons')
+  }
+})

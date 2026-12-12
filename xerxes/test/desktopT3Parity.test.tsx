@@ -288,12 +288,12 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(grouped[0]!.isLocal).toBe(true)
     expect(grouped[1]!.isLocal).toBe(false)
 
-    const html = renderToStaticMarkup(createElement(T3Sidebar, {
+    const renderFolders = (filter: string) => renderToStaticMarkup(createElement(T3Sidebar, {
       snap,
       page: null,
-      sections,
+      sections: filter ? [] : sections,
       allRows: [],
-      filter: '',
+      filter,
       setFilter: () => {},
       inbox,
       undo: null,
@@ -315,6 +315,12 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       runtimeStatus: createElement('span', null, 'Connected'),
     }))
 
+    const missing = renderFolders('nowhere')
+    expect(missing).toContain('No thread matches')
+    expect(missing).toContain('Search all messages')
+    expect(missing).toContain('Clear filter')
+    expect(missing).not.toContain('No projects yet')
+    const html = renderFolders('')
     for (const needle of [
       'data-sidebar-view="folders"',
       'data-machine-grouped="true"',
@@ -559,7 +565,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(drawerHtml.match(HEX_RE) ?? []).toEqual([])
   })
 
-  test('RightPanelLauncher renders Open a surface with all Xerxes surfaces and single-letter shortcuts', () => {
+  test('RightPanelLauncher names workspace views and shows single-letter shortcuts', () => {
     const snap = makeSnapshot({
       changes: [{ path: 'xerxes/src/a.ts', adds: 10, dels: 2, isNew: false, hunks: [], turn: 1 }],
     })
@@ -570,7 +576,8 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     }))
     for (const needle of [
       'data-right-panel-launcher="true"',
-      'Open a surface',
+      'aria-label="Workspace views"',
+      '<h2 class="t3-surface-launcher__title">Workspace views</h2>',
       'Browser',
       'Terminal',
       'Files',
@@ -750,9 +757,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     ])
     // Page breadcrumb titles must never flip before the project logo via atelier.css's order:-1
     expect(vibesCss).toContain('.t3-breadcrumb .chat__title{order:0;')
-    // Agents page empty card & actions must center cleanly with a flat background
-    expect(vibesCss).toContain('.desktop-page .specialists .agents-empty-layout{width:100%;max-width:560px;margin:36px auto 0;')
-    expect(vibesCss).toContain('.desktop-page .specialists>.studio-actions.agents-empty-actions{max-width:560px;margin:16px auto 0;')
+    // Empty projects open directly into the editor; capacity follows the pane width.
+    expect(vibesCss).toContain(".studio-sheet-content>:is(.specialists,.studio-form.workspace-schedules,.studio-form.catalog-form)")
+    expect(vibesCss).not.toContain(".agents-empty-layout")
     // Neo Supervisor dock has no leading + button, so its ❯ prompt aligns cleanly at 14px
     expect(neoCss).toContain('.composer-wrap.supervisor__dock>.composer-dock>.composer::before{padding-left:14px}')
   })

@@ -35,6 +35,13 @@ test('each side panel keeps its own width, with its own default and minimum', ()
   expect(Object.keys(saved.panelWidths).sort()).toEqual(['files', 'terminal'])
   for (const size of Object.values(PANEL_SIZES)) expect(size.width).toBeGreaterThanOrEqual(size.min)
 })
+test('a compact Changes list remembers a separate width from the open preview', () => {
+  const layout = parsePanelLayout({ reviewListWidth: 375, panelWidths: { review: 1080 } })
+  expect(layout.reviewListWidth).toBe(375)
+  expect(panelWidthOf(layout, 'review')).toBe(1080)
+  expect(parsePanelLayout({ reviewListWidth: 40 }).reviewListWidth).toBe(300)
+  expect(parsePanelLayout({ reviewListWidth: Infinity }).reviewListWidth).toBeUndefined()
+})
 test('resizable panels expose keyboard-operable separator values', () => {
   const html = renderToStaticMarkup(createElement(PanelDivider, { label: 'Resize sessions', min: 180, max: 360, value: 240, onChange() {} }))
   expect(html).toContain('role="separator"')

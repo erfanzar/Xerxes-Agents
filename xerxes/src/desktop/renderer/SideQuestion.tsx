@@ -22,6 +22,9 @@ import {
 } from 'react'
 
 import { CopyButton, copyToClipboard } from './CopyButton.js'
+import { ActionDialog } from './ActionDialog.js'
+import { RailStarters, sideStarters } from './RailStarters.js'
+import { T3Icon } from './T3Icons.js'
 import { Icon } from './Icon.js'
 import { Markdown } from './markdown.js'
 import { PickerLayer, bareModelName } from './Overlays.js'
@@ -35,7 +38,7 @@ import {
 } from './sideQuestionState.js'
 import { store, type Snapshot } from './store.js'
 import type { ModelChoice } from './types.js'
-import { XerxesThinkingMark } from './XerxesSprites.js'
+import { QuestionProgress, SideQuestionActivity } from './SideQuestionActivity.js'
 
 export {
   applyBtwEventPayload,
@@ -86,11 +89,6 @@ export interface SideQuestionViewProps {
   readonly onClear: () => void
   readonly onCopyAll: () => void
 }
-
-const STARTER_ASIDES: readonly string[] = [
-  'Summarize what this session has changed so far',
-  'Explain the architecture of the files in scope',
-]
 
 function sideQuestionShortcutLabel(): string {
   if (typeof navigator === 'undefined') return '⌘;'
@@ -164,7 +162,7 @@ export function SideQuestionModelPicker({
   const triggerLabel = cleanSelected
     ? activeChoice?.label ?? bareModelName(cleanSelected)
     : cleanSession
-      ? sessionModelShort
+      ? modelOptions.find(option => option.id === cleanSession)?.label || sessionModelShort
       : 'Session default'
 
   const showSearch = modelOptions.length > 6
@@ -500,6 +498,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
     onCopyAll,
   } = props
 
+  const [confirmClear, setConfirmClear] = useState(false)
   const threadRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
@@ -551,11 +550,12 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
       setPinnedState(true)
     }
     prevTurnsLenRef.current = turns.length
+    if (!turns.length) { el.scrollTop = 0; lastScrollTopRef.current = 0; return }
     if (pinnedRef.current) {
       el.scrollTop = el.scrollHeight
       lastScrollTopRef.current = el.scrollTop
     }
-  }, [turns.length, turns.at(-1)?.answer, turns.at(-1)?.status, turns.at(-1)?.tools?.length])
+  }, [turns.length, turns.at(-1)?.answer, turns.at(-1)?.status, turns.at(-1)?.tools])
 
   const jumpToLatest = (): void => {
     const el = threadRef.current
@@ -566,147 +566,70 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
   }
 
   return (
-    <section className="side-question" aria-label="Side question">
-      <header className="side-question__bar">
-        <div className="side-question__meta">
-          <span className="side-question__badge">Read-only</span>
-          {turnActive && <span className="side-question__parallel">Main task continues</span>}
-        </div>
-        {turns.length > 0 && (
-          <div className="side-question__actions">
-            <button
-              type="button"
-              className="rsec__icon"
-              data-copied={copied}
-              aria-label={copied === 'copied' ? 'Copied' : 'Copy side question thread'}
-              title={copied === 'copied' ? 'Copied' : 'Copy thread'}
-              onClick={onCopyAll}
-            >
-              <Icon name={copied === 'copied' ? 'check' : 'copy'} size={13} />
-            </button>
-            <button
-              type="button"
-              className="rsec__text"
-              aria-label="Clear side questions"
-              title="Clear side questions"
-              disabled={streaming}
-              onClick={onClear}
-            >
-              Clear
-            </button>
-          </div>
-        )}
-      </header>
-
+    <section className="side-question" aria-label="Side question" data-empty={!turns.length || undefined}>
+      {confirmClear && !!turns.length && <ActionDialog title="Clear side questions?" confirmLabel="Clear thread" destructive disabled={streaming}
+        onCancel={() => setConfirmClear(false)} onConfirm={() => { setConfirmClear(false); onClear() }}>
+        <p>Remove the questions and answers from this side thread? The main conversation will stay unchanged.</p>
+      </ActionDialog>}
+      {!turns.length && <div className="aside-intro">
+        <h3>Ask a side question</h3>
+        <p>Ask about the code or this conversation without interrupting the main task.</p>
+      </div>}
       <div className="side-question__thread" ref={threadRef} role="log" aria-label="Side question responses">
-        {turns.length === 0 ? (
-          <div className="side-question__empty">
-            <p className="side-question__lead">
-              Ask a quick question about this conversation or workspace without interrupting a running task.
-            </p>
-            <div className="side-question__starters">
-              {STARTER_ASIDES.map(prompt => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="side-question__starter"
-                  disabled={!online || streaming}
-                  onClick={() => {
-                    onChangeDraft(prompt)
+        {turns.map(turn => {
+          const model = models?.find(option => option.id === turn.model)?.label || (turn.model && bareModelName(turn.model))
+          return (
+            <article
+              key={turn.requestId}
+              className="side-question__turn"
+              data-status={turn.status}
+            >
+              <h3 className="question-title">{turn.question}</h3>
+              <div className="side-question__a">
+                <SideQuestionActivity turn={turn} />
+                {turn.status !== 'streaming' && turn.answer && (
+                  <div className="question-byline">
+                    <T3Icon name="sparkles" size={15} />
+                    <span title={turn.model}>{model || 'Answer'}</span>
+                    <CopyButton icon text={turn.answer} label="Copy answer" />
+                  </div>
+                )}
+                {turn.answer ? (
+                  <Markdown
+                    text={turn.answer}
+                    className="md--agent side-question__md"
+                    tail={turn.status === 'streaming' ? '▍' : undefined}
+                  />
+                ) : turn.status === 'done' ? (
+                  <p className="side-question__empty-reply">No response was returned.</p>
+                ) : null}
+                {turn.status === 'error' && (
+                  <p className="side-question__error studio-error" role="alert">
+                    {turn.error || 'Side question failed'}
+                  </p>
+                )}
+                {(turn.status === 'error' || (turn.status === 'done' && !turn.answer)) && (
+                  <button className="btn aside-retry" type="button" disabled={!!draft.trim()} onClick={() => {
+                    onChangeDraft(turn.question)
                     inputRef.current?.focus()
-                  }}
-                >
-                  <span>{prompt}</span>
-                  <Icon name="arrow" size={12} />
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          turns.map(turn => {
-            const hasRunningTool = Boolean(turn.tools?.some(tool => tool.status === 'running'))
-            return (
-              <article
-                key={turn.requestId}
-                className="side-question__turn"
-                data-status={turn.status}
-              >
-                <div className="side-question__q">{turn.question}</div>
-                <div className="side-question__a">
-                  {turn.tools && turn.tools.length > 0 && (
-                    <div className="side-question__tools" aria-label="Read-only tools used">
-                      {turn.tools.map((tool, index) => {
-                        const formatted = formatSideQuestionToolLabel(tool)
-                        return (
-                          <span
-                            key={`${tool.name}:${tool.target ?? ''}:${index}`}
-                            className="side-question__tool-pill"
-                            data-status={tool.status}
-                            title={tool.target ? `${formatted.verb} ${tool.target}` : formatted.verb}
-                          >
-                            <span className="side-question__tool-dot" aria-hidden="true" />
-                            <span className="side-question__tool-verb">{formatted.verb}</span>
-                            {formatted.target && (
-                              <span className="side-question__tool-target">{formatted.target}</span>
-                            )}
-                          </span>
-                        )
-                      })}
-                    </div>
-                  )}
-                  {turn.answer ? (
-                    <Markdown
-                      text={turn.answer}
-                      className="md--agent side-question__md"
-                      tail={turn.status === 'streaming' ? '▍' : undefined}
-                    />
-                  ) : turn.status === 'streaming' ? (
-                    <p className="side-question__thinking" role="status">
-                      <XerxesThinkingMark size={13} active />
-                      <span>{hasRunningTool ? 'Inspecting files…' : 'Reading context…'}</span>
-                    </p>
-                  ) : turn.status === 'done' ? (
-                    <p className="side-question__empty-reply">No response was returned.</p>
-                  ) : null}
-                  {turn.status === 'error' && (
-                    <p className="side-question__error studio-error" role="alert">
-                      {turn.error || 'Side question failed'}
-                    </p>
-                  )}
-                  {turn.status === 'streaming' && turn.answer && (
-                    <div className="side-question__turn-foot">
-                      <span className="side-question__streaming-tag">
-                        <XerxesThinkingMark size={11} active />
-                        {turn.model ? bareModelName(turn.model) : 'Streaming…'}
-                      </span>
-                    </div>
-                  )}
-                  {turn.status === 'done' && turn.answer && (
-                    <div className="side-question__turn-foot">
-                      {turn.model && (
-                        <span className="side-question__model" title={turn.model}>
-                          {bareModelName(turn.model)}
-                        </span>
-                      )}
-                      <CopyButton icon text={turn.answer} label="Copy answer" />
-                    </div>
-                  )}
-                </div>
-              </article>
-            )
-          })
-        )}
-        {turns.length > 0 && !pinned && (
-          <button
-            type="button"
-            className="rsec__text side-question__jump"
-            aria-label="Jump to latest side question output"
-            onClick={jumpToLatest}
-          >
-            <Icon name="arrowDown" size={11} /> Latest
-          </button>
-        )}
+                  }}>Edit question</button>
+                )}
+                {turn.status === 'streaming' && <QuestionProgress turn={turn} model={model} online={online} />}
+              </div>
+            </article>
+          )
+        })}
       </div>
+      {turns.length > 0 && !pinned && (
+        <button
+          type="button"
+          className="rsec__text side-question__jump"
+          aria-label="Jump to latest side question output"
+          onClick={jumpToLatest}
+        >
+          <Icon name="arrowDown" size={11} /> Latest
+        </button>
+      )}
 
       <form
         className="side-question__composer"
@@ -716,7 +639,7 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
         <div className="side-question__composer-box">
           <textarea
             ref={inputRef}
-            rows={2}
+            rows={turns.length ? 1 : 2}
             className="side-question__input"
             aria-label="Side question prompt"
             aria-describedby="side-question-history-note"
@@ -724,17 +647,16 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
               !online
                 ? 'Connect to workspace runtime…'
                 : streaming
-                  ? 'Answering side question…'
-                  : 'Ask a quick question…'
+                  ? 'Draft a follow-up…'
+                  : turns.length ? 'Ask a follow-up…' : 'What would you like to know?'
             }
             value={draft}
-            disabled={!online || streaming}
             onChange={event => onChangeDraft(event.target.value)}
             onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
               if (event.nativeEvent.isComposing) return
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
-                onSubmit()
+                if (online && !streaming && draft.trim()) onSubmit()
               } else if (event.key === 'Escape') {
                 // Never let Escape inside Side Question bubble to GlobalKeys turn-stop!
                 event.preventDefault()
@@ -756,20 +678,44 @@ export function SideQuestionView(props: SideQuestionViewProps): ReactElement {
               onSelectModel={onSelectModel}
               onRequestModels={onRequestModels}
             />
-            <span className="side-question__shortcut" title="Toggle Side Question panel">{sideQuestionShortcutLabel()}</span>
+            {streaming && draft.trim() && <span role="status" className="question-held">Send after reply</span>}
             <button
               type="submit"
               className="side-question__send"
               aria-label="Send side question"
-              title="Ask aside (⏎)"
+              title={streaming ? "Wait for the reply before sending" : "Send side question (⏎)"}
               disabled={!online || streaming || !draft.trim()}
             >
               <Icon name="arrowUp" size={14} />
             </button>
           </div>
         </div>
-        <small id="side-question-history-note" className="studio-muted">Not added to chat history</small>
+        <div className="question-footer">
+          <span id="side-question-history-note" title={turnActive ? 'Main task continues while you ask here.' : 'Side questions stay out of chat history.'}>
+            <T3Icon name="shieldCheck" size={14} /><span>Read-only</span>
+            <span className="question-history">Not added to chat history</span>
+          </span>
+          {turns.length ? (
+            <div className="question-actions">
+              <button type="button" className="rsec__icon" aria-label="Copy side question thread" title="Copy thread" onClick={onCopyAll}>
+                <T3Icon name={copied === 'copied' ? 'check' : 'copy'} size={14} />
+              </button>
+              <button type="button" className="rsec__icon" aria-label="Clear side questions" title="Clear thread"
+                disabled={streaming} onClick={() => setConfirmClear(true)}>
+                <T3Icon name="trash" size={14} />
+              </button>
+            </div>
+          ) : <kbd title="Toggle Side Question panel">{sideQuestionShortcutLabel()}</kbd>}
+        </div>
+        {copied !== 'idle' && <p className="aside-copy-status" role="status">{copied === 'copied' ? 'Thread copied' : 'Could not copy the thread. Try again.'}</p>}
       </form>
+      {!turns.length && <div className="side-question__empty">
+        <h4>Try a question</h4>
+        <RailStarters items={sideStarters} draft={draft} choose={prompt => {
+          onChangeDraft(prompt)
+          inputRef.current?.focus()
+        }} />
+      </div>}
     </section>
   )
 }
@@ -858,7 +804,7 @@ export function SideQuestionPanel({
     setDraft('')
     const chosen = effectiveSelectedModel.trim() || undefined
     const ok = await (onAsk ? onAsk(clean, chosen) : store.askSideQuestion(clean, chosen))
-    if (!ok) setDraft(clean)
+    if (!ok) setDraft(current => current || clean)
   }
 
   const copyAll = (): void => {

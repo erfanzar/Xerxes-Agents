@@ -13,6 +13,8 @@ export interface SideQuestionToolEvent {
 }
 
 export interface SideQuestionTurn {
+  /** Local submission time. Older or externally started turns may lack a clock. */
+  readonly startedAt?: number
   readonly requestId: string
   readonly question: string
   readonly answer: string

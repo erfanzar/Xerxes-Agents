@@ -64,7 +64,7 @@ export interface DesktopWatchEntry {
   readonly lastChangeAt?: string
   readonly lastPreview?: string
   readonly lastError?: string
-  readonly checkCount: number
+  readonly checkCount?: number
   readonly changeCount: number
 }
 
@@ -72,11 +72,13 @@ export interface DesktopMemoryEntry {
   readonly key: string
   readonly value: string
   readonly scope: string
+  readonly kind?: string
   readonly updatedAt?: string
 }
 
 export interface DesktopScheduleEntry {
   readonly id: string
+  readonly timezone?: string
   readonly cron: string
   readonly prompt: string
   readonly enabled: boolean
@@ -90,6 +92,11 @@ export interface DesktopJobEntry {
   readonly workspaceLabel?: string
   readonly updatedAt?: string
   readonly summary?: string
+  readonly criteria?: readonly string[]
+  readonly attempts?: string
+  readonly strategy?: string
+  readonly blockedBy?: readonly string[]
+  readonly evidence?: readonly { summary: string; verdict: string; attempt: number }[]
 }
 
 export interface LocalSuperagentSnapshot {
@@ -162,7 +169,7 @@ function parseDot(raw: unknown): DesktopDotEntry | undefined {
   const status = raw.status === 'paused' || raw.status === 'retired' ? raw.status : 'active'
   const parentDotId = str(raw.parent_dot_id ?? raw.parentDotId)
   const cadenceCron = str(raw.cadence_cron ?? raw.cadenceCron)
-    const nextWakeAt = isoTime(raw.next_wake_at ?? raw.nextWakeAt)
+  const nextWakeAt = isoTime(raw.next_wake_at ?? raw.nextWakeAt)
   const lastWakeAt = isoTime(raw.last_wake_at ?? raw.lastWakeAt)
   const lastSummary = str(raw.last_summary ?? raw.lastSummary)
   return {
@@ -215,8 +222,8 @@ function parseWatch(raw: unknown): DesktopWatchEntry | undefined {
   if (!id || !name) return undefined
   const kind = raw.kind === 'github' || raw.kind === 'webhook' ? raw.kind : 'web'
   const dotId = str(raw.dot_id ?? raw.dotId)
-  const lastCheckAt = str(raw.last_check_at ?? raw.lastCheckAt)
-  const lastChangeAt = str(raw.last_change_at ?? raw.lastChangeAt)
+  const lastCheckAt = isoTime(raw.last_checked_at ?? raw.last_check_at ?? raw.lastCheckAt)
+  const lastChangeAt = isoTime(raw.last_changed_at ?? raw.last_change_at ?? raw.lastChangeAt)
   const lastPreview = str(raw.last_preview ?? raw.lastPreview)
   const lastError = str(raw.last_error ?? raw.lastError)
   return {
@@ -224,14 +231,14 @@ function parseWatch(raw: unknown): DesktopWatchEntry | undefined {
     name,
     kind,
     target: str(raw.target) ?? '',
-    cadenceSeconds: num(raw.cadence_seconds ?? raw.cadenceSeconds, 300),
+    cadenceSeconds: num(raw.interval_seconds ?? raw.cadence_seconds ?? raw.cadenceSeconds, 300),
     enabled: raw.enabled !== false,
     ...(dotId === undefined ? {} : { dotId }),
     ...(lastCheckAt === undefined ? {} : { lastCheckAt }),
     ...(lastChangeAt === undefined ? {} : { lastChangeAt }),
     ...(lastPreview === undefined ? {} : { lastPreview }),
     ...(lastError === undefined ? {} : { lastError }),
-    checkCount: num(raw.check_count ?? raw.checkCount, 0),
+    ...(typeof (raw.check_count ?? raw.checkCount) === 'number' ? { checkCount: num(raw.check_count ?? raw.checkCount) } : {}),
     changeCount: num(raw.change_count ?? raw.changeCount, 0),
   }
 }
@@ -240,12 +247,15 @@ function parseMemory(raw: unknown): DesktopMemoryEntry | undefined {
   if (!isRecord(raw)) return undefined
   const key = str(raw.key)
   if (!key) return undefined
-  const value = typeof raw.value === 'string' ? raw.value : JSON.stringify(raw.value ?? '')
+  const source = raw.text ?? raw.value
+  const value = typeof source === 'string' ? source : source == null ? '' : JSON.stringify(source)
+  const kind = str(raw.kind)
   const updatedAt = str(raw.updated_at ?? raw.updatedAt)
   return {
     key,
     value,
-    scope: str(raw.scope) ?? 'global',
+    scope: str(raw.workspace_hint ?? raw.scope) ?? 'global',
+    ...(kind ? { kind } : {}),
     ...(updatedAt === undefined ? {} : { updatedAt }),
   }
 }
@@ -254,11 +264,13 @@ function parseSchedule(raw: unknown): DesktopScheduleEntry | undefined {
   if (!isRecord(raw)) return undefined
   const id = str(raw.id)
   if (!id) return undefined
-  const nextRunAt = str(raw.next_run_at ?? raw.nextRunAt)
+  const nextRunAt = isoTime(raw.next_run_at ?? raw.nextRunAt)
+  const timezone = str(raw.timezone)
   return {
     id,
-    cron: str(raw.cron ?? raw.expression) ?? '',
-    prompt: str(raw.prompt ?? raw.label) ?? '',
+    cron: str(raw.cron_expr ?? raw.cron ?? raw.expression) ?? '',
+    ...(timezone ? { timezone } : {}),
+    prompt: str(raw.prompt ?? raw.name ?? raw.label ?? raw.reason) ?? '',
     enabled: raw.enabled !== false && raw.paused !== true,
     ...(nextRunAt === undefined ? {} : { nextRunAt }),
   }
@@ -270,14 +282,28 @@ function parseJob(raw: unknown): DesktopJobEntry | undefined {
   if (!id) return undefined
   const workspaceLabel = str(raw.workspace_label ?? raw.workspaceLabel ?? raw.workspace_id)
   const updatedAt = str(raw.updated_at ?? raw.updatedAt)
+  const title = str(raw.title ?? raw.name ?? raw.objective) ?? id
   const summary = str(raw.summary ?? raw.objective)
+  const strategy = str(raw.strategy)
+  const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => !!str(item)) : []
+  const criteria = strings(raw.criteria), blockedBy = strings(raw.blocked_by)
+  const evidence = Array.isArray(raw.evidence) ? raw.evidence.flatMap(entry => {
+    if (!isRecord(entry)) return []
+    const note = str(entry.summary)
+    return note ? [{ summary: note, verdict: str(entry.verdict) ?? '', attempt: num(entry.attempt) }] : []
+  }) : []
   return {
     id,
-    title: str(raw.title ?? raw.name ?? raw.objective) ?? id,
+    title,
+    ...(strategy ? { strategy } : {}),
+    ...(typeof raw.attempt === 'number' && typeof raw.max_attempts === 'number' ? { attempts: raw.attempt + ' of ' + raw.max_attempts } : {}),
+    ...(criteria.length ? { criteria } : {}),
+    ...(blockedBy.length ? { blockedBy } : {}),
+    ...(evidence.length ? { evidence } : {}),
     status: str(raw.status ?? raw.state) ?? 'active',
     ...(workspaceLabel === undefined ? {} : { workspaceLabel }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
-    ...(summary === undefined ? {} : { summary }),
+    ...(summary === undefined || summary === title ? {} : { summary }),
   }
 }
 

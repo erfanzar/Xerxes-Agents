@@ -116,7 +116,7 @@ function overlayCoversBox(box: HTMLElement, rect: DOMRect): boolean {
 }
 
 export function BrowserPanel(): ReactElement {
-  const bridge = window.xerxes
+  const bridge = typeof window === 'undefined' ? undefined : window.xerxes
   const page = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<BrowserStateView | null>(null)
   const [address, setAddress] = useState('')
@@ -130,16 +130,16 @@ export function BrowserPanel(): ReactElement {
   const [ports, setPorts] = useState<{ via: string | null; ports: PortRow[] }>({ via: null, ports: [] })
   const [portInput, setPortInput] = useState('')
   const [showPorts, setShowPorts] = useState(false)
-  const available = typeof bridge.browser === 'function'
+  const available = typeof bridge?.browser === 'function'
 
   const loadPorts = async (): Promise<void> => {
-    if (!bridge.browser) return
+    if (!bridge?.browser) return
     const reply = await bridge.browser('ports') as { via?: unknown; ports?: unknown }
     setPorts({ via: typeof reply.via === 'string' ? reply.via : null, ports: Array.isArray(reply.ports) ? reply.ports as PortRow[] : [] })
   }
 
   useEffect(() => {
-    if (!bridge.browser) return
+    if (!bridge?.browser) return
     let alive = true
     void bridge.browser('state').then(value => { const next = browserStateOf(value); if (alive && next) { setState(next); if (!editingRef.current) setAddress(displayUrl(next.url)) } }).catch(() => {})
     void loadPorts().catch(() => {})
@@ -152,7 +152,7 @@ export function BrowserPanel(): ReactElement {
   // WebContentsView paints above all DOM layers and would otherwise clip menus).
   useLayoutEffect(() => {
     const box = page.current
-    if (!box || !bridge.browser) return
+    if (!box || !bridge?.browser) return
     let occluded = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-occluded')
     let lastSent = ''
     let raf = 0
@@ -223,13 +223,15 @@ export function BrowserPanel(): ReactElement {
   }
   const go = () => run(async () => {
     markEditing(false)
-    const next = browserStateOf(await bridge.browser!('open', { url: address }))
+    if (!bridge?.browser) return
+    const next = browserStateOf(await bridge.browser('open', { url: address }))
     if (next) setState(next)
   })
   const forward = () => run(async () => {
     const port = portInput.trim()
     if (!port) return
-    await bridge.browser!('port-forward', { remote: Number(port) })
+    if (!bridge?.browser) return
+    await bridge.browser('port-forward', { remote: Number(port) })
     setPortInput('')
     await loadPorts()
   })

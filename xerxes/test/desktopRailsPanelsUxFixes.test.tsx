@@ -333,7 +333,7 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
     expect(actionsHtml).toContain('role="menuitem"')
   })
 
-  test('5. GitPanel commits staged-only when staged > 0, expands narrow diff on file select, dismisses BranchList cleanly, and avoids window.confirm', () => {
+  test('5. GitPanel commits staged-only when staged > 0, opens a dismissible preview on file selection, dismisses BranchList cleanly, and avoids window.confirm', () => {
     const repo = { upstream: 'origin/main', ahead: 0, behind: 0, branch: 'main', hasHead: true, detached: false }
     expect(primaryAction({ ...repo, counts: { staged: 3 } }, 7)).toMatchObject({
       kind: 'commit',
@@ -351,8 +351,10 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
     expect(gitSrc).not.toContain("git.commit', { message, all: true }")
     expect(gitSrc).toContain("git.commit', { message, all: commitAll }")
     expect(gitSrc).toContain('hasBothStagedAndUnstaged')
-    // Narrow diff expansion in choose()
-    expect(gitSrc).toContain('if (diffHiddenByStyle || narrowContainer) onExpand()')
+    // Files and History must both wait for an explicit file request.
+    expect(gitSrc).toContain('preview={selected && <FileDiff')
+    expect(gitSrc).not.toContain('onPreselect')
+    expect(gitSrc).toContain('aria-label="Close file preview"')
     // BranchList Escape, outside-click, and explicit Close button
     expect(gitSrc).toContain('aria-label="Close branches"')
     expect(gitSrc).toContain("window.addEventListener('keydown', onEscape, true)")
@@ -399,6 +401,7 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
 
   test('8. SwarmBoard confirms permanent stops, fixes split-view feedScroll & modelAnchorRef, reports real Live/Paused/Offline/Idle state, deduplicates Overview, and SwarmGraph stays legible with clean tooltip/legend', () => {
     // Live badge reflects real swarm & connection state
+    expect(swarmLiveBadgeState(true, sampleSwarmStatus, { working: 0, waiting: 12, stopped: 0 })).toMatchObject({ label: 'Waiting', live: false })
     expect(swarmLiveBadgeState(true, sampleSwarmStatus, { total: 3, working: 1, waiting: 2, stopped: 0, killed: 0 })).toMatchObject({ label: 'Live', live: true })
     expect(swarmLiveBadgeState(false, sampleSwarmStatus, { total: 3, working: 1, waiting: 2, stopped: 0, killed: 0 })).toMatchObject({ label: 'Offline', live: false })
     expect(swarmLiveBadgeState(true, { active: false }, { total: 2, working: 0, waiting: 0, stopped: 2, killed: 0 })).toMatchObject({ label: 'Paused', live: false })
@@ -569,4 +572,83 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
     expect(goalSrc).toContain('<ul className="goal-criteria">')
     expect(goalSrc).toContain('className="btn btn--solid"')
   })
+})
+
+test('Immortals folds finished groups, leaves outstanding work visible and never credits a kill as completion', () => {
+  const members = sampleSwarmStatus.members.map(member => ({ ...member, state: 'waiting' as const, group: '' }))
+  const messages = sampleSwarmMessages.map(post => post.agent === 'worker-a'
+    ? { ...post, text: '[done] Reviewed API' } : post)
+  const finished = renderToStaticMarkup(<SwarmBoard status={{ ...sampleSwarmStatus, members }} messages={messages} />)
+  expect(finished).toContain('Completed tasks')
+  expect(finished).toContain('>Waiting</span>')
+  expect(finished).toContain('<strong>2 of 2</strong> tasks done')
+  expect(finished).not.toContain('>Done</span>')
+  expect(finished).toMatch(/<details class="swarm-ov-card swarm-ov-thread">/)
+  const incomplete = renderToStaticMarkup(<SwarmBoard status={{ ...sampleSwarmStatus,
+    members: members.map(member => member.name === 'worker-a' ? { ...member, killed: true, state: 'killed' } : member),
+  }} messages={sampleSwarmMessages} />)
+  expect(incomplete).toContain('<strong>1 of 2</strong> tasks done')
+  expect(incomplete).toMatch(/<details open="" class="swarm-ov-card swarm-ov-thread">/)
+})
+
+test('Immortals renders the first heading once and keeps distinct summaries and a single active view', () => {
+  function render(summary: string): string {
+    const overview = { summary, markdown: '\n## Current progress\n\nReviewing the launch screen.', author: 'narrator', updated_at: '' }
+    return renderToStaticMarkup(createElement(SwarmBoard, { status: { ...sampleSwarmStatus, overview }, messages: [] }))
+  }
+  const html = render('Current progress')
+  expect(html).not.toContain('class="swarm-board__overview-summary"')
+  expect(html).toContain('Current progress')
+  expect(render('Launch review')).toContain('class="swarm-board__overview-summary">Launch review')
+  const views = html.match(/aria-label="Immortals views".*?<\/div>/)?.[0]
+  expect(views?.match(/role="tab" aria-selected="true" tabindex="0"/g)).toHaveLength(1)
+  expect(views?.match(/role="tab" aria-selected="false" tabindex="-1"/g)).toHaveLength(3)
+})
+
+test('subagents share one model label only for uniform running groups and retain individual states', () => {
+  const task = (id: string, model: string, status: string) => ({
+    id, key: id, title: 'Review ' + id, status, age: '', current: false, kind: 'subagent' as const,
+    turns: 1, messages: 1, cwd: '', untitled: false,
+    agentDetails: { model, error: '', summary: '', filesRead: [], filesWritten: [] },
+  })
+  const rows = [task('models', 'model-a', 'working'), task('styles', 'model-a', 'queued')]
+  const same = renderToStaticMarkup(createElement(SubagentsSection, { rows }))
+  expect(same).toContain('class="rsec__shared-model" title="model-a">model-a')
+  expect(same).not.toContain('class="rsec__kind"')
+  expect(same).toContain('title="Review models · model-a"')
+  expect(same).toContain('class="sr-only" data-tone="working">working')
+  expect(same).toContain('class="rsec__state" data-tone="working">queued')
+  expect(same).not.toContain('class="rsec__age"')
+  const mixed = renderToStaticMarkup(createElement(SubagentsSection, { rows: [...rows, task('font', 'model-b', 'waiting')] }))
+  expect(mixed).not.toContain('rsec__shared-model')
+  expect(mixed).toContain('• model-b')
+  expect(mixed).toContain('needs attention')
+})
+
+test('artifacts distinguish first load, disconnection and a genuinely empty result', () => {
+  const sessionKey = 'test'
+  const loading = renderToStaticMarkup(createElement(ArtifactsSection, { sessionKey, online: true }))
+  expect(loading).toContain('role="status">Loading artifacts…')
+  expect(loading).not.toContain('No artifacts yet')
+  const empty = renderToStaticMarkup(createElement(ArtifactsSection, { sessionKey, online: true, initialRows: [] }))
+  expect(empty).toContain('No artifacts yet')
+  const row: ArtifactRow = { id: 'report', title: 'Review notes', size: 50, createdAt: '', updatedAt: '', pinned: false, kind: 'markdown', version: 1 }
+  const offline = renderToStaticMarkup(createElement(ArtifactsSection, { sessionKey, online: false, initialRows: [row] }))
+  expect(offline).toContain('Reconnect to load artifacts.')
+  expect(offline).not.toContain('No artifacts yet')
+  expect(offline).toContain('disabled="" aria-description="Review notes"')
+})
+
+test('the combined Immortals board and a selected channel each have one tab stop', () => {
+  const channels = [{ name: 'layout', topic: '', created_by: 'coordinator', archived: false, subscriber_count: 2 }]
+  const html = renderToStaticMarkup(createElement(SwarmBoard, {
+    status: { ...sampleSwarmStatus, channels }, messages: [], initialTab: 'members',
+    initialChannel: 'layout', initialSplitView: true,
+  }))
+  const views = html.match(/aria-label="Immortals views".*?<\/div>/)?.[0]
+  const board = html.match(/aria-label="Immortals channels".*?<\/div>/)?.[0]
+  expect(views?.match(/tabindex="0"/g)).toHaveLength(1)
+  expect(views).toMatch(/aria-selected="true" tabindex="0"[^>]*><span>Board &amp; Members/)
+  expect(board?.match(/tabindex="0"/g)).toHaveLength(1)
+  expect(board).toMatch(/aria-selected="true" tabindex="0"[^>]*><span class="swarm-channel__name">#layout/)
 })

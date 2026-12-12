@@ -26,6 +26,7 @@ import { CopyButton } from './CopyButton.js'
 import { Icon } from './Icon.js'
 import { PickerLayer } from './Overlays.js'
 import {
+  isCompanionAgent,
   store,
   type AcpAuthMethodInfo,
   type AcpConfigOption,
@@ -112,7 +113,7 @@ export function runtimeSubtitle(agent: AcpExternalAgentInfo): string {
   if (!agent.available) return 'Not installed'
   if (agent.id === 'claude-code') return 'Claude Code CLI'
   if (agent.id === 'antigravity') return 'Antigravity CLI'
-  if (agent.id === 'codex') return 'Codex CLI'
+  if (agent.id === 'codex') return agent.transport === 'acp' ? 'Codex ACP' : 'Codex CLI'
   const cmd = agent.command?.trim()
   if (cmd) {
     const base = cmd.split(/[\\/]/).pop() || cmd
@@ -456,7 +457,7 @@ export function AcpRuntimePicker({
       if (ok) close()
       return
     }
-    if (!agent.available && agent.id !== 'antigravity' && agent.id !== 'claude-code') {
+    if (!agent.available && !isCompanionAgent(agent.id)) {
       openCustomFor(agent)
       return
     }

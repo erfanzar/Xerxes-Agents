@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,6 +17,7 @@ import {
 import {
   classifyAcpRuntimeFeatures,
   ClaudeStreamJsonRunner,
+  CodexExecJsonRunner,
   DEFAULT_CLAUDE_CODE_MODELS,
   discoverExternalAcpAgents,
   discoverRuntimeSkillEntries,
@@ -2246,5 +2247,199 @@ describe('Automatic ACP Runtime Feature & Skill Discovery (Track A)', () => {
         { name: 'review', kind: 'command', source: 'Claude Code' },
       ],
     })
+  })
+})
+
+describe('Codex ACP compatibility', () => {
+  const agent = {
+    id: 'codex', name: 'Codex', provider: 'codex', available: true, transport: 'acp',
+    command: 'codex-acp', description: 'Codex ACP',
+  } as const
+  const image = { data: 'iVBORw0KGgo=', mediaType: 'image/png' }
+
+  test('discovers the managed adapter outside PATH without superseding explicit commands or global installs', () => {
+    const home = join(tmpdir(), 'Account With Spaces')
+    const data = process.platform === 'darwin' ? join(home, 'Library', 'Application Support', 'Zed') : join(home, '.local', 'share', 'zed')
+    const adapter = join(data, 'external_agents', 'registry', 'npx', 'codex-acp', 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js')
+    const bin = join(home, '.local', 'bin')
+    const installed = new Set([join(bin, 'codex'), join(bin, 'bun')])
+    const discover = (env = {}) => discoverExternalAcpAgents({
+      env: { HOME: home, PATH: bin, ...env }, binaryExists: path => installed.has(path), readConfigText: () => undefined,
+    }).find(item => item.id === 'codex')
+    expect(discover()?.transport).toBe('codex-exec-json')
+    installed.add(adapter)
+    if (process.platform === 'darwin' || process.platform === 'linux') {
+      expect(discover()).toMatchObject({ transport: 'acp', args: [adapter], env: { CODEX_PATH: join(bin, 'codex') } })
+      expect(discover({ CODEX_PATH: '/opt/custom/codex' })?.env).toBeUndefined()
+      installed.delete(join(bin, 'codex'))
+      expect(discover()?.env).toBeUndefined()
+      expect(discover()?.transport).toBe('acp')
+      installed.add(join(bin, 'codex'))
+    }
+    installed.add(join(bin, 'codex-acp'))
+    expect(discover()?.binaryPath).toBe(join(bin, 'codex-acp'))
+    if (process.platform !== 'win32') expect(discover()?.env?.CODEX_PATH).toBe(join(bin, 'codex'))
+    expect(discover({ XERXES_CODEX_ACP_CMD: 'codex-acp' })?.env).toBeUndefined()
+    expect(discover({ XERXES_CODEX_ACP_CMD: 'missing-custom-command' })?.available).toBe(false)
+  })
+
+  test('uses the Codex v1 envelope during auth, connect and resume, preserves native controls and streams images', async () => {
+    const frames: Record<string, unknown>[] = []
+    const launches: Array<string | undefined> = []
+    const host = new DaemonAcpBridgeHost({
+      discoverAgents: () => [{ ...agent, env: { CODEX_PATH: '/local/bin/codex' } }],
+      createAcpClient: opts => {
+        launches.push(opts.env?.CODEX_PATH)
+        const harness = createInMemoryAcpTransport((frame, h) => {
+          frames.push(frame)
+          const reply = (result: unknown) => h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result })
+          const params = frame.params as Record<string, unknown>
+          if (frame.method === 'initialize') {
+            if (params.protocolVersion !== 1 || !params.clientInfo) {
+              h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, error: { code: -32602, message: 'invalid initialize params' } })
+              return
+            }
+            reply({ protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true }, sessionCapabilities: { resume: {}, close: {} } } })
+          } else if (frame.method === 'session/new' || frame.method === 'session/resume') {
+            const option = (id: string, category: string, values: string[]) => ({
+              type: 'select', id, name: id, category, currentValue: values[0], options: values.map(value => ({ value, name: value })),
+            })
+            reply({ sessionId: 'native-thread', configOptions: [
+              option('mode', 'mode', ['agent', 'read-only', 'workspace-write', 'agent-full-access']),
+              option('reasoning_effort', 'thought_level', ['high', 'low']),
+              option('model', 'model', ['one', 'two']),
+            ] })
+          } else if (frame.method === 'session/prompt') {
+            h.pushAgentFrame({ jsonrpc: '2.0', method: 'session/update', params: {
+              sessionId: 'native-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply' } },
+            } })
+            reply({ stopReason: 'end_turn' })
+          } else if (frame.id !== undefined) reply({})
+        })
+        return new AcpStdioClient({ ...opts, transport: harness.transport })
+      },
+    })
+    const session = { sessionId: 'test', agentId: 'codex', cwd: tmpdir() }
+    try {
+      expect((await host.authenticate({ ...session, methodId: 'chatgpt' })).ok).toBe(true)
+      const connected = await host.connect({ ...session, initialModeId: 'manual' })
+      if (!connected.ok) throw new Error(connected.error)
+      expect(connected.binding.current_mode).toBe('read-only')
+      expect(connected.binding.modes?.map(m => m.id)).toEqual(['agent', 'read-only', 'workspace-write', 'agent-full-access'])
+      expect((await host.setConfigOption('test', 'thought_level', 'low')).ok).toBe(true)
+      expect((await host.setModel('test', 'two')).ok).toBe(true)
+      const result = await host.runPrompt({ sessionId: 'test', text: 'image', images: [image], onEvent: () => {} })
+      expect(result.assistantText).toBe('reply')
+      expect(frames.find(f => f.method === 'session/prompt')?.params).toMatchObject({
+        sessionId: 'native-thread', prompt: [{ type: 'text', text: 'image' }, { type: 'image', data: image.data, mimeType: image.mediaType }],
+      })
+      expect(frames.filter(f => f.method === 'session/set_config_option').map(f => f.params)).toMatchObject([
+        { configId: 'mode', value: 'read-only' }, { configId: 'reasoning_effort', value: 'low' }, { configId: 'model', value: 'two' },
+      ])
+      await host.disconnect('test')
+      expect((await host.connect({ ...session, resumeSessionId: 'native-thread' })).ok).toBe(true)
+      expect(frames.find(f => f.method === 'session/resume')?.params).toMatchObject({ sessionId: 'native-thread' })
+      expect(frames.filter(f => f.method === 'initialize')).toHaveLength(3)
+      expect(launches).toEqual(Array(3).fill('/local/bin/codex'))
+      expect((await host.connect({ ...session, initialModeId: 'missing' })).ok).toBe(false)
+      expect(host.hasActiveBridge('test')).toBe(false)
+    } finally { await host.disposeAll() }
+  })
+
+  test('Codex side sessions select read-only mode before prompting and stop if the adapter keeps write access', async () => {
+    const calls: string[] = []
+    let mode = 'agent'
+    let accepted = true
+    let newSessions = 0
+    const host = new DaemonAcpBridgeHost({
+      discoverAgents: () => [agent],
+      createAcpClient: opts => {
+        const harness = createInMemoryAcpTransport((frame, h) => {
+          const reply = (result: unknown) => h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result })
+          const params = frame.params as Record<string, unknown>
+          if (frame.method === 'initialize') {
+            reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { fork: {}, close: {} } } })
+          } else if (frame.method === 'session/new' || frame.method === 'session/fork') {
+            const sessionId = frame.method === 'session/fork' ? 'fork' : ++newSessions === 1 ? 'main' : 'new'
+            mode = 'agent'
+            reply({ sessionId, configOptions: [{ type: 'select', id: 'mode', category: 'mode', name: 'Mode',
+              currentValue: mode, options: ['agent', 'read-only'].map(value => ({ value, name: value })) }] })
+          } else if (frame.method === 'session/set_config_option') {
+            calls.push(`${params.sessionId} ${params.configId} ${params.value}`)
+            if (accepted) mode = String(params.value)
+            reply({ currentModeId: mode })
+          } else if (frame.method === 'session/prompt') {
+            calls.push(`${params.sessionId} prompt ${mode}`)
+            h.pushAgentFrame({ jsonrpc: '2.0', method: 'session/update', params: {
+              sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } },
+            } })
+            reply({ stopReason: 'end_turn' })
+          } else if (frame.method === 'session/close') {
+            calls.push(`${params.sessionId} close`)
+            reply({})
+          } else if (frame.id !== undefined) reply({})
+        })
+        return new AcpStdioClient({ ...opts, transport: harness.transport })
+      },
+    })
+    try {
+      expect((await host.connect({ sessionId: 'test', agentId: 'codex', cwd: tmpdir() })).ok).toBe(true)
+      const request = { sessionId: 'test', prompt: 'side' }
+      expect(await host.runSideQuestion(request)).toMatchObject({ ok: true, answer: 'answer' })
+      expect(await host.runSideQuestion({ ...request, useFork: false })).toMatchObject({ ok: true, answer: 'answer' })
+      accepted = false
+      expect(await host.runSideQuestion(request)).toMatchObject({ ok: false })
+      expect(calls).toEqual([
+        'fork mode read-only', 'fork prompt read-only', 'fork close',
+        'new mode read-only', 'new prompt read-only', 'new close',
+        'fork mode read-only', 'fork close',
+      ])
+      expect(host.getBinding('test')?.current_mode).toBe('agent')
+    } finally { await host.disposeAll() }
+  })
+
+  test('CLI fallback passes private image files on new and resumed turns and cleans them up even on failure', async () => {
+    const calls: string[][] = []
+    const paths: string[] = []
+    const host = new DaemonAcpBridgeHost({
+      discoverAgents: () => [{ ...agent, command: 'codex', transport: 'codex-exec-json' }],
+      createCodexRunner: opts => new CodexExecJsonRunner({ ...opts, spawn: (_, args) => {
+        calls.push([...args])
+        const path = args[args.indexOf('--image') + 1]!
+        paths.push(path)
+        expect(readFileSync(path).toString('base64')).toBe(image.data)
+        if (process.platform !== 'win32') expect(statSync(path).mode & 0o077).toBe(0)
+        if (calls.length === 3) throw new Error('test spawn failed')
+        const stdout = new Response('{"type":"thread.started","thread_id":"thread"}\n{"type":"turn.completed"}\n').body!
+        return { stdout, exited: Promise.resolve(0), kill() {} }
+      } }),
+    })
+    const prompt = { sessionId: 'cli', text: 'describe', images: [image], onEvent: () => {} }
+    try {
+      const connected = await host.connect({ sessionId: 'cli', agentId: 'codex', cwd: tmpdir(), initialModeId: 'manual' })
+      expect(connected.ok && connected.binding.capabilities?.prompt.image).toBe(true)
+      expect((await host.runPrompt(prompt)).stopReason).toBe('end_turn')
+      expect((await host.runPrompt(prompt)).stopReason).toBe('end_turn')
+      expect((await host.runPrompt(prompt)).error).toContain('test spawn failed')
+      expect(calls[0]).toContain('--image')
+      expect(calls[1]?.slice(0, 2)).toEqual(['exec', 'resume'])
+      expect(calls[1]).toContain('thread')
+      expect(calls[1]).toContain('sandbox_mode="read-only"')
+      expect(paths).toHaveLength(3)
+      for (const path of paths) expect(existsSync(path)).toBe(false)
+      const bad = await host.runPrompt({ ...prompt, images: [{ ...image, data: 'YmFk' }] })
+      expect(bad.stopReason).toBe('error')
+      expect(calls).toHaveLength(3)
+    } finally { await host.disposeAll() }
+  })
+
+  test('CLI disconnects and truncated output never report a successful turn', async () => {
+    for (const code of [null, 0, 1]) {
+      const runner = new CodexExecJsonRunner({
+        binaryPath: 'codex', cwd: tmpdir(),
+        spawn: () => ({ stdout: new Response('{"type":"turn.started"}\n').body!, exited: Promise.resolve(code), kill() {} }),
+      })
+      await expect(runner.prompt({ text: 'test', onEvent: () => {} })).rejects.toThrow('Codex CLI failed')
+    }
   })
 })

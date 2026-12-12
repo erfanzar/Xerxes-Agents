@@ -7,7 +7,8 @@ import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { FileDiff, primaryAction, reviewPrompt, scmSelectionKey, statusLabel, statusLetter } from '../src/desktop/renderer/GitPanel.js'
+import { parseUnifiedDiff } from '../src/workspace/gitDiff.js'
+import { ChangesSplit, describePatch, FileDiff, FileSource, primaryAction, reconcilePreview, reviewSplit, reviewPrompt, scmSelectionKey, statusLabel, statusLetter } from '../src/desktop/renderer/GitPanel.js'
 
 
 test('the review request covers every uncommitted change, names how to read it, and forbids edits', () => {
@@ -94,16 +95,87 @@ test('scmSelectionKey distinguishes paths, staging groups and commits so FileDif
   expect(scmSelectionKey({ path: 'a.py', group: 'unstaged' })).toBe(unstaged)
 })
 
+test('complete additions have a single numbered source view without losing the raw patch', () => {
+  const { lines } = parseUnifiedDiff([
+    'diff --git a/SKILL.md b/SKILL.md', 'new file mode 100644', 'index 0000000..1d2534e',
+    '--- /dev/null', '+++ b/SKILL.md', '@@ -0,0 +1,5 @@', '+# Overview', '+', '+++literal', '+\tindented', '+<b>plain text</b>',
+  ].join('\n'))
+  const view = describePatch(lines, false)
+  expect(view.source).toEqual(['# Overview', '', '++literal', '\tindented', '<b>plain text</b>'])
+  expect(view.added).toBe(5)
+  expect(view.deleted).toBe(0)
+  expect(view.patch.some(line => line.text === '+++literal')).toBe(true)
+  const html = renderToStaticMarkup(createElement(FileSource, { path: 'SKILL.md', rows: view.source ?? [] }))
+  expect(html.match(/class="diff-gutter"/g)).toHaveLength(5)
+  expect(html).not.toContain('new file mode')
+  expect(html).not.toContain('<b>plain text</b>')
+  expect(describePatch(lines, true).source).toBeNull()
+  expect(describePatch(lines.filter(line => line.newLine !== 2), false).source).toBeNull()
+})
+
+test('partial, existing, deleted and binary files keep their diff and count only changed lines', () => {
+  const parsed = (body: string) => describePatch(parseUnifiedDiff(body).lines, false)
+  expect(parsed('@@ -1,0 +2 @@\n+more')).toMatchObject({ added: 1, deleted: 0, source: null })
+  expect(parsed('@@ -1,2 +1,2 @@\n context\n-old\n+new')).toMatchObject({ added: 1, deleted: 1, source: null })
+  expect(parsed('deleted file mode 100644\n@@ -1 +0,0 @@\n-removed')).toMatchObject({ added: 0, deleted: 1, source: null })
+  const binary = parsed('new file mode 100644\nBinary files /dev/null and b/logo.png differ')
+  expect(binary.source).toBeNull()
+  expect(binary.patch.at(-1)?.text).toContain('Binary files')
+})
+
+test('a refresh never opens a file unless one is requested, even with conflicts or staged files', () => {
+  const file = { path: 'src/ui.ts', status: 'M' } as const
+  const another = { path: 'other.ts', status: 'U' } as const
+  const repo = { staged: [file], unstaged: [file], conflicts: [another], untracked: [] }
+  expect(reconcilePreview(repo, null)).toBeNull()
+  expect(reconcilePreview(repo, null, 'missing')).toBeNull()
+  const linked = reconcilePreview(repo, null, file.path)
+  expect(linked).toEqual({ path: file.path, group: 'unstaged' })
+  const staged = { path: file.path, group: 'staged' } as const
+  expect(reconcilePreview(repo, staged)).toBe(staged)
+  expect(reconcilePreview({ ...repo, unstaged: [] }, linked)).toEqual(staged)
+  expect(reconcilePreview({ ...repo, staged: [], unstaged: [] }, linked)).toBeNull()
+  const historic = { path: 'removed', group: 'commit', commit: { hash: 'abc', short: 'abc' } } as const
+  expect(reconcilePreview(repo, historic)).toBe(historic)
+})
+
+test('the split keeps both sides readable and restores the preferred position when room returns', () => {
+  expect(reviewSplit(1200, null).value).toBe(332)
+  expect(reviewSplit(1200, 467).value).toBe(467)
+  expect(reviewSplit(700, 467).value).toBe(379)
+  expect(reviewSplit(1200, 100).value).toBe(264)
+  expect(reviewSplit(1200, NaN).value).toBe(332)
+  expect(reviewSplit(280, 400).max).toBe(reviewSplit(280, 400).min)
+})
+
+test('closing a preview removes the file and resize handle while keeping the list', () => {
+  const children = createElement('div', null, 'Changed files')
+  const onClose = () => {}
+  const closed = renderToStaticMarkup(createElement(ChangesSplit, { children, preview: null, onClose }))
+  expect(closed).toContain('Changed files')
+  expect(closed).not.toContain('separator')
+  expect(closed).not.toContain('scm--reading')
+  const preview = createElement('section', null, 'File contents')
+  const open = renderToStaticMarkup(createElement(ChangesSplit, { children, preview, onClose }))
+  expect(open).toContain('Changed files')
+  expect(open).toContain('File contents')
+  expect(open).toContain('aria-label="Resize file preview"')
+  expect(open).toContain('role="separator"')
+})
+
 test('FileDiff renders full-width state messages and resets horizontal/vertical scroll on file change', () => {
   const emptyRepo = { staged: [], unstaged: [], counts: { staged: 0, unstaged: 1, untracked: 0, conflicts: 0 } }
   const noopScm = { call: async () => ({ lines: [] }) }
   const html = renderToStaticMarkup(createElement(FileDiff, {
     scm: noopScm,
+    onClose: () => {},
     selection: { path: 'libs/easydel/modeling_qwen3_next.py', group: 'unstaged' },
     repo: emptyRepo,
   }))
   expect(html).toContain('libs/easydel/modeling_qwen3_next.py')
   expect(html).toContain('Working tree')
+  expect(html).toContain('aria-label="Close file preview"')
+  expect(html).toContain('aria-keyshortcuts="Escape"')
   expect(html).toContain('class="change-review__state studio-muted"')
 
   const gitPanelTsx = readFileSync(join(import.meta.dir, '../src/desktop/renderer/GitPanel.tsx'), 'utf8')

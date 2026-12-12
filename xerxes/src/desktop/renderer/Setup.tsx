@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { useDialogFocus } from './dialogFocus.js'
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import { store, type Snapshot } from './store.js'
 
@@ -63,20 +64,17 @@ export function FirstRunSetup({ snap }: { snap: Snapshot }): ReactElement | null
     setVisible(false)
     setManualOpen(false)
   }
+  useDialogFocus(dialog, shown)
   useEffect(() => {
     if (!shown) return
-    const previous = document.activeElement
-    dialog.current?.focus()
-    const handle = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); finish(); return }
-      if (event.key !== 'Tab') return
-      const buttons = Array.from(dialog.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
-      const first = buttons[0], last = buttons.at(-1)
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog.current)) { event.preventDefault(); last?.focus() }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+    const handle = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing || !dialog.current?.contains(document.activeElement)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      finish()
     }
     document.addEventListener('keydown', handle, true)
-    return () => { document.removeEventListener('keydown', handle, true); if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
+    return () => document.removeEventListener('keydown', handle, true)
   }, [shown])
   if (!shown) return null
   const machine = localMachineLabel()

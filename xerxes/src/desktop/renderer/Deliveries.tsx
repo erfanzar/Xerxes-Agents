@@ -4,10 +4,13 @@ import {useEffect,useRef,useState,type ReactElement} from 'react'
 import {desktopCall,desktopError,record,records} from './desktopRpc.js'
 import type {Snapshot} from './store.js'
 import {ActionDialog} from './ActionDialog.js'
+import { HistoryHeading, HistoryRow } from './HistoryLayout.js'
+import { WorkspaceMessage } from './WorkspaceLibrary.js'
+
 type Delivery={id:string;platform:string;recipient:string;state:string;attempts:number;content:string;error:string}
 export function parseDelivery(value:unknown):Delivery{const row=record(value);if(typeof row.id!=='string'||typeof row.platform!=='string'||typeof row.recipient!=='string'||!Number.isSafeInteger(row.attempts)||Number(row.attempts)<0||!['pending','sending','sent','uncertain'].includes(String(row.state)))throw Error('Invalid delivery record');return{id:row.id,platform:row.platform,recipient:row.recipient,state:String(row.state),attempts:Number(row.attempts),content:typeof row.content==='string'?row.content:'',error:typeof row.error==='string'?row.error:''}}
 export function Deliveries({snap,scheduleId,close}:{snap:Snapshot;scheduleId:string;close():void}):ReactElement{
-  const[rows,setRows]=useState<Delivery[]>([]),[detail,setDetail]=useState<Delivery|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[confirm,setConfirm]=useState<'sent'|'retry'|'send'|null>(null)
+  const[rows,setRows]=useState<Delivery[]>([]),[detail,setDetail]=useState<Delivery|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(true),[confirm,setConfirm]=useState<'sent'|'retry'|'send'|null>(null)
   const pending=useRef(false),alive=useRef(true)
   const[selected,setSelected]=useState<string|null>(null)
   const call=(method:string,params:Record<string,unknown>={})=>desktopCall(window.xerxes,snap.sessionKey,method,{schedule_id:scheduleId,...params})
@@ -20,8 +23,23 @@ export function Deliveries({snap,scheduleId,close}:{snap:Snapshot;scheduleId:str
   const dialogTitle=confirm==='send'?'Send saved output':confirm==='retry'?'Allow retry':confirm==='sent'?'Mark as sent':'Delivery details'
   const dialogConfirmLabel=confirm ? dialogTitle : 'Close'
   const dialogBusyLabel=confirm==='send'?'Sending…':confirm?'Updating…':'Loading…'
-  return <section className="deliveries" aria-label="Schedule deliveries"><div className="lsp-actions"><button type="button" className="btn btn--ghost" disabled={busy} onClick={close}>Back to schedules</button><button type="button" className="btn btn--ghost" disabled={busy} onClick={()=>void run(async()=>{await load();if(detail)await inspect(detail.id)})}>Refresh deliveries</button></div><h2>Deliveries</h2><p>Inspect saved output and its destination before sending or resolving an uncertain delivery.</p>{busy&&selected===null&&<p role="status">Loading deliveries…</p>}{error&&selected===null&&<p className="studio-error" role="alert">{error}</p>}{!rows.length&&!busy&&!error&&<p>No deliveries recorded.</p>}
-    {rows.map(row=><div className="studio-item" key={row.id}><div><strong>{row.platform} · {row.recipient||'Default destination'}</strong><p>{row.state} · {row.attempts} {row.attempts===1?'attempt':'attempts'}</p></div><button type="button" className="btn btn--ghost" disabled={busy} onClick={()=>{setSelected(row.id);setDetail(null);setConfirm(null);void run(()=>inspect(row.id))}}>Inspect delivery</button></div>)}
+  return <section className="deliveries" aria-label="Schedule deliveries">
+    <HistoryHeading title="Deliveries" description="Review saved output and check the destination before sending or retrying."
+      busy={busy} close={close} refresh={() => void run(load)} />
+    {busy && selected === null && <p className="studio-progress" role="status"><span className="studio-spinner" />Loading deliveries…</p>}
+    {error && selected === null && <p className="studio-error" role="alert">{error}</p>}
+    {!rows.length && !busy && !error && <WorkspaceMessage icon="inbox" title="No deliveries recorded">
+      When this schedule sends output to a destination, its delivery attempts will appear here.
+    </WorkspaceMessage>}
+    {rows.map(row => <HistoryRow key={row.id} kind="delivery" title={row.platform + ' · ' + (row.recipient || 'Default destination')}
+      status={row.state} meta={<span>{row.attempts} {row.attempts === 1 ? 'attempt' : 'attempts'}</span>}>
+      <button type="button" className="btn" disabled={busy} onClick={() => {
+        setSelected(row.id)
+        setDetail(null)
+        setConfirm(null)
+        void run(() => inspect(row.id))
+      }}>Inspect delivery</button>
+    </HistoryRow>)}
     {selected!==null&&<ActionDialog title={dialogTitle} done={confirm===null} confirmLabel={dialogConfirmLabel} busyLabel={dialogBusyLabel} busy={busy} error={error} onCancel={()=>confirm!==null?setConfirm(null):closeDialog()} onConfirm={()=>confirm!==null?submit():closeDialog()}>
     {busy&&!confirm&&!detail&&<p role="status">Loading delivery…</p>}
     {!detail&&!busy&&error&&<button type="button" className="btn" onClick={()=>void run(()=>inspect(selected))}>Retry inspection</button>}

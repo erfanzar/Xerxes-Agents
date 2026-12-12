@@ -14,6 +14,7 @@
  * outside click or Escape.
  */
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { store, showsImmortalsForSession, type Snapshot } from './store.js'
 import { desktopCall } from './desktopRpc.js'
@@ -117,6 +118,10 @@ export function ThreadDetailsCard({
     return () => window.removeEventListener('focus', onFocus)
   }, [refreshGit])
 
+  useEffect(() => {
+    if (openMenu) cardRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus()
+  }, [openMenu])
+
   const hasGlobalModal = Boolean(
     snap.wsMenuOpen ||
     snap.settingsOpen ||
@@ -140,6 +145,7 @@ export function ThreadDetailsCard({
           return
         }
         if (openMenu !== null) {
+          cardRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"][aria-expanded="true"]')?.focus()
           setOpenMenu(null)
           return
         }
@@ -173,6 +179,7 @@ export function ThreadDetailsCard({
 
   const fleet = activityFleetRows(snap.fleet, snap.blocks)
   const workingAgents = fleet.filter(row => agentState(row.status).priority < 2).length
+  const workingMembers = snap.swarm?.active ? swarmMemberCounts(snap.swarm.members).working : 0
   const runningTerminals = snap.terminals.filter(row => row.running).length
   const goal = parseGoal(snap.goal)
   const todos = snap.todos ?? snap.plan?.items.map((item, idx) => ({ id: String(idx), content: item.text, status: item.done ? 'completed' : 'pending' })) ?? []
@@ -239,7 +246,9 @@ export function ThreadDetailsCard({
           </button>
         </div>
 
-        <div className="t3-drow-anchor">
+        <div className="t3-drow-anchor" onBlur={event => {
+          if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpenMenu(null)
+        }}>
           <button
             type="button"
             className="t3-drow"
@@ -252,7 +261,7 @@ export function ThreadDetailsCard({
             <T3Icon name="chevronDown" size={12} className="t3-drow__chev" />
           </button>
           {openMenu === 'open' && (
-            <div className="t3-dsubmenu" role="menu">
+            <div className="t3-dsubmenu" role="menu" aria-label="Open workspace" onKeyDown={event => moveMenuFocus(event, event.currentTarget)}>
               <button type="button" role="menuitem" onClick={() => navigate('files')}>
                 <T3Icon name="codeEditor" size={13} />
                 <span>Files &amp; Editor</span>
@@ -330,7 +339,9 @@ export function ThreadDetailsCard({
           <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
         </button>
 
-        <div className="t3-drow-anchor">
+        <div className="t3-drow-anchor" onBlur={event => {
+          if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpenMenu(null)
+        }}>
           <button
             type="button"
             className="t3-drow"
@@ -343,7 +354,7 @@ export function ThreadDetailsCard({
             <T3Icon name="chevronDown" size={12} className="t3-drow__chev" />
           </button>
           {openMenu === 'git' && (
-            <div className="t3-dsubmenu" role="menu">
+            <div className="t3-dsubmenu" role="menu" aria-label="Git actions" onKeyDown={event => moveMenuFocus(event, event.currentTarget)}>
               <button
                 type="button"
                 role="menuitem"
@@ -402,7 +413,7 @@ export function ThreadDetailsCard({
           ) : changedCount > 0 ? (
             <span className="t3-drow__meta">{changedCount}</span>
           ) : (
-            <span className="t3-drow__meta">Clean</span>
+            repo && <span className="t3-drow__meta">Clean</span>
           )}
           <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
         </button>
@@ -414,27 +425,26 @@ export function ThreadDetailsCard({
           <button type="button" className="t3-drow" onClick={() => navigate('swarm')}>
             <T3Icon name="network" size={14} className="t3-drow__ico" />
             <span className="t3-drow__label">Immortals</span>
-            <span className="t3-drow__meta">
-              {snap.swarm?.active ? `${swarmMemberCounts(snap.swarm.members).working} active` : 'Open'}
-            </span>
+            {workingMembers > 0 && <span className="t3-drow__meta">{workingMembers} active</span>}
+            <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
           </button>
         )}
         <button type="button" className="t3-drow" onClick={() => navigate('docs')}>
           <T3Icon name="layers" size={14} className="t3-drow__ico" />
           <span className="t3-drow__label">Artifacts</span>
-          <span className="t3-drow__meta">Open</span>
+          <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
         </button>
         <button type="button" className="t3-drow" onClick={() => navigate('terminal')}>
           <T3Icon name="terminalSquare" size={14} className="t3-drow__ico" />
           <span className="t3-drow__label">Terminal</span>
-          <span className="t3-drow__meta">
-            {runningTerminals > 0 ? `${runningTerminals} running` : 'Open'}
-          </span>
+          {runningTerminals > 0 && <span className="t3-drow__meta">{runningTerminals} running</span>}
+          <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
         </button>
         <button type="button" className="t3-drow" onClick={() => navigate('activity')}>
           <T3Icon name="activity" size={14} className="t3-drow__ico" />
           <span className="t3-drow__label">Activity</span>
-          <span className="t3-drow__meta">{snap.turnActive ? 'Live' : 'Open'}</span>
+          {snap.turnActive && <span className="t3-drow__meta">Live</span>}
+          <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
         </button>
         {fleet.length > 0 && (
           <button type="button" className="t3-drow" onClick={() => navigate('subagents')}>

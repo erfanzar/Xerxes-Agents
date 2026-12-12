@@ -23,15 +23,10 @@
 :root:not(#layout) .atelier .supervisor__views>button{flex:none}
 :root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}
 :root:not(#layout) .atelier .supervisor__connection{display:inline-flex;align-items:center;gap:6px;min-width:0}
-:root:not(#layout) .atelier .supervisor .xpanel__head>div:first-child{flex:1 1 16rem;min-width:0}
-:root:not(#layout) .atelier .supervisor .xpanel .xlist__main{overflow-wrap:anywhere}
 @container (max-width:640px){
   :root:not(#layout) .atelier .supervisor__bar>.supervisor__views{flex-basis:100%}
   :root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:0}
   :root:not(#layout) .atelier .supervisor__connection{margin-inline-start:auto}
-  :root:not(#layout) .atelier .supervisor .xpanel :is(.xlist__head,.xlist__row:not(.xlist__row--inbox)){flex-wrap:wrap}
-  :root:not(#layout) .atelier .supervisor .xpanel .xlist__main{flex-basis:min(100%,16rem)}
-  :root:not(#layout) .atelier .supervisor .xpanel .xlist__controls{flex-wrap:wrap;max-width:100%}
 }
 
 /* Classic defines no popover surface; without this the shared menus were see-through there. Shading and Neo set their own (more specific). */
@@ -458,59 +453,107 @@
 :root:not(#layout) .atelier .desktop-rail .file-browser__entry{height:22px;min-height:22px;gap:5px}
 :root:not(#layout) .atelier .desktop-rail .file-browser__entry>.file-tree__chevron{order:-1;display:inline-grid;place-items:center;width:12px;opacity:.7}
 :root:not(#layout) .atelier .desktop-rail .file-browser__entry:not([aria-expanded])::before{flex:none;order:-1;width:12px}
-/* ── Changes: changed-file list on the left, diff on the right, even in the rail ── */
-:root:not(#layout) .atelier .desktop-rail .scm.scm--compact{display:grid;grid-template-columns:minmax(240px,36%) minmax(0,1fr)}
-:root:not(#layout) .atelier .desktop-rail .scm.scm--compact>.scm__side{border-right:1px solid var(--x-hairline)}
-:root:not(#layout) .atelier .scm__side{padding:6px 6px 10px;gap:4px}
-:root:not(#layout) .atelier .scm-group__toggle{height:24px;padding:0 6px;border:0;font:400 var(--ui-small)/1 var(--sans)}
-:root:not(#layout) .atelier .scm-file{min-height:22px;padding:0 4px 0 14px}
-:root:not(#layout) .atelier .scm-file__name{font:400 var(--ui-font)/1.3 var(--sans);flex:0 1 auto;min-width:0}
-:root:not(#layout) .atelier .scm-file__dir{font:400 var(--ui-small)/1 var(--sans)}
-/* The name keeps its full width; only the folder path (basis 0) gives way, so "agent.ts" never becomes "ag…". */
-:root:not(#layout) .atelier .scm-file__open{min-width:0;overflow:hidden}
-:root:not(#layout) .atelier .scm-file__dir{flex:1 1 0;min-width:0}
-/* The file list scrolls inside its column instead of running past the column's end. */
-:root:not(#layout) .atelier .desktop-rail .scm.scm--compact{grid-template-rows:minmax(0,1fr);min-height:0;height:100%}
-:root:not(#layout) .atelier .desktop-rail .scm.scm--compact>.scm__side{min-height:0;overflow:auto}
-:root:not(#layout) .atelier .scm-badge{display:inline-grid;place-items:center;width:15px;height:15px;border:1px solid currentColor;font:600 9px/1 var(--sans)}
-:root:not(#layout) .atelier .scm-tool{border:0}
-:root:not(#layout) .atelier .scm-branch{border:0;font:400 var(--ui-font)/1 var(--sans)}
-:root:not(#layout) .atelier .scm__diff>header{min-height:34px;padding:0 10px;border-bottom:1px solid var(--x-hairline);font:400 var(--ui-font)/1 var(--mono)}
-:root:not(#layout) .atelier .scm__diff>pre.change-review__source{border:0;border-radius:0;background:var(--x-screen);--diff-bg:var(--x-screen)}
-:root:not(#layout) .atelier .scm-review{border:0;font:400 var(--ui-font)/1 var(--sans)}
-/* The Changes column: the file list leads; the commit box and history follow, compact. */
-:root:not(#layout) .atelier .scm__side{display:flex;flex-direction:column;min-width:0}
-:root:not(#layout) .atelier .scm__side>.scm__head{order:0;display:flex;align-items:center;gap:4px;min-width:0}
-:root:not(#layout) .atelier .scm__side>.scm__head .scm-branch{flex:1 1 auto;min-width:72px;display:flex;align-items:center;gap:6px;overflow:hidden}
-:root:not(#layout) .atelier .scm__side>.scm__head .scm-branch>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root:not(#layout) .atelier .scm__side>.scm__head .scm__tools{flex:none;display:flex;gap:0}
-:root:not(#layout) .atelier .scm__side>.scm__groups{order:1}
-/* A grid track defaults to its content's width, so one long path pushed every group 186px past the window edge. */
-:root:not(#layout) .atelier .scm__groups{grid-template-columns:minmax(0,1fr)}
-:root:not(#layout) .atelier .scm-group{min-width:0}
-:root:not(#layout) .atelier .scm__side>.scm__status{order:2}
-:root:not(#layout) .atelier .scm__side>.scm__commit{order:3;margin-top:8px;padding-top:8px;border-top:1px solid var(--x-hairline)}
-:root:not(#layout) .atelier .scm__side>.scm__history{order:4}
-:root:not(#layout) .atelier .scm__side>.scm-link{order:5}
-:root:not(#layout) .atelier .scm__commit textarea{min-height:56px;height:auto;padding:8px 10px;border:0;font:400 var(--ui-font)/1.4 var(--sans);resize:vertical}
-:root:not(#layout) .atelier .scm__commit-row{display:flex;gap:6px;margin-top:6px}
-/* A disabled primary must not read as the white primary pill. */
-:root:not(#layout) .atelier .scm__commit-row .btn:disabled{opacity:.6}
-/* The pages have no hero illustration or eyebrow label. */
-:root:not(#layout) .atelier :is(.agents-hero__mark,.agents-hero__eyebrow){display:none}
-:root:not(#layout) .atelier .scm__commit-row .btn{flex:1 1 0;min-width:0;height:28px;padding:0 8px;border:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 var(--ui-font)/1 var(--sans)}
-/* Generate keeps its own width so the commit label is the one that gets the room. */
-:root:not(#layout) .atelier .scm__commit-row .btn:not(.btn--solid){flex:0 0 auto}
-:root:not(#layout) .atelier .scm-review{width:100%;height:28px;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-:root:not(#layout) .atelier .scm__history>summary{height:26px;padding:0 6px;font:400 var(--ui-small)/26px var(--sans)}
-:root:not(#layout) .atelier .scm-log__row{padding:4px 6px}
-:root:not(#layout) .atelier .scm-log__subject{font:400 var(--ui-font)/1.35 var(--sans)}
-:root:not(#layout) .atelier .scm-log__meta{font:400 var(--ui-small)/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* Narrow card (<640px): collapse to single-column list, commit box and history; diff opens on expand. */
-@container (max-width:640px){
-  :root:not(#layout) .atelier .desktop-rail .scm.scm--compact{display:flex;flex-direction:column}
-  :root:not(#layout) .atelier .desktop-rail .scm.scm--compact>.scm__side{flex:1;border-right:0;border-bottom:0}
-  :root:not(#layout) .atelier .desktop-rail .scm.scm--compact>.scm__diff{display:none}
+/* Changes. The file list and preview scroll independently, with a single
+   pane and an explicit return action when both no longer fit. */
+:root:not(#layout) .atelier .studio-sheet-content:has(>.scm){container:scm-layout / inline-size}
+:root:not(#layout) .atelier .scm:not(.scm--empty){
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100%;overflow:hidden;
+  &.scm--reading{grid-template-columns:var(--scm-list-width) 1px minmax(0,1fr)}
+  &>.panel-divider{position:relative;align-self:stretch;cursor:col-resize;background:var(--x-hairline)}
+  &>.panel-divider::before{inset:0 -5px}
+  &>.panel-divider::after{opacity:.7}
+  &>.panel-divider:is(:hover,:focus-visible,[data-dragging=true]){background:var(--x-accent-text)}
+  &>.panel-divider:is(:hover,:focus-visible,[data-dragging=true])::after{background:var(--x-accent-text);opacity:1}
+  & .scm__side{min-width:0;gap:10px;padding:0 12px 12px;border-right:0;overscroll-behavior:contain}
+  & .scm__side>*{flex:none;min-width:0;max-width:100%}
+  & .scm__head{margin:0 -4px;max-width:none;min-height:44px;gap:4px}
+  & .scm__tools{gap:0}
+  & .scm-tool{border:0;font:400 var(--ui-small)/1 var(--sans);gap:4px}
+  & .scm-branch{flex:1;min-width:0;border:0;justify-content:flex-start;font:500 var(--ui-font)/1.3 var(--sans)}
+  & .scm-branch>svg{flex:none}
+  & .scm-switch,& .scm-mode{display:flex;align-items:center;padding:3px;gap:2px;background:var(--mac-control);border-radius:var(--r-md)}
+  & .scm-switch{margin-top:-6px}
+  & .scm-mode{flex:none}
+  & :is(.scm-switch,.scm-mode) button{display:inline-flex;flex:1;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:0 9px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--x-secondary);font:400 var(--ui-font)/1 var(--sans)}
+  & :is(.scm-switch,.scm-mode) button:hover{color:var(--x-title)}
+  & :is(.scm-switch,.scm-mode) button[aria-pressed=true]{color:var(--x-title);background:var(--x-selected);font-weight:500;box-shadow:inset 0 0 0 1px var(--x-hairline)}
+  & .scm__status,& .scm__confirm,& .scm-branches{margin:0;overflow-wrap:anywhere}
+  & .scm-filter{width:100%;height:30px;font:400 var(--ui-font)/1.4 var(--sans);color:var(--x-title);background:var(--x-card);border:1px solid var(--x-hairline);border-radius:var(--r-sm);padding:4px 8px}
+  & .scm__groups{grid-template-columns:minmax(0,1fr);align-content:start;flex:0 1 auto;min-height:fit-content;gap:12px;overflow:auto;overscroll-behavior:contain}
+  & .scm__groups:has(.scm-file){min-height:84px}
+  & .scm-group{min-width:0}
+  & .scm__groups:has(.scm-file:nth-child(3)){min-height:148px}
+  & .scm-group__toggle{padding:0 4px;min-height:30px;border:0;font:500 var(--ui-small)/1.3 var(--sans)}
+  & .scm-group__actions{opacity:1}
+  & .scm-group__actions button[aria-label="Discard all changes"]{opacity:0;pointer-events:none}
+  & .scm-group__head:is(:hover,:focus-within) .scm-group__actions button{opacity:1;pointer-events:auto}
+  & .scm-count{font:400 var(--ui-small)/1.4 var(--sans);color:var(--x-meta);padding:0 4px;background:transparent}
+  & .scm-file{min-height:36px;padding:5px 8px;gap:8px;position:relative}
+  & .scm-file>.app-icon{color:var(--x-meta);flex:none}
+  & .scm-file.is-selected>.app-icon{color:var(--x-accent-text)}
+  & .scm-file__open{min-width:0;overflow:hidden;padding:1px 0;flex-direction:column;align-items:stretch;gap:2px;border:0}
+  & .scm-file__name{font:400 var(--ui-font)/1.35 var(--sans);min-width:0}
+  & .scm-file__dir{font:400 var(--ui-small)/1.3 var(--sans);min-width:0;max-width:100%}
+  & .scm-badge{width:auto;height:auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;font:400 var(--ui-small)/1.3 var(--sans)}
+  & .scm-file__actions{position:absolute;right:6px;opacity:0;pointer-events:none;transition:none}
+  & .scm-file:has(.scm-file__actions):is(:hover,:focus-within) .scm-badge{visibility:hidden;min-width:54px}
+  & .scm-file:is(:hover,:focus-within) .scm-file__actions{opacity:1;pointer-events:auto}
+  & .scm-file__actions .scm-tool:hover{background:var(--mac-control)}
+  & :is(.scm-file__actions,.scm-group__actions) button:is([aria-label^="Discard"],[aria-label^="Delete"]):hover{color:var(--x-failed-text)}
+  & .scm__commit{margin:4px 0 0;padding-top:10px;border-top:1px solid var(--x-hairline);gap:7px;grid-template-columns:minmax(0,1fr)}
+  & .scm__label{display:flex;align-items:center;justify-content:space-between;font:500 var(--ui-font)/1.4 var(--sans);gap:4px;color:var(--x-title)}
+  & .scm__label button{color:var(--x-accent-text)}
+  & .scm__commit textarea{min-height:56px;height:auto;field-sizing:content;max-height:min(28vh,200px);padding:9px 10px;resize:vertical;font:400 var(--ui-font)/1.45 var(--sans)}
+  & .scm__commit-row{display:flex;flex-wrap:wrap;gap:8px}
+  & .scm__commit-row .btn{flex:1 0 auto;min-width:0;max-width:100%;height:auto;min-height:32px;padding:5px 10px;font:500 var(--ui-font)/1.3 var(--sans)}
+  & .scm__commit-row .btn:not(.btn--solid){flex:0 0 auto}
+  & .scm__commit-hint{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+  & .scm__side>.scm-link{margin:0;display:inline-flex;gap:6px;align-items:center;font:400 var(--ui-small)/1.4 var(--sans)}
+  & .scm__history{margin:0;padding:0;border:0}
+  & .scm-log{margin:0}
+  & .scm-log>li{grid-template-columns:minmax(0,1fr)}
+  & .scm-log__row{padding:10px 8px;gap:5px;grid-template-columns:minmax(0,1fr);border:0}
+  & .scm-log__subject{font:400 var(--ui-font)/1.4 var(--sans);white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+  & .scm-log__meta{font:400 var(--ui-small)/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  & .scm-log__meta code{color:var(--x-accent-text)}
+  & .scm__diff{container:scm-inspector / inline-size}
+  & .scm-inspect{flex-wrap:wrap;min-height:60px;padding:10px 16px;gap:10px;font:400 var(--ui-font)/1.4 var(--sans)}
+  & .scm-close{flex:none;width:30px;height:30px;color:var(--x-secondary)}
+  & .scm-path{flex:1 1 124px;min-width:0;user-select:text}
+  & .scm-path>div{display:flex;align-items:center;gap:6px}
+  & .scm-path :is(strong,span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & .scm-path strong{font:500 var(--ui-large)/1.4 var(--sans);color:var(--x-title)}
+  & .scm-path .copybtn{flex:none;color:var(--x-secondary);height:22px;min-height:22px}
+  & .scm-path__meta{font:400 var(--ui-small)/1.45 var(--sans);color:var(--x-meta)}
+  & .scm-path__meta span:not(:first-child){flex:none}
+  & .scm-path__meta span+span:not(.scm-minus,.scm-plus)::before{content:'·';margin-right:6px}
+  & .scm-plus{color:var(--x-done);font-variant-numeric:tabular-nums}
+  & .scm-minus{color:var(--x-failed-text);font-variant-numeric:tabular-nums}
+  & .scm-mode button{flex:none;min-height:24px;font-size:var(--ui-small);white-space:nowrap}
+  & .scm-wrap{width:30px;height:30px}
+  & .scm-wrap[aria-pressed=true]{background:var(--x-accent-soft);color:var(--x-accent-text)}
+  & .scm__diff>pre.change-review__source{border:0;border-radius:0;background:var(--x-screen);--diff-bg:var(--x-screen);--diff-gutter-w:5.5ch;--code-width:minmax(max-content,1fr);padding:10px 0;margin:0;font:400 var(--ui-font)/1.6 var(--mono);tab-size:4;white-space:pre}
+  /* A wrapped row must take its intrinsic height even in a short preview. */
+  & pre.change-review__source[data-wrap=true]{display:block;--code-width:minmax(0,1fr)}
+  & pre.change-review__source>span:not(.change-review__state){grid-template-columns:var(--diff-gutter-w) var(--diff-gutter-w) var(--code-width)}
+  & pre.change-review__source.scm-source>.scm-source-line{grid-template-columns:var(--diff-gutter-w) var(--code-width);color:var(--x-secondary)}
+  & .scm-source-line:hover{background:var(--mac-control)}
+  & .scm-source-line .hljs-section{color:var(--x-accent-text);font-weight:500}
+  & .scm__diff .diff-gutter{line-height:calc(var(--ui-font)*1.6)}
+  & .scm__diff .diff-code{padding:0 14px;min-width:0;line-height:inherit;white-space:pre}
+  & [data-wrap=true] .diff-code{white-space:pre-wrap;overflow-wrap:anywhere}
+  & :is(button,input,textarea):focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px}
+}
+@container scm-inspector (max-width:450px){
+  :root:not(#layout) .atelier .scm .scm-inspect{padding:8px 10px;gap:6px}
+  :root:not(#layout) .atelier .scm .scm-inspect .scm-path{flex-basis:calc(100% - 44px)}
+  :root:not(#layout) .atelier .scm .scm-inspect .scm-mode{order:1}
+  :root:not(#layout) .atelier .scm .scm-inspect .scm-wrap{order:2}
+}
+@container scm-layout (max-width:640px){
+  :root:not(#layout) .atelier .scm.scm--reading:not(.scm--empty){grid-template-columns:minmax(0,1fr)}
+  :root:not(#layout) .atelier .scm.scm--reading>.panel-divider,
+  :root:not(#layout) .atelier .scm.scm--reading>.scm__side{display:none}
 }
 /* ── Terminal: rounded tab pills with a live dot, quiet tool icons, no bar fill ── */
 :root:not(#layout) .atelier .term__bar{gap:4px;padding:6px 10px;border-bottom:1px solid var(--x-hairline)}

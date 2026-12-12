@@ -2,9 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { accessSync, constants as fsConstants, readdirSync, readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path'
 
+import { validateTurnImages, type TurnImage } from '../daemon/images.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { errorMessage } from '../executors/toolRegistry.js'
 import type {
@@ -166,7 +168,7 @@ export const DEFAULT_CODEX_MODELS: readonly AcpExternalModelOption[] = Object.fr
   {
     id: 'gpt-5.4',
     name: 'GPT-5.4',
-    description: 'Latest frontier OpenAI Codex model',
+    description: 'OpenAI Codex model',
   },
   {
     id: 'gpt-5.3-codex',
@@ -576,7 +578,7 @@ export function parseCustomAcpAgentsConfig(rawJson: string): readonly CustomAcpA
 /**
  * Discover available agent runtimes: built-in Xerxes, Claude Code (ACP or
  * official `claude` stream-json), Google Antigravity (`antigravity-acp`,
- * `agy acp`, or `antigravity acp`), and custom agents from
+ * `agy acp`, or `antigravity acp`), Codex (ACP or CLI), and custom agents from
  * `~/.xerxes/acp-agents.json`.
  */
 export function discoverExternalAcpAgents(
@@ -620,7 +622,7 @@ export function discoverExternalAcpAgents(
     },
     discoverClaudeCodeAgent(env, claudeExtraDirs, resolveBin),
     discoverAntigravityAgent(env, antigravityExtraDirs, resolveBin),
-    discoverCodexAgent(env, claudeExtraDirs, resolveBin),
+    discoverCodexAgent(env, home, claudeExtraDirs, resolveBin),
   ]
 
   const configPath = options.configPath ?? join(resolveXerxesHome(env, home), 'acp-agents.json')
@@ -813,6 +815,7 @@ function discoverAntigravityAgent(
 
 function discoverCodexAgent(
   env: Readonly<Record<string, string | undefined>>,
+  home: string,
   extraDirs: readonly string[],
   resolveBin: (name: string, extraDirs: readonly string[]) => string | undefined,
 ): AcpExternalAgentInfo {
@@ -839,6 +842,15 @@ function discoverCodexAgent(
     }
   }
 
+  // codex-acp otherwise starts its private CLI, which may have an older
+  // model catalog than the user's Codex. The configured default can appear
+  // in that catalog only until the first switch. Use the local app-server
+  // for both catalog and execution, respecting an explicit CODEX_PATH.
+  const codexBin = resolveBin('codex', extraDirs)
+  const adapterEnv = !env.CODEX_PATH && codexBin && isAbsolute(codexBin) &&
+    (process.platform !== 'win32' || /\.exe$/i.test(codexBin))
+    ? { env: { CODEX_PATH: codexBin } }
+    : {}
   for (const acpBin of ['codex-acp', 'codex-agent-acp']) {
     const found = resolveBin(acpBin, extraDirs)
     if (found) {
@@ -851,12 +863,35 @@ function discoverCodexAgent(
         command: found,
         args: [],
         binaryPath: found,
+        ...adapterEnv,
         description: `OpenAI Codex via native ACP stdio bridge (${acpBin})`,
       }
     }
   }
 
-  const codexBin = resolveBin('codex', extraDirs)
+  // Zed installs the published adapter privately, outside a GUI daemon's PATH.
+  // Only look in the user's registry, never a project's node_modules. Pass the
+  // script as one argument so spaces in "Application Support" are preserved.
+  const dataDir = process.platform === 'darwin'
+    ? join(home, 'Library', 'Application Support', 'Zed')
+    : process.platform === 'linux'
+      ? join(env.XDG_DATA_HOME || join(home, '.local', 'share'), 'zed')
+      : undefined
+  if (dataDir && isAbsolute(dataDir)) {
+    const script = join(dataDir, 'external_agents', 'registry', 'npx', 'codex-acp',
+      'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js')
+    const adapter = resolveBin(script, [])
+    const bun = adapter && (basename(process.execPath) === 'bun' ? process.execPath : resolveBin('bun', extraDirs))
+    if (adapter && bun) {
+      return {
+        id: 'codex', name: 'Codex', provider: 'codex', transport: 'acp', available: true,
+        command: bun, binaryPath: bun, args: [adapter],
+        ...adapterEnv,
+        description: 'Codex ACP adapter installed by Zed',
+      }
+    }
+  }
+
   if (codexBin) {
     return {
       id: 'codex',
@@ -1863,6 +1898,7 @@ export interface CodexExecJsonRunnerOptions {
 }
 
 export interface CodexExecJsonPromptParams {
+  readonly images?: readonly TurnImage[]
   readonly onEvent: (event: AcpBridgeStreamEvent) => void
   readonly permissionMode?: string
   readonly signal?: AbortSignal
@@ -1876,7 +1912,7 @@ export interface CodexExecJsonPromptResult {
 }
 
 interface CodexStreamParseState {
-  emittedAnyText: boolean
+  completed: boolean
   hadErrorEvent: boolean
   lastErrorMessage: string | undefined
   readonly emittedTextByItemId: Map<string, string>
@@ -1975,6 +2011,25 @@ export class CodexExecJsonRunner {
   }
 
   async prompt(params: CodexExecJsonPromptParams): Promise<CodexExecJsonPromptResult> {
+    if (!params.images?.length || params.signal?.aborted) return this.runExec(params, [])
+    // Both exec and exec resume accept file paths only. Keep the decoded files
+    // private and outside the worktree, including on cancellation or spawn failure.
+    const images = validateTurnImages(params.images.map(({ data, mediaType }) => ({ data, media_type: mediaType })))
+    const dir = await mkdtemp(join(tmpdir(), 'xerxes-codex-'))
+    try {
+      const paths: string[] = []
+      for (const image of images) {
+        const path = join(dir, `image-${paths.length}.${image.mediaType.slice('image/'.length)}`)
+        await writeFile(path, Buffer.from(image.data, 'base64'), { flag: 'wx', mode: 0o600 })
+        paths.push(path)
+      }
+      return await this.runExec(params, paths)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+
+  private async runExec(params: CodexExecJsonPromptParams, imagePaths: readonly string[]): Promise<CodexExecJsonPromptResult> {
     if (params.signal?.aborted) {
       return {
         cancelled: true,
@@ -1989,6 +2044,7 @@ export class CodexExecJsonRunner {
     if (resuming) {
       args.push('resume')
     }
+    for (const path of imagePaths) args.push('--image', path)
     args.push('--json', '--skip-git-repo-check')
     if (!resuming) {
       args.push('-C', this.cwd)
@@ -2040,7 +2096,7 @@ export class CodexExecJsonRunner {
     const stderrTask = proc.stderr ? collectStreamText(proc.stderr, stderrChunks) : Promise.resolve()
 
     const state: CodexStreamParseState = {
-      emittedAnyText: false,
+      completed: false,
       hadErrorEvent: false,
       lastErrorMessage: undefined,
       emittedTextByItemId: new Map<string, string>(),
@@ -2102,13 +2158,13 @@ export class CodexExecJsonRunner {
       }
     }
 
-    if (exitCode !== 0 && exitCode !== null) {
+    if (exitCode !== 0 || (!state.completed && !state.hadErrorEvent)) {
       const stderrText = stderrChunks.join('').trim()
-      const detail = state.lastErrorMessage || stderrText || `codex exited with code ${exitCode}`
+      const detail = state.lastErrorMessage || stderrText || 'Codex exited without completing the turn.'
       if (!state.hadErrorEvent) {
         params.onEvent({ type: 'error', message: detail })
       }
-      throw new Error(`Codex CLI failed (exit ${exitCode}): ${detail}`)
+      throw new Error(`Codex CLI failed (exit ${exitCode ?? 'unknown'}): ${detail}`)
     }
 
     return {
@@ -2158,7 +2214,6 @@ export class CodexExecJsonRunner {
         const delta = fullText.startsWith(prev) ? fullText.slice(prev.length) : fullText
         if (delta) {
           state.emittedTextByItemId.set(itemId, fullText)
-          state.emittedAnyText = true
           emit({ type: 'text_delta', text: delta })
         }
         return
@@ -2341,6 +2396,7 @@ export class CodexExecJsonRunner {
     }
 
     if (type === 'turn.completed') {
+      state.completed = true
       const usage = isAcpRecord(parsed.usage) ? parsed.usage : undefined
       if (usage) {
         const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : undefined

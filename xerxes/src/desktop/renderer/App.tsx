@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { GoalInspectorDisclosure } from "./GoalInspector.js"
 import { createPortal } from 'react-dom'
 import { Fragment, createContext, memo, useCallback, useContext, useLayoutEffect, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
@@ -22,7 +23,7 @@ import { WidgetOpenArtifactContext, WidgetSessionContext } from './WidgetFrame.j
 import { CodeRunContext } from './codeRun.js'
 import { Dictation } from './Dictation.js'
 import { draftKey, readDraft, transitionDraft, writeDraft, acceptedDraft } from './drafts.js'
-import { CHAT_MIN_WIDTH, PANEL_SIZES, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
+import { CHAT_MIN_WIDTH, PANEL_SIZES, REVIEW_LIST_SIZE, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 import { keyedActivityGroups, isDisclosedActivity } from "./activityGroups.js"
 import { approvalTitle, thinkingHeadingOf } from './activityPhrase.js'
@@ -401,6 +402,12 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   useEffect(() => { if (!snap.swarm?.active) setDismissedActiveSwarmId('') }, [snap.swarm?.active, snap.currentId])
   const [filesExpanded, setFilesExpanded] = useState(false)
   const [reviewPath, setReviewPath] = useState('')
+  const [reviewPreviewOpen, setReviewPreviewOpen] = useState(false)
+  const onReviewPreviewChange = useCallback((open: boolean) => {
+    setReviewPreviewOpen(open)
+    // An explicit file link is a one-time request, not a saved preview.
+    if (open) setReviewPath('')
+  }, [])
   /** A file to open in Files (a tool row's path); the count re-opens the same one. */
   const [filesTarget, setFilesTarget] = useState({ path: '', count: 0 })
   /** An artifact to open in Artifacts (a transcript card's id); the count re-opens the same one. */
@@ -412,9 +419,11 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   // taking the window. Only when even the panel's minimum does not fit does
   // the panel go full width.
   const shownPanel: RailPanel = railChoice ? panelOfKey(railChoice) : 'activity'
-  const panelMin = PANEL_SIZES[shownPanel].min
+  const listOnly = shownPanel === 'review' && !reviewPreviewOpen
+  const panelMin = listOnly ? REVIEW_LIST_SIZE.min : PANEL_SIZES[shownPanel].min
+  const preferredWidth = listOnly ? layout.reviewListWidth ?? REVIEW_LIST_SIZE.width : panelWidthOf(layout, shownPanel)
   const inspectorMax = Math.max(panelMin, windowWidth - (focused ? 0 : layout.sidebarWidth) - CHAT_MIN_WIDTH)
-  const panelWidth = Math.max(panelMin, Math.min(inspectorMax, panelWidthOf(layout, shownPanel)))
+  const panelWidth = Math.max(panelMin, Math.min(inspectorMax, preferredWidth))
   const contextRequiresFullWidth = windowWidth < (focused ? 0 : layout.sidebarWidth) + panelWidth + CHAT_MIN_WIDTH
   // In Vibes/Neo, the right panel starts closed and the floating ThreadDetailsCard
   // occupies the top-right gutter on wide windows. Classic keeps Activity open on entry.
@@ -583,8 +592,6 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       setArtifactTarget(target => ({ id: filePath, count: target.count + 1 }))
       setFilesExpanded(false)
     }
-    // A link to one file's changes opens straight into the diff view.
-    if (next === 'review' && filePath && !contextRequiresFullWidth) setFilesExpanded(true)
     // An agent opens in the conversation's place (DeepSeek Harness's layout);
     // the rail stays as it was.
     if (next === 'activity' && filePath) { setSelectedAgent(filePath); setPage(null); setPanel(null); return }
@@ -667,8 +674,8 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
         {!focused && <PanelDivider label="Resize sessions" value={layout.sidebarWidth} min={180} max={360} onChange={sidebarWidth => setLayout({ sidebarWidth })} />}
         {snap.noWorkspace ? snap.storageScope?.startsWith('ssh:') ? <RemoteWorkspaceGate /> : <WorkspaceGate /> : <ErrorBoundary label="This conversation"><Chat snap={snap} page={page} agent={agentOpen ? selectedAgent : ''} openAgent={setSelectedAgent} /></ErrorBoundary>}
         {!rail && !railLauncherOpen && !snap.noWorkspace && taskSurface && !vibesStyle && <FloatingRail open={navigate} swarmActive={Boolean(snap.swarm?.active)} externalAcp={isExternalAcpBinding(snap.acpBinding)} showImmortals={showsImmortalsForSession(snap)} />}
-        {(rail || railLauncherOpen) && taskSurface && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout({ panelWidths: { ...layout.panelWidths, [rail ?? 'activity']: width } })} />}
-        {rail && taskSurface && <ErrorBoundary label={railLabel(rail)}><DesktopRail panel={rail} snap={snap} close={() => { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }} filesExpanded={filesExpanded} fullWidth={contextFull} reviewPath={reviewPath} filesTarget={filesTarget} artifactTarget={artifactTarget} tabs={shownTabs} activeKey={railKey ?? rail}
+        {(rail || railLauncherOpen) && taskSurface && <PanelDivider label="Resize inspector" value={panelWidth} min={panelMin} max={inspectorMax} reverse onChange={width => setLayout(listOnly ? { reviewListWidth: width } : { panelWidths: { ...layout.panelWidths, [rail ?? 'activity']: width } })} />}
+        {rail && taskSurface && <ErrorBoundary label={railLabel(rail)}><DesktopRail panel={rail} snap={snap} close={() => { setRail(null); store.closeSwarmBoard(); store.closeSideQuestion() }} filesExpanded={filesExpanded} fullWidth={contextFull} reviewPath={reviewPath} onReviewPreviewChange={onReviewPreviewChange} filesTarget={filesTarget} artifactTarget={artifactTarget} tabs={shownTabs} activeKey={railKey ?? rail}
           onSelectTab={key => setRailChoice(key)}
           onCloseTab={key => {
             if (key === 'swarm') { store.closeSwarmBoard(); if (activeSwarmIdentity) setDismissedActiveSwarmId(activeSwarmIdentity) }
@@ -1233,8 +1240,10 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
         onContextMenu={event => { event.preventDefault(); store.closeSessionMenu() }}
       />
       <div ref={menuRef} onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); store.closeSessionMenu(); return }
         if (renaming) return
+        if (!confirmingDelete) return moveMenuFocus(event, event.currentTarget)
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
           event.preventDefault()
           const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])
@@ -1251,6 +1260,7 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
               disabled={menu.pending}
               onChange={e => setDraft(e.target.value)}
               onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
                 if (e.key === 'Enter' || e.key === 'Escape') {
                   e.preventDefault()
                   e.stopPropagation()
@@ -1469,7 +1479,7 @@ export function Sidebar({ snap, page }: { snap: Snapshot; page: DesktopPageName 
         .filter((section): section is Extract<typeof section, { kind: 'context' }> => section.kind === 'context')
         .flatMap(section =>
           section.rows
-            .filter(row => !needle || row.title.toLowerCase().includes(needle))
+            .filter(row => !needle || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
             .map(row => {
               const parsedProvider = brandProviderOf(row.provider)
               const offline = section.context.availability === 'offline' || section.context.availability === 'no-runtime'
@@ -1600,7 +1610,7 @@ export function Sidebar({ snap, page }: { snap: Snapshot; page: DesktopPageName 
             ? <button className="wgroup__more" onClick={() => toggleShowAll(section.key)}>{hidden > 0 ? `Show ${hidden} more` : 'Show less'}</button>
             : null
           if (section.kind === 'context') {
-            const listed = section.rows.filter(row => !needle || row.title.toLowerCase().includes(needle))
+            const listed = section.rows.filter(row => !needle || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
             const { shown, hidden } = limitRows(listed, SIDEBAR_SECTION_ROWS, all)
             return (
               <div className="wgroup" key={section.key} data-collapsed={folded || undefined}>
@@ -1686,6 +1696,7 @@ export function VibesSideNav({ snap, page, filter, setFilter, defaultMoreOpen = 
   const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!moreOpen) return
+    menu.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus()
     const dismiss = (event: MouseEvent) => {
       if (event.target instanceof Node && !menu.current?.contains(event.target) && !trigger.current?.contains(event.target)) setMoreOpen(false)
     }
@@ -1711,7 +1722,7 @@ export function VibesSideNav({ snap, page, filter, setFilter, defaultMoreOpen = 
       <button className={row(page === 'extensions')} aria-pressed={page === 'extensions'} disabled={!online} title="Skills & tools" onClick={() => open('extensions')}><Icon name="tools" /><span>Customize</span><LearnedBadge snap={snap} /></button>
       <div className="vibes-nav__anchor">
         <button ref={trigger} className={row(page === 'agents' || page === 'schedules')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(value => !value)}><Icon name="dots" /><span>More</span></button>
-        {moreOpen && <div ref={menu} className="vibes-nav__menu" role="menu" aria-label="More">
+        {moreOpen && <div ref={menu} className="vibes-nav__menu" role="menu" aria-label="More" onKeyDown={event => moveMenuFocus(event, event.currentTarget)}>
           <button role="menuitem" aria-current={page === null || undefined} onClick={pick(() => open(null))}><Icon name="chat" /><span>Tasks</span></button>
           <button role="menuitem" aria-current={page === 'agents' || undefined} onClick={pick(() => open('agents'))}><Icon name="agents" /><span>Agents</span></button>
           {showsImmortalsForSession(snap) && <button role="menuitem" disabled={!online} onClick={pick(() => open('swarm'))}><Icon name="tree" /><span>Immortals</span></button>}
@@ -2406,7 +2417,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
           .stream.scrollHeight or triggers a bottom-overscroll oscillation loop. */}
       {showJumpLatest && blocks.length > 0 && (
         <div className="jump-latest-dock" data-scroll-ignore="true">
-          <button type="button" className="jump-latest" data-working={snap.turnActive || undefined} title={snap.turnActive ? 'Still working · scroll to end' : 'Scroll to end'} onClick={scrollToLatest}>
+          <button type="button" className="jump-latest" aria-label="Scroll to end" data-working={snap.turnActive || undefined} title={snap.turnActive ? 'Still working · scroll to end' : 'Scroll to end'} onClick={scrollToLatest}>
             <span className="jump-latest__label">Scroll to end</span> <Icon name="chevron" size={11} />
           </button>
         </div>
@@ -4190,6 +4201,19 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   latestDraft.current = { identity: { key, workspace, sessionId: snap.currentId }, text: draft }
   const sendingDraft = useRef(false)
   useEffect(() => {
+    const prepareTeam = (event: Event) => {
+      const command: unknown = (event as CustomEvent<unknown>).detail
+      if (event.defaultPrevented || typeof command !== 'string' || !command.startsWith('/immortals ') ||
+        !ref.current || ref.current.disabled || latestDraft.current.text.trim() || images.length || sendingDraft.current) return
+      event.preventDefault()
+      setDraft(command)
+      setHints(null)
+      requestAnimationFrame(() => { ref.current?.focus(); grow() })
+    }
+    window.addEventListener('xerxes:prepare-immortals', prepareTeam)
+    return () => window.removeEventListener('xerxes:prepare-immortals', prepareTeam)
+  }, [images.length])
+  useEffect(() => {
     const next = { key, workspace, sessionId: snap.currentId }
     const changed = draftSession.current.key !== key
     const value = transitionDraft(draftSession.current, next, draft)
@@ -5070,7 +5094,7 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
   if (!viewingPlan && !visibleGoal && !todos.length && !snap.queue.length) return null
   const done = todos.filter(item => item.status === 'completed').length
   const remaining = Math.max(0, todos.length - done)
-  const stepsExpanded = !viewingPlan && todos.length > 0 && (expandedPref ?? remaining > 0)
+  const stepsExpanded = !viewingPlan && todos.length > 0 && (expandedPref ?? (remaining > 0 && todos.length <= 3))
   const statusSummary = remaining > 0 ? `${remaining} left · ${done}/${todos.length}` : `${done}/${todos.length}`
   return <section className="composer-task-summary" aria-label="Current task">
     {visibleGoal && <button onClick={() => open('activity')} title={visibleGoal.objective}><span className="composer-task-summary__label">Goal</span><span className="composer-task-summary__text">{activityVisible ? 'View goal details' : visibleGoal.objective}</span><span className="composer-task-summary__status">{visibleGoal.phase}</span></button>}
@@ -5099,7 +5123,7 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
               aria-expanded={stepsExpanded}
               aria-label={stepsExpanded ? 'Hide steps' : 'Show steps'}
               title={stepsExpanded ? 'Hide steps' : 'Show steps'}
-              onClick={() => setExpandedPref(!(expandedPref ?? remaining > 0))}
+              onClick={() => setExpandedPref(!stepsExpanded)}
             >
               <T3Icon name="chevronRight" size={12} />
             </button>

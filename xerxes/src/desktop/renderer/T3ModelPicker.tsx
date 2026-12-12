@@ -15,6 +15,7 @@
  * - Bottom footer bar: centered Permissions / Access Mode switcher (`Full access ⌃` / `Auto ⌃` / etc.).
  */
 
+import { menuDestination } from '../../client/menuNavigation.js'
 import {
   useEffect,
   useId,
@@ -46,7 +47,7 @@ import { PickerLayer, bareModelName, DELEGATION_CHOICES } from './Overlays.js'
 import { T3Icon } from './T3Icons.js'
 import { openImportChatModal } from './ImportChatModal.js'
 import type { AgentBrandProvider } from './XerxesSprites.js'
-import { store, type AcpExternalAgentInfo, type Snapshot } from './store.js'
+import { isCompanionAgent, store, type AcpExternalAgentInfo, type Snapshot } from './store.js'
 import type { PermissionMode } from './types.js'
 
 export { RuntimeBrandIcon }
@@ -330,7 +331,7 @@ export function T3ModelPicker({
     if (!open) return
     if (!customOpen) searchRef.current?.focus()
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault()
         event.stopPropagation()
         if (openExtraConfigId !== null) setOpenExtraConfigId(null)
@@ -579,6 +580,21 @@ export function T3ModelPicker({
     : permissionDisplayLabel(snap.permissionMode)
 
   const handlePopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented || customOpen || openExtraConfigId !== null) return
+    // Arrow keys belong to the focused group. A level or permission choice
+    // must not move the cursor in the model search results.
+    const target = event.target as HTMLElement
+    if (target.matches('[role="radio"]')) {
+      const group = target.closest('[role="radiogroup"]')
+      const options = Array.from(group?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)') ?? [])
+      const key = event.key === 'ArrowLeft' ? 'ArrowUp' : event.key === 'ArrowRight' ? 'ArrowDown' : event.key
+      const next = menuDestination(key, options.findIndex(item => item === target), options.length)
+      if (next !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault()
+        options[next]?.focus()
+        return
+      }
+    }
     if ((event.metaKey || event.ctrlKey) && /^[1-8]$/.test(event.key)) {
       const idx = Number.parseInt(event.key, 10) - 1
       const entry = visibleModels[idx]
@@ -588,7 +604,7 @@ export function T3ModelPicker({
       }
       return
     }
-    if (customOpen || visibleModels.length === 0) return
+    if (target !== searchRef.current || visibleModels.length === 0) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(current => (current + 1) % visibleModels.length)
@@ -600,8 +616,6 @@ export function T3ModelPicker({
       return
     }
     if (event.key === 'Enter') {
-      const target = event.target as HTMLElement | null
-      if (target && target.tagName === 'BUTTON') return
       const entry = visibleModels[activeCursor]
       if (entry) {
         event.preventDefault()
@@ -639,6 +653,7 @@ export function T3ModelPicker({
               ref={popupRef}
               className="t3-mpop"
               data-t3-model-picker="true"
+              data-codex-picker={externalBinding?.provider === 'codex' || undefined}
               role="dialog"
               aria-label="Model and reasoning picker"
               onKeyDown={handlePopupKeyDown}
@@ -753,7 +768,7 @@ export function T3ModelPicker({
                             type="button"
                             className="t3-mpop__search-clear"
                             aria-label="Clear model search"
-                            onClick={() => setSearch('')}
+                            onClick={() => { setSearch(''); searchRef.current?.focus() }}
                           >
                             <T3Icon name="close" size={11} />
                           </button>
@@ -778,8 +793,8 @@ export function T3ModelPicker({
                           <div className="t3-mpop__connect-box">
                             <p>
                               {selectedRailAgent.available
-                                ? 'Available on this host'
-                                : selectedRailAgent.id === 'antigravity' || selectedRailAgent.id === 'claude-code'
+                                ? selectedRailAgent.id === 'codex' ? `${runtimeSubtitle(selectedRailAgent)} is available on this host` : 'Available on this host'
+                                : isCompanionAgent(selectedRailAgent.id)
                                   ? `${selectedRailAgent.name} CLI is not installed yet on this host. Xerxes will install it automatically when you switch.`
                                   : selectedRailAgent.installHint || 'Not installed on PATH'}
                             </p>
@@ -807,7 +822,7 @@ export function T3ModelPicker({
                                   </button>
                                 )}
                               </>
-                            ) : selectedRailAgent.id === 'antigravity' || selectedRailAgent.id === 'claude-code' ? (
+                            ) : isCompanionAgent(selectedRailAgent.id) ? (
                               <>
                                 <button
                                   type="button"
@@ -990,6 +1005,31 @@ export function T3ModelPicker({
                                     <span>{opt.name}</span>
                                     <span className="t3-mpop__extra-val">{activeAcpConfigOptionLabel(opt)}</span>
                                   </button>
+                                </div>
+                              )
+                            }
+                            // Keep the two Codex collaboration modes visible together.
+                            // More complex or grouped controls retain the generic menu.
+                            if (externalBinding.provider === 'codex' && opt.id === 'collaboration_mode' &&
+                              opt.options.length === 2 && opt.options.every(choice => !choice.group)) {
+                              return (
+                                <div key={opt.id} className="t3-mpop__extra-group" data-config-id={opt.id}>
+                                  <span className="t3-mpop__extra-label">{opt.name}</span>
+                                  <div className="t3-mpop__collaboration" role="radiogroup" aria-label={opt.name}>
+                                    {opt.options.map(choice => (
+                                      <label key={choice.value} title={choice.description || choice.name}>
+                                        <input
+                                          type="radio"
+                                          name={`${listId}-collaboration`}
+                                          value={choice.value}
+                                          checked={choice.value === opt.current_value}
+                                          disabled={snap.turnActive || connecting || !online}
+                                          onChange={() => void store.setAcpConfigOption(opt.id, choice.value)}
+                                        />
+                                        <span>{choice.name}</span>
+                                      </label>
+                                    ))}
+                                  </div>
                                 </div>
                               )
                             }

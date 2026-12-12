@@ -14,6 +14,7 @@ import {
   attachEscapeCloseListener,
   parseCustomArgs,
   resolveRuntimeList,
+  runtimeSubtitle,
 } from '../src/desktop/renderer/AcpRuntimePicker.js'
 import { ActivityGroup, ApprovalCard, Shell, approvalKeyAction } from '../src/desktop/renderer/App.js'
 import { BlockBuilder, editStatsOf, isEditTool } from '../src/desktop/renderer/blocks.js'
@@ -464,6 +465,7 @@ describe('Side Question state, model selector & read-only tool pills', () => {
     const call = bridge.calls.find(c => c.method === 'session.side_question')
     expect(call?.params.model).toBe('gemini-2.5-flash')
     expect(store.getSnapshot().sideQuestionTurns?.[0]?.model).toBe('gemini-2.5-flash')
+    expect(store.getSnapshot().sideQuestionTurns?.[0]?.startedAt).toBeNumber()
 
     // Explicit per-question override via `/btw --model ...`
     bridge.calls.length = 0
@@ -514,10 +516,11 @@ describe('Side Question state, model selector & read-only tool pills', () => {
     expect(desktopHtml).toContain('claude-opus-4-6')
     expect(desktopHtml).toContain('Gemini 2.5 Flash')
     expect(desktopHtml).toContain('Claude Haiku 4.5')
-    expect(desktopHtml).toContain('side-question__tool-pill')
+    expect(desktopHtml).toContain('Read-only activity')
+    expect(desktopHtml).not.toContain('side-question__tool-pill')
     expect(desktopHtml).toContain('server.ts')
     expect(desktopHtml).toContain('handleSideQuestionRpc')
-    expect(desktopHtml).toContain('Inspecting files…')
+    expect(desktopHtml).toContain('Searching *.ts')
 
     // VS Code btw tool event parser & card rendering
     const parsedTool = parseVscodeBtwEvent({
@@ -800,6 +803,9 @@ describe('External ACP Agent Runtime Switcher (Store, Desktop & VS Code)', () =>
   test('parseCustomArgs and resolveRuntimeList handle quotes and fallback defaults cleanly', () => {
     expect(parseCustomArgs('acp --cwd "/tmp/my app" --stdio')).toEqual(['acp', '--cwd', '/tmp/my app', '--stdio'])
     expect(resolveRuntimeList([]).map(a => a.id)).toEqual(['xerxes', 'claude-code', 'antigravity', 'codex'])
+    const codex = resolveRuntimeList([]).find(agent => agent.id === 'codex')!
+    expect(runtimeSubtitle({ ...codex, available: true, transport: 'acp' })).toBe('Codex ACP')
+    expect(runtimeSubtitle({ ...codex, available: true, transport: 'codex-exec-json' })).toBe('Codex CLI')
   })
 
   test('AcpRuntimePicker, AcpActiveBanner, Welcome brand emblem, ActivityGroup, and VscodeChat render cleanly', () => {

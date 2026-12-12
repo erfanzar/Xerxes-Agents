@@ -6,6 +6,8 @@ import type { RailPanel } from './railTabs.js'
 
 export interface PanelLayout {
   sidebarWidth: number
+  /** The Changes list alone has a smaller footprint than the list plus preview. */
+  reviewListWidth?: number
   /** Legacy single side-panel width; now only the Activity fallback for old saves. */
   inspectorWidth: number
   sidebarHidden: boolean
@@ -37,6 +39,7 @@ export const PANEL_SIZES: Readonly<Record<RailPanel, { readonly width: number; r
   browser: { width: 538, min: 420 },
 }
 const PANEL_MAX = 1400
+export const REVIEW_LIST_SIZE = { width: 360, min: 300 }
 /**
  * Width the conversation keeps beside an open side panel. Below this the
  * composer controls stack and messages wrap every few words, so a wide panel
@@ -72,7 +75,11 @@ export function parsePanelLayout(value: unknown): PanelLayout {
     const value = savedPanels[panel]
     if (typeof value === 'number' && Number.isFinite(value)) panelWidths[panel] = Math.max(size.min, Math.min(PANEL_MAX, value))
   }
-  return { sidebarWidth: width('sidebarWidth', 272, 180, 360), inspectorWidth: width('inspectorWidth', 340, 260, PANEL_MAX), sidebarHidden: record.sidebarHidden === true, panelWidths }
+  const listWidth = record.reviewListWidth
+  const review = typeof listWidth === 'number' && Number.isFinite(listWidth)
+    ? { reviewListWidth: Math.max(REVIEW_LIST_SIZE.min, Math.min(PANEL_MAX, listWidth)) }
+    : {}
+  return { ...review, sidebarWidth: width('sidebarWidth', 272, 180, 360), inspectorWidth: width('inspectorWidth', 340, 260, PANEL_MAX), sidebarHidden: record.sidebarHidden === true, panelWidths }
 }
 export function usePanelLayout(): { layout: PanelLayout; setLayout: (patch: Partial<PanelLayout>) => void } {
   const [layout, update] = useState<PanelLayout>(() => {

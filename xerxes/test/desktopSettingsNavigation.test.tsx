@@ -6,6 +6,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { CommandPalette, SettingsModal } from '../src/desktop/renderer/Overlays.js'
+import { cardDestination } from '../src/desktop/renderer/XChoice.js'
 import { store } from '../src/desktop/renderer/store.js'
 import type { SettingsTab } from '../src/desktop/renderer/types.js'
 
@@ -28,7 +29,7 @@ test('Desktop Settings describes its section and group filter', () => {
   const html = renderSettings('general')
   expect(html).toContain('aria-label="Filter settings sections"')
   expect(html).toContain('placeholder="Filter sections"')
-  const hintId = html.match(/<p class="settings-search__hint" id="([^"]+)">Filter by section or group name<\/p>/)?.[1]
+  const hintId = html.match(/<p class="settings-search__hint" id="([^"]+)">Search by topic, section or group<\/p>/)?.[1]
   expect(hintId).toBeDefined()
   expect(html).toContain(`aria-describedby="${hintId}"`)
   expect(html).not.toContain('Show all sections')
@@ -40,4 +41,40 @@ test('Desktop Settings orients the current section in both the rail and breadcru
   expect(html).toContain('data-active-tab="models"')
   expect(html).toMatch(/aria-current="page" class="mtab is-on".*?<span class="mtab__label">Models &amp; providers<\/span>/)
   expect(html).toMatch(/<nav class="settings-topbar__crumb"[^>]*>.*?<span class="settings-topbar__group">Models &amp; agents<\/span>.*?<span class="settings-topbar__current" aria-current="page">Models &amp; providers<\/span><\/nav>/)
+})
+
+test('General offers a single keyboard stop for each named appearance group', () => {
+  const general = renderSettings('general')
+  const groups = [...general.matchAll(/<div class="seg" role="radiogroup" aria-labelledby="([^"]+)">(.+?)<\/div>/g)]
+  expect(groups.map(group => group[1])).toEqual(['style-label', 'theme-label', 'ui-font-size', 'sidebar-layout', 'ui-scale', 'session-density'])
+  for (const [, id, options] of groups) {
+    expect(general).toContain('id="' + id + '"')
+    expect(options?.match(/tabindex="0"/g)).toHaveLength(1)
+    expect(options?.match(/aria-checked="true"/g)).toHaveLength(1)
+    expect(options).toContain('role="radio" aria-checked="true" tabindex="0" class="is-on"')
+  }
+  expect(general).toContain('main ❯ 0O 1lI')
+  expect(general).not.toContain('\ue0b0')
+  expect(groups[0]?.[2]).toContain('Rounded controls and fine dividers')
+  expect(groups[0]?.[2]).toContain('Monospace text and square corners')
+  expect(renderSettings('permissions')).toContain('Allow once')
+})
+
+test('the theme and background grids enter on the selected swatch and follow the visible columns', () => {
+  const general = renderSettings('general')
+  const cards = [...general.matchAll(/role="radiogroup" aria-labelledby="(palette-label|backdrop-label)">(.*?)<\/div>/g)]
+  expect(cards).toHaveLength(2)
+  for (const [, , group] of cards) {
+    expect(group?.match(/tabindex="0"/g)).toHaveLength(1)
+    expect(group).toContain('aria-checked="true" tabindex="0"')
+    expect(group).toContain('aria-checked="false" tabindex="-1"')
+  }
+  expect(cardDestination('ArrowDown', 2, 7, 3)).toBe(5)
+  expect(cardDestination('ArrowUp', 2, 7, 3)).toBe(5)
+  expect(cardDestination('ArrowUp', 0, 7, 3)).toBe(6)
+  expect(cardDestination('ArrowDown', 5, 7, 3)).toBe(2)
+  expect(cardDestination('ArrowDown', 2, 7, 1)).toBe(3)
+  expect(cardDestination('ArrowRight', 6, 7, 2)).toBe(0)
+  expect(cardDestination('ArrowLeft', 0, 7, 2)).toBe(6)
+  expect(cardDestination('Tab', 3, 7, 2)).toBeUndefined()
 })

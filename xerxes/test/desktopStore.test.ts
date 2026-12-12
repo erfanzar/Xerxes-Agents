@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.9.2',
+  daemon_version: '0.9.3',
   daemon_build_id: 'current-build',
 }
 
@@ -579,6 +579,33 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().mcpStatus.local).toMatchObject({ connected: false, tools: 0, lastError: 'Process exited' })
   })
 
+  test('message search clears old choices before debounce and ignores late replies after editing or closing', async () => {
+    const pending = Promise.withResolvers<Record<string, unknown>>()
+    const hit = { results: [{ session_id: 'previous', excerpt: 'old message' }] }
+    bridge.respondWith((method, params) => method !== 'session.search' ? {} : params.query === 'first' ? hit : pending.promise)
+    store.openSessionSearch('first')
+    expect(store.getSnapshot().searchQuery).toBe('first')
+    store.runSessionSearch('first')
+    await Promise.resolve()
+    expect(store.getSnapshot().searchResults[0]?.sessionId).toBe('previous')
+
+    store.setSessionSearchQuery('second')
+    expect(store.getSnapshot().searchResults).toEqual([])
+    expect(store.getSnapshot().searchSearching).toBe(true)
+    store.runSessionSearch('second')
+    store.setSessionSearchQuery('s')
+    pending.resolve(hit)
+    await pending.promise
+    expect(store.getSnapshot().searchResults).toEqual([])
+    expect(store.getSnapshot().searchSearching).toBe(false)
+
+    store.runSessionSearch('first')
+    store.closeSessionSearch()
+    await Promise.resolve()
+    expect(store.getSnapshot().searchQuery).toBe('')
+    expect(store.getSnapshot().searchResults).toEqual([])
+  })
+
   test("slash search combines command and skill results", async () => {
     bridge.respondWith((method, params) => method === "complete" ? {completions: params.text === "/deep" ? [{value:"/deep-command",category:"session"}] : [{value:"/skill deep-research",label:"deep-research"}]} : {ok:true})
     const items = await store.completeText("/deep")
@@ -750,7 +777,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.2' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.3' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 

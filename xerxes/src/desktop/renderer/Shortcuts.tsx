@@ -15,6 +15,7 @@ import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 
 import { useDialogFocus } from './dialogFocus.js'
 import { Icon } from './Icon.js'
+import { isMacPlatform } from './runModeView.js'
 
 interface Binding {
   readonly keys: string
@@ -65,13 +66,40 @@ const GROUPS: readonly { readonly title: string; readonly items: readonly Bindin
   },
 ]
 
+function shortcutKeys(keys: string, mac: boolean): string {
+  return mac ? keys : keys.replaceAll('⇧', 'Shift+').replaceAll('⌥', 'Alt+').replaceAll('⌘', 'Ctrl+').replaceAll('⏎', 'Enter')
+}
+
+export function matchingShortcuts(query: string, mac: boolean) {
+  const needle = query.trim().toLowerCase()
+  const words = needle.split(/\s+/)
+  return GROUPS.map(group => ({
+    ...group,
+    items: group.items.filter(item => {
+      const keys = shortcutKeys(item.keys, false).toLowerCase()
+      if (needle.includes('+')) {
+        const chord = needle.replaceAll(' ', '').replace(/^(cmd|command)\+/, 'ctrl+').replace(/^option\+/, 'alt+')
+        return keys === chord || item.label.toLowerCase().includes(needle)
+      }
+      const terms = [group.title, item.label, item.keys, keys,
+        item.keys.includes('⌘') && mac ? 'cmd command' : '', item.keys.includes('⌥') && mac ? 'option' : ''].join(' ').toLowerCase()
+      return words.every(word => terms.includes(word))
+    }),
+  })).filter(group => group.items.length > 0)
+}
+
 export function Shortcuts(): ReactElement | null {
   const [open, setOpen] = useState(false)
-  const card = useRef<HTMLDivElement>(null)
+  const search = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const clear = (): void => {
+    setQuery('')
+    search.current?.focus()
+  }
   const titleId = useId()
-  useDialogFocus(card, open)
+  useDialogFocus(search, open)
   useEffect(() => {
-    const show = (): void => setOpen(true)
+    const show = (): void => { setQuery(''); setOpen(true) }
     window.addEventListener('xerxes:shortcuts', show)
     return () => window.removeEventListener('xerxes:shortcuts', show)
   }, [])
@@ -79,43 +107,45 @@ export function Shortcuts(): ReactElement | null {
     if (!open) return
     // Capture: closing this must not also stop the running task.
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      setOpen(false)
+      if (search.current?.value) clear()
+      else setOpen(false)
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [open])
   if (!open) return null
+  const mac = isMacPlatform()
+  const groups = matchingShortcuts(query, mac)
   return (
     <div className="backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setOpen(false) }}>
-      <div ref={card} className="modal shortcuts" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div className="modal shortcuts" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         <div className="modal__main">
           <div className="shortcuts__head">
-            <div>
-              <h2 id={titleId} className="modal__title">Keyboard shortcuts</h2>
-              <p className="modal__sub">On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.</p>
-            </div>
+            <h2 id={titleId} className="modal__title">Keyboard shortcuts</h2>
             <button type="button" className="settings-topbar__close" aria-label="Close" title="Close (Esc)" onClick={() => setOpen(false)}>
               <Icon name="close" size={14} />
             </button>
           </div>
-          {GROUPS.map(group => (
-            <section key={group.title} className="shortcuts__group">
-              <h3>{group.title}</h3>
-              <dl>
-                {group.items.map(item => (
-                  <div key={item.keys + item.label}>
-                    <dt><kbd>{item.keys}</kbd></dt>
-                    <dd>{item.label}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
-          <div className="shortcuts__foot">
-            <button type="button" className="btn" onClick={() => setOpen(false)}>Close</button>
+          <input ref={search} type="search" className="studio-filter" placeholder="Search by action or key" aria-label="Search shortcuts"
+            value={query} onChange={event => setQuery(event.target.value)} />
+          <div className="shortcuts__results">
+            {!groups.length && <p role="status">No shortcuts match. <button type="button" className="btn" onClick={clear}>Clear search</button></p>}
+            {groups.map(group => (
+              <section key={group.title} className="shortcuts__group">
+                <h3>{group.title}</h3>
+                <dl>
+                  {group.items.map(item => (
+                    <div key={item.keys + item.label}>
+                      <dt><kbd>{shortcutKeys(item.keys, mac)}</kbd></dt>
+                      <dd>{item.label}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
           </div>
         </div>
       </div>

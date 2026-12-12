@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 
 import { plural } from '../../client/format.js'
@@ -43,13 +44,20 @@ export function TaskTab({
   const [reconnectingAcp, setReconnectingAcp] = useState(false)
   const [acpError, setAcpError] = useState<string | undefined>(undefined)
   const menuRef = useRef<HTMLDetailsElement>(null)
+  const dismissControls = (): void => {
+    const menu = menuRef.current
+    if (!menu?.open) return
+    menu.open = false
+    menu.querySelector('summary')?.focus({ preventScroll: true })
+  }
 
   useEffect(() => {
     const closeMenu = (event: Event): void => {
       const menu = menuRef.current
       if (!menu?.open) return
-      if (event instanceof KeyboardEvent && event.key === 'Escape') {
-        menu.open = false
+      if (event instanceof KeyboardEvent && event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault()
+        dismissControls()
         return
       }
       if (event.target instanceof Node && !menu.contains(event.target)) {
@@ -163,12 +171,12 @@ export function TaskTab({
     void controller.loadAgents()
   }
   const openDiff = (): void => {
-    if (menuRef.current) menuRef.current.open = false
+    dismissControls()
     setSheet({ kind: 'diff' })
     void controller.loadWorkspaceDiff?.()
   }
   const openControlSheet = (kind: 'model' | 'effort' | 'mode' | 'goal' | 'manage'): void => {
-    if (menuRef.current) menuRef.current.open = false
+    dismissControls()
     setSheet({ kind })
     if (kind === 'model' || kind === 'effort' || kind === 'mode') {
       void controller.loadTaskOptions?.()
@@ -218,6 +226,10 @@ export function TaskTab({
             <details
               ref={menuRef}
               className="task-menu"
+              onKeyDown={event => { if (event.currentTarget.open) moveMenuFocus(event, event.currentTarget) }}
+              onBlur={event => {
+                if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+              }}
               onToggle={event => {
                 if (event.currentTarget.open && selected.options.phase === 'idle') {
                   void controller.loadTaskOptions?.()
@@ -232,7 +244,7 @@ export function TaskTab({
                   <circle cx="7.5" cy="13" r="1.4" fill="currentColor" />
                 </svg>
               </summary>
-              <div className="task-menu-panel" role="menu">
+              <div className="task-menu-panel" role="menu" aria-label="Task controls">
                 <button type="button" className="task-menu-item" role="menuitem" onClick={() => openControlSheet('model')}>
                   <span className="task-menu-text">Model: {selected.model.effective ?? 'not reported'}</span>
                   <span className="task-menu-chev" aria-hidden="true">›</span>

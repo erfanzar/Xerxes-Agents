@@ -20,21 +20,25 @@ export function Sheet({ title, onClose, children, tall = false, fullScreen = fal
     panel.current?.focus()
     return () => {
       document.body.style.overflow = overflow
-      if (previous?.isConnected) previous.focus()
+      if (previous?.isConnected) previous.focus({ preventScroll: true })
     }
   }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'Escape') {
+      event.preventDefault()
       event.stopPropagation()
       onClose()
       return
     }
     if (event.key !== 'Tab' || panel.current === null) return
     const items = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)]
+      .filter(item => item.tabIndex >= 0 && !item.matches(':disabled') && !item.closest('[inert]') &&
+        item.getClientRects().length > 0 && getComputedStyle(item).visibility === 'visible')
     const first = items[0]
     const last = items.at(-1)
-    if (first === undefined || last === undefined) return
+    if (first === undefined || last === undefined) { event.preventDefault(); panel.current.focus(); return }
     if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
       event.preventDefault()
       last.focus()

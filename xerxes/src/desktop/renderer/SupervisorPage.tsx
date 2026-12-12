@@ -15,6 +15,7 @@ import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
 import type { SuperagentControlClient } from '../../client/superagentControl.js'
 import { watchChipText } from '../../client/watch.js'
 import { ActionConfirmationCard } from './ActionConfirmationCard.js'
+import { ActionDialog } from './ActionDialog.js'
 import { AgentOrb } from './AgentOrb.js'
 import { AutopilotPanel } from './AutopilotPanel.js'
 import { AutopilotThreadView } from './AutopilotThreadView.js'
@@ -275,7 +276,13 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const watchTasks = useMemo(() => orderTasks(Object.values(state.tasks), state.workspaces), [state.tasks, state.workspaces])
   const live = state.connection.state === 'live'
   const note = connectionNote(state.connection)
-  const [text, setText] = useState('')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [proposed, setProposed] = useState('')
+  const recipient = props.superagent?.activeDotId ? 'satrap:' + props.superagent.activeDotId : 'main'
+  const text = drafts[recipient] ?? ''
+  const setText = (next: string | ((current: string) => string)) => {
+    setDrafts(current => ({ ...current, [recipient]: typeof next === 'string' ? next : next(current[recipient] ?? '') }))
+  }
   const [safetyOpen, setSafetyOpen] = useState(false)
   const [slackOpen, setSlackOpen] = useState(false)
   const [pane, setPane] = useState<'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'>('chat')
@@ -357,7 +364,16 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     element.style.height = 'auto'
     element.style.height = `${Math.min(element.scrollHeight, 220)}px`
   }
-  /** `queue`: behind the running turn (default). `steer`: stop the running turn, then send. */
+  const reviewInChat = (prompt: string, append = false) => {
+    if (drafts.main?.trim() && !append) { setProposed(prompt); return }
+    setProposed('')
+    if (extras?.activeDotId) extras.onSelectDot(null)
+    setDrafts(current => ({ ...current, main: append && current.main ? current.main + '\n\n' + prompt : prompt }))
+    setPane('chat')
+    requestAnimationFrame(() => { inputRef.current?.focus(); grow() })
+  }
+  useEffect(() => { if (showChat) grow() }, [showChat, recipient])
+  /** queue: behind the running turn (default). `steer`: stop the running turn, then send. */
   const submit = async (mode: 'queue' | 'steer' = 'queue'): Promise<void> => {
     const message = text.trim()
     if (message === '' || !live || unconfigured) return
@@ -378,6 +394,11 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const canSteer = thinking && canSend && props.onCancel !== undefined
   return (
     <section className="supervisor" aria-label="XERXES">
+      {proposed && <ActionDialog title="Add to your existing draft?" confirmLabel="Append to draft"
+        onCancel={() => setProposed('')} onConfirm={() => reviewInChat(proposed, true)}>
+        <p>Your main chat has an unsent message. Add this request below it for review?</p>
+        <p className="super-prose">{proposed}</p>
+      </ActionDialog>}
       <header className="supervisor__bar">
         {extras !== undefined || threadAvailable || slack !== undefined ? (
           <div className="xseg supervisor__views" role="group" aria-label="XERXES view">
@@ -493,7 +514,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
       ) : null}
       <div className="supervisor__stage">
         <div className="t3-topbar-fade" aria-hidden="true" />
-        <div key={showSlack ? 'slack' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'thread'} className="supervisor__stream" ref={showSlack ? undefined : scroll.ref}>
+        <div key={showSlack ? 'slack' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'thread'} className="supervisor__stream" data-workspace={showExtrasPane || undefined} ref={showSlack || showExtrasPane ? undefined : scroll.ref}>
           <div className="supervisor__col">
             {showSlack ? (live
               ? <SupervisorSlack key={state.selfUserId} client={slack.client} openOAuth={slack.openOAuth} />
@@ -510,11 +531,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   onSelectDot={id => { extras.onSelectDot(id); setPane('chat') }}
                   onControlDot={extras.onControlDot}
                   onRefresh={extras.onRefreshDots}
-                  onAskSpawn={() => {
-                    setPane('chat')
-                    setText('Spawn a persistent Satrap to monitor ')
-                    requestAnimationFrame(() => { inputRef.current?.focus(); grow() })
-                  }}
+                  onAskSpawn={reviewInChat}
                 />
               ) : pane === 'inbox' ? (
                 <SuperagentInboxPanel
@@ -535,6 +552,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   now={now}
                   onControlWatch={extras.onControlWatch}
                   onRefresh={extras.onRefreshWatches}
+                  onDraft={reviewInChat}
                 />
               ) : (
                 <SuperagentJobsPanel
@@ -542,6 +560,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   loading={extras.jobsLoading === true}
                   now={now}
                   onRefresh={extras.onRefreshJobs}
+                  onDraft={reviewInChat}
                 />
               )
             ) : supervisor.phase === 'unsupported' ? (
@@ -600,7 +619,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             )}
           </div>
         </div>
-        {!showSlack && scroll.showJumpLatest ? (
+        {!showSlack && !showExtrasPane && scroll.showJumpLatest ? (
           <div className="jump-latest-dock" data-scroll-ignore="true">
             <button
               type="button"

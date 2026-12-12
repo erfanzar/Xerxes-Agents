@@ -738,20 +738,22 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .task-menu[open] > .capsule-btn { background: var(--x-selected); }
 .task-menu-panel {
   position: absolute; right: -36px; top: calc(100% + 8px); z-index: 15;
-  min-width: 15.5rem; max-width: min(20rem, 84vw); padding: 4px;
+  width: max-content; min-width: min(15.5rem, 84vw); max-width: min(20rem, 84vw); padding: 4px;
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 5.5rem);
+  overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 4px;
   border-radius: 16px; background: var(--x-card); border: 1px solid var(--x-hairline-hi); box-shadow: var(--sh-lg);
   display: grid; gap: 2px;
 }
 .task-menu-item {
   display: flex; align-items: center; justify-content: space-between; gap: 0.65rem; width: 100%;
-  min-height: 40px; padding: 0.45rem 0.72rem; border: 0; border-radius: 12px;
+  min-height: 44px; padding: 0.45rem 0.72rem; border: 0; border-radius: 12px;
   background: transparent; color: var(--x-title); font: 500 13.5px/1.3 var(--sans); text-align: left; cursor: pointer;
 }
 .task-menu-item:active { background: var(--x-selected); }
 @media (hover: hover) and (pointer: fine) {
   .task-menu-item:hover { background: var(--x-accent-soft); }
 }
-.task-menu-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-menu-text { min-width: 0; overflow-wrap: anywhere; }
 .task-menu-chev { flex: none; color: var(--x-meta); font-size: 16px; line-height: 1; }
 
 /* Slim horizontal config pills (Xerxes tab controls) */
@@ -1231,16 +1233,12 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
   position: relative; width: 100%; max-width: 44rem; max-height: calc(100dvh - var(--safe-top) - 0.75rem);
   overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; outline: none;
   background: var(--x-sunken); border: 1px solid var(--x-hairline-hi); border-bottom: 0; border-radius: 24px 24px 0 0;
+  scroll-padding-block: calc(4.5rem + var(--safe-top)) calc(1rem + var(--safe-bottom));
   box-shadow: var(--sh-lg); animation: sheet-in 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
   padding: 0 max(1rem, var(--safe-right)) calc(1rem + var(--safe-bottom)) max(1rem, var(--safe-left));
 }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
-.sheet::before {
-  content: ''; display: block; width: 36px; height: 4px; border-radius: 999px;
-  background: var(--x-hairline-hi); margin: 0.45rem auto 0.1rem;
-}
-.sheet-fullscreen::before { display: none; }
-.sheet-tall { min-height: 68dvh; }
+.sheet-tall { min-height: min(68dvh, calc(100dvh - var(--safe-top) - 0.75rem)); }
 .sheet-fullscreen { max-width: none; height: 100dvh; max-height: 100dvh; border-radius: 0; border: 0; }
 .sheet-head {
   position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 1rem;
@@ -1250,10 +1248,10 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
 .sheet-head h2 { margin: 0; font-size: 16.5px; font-weight: 700; color: var(--x-title); letter-spacing: -0.02em; min-width: 0; overflow-wrap: anywhere; }
 .sheet-head .btn { min-height: 34px; min-width: auto; padding: 0.25rem 0.7rem; font-size: 13px; border-radius: 999px; }
 .sheet-head .sheet-close {
-  width: 34px; height: 34px; padding: 0; border-radius: 999px;
+  flex: none; width: 44px; height: 44px; padding: 0; border-radius: 999px;
   background: var(--x-card); border: 1px solid var(--x-hairline); color: var(--x-title);
 }
-.sheet-body { display: block; min-width: 0; }
+.sheet-body { display: block; min-width: 0; overflow-wrap: anywhere; }
 
 /* ── Voice ─────────────────────────────────────────────────────────── */
 .composer-voice {
@@ -1471,7 +1469,6 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; }
     padding: 0 1.25rem 1.25rem;
     animation: modal-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .sheet::before { display: none; }
   .sheet-tall { min-height: auto; max-height: 86dvh; max-width: 40rem; }
   .sheet-fullscreen { max-width: none; max-height: 100dvh; border-radius: 0; border: 0; }
   .sheet-head { padding: 0.85rem 0 0.7rem; }

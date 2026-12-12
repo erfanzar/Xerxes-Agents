@@ -149,6 +149,11 @@ function writeSideQuestionModel(model: string): void {
 export type AcpAgentProvider = 'xerxes' | 'claude-code' | 'antigravity' | 'codex' | 'acp'
 export type AcpAgentTransport = 'native' | 'acp' | 'claude-stream-json' | 'codex-exec-json'
 
+/** Companions that the workspace host can install and reconnect by id. */
+export function isCompanionAgent(id: string): boolean {
+  return id === 'antigravity' || id === 'claude-code' || id === 'codex'
+}
+
 export interface ExternalImportableSessionRow {
   readonly id: string
   readonly runtimeId: string
@@ -1459,6 +1464,7 @@ export interface Snapshot {
   readonly terminalsError: string | null
   /** Transcript search (`session.search`) state for the search overlay. */
   readonly searchOpen: boolean
+  readonly searchQuery?: string
   readonly searchResults: readonly SessionSearchHit[]
   readonly searchStats: SessionSearchStats | null
   readonly searchSearching: boolean
@@ -2671,6 +2677,7 @@ export class Store {
     const requestId = crypto.randomUUID()
     const optimistic: SideQuestionTurn = {
       requestId,
+      startedAt: Date.now(),
       question: clean,
       answer: '',
       model: requestedModel || activeAcp?.current_model || this.frame.model,
@@ -2845,7 +2852,7 @@ export class Store {
     const { isCurrent } = this.captureSessionRequest()
     this.acpLoadVersion += 1
     this.patch({ acpConnecting: true, acpError: null, acpAuthRequired: false, acpAuthMethods: [] })
-    const isAutoInstallableBuiltIn = !custom && (cleanId === 'antigravity' || cleanId === 'claude-code')
+    const isAutoInstallableBuiltIn = !custom && isCompanionAgent(cleanId)
     const cachedAgent = this.frame.acpAgents?.find(item => item.id === cleanId)
     let ensuredProviderClis = false
     const tryEnsureHostProviderClis = async (): Promise<void> => {
@@ -2947,7 +2954,7 @@ export class Store {
   async reconnectSavedAcp(): Promise<boolean> {
     const saved = this.frame.savedAcpBinding
     if (!saved || !saved.agent_id) return false
-    const isBuiltIn = saved.agent_id === 'antigravity' || saved.agent_id === 'claude-code' || saved.agent_id === 'codex'
+    const isBuiltIn = isCompanionAgent(saved.agent_id)
     const custom = !isBuiltIn && saved.command ? { command: saved.command } : undefined
     const connectOpts = {
       ...(saved.external_session_id ? { resumeSessionId: saved.external_session_id } : {}),
@@ -6601,9 +6608,15 @@ export class Store {
 
   // ── Session search ───────────────────────────────────────────────────
 
-  openSessionSearch(): void {
+  openSessionSearch(query = ''): void {
+    this.searchSeq += 1
     this.patch({
       searchOpen: true,
+      searchQuery: query,
+      searchResults: [],
+      searchStats: null,
+      searchSearching: query.trim().length >= 2,
+      searchError: null,
       paletteOpen: false,
       settingsOpen: false,
       taskModalOpen: false,
@@ -6611,7 +6624,14 @@ export class Store {
   }
 
   closeSessionSearch(): void {
-    this.patch({ searchOpen: false })
+    this.searchSeq += 1
+    this.patch({ searchOpen: false, searchQuery: '', searchResults: [], searchStats: null, searchSearching: false, searchError: null })
+  }
+
+  /** Invalidate old hits before the next debounce starts, including keyboard selection. */
+  setSessionSearchQuery(query: string): void {
+    this.searchSeq += 1
+    this.patch({ searchQuery: query, searchResults: [], searchStats: null, searchSearching: query.trim().length >= 2, searchError: null })
   }
 
   /**
@@ -6627,7 +6647,7 @@ export class Store {
       return
     }
     const seq = ++this.searchSeq
-    this.patch({ searchSearching: true, searchError: null })
+    this.patch({ searchResults: [], searchStats: null, searchSearching: true, searchError: null })
     void this.bridge
       .call('session.search', { query: needle, limit: 24 })
       .then(result => {

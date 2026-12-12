@@ -2,22 +2,24 @@
 // Licensed under the Apache License, Version 2.0.
 
 /**
- * Source Control in the task rail, modelled on the editor view people already
- * know: branch and sync up top, a commit box, then Staged / Changes groups
- * with per-file actions, the selected file's diff beside them, and recent
- * history. Everything goes through the daemon's `git.*` methods, which run
- * in the session's repository — the renderer never touches git itself.
+ * Source control in the task rail. The preview opens only on a file request.
+ * All repository access goes through the daemon's git.* methods.
  *
  * Remote actions (push, pull, fetch) run only when clicked. Discard asks
  * first. "Review with agent" does not review anything here: it asks the chat
  * agent to, in its own words, with its own tools.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 
+import type { DiffLine } from '../../workspace/gitDiff.js'
 import type { ScmBranch, ScmCommit, ScmCommitDetail, ScmFile, ScmStatus } from '../../workspace/gitScm.js'
 import { desktopCall, text, type RpcRecord } from './desktopRpc.js'
+import { highlightLines } from './codeHighlight.js'
+import { grammarFor } from './syntax.js'
+import { CopyButton } from './CopyButton.js'
 import { Icon } from './Icon.js'
+import { PanelDivider } from './layout.js'
 import { pageIsInactive } from './pageVisibility.js'
 import { reflowContextText } from './ContextInspector.js'
 import { store, type Snapshot } from './store.js'
@@ -201,21 +203,94 @@ function useScm(snap: Snapshot) {
   return { repo, reason, error, setError, busy, call, refresh, act }
 }
 
-/**
- * `expanded`: the diff view is showing beside the lists (full width). In the
- * rail it is off, like the editor's Source Control sidebar — choosing a file
- * (or "Show changes") asks the shell to expand via `onExpand`.
- */
-export function GitPanel({ snap, initialPath = '', expanded = true, onExpand, onSnapshots, onReviewSent }: { snap: Snapshot; initialPath?: string; expanded?: boolean; onExpand?: () => void; onSnapshots?: () => void; onReviewSent?: () => void }): ReactElement {
+/** Keep the same path through staging, and leave the preview closed if
+ * the file disappears. Polling should never pick a new file for the user. */
+export function reconcilePreview(
+  repo: Pick<ScmStatus, ScmGroupKey>, current: ScmSelection | null, requestedPath = '',
+): ScmSelection | null {
+  if (!requestedPath && (!current || current.group === 'commit')) return current
+  const path = requestedPath || current?.path
+  if (!path) return null
+  if (!requestedPath && current && current.group !== 'commit' && repo[current.group].some(file => file.path === path)) return current
+  for (const group of ['conflicts', 'unstaged', 'untracked', 'staged'] as const) {
+    if (repo[group].some(file => file.path === path)) return { path, group }
+  }
+  return null
+}
+
+const SPLIT_KEY = 'xerxes.git.fileListWidth'
+/** Leave at least 320px for the preview and one pixel for the divider. */
+export function reviewSplit(width: number, preferred: number | null) {
+  const min = 264
+  const max = Math.max(min, width - 321)
+  const initial = Math.min(332, Math.round(width * 0.28))
+  const value = preferred !== null && Number.isFinite(preferred) && preferred > 0 ? preferred : initial
+  return { min, max, value: Math.max(min, Math.min(max, value)) }
+}
+
+/** Keep pointer moves local to the split so resizing never rebuilds the file
+ * list or a long syntax-highlighted diff. Only the size survives remounts. */
+export function ChangesSplit({ children, preview, onClose }: {
+  children: ReactElement
+  preview: ReactElement | null
+  onClose: () => void
+}): ReactElement {
+  const root = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const [preferred, setPreferred] = useState<number | null>(() => {
+    if (typeof window === 'undefined') return null
+    try { return Number(window.localStorage.getItem(SPLIT_KEY)) || null } catch { return null }
+  })
+  const reading = Boolean(preview)
+  useLayoutEffect(() => {
+    const element = root.current
+    if (!reading || !element) return
+    const measure = (): void => setWidth(element.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [reading])
+  const split = reviewSplit(width, preferred)
+  const resize = (size: number): void => {
+    setPreferred(size)
+    try { window.localStorage.setItem(SPLIT_KEY, String(size)) } catch { /* Still resizable in this window. */ }
+  }
+  return (
+    <div ref={root} className={reading ? 'scm scm--reading' : 'scm'} style={{ '--scm-list-width': `${split.value}px` } as CSSProperties}
+      onKeyDown={event => {
+        if (!reading || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        if ((event.target as HTMLElement).closest('textarea,input,.scm-branches,[role="alertdialog"]')) return
+        event.preventDefault()
+        event.stopPropagation()
+        onClose()
+      }}
+    >
+      {children}
+      {reading && <PanelDivider label="Resize file preview" {...split} onChange={resize} />}
+      {preview}
+    </div>
+  )
+}
+
+export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots, onReviewSent }: {
+  snap: Snapshot
+  initialPath?: string
+  onPreviewChange?: (open: boolean) => void
+  onSnapshots?: () => void
+  onReviewSent?: () => void
+}): ReactElement {
   const scm = useScm(snap)
   const { repo, refresh } = scm
   const [selected, setSelected] = useState<ScmSelection | null>(null)
   const [message, setMessage] = useState('')
   const [notice, setNotice] = useState('')
   const [branchesOpen, setBranchesOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(true)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [filter, setFilter] = useState('')
   const [pendingDiscard, setPendingDiscard] = useState<{ readonly files: readonly ScmFile[]; readonly prompt: string } | null>(null)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const branchBtnRef = useRef<HTMLButtonElement>(null)
 
   // Refresh on open, on window focus, when a turn settles or the agent edits a
@@ -238,55 +313,35 @@ export function GitPanel({ snap, initialPath = '', expanded = true, onExpand, on
   const groups = useMemo(() => repo ? ([
     ['conflicts', 'Merge conflicts', repo.conflicts],
     ['staged', 'Staged changes', repo.staged],
-    ['unstaged', 'Changes', [...repo.unstaged, ...repo.untracked]],
+    ['unstaged', 'Unstaged', [...repo.unstaged, ...repo.untracked]],
   ] as const) : [], [repo])
 
-  // The diff shows beside the list right in the rail; when the container is narrow
-  // (compact diff hidden via CSS container query), selecting a file asks the shell to expand.
-  const inlineDiff = true
-  const choose = (selection: ScmSelection): void => {
-    setSelected(selection)
-    if (!expanded && onExpand) {
-      const root = rootRef.current
-      const diffEl = root?.querySelector<HTMLElement>('.scm__diff')
-      const diffHiddenByStyle =
-        diffEl && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-          ? window.getComputedStyle(diffEl).display === 'none'
-          : false
-      const narrowContainer = root ? root.getBoundingClientRect().width > 0 && root.getBoundingClientRect().width <= 640 : false
-      if (diffHiddenByStyle || narrowContainer) onExpand()
-    }
+  const previewOpen = Boolean(repo && selected)
+  useLayoutEffect(() => {
+    if (!previewOpen) return
+    onPreviewChange?.(true)
+    return () => onPreviewChange?.(false)
+  }, [previewOpen, onPreviewChange])
+
+  const closePreview = (): void => {
+    const row = listRef.current?.querySelector<HTMLButtonElement>('.scm-file__open[aria-current="true"]')
+    setSelected(null)
+    requestAnimationFrame(() => {
+      if (row?.isConnected) row.focus({ preventScroll: true })
+      else listRef.current?.querySelector<HTMLButtonElement>('.scm-switch [aria-pressed=true]')?.focus()
+    })
   }
 
-  // Keep the selection valid as the lists change; honour a deep link once.
   const linked = useRef('')
   useEffect(() => {
-    if (!repo) return
-    const find = (path: string): ScmSelection | null => {
-      if (repo.conflicts.some(f => f.path === path)) return { path, group: 'conflicts' }
-      if (repo.unstaged.some(f => f.path === path)) return { path, group: 'unstaged' }
-      if (repo.untracked.some(f => f.path === path)) return { path, group: 'untracked' }
-      if (repo.staged.some(f => f.path === path)) return { path, group: 'staged' }
-      return null
-    }
+    if (!repo) { setSelected(null); return }
     if (!initialPath) linked.current = ''
     if (initialPath && linked.current !== initialPath) {
       linked.current = initialPath
-      const hit = find(initialPath)
-      if (hit) { choose(hit); return }
+      const hit = reconcilePreview(repo, null, initialPath)
+      if (hit) { setFilter(''); setHistoryOpen(false); setSelected(hit); return }
     }
-    setSelected(current => {
-      // A file picked from history stays put while the working tree changes.
-      if (current?.group === 'commit') return current
-      if (current) {
-        const same = (current.group === 'staged' ? repo.staged : current.group === 'conflicts' ? repo.conflicts : current.group === 'untracked' ? repo.untracked : repo.unstaged).some(f => f.path === current.path)
-        if (same) return current
-        const moved = find(current.path)
-        if (moved) return moved
-      }
-      const first = repo.conflicts[0] ?? repo.staged[0] ?? repo.unstaged[0] ?? repo.untracked[0]
-      return first ? find(first.path) : null
-    })
+    setSelected(current => reconcilePreview(repo, current))
   }, [repo, initialPath])
 
   if (repo === undefined) {
@@ -312,6 +367,14 @@ export function GitPanel({ snap, initialPath = '', expanded = true, onExpand, on
   const hasBothStagedAndUnstaged = hasStaged && unstagedTotal > 0
   const canCommit = Boolean(message.trim()) && !scm.busy && repo.counts.conflicts === 0 && total > 0
   const primary = primaryAction(repo, total)
+  const query = filter.trim().toLowerCase()
+  const showEditor = total > 0 || primary.kind !== 'commit'
+  const showHistory = (open: boolean): void => {
+    if (historyOpen === open) return
+    setHistoryOpen(open)
+    setSelected(null)
+    setPendingDiscard(null)
+  }
   const runPrimary = async (): Promise<void> => {
     if (primary.kind === 'commit') return commit(!primary.stagedOnly)
     if (primary.kind === 'sync') {
@@ -385,65 +448,26 @@ export function GitPanel({ snap, initialPath = '', expanded = true, onExpand, on
       : null
 
   return (
-    <div ref={rootRef} className={`scm${expanded ? '' : ' scm--compact'}`}>
-      <div className="scm__side">
+    <ChangesSplit
+      onClose={closePreview}
+      preview={selected && <FileDiff scm={scm} selection={selected} repo={repo} onClose={closePreview} />}
+    >
+      <div className="scm__side" ref={listRef}>
         <header className="scm__head">
           <button ref={branchBtnRef} type="button" className="scm-branch" aria-expanded={branchesOpen} title={repo.detached ? 'Detached HEAD · pick a branch' : 'Switch or create a branch'} onClick={() => setBranchesOpen(value => !value)}>
             <Icon name="branch" size={14} /><span>{repo.detached ? 'Detached HEAD' : repo.branch ?? 'No branch'}</span><Icon name="caretDown" size={11} />
           </button>
           <span className="scm__tools">
-            {!expanded && onExpand && <button type="button" className="scm-tool" title="Show changes · open diff view" aria-label="Show changes" onClick={onExpand}><Icon name="changes" size={13} /></button>}
             {sync}
             <button type="button" className="scm-tool" aria-label="Fetch from remotes" title="Fetch from remotes" disabled={Boolean(scm.busy)} onClick={() => void scm.act('Fetching…', 'git.fetch')}><Icon name="retry" size={13} /></button>
           </span>
         </header>
         {branchesOpen && <BranchList scm={scm} triggerRef={branchBtnRef} onDone={() => setBranchesOpen(false)} />}
 
-        <form className="scm__commit" onSubmit={event => { event.preventDefault(); void runPrimary() }}>
-          <textarea
-            value={message}
-            rows={Math.min(14, Math.max(6, message.split('\n').length + 1))}
-            placeholder={
-              repo.branch
-                ? `Message (⌘⏎ to commit ${hasStaged ? 'staged ' : ''}on ${repo.branch})`
-                : `Message (⌘⏎ to commit${hasStaged ? ' staged' : ''})`
-            }
-            aria-label="Commit message"
-            spellCheck
-            onChange={event => setMessage(event.target.value)}
-            onKeyDown={onMessageKey}
-          />
-          <div className="scm__commit-row">
-            <button type="button" className="btn" disabled={Boolean(scm.busy) || total === 0} title="Draft a message from your changes with your current model" onClick={() => void generate()}>
-              <Icon name="spark" size={13} /> {scm.busy === 'Drafting a message…' ? 'Drafting…' : 'Generate'}
-            </button>
-            <button
-              type="submit"
-              className="btn btn--solid"
-              disabled={primary.kind === 'commit' ? !canCommit : Boolean(scm.busy)}
-              title={primary.kind === 'commit' && repo.counts.conflicts ? 'Resolve merge conflicts first' : primary.title}
-            >
-              <Icon name={primary.kind === 'commit' ? 'check' : primary.kind === 'pull' ? 'arrowDown' : primary.kind === 'publish' ? 'cloud' : primary.kind === 'sync' ? 'retry' : 'arrowUp'} size={13} /> {primary.label}
-            </button>
-          </div>
-          {hasBothStagedAndUnstaged && (
-            <div className="scm__commit-hint" role="note">
-              <span>{repo.counts.staged} staged · {unstagedTotal} unstaged kept</span>
-              <button
-                type="button"
-                className="scm-link"
-                disabled={!canCommit}
-                title={`Stage and commit all ${total} changed files`}
-                onClick={() => void commit(true)}
-              >
-                Commit all ({total})
-              </button>
-            </div>
-          )}
-          <button type="button" className="scm-review" disabled={total === 0} onClick={review}>
-            <Icon name="agent" size={13} /> Review all changes with the agent
-          </button>
-        </form>
+        <div className="scm-switch" role="group" aria-label="Repository view">
+          <button type="button" aria-pressed={!historyOpen} onClick={() => showHistory(false)}><Icon name="changes" size={15} /> Files</button>
+          <button type="button" aria-pressed={historyOpen} onClick={() => showHistory(true)}><Icon name="clock" size={15} /> History</button>
+        </div>
 
         {pendingDiscard && (
           <div className="scm__confirm" role="alertdialog" aria-label="Confirm discard changes">
@@ -462,81 +486,131 @@ export function GitPanel({ snap, initialPath = '', expanded = true, onExpand, on
           </div>
         )}
 
-        <div className="scm__groups">
-          {total === 0 && <div className="scm-clean"><Icon name="checkCircle" size={16} /> Nothing to commit. The working tree is clean.</div>}
-          {groups.map(([key, title, files]) => files.length === 0 ? null : (
-            <ScmGroup
-              key={key}
-              title={title}
-              count={key === 'unstaged' ? repo.counts.unstaged + repo.counts.untracked : repo.counts[key]}
-              files={files}
-              group={key}
-              selected={selected}
-              busy={Boolean(scm.busy)}
-              onSelect={choose}
-              onStage={paths => void scm.act('Staging…', 'git.stage', { paths })}
-              onUnstage={paths => void scm.act('Unstaging…', 'git.unstage', { paths })}
-              onStageAll={() => void scm.act('Staging…', 'git.stage', { all: true })}
-              onUnstageAll={() => void scm.act('Unstaging…', 'git.unstage', { all: true })}
-              onDiscard={discard}
-            />
-          ))}
-          {repo.truncated && <p className="studio-muted scm__more">Showing the first 2,000 files per group.</p>}
-        </div>
-
-        <details className="scm__history" open={historyOpen} onToggle={event => setHistoryOpen(event.currentTarget.open)}>
-          <summary>Recent commits</summary>
-          {historyOpen && <History scm={scm} head={repo.hasHead ? `${repo.branch}:${repo.ahead}:${repo.behind}:${repo.counts.staged}` : ''} selected={selected} onSelect={choose} onPreselect={setSelected} />}
-        </details>
-        {onSnapshots && <button type="button" className="scm-link" onClick={onSnapshots}>Snapshots &amp; restore…</button>}
+        {historyOpen ? (
+          <section className="scm__history" aria-label="Recent commits">
+            <History scm={scm} head={repo.hasHead ? `${repo.branch}:${repo.ahead}:${repo.behind}:${repo.counts.staged}` : ''} selected={selected} onSelect={setSelected} onToggleCommit={() => setSelected(null)} />
+          </section>
+        ) : <>
+          {(total > 8 || filter) && <input className="scm-filter" type="search" aria-label="Filter files" placeholder="Filter files…" value={filter} onChange={event => setFilter(event.target.value)} />}
+          <div className="scm__groups">
+            {total === 0 && <div className="scm-clean"><Icon name="checkCircle" size={16} /> Nothing to commit. The working tree is clean.</div>}
+            {groups.map(([key, title, files]) => files.length === 0 ? null : (
+              <ScmGroup
+                key={key}
+                title={title}
+                query={query}
+                count={key === 'unstaged' ? repo.counts.unstaged + repo.counts.untracked : repo.counts[key]}
+                files={files}
+                group={key}
+                selected={selected}
+                busy={Boolean(scm.busy)}
+                onSelect={setSelected}
+                onStage={paths => void scm.act('Staging…', 'git.stage', { paths })}
+                onUnstage={paths => void scm.act('Unstaging…', 'git.unstage', { paths })}
+                onStageAll={() => void scm.act('Staging…', 'git.stage', { all: true })}
+                onUnstageAll={() => void scm.act('Unstaging…', 'git.unstage', { all: true })}
+                onDiscard={discard}
+              />
+            ))}
+            {repo.truncated && <p className="studio-muted scm__more">Showing the first 2,000 files per group.</p>}
+            {query && !groups.some(([, , files]) => files.some(f => f.path.toLowerCase().includes(query))) && <p className="scm__history-note studio-muted">No matching files.</p>}
+          </div>
+          {showEditor && <form className="scm__commit" onSubmit={event => { event.preventDefault(); void runPrimary() }}>
+            {query && <div role="note" className="scm__commit-hint">The filter only affects the file list.</div>}
+            {total > 0 && <>
+              <div className="scm__label">
+                <span>Commit message</span>
+                <button type="button" className="scm-tool" disabled={Boolean(scm.busy)} title="Draft a message from your changes with your current model" onClick={() => void generate()}>
+                  <Icon name="spark" size={14} /> {scm.busy === 'Drafting a message…' ? 'Drafting…' : 'Generate'}
+                </button>
+              </div>
+              <textarea
+                value={message}
+                rows={Math.min(8, Math.max(2, message.split('\n').length))}
+                placeholder="Describe the changes…"
+                aria-label="Commit message"
+                spellCheck
+                onChange={event => setMessage(event.target.value)}
+                onKeyDown={onMessageKey}
+              />
+            </>}
+            <div className="scm__commit-row">
+              {total > 0 && <button type="button" className="btn" title="Review all changes with the agent" aria-label="Review all changes with the agent" onClick={review}>
+                <Icon name="agent" size={15} /> Review
+              </button>}
+              <button
+                type="submit"
+                aria-keyshortcuts={primary.kind === 'commit' ? 'Meta+Enter Control+Enter' : undefined}
+                className="btn btn--solid"
+                disabled={primary.kind === 'commit' ? !canCommit : Boolean(scm.busy)}
+                title={primary.kind === 'commit' && repo.counts.conflicts ? 'Resolve merge conflicts first' : primary.kind === 'commit' ? primary.title + ' · ⌘/Ctrl + Enter' : primary.title}
+              >
+                <Icon name={primary.kind === 'commit' ? 'check' : primary.kind === 'pull' ? 'arrowDown' : primary.kind === 'publish' ? 'cloud' : primary.kind === 'sync' ? 'retry' : 'arrowUp'} size={13} /> {primary.label}
+              </button>
+            </div>
+            {hasBothStagedAndUnstaged && (
+              <div className="scm__commit-hint" role="note">
+                <span>{repo.counts.staged} staged · {unstagedTotal} unstaged kept</span>
+                <button
+                  type="button"
+                  className="scm-link"
+                  disabled={!canCommit}
+                  title={`Stage and commit all ${total} changed files`}
+                  onClick={() => void commit(true)}
+                >
+                  Commit all ({total})
+                </button>
+              </div>
+            )}
+          </form>}
+        </>}
+        {onSnapshots && <button type="button" className="scm-link" onClick={onSnapshots}><Icon name="archive" size={14} /> Snapshots &amp; restore</button>}
       </div>
-
-      {(expanded || inlineDiff) && <FileDiff scm={scm} selection={selected} repo={repo} />}
-    </div>
+    </ChangesSplit>
   )
 }
 
-function ScmGroup({ title, count, files, group, selected, busy, onSelect, onStage, onUnstage, onStageAll, onUnstageAll, onDiscard }: {
-  title: string; count: number; files: readonly ScmFile[]; group: ScmGroupKey; selected: ScmSelection | null; busy: boolean
+function ScmGroup({ title, count, query, files, group, selected, busy, onSelect, onStage, onUnstage, onStageAll, onUnstageAll, onDiscard }: {
+  title: string; count: number; query: string; files: readonly ScmFile[]; group: ScmGroupKey; selected: ScmSelection | null; busy: boolean
   onSelect: (selection: ScmSelection) => void; onStage: (paths: string[]) => void; onUnstage: (paths: string[]) => void
   onStageAll: () => void; onUnstageAll: () => void; onDiscard: (files: readonly ScmFile[]) => void
 }): ReactElement {
-  // File lists start folded so the commit box and history lead; a merge
-  // conflict blocks the commit, so that group is always shown open. In
-  // Shading the changed-file list leads the section, so it starts open.
   const [open, setOpen] = useState(true)
   const staged = group === 'staged'
+  const shown = query ? files.filter(f => f.path.toLowerCase().includes(query)) : files
+  if (!shown.length) return <></>
   return (
     <section className="scm-group">
       <header className="scm-group__head">
         <button type="button" className="scm-group__toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-          <Icon name="chevron" size={12} /><span>{title}</span><span className="scm-count">{count}</span>
+          <Icon name="chevron" size={12} /><span>{title}</span><span className="scm-count">{query ? `${shown.length} of ${count}` : count}</span>
         </button>
-        <span className="scm-group__actions">
+        {!query && <span className="scm-group__actions">
           {group !== 'staged' && group !== 'conflicts' && <button type="button" className="scm-tool" aria-label="Discard all changes" title="Discard all changes" disabled={busy} onClick={() => onDiscard(files)}><Icon name="trash" size={12} /></button>}
           {staged
-            ? <button type="button" className="scm-tool" aria-label="Unstage all" title="Unstage all" disabled={busy} onClick={onUnstageAll}><Icon name="close" size={12} /></button>
-            : <button type="button" className="scm-tool" aria-label="Stage all" title="Stage all" disabled={busy} onClick={onStageAll}><Icon name="plus" size={13} /></button>}
-        </span>
+            ? <button type="button" className="scm-tool" aria-label="Unstage all" title="Unstage all" disabled={busy} onClick={onUnstageAll}>Unstage all</button>
+            : <button type="button" className="scm-tool" aria-label="Stage all" title="Stage all" disabled={busy} onClick={onStageAll}><Icon name="plus" size={13} /> Stage all</button>}
+        </span>}
       </header>
       {open && <ul className="scm-files">
-        {files.map(file => {
+        {shown.map(file => {
           const rowGroup: ScmGroupKey = file.status === '?' ? 'untracked' : group
           const isSelected = selected?.path === file.path && (selected.group === rowGroup)
           const dir = dirname(file.path)
           return (
             <li key={`${rowGroup}:${file.path}`} className={`scm-file${isSelected ? ' is-selected' : ''}`}>
-              <button type="button" className="scm-file__open" title={file.origPath ? `${file.origPath} → ${file.path}` : file.path} onClick={() => onSelect({ path: file.path, group: rowGroup })}>
+              <Icon name="file" size={16} />
+              <button type="button" className="scm-file__open" aria-current={isSelected ? 'true' : undefined} title={file.origPath ? `${file.origPath} → ${file.path}` : file.path} onClick={() => onSelect({ path: file.path, group: rowGroup })}>
                 <span className="scm-file__name">{basename(file.path)}</span>
                 {dir && <span className="scm-file__dir">{dir}</span>}
               </button>
               <span className="scm-file__actions">
-                {!staged && group !== 'conflicts' && <button type="button" className="scm-tool" aria-label={file.status === '?' ? 'Delete untracked file' : 'Discard changes'} title={file.status === '?' ? 'Delete untracked file' : 'Discard changes'} disabled={busy} onClick={() => onDiscard([file])}><Icon name="trash" size={12} /></button>}
+                {!staged && group !== 'conflicts' && <button type="button" className="scm-tool" aria-description={file.path} aria-label={file.status === '?' ? 'Delete untracked file' : 'Discard changes'} title={file.status === '?' ? 'Delete untracked file' : 'Discard changes'} disabled={busy} onClick={() => onDiscard([file])}><Icon name="trash" size={12} /></button>}
                 {staged
-                  ? <button type="button" className="scm-tool" aria-label="Unstage" title="Unstage" disabled={busy} onClick={() => onUnstage([file.path])}><Icon name="close" size={11} /></button>
-                  : <button type="button" className="scm-tool" aria-label={group === 'conflicts' ? 'Mark resolved (stage)' : 'Stage'} title={group === 'conflicts' ? 'Mark resolved (stage)' : 'Stage'} disabled={busy} onClick={() => onStage([file.path])}><Icon name={group === 'conflicts' ? 'check' : 'plus'} size={12} /></button>}
+                  ? <button type="button" className="scm-tool" aria-description={file.path} aria-label="Unstage" title="Unstage" disabled={busy} onClick={() => onUnstage([file.path])}><Icon name="close" size={11} /></button>
+                  : <button type="button" className="scm-tool" aria-description={file.path} aria-label={group === 'conflicts' ? 'Mark resolved (stage)' : 'Stage'} title={group === 'conflicts' ? 'Mark resolved (stage)' : 'Stage'} disabled={busy} onClick={() => onStage([file.path])}><Icon name={group === 'conflicts' ? 'check' : 'plus'} size={12} /></button>}
               </span>
-              <span className={`scm-badge scm-badge--${statusLetter(file, rowGroup) === '!' ? 'conflict' : file.status === '?' ? 'untracked' : file.status}`} title={statusLabel(file, rowGroup)}>{statusLetter(file, rowGroup)}</span>
+              <span className={`scm-badge scm-badge--${statusLetter(file, rowGroup) === '!' ? 'conflict' : file.status === '?' ? 'untracked' : file.status}`} title={statusLabel(file, rowGroup)}>{file.status === '?' ? 'New' : statusLabel(file, rowGroup)}</span>
             </li>
           )
         })}
@@ -551,12 +625,49 @@ export function scmSelectionKey(selection: ScmSelection | null): string {
   return `${selection.group}:${selection.commit?.hash ?? ''}:${selection.path}`
 }
 
-export function FileDiff({ scm, selection, repo }: { scm: Pick<ReturnType<typeof useScm>, 'call'>; selection: ScmSelection | null; repo: Pick<ScmStatus, 'staged' | 'unstaged' | 'counts'> }): ReactElement {
-  const [lines, setLines] = useState<RpcRecord[] | null>(null)
-  const [error, setError] = useState('')
+/** Only a complete, single-file addition can be read like source. Anything
+ * partial, mixed, renamed or binary keeps its original patch and metadata. */
+export function describePatch(lines: readonly DiffLine[], truncated: boolean) {
+  const patch = lines.filter(line => line.kind !== 'file')
+  const additions = patch.filter(line => line.kind === 'add')
+  const deleted = patch.filter(line => line.kind === 'del').length
+  const created = patch.some(line => line.kind === 'meta' && line.text === 'new file mode 100644')
+  const complete = created && !truncated && additions.length > 0 && !deleted
+    && lines.filter(line => line.kind === 'file').length <= 1
+    && patch.every(line => line.kind === 'add' || line.kind === 'hunk' || (line.kind === 'meta' && /^(new file mode |index |\\ )/.test(line.text)))
+    && additions.every((line, i) => line.newLine === i + 1 && line.text.startsWith('+'))
+  return {
+    patch, added: additions.length, deleted, truncated,
+    source: complete ? additions.map(line => line.text.slice(1)) : null,
+  }
+}
+
+export function FileSource({ path, rows }: { path: string; rows: readonly string[] }): ReactElement {
+  const highlighted = useMemo(() => highlightLines(rows.join('\n'), grammarFor(path)), [rows, path])
+  return <>{rows.map((row, i) => (
+    <span key={i} className="scm-source-line">
+      <span className="diff-gutter" aria-hidden="true">{i + 1}</span>
+      <span className="diff-code">{highlighted?.[i]?.map((token, j) =>
+        token.className ? <span key={j} className={token.className}>{token.text}</span> : token.text
+      ) ?? row}</span>
+    </span>
+  ))}</>
+}
+
+export function FileDiff({ scm, selection, repo, onClose }: {
+  scm: Pick<ReturnType<typeof useScm>, 'call'>
+  selection: ScmSelection
+  repo: Pick<ScmStatus, 'staged' | 'unstaged' | 'counts'>
+  onClose: () => void
+}): ReactElement {
+  const [result, setResult] = useState<{ key: string; diff: ReturnType<typeof describePatch>; error?: string } | null>(null)
+  const [wrap, setWrap] = useState(true)
+  const [raw, setRaw] = useState(false)
   const sourceRef = useRef<HTMLPreElement>(null)
   const selectionKey = scmSelectionKey(selection)
-  const lastSelectionKey = useRef('')
+  const currentResult = result?.key === selectionKey ? result : null
+  const diff = currentResult?.diff
+  const source = !raw && diff?.source
   // Reset scroll whenever the user picks a different file/commit so a prior
   // horizontal or vertical offset never clips the start of the next diff.
   useEffect(() => {
@@ -566,40 +677,57 @@ export function FileDiff({ scm, selection, repo }: { scm: Pick<ReturnType<typeof
     el.scrollLeft = 0
   }, [selectionKey])
   // Re-read when the file's status changes (stage/unstage moves its diff).
-  const version = selection ? JSON.stringify([repo.staged.find(f => f.path === selection.path), repo.unstaged.find(f => f.path === selection.path), repo.counts]) : ''
+  const version = JSON.stringify([repo.staged.find(f => f.path === selection.path), repo.unstaged.find(f => f.path === selection.path), repo.counts])
   useEffect(() => {
-    if (!selection) { lastSelectionKey.current = ''; setLines(null); return }
     let current = true
-    if (lastSelectionKey.current !== selectionKey) {
-      lastSelectionKey.current = selectionKey
-      setLines(null)
-    }
-    setError('')
     const params = selection.commit
       ? { path: selection.path, commit: selection.commit.hash, ...(selection.commit.origPath ? { orig_path: selection.commit.origPath } : {}) }
       : { path: selection.path, staged: selection.group === 'staged', untracked: selection.group === 'untracked' }
     void scm.call('git.diff', params)
-      .then(result => { if (current) setLines(Array.isArray(result.lines) ? result.lines as RpcRecord[] : []) })
-      .catch(failure => { if (current) { setLines([]); setError(failure instanceof Error ? failure.message : String(failure)) } })
+      .then(response => {
+        if (!current) return
+        const lines = Array.isArray(response.lines) ? response.lines as DiffLine[] : []
+        setResult({ key: selectionKey, diff: describePatch(lines, response.truncated === true) })
+      })
+      .catch(failure => {
+        if (current) setResult({ key: selectionKey, diff: describePatch([], false), error: failure instanceof Error ? failure.message : String(failure) })
+      })
     return () => { current = false }
   }, [selectionKey, version, scm.call])
-  if (!selection) return <section className="scm__diff scm__diff--empty"><p className="studio-muted">Select a file to see its changes.</p></section>
-  const visible = (lines ?? []).filter(line => line.kind !== 'file')
+  const label = selection.commit ? `Commit ${selection.commit.short}` : selection.group === 'staged' ? 'Staged' : selection.group === 'untracked' ? 'New file' : selection.group === 'conflicts' ? 'Conflict' : 'Working tree'
   return (
     <section className="scm__diff change-review__preview" aria-label="Selected file diff">
-      <header title={selection.path}>
-        <span>{selection.path}</span>
-        <em>{selection.commit ? `Commit ${selection.commit.short}` : selection.group === 'staged' ? 'Staged' : selection.group === 'untracked' ? 'New file' : selection.group === 'conflicts' ? 'Conflict' : 'Working tree'}</em>
+      <header className="scm-inspect">
+        <div className="scm-path" title={selection.path}>
+          <div><strong>{basename(selection.path)}</strong><CopyButton key={selection.path} text={selection.path} label="Copy file path" icon /></div>
+          <div className="scm-path__meta">
+            {dirname(selection.path) && <span>{dirname(selection.path)}</span>}
+            <span>{label}</span>
+            {diff && diff.added > 0 && <span className="scm-plus">+{diff.added}</span>}
+            {diff && diff.deleted > 0 && <span className="scm-minus">−{diff.deleted}</span>}
+          </div>
+        </div>
+        {diff?.source && <div className="scm-mode" role="group" aria-label="File view">
+          <button type="button" aria-pressed={!raw} onClick={() => setRaw(false)}>Source</button>
+          <button type="button" aria-pressed={raw} onClick={() => setRaw(true)}>Diff</button>
+        </div>}
+        <button type="button" className="scm-tool scm-wrap" aria-label="Wrap lines" title="Wrap lines" aria-pressed={wrap} onClick={() => setWrap(value => !value)}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 4h16M2 9h12a3 3 0 0 1 0 6h-4m2.5-2.5L10 15l2.5 2.5M2 15h4"/></svg>
+        </button>
+        <button type="button" className="scm-tool scm-close" aria-label="Close file preview" title="Close file preview (Esc)" aria-keyshortcuts="Escape" onClick={onClose}>
+          <Icon name="close" size={16} />
+        </button>
       </header>
-      <pre ref={sourceRef} className="change-review__source" tabIndex={0} role="region" aria-label="Diff contents">
-        {lines === null && <span className="change-review__state studio-muted" role="status">Loading…</span>}
-        {error && <span className="change-review__state studio-error" role="alert">{error}</span>}
-        {lines !== null && !error && visible.length === 0 && <span className="change-review__state studio-muted">No textual changes (binary file or mode change).</span>}
-        {visible.map((line, index) => (
-          <span key={index} className={`studio-diff-${text(line.kind)}`}>
-            <span className="diff-gutter" aria-hidden="true">{typeof line.oldLine === 'number' ? line.oldLine : ''}</span>
-            <span className="diff-gutter" aria-hidden="true">{typeof line.newLine === 'number' ? line.newLine : ''}</span>
-            <span className="diff-code">{text(line.text)}</span>
+      {diff?.truncated && <div className="change-review__notice" role="status">Partial diff. Counts cover only the lines shown.</div>}
+      <pre ref={sourceRef} className={`change-review__source${source ? ' scm-source md__code' : ''}`} data-wrap={wrap} tabIndex={0} role="region" aria-label={source ? 'File contents' : 'Diff contents'}>
+        {!diff && <span className="change-review__state studio-muted" role="status">Loading…</span>}
+        {currentResult?.error && <span className="change-review__state studio-error" role="alert">{currentResult.error}</span>}
+        {diff && !currentResult?.error && !diff.patch.length && <span className="change-review__state studio-muted">No text changes to display.</span>}
+        {source ? <FileSource path={selection.path} rows={source} /> : diff?.patch.map((line, index) => (
+          <span key={index} className={`studio-diff-${line.kind}`}>
+            <span className="diff-gutter" aria-hidden="true">{line.oldLine}</span>
+            <span className="diff-gutter" aria-hidden="true">{line.newLine}</span>
+            <span className="diff-code">{line.text}</span>
           </span>
         ))}
       </pre>
@@ -687,7 +815,7 @@ function BranchList({ scm, triggerRef, onDone }: { scm: ReturnType<typeof useScm
   )
 }
 
-export function History({ scm, head, selected, onSelect, onPreselect }: { scm: ReturnType<typeof useScm>; head: string; selected: ScmSelection | null; onSelect: (selection: ScmSelection) => void; onPreselect: (selection: ScmSelection) => void }): ReactElement {
+export function History({ scm, head, selected, onSelect, onToggleCommit }: { scm: ReturnType<typeof useScm>; head: string; selected: ScmSelection | null; onSelect: (selection: ScmSelection) => void; onToggleCommit: () => void }): ReactElement {
   const [commits, setCommits] = useState<ScmCommit[] | null>(null)
   const [open, setOpen] = useState('')
   const [detail, setDetail] = useState<{ commit: ScmCommitDetail; files: ScmFile[] } | null>(null)
@@ -701,6 +829,7 @@ export function History({ scm, head, selected, onSelect, onPreselect }: { scm: R
     return () => { current = false }
   }, [head, scm.call])
   const toggle = (commit: ScmCommit): void => {
+    onToggleCommit()
     const epoch = ++requestEpoch.current
     if (open === commit.hash) { setOpen(''); setDetail(null); setError(''); return }
     setOpen(commit.hash); setDetail(null); setError('')
@@ -709,9 +838,6 @@ export function History({ scm, head, selected, onSelect, onPreselect }: { scm: R
         if (epoch !== requestEpoch.current) return
         const shown = { commit: result.commit as ScmCommitDetail, files: Array.isArray(result.files) ? result.files as ScmFile[] : [] }
         setDetail(shown)
-        // Opening a commit shows its first file straight away, like the editor does.
-        const first = shown.files[0]
-        if (first) onPreselect({ path: first.path, group: 'commit', commit: { hash: commit.hash, short: commit.short, ...(first.origPath ? { origPath: first.origPath } : {}) } })
       })
       .catch(failure => { if (epoch === requestEpoch.current) setError(failure instanceof Error ? failure.message : String(failure)) })
   }
@@ -738,11 +864,12 @@ export function History({ scm, head, selected, onSelect, onPreselect }: { scm: R
                   const dir = dirname(file.path)
                   return (
                     <li key={file.path} className={`scm-file${isSelected ? ' is-selected' : ''}`}>
-                      <button className="scm-file__open" title={file.origPath ? `${file.origPath} → ${file.path}` : file.path} onClick={() => onSelect({ path: file.path, group: 'commit', commit: { hash: commit.hash, short: commit.short, ...(file.origPath ? { origPath: file.origPath } : {}) } })}>
+                      <Icon name="file" size={16} />
+                      <button className="scm-file__open" aria-current={isSelected ? 'true' : undefined} title={file.origPath ? `${file.origPath} → ${file.path}` : file.path} onClick={() => onSelect({ path: file.path, group: 'commit', commit: { hash: commit.hash, short: commit.short, ...(file.origPath ? { origPath: file.origPath } : {}) } })}>
                         <span className="scm-file__name">{basename(file.path)}</span>
                         {dir && <span className="scm-file__dir">{dir}</span>}
                       </button>
-                      <span className={`scm-badge scm-badge--${file.status}`} title={STATUS_LABEL[file.status] ?? 'Changed'}>{file.status}</span>
+                      <span className={`scm-badge scm-badge--${file.status}`} title={STATUS_LABEL[file.status] ?? 'Changed'}>{STATUS_LABEL[file.status] ?? file.status}</span>
                     </li>
                   )
                 })}

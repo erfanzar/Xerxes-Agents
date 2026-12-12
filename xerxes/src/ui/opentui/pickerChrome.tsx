@@ -39,6 +39,25 @@ export function solidCanvasBg(t: Theme): string {
   return NOCTURNE_DARK.screen
 }
 
+const clusters = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+/** A search cursor must stay next to the last typed character, even in a narrow drawer. */
+export function searchTail(value: string, cells: number): string {
+  if (cells <= 0) return ''
+  if (stringWidth(value) <= cells) return value
+  const parts = clusters.segment(value)
+  let start = value.length
+  let remaining = cells - 1
+  while (start > 0 && remaining > 0) {
+    const part = parts.containing(start - 1)
+    if (!part) break
+    remaining -= stringWidth(part.segment)
+    if (remaining < 0) break
+    start = part.index
+  }
+  return '…' + value.slice(start)
+}
+
 /**
  * Truncate single-line text cleanly at the end with `…` (avoiding OpenTUI's
  * built-in middle-ellipsis truncation on overflowing lines).
@@ -50,7 +69,7 @@ export function truncateEnd(value: string, maxCols: number): string {
   if (maxCols === 1) return '…'
   let out = ''
   let cols = 0
-  for (const ch of clean) {
+  for (const { segment: ch } of clusters.segment(clean)) {
     const w = stringWidth(ch)
     if (cols + w > maxCols - 1) break
     out += ch
@@ -144,14 +163,17 @@ export function InlineSearchRow({
   value: string
   width?: number
 }) {
-  const showHint = Boolean(hint) && (width === undefined || width >= 68)
+  const cells = width === undefined ? Infinity : Math.max(0, width - 2 * padX)
+  const showHint = hint && cells >= stringWidth(placeholder) + stringWidth(hint) + 2
+  const label = cells >= stringWidth(prefix) + 8 ? prefix : ''
+  const visible = searchTail(value, cells - stringWidth(label) - 1)
   return (
     <box flexShrink={0} paddingLeft={padX} paddingRight={padX} width="100%">
       <text flexShrink={0} truncate width="100%" wrapMode="none">
         {value ? (
           <>
-            {prefix ? <span fg={t.ds.meta}>{prefix}</span> : null}
-            <span attributes={BOLD} fg={t.color.accent}>{`${value}▎`}</span>
+            {label ? <span fg={t.ds.meta}>{label}</span> : null}
+            <span attributes={BOLD} fg={t.color.accent}>{`${visible}▎`}</span>
           </>
         ) : (
           <>
@@ -185,14 +207,15 @@ export function KeyboardFooter({
     return null
   }
 
-  const budget = Math.max(12, width - padX * 2)
-  const prefix = 'Keyboard: '
+  const budget = Math.max(0, width - padX * 2)
   const pairWidth = (hint: KeyboardHint) => {
     if (hint.key && hint.label) return stringWidth(hint.key) + 1 + stringWidth(hint.label)
     return stringWidth(hint.key || hint.label)
   }
 
-  const pinned = hints.at(-1)!
+  const last = hints.at(-1)!
+  const pinned = last.key && pairWidth(last) > budget ? { ...last, label: '' } : last
+  const prefix = budget >= pairWidth(pinned) + 10 ? 'Keyboard: ' : ''
   const middle = hints.slice(0, -1)
   const chosen: KeyboardHint[] = []
   let used = stringWidth(prefix) + pairWidth(pinned)

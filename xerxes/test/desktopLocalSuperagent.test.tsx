@@ -263,7 +263,7 @@ test('parseSupervisorMessage and isoOr parse numeric created_at epoch ms without
 
 test('vibes.css unclips Desktop Inbox markdown bodies and removes phantom checkbox ::before gaps', () => {
   const vibesCss = readFileSync(resolve(import.meta.dir, '../src/desktop/renderer/vibes.css'), 'utf8')
-  expect(vibesCss).toContain('.xpanel .xlist__body .md{max-height:none;overflow:visible;padding:0;background:transparent;border:0')
+  expect(vibesCss).toContain('.super-report .md{max-height:none;overflow:visible;padding:0;background:transparent;border:0')
   expect(vibesCss).toContain('.md li.md__check::before{content:none}')
   expect(vibesCss).toContain('.md ul:has(>li.md__check){padding-inline-start:0;padding-left:0;list-style:none}')
 })
@@ -284,4 +284,68 @@ test('LiveSteps collapses bursts of >3 completed tool steps into a quiet disclos
   })))
   expect(html).toContain('Used 4 tools')
   expect(html).toContain('class="xstep" data-state="running"')
+})
+
+test('Supervisor reads real memory, schedule, watch interval and job evidence from daemon lists', async () => {
+  const objective = 'Review the latest release'
+  const session = createLocalSuperagentSession({
+    onEvent: () => noop,
+    async call(_method, params) {
+      switch (params?.kind) {
+        case 'watches': return { ok: true, watches: [{ id: 'w1', name: 'Release notes', kind: 'github', interval_seconds: 7200, last_checked_at: 1700000000000 }] }
+        case 'memory': return { ok: true, entries: [{ key: 'runtime', text: 'Use Bun', kind: 'preference', workspace_hint: 'workspace' }] }
+        case 'schedules': return { ok: true, schedules: [{ id: 's1', name: 'Morning check', cron_expr: '0 9 * * *', timezone: 'UTC' }] }
+        case 'jobs': return { ok: true, jobs: [{ id: 'j1', objective, criteria: ['Tests pass'], attempt: 1, max_attempts: 3,
+          status: 'verifying', evidence: [{ attempt: 1, verdict: 'retry', summary: 'One check pending' }] }] }
+        default: throw new Error('Unexpected request')
+      }
+    },
+  })
+  try {
+    await session.loadWatches()
+    await session.loadJobs()
+    const { memory, schedules, jobs, watches } = session.getSnapshot()
+    expect(memory[0]).toMatchObject({ value: 'Use Bun', scope: 'workspace', kind: 'preference' })
+    expect(schedules[0]).toMatchObject({ prompt: 'Morning check', cron: '0 9 * * *', timezone: 'UTC' })
+    expect(watches[0]).toMatchObject({ cadenceSeconds: 7200, lastCheckAt: new Date(1700000000000).toISOString() })
+    expect(watches[0]?.checkCount).toBeUndefined()
+    expect(jobs[0]?.criteria).toEqual(['Tests pass'])
+    expect(jobs[0]?.evidence?.[0]?.summary).toBe('One check pending')
+    expect(jobs[0]?.summary).toBeUndefined()
+    const html = renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs, loading: false, now: 0, onRefresh: noop, onDraft: noop }))
+    expect(html.split(objective)).toHaveLength(2)
+    expect(html).toContain('New job')
+    expect(html).toContain('Attempt 1 of 3')
+  } finally { session.dispose() }
+})
+
+test('a single read report starts collapsed and remains searchable, with its own reader action', () => {
+  const item: DesktopInboxEntry = { id: 'r', title: 'Weekly review', body: '**Report** ' + 'Lots of detail. '.repeat(60) + 'Last line.',
+    sourceKind: 'main', sourceName: 'Xerxes', priority: 'normal', kind: 'finding', read: true, createdAt: '2026-12-01T10:00:00Z' }
+  const html = renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [item], unreadCount: 0,
+    loading: false, now: 0, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop }))
+  expect(html).toContain('Search inbox')
+  expect(html).toContain('Open Weekly review')
+  expect(html).toContain('aria-haspopup="dialog"')
+  expect(html).not.toContain('Last line.')
+  expect(html).not.toContain('Mark all read')
+})
+
+test('blank Satraps and Watches start with editable drafts rather than creating anything', () => {
+  const calls: string[] = []
+  const draft = (text: string) => { calls.push(text) }
+  const base = { now: 0, loading: false, onRefresh: noop }
+  const agents = renderToStaticMarkup(createElement(SuperagentAgentsPanel, { ...base, dots: [], activeDotId: null,
+    onSelectDot: noop, onControlDot: noop, onAskSpawn: draft }))
+  expect(agents).toContain('Repository digest')
+  expect(agents).toContain('Satrap instructions')
+  const watches = renderToStaticMarkup(createElement(SuperagentWatchesPanel, { ...base, watches: [], schedules: [],
+    memory: [{ key: 'no-note', value: '""', scope: 'global' }], onControlWatch: noop, onDraft: draft }))
+  expect(watches).toContain('Watch a source')
+  expect(watches).toContain('No saved text')
+  for (const html of [agents, watches]) {
+    expect(html).toContain('Review in chat')
+    expect(html).toMatch(/type="submit"[^>]+disabled/)
+  }
+  expect(calls).toEqual([])
 })

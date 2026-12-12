@@ -10,6 +10,7 @@
  * is open, `DesktopRail` renders its tabs and the Views switcher.
  */
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useEffect, useRef, type ReactElement } from 'react'
 import { T3Icon, railT3IconOf } from './T3Icons.js'
 import { activityFleetRows, agentState } from './AgentRoster.js'
@@ -91,11 +92,12 @@ export const XERXES_SURFACES: readonly SurfaceLauncherItem[] = [
   { panel: 'usage', label: 'Usage', shortcut: 'U', group: 'runtime' },
 ]
 
-export function TaskViewList({ items, onPick, badgeFor, shortcuts = false }: {
+export function TaskViewList({ items, onPick, badgeFor, shortcuts = false, current }: {
   items: readonly SurfaceLauncherItem[]
   onPick: (panel: RailPanel) => void
   badgeFor?: (panel: RailPanel) => string | null
   shortcuts?: boolean
+  current?: RailPanel
 }): ReactElement {
   return <div className="t3-surface-launcher__list">
     {SURFACE_GROUPS.map(group => {
@@ -105,7 +107,7 @@ export function TaskViewList({ items, onPick, badgeFor, shortcuts = false }: {
         <div className="t3-surface-launcher__rows">
           {groupItems.map(item => {
             const meta = badgeFor?.(item.panel)
-            return <button key={item.panel} type="button" role="menuitem" className="t3-surface-launcher__row" data-surface={item.panel} onClick={() => onPick(item.panel)}>
+            return <button key={item.panel} type="button" role="menuitem" className="t3-surface-launcher__row" data-surface={item.panel} aria-current={current === item.panel ? 'page' : undefined} onClick={() => onPick(item.panel)}>
               <span className="t3-surface-launcher__ico" aria-hidden="true"><T3Icon name={railT3IconOf(item.panel)} size={15} /></span>
               <span className="t3-surface-launcher__label">{item.label}</span>
               {meta && <span className="t3-surface-launcher__meta" data-live={meta.includes('working') || meta.includes('active') || undefined}>{meta}</span>}
@@ -193,7 +195,7 @@ export function RightPanelLauncher({
       ref={rootRef}
       className="desktop-rail studio-sheet t3-surface-launcher"
       data-right-panel-launcher="true"
-      aria-label="Open a surface"
+      aria-label="Workspace views"
     >
       <header className="t3-surface-launcher__head">
         {fullWidth ? <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" onClick={onClose}><span aria-hidden="true">←</span> Back to conversation</button> : <span className="composer__flex" />}
@@ -205,10 +207,10 @@ export function RightPanelLauncher({
       <div className="t3-surface-launcher__body">
         <div className="t3-surface-launcher__inner">
           <div className="t3-surface-launcher__intro">
-            <h2 className="t3-surface-launcher__title">Open a surface</h2>
-            <p className="t3-surface-launcher__sub">{fullWidth ? 'Pick a workspace view.' : 'Press a key or pick a workspace view.'}</p>
+            <h2 className="t3-surface-launcher__title">Workspace views</h2>
+            {!fullWidth && <p className="t3-surface-launcher__sub">Press a listed key to open a view.</p>}
           </div>
-          <div className="t3-surface-launcher__list" role="menu" aria-label="Available surfaces">
+          <div role="menu" aria-label="Available workspace views" onKeyDown={event => moveMenuFocus(event, event.currentTarget)}>
             <TaskViewList items={items} onPick={onPick} badgeFor={badgeFor} shortcuts={!fullWidth} />
           </div>
         </div>

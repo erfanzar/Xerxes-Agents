@@ -6,6 +6,8 @@ import { isExternalAcpBinding } from './AcpRuntimePicker.js'
 import { store, type Snapshot, type Store } from './store.js'
 import { proposalKindLabel, proposalPreview, type LearningTarget, type Lesson, type ReflectionNotice, type StoredReflectionProposal } from './learning.js'
 import { Icon } from './Icon.js'
+import { WorkspaceMessage } from './WorkspaceLibrary.js'
+import { T3Icon } from './T3Icons.js'
 
 type Actions = Pick<Store, 'refreshLearning' | 'reviewLearning' | 'reviewAllLearning' | 'openLearning'>
 interface ReviewProps { readonly snap: Snapshot; readonly actions: Actions }
@@ -248,6 +250,12 @@ export function LearnedLessons({ snap, actions }: ReviewProps): ReactElement {
   }, [pendingCount, snap.learningReviewBusy])
   return <section className="learned-lessons" aria-label="Lessons">{(['pending', 'approved'] as const).map(status => {
     const lessons = snap.learning?.lessons.filter(lesson => lesson.reviewStatus === status) ?? []
+    if (!lessons.length) {
+      if (!snap.learning || snap.learningLoading || snap.learningError || snap.connection !== 'online') return null
+      return status === 'pending'
+        ? <WorkspaceMessage key={status} icon="inbox" title="No pending lessons.">Xerxes collects lessons and their supporting evidence here for approval.</WorkspaceMessage>
+        : <WorkspaceMessage key={status} icon="checkCircle" title="No approved lessons.">Once you approve a lesson, you can review it here or roll it back with a reason.</WorkspaceMessage>
+    }
     const title = status === 'pending' ? 'Pending' : 'Approved'
     const headingId = `learned-${status}-title`
     return <section className="learned-group" key={status} aria-labelledby={headingId}>
@@ -280,7 +288,6 @@ export function LearnedLessons({ snap, actions }: ReviewProps): ReactElement {
       </div>
       <div className="learned-group__items">
         {lessons.map(lesson => <LessonCard key={lesson.id} lesson={lesson} snap={snap} actions={actions} />)}
-        {snap.learning && !lessons.length && <div className="studio-empty">{status === 'pending' ? 'No pending lessons. Evidence-backed cues and lessons recorded during work appear here for approval.' : 'No approved lessons. Approve a pending lesson to keep it; approved lessons can be rolled back with a reason.'}</div>}
       </div>
     </section>
   })}</section>
@@ -314,37 +321,52 @@ export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; action
       card.scrollIntoView({ block: 'center' }); card.focus({ preventScroll: true })
     }
   }, [snap.learningOpenRevision, snap.learning, tab])
-  const pendingTotal = pendingProposals + pendingLessons
+  const offline = snap.connection !== 'online'
+  const loading = snap.learningLoading || (!snap.learning && !snap.learningError && !offline)
+  const showEmpty = !!snap.learning && !loading && !snap.learningError && !offline
   const loadedPendingProposals = snap.learning?.proposals.filter(proposal => proposal.status === 'pending').length ?? 0
   const approveProposalsDisabled = snap.learningReviewBusy || snap.learningLoading || snap.connection !== 'online'
   useEffect(() => {
     if (loadedPendingProposals === 0 || snap.learningReviewBusy) setConfirmApproveAllProposals(false)
   }, [loadedPendingProposals, snap.learningReviewBusy])
   return <div ref={root} className="learned-panel">
-    <div className="learned-panel__intro">
-      <div>
-        <h2>Learned</h2>
-        <p className="studio-muted">Review what Xerxes learned from its work. Nothing changes without your approval.</p>
-      </div>
-      <span className="learned-panel__summary">{pendingTotal === 0 ? 'Nothing awaiting review' : `${pendingTotal} ${pendingTotal === 1 ? 'item' : 'items'} awaiting review`}</span>
-    </div>
     <div className="learned-panel__toolbar">
-      <div className="learned-panel__tabs" role="tablist" aria-label="Learned views">
-        <button type="button" role="tab" aria-selected={tab === 'proposals'} className={tab === 'proposals' ? 'is-selected' : ''} onClick={() => choose('proposals')}>Proposals{pendingProposals ? <span className="learned-badge" aria-label={`${pendingProposals} pending proposals`}>{pendingProposals}</span> : null}</button>
-        <button type="button" role="tab" aria-selected={tab === 'lessons'} className={tab === 'lessons' ? 'is-selected' : ''} onClick={() => choose('lessons')}>Lessons{pendingLessons ? <span className="learned-badge" aria-label={`${pendingLessons} pending lessons`}>{pendingLessons}</span> : null}</button>
+      <div className="learned-panel__tabs" role="tablist" aria-label="Learned views"
+        onKeyDown={event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+          event.preventDefault()
+          event.stopPropagation()
+          const next = event.key === 'Home' ? 'proposals' : event.key === 'End' ? 'lessons'
+            : tab === 'proposals' ? 'lessons' : 'proposals'
+          choose(next)
+          event.currentTarget.querySelector<HTMLButtonElement>('#learning-' + next)?.focus()
+        }}>
+        {(['proposals', 'lessons'] as const).map(name => {
+          const count = name === 'proposals' ? pendingProposals : pendingLessons
+          return <button type="button" role="tab" id={'learning-' + name} key={name}
+            tabIndex={name === tab ? 0 : -1} aria-controls="learning-view" aria-selected={tab === name}
+            className={name === tab ? 'is-selected' : ''} onClick={() => choose(name)}>
+            {name === 'proposals' ? 'Proposals' : 'Lessons'}
+            {count > 0 && <span className="learned-badge" aria-label={count + ' pending ' + name}>{count}</span>}
+          </button>
+        })}
       </div>
-      <button type="button" className="btn btn--ghost learned-panel__refresh" disabled={snap.learningLoading || snap.learningReviewBusy || snap.connection !== 'online'} onClick={() => void actions.refreshLearning()}>Refresh</button>
+      <button type="button" className="btn btn--ghost learned-panel__refresh" aria-label="Refresh learned items" title="Refresh learned items"
+        disabled={snap.learningLoading || snap.learningReviewBusy || offline} onClick={() => void actions.refreshLearning()}>
+        <T3Icon name="refresh" />
+      </button>
     </div>
-    {snap.learningLoading && <p className="studio-progress" role="status">Loading learned items…</p>}
+    {offline && <p className="studio-muted" role="status">Reconnect to load and review learned items.</p>}
+    {!offline && loading && <p className="studio-progress" role="status"><span className="studio-spinner" />Loading learned items…</p>}
     {snap.learningReviewBusy && <p className="studio-progress" role="status">Reviewing…</p>}
     {snap.learningError && <p className="studio-error" role="alert">{snap.learningError}</p>}
     {/* Reviewed items may leave learning.list; their outcome must not vanish with the card. */}
     {Object.entries(snap.learningResults ?? {}).filter(([key]) => key.startsWith('lesson:') ? !snap.learning?.lessons.some(lesson => key === `lesson:${lesson.id}`) : key.startsWith('proposal:') && !snap.learning?.proposals.some(proposal => key === `proposal:${proposal.id}`)).map(([key, result]) => <div key={key}>{result.report && <pre className="studio-source" role="status">{result.report}</pre>}{result.error && <p className="studio-error" role="alert">{result.error}</p>}</div>)}
+    <div role="tabpanel" id="learning-view" aria-labelledby={'learning-' + tab}>
     {tab === 'proposals' ? <section aria-label="Reflection proposals">
-      <div className="learned-group__head">
-        <div className="learned-group__heading"><h3>Proposals</h3><p>{loadedPendingProposals} awaiting review</p></div>
-        {loadedPendingProposals > 0 && (
-          confirmApproveAllProposals ? (
+      {loadedPendingProposals > 0 && <div className="learned-group__head">
+        <div className="learned-group__heading"><h3>{loadedPendingProposals} awaiting review</h3><p>Review the evidence before approving a change.</p></div>
+        {confirmApproveAllProposals ? (
             <div className="learned-group__confirm" role="group" aria-label={`Confirm approving all ${loadedPendingProposals} pending proposals`}>
               <button
                 type="button"
@@ -362,12 +384,14 @@ export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; action
             <button type="button" className="btn btn--solid learned-group__approve" disabled={approveProposalsDisabled} onClick={() => setConfirmApproveAllProposals(true)}>
               Approve all ({loadedPendingProposals})
             </button>
-          )
-        )}
-      </div>
+          )}
+      </div>}
       {snap.learning?.proposals.map(stored => <ProposalCard key={stored.id} stored={stored} snap={snap} actions={actions} />)}
-      {snap.learning && !snap.learning.proposals.length && <div className="studio-empty">No proposals yet. After a goal or substantial work, Xerxes may suggest a skill, agent update, or plugin idea with quoted evidence. Nothing is applied without approval.</div>}
+      {showEmpty && !snap.learning?.proposals.length && <WorkspaceMessage icon="sparkles" title="No proposals yet.">
+        After a task, Xerxes may suggest a skill, an agent update or a plugin and show the evidence behind it. Nothing is applied without approval.
+      </WorkspaceMessage>}
     </section> : <LearnedLessons snap={snap} actions={actions} />}
+    </div>
   </div>
 }
 

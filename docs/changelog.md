@@ -7,6 +7,13 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.9.3 — 2026-12-12
+
+- **Codex models and Plan mode.** The Codex ACP adapter can use the installed Codex CLI to discover newer models such as 6.3 Astra when the account offers them. An explicit `CODEX_PATH` still takes priority. The Desktop model picker puts Default and Plan side by side and keeps the model list available when switching models.
+- **Changes and file previews.** Files and History have separate views. The source and diff preview starts closed, opens when you select a file, and can be resized or closed without leaving Changes.
+- **Workspace and Supervisor.** Agents, Skills and Schedules have clearer ways to get started and filter long lists. Supervisor groups updates in the Inbox, separates watches from memory, and avoids repeating job descriptions. Side questions group tool activity so the reply stays readable while the main task continues.
+- **Navigation and accessibility.** Desktop search drops stale results, dialogs return focus to their trigger, and menu and tab controls support the keyboard. VS Code history and settings, mobile task sheets and narrow terminal pickers handle limited space more consistently.
+
 ## 0.9.2 — 2026-12-11
 
 - **Xerxes Is Now the Pure-Black Theme; the Old Built-In Look Is Obsidian.** The two colour themes traded names: `xerxes` (the default on a fresh install) is the pure-black palette with cobalt accents, and `obsidian` is the renderer's built-in lapis-ink stylesheet colours (`palettes.ts`, `Overlays.tsx`, `backdrop.ts`, `vscodeAppearanceShared.ts`, `buildVscode.ts`). The Desktop choice moves to a new storage key so a saved choice carries over by look (the old Obsidian and the old default both land on Xerxes); in VS Code `xerxes.colorTheme` now defaults to `xerxes` and `obsidian` follows the editor's colours, so an explicit value of either name flips. The default theme's greys, link/working blue and failure red are tuned to read at WCAG AA on its own cards and selected rows, the Obsidian preview card shows its own colours, and an explicit no-palette `applyBackdrop` call is no longer overridden by the stored default.

@@ -187,12 +187,13 @@ describe('Desktop CSS & design system fixes', () => {
       ':root:not(#layout):not(#tool-ux) .atelier .railstatus .railstatus__orb,:root:not(#layout):not(#tool-ux) .atelier .railstatus[data-tone=\'working\'] .railstatus__orb{display:none}',
     )
 
-    // 6. SCM compact layout min-width 240px, 640px single-column collapse, auto-height commit textarea.
-    expect(layoutCss).toContain(
-      '.desktop-rail .scm.scm--compact{display:grid;grid-template-columns:minmax(240px,36%) minmax(0,1fr)}',
-    )
-    expect(layoutCss).toContain('@container (max-width:640px){')
+    // 6. Bound the file column and switch to a single pane inside a narrow rail.
+    expect(layoutCss).toContain('grid-template-columns:var(--scm-list-width) 1px minmax(0,1fr)')
+    expect(layoutCss).toContain('@container scm-layout (max-width:640px){')
+    expect(layoutCss).toContain('.scm.scm--reading>.panel-divider,')
+    expect(layoutCss).toContain('.scm.scm--reading>.scm__side{display:none}')
     expect(layoutCss).toContain('.scm__commit textarea{min-height:56px;height:auto;')
+    expect(layoutCss).toContain('[data-wrap=true] .diff-code{white-space:pre-wrap;overflow-wrap:anywhere}')
 
     // 7. Zero live backdrop-filter on opaque composer & ThreadDetailsCard, and zero feTurbulence grain.
     expect(vibesCss).not.toContain('--t3-grain')
@@ -302,6 +303,27 @@ describe('Desktop CSS & design system fixes', () => {
     expect(vibesCss).toContain(':is(.stream,.modal__side,.desktop-rail .studio-sheet-content)::-webkit-scrollbar-thumb{background-color:transparent}')
   })
 
+  test('the working composer keeps a neutral highlight even when the palette has tinted titles', () => {
+    expect(vibesCss).toContain('.composer-wrap:not(.agent-dock):has(>.composer-status)::after{opacity:1;background:var(--x-aurora) 0 0 / 200% 100%')
+    const cycle = /--x-aurora:repeating-linear-gradient\(90deg,([^;]+) 50%\);/.exec(vibesCss)?.[1]
+    const stops = cycle?.split(',').map(stop => stop.trim()) ?? []
+    expect(stops.length).toBeGreaterThan(2)
+    expect(stops[0]).toBe(stops.at(-1))
+    for (const palette of PALETTES) {
+      const variants = 'only' in palette ? [palette.only] : [palette.light, palette.dark]
+      for (const { foreground } of variants) {
+        const opacities = stops.map(stop => {
+          const color = Bun.color(stop.replace('var(--x-title)', foreground), '{rgba}')
+          if (!color) throw new Error(`Invalid composer gradient stop in ${palette.name}: ${stop}`)
+          expect(color.r, palette.name).toBe(color.g)
+          expect(color.g, palette.name).toBe(color.b)
+          return color.a
+        })
+        expect(new Set(opacities).size).toBeGreaterThan(1)
+      }
+    }
+  })
+
   test('desktop typography, palette-owned links, flat inline surfaces, and direct workspace headers stay enforced', () => {
     // Default chrome starts at 13px (M) with at most 2 font families (no 3rd Didot serif).
     expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
@@ -310,7 +332,6 @@ describe('Desktop CSS & design system fixes', () => {
     // The motion layer: spring easings exist, entrances run once on mount, and every
     // looping animation is paused while the window is hidden, unfocused or occluded.
     expect(vibesCss).toContain('--m-soft:linear(')
-    expect(vibesCss).toContain('@keyframes x-aurora')
     expect(vibesCss).toContain('@starting-style{opacity:0;translate:0 12px}')
     expect(vibesCss).toContain(":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after")
     for (const loop of ['x-aurora', 'x-ping', 'x-stop-ring', 'x-shine']) {
@@ -325,7 +346,7 @@ describe('Desktop CSS & design system fixes', () => {
 
     // Zero marketing hero banner on Specialists and zero decorative eyebrow kickers.
     expect(atelierCss).not.toContain('.agents-hero__eyebrow')
-    expect(atelierCss).toContain('.agents-head{')
+    expect(atelierCss).toContain('.workspace-heading{')
     expect(vibesCss).not.toContain('.t3-file-badge--')
 
     // Markdown links inherit active palette tokens rather than hardcoded cobalt hexes.
@@ -350,9 +371,9 @@ describe('Desktop CSS & design system fixes', () => {
     expect(vibesCss).toContain('.modal.xcontrols .modal__side .mtab.xcontrols__tab{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;width:100%;height:auto;min-height:48px;')
     expect(vibesCss).toContain('.modal.xcontrols>.modal__main:not(:has(>.settings-topbar)){padding:24px 32px 40px}')
 
-    // SuperagentPanels .xlist rules are scoped to .xpanel so XChoice dropdown rows are never clobbered.
-    expect(vibesCss).toContain('.atelier .xpanel .xlist{')
-    expect(vibesCss).toContain('.atelier .xpanel .xlist__row{')
+    // Supervisor rows use their own selectors, separate from XChoice dropdown rows.
+    expect(vibesCss).toContain('.atelier .super-page .super-options{')
+    expect(vibesCss).toContain('.atelier .super-page .super-open{')
     expect(vibesCss).not.toContain('.atelier .xlist__row{display:flex;align-items:flex-start;')
 
     // Supervisor Inbox badge uses semantic contrast tokens (legible in both light & dark modes).
@@ -410,4 +431,45 @@ describe('Desktop CSS & design system fixes', () => {
     // Settings is a solid sheet: its lit top bar keeps a solid base because content scrolls under it.
     expect(vibesCss).toMatch(/& \.settings-topbar\{background:linear-gradient\([^}]+,var\(--x-screen\)\}/)
   })
+})
+
+test('Settings keeps readable Xerxes hints and a single gap before the first group', () => {
+  expect(vibesCss).toMatch(/\[data-palette='xerxes'\][^{]*:not\(\[data-host='vscode'\]\)[^{]*\.atelier\{\s*& :is\(\.modal\[data-active-tab\],\.rsec__search\) :is\(input,textarea\)::placeholder\{color:var\(--x-secondary\);opacity:1\}/)
+  expect(vibesCss).toContain('.modal[data-active-tab] .seg button.is-on{color:var(--x-accent-text);background:var(--x-accent-soft)}')
+  expect(vibesCss).toContain('.settings-page-body>.modal__sub+*')
+  expect(vibesCss).toContain('.settings-page-body>.modal__sub+.field>label:first-child{margin-top:0}')
+  expect(vibesCss).toContain('.terminal-row__meta{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}')
+  expect(vibesCss).toMatch(/@container terminal [^}]*\.terminal-row__head\{flex-wrap:wrap;[^@]*\.terminal-row__actions\{flex:1 1 100%/)
+})
+
+test('compact panels let names wrap and keep keyboard actions visible', () => {
+  expect(vibesCss).toContain('.rsec__row--artifact>.rsec__open){height:auto;min-height:32px')
+  expect(vibesCss).toMatch(/\.rsec__row \.rsec__name\{[^}]*-webkit-line-clamp:2;white-space:normal;[^}]*overflow-wrap:anywhere/)
+  expect(vibesCss).toContain('.rsec__row:focus-within .rsec__pin{opacity:1}')
+  expect(vibesCss).toContain('.rsec__kind-pill:is([data-kind=\'html\'],[data-kind=\'code\']){color:var(--x-secondary)')
+  expect(vibesCss).toContain('.swarm-board:not([data-split]) .swarm-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))')
+  expect(vibesCss).toContain('.scm-file__open{flex-direction:column;align-items:stretch;gap:2px}')
+  expect(vibesCss).toContain('.scm-file__open,.seg button):focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px}')
+  expect(readCss('GitPanel.tsx')).toContain('aria-description={file.path}')
+  expect(readCss('GitPanel.tsx')).toContain("aria-current={isSelected ? 'true' : undefined}")
+})
+
+test('compact metadata remains readable when the title needs its own line', () => {
+  expect(vibesCss).toContain(".terminal-row:has([aria-expanded='true']) .terminal-row__command{white-space:pre-wrap;overflow-wrap:anywhere}")
+  expect(vibesCss).toContain('.scm-file__dir{flex:none;max-width:100%;line-height:1.3}')
+  expect(vibesCss).toMatch(/@container artifact \(max-width:330px\)[^@]*\.rsec__row--artifact \.rsec__name\{flex:1 0 calc\(100% - 28px\)\}/)
+  expect(vibesCss).toContain('.swarm-channel__name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}')
+  expect(vibesCss).toContain('.swarm-board button.swarm-channel.is-archived{opacity:1}')
+})
+
+test('card focus remains separate from the checked border and conditional controls retain keyboard navigation', () => {
+  expect(vibesCss).toContain('.palette-grid .palette-card:focus-visible{outline:2px solid var(--x-focus);outline-offset:2px}')
+  expect(readCss('Overlays.tsx')).toContain('variant="segments" label="Blur" ariaLabelledBy="backdrop-system-blur"')
+  const panels = readCss('RailSections.tsx')
+  expect(panels).toContain('input.current?.focus()')
+  expect(panels).toContain('agentKindLabel(row.agentDetails).toLowerCase().includes(query)')
+  expect(panels).toContain('(!hideFinished || query) && finished.map(line)')
+  expect(panels).toMatch(/setLoaded\(false\); setReload\(value => value \+ 1\).*?>Retry/)
+  expect(readCss('TerminalsPanel.tsx')).toContain('setOpen(false); inspectButton.current?.focus()')
+  expect(readCss('SideQuestionActivity.tsx')).toMatch(/const paused = usePerfPaused\(\)[\s\S]*?if \(paused\) return[\s\S]*?clearInterval\(timer\)/)
 })

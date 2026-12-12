@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { RuntimeBrandIcon } from './BrandMark.js'
 import { PickerLayer } from './Overlays.js'
 import { T3Icon } from './T3Icons.js'
+import { menuDestination } from '../../client/menuNavigation.js'
 import { useDialogFocus } from './dialogFocus.js'
 import {
   ageOf,
@@ -86,14 +87,17 @@ export function ImportChatModal({
     setError(null)
   }, [open, initialRuntime])
 
-  const load = useCallback(async (opts?: { readonly allProjects?: boolean; readonly runtime?: string }) => {
+  const requestId = useRef(0)
+  const load = useCallback(async () => {
+    const id = ++requestId.current
     setLoading(true)
     setError(null)
     const res = await store.listImportableExternalSessions({
-      runtime: opts?.runtime ?? 'all',
-      allProjects: opts?.allProjects ?? allProjects,
+      runtime: 'all',
+      allProjects,
       limit: 120,
     })
+    if (requestId.current !== id) return
     setLoading(false)
     if (!res.ok) {
       setError(res.error || 'Could not load external chats.')
@@ -105,8 +109,9 @@ export function ImportChatModal({
 
   useEffect(() => {
     if (!open || initialSessions !== undefined) return
-    void load({ allProjects, runtime: 'all' })
-  }, [open, allProjects, initialSessions, load])
+    void load()
+    return () => { requestId.current++ }
+  }, [open, initialSessions, load])
 
   useEffect(() => {
     if (open) searchRef.current?.focus()
@@ -115,7 +120,7 @@ export function ImportChatModal({
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || !dialogRef.current?.contains(document.activeElement)) return
       event.preventDefault()
       event.stopImmediatePropagation()
       if (!importingId) onClose()
@@ -212,7 +217,7 @@ export function ImportChatModal({
         className="backdrop import-chat-backdrop"
         onClick={() => { if (!importingId) onClose() }}
         onKeyDown={event => {
-          if (event.key === 'Escape') {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
             event.preventDefault()
             event.stopPropagation()
             if (!importingId) onClose()
@@ -239,7 +244,7 @@ export function ImportChatModal({
                 title="Refresh list"
                 aria-label="Refresh importable chats"
                 disabled={loading || Boolean(importingId)}
-                onClick={() => void load({ allProjects, runtime: 'all' })}
+                onClick={() => void load()}
               >
                 <T3Icon name="refresh" size={14} />
               </button>
@@ -256,11 +261,24 @@ export function ImportChatModal({
             </div>
           </div>
 
-          <div className="import-chat-modal__tabs" role="tablist" aria-label="Filter by runtime">
+          <div className="import-chat-modal__tabs" role="tablist" aria-label="Filter by runtime"
+            onKeyDown={event => {
+              if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+              const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+              const current = tabs.findIndex(tab => tab === document.activeElement)
+              const key = event.key === 'ArrowRight' ? 'ArrowDown' : event.key === 'ArrowLeft' ? 'ArrowUp' : event.key
+              if (event.key === 'ArrowUp' || event.key === 'ArrowDown') return
+              const next = menuDestination(key, current, tabs.length)
+              if (next === undefined) return
+              event.preventDefault()
+              tabs[next]?.focus()
+              tabs[next]?.click()
+            }}>
             <button
               type="button"
               role="tab"
               aria-selected={runtime === 'all'}
+              tabIndex={runtime === 'all' || !runtimeTabs.some(tab => tab.id === runtime) ? 0 : -1}
               className={`import-chat-modal__tab${runtime === 'all' ? ' is-active' : ''}`}
               onClick={() => setRuntime('all')}
             >
@@ -273,6 +291,7 @@ export function ImportChatModal({
                 type="button"
                 role="tab"
                 aria-selected={runtime === tab.id}
+                tabIndex={runtime === tab.id ? 0 : -1}
                 className={`import-chat-modal__tab${runtime === tab.id ? ' is-active' : ''}`}
                 onClick={() => {
                   setRuntime(tab.id)
@@ -304,7 +323,7 @@ export function ImportChatModal({
                   type="button"
                   className="import-chat-modal__clear"
                   aria-label="Clear search"
-                  onClick={() => setQuery('')}
+                  onClick={() => { setQuery(''); searchRef.current?.focus() }}
                 >
                   <T3Icon name="close" size={11} />
                 </button>
@@ -315,7 +334,12 @@ export function ImportChatModal({
               className={`import-chat-modal__scope-btn${allProjects ? ' is-on' : ''}`}
               aria-pressed={allProjects}
               title={allProjects ? 'Showing chats from all folders on this machine' : 'Showing chats matching the active folder'}
-              onClick={() => setAllProjects(prev => !prev)}
+              disabled={Boolean(importingId)}
+              onClick={() => {
+                setSessions([])
+                setLoading(true)
+                setAllProjects(prev => !prev)
+              }}
             >
               {allProjects ? 'All folders' : 'This folder'}
             </button>
@@ -323,14 +347,19 @@ export function ImportChatModal({
 
           {error && <p className="import-chat-modal__err" role="alert">{error}</p>}
 
-          <div className="import-chat-modal__list" role="list" aria-label="Importable conversations">
+          <div className="import-chat-modal__list" role="list" aria-label="Importable conversations" aria-busy={loading}>
             {loading && sessions.length === 0 ? (
-              <div className="import-chat-modal__empty">Scanning external runtime sessions…</div>
+              <div className="import-chat-modal__empty" role="status">Scanning external runtime sessions…</div>
             ) : visibleSessions.length === 0 ? (
-              <div className="import-chat-modal__empty">
+              <div className="import-chat-modal__empty" role="status">
                 {query
                   ? 'No matching chats found.'
-                  : 'No chats found for this filter. Try switching to All folders or importing directly by session ID below.'}
+                  : 'No chats found for this filter. You can also import by session ID.'}
+                {(query || runtime !== 'all') && <button type="button" className="btn btn--ghost" onClick={() => {
+                  setRuntime('all')
+                  setQuery('')
+                  searchRef.current?.focus()
+                }}>Clear filters</button>}
               </div>
             ) : (
               visibleSessions.map(item => {
@@ -369,7 +398,8 @@ export function ImportChatModal({
                     <button
                       type="button"
                       className="btn import-chat-modal__btn"
-                      disabled={Boolean(importingId)}
+                      aria-label={`${item.alreadyImported ? 'Re-import' : 'Import'} ${item.title || item.id} from ${item.runtimeName}`}
+                      disabled={loading || Boolean(importingId)}
                       onClick={() => void handleImport(item)}
                     >
                       {busy ? 'Importing…' : item.alreadyImported ? 'Re-import' : 'Import'}

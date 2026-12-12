@@ -40,7 +40,13 @@ export function SupervisorControls({ tab, tabs, onTab, onClose, children }: Supe
   }, [tab])
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing || !dialog.current?.contains(document.activeElement)) return
+      const input = document.activeElement
+      if (input instanceof HTMLInputElement && input.type === 'search' && input.value) {
+        // Native search inputs clear themselves on Escape.
+        event.stopPropagation()
+        return
+      }
       event.preventDefault()
       event.stopPropagation()
       onClose()

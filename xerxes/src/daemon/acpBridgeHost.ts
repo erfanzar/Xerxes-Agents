@@ -533,6 +533,7 @@ interface ActiveCodexSession {
 
 interface LastAcpAuthChallenge {
   readonly agentId: string
+  readonly codexPath?: string
   readonly args: readonly string[]
   readonly authMethods: readonly AcpRuntimeAuthMethod[]
   readonly command: string
@@ -640,7 +641,10 @@ export class DaemonAcpBridgeHost {
   } {
     const agents = this.options.discoverAgents
       ? this.options.discoverAgents(this.options.env ? { env: this.options.env } : undefined)
-      : discoverExternalAcpAgents(this.options.env ? { env: this.options.env } : undefined)
+      : discoverExternalAcpAgents({
+          ...(this.options.env ? { env: this.options.env } : {}),
+          ...(this.options.homeDir ? { homeDir: this.options.homeDir } : {}),
+        })
     return {
       agents,
       active: sessionId ? this.getBinding(sessionId) : null,
@@ -962,7 +966,7 @@ export class DaemonAcpBridgeHost {
       const currentModeName = DEFAULT_CODEX_MODES.find(m => m.id === currentMode)?.name ?? currentMode
       const currentModelName = models.find(m => m.id === initialModel)?.name ?? initialModel
       const codexCapabilities: AcpRuntimeCapabilities = {
-        prompt: { image: false, audio: false, embedded_context: false },
+        prompt: { image: true, audio: false, embedded_context: false },
         session: { load: false, resume: true, fork: false, list: false, close: false, additional_directories: false },
         mcp: { http: false, sse: false },
         auth_methods: [],
@@ -1194,7 +1198,7 @@ export class DaemonAcpBridgeHost {
     explicitConfigId?: string,
   ): Promise<AcpBindingMutationResult> {
     const sid = sessionId.trim()
-    const targetModeId = modeId.trim()
+    let targetModeId = modeId.trim()
     if (!sid) {
       return { ok: false, error: 'session_id is required to set an ACP mode.' }
     }
@@ -1225,6 +1229,16 @@ export class DaemonAcpBridgeHost {
       }
     }
 
+    if (existing.binding.provider === 'codex' && !existing.nativeModes.some(mode => mode.id === targetModeId)) {
+      // Old Codex CLI bindings persist Xerxes mode names. Only select an
+      // equivalent offered by this adapter, never synthesize an approval mode.
+      const aliases: Record<string, string> = {
+        manual: 'read-only', plan: 'read-only', auto: 'workspace-write', turbo: 'agent-full-access',
+      }
+      const native = existing.nativeModes.find(mode => mode.id === aliases[targetModeId])
+      if (!native) return { ok: false, error: `Codex does not offer mode "${targetModeId}".` }
+      targetModeId = native.id
+    }
     const modeConfigId = explicitConfigId?.trim() || resolveModeConfigId(existing.binding)
     const isSyntheticTurboRequest =
       targetModeId.toLowerCase() === ACP_TURBO_MODE_ID &&
@@ -1309,7 +1323,7 @@ export class DaemonAcpBridgeHost {
     explicitType?: string,
   ): Promise<AcpBindingMutationResult> {
     const sid = sessionId.trim()
-    const targetConfigId = configId.trim()
+    let targetConfigId = configId.trim()
     if (!sid) {
       return { ok: false, error: 'session_id is required to set an ACP config option.' }
     }
@@ -1321,6 +1335,12 @@ export class DaemonAcpBridgeHost {
       return { ok: false, error: `No external ACP agent is connected for session "${sid}".` }
     }
 
+    // A saved CLI session uses thought_level. Native codex-acp advertises
+    // the same setting as reasoning_effort, including on a resumed session.
+    if (existing.binding.provider === 'codex' && existing.binding.thought_level_config_id &&
+        ['thought_level', 'reasoning_effort', 'thinking_level'].includes(targetConfigId.toLowerCase())) {
+      targetConfigId = existing.binding.thought_level_config_id
+    }
     const existingOpt = existing.binding.config_options?.find(
       item => item.id.toLowerCase() === targetConfigId.toLowerCase(),
     )
@@ -1448,6 +1468,7 @@ export class DaemonAcpBridgeHost {
 
     const resolveCommandAndArgs = (): {
       readonly args: readonly string[]
+      readonly codexPath?: string
       readonly command: string
       readonly cwd: string
       readonly provider: AcpExternalAgentProvider
@@ -1457,13 +1478,17 @@ export class DaemonAcpBridgeHost {
         const command = discovered?.binaryPath ?? discovered?.command ?? splitCommandString(activeAcp.binding.command ?? '')[0] ?? ''
         const args = discovered?.args ?? splitCommandString(activeAcp.binding.command ?? '').slice(1)
         if (command) {
-          return { command, args, cwd: activeAcp.binding.cwd, provider: activeAcp.binding.provider }
+          return {
+            command, args, cwd: activeAcp.binding.cwd, provider: activeAcp.binding.provider,
+            ...(discovered?.env?.CODEX_PATH ? { codexPath: discovered.env.CODEX_PATH } : {}),
+          }
         }
       }
       if (cached && (!request.agentId || request.agentId === cached.agentId)) {
         return {
           command: cached.command,
           args: cached.args,
+          ...(cached.codexPath ? { codexPath: cached.codexPath } : {}),
           cwd: cached.cwd,
           provider: cached.provider,
         }
@@ -1474,6 +1499,7 @@ export class DaemonAcpBridgeHost {
           return {
             command: discovered.binaryPath ?? discovered.command!,
             args: discovered.args ?? [],
+            ...(discovered.env?.CODEX_PATH ? { codexPath: discovered.env.CODEX_PATH } : {}),
             cwd: resolve(request.cwd ?? process.cwd()),
             provider: discovered.provider,
           }
@@ -1540,7 +1566,9 @@ export class DaemonAcpBridgeHost {
             ? { ...transferredAgyEnv, ...this.options.env }
             : { ...process.env, ...transferredAgyEnv },
         )
-      : this.options.env
+      : target.provider === 'codex' && target.codexPath
+        ? { ...(this.options.env ?? process.env), CODEX_PATH: target.codexPath }
+        : this.options.env
     const clientOptions: AcpStdioClientOptions = {
       command: target.command,
       args: target.args,
@@ -1551,7 +1579,7 @@ export class DaemonAcpBridgeHost {
       ? this.options.createAcpClient(clientOptions)
       : new AcpStdioClient(clientOptions)
     try {
-      const initResult = await ephemeralClient.initialize()
+      const initResult = await ephemeralClient.initialize(acpInitializeOptions(target.provider))
       const discoveredMethod = initResult.authMethods.find(item => item.id === methodId)
       const discoveredTermMeta = isAcpRecord(discoveredMethod?.meta?.['terminal-auth'])
         ? discoveredMethod.meta['terminal-auth']
@@ -2190,18 +2218,39 @@ export class DaemonAcpBridgeHost {
               })
               .catch(() => existing.client.newSession({ cwd: existing.binding.cwd }))
           : await existing.client.newSession({ cwd: existing.binding.cwd })
+      if (created.sessionId === existing.externalSessionId) {
+        throw new Error('The adapter did not open a separate session for the side question.')
+      }
       sideSessionId = created.sessionId
       existing.sideSessionIds.add(sideSessionId)
 
+      const codexSide = existing.binding.provider === 'codex'
+        ? extractAcpSessionModelAndModeState(created)
+        : undefined
       if (desiredModel) {
-        const setRes = await existing.client
-          .setModel({
+        const configId = codexSide?.model_config_id ?? existing.binding.model_config_id
+        try {
+          await existing.client.setModel({
             sessionId: sideSessionId,
             modelId: desiredModel,
-            ...(existing.binding.model_config_id ? { configId: existing.binding.model_config_id } : {}),
+            ...(configId ? { configId } : {}),
           })
-          .catch(() => undefined)
-        void setRes
+        } catch (error) {
+          // Legacy adapters can run a side question only with the default model.
+          if (codexSide) throw error
+        }
+      }
+      if (codexSide) {
+        // Codex can write without a permission callback. Both forks and new
+        // sessions start with their own sandbox, independent of the main tab.
+        const configId = codexSide.mode_config_id ?? existing.binding.mode_config_id
+        const raw = await existing.client.setMode({
+          sessionId: sideSessionId,
+          modeId: 'read-only',
+          ...(configId ? { configId } : {}),
+        })
+        const mode = extractAcpSessionModelAndModeState({ raw }).current_mode
+        if (mode && mode !== 'read-only') throw new Error('Codex did not switch the side question to read-only mode.')
       }
 
       const promptText = usedFork && request.forkedPrompt ? request.forkedPrompt : request.prompt
@@ -2502,10 +2551,11 @@ export class DaemonAcpBridgeHost {
         }
       }
 
-      // Claude Code stream-json runner
+      // Claude Code stream-json and Codex exec-json runners.
       try {
         const result = await existing.runner.prompt({
           text: request.fallbackInlineText ?? request.text,
+          ...(existing.kind === 'codex-exec-json' && request.images?.length ? { images: request.images } : {}),
           signal: combinedSignal,
           ...(request.permissionMode ? { permissionMode: request.permissionMode } : {}),
           onEvent: handleBridgeEvent,
@@ -2534,8 +2584,9 @@ export class DaemonAcpBridgeHost {
             cancelled: true,
           }
         }
-        const message = errorMessage(error)
-        request.onEvent({ type: 'error', message })
+        const reported = existing.kind === 'codex-exec-json' && lastError
+        const message = reported || errorMessage(error)
+        if (!reported) request.onEvent({ type: 'error', message })
         return {
           assistantText,
           thinkingText,
@@ -2929,7 +2980,7 @@ export class DaemonAcpBridgeHost {
     })
 
     try {
-      initResult = await client.initialize()
+      initResult = await client.initialize(acpInitializeOptions(params.provider))
       const wireMcpServers = buildAcpWireMcpServers(params.mcpServers, initResult.mcpCapabilities)
       const sessionAdditionalDirs =
         initResult.sessionCapabilities.additionalDirectories && normalizedAdditionalDirs.length > 0
@@ -3086,7 +3137,11 @@ export class DaemonAcpBridgeHost {
         // Default Antigravity (`agy acp`) to Turbo on fresh connect, or restore a
         // persisted/explicit mode (e.g. `auto`, `turbo`, `accept-edits`, `plan`) after
         // `session/resume` / reconnect because agents like `agy acp` reset mode to `default`.
-        await this.setMode(params.sessionId, desiredMode).catch(() => undefined)
+        const result = await this.setMode(params.sessionId, desiredMode)
+        if (!result.ok && params.provider === 'codex') {
+          if (this.active.get(params.sessionId) === entry) await this.disconnect(params.sessionId, { keepGeneration: true })
+          return { ok: false, error: result.error }
+        }
       }
 
       if (opened.via === 'load' && initialReplayEvents.length > 0) {
@@ -3155,6 +3210,7 @@ export class DaemonAcpBridgeHost {
         const authMethods = mapAuthMethodsToWire(initResult?.authMethods ?? [])
         this.lastAuthChallengeBySession.set(params.sessionId, {
           agentId: params.agentId,
+          ...(params.provider === 'codex' && params.env?.CODEX_PATH ? { codexPath: params.env.CODEX_PATH } : {}),
           command: params.command,
           args: launchArgs,
           cwd: params.cwd,
@@ -3340,6 +3396,12 @@ export function extractAcpSessionModelAndModeState(input: {
     ...(thoughtLevelsFromConfig.length > 0 ? { thought_levels: thoughtLevelsFromConfig } : {}),
     ...(thoughtLevelConfigId ? { thought_level_config_id: thoughtLevelConfigId } : {}),
   }
+}
+
+// codex-acp 2.x dispatches by protocolVersion. Xerxes sends the v1 envelope
+// (clientInfo, clientCapabilities, session/prompt), including during sign-in.
+function acpInitializeOptions(provider: AcpExternalAgentProvider) {
+  return provider === 'codex' ? { protocolVersion: 1 } : undefined
 }
 
 async function openOrResumeAcpSession(
@@ -4050,6 +4112,7 @@ function projectAcpBindingWithHostTurbo(
   entry: ActiveAcpSession,
   binding: AcpSessionBinding,
 ): AcpSessionBinding {
+  if (binding.provider === 'codex') return binding
   const augmentedModes =
     entry.nativeModes.length > 0
       ? augmentModesWithHostTurbo(entry.nativeModes)

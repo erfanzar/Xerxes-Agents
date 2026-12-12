@@ -3004,6 +3004,21 @@ lifecycle ACP RPCs bypass the foreground turn queue (`acp.agents`,
 `acp.catalog`, `acp.sessions`, and `acp.importable_sessions` are read-only;
 `acp.import_session` runs serialized).
 
+Codex discovery checks `XERXES_CODEX_ACP_CMD`, the installed ACP binaries,
+then the Codex adapter in Zed's user registry on macOS and Linux before
+falling back to `codex exec --json`. Explicit custom agent entries still
+override discovery. Automatically discovered adapters use the installed
+Codex CLI for their model list and execution when available. An explicit
+`CODEX_PATH` wins. Without a local CLI the adapter keeps its bundled default.
+The Codex adapter receives ACP v1 requests, including
+during authentication. Model, reasoning effort and permission choices come
+from the adapter. Reconnecting a CLI thread translates its saved mode and
+effort to the advertised options. A rejected mode stops the connection.
+Codex side questions select read-only mode in a separate session before
+prompting, including when that session is a fork of a writable conversation.
+Both transports accept validated turn images. The CLI uses private temporary
+files for `--image` on new and resumed turns and removes them after the turn.
+
 - `acp.agents` `{ session_id?, session_key? }` → `{ ok: true, agents: AcpExternalAgentInfo[], active: AcpSessionBinding | null }`.
 - `acp.catalog` `{ session_id?, session_key? }`
   → `{ ok: true, connected: boolean, binding?: AcpSessionBinding, commands: AcpAvailableCommand[], skills: AcpDiscoveredSkill[], capabilities?: AcpRuntimeCapabilities, config_options: AcpConfigOption[] }`.

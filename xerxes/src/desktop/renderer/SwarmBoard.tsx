@@ -35,6 +35,7 @@ import {
   formatInspectorToolResult,
   stripInspectorSystemEnvelope,
 } from './swarmInspectorFormat.js'
+import { ImmortalsDraft } from './RailStarters.js'
 import { SwarmGraph } from './SwarmGraph.js'
 import { parseSwarmTimestampMs, type SwarmGraphModeInput } from './swarmGraphModel.js'
 import {
@@ -84,6 +85,7 @@ export interface SwarmBoardActions {
 }
 
 export interface SwarmBoardProps {
+  readonly onPrepared?: () => void
   readonly snap?: Snapshot
   readonly status?: SwarmStatusSnapshot | null
   readonly messages?: readonly SwarmBoardMessage[]
@@ -119,6 +121,8 @@ export interface SwarmBoardProps {
 }
 
 export interface SwarmBoardViewProps {
+  readonly externalAcp?: boolean
+  readonly onPrepared?: () => void
   readonly status: SwarmStatusSnapshot | null
   readonly channels: readonly SwarmChannelSnapshot[]
   readonly members: readonly SwarmMemberSnapshot[]
@@ -223,9 +227,12 @@ export function swarmLiveBadgeState(
   online: boolean,
   status: Pick<SwarmStatusSnapshot, 'active'> | null,
   counts: Pick<SwarmMemberCounts, 'working' | 'waiting' | 'stopped'>,
-): { readonly label: 'Live' | 'Paused' | 'Offline' | 'Idle'; readonly live: boolean; readonly ariaLabel: string } {
+): { readonly label: 'Live' | 'Waiting' | 'Paused' | 'Offline' | 'Idle'; readonly live: boolean; readonly ariaLabel: string } {
   if (!online) return { label: 'Offline', live: false, ariaLabel: 'Immortals offline' }
-  if (status?.active) return { label: 'Live', live: true, ariaLabel: 'Live Immortals updates' }
+  if (status?.active && counts.working === 0 && counts.waiting > 0) {
+    return { label: 'Waiting', live: false, ariaLabel: 'Team waiting for work' }
+  }
+  if (status?.active && counts.working > 0) return { label: 'Live', live: true, ariaLabel: 'Live Immortals updates' }
   if (counts.stopped > 0 && counts.working === 0 && counts.waiting === 0) {
     return { label: 'Paused', live: false, ariaLabel: 'Immortals paused' }
   }
@@ -327,10 +334,8 @@ function buildMemberInsights(
       (member.current_activity ? cleanSingleLineSnippet(member.current_activity, 96) : '') ||
       (member.group ? `${member.group} · @${member.name}` : '')
     const postedDone = Boolean(latestPost && /\[done\]/i.test(latestPost.text))
-    const done =
-      member.killed ||
-      member.state === 'killed' ||
-      (postedDone && member.state !== 'working')
+    // Retiring a worker is not evidence that the worker finished its assignment.
+    const done = postedDone && member.state !== 'working'
     insights.set(member.name, { latestPost, latestSnippet, briefTitle, done })
   }
   return insights
@@ -2078,6 +2083,31 @@ const SwarmMemberRow = memo(function SwarmMemberRow(props: SwarmMemberRowProps):
   return renderSwarmMemberRow(props)
 })
 
+function moveSwarmTab(event: KeyboardEvent<HTMLDivElement>): void {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+  const current = tabs.findIndex(tab => tab === event.target)
+  if (current < 0 || tabs.length < 2) return
+  let next: number
+  switch (event.key) {
+    case 'Home': next = 0; break
+    case 'End': next = tabs.length - 1; break
+    case 'ArrowLeft': next = (current + tabs.length - 1) % tabs.length; break
+    case 'ArrowRight': next = (current + 1) % tabs.length; break
+    case 'ArrowUp':
+    case 'ArrowDown':
+      // The narrow view switcher wraps to two rows. Keep the same column.
+      if (tabs.length !== 4 || tabs[0]?.offsetTop === tabs[2]?.offsetTop || !tabs[0]?.classList.contains('swarm-tab')) return
+      next = (current + 2) % tabs.length
+      break
+    default: return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  tabs[next]?.focus()
+  tabs[next]?.click()
+}
+
 /** Pure presentational Swarm Board view (testable both via SSR and direct element callbacks). */
 export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
   const {
@@ -2162,9 +2192,27 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
   const postChannel = selectedChannel === '*' ? 'main' : selectedChannel
   const postChannelMeta = channels.find(entry => entry.name === postChannel)
   const postChannelArchived = postChannelMeta?.archived === true
+  const allTabStop = selectedChannel === '*' || !channels.some(channel => channel.name === selectedChannel)
   const hasCustomChannels = channels.some(channel => channel.name !== 'main' || channel.archived)
   const title = status?.title.trim() || 'Immortals'
   const overview = status?.overview ?? null
+  const idle = !status?.active && !members.length && !messages.length && !overview?.markdown.trim() && !inspectedMember
+  if (idle && activeTab === 'overview' && !props.externalAcp) {
+    return <section ref={boardRef} className="swarm-board" data-tab="overview" aria-label="Immortals Board">
+      <div className="team-start">
+        <header>
+          <span>{loading ? 'Checking team status…' : !online ? 'Offline' : error ? 'Status unavailable' : 'Immortals ready'}</span>
+          <button type="button" className="rsec__icon" aria-label="Refresh Immortals Board" title="Refresh team status"
+            disabled={!online || loading} onClick={onRefresh}><Icon name="retry" size={14} /></button>
+        </header>
+        {error && <p className="studio-error" role="alert">{error}</p>}
+        <ImmortalsDraft online={online} onPrepared={() => props.onPrepared?.()} />
+      </div>
+    </section>
+  }
+  const summary = overview?.summary?.trim()
+  const firstHeading = overview?.markdown.trimStart().match(/^#{1,6}[ \t]+([^\n]+)/)?.[1]?.trim()
+  const boardSelected = activeTab === 'board' || (isSplitView && activeTab === 'members')
   const hasNarrator = members.some(member => member.role === 'narrator' && !member.killed)
   const showNarratorFeedback = Boolean(hasNarrator || overview?.markdown.trim() || feedbackOpen)
   const mentionCandidates = !postChannelArchived && !mentionsDismissed
@@ -2219,7 +2267,8 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
     if (bucket) bucket.push(worker)
     else threadGroupMap.set(groupTitle, [worker])
   }
-  const threadGroups = [...threadGroupMap.entries()]
+  const threadGroups = [...threadGroupMap.entries()].filter(([, workers]) =>
+    workers.some(worker => worker.killed || worker.state !== 'working'))
 
   const isBoardFiltering = Boolean(boardQuery.trim()) || boardFilter !== 'all'
   const filteredBoardMessages = isBoardFiltering
@@ -2281,7 +2330,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
       data-inspecting={openMemberForInspect ? 'true' : undefined}
       aria-label="Immortals Board"
     >
-      {/* ── AGY-Inspired Header + Minimal Underline Tabs ── */}
+      {/* Team status and navigation */}
       <header className="swarm-board__header">
         <div className="swarm-board__title-row">
           <h3 className="swarm-board__title" title={title}>
@@ -2302,13 +2351,13 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               type="button"
               className="swarm-btn swarm-btn--ghost swarm-btn--xs swarm-board__icon-btn"
               aria-label="Refresh Immortals Board"
-              title="Refresh Immortals status and board"
+              title={status?.head ? `Refresh Immortals status and board · Latest message #${status.head}` : 'Refresh Immortals status and board'}
               disabled={!online || Boolean(busyAction)}
               onClick={onRefresh}
             >
               <Icon name="retry" size={12} />
             </button>
-            {armedKillTarget === 'all' ? (
+            {counts.livingWorkers > 0 && (armedKillTarget === 'all' ? (
               <>
                 <button
                   type="button"
@@ -2339,32 +2388,26 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 onClick={() => (onArmKill ? onArmKill('all') : onStopAll())}
               >
                 <Icon name="stop" size={12} />
-                <span>Stop</span>
+                <span>Stop all</span>
               </button>
-            )}
+            ))}
           </div>
         </div>
 
+        {armedKillTarget === 'all' && counts.livingWorkers > 0 &&
+          <p className="team-stop-warning" role="alert">Stopping all workers permanently deletes their share and branch workspaces.</p>}
         <div className="swarm-board__bar">
           <div
             className="swarm-tabs"
             role="tablist"
             aria-label="Immortals views"
-            onKeyDown={event => {
-              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return
-              const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-              if (tabs.length < 2) return
-              event.preventDefault()
-              const cur = tabs.findIndex(tab => tab === document.activeElement)
-              const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : cur < 0 ? 0 : (cur + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length
-              tabs[next]?.click()
-              tabs[next]?.focus()
-            }}
+            onKeyDown={moveSwarmTab}
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'overview'}
+              tabIndex={activeTab === 'overview' ? 0 : -1}
               className={`swarm-tab${activeTab === 'overview' ? ' is-selected' : ''}`}
               onClick={() => {
                 onCloseInspect?.()
@@ -2377,8 +2420,9 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
             <button
               type="button"
               role="tab"
-              aria-selected={isSplitView ? activeTab === 'board' || activeTab === 'members' : activeTab === 'board'}
-              className={`swarm-tab${(isSplitView ? activeTab === 'board' || activeTab === 'members' : activeTab === 'board') ? ' is-selected' : ''}`}
+              aria-selected={boardSelected}
+              tabIndex={boardSelected ? 0 : -1}
+              className={`swarm-tab${boardSelected ? ' is-selected' : ''}`}
               onClick={() => {
                 onCloseInspect?.()
                 onSelectTab?.('board')
@@ -2392,6 +2436,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'members'}
+                tabIndex={activeTab === 'members' ? 0 : -1}
                 className={`swarm-tab${activeTab === 'members' ? ' is-selected' : ''}`}
                 onClick={() => onSelectTab?.('members')}
               >
@@ -2403,6 +2448,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               type="button"
               role="tab"
               aria-selected={activeTab === 'graph'}
+              tabIndex={activeTab === 'graph' ? 0 : -1}
               className={`swarm-tab${activeTab === 'graph' ? ' is-selected' : ''}`}
               onClick={() => {
                 onCloseInspect?.()
@@ -2469,7 +2515,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
         </section>
       )}
 
-      {/* ── AGY-Inspired Live Immortals Overview ── */}
+      {/* Live team overview */}
       <section
         className="swarm-board__overview"
         data-pane="overview"
@@ -2493,7 +2539,28 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
             </div>
           ) : (
             <div className="swarm-ov-stack">
-              {/* 1. Running Card (live active workers) */}
+              {members.length > 0 && (
+                <div className="team-progress">
+                  <div className="team-progress__summary">
+                    {workerMembers.length > 0 ? (
+                      <span className="swarm-ov-progress__label">
+                        <strong>{completedWorkers.length} of {workerMembers.length}</strong> tasks done
+                      </span>
+                    ) : <span>Coordinator only</span>}
+                    <span className="swarm-board__counts" aria-label="Member status counts">
+                      {counts.working > 0 && <span className="swarm-count" data-tone="working"><strong>{counts.working}</strong> active</span>}
+                      {counts.waiting > 0 && <span className="swarm-count" data-tone="waiting"><strong>{counts.waiting}</strong> waiting</span>}
+                      {counts.stopped > 0 && <span className="swarm-count" data-tone="stopped"><strong>{counts.stopped}</strong> stopped</span>}
+                      {counts.killed > 0 && <span className="swarm-count" data-tone="killed"><strong>{counts.killed}</strong> killed</span>}
+                    </span>
+                  </div>
+                  {workerMembers.length > 0 && (
+                    <progress aria-label="Workers reporting completion" value={completedWorkers.length} max={workerMembers.length} />
+                  )}
+                </div>
+              )}
+
+              {/* Show active assignments once, before the remaining task groups. */}
               {runningWorkers.length > 0 && (
                 <div className="swarm-ov-card swarm-ov-card--running">
                   <div className="swarm-ov-card__head swarm-ov-card__head--static">
@@ -2508,10 +2575,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                         insight?.briefTitle ||
                         worker.current_activity ||
                         `@${worker.name}`
-                      const snippet =
-                        worker.current_activity && worker.current_activity !== headline
-                          ? worker.current_activity
-                          : insight?.latestSnippet || ''
+                      const snippet = [worker.current_activity, insight?.latestSnippet].find(text => text && text !== headline)
                       return (
                         <button
                           key={worker.name}
@@ -2524,7 +2588,6 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                               <Icon name="spinner" size={14} />
                             </span>
                             <span className="swarm-ov-task-row__title">{headline}</span>
-                            <span className="swarm-ov-pill swarm-ov-pill--working">Working</span>
                             <span className="swarm-ov-member-chip">
                               <SimurghSprite
                                 role={resolveSimurghRole(worker.name, worker.role)}
@@ -2545,100 +2608,36 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 </div>
               )}
 
-              {/* 2. Compact Progress Summary Bar (without duplicating completed workers listed in Threads) */}
-              {members.length > 0 && (
-                <div className="swarm-ov-card swarm-ov-card--progress">
-                  <div className="swarm-ov-card__head swarm-ov-card__head--static">
-                    <span className="swarm-ov-ring" data-complete={workerMembers.length > 0 && completedWorkers.length === workerMembers.length ? 'true' : undefined} aria-hidden="true" />
-                    <span className="swarm-ov-progress__label">
-                      <strong>{completedWorkers.length} of {workerMembers.length}</strong> tasks done
-                    </span>
-                    <span className="swarm-board__counts" aria-label="Member status counts">
-                      <span className="swarm-count" data-tone={counts.working > 0 ? 'working' : undefined}>
-                        <strong>{counts.working}</strong> active
-                      </span>
-                      <span className="swarm-count" data-tone={counts.waiting > 0 ? 'waiting' : undefined}>
-                        <strong>{counts.waiting}</strong> waiting
-                      </span>
-                      {counts.stopped > 0 && (
-                        <span className="swarm-count" data-tone="stopped">
-                          <strong>{counts.stopped}</strong> stopped
-                        </span>
-                      )}
-                      {counts.killed > 0 && (
-                        <span className="swarm-count" data-tone="killed">
-                          <strong>{counts.killed}</strong> killed
-                        </span>
-                      )}
-                      {status && status.head > 0 && (
-                        <span className="swarm-board__head-seq" title="Latest message sequence on board">
-                          #{status.head}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* 3. Unified Threads / Task Groups (deduplicated: running workers live in Running above) */}
+              {/* Completed groups stay available, with room for the coordinator update. */}
               {threadGroups.length > 0 && (
                 <div className="swarm-ov-section">
-                  <h4 className="swarm-ov-section-title">Threads</h4>
+                  {threadGroupMap.size > 1 && <h4 className="swarm-ov-section-title">Threads</h4>}
                   <div className="swarm-ov-threads">
                     {threadGroups.map(([groupName, groupWorkers]) => {
                       const doneInGroup = groupWorkers.filter(w => memberInsights.get(w.name)?.done === true).length
                       const workingInGroup = groupWorkers.some(w => !w.killed && w.state === 'working')
-                      const nonRunningWorkers = groupWorkers.filter(w => !(!w.killed && w.state === 'working'))
-                      const allDone = groupWorkers.length > 0 && doneInGroup === groupWorkers.length
-                      const pct = groupWorkers.length > 0 ? Math.round((doneInGroup / groupWorkers.length) * 100) : 0
-                      const groupStatus = workingInGroup ? 'Moving' : allDone ? 'Done' : 'Standing by'
-                      if (nonRunningWorkers.length === 0) {
-                        return (
-                          <div key={groupName} className="swarm-ov-card swarm-ov-thread">
-                            <div className="swarm-ov-card__head swarm-ov-card__head--static">
-                              <span
-                                className={`swarm-ov-dot${workingInGroup ? ' swarm-ov-dot--working' : allDone ? ' swarm-ov-dot--done' : ''}`}
-                                aria-hidden="true"
-                              />
-                              <span className="swarm-ov-card__title">{groupName}</span>
-                              <span className="swarm-ov-thread__status">{groupStatus}</span>
-                              <span className="swarm-ov-thread__progress">
-                                <span className="swarm-ov-bar" aria-hidden="true">
-                                  <span
-                                    className="swarm-ov-bar__fill"
-                                    data-working={workingInGroup ? 'true' : undefined}
-                                    style={{ width: `${Math.max(workingInGroup ? 35 : 0, pct)}%` }}
-                                  />
-                                </span>
-                                <span className="swarm-ov-thread__frac">
-                                  {doneInGroup}/{groupWorkers.length}
-                                </span>
-                              </span>
-                            </div>
-                          </div>
-                        )
-                      }
+                      const nonRunningWorkers = groupWorkers.filter(w => w.killed || w.state !== 'working')
+                      const allDone = doneInGroup === groupWorkers.length
+                      const pct = Math.round((doneInGroup / groupWorkers.length) * 100)
+                      const singleGroup = threadGroupMap.size === 1 && groupName === 'Tasks'
                       return (
-                        <details key={groupName} open className="swarm-ov-card swarm-ov-thread">
+                        <details key={groupName} open={!allDone} className="swarm-ov-card swarm-ov-thread">
                           <summary className="swarm-ov-card__head">
                             <span
                               className={`swarm-ov-dot${workingInGroup ? ' swarm-ov-dot--working' : allDone ? ' swarm-ov-dot--done' : ''}`}
                               aria-hidden="true"
                             />
-                            <span className="swarm-ov-card__title">{groupName}</span>
-                            <span className="swarm-ov-thread__status">{groupStatus}</span>
-                            <span className="swarm-ov-thread__progress">
-                              <span className="swarm-ov-bar" aria-hidden="true">
-                                <span
-                                  className="swarm-ov-bar__fill"
-                                  data-working={workingInGroup ? 'true' : undefined}
-                                  style={{ width: `${Math.max(workingInGroup ? 35 : 0, pct)}%` }}
-                                />
-                              </span>
-                              <span className="swarm-ov-thread__frac">
-                                {doneInGroup}/{groupWorkers.length}
-                              </span>
+                            <span className="swarm-ov-card__title">
+                              {singleGroup && allDone ? 'Completed tasks' : groupName}
                             </span>
+                            {singleGroup ? <span className="swarm-ov-card__count">{nonRunningWorkers.length}</span> : (
+                              <span className="swarm-ov-thread__progress">
+                                <span className="swarm-ov-bar" aria-hidden="true">
+                                  <span className="swarm-ov-bar__fill" data-working={workingInGroup || undefined} style={{ width: pct + '%' }} />
+                                </span>
+                                <span className="swarm-ov-thread__frac">{doneInGroup}/{groupWorkers.length}</span>
+                              </span>
+                            )}
                             <span className="swarm-ov-caret" aria-hidden="true">
                               <Icon name="caretDown" size={12} />
                             </span>
@@ -2658,6 +2657,8 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                                     key={worker.name}
                                     type="button"
                                     className="swarm-ov-task-row swarm-ov-task-row--compact"
+                                    title={headline}
+                                    aria-label={'Inspect @' + worker.name + ', ' + (isDone ? 'done' : stateLabelOf(worker)) + '. ' + headline}
                                     onClick={() => onInspectMember?.(worker.name)}
                                   >
                                     <div className="swarm-ov-task-row__top">
@@ -2669,11 +2670,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                                         <span className="swarm-ov-idle-ring" aria-hidden="true" />
                                       )}
                                       <span className="swarm-ov-task-row__title">{headline}</span>
-                                      <span
-                                        className={`swarm-ov-pill${isDone ? ' swarm-ov-pill--done' : ''}`}
-                                      >
-                                        {isDone ? 'Done' : stateLabelOf(worker)}
-                                      </span>
+                                      {!isDone && <span className="swarm-ov-pill">{stateLabelOf(worker)}</span>}
                                       <span className="swarm-ov-member-chip">
                                         <SimurghSprite
                                           role={resolveSimurghRole(worker.name, worker.role)}
@@ -2696,7 +2693,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 </div>
               )}
 
-              {/* 4. Narrator Live Summary (when curated) */}
+              {/* Narrator update */}
               {overview?.markdown.trim() && (
                 <div className="swarm-ov-card swarm-ov-card--doc">
                   <article className="artdoc swarm-overview-doc">
@@ -2709,8 +2706,8 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                           </span>
                         )}
                       </div>
-                      {overview.summary && overview.summary.trim() !== overview.markdown.trim() && (
-                        <p className="swarm-board__overview-summary">{overview.summary}</p>
+                      {summary && summary !== firstHeading && summary !== overview.markdown.trim() && (
+                        <p className="swarm-board__overview-summary">{summary}</p>
                       )}
                     </header>
                     <Markdown
@@ -2721,7 +2718,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 </div>
               )}
 
-              {/* 5. The Team (Coordinator card + SimurghSprite avatar tile strip) */}
+              {/* Team roster */}
               {members.length > 0 && (
                 <div className="swarm-ov-section">
                   <h4 className="swarm-ov-section-title">The team</h4>
@@ -2809,7 +2806,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                 <p className="swarm-board__overview-empty">
                   {hasNarrator
                     ? 'Waiting for @narrator to publish the first overview…'
-                    : 'No narrator overview yet. Send feedback below or spawn a narrator worker to curate a live summary.'}
+                    : 'No narrator overview yet. The Board shows team messages. Select a member to inspect their work.'}
                 </p>
               )}
             </div>
@@ -3035,21 +3032,13 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               className="swarm-board__channels"
               role="tablist"
               aria-label="Immortals channels"
-              onKeyDown={event => {
-                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return
-                const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-                if (tabs.length < 2) return
-                event.preventDefault()
-                const cur = tabs.findIndex(tab => tab === document.activeElement)
-                const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : cur < 0 ? 0 : (cur + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length
-                tabs[next]?.click()
-                tabs[next]?.focus()
-              }}
+              onKeyDown={moveSwarmTab}
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={selectedChannel === '*'}
+                tabIndex={allTabStop ? 0 : -1}
                 className={`swarm-channel${selectedChannel === '*' ? ' is-selected' : ''}`}
                 onClick={() => onSelectChannel('*')}
               >
@@ -3064,6 +3053,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    tabIndex={selected ? 0 : -1}
                     data-archived={channel.archived ? 'true' : undefined}
                     className={`swarm-channel${selected ? ' is-selected' : ''}${channel.archived ? ' is-archived' : ''}`}
                     title={
@@ -3627,6 +3617,8 @@ export function SwarmBoard(props: SwarmBoardProps): ReactElement {
 
   return (
     <SwarmBoardView
+      externalAcp={externalAcp}
+      {...(props.onPrepared ? { onPrepared: props.onPrepared } : {})}
       status={status}
       channels={channels}
       members={members}

@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
+import { agentStarters, CapabilityGrid, CapabilityReader, scheduleStarters, WorkspaceGlyph, WorkspaceMessage, WorkspaceHeading, WorkspaceStarters } from './WorkspaceLibrary.js'
 import { WorkspaceFileTree } from './WorkspaceFileTree.js'
 import { ArtifactsSection, SubagentsSection } from './RailSections.js'
 import { railFitOf, tabKey, type RailFit, type RailPanel, type RailTab } from './railTabs.js'
@@ -124,10 +126,10 @@ export function desktopPageTitle(page: DesktopPageName, snap: Snapshot): string 
   return page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]
 }
 const PAGE_NOTES: Readonly<Record<Exclude<DesktopPageName, 'xerxes'>, string>> = {
-  agents: 'Project agents with focused instructions for reviews, audits and recurring tasks. Bring one into a conversation when you need it.',
-  extensions: 'Instructions and tools available in this workspace.',
+  agents: 'Give an agent a role and reuse its instructions across conversations.',
+  extensions: 'Browse the capabilities available in this workspace.',
   artifacts: 'Reports, plans and documents this task saved.',
-  schedules: 'Jobs that run on their own in this workspace.',
+  schedules: 'Run recurring tasks and review their results in this workspace.',
 }
 export type { RailPanel } from './railTabs.js'
 /** Section order first (Subagents, Immortals, Artifacts, Changes, Files, Terminal), then Xerxes' extras. */
@@ -224,20 +226,24 @@ export function DesktopPage({ panel, snap }: { panel: Exclude<DesktopPageName, '
     : PAGE_NOTES[panel]
   return <section className={"desktop-page studio-sheet" + (panel === "extensions" ? (externalBinding ? " acp-customize-page" : " catalog-page") : "")} aria-label={pageTitle} aria-describedby="workspace-page-description">
     <div className="studio-sheet-content" key={`${panel}:${snap.cwd}:${snap.sessionKey}:${externalBinding?.agent_id ?? 'native'}`}>
-      <p className="desktop-page__note" id="workspace-page-description">{pageNote}</p>
-      {panel === 'agents' ? <SpecialistsPanel snap={snap} /> : panel === 'artifacts' ? <ArtifactsPanel snap={snap} /> : panel === 'schedules' ? <SchedulesPanel snap={snap} /> : <ExtensionsPanel snap={snap} />}
+      {panel === 'extensions' && externalBinding &&
+        <p className="desktop-page__note" id="workspace-page-description">{pageNote}</p>}
+      {panel === 'agents' ? <SpecialistsPanel snap={snap} /> : panel === 'artifacts' ? <ArtifactsPanel snap={snap} page /> : panel === 'schedules' ? <SchedulesPanel snap={snap} /> : <ExtensionsPanel snap={snap} />}
     </div>
   </section>
 }
 
 /** Open or focus a tab using the same view list as the empty rail. */
-export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: { onPick: (panel: RailPanel) => void; hideSwarm?: boolean; defaultOpen?: boolean }): ReactElement {
+export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false, current }: { current?: RailPanel; onPick: (panel: RailPanel) => void; hideSwarm?: boolean; defaultOpen?: boolean }): ReactElement {
   const [open, setOpen] = useState(defaultOpen)
   const root = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const away = (event: MouseEvent): void => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false) }
+    const menu = root.current
+    const active = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][aria-current]')
+    ;(active ?? menu?.querySelector<HTMLButtonElement>('[role="menuitem"]'))?.focus()
     // Escape closes the menu only; it must not reach the turn-cancel shortcut.
     const escape = (event: KeyboardEvent): void => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() } }
     document.addEventListener('mousedown', away)
@@ -245,28 +251,20 @@ export function RailAddMenu({ onPick, hideSwarm = false, defaultOpen = false }: 
     return () => { document.removeEventListener('mousedown', away); window.removeEventListener('keydown', escape, true) }
   }, [open])
   const items = hideSwarm ? XERXES_SURFACES.filter(item => item.panel !== 'swarm') : XERXES_SURFACES
-  return <div className="rail-add" ref={root} onKeyDown={event => {
-    if (!open) return
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
-    const items = [...(root.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])]
-    if (!items.length) return
-    event.preventDefault()
-    const cur = items.findIndex(item => item === document.activeElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : cur < 0 ? 0 : (cur + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length
-    items[next]?.focus()
-  }}>
+  return <div className="rail-add" ref={root} onKeyDown={event => { if (open) moveMenuFocus(event, event.currentTarget) }}
+    onBlur={event => { if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
     <button ref={trigger} type="button" className="rail-add__trigger" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       Views <T3Icon name="chevronDown" size={12} />
     </button>
     {open && (
       <div className="rail-add__menu" role="menu" aria-label="Views">
-        <TaskViewList items={items} onPick={value => { setOpen(false); onPick(value); trigger.current?.focus() }} />
+        <TaskViewList items={items} {...(current === undefined ? {} : { current })} onPick={value => { setOpen(false); onPick(value); trigger.current?.focus() }} />
       </div>
     )}
   </div>
 }
 
-export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, fullWidth = false, toggleFilesExpanded, setExpanded, reviewPath = '', filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
+export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded = false, fullWidth = false, toggleFilesExpanded, setExpanded, reviewPath = '', onReviewPreviewChange, filesTarget, artifactTarget, tabs, activeKey, onSelectTab, onCloseTab, onRetitle }: {
   /** The open tabs (railTabs.ts) and the active one's key; without them the rail shows `panel` alone. */
   tabs?: readonly RailTab[]
   activeKey?: string
@@ -282,6 +280,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
   /** Present when the window is wide enough to choose between rail and full width. */
   setExpanded?: (value: boolean) => void
   reviewPath?: string
+  onReviewPreviewChange?: (open: boolean) => void
 }): ReactElement {
   const open = useDesktopNavigation()
   const vibes = useVibesStyle()
@@ -295,8 +294,19 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
   const expandLabel = filesExpanded ? 'Restore conversation' : `Expand ${activeTab?.title || railTabName(panel)}`
   // A tab strip wider than the rail scrolls; keep the active tab in view.
   const strip = useRef<HTMLElement>(null)
+  const returnToTab = useRef(false)
+  const closeTab = (key: string): void => {
+    returnToTab.current = Boolean(onCloseTab && shownTabs.length > 1)
+    if (onCloseTab) onCloseTab(key)
+    else close()
+  }
   useEffect(() => {
-    strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    const active = strip.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+    if (returnToTab.current) {
+      returnToTab.current = false
+      active?.focus({ preventScroll: true })
+    }
+    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [currentKey, shownTabs.length])
   // The panel's own width, not the window's, decides how much its header shows.
   const aside = useRef<HTMLElement>(null)
@@ -316,6 +326,11 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
   }, [])
   return <aside ref={aside} data-fit={fit} className={`desktop-rail studio-sheet${panel === "review" ? ` desktop-rail--git${wide ? " desktop-rail--review" : ""}` : panel === "terminal" ? " desktop-rail--terminal" : ""}`} aria-label="Task context">
     <header>{fullWidth && <button type="button" className="workspace-page-nav__back" aria-label="Back to conversation" onClick={close}><span aria-hidden="true">←</span> Back to conversation</button>}<nav ref={strip} className="desktop-rail__tabs" role="tablist" aria-label="Open views" onKeyDown={event => {
+      if (event.key === 'Delete' && onCloseTab && (event.target as HTMLElement).getAttribute('role') === 'tab') {
+        event.preventDefault()
+        closeTab(currentKey)
+        return
+      }
       if (shownTabs.length < 2) return
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft' && event.key !== 'Home' && event.key !== 'End') return
       if ((event.target as HTMLElement | null)?.getAttribute('role') !== 'tab') return
@@ -337,14 +352,14 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
         data-item-tab={isItemTab ? 'true' : undefined}
         data-has-label={hasLabel ? 'true' : undefined}
       >
-        <button role="tab" aria-selected={selected} className="desktop-rail__tabmain" title={name} onClick={() => {
+        <button role="tab" aria-selected={selected} className="desktop-rail__tabmain" tabIndex={selected ? 0 : -1} aria-label={name} title={name} onClick={() => {
           if (onSelectTab) onSelectTab(key); else open(tab.panel)
         }} onAuxClick={event => {
           if (event.button === 1) { event.preventDefault(); if (onCloseTab) onCloseTab(key); else close() }
         }}>{vibes ? <T3Icon name={railT3IconOf(tab.panel)} size={15} /> : <Icon name={railIconOf(tab.panel, vibes)} size={14} />}<span className="desktop-rail__tablabel">{name}</span></button>
-        <button type="button" className="desktop-rail__tabclose" aria-label={`Close ${name}`} title={`Close ${name}`} onClick={() => onCloseTab ? onCloseTab(key) : close()}>{vibes ? <T3Icon name="close" size={11} /> : <Icon name="close" size={10} />}</button>
+        <button type="button" className="desktop-rail__tabclose" aria-label={`Close ${name}`} title={`Close ${name}`} onClick={() => closeTab(key)}>{vibes ? <T3Icon name="close" size={11} /> : <Icon name="close" size={10} />}</button>
       </div>
-    })}</nav><RailAddMenu onPick={value => open(value)} hideSwarm={!showsImmortalsForSession(snap)} />{toggleFilesExpanded && <button type="button" aria-label={expandLabel} title={expandLabel} aria-pressed={filesExpanded} onClick={toggleFilesExpanded}>{vibes ? <T3Icon name={filesExpanded ? 'minimize' : 'maximize'} size={14} /> : <Icon name={filesExpanded ? 'collapse' : 'expand'} size={15} />}</button>}<button type="button" aria-label="Close task context" onClick={close}>{vibes ? <T3Icon name="close" size={14} /> : <Icon name="close" size={13} />}</button></header>
+    })}</nav><RailAddMenu current={panel} onPick={value => open(value)} hideSwarm={!showsImmortalsForSession(snap)} />{toggleFilesExpanded && <button type="button" aria-label={expandLabel} title={expandLabel} aria-pressed={filesExpanded} onClick={toggleFilesExpanded}>{vibes ? <T3Icon name={filesExpanded ? 'minimize' : 'maximize'} size={14} /> : <Icon name={filesExpanded ? 'collapse' : 'expand'} size={15} />}</button>}<button type="button" aria-label="Close task context" onClick={close}>{vibes ? <T3Icon name="close" size={14} /> : <Icon name="close" size={13} />}</button></header>
     <div className="studio-sheet-content" key={panel === 'browser' ? `${currentKey}:${snap.cwd}` : `${currentKey}:${snap.cwd}:${snap.sessionKey}`}>
       {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} sessionKey={snap.sessionKey} online={snap.connection === 'online'} swarm={snap.swarm ?? null} onOpenSwarm={() => { store.openSwarmBoard(); open('swarm') }} onInspect={id => open('activity', id)} />}
       {panel === 'swarm' && <SwarmBoard snap={snap} />}
@@ -353,7 +368,7 @@ export function DesktopRail({ panel, snap, close, activityDetails, filesExpanded
       {panel === 'docs' && <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(item ? { target: { id: item, count: artifactTarget?.count ?? 0 }, onTitle: (title: string) => onRetitle?.(currentKey, title), onBack: () => open('docs') } : {})} />}
       {/* A file tab shows its own file; picking another file opens it in a new tab. */}
       {panel === 'files' && <FilesPanel snap={snap} close={close} changes={snap.changes} onOpen={path => open('files', path)} {...(item ? { target: { path: item, count: 0 } } : filesTarget ? { target: filesTarget } : {})} />}
-      {panel === 'review' && <GitPanel snap={snap} initialPath={reviewPath} expanded={wide} {...(setExpanded ? { onExpand: () => setExpanded(true) } : {})} onSnapshots={() => open('snapshots')} onReviewSent={() => { setExpanded?.(false); open('activity') }} />}
+      {panel === 'review' && <GitPanel snap={snap} initialPath={reviewPath} {...(onReviewPreviewChange ? { onPreviewChange: onReviewPreviewChange } : {})} onSnapshots={() => open('snapshots')} onReviewSent={() => { setExpanded?.(false); open('activity') }} />}
       {panel === 'terminal' && <TerminalPanel snap={snap} />}
       {panel === 'usage' && <UsagePanel snap={snap} />}
       {panel === 'outputs' && <OutputsPanel snap={snap} />}
@@ -442,7 +457,7 @@ export function DesktopSheet({
           {panel === 'artifacts' && <ArtifactsPanel snap={snap} {...(target ? { target, onBack } : {})} />}
           {panel === 'docs' && <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(target ? { target: { id: target, count: 0 }, ...(onBack ? { onBack } : {}) } : {})} />}
           {panel === 'subagents' && <SubagentsSection rows={activityFleetRows(snap.fleet, snap.blocks)} sessionKey={snap.sessionKey} online={snap.connection === 'online'} swarm={snap.swarm ?? null} onOpenSwarm={() => { store.openSwarmBoard(); if (onSelectPanel) onSelectPanel('swarm'); else close() }} onInspect={id => { if (onSelectPanel) onSelectPanel('activity', id) }} />}
-          {panel === 'swarm' && <SwarmBoard snap={snap} />}
+          {panel === 'swarm' && <SwarmBoard snap={snap} onPrepared={close} />}
           {panel === 'btw' && <SideQuestionPanel snap={snap} />}
           {panel === 'agents' && <SpecialistsPanel snap={snap} />}
           {panel === 'extensions' && <ExtensionsPanel snap={snap} />}
@@ -455,7 +470,8 @@ export function DesktopSheet({
           )}
           {panel === 'background' && <ActivityPanel snap={snap} backgroundOnly />}
           {panel === 'snapshots' && <SnapshotsPanel snap={snap} />}
-          {panel === 'review' && <GitPanel snap={snap} expanded onReviewSent={close} />}
+          {panel === 'review' && <GitPanel snap={snap} onReviewSent={close} />}
+          {panel === 'browser' && <BrowserPanel />}
           {panel === 'terminal' && <TerminalPanel snap={snap} />}
           {panel === 'usage' && <UsagePanel snap={snap} />}
           {panel === 'outputs' && <OutputsPanel snap={snap} />}
@@ -472,14 +488,27 @@ export function DesktopSheet({
  * (reports, plans, specs) and opens each as a document. Changed files belong
  * to the Changes panel, not here.
  */
-function ArtifactsPanel({ snap, target, onBack }: { snap: Snapshot; target?: string; onBack?: () => void }): ReactElement {
+function ArtifactsPanel({ snap, target, onBack, page }: { snap: Snapshot; page?: boolean; target?: string; onBack?: () => void }): ReactElement {
   const request = useRequest(snap)
+  const exportTranscript = <button type="button" className="btn btn--ghost artifacts-page__export" disabled={!snap.currentId || request.busy || snap.connection !== 'online'} onClick={() => void request.run(() => store.downloadSessionTranscript(snap.sessionKey))}><Icon name="download" size={13} /> Export session transcript</button>
   return <div className="studio-form artifacts-page">
+    {page && <WorkspaceHeading title="Artifacts" description={PAGE_NOTES.artifacts}>{exportTranscript}</WorkspaceHeading>}
     <ArtifactsSection key={snap.currentId} sessionKey={snap.sessionKey} sessionId={snap.currentId} online={snap.connection === 'online'} {...(target ? { target: { id: target, count: 0 }, ...(onBack ? { onBack } : {}) } : {})} />
     <Feedback {...request} />
-    <div className="artifacts-page__footer">
-      <button type="button" className="btn btn--ghost artifacts-page__export" disabled={!snap.currentId || request.busy || snap.connection !== 'online'} onClick={() => void request.run(() => store.downloadSessionTranscript(snap.sessionKey))}><Icon name="download" size={13} /> Export session transcript</button>
-    </div>
+    {!page && <div className="artifacts-page__footer">{exportTranscript}</div>}
+  </div>
+}
+
+function ListFilter({ label, value, onChange, total, count }: {
+  label: string; value: string; onChange: (value: string) => void; total: number; count: number
+}): ReactElement | null {
+  const input = useRef<HTMLInputElement>(null)
+  if (total <= 5 && !value) return null
+  return <div className="studio-filter-row">
+    <input ref={input} type="search" className="studio-filter" placeholder={label} aria-label={label}
+      value={value} onChange={event => onChange(event.target.value)} />
+    {value && <span role="status">{count ? `${count} of ${total}` : 'No matches'}</span>}
+    {value && !count && <button type="button" className="btn" onClick={() => { onChange(''); input.current?.focus() }}>Clear filter</button>}
   </div>
 }
 
@@ -504,13 +533,25 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
   useEffect(() => {
     void request.run(load)
   }, [])
-  const active = rows.find((row) => row.id === selected)
+  const [filter, setFilter] = useState('')
+  const query = filter.trim().toLowerCase()
+  const matches = rows.filter(row => `${row.id} ${row.description}`.toLowerCase().includes(query))
+  const active = matches.find(row => row.id === selected) ?? matches[0]
+  const promptRef = useRef<HTMLTextAreaElement>(null)
+  const write = () => {
+    setSelected('new-agent')
+    setContent('---\nname: new-agent\ndescription: Describe when to delegate to this specialist.\n---\n' + (description.trim() || 'You are a specialist.') + '\n')
+    setRevision(null)
+    setMode('edit')
+  }
   const edit = () =>
     request.run(async () => {
-      const result = await request.call('agentPreset.projectRead', { id: selected })
+      if (!active) return
+      const result = await request.call('agentPreset.projectRead', { id: active.id })
       if (typeof result.content !== 'string' || typeof result.revision !== 'string')
         throw new Error('Invalid specialist draft')
       if (request.alive.current) {
+        setSelected(active.id)
         setContent(result.content)
         setRevision(result.revision)
         setMode('edit')
@@ -537,6 +578,8 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
         revision,
       })
       if (!request.alive.current) return
+      setFilter('')
+      setDescription('')
       setMode('list')
       await load()
     })
@@ -545,56 +588,49 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
       className="specialists"
       onKeyDown={(event) => {
         if (
+          !event.nativeEvent.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey &&
           event.key.toLowerCase() === 'g' &&
           mode === 'list' &&
-          !(event.target instanceof HTMLInputElement) &&
+          !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) &&
           !request.busy
         ) {
           event.preventDefault()
-          setMode('generate')
+          if (!rows.length) promptRef.current?.focus()
+          else setMode('generate')
         }
       }}
     >
+      <WorkspaceHeading title="Project agents" description={PAGE_NOTES.agents}>
+        <button className="workspace-scope" type="button" disabled={request.busy} title={snap.cwd} aria-label={'Change workspace… ' + snap.cwd} onClick={() => store.chooseWorkspace()}>
+          <T3Icon name="folder" /><span>{snap.cwd.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')}</span><T3Icon name="chevronDown" size={13} />
+        </button>
+        {mode === 'list' && rows.length > 0 &&
+          <button type="button" className="btn btn--solid studio-primary" disabled={request.busy} onClick={() => setMode('generate')}><T3Icon name="plus" />New agent</button>}
+      </WorkspaceHeading>
       <Feedback {...request} />
-      <header className="agents-head" aria-label="Specialist overview">
-        <div className="agents-head__copy">
-          {/* The page note above already says what specialists are; the heading only names the list. */}
-          <h2>Specialists</h2>
-        </div>
-        <span className="agents-head__meta">
-          <span>{loaded ? `${rows.length} ${rows.length === 1 ? 'specialist' : 'specialists'}` : 'Loading…'}</span>
-        </span>
-      </header>
-      <div className="agents-workspace"><span title={snap.cwd}>{snap.cwd.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')}</span><button type="button" className="btn" disabled={request.busy} onClick={() => store.chooseWorkspace()}>Change workspace…</button></div>
-      {mode === 'generate' ? (
-        <form className="studio-form" onSubmit={event => { event.preventDefault(); if (!request.busy && description.trim()) void generate() }}>
-          <h3>Draft a specialist</h3>
-          <p>Your current model drafts a specialist. Review the instructions before saving.</p>
-          <label>
-            Description
-            <textarea
-              rows={5}
-              disabled={request.busy}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="A JAX reviewer who diagnoses sharding mistakes and verifies array shapes…"
-            />
-          </label>
-          <div className="studio-actions">
-            <button type="button" className="btn" disabled={request.busy} onClick={() => setMode('list')}>
-              Back
-            </button>
-            <button
-              type="submit"
-              className="btn btn--solid studio-primary"
-              disabled={request.busy || !description.trim()}
-            >
-              {request.busy ? 'Generating…' : <>Draft specialist <Icon name="arrow" size={12} /></>}
-            </button>
-          </div>
-        </form>
+      {mode === 'generate' || (mode === 'list' && !rows.length) ? (
+        <>
+          <form className="workspace-draft" onSubmit={event => { event.preventDefault(); if (!request.busy && description.trim()) void generate() }}>
+            <label htmlFor="agent-description">What should this agent do?</label>
+            <textarea id="agent-description" ref={promptRef} rows={3} disabled={request.busy} value={description}
+              onChange={event => setDescription(event.target.value)} placeholder="Describe its role, when to use it and what it should deliver…" />
+            <div className="workspace-draft__bar">
+              <button type="button" className="workspace-link" disabled={request.busy} onClick={write}><T3Icon name="squarePen" />Write instructions</button>
+              <div className="workspace-buttons">
+                {rows.length > 0 && <button type="button" className="btn" disabled={request.busy} onClick={() => setMode('list')}>Cancel</button>}
+                <button type="submit" className="btn btn--solid studio-primary" disabled={request.busy || !description.trim()}>
+                  <T3Icon name="sparkles" />{request.busy && loaded ? 'Drafting…' : 'Draft agent'}
+                </button>
+              </div>
+            </div>
+          </form>
+          <WorkspaceStarters items={agentStarters} busy={request.busy} onPick={item => {
+            setDescription(item.prompt)
+            promptRef.current?.focus()
+          }} />
+        </>
       ) : mode === 'edit' ? (
-        <form className="studio-form" onSubmit={event => { event.preventDefault(); if (!request.busy) void save() }}>
+        <form className="studio-form agent-editor" onSubmit={event => { event.preventDefault(); if (!request.busy) void save() }}>
           <label>
             Instructions · {selected}
             <textarea
@@ -614,19 +650,21 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
               Cancel
             </button>
             <button type="submit" className="btn btn--solid studio-primary" disabled={request.busy}>
-              Save specialist
+              Save agent
             </button>
           </div>
         </form>
       ) : (
         <>
-          <div className={rows.length ? "studio-split" : "agents-empty-layout"}>
-            <nav hidden={!rows.length}>
-              {rows.map((row) => (
+          <ListFilter label="Filter agents by name or description" value={filter} onChange={setFilter} total={rows.length} count={matches.length} />
+          {active && <div className="studio-split">
+            <nav aria-label="Project agents">
+              {matches.map((row) => (
                 <button
                   type="button"
                   key={row.id}
-                  className={row.id === selected ? 'is-selected' : ''}
+                  aria-current={row.id === active?.id || undefined}
+                  className={row.id === active?.id ? 'is-selected' : ''}
                   disabled={request.busy}
                   onClick={() => setSelected(row.id)}
                 >
@@ -636,9 +674,7 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
               ))}
             </nav>
             <section className="agent-detail">
-              {active ? (
-                <>
-                  <div className="agent-detail__heading"><h3>{active.id}</h3></div>
+              <div className="agent-detail__heading"><h3>{active.id}</h3></div>
                   <div className="studio-label">When to delegate</div>
                   <p>{active.description}</p>
                   {active.error && <p role="alert">{active.error}</p>}
@@ -650,41 +686,8 @@ export function SpecialistsPanel({ snap }: { snap: Snapshot }): ReactElement {
                   <button type="button" className="btn" disabled={request.busy} onClick={() => void edit()}>
                     Edit instructions
                   </button>
-                </>
-              ) : loaded ? (
-                <Empty>
-                  <h3>Create your first agent</h3>
-                  <p>Give an agent a role and instructions for this workspace.</p>
-                </Empty>
-              ) : null}
             </section>
-          </div>
-          <footer className={rows.length ? "studio-actions" : "studio-actions agents-empty-actions"}>
-            <button
-              type="button"
-              className="btn"
-              disabled={request.busy}
-              onClick={() => {
-                setSelected('new-agent')
-                setContent(
-                  '---\nname: new-agent\ndescription: Describe when to delegate to this specialist.\n---\nYou are a specialist.\n',
-                )
-                setRevision(null)
-                setMode('edit')
-              }}
-            >
-              Write instructions
-            </button>
-            <button
-              type="button"
-              className="btn btn--solid studio-primary"
-              disabled={request.busy}
-              onClick={() => setMode('generate')}
-              aria-keyshortcuts="G"
-            >
-              Draft specialist <kbd aria-hidden="true">G</kbd>
-            </button>
-          </footer>
+          </div>}
         </>
       )}
     </div>
@@ -1364,6 +1367,38 @@ function ExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   return <NativeExtensionsPanel snap={snap} />
 }
 
+export function PluginSetup({ path, setPath, busy, offline, browse, create, install }: {
+  path: string; setPath(value: string): void; busy: boolean; offline: boolean
+  browse?(): void; create(): void; install(): void
+}) {
+  const disabled = busy || offline || !path.trim()
+  return <div className="plugin-setup">
+    <form onSubmit={event => { event.preventDefault(); if (!disabled) install() }}>
+      <WorkspaceGlyph icon="folderOpen" />
+      <div>
+        <h3>Install from disk</h3>
+        <p>Choose a plugin module you trust.</p>
+      </div>
+      <div className="plugin-path">
+        <input aria-label="Module path" value={path} spellCheck={false} autoComplete="off"
+          placeholder="/path/to/plugin.ts" onChange={event => setPath(event.target.value)} />
+        {browse && <button type="button" className="btn" disabled={busy} onClick={browse}>Browse…</button>}
+      </div>
+      <button type="submit" className="btn btn--solid studio-primary" disabled={disabled}>Install plugin</button>
+    </form>
+    <section>
+      <WorkspaceGlyph icon="sparkles" />
+      <div>
+        <h3>Create a plugin</h3>
+        <p>Describe a tool or command and build a plugin bundle with Xerxes.</p>
+      </div>
+      <button type="button" className="btn" disabled={offline} onClick={create}>
+        Open Creator mode <T3Icon name="arrowRight" />
+      </button>
+    </section>
+  </div>
+}
+
 function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   const open = useDesktopNavigation()
   const request = useRequest(snap),
@@ -1371,14 +1406,15 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
     [tab, setTab] = useState<'skills' | 'tools' | 'plugins' | 'learned'>(snap.learningOpen ? 'learned' : 'skills'),
     [detail, setDetail] = useState(''),
     [needle, setNeedle] = useState(''),
-    [selectedSkill, setSelectedSkill] = useState(''),
+    [selectedRecord, setSelectedRecord] = useState<RpcRecord | null>(null),
     [path, setPath] = useState(''),
-    [plugins, setPlugins] = useState<RpcRecord[]>([]),
+    [plugins, setPlugins] = useState<RpcRecord[] | null>(null),
+    [inspected, setInspected] = useState(''),
     [confirmUninstall, setConfirmUninstall] = useState(''),
     [trustReview, setTrustReview] = useState<readonly string[] | null>(null),
     [trustSummary, setTrustSummary] = useState(''),
     [secretDrafts, setSecretDrafts] = useState<Record<string, { secret: string; value: string }>>({})
-  useEffect(() => { if (snap.learningOpen) setTab('learned') }, [snap.learningOpenRevision])
+  useEffect(() => { if (snap.learningOpen) { setSelectedRecord(null); setTab('learned') } }, [snap.learningOpenRevision])
   useEffect(() => {
     void request.run(async () => {
       const result = await request.call('capabilities.list')
@@ -1399,12 +1435,24 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
   let catalogError = ''
   try { list = catalog && tab !== 'plugins' && tab !== 'learned' ? records(catalog[tab] ?? []) : [] }
   catch (failure) { catalogError = desktopError(failure) }
-  const selectedRecord = list.find(row => text(row.name) === selectedSkill)
+  const catalogSearch = useRef<HTMLInputElement>(null)
+  const filter = needle.trim().toLowerCase()
+  const matches = filter
+    ? list.filter(row => [text(row.name), text(row.description), text(row.source)].join(' ').toLowerCase().includes(filter))
+    : list
+  const available = plugins ?? []
+  const visiblePlugins = filter ? available.filter(plugin =>
+    [text(plugin.name), text(plugin.description)].join(' ').toLowerCase().includes(filter)) : available
   const skillCount = ((): number | null => {
     try { return catalog ? records(catalog.skills).length : null } catch { return null }
   })()
   return (
     <div className={"studio-form catalog-form" + (tab === "plugins" || tab === "learned" ? " catalog-form--plugins" : "")}>
+      <WorkspaceHeading title="Skills & tools" description={PAGE_NOTES.extensions}>
+        {tab !== 'learned' && <button type="button" className="btn" onClick={() => { open(null); store.openSettings('mcp') }}>
+          <T3Icon name="server" />Manage MCP servers
+        </button>}
+      </WorkspaceHeading>
       {catalogError && <p className="studio-error" role="alert">This runtime returned a {tab} catalog this app build does not understand. {catalogError}</p>}
       <div className="studio-tabs catalog-tabs" role="group" aria-label="Catalog views">
         {([
@@ -1419,8 +1467,11 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
             key={name}
             onClick={() => {
               setTab(name)
+              setInspected('')
+              setConfirmUninstall('')
+              setSecretDrafts({})
               setDetail('')
-              setSelectedSkill('')
+              setSelectedRecord(null)
               setNeedle('')
               setTrustReview(null)
               setTrustSummary('')
@@ -1428,194 +1479,135 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
             }}
             aria-pressed={name === tab}
           >
-            {label}{name === 'skills' && skillCount !== null ? ' · ' + skillCount : ''}{name === 'learned' && <LearnedBadge snap={snap} />}
+            {label}{name === 'skills' && skillCount !== null && <span className="catalog-count"> {skillCount}</span>}{name === 'learned' && <LearnedBadge snap={snap} />}
           </button>
         ))}
       </div>
-      <div className="studio-actions">
-        <button
-          type="button"
-          className="btn btn--ghost"
-          onClick={() => {
-            open(null)
-            store.openSettings('mcp')
-          }}
-        >
-          Manage MCP servers
-        </button>
-      </div>
-      <Feedback {...request} />
+      {tab !== 'learned' && tab !== 'plugins' && <Feedback {...request} />}
       {tab === 'learned' ? <LearnedPanel snap={snap} /> : tab === 'plugins' ? (
         <>
-          {plugins.map((plugin) => (
-            <div className="studio-item" key={text(plugin.name)}>
-              <div>
-                <strong>{text(plugin.name)}</strong>
-                <p>{text(plugin.description)}</p>
-                <small>{plugin.enabled === false ? 'Disabled' : 'Registered'}</small>
-              </div>
-              {typeof plugin.enabled === 'boolean' && (
-                <button
-                  type="button"
-                  disabled={request.busy}
-                  onClick={() =>
-                    void request.run(async () => {
-                      await request.call('slash', {
-                        command:
-                          '/plugins ' +
-                          (plugin.enabled ? 'disable ' : 'enable ') +
-                          pluginArgument(text(plugin.name)),
-                      })
-                      await loadPlugins()
-                    })
-                  }
-                >
-                  {plugin.enabled ? 'Disable' : 'Enable'}
-                </button>
-              )}
-              {typeof plugin.enabled === 'boolean' && (
-                <button
-                  type="button"
-                  disabled={request.busy}
-                  title="Load the plugin's current code from disk"
-                  onClick={() => void request.run(async () => {
-                    const result = await request.call('slash', { command: '/plugins reload ' + pluginArgument(text(plugin.name)) })
-                    if (request.alive.current) setDetail(text(result.output) || 'Plugin reloaded.')
-                    await loadPlugins()
-                  })}
-                >
-                  Reload
-                </button>
-              )}
-              {typeof plugin.enabled === 'boolean' && (
-                confirmUninstall === text(plugin.name) ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn--danger"
-                      disabled={request.busy}
-                      onClick={() => {
-                        const name = text(plugin.name)
-                        setConfirmUninstall('')
+          <PluginSetup path={path} setPath={setPath} busy={request.busy} offline={snap.connection !== 'online'}
+            {...(!snap.storageScope?.startsWith('ssh:') && typeof window !== 'undefined' && window.xerxes?.pickFiles ? {
+              browse: () => void request.run(async () => {
+                const files = await window.xerxes.pickFiles?.()
+                if (!request.alive.current || !files?.length) return
+                if (files.length > 1) throw new Error('Choose one plugin module at a time.')
+                setPath(files[0]!)
+              }),
+            } : {})}
+            create={() => { open(null); store.startCreatorMode() }}
+            install={() => void request.run(async () => {
+              setDetail('')
+              const result = await request.call('slash', { command: '/plugins install ' + pluginArgument(path) })
+              if (!request.alive.current) return
+              setDetail(text(result.output) || 'Plugin installed.')
+              await loadPlugins()
+            })} />
+          <div className="plugin-inventory">
+            <div className="history-summary">
+              <h3>Installed plugins{plugins && <span className="catalog-count">{plugins.length}</span>}</h3>
+              <button type="button" className="btn btn--ghost" disabled={request.busy} aria-label="Refresh plugins"
+                title="Refresh plugins" onClick={() => void request.run(loadPlugins)}><T3Icon name="refresh" /></button>
+            </div>
+            <Feedback {...request} />
+            {detail && <div role="status" className="plugin-notice"><Markdown text={detail} /></div>}
+            {plugins && !plugins.length && !request.busy && !request.error &&
+              <WorkspaceMessage icon="layers" title="No plugins installed">
+                Install a module or create a plugin above. You can review its tools and permissions here.
+              </WorkspaceMessage>}
+            <ListFilter label="Filter plugins" value={needle} onChange={setNeedle} count={visiblePlugins.length} total={available.length} />
+            {visiblePlugins.map(plugin => {
+              const name = text(plugin.name)
+              const expanded = inspected === name
+              const status = text(plugin.loadError) ? 'Failed to load' : plugin.trusted === false ? 'Untrusted'
+                : plugin.enabled === false ? 'Disabled' : plugin.stale === true ? 'Reload available' : 'Registered'
+              const update = (operation: 'enable' | 'disable' | 'reload' | 'uninstall') => void request.run(async () => {
+                setDetail('')
+                const result = await request.call('slash', { command: '/plugins ' + operation + ' ' + pluginArgument(name) })
+                if (!request.alive.current) return
+                setDetail(text(result.output))
+                if (operation === 'uninstall') {
+                  setConfirmUninstall('')
+                  setInspected('')
+                  setSecretDrafts({})
+                }
+                await loadPlugins()
+              })
+              return <article className="plugin-entry" key={name}>
+                <div className="history-row">
+                  <WorkspaceGlyph icon="layers" />
+                  <div className="history-row__body">
+                    <div className="history-row__title">{name}</div>
+                    <div className="history-row__meta"><span>{status}</span>{text(plugin.description)}</div>
+                  </div>
+                  <button type="button" className="btn" aria-expanded={expanded} onClick={() => {
+                    setInspected(expanded ? '' : name)
+                    setSecretDrafts({})
+                  }}>{expanded ? 'Hide details' : 'Inspect'}</button>
+                </div>
+                {expanded && <div className="plugin-details">
+                  <Markdown text={pluginDetail(plugin)} />
+                  {typeof plugin.enabled === 'boolean' && <div className="workspace-buttons">
+                    <button type="button" className="btn" disabled={request.busy} onClick={() => update(plugin.enabled ? 'disable' : 'enable')}>
+                      {plugin.enabled ? 'Disable' : 'Enable'}
+                    </button>
+                    <button type="button" className="btn" disabled={request.busy} onClick={() => update('reload')}>Reload</button>
+                    <button type="button" className="btn btn--danger" disabled={request.busy} onClick={() => setConfirmUninstall(name)}>Uninstall…</button>
+                  </div>}
+                  {confirmUninstall === name && <ActionDialog title={'Uninstall ' + name + '?'} destructive
+                    confirmLabel="Uninstall plugin" busy={request.busy} busyLabel="Uninstalling…" error={request.error}
+                    onCancel={() => setConfirmUninstall('')} onConfirm={() => update('uninstall')}>
+                    <p>Xerxes will remove the plugin from its registry. The module file will stay on disk.</p>
+                  </ActionDialog>}
+                  {pluginSecretNames(plugin).length > 0 && (
+                    <form
+                      className="plugin-secret"
+                      onSubmit={event => {
+                        event.preventDefault()
+                        const draft = secretDrafts[name] ?? { secret: pluginSecretNames(plugin)[0]!, value: '' }
+                        if (!draft.value) return
                         void request.run(async () => {
-                          const result = await request.call('slash', { command: '/plugins uninstall ' + pluginArgument(name) })
-                          if (request.alive.current) setDetail(text(result.output) || 'Plugin uninstalled.')
-                          await loadPlugins()
+                          // The value goes only to plugins.secret.set: never a slash command, the transcript or the detail pane.
+                          const result = await request.call('plugins.secret.set', { plugin: name, name: draft.secret, value: draft.value })
+                          if (request.alive.current) {
+                            setSecretDrafts(drafts => ({ ...drafts, [name]: { secret: draft.secret, value: '' } }))
+                            setDetail(result.ok === true ? `Stored secret ${draft.secret} for ${name}.` : text(result.error) || 'The secret was not stored.')
+                          }
                         })
                       }}
                     >
-                      Confirm uninstall
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={request.busy}
-                      onClick={() => setConfirmUninstall('')}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={request.busy}
-                    title="Remove from Xerxes; the module file is not deleted"
-                    onClick={() => setConfirmUninstall(text(plugin.name))}
-                  >
-                    Uninstall
-                  </button>
-                )
-              )}
-              <button type="button" onClick={() => setDetail(pluginDetail(plugin))}>Inspect</button>
-              {pluginSecretNames(plugin).length > 0 && (
-                <form
-                  className="plugin-secret"
-                  onSubmit={event => {
-                    event.preventDefault()
-                    const name = text(plugin.name)
-                    const draft = secretDrafts[name] ?? { secret: pluginSecretNames(plugin)[0]!, value: '' }
-                    if (!draft.value) return
-                    void request.run(async () => {
-                      // The value goes only to plugins.secret.set: never a slash command, the transcript or the detail pane.
-                      const result = await request.call('plugins.secret.set', { plugin: name, name: draft.secret, value: draft.value })
-                      if (request.alive.current) {
-                        setSecretDrafts(drafts => ({ ...drafts, [name]: { secret: draft.secret, value: '' } }))
-                        setDetail(result.ok === true ? `Stored secret ${draft.secret} for ${name}.` : text(result.error) || 'The secret was not stored.')
-                      }
-                    })
-                  }}
-                >
-                  <SelectField
-                    ariaLabel={`Secret of ${text(plugin.name)}`}
-                    listLabel={`Secret of ${text(plugin.name)}`}
-                    value={secretDrafts[text(plugin.name)]?.secret ?? pluginSecretNames(plugin)[0] ?? ''}
-                    options={pluginSecretNames(plugin).map(secret => ({ value: secret, label: secret }))}
-                    onChange={secret => { const name = text(plugin.name); setSecretDrafts(drafts => ({ ...drafts, [name]: { secret, value: drafts[name]?.value ?? '' } })) }}
-                  />
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    aria-label="Secret value"
-                    placeholder="Value (never shown again)"
-                    value={secretDrafts[text(plugin.name)]?.value ?? ''}
-                    onChange={event => { const name = text(plugin.name); const value = event.target.value; setSecretDrafts(drafts => ({ ...drafts, [name]: { secret: drafts[name]?.secret ?? pluginSecretNames(plugin)[0]!, value } })) }}
-                  />
-                  <button type="submit" className="btn btn--solid" disabled={request.busy || !(secretDrafts[text(plugin.name)]?.value)}>Set secret</button>
-                </form>
-              )}
-            </div>
-          ))}
-          <p>Install a local plugin module or create a bundle in Creator mode.</p>
-          <form onSubmit={event => {
-            event.preventDefault()
-            if (request.busy || !path.trim()) return
-            void request.run(async () => {
-              const result = await request.call('slash', {
-                command: `/plugins install ${pluginArgument(path)}`,
-              })
-              if (request.alive.current) {
-                setDetail(text(result.output) || 'Plugin installed.')
-                await loadPlugins()
-              }
-            })
-          }}>
-            <label>
-              Module path
-              <input
-                value={path}
-                spellCheck={false}
-                onChange={(event) => setPath(event.target.value)}
-                placeholder="/path/to/plugin.ts"
-              />
-            </label>
-            <div className="studio-actions">
-              <button
-                type="submit"
-                className="btn btn--solid"
-                disabled={request.busy || !path.trim()}
-              >
-                Install plugin
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={snap.connection !== 'online'}
-                title={snap.turnActive ? 'Opens Creator mode beside the running task' : undefined}
-                onClick={() => {
-                  open(null)
-                  store.startCreatorMode()
-                }}
-              >
-                Open Creator mode
-              </button>
-            </div>
-          </form>
+                      <SelectField
+                        ariaLabel={`Secret of ${name}`}
+                        listLabel={`Secret of ${name}`}
+                        value={secretDrafts[name]?.secret ?? pluginSecretNames(plugin)[0] ?? ''}
+                        options={pluginSecretNames(plugin).map(secret => ({ value: secret, label: secret }))}
+                        onChange={secret => { setSecretDrafts(drafts => ({ ...drafts, [name]: { secret, value: drafts[name]?.value ?? '' } })) }}
+                      />
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        aria-label="Secret value"
+                        placeholder="Value (never shown again)"
+                        value={secretDrafts[name]?.value ?? ''}
+                        onChange={event => { const value = event.target.value; setSecretDrafts(drafts => ({ ...drafts, [name]: { secret: drafts[name]?.secret ?? pluginSecretNames(plugin)[0]!, value } })) }}
+                      />
+                      <button type="submit" className="btn btn--solid" disabled={request.busy || !(secretDrafts[name]?.value)}>Set secret</button>
+                    </form>
+                  )}
+                </div>}
+              </article>
+            })}
+          </div>
         </>
       ) : (
         <>
           <div className="catalog-actions" role="group" aria-label={tab === 'skills' ? 'Skill actions' : 'Tool search'}>
-            <input type="search" className="catalog-search" aria-label="Search skills and tools" placeholder={'Search all ' + list.length + ' ' + tab + '…'} value={needle} onChange={event => setNeedle(event.target.value)} />
-            {tab === 'skills' && list.length > 0 && <button type="button" className="btn" disabled={request.busy} title="Review trusting all discovered skills after their security scans" onClick={() => setTrustReview(list.map(row => text(row.name)).filter(Boolean))}>Trust all…</button>}
+            <div className="catalog-query">
+              <T3Icon name="search" size={16} />
+              <input ref={catalogSearch} type="search" className="catalog-search" aria-label="Search skills and tools" placeholder={'Search ' + tab + '…'} value={needle} onChange={event => setNeedle(event.target.value)} />
+              {filter && <span role="status">{matches.length} of {list.length}</span>}
+            </div>
+            {tab === 'skills' && list.length > 0 && <button type="button" className="btn" disabled={request.busy} title="Review trusting all discovered skills after their security scans" onClick={() => setTrustReview(list.map(row => text(row.name)).filter(Boolean))}>{filter ? `Trust all ${list.length} skills…` : 'Trust all…'}</button>}
           </div>
           {trustReview && <ActionDialog title={`Trust ${trustReview.length} skills?`} confirmLabel="Trust reviewed skills" busyLabel="Scanning and trusting…" busy={request.busy} onCancel={() => setTrustReview(null)} onConfirm={() => {
             const names = trustReview
@@ -1629,37 +1621,33 @@ function NativeExtensionsPanel({ snap }: { snap: Snapshot }): ReactElement {
           }}><p>Each skill’s current contents must pass its security scan. Skills discovered after this review are not included.</p><details><summary>Skills included ({trustReview.length})</summary><pre className="studio-source">{trustReview.join('\n')}</pre></details></ActionDialog>}
           {trustSummary && <p className="studio-muted" role="status">{trustSummary}</p>}
           {catalog && !list.length && <Empty>No {tab} are available in this session.</Empty>}
-          <div className="studio-split catalog-browser"><nav aria-label="Installed catalog">
-          {list.filter(row => [text(row.name), text(row.description), text(row.source)].join(' ').toLowerCase().includes(needle.toLowerCase())).map(row => (
-            <button type="button" className={selectedSkill === text(row.name) ? 'is-selected' : ''} key={text(row.name)} disabled={request.busy} onClick={() => void request.run(async () => {
-              setSelectedSkill(text(row.name)); setDetail('')
-              if (tab === 'skills') {
-                const result = await request.call('capabilities.inspect', { name: row.name })
-                if (request.alive.current) setDetail(text(result.instructions) + (result.truncated === true ? '\n\nPreview truncated. Source: ' + text(result.source) : ''))
-              } else setDetail(JSON.stringify(row, null, 2))
-            })}><strong>{text(row.name)}</strong><small>{text(row.description)}</small></button>
-          ))}
-          {list.length > 0 && !list.some(row => [text(row.name), text(row.description), text(row.source)].join(' ').toLowerCase().includes(needle.toLowerCase())) && <Empty>No matches.</Empty>}
-          </nav><section key={selectedSkill} aria-label="Selected capability details" tabIndex={0}>
-            {selectedSkill ? <><h2>{selectedSkill}</h2>
-              {tab === 'tools' && text(selectedRecord?.description) && <p>{text(selectedRecord?.description)}</p>}
-              <p className="studio-muted">{text(selectedRecord?.source)}</p>
-              {tab === 'skills' && <button type="button" className="btn btn--solid" onClick={() => { window.dispatchEvent(new CustomEvent('xerxes:insert-command', { detail: '/skill ' + selectedSkill })); open(null) }}>Use in conversation <Icon name="arrow" size={12} /></button>}
-              {detail && (tab === 'tools' ? <details><summary>Tool definition</summary><pre className="studio-source">{detail}</pre></details> : <Markdown text={detail} />)}
-            </> : <Empty>Select a {tab === 'skills' ? 'skill' : 'tool'} to read its details.</Empty>}
-          </section></div>
+          {matches.length > 0 && <CapabilityGrid key={tab} rows={matches} tools={tab === 'tools'} onPick={setSelectedRecord} />}
+          {list.length > 0 && !matches.length && <Empty>
+            <span role="status">No matching {tab}.</span>
+            <button type="button" className="btn btn--ghost" onClick={() => { setNeedle(''); catalogSearch.current?.focus() }}>Clear search</button>
+          </Empty>}
+          {selectedRecord && <CapabilityReader row={selectedRecord} sessionKey={snap.sessionKey} onClose={() => setSelectedRecord(null)}
+            {...(tab === 'skills' ? { onUse: () => {
+              window.dispatchEvent(new CustomEvent('xerxes:insert-command', { detail: '/skill ' + text(selectedRecord.name) }))
+              open(null)
+            } } : {})} />}
         </>
-      )}
-      {detail && tab === 'plugins' && (
-        <div className="studio-detail">
-          <Markdown text={detail} />
-        </div>
       )}
     </div>
   )
 }
 
+export function scheduleOptions(current: string) {
+  const presets = ['0 8 * * 1-5', '0 2 * * *', '0 * * * *', ...scheduleStarters.map(item => item.schedule)]
+  if (!presets.includes(current)) presets.unshift(current)
+  return [...new Set(presets)].map(value => ({
+    value, label: value === '0 * * * *' ? 'Every hour' : cronInEnglish(value) || 'Custom expression',
+  }))
+}
+
 function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
+  const taskRef = useRef<HTMLTextAreaElement>(null)
+  const [showTiming, setShowTiming] = useState(false)
   const [allRuns,setAllRuns]=useState(false)
   const [runNotice,setRunNotice]=useState('')
   const [deliverySchedule,setDeliverySchedule]=useState<string|null>(null)
@@ -1671,6 +1659,7 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
     [schedule, setSchedule] = useState('0 8 * * 1-5'),
     [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone),
     [preview, setPreview] = useState('')
+  const historyVersion = useRef(0)
   const [history, setHistory] = useState<RunHistoryPage | null>(null),
     [runResult, setRunResult] = useState<RpcRecord | null>(null),
     [editing, setEditing] = useState<RpcRecord | null>(null)
@@ -1686,31 +1675,57 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
   useEffect(() => {
     void request.run(load)
   }, [])
+  const [filter, setFilter] = useState('')
+  const query = filter.trim().toLowerCase()
+  const matches = jobs.filter(job => [job.name, job.prompt, job.schedule, job.timezone, cronInEnglish(text(job.schedule)),
+    job.paused ? 'paused' : 'active', job.execution_state].map(value => text(value)).join(' ').toLowerCase().includes(query))
   const timing = { schedule, timezone }
+  const empty = loaded && !jobs.length
+  const editingTask = creating || empty
+  const viewingHistory = !!(history || allRuns || deliverySchedule)
+  const resetDraft = () => {
+    setEditing(null)
+    setShowTiming(false)
+    setPrompt('')
+    setSchedule('0 8 * * 1-5')
+    setTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    setPreview('')
+  }
   const loadHistory = (job: RpcRecord, append = false) => request.run(async () => {
+    const version = historyVersion.current
     const last = append ? history?.runs.at(-1) : undefined
     const result = await request.call('run.list', {
       scope: 'workspace', kind: 'schedule', source_id: job.id,
       ...(last ? { before_started_at: last.startedAt, before_id: last.id } : {}),
     })
-    if (request.alive.current) {
+    if (request.alive.current && version === historyVersion.current) {
       setHistory({ job, runs: [...(append ? history?.runs ?? [] : []), ...records(result.runs)], hasMore: result.has_more === true })
       if (!append) setRunResult(null)
     }
   })
   return (
-    <div className="studio-form">
+    <div className="studio-form workspace-schedules">
+      {!viewingHistory && <WorkspaceHeading title={editing && creating ? 'Edit schedule' : 'Schedules'} description={PAGE_NOTES.schedules}>
+        {!creating && <>
+          <button type="button" className="workspace-refresh" aria-label="Refresh schedules" title="Refresh schedules" disabled={request.busy} onClick={() => void request.run(load)}><T3Icon name="refresh" /></button>
+          <button type="button" className="btn" onClick={() => setAllRuns(true)}><T3Icon name="timer" />Run history</button>
+          {jobs.length > 0 && <button type="button" className="btn btn--solid studio-primary" onClick={() => { resetDraft(); setCreating(true) }}><T3Icon name="plus" />New schedule</button>}
+        </>}
+      </WorkspaceHeading>}
       <Feedback {...request} />
-      {runNotice && <p role="status">{runNotice}</p>}
+      {!viewingHistory && runNotice && <p role="status">{runNotice}</p>}
       {deliverySchedule ? <Deliveries key={snap.sessionKey+deliverySchedule} snap={snap} scheduleId={deliverySchedule} close={()=>setDeliverySchedule(null)} /> : allRuns ? <UnifiedRuns key={snap.sessionKey} snap={snap} close={()=>setAllRuns(false)} /> : history ? <RunHistory page={history} result={runResult} busy={request.busy}
-        onClose={() => { setHistory(null); setRunResult(null) }}
+        onClose={() => { historyVersion.current++; setHistory(null); setRunResult(null) }}
+        onCollapse={() => setRunResult(null)}
         onMore={() => void loadHistory(history.job, true)}
         onInspect={run => void request.run(async () => {
+          const version = historyVersion.current
           const result = await request.call('run.inspect', { scope: 'workspace', run_id: run.id })
-          if (request.alive.current) setRunResult(record(result.run))
+          if (request.alive.current && version === historyVersion.current) setRunResult(record(result.run))
         })}
-      /> : creating ? (
-        <form onSubmit={event => {
+      /> : editingTask ? (
+        <>
+        <form className="workspace-draft" onSubmit={event => {
           event.preventDefault()
           if (request.busy || !prompt.trim()) return
           void request.run(async () => {
@@ -1739,109 +1754,51 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
             )
             if (request.alive.current) {
               setCreating(false)
-              setPreview('')
+              resetDraft()
+              setFilter('')
               await load()
             }
           })
         }}>
-          <h2>{editing ? 'Edit scheduled job' : 'New scheduled job'}</h2>
-          <label>
-            Task
-            <textarea
-              rows={4}
-              value={prompt}
-              onChange={(event) => {
-                setPrompt(event.target.value)
-                setPreview('')
-              }}
-              placeholder="Run regression tests and report confirmed failures."
-            />
-          </label>
-          <div className="field">
-            <label htmlFor="schedule-preset-select">Schedule</label>
-            <SelectField
-              id="schedule-preset-select"
-              listLabel="Schedule presets"
-              value={schedule}
-              options={[
-                ...(!['0 8 * * 1-5', '0 2 * * *', '0 * * * *'].includes(schedule)
-                  ? [{ value: schedule, label: 'Custom expression' }]
-                  : []),
-                { value: '0 8 * * 1-5', label: 'Weekdays at 08:00' },
-                { value: '0 2 * * *', label: 'Every night at 02:00' },
-                { value: '0 * * * *', label: 'Every hour' },
-              ]}
-              onChange={next => {
-                setSchedule(next)
-                setPreview('')
-              }}
-            />
+          <label htmlFor="schedule-task">What should run on a schedule?</label>
+          <textarea id="schedule-task" ref={taskRef} disabled={request.busy} rows={3} value={prompt}
+            onChange={event => { setPrompt(event.target.value); setPreview('') }}
+            placeholder="Describe a recurring task, like checking last night’s test results…" />
+          <div className="workspace-draft__bar">
+            <div className="workspace-buttons">
+              <T3Icon name="alarmClock" />
+              <SelectField id="schedule-preset-select" listLabel="Schedule presets" ariaLabel="Schedule" disabled={request.busy}
+                value={schedule} options={scheduleOptions(schedule)} onChange={next => { setSchedule(next); setPreview('') }} />
+              <button type="button" className="workspace-link" aria-expanded={showTiming} aria-controls="schedule-timing"
+                title="Edit time zone and cron expression" onClick={() => setShowTiming(value => !value)}>
+                {timezone || 'Time zone'}<T3Icon name="sliders" size={14} />
+              </button>
+            </div>
+            <div className="workspace-buttons">
+              {creating && <button type="button" className="btn" disabled={request.busy} onClick={() => { setCreating(false); resetDraft() }}>Cancel</button>}
+              <button type="submit" disabled={request.busy || !prompt.trim() || !timezone.trim() || !schedule.trim()} className="btn btn--solid studio-primary">
+                {preview ? (editing ? 'Save schedule' : 'Create schedule') : 'Preview schedule'}<T3Icon name="arrowRight" />
+              </button>
+            </div>
           </div>
-          <label>
-            Cron expression
-            <input
-              value={schedule}
-              spellCheck={false}
-              onChange={(event) => {
-                setSchedule(event.target.value)
-                setPreview('')
-              }}
-              placeholder="0 8 * * 1-5"
-            />
-          </label>
-          <label>
-            Timezone
-            <input
-              value={timezone}
-              spellCheck={false}
-              placeholder="America/New_York"
-              onChange={(event) => {
-                setTimezone(event.target.value)
-                setPreview('')
-              }}
-            />
-          </label>
-          <p>Results are retained in this workspace. No external messages are sent.</p>
-          {preview && (
-            <p role="status">
-              Next run: {scheduleTime(preview, timezone)}
-            </p>
-          )}
-          <div className="studio-actions">
-            <button type="button" className="btn" disabled={request.busy} onClick={() => setCreating(false)}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={request.busy || !prompt.trim()}
-              className="btn btn--solid studio-primary"
-            >
-              {preview ? (editing ? 'Save schedule' : 'Create schedule') : 'Preview schedule'}
-            </button>
+          <div id="schedule-timing" hidden={!showTiming}>
+            <label>Cron expression<input disabled={request.busy} value={schedule} spellCheck={false} onChange={event => { setSchedule(event.target.value); setPreview('') }} placeholder="0 8 * * 1-5" /></label>
+            <label>Time zone<input disabled={request.busy} spellCheck={false} value={timezone} onChange={event => { setTimezone(event.target.value); setPreview('') }} placeholder="Europe/Amsterdam" /></label>
           </div>
+          {preview && <p className="workspace-preview" role="status">Next run at {scheduleTime(preview, timezone)}. Results stay in this workspace.</p>}
         </form>
+        {!editing && <WorkspaceStarters items={scheduleStarters} busy={request.busy} caption={item => cronInEnglish(item.schedule)}
+          onPick={item => {
+            setPrompt(item.prompt)
+            setSchedule(item.schedule)
+            setPreview('')
+            taskRef.current?.focus()
+          }} />}
+        </>
       ) : (
         <>
-          <div className="studio-actions">
-            <button type="button" className="btn" disabled={request.busy} onClick={() => void request.run(load)}>
-              Refresh
-            </button>
-            <button
-              type="button"
-              className="btn btn--solid studio-primary"
-              onClick={() => {
-                setEditing(null)
-                setPrompt('')
-                setPreview('')
-                setCreating(true)
-              }}
-            >
-              New schedule
-            </button>
-            <button type="button" className="btn" onClick={()=>setAllRuns(true)}>All run history</button>
-          </div>
-          {loaded && !jobs.length && <Empty>No scheduled work in this workspace yet.</Empty>}
-          {jobs.map((job) => (
+          <ListFilter label="Filter schedules by task, time or status" value={filter} onChange={setFilter} count={matches.length} total={jobs.length} />
+          {matches.map((job) => (
             <div className="studio-item schedule-row" key={text(job.id)} {...(job.paused ? { 'data-paused': 'true' } : {})}>
               {/* The heading was the whole prompt, the schedule was a raw
                   cron expression, and an empty execution_state left a
@@ -1884,6 +1841,7 @@ function SchedulesPanel({ snap }: { snap: Snapshot }): ReactElement {
                     disabled={request.busy}
                     onClick={() => {
                       setEditing(job)
+                      setShowTiming(true)
                       setPrompt(text(job.prompt))
                       setSchedule(text(job.schedule))
                       setTimezone(text(job.timezone))
@@ -2478,6 +2436,7 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
   useEffect(() => () => { selection.current = { ...selection.current } }, [])
   useEffect(() => {
     if (!menuOpen || typeof document === 'undefined' || typeof window === 'undefined') return
+    moreRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus()
     const onOutside = (event: MouseEvent): void => {
       if (event.target instanceof Node && !moreRef.current?.contains(event.target)) setMenuOpen(false)
     }
@@ -2486,6 +2445,7 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
         event.preventDefault()
         event.stopPropagation()
         setMenuOpen(false)
+        moreRef.current?.querySelector('button')?.focus()
       }
     }
     document.addEventListener('mousedown', onOutside)
@@ -2576,7 +2536,11 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
     try {
       const result = await desktopCall(window.xerxes, snap.sessionKey, 'code.format', { path: file.path, text: source })
       if (selection.current !== formatSelection) return
-      if (typeof result.text === 'string' && result.text !== source) { setDraft(result.text); setSave({ state: 'idle' }) }
+      const formatted = result.text
+      if (typeof formatted === 'string' && formatted !== source) {
+        // A slow formatter must not overwrite edits made while it ran.
+        setDraft(current => current === source ? formatted : current)
+      }
     } catch (error) {
       if (selection.current === formatSelection) setSave({ state: 'error', message: desktopError(error), conflict: false })
     } finally { setFormatting(false) }
@@ -2658,24 +2622,29 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: { snap
       {selected && <div className="file-browser__document"><div className="file-browser__selection file-browser__pathbar">
         <button type="button" className="file-browser__treebtn" aria-label="Toggle file tree" title="Show or hide the file tree" aria-pressed={treeToggled} onClick={() => setTreeToggled(value => !value)}><T3Icon name="panelLeft" size={14} /></button>
         <p title={selected}><span className="file-browser__dir">{(() => { const dir = selected.replace(/^\.\//, '').split('/').slice(0, -1).join('/'); return dir ? dir + '/' : '' })()}</span><strong>{selectedName}</strong>{dirty && <span className="file-browser__dirty" title="Unsaved changes"> ●</span>}</p>
-        {dirty && <><button type="button" className="file-browser__save" disabled={save.state === 'saving'} title={isMacPlatform() ? 'Save (⌘S)' : 'Save (Ctrl+S)'} onClick={() => void saveFile()}>{save.state === 'saving' ? 'Saving…' : 'Save'}</button><button type="button" title="Discard your changes" onClick={() => { if (file) setDraft(file.content); setSave({ state: 'idle' }); setPendingSwitchPath(null) }}>Revert</button></>}
+        {dirty && <><button type="button" className="file-browser__save" disabled={save.state === 'saving'} title={isMacPlatform() ? 'Save (⌘S)' : 'Save (Ctrl+S)'} onClick={() => void saveFile()}>{save.state === 'saving' ? 'Saving…' : 'Save'}</button><button type="button" title="Review and discard your changes" disabled={save.state === 'saving'} onClick={() => setPendingSwitchPath(selected)}>Revert</button></>}
         {!dirty && save.state === 'saved' && <span className="file-browser__saved" role="status">Saved</span>}
         {editable && /\.pyi?$/.test(selected) && !rich && <button type="button" className="file-browser__format" disabled={formatting} title="Format with Ruff (⇧⌥F)" onClick={() => void formatFile()}>{formatting ? 'Formatting…' : 'Format'}</button>}
         {view && <button type="button" className="file-browser__mode" aria-pressed={source} disabled={dirty && serverRendered} onClick={() => setSourceOf(source ? '' : selected)}>{source ? 'Preview' : 'Source'}</button>}
         <span className="file-browser__more" ref={moreRef}>
           <button type="button" aria-label="File actions" title="File actions" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(value => !value)}><T3Icon name="dots" size={14} /></button>
-          {menuOpen && <span className="file-browser__menu" role="menu">
+          {menuOpen && <span className="file-browser__menu" role="menu" aria-label="File actions" onKeyDown={event => moveMenuFocus(event, event.currentTarget)}>
             {menuFileActions}
             <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); window.dispatchEvent(new CustomEvent('xerxes:add-context', { detail: '@' + JSON.stringify(selected.replace(/^@/, '')) })); if (!dirty) close() }}>Add to message</button>
           </span>}
         </span>
         <button type="button" className="file-browser__close" aria-label="Close file" title="Close file" onClick={() => setSelected('')}><T3Icon name="close" size={14} /></button>
       </div>
-      {pendingSwitchPath !== null && (
+      {dirty && pendingSwitchPath !== null && (
         <div className="file-browser__notice" role="alertdialog" aria-label="Unsaved file changes">
           <span>Discard your unsaved changes to {file?.path ?? selected}?</span>
           <button type="button" className="btn btn--ghost" onClick={() => setPendingSwitchPath(null)}>Keep editing</button>
-          <button type="button" className="btn btn--danger" onClick={() => commitSelected(pendingSwitchPath)}>Discard</button>
+          <button type="button" className="btn btn--danger" disabled={save.state === 'saving'} onClick={() => {
+            if (pendingSwitchPath !== selected) return commitSelected(pendingSwitchPath)
+            if (file) setDraft(file.content)
+            setSave({ state: 'idle' })
+            setPendingSwitchPath(null)
+          }}>Discard</button>
         </div>
       )}
       {actionError && (
@@ -3500,147 +3469,155 @@ export function BackgroundIndicator({ snap }: { snap: Snapshot }): ReactElement 
   )
 }
 
+interface SnapshotSelection {
+  id: string
+  title: string
+  files: string[]
+  overview: RpcRecord
+}
+
+interface FilePreview {
+  path: string
+  action: 'restore' | 'remove'
+  revision: string
+  diff: string
+  truncated: boolean
+}
+
+/** A file-scoped revision authorizes only the action the person actually previewed. */
+export function readFilePreview(result: RpcRecord, id: string, path: string): FilePreview {
+  const { action, revision } = result
+  if (!path || result.snapshot_id !== id || (action !== 'restore' && action !== 'remove') ||
+    typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) || typeof result.diff !== 'string') {
+    throw new Error('This file preview is incomplete. Select the file again before making changes.')
+  }
+  return { path, action, revision, diff: result.diff, truncated: result.truncated === true }
+}
+
+export function SnapshotConfirmation({ file, busy, disabled, error, onCancel, onConfirm }: {
+  file: FilePreview; busy: boolean; disabled: boolean; error: string; onCancel(): void; onConfirm(): void
+}) {
+  const remove = file.action === 'remove'
+  return <ActionDialog title={remove ? 'Remove file from workspace?' : 'Restore file from snapshot?'}
+    confirmLabel={remove ? 'Remove file' : 'Restore file'} busyLabel={remove ? 'Removing…' : 'Restoring…'}
+    busy={busy} disabled={disabled} error={error} destructive onCancel={onCancel} onConfirm={onConfirm}>
+    {remove ? <p><code>{file.path}</code> did not exist in this snapshot. Applying the snapshot will remove this file from your workspace.</p>
+      : <p>Replace <code>{file.path}</code> with the version in this snapshot?</p>}
+    <p className="studio-muted">Xerxes saves a backup before making the change.</p>
+  </ActionDialog>
+}
+
 function SnapshotsPanel({ snap }: { snap: Snapshot }): ReactElement {
-  const request = useRequest(snap),
-    [rows, setRows] = useState<RpcRecord[]>([]),
-    [preview, setPreview] = useState<RpcRecord | null>(null),
-    [selected, setSelected] = useState(''),
-    [path, setPath] = useState(''),
-    [reviewedPath, setReviewedPath] = useState(''),
-    [confirmRestore, setConfirmRestore] = useState(false),
-    [loaded, setLoaded] = useState(false)
+  const request = useRequest(snap)
+  const [rows, setRows] = useState<RpcRecord[] | null>(null)
+  const [needle, setNeedle] = useState('')
+  const [selection, setSelection] = useState<SnapshotSelection | null>(null)
+  const [file, setFile] = useState<FilePreview | null>(null)
+  const [path, setPath] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const [notice, setNotice] = useState('')
+  const online = snap.connection === 'online'
   const load = async () => {
     const result = await request.call('snapshot.list')
-    if (request.alive.current) {
-      setRows(records(result.snapshots))
-      setLoaded(true)
-    }
+    if (request.alive.current) setRows(records(result.snapshots))
   }
-  useEffect(() => {
-    void request.run(load)
-  }, [])
-  return (
-    <div className="studio-form">
-      <Feedback {...request} />
-      <div className="studio-actions">
-        <button type="button" className="btn" disabled={request.busy} onClick={() => void request.run(load)}>
-          Refresh
-        </button>
-        <button
-          type="button"
-          className={preview ? 'btn' : 'btn btn--solid'}
-          disabled={request.busy || snap.turnActive}
-          onClick={() =>
-            void request.run(async () => {
-              await request.call('slash', { command: '/snapshot' })
-              await load()
-            })
-          }
-        >
-          Capture snapshot
-        </button>
+  useEffect(() => { if (online) void request.run(load) }, [online])
+  const back = () => { setConfirm(false); setSelection(null); setPath(''); setFile(null) }
+  const chooseFile = (selected: SnapshotSelection, next: string) => {
+    setPath(next)
+    setFile(null)
+    setConfirm(false)
+    if (!next) return
+    void request.run(async () => {
+      const result = await request.call('snapshot.preview', { snapshot_id: selected.id, path: next })
+      if (request.alive.current) setFile(readFilePreview(result, selected.id, next))
+    })
+  }
+  const query = needle.trim().toLowerCase()
+  const matches = (rows ?? []).filter(row =>
+    [row.label, row.id, row.created_at].map(text).join(' ').toLowerCase().includes(query))
+  const blocked = request.busy || snap.turnActive || !online
+  return <div className="studio-form snapshot-browser">
+    {!online && <p role="status">Reconnect to view and restore snapshots.</p>}
+    {snap.turnActive && <p className="studio-muted">When this turn ends, you can capture a snapshot or restore a file.</p>}
+    {!confirm && <Feedback {...request} />}
+    {notice && <p role="status">{notice}</p>}
+    {selection ? <>
+      <div className="snapshot-actions">
+        <button type="button" className="btn" onClick={back}><T3Icon name="arrowLeft" />All snapshots</button>
+        <span>{selection.title}</span>
       </div>
-      {loaded && !rows.length && <Empty>No saved file states yet.</Empty>}
-      {rows.map((row) => (
-        <div className="studio-item" key={text(row.id)}>
-          <div>
-            <strong>{text(row.label) || text(row.id)}</strong>
-            <p>{text(row.created_at)}</p>
+      {selection.files.length > 0 && <div className="field">
+        <label htmlFor="snapshot-restore-file">Preview changes</label>
+        <SelectField id="snapshot-restore-file" listLabel="Files in snapshot" disabled={request.busy || !online}
+          value={path} placeholder="All changed files" options={[
+            { value: '', label: 'All changed files (' + selection.files.length + ')' },
+            ...selection.files.map(value => ({ value, label: value })),
+          ]} onChange={next => chooseFile(selection, next)} />
+      </div>}
+      {!path && selection.files.length > 0 && <p className="studio-muted">Select a file to review its changes before restoring it.</p>}
+      {path && !file && request.error && <button type="button" className="btn" disabled={request.busy || !online}
+        onClick={() => chooseFile(selection, path)}>Retry preview</button>}
+      {(!path || file) && <>
+        <DiffPreview diff={file ? file.diff : text(selection.overview.diff)} label="Snapshot restore diff" />
+        {(file ?? selection.overview).truncated === true && <p>Large preview truncated.</p>}
+      </>}
+      {file && path === file.path && <>
+        {file.action === 'remove' && <p>This file is absent from the snapshot. Restoring this version would remove the file.</p>}
+        <button type="button" className={file.action === 'remove' ? 'btn btn--danger' : 'btn btn--solid'}
+          disabled={blocked} onClick={() => setConfirm(true)}>
+          {file.action === 'remove' ? 'Remove file…' : 'Restore file…'}
+        </button>
+        {confirm && <SnapshotConfirmation file={file} busy={request.busy} disabled={blocked} error={request.error}
+          onCancel={() => setConfirm(false)} onConfirm={() => {
+            if (blocked) return
+            void request.run(async () => {
+              await request.call('snapshot.restoreFile', { snapshot_id: selection.id, path: file.path, revision: file.revision })
+              if (request.alive.current) {
+                back()
+                setNotice((file.action === 'remove' ? 'Removed ' : 'Restored ') + file.path + '. A backup was saved.')
+                await load()
+              }
+            })
+          }} />}
+      </>}
+    </> : <>
+      <div className="snapshot-actions">
+        <button type="button" className="btn" disabled={request.busy || !online}
+          onClick={() => void request.run(load)}><T3Icon name="refresh" />Refresh</button>
+        <button type="button" className="btn btn--solid" disabled={blocked} onClick={() =>
+          void request.run(async () => {
+            setNotice('')
+            await request.call('slash', { command: '/snapshot' })
+            await load()
+          })}><T3Icon name="plus" />Capture snapshot</button>
+      </div>
+      {online && rows && !rows.length && !request.busy && !request.error &&
+        <WorkspaceMessage icon="layers" title="No saved file states yet.">
+          Capture a snapshot before making changes. You can compare versions and restore one file at a time.
+        </WorkspaceMessage>}
+      <ListFilter label="Filter snapshots" value={needle} onChange={setNeedle} count={matches.length} total={rows?.length ?? 0} />
+      {matches.map(row => {
+        const id = text(row.id)
+        const title = text(row.label) || id
+        const timestamp = text(row.created_at)
+        return <div className="history-row" key={id}>
+          <WorkspaceGlyph icon="layers" />
+          <div className="history-row__body">
+            <div className="history-row__title">{title}</div>
+            <div className="history-row__meta">{Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toLocaleString() : timestamp}</div>
           </div>
-          <button
-            type="button"
-            className="btn"
-            disabled={request.busy}
-            onClick={() =>
-              void request.run(async () => {
-                const result = await request.call('snapshot.preview', { snapshot_id: row.id })
-                if (request.alive.current) {
-                  setSelected(text(row.id))
-                  setPath('')
-                  setPreview(result)
-                }
-              })
-            }
-          >
-            Preview
-          </button>
+          <button type="button" className="btn" disabled={request.busy || !online} onClick={() => void request.run(async () => {
+            setNotice('')
+            const overview = await request.call('snapshot.preview', { snapshot_id: id })
+            if (!request.alive.current) return
+            const files = Array.isArray(overview.files) ? overview.files.filter((item): item is string => typeof item === 'string') : []
+            setFile(null)
+            setPath('')
+            setSelection({ id, title, overview, files })
+          })}>Preview</button>
         </div>
-      ))}
-      {preview && (
-        <>
-          <div className="field">
-            <label htmlFor="snapshot-restore-file">File to restore</label>
-            <SelectField
-              id="snapshot-restore-file"
-              listLabel="Files in snapshot"
-              disabled={request.busy}
-              value={path}
-              placeholder="Select a file"
-              options={[
-                { value: '', label: 'Select a file' },
-                ...(Array.isArray(preview.files) ? preview.files : []).map((file) => ({
-                  value: String(file),
-                  label: String(file),
-                })),
-              ]}
-              onChange={(nextPath) => {
-                setPath(nextPath)
-                setReviewedPath('')
-                setConfirmRestore(false)
-                if (nextPath)
-                  void request.run(async () => {
-                    const result = await request.call('snapshot.preview', {
-                      snapshot_id: selected,
-                      path: nextPath,
-                    })
-                    if (request.alive.current) {
-                      setPreview(result)
-                      setReviewedPath(nextPath)
-                    }
-                  })
-              }}
-            />
-          </div>
-          <DiffPreview diff={text(preview.diff)} label="Snapshot restore diff" />
-          {preview.truncated === true && <p>Large preview truncated.</p>}
-          <button
-            type="button"
-            className="btn btn--solid"
-            disabled={request.busy || !path || reviewedPath !== path || snap.turnActive}
-            onClick={() => setConfirmRestore(true)}
-          >
-            Restore file…
-          </button>
-          {confirmRestore && path && (
-            <ActionDialog
-              title="Restore file from snapshot"
-              confirmLabel="Restore file"
-              busyLabel="Restoring…"
-              busy={request.busy}
-              destructive
-              onCancel={() => setConfirmRestore(false)}
-              onConfirm={() => {
-                void request.run(async () => {
-                  await request.call('snapshot.restoreFile', {
-                    snapshot_id: selected,
-                    path,
-                    revision: preview.revision,
-                  })
-                  if (request.alive.current) {
-                    setConfirmRestore(false)
-                    setPreview(null)
-                    setPath('')
-                    await load()
-                  }
-                })
-              }}
-            >
-              <p>Restore <code>{path}</code> from this snapshot?</p>
-              <p className="studio-muted">The runtime saves a backup before overwriting the file.</p>
-            </ActionDialog>
-          )}
-        </>
-      )}
-    </div>
-  )
+      })}
+    </>}
+  </div>
 }

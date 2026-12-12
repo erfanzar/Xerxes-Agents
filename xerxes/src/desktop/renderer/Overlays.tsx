@@ -49,6 +49,7 @@ import { useDesktopNavigation } from './DesktopPanels.js'
 import { isVscodeHost } from './host.js'
 import { HubPhoneCard } from './HubPhonePanel.js'
 import { MacPermissionsCard } from './MacPermissionsPanel.js'
+import { ChipChoice, moveCardRadio } from './XChoice.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
 
 // ── Settings modal ──────────────────────────────────────────────────────
@@ -66,6 +67,30 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3Ico
   { id: 'lsp', label: 'Language servers', icon: 'codeEditor', group: 'Integrations' },
   { id: 'hub', label: 'Hub & phone', icon: 'globe', group: 'Integrations' },
 ]
+
+// People look for the setting they want to change, even when the section
+// title uses different words (e.g. "font size" lives under General).
+const SETTINGS_TERMS: Record<SettingsTab, string> = {
+  general: 'appearance theme dark light system style vibes neo palette color colour font size zoom scale background image sidebar density notifications sound display',
+  permissions: 'approval ask allow safety sandbox tools policy access',
+  terminals: 'shell profile font command',
+  macos: 'microphone recording dictation accessibility automation privacy screen',
+  models: 'api key endpoint token login sign in account provider discovery',
+  intelligence: 'reasoning effort thinking tier memory context compaction',
+  agents: 'preset instructions copy default',
+  channels: 'telegram discord slack messaging',
+  mcp: 'model context protocol tools',
+  lsp: 'lsp diagnostics code completion',
+  hub: 'mobile pair pairing qr device connection',
+}
+
+export function matchingSettingsTabs(query: string): typeof SETTINGS_TABS {
+  const words = query.toLowerCase().trim().split(/\s+/)
+  return SETTINGS_TABS.filter(tab => {
+    const terms = `${tab.label} ${tab.group} ${SETTINGS_TERMS[tab.id]}`.toLowerCase()
+    return words.every(word => terms.includes(word))
+  })
+}
 
 const SETTINGS_NAV_GROUPS: ReadonlyArray<'App' | 'Models & agents' | 'Integrations'> = [
   'App',
@@ -122,7 +147,14 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
       const isTopDialog = dialogs.length === 0 || dialogs[dialogs.length - 1] === root
       const active = document.activeElement
       const ownsFocus = isTopDialog && (root.contains(active) || active === document.body || active === null)
-      if (isTopDialog && !vscode && !event.isComposing) {
+      if (event.isComposing) return
+      if (isTopDialog && !vscode) {
+        if (event.key === 'Escape' && active === searchInputRef.current && searchInputRef.current?.value) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          setTabFilter('')
+          return
+        }
         const isCmdF = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f'
         const targetEl = event.target instanceof HTMLElement ? event.target : null
         const inEditable = targetEl !== null && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.tagName === 'SELECT' || targetEl.isContentEditable)
@@ -171,7 +203,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
       setScrolledSection(id)
       store.setSettingsTab(id)
       const target = mainRef.current?.querySelector<HTMLElement>(`[data-settings-section="${id}"]`)
-      target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      target?.scrollIntoView?.({ block: 'start' })
     }
     const handleScroll = (): void => {
       const container = mainRef.current
@@ -229,8 +261,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   }
   const activeTab: SettingsTab = SETTINGS_TABS.some(tab => tab.id === snap.settingsTab) ? snap.settingsTab : 'general'
   const activeTabMeta = SETTINGS_TABS.find(tab => tab.id === activeTab) ?? SETTINGS_TABS[0]!
-  const filterQuery = tabFilter.trim().toLowerCase()
-  const filteredTabs = SETTINGS_TABS.filter(tab => !filterQuery || tab.label.toLowerCase().includes(filterQuery) || tab.group.toLowerCase().includes(filterQuery))
+  const filteredTabs = matchingSettingsTabs(tabFilter)
   const noMatchingSections = filteredTabs.length === 0
   const clearSectionFilter = (): void => {
     setTabFilter('')
@@ -263,6 +294,18 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
                 placeholder="Filter sections"
                 value={tabFilter}
                 onChange={event => setTabFilter(event.target.value)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing || !filteredTabs.length) return
+                  if (event.key === 'Enter' && tabFilter.trim()) {
+                    event.preventDefault()
+                    store.setSettingsTab(filteredTabs[0]!.id)
+                    mainRef.current?.focus({ preventScroll: true })
+                  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault()
+                    const tabs = ref.current?.querySelectorAll<HTMLButtonElement>('.settings-nav-groups .mtab')
+                    tabs?.[event.key === 'ArrowUp' ? tabs.length - 1 : 0]?.focus()
+                  }
+                }}
               />
               {tabFilter ? (
                 <button type="button" className="settings-search__clear" aria-label="Clear section filter" onClick={clearSectionFilter}>
@@ -272,10 +315,10 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
                 <kbd className="settings-search__kbd" aria-hidden="true">/</kbd>
               )}
             </div>
-            <p className="settings-search__hint" id={filterHintId}>Filter by section or group name</p>
+            <p className="settings-search__hint" id={filterHintId}>Search by topic, section or group</p>
           </div>
           <div className="settings-nav-groups">
-            <span className="sr-only" role="status">{noMatchingSections ? 'No matching sections' : ''}</span>
+            <span className="sr-only" role="status">{tabFilter.trim() ? `${filteredTabs.length} matching sections` : ''}</span>
             {noMatchingSections && (
               <div className="settings-nav-recovery">
                 <p className="settings-nav-empty">No matching sections</p>
@@ -300,7 +343,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
             </span>
           </div>
         </nav>
-        <div className="modal__main" ref={mainRef}>
+        <div className="modal__main" ref={mainRef} role="region" aria-label={activeTabMeta.label} tabIndex={-1}>
           <header className="settings-topbar">
             <nav className="settings-topbar__crumb" aria-label="Settings breadcrumb">
               <span className="settings-topbar__root">Settings</span>
@@ -551,9 +594,9 @@ function McpCard({ snap }: { snap: Snapshot }): ReactElement {
 }
 
 /** One background as a card: a small window laid over the picture. */
-function BackdropCard({ label, description, paint, on, onPick }: { label: string; description: string; paint: string | undefined; on: boolean; onPick: () => void }): ReactElement {
+function BackdropCard({ label, description, paint, on, onPick, tabStop = on }: { tabStop?: boolean; label: string; description: string; paint: string | undefined; on: boolean; onPick: () => void }): ReactElement {
   return (
-    <button type="button" role="radio" aria-checked={on} className={`palette-card backdrop-card${on ? ' is-on' : ''}`} onClick={onPick}>
+    <button type="button" role="radio" aria-checked={on} tabIndex={tabStop ? 0 : -1} className={`palette-card backdrop-card${on ? ' is-on' : ''}`} onClick={onPick}>
       <span className={`backdrop-preview${paint === undefined ? ' backdrop-preview--none' : paint === 'transparent' ? ' backdrop-preview--transparent' : ''}`} style={paint && paint !== 'transparent' ? { background: paint } : undefined} aria-hidden>
         <span className="backdrop-preview__side" />
         <span className="backdrop-preview__main"><span className="palette-preview__bar" /><span className="palette-preview__bar palette-preview__bar--muted" /></span>
@@ -601,6 +644,11 @@ function BackdropField(): ReactElement {
     choose({ ...current, ...levels })
   }
   const same = (backdrop: Backdrop) => current.kind === 'gradient' && backdrop.kind === 'gradient' && current.from === backdrop.from && current.to === backdrop.to && current.angle === backdrop.angle
+  const transparent = transparencySupported()
+  // A custom gradient can be active without a matching card. Keep None reachable.
+  const hasCard = (current.kind === 'transparent' && transparent)
+    || (current.kind === 'image' && (current.src.startsWith('data:') || BUNDLED_BACKGROUNDS.some(art => art.backdrop.src === current.src)))
+    || BACKDROP_PRESETS.some(preset => same(preset.backdrop))
   const swatch = (backdrop: Backdrop) => backdrop.kind === 'gradient' ? `linear-gradient(${backdrop.angle}deg, ${backdrop.from}, ${backdrop.to})` : undefined
   const pickImage = async (file: File | undefined): Promise<void> => {
     if (!file) return
@@ -611,9 +659,9 @@ function BackdropField(): ReactElement {
       <label id="backdrop-label">Background</label>
       {/* Cards like the colour themes: each shows a small window over the
           picture, so you see how the panels will sit on it. */}
-      <div className="palette-grid backdrop-grid" role="radiogroup" aria-labelledby="backdrop-label">
-        <BackdropCard label="None" description="The style's own solid surfaces" paint={undefined} on={current.kind === 'none'} onPick={() => choose({ kind: 'none' })} />
-        {transparencySupported() && <BackdropCard label="Transparent" description="Your desktop, blurred through the window" paint="transparent" on={current.kind === 'transparent'} onPick={() => choose({ kind: 'transparent' })} />}
+      <div className="palette-grid backdrop-grid" role="radiogroup" aria-labelledby="backdrop-label" onKeyDown={moveCardRadio}>
+        <BackdropCard tabStop={!hasCard} label="None" description="The style's own solid surfaces" paint={undefined} on={current.kind === 'none'} onPick={() => choose({ kind: 'none' })} />
+        {transparent && <BackdropCard label="Transparent" description="Your desktop, blurred through the window" paint="transparent" on={current.kind === 'transparent'} onPick={() => choose({ kind: 'transparent' })} />}
         {BUNDLED_BACKGROUNDS.map(art => (
           <BackdropCard key={art.name} label={art.name} description="Artwork" paint={`center / cover no-repeat url("${art.backdrop.src}")`} on={current.kind === 'image' && current.src === art.backdrop.src} onPick={() => choose(art.backdrop)} />
         ))}
@@ -651,10 +699,10 @@ function BackdropField(): ReactElement {
             setting: on (system blur) or off (clear glass). */}
         {current.kind === 'transparent' && <>
           <label id="backdrop-system-blur">Blur</label>
-          <div className="seg" role="radiogroup" aria-labelledby="backdrop-system-blur">
-            <button type="button" role="radio" aria-checked={current.systemBlur !== false} className={current.systemBlur !== false ? 'is-on' : ''} onClick={() => choose({ ...current, systemBlur: true })}>System blur</button>
-            <button type="button" role="radio" aria-checked={current.systemBlur === false} className={current.systemBlur === false ? 'is-on' : ''} onClick={() => choose({ kind: 'transparent', ...(current.chat === undefined ? {} : { chat: current.chat }), ...(current.panels === undefined ? {} : { panels: current.panels }), systemBlur: false })}>Clear glass</button>
-          </div>
+          <ChipChoice variant="segments" label="Blur" ariaLabelledBy="backdrop-system-blur"
+            value={current.systemBlur === false ? 'clear' : 'system'}
+            options={[{ value: 'system', label: 'System blur' }, { value: 'clear', label: 'Clear glass' }]}
+            onChange={value => choose({ ...current, systemBlur: value === 'system' })} />
           <span />
         </>}
         {current.kind !== 'transparent' && <>
@@ -672,9 +720,16 @@ function BackdropField(): ReactElement {
   )
 }
 
+const THEME_OPTIONS = [
+  { value: 'system', label: 'System' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
+] as const
+const FONT_OPTIONS = FONT_SIZES.map(value => ({ value, label: FONT_LABELS[value], hint: value + 'px' }))
+
 const STYLE_NOTES: Record<StyleChoice, string> = {
-  vibes: 'Calm surfaces, hairline dividers, pill controls, and gold where something needs you',
-  neo: 'Terminal-console layout with monospace typography, crisp corners, and high-contrast cobalt accents',
+  vibes: 'Rounded controls and fine dividers',
+  neo: 'Monospace text and square corners',
 }
 
 /**
@@ -695,7 +750,6 @@ function StyleField(): ReactElement {
     return () => observer.disconnect()
   }, [])
   const pick = (next: StyleChoice): void => { chooseStyle(next); setStyle(next) }
-  const choices = STYLES
   const paletteKey = isMacPlatform() ? '⌘K' : 'Ctrl+K'
   return (
     <div className="row settings-row-control style-field">
@@ -705,11 +759,8 @@ function StyleField(): ReactElement {
           ? `${STYLE_NOTES[style]}. Saved as Xerxes: Style in VS Code settings; high-contrast themes keep VS Code's colours.`
           : `${STYLE_NOTES[style]}. Colour themes and backgrounds work in both styles (${paletteKey}).`}</p>
       </div>
-      <div className="seg" role="radiogroup" aria-labelledby="style-label">
-        {choices.map(value => (
-          <button type="button" key={value} role="radio" aria-checked={style === value} title={STYLE_NOTES[value]} className={style === value ? 'is-on' : ''} onClick={() => pick(value)}>{STYLE_LABELS[value]}</button>
-        ))}
-      </div>
+      <ChipChoice variant="segments" ariaLabelledBy="style-label" label="Style" value={style} onChange={pick}
+        options={STYLES.map(value => ({ value, label: STYLE_LABELS[value], hint: STYLE_NOTES[value] }))} />
     </div>
   )
 }
@@ -796,9 +847,9 @@ function PaletteField(): ReactElement {
         : neo
           ? 'In Neo the theme\'s colours replace Neo\'s own (and a background\'s); Light / Dark picks the theme\'s variant. Obsidian keeps Neo\'s own colours.'
           : 'With a background, the theme tints the glass over it; Light / Dark picks the theme\'s variant.'}</p>
-      <div className="palette-grid" role="radiogroup" aria-labelledby="palette-label">
+      <div className="palette-grid" role="radiogroup" aria-labelledby="palette-label" onKeyDown={moveCardRadio}>
         {shown.map(option => (
-          <button type="button" key={option.label} role="radio" aria-checked={current === option.name} className={`palette-card${current === option.name ? ' is-on' : ''}`} onClick={() => choose(option.name)}>
+          <button type="button" key={option.label} role="radio" aria-checked={current === option.name} tabIndex={current === option.name ? 0 : -1} className={`palette-card${current === option.name ? ' is-on' : ''}`} onClick={() => choose(option.name)}>
             <PalettePreview palette={option.palette} mode={mode} />
             <span className="palette-card__label">{option.label}</span>
             <span className="palette-card__desc">{option.description}</span>
@@ -817,12 +868,12 @@ function PaletteField(): ReactElement {
 /** UI scale, terminal font, sidebar view and sidebar density (per machine). */
 function DisplayFields(): ReactElement {
   const vscode = isVscodeHost()
-  const readScale = (): number => {
+  const readScale = (): VscodeUiScale => {
     if (typeof document === 'undefined') return 100
     if (vscode) {
       return normalizeVscodeUiScale(document.documentElement.getAttribute?.('data-ui-scale') ?? document.documentElement.dataset?.uiScale) ?? 100
     }
-    return loadUiScale()
+    return normalizeVscodeUiScale(loadUiScale()) ?? 100
   }
   const readDensity = (): SessionDensity => {
     if (typeof document === 'undefined') return 'comfortable'
@@ -896,33 +947,20 @@ function DisplayFields(): ReactElement {
           <label id="sidebar-layout" className="row__t">Sidebar layout</label>
           <p className="row__s">{vscode
             ? 'Projects groups tasks by folder. Inbox groups the task switcher into Active and Settled shelves.'
-            : 'Projects groups threads by machine and project folder. Inbox shows a flat chronological feed with Pinned, Active, Snoozed and Settled shelves.'}</p>
+            : 'Group threads by machine and project, or use Inbox to see recent activity across projects.'}</p>
         </div>
-        <div className="seg" role="radiogroup" aria-labelledby="sidebar-layout">
-          {(['folders', 'inbox'] as const satisfies readonly SidebarViewMode[]).map(mode => (
-            <button
-              type="button"
-              key={mode}
-              role="radio"
-              aria-checked={inboxState.viewMode === mode}
-              className={inboxState.viewMode === mode ? 'is-on' : ''}
-              onClick={() => pickLayout(mode)}
-            >
-              {mode === 'folders' ? 'Projects' : 'Inbox'}
-            </button>
-          ))}
-        </div>
+        <ChipChoice variant="segments" ariaLabelledBy="sidebar-layout" label="Sidebar layout" value={inboxState.viewMode} onChange={pickLayout}
+          options={[{ value: 'folders', label: 'Projects' }, { value: 'inbox', label: 'Inbox' }]} />
       </div>
       <div className="row settings-row-control">
         <div className="row__main">
           <label id="ui-scale" className="row__t">UI scale</label>
           <p className="row__s">{vscode
             ? `Scales the Xerxes panel independently of VS Code's window zoom. Current: ${scale}%.`
-            : `Zooms the whole window. ${modKey} with +, − and 0 also works. Current: ${scale}%.`}</p>
+            : `Zoom with ${modKey} and + or −. Reset with ${modKey} and 0.`}</p>
         </div>
-        <div className="seg" role="radiogroup" aria-labelledby="ui-scale">
-          {UI_SCALES.map(value => <button type="button" key={value} role="radio" aria-checked={scale === value} className={scale === value ? 'is-on' : ''} onClick={() => pickScale(value)}>{value}%</button>)}
-        </div>
+        <ChipChoice variant="segments" ariaLabelledBy="ui-scale" label="UI scale" value={scale} onChange={pickScale}
+          options={UI_SCALES.map(value => ({ value, label: value + '%' }))} />
       </div>
       <div className="row settings-row-control">
         <div className="row__main">
@@ -931,9 +969,8 @@ function DisplayFields(): ReactElement {
             ? 'How much each task row in the task switcher shows.'
             : 'How much each chat row in the sidebar shows.'}</p>
         </div>
-        <div className="seg" role="radiogroup" aria-labelledby="session-density">
-          {SESSION_DENSITIES.map(value => <button type="button" key={value} role="radio" aria-checked={density === value} className={density === value ? 'is-on' : ''} onClick={() => pickDensity(value)}>{value[0]!.toUpperCase() + value.slice(1)}</button>)}
-        </div>
+        <ChipChoice variant="segments" ariaLabelledBy="session-density" label="Session list density" value={density} onChange={pickDensity}
+          options={SESSION_DENSITIES.map(value => ({ value, label: value[0]!.toUpperCase() + value.slice(1) }))} />
       </div>
       <div className="row settings-row-stack terminal-font-field">
         <div className="row__main">
@@ -956,7 +993,7 @@ function DisplayFields(): ReactElement {
           <button type="button" className="btn" disabled={!font} onClick={() => { setFont(''); saveFont('') }}>Use default</button>
         </form>
         {fontError ? <p id="terminal-font-error" className="backdrop-note backdrop-note--error" role="alert">{fontError}</p>
-          : <p className="terminal-font-field__preview"><span>Glyph preview</span><code style={{ fontFamily: font ? `${font}, var(--mono)` : 'var(--mono)' }}>{'~/project  main ❯ \ue0b0 \uf113'}</code></p>}
+          : <p className="terminal-font-field__preview"><span>Glyph preview</span><code style={{ fontFamily: font ? `${font}, var(--mono)` : 'var(--mono)' }}>{font.trim() ? '~/project  main ❯ \ue0b0 \uf113' : '~/project  main ❯ 0O 1lI'}</code></p>}
       </div>
     </>
   )
@@ -992,22 +1029,14 @@ function VscodeAppearanceSection(): ReactElement {
             <label id="theme-label" className="row__t">Theme</label>
             <p className="row__s">Follow VS Code&apos;s theme or lock light or dark mode.</p>
           </div>
-          <div className="seg" role="radiogroup" aria-labelledby="theme-label">
-            <button type="button" role="radio" aria-checked={theme === 'system'} className={theme === 'system' ? 'is-on' : ''} onClick={() => setTheme('system')}>System</button>
-            <button type="button" role="radio" aria-checked={theme === 'dark'} className={theme === 'dark' ? 'is-on' : ''} onClick={() => setTheme('dark')}>Dark</button>
-            <button type="button" role="radio" aria-checked={theme === 'light'} className={theme === 'light' ? 'is-on' : ''} onClick={() => setTheme('light')}>Light</button>
-          </div>
+          <ChipChoice variant="segments" ariaLabelledBy="theme-label" label="Theme" value={theme} onChange={setTheme} options={THEME_OPTIONS} />
         </div>
         <div className="row settings-row-control">
           <div className="row__main">
             <label id="ui-font-size" className="row__t">Interface text size</label>
-            <p className="row__s">Scales chrome, messages, and code readability across the workspace.</p>
+            <p className="row__s">Adjust the size of labels, messages and code.</p>
           </div>
-          <div className="seg" role="radiogroup" aria-labelledby="ui-font-size">
-            {FONT_SIZES.map(size => (
-              <button type="button" key={size} role="radio" aria-checked={fontSize === size} title={`${size}px`} className={fontSize === size ? 'is-on' : ''} onClick={() => applyFont(size)}>{FONT_LABELS[size]}</button>
-            ))}
-          </div>
+          <ChipChoice variant="segments" ariaLabelledBy="ui-font-size" label="Interface text size" value={fontSize} onChange={applyFont} options={FONT_OPTIONS} />
         </div>
         <DisplayFields />
       </div>
@@ -1043,22 +1072,14 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
               <label id="theme-label" className="row__t">Theme</label>
               <p className="row__s">Follow the system appearance or lock light or dark mode.</p>
             </div>
-            <div className="seg" role="radiogroup" aria-labelledby="theme-label">
-              <button type="button" role="radio" aria-checked={theme === 'system'} className={theme === 'system' ? 'is-on' : ''} onClick={() => setTheme('system')}>System</button>
-              <button type="button" role="radio" aria-checked={theme === 'dark'} className={theme === 'dark' ? 'is-on' : ''} onClick={() => setTheme('dark')}>Dark</button>
-              <button type="button" role="radio" aria-checked={theme === 'light'} className={theme === 'light' ? 'is-on' : ''} onClick={() => setTheme('light')}>Light</button>
-            </div>
+            <ChipChoice variant="segments" ariaLabelledBy="theme-label" label="Theme" value={theme} onChange={setTheme} options={THEME_OPTIONS} />
           </div>
           <div className="row settings-row-control">
             <div className="row__main">
               <label id="ui-font-size" className="row__t">Interface text size</label>
-              <p className="row__s">Scales chrome, messages, and code readability across the workspace.</p>
+              <p className="row__s">Adjust the size of labels, messages and code.</p>
             </div>
-            <div className="seg" role="radiogroup" aria-labelledby="ui-font-size">
-              {FONT_SIZES.map(size => (
-                <button type="button" key={size} role="radio" aria-checked={fontSize === size} title={`${size}px`} className={fontSize === size ? 'is-on' : ''} onClick={() => applyFont(size)}>{FONT_LABELS[size]}</button>
-              ))}
-            </div>
+            <ChipChoice variant="segments" ariaLabelledBy="ui-font-size" label="Interface text size" value={fontSize} onChange={applyFont} options={FONT_OPTIONS} />
           </div>
           <DisplayFields />
         </div>
@@ -1971,7 +1992,7 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
         <div className="row">
           <div className="row__main">
             <div className="row__t">Approval shortcuts</div>
-            <div className="row__s keyhints"><span><kbd>1</kbd> or <kbd>⌘</kbd><kbd>↵</kbd> Allow once</span><span><kbd>2</kbd> Allow for this session</span><span><kbd>3</kbd> Deny</span><span>while a request is showing</span></div>
+            <div className="row__s keyhints"><span><kbd>1</kbd> or <kbd>{isMacPlatform() ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd> Allow once</span><span><kbd>2</kbd> Allow for this session</span><span><kbd>3</kbd> Deny</span><span>while a request is showing</span></div>
           </div>
         </div>
       </div>
@@ -2066,6 +2087,7 @@ export function ModelPicker({ snap, onClose }: { snap: Snapshot; onClose: () => 
     onClose()
   }
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(value => Math.min(value + 1, Math.max(flat.length - 1, 0)))
@@ -2190,6 +2212,7 @@ export function DelegationMenu({ snap, onClose }: { snap: Snapshot; onClose: () 
   useEffect(() => { ref.current?.focus() }, [])
   const choose = (at: number): void => { void store.setDelegationMode(DELEGATION_CHOICES[at]!.mode) }
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'ArrowDown') { event.preventDefault(); setCursor(value => Math.min(value + 1, DELEGATION_CHOICES.length - 1)) }
     else if (event.key === 'ArrowUp') { event.preventDefault(); setCursor(value => Math.max(value - 1, 0)) }
     else if (event.key === 'Enter') { if (event.target instanceof HTMLButtonElement) return; event.preventDefault(); choose(cursor) }
@@ -2241,6 +2264,7 @@ export function ModelMenu({ snap, onClose }: { snap: Snapshot; onClose: () => vo
     else store.openReasoningPicker()
   }
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(value => Math.min(value + 1, rows.length - 1))
@@ -2303,6 +2327,7 @@ export function ContextMenu({ snap, onClose }: { snap: Snapshot; onClose: () => 
     ref.current?.focus()
   }, [])
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -2396,6 +2421,7 @@ export function ReasoningPicker({ snap, onClose }: { snap: Snapshot; onClose: ()
     onClose()
   }
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(value => Math.min(value + 1, Math.max(rows.length - 1, 0)))
@@ -2642,12 +2668,15 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
     // the component and silently discard the setNeedle.
     if (action.id === 'goal' || action.prefill) {
       action.run()
+      setCursor(0)
+      ref.current?.focus()
       return
     }
     store.closePalette()
     action.run()
   }
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(value => Math.min(value + 1, Math.max(filtered.length - 1, 0)))
@@ -2669,7 +2698,10 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <>
       <div className="backdrop backdrop--clear" onClick={() => store.closePalette()} />
-      <div className="palette command-palette" role="dialog" aria-label="Command palette">
+      <div className="palette command-palette" role="dialog" aria-modal="true" aria-label="Command palette"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) onKey(event)
+        }}>
         <input
           ref={ref}
           type="search"
@@ -2688,6 +2720,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
           value={needle}
           onChange={e => { setNeedle(e.target.value); setCursor(0) }}
           onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter' && needle.startsWith('/')) {
               e.preventDefault()
               store.closePalette()
@@ -2703,6 +2736,8 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
               type="button"
               key={action.id}
               id={`palette-option-${action.id}`}
+              tabIndex={-1}
+              onMouseDown={event => event.preventDefault()}
               role="option"
               aria-selected={index === cursor}
               className={`prow${index === cursor ? ' is-sel' : ''}`}
@@ -2725,8 +2760,8 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
         <div className="palette__foot">
           <span><kbd>↑↓</kbd> select</span>
           <span><kbd>⏎</kbd> run</span>
-          <span><kbd>Esc</kbd> close</span>
-          <span className="palette__hint">/ prefix sends a runtime slash command</span>
+          <span className="palette__hint">{needle.startsWith('/') ? 'Enter sends this command' : 'Type / for runtime commands'}</span>
+          <button type="button" className="palette__close" aria-label="Close command palette" title="Close (Esc)" onClick={() => store.closePalette()}><kbd>Esc</kbd><T3Icon name="close" size={14} /></button>
         </div>
       </div>
     </>

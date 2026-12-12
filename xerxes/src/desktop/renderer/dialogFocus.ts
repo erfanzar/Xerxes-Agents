@@ -34,7 +34,11 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, enabled = tru
         if (active && focusOwners.at(-1) === owner && root.isConnected && !root.contains(document.activeElement)) root.focus()
       })
     }
-    const focusable = () => Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],summary,[tabindex="0"]')).filter(element => element.getClientRects().length > 0)
+    // Respect roving tabindex, collapsed groups and whole disabled fieldsets.
+    const focusable = () => Array.from(root.querySelectorAll<HTMLElement>(
+      'button,input,select,textarea,a[href],summary,[tabindex],[contenteditable="true"]',
+    )).filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]') &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible')
     // Focus explicit input/textarea targets immediately; for container dialogs
     // (Settings, sheets, lightbox) focus the dialog root instead of spotlighting
     // the top-right close button with a focus ring on open.
@@ -43,7 +47,12 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, enabled = tru
       if (event.key !== 'Tab' || focusOwners.at(-1) !== owner) return
       const elements = focusable(), first = elements[0], last = elements.at(-1)
       if (!first) { event.preventDefault(); root.focus(); return }
-      if (!root.contains(document.activeElement) || (event.shiftKey && (document.activeElement === first || document.activeElement === root)) || (!event.shiftKey && document.activeElement === last)) {
+      if (document.activeElement === root) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first)?.focus()
+        return
+      }
+      if (!root.contains(document.activeElement) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
         event.preventDefault()
         ;(event.shiftKey ? last : first)?.focus()
       }
@@ -53,13 +62,18 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, enabled = tru
     document.addEventListener('focusout', containFocus, true)
     return () => {
       active = false
+      const wasTop = focusOwners.at(-1) === owner
       const ownerIndex = focusOwners.indexOf(owner)
       if (ownerIndex >= 0) focusOwners.splice(ownerIndex, 1)
       root.removeEventListener('keydown', key)
       document.removeEventListener('focusin', containFocus, true)
       document.removeEventListener('focusout', containFocus, true)
       if (ownsTabIndex) root.removeAttribute('tabindex')
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus()
+      if (!wasTop) return
+      const parent = focusOwners.at(-1)?.root
+      if (previous instanceof HTMLElement && previous.isConnected && !previous.matches(':disabled') && (!parent || parent.contains(previous))) {
+        previous.focus({ preventScroll: true })
+      } else if (parent?.isConnected) parent.focus({ preventScroll: true })
     }
   }, [enabled, ref])
 }

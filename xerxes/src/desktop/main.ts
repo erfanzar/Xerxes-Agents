@@ -1000,6 +1000,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     // Warm the connection without gating first paint on it.
     void daemon.call('runtime.status', {}).catch(() => {})
   }
+  handle('host:pick-files', async () => {
+    if (remote || window.isDestroyed()) throw new Error('Choose a file in a local workspace.')
+    const result = await dialog.showOpenDialog(window, { properties: ['openFile'] })
+    if (result.canceled || window.isDestroyed() || contents.isDestroyed() || remote) return []
+    return result.filePaths
+  })
   // The renderer's workspace gate lands here: pick a folder (or enter one
   // from the sidebar), bind the shared-daemon bridge to that workspace, reload for
   // a clean session view.

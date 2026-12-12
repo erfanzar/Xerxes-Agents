@@ -19,3 +19,21 @@ test('terminal rows show the complete command once and expose only supported con
   expect(running).toContain('Interrupt')
   expect(running).not.toContain('Kill')
 })
+
+test('overnight terminal records give each clock a date and identify the inspected process', () => {
+  const start = new Date(2022, 11, 31, 23, 59)
+  const end = new Date(2023, 0, 1, 0, 1)
+  const row: TerminalRow = {
+    id: 'overnight', kind: 'foreground', label: 'shell', command: 'bun test', cwd: '/repo',
+    running: false, startedAt: start.getTime(), endedAt: end.getTime(), exitCode: 0, outputChars: 10,
+    canWrite: false, canInterrupt: false, canKill: false,
+  }
+  const html = renderToStaticMarkup(createElement(TerminalCard, { row, online: true }))
+  for (const date of [start, end]) {
+    expect(html).toContain(date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }))
+  }
+  const id = html.match(/class="terminal-row__identity" id="([^"]+)"/)?.[1]
+  expect(id).toBeDefined()
+  expect(html).toContain('aria-labelledby="' + id + '"')
+  expect(html).toContain('aria-describedby="' + id + '" aria-expanded="false"')
+})

@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react'
 
+import { T3Icon } from './T3Icons.js'
 import { useDialogFocus } from './dialogFocus.js'
 import { store, type Snapshot } from './store.js'
 
@@ -32,7 +33,7 @@ export function SessionSearch({ snap }: { snap: Snapshot }): ReactElement | null
 }
 
 function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
-  const [needle, setNeedle] = useState('')
+  const needle = snap.searchQuery ?? ''
   const [cursor, setCursor] = useState(0)
   const ref = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -41,6 +42,7 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
   // Debounced live search: 250ms after the last keystroke, ≥2 chars. The
   // store drops stale responses by sequence, so laggy answers never win.
   useEffect(() => {
+    if (needle.trim().length < 2) return
     const timer = setTimeout(() => { store.runSessionSearch(needle) }, 250)
     return () => clearTimeout(timer)
   }, [needle])
@@ -65,6 +67,7 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
     void store.openSession(sessionId)
   }
   const onKey = (event: ReactKeyboardEvent): void => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setCursor(value => Math.min(value + 1, Math.max(hits.length - 1, 0)))
@@ -83,8 +86,7 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
   }
 
   const statsLine = useMemo(() => {
-    if (snap.searchSearching) return 'Searching…'
-    if (snap.searchError) return snap.searchError
+    if (snap.searchSearching || snap.searchError) return ''
     const stats = snap.searchStats
     const count = hits.length
     if (!stats) return count ? `${count} match${count === 1 ? '' : 'es'}` : ''
@@ -95,7 +97,10 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <>
       <div className="backdrop backdrop--clear" onClick={() => store.closeSessionSearch()} />
-      <div className="palette" role="dialog" aria-label="Search sessions and messages">
+      <div className="palette command-palette session-search" role="dialog" aria-modal="true" aria-label="Search sessions and messages"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) onKey(event)
+        }}>
         <input
           ref={ref}
           type="search"
@@ -109,31 +114,26 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
           aria-activedescendant={hits[cursor] ? `session-search-hit-${cursor}` : undefined}
           aria-autocomplete="list"
           value={needle}
-          onChange={e => setNeedle(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Escape') {
-              // GlobalKeys must not turn this Escape into turn-cancel.
-              e.preventDefault()
-              e.stopPropagation()
-              store.closeSessionSearch()
-            } else {
-              onKey(e)
-            }
-          }}
+          onChange={e => store.setSessionSearchQuery(e.target.value)}
+          onKeyDown={onKey}
         />
-        <div className="palette__list" ref={listRef} id="session-search-results" role="listbox" aria-label="Search results">
-          {hits.length === 0 && needle.trim().length >= 2 && !snap.searchSearching && (
-            <div className="search-status" role="status">{snap.searchError ? `Search failed: ${snap.searchError}` : 'No messages match.'}</div>
-          )}
-          {needle.trim().length < 2 && (
-            <div className="search-status">Type at least two characters to search every saved conversation.</div>
-          )}
+        {hits.length === 0 && (
+          <div className="search-status" role="status">
+            {needle.trim().length < 2 ? 'Type at least two characters to search saved messages'
+              : snap.searchSearching ? 'Searching messages…'
+              : snap.searchError ? <>Search failed: {snap.searchError} <button type="button" className="btn" onClick={() => { ref.current?.focus(); store.runSessionSearch(needle) }}>Retry</button></>
+              : 'No messages match. Try a different word or phrase.'}
+          </div>
+        )}
+        <div className="palette__list" ref={listRef} id="session-search-results" role="listbox" aria-label="Search results" aria-busy={snap.searchSearching}>
           {hits.map((hit, index) => (
             <button
               type="button"
               key={`${hit.sessionId}:${hit.messageIndex}`}
               id={`session-search-hit-${index}`}
               role="option"
+              tabIndex={-1}
+              onMouseDown={event => event.preventDefault()}
               aria-selected={index === cursor}
               className={`srow${index === cursor ? ' is-sel' : ''}`}
               title={snap.turnActive ? `Open “${hit.title || hit.sessionId}” in its own window while this task keeps running` : `Open “${hit.title || hit.sessionId}”`}
@@ -154,9 +154,8 @@ function SessionSearchDialog({ snap }: { snap: Snapshot }): ReactElement {
         <div className="palette__foot">
           <span><kbd>↑↓</kbd> select</span>
           <span><kbd>⏎</kbd> open</span>
-          <span><kbd>Esc</kbd> close</span>
-          {/* The list already says why a search failed; do not repeat the same sentence beside the keys. */}
-          <span className="palette__hint">{snap.searchError && hits.length === 0 && needle.trim().length >= 2 && !snap.searchSearching ? '' : statsLine}</span>
+          <span className="palette__hint" role="status">{statsLine}</span>
+          <button type="button" className="palette__close" onClick={() => store.closeSessionSearch()} aria-label="Close search" title="Close (Esc)"><kbd>Esc</kbd><T3Icon name="close" size={14} /></button>
         </div>
       </div>
     </>

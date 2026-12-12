@@ -11,6 +11,7 @@
  * in its overflow menu. Nothing else from the desktop window comes along.
  */
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 
 import { ActivityDetails, Announcer, Composer, ConnectionBanner, GlobalKeys, Stream, TaskModal } from '../../desktop/renderer/App.js'
@@ -457,6 +458,11 @@ function PanelsMenu({
 }): ReactElement {
   const menuRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    const menu = menuRef.current
+    const active = menu?.querySelector<HTMLButtonElement>('[aria-current]')
+    ;(active ?? menu?.querySelector('button'))?.focus()
+  }, [])
+  useEffect(() => {
     const dismiss = (event: MouseEvent) => {
       if (event.target instanceof Node && !menuRef.current?.contains(event.target) && !(event.target as Element).closest?.('[aria-label="Workspace panels"]')) close()
     }
@@ -476,7 +482,11 @@ function PanelsMenu({
     }
   }, [close, returnFocus])
   return (
-    <div className="xv-panels" ref={menuRef} role="menu" aria-label="Workspace panels">
+    <div className="xv-panels" ref={menuRef} role="menu" aria-label="Workspace panels"
+      onKeyDown={event => moveMenuFocus(event, event.currentTarget)}
+      onBlur={event => {
+        if (event.relatedTarget instanceof Element && !event.currentTarget.contains(event.relatedTarget) && !event.relatedTarget.matches('[aria-label="Workspace panels"]')) close()
+      }}>
       {VSCODE_MORE_PANEL_ITEMS.map(item => (
         <button
           key={item.panel}
@@ -547,7 +557,7 @@ function History({ snap, close, returnFocus }: { snap: Snapshot; close: () => vo
           row.id === snap.currentId ? 'Current' : live ? 'Active' : row.age || 'Idle',
         ].filter(Boolean).join(' · ')
       : ''
-    return <button type="button" id={`${listId}-opt-${index}`} key={row.id} role="option" aria-selected={index === cursor} aria-current={row.id === snap.currentId || undefined}
+    return <button type="button" id={`${listId}-opt-${index}`} key={row.id} role="option" tabIndex={-1} onMouseDown={event => event.preventDefault()} aria-selected={index === cursor} aria-current={row.id === snap.currentId || undefined}
       className={`xv-history__row${index === cursor ? ' is-on' : ''}${density === 'detailed' ? ' xv-history__row--detailed' : ''}`} onMouseEnter={() => setCursor(index)} onClick={() => pick(row)}>
       <span className="xv-history__main">
         <span className="xv-history__title">{titleOf(row)}</span>
@@ -564,6 +574,7 @@ function History({ snap, close, returnFocus }: { snap: Snapshot; close: () => vo
     role="dialog"
     aria-label="Task history"
     onKeyDown={event => {
+      if (event.nativeEvent.isComposing) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -598,8 +609,8 @@ function History({ snap, close, returnFocus }: { snap: Snapshot; close: () => vo
       />
     </div>
     <button type="button" className="xv-history__new" onClick={() => { close(); store.newChat() }}><Icon name="plus" size={13} /> New task</button>
+    {rows.length === 0 && <p className="xv-history__empty" role="status">{needle ? <>No tasks match. <button type="button" className="btn btn--ghost" onClick={() => { setNeedle(''); setCursor(0); field.current?.focus() }}>Clear search</button></> : 'No earlier tasks in this folder.'}</p>}
     <div id={listId} className="xv-history__list" role="listbox" aria-label="Tasks">
-      {rows.length === 0 && <p className="xv-history__empty">{needle ? 'No tasks match.' : 'No earlier tasks in this folder.'}</p>}
       {inboxState.viewMode === 'inbox' && rows.length > 0 ? (
         <>
           {activeCount > 0 && <div className="xv-history__shelf">Active</div>}

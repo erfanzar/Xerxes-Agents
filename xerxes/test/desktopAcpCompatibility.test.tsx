@@ -427,6 +427,30 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     expect(typeof store.getSnapshot().approval?.autoAcceptAt).toBe('number')
   })
 
+  test('Codex keeps Astra visible on Sol and exposes Default and Plan together without a nested menu', () => {
+    const render = (mode: string, turnActive = false) => renderToStaticMarkup(
+      createElement(T3ModelPicker, { defaultOpen: true, snap: sampleSnap({
+        turnActive,
+        acpBinding: {
+          session_id: 'sess-compat-1', agent_id: 'codex', name: 'Codex', provider: 'codex',
+          transport: 'acp', connected: true, cwd: '/workspace', current_model: 'gpt-6.2-sol',
+          models: [{ id: 'gpt-6.3-astra', name: '6.3 Astra' }, { id: 'gpt-6.2-sol', name: '6.2 Sol' }],
+          config_options: [{
+            id: 'collaboration_mode', name: 'Collaboration mode', type: 'select', current_value: mode,
+            options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }],
+          }],
+        },
+      }) }),
+    )
+    const plan = render('plan')
+    expect(plan).toContain('6.3 Astra')
+    expect(plan).toContain('role="radiogroup" aria-label="Collaboration mode"')
+    expect(plan).not.toContain('t3-mpop__extra-menu')
+    expect(plan).toMatch(/<input [^>]*checked=""[^>]*value="plan"/)
+    expect(render('default')).toMatch(/<input [^>]*checked=""[^>]*value="default"/)
+    expect(render('plan', true).match(/<input type="radio"[^>]*disabled=""/g)).toHaveLength(2)
+  })
+
   test('B.5 Boolean & grouped configOptions preserve native booleans, fix duplicate row bug, render Fork cap, and expose sessions/fork/authenticate RPCs', async () => {
     const parsed = parseAcpSessionBinding({
       ...agyBinding,

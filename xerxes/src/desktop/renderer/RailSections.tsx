@@ -10,7 +10,7 @@
  * `artifacts.pin`.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { T3Icon, type T3IconName } from './T3Icons.js'
 import { XerxesThinkingMark } from './XerxesSprites.js'
 import { Markdown } from './markdown.js'
@@ -148,8 +148,18 @@ function readingStatsLabel(markdown: string): string {
   return `${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'} · ${minutes} min read`
 }
 
-function SectionSearch({ placeholder, value, onChange }: { placeholder: string; value: string; onChange: (value: string) => void }): ReactElement {
-  return <label className="rsec__search"><T3Icon name="search" size={13} /><input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} spellCheck={false} /></label>
+function usePanelFilter() {
+  const [needle, setNeedle] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const clearFilter = (): void => {
+    setNeedle('')
+    input.current?.focus()
+  }
+  return { needle, setNeedle, input, clearFilter }
+}
+
+function SectionSearch({ input, placeholder, value, onChange }: { input: RefObject<HTMLInputElement | null>; placeholder: string; value: string; onChange: (value: string) => void }): ReactElement {
+  return <label className="rsec__search"><T3Icon name="search" size={13} /><input ref={input} type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} spellCheck={false} /></label>
 }
 
 /**
@@ -185,7 +195,7 @@ export function ArtifactsSection({
   const [error, setError] = useState('')
   const [listError, setListError] = useState('')
   const [loaded, setLoaded] = useState(Boolean(initialRows))
-  const [needle, setNeedle] = useState('')
+  const { needle, setNeedle, input, clearFilter } = usePanelFilter()
   const [pickedId, setPickedId] = useState(initialDocument?.row.id ?? '')
   const [document, setDocument] = useState<{ row: ArtifactRow; content: string } | null>(initialDocument ?? null)
   const artifactId = target?.id ?? pickedId
@@ -222,7 +232,7 @@ export function ArtifactsSection({
     })
   }
   const save = (): void => {
-    if (!open || draft === null || saving) return
+    if (!online || !open || draft === null || saving) return
     setSaving(true)
     void desktopCall(window.xerxes, sessionKey, 'artifacts.update', { id: open.row.id, content: draft })
       .then(result => {
@@ -390,7 +400,7 @@ export function ArtifactsSection({
         <span className="rsec__actions">
           {draft !== null ? <>
             <button type="button" className="rsec__text" onClick={() => requestDiscard('cancel')} disabled={saving}>Cancel</button>
-            <button type="button" className="rsec__text rsec__text--primary" onClick={save} disabled={saving || draft === open.content}>{saving ? 'Saving…' : 'Save'}</button>
+            <button type="button" className="rsec__text rsec__text--primary" onClick={save} disabled={!online || saving || draft === open.content}>{saving ? 'Saving…' : 'Save'}</button>
           </> : <>
             {hasPreviewToggle && (
               <span className="rsec__seg" role="group" aria-label="View mode">
@@ -425,7 +435,7 @@ export function ArtifactsSection({
                 <T3Icon name="refresh" size={14} />
               </button>
             )}
-            <button type="button" className="rsec__icon" aria-pressed={row.pinned} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} title={row.pinned ? 'Unpin' : 'Pin'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={14} /></button>
+            <button type="button" className="rsec__icon" aria-pressed={row.pinned} disabled={!online} aria-description={row.title} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} title={row.pinned ? 'Unpin' : 'Pin'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={14} /></button>
             {/* Antigravity artifacts live in agy's own brain directory, which Xerxes never writes. */}
             {!isImage && !row.id.startsWith('agy:') && <button type="button" className="rsec__icon" aria-label="Edit artifact" title="Edit" disabled={!online} onClick={() => setDraft(open.content)}><T3Icon name="edit" size={14} /></button>}
             {!isImage && <button type="button" className="rsec__icon" data-copied={copied} aria-label={copied === 'copied' ? 'Copied' : 'Copy artifact'} title={copied === 'copied' ? 'Copied' : copied === 'failed' ? `Copy failed. Select and press ${isMacPlatform() ? '⌘C' : 'Ctrl+C'}` : 'Copy'} onClick={() => copy(open.content)}><T3Icon name={copied === 'copied' ? 'check' : copied === 'failed' ? 'alertCircle' : 'copy'} size={14} /></button>}
@@ -517,11 +527,17 @@ export function ArtifactsSection({
   const query = needle.trim().toLowerCase()
   const shown = rows.filter(row => row.title.toLowerCase().includes(query))
   return <div className="rsec">
-    <SectionSearch placeholder="Search artifacts" value={needle} onChange={setNeedle} />
-    {listError === 'outdated'
+    <SectionSearch input={input} placeholder="Search artifacts" value={needle} onChange={setNeedle} />
+    {!online ? <p className="rsec__empty" role="status">Reconnect to load artifacts.</p>
+      : !loaded ? <p className="rsec__empty" role="status">Loading artifacts…</p>
+      : listError === 'outdated'
       ? <p className="rsec__empty" role="status">This workspace runtime is older than the app and can't list artifacts yet. They appear here after the runtime restarts on the new build.</p>
-      : (listError || error) && <p className="studio-error" role="alert">{listError || error}</p>}
-    {loaded && !listError && rows.length === 0 && (
+      : listError ? <div className="rsec__empty" role="alert">
+          <p className="studio-error">{listError}</p>
+          <button type="button" className="rsec__text" onClick={() => { setListError(''); setLoaded(false); setReload(value => value + 1) }}>Retry</button>
+        </div>
+      : error && <p className="studio-error" role="alert">{error}</p>}
+    {online && loaded && !listError && rows.length === 0 && (
       <div className="rsec__empty rsec__empty--artifacts">
         <span className="rsec__empty-icon" aria-hidden="true"><T3Icon name="layers" size={18} /></span>
         <p className="rsec__empty-title">No artifacts yet</p>
@@ -531,19 +547,19 @@ export function ArtifactsSection({
     {rows.length > 0 && shown.length === 0 && query && (
       <div className="rsec__empty rsec__empty--filter" role="status">
         <span>No matching artifacts</span>
-        <button type="button" className="rsec__text" onClick={() => setNeedle('')}>Clear filter</button>
+        <button type="button" className="rsec__text" onClick={clearFilter}>Clear filter</button>
       </div>
     )}
     {shown.length > 0 && <div className="rsec__group"><span>Artifacts</span><span className="rsec__count">{shown.length}</span></div>}
     {shown.map(row => <div className="rsec__row rsec__row--artifact" key={row.id}>
-      <button type="button" className="rsec__open" onClick={() => { setError(''); setPickedId(row.id) }} title={row.title}>
+      <button type="button" className="rsec__open" disabled={!online} onClick={() => { setError(''); setPickedId(row.id) }} title={row.title}>
         <span className="rsec__row-icon" data-kind={row.kind} aria-hidden="true"><T3Icon name={artifactT3Icon(row.kind)} size={14} /></span>
         <span className="rsec__name">{row.title}</span>
         <span className="rsec__kind-pill" data-kind={row.kind}>{kindBadgeLabel(row)}</span>
         {row.version > 1 && <span className="rsec__ver-pill">v{row.version}</span>}
         <span className="rsec__age">{compactAge(row.updatedAt)}</span>
       </button>
-      <button type="button" className="rsec__icon rsec__pin" aria-pressed={row.pinned} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={13} /></button>
+      <button type="button" className="rsec__icon rsec__pin" aria-pressed={row.pinned} disabled={!online} aria-description={row.title} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={13} /></button>
     </div>)}
   </div>
 }
@@ -565,14 +581,17 @@ export function SubagentsSection({
   swarm?: SwarmStatusSnapshot | null
   onOpenSwarm?: () => void
 }): ReactElement {
-  const [needle, setNeedle] = useState('')
+  const { needle, setNeedle, input, clearFilter } = usePanelFilter()
   const [hideFinished, setHideFinished] = useState(false)
   // A subagent opens inside the panel (Sections › Subagents › title), never over the conversation.
   const [openId, setOpenId] = useState('')
   const openRow = rows.find(row => row.id === openId)
   useEffect(() => { onTitle?.(openRow?.title ?? '') }, [openRow?.title])
   // Every hook runs before the detail view's early return (React's hook order).
-  const filtered = useMemo(() => rows.filter(row => !needle || row.title.toLowerCase().includes(needle.toLowerCase())), [rows, needle])
+  const query = needle.trim().toLowerCase()
+  const filtered = useMemo(() => query ? rows.filter(row =>
+    row.title.toLowerCase().includes(query) || agentKindLabel(row.agentDetails).toLowerCase().includes(query),
+  ) : rows, [rows, query])
   if (openRow && sessionKey !== undefined) {
     return <div className="rsec rsec--detail rsec--agent">
       <div className="rsec__bar">
@@ -586,11 +605,14 @@ export function SubagentsSection({
   }
   const running = filtered.filter(row => agentState(row.status).priority < 2)
   const finished = filtered.filter(row => agentState(row.status).priority >= 2)
+  // A fleet often uses one route for every task. Show it once, leaving room for task names.
+  const firstKind = agentKindLabel(running[0]?.agentDetails)
+  const sharedKind = running.length > 1 && firstKind && running.every(row => agentKindLabel(row.agentDetails) === firstKind) ? firstKind : ''
   const line = (row: SessionRow): ReactElement => {
     const state = agentState(row.status)
     const kind = agentKindLabel(row.agentDetails)
     const roleIcon = subagentRoleIcon(row)
-    return <button type="button" key={row.id} className="rsec__open rsec__row rsec__row--subagent" data-tone={state.tone} onClick={() => sessionKey !== undefined ? setOpenId(row.id) : onInspect?.(row.id)} title={row.title}>
+    return <button type="button" key={row.id} className="rsec__open rsec__row rsec__row--subagent" data-tone={state.tone} onClick={() => sessionKey !== undefined ? setOpenId(row.id) : onInspect?.(row.id)} title={kind ? row.title + ' · ' + kind : row.title}>
       <span className="rsec__agent-ico" data-tone={state.tone} aria-hidden="true">
         {state.tone === 'working'
           ? <XerxesThinkingMark size={14} active />
@@ -599,15 +621,15 @@ export function SubagentsSection({
             : <T3Icon name={roleIcon} size={14} />}
       </span>
       <span className="rsec__name">{row.title}</span>
-      {kind && <span className="rsec__kind">• {kind}</span>}
-      {state.tone !== 'done'
-        ? <span className="rsec__state" data-tone={state.tone}>{state.label.toLowerCase()}</span>
-        : <><span className="rsec__done-ico" aria-hidden="true"><T3Icon name="check" size={12} /></span><span className="sr-only">Completed</span></>}
-      <span className="rsec__age">{row.age}</span>
+      {kind && (state.priority >= 2 || !sharedKind) && <span className="rsec__kind">• {kind}</span>}
+      {state.tone === 'done'
+        ? <><span className="rsec__done-ico" aria-hidden="true"><T3Icon name="check" size={12} /></span><span className="sr-only">Completed</span></>
+        : <span className={state.label === 'Working' ? 'sr-only' : 'rsec__state'} data-tone={state.tone}>{state.label.toLowerCase()}</span>}
+      {row.age && <span className="rsec__age">{row.age}</span>}
     </button>
   }
   return <div className="rsec">
-    <SectionSearch placeholder="Search subagents" value={needle} onChange={setNeedle} />
+    <SectionSearch input={input} placeholder="Search subagents" value={needle} onChange={setNeedle} />
     {rows.length === 0 && (
       swarm?.active ? (() => {
         const livingWorkers = swarm.members.filter(
@@ -637,16 +659,22 @@ export function SubagentsSection({
     {rows.length > 0 && filtered.length === 0 && needle.trim() && (
       <div className="rsec__empty rsec__empty--filter" role="status">
         <span>No matching subagents</span>
-        <button type="button" className="rsec__text" onClick={() => setNeedle('')}>Clear filter</button>
+        <button type="button" className="rsec__text" onClick={clearFilter}>Clear filter</button>
       </div>
     )}
-    {running.length > 0 && <><div className="rsec__group"><span>Running</span><span className="rsec__count">{running.length}</span></div>{running.map(line)}</>}
+    {running.length > 0 && <>
+      <div className="rsec__group">
+        <span>Running</span><span className="rsec__count">{running.length}</span>
+        {sharedKind && <span className="rsec__shared-model" title={sharedKind}>{sharedKind}</span>}
+      </div>
+      {running.map(line)}
+    </>}
     {finished.length > 0 && <>
       {/* the hide/show control sits on the Finished header, above the rows it folds. */}
       <div className="rsec__group"><span>Finished</span><span className="rsec__count">{finished.length}</span>
-        <button type="button" className="rsec__toggle" aria-expanded={!hideFinished} onClick={() => setHideFinished(value => !value)}>{hideFinished ? 'Show finished' : 'Hide finished'}<T3Icon name={hideFinished ? 'chevronRight' : 'chevronDown'} size={12} /></button>
+        {!query && <button type="button" className="rsec__toggle" aria-expanded={!hideFinished} onClick={() => setHideFinished(value => !value)}>{hideFinished ? 'Show finished' : 'Hide finished'}<T3Icon name={hideFinished ? 'chevronRight' : 'chevronDown'} size={12} /></button>}
       </div>
-      {!hideFinished && finished.map(line)}
+      {(!hideFinished || query) && finished.map(line)}
     </>}
   </div>
 }

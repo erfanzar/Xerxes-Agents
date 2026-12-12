@@ -14,7 +14,9 @@
  *   Undo banner (`⌘Z`), and labeled workspace navigation footer.
  */
 
+import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { isMacPlatform } from './runModeView.js'
 import { ageOf, store, type Snapshot } from './store.js'
 import { PickerLayer } from './Overlays.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
@@ -276,6 +278,11 @@ export function T3Sidebar({
   const [settledLimit, setSettledLimit] = useState(8)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(loadCollapsedSections)
   const [showAll, setShowAll] = useState<ReadonlySet<string>>(() => new Set())
+  const searchRef = useRef<HTMLInputElement>(null)
+  const clearFilter = (): void => {
+    setFilter('')
+    searchRef.current?.focus()
+  }
   const scopeRef = useRef<HTMLDivElement>(null)
   const scopePopRef = useRef<HTMLDivElement>(null)
   const addProjectRef = useRef<HTMLDivElement>(null)
@@ -331,6 +338,7 @@ export function T3Sidebar({
     if (!anchor || !popup) return
     const place = (): void => applyFixedPopoverPosition(anchor, popup, 'right')
     place()
+    popup.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
     observer?.observe(popup)
     window.addEventListener('resize', place)
@@ -349,6 +357,7 @@ export function T3Sidebar({
     if (!anchor || !popup) return
     const place = (): void => applyFixedPopoverPosition(anchor, popup, 'right')
     place()
+    popup.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true })
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
     observer?.observe(popup)
     window.addEventListener('resize', place)
@@ -382,7 +391,7 @@ export function T3Sidebar({
       if (event.target instanceof Node && !addProjectRef.current?.contains(event.target) && !addProjectPopRef.current?.contains(event.target)) setAddProjectOpen(false)
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setAddProjectOpen(false) }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setAddProjectOpen(false); addProjectRef.current?.querySelector('button')?.focus() }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
@@ -398,7 +407,7 @@ export function T3Sidebar({
       if (event.target instanceof Node && !snoozeRef.current?.contains(event.target) && !snoozeTriggerRef.current?.contains(event.target)) setSnoozeMenuId(null)
     }
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSnoozeMenuId(null) }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSnoozeMenuId(null); snoozeTriggerRef.current?.focus() }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey, true)
@@ -925,7 +934,7 @@ export function T3Sidebar({
 
         {snoozeOpen && (
           <PickerLayer>
-            <div ref={snoozeRef} className="t3-snooze-menu" role="menu" aria-label={`Snooze ${title}`} style={PORTALED_POPOVER_STYLE}>
+            <div ref={snoozeRef} className="t3-snooze-menu" role="menu" onKeyDown={event => moveMenuFocus(event, event.currentTarget)} aria-label={`Snooze ${title}`} style={PORTALED_POPOVER_STYLE}>
               <div className="t3-snooze-menu__head">Snooze until</div>
               {presets.map(preset => (
                 <button
@@ -996,16 +1005,19 @@ export function T3Sidebar({
         <label className="t3-side__search">
           <T3Icon name="search" size={14} className="t3-side__search-icon" />
           <input
+            ref={searchRef}
             className="t3-side__search-input"
             value={filter}
             onChange={event => setFilter(event.target.value)}
             onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return
               if (event.key === 'Escape' && filter) {
                 event.preventDefault()
+                event.stopPropagation()
                 setFilter('')
               } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault()
-                store.openSessionSearch()
+                store.openSessionSearch(filter.trim())
               }
             }}
             placeholder="Search"
@@ -1018,7 +1030,7 @@ export function T3Sidebar({
               type="button"
               className="t3-side__search-clear"
               aria-label="Clear filter"
-              onClick={() => setFilter('')}
+              onClick={clearFilter}
             >
               <T3Icon name="close" size={12} />
             </button>
@@ -1134,7 +1146,7 @@ export function T3Sidebar({
 
           {addProjectOpen && (
             <PickerLayer>
-              <div ref={addProjectPopRef} className="t3-add-pop" role="menu" aria-label="Add project source" style={PORTALED_POPOVER_STYLE}>
+              <div ref={addProjectPopRef} className="t3-add-pop" role="menu" onKeyDown={event => moveMenuFocus(event, event.currentTarget)} aria-label="Add project source" style={PORTALED_POPOVER_STYLE}>
                 <div className="t3-scope-pop__label">Add project</div>
                 <button
                   type="button"
@@ -1217,6 +1229,18 @@ export function T3Sidebar({
 
       {/* Main Scrollable Thread Area */}
       <nav className="side__list t3-side__list" aria-label="Threads">
+        {online && needle.length >= 2 && (
+          <button type="button" className="t3-side__search-messages" onClick={() => store.openSessionSearch(filter.trim())}>
+            <T3Icon name="search" size={14} />
+            <span>Search all messages</span>
+            <kbd>{isMacPlatform() ? '⌘' : 'Ctrl+'}Enter</kbd>
+          </button>
+        )}
+        {needle && scopedRows.length === 0 && (
+          <div className="side__empty t3-side__empty" role="status">
+            No thread matches “{filter.trim()}”. <button type="button" className="linkish" onClick={clearFilter}>Clear filter</button>
+          </div>
+        )}
         {/* Pinned threads always float at top in both Projects and Inbox views */}
         {partitioned.pinned.length > 0 && (
           <section className="t3-side__section" aria-label="Pinned threads">
@@ -1247,11 +1271,9 @@ export function T3Sidebar({
               </section>
             )}
 
-            {partitioned.pinned.length === 0 && partitioned.active.length === 0 && (
+            {!needle && partitioned.pinned.length === 0 && partitioned.active.length === 0 && (
               <div className="side__empty t3-side__empty">
-                {needle ? (
-                  <>No thread matches “{filter.trim()}”. <button type="button" className="linkish" onClick={() => setFilter('')}>Clear filter</button></>
-                ) : activeScopeSet.size > 0 ? (
+                {activeScopeSet.size > 0 ? (
                   <>No active threads in selected projects. <button type="button" className="linkish" onClick={onClearProjectScope}>Show all</button></>
                 ) : partitioned.settled.length > 0 || partitioned.snoozed.length > 0 ? (
                   'All caught up. Every thread is snoozed or settled.'
@@ -1278,7 +1300,7 @@ export function T3Sidebar({
                   const folderRows: T3SidebarRow[] = section.kind === 'context'
                     ? section.rows
                         .filter(row => {
-                          if (needle && !row.title.toLowerCase().includes(needle)) return false
+                          if (needle && !row.title.toLowerCase().includes(needle) && !row.id.toLowerCase().includes(needle)) return false
                           const running = row.status === 'working' || row.status === 'running'
                           if (pinnedIdSet.has(row.id)) return false
                           if (!running && settledIdSet.has(row.id)) return false
@@ -1531,7 +1553,7 @@ export function T3Sidebar({
               )
             })}
 
-            {machineGroups.length === 0 && (
+            {!needle && machineGroups.length === 0 && (
               <div className="side__empty t3-side__empty">
                 {snap.noWorkspace
                   ? (snap.storageScope?.startsWith('ssh:') ? 'Remote threads appear after connecting' : 'Choose a project folder to begin')
