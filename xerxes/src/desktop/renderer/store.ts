@@ -408,6 +408,7 @@ export interface AcpSessionBinding {
   readonly capabilities?: AcpRuntimeCapabilities
   readonly current_model?: string
   readonly current_model_name?: string
+  readonly current_model_unavailable?: true
   readonly models?: readonly AcpExternalModelOption[]
   readonly current_mode?: string
   readonly current_mode_name?: string
@@ -950,7 +951,8 @@ export function parseAcpSessionBinding(value: unknown): AcpSessionBinding | null
   const configOptions = parseAcpConfigOptions(row.config_options ?? row.configOptions)
   const modelConfig = configOptions?.find(opt => opt.category === 'model' || opt.id === 'model')
   const modeConfig = configOptions?.find(opt => opt.category === 'mode' || opt.id === 'mode')
-  const thoughtConfig = configOptions?.find(opt => opt.category === 'thought_level' || opt.id === 'thought_level')
+  const thoughtConfig = configOptions?.find(opt => opt.category === 'thought_level')
+    ?? configOptions?.find(opt => ['thought_level', 'reasoning_effort', 'thinking_level', 'thinking'].includes(opt.id))
   const modelConfigValue = typeof modelConfig?.current_value === 'string' && modelConfig.current_value ? modelConfig.current_value : undefined
   const modeConfigValue = typeof modeConfig?.current_value === 'string' && modeConfig.current_value ? modeConfig.current_value : undefined
   const thoughtConfigValue = typeof thoughtConfig?.current_value === 'string' && thoughtConfig.current_value ? thoughtConfig.current_value : undefined
@@ -1053,6 +1055,8 @@ export function parseAcpSessionBinding(value: unknown): AcpSessionBinding | null
     ...(agentTitle ? { agent_title: agentTitle } : {}),
     ...(capabilities ? { capabilities } : {}),
     ...(currentModel ? { current_model: currentModel } : {}),
+    ...(row.current_model_unavailable === true && row.provider === 'codex' && currentModel
+      ? { current_model_unavailable: true } : {}),
     ...(currentModelName ? { current_model_name: currentModelName } : {}),
     ...(models ? { models } : {}),
     ...(currentMode ? { current_mode: currentMode } : {}),
@@ -1252,6 +1256,12 @@ export interface ProviderRelayView {
 export function runsOnThisComputer(frame: { readonly storageScope?: string }, row: { readonly signsIn: boolean; readonly ready?: boolean } | undefined): boolean {
   // A host whose own sign-in works runs it itself.
   return Boolean(frame.storageScope?.startsWith('ssh:') && row?.signsIn && row.ready !== true)
+}
+
+export function canRemoveProviderProfile(row: ProviderRow): boolean {
+  // Built-in sign-ins always reappear in provider_list. An actual account
+  // has its own removal action, separate from deleting a saved profile.
+  return !row.active && !(row.signsIn && (row.name === 'codex' || row.name === 'claude-code'))
 }
 
 /**
@@ -3980,6 +3990,11 @@ export class Store {
       const reconnected = await this.reconnectSavedAcp()
       if (!reconnected || this.sessionKey !== sessionKey) return false
     }
+    if (this.frame.acpBinding?.current_model_unavailable) {
+      // Keep the draft intact and bring the available choices to the user.
+      this.patch({ pickerOpen: true })
+      return false
+    }
     this.lastUser = shown
     const optimistic = {
       text: shown,
@@ -5117,27 +5132,22 @@ export class Store {
   /** Delete a saved profile. The active one must be switched away from first. */
   deleteProvider(name: string): void {
     const row = this.frame.providers.find(entry => entry.name === name)
-    if (!row || row.active || this.frame.turnActive) return
+    if (!row || !canRemoveProviderProfile(row) || this.frame.turnActive) return
+    const { isCurrent } = this.captureSessionRequest()
+    this.patch({ providerSwitchError: null })
     void this.bridge
       .call('provider_delete', { name })
       .then(result => {
+        if (!isCurrent()) return
         if (result.ok === false) {
-          this.builder.push('notification', {
-            severity: 'error',
-            message: str(result.error) || 'provider delete refused',
-          })
-          this.notify()
+          this.patch({ providerSwitchError: str(result.error) || 'Could not remove the provider profile.' })
+          void this.loadProviders()
           return
         }
-        this.builder.push('notification', {
-          severity: 'info',
-          message: `provider \`${name}\` deleted`,
-        })
-        this.notify()
         void this.loadProviders()
-        this.loadModels(true)
+        if (!this.isExternalAcpConnected()) this.loadModels(true)
       })
-      .catch(error => this.fail(error))
+      .catch(error => { if (isCurrent()) this.patch({ providerSwitchError: desktopError(error) }) })
   }
 
   /** The daemon's own slash catalog — every TUI command, discoverable here. */

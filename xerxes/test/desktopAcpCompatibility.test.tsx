@@ -427,6 +427,101 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     expect(typeof store.getSnapshot().approval?.autoAcceptAt).toBe('number')
   })
 
+  test('Codex shows all seven native effort choices and sends the selected configuration id', async () => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+    const binding = {
+      session_id: 'sess-compat-1', agent_id: 'codex', name: 'Codex', provider: 'codex',
+      transport: 'acp', connected: true, cwd: '/workspace', current_model: 'gpt-6.3-astra',
+      models: [{ id: 'gpt-6.3-astra', name: '6.3 Astra' }, { id: 'gpt-6.2-sol', name: '6.2 Sol' }],
+      config_options: [{
+        id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', current_value: 'xhigh',
+        options: levels.map(value => ({ value, name: value.charAt(0).toUpperCase() + value.slice(1) })),
+      }],
+    }
+    const { store, bridge } = await setupStore({
+      'acp.connect': () => ({ ok: true, binding }),
+      'acp.set_config_option': () => ({ ok: true, binding: { ...binding, thought_level: 'persistent' } }),
+    })
+    expect(await store.connectAcpAgent('codex')).toBe(true)
+    const snap = store.getSnapshot()
+    expect(snap.acpBinding?.thought_levels?.map(level => level.id)).toEqual(levels)
+    const html = renderToStaticMarkup(createElement(T3ModelPicker, { defaultOpen: true, snap }))
+    expect(html.match(/role="radio"/g)).toHaveLength(7)
+    expect(html).toContain('Extra high')
+    expect(html).toContain('Persistent')
+    expect(await store.setAcpThoughtLevel('persistent')).toBe(true)
+    expect(bridge.calls.find(call => call.method === 'acp.set_config_option')?.params)
+      .toMatchObject({ config_id: 'reasoning_effort', value: 'persistent' })
+    expect(store.getSnapshot().acpBinding?.thought_level).toBe('persistent')
+  })
+
+  test('unavailable Codex model opens the picker without submitting or quoting native provider notes', async () => {
+    const binding = {
+      session_id: 'sess-compat-1', agent_id: 'codex', name: 'Codex', provider: 'codex',
+      transport: 'acp', connected: true, cwd: '/workspace', current_model: 'gpt-6.3-astra',
+      current_model_unavailable: true,
+      models: [{ id: 'gpt-6.3-astra', name: '6.3 Astra' }, { id: 'gpt-6.2-sol', name: '6.2 Sol' }],
+    }
+    const { store, bridge } = await setupStore({ 'acp.connect': () => ({ ok: true, binding }) })
+    expect(await store.connectAcpAgent('codex')).toBe(true)
+    expect(await store.submit('retain this draft')).toBe(false)
+    expect(bridge.calls.some(call => call.method === 'turn.submit')).toBe(false)
+    expect(store.getSnapshot().pickerOpen).toBe(true)
+    const snap = { ...store.getSnapshot(), reasoningNote: 'native model note' }
+    const html = renderToStaticMarkup(createElement(T3ModelPicker, { defaultOpen: true, snap }))
+    expect(html).toContain('unavailable in your Codex session')
+    expect(html).not.toContain('native model note')
+    expect(html).toContain('6.2 Sol')
+    expect(html.match(/role="option"/g)).toHaveLength(2)
+    expect(html).toMatch(/role="option"[^>]*disabled=""[^>]*title="gpt-6\.3-astra"[^>]*>.*?6\.3 Astra<\/span><span[^>]*>Unavailable<\/span>/)
+  })
+
+  test('Codex picker offers an idle runtime update for stale model lists, including after switching to Sol', () => {
+    const render = (daemonWarning: string | null, runtimeUpdate?: 'waiting') => renderToStaticMarkup(
+      createElement(T3ModelPicker, { defaultOpen: true, snap: sampleSnap({
+        daemonWarning, ...(runtimeUpdate ? { runtimeUpdate } : {}),
+        acpBinding: {
+          session_id: 'sess-compat-1', agent_id: 'codex', name: 'Codex', provider: 'codex',
+          transport: 'acp', connected: true, cwd: '/workspace', current_model: 'gpt-6.2-sol',
+          models: [{ id: 'gpt-6.2-sol', name: '6.2 Sol' }],
+        },
+      }) }),
+    )
+    const stale = 'Daemon is older than the app — restart it.'
+    expect(render(stale)).toContain('Update runtime')
+    expect(render(stale, 'waiting')).toContain('Update queued')
+    expect(render(null)).not.toContain('Update runtime')
+    expect(render('The app is older than the daemon')).not.toContain('Update runtime')
+  })
+
+  test('reconnecting after a runtime update keeps the Codex thread and reloads the live model list', async () => {
+    const saved = {
+      session_id: 'sess-compat-1', agent_id: 'codex', name: 'Codex', provider: 'codex',
+      transport: 'acp', connected: false, cwd: '/workspace', current_model: 'gpt-6.2-sol',
+      external_session_id: 'codex-original', thought_level: 'xhigh',
+      models: [{ id: 'gpt-6.2-sol', name: '6.2 Sol' }],
+    }
+    const { store, bridge } = await setupStore({
+      initialize: () => ({
+        ok: true, session_id: saved.session_id, session_key: 'desktop-compat', cwd: saved.cwd,
+        session: { id: saved.session_id, cwd: saved.cwd, messages: [] }, saved_acp_binding: saved,
+      }),
+      'acp.connect': () => ({ ok: true, binding: {
+        ...saved, connected: true,
+        models: [{ id: 'gpt-6.3-astra', name: '6.3 Astra' }, ...saved.models],
+      } }),
+    })
+    const picker = () => renderToStaticMarkup(createElement(T3ModelPicker, { defaultOpen: true, snap: store.getSnapshot() }))
+    expect(picker()).toContain('Reconnect Codex')
+    expect(picker()).not.toContain('No models discovered')
+    expect(await store.reconnectSavedAcp()).toBe(true)
+    expect(bridge.calls.find(call => call.method === 'acp.connect')?.params)
+      .toMatchObject({ agent_id: 'codex', resume_session_id: saved.external_session_id })
+    expect(picker()).toContain('6.3 Astra')
+    expect(store.getSnapshot().acpBinding?.thought_level).toBe('xhigh')
+    expect(bridge.calls.some(call => call.method === 'turn.submit')).toBe(false)
+  })
+
   test('Codex keeps Astra visible on Sol and exposes Default and Plan together without a nested menu', () => {
     const render = (mode: string, turnActive = false) => renderToStaticMarkup(
       createElement(T3ModelPicker, { defaultOpen: true, snap: sampleSnap({

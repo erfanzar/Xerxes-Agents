@@ -61,7 +61,7 @@ const initializeResult = {
   branch: 'main',
   context_limit: 262_000,
   daemon_protocol: 35,
-  daemon_version: '0.9.3',
+  daemon_version: '0.9.4',
   daemon_build_id: 'current-build',
 }
 
@@ -777,7 +777,7 @@ describe('Store workspace folds', () => {
     expect(store.getSnapshot().connection).toBe('online')
     expect(store.getSnapshot().model).toBe('kimi-for-coding')
     const initialize = bridge.calls.find(call => call.method === 'initialize')
-    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.3' })
+    expect(initialize?.params).toMatchObject({ client_protocol: 35, client_version: '0.9.4' })
     expect(store.getSnapshot().daemonWarning).toBeNull()
   })
 
@@ -1962,6 +1962,31 @@ describe('Store workspace folds', () => {
     bridge.push('turn_begin', { user_input: 'busy' })
     store.saveProvider({ name: 'x', baseUrl: 'y', model: 'z' })
     expect(bridge.calls.filter(call => call.method === 'provider_save').length).toBe(2)
+  })
+
+  test('built-in sign-ins cannot be deleted as profiles and stale account errors stay in Settings', async () => {
+    const original = (bridge as unknown as { respond: Responder }).respond
+    let profiles = [
+      { name: 'codex', provider: 'openai-codex', signs_in: true },
+      { name: 'claude-code', provider: 'claude-code', signs_in: true },
+      { name: 'codex-old', provider: 'openai-codex', signs_in: true },
+    ]
+    ;(bridge as unknown as { respond: Responder }).respond = (method: string) => {
+      if (method === 'provider_list') return { ok: true, profiles }
+      if (method === 'provider_delete') return { ok: false, error: 'No provider profile named codex-old' }
+      return original(method, {})
+    }
+    await store.loadProviders()
+    store.deleteProvider('codex')
+    store.deleteProvider('claude-code')
+    expect(bridge.calls.some(call => call.method === 'provider_delete')).toBe(false)
+    profiles = profiles.slice(0, 2)
+    const previous = store.getSnapshot().blocks
+    store.deleteProvider('codex-old')
+    await Bun.sleep(10)
+    expect(store.getSnapshot().providerSwitchError).toContain('codex-old')
+    expect(store.getSnapshot().providers.map(row => row.name)).toEqual(['codex', 'claude-code'])
+    expect(store.getSnapshot().blocks).toEqual(previous)
   })
 
   test('deleting a provider refuses the active profile and the daemon vocabulary', async () => {

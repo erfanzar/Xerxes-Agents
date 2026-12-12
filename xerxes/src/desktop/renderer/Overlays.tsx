@@ -33,7 +33,7 @@ import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 import { ChannelsCard } from './ChannelsPanel.js'
 import { LspCard } from "./LspPanel.js"
 import { TerminalsCard } from './TerminalsPanel.js'
-import { providerRowState, store, type Snapshot } from './store.js'
+import { canRemoveProviderProfile, providerRowState, store, type Snapshot } from './store.js'
 import type { CachedModel, ModelChoice, PermissionMode, ProviderRow, SettingsTab } from './types.js'
 import { RemoteProviders } from './RemoteProviders.js'
 import { ProviderAccountsCenter, accountKindLabel } from './ProviderAccountsCenter.js'
@@ -1453,7 +1453,10 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
         onAccountLogin={typeof window === 'undefined' ? undefined : window.xerxes?.onAccountLogin}
         sessionKey={snap.sessionKey}
         turnActive={snap.turnActive}
-        changed={()=>void store.loadModels(true)}
+        changed={() => {
+          void store.loadProviders()
+          if (!snap.acpBinding?.connected || snap.acpBinding.transport === 'native') store.loadModels(true)
+        }}
         shownProfiles={new Set(snap.providers.map(provider => provider.name))} rows={slots => <>
       {snap.providerSwitching && <p role="status">Switching to {snap.providerSwitching}…</p>}
       {snap.providerSwitchError && <p role="alert" className="studio-error">{snap.providerSwitchError}</p>}
@@ -1499,7 +1502,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
               <span className="provcard__meta">{provider.provider} · {row.status}</span>
             </span>
             <span className="provcard__tools">
-              {confirmDelete === provider.name ? (
+              {confirmDelete === provider.name && canRemoveProviderProfile(provider) && !slot?.remove ? (
                 <>
                   <button type="button" className="btn btn--danger" disabled={snap.turnActive} onClick={() => { setConfirmDelete(null); store.deleteProvider(provider.name) }}>Remove profile</button>
                   <button type="button" className="btn" onClick={() => setConfirmDelete(null)}>Keep</button>
@@ -1519,7 +1522,7 @@ function ModelsCard({ snap }: { snap: Snapshot }): ReactElement {
                   {slot?.relogin && <button type="button" className="btn" disabled={slot.busy} title={`Sign in to ${name} again; the open SSH host's copy is refreshed too`} onClick={slot.relogin}>Sign in again</button>}
                   <button type="button" className="btn" disabled={snap.turnActive} title={`Edit ${name}`} onClick={() => setForm(provider.name)}>Edit</button>
                   {/* A signed-in account's Remove also clears its credential; deleting only the profile would be relinked. */}
-                  {!provider.active && (
+                  {!provider.active && (slot?.remove || canRemoveProviderProfile(provider)) && (
                     <button type="button" className="btn" disabled={snap.turnActive || slot?.busy === true} title={`${removeLabel}: ${name}`} onClick={() => slot?.remove ? slot.remove() : setConfirmDelete(provider.name)}>{removeLabel}</button>
                   )}
                 </>

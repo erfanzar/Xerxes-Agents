@@ -29,6 +29,10 @@ export type AcpExternalAgentProvider = 'xerxes' | 'claude-code' | 'antigravity' 
 export type AcpExternalAgentTransport = 'native' | 'acp' | 'claude-stream-json' | 'codex-exec-json'
 
 export interface AcpExternalAgentInfo {
+  /** Only built-in discovery can opt into a companion's quota reader. */
+  readonly usageSource?: 'codex' | 'claude-code' | 'antigravity'
+  /** Official agy CLI when a separate ACP binary handles conversations. */
+  readonly agyCliPath?: string
   readonly id: string
   readonly name: string
   readonly provider: AcpExternalAgentProvider
@@ -267,6 +271,8 @@ export interface AcpSessionBinding {
   readonly capabilities?: AcpRuntimeCapabilities
   readonly current_model?: string
   readonly current_model_name?: string
+  /** Codex echoed a configured model absent from its live effort catalog. */
+  readonly current_model_unavailable?: true
   readonly models?: readonly AcpExternalModelOption[]
   readonly current_mode?: string
   readonly current_mode_name?: string
@@ -699,6 +705,7 @@ function discoverClaudeCodeAgent(
         args: [],
         binaryPath: found,
         description: `Claude Code via native ACP stdio bridge (${acpBin})`,
+        usageSource: 'claude-code',
       }
     }
   }
@@ -715,6 +722,7 @@ function discoverClaudeCodeAgent(
       args: ['-p', '--output-format', 'stream-json', '--verbose'],
       binaryPath: claudeBin,
       description: 'Claude Code CLI via stream-json bidirectional runner',
+      usageSource: 'claude-code',
     }
   }
 
@@ -758,6 +766,7 @@ function discoverAntigravityAgent(
   }
 
   const directAcp = resolveBin('antigravity-acp', extraDirs)
+  const agyBin = resolveBin('agy', extraDirs)
   if (directAcp) {
     return {
       id: 'antigravity',
@@ -768,11 +777,11 @@ function discoverAntigravityAgent(
       command: directAcp,
       args: [],
       binaryPath: directAcp,
+      ...(agyBin ? { agyCliPath: agyBin, usageSource: 'antigravity' as const } : {}),
       description: 'Google Antigravity via native ACP stdio server (antigravity-acp)',
     }
   }
 
-  const agyBin = resolveBin('agy', extraDirs)
   if (agyBin) {
     return {
       id: 'antigravity',
@@ -784,6 +793,7 @@ function discoverAntigravityAgent(
       args: ['acp'],
       binaryPath: agyBin,
       description: 'Google Antigravity CLI via `agy acp` stdio bridge',
+      usageSource: 'antigravity',
     }
   }
 
@@ -846,7 +856,15 @@ function discoverCodexAgent(
   // model catalog than the user's Codex. The configured default can appear
   // in that catalog only until the first switch. Use the local app-server
   // for both catalog and execution, respecting an explicit CODEX_PATH.
-  const codexBin = resolveBin('codex', extraDirs)
+  const foundCli = resolveBin('codex', extraDirs)
+  // Finder can inherit Homebrew's PATH without the user's standalone Codex
+  // installation. Prefer that installation over an old system copy only in
+  // this case. Respect a shell's explicit ordering and nonstandard wrappers.
+  const userBin = join(home, '.local', 'bin')
+  const guiSystemCli = process.platform === 'darwin' && isAbsolute(home) &&
+    (foundCli === '/opt/homebrew/bin/codex' || foundCli === '/usr/local/bin/codex') &&
+    !(env.PATH ?? '').split(delimiter).includes(userBin)
+  const codexBin = guiSystemCli ? resolveBin(join(userBin, 'codex'), []) ?? foundCli : foundCli
   const adapterEnv = !env.CODEX_PATH && codexBin && isAbsolute(codexBin) &&
     (process.platform !== 'win32' || /\.exe$/i.test(codexBin))
     ? { env: { CODEX_PATH: codexBin } }
@@ -865,6 +883,7 @@ function discoverCodexAgent(
         binaryPath: found,
         ...adapterEnv,
         description: `OpenAI Codex via native ACP stdio bridge (${acpBin})`,
+        usageSource: 'codex',
       }
     }
   }
@@ -888,6 +907,7 @@ function discoverCodexAgent(
         command: bun, binaryPath: bun, args: [adapter],
         ...adapterEnv,
         description: 'Codex ACP adapter installed by Zed',
+        usageSource: 'codex',
       }
     }
   }
@@ -903,6 +923,7 @@ function discoverCodexAgent(
       args: ['exec', '--json'],
       binaryPath: codexBin,
       description: 'OpenAI Codex CLI via `codex exec --json` streaming runner',
+      usageSource: 'codex',
     }
   }
 

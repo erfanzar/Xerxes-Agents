@@ -1371,13 +1371,16 @@ test('every agent row carries a state word so the column edge stays straight', (
   expect(html).toContain('data-state="failed"')
 })
 
-test('the Usage tab is about accounts; this task\'s statistics live in the Activity card', () => {
+test('Usage separates the overview, accounts and models while task statistics stay in Activity', () => {
   const snap = snapshot({ connection: 'online', model: 'gpt-5.3-codex', turnCount: 3, llmSteps: 4, toolSteps: 5, llmDurationMs: 42_000, toolDurationMs: 7_000, ttftMs: 640, tokensPerSecond: 58.4, cacheHitRate: 0.82, cacheReadTokens: 240_000, cacheWriteTokens: 12_000, inputTokens: 51_000, costUsd: 0.37, contextTokens: 64_000, contextMax: 256_000 } as Partial<Snapshot>)
   const usage = renderToStaticMarkup(createElement(DesktopRail, { panel: 'usage', snap, close: () => {}, activityDetails: null }))
   expect(usage).toContain('<button role="tab" aria-selected="true" class="desktop-rail__tabmain" tabindex="0" aria-label="Usage" title="Usage">')
   expect(usage).not.toContain('title="Activity"')
-  expect(usage).toContain('Plans &amp; keys')
-  expect(usage).toContain('Checking your plans')
+  expect(usage).toContain('role="group" aria-label="Usage view"')
+  expect(usage).toContain('aria-pressed="true">Overview</button>')
+  expect(usage).toContain('aria-pressed="false">Accounts</button>')
+  expect(usage).toContain('aria-pressed="false">Models</button>')
+  expect(usage).toContain('aria-label="Refresh usage"')
   // No second copy of the session numbers to drift out of step.
   expect(usage).not.toContain('This session')
   expect(usage).not.toContain('Cache written')

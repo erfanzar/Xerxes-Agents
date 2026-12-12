@@ -2268,6 +2268,11 @@ describe('Codex ACP compatibility', () => {
     }).find(item => item.id === 'codex')
     expect(discover()?.transport).toBe('codex-exec-json')
     installed.add(adapter)
+    if (process.platform === 'darwin') {
+      installed.add('/opt/homebrew/bin/codex')
+      expect(discover({ PATH: '/opt/homebrew/bin:/usr/bin' })?.env?.CODEX_PATH).toBe(join(bin, 'codex'))
+      installed.delete('/opt/homebrew/bin/codex')
+    }
     if (process.platform === 'darwin' || process.platform === 'linux') {
       expect(discover()).toMatchObject({ transport: 'acp', args: [adapter], env: { CODEX_PATH: join(bin, 'codex') } })
       expect(discover({ CODEX_PATH: '/opt/custom/codex' })?.env).toBeUndefined()
@@ -2281,6 +2286,67 @@ describe('Codex ACP compatibility', () => {
     if (process.platform !== 'win32') expect(discover()?.env?.CODEX_PATH).toBe(join(bin, 'codex'))
     expect(discover({ XERXES_CODEX_ACP_CMD: 'codex-acp' })?.env).toBeUndefined()
     expect(discover({ XERXES_CODEX_ACP_CMD: 'missing-custom-command' })?.available).toBe(false)
+  })
+
+  test('Codex flags a configured-only model before sending and clears it on a supported selection', async () => {
+    const current = 'gpt-6.3-astra'
+    const offered = 'gpt-6.2-sol'
+    const config = (stale: boolean) => [
+      {
+        id: 'model', category: 'model', type: 'select', name: 'Model', currentValue: stale ? current : offered,
+        options: [
+          ...(stale ? [{ value: current, name: '6.3 Astra', description: null }] : []),
+          { value: offered, name: '6.2 Sol', description: 'Listed model' },
+        ],
+      },
+      ...(!stale ? [{
+        id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', category: 'thought_level',
+        currentValue: 'high', options: [{ value: 'high', name: 'High' }, { value: 'max', name: 'Max' }],
+      }] : []),
+    ]
+    const models = {
+      currentModelId: current + '[high]',
+      availableModels: [{ modelId: offered + '[high]', name: '6.2 Sol (high)' }],
+    }
+    const input = { models, configOptions: config(true) }
+    expect(extractAcpSessionModelAndModeState(input).current_model_unavailable).toBeUndefined()
+    expect(extractAcpSessionModelAndModeState({
+      provider: 'codex', configOptions: config(true),
+    }).current_model_unavailable).toBeUndefined()
+    expect(extractAcpSessionModelAndModeState({
+      ...input, provider: 'codex', models: { ...models, availableModels: [{ modelId: current + '[low]' }] },
+    }).current_model_unavailable).toBeUndefined()
+
+    let prompts = 0
+    const host = new DaemonAcpBridgeHost({
+      discoverAgents: () => [agent],
+      createAcpClient: opts => {
+        const harness = createInMemoryAcpTransport((frame, h) => {
+          const reply = (result: unknown) => h.pushAgentFrame({ jsonrpc: '2.0', id: frame.id, result })
+          if (frame.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: {} })
+          else if (frame.method === 'session/new') reply({ sessionId: 'native', ...input })
+          else if (frame.method === 'session/set_config_option') reply({ configOptions: config(false) })
+          else if (frame.method === 'session/prompt') { prompts++; reply({ stopReason: 'end_turn' }) }
+          else if (frame.id !== undefined) reply({})
+        })
+        return new AcpStdioClient({ ...opts, transport: harness.transport })
+      },
+    })
+    try {
+      const connected = await host.connect({ sessionId: 'bad-default', cwd: tmpdir(), agentId: 'codex' })
+      if (!connected.ok) throw new Error(connected.error)
+      expect(connected.binding.current_model_unavailable).toBe(true)
+      const ask = () => host.runPrompt({ sessionId: 'bad-default', text: 'hello', onEvent: () => {} })
+      await expect(ask()).rejects.toThrow('Choose another model')
+      expect(prompts).toBe(0)
+      expect((await host.setModel('bad-default', current)).ok).toBe(false)
+      const changed = await host.setModel('bad-default', offered)
+      if (!changed.ok) throw new Error(changed.error)
+      expect(changed.binding.current_model_unavailable).toBeUndefined()
+      expect(changed.binding.thought_levels?.map(option => option.id)).toEqual(['high', 'max'])
+      await ask()
+      expect(prompts).toBe(1)
+    } finally { await host.disposeAll() }
   })
 
   test('uses the Codex v1 envelope during auth, connect and resume, preserves native controls and streams images', async () => {

@@ -24,6 +24,38 @@ import type { Snapshot } from './store.js'
 export interface TaskModels {
   readonly models: readonly TaskModelUsageView[]
   readonly advisor?: AdvisorLimitsView
+  readonly acp?: AgentUsage
+}
+
+export interface AgentUsage {
+  readonly agentId: string
+  readonly input?: number
+  readonly output?: number
+  readonly cached?: number
+  readonly cache_write?: number
+  readonly reasoning?: number
+  readonly total?: number
+  readonly context_used?: number
+  readonly context_max?: number
+  readonly cost?: { amount: number; currency: string }
+}
+
+export function agentUsageOf(raw: unknown): AgentUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const row = raw as Record<string, unknown>
+  if (typeof row.agent_id !== 'string' || !row.agent_id) return undefined
+  const counters: Record<string, number> = {}
+  for (const key of ['input', 'output', 'cached', 'cache_write', 'reasoning', 'total', 'context_used', 'context_max']) {
+    const n = row[key]
+    if (typeof n === 'number' && Number.isFinite(n) && n >= 0) counters[key] = Math.floor(n)
+  }
+  const cost = row.cost as Record<string, unknown> | undefined
+  const { amount, currency } = cost ?? {}
+  return {
+    agentId: row.agent_id, ...counters,
+    ...(typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && typeof currency === 'string'
+      ? { cost: { amount, currency } } : {}),
+  }
 }
 
 /** How often the numbers refresh while a turn runs, so an advisor call shows up as it happens. */
@@ -34,19 +66,21 @@ const LIVE_MS = 4_000
  * changes, and every few seconds while a turn runs. Null on a runtime that
  * does not record them, before the task has a session, and while offline.
  */
-export function useTaskModels(snap: Snapshot): TaskModels | null {
+export function useTaskModels(snap: Snapshot, revision = 0): TaskModels | null {
   const [value, setValue] = useState<TaskModels | null>(null)
   const online = snap.connection === 'online'
-  const task = `${snap.sessionKey}\u0000${snap.currentId}`
+  const task = `${snap.sessionKey}\u0000${snap.currentId}\u0000${snap.acpBinding?.agent_id ?? ''}\u0000${snap.acpBinding?.external_session_id ?? ''}`
   const latest = useRef(task)
   latest.current = task
   const refresh = useCallback(async () => {
     if (!online) return
     const asked = task
     try {
-      const parsed = taskModelsOf(await desktopCall(window.xerxes, snap.sessionKey, 'session.usage', {}))
+      const report = await desktopCall(window.xerxes, snap.sessionKey, 'session.usage', {})
+      const parsed = taskModelsOf(report)
+      const acp = agentUsageOf(report.acp_usage)
       if (latest.current !== asked) return
-      setValue(parsed.models ? { models: parsed.models, ...(parsed.advisor ? { advisor: parsed.advisor } : {}) } : null)
+      setValue(parsed.models || acp ? { models: parsed.models ?? [], ...(parsed.advisor ? { advisor: parsed.advisor } : {}), ...(acp ? { acp } : {}) } : null)
     } catch {
       // No session yet, or an older runtime: there is nothing to show, and the
       // composer must not grow an error for a figure it only summarizes.
@@ -55,7 +89,7 @@ export function useTaskModels(snap: Snapshot): TaskModels | null {
   }, [online, snap.sessionKey, task])
   // A different task starts empty rather than showing the previous one's split.
   useEffect(() => { setValue(null) }, [task])
-  useEffect(() => { void refresh() }, [refresh, snap.turnActive])
+  useEffect(() => { void refresh() }, [refresh, snap.turnActive, revision])
   useEffect(() => {
     if (!snap.turnActive || !online) return
     const timer = setInterval(() => { if (!pageIsInactive()) void refresh() }, LIVE_MS)

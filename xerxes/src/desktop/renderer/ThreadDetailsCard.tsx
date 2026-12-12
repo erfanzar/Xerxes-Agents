@@ -25,6 +25,7 @@ import { parseGoal } from './goalText.js'
 import {
   ANTIGRAVITY_COMMIT_AND_PUSH_PROMPT,
   ANTIGRAVITY_PULL_REQUEST_PROMPT,
+  BranchPicker,
   isAntigravityAcpSession,
   prefillComposerPrompt,
   pullRequestPrompt,
@@ -110,7 +111,7 @@ export function ThreadDetailsCard({
 
   useEffect(() => {
     if (!snap.turnActive) void refreshGit()
-  }, [refreshGit, snap.turnActive, snap.changes.length])
+  }, [refreshGit, snap.turnActive, snap.changes.length, snap.branch])
 
   useEffect(() => {
     const onFocus = (): void => { void refreshGit() }
@@ -170,7 +171,7 @@ export function ThreadDetailsCard({
 
   const projectName = folderBase(snap.cwd)
   const hostLabel = snap.contextHost?.trim() || (snap.storageScope?.startsWith('ssh:') ? snap.storageScope.slice(4) : localHostLabel())
-  const branchName = repo?.branch || snap.branch || ''
+  const branchName = snap.branch || repo?.branch || ''
   const sessionAdds = snap.changes.reduce((sum, file) => sum + file.adds, 0)
   const sessionDels = snap.changes.reduce((sum, file) => sum + file.dels, 0)
   const totalAdds = repo && (repo.added > 0 || repo.removed > 0) ? repo.added : sessionAdds
@@ -328,16 +329,15 @@ export function ThreadDetailsCard({
 
       {/* Section 2: Git Branch, Commit & Push, Changes (+adds -dels) */}
       <section className="t3-dsec">
-        <button
-          type="button"
-          className="t3-drow"
-          title={branchName ? `Branch: ${branchName} · Open Source Control` : 'Open Source Control'}
-          onClick={() => navigate('review')}
-        >
+        {branchName ? <BranchPicker snap={snap} branch={branchName} className="t3-drow">
           <T3Icon name="gitBranch" size={14} className="t3-drow__ico" />
-          <span className="t3-drow__label t3-drow__label--mono">{branchName || 'No branch'}</span>
+          <span className="t3-drow__label t3-drow__label--mono">{branchName}</span>
+          <T3Icon name="chevronDown" size={12} className="t3-drow__chev" />
+        </BranchPicker> : <button type="button" className="t3-drow" title="Open Source Control" onClick={() => navigate('review')}>
+          <T3Icon name="gitBranch" size={14} className="t3-drow__ico" />
+          <span className="t3-drow__label t3-drow__label--mono">No branch</span>
           <T3Icon name="chevronRight" size={12} className="t3-drow__chev" />
-        </button>
+        </button>}
 
         <div className="t3-drow-anchor" onBlur={event => {
           if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpenMenu(null)

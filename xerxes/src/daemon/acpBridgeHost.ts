@@ -235,6 +235,7 @@ export interface ExtractedAcpModelAndModeState {
   readonly current_mode_name?: string
   readonly current_model?: string
   readonly current_model_name?: string
+  readonly current_model_unavailable?: true
   readonly mode_config_id?: string
   readonly model_config_id?: string
   readonly models?: readonly AcpExternalModelOption[]
@@ -1134,6 +1135,10 @@ export class DaemonAcpBridgeHost {
       return { ok: false, error: `No external ACP agent is connected for session "${sid}".` }
     }
 
+    if (existing.binding.current_model_unavailable && targetModelId === existing.binding.current_model) {
+      return { ok: false, error: `Codex does not list ${targetModelId} for this session. Choose another model.` }
+    }
+
     if (existing.kind === 'claude-stream-json') {
       existing.runner.setModel(targetModelId)
       const models = existing.binding.models ?? DEFAULT_CLAUDE_CODE_MODELS
@@ -1639,6 +1644,7 @@ export class DaemonAcpBridgeHost {
       }
     }
     const command =
+      agyAgent?.agyCliPath ??
       agyAgent?.binaryPath ??
       agyAgent?.command ??
       this.resolveCommandBinary('agy') ??
@@ -1998,6 +2004,7 @@ export class DaemonAcpBridgeHost {
       })
       existing.externalSessionId = forked.sessionId
       const extracted = extractAcpSessionModelAndModeState({
+        provider: existing.binding.provider,
         configOptions: forked.configOptions ?? forked.raw.configOptions ?? forked.raw.config_options,
         models: forked.models,
         modes: forked.modes,
@@ -2349,6 +2356,9 @@ export class DaemonAcpBridgeHost {
     const existing = this.active.get(request.sessionId)
     if (!existing || !existing.binding.connected) {
       throw new Error(`No external ACP agent is connected for session "${request.sessionId}".`)
+    }
+    if (existing.binding.current_model_unavailable) {
+      throw new Error(`Codex does not list ${existing.binding.current_model} for this session. Choose another model before sending.`)
     }
     if (existing.activeAbort) {
       throw new Error('An external ACP turn is already in progress for this session.')
@@ -3014,6 +3024,7 @@ export class DaemonAcpBridgeHost {
         ? `${params.command} ${launchArgs.join(' ')}`
         : params.command
       const extracted = extractAcpSessionModelAndModeState({
+        provider: params.provider,
         configOptions: sessionResult.configOptions ?? sessionResult.raw.configOptions ?? sessionResult.raw.config_options,
         models: sessionResult.models,
         modes: sessionResult.modes,
@@ -3270,6 +3281,7 @@ export class DaemonAcpBridgeHost {
  * `config_option_update` payload.
  */
 export function extractAcpSessionModelAndModeState(input: {
+  readonly provider?: AcpSessionBinding['provider']
   readonly configOptions?: unknown
   readonly models?: unknown
   readonly modes?: unknown
@@ -3376,6 +3388,16 @@ export function extractAcpSessionModelAndModeState(input: {
     ? (models.find(item => item.id === currentModel)?.name ?? currentModelNameFromField ?? currentModel)
     : undefined
 
+  // codex-acp prepends an unknown configured model to configOptions with a
+  // null description. Its separate model[effort] list only contains live
+  // offerings. Require both signals, never infer availability from an absent
+  // reasoning control alone (some models legitimately have none).
+  const unavailable = input.provider === 'codex' && currentModelFromConfig &&
+    modelsFromConfig[0]?.id === currentModelFromConfig && !modelsFromConfig[0].description &&
+    !thoughtLevelConfigId && currentModelFromField?.startsWith(`${currentModelFromConfig}[`) &&
+    modelsFromField.some(item => /\[[^\]]+\]$/.test(item.id)) &&
+    !modelsFromField.some(item => item.id.startsWith(`${currentModelFromConfig}[`))
+
   const modes = modesFromConfig.length > 0 ? modesFromConfig : modesFromField
   const currentMode = currentModeFromConfig ?? currentModeFromField
   const currentModeName = currentMode
@@ -3385,6 +3407,7 @@ export function extractAcpSessionModelAndModeState(input: {
   return {
     ...(currentModel ? { current_model: currentModel } : {}),
     ...(currentModelName ? { current_model_name: currentModelName } : {}),
+    ...(unavailable ? { current_model_unavailable: true } : {}),
     ...(models.length > 0 ? { models } : {}),
     ...(currentMode ? { current_mode: currentMode } : {}),
     ...(currentModeName ? { current_mode_name: currentModeName } : {}),
@@ -3822,6 +3845,7 @@ function mergeBindingModelAndModeState(
     : (patch.thought_level_config_id ?? binding.thought_level_config_id)
 
   const {
+    current_model_unavailable: wasUnavailable,
     config_options: _prevConfigOptions,
     thought_level: _prevThoughtLevel,
     thought_levels: _prevThoughtLevels,
@@ -3835,6 +3859,8 @@ function mergeBindingModelAndModeState(
 
   return {
     ...restBinding,
+    ...(patch.current_model_unavailable || (wasUnavailable && currentModel === binding.current_model && !thoughtLevels?.length)
+      ? { current_model_unavailable: true } : {}),
     ...(currentModel ? { current_model: currentModel } : {}),
     ...(currentModelName ? { current_model_name: currentModelName } : {}),
     ...(models && models.length > 0 ? { models } : {}),

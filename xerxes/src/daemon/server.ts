@@ -146,6 +146,8 @@ import { ProviderAccountRegistry } from "../auth/providerAccountRegistry.js";
 import { profileSessionOptions } from "../auth/profileSessionOptions.js";
 import { profileQuota } from '../auth/profileUsage.js';
 import { buildUsageReport, UsageReportCache } from "../auth/usageReport.js";
+import { agentUsage, recordAgentUsage } from "./acpUsage.js";
+import { companionPlan } from "../auth/acpUsage.js";
 import { formatUsageText, parseUsageReport } from "../auth/usageView.js";
 import { claudeCodeCatalog, claudeCodeReasoningLevels } from "../llms/claudeCodeCatalog.js";
 import { modelsDev, reportModelCapability } from "../llms/modelsDev.js";
@@ -609,6 +611,7 @@ export const CONCURRENT_DISPATCH_METHODS: ReadonlySet<string> = new Set([
   "git.commitMessage",
   // Provider quota endpoints: slow networks must not stall the client's queue.
   "usage.report",
+  "usage.acp",
   "outputs.list",
   "artifacts.list",
   "artifacts.read",
@@ -1857,6 +1860,8 @@ export class DaemonServer {
   private readonly terminalEventObservations = new WeakSet<object>();
   /** Plan-usage answers per credential, shared by every client for a minute. */
   private readonly usageCache = new UsageReportCache();
+  // Starting the AGY CLI is expensive. Share a reading across workspace tabs.
+  private readonly agyUsageCache = new UsageReportCache(5 * 60_000);
   private readonly reactionMailbox: ReactionMailbox | undefined;
   private readonly reactionDispatcher: ReactionDispatcher | undefined;
   private readonly runHistory: RunHistory | undefined;
@@ -2270,8 +2275,8 @@ export class DaemonServer {
       } else if (event.type === "session_replay") {
         this.applyAcpSessionReplay(live, event.events);
       } else if (event.type === "usage") {
-        const statusPatch = applyAcpUsageToSession(live, event);
         const activeBinding = this.acpBridgeHost.getBinding(sessionId);
+        const statusPatch = applyAcpUsageToSession(live, event, activeBinding);
         const activeModel = activeBinding?.current_model ?? live.model;
         const accepts = (conn: DaemonTransportConnection): boolean =>
           this.runtime.sessionStatus(conn.activeSessionKey)?.id === sessionId;
@@ -3829,6 +3834,13 @@ export class DaemonServer {
           : null,
       };
     }
+    if (method === "usage.acp") {
+      if (this.hubContexts.getStore()) return { ok: false, error: 'Agent plan limits require a direct connection.' };
+      const agent = this.acpBridgeHost.listAgents().agents.find(row => row.id === params.agent_id);
+      const cache = agent?.usageSource === 'antigravity' ? this.agyUsageCache : this.usageCache;
+      const plan = await companionPlan(agent, cache, params.refresh === true);
+      return { ok: true, plan: plan as JsonRpcPayload | null };
+    }
     if (method === "usage.report") {
       // Every imported provider profile with its plan windows (or why there
       // are none), plus this session's own token use — one call for both the
@@ -3856,6 +3868,7 @@ export class DaemonServer {
         ? {
             ok: true,
             ...sessionUsagePayload(session, this.contextLimit(session.model, session)),
+            acp_usage: agentUsage(session.extra, this.acpBridgeHost.getBinding(session.id)) as JsonRpcPayload | undefined,
             ...this.taskModelsPayload(session),
           }
         : { ok: false, error: "no active session" };
@@ -16974,6 +16987,7 @@ export class DaemonServer {
       if (target.session) {
         if (Object.hasOwn(target.session.metadata, "acp_binding")) {
           delete target.session.metadata.acp_binding;
+          delete target.session.extra.acp_usage;
         }
         if (Object.hasOwn(target.session.extra, "acp_context")) {
           delete target.session.extra.acp_context;
@@ -17353,6 +17367,7 @@ export class DaemonServer {
         }
       } else {
         delete target.session.metadata.acp_binding;
+        delete target.session.extra.acp_usage;
         delete target.session.extra.acp_context;
         delete target.session.extra.acp_cost;
       }
@@ -19138,8 +19153,8 @@ export class DaemonServer {
               break;
             }
             case "usage": {
-              const statusPatch = applyAcpUsageToSession(session, event);
               const activeBinding = this.acpBridgeHost.getBinding(session.id);
+              const statusPatch = applyAcpUsageToSession(session, event, activeBinding);
               const activeModel = activeBinding?.current_model ?? session.model;
               emit({
                 type: "status_update",
@@ -23603,7 +23618,9 @@ function acpSessionCost(
 function applyAcpUsageToSession(
   session: DaemonSession,
   event: Extract<AcpBridgeStreamEvent, { readonly type: "usage" }>,
+  binding: AcpSessionBinding | null,
 ): JsonRpcPayload {
+  if (binding) recordAgentUsage(session.extra, binding, event);
   if (typeof event.inputTokens === "number" && Number.isFinite(event.inputTokens) && event.inputTokens >= 0) {
     session.totalInputTokens += event.inputTokens;
   }

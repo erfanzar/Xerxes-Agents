@@ -7,6 +7,12 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.9.4 — 2026-12-12
+
+- **Agent usage.** The Desktop Usage panel separates account limits, conversation context and model spending. See how much of each reported allowance remains and when it resets for Codex, Claude Code and Antigravity. Antigravity refreshes while the Overview is visible.
+- **Branch switching.** Search, create and switch local branches from a new thread or the thread details menu. Changes uses the same branch picker. Git reports conflicts without discarding local work.
+- **Codex ACP.** The picker keeps the models your CLI reports, including 6.3 Astra when available, and shows the supported thinking levels for each model. Switching between Default and Plan keeps the model selection intact.
+
 ## 0.9.3 — 2026-12-12
 
 - **Codex models and Plan mode.** The Codex ACP adapter can use the installed Codex CLI to discover newer models such as 6.3 Astra when the account offers them. An explicit `CODEX_PATH` still takes priority. The Desktop model picker puts Default and Plan side by side and keeps the model list available when switching models.

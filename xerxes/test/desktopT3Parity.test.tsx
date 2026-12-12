@@ -358,6 +358,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       'welcome__wordmark',
       'What should we work on in',
       'aria-label="Where this task runs"',
+      'aria-label="Switch branch, current branch main" aria-haspopup="dialog" aria-expanded="false"',
       'data-t3-model-trigger="true"',
     ]) {
       expect(laptopHtml).toContain(needle)
@@ -530,7 +531,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       localMachineLabel(true),
       'Open in Files',
       'New worktree',
-      'main',
+      'aria-label="Switch branch, current branch main"',
       'Commit &amp; push',
       'Changes',
       '+42',

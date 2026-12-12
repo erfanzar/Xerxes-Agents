@@ -1,18 +1,11 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * The rail's Usage tab: this session's statistics (always shown, live while
- * a turn runs), then every imported provider profile with its plan windows —
- * 5-hour, weekly, per-model — its API balance, or the plain reason there is
- * nothing to show. Quota numbers come from the runtime's `usage.report`, the
- * same answer the TUI's /usage panel renders.
- */
-
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import { pageIsInactive, subscribePerfPaused } from './pageVisibility.js'
+import { pageIsInactive, subscribePerfPaused, usePerfPaused } from './pageVisibility.js'
 
 import {
+  compactTokens,
   costLabel,
   modelUsageSummary,
   parseUsageReport,
@@ -24,39 +17,62 @@ import {
   type ModelUsageView,
   type UsageProfileView,
   type UsageReportView,
-  type UsageWindowView,
 } from '../../auth/usageView.js'
 import { desktopCall } from './desktopRpc.js'
 import { Icon } from './Icon.js'
-import { TaskModelsSection } from './TaskModels.js'
-import type { Snapshot } from './store.js'
+import { AntigravityLoginDialog } from './AcpRuntimePicker.js'
+import { RuntimeBrandIcon } from './BrandMark.js'
+import { TaskModelsView, useTaskModels, type AgentUsage } from './TaskModels.js'
+import type { AcpSessionBinding, Snapshot } from './store.js'
 
-/** Plan windows move slowly; the runtime caches each answer for a minute. */
+/** Plan windows are cached by the runtime. Never project a native profile's limits onto an ACP login. */
 const REFRESH_MS = 60_000
-
-/** Only a nearly spent window gets colour; amber stays reserved for "you must act". */
-function level(percent: number): 'ok' | 'full' {
-  return percent >= 90 ? 'full' : 'ok'
-}
+const AGY_REFRESH_MS = 5 * REFRESH_MS
 
 function ago(at: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - at) / 1_000))
   if (seconds < 10) return 'just now'
   if (seconds < 60) return `${seconds}s ago`
-  return `${Math.round(seconds / 60)}m ago`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  return `${Math.floor(seconds / 3600)}h ago`
 }
 
-function Meter({ label, percent, note, reset }: { label: string; percent: number; note?: string | undefined; reset?: string | undefined }): ReactElement {
-  const rounded = Math.round(percent)
-  return <div className="usage-meter" data-level={level(percent)}>
-    <div className="usage-meter__row"><span className="usage-meter__label">{label}</span><span className="usage-meter__pct">{rounded}%</span></div>
-    <div className="usage-meter__bar" role="meter" aria-label={`${label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={rounded}><i style={{ width: `${Math.max(percent > 0 ? 1.5 : 0, Math.min(100, percent))}%` }} /></div>
-    {(note || reset) && <div className="usage-meter__meta">{note && <span>{note}</span>}{reset && <span>Resets in {reset}</span>}</div>}
+function percent(value: number): string {
+  if (value > 0 && value < 0.1) return '<0.1%'
+  if (value > 99.9 && value < 100) return '>99.9%'
+  return `${Number(value.toFixed(1))}%`
+}
+
+function planName(name?: string): string {
+  return name?.replace(/[_-]+/g, ' ').replace(/\bprolite\b/i, 'Pro Lite').trim() ?? ''
+}
+
+export function LimitMeter({ label, used, note, reset, prominent = false }: {
+  label: string; used: number; note?: string | undefined; reset?: string | undefined; prominent?: boolean
+}): ReactElement {
+  const left = Math.max(0, Math.min(100, 100 - used))
+  return <div className="usage-meter" data-level={left <= 10 ? 'full' : left <= 25 ? 'low' : 'ok'} data-main={prominent || undefined}>
+    <div className="usage-meter__row">
+      <span className="usage-meter__label">{label}</span>
+      <span className="usage-meter__pct">{percent(left)} <span>left</span></span>
+    </div>
+    <div className="usage-meter__bar" role="meter" aria-label={`${label} remaining`} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={Number(left.toFixed(3))} aria-valuetext={`${percent(left)} left`}>
+      <i style={{ width: `${left}%` }} />
+    </div>
+    <div className="usage-meter__meta">
+      <span>{note || `${percent(100 - left)} used`}</span>
+      {reset && <span>{reset === '0m' ? 'Reset due' : `Resets in ${reset}`}</span>}
+    </div>
   </div>
 }
 
-function windowMeter(window: UsageWindowView, profile: UsageProfileView, now: number): ReactElement {
-  return <Meter key={window.label + (window.detail ?? '')} label={windowLabel(window)} percent={window.usedPercent} note={windowNote(window)} reset={resetIn(window, profile.fetchedAt, now)} />
+function Limits({ profile, now, prominent = false }: { profile: UsageProfileView; now: number; prominent?: boolean }): ReactElement {
+  return <div className="usage-plan__windows">
+    {profile.windows.map((window, i) => <LimitMeter key={`${window.label}:${window.detail ?? ''}:${i}`}
+      label={windowLabel(window)} used={window.usedPercent} note={windowNote(window)}
+      prominent={prominent && profile.windows.length === 1} reset={resetIn(window, profile.fetchedAt, now)} />)}
+  </div>
 }
 
 export type UsageGroupKind = 'claude' | 'codex' | 'gemini' | 'other'
@@ -87,7 +103,7 @@ export function groupUsageProfiles(profiles: readonly UsageProfileView[]): reado
 }
 
 export function ProfileCard({ profile, now }: { profile: UsageProfileView; now: number }): ReactElement {
-  const account = [usageSourceLabel(profile.source, profile.provider), profile.plan].filter(Boolean).join(' · ')
+  const account = [usageSourceLabel(profile.source, profile.provider), planName(profile.plan)].filter(Boolean).join(' · ')
   return <li className="usage-plan" data-status={profile.status} data-active={profile.active || undefined}>
     <div className="usage-plan__head">
       <span className="usage-plan__dot" aria-hidden="true" />
@@ -96,7 +112,7 @@ export function ProfileCard({ profile, now }: { profile: UsageProfileView; now: 
       {profile.active && <span className="usage-plan__badge">In use</span>}
       {profile.balance && <span className="usage-plan__balance">{profile.balance}</span>}
     </div>
-    {profile.windows.length > 0 && <div className="usage-plan__windows">{profile.windows.map(window => windowMeter(window, profile, now))}</div>}
+    {profile.windows.length > 0 && <Limits profile={profile} now={now} />}
     {profile.facts && profile.facts.length > 0 && <dl className="usage-plan__facts">{profile.facts.map(fact => <div key={fact.label}><dt>{fact.label}</dt><dd>{/^https:\/\//.test(fact.value) ? <a href={fact.value} target="_blank" rel="noreferrer">{fact.value.includes('aistudio.google.com') ? 'Open in AI Studio' : 'Open usage page'}</a> : fact.value}</dd></div>)}</dl>}
     {profile.status === 'error' && <p className="usage-plan__message" role="status">{profile.message || 'Usage is unavailable right now.'}</p>}
     {profile.status === 'unsupported' && <p className="usage-plan__message usage-plan__message--quiet">This provider doesn't publish usage limits or a balance.</p>}
@@ -122,46 +138,216 @@ export function ModelSpend({ models, since }: { models: readonly ModelUsageView[
       <span className="usage__sub">Last {days} days{priced.length ? ` · ${usd(total)}` : ''}</span>
     </header>
     {!models.length && <p className="usage__empty">No model calls recorded yet. Totals appear here as tasks run.</p>}
-    {models.length > 0 && <ul className="usage-models">{ordered.map(model => <li key={model.model + (model.profile ?? '')} className="usage-model">
+    {models.length > 0 && <ul className="usage-models">{ordered.map(model => <li key={JSON.stringify([model.model, model.profile])} className="usage-model">
       <div className="usage-model__row">
         <strong className="usage-model__name" title={model.profile ? `${model.model} · ${model.profile}` : model.model}>{model.model}</strong>
         <span className="usage-model__cost" data-unknown={(model.costUsd === undefined && model.costBasis !== 'subscription') || undefined} data-plan={model.costBasis === 'subscription' || undefined} title={model.costBasis === 'subscription' && model.costUsd !== undefined ? `At API prices: ${usd(model.costUsd)}` : undefined}>{costLabel(model.costUsd, model.costBasis)}</span>
       </div>
-      <div className="usage-model__meta">{modelUsageSummary(model)}</div>
+      <div className="usage-model__meta">{model.profile && <span>{model.profile} · </span>}{modelUsageSummary(model)}</div>
     </li>)}</ul>}
-    <p className="usage__note">Estimated by Xerxes from the tokens it sent, at each model's published price. Models on a subscription plan are included in the plan and not counted in the total.</p>
+    <p className="usage__note">Estimates use published API prices. The total excludes subscription calls and models without prices.</p>
   </section>
 }
 
+type CompanionId = 'codex' | 'claude-code' | 'antigravity'
+const companions: readonly CompanionId[] = ['codex', 'claude-code', 'antigravity']
+const agentNames = { codex: 'Codex', 'claude-code': 'Claude Code', antigravity: 'Antigravity' }
+type PlanState = {
+  plan?: UsageProfileView
+  error?: string
+  loading?: boolean
+  canSignIn?: boolean
+  needsCli?: boolean
+  signIn?: () => void
+}
+type AgentPlans = Partial<Record<CompanionId, PlanState>>
+
+function activeAgent(snap: Snapshot): AcpSessionBinding | null {
+  return snap.acpBinding?.transport && snap.acpBinding.transport !== 'native' ? snap.acpBinding : null
+}
+
+function planSummary(plan: UsageProfileView | undefined): string | undefined {
+  if (!plan?.windows.length) return undefined
+  const windows = plan.windows
+  const limiting = windows.reduce((a, b) => a.usedPercent > b.usedPercent ? a : b)
+  const left = percent(100 - limiting.usedPercent)
+  return `${windowLabel(limiting)} · ${left} left`
+}
+
+function AgentMetrics({ usage }: { usage: AgentUsage }): ReactElement {
+  const used = usage.context_used
+  const max = usage.context_max
+  const rows = [
+    ['Input', usage.input], ['Output', usage.output], ['Cached', usage.cached], ['Cache writes', usage.cache_write], ['Reasoning', usage.reasoning],
+  ] as const
+  const counts = rows.flatMap(([label, count]) => count !== undefined && (count > 0 || label === 'Input' || label === 'Output')
+    ? [{ label, count }] : [])
+  const cost = usage.cost
+  return <div className="usage-agent__metrics">
+    {used === 0 && max !== undefined && max > 0 && <span className="usage-context-empty">Context window · 0 of {compactTokens(max)} tokens used</span>}
+    {used !== undefined && used > 0 && max !== undefined && max > 0 && <LimitMeter label="Context window" used={used / max * 100}
+      note={`${compactTokens(used)} of ${compactTokens(max)} tokens used · ${compactTokens(Math.max(0, max - used))} left`} />}
+    {(counts.length > 0 || usage.total !== undefined || cost || (used !== undefined && !max)) &&
+      <dl className="usage-stats">
+        {counts.map(({ label, count }) => <div key={label}><dt>{label}</dt><dd title={`${count.toLocaleString()} tokens`}>{compactTokens(count)}</dd></div>)}
+        {usage.total !== undefined && <div><dt>Total tokens</dt><dd>{compactTokens(usage.total)}</dd></div>}
+        {used !== undefined && !max && <div><dt>Context used</dt><dd>{compactTokens(used)}</dd></div>}
+        {cost && <div><dt>Reported cost</dt><dd>{cost.currency === 'USD' ? usd(cost.amount) : `${cost.amount} ${cost.currency}`}</dd></div>}
+      </dl>}
+  </div>
+}
+
+function AgentLimits({ state, now, active }: { state: PlanState | undefined; now: number; active: boolean }): ReactElement {
+  const profile = state?.plan
+  return <>
+    {profile?.windows.length ? <>
+      <Limits profile={profile} now={now} prominent={active} />
+      {state?.error && <p className="usage__empty" role="status">Last known limits · {state.error}</p>}
+    </> : <p className="usage__empty" role="status">{state?.loading ? 'Checking limits…' : state?.error ||
+      'This agent hasn’t reported plan limits.'}</p>}
+    {state?.error && state.canSignIn && state.signIn && <div className="usage-check">
+      <button type="button" disabled={state.loading} onClick={state.signIn}>Sign in to Antigravity</button>
+    </div>}
+    {state?.needsCli && <a className="usage-install" href="https://antigravity.google/docs/install/" target="_blank" rel="noreferrer">Install Antigravity CLI</a>}
+  </>
+}
+
+export function AgentOverview({ binding, usage, plans, now }: {
+  binding: AcpSessionBinding | null; usage: AgentUsage | undefined; plans: AgentPlans; now: number
+}): ReactElement {
+  const current = companions.find(id => id === binding?.agent_id && id === binding.provider)
+  const state = current ? plans[current] : undefined
+  const others = companions.filter(id => id !== current && plans[id])
+  const activeUsage = usage && usage.agentId === binding?.agent_id ? usage : undefined
+  return <>
+    {binding && <section className="usage-agent" aria-label="Current agent">
+      <header className="usage-agent__header">
+        <RuntimeBrandIcon provider={binding.provider} size={22} />
+        <div>
+          <h3>{binding.name}<span className="usage-agent__badge">{binding.transport === 'acp' ? 'ACP' : 'CLI'}</span></h3>
+          <p>{[binding.current_model_name || binding.current_model, planName(state?.plan?.plan)].filter(Boolean).join(' · ')}</p>
+        </div>
+      </header>
+      <AgentLimits state={state} active now={now} />
+      {activeUsage ? <AgentMetrics usage={activeUsage} /> : <p className="usage__empty">No token usage reported for this conversation yet.</p>}
+    </section>}
+    {others.length > 0 && <section className="usage__section" aria-label="Agent limits">
+      <h3 className="usage-section-title">{binding ? 'Other agents' : 'Agent limits'}</h3>
+      <div className="usage-agent-list">{others.map(id => {
+        const entry = plans[id]
+        return <details key={id} className="usage-agent-row">
+          <summary>
+            <RuntimeBrandIcon provider={id} size={17} />
+            <strong>{agentNames[id]}</strong>
+            <span>{planSummary(entry?.plan) ?? (entry?.loading ? 'Checking…' : entry?.canSignIn ? 'Sign in' : entry?.needsCli ? 'Not installed' : 'Unavailable')}</span>
+            <Icon name="chevron" size={12} />
+          </summary>
+          <AgentLimits state={entry} active={false} now={now} />
+        </details>
+      })}</div>
+    </section>}
+  </>
+}
+
+type UsageView = 'Overview' | 'Accounts' | 'Models'
+const tabs: readonly UsageView[] = ['Overview', 'Accounts', 'Models']
+
+async function loadAgentPlan(key: string, id: CompanionId, refresh: boolean): Promise<PlanState> {
+  try {
+    const raw = await desktopCall(window.xerxes, key, 'usage.acp', { agent_id: id, refresh })
+    if (id === 'antigravity' && raw.plan === null)
+      return { needsCli: true, error: 'Install the official agy CLI and sign in on this host to see plan limits.' }
+    const plan = parseUsageReport({ profiles: [raw.plan] }).profiles[0]
+    if (plan && plan.profile === id && plan.status === 'ok') return { plan }
+    const canSignIn = id === 'antigravity' && raw.plan != null && typeof raw.plan === 'object' &&
+      'canSignIn' in raw.plan && raw.plan.canSignIn === true
+    return { error: plan?.message ?? 'No plan limits reported by this agent.', canSignIn }
+  } catch (e) {
+    return { error: /unknown method/i.test(String(e)) ? 'Update the workspace runtime to read agent limits.' : 'Couldn’t refresh agent limits.' }
+  }
+}
+
 export function UsagePanel({ snap }: { snap: Snapshot }): ReactElement {
+  return <UsageWorkspace key={JSON.stringify([snap.storageScope, snap.sessionKey, snap.currentId])} snap={snap} />
+}
+
+function UsageWorkspace({ snap }: { snap: Snapshot }): ReactElement {
+  const [view, setView] = useState<UsageView>('Overview')
   const [report, setReport] = useState<UsageReportView | null>(null)
+  const [plans, setPlans] = useState<AgentPlans>({})
+  const [agy, setAgy] = useState<PlanState>({})
+  const [loginOpen, setLoginOpen] = useState(false)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const alive = useRef(true)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
+  const request = useRef(0)
   const online = snap.connection === 'online'
+  const [revision, setRevision] = useState(0)
+  const task = useTaskModels(snap, revision)
+  const binding = activeAgent(snap)
+  const ids = companions.filter(id => (binding?.agent_id === id && binding.provider === id) ||
+    snap.acpAgents?.some(a => a.id === id && a.available && a.provider === id)).join(',')
+
+  const hasAgy = ids.split(',').includes('antigravity')
+  const paused = usePerfPaused()
+  const checkActive = online && hasAgy && !paused && view === 'Overview' && !loginOpen
+  const nextCheck = useRef(0)
+  const checking = useRef(0)
+  const checkAgy = useCallback(async (refresh = false) => {
+    if (!online || !hasAgy || (!refresh && Date.now() < nextCheck.current)) return
+    const generation = ++checking.current
+    nextCheck.current = Infinity
+    setAgy(previous => ({ ...previous, loading: true }))
+    const result = await loadAgentPlan(snap.sessionKey, 'antigravity', refresh)
+    if (generation !== checking.current) return
+    nextCheck.current = (result.plan?.fetchedAt ?? Date.now()) + AGY_REFRESH_MS
+    setAgy(previous => result.error && !result.canSignIn && !result.needsCli && previous.plan
+      ? { ...result, plan: previous.plan } : result)
+    setNow(Date.now())
+  }, [snap.sessionKey, online, hasAgy])
+
+  // Leave the other providers responsive while the local CLI starts.
+  useEffect(() => {
+    if (!checkActive) return
+    void checkAgy()
+    const timer = setInterval(() => { if (!pageIsInactive()) void checkAgy() }, REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [checkActive, checkAgy])
+
+  const missingAgy = snap.acpAgents?.some(a => a.id === 'antigravity' && a.provider === 'antigravity' && !a.available)
+  const agentPlans = hasAgy ? { ...plans, antigravity: {
+    ...agy, ...(online ? { signIn: () => setLoginOpen(true) } : {}),
+  } } : missingAgy ? { ...plans, antigravity: {
+    needsCli: true, error: 'Install the official agy CLI and sign in on this host to see plan limits.',
+  } } : plans
 
   const load = useCallback(async (refresh: boolean) => {
+    if (refresh) setRevision(current => current + 1)
+    const generation = ++request.current
+    const active = () => generation === request.current
+    const params = refresh ? { refresh: true } : {}
+    const agents = companions.filter(id => id !== 'antigravity' && ids.split(',').includes(id))
     setLoading(true)
-    try {
-      const result = await desktopCall(window.xerxes, snap.sessionKey, 'usage.report', refresh ? { refresh: true } : {})
-      if (!alive.current) return
-      setReport(parseUsageReport(result)); setError('')
-    } catch (failure) {
-      if (!alive.current) return
-      const message = failure instanceof Error ? failure.message : String(failure)
-      setError(/unknown method/i.test(message) ? 'Plan limits need the latest runtime. Update the runtime to see them.' : message)
-    } finally { if (alive.current) setLoading(false) }
-  }, [snap.sessionKey])
+    setPlans(previous => Object.fromEntries(agents.map(id => [id, { ...previous[id], loading: true }])))
+    // Slow or unavailable CLIs must never delay another provider's figures.
+    const accounts = desktopCall(window.xerxes, snap.sessionKey, 'usage.report', params)
+      .then(result => { if (active()) { setReport(parseUsageReport(result)); setError('') } })
+      .catch(() => { if (active()) setError('Couldn’t refresh accounts. Try again when the runtime is connected.') })
+    const requests = agents.map(async id => {
+      const result = await loadAgentPlan(snap.sessionKey, id, refresh)
+      if (active()) setPlans(previous => ({ ...previous, [id]: result.error && previous[id]?.plan
+        ? { plan: previous[id]?.plan, error: result.error } : result }))
+    })
+    await Promise.all([accounts, ...requests])
+    if (active()) { setNow(Date.now()); setLoading(false) }
+  }, [snap.sessionKey, ids])
 
   useEffect(() => {
-    if (!online) return
+    if (!online) { setLoading(false); return }
     void load(false)
     const timer = setInterval(() => { if (!pageIsInactive()) void load(false) }, REFRESH_MS)
-    return () => clearInterval(timer)
+    return () => { clearInterval(timer); ++request.current }
   }, [load, online])
-  // Countdowns and "updated 20s ago" stay true between fetches while active.
   useEffect(() => {
     const timer = setInterval(() => { if (!pageIsInactive()) setNow(Date.now()) }, 15_000)
     const unsub = subscribePerfPaused(() => { if (!pageIsInactive()) setNow(Date.now()) })
@@ -169,26 +355,38 @@ export function UsagePanel({ snap }: { snap: Snapshot }): ReactElement {
   }, [])
 
   const profiles = report?.profiles ?? []
-
-  // This task's models first (where it ran, and what the cloud cost), then
-  // the account: plans, keys and limits. The task's timings stay in the
-  // Activity card's session statistics.
-  return <div className="usage">
-    <TaskModelsSection snap={snap} />
-    <section className="usage__section" aria-labelledby="usage-plans" aria-busy={loading || undefined}>
-      <header className="usage__head">
-        <h3 id="usage-plans">Plans &amp; keys</h3>
-        {report && <span className="usage__sub">{online ? 'Updated' : 'Offline · last updated'} {ago(report.fetchedAt, now)}</span>}
-        <button type="button" className="usage__refresh" disabled={loading || !online} onClick={() => void load(true)} aria-label="Refresh plan usage" title="Refresh plan usage"><Icon name="retry" size={13} /></button>
-      </header>
-      {error && <p className="usage__error" role="alert">{error}</p>}
-      {!report && !error && <p className="usage__empty" role="status">{online ? 'Checking your plans…' : 'Plan usage appears when the runtime is connected.'}</p>}
-      {report && !profiles.length && <p className="usage__empty">No provider profiles yet. Add one from the model picker to see its limits here.</p>}
-      {groupUsageProfiles(profiles).map(group => <div className="usage-group" key={group.kind} data-kind={group.kind}>
+  const activeProfile = profiles.find(row => row.active)
+  const latest = view === 'Overview' && binding
+    ? agentPlans[binding.agent_id as CompanionId]?.plan?.fetchedAt : report?.fetchedAt
+  return <div className="usage usage-dashboard">
+    {loginOpen && <AntigravityLoginDialog open onClose={() => setLoginOpen(false)}
+      onSuccess={() => { setAgy({}); void checkAgy(true) }} />}
+    <div className="usage-toolbar">
+      <div className="usage-switch" role="group" aria-label="Usage view">
+        {tabs.map(tab => <button key={tab} type="button" aria-pressed={tab === view} onClick={() => setView(tab)}>{tab}</button>)}
+      </div>
+      <button type="button" className="usage__refresh" disabled={loading || !online || (checkActive && agy.loading)}
+        onClick={() => { void load(true); if (checkActive) void checkAgy(true) }}
+        aria-label="Refresh usage" title="Refresh usage"><Icon name="retry" size={15} /></button>
+    </div>
+    {!online && <p className="usage__empty" role="status">Offline · Showing the last available figures</p>}
+    {error && <p className="usage__error" role="alert">{error}</p>}
+    {view === 'Overview' && <>
+      {!binding && activeProfile && <ul className="usage-plans"><ProfileCard profile={activeProfile} now={now} /></ul>}
+      <AgentOverview binding={binding} usage={task?.acp} plans={agentPlans} now={now} />
+      {(!binding || !!task?.models.length) && <TaskModelsView task={task} hybrid={snap.runMode?.mode === 'hybrid'} />}
+      {!binding && !activeProfile && !task && !ids && <p className="usage__empty">{loading ? 'Checking usage…' : 'Choose an account or agent to see usage.'}</p>}
+    </>}
+    {view === 'Accounts' && <section className="usage__section" aria-label="Xerxes accounts">
+      {!profiles.length && <p className="usage__empty">{loading ? 'Checking accounts…' : 'No provider accounts found.'}</p>}
+      {groupUsageProfiles(profiles).map(group => <div className="usage-group" key={group.kind}>
         <h4 className="usage-group__head"><span>{USAGE_GROUP_LABEL[group.kind]}</span><span className="usage-group__count">{group.profiles.length}</span></h4>
-        <ul className="usage-plans">{group.profiles.map(profile => <ProfileCard key={profile.profile} profile={profile} now={now} />)}</ul>
+        <ul className="usage-plans">{group.profiles.map(profile => <ProfileCard key={profile.profile}
+          profile={binding && profile.active ? { ...profile, active: false } : profile} now={now} />)}</ul>
       </div>)}
-    </section>
-    {report?.models && <ModelSpend models={report.models} since={report.modelsSince} />}
+    </section>}
+    {view === 'Models' && (report?.models ? <ModelSpend models={report.models} since={report.modelsSince} />
+      : <p className="usage__empty">{loading ? 'Checking model usage…' : 'No model history available.'}</p>)}
+    {online && <p className="usage-updated" role="status">{loading || (checkActive && agy.loading) ? 'Refreshing usage…' : latest ? `Updated ${ago(latest, now)}` : ''}</p>}
   </div>
 }

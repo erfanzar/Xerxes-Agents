@@ -79,6 +79,7 @@ import { desktopCall } from './desktopRpc.js'
 import { ConnectedReflectionCard, LearnedBadge } from './LearnedPanel.js'
 import {
   ANTIGRAVITY_PULL_REQUEST_PROMPT,
+  BranchPicker,
   isAntigravityAcpSession,
   prefillComposerPrompt,
   pullRequestPrompt,
@@ -2536,7 +2537,9 @@ function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
     <div className="welcome__context" role="group" aria-label="Where this task runs">
       <span className="welcome__ctx" title={snap.cwd || undefined}><Icon name="folder" size={13} />{snap.cwd ? workspaceLabel(snap.cwd) : 'No project'}</span>
       <span className="welcome__ctx-end">
-        {snap.branch && <span className="welcome__ctx"><Icon name="branch" size={13} />{snap.branch}</span>}
+        {snap.branch && <BranchPicker snap={snap} branch={snap.branch} className="welcome__ctx welcome__ctx--btn branch-trigger">
+          <Icon name="branch" size={13} /><span>{snap.branch}</span><Icon name="caretDown" size={10} />
+        </BranchPicker>}
         {snap.permissionMode && !isExternalAcpBinding(snap.acpBinding) && (
           <button type="button" className="welcome__ctx welcome__ctx--btn" title="Approval policy · open settings" onClick={() => store.openSettings('permissions')}>
             {/* Like the folder and branch beside it, the mode needs a mark: a bare "Ask" names nothing. */}
@@ -4703,7 +4706,7 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
     }
   }, [snap.cwd, snap.sessionKey, snap.connection])
   // After each turn and each file the agent changes; on focus for outside edits.
-  useEffect(() => { if (!snap.turnActive) void refresh() }, [refresh, snap.turnActive, snap.changes.length])
+  useEffect(() => { if (!snap.turnActive) void refresh() }, [refresh, snap.turnActive, snap.changes.length, snap.branch])
   useEffect(() => {
     const onFocus = () => { void refresh() }
     window.addEventListener('focus', onFocus)
@@ -4711,7 +4714,7 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
   }, [refresh])
   if (hidden || !snap.cwd) return null
   const changed = repo !== null && repo.files > 0
-  const branchName = repo?.branch ?? snap.branch
+  const branchName = snap.branch || repo?.branch
   const folder = homeLabel(snap)
   // Line totals when there are any; otherwise (only new files, or an older
   // runtime without totals) the file count — never a misleading "+0 −0".
@@ -4726,13 +4729,10 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
     <button type="button" className="repobar__where" title={`${snap.cwd} (switch project)`} onClick={() => vibes ? store.openWorkspaceMenu() : open('workspace')}>
       {vibes && <ProjectMonogram name={folder} seed={snap.cwd} size={14} />}
       <span className="repobar__folder">{folder}</span>
-      {branchName && (
-        <span className="repobar__branch">
-          {vibes && <Icon name="branch" size={11} />}
-          {branchName}
-        </span>
-      )}
     </button>
+    {branchName && <BranchPicker snap={snap} branch={branchName} className="repobar__branch branch-trigger">
+      <Icon name="branch" size={11} /><span>{branchName}</span><Icon name="caretDown" size={10} />
+    </BranchPicker>}
     {vibes && (
       <div className="t3-wt-anchor">
         <button

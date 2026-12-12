@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement } from 'react'
 
+import { menuDestination } from '../../client/menuNavigation.js'
 import type { DiffLine } from '../../workspace/gitDiff.js'
 import type { ScmBranch, ScmCommit, ScmCommitDetail, ScmFile, ScmStatus } from '../../workspace/gitScm.js'
 import { desktopCall, text, type RpcRecord } from './desktopRpc.js'
@@ -296,7 +297,7 @@ export function GitPanel({ snap, initialPath = '', onPreviewChange, onSnapshots,
   // Refresh on open, on window focus, when a turn settles or the agent edits a
   // file, and on a slow poll while visible — outside edits (your editor, a
   // terminal) have no event to listen for.
-  useEffect(() => { void refresh() }, [refresh, snap.cwd])
+  useEffect(() => { void refresh() }, [refresh, snap.cwd, snap.branch])
   useEffect(() => { if (!snap.turnActive) void refresh() }, [snap.turnActive, snap.changes.length, refresh])
   useEffect(() => {
     const onFocus = () => { void refresh() }
@@ -735,11 +736,71 @@ export function FileDiff({ scm, selection, repo, onClose }: {
   )
 }
 
-function BranchList({ scm, triggerRef, onDone }: { scm: ReturnType<typeof useScm>; triggerRef?: { readonly current: HTMLButtonElement | null }; onDone: () => void }): ReactElement {
+type BranchPickerProps = {
+  snap: Snapshot; branch: string; className: string; children: React.ReactNode
+}
+
+/** Reuse the Changes list without opening the task rail or loading a diff. */
+export function BranchPicker(props: BranchPickerProps): ReactElement {
+  const { storageScope, sessionKey, cwd } = props.snap
+  return <WorkspaceBranchPicker key={JSON.stringify([storageScope, sessionKey, cwd])} {...props} />
+}
+
+function WorkspaceBranchPicker({ snap, branch, className, children }: BranchPickerProps): ReactElement {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const scm = useScm(snap)
+  const close = useCallback(() => setOpen(false), [])
+  const online = snap.connection === 'online'
+  useEffect(() => { if (!online) close() }, [online, close])
+  return <>
+    <button type="button" ref={trigger} className={className} disabled={!online}
+      title={online ? `Switch or create a branch · ${branch}` : 'Reconnect to switch branches'}
+      aria-label={`Switch branch, current branch ${branch}`} aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => { scm.setError(''); setOpen(value => !value) }}>
+      {children}
+    </button>
+    {open && online && <BranchList floating scm={scm} triggerRef={trigger} onDone={close} />}
+  </>
+}
+
+function BranchList({ scm, triggerRef, onDone, floating = false }: {
+  scm: ReturnType<typeof useScm>; triggerRef?: { readonly current: HTMLButtonElement | null }; onDone: () => void; floating?: boolean
+}): ReactElement {
   const [branches, setBranches] = useState<ScmBranch[] | null>(null)
   const [name, setName] = useState('')
   const [filter, setFilter] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
+  // The composer and details card both clip overflow. Use Chromium's top
+  // layer so scrolling either container never cuts off the branch list.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const button = triggerRef?.current
+    if (!floating || !list || !button) return
+    list.showPopover()
+    const place = () => {
+      const rect = button.getBoundingClientRect()
+      const above = rect.top - 20
+      const below = window.innerHeight - rect.bottom - 20
+      const up = above > below
+      list.style.maxHeight = `${Math.max(80, up ? above : below)}px`
+      list.style.top = `${Math.max(12, up ? rect.top - list.offsetHeight - 8 : rect.bottom + 8)}px`
+      list.style.left = `${Math.max(12, Math.min(rect.right - list.offsetWidth, window.innerWidth - list.offsetWidth - 12))}px`
+    }
+    place()
+    list.querySelector('input')?.focus({ preventScroll: true })
+    const observer = new ResizeObserver(place)
+    observer.observe(list)
+    observer.observe(button)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      list.hidePopover()
+    }
+  }, [floating, triggerRef])
   useEffect(() => {
     let current = true
     void scm.call('git.branches').then(result => { if (current) setBranches(Array.isArray(result.branches) ? result.branches as ScmBranch[] : []) }).catch(failure => { if (current) { setBranches([]); scm.setError(failure instanceof Error ? failure.message : String(failure)) } })
@@ -770,13 +831,19 @@ function BranchList({ scm, triggerRef, onDone }: { scm: ReturnType<typeof useScm
   }, [onDone, triggerRef])
   const switchTo = async (branch: string, create = false): Promise<void> => {
     const result = await scm.act(create ? 'Creating branch…' : 'Switching branch…', 'git.switch', { branch, create })
-    if (result) onDone()
+    if (result?.repository === null) {
+      scm.setError(text(result.reason) || 'This folder is no longer a Git repository.')
+    } else if (result) {
+      onDone()
+      triggerRef?.current?.focus({ preventScroll: true })
+    }
   }
   const shown = (branches ?? []).filter(branch => !filter || branch.name.toLowerCase().includes(filter.toLowerCase()))
   return (
     <div
       ref={listRef}
       className="scm-branches"
+      popover={floating ? 'manual' : undefined}
       role="dialog"
       aria-label="Branches"
       onKeyDown={event => {
@@ -789,17 +856,31 @@ function BranchList({ scm, triggerRef, onDone }: { scm: ReturnType<typeof useScm
       }}
     >
       <div className="scm-branches__head">
-        <input type="search" value={filter} placeholder="Filter branches…" aria-label="Filter branches" onChange={event => setFilter(event.target.value)} autoFocus />
-        <button type="button" className="scm-tool" aria-label="Close branches" title="Close branches (Esc)" onClick={onDone}>
+        <input type="search" value={filter} placeholder="Filter branches…" aria-label="Filter branches" onChange={event => setFilter(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              listRef.current?.querySelector<HTMLButtonElement>('li button:enabled')?.focus()
+            }
+          }} autoFocus />
+        <button type="button" className="scm-tool" aria-label="Close branches" title="Close branches (Esc)" onClick={() => { onDone(); triggerRef?.current?.focus() }}>
           <Icon name="close" size={12} />
         </button>
       </div>
-      <ul>
+      <ul onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return
+        const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'))
+        const next = menuDestination(event.key, options.findIndex(item => item === event.target), options.length)
+        if (next === undefined) return
+        event.preventDefault()
+        event.stopPropagation()
+        options[next]?.focus()
+      }}>
         {branches === null && <li className="studio-muted">Loading branches…</li>}
-        {branches !== null && shown.length === 0 && <li className="studio-muted">No matching branches.</li>}
+        {branches !== null && shown.length === 0 && !scm.error && <li className="studio-muted">No matching branches.</li>}
         {shown.map(branch => (
           <li key={branch.name}>
-            <button type="button" disabled={branch.current || Boolean(scm.busy)} onClick={() => void switchTo(branch.name)}>
+            <button type="button" title={branch.name} aria-current={branch.current || undefined} disabled={branch.current || Boolean(scm.busy)} onClick={() => void switchTo(branch.name)}>
               <Icon name={branch.current ? 'check' : 'branch'} size={12} />
               <span>{branch.name}</span>
               <small>{branch.updated}</small>
@@ -807,7 +888,9 @@ function BranchList({ scm, triggerRef, onDone }: { scm: ReturnType<typeof useScm
           </li>
         ))}
       </ul>
-      <form className="scm-branches__new" onSubmit={event => { event.preventDefault(); if (name.trim()) void switchTo(name.trim(), true) }}>
+      {floating && scm.error && <p role="alert" className="studio-error">{scm.error}</p>}
+      {floating && scm.busy && <span role="status" className="studio-muted">{scm.busy}</span>}
+      <form className="scm-branches__new" onSubmit={event => { event.preventDefault(); if (name.trim() && !scm.busy) void switchTo(name.trim(), true) }}>
         <input value={name} placeholder="New branch name" aria-label="New branch name" spellCheck={false} onChange={event => setName(event.target.value)} />
         <button type="submit" className="btn" disabled={!name.trim() || Boolean(scm.busy)}>Create</button>
       </form>

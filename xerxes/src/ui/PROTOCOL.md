@@ -2992,6 +2992,27 @@ or mutating persisted session messages.
 streams live ephemeral answer deltas and read-only tool badges to attached
 clients without entering the foreground transcript.
 
+### Desktop agent usage
+
+`usage.acp` takes `agent_id` and an optional `refresh`. It returns
+`{ok, plan}`. A plan uses the profile shape from `usage.report`, with
+provider-reported windows, percentages used and optional reset times.
+Only built-in companion readers are eligible. Unknown or custom commands
+return a null plan. Codex and Claude Code use their CLI sign-ins separately
+from named Xerxes accounts. Antigravity reads plan limits from the installed
+`agy usage --json` in an empty working directory with the CLI's own sign-in.
+Checks share a five-minute cache on the daemon host. A manual refresh or
+successful login bypasses the cache. Only a sign-in failure sets
+`canSignIn: true`. The client initiates sign-in separately on user action.
+The daemon rejects Hub requests for agent plan limits.
+
+`session.usage` can include `acp_usage` for the connected agent. Optional
+`input`, `output`, `total`, `cached`, `cache_write` and `reasoning` count
+tokens reported by the agent. The latest `context_used` and `context_max`
+describe the conversation window. The optional `cost` carries an amount
+and currency. Omitted values are unknown. Session tokens do not determine
+subscription limits.
+
 ### External ACP Agents (additive v35)
 
 Session-scoped external agent bridge supporting **Claude Code** (native ACP
@@ -3009,7 +3030,12 @@ then the Codex adapter in Zed's user registry on macOS and Linux before
 falling back to `codex exec --json`. Explicit custom agent entries still
 override discovery. Automatically discovered adapters use the installed
 Codex CLI for their model list and execution when available. An explicit
-`CODEX_PATH` wins. Without a local CLI the adapter keeps its bundled default.
+`CODEX_PATH` wins. On macOS, if the GUI path omits `~/.local/bin`, its standalone
+Codex takes precedence over a system Homebrew copy. Without a local CLI the
+adapter keeps its bundled default. When Codex echoes an unlisted configured
+model alongside a separate live model/effort catalog, the ACP binding reports
+`current_model_unavailable: true`. Sending waits for a valid selection.
+A model without adjustable reasoning is not by itself unavailable.
 The Codex adapter receives ACP v1 requests, including
 during authentication. Model, reasoning effort and permission choices come
 from the adapter. Reconnecting a CLI thread translates its saved mode and

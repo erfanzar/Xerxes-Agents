@@ -191,6 +191,7 @@ interface UnifiedModelEntry {
   readonly provider: AgentBrandProvider
   readonly group?: string
   readonly active: boolean
+  readonly unavailable?: boolean
 }
 
 export function T3ModelPicker({
@@ -223,6 +224,7 @@ export function T3ModelPicker({
 
   const externalBinding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
   const displayExternal = externalBinding ?? (snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null)
+  const needsReconnect = Boolean(displayExternal && !externalBinding)
   const activeRuntimeId = displayExternal ? displayExternal.agent_id : 'xerxes'
   const activeProvider: AgentBrandProvider = displayExternal ? displayExternal.provider : 'xerxes'
   const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents])
@@ -231,12 +233,14 @@ export function T3ModelPicker({
 
   // Effective selected rail tab ('favorites' | agent.id)
   const effectiveRail = selectedRail === 'active' ? activeRuntimeId : selectedRail
+  const codexRuntimeMismatch = effectiveRail === 'codex' && snap.daemonWarning &&
+    !snap.daemonWarning.startsWith('The app is older')
 
   // Keep native Xerxes reasoning levels synced whenever the session or model changes.
   useEffect(() => {
-    if (!online || externalBinding) return
+    if (!online || displayExternal) return
     store.loadReasoningLevels({ silent: true })
-  }, [online, Boolean(externalBinding), snap.currentId, snap.model])
+  }, [online, Boolean(displayExternal), snap.currentId, snap.model])
 
   // Observe store.openPicker() (e.g. Settings -> Models & Providers -> Current model)
   // so opening via store syncs the T3 picker open and closing clears snap.pickerOpen.
@@ -290,7 +294,7 @@ export function T3ModelPicker({
     setOpen(true)
     if (online) {
       void store.refreshAcpAgents({ silent: true })
-      if (!externalBinding) {
+      if (!displayExternal) {
         if (snap.models.length === 0) void store.loadModels()
         store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
       }
@@ -391,6 +395,7 @@ export function T3ModelPicker({
           runtimeId: externalBinding.agent_id,
           provider: externalBinding.provider,
           active: true,
+          unavailable: Boolean(externalBinding.current_model_unavailable),
         },
       ]
     }
@@ -401,6 +406,7 @@ export function T3ModelPicker({
       runtimeId: externalBinding.agent_id,
       provider: externalBinding.provider,
       active: option.id === currentId,
+      unavailable: option.id === currentId && Boolean(externalBinding.current_model_unavailable),
     }))
   }, [externalBinding])
 
@@ -438,7 +444,7 @@ export function T3ModelPicker({
   }, [effectiveRail, acpEntries, nativeEntries, favorites, search, externalBinding])
 
   const pickModelEntry = async (entry: UnifiedModelEntry): Promise<void> => {
-    if (snap.turnActive || connecting) return
+    if (entry.unavailable || snap.turnActive || connecting) return
     if (entry.runtimeId === 'xerxes') {
       if (externalBinding) {
         const ok = await store.disconnectAcpAgent()
@@ -482,8 +488,8 @@ export function T3ModelPicker({
   const activeCursor = visibleModels.length > 0 ? Math.max(0, Math.min(cursor, visibleModels.length - 1)) : -1
 
   useEffect(() => {
-    const activeIdx = visibleModels.findIndex(entry => entry.active)
-    setCursor(activeIdx >= 0 ? activeIdx : 0)
+    const activeIdx = visibleModels.findIndex(entry => entry.active && !entry.unavailable)
+    setCursor(activeIdx >= 0 ? activeIdx : Math.max(0, visibleModels.findIndex(entry => !entry.unavailable)))
   }, [search, effectiveRail, open])
 
   useEffect(() => {
@@ -544,7 +550,7 @@ export function T3ModelPicker({
   const shortModelLabel = compactModelTriggerName(fullModelLabel)
   const activeNativeEffort = snap.reasoningEffort || snap.reasoningDefault
   const activeThoughtLabel = displayExternal
-    ? activeAcpThoughtLevelLabel(displayExternal)
+    ? displayExternal.current_model_unavailable ? 'Unavailable' : activeAcpThoughtLevelLabel(displayExternal)
     : snap.reasoningLevels.length > 0 && activeNativeEffort
       ? reasoningLevelLabel(activeNativeEffort)
       : null
@@ -558,11 +564,11 @@ export function T3ModelPicker({
   }> = externalBinding
     ? (externalBinding.thought_levels ?? []).map(option => ({
         id: option.id,
-        label: option.name || reasoningLevelLabel(option.id),
+        label: option.name && option.name.toLowerCase() !== option.id.toLowerCase() ? option.name : reasoningLevelLabel(option.id),
         active: option.id === externalBinding.thought_level,
         ...(option.description ? { description: option.description } : {}),
       }))
-    : snap.reasoningLevels.map(row => ({
+    : needsReconnect ? [] : snap.reasoningLevels.map(row => ({
         id: row.effort,
         label: reasoningLevelLabel(row.effort),
         active: row.effort === activeNativeEffort,
@@ -745,6 +751,18 @@ export function T3ModelPicker({
                       <div className="t3-mpop__scope">
                         <span>{effectiveRail === 'favorites' ? 'Favorites' : selectedRailAgent?.name ?? 'Xerxes'}</span>
                         {externalBinding && effectiveRail === 'xerxes' ? <small>Native runtime</small> : null}
+                        {codexRuntimeMismatch && (
+                          snap.runtimeUpdate === 'waiting' ? <small role="status">Update queued</small>
+                            : snap.runtimeUpdate === 'checking' || snap.runtimeUpdate === 'restarting'
+                              ? <small role="status">Updating runtime…</small>
+                              : <button
+                                  type="button"
+                                  className="t3-mpop__link"
+                                  title="Codex models may be missing. Restart the workspace runtime when idle to load the app’s version."
+                                  disabled={!online || connecting || snap.turnActive}
+                                  onClick={() => void store.restartDaemon(false)}
+                                >Update runtime</button>
+                        )}
                       </div>
                       <label className="t3-mpop__search">
                         <T3Icon name="search" size={13} className="t3-mpop__search-ico" />
@@ -788,6 +806,18 @@ export function T3ModelPicker({
                             {selectedRailAgent && !selectedRailAgent.available
                               ? `Installing & connecting to ${selectedRailAgent.name}…`
                               : `Connecting to ${selectedRailAgent?.name ?? 'runtime'}…`}
+                          </div>
+                        ) : needsReconnect && effectiveRail === activeRuntimeId && displayExternal ? (
+                          <div className="t3-mpop__connect-box">
+                            <p>{snap.acpError || 'Reconnect this conversation to load the latest models.'}</p>
+                            <button
+                              type="button"
+                              className="t3-mpop__primary"
+                              disabled={!online || snap.turnActive}
+                              onClick={() => void store.reconnectSavedAcp()}
+                            >
+                              Reconnect {displayExternal.name}
+                            </button>
                           </div>
                         ) : isBrowsingDisconnectedExternal && selectedRailAgent ? (
                           <div className="t3-mpop__connect-box">
@@ -897,7 +927,7 @@ export function T3ModelPicker({
                                   aria-selected={entry.active}
                                   data-option-index={idx}
                                   data-focused={focused ? 'true' : undefined}
-                                  disabled={snap.turnActive || connecting}
+                                  disabled={entry.unavailable || snap.turnActive || connecting}
                                   className={`t3-mpop__row${entry.active ? ' is-active' : ''}${focused ? ' is-focused' : ''}`}
                                   title={favEffort ? `${entry.id} · Favorite effort: ${reasoningLevelLabel(favEffort)}` : entry.id}
                                   onMouseEnter={() => setCursor(idx)}
@@ -905,13 +935,14 @@ export function T3ModelPicker({
                                 >
                                   <RuntimeBrandIcon provider={entry.provider} size={14} className="t3-mpop__row-ico" />
                                   <span className="t3-mpop__row-name">{entry.name}</span>
-                                  {effectiveRail === 'favorites' && favEffort && (
+                                  {entry.unavailable && <span className="t3-mpop__row-effort">Unavailable</span>}
+                                  {!entry.unavailable && effectiveRail === 'favorites' && favEffort && (
                                     <span className="t3-mpop__row-effort" title="Favorite thinking effort">
                                       {reasoningLevelLabel(favEffort)}
                                     </span>
                                   )}
-                                  {entry.active && <T3Icon name="check" size={13} className="t3-mpop__row-check" />}
-                                  {idx < 8 && <kbd className="t3-mpop__kbd">⌘{idx + 1}</kbd>}
+                                  {entry.active && !entry.unavailable && <T3Icon name="check" size={13} className="t3-mpop__row-check" />}
+                                  {!entry.unavailable && idx < 8 && <kbd className="t3-mpop__kbd">⌘{idx + 1}</kbd>}
                                 </button>
                                 <button
                                   type="button"
@@ -940,7 +971,11 @@ export function T3ModelPicker({
                       </div>
 
                       <div className="t3-mpop__effort-list" role="radiogroup" aria-label="Thinking level">
-                        {thinkingLevels.length > 0 ? (
+                        {needsReconnect ? (
+                          <div className="t3-mpop__effort-empty" role="status">
+                            {connecting ? 'Connecting…' : 'Thinking levels will appear after reconnecting.'}
+                          </div>
+                        ) : thinkingLevels.length > 0 ? (
                           thinkingLevels.map(level => {
                             const effortStarred = activeEffortModelId
                               ? favoriteEfforts.includes(favoriteEffortKey(activeRuntimeId, activeEffortModelId, level.id))
@@ -951,7 +986,7 @@ export function T3ModelPicker({
                                   type="button"
                                   role="radio"
                                   aria-checked={level.active}
-                                  disabled={snap.turnActive}
+                                  disabled={snap.turnActive || connecting || !online}
                                   className={`t3-mpop__effort-row${level.active ? ' is-active' : ''}`}
                                   title={level.description}
                                   onClick={() => {
@@ -978,8 +1013,12 @@ export function T3ModelPicker({
                             )
                           })
                         ) : (
-                          <div className="t3-mpop__effort-empty">
-                            {snap.reasoningLoading ? 'Loading levels…' : snap.reasoningNote || 'Default reasoning'}
+                          <div className="t3-mpop__effort-empty" role="status">
+                            {displayExternal?.current_model_unavailable
+                              ? 'This model is unavailable in your Codex session. Choose another model to continue.'
+                              : displayExternal
+                                ? connecting ? 'Connecting…' : 'This runtime does not offer thinking levels for this model.'
+                                : snap.reasoningLoading ? 'Loading levels…' : snap.reasoningNote || 'Default reasoning'}
                           </div>
                         )}
                       </div>

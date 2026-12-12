@@ -283,3 +283,21 @@ test('status totals the lines changed against HEAD, staged and unstaged, and non
   expect((await scm.status()).lines).toEqual({ added: 3, removed: 1 })
   expect(parseNumstat('4\t1\ta.ts\0-\t-\timg.png\0')).toEqual({ added: 4, removed: 1 })
 })
+
+test('switching local branches keeps conflicting edits and leaves the original branch selected', async () => {
+  const dir = await repo()
+  const file = join(dir, 'work.txt')
+  await writeFile(file, 'original\n')
+  await git(dir, 'add', 'work.txt')
+  await git(dir, 'commit', '-qm', 'initial')
+  const scm = (await GitScm.open(dir))!
+  await scm.switchBranch('topic/branch', { create: true })
+  await writeFile(file, 'topic\n')
+  await git(dir, 'commit', '-qam', 'topic')
+  await scm.switchBranch('main')
+  expect((await scm.status()).branch).toBe('main')
+  await writeFile(file, 'unsaved changes\n')
+  await expect(scm.switchBranch('topic/branch')).rejects.toThrow()
+  expect((await scm.branches()).find(branch => branch.current)?.name).toBe('main')
+  expect(await readFile(file, 'utf8')).toBe('unsaved changes\n')
+})
