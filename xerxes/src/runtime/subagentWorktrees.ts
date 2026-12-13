@@ -74,7 +74,10 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
 
   const toplevel = () => git(['rev-parse', '--show-toplevel'])
   const storage = async (create = true): Promise<string> => {
-    const root = join(await realpath(await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])), 'xerxes-agent-worktrees')
+    const commonDir = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    // realpath('') is the process cwd: an empty answer would scatter manifests into whatever folder the daemon or test runner started in.
+    if (!/^(?:\/|[A-Za-z]:[\\/])/.test(commonDir)) throw new Error('Git did not report an absolute common directory; refusing to place agent worktrees')
+    const root = join(await realpath(commonDir), 'xerxes-agent-worktrees')
     if (create) await mkdir(root, { recursive: true, mode: 0o700 })
     const canonical = await realpath(root).catch(error => { if (!create && isMissingFileError(error)) return root; throw error })
     if (canonical !== root) throw new Error('Agent worktree ownership directory must not be a symlink')
@@ -174,6 +177,7 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
       const selectedRef = parseWorktreeRef(request.config?._nativeSubagentWorktreeRef), source = parseWorktreeSource(request.config?._nativeSubagentWorktreeSource)
       if (source && selectedRef) throw new Error('worktree_source and worktree_ref are mutually exclusive')
       const base = await allocateGit(['rev-parse', '--verify', '--end-of-options', `${selectedRef ?? 'HEAD'}^{commit}`])
+      if (!SHA_RE.test(base)) throw new Error('Git did not report a base commit; refusing to record an agent worktree')
       const setup = options.setupPolicy === 'disabled' ? undefined : await loadWorkspaceSetup(await allocateGit(['rev-parse', '--show-toplevel']), options.setupConfigPath)
       const root = await storage(), id = crypto.randomUUID(), record: Ownership = { id, taskId: request.taskId, ...treeFor(root, id), base }
       let flattened = false

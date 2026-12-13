@@ -324,20 +324,20 @@ export interface InboxPartition<T> {
   readonly settled: readonly T[]
 }
 
-export function partitionInboxThreads<T extends { readonly id: string; readonly status?: string }>(
+export function partitionInboxThreads<T extends { readonly id: string; readonly status?: string; readonly offline?: boolean }>(
   rows: readonly T[],
   state: ThreadInboxState,
   now: number = Date.now(),
 ): InboxPartition<T> {
   const pinOrder = new Map<string, number>(state.pinnedIds.map((id, i) => [id, i]))
-  const settledSet = new Set(state.settledIds)
   const pinned: T[] = [], active: T[] = [], snoozed: T[] = [], settled: T[] = []
   for (const row of rows) {
-    const running = row.status === 'working' || row.status === 'running'
+    // Derive settled from live state so a new turn brings the thread back automatically.
+    const activeTurn = !row.offline && (row.status === 'working' || row.status === 'running' || row.status === 'waiting')
     if (pinOrder.has(row.id)) pinned.push(row)
-    else if (!running && isSnoozedActive(state.snoozed, row.id, now)) snoozed.push(row)
-    else if (!running && settledSet.has(row.id)) settled.push(row)
-    else active.push(row)
+    else if (activeTurn) active.push(row)
+    else if (isSnoozedActive(state.snoozed, row.id, now)) snoozed.push(row)
+    else settled.push(row)
   }
   pinned.sort((a, b) => (pinOrder.get(a.id) ?? 0) - (pinOrder.get(b.id) ?? 0))
   return { pinned, active, snoozed, settled }

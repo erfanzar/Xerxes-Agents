@@ -350,12 +350,14 @@ function useNativeSwitches() {
   const toggleLoginItem = (): void => { if (typeof window !== 'undefined') void window.xerxes?.setLoginItem?.(!loginItem).then(setLoginItem).catch(() => setLoginItem(null)) }
   const runNotificationTest = (): void => {
     if (typeof window === 'undefined') return
-    setNotifyTestNote('Sending…')
+    setNotifyTestNote(isMacPlatform() ? 'Checking Notification Center…' : 'Sending…')
     void Promise.all([window.xerxes?.testNotification?.(), window.xerxes?.getNotificationStatus?.()]).then(([sent, status]) => {
       const os = status?.os; if (os) setNotifyOsStatus(pickOsStatus(os))
       setNotifyTestNote(os?.permission === 'disabled' || os?.permission === 'none_style'
         ? (os.message ?? 'Blocked by macOS System Settings — click System Settings to enable Banners for Xerxes Agents.')
-        : sent ? 'Sent to macOS Notification Center.' : 'System notifications are unavailable on this host.')
+        : isMacPlatform()
+          ? sent ? 'Confirmed in Notification Center. If you missed the banner, check Focus and the Desktop alert setting.' : 'Could not confirm the test alert in Notification Center. Check Xerxes Agents in System Settings.'
+          : sent ? 'System notification sent.' : 'Could not confirm delivery. Check notification settings for Xerxes Agents.')
     }).catch(() => setNotifyTestNote('Could not send test notification.'))
   }
   return { notifications, loginItem, notifyOsStatus, notifyTestNote, toggleNotifications, toggleLoginItem, runNotificationTest }
@@ -640,7 +642,7 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
           <SettingsRow title="Launch at login" subtitle="Open Xerxes when you sign in" control={<Switch checked={loginItem === true} label="Launch at login" disabled={loginItem === null} onClick={toggleLoginItem} />} />
           <SettingsRow title="Notifications" subtitle={notifyBlocked
             ? (notifyOsStatus?.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.')
-            : notifyTestNote || 'Send system-wide OS notifications when an agent creates an artifact, needs input, stops, fails, or finishes. Allow alerts for Xerxes Agents in System Settings.'}
+            : notifyTestNote || 'Get system alerts for replies, approvals, artifacts and completed or interrupted tasks. Missed alerts appear in the app.'}
             control={<div className="row__controls">
               {typeof window !== 'undefined' && typeof window.xerxes?.openNotificationSettings === 'function' && (
                 <button type="button" className={notifyBlocked ? 'btn btn--primary' : 'btn btn--ghost'} onClick={() => { void window.xerxes?.openNotificationSettings?.() }}>Open System Settings</button>

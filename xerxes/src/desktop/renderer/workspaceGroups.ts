@@ -35,6 +35,32 @@ export type SidebarSection<T> =
   | SectionBase & { readonly kind: 'context'; readonly context: WorkspaceContext; readonly rows: ContextSession[] }
 
 const sectionKey = (host: string, cwd: string): string => `${host}\u0000${cwd.replace(/\/+$/, '') || '/'}`
+
+interface RecentWorkspace { readonly cwd: string; readonly host: string; readonly contextId?: number }
+
+/** Keep identically named folders on different machines distinct. Only send paths to the current host. */
+export function recentWorkspaces(
+  cwd: string, host: string, directories: readonly string[], sessions: readonly GroupableRow[],
+  contexts: readonly WorkspaceContext[], hidden: readonly string[],
+): RecentWorkspace[] {
+  const clean = (path: string) => path.replace(/\/+$/, '') || '/'
+  const hiddenLocal = new Set(hidden.map(clean)), entries = new Map<string, RecentWorkspace>()
+  const add = (path: string | undefined, machine: string, contextId?: number) => {
+    if (!path) return
+    const folder = clean(path), key = sectionKey(machine, folder)
+    if (machine === host && cwd && folder === clean(cwd)) return
+    if (machine === THIS_MAC && hiddenLocal.has(folder)) return
+    if (!entries.has(key)) entries.set(key, { cwd: folder, host: machine, ...(contextId !== undefined ? { contextId } : {}) })
+  }
+  for (const dir of [...directories].reverse()) add(dir, host)
+  for (const row of sessions) add(row.cwd, host)
+  for (const ctx of contexts) {
+    const machine = ctx.remote ? ctx.alias || ctx.label : THIS_MAC
+    add(ctx.workspacePath || ctx.workspace, machine, ctx.id)
+  }
+  return [...entries.values()]
+}
+
 const byName = (a: string, b: string): number => a.localeCompare(b, 'en', { sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0)
 
 export function sidebarSections<T extends GroupableRow>(groups: readonly WorkspaceGroup<T>[], contexts: readonly WorkspaceContext[], host: string): Array<SidebarSection<T>> {

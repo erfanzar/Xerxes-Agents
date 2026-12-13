@@ -14,6 +14,7 @@ import {
   loadBuiltinAgentDefinitions,
   parseAgentMarkdown,
   resolveAgentDefinition,
+  subagentCatalogForAgent,
   type AgentDefinition,
 } from '../src/agents/definitions.js'
 import { AgentOrchestrator, AgentSwitchTrigger, registerDefaultSwitchTriggers, type OrchestratedAgent } from '../src/agents/orchestrator.js'
@@ -47,6 +48,32 @@ test('agent specs resolve inheritance, subagents, blocks, and prompt substitutio
   expect(spec).toMatchObject({ name: 'child', systemPrompt: 'Role: coder; unresolved: ${unknown}\n', tools: ['WriteFile'], allowedTools: null, excludeTools: ['exec_command'], maxDepth: 2 })
   expect(Object.keys(spec.subagents).sort()).toEqual(['helper', 'reviewer'])
   expect(spec.subagents.reviewer?.path).toBe(join(root, 'reviewer.yaml'))
+}))
+
+for (const agent of ['default', 'objective']) {
+  test(`asset-less fallback keeps the ${agent} YAML subagent catalog spawnable`, () => withTempDir(async root => {
+    const yaml = loadAgentDefinitions(projectLoadOpts(root, { builtinDefinitions: loadBuiltinAgentDefinitions() }))
+    const fallback = loadAgentDefinitions(projectLoadOpts(root, {
+      builtinDefinitions: loadBuiltinAgentDefinitions(join(root, 'missing-assets')),
+    }))
+    const catalog = subagentCatalogForAgent(fallback, agent)
+    for (const entry of Object.values(catalog)) {
+      expect(fallback.has(entry.resolvedProfile ?? '')).toBeTrue()
+    }
+    expect(Object.keys(catalog).sort()).toEqual(Object.keys(subagentCatalogForAgent(yaml, agent)).sort())
+  }))
+}
+
+test('asset-less knowledge-curator preserves the shipped read-only profile', () => withTempDir(async root => {
+  const yaml = loadBuiltinAgentDefinitions().get('knowledge-curator')!
+  const fallback = loadBuiltinAgentDefinitions(join(root, 'missing-assets')).get('knowledge-curator')!
+  expect(fallback.description).toBe(yaml.description)
+  expect(fallback.tools).toEqual(yaml.tools)
+  expect(fallback.allowedTools).toEqual(yaml.allowedTools)
+  expect(fallback.excludeTools).toEqual(yaml.excludeTools)
+  expect(Object.keys(fallback.subagents ?? {})).toEqual([])
+  expect(fallback.systemPrompt).toContain('Never activate a skill, approve or reject a lesson, edit or delete a file, or change trust or lifecycle state.')
+  expect(yaml.systemPrompt).toContain(fallback.systemPrompt.trimEnd())
 }))
 
 test('built-in definitions are TypeScript-owned and retain resolved specialist prompts', () => {

@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import { getTurnOutcome, restoreTurnOutcome } from '../types/turnOutcome.js'
 import { LOCAL_PROVIDER_BINDING, type RemoteProviderBindings } from './remoteProviderBindings.js'
@@ -205,7 +206,6 @@ const MAX_SINGLE_SUBAGENT_RESULT_CHARS = 16_000
 const MAX_INLINE_SUBAGENT_RESULTS = 64
 const WORKFLOW_RUNS_METADATA_KEY = 'xerxes_workflow_runs_v1'
 const TURN_RESUME_AFTER_RESTART_KEY = 'turn_resume_after_restart'
-export const DEFAULT_QUESTION_AUTO_ANSWER_MS = 60_000
 
 /** Per-session prompt-cache snapshots shared across runner rebuilds. */
 export class SessionPromptSnapshots {
@@ -529,8 +529,7 @@ export class AgentTurnRunner implements TurnRunner {
       ...(tools ? { toolSchemas: tools.map(t => t as unknown as Readonly<Record<string, unknown>>) } : {}),
     }
 
-    const unattendedTurn = getGoal(session.metadata, session.id)?.phase === 'active' || state.metadata.goal_turn_human !== true
-    const effectiveAutoAnswerMs = this.options.questionAutoAnswerMs ?? (unattendedTurn ? DEFAULT_QUESTION_AUTO_ANSWER_MS : 0)
+    const effectiveAutoAnswerMs = this.options.questionAutoAnswerMs ?? 0
     const baseToolExecutor = interactiveToolExecutor(this.options.toolExecutor, this.options.interactions, session.id, effectiveAutoAnswerMs)
     const editedToolExecutor = baseToolExecutor && editFeedback ? editFeedback.wrap(baseToolExecutor) : baseToolExecutor
     const toolExecutor: ToolExecutor | undefined = swarmAdapter
@@ -1173,52 +1172,51 @@ function interactiveToolExecutor(
   if (!interactions) return delegate
   return {
     async execute(call, context, signal) {
-      const question = questionFromToolCall(call)
-      if (question) {
+      if (!isUserQuestionTool(call.function.name)) return delegate ? delegate.execute(call, context, signal) : `Tool ${call.function.name} is unavailable.`
+      const questions = questionsFromToolCall(call)
+      const replies = []
+      for (const question of questions) {
         const recommended = autoAnswerMs > 0 ? recommendedOption(question.options) : undefined
         const result = await interactions.askDetailed(sessionId, {
-          ...question,
-          toolCallId: call.id,
+          ...question, toolCallId: call.id, delegable: true,
           ...(recommended === undefined ? {} : { autoAnswer: { afterMs: autoAnswerMs, answer: recommended } }),
         }, signal)
-        return JSON.stringify({
-          answer: result.answer,
-          question: question.question,
-          ...(result.auto ? {
-            auto_answered: true,
-            note: `The user did not answer within ${Math.round(autoAnswerMs / 1000)} s, so the recommended option was chosen. Continue with it and say so; the user may still redirect you.`,
-          } : {}),
+        if (!result.answer || signal?.aborted) throw new Error('Question cancelled. No user decision was made.')
+        const selected = question.options?.indexOf(result.answer) ?? -1
+        replies.push({
+          question: question.question, answer: result.answer,
+          ...(result.answeredBy ? { answered_by: result.answeredBy } : {}),
+          ...(questions.length > 1 ? { id: question.questionId } : {}),
+          ...(call.function.name === 'clarify' ? { ok: true, answered: true, selected_index: selected < 0 ? null : selected, skipped: false } : {}),
+          ...(result.auto ? { auto_answered: true, note: 'An explicitly configured timeout supplied this answer. The user did not choose it.' } : {}),
         })
       }
-      return delegate ? delegate.execute(call, context, signal) : `Tool ${call.function.name} is unavailable.`
+      return JSON.stringify(replies.length === 1 ? replies[0] : { answers: replies })
     },
   }
 }
 
-function questionFromToolCall(call: ToolCall): DaemonQuestion | undefined {
+function questionsFromToolCall(call: ToolCall): DaemonQuestion[] {
   const inputs = call.function.arguments
-  const name = call.function.name
-  if (name === 'ask_user') {
-    const question = strTrim(inputs.question)
-    if (!question) return undefined
-    const opts = strArr(inputs.options)
-    const ph = strTrim(inputs.placeholder)
-    return { question, ...(opts.length ? { options: opts } : {}), ...(typeof inputs.allow_freeform === 'boolean' ? { allowFreeform: inputs.allow_freeform } : {}), ...(ph ? { placeholder: ph } : {}) }
-  }
-  if (name !== 'AskUserQuestionTool') return undefined
-  const direct = strTrim(inputs.question)
-  if (direct) {
-    const options = strArr(inputs.options).map(o => o.trim()).filter(Boolean)
-    return { question: direct, ...(options.length ? { options } : {}) }
-  }
-  const first = Array.isArray(inputs.questions) ? inputs.questions[0] : undefined
-  if (!first || typeof first !== 'object' || Array.isArray(first)) return undefined
-  const rec = first as Record<string, unknown>
-  const question = strTrim(rec.question)
-  if (!question) return undefined
-  const id = strTrim(rec.id)
-  const opts = strArr(rec.options)
-  return { question, ...(id ? { questionId: id } : {}), ...(opts.length ? { options: opts } : {}), ...(typeof rec.allow_free_form === 'boolean' ? { allowFreeform: rec.allow_free_form } : {}) }
+  const items = Array.isArray(inputs.questions) ? inputs.questions : [inputs]
+  if (!items.length) throw new Error('Provide at least one question. No user decision was made.')
+  const ids = new Set<string>()
+  return items.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid question. No user decision was made.')
+    const row = item as Record<string, unknown>
+    const question = strTrim(row.question) || strTrim(row.prompt)
+    if (!question) throw new Error('Question must not be empty. No user decision was made.')
+    const questionId = strTrim(row.id) || (items.length === 1 ? 'answer' : 'answer_' + (index + 1))
+    if (ids.has(questionId)) throw new Error('Question IDs must be unique.')
+    ids.add(questionId)
+    const options = Array.isArray(row.options) ? row.options.map(value =>
+      typeof value === 'string' ? value.trim() : value && typeof value === 'object' ? strTrim(value.label) : ''
+    ).filter(Boolean) : []
+    const allowFreeform = (row.allow_free_form ?? row.allow_freeform ?? row.allowFreeform) !== false
+    if (!allowFreeform && !options.length) throw new Error('Provide answer options or allow a written answer.')
+    const placeholder = strTrim(row.placeholder)
+    return { question, questionId, options, allowFreeform, ...(placeholder ? { placeholder } : {}) }
+  })
 }
 
 const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((e): e is string => typeof e === 'string') : [])

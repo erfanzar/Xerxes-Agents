@@ -294,6 +294,7 @@ export interface SupervisorMessage {
 export type ConfirmationState = 'pending' | 'confirming' | 'confirmed' | 'cancelled' | 'expired' | 'failed'
 
 export interface SupervisorConfirmation {
+  readonly runPreview?: { readonly text: string; readonly kind: 'script' | 'argv'; readonly cwd?: string }
   readonly id: string
   readonly tool: string
   readonly summary: string
@@ -370,7 +371,7 @@ export function parseConfirmation(raw: unknown): SupervisorConfirmation | undefi
       auto: c.auto === true ? true : undefined,
       confirmedBy: str(c.confirmed_by) ?? str(actor.confirmed_by),
       requestedBy: str(c.requested_by) ?? str(actor.requested_by),
-      expiresAt: str(c.expires_at),
+      expiresAt: isoOr(c.expires_at, '') || undefined,
       message: str(c.message),
     }),
   }

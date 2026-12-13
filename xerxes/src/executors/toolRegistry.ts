@@ -27,7 +27,7 @@ export const DEFAULT_TOOL_CAPABILITIES: ToolCapabilities = Object.freeze({
   maxResultBytes: DEFAULT_MAX_TOOL_RESULT_BYTES, openWorld: true, readOnly: false,
 })
 export const ALWAYS_LOADED_TOOL_NAMES: ReadonlySet<string> = Object.freeze(new Set([
-  'AppendFile', 'FileEditTool', 'GlobTool', 'GrepTool', 'ListDir', 'ReadFile', 'TodoWriteTool', 'ToolSearchTool', 'WriteFile', 'exec_command',
+  'AppendFile', 'AskUserQuestionTool', 'FileEditTool', 'GlobTool', 'GrepTool', 'ListDir', 'ReadFile', 'TodoWriteTool', 'ToolSearchTool', 'WriteFile', 'exec_command',
 ]))
 export const TOOL_SEARCH_LOADED_KEY = 'loaded_tool'
 

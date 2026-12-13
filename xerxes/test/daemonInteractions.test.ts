@@ -3,6 +3,11 @@
 
 import { expect, test } from 'bun:test'
 
+import { parseElicitationRequest } from '../src/acp/client.js'
+import { createAcpElicitationHandler, createAcpPermissionHandler } from '../src/daemon/serverAcp.js'
+import type { DaemonEvent, DaemonSession } from '../src/daemon/runtime.js'
+import type { DaemonServerHost } from '../src/daemon/serverHost.js'
+import { selectAcpPermissionOption } from '../src/daemon/serverHelpers.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { recommendedOption } from '../src/daemon/turnRunner.js'
 import { ApprovalScope, ApprovalStore } from '../src/security/approvals.js'
@@ -117,4 +122,80 @@ test('attention summaries are session scoped, omit arguments and disappear after
     expect(board.pendingAttention('owner')).toHaveLength(1); board.respondQuestion(summary[1]!.id, { answer: 'Daily' })
     await expect(answer).resolves.toBe('Daily'); expect(board.pendingAttention('owner')).toEqual([])
   } finally { release() }
+})
+
+test('only an explicitly delegable question in the exact session accepts a Superagent answer once', async () => {
+  const board = new DaemonInteractionBoard(), release = board.bind('local', () => {})
+  try {
+    const consent = board.ask('local', { question: 'Approve outbound message?', options: ['Allow', 'Deny'] })
+    const model = board.askDetailed('local', { question: 'Format?', questionId: 'fmt', options: ['Text', 'HTML'], allowFreeform: false, delegable: true })
+    const [privateId, id] = board.pendingQuestionIds()
+    expect(board.delegatedQuestions('other')).toEqual([])
+    expect(board.delegatedQuestions('local')).toEqual([{ request_id: id!, questions: [{ id: 'fmt', question: 'Format?', options: ['Text', 'HTML'], allow_free_form: false }] }])
+    expect(board.respondQuestion(privateId!, { answer: 'Allow' }, 'local')).toBe(false)
+    expect(board.respondQuestion(id!, { fmt: 'Text' }, 'other')).toBe(false)
+    expect(board.respondQuestion(id!, { fmt: 'Doc' }, 'local')).toBe(false)
+    expect(board.respondQuestion(id!, { fmt: 'Text' }, 'local')).toBe(true)
+    expect(board.respondQuestion(id!, { fmt: 'HTML' })).toBe(false)
+    expect(await model).toEqual({ answer: 'Text', auto: false, answeredBy: 'superagent' })
+    expect(board.respondQuestion(privateId!, { answer: 'Deny' })).toBe(true)
+    expect(await consent).toBe('Deny')
+    expect(board.delegatedQuestions('local')).toEqual([])
+  } finally { release() }
+})
+
+test('a session grant never silently approves a second plan', async () => {
+  const board = new DaemonInteractionBoard()
+  const broker = board.permissionBroker('plan')
+  const ask = (requestId: string) => broker.request({ requestId, description: 'Exit plan', inputs: {}, toolCall: { id: requestId, type: 'function', function: { name: 'ExitPlanModeTool', arguments: {} } } })
+  const a = ask('first')
+  expect(board.respondPermission('first', 'approve_for_session')).toBe(true)
+  await a
+  const b = ask('revised')
+  expect(board.pendingPermissionIds()).toEqual(['revised'])
+  board.respondPermission('revised', 'reject'); expect(await b).toBe('reject')
+})
+
+function acpInteractionFixture() {
+  const events: DaemonEvent[] = []
+  const host = {
+    interactions: new DaemonInteractionBoard(),
+    pendingAcpQuestions: new Map(), pendingAcpApprovalIds: new Map(), questionOwners: new Map(),
+    approvalOwners: new Map(), pendingInteractionFrames: new Map(), acpApprovalOptionChoices: new Map(), acpNonPermanentApprovals: new Set(),
+    acpBridgeHost: { getBinding: () => undefined, isTurboMode: () => true }, touchAcpOutOfTurnWakeup: () => {},
+  } as unknown as DaemonServerHost
+  const input = { session: { id: 's', cwd: '/tmp' } as DaemonSession, emit: (e: DaemonEvent) => { events.push(e) }, effectivePermissionMode: 'accept-all' }
+  const answer = (answers: Record<string, string>) => {
+    const id = String(events.at(-1)?.payload.id)
+    const pending = host.pendingAcpQuestions.get(id)
+    expect(pending).toBeDefined()
+    host.pendingAcpQuestions.delete(id); pending!.resolve(answers)
+  }
+  return { host, events, answer, elicit: createAcpElicitationHandler(host, input), permit: createAcpPermissionHandler(host, input) }
+}
+
+test('ACP empty forms need explicit confirmation, and unrelated text does not authorize an external link', async () => {
+  const { events, answer, elicit } = acpInteractionFixture()
+  const form = parseElicitationRequest({ sessionId: 's', mode: 'form', message: 'Continue?', requestedSchema: { type: 'object', properties: {} } })
+  const no = elicit(form)
+  expect(events[0]?.payload.questions).toMatchObject([{ id: 'confirmation', options: ['Continue', 'Decline'] }])
+  answer({ confirmation: 'Decline' }); expect(await no).toEqual({ action: 'decline' })
+  const yes = elicit(form)
+  answer({ confirmation: 'Continue' }); expect(await yes).toEqual({ action: 'accept', content: {} })
+  const url = elicit({ ...form, mode: 'url', url: 'https://example.test/authorize' })
+  answer({ unrelated: 'yes' }); expect(await url).toEqual({ action: 'decline' })
+})
+
+test('ACP Turbo waits for user choices and plan reviews without converting a single grant to permanent access', async () => {
+  const { events, host, answer, permit } = acpInteractionFixture()
+  const options = [{ optionId: 'a', name: 'Report' }, { optionId: 'b', name: 'Report' }]
+  const pending = permit({ sessionId: 's', title: 'Choose', toolCallId: 'interaction_choice', toolName: 'Pick', options })
+  expect(events[0]?.type).toBe('question_request')
+  answer({ interaction_choice: '2. Report' })
+  expect(await pending).toEqual({ outcome: 'selected', optionId: 'b' })
+  const review = permit({ sessionId: 's', title: 'Review', toolCallId: 'plan', toolName: 'ExitPlanMode', options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] })
+  expect(events.at(-1)?.type).toBe('approval_request')
+  host.interactions.respondPermission(String(events.at(-1)?.payload.id), 'reject')
+  expect(await review).toEqual({ outcome: 'cancelled' })
+  expect(selectAcpPermissionOption([{ optionId: 'forever', name: 'Always allow', kind: 'allow_always' }], 'approve')).toEqual({ outcome: 'cancelled' })
 })

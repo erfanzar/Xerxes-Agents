@@ -75,7 +75,7 @@ describe('SavedLocalContexts and This Mac sidebar navigation from SSH views', ()
 
   test('T3Sidebar renders This Mac session counts & rows on an SSH view and wires empty folder click to activateContext', () => {
     const contexts: Snapshot['contexts'] = [
-      { id: -1_000_000, label: 'This Mac · Xerxes-Agents', workspace: P('Xerxes-Agents'), remote: false, saved: true, sessions: [{ id: 'local-xrx-1', cwd: P('Xerxes-Agents'), title: 'AGY ACP compatibility', status: 'idle' }] },
+      { id: -1_000_000, label: 'This Mac · Xerxes-Agents', workspace: P('Xerxes-Agents'), remote: false, saved: true, sessions: [{ id: 'local-xrx-1', cwd: P('Xerxes-Agents'), title: 'AGY ACP compatibility', status: 'working' }] },
       { id: -1_000_001, label: 'This Mac · evvan', workspace: P('evvan'), remote: false, saved: true, sessions: [] },
     ]
     const snap: Snapshot = {
@@ -85,9 +85,9 @@ describe('SavedLocalContexts and This Mac sidebar navigation from SSH views', ()
     }
     const sections = sidebarSections(groupByWorkspace(snap.live, snap.workspaceDirectories), snap.contexts, snap.remoteHost)
     const html = renderToStaticMarkup(createElement(T3Sidebar, {
-      snap, page: null, sections, allRows: [], filter: '', setFilter: noop, inbox: parseThreadInboxState({}),
+      snap, page: null, sections, allRows: contexts.flatMap(ctx => ctx.sessions.map(row => ({ ...row, key: row.id, age: '', turns: 1, current: false, contextId: ctx.id }))), filter: '', setFilter: noop, inbox: parseThreadInboxState({}),
       undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop, onToggleProjectScope: noop, onClearProjectScope: noop,
-      onTogglePin: noop, onSettle: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false,
+      onTogglePin: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false,
       onGoBack: noop, onGoForward: noop, onOpen: noop, sidebarToggle: null, runtimeStatus: null,
     }))
     expectMarkupContainsAll(html, [`data-project-folder="${P('Xerxes-Agents')}"`, 'AGY ACP compatibility', '<span class="t3-folder__count">1</span>', `Open This Mac · evvan (${P('evvan')})`])

@@ -62,7 +62,8 @@ export function saveDesktopWorkspace(file: string, directory: string): void {
   const { data } = readRecord(file)
   if (!data) throw new Error('Could not read the saved workspace list; leaving it untouched')
   try { directory = realpathSync(directory) } catch { /* folder may not exist yet */ }
-  writeRecord(file, directory, [...new Set([...data.directories, directory])])
+  // Last entry is most recently opened, including folders revisited from the switcher.
+  writeRecord(file, directory, [...data.directories.filter(d => trimSlash(d) !== trimSlash(directory)), directory])
 }
 
 /** Remove a remembered local workspace folder from the sidebar list (never touches disk). */

@@ -71,7 +71,7 @@ export class DaemonRpc extends EventEmitter {
       }
     }
     const result = await this.send<T>(method, method === 'initialize' || method === 'session.open'
-      ? { ...params, project_dir: this.projectDir, ...(method === 'initialize' ? { session_owned_turns: true } : {}) } : params)
+      ? { ...params, project_dir: this.projectDir, ...(method === 'initialize' ? { session_owned_turns: true, ...(!this.externalSocket ? { superagent_questions: true } : {}) } : {}) } : params)
     if (method === 'initialize' && isRecord(result) && result.connection_lease_supported === true && !this.connectionLeaseAttached) {
       try {
         const lease = await this.send<Record<string, unknown>>('connection.lease', {})

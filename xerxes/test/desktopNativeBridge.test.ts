@@ -3,14 +3,39 @@
 
 import { describe, expect, test } from 'bun:test'
 
-import { parseMacOsNotificationPlistXml } from '../src/desktop/main/macosNotifyStatus.js'
+import { createBridge } from '../src/desktop/bridgeApi.js'
+import { macNotificationDelivered, parseMacOsNotificationPlistXml } from '../src/desktop/main/macosNotifyStatus.js'
 import { notificationDedupKey, notificationFor, shouldNotify, unwrapAttentionEvent } from '../src/desktop/main/notify.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 describe('native notification decisions', () => {
+  test('local Supervisor replies, inbox items and approvals notify once without leaking scripts or echoing the user', () => {
+    const event = (payload: Record<string, unknown>) => ({ type: 'superagent_event', payload })
+    const reply = (id: string, role = 'xerxes') => event({ kind: 'message', message: { id, role, text: 'Done.\n All passed.' } })
+    const decision = notificationFor(reply('1'))!
+    expect(decision).toMatchObject({ title: 'Xerxes replied', body: 'Done. All passed.', target: { panel: 'xerxes' } })
+    expect(shouldNotify(reply('1'), { enabled: false, anyWindowFocused: false })).toBeNull()
+    expect(notificationDedupKey(reply('1'), decision)).toBe(notificationDedupKey(event({ ...reply('1').payload, session_id: 'attached' }), decision))
+    expect(notificationDedupKey(reply('2'), decision)).not.toBe(notificationDedupKey(reply('1'), decision))
+    for (const e of [reply('3', 'user'), reply('4', 'system'), event({ kind: 'status', working: false }), event({ kind: 'step' })]) expect(notificationFor(e)).toBeNull()
+    expect(notificationFor(event({ kind: 'inbox', item: { title: 'New review' } }))).toMatchObject({ body: 'New review' })
+    const approval = (state: string) => event({ kind: 'confirmation', confirmation: { id: 'a', state, summary: 'secret command' } })
+    expect(notificationFor(approval('pending'))).toMatchObject({ kind: 'attention', urgent: true, target: { panel: 'xerxes' } })
+    expect(notificationFor(approval('pending'))?.body).not.toContain('secret')
+    expect(notificationFor(approval('confirmed'))).toBeNull()
+  })
+
+  test('the attached turn and the background observer share one completion alert', () => {
+    const direct = { type: 'turn_end', payload: { session_id: 's', turn_id: 't' } }
+    const observer = { type: 'session_attention', payload: { event_type: 'turn_end', session_title: 'Review', payload: direct.payload } }
+    expect(notificationDedupKey(direct, notificationFor(direct)!)).toBe(notificationDedupKey(observer, notificationFor(observer)!))
+  })
   test('turn_end, approval and question events earn pings; others stay quiet', () => {
     expect(notificationFor({ type: 'turn_end', payload: {} })).toMatchObject({ title: 'Task finished' })
     expect(notificationFor({ type: 'approval_request', payload: { description: 'rm -rf build' } })).toMatchObject({ title: 'Approval needed', body: 'rm -rf build' })
+    const q = { session_id: 'local', questions: [{ question: 'Which database?' }] }
+    expect(notificationFor({ type: 'question_request', payload: { ...q, superagent_review: 'reviewing' } })).toBeNull()
+    expect(notificationFor({ type: 'question_request', payload: { ...q, superagent_review: 'needs_user' } })).toMatchObject({ title: 'Superagent needs your input', body: 'Which database?', target: { sessionId: 'local' } })
     expect(notificationFor({ type: 'question_request', payload: { questions: [{ question: 'Which database?' }] } })).toMatchObject({ title: 'Xerxes has a question', body: 'Which database?' })
     expect(notificationFor({ type: 'text_part', payload: { text: 'partial' } })).toBeNull()
     expect(notificationFor({ type: 'status_update', payload: {} })).toBeNull()
@@ -93,12 +118,42 @@ describe('native notification decisions', () => {
     expect(shouldNotify({ type: 'session_attention', payload: { session_id: 'bg-3', session_title: 'Schema migration', event_type: 'question_request', payload: { message: 'Drop legacy index?' } } }, fg)).toMatchObject({ title: 'Xerxes has a question', body: 'Schema migration — Drop legacy index?', kind: 'attention', urgent: true, target: { sessionId: 'bg-3' } })
   })
 
-  test('desktop notifications use system OS notifications only (no in-app toast mirror) and expose System Settings IPC', async () => {
+  test('macOS delivery checks the new ID, retries delayed delivery and handles denied history', async () => {
+    let calls = 0
+    const skip = async () => {}
+    expect(await macNotificationDelivered('new', async () => ++calls === 2 ? [{ id: 'new' }] : [{ id: 'old' }], skip)).toBe(true)
+    expect(calls).toBe(2)
+    expect(await macNotificationDelivered('new', async () => [{ id: 'old' }], skip)).toBe(false)
+    expect(await macNotificationDelivered('new', async () => { throw new Error('denied') }, skip)).toBe(false)
+    expect(await macNotificationDelivered('', async () => [{ id: '' }], skip)).toBe(false)
+  })
+
+  test('fallback notifications carry session and Supervisor targets back to the source view', async () => {
+    let push: ((payload: unknown) => void) | undefined
+    const calls: unknown[][] = []
+    const bridge = createBridge({
+      on(channel, handler) { expect(channel).toBe('desktop:toast'); push = handler; return () => { push = undefined } },
+      async invoke(...args) { calls.push(args) },
+      setZoomFactor() {},
+    })
+    const off = bridge.onToast(toast => { void bridge.activateToast(toast.surfaceId, toast.target) })
+    push?.({ id: 't1', title: 'Finished', surfaceId: 7, target: { sessionId: 'task-1' } })
+    push?.({ id: 't2', title: 'Reply', surfaceId: 9, target: { panel: 'xerxes' } })
+    off()
+    expect(push).toBeUndefined()
+    expect(calls).toEqual([
+      ['desktop:activate-toast', 7, { sessionId: 'task-1' }],
+      ['desktop:activate-toast', 9, { panel: 'xerxes' }],
+    ])
+  })
+
+  test('desktop alerts use native notifications and the visible view, with a link back to the source', async () => {
     const [mainSrc, bridgeSrc, appSrc] = await Promise.all(['../src/desktop/main.ts', '../src/desktop/bridgeApi.ts', '../src/desktop/renderer/App.tsx'].map(p => Bun.file(new URL(p, import.meta.url)).text()))
-    expect(mainSrc).not.toContain('sendToastToHost')
+    expectMarkupContainsAll(mainSrc!, ["visible.send('desktop:toast'", 'surfaceId: contents.id', 'new Notification(', 'surface.host !== window'])
+    expectMarkupContainsAll(mainSrc!, ['macNotificationDelivered(ping.id, () => Notification.getHistory())', 'if (delivered || !notificationsEnabled'])
     expectMarkupContainsAll(mainSrc!, ["handle('native:notifications:open-settings'", "handle('native:notifications:status'"])
     expectMarkupContainsAll(bridgeSrc!, ['native:notifications:open-settings', 'openNotificationSettings()', 'getNotificationStatus()'])
-    expect(appSrc).not.toContain('<NotificationToasts')
+    expectMarkupContainsAll(appSrc!, ['<DesktopNotifications />', 'onToast?.(', 'activateToast?.(toast.surfaceId, toast.target)'])
   })
 
   test('parses macOS Notification Center plist flags accurately for allowed, disabled, and alertStyle=none', () => {

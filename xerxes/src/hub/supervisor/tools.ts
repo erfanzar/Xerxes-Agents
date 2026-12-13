@@ -18,7 +18,14 @@ import { messageToWire, type ScopeReader, type SupervisorThreads, type UserPrinc
 
 export const TURN_METADATA_KEY = 'xerxes_supervisor_turn', TAIL_MAX_BYTES = 64 * 1024, SEARCH_MAX_BYTES = 64 * 1024
 
+/** Internal, ephemeral authority for one question in the owner's private thread. */
+export interface QuestionReview {
+  readonly workspaceId: string; readonly sessionId: string; readonly requestId: string
+  readonly signal: AbortSignal; readonly isCurrent: () => boolean
+}
+
 export interface SupervisorTurnState {
+  readonly questionReview?: QuestionReview
   readonly captures?: { readonly sink: import('./abilities/captureSink.js').CaptureTurnSink; readonly source: (workspace: string, viewId: string) => import('./abilities/captureSink.js').CaptureSource }
   readonly threadId: string; readonly requester: UserPrincipal; readonly reader: ScopeReader; denial: string | undefined
   readonly trigger?: 'autopilot' | 'watch'; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
@@ -28,6 +35,7 @@ export interface SupervisorPushPort { (userId: string, message: { readonly title
 export interface SupervisorAutopilotPort {
   pending(workspaceId: string, sessionId: string): PendingInteractions | undefined
   answer(input: {
+    readonly questionReview?: QuestionReview
     readonly threadId: string; readonly workspaceId: string; readonly sessionId: string; readonly requestId: string
     readonly answers: Readonly<Record<string, string>>; readonly requester: UserPrincipal; readonly reader: ScopeReader
     readonly trigger: boolean; readonly othersInContext: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
@@ -196,13 +204,13 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       const count = deps.workspaces.projection(ws)?.sessions[task]?.pending_interaction_count ?? 0, found = deps.autopilot?.pending(ws, task)
       if (found === undefined) return { questions: [], permission_requests_waiting: 0, waiting_total: count, note: 'Waiting items cannot be read on this Hub.' }
       return {
-        questions: found.questions.map(q => ({
+        questions: found.questions.filter(q => !turn.questionReview || q.request_id === turn.questionReview.requestId).map(q => ({
           request_id: q.request_id,
           questions: q.questions.map(i => { const rec = i.options.find(o => /\brecommended\b/i.test(o)); return { id: i.id, question: i.question, options: i.options.map(displayOption), recommended: rec === undefined ? null : displayOption(rec), free_form_allowed: i.allow_free_form } }),
         })),
         permission_requests_waiting: found.permissionIds.length,
         permissions: (found.permissions ?? []).map(p => ({ request_id: p.request_id, tool: p.tool, description: p.description, inputs: p.inputs })),
-        ...(found.permissionIds.length > 0 ? { permission_note: 'Decide each with answer_permission (approve, approve_for_session or reject) for the owner.' } : {}),
+        ...(found.permissionIds.length > 0 ? { permission_note: 'Only the owner can decide a permission request. Leave it pending.' } : {}),
         waiting_total: count, ...(found.complete ? {} : { note: 'The journal window is partial; this list may miss older items.' }),
       }
     },
@@ -218,6 +226,7 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       if (deps.autopilot === undefined) throw new SupervisorDenied('Autopilot is not available on this Hub, so XERXES cannot answer questions. Tell the owner.')
       return catchDenied(turn, () => deps.autopilot!.answer({
         threadId: turn.threadId, workspaceId: ws, sessionId: task, requestId: strArg(args, 'request_id')!, answers, requester: turn.requester,
+        ...(turn.questionReview ? { questionReview: turn.questionReview } : {}),
         reader: turn.reader, trigger: turn.trigger !== undefined, othersInContext: turn.othersInContext ?? true, ...(turn.target === undefined ? {} : { target: turn.target }),
       }))
     },

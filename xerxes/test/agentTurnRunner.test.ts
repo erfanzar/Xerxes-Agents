@@ -836,12 +836,13 @@ test('deferred tool loading sends the core surface, not every registered schema'
 
 test('an agent that cannot call ToolSearchTool gets its full surface under deferred loading', () => {
   const registry = new ToolRegistry({ deferredToolLoading: true })
-  for (const n of ['ReadFile', 'ToolSearchTool', 'FileOutlineTool']) registry.register(mkTool(n, n, { type: 'object', properties: {} }), async () => 'ok')
-  const prof = (name: string, allowedTools: readonly string[] | null) => mkAgent(name, { description: name, source: 'built-in', maxDepth: 1, tools: ['ReadFile', 'ToolSearchTool', 'FileOutlineTool'], allowedTools })
+  for (const n of ['ReadFile', 'ToolSearchTool', 'FileOutlineTool', 'AskUserQuestionTool']) registry.register(mkTool(n, n, { type: 'object', properties: {} }), async () => 'ok')
+  const prof = (name: string, allowedTools: readonly string[] | null) => mkAgent(name, { description: name, source: 'built-in', maxDepth: 1, tools: ['ReadFile', 'ToolSearchTool', 'FileOutlineTool', 'AskUserQuestionTool'], allowedTools })
   const names = (tools: readonly ToolDefinition[]) => tools.map(e => e.function.name)
   expect(names(deferredSurfaceForAgent(registry, [], prof('reviewer', ['ReadFile', 'FileOutlineTool']), undefined))).toContain('FileOutlineTool')
   const searching = names(deferredSurfaceForAgent(registry, [], prof('default', null), undefined))
   expect(searching).toContain('ToolSearchTool')
+  expect(searching).toContain('AskUserQuestionTool')
   expect(searching).not.toContain('FileOutlineTool')
   expect(names(deferredSurfaceForAgent(registry, [], prof('default', null), prof('plan', ['ReadFile', 'FileOutlineTool'])))).toContain('FileOutlineTool')
 })
@@ -1153,3 +1154,71 @@ test('a compaction summary keeps its typed marker through the next turn', () => 
   expect(s.messages[0]).toMatchObject({ role: 'user', xerxes_compaction_summary: true })
   expect(s.messages.filter(m => m.xerxes_compaction_summary === true)).toHaveLength(1)
 }))
+
+test.each(['manual', 'accept-all'] as const)('native %s waits for every answer and never executes sibling actions proposed before the reply', async permissionMode => {
+  const board = new DaemonInteractionBoard(), s = mkSession('interactive', { activeTurnId: 'live' })
+  const requests: DaemonEvent[] = [], executed: string[] = []
+  const release = board.bind(s.id, e => { if (e.type === 'question_request') requests.push(e) })
+  let rounds = 0
+  const llm: LlmClient = { async *stream(req) {
+    rounds++
+    if (req.messages.some(m => m.role === 'tool')) { yield { content: 'I will leave it alone.' }; return }
+    yield { toolCalls: [
+      toolCall('WriteFile', { file_path: 'before', content: 'a' }, 'before'),
+      toolCall('AskUserQuestionTool', { questions: [
+        { id: 'target', question: 'Where?', options: [{ label: 'Here' }, { label: 'Nowhere' }], allow_free_form: false },
+        { id: 'reason', question: 'Why?' },
+      ] }, 'ask'),
+      toolCall('WriteFile', { file_path: 'after', content: 'b' }, 'after'),
+    ] }
+  } }
+  const runner = new AgentTurnRunner({
+    interactions: board, llm, model: 'gpt-4o', permissionMode,
+    tools: ['WriteFile', 'AskUserQuestionTool'].map(t => mkTool(t, '', { type: 'object' })),
+    toolExecutor: { async execute(call) { executed.push(call.id); return 'unexpected' } },
+    toolCapabilities: () => ({ concurrencySafe: true, interruptBehavior: 'cancel' }),
+  })
+  const run = drainRun(runner, s, 'ask me first')
+  try {
+    await waitUntil(() => requests.length === 1)
+    expect(rounds).toBe(1); expect(executed).toEqual([]); expect(board.pendingPermissionIds()).toEqual([])
+    const first = String(requests[0]!.payload.id)
+    expect(board.respondQuestion(first, { target: 'Invalid' })).toBe(false)
+    expect(board.respondQuestion(first, { target: 'Nowhere' })).toBe(true)
+    await waitUntil(() => requests.length === 2)
+    expect(rounds).toBe(1); expect(executed).toEqual([])
+    const second = String(requests[1]!.payload.id)
+    expect(second).not.toBe(first)
+    expect(board.respondQuestion(second, { target: 'wrong field' })).toBe(false)
+    expect(board.respondQuestion(second, { reason: '   ' })).toBe(false)
+    expect(board.respondQuestion(second, { reason: 'Cancel the change' })).toBe(true)
+    const events = await run
+    expect(events.some(e => e.type === 'approval_request')).toBe(false)
+    expect(executed).toEqual([]); expect(rounds).toBe(2)
+    const results = s.messages.filter(m => m.role === 'tool').map(m => String(m.content))
+    expect(results.filter(result => result.includes('Not run.'))).toHaveLength(2)
+    expect(results.join(' ')).toContain('Nowhere'); expect(results.join(' ')).toContain('Cancel the change')
+  } finally { release(); await run }
+})
+
+test('native questions do not inherit a timer from a background turn', async () => {
+  const board = new DaemonInteractionBoard(), s = mkSession('timer', { activeTurnId: 'live' })
+  const release = board.bind(s.id, () => {})
+  const original = board.askDetailed.bind(board)
+  let timed = false
+  board.askDetailed = (sessionId, question, signal) => {
+    timed = question.autoAnswer !== undefined
+    return original(sessionId, question, signal)
+  }
+  const run = drainRun(new AgentTurnRunner({
+    interactions: board, model: 'gpt-4o', tools: [mkTool('AskUserQuestionTool')],
+    llm: askUserLlm({ question: 'Which one?', options: ['First (Recommended)', 'Second'] }),
+  }), s, 'decide', { goalRound: 2 })
+  try {
+    await waitUntil(() => board.pendingQuestionIds().length === 1)
+    expect(timed).toBe(false)
+    expect(board.respondQuestion(board.pendingQuestionIds()[0]!, { answer: 'Second' })).toBe(true)
+    await run
+    expect(s.messages.find(m => m.role === 'tool')?.content).toContain('"answer":"Second"')
+  } finally { release(); await run }
+})

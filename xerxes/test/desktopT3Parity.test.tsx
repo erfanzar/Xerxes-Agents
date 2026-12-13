@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { clearProjectIconCacheForTests, extractDeclaredIconHref, resolveProjectIconDataUrl } from '../src/desktop/main/projectFavicon.js'
 import { loadDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from '../src/desktop/main/workspaceSettings.js'
+import { recentWorkspaces } from '../src/desktop/renderer/workspaceGroups.js'
 import { FailedCard, FilesChangedCard, Shell, Sidebar, Stream } from '../src/desktop/renderer/App.js'
 import { DesktopPage, DesktopRail, RAIL_PANELS } from '../src/desktop/renderer/DesktopPanels.js'
 import { ImportChatModal } from '../src/desktop/renderer/ImportChatModal.js'
@@ -55,7 +56,7 @@ const makeSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
 const renderSidebar = (props: Partial<ComponentProps<typeof T3Sidebar>>): string => render(createElement(T3Sidebar, {
   snap: makeSnapshot(), page: null, sections: [], allRows: [], filter: '', setFilter: noop,
   inbox: parseThreadInboxState(null), undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop,
-  onToggleProjectScope: noop, onClearProjectScope: noop, onTogglePin: noop, onSettle: noop, onSnooze: noop,
+  onToggleProjectScope: noop, onClearProjectScope: noop, onTogglePin: noop, onSnooze: noop,
   onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
   sidebarToggle: createElement('button', { type: 'button' }, 'Toggle'), runtimeStatus: createElement('span', null, 'Connected'),
   ...props,
@@ -71,14 +72,15 @@ describe('T3 Code Sidebar V2 inbox logic', () => {
     state = setSettledInState(state, 't-settled', true)
     state = setSettledInState(state, 't-settled-working', true)
     const rows = [
-      { id: 't-active', status: 'idle' }, { id: 't-pin', status: 'idle' }, { id: 't-snooze', status: 'idle' },
+      { id: 't-active', status: 'running' }, { id: 't-wait', status: 'waiting' }, { id: 't-idle', status: 'idle' },
+      { id: 't-off', status: 'working', offline: true }, { id: 't-error', status: 'failed' }, { id: 't-pin', status: 'idle' }, { id: 't-snooze', status: 'idle' },
       { id: 't-expired', status: 'idle' }, { id: 't-settled', status: 'idle' }, { id: 't-settled-working', status: 'working' },
     ]
     const result = partitionInboxThreads(rows, state, now)
     expect(result.pinned.map(r => r.id)).toEqual(['t-pin'])
-    expect(result.active.map(r => r.id)).toEqual(['t-active', 't-expired', 't-settled-working'])
+    expect(result.active.map(r => r.id)).toEqual(['t-active', 't-wait', 't-settled-working'])
     expect(result.snoozed.map(r => r.id)).toEqual(['t-snooze'])
-    expect(result.settled.map(r => r.id)).toEqual(['t-settled'])
+    expect(result.settled.map(r => r.id)).toEqual(['t-idle', 't-off', 't-error', 't-expired', 't-settled'])
     expect(isSnoozedActive(state.snoozed, 't-snooze', now)).toBe(true)
     expect(isSnoozedActive(state.snoozed, 't-expired', now)).toBe(false)
   })
@@ -124,6 +126,34 @@ describe('T3 Code Sidebar V2 inbox logic', () => {
 })
 
 describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
+  test('workspace choices keep recent local folders, distinct SSH targets and session-only folders', () => {
+    const choices = recentWorkspaces('/repo', 'This Mac', ['/repo/', '/old', '/hidden', '/latest'], [
+      { id: 's1', cwd: '/old/' }, { id: 's2', cwd: '/other/project' },
+    ], [
+      { id: 21, remote: true, alias: 'build', label: 'build · repo', workspace: '/repo', sessions: [] },
+      { id: 22, remote: false, label: 'This Mac', workspace: '/hidden/', sessions: [] },
+    ], ['/hidden'])
+    expect(choices).toEqual([
+      { cwd: '/latest', host: 'This Mac' }, { cwd: '/old', host: 'This Mac' }, { cwd: '/other/project', host: 'This Mac' },
+      { cwd: '/repo', host: 'build', contextId: 21 },
+    ])
+    expect(recentWorkspaces('/repo', 'build', [], [], [
+      { id: 9, remote: false, label: 'This Mac', workspace: '/repo', sessions: [] },
+    ], [])).toEqual([{ cwd: '/repo', host: 'This Mac', contextId: 9 }])
+  })
+
+  test('settled follows live activity and remains searchable when the shelf is closed', () => {
+    const row = { id: 'auto', title: 'One old task', key: 'k', cwd: '/repo', age: '1h', current: false, status: 'idle', turns: 1 }
+    const inbox = parseThreadInboxState({ viewMode: 'inbox', settledOpen: false })
+    expect(renderSidebar({ allRows: [row], inbox })).not.toContain('One old task')
+    const result = renderSidebar({ allRows: [row], inbox, filter: 'old' })
+    expectMarkupContainsAll(result, ['Settled threads', 'Pin One old task'])
+    expect(result).not.toContain('Restore thread')
+    const resumed = renderSidebar({ allRows: [{ ...row, status: 'working' }], inbox })
+    expectMarkupContainsAll(resumed, ['Active threads', 'One old task'])
+    expect(resumed).not.toContain('Settled threads')
+  })
+
   test('T3Sidebar renders Inbox cards, Pinned/Snoozed/Settled shelves, Undo banner, and icon footer', () => {
     const inbox = parseThreadInboxState({ viewMode: 'inbox', pinnedIds: ['t-pin'], settledIds: ['t-done'], snoozed: { 't-later': Date.now() + 3_600_000 }, snoozedOpen: true, settledOpen: true })
     const html = renderSidebar({
@@ -135,7 +165,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
         { id: 't-done', key: 'k-done', title: 'Shipped release', status: 'idle', age: '1d', current: false, turns: 4, cwd: '/workspace/Xerxes-Agents' },
       ],
     })
-    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Settled', 'Settled “Shipped release”', 'Undo', 'aria-label="Supervisor"', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
+    expectMarkupContainsAll(html, ['data-app-sidebar="true"', 'data-sidebar-view="inbox"', 'Xerxes', 'Code', 'Pinned architecture spec', 'Match T3 Code UI', 'Follow up tomorrow', 'Shipped release', 'Snoozed', 'Settled', 'Settled “Shipped release”', 'Undo', 'aria-label="Superagent"', 'aria-label="Skills"', 'aria-label="Schedules"', 'aria-label="Settings"'])
     expectNoHex(html)
   })
 
@@ -165,7 +195,13 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expectMarkupContainsAll(missing, ['No thread matches', 'Search all messages', 'Clear filter'])
     expect(missing).not.toContain('No projects yet')
 
-    const html = renderSidebar({ inbox, sections })
+    const html = renderSidebar({ inbox: { ...inbox, settledOpen: true }, sections, allRows: [
+      ...sections[0]!.rows.map(row => ({ ...row, key: row.id, age: 'now', current: false, turns: 2 })),
+      { id: 'rem-1', key: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/prismcore', age: '1m', turns: 1, current: false, contextId: 9 },
+    ] })
+    expect(html).toContain('Open This Mac · Xerxes-Agents (/workspace/Xerxes-Agents)')
+    expect(html.match(/>Match T3 Code UI</g)).toHaveLength(1)
+    expect(html.indexOf('Settled threads')).toBeLessThan(html.indexOf('Match T3 Code UI'))
     expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/prismcore"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
     expectNoHex(html)
   })
@@ -175,6 +211,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     const snap = makeSnapshot({ blocks: [], turnActive: false, sessions: [{ id: 'prev-1', key: 'prev-1', title: 'Earlier refactor', cwd: '/workspace/Xerxes-Agents', status: 'idle', turns: 2, messages: 4, age: '1h', untitled: false, current: false, kind: 'main' }] })
     const laptopHtml = render(createElement(Shell, { snap }))
     expectMarkupContainsAll(laptopHtml, ['data-app-sidebar="true"', 'data-workspace-header="true"', 'aria-label="Workspace breadcrumb"', 'data-panel-layout-controls="true"', 'aria-label="Toggle terminal drawer"', 'aria-label="Views"', 'welcome__wordmark', 'What should we work on in', 'aria-label="Where this task runs"', 'aria-label="Switch branch, current branch main" aria-haspopup="dialog" aria-expanded="false"', 'data-t3-model-trigger="true"'])
+    expect(laptopHtml.match(/aria-label="Switch workspace, Xerxes-Agents"/g)).toHaveLength(2)
+    expect(laptopHtml).toMatch(/<button[^>]+class="t3-breadcrumb__project"[^>]+data-workspace-trigger/)
+    expect(laptopHtml).toMatch(/<button[^>]+class="welcome__ctx welcome__ctx--btn"[^>]+data-workspace-trigger/)
     expectNone(laptopHtml, ['aria-label="Toggle thread details"', 'data-thread-details-toggle="true"', 'data-thread-details-card="true"', 'data-context-strip="true"'])
     expectNoHex(laptopHtml)
 
@@ -353,7 +392,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       acpBinding: { session_id: 'thr-active-ssh', agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp', cwd: '/srv/easydel-src', connected: true },
     })
     const html = renderSidebar({
-      snap, inbox: parseThreadInboxState({ viewMode: 'inbox', pinnedIds: ['thr-active-ssh', 'pin-remote-working', 'pin-offline-agy'] }),
+      snap, inbox: parseThreadInboxState({ viewMode: 'inbox', settledOpen: true, pinnedIds: ['thr-active-ssh', 'pin-remote-working', 'pin-offline-agy'] }),
       allRows: [
         { id: 'thr-active-ssh', key: 'thr-active-ssh', title: 'Transforming Qwen Into Loop Transformer', status: 'working', age: '31m 11s', turnStartedAt: now - 1871_000, current: true, turns: 4, cwd: '/srv/easydel-src', host: 'prism-v5p-128_dev_1', branch: 'main', provider: 'antigravity' },
         { id: 'pin-remote-working', key: 'pin-remote-working', title: 'Update EasyDeL TPU Slice Serving', status: 'working', age: '', turnStartedAt: now - 125_000, current: false, turns: 0, cwd: '/srv/easydel-src', host: 'prism-v5p-1024_2', provider: 'antigravity', contextId: -2 },
@@ -366,7 +405,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expectNoHex(html)
 
     const localOnlyHtml = renderSidebar({
-      snap: makeSnapshot({ contextHost: undefined, storageScope: 'local' }), inbox: parseThreadInboxState({ viewMode: 'inbox' }),
+      snap: makeSnapshot({ contextHost: undefined, storageScope: 'local' }), inbox: parseThreadInboxState({ viewMode: 'inbox', settledOpen: true }),
       allRows: [{ id: 'local-1', key: 'local-1', title: 'Local task', status: 'idle', age: '5m', current: true, turns: 1, cwd: '/workspace/Xerxes-Agents', host: 'This Mac', provider: 'xerxes' }],
     })
     expect(localOnlyHtml).not.toContain('· This Mac')

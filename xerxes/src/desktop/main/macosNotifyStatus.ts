@@ -70,3 +70,18 @@ export async function readMacOsNotificationStatus(
     return parseMacOsNotificationPlistXml(stdout, bundleId)
   } catch { return { permission: 'unknown', bundleId } }
 }
+
+/** Check only the notification we just posted. Never treat a previous alert as a successful test. */
+export async function macNotificationDelivered(
+  id: string, history: () => Promise<readonly { readonly id: string }[]>,
+  wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+): Promise<boolean> {
+  if (!id) return false
+  try {
+    for (const delay of [200, 500, 1000]) {
+      await wait(delay)
+      if ((await history()).some(entry => entry.id === id)) return true
+    }
+  } catch { /* Older builds and denied permission may not expose history. */ }
+  return false
+}

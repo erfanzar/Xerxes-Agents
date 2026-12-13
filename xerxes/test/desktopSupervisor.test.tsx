@@ -149,7 +149,17 @@ test('legacy typed Hub address cleanup is safe without localStorage', () => { ex
 
 test('a pending confirmation renders a card with Confirm and Cancel, who asked, and the truth about what runs', () => {
   const html = view(ready({ supervisor: { phase: 'ready', busy: false, messages: [{ id: 'm1', role: 'xerxes', text: 'I proposed a steer.', at: new Date().toISOString(), source: 'text' }], confirmations: [{ id: 'act-1', tool: 'task.steer', summary: 'Steer the task: focus on tests', targets: ['One / First task'], requestedBy: 'ALICE', state: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() }] } }))
-  expectMarkupContainsAll(html, ['I proposed a steer.', 'XERXES proposes: task.steer', 'Requested by ALICE', 'Nothing runs until you confirm', '>Confirm<', '>Cancel<'])
+  expectMarkupContainsAll(html, ['I proposed a steer.', 'Steer this task?', 'Requested by ALICE', 'Nothing runs until you confirm', '>Confirm<', '>Cancel<'])
+})
+
+test('workspace approvals show the complete local command, directory and one explicit action', () => {
+  const script = 'echo "review"\n' + 'a'.repeat(250) + ' && echo end'
+  const item = { id: 's', tool: 'workspace.run', state: 'pending' as const, targets: ['Xerxes-Agents'], summary: 'Run workspace script: echo…' }
+  const html = renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...item, runPreview: { text: script, kind: 'script', cwd: 'assets' } }, canAct: true, onRespond: noop }))
+  expectMarkupContainsAll(html, ['Run workspace script?', 'assets', 'Xerxes-Agents', 'echo end', '>Run script<'])
+  expect(html.indexOf('>Cancel<')).toBeLessThan(html.indexOf('>Run script<'))
+  expect(html).not.toContain('shortened')
+  expect(renderToStaticMarkup(createElement(ActionConfirmationCard, { item, canAct: true, onRespond: noop }))).toContain('shortened')
 })
 
 test('card states are honest: failed shows the error, expired offers no buttons, offline disables them', () => {
@@ -161,4 +171,13 @@ test('card states are honest: failed shows the error, expired offers no buttons,
   expect(expired).toContain('Expired')
   expect(expired).not.toContain('>Confirm<')
   expect(renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...base, state: 'pending' }, canAct: false, onRespond: noop }))).toMatch(/<button[^>]*disabled=""[^>]*>Confirm</)
+})
+
+test('only actionable Superagent confirmations get the response contour', () => {
+  const card = (state: 'pending' | 'confirming' | 'confirmed' | 'cancelled' | 'failed' | 'expired', canAct = true, auto = false) =>
+    renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { id: 'confirm', tool: 'task.stop', summary: 'Stop it', targets: [], state, auto }, canAct, onRespond: noop }))
+  expect(card('pending')).toContain('decision-edge')
+  expect(card('pending', false)).not.toContain('decision-edge')
+  expect(card('pending', true, true)).not.toContain('decision-edge')
+  for (const state of ['confirming', 'confirmed', 'cancelled', 'failed', 'expired'] as const) expect(card(state)).not.toContain('decision-edge')
 })

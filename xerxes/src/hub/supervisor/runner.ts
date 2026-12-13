@@ -77,6 +77,7 @@ export function createModelDigestSummarizer(model: SupervisorModelPort, promptVe
 }
 
 export interface SupervisorTurnTrigger {
+  readonly questionReview?: SupervisorTurnState['questionReview']
   readonly kind: 'autopilot' | 'watch'; readonly text: string | (() => string)
   readonly target?: { readonly workspaceId: string; readonly sessionId: string }; readonly scheduled?: boolean
 }
@@ -259,7 +260,12 @@ export class SupervisorRunner {
     const { threads, registry, model } = this.options, { threadId, requester } = input, counts = { toolCalls: 0, modelCalls: 0 }
     const thread = threads.get(threadId)
     if (!thread) return this.finishWith(threadId, requester, 'gone', counts)
+    const review = input.trigger?.questionReview
+    const reviewed = (): SupervisorTurnResult => ({ stop: 'completed', silentNoop: true, ...counts })
+    if (review && !review.isCurrent()) return reviewed()
     const controller = new AbortController()
+    const expire = () => controller.abort()
+    review?.signal.addEventListener('abort', expire, { once: true })
     this.active.set(threadId, controller)
     const watchdog = startIdleWatchdog(controller, this.quotas.turnIdleMs)
     threads.setWorking(threadId, true)
@@ -277,6 +283,7 @@ export class SupervisorRunner {
       const state: SupervisorTurnState = {
         ...(captureSink === undefined || captureRoute === undefined ? {} : { captures: { sink: captureSink, source: captureRoute.source } }),
         threadId, requester, reader: this.options.scopeReader(threadId, requester), denial: undefined,
+        ...(review ? { questionReview: review } : {}),
         ...(input.trigger === undefined ? {} : { trigger: input.trigger.kind }),
         ...(input.trigger?.target === undefined ? {} : { target: input.trigger.target }),
         othersInContext: stored.some(m => m.role === 'user' && m.authorId !== requester.id),
@@ -303,7 +310,9 @@ export class SupervisorRunner {
         && stored.some(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id)
         && threads.get(threadId)?.kind === 'private' && thread.ownerId === requester.id && slack.isOwner(requester.id)
       const slackTools = slack !== undefined && isPrivateSlackTurn() ? createPrivateSlackTools(slack) : undefined
-      const tools = [...registry.definitions(), ...(slackTools?.definitions() ?? [])]
+      const tools = review
+        ? registry.definitions().filter(d => d.function.name === 'pending_interactions' || d.function.name === 'answer_question')
+        : [...registry.definitions(), ...(slackTools?.definitions() ?? [])]
       const turnId = `turn-${this.clock().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       let turnTokens = 0, stepSeq = 0, waitingNoticed = false
       const step = (payload: SupervisorStepDraft): void => {
@@ -314,6 +323,7 @@ export class SupervisorRunner {
       const systemPrompt = input.systemAddendum?.trim() ? `${this.options.persona}\n\n${input.systemAddendum.trim()}` : this.options.persona
 
       for (;;) {
+        if (review && (!review.isCurrent() || counts.modelCalls >= 3)) return reviewed()
         if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
         const reason = this.exhausted(turnTokens, counts.modelCalls)
         if (reason !== undefined) return this.finishWith(threadId, requester, 'quota', counts, reason)
@@ -326,6 +336,7 @@ export class SupervisorRunner {
           watchdog.touch()
         } catch (error) {
           if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
+          if (review) { this.options.onError?.(error, 'question review'); return reviewed() }
           if (error instanceof ModelUnavailableError && this.options.availability !== undefined) {
             if (!waitingNoticed) {
               waitingNoticed = true
@@ -347,6 +358,8 @@ export class SupervisorRunner {
           if (response.usage.costUsd !== undefined) this.usage.costUsd += Math.max(0, response.usage.costUsd)
         }
         if (response.toolCalls.length === 0) {
+          // A text reply is an abstention. The daemon escalates the actual question.
+          if (review) return reviewed()
           const rawTrimmed = response.text.trim()
           if (input.trigger !== undefined && /^\[SILENT_NOOP\](?:\s|$|:|-)/i.test(rawTrimmed)) return { stop: 'completed', silentNoop: true, ...counts }
           const said = clipText(rawTrimmed, MAX_MESSAGE_CHARS)
@@ -366,6 +379,12 @@ export class SupervisorRunner {
         const said = response.text.trim()
         if (said !== '') step({ id: `${turnId}-${(stepSeq += 1)}`, kind: 'say', text: clipText(said, STEP_TEXT_CHARS), state: 'done' })
         for (const call of response.toolCalls) {
+          if (review) {
+            // Tool definitions are suggestions to the model. Enforce the scope at dispatch too.
+            const { name, arguments: args } = call.function
+            if (!review.isCurrent() || args.workspace_id !== review.workspaceId || args.task_id !== review.sessionId ||
+                !(name === 'pending_interactions' || (name === 'answer_question' && args.request_id === review.requestId))) return reviewed()
+          }
           if (counts.toolCalls >= this.quotas.maxToolCallsPerTurn) return this.finishWith(threadId, requester, 'tool_cap', counts, `it reached the limit of ${this.quotas.maxToolCallsPerTurn} tool calls in one turn`)
           counts.toolCalls += 1
           const stepId = `${turnId}-${(stepSeq += 1)}`, label = supervisorStepLabel(call.function.name, call.function.arguments)
@@ -385,10 +404,12 @@ export class SupervisorRunner {
           if (this.closed || controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
           step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: failed ? 'error' : 'done' })
           messages.push({ role: 'tool', name: call.function.name, tool_call_id: call.id, content: fenceUntrusted(`tool_result.${call.function.name}`, clipText(content, TOOL_RESULT_CHARS)), ...(failed ? { is_error: true } : {}) })
+          if (review && (failed || call.function.name === 'answer_question')) return reviewed()
           if (state.denial !== undefined) return this.finishWith(threadId, requester, 'denied', counts, state.denial)
         }
       }
     } finally {
+      review?.signal.removeEventListener('abort', expire)
       captureSink?.close(); watchdog.stop(); this.active.delete(threadId); this.replyTo.delete(threadId)
       if (!this.closed) threads.setWorking(threadId, false)
     }

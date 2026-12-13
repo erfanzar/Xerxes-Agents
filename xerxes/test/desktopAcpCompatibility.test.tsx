@@ -158,13 +158,13 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     expect(await store.connectAcpAgent('antigravity')).toBe(true)
     bridge.push('approval_request', { id: 'plan-exit-agy', tool_name: 'ExitPlanMode', action: 'ExitPlanMode' })
     expect(store.getSnapshot().approval?.id).toBe('plan-exit-agy')
-    expect(store.getSnapshot().approval?.autoAcceptAt).toBeUndefined()
+    expect(store.getSnapshot().approval).not.toHaveProperty('autoAcceptAt')
 
     bridge.push('approval_response', { request_id: 'plan-exit-agy' })
     expect(await store.disconnectAcpAgent()).toBe(true)
     bridge.push('approval_request', { id: 'plan-exit-native', tool_name: 'ExitPlanMode', action: 'ExitPlanMode' })
     expect(store.getSnapshot().approval?.id).toBe('plan-exit-native')
-    expect(typeof store.getSnapshot().approval?.autoAcceptAt).toBe('number')
+    expect(store.getSnapshot().approval).not.toHaveProperty('autoAcceptAt')
   })
 
   test('Codex shows all seven native effort choices and sends the selected configuration id', async () => {
@@ -448,4 +448,10 @@ describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () =>
     expect(vscodeSheetHtml).not.toContain('click to switch back to Xerxes')
     expect(readSrc('../src/vscode/ui/VscodeApp.tsx')).not.toContain('onClick={() => void store.disconnectAcpAgent()}')
   })
+})
+
+test('a native question offers Superagent only when the daemon allows delegation', () => {
+  const question = { requestId: 'native', toolCallId: 'ask', items: [{ id: 'format', question: 'Format?', options: ['Plain', 'Rich'], allowFreeform: true }] }
+  expect(render(createElement(QuestionCard, { question: { ...question, canDelegate: true }, plan: null }))).toContain('Ask Superagent')
+  expect(render(createElement(QuestionCard, { question, plan: null }))).not.toContain('Ask Superagent')
 })

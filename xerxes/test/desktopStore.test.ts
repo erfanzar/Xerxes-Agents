@@ -432,7 +432,7 @@ describe('Store workspace folds', () => {
   test('starts online after initialize and sends the desktop handshake', async () => {
     await tick()
     expect(snap().connection).toBe('online'); expect(snap().model).toBe('kimi-for-coding')
-    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.1' })
+    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.2' })
     expect(snap().daemonWarning).toBeNull()
   })
 
@@ -845,7 +845,11 @@ describe('Store workspace folds', () => {
   test('approvals map onto the daemon vocabulary exactly', () => {
     bridge.push('approval_request', { id: 'ap1', tool_call_id: 't9', tool_name: 'bash', action: 'bash', description: 'rm -rf dist' })
     expect(snap().approval?.id).toBe('ap1')
-    store.approve('ap1', 'allow_once'); store.approve('ap1', 'allow_session'); store.approve('ap1', 'deny')
+    store.approve('ap1', 'allow_once'); store.approve('ap1', 'deny')
+    bridge.push('approval_response', { id: 'ap1' }); bridge.push('approval_request', { id: 'ap2', tool_name: 'bash' })
+    store.approve('ap2', 'allow_session')
+    bridge.push('approval_response', { id: 'ap2' }); bridge.push('approval_request', { id: 'ap3', tool_name: 'bash' })
+    store.approve('ap3', 'deny')
     expect(callsOf(bridge, 'permission_response').map(c => c.params.response)).toEqual(['approve', 'approve_for_session', 'reject'])
   })
 
@@ -1220,6 +1224,68 @@ describe('transport restoration', () => {
   }))
 })
 
+test('opening a Supervisor task restores only that session’s pending approval and question', () => withBoot(async ({ bridge, store }) => {
+  const session_id = 'supervised-task'
+  bridge.respondWith(m => m === 'initialize' ? { ...INIT, session_id, session: { ...INIT.session, id: session_id, key: session_id, active_turn_id: 'running' },
+    pending_interactions: [
+      { type: 'approval_request', payload: { session_id, id: 'plan', tool_name: 'ExitPlanModeTool' } },
+      { type: 'question_request', payload: { session_id, id: 'ask', questions: [{ question: 'Continue?' }] } },
+      { type: 'approval_request', payload: { session_id: 'elsewhere', id: 'other', tool_name: 'Exec' } },
+    ],
+  } : { ok: true, sessions: [] })
+  await store.openSession(session_id)
+  expect(store.getSnapshot().currentId).toBe(session_id)
+  expect(store.getSnapshot().approval?.id).toBe('plan')
+  expect(store.getSnapshot().waitingInteractions).toHaveLength(1)
+  bridge.push('approval_response', { request_id: 'plan' })
+  expect(store.getSnapshot().question?.requestId).toBe('ask')
+  bridge.push('turn_end', {})
+}))
+
+test('reconnect keeps a previously visible pending plan', () => withBoot(async ({ bridge, store }) => {
+  const plan = { id: 'plan', tool_name: 'ExitPlanModeTool' }
+  bridge.push('turn_begin', { text: 'Plan', turn_id: 'active' })
+  bridge.push('approval_request', plan)
+  bridge.respondWith(m => m === 'initialize' ? { ...INIT, session: { ...INIT.session, active_turn_id: 'active' },
+    pending_interactions: [{ type: 'approval_request', payload: plan }] } : { ok: true, sessions: [] })
+  bridge.push('desktop_connection', { online: false })
+  await store.retryConnection()
+  expect(store.getSnapshot().approval?.id).toBe('plan')
+  bridge.push('turn_end', {})
+}))
+
+test('legacy reconnect does not append a second copy of assistant text split across tool calls', () => {
+  const builder = new BlockBuilder()
+  const tool = { id: 'ask', name: 'AskUserQuestionTool', arguments: JSON.stringify({ question: 'Proceed?' }) }
+  builder.pushUser('Make a preview')
+  builder.push('text_part', { text: 'Preparing.' })
+  builder.push('tool_call', { id: 'read', name: 'ReadFile', arguments: '{}' })
+  builder.push('tool_result', { tool_call_id: 'read', return_value: 'file' })
+  builder.push('text_part', { text: 'Ready.' })
+  builder.push('tool_call', tool)
+  builder.finalize()
+  applyInflightTurn(builder, { user: 'Make a preview', tools: [tool], assistant: 'Preparing.Ready.' })
+  const messages = () => builder.snapshot(true).flatMap(b => b.kind === 'agent' ? [b.text] : [])
+  expect(messages()).toEqual(['Preparing.', 'Ready.'])
+  applyInflightTurn(builder, { user: 'Make a preview', tools: [tool], assistant: 'A new message.' })
+  expect(messages()).toEqual(['Preparing.', 'Ready.', 'A new message.'])
+})
+
+for (const source of ['tools', 'messages', 'compact']) test(`live calls recover from finalized history without duplicating tools or erasing an actual failure (${source})`, () => {
+  const builder = new BlockBuilder()
+  const tools = ['plan', 'failed'].map(id => ({ id, name: 'ExitPlanModeTool', arguments: '{}' }))
+  for (const tool of tools) builder.push('tool_call', tool)
+  builder.push('tool_result', { tool_call_id: 'failed', error: 'Denied' })
+  builder.finalize()
+  const items = () => builder.snapshot(true).flatMap(b => b.kind === 'tools' ? b.items.map(i => [i.id, i.state]) : [])
+  expect(items()).toEqual([['plan', 'failed'], ['failed', 'failed']])
+  const messages = [{ role: 'assistant', content: '', tool_calls: source === 'compact' ? [] : tools.map(({ id, ...fn }) => ({ id, type: 'function', function: fn })) }]
+  applyInflightTurn(builder, source === 'messages' ? { messages } : source === 'compact' ? { messages, tools } : { tools })
+  expect(items()).toEqual([['plan', 'working'], ['failed', 'failed']])
+  builder.push('tool_result', { tool_call_id: 'plan', return_value: 'Approved' })
+  expect(items()).toEqual([['plan', 'done'], ['failed', 'failed']])
+})
+
 describe('failed session navigation', () => {
   test('a refused session open keeps the existing transcript and selection', () => withBoot(async ({ bridge, store }) => {
     bridge.push('turn_begin', { text: 'Existing task' }); bridge.push('text_part', { text: 'Existing response' }); bridge.push('turn_end', {})
@@ -1278,6 +1344,7 @@ describe('interaction response ownership', () => {
       bridge.respondWith(m => m === 'initialize' ? { ...INIT, session_id: 'different-session', session: { ...INIT.session, id: 'different-session', key: 'different-key' } } : m === 'permission_response' || m === 'question_response' ? d.promise : { ok: true, sessions: [] })
       if (kind === 'approval') store.approve('old', 'allow_once'); else store.answerQuestion('old', { answer: 'yes' })
       if (navigate) await store.openSession('different-session')
+      else bridge.push(kind === 'approval' ? 'approval_response' : 'question_response', { id: 'old' })
       req(navigate ? 'old' : 'new'); const before = store.getSnapshot()
       if (outcome === 'error') d.reject(new Error('old transport failure')); else d.resolve(outcome === 'refusal' ? { ok: false, error: 'old request refused' } : { ok: true })
       await tick()
@@ -1422,28 +1489,29 @@ describe('saving providers preserves chat identity', () => {
 })
 
 describe('pending interactions are bounded by their turn', () => {
-  test('unattended plan chooses the first option at three minutes, not before', () => withBoot(async ({ bridge, store }) => {
+  test('an unanswered plan waits for an explicit decision even after three minutes', () => withBoot(async ({ bridge, store }) => {
     bridge.respondWith(() => ({ ok: true })); jest.useFakeTimers()
     try {
-      bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' }); expect(store.getSnapshot().approval?.autoAcceptAt).toBe(Date.now() + 180_000)
+      bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' }); expect(store.getSnapshot().approval?.id).toBe('plan')
       jest.advanceTimersByTime(179_999); expect(hasCall(bridge, 'permission_response')).toBe(false)
       bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' }); jest.advanceTimersByTime(1); await Promise.resolve()
-      expect(callsOf(bridge, 'permission_response').map(c => c.params)).toEqual([{ request_id: 'plan', response: 'approve' }])
-      expect(bridge.calls.some(c => c.params.command === '/permissions accept-all')).toBe(true)
+      expect(hasCall(bridge, 'permission_response')).toBe(false)
+      expect(store.getSnapshot().approval?.id).toBe('plan')
+      expect(bridge.calls.some(c => c.params.command === '/permissions accept-all')).toBe(false)
     } finally { jest.useRealTimers() }
   }))
 
   test.each(['cancel', 'manual', 'replace', 'answered', 'refused'])('unattended plan never escalates after %s', action => withBoot(async ({ bridge, store }) => {
-    bridge.respondWith(() => ({ ok: action !== 'refused' })); jest.useFakeTimers()
+    bridge.respondWith(m => m === 'slash' ? { ok: true, permission_mode: 'manual' } : { ok: action !== 'refused' }); jest.useFakeTimers()
     try {
       bridge.push('approval_request', { id: 'plan', action: 'ExitPlanMode' })
       if (action === 'cancel') store.cancel()
-      if (action === 'manual') store.approvePlan('plan', 'manual')
+      if (action === 'manual' || action === 'refused') store.approvePlan('plan', 'manual')
       if (action === 'answered') bridge.push('approval_response', { request_id: 'plan' })
       if (action === 'replace') bridge.push('approval_request', { id: 'exec', tool_name: 'Bash' })
       jest.advanceTimersByTime(180_000); await Promise.resolve()
       expect(callsOf(bridge, 'permission_response')).toHaveLength(['manual', 'refused'].includes(action) ? 1 : 0)
-      expect(bridge.calls.some(c => c.params.command === '/permissions manual')).toBe(action === 'manual')
+      expect(bridge.calls.some(c => c.params.command === '/permissions manual')).toBe(action === 'manual' || action === 'refused')
       expect(bridge.calls.some(c => c.params.command === '/permissions accept-all')).toBe(false)
     } finally { jest.useRealTimers() }
   }))
@@ -1464,9 +1532,10 @@ describe('pending interactions are bounded by their turn', () => {
     bridge.push('approval_response', { request_id: 'req-7', response: 'approve' }); expect(store.getSnapshot().approval).toBeNull(); expect(store.getSnapshot().turnActive).toBe(true)
   }))
 
-  test('cancelling drops the card before the daemon answers', () => withBoot(({ bridge, store }) => {
+  test('cancelling retains the card until the daemon ends the turn', () => withBoot(({ bridge, store }) => {
     bridge.push('turn_begin', { text: 'go' }); bridge.push('approval_request', { id: 'req-2', tool_name: 'ExecCommandTool' })
-    store.cancel(); expect(store.getSnapshot().approval).toBeNull(); expect(hasCall(bridge, 'turn.cancel')).toBe(true)
+    store.cancel(); expect(store.getSnapshot().approval?.id).toBe('req-2'); expect(hasCall(bridge, 'turn.cancel')).toBe(true)
+    bridge.push('turn_end', {}); expect(store.getSnapshot().approval).toBeNull()
   }))
 
   test('one stray escape arms the stop instead of cancelling the task and its agents', () => withBoot(({ bridge, store }) => {
@@ -1497,6 +1566,7 @@ test('approval requests carry the tool inputs, cwd and reason', () => withBoot((
   const ap = store.getSnapshot().approval
   expect(ap?.permissionMode).toBe('plan'); expect(ap?.inputs).toEqual({ platform: 'telegram', recipient: '@someone', body: 'the actual message' })
   expect(ap?.cwd).toBe('/repo'); expect(ap?.reason).toBe('Messaging always asks.')
+  bridge.push('approval_response', { id: 'req-9' })
   bridge.push('approval_request', { id: 'req-10', name: 'Bash', arguments: { command: 'ls' } })
   expect(store.getSnapshot().approval?.inputs).toEqual({ command: 'ls' }); expect(store.getSnapshot().approval?.toolName).toBe('Bash')
 }))
@@ -1609,3 +1679,217 @@ test('loadOlderHistory auto-resyncs stale History changed cursors and strips raw
     return { ok: true, sessions: [] }
   })
 })
+
+test('native questions keep their place through parallel requests, duplicates, failed replies and out-of-order resolutions', () => withBoot(async ({ bridge, store }) => {
+  const q = { request_id: 'q1', question: 'First?', options: [{ label: 'One' }, 'Two'] }
+  bridge.push('question_request', q)
+  bridge.push('approval_request', { id: 'a1', tool_name: 'WriteFile' })
+  bridge.push('question_request', { id: 'q2', questions: [{ id: 'choice', question: 'Second?' }] })
+  bridge.push('question_request', q)
+  expect(store.getSnapshot().question?.items[0]).toMatchObject({ question: 'First?', options: ['One', 'Two'] })
+  expect(store.getSnapshot().waitingInteractions).toHaveLength(2)
+  bridge.push('approval_response', { request_id: 'a1' })
+  expect(store.getSnapshot().question?.requestId).toBe('q1')
+  bridge.respondWith(() => ({ ok: false, error: 'invalid field' }))
+  store.answerQuestion('q2', { choice: 'wrong' })
+  store.answerQuestion('q1', { answer: 'One' }); store.answerQuestion('q1', { answer: 'Two' })
+  await tick()
+  expect(callsOf(bridge, 'question_response')).toHaveLength(1)
+  expect(store.getSnapshot().question?.requestId).toBe('q1')
+  bridge.respondWith(() => ({ ok: true }))
+  store.answerQuestion('q1', { answer: 'Two' }); await tick()
+  expect(store.getSnapshot().question?.requestId).toBe('q2')
+  bridge.push('question_response', { id: 'q1' })
+  expect(store.getSnapshot().question?.requestId).toBe('q2')
+  bridge.push('question_resolved', { id: 'q2' })
+  expect(store.getSnapshot().question).toBeNull(); expect(store.getSnapshot().approval).toBeNull()
+}))
+
+test('an untitled first turn waiting for input is visible in the sidebar and clears on resolution', () => withBoot(async ({ bridge, store }) => {
+  let count = 1
+  bridge.respondWith(m => m === 'session.active_list' ? { ok: true, sessions: [{ id: 'other', active_turn_id: 't', status: 'working', turn_count: 0, pending_interaction_count: count }] } : { ok: true, sessions: [] })
+  bridge.push('session_attention', { session_id: 'other', event_type: 'question_request' }); await tick()
+  expect(store.getSnapshot().live.find(row => row.id === 'other')?.status).toBe('waiting')
+  count = 0
+  bridge.push('background_changed', { interactions_changed: true }); await tick()
+  expect(store.getSnapshot().live.some(row => row.status === 'waiting')).toBe(false)
+}))
+
+test('Superagent review stays silent until the same question needs the owner', () => withBoot(async ({ bridge, store }) => {
+  const request = { id: 'report', tool_call_id: 'tool-1', can_delegate: true, question: 'Which report?' }
+  bridge.push('question_request', { ...request, superagent_review: 'reviewing' })
+  expect(store.getSnapshot().question?.replyState).toBe('reviewing')
+  store.answerQuestion('report', { answer: 'Weekly' })
+  expect(hasCall(bridge, 'question_response')).toBe(false)
+  bridge.push('question_request', { ...request, superagent_review: 'needs_user' })
+  bridge.push('question_request', { ...request, superagent_review: 'reviewing' })
+  expect(store.getSnapshot().question?.needsOwner).toBe(true)
+  expect(store.getSnapshot().question?.replyState).toBeUndefined()
+  expect(store.getSnapshot().question?.canDelegate).toBeUndefined()
+  bridge.respondWith(() => ({ ok: true }))
+  store.answerQuestion('report', { answer: 'Daily' })
+  await tick()
+  expect(callsOf(bridge, 'question_response')).toHaveLength(1)
+  expect(store.getSnapshot().question).toBeNull()
+}))
+
+test('asking Superagent leaves the native question visible until it has actually been answered', () => withBoot(async ({ bridge, store }) => {
+  bridge.respondWith(() => ({ ok: true, accepted: true }))
+  bridge.push('question_request', { id: 'x', can_delegate: true, questions: [{ id: 'report', question: 'Which report?' }] })
+  const snapshot = store.getSnapshot()
+  expect(snapshot.question?.canDelegate).toBe(true)
+  await store.askSuperagent('x')
+  expect(callsOf(bridge, 'superagent.send')[0]?.params).toEqual({ session_id: snapshot.currentId, session_key: snapshot.sessionKey, question_request_id: 'x' })
+  bridge.push('turn_end', { unstarted: true })
+  expect(store.getSnapshot().question?.requestId).toBe('x')
+  bridge.push('question_response', { id: 'x', answered_by: 'superagent', answers: { report: 'Weekly' } })
+  expect(store.getSnapshot().question).toBeNull()
+  expect(JSON.stringify(store.getSnapshot().blocks)).toContain('Superagent answered “Weekly”')
+  bridge.push('question_request', { id: 'private', questions: [{ id: 'auth', question: 'Continue?' }] })
+  await expect(store.askSuperagent('private')).rejects.toThrow('needs your answer')
+  expect(callsOf(bridge, 'superagent.send')).toHaveLength(1)
+}))
+
+test('a failed attempt to set manual approval cannot release the plan', () => withBoot(async ({ bridge, store }) => {
+  bridge.respondWith(() => ({ ok: false, error: 'Policy change refused' }))
+  bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' })
+  store.approvePlan('plan', 'manual'); await tick()
+  expect(callsOf(bridge, 'permission_response')).toHaveLength(0)
+  expect(store.getSnapshot().approval?.id).toBe('plan')
+}))
+
+test.each(['match', 'other', 'missing', 'duplicate', 'late'] as const)('restore a native question from confirmed live attention (%s)', mode => withBoot(async ({ bridge, store }) => {
+  const title = 'Can I record a demo?', item = { id: 'real-request', kind: 'question', title }
+  const tool = { id: 'tool-call', name: 'AskUserQuestionTool', arguments: JSON.stringify({ question: title, options: ['Go now', 'Not now'] }) }
+  const attention = mode === 'other' ? [{ ...item, title: 'Something else?' }] : mode === 'missing' ? [] : mode === 'duplicate' ? [item, { ...item, id: 'second' }] : [item]
+  let finish!: () => void
+  bridge.respondWith(async m => {
+    if (m === 'initialize') return { ...INIT, session_id: 'back', session: { ...INIT.session, id: 'back', key: 'work', active_turn_id: 'running', inflight: { tools: [tool] } }, pending_interactions: [] }
+    if (m === 'run.list') {
+      if (mode === 'late') await new Promise<void>(resolve => { finish = resolve })
+      return { ok: true, attention, attention_total: attention.length }
+    }
+    return { ok: true, sessions: [] }
+  })
+  await store.openSession('back'); await tick()
+  expect(callsOf(bridge, 'run.list').at(-1)?.params.session_key).toBe('work')
+  if (mode === 'late') { bridge.push('turn_end', {}); finish(); await tick() }
+  if (mode === 'match') {
+    expect(store.getSnapshot().question).toMatchObject({ requestId: item.id, toolCallId: tool.id, items: [{ question: title, options: [] }], replyState: 'locked' })
+    expect(store.getSnapshot().question?.canDelegate).toBeUndefined()
+    store.answerQuestion(item.id, { answer: 'Not now' })
+    expect(hasCall(bridge, 'question_response')).toBe(false)
+    bridge.push('question_request', { id: item.id, tool_call_id: 'other', can_delegate: true, question: title })
+    expect(store.getSnapshot().question?.replyState).toBe('locked')
+    bridge.push('question_request', { id: item.id, tool_call_id: tool.id, can_delegate: true, questions: [{ id: 'live', question: title, options: ['Yes','No'] }] })
+    expect(store.getSnapshot().question).toMatchObject({ canDelegate: true, items: [{ id: 'live', options: ['Yes','No'] }] })
+    expect(store.getSnapshot().question?.replyState).toBeUndefined()
+    expect(hasCall(bridge, 'question_response')).toBe(false)
+  } else expect(store.getSnapshot().question).toBeNull()
+  bridge.push('turn_end', {})
+}))
+
+test('ownership rejection is inline, blocks duplicate sends and waits for a verified handoff', () => withBoot(async ({ bridge, store }) => {
+  const request = { id: 'owned', tool_call_id: 'tc', can_delegate: true, questions: [{ id: 'action', question: 'Continue?', options: ['Yes', 'No'] }] }
+  bridge.push('question_request', request)
+  const { currentId, sessionKey } = store.getSnapshot()
+  let session = currentId + '-other'
+  bridge.respondWith(method => {
+    if (method === 'question_response') return { ok: false, error: 'question owned by another connection' }
+    if (method === 'session.open') return { ok: true, session: { id: session, key: sessionKey }, pending_interactions: [{ type: 'question_request', payload: request }] }
+    return { ok: true }
+  })
+  store.answerQuestion('owned', { action: 'Yes' })
+  expect(store.getSnapshot().question?.replyState).toBe('sending')
+  await tick()
+  expect(store.getSnapshot().question).toMatchObject({ replyState: 'unavailable', replyError: expect.stringContaining('Answer not sent') })
+  store.answerQuestion('owned', { action: 'No' })
+  await expect(store.askSuperagent('owned')).rejects.toThrow('needs your answer')
+  expect(callsOf(bridge, 'session.open')).toHaveLength(1)
+  expect(store.getSnapshot().question?.replyState).toBe('unavailable')
+  session = currentId
+  await store.checkQuestionAccess('owned')
+  expect(store.getSnapshot().question?.replyState).toBeUndefined()
+  expect(store.getSnapshot().question?.canDelegate).toBe(true)
+  expect(callsOf(bridge, 'question_response')).toHaveLength(1)
+  expect(hasCall(bridge, 'superagent.send')).toBe(false)
+}))
+
+test.each(['ask', 'stop', 'gone', 'changed', 'denied', 'reattached', 'legacy', 'busy'] as const)('question recovery rechecks ownership, never replays an answer and stops at most once (%s)', mode => withBoot(async ({ bridge, store }) => {
+  const request = { id: 'hold', tool_call_id: 'ask', question: 'Can I take over your screen?' }
+  bridge.push('turn_begin', {})
+  bridge.push('question_request', request)
+  const { currentId, sessionKey } = store.getSnapshot()
+  const session = { ...INIT.session, id: currentId, key: sessionKey, active_turn_id: 'live' }
+  let recovering = false
+  bridge.respondWith(method => {
+    if (method === 'question_response') return { ok: false, error: 'question owned by another connection' }
+    if (method === 'session.open') return { ok: true, session, pending_interactions: recovering && mode === 'reattached' ? [{ type: 'question_request', payload: request }] : [] }
+    if (method === 'run.list') {
+      const attention = [{ id: 'hold', kind: 'question' }]
+      if (recovering && mode === 'gone') attention.pop()
+      if (recovering && mode === 'changed') attention.push({ id: 'new', kind: 'approval' })
+      return { ok: true, attention, attention_total: attention.length }
+    }
+    if (method === 'turn.cancel') {
+      if (mode === 'denied') return { ok: false, error: 'Request changed' }
+      if (mode !== 'legacy' && mode !== 'busy') bridge.push('turn_end', { stop_reason: 'cancelled' })
+      return { ok: true }
+    }
+    if (method === 'initialize') return { ...INIT, session_id: currentId, session: { ...session, active_turn_id: mode === 'busy' ? 'other' : null, turn_count: 2 } }
+    return { ok: true, sessions: [] }
+  })
+  store.answerQuestion('hold', { answer: 'Go now' })
+  await tick()
+  expect(store.getSnapshot().question?.replyState).toBe('locked')
+  for (let i = 0; i < 69; i++) await store.checkQuestionAccess('hold')
+  expect(callsOf(bridge, 'session.open')).toHaveLength(1)
+  expect(hasCall(bridge, 'turn.cancel')).toBe(false)
+  expect(hasCall(bridge, 'turn.submit')).toBe(false)
+  recovering = true
+  const action = mode === 'stop' ? 'stop' : 'ask'
+  await Promise.all([store.checkQuestionAccess('hold', action), store.checkQuestionAccess('hold', action)])
+  expect(callsOf(bridge, 'session.open')).toHaveLength(2)
+  expect(callsOf(bridge, 'question_response')).toHaveLength(1)
+  const cancelled = !['gone', 'changed', 'reattached'].includes(mode)
+  expect(callsOf(bridge, 'turn.cancel').map(c => c.params)).toEqual(cancelled ? [{ session_key: sessionKey, expected_session_id: currentId, expected_question_id: 'hold' }] : [])
+  const prompts = callsOf(bridge, 'turn.submit')
+  if (mode === 'ask' || mode === 'legacy') {
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]?.params.session_key).toBe(sessionKey)
+    expect(prompts[0]?.params.text).toContain('last unanswered question')
+    expect(prompts[0]?.params.text).not.toContain('Go now')
+  } else expect(prompts).toHaveLength(0)
+  if (mode === 'reattached') {
+    expect(store.getSnapshot().question?.requestId).toBe('hold')
+    expect(store.getSnapshot().question?.replyState).toBeUndefined()
+  } else if (['denied', 'changed', 'busy'].includes(mode)) {
+    expect(store.getSnapshot().question).toMatchObject({ replyState: 'locked', replyError: expect.any(String) })
+  } else expect(store.getSnapshot().question).toBeNull()
+  bridge.push('turn_end', {})
+}))
+
+test('a late ownership check cannot revive an answered question or replace the next one', () => withBoot(async ({ bridge, store }) => {
+  const request = { id: 'owned', question: 'Continue?' }
+  bridge.push('question_request', request)
+  bridge.push('question_request', { id: 'second', question: 'Which day?' })
+  const { currentId, sessionKey } = store.getSnapshot()
+  let finish!: () => void
+  bridge.respondWith(async method => {
+    if (method === 'question_response') throw new Error('question owned by another connection')
+    if (method === 'session.open') {
+      await new Promise<void>(resolve => { finish = resolve })
+      return { ok: true, session: { id: currentId, key: sessionKey }, pending_interactions: [{ type: 'question_request', payload: request }] }
+    }
+    return { ok: true }
+  })
+  store.answerQuestion('owned', { answer: 'Yes' })
+  await tick()
+  expect(callsOf(bridge, 'session.open')).toHaveLength(1)
+  expect(store.getSnapshot().question?.replyState).toBe('checking')
+  bridge.push('question_response', { id: 'owned' })
+  finish()
+  await tick()
+  expect(store.getSnapshot().question?.requestId).toBe('second')
+  expect(store.getSnapshot().waitingInteractions).toEqual([])
+}))

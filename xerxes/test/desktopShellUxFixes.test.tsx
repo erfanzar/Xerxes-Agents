@@ -8,7 +8,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ActionDialog } from '../src/desktop/renderer/ActionDialog.js'
-import { CONVERSATION_COLUMN_WIDTH, FailedCard, FilesChangedCard, QuestionCard, Shell, THREAD_DETAILS_MIN_GUTTER, TaskModal, isDetailsInlineEligible, pruneRailTabsForContext } from '../src/desktop/renderer/App.js'
+import { CONVERSATION_COLUMN_WIDTH, FailedCard, FilesChangedCard, QuestionCard, Shell, THREAD_DETAILS_MIN_GUTTER, TaskModal, isDetailsInlineEligible, pruneRailTabsForContext, withoutActiveQuestionTool } from '../src/desktop/renderer/App.js'
 import { AppUpdatePrompt } from '../src/desktop/renderer/AppUpdatePrompt.js'
 import { RASTER_BRAND_MIN_SIZE, RuntimeBrandIcon, XerxesLogoMark } from '../src/desktop/renderer/BrandMark.js'
 import { isAntigravityAcpSession } from '../src/desktop/renderer/GitPanel.js'
@@ -144,6 +144,51 @@ describe('Fix 5: Markdown streaming fences/math, <ol>, and pipe-in-backticks tab
 })
 
 describe('Fix 6: QuestionCard ⌘↵ submission and valid ARIA', () => {
+  test('the answer controls replace only their own live tool and keep other activity accessible', () => {
+    const call = (id: string, state: 'working' | 'done') => ({ id, name: 'AskUserQuestionTool', state, verb: 'Ask', arg: '', dur: '', input: '', output: '' })
+    const group = { kind: 'tools' as const, id: 8, running: true, items: [call('done', 'done'), call('ask', 'working')] }
+    const original = [group]
+    expect(withoutActiveQuestionTool(original, 'ask')).toEqual([{ ...group, running: false, items: [group.items[0]] }])
+    expect(withoutActiveQuestionTool(original, 'done')).toBe(original)
+    expect(withoutActiveQuestionTool(original, undefined)).toBe(original)
+    expect(withoutActiveQuestionTool([{ ...group, items: [call('ask', 'working')] }], 'ask')).toHaveLength(0)
+    expect(original[0]?.items).toHaveLength(2)
+  })
+  test('workspace views use the original thread request and plan shortcuts stay inside it', () => {
+    const source = readR('App.tsx')
+    expect(source).not.toContain('decision-dock')
+    expect(source).toContain('onClick={reviewRequest}>Review request')
+    expect(source).toContain('aria-label="Plan review" onKeyDown={onKey}')
+  })
+  test('a failed lookup offers retry and no answer shortcuts', () => {
+    stampStyle('vibes')
+    const html = render(createElement(QuestionCard, { plan: null, question: { requestId: 'native', toolCallId: 'tool', replyState: 'unavailable', replyError: 'Answer not sent', canDelegate: true, items: [{ id: 'answer', question: 'Ready to start?', options: ['Go now', 'Not now'], allowFreeform: true }] } }))
+    expectMarkupContainsAll(html, ['Try again', 'Ready to start?', 'Answer not sent', 'role="alert"'])
+    for (const action of ['Send answer', 'Ask Superagent', 'decision-edge', 'Go now', 'Skip']) expect(html).not.toContain(action)
+  })
+  test('a locked question offers recovery without a retry loop, immediate stop or answer controls', () => {
+    stampStyle('vibes')
+    const card = (replyState: 'locked' | 'stopping' | 'checking') => render(createElement(QuestionCard, { plan: null, question: {
+      requestId: 'native', toolCallId: 'tool', replyState, items: [{ id: 'answer', question: 'Ready to start?', options: ['Go now'], allowFreeform: true }],
+    } }))
+    const html = card('locked')
+    expectMarkupContainsAll(html, ['Ready to start?', 'original connection', 'Recover turn…'])
+    for (const action of ['Check access', 'Try again', 'Stop only', 'Stop and ask again', 'Send answer', 'Go now', 'Skip']) expect(html).not.toContain(action)
+    for (const state of ['checking', 'stopping'] as const) {
+      expect(card(state)).toContain('role="status"')
+      expect(card(state)).not.toContain('<button')
+    }
+  })
+  test('the short choice layout has one prompt, a custom answer and an explicit submit', () => {
+    stampStyle('vibes')
+    const card = (options: string[]) => render(createElement(QuestionCard, { plan: null, question: { requestId: 'native', items: [{ id: 'answer', question: 'Ready to start?', options, allowFreeform: true }] } }))
+    const html = card(['Go now', 'Not now'])
+    expectMarkupContainsAll(html, ['data-compact="true"', 'Write your own answer…', 'Send answer', 'disabled=""'])
+    expect(html.match(/class="decision-edge"/g)).toHaveLength(1)
+    expect(html.match(/aria-checked="false"/g)).toHaveLength(3)
+    expect(html).not.toContain('Needs your input')
+    expect(card(['First — A detailed explanation', 'Second'])).not.toContain('data-compact="true"')
+  })
   test('renders sibling radio/checkbox toggle button beside freeform input (no <input> inside <label role="radio">)', () => {
     stampStyle('vibes')
     const html = render(createElement(QuestionCard, { plan: null, question: { requestId: 'q-1', items: [{ id: 'approach', question: 'Which approach should we take?', options: ['Option A — Fast', 'Option B — Thorough'], allowFreeform: true, placeholder: 'Describe another approach' }] } }))
@@ -262,7 +307,7 @@ describe('Fix 10: ActionDialog, OutputViewer, FindBar, AppUpdatePrompt, SessionM
     const sidebarHtml = render(createElement(T3Sidebar, {
       snap: makeSnapshot(), page: null, sections: [], allRows: [], filter: '', setFilter: noop, inbox: parseThreadInboxState(null),
       undo: null, onUndo: noop, onDismissUndo: noop, onSetViewMode: noop, onToggleProjectScope: noop, onClearProjectScope: noop,
-      onTogglePin: noop, onSettle: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
+      onTogglePin: noop, onSnooze: noop, onToggleShelf: noop, canGoBack: false, canGoForward: false, onGoBack: noop, onGoForward: noop, onOpen: noop,
       sidebarToggle: createElement('button', { type: 'button' }, 'Toggle'), runtimeStatus: createElement('span', null, 'Connected'),
     }))
     expect(sidebarHtml).toContain('<span class="t3-wordmark__brand">Xerxes</span><span class="t3-wordmark__sub">Agents</span>')

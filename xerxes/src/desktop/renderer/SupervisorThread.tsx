@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { Fragment, useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { relativeTime } from '../../client/format.js'
 import type { SupervisorConfirmation, SupervisorMessage, SupervisorStep } from '../../client/hubParsers.js'
 import { withRecords } from '../../client/supervisorRecords.js'
@@ -10,6 +10,7 @@ import { AgentOrb } from './AgentOrb.js'
 import { XerxesLogoMark } from './BrandMark.js'
 import { elapsedOf } from './duration.js'
 import { Icon } from './Icon.js'
+import { supervisorAction } from './supervisorAction.js'
 import { Markdown } from './markdown.js'
 import { XerxesStatusMark } from './XerxesSprites.js'
 
@@ -19,32 +20,73 @@ const TONE_ICON = { info: 'info', autopilot: 'spark', attention: 'warning', erro
 const STEP_ICON = { running: 'spinner', done: 'check', error: 'error' } as const
 
 export const noticeTone = (t: string): NoticeTone =>
-  /^XERXES (stopped|failed)\b|\bcould not\b|^error\b/i.test(t) ? 'error' : /^Needs attention\b|\bneeds you\b|^Watch:/i.test(t) ? 'attention' : /^Autopilot\b|^XERXES did\b/i.test(t) ? 'autopilot' : 'info'
+  /^XERXES (stopped|failed)\b|\bcould not\b|^error\b/i.test(t) ? 'error' : /^Needs attention\b|^I need your input\b|\bneeds you\b|^Watch:/i.test(t) ? 'attention' : /^Autopilot\b|^XERXES did\b/i.test(t) ? 'autopilot' : 'info'
 
-export interface EventLine { readonly id: string; readonly text: string; readonly at: string; readonly count: number; readonly tone: NoticeTone }
+export interface EventLine {
+  readonly id: string; readonly text: string; readonly at: string; readonly count: number; readonly tone: NoticeTone
+  readonly record?: SupervisorConfirmation
+}
 export type ThreadItem = { readonly kind: 'message'; readonly message: SupervisorMessage } | { readonly kind: 'events'; readonly id: string; readonly lines: readonly EventLine[] }
 
-export function threadItems(messages: readonly SupervisorMessage[]): readonly ThreadItem[] {
-  const items: ThreadItem[] = []
+export function threadItems(messages: readonly SupervisorMessage[], records: readonly SupervisorConfirmation[] = []): readonly ThreadItem[] {
+  const items: ThreadItem[] = [], byId = new Map(records.map(r => [`card:${r.id}`, r]))
+  let lines: EventLine[] | undefined
   for (const m of messages) {
-    if (m.role !== 'system') { items.push({ kind: 'message', message: m }); continue }
-    const last = items.at(-1), line: EventLine = { id: m.id, text: m.text, at: m.at, count: 1, tone: noticeTone(m.text) }
-    if (last?.kind !== 'events') { items.push({ kind: 'events', id: m.id, lines: [line] }); continue }
-    const prev = last.lines.at(-1)
-    items[items.length - 1] = { kind: 'events', id: last.id, lines: prev?.text === m.text ? [...last.lines.slice(0, -1), { ...prev, at: m.at, count: prev.count + 1 }] : [...last.lines, line] }
+    if (m.role !== 'system') { lines = undefined; items.push({ kind: 'message', message: m }); continue }
+    if (!lines) { lines = []; items.push({ kind: 'events', id: m.id, lines }) }
+    const prev = lines.at(-1), record = byId.get(m.id)
+    // Distinct approvals can have the same abbreviated command. Keep their audit details separate.
+    if (!record && prev && !prev.record && prev.text === m.text) {
+      lines[lines.length - 1] = { ...prev, at: m.at, count: prev.count + 1 }
+      continue
+    }
+    const tone = record ? record.state === 'failed' ? 'error' : record.auto ? 'autopilot' : 'info' : noticeTone(m.text)
+    lines.push({ id: m.id, text: m.text, at: m.at, count: 1, tone, ...(record ? { record } : {}) })
   }
   return items
 }
 
-const EventRow = ({ line, now }: { readonly line: EventLine; readonly now: number }): ReactElement => (
-  <li className="xevent" data-tone={line.tone}><Icon name={TONE_ICON[line.tone]} size={13} /><span className="xevent__text">{line.text}</span>{line.count > 1 && <span className="xevent__count" aria-label={`${line.count} times`}>×{line.count}</span>}<time className="xevent__time" dateTime={line.at}>{relativeTime(line.at, now)}</time></li>
-)
+const eventClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+function EventRow({ line, now }: { readonly line: EventLine; readonly now: number }): ReactElement {
+  const { record } = line, at = Date.parse(line.at)
+  const time = Number.isFinite(at) && at > 0 && (!record || record.createdAt)
+    ? <time className="xevent__time" dateTime={line.at} title={new Date(at).toLocaleString()}>{Math.abs(now - at) < 86_400_000 ? eventClock.format(at) : relativeTime(line.at, now)}</time> : null
+  if (!record) return (
+    <li className="xevent" data-tone={line.tone}><Icon name={TONE_ICON[line.tone]} size={14} /><span className="xevent__text">{line.text}</span>{line.count > 1 && <span className="xevent__count" aria-label={`${line.count} times`}>×{line.count}</span>}{time}</li>
+  )
+  const action = supervisorAction(record)
+  const icon = record.state === 'failed' ? 'error' : record.state === 'expired' ? 'clock' : record.state === 'cancelled' ? 'stop' : record.auto ? 'spark' : 'checkCircle'
+  return (
+    <li className="xevent" data-tone={line.tone}>
+      <details className="xevent__record" data-state={record.state}>
+        <summary>
+          <Icon name={icon} size={15} />
+          <span className="xevent__label">{action.label} {action.status}</span>
+          <span className="xevent__preview" data-code={action.run}>{record.message || action.detail}</span>
+          {time}<Icon name="chevron" size={12} />
+        </summary>
+        <div className="xevent__body">
+          {record.targets.length > 0 && <span className="xevent__targets">{record.targets.join(' · ')}</span>}
+          {action.run ? <pre><code>{action.detail}</code></pre> : <p>{action.detail}</p>}
+          {action.shortened && <span>Shortened preview</span>}
+          {record.message && <p className="xevent__reason">{record.message}</p>}
+          {record.confirmedBy && <span>{record.auto ? 'On behalf of' : 'Approved by'} {record.confirmedBy}</span>}
+        </div>
+      </details>
+    </li>
+  )
+}
 
 function Events({ lines, now }: { readonly lines: readonly EventLine[]; readonly now: number }): ReactElement {
-  const fold = lines.length > VISIBLE_EVENTS + 1, hidden = fold ? lines.slice(0, lines.length - VISIBLE_EVENTS) : [], shown = fold ? lines.slice(-VISIBLE_EVENTS) : lines
+  const [expanded, setExpanded] = useState(false)
+  const hidden = lines.length > VISIBLE_EVENTS + 1 ? lines.length - VISIBLE_EVENTS : 0
+  const row = (line: EventLine) => <EventRow key={line.id} line={line} now={now} />
   return <>
-    {hidden.length > 0 && <details className="xevents__more"><summary>{hidden.length} earlier event{hidden.length === 1 ? '' : 's'}</summary><ul className="xevents__list">{hidden.map(l => <EventRow key={l.id} line={l} now={now} />)}</ul></details>}
-    <ul className="xevents__list">{shown.map(l => <EventRow key={l.id} line={l} now={now} />)}</ul>
+    {hidden > 0 && <details className="xevents__more" onToggle={e => setExpanded(e.currentTarget.open)}>
+      <summary>{hidden} earlier events</summary>
+      {expanded && <ul className="xevents__list">{lines.slice(0, hidden).map(row)}</ul>}
+    </details>}
+    <ul className="xevents__list">{lines.slice(hidden).map(row)}</ul>
   </>
 }
 
@@ -113,7 +155,8 @@ export interface ThreadMessagesProps {
 }
 
 export function ThreadMessages({ messages, pending, now, label, assistantLabel = 'XERXES', steps, records }: ThreadMessagesProps): ReactElement | null {
-  const all = withRecords(messages, records ?? []), items = threadItems(all)
+  const all = useMemo(() => withRecords(messages, records ?? []), [messages, records])
+  const items = useMemo(() => threadItems(all, records), [all, records])
   if (!items.length && pending === undefined) return null
   const at = steps?.length && stepsFinished(steps, all) ? Date.parse(steps.at(-1)!.at) : NaN
   const finished = Number.isNaN(at) ? -1 : items.findIndex(i => i.kind === 'message' ? endsTurn(i.message) && Date.parse(i.message.at) >= at : i.lines.some(l => endsTurn({ role: 'system', text: l.text }) && Date.parse(l.at) >= at))

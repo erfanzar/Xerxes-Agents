@@ -46,7 +46,7 @@ test('a long run of notices folds its older lines behind "N earlier events"', ()
   const messages = Array.from({ length: VISIBLE_EVENTS + 4 }, (_, i) => system(`n${i}`, `event ${i}`, i))
   const html = render(messages)
   expect(html).toContain('<details class="xevents__more"><summary>4 earlier events</summary>')
-  expect(html.match(/class="xevent"/g)).toHaveLength(VISIBLE_EVENTS + 4)
+  expect(html.match(/class="xevent"/g)).toHaveLength(VISIBLE_EVENTS)
   expect(render(messages.slice(0, VISIBLE_EVENTS + 1))).not.toContain('xevents__more')
 })
 
@@ -72,9 +72,18 @@ test('a settled card is placed in the timeline at its own time, never piled unde
   expect(withRecords(messages, [card('c3', { createdAt: undefined } as Partial<SupervisorConfirmation>)]).at(-1)!.id).toBe('card:c3')
 })
 
+test('action rows keep distinct targets and details even for identical clipped summaries', () => {
+  const records = ['repo one', 'repo two'].map((target, i) => card(String(i), { auto: false, state: 'confirmed', tool: 'workspace.run', summary: 'Run workspace script: git status', targets: [target], createdAt: at(i + 1) }))
+  const html = render([], records)
+  expectMarkupContainsAll(html, ['Script approved', 'repo one', 'repo two', '<code>git status</code>', 'dateTime='])
+  expect(html.match(/class="xevent__record"/g)).toHaveLength(2)
+  expect(html).not.toContain('workspace.run:')
+})
+
 test('rendered: records are quiet event lines, and a failed one is marked as an error', () => {
   const html = render([user('u1', 'kill it', 1), xerxes('x1', 'Done.', 4)], [card('c1', { createdAt: at(2) }), card('c2', { createdAt: at(3), state: 'failed' })])
   expectMarkupContainsAll(html, ['class="xevent" data-tone="autopilot"', 'class="xevent" data-tone="error"'])
   expect(html).not.toContain('action-card')
-  expect(html.indexOf('XERXES did:')).toBeLessThan(html.indexOf('Done.'))
+  expect(html).toContain('Task update sent automatically')
+  expect(html.indexOf('Task update sent automatically')).toBeLessThan(html.indexOf('Done.'))
 })

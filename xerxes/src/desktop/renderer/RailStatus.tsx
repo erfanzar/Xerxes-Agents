@@ -8,12 +8,13 @@ import { toolOrbState, toolPhrase } from './activityPhrase.js'
 import { SessionDiagnostics } from './SessionDiagnostics.js'
 import { elapsedOf } from './duration.js'
 import { ElapsedClock } from './ElapsedClock.js'
-import { AgentOrb, type OrbState } from './AgentOrb.js'
+import { AgentOrb, type AgentOrbState } from './AgentOrb.js'
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
 export interface RailState { readonly tone: 'needs' | 'working' | 'failed' | 'plan' | 'idle'; readonly label: string }
 
 export function railStateOf(snap: Snapshot): RailState {
+  if (snap.question?.replyState === 'reviewing') return { tone: 'working', label: 'Superagent reviewing' }
   if (snap.approval || snap.question) return { tone: 'needs', label: 'Needs you' }
   if (snap.turnActive) return { tone: 'working', label: 'Working' }
   if (snap.submissionPending) return { tone: 'working', label: 'Starting' }
@@ -29,8 +30,8 @@ function runningToolOf(snap: Snapshot): ToolItem | null {
   return null
 }
 
-export function orbStateOf(snap: Snapshot): OrbState {
-  if (snap.approval || snap.question) return 'breathing'
+export function orbStateOf(snap: Snapshot): AgentOrbState {
+  if (snap.approval || (snap.question && snap.question.replyState !== 'reviewing')) return 'needs'
   if (snap.networkRetrying || (snap.submissionPending && !snap.turnActive)) return 'connecting'
   if (!snap.turnActive) return 'breathing'
   const running = runningToolOf(snap)
@@ -52,7 +53,7 @@ export function RailStatus({ snap }: { snap: Snapshot }): ReactElement {
   const shortModel = snap.model ? (snap.model.includes('/') ? snap.model.split('/').pop() ?? snap.model : snap.model) : ''
   return <section className="railcard railcard--status railstatus" data-tone={state.tone} aria-label="Task status">
     <div className="railstatus__head">
-      <AgentOrb className="railstatus__orb" size={20} state={state.tone === 'failed' ? 'failed' : state.tone === 'needs' ? 'needs' : orbStateOf(snap)} live={state.tone === 'working' || state.tone === 'needs' || state.tone === 'failed'} />
+      <AgentOrb className="railstatus__orb" size={20} state={state.tone === 'failed' ? 'failed' : orbStateOf(snap)} live={state.tone === 'working' || state.tone === 'needs' || state.tone === 'failed'} />
       <strong>{state.label}</strong>
       {stoppable && <ElapsedClock active={snap.turnActive} since={snap.turnStartedAt} baseSeconds={snap.turnSeconds} format={elapsedOf} className="railstatus__clock" />}
       {showCost && <span className="railstatus__cost">${snap.costUsd!.toFixed(snap.costUsd! < 0.01 ? 4 : 2)}</span>}

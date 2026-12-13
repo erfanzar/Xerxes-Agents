@@ -1359,6 +1359,7 @@ function extractLeadingMarkdownDescription(markdown: string): string | undefined
 // ── ACP Elicitation -> Question Mapping ───────────────────────────────────
 
 export interface AcpElicitationQuestionSpec {
+  readonly required?: boolean
   readonly allowFreeform: boolean; readonly choiceMap: readonly AcpElicitationOption[]
   readonly fieldType: AcpElicitationFieldType; readonly id: string; readonly multiSelect: boolean
   readonly options: readonly string[]; readonly otherFieldKey?: string; readonly placeholder?: string; readonly question: string
@@ -1385,7 +1386,7 @@ export function elicitationToQuestionItems(request: AcpElicitationRequest): read
         : field.type === 'number' ? field.description?.trim() || 'Enter a number'
           : !choiceMap.length && field.description?.trim() ? field.description.trim() : undefined
     specs.push({
-      id: field.key, question, options: choiceMap.map(c => c.title), choiceMap, fieldType: field.type, allowFreeform, multiSelect,
+      id: field.key, question, required: field.required, options: choiceMap.map(c => c.title), choiceMap, fieldType: field.type, allowFreeform, multiSelect,
       ...(hasOther && other ? { otherFieldKey: other.key } : {}), ...(placeholder ? { placeholder } : {}),
     })
   }
@@ -1397,7 +1398,7 @@ export function buildElicitationResponseFromAnswers(
   specs: readonly AcpElicitationQuestionSpec[],
   answers: Readonly<Record<string, string | readonly string[]>>,
 ): AcpElicitationResponse {
-  if (!specs.length) return { action: 'accept', content: {} }
+  if (!specs.length) return { action: 'cancel' }
   let skips = 0, answered = 0
   for (const spec of specs) {
     const raw = answers[spec.id]
@@ -1405,7 +1406,7 @@ export function buildElicitationResponseFromAnswers(
     if (isSkippedElicitationAnswer(spec, raw)) skips += 1
     else if (Array.isArray(raw) ? raw.some(i => String(i).trim().length > 0) : String(raw).trim().length > 0) answered += 1
   }
-  if (answered === 0 && skips > 0) return { action: 'decline' }
+  if (answered === 0) return { action: skips > 0 ? 'decline' : 'cancel' }
 
   const content: Record<string, unknown> = {}
   for (const spec of specs) {
@@ -1451,7 +1452,7 @@ export function buildElicitationResponseFromAnswers(
       else if (spec.allowFreeform) content[spec.id] = text
     } else content[spec.id] = text
   }
-  return { action: 'accept', content }
+  return Object.keys(content).length ? { action: 'accept', content } : { action: 'cancel' }
 }
 
 /** Human-readable summary of a resolved ACP elicitation for tool-result display. */

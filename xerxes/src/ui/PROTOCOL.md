@@ -72,6 +72,15 @@ an additive v35 capability; existing requests and events are unchanged.
 
 ### Session-owned work
 
+On a local desktop connection, `initialize` may include `superagent_questions: true`
+alongside `session_owned_turns: true`. The client requests private Superagent review
+of ordinary native questions in its own unshared turns. Local Superagent launches
+also request review. A configured Superagent can answer the exact pending request
+with Autopilot off. Existing watch-only and automatic modes keep their own policies.
+Permissions, plans, explicit screen consent, provider prompts and ACP stay outside
+this review. During review, defer the user prompt. On escalation update the same
+request ID in place. A response or cancellation ends the request as usual.
+
 `initialize {session_owned_turns: true, ...}` opts a client into daemon-owned
 turn lifetime. Supporting runtimes advertise `session_owned_turns_supported:
 true`; desktop and TUI request this mode on fresh opening and resume. Omitting
@@ -96,7 +105,8 @@ shows in place.
 This does not promise execution through daemon/process failure, reboot or host
 sleep; saved sessions and recovery rules remain unchanged.
 
-Pending tool permissions and questions remain unanswered in the session. An
+Local Supervisor task turns belong to the session after the short-lived launch
+request returns. Pending tool permissions and questions remain unanswered in the session. An
 initialized observer of that same session receives `pending_interactions` and
 may answer them; another session cannot. No unattended approval is implied.
 Client-owned setup flows and provider grants retain their existing ownership.
@@ -202,7 +212,7 @@ params fall back to per-connection defaults.
 | `turn.submit`                        | `{ session_key?, text, mode?, plan_mode?, images? }` | `{ ok }`                                              | Lower-level submit; `prompt` wraps this. Optional `images`: `[{ media_type, data(base64) }]` — validated (strict base64, png/jpeg/gif/webp magic-byte sniff, 10MB/image, 20MB/turn) and sent to the provider as `image_url` data-URL content parts. |
 | `turn.background`                    | `{ session_key?, text }`                       | `{ ok, task_id, session_key }`                               | Dispatch a new independent live session without changing the connection's attached session. Agent View uses this for its bottom prompt; `/background` itself is a local detach action. |
 | `turn.steer` / `steer`               | `{ session_key?, content, images? }`           | `{ ok }`                                                       | Inject a steer into the active turn. Optional `images` use the `turn.submit` contract (same validation and limits); the steer then reaches the model as a text part plus `image_url` parts, and `content` may be empty when images are present. `steer_input` adds `image_count` when images were attached. |
-| `turn.cancel` / `cancel`             | `{ session_key? }`                             | `{ ok }`                                                       | Cancel this connection's turn. Only the turn stops: delegated agents (background, or awaited inside the cancelled tool call) keep running and deliver their results to the next turn. When any are still running the turn ends with an info `notification` `Stopped the turn. N agent(s) is/are still running.` carrying additive `running_agents: N`. Stop agents with `subagent.interrupt`. |
+| `turn.cancel` / `cancel`             | `{ session_key?, expected_question_id?, expected_session_id? }` | `{ ok }` | Local question recovery may supply both expected IDs to cancel only while that same native question is the sole pending interaction in that session and no messages are queued. Older runtimes can ignore the extra fields. | Cancel this connection's turn. Only the turn stops: delegated agents (background, or awaited inside the cancelled tool call) keep running and deliver their results to the next turn. When any are still running the turn ends with an info `notification` `Stopped the turn. N agent(s) is/are still running.` carrying additive `running_agents: N`. Stop agents with `subagent.interrupt`. |
 | `cancel_all`                         | `{}`                                           | `{ ok, cancelled }`                                            | Cancel every session.                                                             |
 | `session.open`                       | `{ session_key?, agent_id?, project_dir? }`    | `{ ok, session, pending_interactions }`                                              | Open/attach a session within the active or explicit project boundary. `agent_id` is the DSH-style agent preset; changing it is rejected after the first transcript message. Mid-turn, `session.inflight` additively carries `started_at` (epoch seconds), `steers?: string[]` (mid-turn steers already injected into the active turn), `thinking`, `tools: [{ id?, name, arguments?, ok?, duration_ms?, error? }]`, and (when `history_limit !== 0`) chronological `messages` + `executions` snapshots — the turn's work so far in exact order, since the transcript only covers completed turns. The session payload also carries cumulative `llm_duration_ms`, `llm_steps`, `tool_duration_ms`, `tool_steps`, `ttft_total_ms`, `ttft_samples`, and `ttft_avg_ms` when observed. Attaching also drains that session's pending background-completion notices as `notification` events (at-most-once; they accumulate while no client is attached). `pending_interactions` (`[{ type, payload }]`, same shape as `initialize`) re-offers the approvals and questions this session's turn raised while the connection was in front of another session, which were routed only to that session's observers. |
 | `agentPreset.list`                   | `{}`                                           | `{ ok, presets, default_id, authorable, has_document }`         | Uncached roster of built-in, user, and project agent compositions; broken presets remain visible with a reason. |
@@ -381,8 +391,8 @@ terminal turn events by that identity instead of the currently selected tab.
 | `ToolCallRequest`  | `tool_call_request` *(bridge only)* | `id, tool_call_id, name, arguments: object`                                             |
 | `ApprovalRequest`  | `approval_request`    | `id, tool_call_id, action, description`                                                 |
 | `ApprovalResponse` | `approval_response`   | `request_id, response, feedback?`                                                       |
-| `QuestionRequest`  | `question_request`    | `id, tool_call_id, questions: QuestionItem[]`                                           |
-| `QuestionResponse` | `question_response`   | `id, answers: {string: string}, auto?: true` — `auto` when the daemon answered a model question with its recommended option after nobody answered within the turn runner's `questionAutoAnswerMs` (default 60 s). Clients drop the card on any `question_response`. |
+| `QuestionRequest`  | `question_request`    | `id, tool_call_id, questions: QuestionItem[], can_delegate?: true, requires_consent?: true, superagent_review?: 'reviewing' or 'needs_user'` — only ordinary native model questions can be delegated.                                           |
+| `QuestionResponse` | `question_response`   | `id, answers: {string: string}, answered_by?: 'superagent', auto?: true` — `auto` when the daemon answered a model question with its recommended option after nobody answered within an explicitly configured `questionAutoAnswerMs` interval. By default, even goal and scheduled turns wait for a reply or cancellation. Clients retire only the matching request and retain any others. |
 | `StatusUpdate`     | `status_update`       | `context_tokens, max_context, mcp_status, plan_mode, mode, reasoning_effort, llm_duration_ms?, ttft_ms?, tokens_per_second?, cache_hit_rate?` |
 | `AgentPresetSelected` | `agent_preset_selected` | `session_id, agent_preset`                                                           |
 | `Notification`     | `notification`        | `id, category, type, severity, title, body, payload`                                    |
@@ -409,7 +419,7 @@ losing turn output.
 | `swarm_event`        | broadcast  | `session_id, kind, head, status?, message?, member?, activity?` — live Xerxes Immortals lifecycle, worker activity, or board update (`titled`, `member_added`, `member_updated`, `member_killed`, `member_activity`, `message_posted`, `channel_updated`, `overview_updated`). |
 | `btw_event`          | broadcast  | `session_id, request_id, kind, question?, delta?, answer?, model?, error?, tool?` — live ephemeral side-question (`/btw` / `/side`) stream (`begin`, `delta`, `tool`, `end`, `error`). Never mutates session history. |
 | `acp_status`         | broadcast  | `session_id, binding, agents?` — active external ACP runtime binding (`AcpSessionBinding \| null`, e.g., Claude Code, Antigravity, custom stdio ACP, or `null` for native Xerxes) and discovered agent roster. |
-| `superagent_event`   | broadcast  | `kind, message?, step?, working?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
+| `superagent_event`   | broadcast  | `kind, dot_id?, message?, step?, working?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Thread events include `dot_id` for a Dot. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
 
 **Reflection proposal notifications.** The native `notification` payload for a new stored proposal is exactly:
 
@@ -1244,15 +1254,18 @@ The daemon embeds a local-first Superagent (`LocalSuperagent`, backed by `<xerxe
 so `/superagent` and `/god` run locally on the host machine using the daemon's own `profileStore`
 and workspaces without requiring a remote Hub. All `superagent.{open,send,cancel,respond,config,list,control}`
 methods refuse signed `hub_auth` callers (local clients only) and stream live updates over the
-`superagent_event` broadcast notification.
+`superagent_event` broadcast notification. The local adapter relays private
+`supervisor.thread_event` messages here, including a review outcome or a question
+that still needs the owner. Only `superagent_event` is sent over the daemon connection.
 
 | Method | Params | Result |
 | --- | --- | --- |
 | `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,config,messages,confirmations,working,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. |
-| `superagent.send` | `{text,session_key?,dot_id?}` | `{ok:true,accepted,message_id?,dot_id?,error?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct owner prompts. |
+| `superagent.send` | `{text,session_key?,dot_id?}` or `{question_request_id,session_id,session_key}` for a single live native question. The second form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct owner prompts. |
 | `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — cancels any active local Superagent (or child Dot) turn. |
 | `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
+| `superagent.list` | `{kind:'run_preview',confirmation_id}` | Local owner only. A pending, unexpired `workspace.run` returns `{ok:true,kind:'script'\|'argv',preview,cwd?}` with the original script or JSON argument vector. Otherwise `{ok:false}`. Full previews are never broadcast. |
 | `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
 | `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
 | `superagent.remotes.sync` | `{workspaces:[{id,label,host,project_dir,socket_path}]}` | `{ok:true,count}` — local-only RPC used by Desktop to federate currently connected SSH remote workspaces (via Desktop's live local forwarded Unix sockets) into the Mac's local Superagent so it can inspect and control remote sessions without running Superagent on the remote host. |
@@ -2023,6 +2036,8 @@ and exclusive of the cursor boundary. Appending new messages does not shift
 older pages. A rewritten boundary or cursor from another session is rejected;
 clients must retain their current display and offer a reload/retry rather than
 silently splice unrelated history.
+
+`session.active_list` includes `pending_interaction_count` on each live row. A positive count takes priority over an active turn for the waiting indicator. Clients refresh the list on `session_attention` and on `background_changed` with `interactions_changed: true`. The count contains no question or permission contents.
 
 `session.status` and `session.active_list` also accept `history_limit: 0` to omit
 transcripts, executions and thinking. Counts, active-turn state, telemetry, goals,
@@ -3094,10 +3109,12 @@ files for `--image` on new and resumed turns and removes them after the turn.
   `session/set_mode` fallback), persists `session.metadata.acp_binding`, and
   broadcasts `acp_status`. Selecting `turbo` on an agent without native `turbo`
   switches the underlying ACP session to `auto` (or the nearest permissive
-  native mode), auto-approves incoming `session/request_permission` prompts
-  immediately (including resolving any currently waiting approval card), and
+  native mode), selects one-time grants for ordinary tool permissions when available, and
   preserves `turbo` across agent `current_mode_update` / `config_option_update`
-  frames until the user explicitly selects another mode.
+  frames until the user explicitly selects another mode. Questions, including
+  `interaction_*` choices, and plan reviews still require an explicit decision.
+  An empty ACP form asks for confirmation. A URL consent response must use the
+  `url_consent` field. An agent completion event can only finish a URL request.
 - `acp.set_config_option` `{ session_id?, session_key?, config_id, value }`
   → `{ ok: true, binding: AcpSessionBinding }` or `{ ok: false, error: string }`.
   Updates any ACP config option (select, boolean, or string — such as

@@ -61,7 +61,7 @@ export type DesktopPanel =
   | 'activity' | 'files' | 'review' | 'terminal' | 'background' | 'browser' | 'usage' | 'outputs' | 'workspace' | 'snapshots' | null
 export type DesktopPageName = 'agents' | 'xerxes' | 'extensions' | 'artifacts' | 'schedules'
 export const PAGE_TITLES: Readonly<Record<DesktopPageName, string>> = {
-  agents: 'Agents', xerxes: 'XERXES', extensions: 'Skills & tools', artifacts: 'Artifacts', schedules: 'Scheduled jobs',
+  agents: 'Agents', xerxes: 'Superagent', extensions: 'Skills & tools', artifacts: 'Artifacts', schedules: 'Scheduled jobs',
 }
 export function desktopPageTitle(page: DesktopPageName, snap: Snapshot): string {
   return page === 'extensions' && isExternalAcpBinding(snap.acpBinding) ? 'Customize' : PAGE_TITLES[page]
@@ -237,7 +237,7 @@ export function DesktopSheet({ panel, snap, close, activityDetails, target, onBa
   }, [])
   const names: Record<Exclude<DesktopPanel, null>, string> = {
     subagents: 'Subagents', swarm: 'Immortals Board', btw: 'Side question', docs: 'Artifacts', artifacts: 'Artifacts',
-    agents: 'Specialists', xerxes: 'XERXES', extensions: isExternalAcpBinding(snap.acpBinding) ? 'Customize' : 'Skills & tools',
+    agents: 'Specialists', xerxes: 'Superagent', extensions: isExternalAcpBinding(snap.acpBinding) ? 'Customize' : 'Skills & tools',
     schedules: 'Scheduled jobs', activity: 'Activity', files: 'Project files', review: 'Git', terminal: 'Terminal',
     usage: 'Usage', outputs: 'Outputs', workspace: 'Workspace', snapshots: 'Snapshots', background: 'Background', browser: 'Browser',
   }

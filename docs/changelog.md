@@ -7,6 +7,14 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.2 — 2026-12-14
+
+- **Question recovery.** Xerxes checks reply access automatically. If an older connection owns the question, **Recover turn…** lets you stop that turn or ask for a fresh question without replaying your earlier answer.
+- **Superagent handoff.** With Autopilot off, a configured local Superagent can answer routine questions from private native desktop tasks. If it needs your judgment or takes longer than 45 seconds, the question comes back to you. Screen access, permissions, plan approvals and external ACP questions stay with you.
+- **Desktop navigation.** Switch workspaces from the thread header or the composer. The sidebar moves inactive, unpinned threads into Settled and brings them back when work resumes.
+- **Notifications and approvals.** Desktop alerts distinguish replies, requests for input and failures. The animated outline now marks decisions waiting for you. ACP forms, link consent and plan reviews keep their own response controls.
+- **Agent worktrees.** Xerxes checks the Git directory and base commit before writing a worktree record.
+
 ## 0.10.1 — 2026-12-13
 
 - **Immortals tabs.** Overview, Board, Members and Graph now show only the selected view in the side panel. Expanding the panel still lets you see the board and members side by side.

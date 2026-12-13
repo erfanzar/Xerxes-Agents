@@ -42,7 +42,7 @@ test('the owner with an active workspace gets an Autopilot thread switch with th
 
 test('open, the thread shows pending cards with Confirm/Cancel and auto cards as done, in place of the shared chat', () => {
   const html = view(hub({ thread: { messages: [{ id: 'm1', role: 'system', text: 'Autopilot: woke for a question in “Fix tests”.', at: new Date().toISOString(), source: 'text' }] } }), { autopilotThreadOpen: true })
-  expectMarkupContainsAll(html, ['aria-label="Autopilot activity"', 'class="xevent" data-tone="autopilot"', 'Autopilot: woke for a question', '>Confirm<', '>Cancel<', 'XERXES did: task.steer: Steer it', '<button type="button" aria-pressed="false">Chat</button>'])
+  expectMarkupContainsAll(html, ['aria-label="Autopilot activity"', 'class="xevent" data-tone="autopilot"', 'Autopilot: woke for a question', '>Confirm<', '>Cancel<', 'Task update sent automatically', 'Steer it', '<button type="button" aria-pressed="false">Chat</button>'])
   expect(html).not.toContain('Done automatically on behalf of Ann.')
   expect(html).not.toContain('aria-label="Message to XERXES"')
   expect(html.match(/<article class="action-card/g)).toHaveLength(1)

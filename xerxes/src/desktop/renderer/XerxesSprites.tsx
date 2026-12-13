@@ -15,8 +15,8 @@
  *   check, `narrator` summary lines, `monitor` activity pulse) with 100%
  *   Canvas 2D parity for GIF exports.
  * - `XerxesThinkingMark` & `XerxesStatusMark` (`24×24`):
- *   Minimal `1.75px` open-arc progress spinner (the sole animated primitive,
- *   GPU-composited and auto-paused under occlusion/blur/reduced-motion) and
+ *   Shared 2×2 status grid for working and needs-input states,
+ *   paused under occlusion/blur/reduced motion, and
  *   quiet semantic glyphs for `waiting`, `done`, `error`, and `idle`.
  *
  * 100% theme-dynamic via `--x-*` tokens (zero `#RRGGBB` hex literals).
@@ -526,8 +526,8 @@ const TONE_COLORS: Readonly<Record<XerxesStatusTone, string>> = {
 
 /**
  * App-wide minimal semantic status mark (`AgentOrb`, rail, agents, supervisor):
- * - `active`: 2×2 chasing 4-dot grid loader
- * - `waiting`: quiet `1.75px` hollow circle (`r=4.5`)
+ * - `active` and `needs`: 2×2 chasing 4-dot grid loader
+ * - Other `waiting` states: quiet `1.75px` hollow circle (`r=4.5`)
  * - `done`: minimal `1.75px` check stroke
  * - `error`: minimal `1.75px` cross stroke
  * - `idle`: quiet `3.5px` solid dot
@@ -556,7 +556,7 @@ export function XerxesStatusMark(props: XerxesStatusMarkProps): ReactElement {
       data-live={live ? 'true' : 'false'}
       style={{ display: 'inline-block', flexShrink: 0 }}
     >
-      {tone === 'active' ? (
+      {tone === 'active' || state === 'needs' ? (
         renderDotGrid('var(--x-title, currentColor)', live && !perfPaused)
       ) : tone === 'waiting' ? (
         <circle

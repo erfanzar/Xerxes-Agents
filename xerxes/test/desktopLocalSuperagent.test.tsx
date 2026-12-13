@@ -24,6 +24,7 @@ function makeFakeBridge() {
   const calls: Array<{ method: string; params: Record<string, unknown> | undefined }> = []
   const listeners = new Set<(event: { type: string; payload: Record<string, unknown> }) => void>()
   const listByKind: Record<string, Record<string, unknown>> = {
+    run_preview: { ok: true, kind: 'script', preview: 'echo first\\necho last', cwd: 'assets' },
     inbox: { ok: true, unread_count: 1, items: [{ id: 'inb-1', source_kind: 'dot', source_name: 'easydel-watcher', kind: 'briefing', priority: 'normal', title: 'EasyDeL v0.3.0 released', body: 'New tag detected.', read: false, created_at: '2026-12-08T21:10:00.000Z' }] },
     watches: { ok: true, watches: [{ id: 'w-1', name: 'EasyDeL Releases', kind: 'github', target: 'erfanzar/EasyDeL#releases', cadence_seconds: 600, enabled: true, check_count: 4, change_count: 1 }] },
     memory: { ok: true, entries: [{ key: 'runtime', value: 'Bun only', scope: 'global' }] },
@@ -53,6 +54,26 @@ function makeFakeBridge() {
   return { bridge, calls, emit: (type: string, payload: Record<string, unknown>) => { for (const l of listeners) l({ type, payload }) } }
 }
 
+test('a command preview stays local to the pending card and cannot undo a cancellation', async () => {
+  const { bridge, emit } = makeFakeBridge()
+  const session = createLocalSuperagentSession(bridge)
+  await session.open()
+  const send = (id: string, state: string) => emit('superagent_event', { kind: 'confirmation', confirmation: {
+    id, tool: 'workspace.run', state, summary: 'Run workspace script: echo…', created_at: '2026-12-13T19:00:00Z', expires_at: 1800000000000,
+  } })
+  send('first', 'pending')
+  send('second', 'pending')
+  send('second', 'cancelled')
+  await Promise.resolve()
+  const [first, second] = session.getSnapshot().hub.supervisor.confirmations
+  expect(first?.runPreview?.text).toContain('echo last')
+  expect(first?.createdAt).toBe('2026-12-13T19:00:00Z')
+  expect(first?.expiresAt).toBe(new Date(1800000000000).toISOString())
+  expect(second?.state).toBe('cancelled')
+  expect(second?.runPreview).toBeUndefined()
+  session.dispose()
+})
+
 test('createLocalSuperagentSession hydrates state, handles live superagent_event, and routes dot sends', async () => {
   const { bridge, calls, emit } = makeFakeBridge()
   const session = createLocalSuperagentSession(bridge)
@@ -68,11 +89,22 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
 
   emit('superagent_event', { kind: 'message', message: { id: 'm-live', role: 'xerxes', text: 'Live delta landed.', at: '2026-12-08T21:15:00.000Z', source: 'text' } })
   expect(session.getSnapshot().hub.supervisor.messages.map(m => m.id)).toEqual(['m1', 'm-live'])
+  const sending = session.send('Quick question')
+  emit('superagent_event', { kind: 'status', working: true })
+  expect(session.getSnapshot().hub.supervisor.busy).toBe(true)
+  emit('superagent_event', { kind: 'status', working: false })
+  await sending
+  expect(session.getSnapshot().hub.supervisor.busy).toBe(false)
+  expect(session.getSnapshot().hub.supervisor.working).toBe(false)
   await session.selectDot('dot-1')
   expect(session.getSnapshot().activeDot?.name).toBe('easydel-watcher')
   await session.send('Check releases')
   expect(calls.at(-1)).toEqual({ method: 'superagent.send', params: { text: 'Check releases', dot_id: 'dot-1' } })
 
+  emit('superagent_event', { kind: 'status', working: false })
+  expect(session.getSnapshot().hub.supervisor.busy).toBe(true)
+  emit('superagent_event', { kind: 'status', dot_id: 'dot-1', working: false })
+  expect(session.getSnapshot().hub.supervisor.busy).toBe(false)
   await session.loadInbox()
   expect(session.getSnapshot().inbox).toHaveLength(1)
   await session.markInboxRead('inb-1')

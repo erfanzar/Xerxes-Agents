@@ -274,6 +274,18 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     dispose: () => { controlListeners.clear() },
   }
 
+  let activityRevision = 0
+  const loadRunPreview = async (card: SupervisorConfirmation): Promise<void> => {
+    if (card.tool !== 'workspace.run' || card.state !== 'pending' || card.auto) return
+    try {
+      const raw = await bridge.call('superagent.list', { kind: 'run_preview', confirmation_id: card.id })
+      if (disposed || !isPlainObject(raw) || raw.ok !== true || typeof raw.preview !== 'string') return
+      const runPreview = { text: raw.preview, kind: raw.kind === 'argv' ? 'argv' as const : 'script' as const, ...(typeof raw.cwd === 'string' ? { cwd: raw.cwd } : {}) }
+      // A response or a thread change may have replaced this card while the preview loaded.
+      patchSup(s => s.confirmations.includes(card) ? { ...s, confirmations: s.confirmations.map(c => c === card ? { ...c, runPreview } : c) } : s)
+    } catch { /* Older daemons only provide a summary. */ }
+  }
+
   const unsubEvents = bridge.onEvent(event => {
     if (disposed || event.type !== 'superagent_event') return
     const p = event.payload, kind = trimStr(p.kind)
@@ -281,8 +293,17 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     const sameThread = (trimStr(p.dot_id) ?? null) === snapshot.activeDotId
     if (kind === 'message' && sameThread) { const m = parseSupervisorMessage(p.message); if (m) patchSup(s => ({ ...s, messages: upsertById(s.messages, m, 10_000) })) }
     else if (kind === 'step' && sameThread) { const st = parseSupervisorStep(p.step); if (st) patchSup(s => ({ ...s, steps: withStep(s.steps, st) })) }
-    else if (kind === 'working' && sameThread) { const w = p.working === true; patchSup(s => ({ ...s, working: w, busy: w })) }
-    else if (kind === 'confirmation') { const c = parseConfirmation(p.confirmation); if (c) patchSup(s => ({ ...s, confirmations: upsertById(s.confirmations, c, 10_000) })) }
+    else if ((kind === 'status' || kind === 'working') && sameThread && typeof p.working === 'boolean') {
+      activityRevision++
+      const working = p.working
+      patchSup(s => ({ ...s, working, busy: working, ...(working && !s.working ? { steps: [] } : {}) }))
+    } else if (kind === 'confirmation') {
+      const c = parseConfirmation(p.confirmation)
+      if (c && (sameThread || snapshot.hub.supervisor.confirmations.some(prev => prev.id === c.id))) {
+        patchSup(s => ({ ...s, confirmations: upsertById(s.confirmations, c, 10_000) }))
+        void loadRunPreview(c)
+      }
+    }
     else if (kind === 'config') patchCfg((c, prev) => ({ ...parseLocalConfig(p.config, prev.hostname), options: c.options }))
     else if (kind === 'dots' && Array.isArray(p.dots)) applyDots(mapFiltered(p.dots, parseDot))
     else if (kind === 'inbox') {
@@ -293,6 +314,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
 
   const open = async (dotId?: string | null): Promise<void> => {
     const targetDotId = dotId === undefined ? snapshot.activeDotId : dotId
+    const opening = ++activityRevision
     update(p => ({ ...p, activeDotId: targetDotId, hub: { ...p.hub, supervisor: { ...p.hub.supervisor, phase: p.hub.supervisor.messages.length ? 'ready' : 'loading' } } }))
     try {
       const raw = await bridge.call('superagent.open', targetDotId ? { dot_id: targetDotId } : {})
@@ -319,7 +341,8 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       }
       const ap = isPlainObject(raw.autopilot) ? makeLocalAutopilotRow(raw.autopilot.enabled === true, raw.autopilot.mode === 'observe' ? 'observe' : 'auto') : undefined
       if (raw.control !== undefined) publishControl({ phase: 'ready', data: parseControlSnapshot(raw.control) })
-      const working = raw.working === true
+      if (targetDotId !== snapshot.activeDotId) return
+      const working = opening === activityRevision ? raw.working === true : snapshot.hub.supervisor.busy
       update(p => ({
         ...p, hostname, dots, activeDotId: activeDot?.id ?? null, activeDot, inboxUnread: num(raw.inbox_unread),
         hub: {
@@ -330,18 +353,20 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
           autopilot: { phase: 'ready', canEdit: true, ...(ap === undefined ? {} : { all: ap }), rows: [], unsupported: false },
         },
       }))
+      for (const card of confirmations) void loadRunPreview(card)
     } catch (e) { if (!disposed) patchSup(s => ({ ...s, phase: 'error', error: errText(e, 'Unable to connect to Local Superagent.') })) }
   }
 
   const send = async (text: string): Promise<boolean> => {
     try {
+      const revision = activityRevision
       const raw = await bridge.call('superagent.send', snapshot.activeDotId ? { text, dot_id: snapshot.activeDotId } : { text })
       if (disposed) return false
       if (!isPlainObject(raw) || raw.accepted !== true) {
         patchSup(s => ({ ...s, error: isPlainObject(raw) && typeof raw.error === 'string' ? raw.error : 'Message was not accepted.' }))
         return false
       }
-      patchSup(s => ({ ...s, working: true, busy: true }))
+      if (revision === activityRevision) patchSup(s => ({ ...s, working: true, busy: true }))
       return true
     } catch (e) { if (!disposed) patchSup(s => ({ ...s, error: errText(e, 'Send failed') })); return false }
   }

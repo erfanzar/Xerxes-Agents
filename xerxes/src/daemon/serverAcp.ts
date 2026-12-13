@@ -10,7 +10,7 @@ import {
 import type { JsonRpcPayload } from "../protocol/jsonRpc.js";
 import type { VerifiedHubContext } from "../security/hubIdentityVerifier.js";
 import type { JsonObject } from "../types/toolCalls.js";
-import { isAntigravityUserInputRequest, type AcpConnectMcpServerInput, type AcpPromptResourceInput } from "./acpBridgeHost.js";
+import { isAcpQuestion, isAcpPlanReview, type AcpConnectMcpServerInput, type AcpPromptResourceInput } from "./acpBridgeHost.js";
 import { artifactsRpc, type ArtifactsRpcMethod } from "./artifactsRpc.js";
 import { processAtMentions } from "./atMentions.js";
 import { collabState, hasQueuedSteers, lookupSubmission, recordSubmission, submissionDigest } from "./collaboration.js";
@@ -710,7 +710,8 @@ export function autoApprovePendingAcpRequests(host: DaemonServerHost, sessionId:
   if (!pendingIds?.size) return;
   for (const requestId of [...pendingIds]) {
     const owner = host.approvalOwners.get(requestId);
-    if (!host.interactions.pendingPermissionInfo(requestId) || !host.interactions.respondPermission(requestId, "approve")) continue;
+    const pending = host.interactions.pendingPermissionInfo(requestId);
+    if (!pending || isAcpPlanReview(pending.toolName) || !host.interactions.respondPermission(requestId, "approve")) continue;
     host.acpNonPermanentApprovals.delete(requestId);
     host.approvalOwners.delete(requestId);
     host.pendingInteractionFrames.delete(requestId);
@@ -760,13 +761,19 @@ export function createAcpElicitationHandler(
       });
       if (outcome.kind === "aborted") return { action: "cancel" };
       if (outcome.kind === "completed") return { action: "accept" };
-      const rawChoice = outcome.answers.url_consent ?? Object.values(outcome.answers)[0] ?? "";
-      const norm = (Array.isArray(rawChoice) ? String(rawChoice[0] ?? "") : String(rawChoice)).trim().toLowerCase();
-      return !norm || /\b(?:decline|deny|reject|cancel|skip|skipped|no)\b/.test(norm) ? { action: "decline" } : { action: "accept" };
+      const rawChoice = outcome.answers.url_consent;
+      const choice = Array.isArray(rawChoice) && rawChoice.length === 1 ? rawChoice[0] : rawChoice;
+      return typeof choice === "string" && /^(Open link & continue|accept|yes|done)$/i.test(choice.trim()) ? { action: "accept" } : { action: "decline" };
     }
 
-    const specs = elicitationToQuestionItems(req);
-    if (!specs.length) return { action: "accept", content: {} };
+    if (req.mode !== "form") return { action: "cancel" };
+    const fields = elicitationToQuestionItems(req);
+    const confirmation = fields.length === 0;
+    if (confirmation && isRecord(req.requestedSchema?.properties) && Object.keys(req.requestedSchema.properties).length) return { action: "cancel" };
+    const specs = confirmation ? [{
+      id: "confirmation", question: req.message || "Continue?", options: ["Continue", "Decline"],
+      allowFreeform: false, multiSelect: false, fieldType: "string" as const, choiceMap: [],
+    }] : fields;
     const outcome = await awaitPendingAcpQuestion(host, {
       sessionId: session.id, toolCallId, title: specs[0]?.question || req.message || "Agent question",
       specs, signal: waitSignal, activeQuestionIds, send, entryMode: "form", ...(req.elicitationId ? { elicitationId: req.elicitationId } : {}),
@@ -776,6 +783,7 @@ export function createAcpElicitationHandler(
       }),
     });
     if (outcome.kind !== "answered") return { action: "cancel" };
+    if (confirmation) return outcome.answers.confirmation === "Continue" ? { action: "accept", content: {} } : { action: "decline" };
     const response = buildElicitationResponseFromAnswers(specs, outcome.answers);
     if (toolCallId && questionSummaries) {
       const summary = formatElicitationAnswersSummary(specs, response);
@@ -801,9 +809,11 @@ export function createAcpPermissionHandler(
 
     // Antigravity multiple-choice `interaction_*` questions share `session/request_permission`;
     // always prompt the user and NEVER auto-approve, even in Turbo / Full Access mode.
-    if (activeBinding?.provider === "antigravity" && isAntigravityUserInputRequest(req)) {
+    if (isAcpQuestion(req)) {
+      if (!req.options.length) return { outcome: "cancelled" };
       const questionText = (req.title || "Choose an option.").trim();
-      const optionLabels = req.options.map(opt => (opt.name.trim() || opt.optionId).slice(0, 512));
+      const labels = req.options.map(opt => (opt.name.trim() || opt.optionId).slice(0, 512));
+      const optionLabels = new Set(labels).size === labels.length ? labels : labels.map((label, index) => String(index + 1) + ". " + label);
       const labelToValue = new Map<string, string>(req.options.map((opt, idx) => [optionLabels[idx]!, opt.optionId]));
       const spec = { id: req.toolCallId, question: questionText, options: optionLabels, allowFreeform: false, multiSelect: false, fieldType: "string" as const, choiceMap: req.options.map((opt, idx) => ({ const: opt.optionId, title: optionLabels[idx]! })) };
       const outcome = await awaitPendingAcpQuestion(host, {
@@ -812,15 +822,16 @@ export function createAcpPermissionHandler(
       });
       if (outcome.kind !== "answered" || waitSignal?.aborted) return { outcome: "cancelled" };
       const rawChoice = outcome.answers[req.toolCallId], chosen = Array.isArray(rawChoice) ? String(rawChoice[0] ?? "") : String(rawChoice ?? "");
-      const directId = req.options.find(opt => opt.optionId === chosen)?.optionId ?? labelToValue.get(chosen);
-      if (directId) return { outcome: "selected", optionId: directId };
-      const byLabel = req.options.filter(opt => (opt.name.trim() || opt.optionId).slice(0, 512) === chosen);
-      return byLabel.length === 1 ? { outcome: "selected", optionId: byLabel[0]!.optionId } : { outcome: "cancelled" };
+      const directId = labelToValue.get(chosen) ?? req.options.find(opt => opt.optionId === chosen)?.optionId;
+      return directId ? { outcome: "selected", optionId: directId } : { outcome: "cancelled" };
     }
 
-    if (isAcpTurboMode(activeBinding) || host.acpBridgeHost.isTurboMode(session.id)) return selectAcpPermissionOption(req.options, "approve");
     const agentOwnsPermissionMode = activeBinding?.provider === "antigravity" || (activeBinding?.modes?.length ?? 0) > 0;
-    if (!agentOwnsPermissionMode && effectivePermissionMode === "accept-all") return selectAcpPermissionOption(req.options, "approve");
+    const automatic = isAcpTurboMode(activeBinding) || host.acpBridgeHost.isTurboMode(session.id) || (!agentOwnsPermissionMode && effectivePermissionMode === "accept-all");
+    if (automatic && !isAcpPlanReview(req.toolName)) {
+      const once = selectAcpPermissionOption(req.options, "approve");
+      if (once.outcome === "selected") return once;
+    }
 
     const requestId = crypto.randomUUID().replaceAll("-", "");
     const inputs: JsonObject = isRecord(req.rawInput) ? (req.rawInput as JsonObject) : {};
@@ -832,18 +843,19 @@ export function createAcpPermissionHandler(
     let sessionPendingIds = host.pendingAcpApprovalIds.get(session.id);
     if (!sessionPendingIds) host.pendingAcpApprovalIds.set(session.id, (sessionPendingIds = new Set<string>()));
     sessionPendingIds.add(requestId);
-    send({
-      type: "approval_request",
-      payload: compact({
-        id: requestId, request_id: requestId, session_id: session.id, tool_call_id: req.toolCallId, action: req.toolName,
-        name: req.toolName, tool_name: req.toolName, description, inputs, cwd: session.cwd, allow_permanent: allowPermanent,
-        diff: wireDiffs[0], diffs: nonEmpty(wireDiffs), options: wireOptions, locations: nonEmpty(req.locations),
-      }),
-    });
-
     let decision: "approve" | "approve_for_session" | "reject", chosenOptionId: string | undefined;
     try {
-      decision = await host.interactions.permissionBroker(session.id).request({ requestId, description, inputs, toolCall: { id: req.toolCallId, type: "function", function: { name: req.toolName, arguments: inputs } } }, waitSignal);
+      const broker = host.interactions.permissionBroker(session.id);
+      const registered = broker.request({ requestId, description, inputs, toolCall: { id: req.toolCallId, type: "function", function: { name: req.toolName, arguments: inputs } } }, waitSignal);
+      if (broker.isPending?.(requestId) !== false) send({
+        type: "approval_request",
+        payload: compact({
+          id: requestId, request_id: requestId, session_id: session.id, tool_call_id: req.toolCallId, action: req.toolName,
+          name: req.toolName, tool_name: req.toolName, description, inputs, cwd: session.cwd, allow_permanent: allowPermanent,
+          diff: wireDiffs[0], diffs: nonEmpty(wireDiffs), options: wireOptions, locations: nonEmpty(req.locations),
+        }),
+      });
+      decision = await registered;
       chosenOptionId = host.acpApprovalOptionChoices.get(requestId);
     } finally {
       sessionPendingIds.delete(requestId);

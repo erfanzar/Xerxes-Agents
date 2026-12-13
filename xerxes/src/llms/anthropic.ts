@@ -262,7 +262,7 @@ export class AnthropicMessagesClient implements LlmClient {
   private requestHeaders(accept: string, oauth: { readonly isOAuthToken: boolean; readonly token?: string }): Record<string, string> {
     if (oauth.token) return { Accept: accept, 'Content-Type': 'application/json', 'anthropic-version': this.version, ...anthropicOAuthHeaders(oauth.token, oauth.isOAuthToken) }
     if (!this.apiKey) throw new ConfigurationError('ANTHROPIC_API_KEY', "Anthropic API key not provided and no subscription session found ('xerxes auth login anthropic')")
-    return { Accept: accept, 'Content-Type': 'application/json', 'User-Agent': 'xerxes-agents/0.10.1', 'anthropic-version': this.version, 'x-api-key': this.apiKey }
+    return { Accept: accept, 'Content-Type': 'application/json', 'User-Agent': 'xerxes-agents/0.10.2', 'anthropic-version': this.version, 'x-api-key': this.apiKey }
   }
 
   private async send(request: CompletionRequest, stream: boolean, signal?: AbortSignal): Promise<Response> {

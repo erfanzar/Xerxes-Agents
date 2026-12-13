@@ -9,9 +9,11 @@ import type { DaemonEvent } from './runtime.js'
 export interface DaemonQuestion {
   readonly allowFreeform?: boolean; readonly options?: readonly string[]; readonly placeholder?: string
   readonly question: string; readonly questionId?: string; readonly toolCallId?: string
+  /** Only model questions can be delegated. Sign-ins and outbound consent use this board too. */
+  readonly delegable?: boolean
   readonly autoAnswer?: { readonly afterMs: number; readonly answer: string }
 }
-export interface DaemonAnswer { readonly answer: string; readonly auto: boolean }
+export interface DaemonAnswer { readonly answer: string; readonly auto: boolean; readonly answeredBy?: 'superagent' }
 export interface DaemonInteractionBoardOptions { readonly approvalStore?: ApprovalStore; readonly onApprovalStoreError?: (error: unknown) => void }
 
 interface PendingPermission {
@@ -20,6 +22,7 @@ interface PendingPermission {
   readonly signal: AbortSignal | undefined; readonly toolCallId: string; readonly toolName: string
 }
 interface PendingQuestion {
+  readonly delegable: boolean
   readonly question: string; readonly allowFreeform: boolean; readonly abort: () => void
   readonly options: readonly string[]; readonly questionId: string; readonly resolve: (answer: DaemonAnswer) => void
   readonly sessionId: string; readonly signal: AbortSignal | undefined; readonly timer: ReturnType<typeof setTimeout> | undefined; readonly toolCallId: string
@@ -45,7 +48,7 @@ export class DaemonInteractionBoard {
   pendingQuestionInfo(id: string): { readonly sessionId: string; readonly toolCallId: string } | undefined { const p = this.questions.get(id); return p ? { sessionId: p.sessionId, toolCallId: p.toolCallId } : undefined }
   pendingPermissionIds(): readonly string[] { return [...this.permissions.keys()] }
   pendingQuestionIds(): readonly string[] { return [...this.questions.keys()] }
-  permissionBroker(sessionId: string): PermissionBroker { return { request: (req, signal) => this.requestPermission(sessionId, req, signal) } }
+  permissionBroker(sessionId: string): PermissionBroker { return { request: (req, signal) => this.requestPermission(sessionId, req, signal), isPending: id => this.permissions.get(id)?.sessionId === sessionId } }
   async ask(sessionId: string, request: DaemonQuestion, signal?: AbortSignal): Promise<string> { return (await this.askDetailed(sessionId, request, signal)).answer }
 
   bind(sessionId: string, emit: (event: DaemonEvent) => void): () => void {
@@ -62,7 +65,13 @@ export class DaemonInteractionBoard {
     if (signal?.aborted) return { answer: '', auto: false }
 
     const requestId = crypto.randomUUID().replaceAll('-', ''), questionId = request.questionId?.trim() || 'answer'
-    const auto = request.autoAnswer, options = [...(request.options ?? [])], allowFreeform = request.allowFreeform ?? true
+    const options = [...(request.options ?? [])], allowFreeform = request.allowFreeform ?? true
+    // A native model can phrase a screen takeover as a normal choice. A
+    // recommendation (or a timeout) cannot grant access to the owner's device.
+    const needsConsent = [question, ...options].some(text =>
+      /\b(?:take (?:over|control of)|control|record|share|capture|access) (?:your |my |the |this |a )?(?:screen|desktop|computer|mac)\b|\bscreen (?:recording|sharing|access|control)\b/i.test(text))
+    const delegable = request.delegable === true && !needsConsent
+    const auto = needsConsent ? undefined : request.autoAnswer
     return new Promise(resolve => {
       const abort = () => this.finishQuestion(requestId, '')
       const timer = auto && auto.afterMs > 0
@@ -72,14 +81,21 @@ export class DaemonInteractionBoard {
           ;(this.bindings.get(sessionId) ?? binding).emit({ type: 'question_response', payload: { id: requestId, answers: { [questionId]: auto.answer }, auto: true } })
         }, auto.afterMs)
         : undefined
-      this.questions.set(requestId, { question, abort, allowFreeform, options, questionId, resolve, sessionId, signal, timer, toolCallId: request.toolCallId ?? '' })
+      this.questions.set(requestId, { question, delegable, abort, allowFreeform, options, questionId, resolve, sessionId, signal, timer, toolCallId: request.toolCallId ?? '' })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) { abort(); return }
       binding.emit({
         type: 'question_request',
-        payload: { id: requestId, tool_call_id: request.toolCallId ?? '', questions: [{ id: questionId, question, options: [...options], allow_free_form: allowFreeform, ...(request.placeholder?.trim() ? { placeholder: request.placeholder.trim() } : {}) }] },
+        payload: { id: requestId, tool_call_id: request.toolCallId ?? '', ...(delegable ? { can_delegate: true } : needsConsent && request.delegable ? { requires_consent: true } : {}), questions: [{ id: questionId, question, options: [...options], allow_free_form: allowFreeform, ...(request.placeholder?.trim() ? { placeholder: request.placeholder.trim() } : {}) }] },
       })
     })
+  }
+
+  delegatedQuestions(sessionId: string) {
+    return [...this.questions].flatMap(([request_id, p]) =>
+      p.sessionId === sessionId && p.delegable ? [{
+        request_id, questions: [{ id: p.questionId, question: p.question, options: [...p.options], allow_free_form: p.allowFreeform }],
+      }] : [])
   }
 
   pendingAttention(sessionId: string): { id: string; kind: 'approval' | 'question'; title: string }[] {
@@ -109,12 +125,13 @@ export class DaemonInteractionBoard {
     return true
   }
 
-  respondQuestion(requestId: string, answers: Readonly<Record<string, string>>): boolean {
+  respondQuestion(requestId: string, answers: Readonly<Record<string, string>>, delegatedSessionId?: string): boolean {
     const pending = this.questions.get(requestId)
-    if (!pending) return false
-    const answer = answers[pending.questionId] ?? Object.values(answers).find(v => typeof v === 'string')
-    if (answer === undefined || (!pending.allowFreeform && !pending.options.includes(answer))) return false
-    this.finishQuestion(requestId, answer)
+    if (!pending || (delegatedSessionId !== undefined && (!pending.delegable || pending.sessionId !== delegatedSessionId))) return false
+    if (!Object.hasOwn(answers, pending.questionId) || Object.keys(answers).length !== 1) return false
+    const answer = answers[pending.questionId]
+    if (typeof answer !== 'string' || !answer.trim() || (!pending.allowFreeform && !pending.options.includes(answer))) return false
+    this.finishQuestion(requestId, answer, false, delegatedSessionId !== undefined)
     return true
   }
 
@@ -126,11 +143,12 @@ export class DaemonInteractionBoard {
 
   private requestPermission(sessionId: string, request: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision> {
     const toolName = request.toolCall.function.name, argsHash = approvalArgumentsHash(request.toolCall.function.arguments), shared = this.isShared(sessionId)
+    const planDecision = /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(toolName)
     let remembered: boolean | undefined, storeFailed = false
-    try { remembered = this.approvalStore?.check(toolName, sessionId, argsHash, shared ? { skipAlways: true } : {}) }
+    try { if (!planDecision) remembered = this.approvalStore?.check(toolName, sessionId, argsHash, shared ? { skipAlways: true } : {}) }
     catch (error) { this.onApprovalStoreError(error); storeFailed = true }
     if (remembered !== undefined) return Promise.resolve(remembered ? 'approve' : 'reject')
-    if (!storeFailed && this.hasSessionGrant(sessionId, toolName, argsHash, shared)) return Promise.resolve('approve')
+    if (!planDecision && !storeFailed && this.hasSessionGrant(sessionId, toolName, argsHash, shared)) return Promise.resolve('approve')
     if (signal?.aborted) return Promise.resolve('reject')
     return new Promise(resolve => {
       const abort = () => this.finishPermission(request.requestId, 'reject')
@@ -149,10 +167,10 @@ export class DaemonInteractionBoard {
     if (!p) return
     this.permissions.delete(requestId); p.signal?.removeEventListener('abort', p.abort); p.resolve(decision)
   }
-  private finishQuestion(requestId: string, answer: string, auto = false): void {
+  private finishQuestion(requestId: string, answer: string, auto = false, delegated = false): void {
     const p = this.questions.get(requestId)
     if (!p) return
-    this.questions.delete(requestId); if (p.timer !== undefined) clearTimeout(p.timer); p.signal?.removeEventListener('abort', p.abort); p.resolve({ answer, auto })
+    this.questions.delete(requestId); if (p.timer !== undefined) clearTimeout(p.timer); p.signal?.removeEventListener('abort', p.abort); p.resolve({ answer, auto, ...(delegated ? { answeredBy: 'superagent' as const } : {}) })
   }
 }
 

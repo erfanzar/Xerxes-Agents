@@ -121,7 +121,7 @@ describe('Desktop CSS & design system fixes', () => {
     expect(composerBgRule).not.toContain('backdrop-filter')
   })
 
-  test('z-index scale keeps Settings modal above findbar & decision-dock and separates toasts', () => {
+  test('z-index scale keeps Settings modal above the findbar and separates toasts', () => {
     const zVal = (name: string): number => { const m = appCss.match(new RegExp(`${name}:\\s*(\\d+)`)); expect(m).not.toBeNull(); return Number(m![1]) }
     const order = ['--z-dialog', '--z-picker', '--z-menu', '--z-modal', '--z-find', '--z-dock', '--z-scrim', '--z-sheet', '--z-toast'].map(zVal)
     for (let i = 0; i < order.length - 1; i += 1) expect(order[i]!).toBeGreaterThan(order[i + 1]!)
@@ -178,29 +178,19 @@ describe('Desktop CSS & design system fixes', () => {
     expectMarkupContainsAll(vibesCss, ['.t3-side__list{display:flex;flex-direction:column;gap:8px;padding:4px 8px 6px;min-height:0;flex:1 1 auto;overflow-y:auto;scrollbar-width:none}', '.t3-side__list::-webkit-scrollbar{display:none}', 'repeating-linear-gradient(to bottom,var(--x-meta) 0 2px,transparent 2px 5px)', ':is(.stream,.modal__side,.desktop-rail .studio-sheet-content)::-webkit-scrollbar-thumb{background-color:transparent}'])
   })
 
-  test('the working composer keeps a neutral highlight even when the palette has tinted titles', () => {
-    expect(vibesCss).toContain('.composer-wrap:not(.agent-dock):has(>.composer-status)::after{opacity:1;background:var(--x-aurora) 0 0 / 200% 100%')
-    const stops = (/--x-aurora:repeating-linear-gradient\(90deg,([^;]+) 50%\);/.exec(vibesCss)?.[1]?.split(',').map(s => s.trim())) ?? []
-    expect(stops.length).toBeGreaterThan(2)
-    expect(stops[0]).toBe(stops.at(-1))
-    for (const palette of PALETTES) {
-      for (const { foreground } of ('only' in palette ? [palette.only] : [palette.light, palette.dark])) {
-        const opacities = stops.map(stop => {
-          const color = Bun.color(stop.replace('var(--x-title)', foreground), '{rgba}')
-          if (!color) throw new Error(`Invalid composer gradient stop in ${palette.name}: ${stop}`)
-          expect(color.r, palette.name).toBe(color.g)
-          expect(color.g, palette.name).toBe(color.b)
-          return color.a
-        })
-        expect(new Set(opacities).size).toBeGreaterThan(1)
-      }
-    }
+  test('busy or focused composers never acquire the waiting effect', () => {
+    expect(appCss).not.toContain('.decision-dock')
+    expect(vibesCss).toContain('.vq__opts[data-compact]{display:flex;flex-flow:row wrap;')
+    expect(vibesCss).not.toContain('x-aurora')
+    expect(vibesCss).not.toContain(':has(>.composer-status)::after')
+    expect(vibesCss).toContain('.composer-wrap:not(.agent-dock):focus-within::after{opacity:.7}')
+    expectMarkupContainsAll(appCss, ['.decision-edge{position:absolute;', '.decision-edge>canvas{display:block;', 'pointer-events:none'])
   })
 
   test('desktop typography, palette-owned links, flat inline surfaces, and direct workspace headers stay enforced', () => {
     expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
     expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:15px}')
-    expectMarkupContainsAll(vibesCss, ['--m-soft:linear(', '@starting-style{opacity:0;translate:0 12px}', ":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after", '@keyframes x-aurora', '@keyframes x-ping', '@keyframes x-stop-ring', '@keyframes x-shine', '.atelier .md :is(a,a.md__link){color:var(--x-accent-text,var(--x-accent));', '.atelier .btn--danger{background:transparent;color:var(--x-secondary);border-color:var(--x-hairline)}', '.atelier .action-dialog .btn--danger{background:var(--x-stop-bg);color:var(--x-stop-fg);border-color:transparent}', '--ease-out:cubic-bezier(0.22,1,0.36,1)', '.atelier .vq__card{border-radius:var(--r-lg);box-shadow:none}', '.atelier .welcome__logo{width:40px;height:40px;border-radius:var(--r-md);object-fit:cover;box-shadow:none;'])
+    expectMarkupContainsAll(vibesCss, ['--m-soft:linear(', '@starting-style{opacity:0;translate:0 12px}', ":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after", '@keyframes x-ping', '@keyframes x-stop-ring', '@keyframes x-shine', '.atelier .md :is(a,a.md__link){color:var(--x-accent-text,var(--x-accent));', '.atelier .btn--danger{background:transparent;color:var(--x-secondary);border-color:var(--x-hairline)}', '.atelier .action-dialog .btn--danger{background:var(--x-stop-bg);color:var(--x-stop-fg);border-color:transparent}', '--ease-out:cubic-bezier(0.22,1,0.36,1)', '.atelier .vq__card{border-radius:var(--r-lg);box-shadow:none}', '.atelier .welcome__logo{width:40px;height:40px;border-radius:var(--r-md);object-fit:cover;box-shadow:none;'])
     expect(vibesCss).not.toMatch(/transition:\s*all\b/)
     expectNone(vibesCss, ['.t3-file-badge--', '.atelier .md :is(a,a.md__link){color:#60a5fa'])
     for (const sheet of [appCss, layoutCss, vibesCss, atelierCss, neoCss]) expect(sheet).not.toMatch(/calc\(var\(--ui-(?:small|font|large)\) [+-] \d*\.5px\)/)

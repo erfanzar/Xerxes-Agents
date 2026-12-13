@@ -334,6 +334,8 @@ export interface ToolPushMeta {
   readonly stats: EditStats | null; readonly error: string; readonly output: string
 }
 
+const UNANSWERED_TOOL = 'Turn ended before a tool result was received'
+
 export class BlockBuilder {
   private blocks: Block[] = []
   private blocksExposed = false
@@ -410,6 +412,20 @@ export class BlockBuilder {
       else if (loc.index > index) loc.index--
     }
     this.invalidateSnapshot()
+  }
+
+  /** Stored history is finalized before we know which calls the live turn still owns. */
+  resumeUnansweredTool(index: number | undefined, id: string): boolean {
+    if (index === undefined) return false
+    const block = this.blocks[index]
+    if (block?.kind !== 'tools') return false
+    const item = block.items.find(i => i.id === id)
+    if (item?.state !== 'failed' || item.error !== UNANSWERED_TOOL) return false
+    this.tools.set(id, { ...item, state: 'working', error: '' })
+    this.committedTools.set(id, { index })
+    this.refreshCommittedTools(index)
+    this.invalidateSnapshot()
+    return true
   }
 
   private refreshCommittedTools(index: number): void {
@@ -644,7 +660,7 @@ export class BlockBuilder {
       const unfinished = new Set<number>()
       for (const [id, tool] of this.tools) {
         if (tool.state === 'working') {
-          this.tools.set(id, { ...tool, state: 'failed', error: 'Turn ended before a tool result was received' })
+          this.tools.set(id, { ...tool, state: 'failed', error: UNANSWERED_TOOL })
           const loc = this.committedTools.get(id)
           if (loc) unfinished.add(loc.index)
           mutated = true

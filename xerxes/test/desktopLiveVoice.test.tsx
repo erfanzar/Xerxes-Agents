@@ -7,7 +7,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { LiveSpeech, SpeechPhrases } from '../src/desktop/main/liveSpeech.js'
 import { livePreview } from '../src/desktop/renderer/liveDictation.js'
 import { promptSpeech } from '../src/desktop/renderer/promptSpeech.js'
-import { VoiceEdge, voiceContour, voiceLevel } from '../src/desktop/renderer/VoiceEdge.js'
+import { decisionContour } from '../src/desktop/renderer/DecisionEdge.js'
+import { VoiceMeter, voiceLevel } from '../src/desktop/renderer/VoiceEdge.js'
 import { dictate, type Recording } from '../src/desktop/renderer/voiceInput.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
@@ -118,9 +119,10 @@ test('fallback and cancellation remove tentative words, without touching a manua
   expect(box.value).toBe('Hello edited')
 })
 
-test('the mic draws just a decorative border and reacts quickly to speech then settles', () => {
-  const html = renderToStaticMarkup(<VoiceEdge recording={{ stream: {} as MediaStream, since: 0, live: true, stop() {} }} />)
-  expectMarkupContainsAll(html, ['voice-edge', 'aria-hidden="true"', '<canvas'])
+test('the mic level stays in its own control and settles after speech', () => {
+  const html = renderToStaticMarkup(<VoiceMeter recording={{ stream: {} as MediaStream, since: 0, live: true, stop() {} }} />)
+  expectMarkupContainsAll(html, ['voice-meter', 'aria-hidden="true"'])
+  expect(html).not.toContain('decision-edge')
   expect(html).not.toContain('button')
   expect(html).not.toContain('textarea')
   const quiet = new Float32Array(1024).fill(.001)
@@ -131,9 +133,9 @@ test('the mic draws just a decorative border and reacts quickly to speech then s
   expect(voiceLevel(quiet, rise, .033)).toBeGreaterThan(.4)
 })
 
-test('the sound contour follows all four rounded corners at narrow and wide prompt sizes', () => {
-  for (const [w, h] of [[292, 92], [860, 290], [28, 26]] as const) {
-    const points = voiceContour(w, h, 18)
+test('the decision contour follows narrow and wide cards with rounded or square corners', () => {
+  for (const [w, h, radius] of [[292, 92, 0], [860, 290, 19], [28, 26, 18]] as const) {
+    const points = decisionContour(w, h, radius)
     let largestGap = 0, normalError = 0
     points.forEach(({ x, y, nx, ny }, i) => {
       const next = points[(i + 1) % points.length]!

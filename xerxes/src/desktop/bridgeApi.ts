@@ -53,7 +53,7 @@ const ACCOUNT_ACTIONS = new Set([
 ])
 const BROWSER_ACTIONS = new Set(['state', 'open', 'back', 'forward', 'reload', 'stop', 'bounds', 'external', 'reset', 'ports', 'port-forward', 'unforward'])
 
-interface NavTarget { readonly sessionId?: string; readonly panel?: 'docs'; readonly artifactId?: string }
+interface NavTarget { readonly sessionId?: string; readonly panel?: 'docs' | 'xerxes'; readonly artifactId?: string }
 interface ToastPayload {
   readonly id: string; readonly title: string; readonly body: string
   readonly kind?: 'artifact' | 'attention' | 'finished' | 'stopped' | 'failed'
@@ -99,7 +99,7 @@ function parseNavTarget(raw: unknown): NavTarget | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const r = raw as Record<string, unknown>
   const sessionId = validId(r.sessionId), artifactId = validId(r.artifactId)
-  return { ...(sessionId ? { sessionId } : {}), ...(r.panel === 'docs' ? { panel: 'docs' as const } : {}), ...(artifactId ? { artifactId } : {}) }
+  return { ...(sessionId ? { sessionId } : {}), ...(r.panel === 'docs' ? { panel: 'docs' as const } : r.panel === 'xerxes' ? { panel: 'xerxes' as const } : {}), ...(artifactId ? { artifactId } : {}) }
 }
 
 const stripIpcErr = (error: unknown, fallback: string): string =>
@@ -136,7 +136,7 @@ export function createBridge(transport: BridgeTransport) {
       transport.on('desktop:window-chrome', s => { if (s && typeof s === 'object' && 'trafficLights' in s && typeof s.trafficLights === 'boolean') handler({ trafficLights: s.trafficLights }) }),
     onMenuCommand: (handler: (command: string) => void): (() => void) =>
       transport.on('desktop:menu', c => { if (typeof c === 'string' && c && c.length <= 64) handler(c) }),
-    onNavigate: (handler: (target: { sessionId?: string; panel?: 'docs'; artifactId?: string }) => void): (() => void) =>
+    onNavigate: (handler: (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }) => void): (() => void) =>
       transport.on('desktop:navigate', v => { const t = parseNavTarget(v); if (t) handler({ ...t }) }),
     onToast: (handler: (toast: ToastPayload) => void): (() => void) =>
       transport.on('desktop:toast', rawToast => {
@@ -148,7 +148,7 @@ export function createBridge(transport: BridgeTransport) {
         const kind = raw.kind === 'artifact' || raw.kind === 'attention' || raw.kind === 'finished' || raw.kind === 'stopped' || raw.kind === 'failed' ? raw.kind : undefined
         const surfaceId = typeof raw.surfaceId === 'number' && Number.isSafeInteger(raw.surfaceId) ? raw.surfaceId : undefined
         const parsed = parseNavTarget(raw.target)
-        const target = parsed && (parsed.sessionId || parsed.artifactId || parsed.panel === 'docs') ? parsed : undefined
+        const target = parsed && (parsed.sessionId || parsed.artifactId || parsed.panel) ? parsed : undefined
         handler({ id, title, body, ...(kind ? { kind } : {}), ...(surfaceId !== undefined ? { surfaceId } : {}), ...(target ? { target } : {}) })
       }),
     activateToast(surfaceId: unknown, target?: unknown): Promise<void> {

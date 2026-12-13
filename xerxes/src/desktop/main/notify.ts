@@ -6,7 +6,7 @@
 import { turnOutcomeLabel, turnOutcomeReason } from '../../types/turnOutcome.js'
 
 export interface NotifyEvent { readonly type: string; readonly payload: Record<string, unknown> }
-export interface NotifyTarget { readonly sessionId?: string; readonly panel?: 'docs'; readonly artifactId?: string }
+export interface NotifyTarget { readonly sessionId?: string; readonly panel?: 'docs' | 'xerxes'; readonly artifactId?: string }
 export type NotifyKind = 'artifact' | 'attention' | 'finished' | 'stopped' | 'failed'
 export interface NotifyDecision {
   readonly title: string
@@ -25,6 +25,11 @@ const targetOf = (payload: Record<string, unknown>, extra: Omit<NotifyTarget, 's
 }
 const withSessionPrefix = (title: string, detail: string): string =>
   !title || detail.toLowerCase().includes(title.toLowerCase()) ? truncate(detail) : truncate(`${title} — ${detail}`)
+
+function supervisorItem(payload: Record<string, unknown>): Record<string, unknown> {
+  const item = payload.kind === 'message' ? payload.message : payload.kind === 'confirmation' ? payload.confirmation : payload.kind === 'inbox' ? payload.item : payload.data
+  return item && typeof item === 'object' && !Array.isArray(item) ? item as Record<string, unknown> : {}
+}
 
 function friendlyArtifactLabel(artifactId: string, payload: Record<string, unknown>): string {
   const explicit = text(payload.artifact_title)
@@ -105,6 +110,7 @@ export function notificationFor(rawEvent: NotifyEvent): NotifyDecision | null {
       return description ? { title: 'Approval needed', body: withSessionPrefix(sessionTitle, description), kind: 'attention', urgent: true, target: targetOf(payload) } : null
     }
     case 'question_request': {
+      if (payload.superagent_review === 'reviewing') return null
       let prompt = ''
       for (const item of Array.isArray(payload.questions) ? payload.questions : []) {
         if (!item || typeof item !== 'object') continue
@@ -113,11 +119,24 @@ export function notificationFor(rawEvent: NotifyEvent): NotifyDecision | null {
         if (c) { prompt = c; break }
       }
       prompt ||= text(payload.prompt) || text(payload.question) || text(payload.message) || text(payload.title)
-      return prompt ? { title: 'Xerxes has a question', body: withSessionPrefix(sessionTitle, prompt), kind: 'attention', urgent: true, target: targetOf(payload) } : null
+      return prompt ? { title: payload.superagent_review === 'needs_user' ? 'Superagent needs your input' : 'Xerxes has a question', body: withSessionPrefix(sessionTitle, prompt), kind: 'attention', urgent: true, target: targetOf(payload) } : null
     }
     case 'superagent_event': {
       const kind = text(payload.kind)
-      const data = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data) ? (payload.data as Record<string, unknown>) : {}
+      const data = supervisorItem(payload), target = { panel: 'xerxes' } as const
+      // Only the final message is a reply. Idle status, partial steps and user echoes are silent.
+      if (kind === 'message') {
+        const body = truncate(text(data.text).replace(/\s+/g, ' '))
+        if (!body) return null
+        if (data.role === 'xerxes') return { title: 'Xerxes replied', body, kind: 'finished', target }
+        if (data.role === 'system' && /^XERXES (?:stopped|failed):/i.test(body)) return { title: 'Xerxes stopped', body, kind: 'failed', urgent: true, target }
+        if (data.role === 'system' && /^Needs attention\b/.test(body)) return { title: 'Xerxes needs you', body, kind: 'attention', urgent: true, target }
+        return null
+      }
+      if (kind === 'confirmation' && data.state === 'pending' && data.auto !== true) {
+        return { title: 'Approval needed', body: 'Review the proposed action in Superagent.', kind: 'attention', urgent: true, target }
+      }
+      if (kind === 'inbox' && text(data.title)) return { title: 'Superagent inbox', body: truncate(text(data.title)), kind: 'attention', target }
       if (kind === 'inbox_item' || kind === 'decision_needed' || kind === 'alert') {
         const title = text(data.title) || text(payload.title) || 'Superagent needs review'
         const body = text(data.body) || text(data.summary) || text(payload.text) || title
@@ -125,13 +144,13 @@ export function notificationFor(rawEvent: NotifyEvent): NotifyDecision | null {
         const urgent = kind === 'decision_needed' || kind === 'alert' || sev === 'urgent' || sev === 'high' || sev === 'critical'
         return {
           title: urgent ? 'Superagent — action needed' : 'Superagent inbox',
-          body: truncate(title === body ? title : `${title} — ${body}`),
+          body: truncate(title === body ? title : `${title} — ${body}`), target,
           kind: urgent ? 'attention' : 'finished', ...(urgent ? { urgent: true } : {}),
         }
       }
       if (kind === 'done' || kind === 'turn_end') {
         const summary = text(data.summary) || text(data.text) || text(payload.text)
-        return summary ? { title: 'Superagent finished', body: truncate(summary), kind: 'finished' } : null
+        return summary ? { title: 'Superagent finished', body: truncate(summary), kind: 'finished', target } : null
       }
       return null
     }
@@ -155,6 +174,11 @@ export function notificationDedupKey(rawEvent: NotifyEvent, decision: NotifyDeci
   const sessionId = decision.target?.sessionId ?? text(payload.session_id)
   const requestId = text(payload.request_id) || text(payload.id) || text(payload.tool_call_id)
   const artifactId = decision.target?.artifactId ?? text(payload.artifact_id)
+  if (event.type === 'superagent_event') {
+    const id = text(supervisorItem(payload).id)
+    return `supervisor:${text(payload.kind)}:${id || decision.title + ':' + decision.body}`
+  }
+  if (event.type === 'turn_end' && sessionId) return `turn_end:${sessionId}:${text(payload.turn_id)}:${decision.kind}`
   if (event.type === 'approval_request' || event.type === 'question_request') return `${event.type}:${sessionId}:${requestId || decision.body}`
   if (event.type === 'tool_result' && artifactId) return `artifact:${sessionId}:${artifactId}:${requestId || decision.title}`
   return `${event.type}:${sessionId}:${decision.title}:${decision.body}`

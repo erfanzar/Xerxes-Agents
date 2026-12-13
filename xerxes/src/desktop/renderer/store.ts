@@ -100,6 +100,7 @@ import type {
   SessionSearchStats,
   SettingsTab,
   SkillSuggestion,
+  TaskQuestion,
   TerminalDetail,
   TerminalRow,
   WorkspaceTab,
@@ -625,6 +626,7 @@ export interface Snapshot {
   readonly sessions: readonly SessionRow[]; readonly live: readonly SessionRow[]; readonly fleet: readonly SessionRow[]
   readonly skillSuggestions: readonly SkillSuggestion[]; readonly creatorTrace: readonly CreatorTrace[]; readonly backgroundJobs: readonly BackgroundJob[]
   readonly currentId: string; readonly sessionOpenRevision: number; readonly currentTitle: string; readonly sessionKey: string; readonly goal: string
+  readonly waitingInteractions?: readonly (DesktopApproval | import('./types.js').TaskQuestion)[]
   readonly approval: DesktopApproval | null; readonly question: import('./types.js').TaskQuestion | null; readonly interactionHidden: boolean
   readonly planMode: boolean; readonly turnActive: boolean; readonly networkRetrying?: boolean; readonly liveFocus?: string | null; readonly compacting?: string
   readonly turnFailed: boolean; readonly turnSeconds: number; readonly turnStartedAt?: number | null
@@ -786,7 +788,7 @@ function wireProviderOf(row: Record<string, unknown>): string | undefined {
 const wireRow = (row: Record<string, unknown>, currentId: string): SessionRow | null => {
   const id = str(row.id ?? row.session_id ?? row.key)
   if (!id) return null
-  const status = row.active_turn_id || str(row.status) === 'working' || str(row.status) === 'acting' ? 'working' : str(row.status) || ''
+  const status = (num(row.pending_interaction_count) ?? 0) > 0 || row.status === 'waiting' ? 'waiting' : row.active_turn_id || str(row.status) === 'working' || str(row.status) === 'acting' ? 'working' : str(row.status) || ''
   const activeAt = epochMsOf(row.updated_at ?? row.last_active)
   const turnStartedAt = status === 'working' ? (inflightStartedAtMs(row.inflight) ?? epochMsOf(row.turn_started_at)) : undefined
   const provider = wireProviderOf(row), branch = str(row.branch) || undefined
@@ -861,10 +863,36 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
       }
     }
     const tail = anchor >= 0 ? existingBlocks.slice(anchor) : []
+    // Legacy runtimes concatenate assistant deltas across tool calls. The transcript
+    // stores those same paragraphs in separate blocks, with tool results between.
+    const agentParts = tail.filter(b => b.kind === 'agent').map(b => b.text.trim())
     return {
+      joinedAssistant: agentParts.join(''),
       users: tail.filter(b => b.kind === 'user').map(b => b.text.trim()),
       thinking: new Set(tail.filter(b => b.kind === 'thinking').map(b => b.text.trim())),
-      agents: new Set(tail.filter(b => b.kind === 'agent').map(b => b.text.trim())),
+      agents: new Set(agentParts),
+    }
+  }
+  const replayTools = (chronological = false): void => {
+    for (const [toolIndex, rawTool] of tools.entries()) {
+      const tool = recOf(rawTool), name = tool ? str(tool.name).trim() : ''
+      if (!tool || !name) continue
+      const id = str(tool.id).trim() || `inflight-${toolIndex}`
+      const existing = existingToolIds.has(id)
+      // A compact transcript can omit the newest pending call. Do not replay older completed calls out of order.
+      if (chronological && !existing && (typeof tool.ok === 'boolean' || typeof tool.duration_ms === 'number' || typeof tool.error === 'string')) continue
+      if (existing && !builder.resumeUnansweredTool(existingToolBlockIndex.get(id), id)) continue
+      existingToolIds.add(id)
+      const rawArgs = typeof tool.arguments === 'string' ? tool.arguments.trim() : '', context = str(tool.context).trim()
+      let toolArgs: unknown = tool.arguments
+      if (rawArgs && context) {
+        try { if (!recOf(JSON.parse(rawArgs))) toolArgs = context } catch { toolArgs = context }
+      } else if (!rawArgs && context) toolArgs = context
+      if (!existing) builder.push('tool_call', { id, tool_call_id: id, name, ...(toolArgs !== undefined ? { arguments: toolArgs } : {}) })
+      if (typeof tool.ok === 'boolean' || typeof tool.duration_ms === 'number' || typeof tool.error === 'string') {
+        const errorText = str(tool.error) || (tool.ok === false ? 'Tool execution failed.' : '')
+        builder.push('tool_result', { id, tool_call_id: id, name, ...(typeof tool.duration_ms === 'number' ? { duration_ms: tool.duration_ms } : {}), ...(typeof tool.output_preview === 'string' ? { return_value: tool.output_preview } : {}), ...(errorText ? { error: errorText } : {}) })
+      }
     }
   }
   if (Array.isArray(record.messages) && record.messages.length > 0) {
@@ -891,11 +919,12 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
         if (clean && !seen.thinking.has(clean)) { seen.thinking.add(clean); builder.push('think_part', { think: block.text }) }
       } else if (block.kind === 'tools') {
         for (const item of block.items) {
-          if (item.id && existingToolIds.has(item.id)) continue
+          const existing = !!item.id && existingToolIds.has(item.id)
+          if (existing && !builder.resumeUnansweredTool(existingToolBlockIndex.get(item.id), item.id)) continue
           if (item.id) existingToolIds.add(item.id)
-          builder.push('tool_call', { id: item.id, tool_call_id: item.id, name: item.verb, arguments: item.arg, ...(item.title ? { title: item.title } : {}), ...(item.kind ? { kind: item.kind } : {}) })
+          if (!existing) builder.push('tool_call', { id: item.id, tool_call_id: item.id, name: item.name || item.verb, arguments: item.arg, ...(item.title ? { title: item.title } : {}), ...(item.kind ? { kind: item.kind } : {}) })
           if (item.state !== 'working') {
-            builder.push('tool_result', { id: item.id, tool_call_id: item.id, name: item.verb, ...(item.output ? { return_value: item.output } : {}), ...(item.state === 'failed' ? { error: item.output || 'Tool execution failed.' } : {}), ...(item.diff ? { diff: item.diff } : {}), ...(item.diffs ? { diffs: item.diffs } : {}) })
+            builder.push('tool_result', { id: item.id, tool_call_id: item.id, name: item.verb, ...(item.output ? { return_value: item.output } : {}), ...(item.state === 'failed' ? { error: item.error || item.output || 'Tool execution failed.' } : {}), ...(item.diff ? { diff: item.diff } : {}), ...(item.diffs ? { diffs: item.diffs } : {}) })
           }
         }
       } else if (block.kind === 'agent') {
@@ -903,6 +932,7 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
         if (block.text && !seen.agents.has(clean)) { seen.agents.add(clean); builder.push('text_part', { text: block.text }) }
       }
     }
+    replayTools(true)
     return { ...(hydratedUser ? { user: hydratedUser } : {}), ...(startedAtMs !== null ? { startedAtMs } : {}) }
   }
   const cleanRawUser = rawUser && !isLegacyHarnessPrompt(rawUser) ? withoutTurnContext(rawUser).trim() : ''
@@ -916,24 +946,10 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
     else builder.pushUser(cleanRawUser)
   }
   if (thinking.trim() && !seen.thinking.has(thinking.trim())) { seen.thinking.add(thinking.trim()); builder.push('think_part', { think: thinking }) }
-  for (const [toolIndex, rawTool] of tools.entries()) {
-    const tool = recOf(rawTool), name = tool ? str(tool.name).trim() : ''
-    if (!tool || !name) continue
-    const id = str(tool.id).trim() || `inflight-${toolIndex}`
-    if (existingToolIds.has(id)) continue
-    existingToolIds.add(id)
-    const rawArgs = typeof tool.arguments === 'string' ? tool.arguments.trim() : '', context = str(tool.context).trim()
-    let toolArgs: unknown = tool.arguments
-    if (rawArgs && context) {
-      try { if (!recOf(JSON.parse(rawArgs))) toolArgs = context } catch { toolArgs = context }
-    } else if (!rawArgs && context) toolArgs = context
-    builder.push('tool_call', { id, tool_call_id: id, name, ...(toolArgs !== undefined ? { arguments: toolArgs } : {}) })
-    if (typeof tool.ok === 'boolean' || typeof tool.duration_ms === 'number' || typeof tool.error === 'string') {
-      const errorText = str(tool.error) || (tool.ok === false ? 'Tool execution failed.' : '')
-      builder.push('tool_result', { id, tool_call_id: id, name, ...(typeof tool.duration_ms === 'number' ? { duration_ms: tool.duration_ms } : {}), ...(typeof tool.output_preview === 'string' ? { return_value: tool.output_preview } : {}), ...(errorText ? { error: errorText } : {}) })
-    }
+  replayTools()
+  if (assistant && !seen.agents.has(assistant.trim()) && seen.joinedAssistant !== assistant.trim()) {
+    builder.push('text_part', { text: assistant })
   }
-  if (assistant && !seen.agents.has(assistant.trim())) { seen.agents.add(assistant.trim()); builder.push('text_part', { text: assistant }) }
   for (const rawSteer of Array.isArray(record.steers) ? record.steers.filter((v): v is string => typeof v === 'string') : []) {
     const cleanSteer = withoutTurnContext(rawSteer).trim()
     if (!cleanSteer) continue
@@ -978,7 +994,7 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   searchOpen: SLICE_OVERLAY, learningOpen: SLICE_OVERLAY,
   connection: SLICE_CONNECTION | SLICE_COMPOSER, noWorkspace: SLICE_CONNECTION, daemonWarning: SLICE_CONNECTION,
   networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT, error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
-  approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER,
+  waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
   queue: SLICE_COMPOSER, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
   permissionMode: SLICE_COMPOSER, delegationMode: SLICE_COMPOSER, reasoningEffort: SLICE_COMPOSER,
   changes: SLICE_TRANSCRIPT | SLICE_SIDEBAR, changesKept: SLICE_TRANSCRIPT | SLICE_SIDEBAR,
@@ -1134,7 +1150,7 @@ export class Store {
       metricPhase: null, metricPhaseStartedAt: null, cacheHitRate: null, cacheReadTokens: null, cacheWriteTokens: null,
       sessions: [], live: [], fleet: [], skillSuggestions: [], creatorTrace: [], backgroundJobs: [],
       currentId: '', sessionOpenRevision: 0, currentTitle: '', sessionKey: '', goal: '',
-      approval: null, question: null, interactionHidden: false, planMode: false, turnActive: false, networkRetrying: false, liveFocus: null,
+      approval: null, question: null, waitingInteractions: [], interactionHidden: false, planMode: false, turnActive: false, networkRetrying: false, liveFocus: null,
       turnFailed: false, turnSeconds: 0, turnStartedAt: null, blocks: [], error: null, tab: 'activity', turnCount: 0,
       queue: [], changes: [], changesKept: false, plan: null, todos: null, log: EMPTY_LOG, failed: null, stopArmed: false,
       settingsOpen: false, settingsTab: 'general', paletteOpen: false, pickerOpen: false, modelMenuOpen: false,
@@ -1387,7 +1403,7 @@ export class Store {
       const err = rpcErr(result, 'Could not disconnect external agent')
       if (err) { this.patch({ acpConnecting: false, acpError: err }); return false }
       this.acpLoadVersion += 1; this.lastAcpConnect = null
-      this.patch({ acpBinding: null, savedAcpBinding: null, acpConnecting: false, acpError: null, acpAuthRequired: false, acpAuthMethods: [], approval: null, question: null, swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: null })
+      this.patch({ acpBinding: null, savedAcpBinding: null, acpConnecting: false, acpError: null, acpAuthRequired: false, acpAuthMethods: [], approval: null, question: null, waitingInteractions: [], swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: null })
       void this.refreshSwarm({ silent: true }); this.refreshProviderRelay()
       return true
     } catch (error) { if (isCurrent()) this.patch({ acpConnecting: false, acpError: desktopError(error) }); return false }
@@ -1907,7 +1923,6 @@ export class Store {
         this.pendingSteers.delete(steerId)
         if (pending.shown && pending.blockId !== undefined && this.sessionKey === sessionKey) { this.builder.removeBlockById(pending.blockId); this.notify() }
       }
-      if (this.frame.approval || this.frame.question) this.patch({ approval: null, question: null })
       await this.bridge.call('turn.cancel', { session_key: sessionKey, drop_pending_steers: true })
       const settled = await this.waitForTurnState(sessionKey, false, 8000)
       if (this.sessionKey !== sessionKey) return false
@@ -1957,7 +1972,6 @@ export class Store {
   cancel(): void {
     if (this.stopArmTimer !== undefined) { clearTimeout(this.stopArmTimer); this.stopArmTimer = undefined }
     if (this.frame.stopArmed) this.patch({ stopArmed: false })
-    if (this.frame.approval || this.frame.question) this.patch({ approval: null, question: null })
     const sessionId = this.frame.currentId, externalConnected = Boolean(this.frame.acpBinding?.connected && sessionId)
     void this.bridge.call('turn.cancel', { session_key: this.sessionKey }).then(result => {
       if (result?.ok === false && externalConnected && this.frame.currentId === sessionId) return this.bridge.call('acp.cancel', { session_id: sessionId })
@@ -2145,7 +2159,44 @@ export class Store {
     return run
   }
 
-  private planTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly submittingInteractions = new WeakSet<object>()
+
+  private enqueueInteraction(request: DesktopApproval | import('./types.js').TaskQuestion): void {
+    const approval = this.peek('approval'), question = this.peek('question')
+    const waiting = this.peek('waitingInteractions') ?? []
+    // A review can escalate while an unrelated approval is in front of it.
+    if ('requestId' in request && request.needsOwner && waiting.some(q => 'requestId' in q && q.requestId === request.requestId && q.replyState === 'reviewing')) {
+      this.patch({ waitingInteractions: waiting.map(q => 'requestId' in q && q.requestId === request.requestId ? request : q) })
+      return
+    }
+    // A real request can arrive after a summary during reconnect.
+    if ('requestId' in request && question && question.requestId === request.requestId &&
+        (question.replyState === 'unavailable' || question.replyState === 'checking' || question.replyState === 'locked' ||
+         question.replyState === 'stopping' || (question.replyState === 'reviewing' && request.needsOwner)) &&
+        (!question.toolCallId || question.toolCallId === request.toolCallId)) {
+      this.patch({ question: request, interactionHidden: false })
+      return
+    }
+    const duplicate = 'requestId' in request
+      ? question?.requestId === request.requestId || waiting.some(q => 'requestId' in q && q.requestId === request.requestId)
+      : approval?.id === request.id || waiting.some(a => 'id' in a && a.id === request.id)
+    if (duplicate) return
+    if (approval || question) this.patch({ waitingInteractions: [...waiting, request], interactionHidden: false })
+    else this.patch('requestId' in request ? { question: request, interactionHidden: false } : { approval: request, interactionHidden: false })
+  }
+
+  private resolveInteraction(kind: 'approval' | 'question', id: string, elicitationId = ''): void {
+    const matches = (entry: DesktopApproval | import('./types.js').TaskQuestion): boolean =>
+      'requestId' in entry ? kind === 'question' && (id ? entry.requestId === id : Boolean(elicitationId && entry.elicitationId === elicitationId))
+        : kind === 'approval' && entry.id === id
+    const active = this.peek('approval') ?? this.peek('question')
+    const waiting = this.peek('waitingInteractions') ?? []
+    if (active && matches(active)) {
+      const [next, ...rest] = waiting
+      this.patch({ approval: next && 'id' in next ? next : null, question: next && 'requestId' in next ? next : null, waitingInteractions: rest, interactionHidden: false })
+    } else if (waiting.some(matches)) this.patch({ waitingInteractions: waiting.filter(q => !matches(q)) })
+  }
+
 
   approvePlan(requestId: string, mode: 'accept-all' | 'manual'): void {
     const pending = this.frame.approval
@@ -2157,7 +2208,9 @@ export class Store {
     const cleanOptionId = optionId.trim(), pending = this.frame.approval
     if (!cleanOptionId || pending?.id !== requestId) return
     const matched = pending.options?.find(o => o.optionId === cleanOptionId)
-    const wire = decision ?? (matched?.kind === 'allow_always' ? 'approve_for_session' : matched?.kind === 'reject_once' || matched?.kind === 'reject_always' ? 'reject' : 'approve')
+    if (!matched || (matched.kind === 'allow_always' && pending.allowPermanent === false)) return
+    const wire = (matched.kind === 'allow_always' ? 'approve_for_session' : matched?.kind === 'reject_once' || matched?.kind === 'reject_always' ? 'reject' : 'approve')
+    if (decision && decision !== wire) return
     this.sendPermissionResponse(requestId, wire, cleanOptionId)
   }
 
@@ -2172,28 +2225,178 @@ export class Store {
   private sendPermissionResponse(requestId: string, wire: 'approve' | 'approve_for_session' | 'reject', optionId?: string, planMode?: 'accept-all' | 'manual'): void {
     const pending = this.frame.approval
     if (pending?.id !== requestId) return
-    if (pending.autoAcceptAt !== undefined) { const { autoAcceptAt: _d, ...manualOnly } = pending; this.patch({ approval: manualOnly }) }
+    if (this.submittingInteractions.has(pending)) return
+    this.submittingInteractions.add(pending)
     const sessionKey = this.sessionKey, sessionId = this.frame.currentId
-    const isCurrent = () => this.sessionKey === sessionKey && this.frame.currentId === sessionId && this.frame.approval?.id === requestId
-    void this.bridge.call('permission_response', { request_id: requestId, response: wire, ...(optionId ? { option_id: optionId } : {}) }).then(result => {
-      if (planMode && result.ok === true && this.sessionKey === sessionKey && this.frame.currentId === sessionId) this.setPermissionMode(planMode)
+    const isCurrent = () => this.sessionKey === sessionKey && this.frame.currentId === sessionId && this.frame.approval === pending
+    const send = async () => {
+      // Tighten the policy before releasing a plan. Never grant broader access on a failed approval.
+      if (planMode === 'manual') {
+        const mode = await this.bridge.call('slash', { command: '/permissions manual', session_key: sessionKey })
+        if (!isCurrent()) return
+        if (mode.ok !== true || mode.permission_mode !== 'manual') throw new Error(str(mode.error) || 'Could not enable manual approval. The plan is still waiting.')
+        this.patch({ permissionMode: 'manual' })
+      }
+      const result = await this.bridge.call('permission_response', { request_id: requestId, response: wire, ...(optionId ? { option_id: optionId } : {}) })
+      if (planMode === 'accept-all' && result.ok === true && this.sessionKey === sessionKey && this.frame.currentId === sessionId) this.setPermissionMode(planMode)
       if (!isCurrent()) return
-      if (result.ok === false) { this.builder.push('notification', { severity: 'error', message: str(result.error) || 'approval refused' }); this.notify() }
-      else this.patch({ approval: null })
-    }).catch(error => { if (isCurrent()) this.fail(error) })
+      if (result.ok !== true) { this.builder.push('notification', { severity: 'error', message: str(result.error) || 'approval refused' }); this.notify() }
+      else this.resolveInteraction('approval', requestId)
+    }
+    void send().catch(error => { if (isCurrent()) this.fail(error) }).finally(() => this.submittingInteractions.delete(pending))
+  }
+
+  // Some older runtimes keep a question on the live board but omit its event on
+  // reconnect. History supplies display text only. Never use a tool id as a reply id.
+  private async restoreUnansweredQuestion(): Promise<void> {
+    if (!this.peek('turnActive') || this.peek('question') || this.peek('approval') || this.isExternalAcpConnected()) return
+    const active = this.builder.snapshot(true).flatMap(b => b.kind === 'tools'
+      ? b.items.filter(t => t.state === 'working' && ['AskUserQuestionTool', 'ask_user', 'clarify'].includes(t.name)) : [])
+    if (active.length !== 1) return
+    const tool = active[0]!, args = parseArgs(tool.input)
+    const { sessionKey, isCurrent } = this.captureSessionRequest()
+    const turn = this.turnCount
+    const current = () => isCurrent() && turn === this.turnCount && this.peek('turnActive') && !this.peek('question') && !this.peek('approval')
+      && !this.isExternalAcpConnected() && this.builder.snapshot(true).some(b => b.kind === 'tools' && b.items.some(t => t.id === tool.id && t.state === 'working'))
+    const rows = Array.isArray(args.questions) ? args.questions.map(recOf) : [args]
+    try {
+      const result = await desktopCall(this.bridge, sessionKey, 'run.list')
+      if (!current()) return
+      const attention = Array.isArray(result.attention) ? result.attention.map(recOf) : []
+      const pending = attention.filter(r => r?.kind === 'question' && str(r.id))
+      if (pending.length === 1 && result.attention_total === attention.length) {
+        const live = pending[0]!
+        const matches = rows.filter(row => row && str(row.question).trim() && str(row.question).trim() === live.title)
+        if (matches.length === 1) {
+          const item = matches[0]!
+          this.enqueueInteraction({
+            // initialize already asked for this window's authorized frames.
+            // A summary without a frame is read-only, even after repeated lookups.
+            requestId: str(live.id), toolCallId: tool.id, replyState: 'locked',
+            items: [{ id: str(item.id) || 'answer', question: str(item.question), options: [], allowFreeform: false }],
+          })
+          return
+        }
+      }
+      this.builder.push('notification', { message: 'Could not restore the answer controls. ' +
+        (pending.length ? 'The runtime has a different pending question.' : attention.length ? 'The runtime is waiting for approval.' : 'The runtime returned no pending request.') })
+    } catch (error) {
+      if (!current()) return
+      this.builder.push('notification', { message: 'Could not check the pending question. ' + desktopError(error) })
+    }
+    this.notify()
+  }
+
+  // A run summary can outlive its owner. Only a matching frame from the
+  // attached session can bring back the answer controls.
+  async checkQuestionAccess(requestId: string, recovery?: 'stop' | 'ask'): Promise<void> {
+    const pending = this.peek('question')
+    if (!pending || pending.requestId !== requestId || pending.replyState !== (recovery ? 'locked' : 'unavailable')) return
+    const { sessionKey, isCurrent } = this.captureSessionRequest(), sessionId = this.frame.currentId, turn = this.turnCount
+    const currentThread = () => isCurrent() && this.turnCount === turn
+    const checking: TaskQuestion = { ...pending, replyState: 'checking' }
+    this.patch({ question: checking })
+    const current = () => currentThread() && this.peek('question') === checking
+    try {
+      if (this.frame.connection !== 'online') throw new Error('Reconnect to this workspace first.')
+      const result = await desktopCall(this.bridge, sessionKey, 'session.open', { history_limit: 0 })
+      if (!current()) return
+      const session = recOf(result.session)
+      if (!sessionId || session?.id !== sessionId || session.key !== sessionKey) throw new Error('The runtime did not reconnect to this thread.')
+      const frames = Array.isArray(result.pending_interactions) ? result.pending_interactions : []
+      for (const raw of frames) {
+        const frame = recOf(raw), payload = recOf(frame?.payload)
+        if (frame?.type !== 'question_request' || !payload || (str(payload.id) || str(payload.request_id)) !== requestId) continue
+        if (pending.toolCallId && payload.tool_call_id !== pending.toolCallId) continue
+        this.onEvent({ type: 'question_request', payload })
+        if (!current()) return
+      }
+      const resultList = await desktopCall(this.bridge, sessionKey, 'run.list')
+      if (!current()) return
+      const attention = Array.isArray(resultList.attention) ? resultList.attention.map(recOf) : []
+      if (!Array.isArray(resultList.attention) || resultList.attention_total !== attention.length || attention.some(r => !r?.id)) {
+        throw new Error('The runtime returned an incomplete list of requests.')
+      }
+      const live = attention.find(r => r?.id === requestId && r.kind === 'question')
+      if (!live) { this.resolveInteraction('question', requestId); return }
+      if (!recovery) {
+        this.patch({ question: { ...pending, replyState: 'locked', replyError: 'Answer not sent. Another connection owns this request.' } })
+        return
+      }
+      // Never stop a different turn, submit to a provider, or discard a queued reply.
+      if (!this.frame.turnActive || !str(session.active_turn_id) || this.isExternalAcpConnected() || pending.mode ||
+          (this.frame.savedAcpBinding && this.frame.savedAcpBinding.transport !== 'native') ||
+          frames.length || attention.length !== 1 || this.queue.length || this.frame.waitingInteractions?.length ||
+          [...this.pendingSteers.values()].some(steer => steer.session === sessionKey && !steer.applied)) {
+        throw new Error('This turn changed or has other pending work. Review the thread before stopping it.')
+      }
+      await this.stopLockedQuestion(checking, sessionId, sessionKey, currentThread, recovery)
+    } catch (error) {
+      if (current()) this.patch({ question: { ...pending, replyError: (recovery ? 'Could not verify the request. ' : 'Answer not sent. ') + desktopError(error) } })
+    } finally {
+      if (this.peek('question') === checking) this.patch({ question: pending })
+    }
+  }
+
+  private async stopLockedQuestion(question: TaskQuestion, sessionId: string, key: string, currentThread: () => boolean, recovery: 'stop' | 'ask'): Promise<void> {
+    const stopping: TaskQuestion = { ...question, replyState: 'stopping' }
+    this.patch({ question: stopping })
+    try {
+      const result = await desktopCall(this.bridge, key, 'turn.cancel', { expected_question_id: question.requestId, expected_session_id: sessionId })
+      if (result.ok !== true) throw new Error('The runtime did not confirm the stop. No new question was sent.')
+      if (!currentThread()) return
+      // An older daemon may send turn_end only to the disconnected owner.
+      // Reconcile from the actual session before offering or sending a new turn.
+      if (!await this.waitForTurnState(key, false, 600)) {
+        if (!currentThread() || this.peek('question') !== stopping) return
+        const resumed = await this.callInitialize({ session_key: key, resume_session_id: sessionId })
+        if (!currentThread() || this.peek('question') !== stopping) return
+        const session = recOf(resumed.session)
+        if (resumed.ok === false || session?.id !== sessionId || session.key !== key || session.active_turn_id) {
+          throw new Error('The runtime has not confirmed that this turn stopped. No new question was sent.')
+        }
+        // Adopting history can update turnCount when the runtime counts the
+        // cancelled turn on completion. Identity was checked just above.
+        this.applyInitializedSession(resumed, { resume_session_id: sessionId })
+      } else if (!currentThread()) return
+      if (recovery !== 'ask' || this.sessionKey !== key || this.frame.currentId !== sessionId ||
+          this.frame.turnActive || this.frame.question || this.frame.approval || this.frame.connection !== 'online' ||
+          this.isExternalAcpConnected() || (this.frame.savedAcpBinding && this.frame.savedAcpBinding.transport !== 'native')) return
+      await this.submitPrompt('Ask me the last unanswered question again here. Wait for my answer before continuing. This message does not grant permission to act.')
+    } catch (error) {
+      if (currentThread() && this.peek('question') === stopping) {
+        this.patch({ question: { ...question, replyState: 'locked', replyError: desktopError(error) } })
+      }
+    }
+  }
+
+  async askSuperagent(requestId: string): Promise<void> {
+    const question = this.frame.question
+    if (!question?.canDelegate || question.replyState || question.requestId !== requestId || this.isExternalAcpConnected()) throw new Error('This question needs your answer.')
+    const result = await this.bridge.call('superagent.send', { question_request_id: requestId, session_id: this.frame.currentId, session_key: this.sessionKey })
+    if (result.ok !== true || result.accepted !== true) throw new Error(str(result.error) || 'Superagent could not take this question.')
   }
 
   answerQuestion(requestId: string, answers: Record<string, string>): void {
-    const sessionKey = this.sessionKey, sessionId = this.frame.currentId
-    const isCurrent = () => this.sessionKey === sessionKey && this.frame.currentId === sessionId && this.frame.question?.requestId === requestId
-    void this.bridge.call('question_response', { request_id: requestId, answers }).then(result => {
-      if (!isCurrent()) return
-      if (result.ok === false) {
-        const message = str(result.error) || 'answer refused'
-        if (!this.frame.turnActive || /no pending|not found|expired|already|unknown/i.test(message)) this.patch({ question: null })
+    const pending = this.frame.question
+    if (!pending || pending.requestId !== requestId || pending.replyState) return
+    const sending = { ...pending, replyState: 'sending' as const }
+    this.patch({ question: sending })
+    const failed = (message: string) => {
+      if (this.peek('question') !== sending) return
+      if (/owned by another connection/i.test(message)) {
+        this.patch({ question: { ...pending, replyState: 'unavailable', replyError: 'Answer not sent. Another connection owns this question.' } })
+        void this.checkQuestionAccess(requestId)
+      } else if (/no pending|not found|expired|already resolved/i.test(message)) {
+        this.resolveInteraction('question', requestId)
         this.builder.push('notification', { severity: 'error', message }); this.notify()
-      } else this.patch({ question: null })
-    }).catch(error => { if (isCurrent()) this.fail(error) })
+      } else this.patch({ question: { ...pending, replyError: message } })
+    }
+    void this.bridge.call('question_response', { request_id: requestId, answers }).then(result => {
+      if (this.peek('question') !== sending) return
+      if (result.ok === true) this.resolveInteraction('question', requestId)
+      else failed(str(result.error) || 'The runtime rejected the answer. Please try again.')
+    }).catch(error => failed(desktopError(error)))
   }
 
   loadModels(force = false): void {
@@ -3245,7 +3448,7 @@ export class Store {
       const adoptedKey = str(session.key) || (typeof extra.session_key === 'string' ? extra.session_key : '')
       if (!extra.resume_session_id && adoptedKey && adoptedKey !== this.sessionKey) {
         this.sessionKey = adoptedKey; this.resetWorkspaceFolds()
-        this.patch({ goal: '', approval: null, question: null, failed: null, compacting: undefined })
+        this.patch({ goal: '', approval: null, question: null, waitingInteractions: [], failed: null, compacting: undefined })
       }
       const boundKey = str(session.key) || str(result.session_id)
       if (extra.resume_session_id && boundKey) {
@@ -3259,17 +3462,16 @@ export class Store {
       if (!extra.resume_session_id && !preserveLiveTranscript) this.adoptHistory(session)
       if (!preserveLiveTranscript) { this.preparingSubmissions.clear(); this.optimisticSubmissions.clear() }
       const reportedContextLimit = num(result.context_limit), contextLimit = reportedContextLimit !== null && reportedContextLimit > 0 ? reportedContextLimit : null
-      const resolvedInteractionIds = new Set<string>()
-      if (preserveLiveTranscript && replay && replay.length > 0) {
+      // Restore outstanding requests first. Replay may resolve one or add another.
+      this.patch({ currentId: sessionId, approval: null, question: null, waitingInteractions: [], interactionHidden: false })
+      for (const raw of Array.isArray(result.pending_interactions) ? result.pending_interactions : []) {
+        const r = recOf(raw), payload = r && recOf(r.payload)
+        if (r && payload && (r.type === 'approval_request' || r.type === 'question_request')) this.onEvent({ type: r.type, payload })
+      }
+      if (preserveLiveTranscript && replay) {
         for (const raw of replay) {
-          const f = recOf(raw), p = f ? recOf(f.params) : null, evPayload = p ? recOf(p.payload) : null
-          if (f?.method === 'event' && p && typeof p.type === 'string' && evPayload) {
-            if (p.type === 'approval_response' || p.type === 'question_response' || p.type === 'question_resolved') {
-              const rid = str(evPayload.request_id) || str(evPayload.id)
-              if (rid) resolvedInteractionIds.add(rid)
-            }
-            this.onEvent({ type: p.type, payload: evPayload })
-          }
+          const f = recOf(raw), p = f && recOf(f.params), payload = p && recOf(p.payload)
+          if (f?.method === 'event' && p && typeof p.type === 'string' && payload) this.onEvent({ type: p.type, payload })
         }
       }
       const daemonInTurn = str(session.active_turn_id) !== '', inflightStartedAt = daemonInTurn ? inflightStartedAtMs(session.inflight) : null
@@ -3288,20 +3490,13 @@ export class Store {
         ...(str(result.reasoning_effort) ? { reasoningEffort: str(result.reasoning_effort) } : {}),
         currentAgentPreset: str(result.agent_name ?? session.agent_id) || this.peek('currentAgentPreset'), branch: str(result.branch),
         daemonWarning: daemonCompatibilityWarning(result), costUsd: costUsdFromPayload(result),
-        costBasis: (result.cost_basis ?? session.cost_basis) === 'subscription' ? 'subscription' : null, contextMax: contextLimit, approval: null, question: null,
+        costBasis: (result.cost_basis ?? session.cost_basis) === 'subscription' ? 'subscription' : null, contextMax: contextLimit,
         ...(this.peek('currentId') !== sessionId ? { goal: '' } : {}),
         ...(daemonInTurn ? { turnStartedAt: resolvedTurnStartedAt, turnSeconds: resolvedTurnSeconds } : { turnActive: false, turnSeconds: 0, turnStartedAt: null, queue: this.queue, liveFocus: null, networkRetrying: false }),
         ...(str(result.permission_mode) ? { permissionMode: str(result.permission_mode) } : {}),
         ...this.telemetryFromSession(session),
       })
       this.adoptFleet(session); this.adoptTodos(session)
-      for (const raw of Array.isArray(result.pending_interactions) ? result.pending_interactions : []) {
-        const r = recOf(raw), p = r ? recOf(r.payload) : null
-        if (r && p && (r.type === 'approval_request' || r.type === 'question_request')) {
-          const rid = str(p.request_id) || str(p.id)
-          if (!rid || !resolvedInteractionIds.has(rid)) this.onEvent({ type: r.type, payload: p })
-        }
-      }
       const inlineSwarm = parseSwarmStatus(result.swarm ?? session.swarm)
       if (explicitNavigation || !preserveLiveTranscript) {
         this.swarmLoadVersion++
@@ -3321,6 +3516,7 @@ export class Store {
       this.learningReviewToken = null; this.learningLoadVersion++
       this.patch({ learning: null, learningCounts: { pending_proposals: 0, pending_lessons: 0 }, learningResults: {}, learningReviewBusy: false, learningOpen: false, ...(extraPatch ?? {}) })
     })
+    void this.restoreUnansweredQuestion()
     this.loadSkillSuggestions(); this.loadCreatorTrace()
     void this.refreshSwarm({ silent: true })
     if (shouldRefreshAcpAgents) void this.refreshAcpAgents({ silent: true })
@@ -3418,6 +3614,7 @@ export class Store {
   }
 
   private onBackgroundEvent(type: string, payload: Readonly<Record<string, unknown>>, sessionId: string): void {
+    if (type === 'approval_request' || type === 'question_request' || type === 'question_response' || type === 'approval_response' || type === 'question_resolved') { this.refreshSessions(); return }
     if (type === 'turn_begin') this.patch({ backgroundJobs: [...this.frame.backgroundJobs.filter(j => j.id !== sessionId), { id: sessionId, title: (str(payload.user_input) || str(payload.text) || 'background task').slice(0, 80), status: 'working' }] })
     else if (type === 'session_title') { const t = str(payload.title); if (t) this.patch({ backgroundJobs: this.frame.backgroundJobs.map(j => (j.id === sessionId ? { ...j, title: t } : j)) }) }
     else if (type === 'turn_end') { this.patch({ backgroundJobs: this.frame.backgroundJobs.filter(j => j.id !== sessionId) }); void this.refreshSessions() }
@@ -3530,7 +3727,7 @@ export class Store {
     void Promise.all([saved, active]).then(([savedRows, activeRows]) => {
       if (revision !== this.sessionsRefresh || (!savedRows && !activeRows)) return
       const currentId = this.frame.currentId, all = activeRows ?? this.frame.live, savedById = new Map((savedRows ?? []).map(r => [r.id, r]))
-      const live = all.filter(r => r.kind === 'main' && r.id !== currentId && !(r.turns === 0 && r.untitled)).map(row => {
+      const live = all.filter(r => r.kind === 'main' && r.id !== currentId && !(r.turns === 0 && r.untitled && r.status !== 'waiting')).map(row => {
         const sr = savedById.get(row.id)
         if (!sr) return row
         const provider = row.provider ?? sr.provider, branch = row.branch ?? sr.branch, activeAt = row.activeAt ?? sr.activeAt
@@ -3639,14 +3836,15 @@ export class Store {
         acpBinding: isConnectedExternal ? binding : null,
         ...(isConnectedExternal ? { savedAcpBinding: null, providerRelay: null, modelMenuOpen: false, pickerOpen: false, reasoningPickerOpen: false, delegationMenuOpen: false, skillSuggestions: [] } : fallbackSaved !== undefined ? { savedAcpBinding: fallbackSaved } : {}),
         acpConnecting: false, acpError: statusError, acpAuthRequired: statusAuthRequired, acpAuthMethods: statusAuthRequired ? statusAuthMethods : [],
-        ...(!isConnectedExternal && wasExternal ? { approval: null, question: null } : {}), ...(agents ? { acpAgents: agents } : {}),
+        ...(!isConnectedExternal && wasExternal ? { approval: null, question: null, waitingInteractions: [] } : {}), ...(agents ? { acpAgents: agents } : {}),
         ...(runtimeTransitioned ? { swarm: null, swarmMessages: [], swarmInspect: null, swarmInspectTarget: null } : {}),
       })
       if (runtimeTransitioned) { void this.refreshSwarm({ silent: true }); this.refreshProviderRelay() }
       return
     }
-    const eventSession = str(payload.session_id)
-    if (eventSession && this.frame.currentId && eventSession !== this.frame.currentId) { this.onBackgroundEvent(type, payload, eventSession); return }
+    // Session adoption and its pending interactions are delivered in one batch.
+    const eventSession = str(payload.session_id), currentId = this.peek('currentId')
+    if (eventSession && currentId && eventSession !== currentId) { this.onBackgroundEvent(type, payload, eventSession); return }
     switch (type) {
       case 'subagent_event': {
         const fleet = foldAgentEvent(this.peek('fleet'), payload), status = str(payload.status).toLowerCase()
@@ -3827,7 +4025,7 @@ export class Store {
         if (matched && pending && pending.rpcSettled && pending.echoed && pending.applied) this.pendingSteers.delete(matched[0])
         return
       }
-      case 'background_changed': void this.syncWorkflowMembersFromBackground(); return
+      case 'background_changed': if (payload.interactions_changed === true) this.refreshSessions(); else void this.syncWorkflowMembersFromBackground(); return
       case 'session_title': { const t = str(payload.title); if (t && (!payload.session_id || str(payload.session_id) === this.frame.currentId)) this.patch({ currentTitle: t }); return }
       case 'agent_preset_selected': { const s = str(payload.agent_preset); if (s) this.patch({ currentAgentPreset: s }); return }
       case 'channel_status': this.applyChannelStatus(channelStatusFrom(payload)); return
@@ -3887,51 +4085,57 @@ export class Store {
       }
       case 'approval_request': {
         const id = str(payload.id) || str(payload.request_id)
-        if (!id || this.frame.approval?.id === id) return
-        const name = str(payload.tool_name) || str(payload.name) || str(payload.action)
-        const autoAcceptAt = /^ExitPlanMode(Tool)?$/.test(name) && !this.isAntigravityConnected() ? Date.now() + 180_000 : undefined
+        if (!id || this.peek('approval')?.id === id) return
         const inputs = recOf(payload.inputs) ?? recOf(payload.arguments), diffs = parseStructuredDiffs(payload.diffs, payload.diff), diff = diffs[0] ?? null
         const options: ApprovalOption[] = (Array.isArray(payload.options) ? payload.options : []).flatMap(raw => {
           const r = recOf(raw), optionId = r ? (str(r.option_id) || str(r.optionId)) : '', warning = r ? str(r.warning) : ''
-          return r && optionId ? [{ optionId, name: str(r.name) || optionId, kind: str(r.kind) || 'allow_once', ...(warning ? { warning } : {}) }] : []
+          return r && optionId ? [{ optionId, name: str(r.name) || optionId, kind: str(r.kind) || 'unknown', ...(warning ? { warning } : {}) }] : []
         })
         const allowPermanent = typeof payload.allow_permanent === 'boolean' ? payload.allow_permanent : options.length > 0 ? options.some(o => o.kind === 'allow_always') : undefined
         const toolName = str(payload.tool_name) || str(payload.name)
-        this.patch({
-          approval: {
-            id, ...(autoAcceptAt === undefined ? {} : { autoAcceptAt }), action: str(payload.action),
+        this.enqueueInteraction({
+            id, action: str(payload.action),
             description: str(payload.description) || `${str(payload.name)} ${str(JSON.stringify(payload.arguments ?? ''))}`.trim(),
             ...(str(payload.tool_call_id) ? { toolCallId: str(payload.tool_call_id) } : {}), ...(toolName ? { toolName } : {}), ...(inputs ? { inputs } : {}),
             ...(str(payload.cwd) ? { cwd: str(payload.cwd) } : {}), ...(str(payload.reason) ? { reason: str(payload.reason) } : {}),
             ...(str(payload.permission_mode) ? { permissionMode: str(payload.permission_mode) } : {}), ...(allowPermanent !== undefined ? { allowPermanent } : {}),
             ...(diff ? { diff } : {}), ...(diffs.length ? { diffs } : {}), ...(options.length ? { options } : {}),
-          },
-          interactionHidden: false,
         })
         return
       }
       case 'question_request': {
-        const requestId = str(payload.id), mode: 'form' | 'url' | undefined = payload.mode === 'url' ? 'url' : payload.mode === 'form' ? 'form' : undefined
+        const requestId = str(payload.id) || str(payload.request_id), mode: 'form' | 'url' | undefined = payload.mode === 'url' ? 'url' : payload.mode === 'form' ? 'form' : undefined
         const url = str(payload.url) || undefined, elicitationId = str(payload.elicitation_id) || str(payload.elicitationId) || undefined, message = str(payload.message) || undefined
-        const parsedItems = (Array.isArray(payload.questions) ? payload.questions : []).map(raw => {
+        const parsedItems = (Array.isArray(payload.questions) ? payload.questions : mode === 'url' ? [] : [{ ...payload, id: str(payload.question_id) || 'answer' }]).map(raw => {
           const item = recOf(raw) ?? {}
-          return { id: str(item.id) || 'answer', question: str(item.question), options: Array.isArray(item.options) ? item.options.filter(o => typeof o === 'string') : [], allowFreeform: item.allow_free_form !== false, ...(item.multi_select === true || item.multiSelect === true ? { multiSelect: true } : {}), ...(str(item.placeholder) ? { placeholder: str(item.placeholder) } : {}) }
+          return { id: str(item.id) || 'answer', question: str(item.question) || str(item.prompt) || str(item.message), options: Array.isArray(item.options) ? item.options.map(o => str(o) || str(recOf(o)?.label)).filter(Boolean) : [], allowFreeform: (item.allow_free_form ?? item.allow_freeform ?? item.allowFreeform) !== false, ...(item.multi_select === true || item.multiSelect === true ? { multiSelect: true } : {}), ...(str(item.placeholder) ? { placeholder: str(item.placeholder) } : {}) }
         }).filter(i => i.question)
         const items = parsedItems.length ? parsedItems : mode === 'url' && url ? [{ id: 'url_consent', question: message || 'Open external link to continue', options: ['Open link & continue', 'Decline'], allowFreeform: false }] : []
         if (!requestId || !items.length) return
-        const question = { requestId, toolCallId: str(payload.tool_call_id), items, ...(mode ? { mode } : {}), ...(url ? { url } : {}), ...(elicitationId ? { elicitationId } : {}), ...(message ? { message } : {}) }
-        this.patch({ question, interactionHidden: false })
+        const local = !mode && !this.isExternalAcpConnected()
+        const review = local && payload.superagent_review === 'needs_user' ? { needsOwner: true }
+          : local && payload.can_delegate === true ? (payload.superagent_review === 'reviewing' ? { replyState: 'reviewing' as const } : { canDelegate: true }) : {}
+        const question = { requestId, toolCallId: str(payload.tool_call_id), items, ...review, ...(mode ? { mode } : {}), ...(url ? { url } : {}), ...(elicitationId ? { elicitationId } : {}), ...(message ? { message } : {}) }
+        this.enqueueInteraction(question)
         if (mode !== 'url' && isPlanReview(question) && this.agentText.trim()) this.capturePlan(this.agentText)
         return
       }
-      case 'question_response': { if (this.frame.question?.requestId === (str(payload.id) || str(payload.request_id))) this.patch({ question: null }); return }
+      case 'question_response':
       case 'question_resolved': {
-        const id = str(payload.id) || str(payload.request_id), eid = str(payload.elicitation_id) || str(payload.elicitationId), cur = this.frame.question
-        if (cur && ((id && cur.requestId === id) || (eid && cur.elicitationId === eid))) this.patch({ question: null })
+        const id = str(payload.id) || str(payload.request_id)
+        if (payload.answered_by === 'superagent') {
+          const values = Object.values(recOf(payload.answers) ?? {}).filter(v => typeof v === 'string').join(' · ')
+          this.builder.push('notification', { message: values ? `Superagent answered “${values}”` : 'Superagent answered this question.' })
+          this.notify()
+        }
+        this.resolveInteraction('question', id, str(payload.elicitation_id) || str(payload.elicitationId))
         return
       }
-      case 'approval_response': { const id = str(payload.request_id) || str(payload.id); if (id && this.frame.approval?.id === id) this.patch({ approval: null }); return }
+      case 'approval_response':
+        this.resolveInteraction('approval', str(payload.request_id) || str(payload.id))
+        return
       case 'turn_end': {
+        if (payload.unstarted === true && (this.peek('question') || this.peek('approval'))) return
         const stopReason = typeof payload.stop_reason === 'string' ? payload.stop_reason : ''
         for (const [id, steer] of this.pendingSteers) {
           if (steer.session !== this.sessionKey || !steer.rpcSettled) continue
@@ -3949,7 +4153,7 @@ export class Store {
         this.turnError = null; this.stopTick(); this.queue = []; this.pendingAgentCalls.clear(); this.activeMetricTools.clear()
         if (![...this.agentMembers.values()].some(m => m.status === 'working' && !m.backgroundTaskId)) this.stopFleetPoll()
         const elapsedSeconds = this.frame.turnStartedAt != null ? Math.max(this.frame.turnSeconds, Math.floor((Date.now() - this.frame.turnStartedAt) / 1000)) : this.frame.turnSeconds
-        this.patch({ turnActive: false, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null })
+        this.patch({ turnActive: false, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
         void this.refreshGoal(); this.refreshFleet(); this.loadSkillSuggestions(); this.loadCreatorTrace(); void this.refreshSessions(); return
       }
       case 'local_setup': {
@@ -4073,7 +4277,7 @@ export class Store {
   }
 
   private materializeFrame(): Snapshot {
-    const before = this.frame, merge = this.pendingPatch
+    const merge = this.pendingPatch
     this.pendingPatch = null; this.frameDirty = false
     const base = this.baseFrame
     if (merge) {
@@ -4093,14 +4297,6 @@ export class Store {
     if (this.logDirty) Object.defineProperty(next, 'log', { enumerable: true, configurable: true, get: () => this.readLogView() })
     this.frame = next
     if (merge) {
-      const pending = next.approval, agyActive = this.isAntigravityConnected(), wasAgyActive = Boolean(before.acpBinding?.connected && before.acpBinding.provider === 'antigravity')
-      if (pending !== before.approval || before.currentId !== next.currentId || next.connection === 'offline' || agyActive !== wasAgyActive) {
-        clearTimeout(this.planTimer); this.planTimer = undefined
-        if (pending !== before.approval && pending?.autoAcceptAt !== undefined && next.connection !== 'offline' && !agyActive) {
-          const { isCurrent } = this.captureSessionRequest()
-          this.planTimer = setTimeout(() => { if (isCurrent() && this.frame.approval === pending && !this.isAntigravityConnected()) this.approvePlan(pending.id, 'accept-all') }, Math.max(0, pending.autoAcceptAt - Date.now()))
-        }
-      }
       if ('currentId' in merge || 'cwd' in merge) rememberSession((next.storageScope ?? '') + next.cwd, next.currentId)
     }
     return next

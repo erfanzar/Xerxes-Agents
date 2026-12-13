@@ -13,8 +13,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ProfileStore } from '../src/bridge/profiles.js'
+import { collabState, enqueueSteer, settleSteers } from '../src/daemon/collaboration.js'
 import { LocalSuperagent } from '../src/daemon/localSuperagent.js'
+import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { InMemoryDaemonRuntime, type DaemonEvent, type DaemonSession, type TurnRunControls, type TurnRunner } from '../src/daemon/runtime.js'
+import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import { COMMAND_SPECS } from '../src/hub/commandRouter.js'
 import { supervisorStepLabel } from '../src/hub/supervisor/runner.js'
@@ -416,6 +419,114 @@ test('local Superagent supports existing-task start, steer, goal.set, stop, sess
     expect(switchedModel).toEqual({ ok: true, config: { profile: 'Gemini', model: 'gemini-2.5-pro', effort: null } })
   } finally {
     client?.close(); await server.stop(); await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(['attached', 'private review', 'guarded stop'] as const)('a Supervisor task hands off its pending plan and live questions (%s)', async mode => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-delegated-plan-')))
+  const profileStore = new ProfileStore(join(root, 'profiles.json'))
+  const model = 'anthropic/claude-sonnet-4'
+  profileStore.save({ name: 'fixture', provider: 'openrouter', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1', model, setActive: true })
+  const interactions = new DaemonInteractionBoard()
+  let taskId = '', submitted = false, picked = ''
+  const runtime = new InMemoryDaemonRuntime({
+    async *run(session, _text, signal) {
+      taskId = session.id
+      const request = {
+        requestId: 'plan-ready', description: 'Review the plan', inputs: {},
+        toolCall: { id: 'exit-plan', type: 'function' as const, function: { name: 'ExitPlanModeTool', arguments: {} } },
+      }
+      yield { type: 'approval_request', payload: { id: request.requestId, tool_name: request.toolCall.function.name } }
+      const decision = await interactions.permissionBroker(taskId).request(request, signal)
+      if (decision !== 'approve') return
+      const answer = await interactions.ask(taskId, { question: 'Which report?', delegable: mode === 'private review', options: ['Weekly', 'Daily'] }, signal)
+      picked = answer
+      yield { type: 'text_part', payload: { text: answer } }
+    },
+  }, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), model, interactions })
+  const server = new DaemonServer({
+    runtime, interactions, profileStore, skillDirectories: [], projectDirectory: root, socketPath: join(root, 'rpc.sock'),
+    eventJournal: { directory: join(root, 'events') }, localSuperagentDbPath: join(root, 'local.sqlite'), autoTitle: false, autoSnapshotTurns: false,
+    hubModelClientFactory: () => ({
+      async complete(req): Promise<LlmCompletion> {
+        if (req.tools?.length === 2 && req.tools.some(t => t.function.name === 'answer_question')) {
+          return { content: '', thinking: '', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls: [
+            { id: 'report', type: 'function', function: { name: 'answer_question', arguments: {
+              workspace_id: 'local', task_id: taskId, request_id: interactions.pendingQuestionIds()[0]!, answers: { answer: 'Weekly' },
+            } } },
+          ] }
+        }
+        const start = !submitted
+        submitted = true
+        return { content: start ? '' : 'Started.', thinking: '', usage: { inputTokens: 1, outputTokens: 1 },
+          toolCalls: start ? [{ id: 'launch', type: 'function', function: { name: 'task_start', arguments: { workspace_id: 'local', text: 'Write a plan' } } }] : [] }
+      },
+      async *stream(): AsyncGenerator<LlmDelta> {}, async close() {},
+    }),
+  })
+  const supervisor = connectInMemory(server), viewer = connectInMemory(server)
+  try {
+    await supervisor.call('initialize', { session_key: 'other', session_owned_turns: true })
+    await supervisor.call('superagent.open')
+    if (mode !== 'private review') await supervisor.call('superagent.control', { autopilot: { enabled: true, mode: 'auto' } })
+    await supervisor.call('superagent.send', { text: 'Start a task.' })
+    if (mode === 'private review') {
+      await until(() => supervisor.notifications.some(n => n.method === 'superagent_event' && n.params.kind === 'confirmation') || !!taskId)
+      const confirmation = supervisor.notifications.find(n => n.method === 'superagent_event' && n.params.kind === 'confirmation')
+      if (confirmation) await supervisor.call('superagent.respond', { confirmation_id: (confirmation.params.confirmation as { id: string }).id, decision: 'confirm' })
+    }
+    await until(() => interactions.pendingPermissionIds().includes('plan-ready'))
+    const attached = await viewer.call('initialize', { resume_session_id: taskId, project_dir: root, session_owned_turns: true })
+    expect(attached.pending_interactions).toMatchObject([{ type: 'approval_request', payload: { id: 'plan-ready' } }])
+    const response = { request_id: 'plan-ready', response: 'approve' }
+    expect((await supervisor.call('permission_response', response)).ok).toBe(false)
+    expect((await viewer.call('permission_response', response)).ok).toBe(true)
+    await until(() => viewer.notifications.some(n => n.method === 'question_request'))
+    if (mode === 'private review') {
+      expect(viewer.notifications.find(n => n.method === 'question_request')?.params.superagent_review).toBe('reviewing')
+      await until(() => viewer.notifications.some(n => n.method === 'turn_end'))
+      expect(picked).toBe('Weekly')
+      expect(viewer.notifications.find(n => n.method === 'question_response')?.params.answered_by).toBe('superagent')
+      expect(interactions.pendingQuestionIds()).toEqual([])
+      return
+    }
+    const [request_id] = interactions.pendingQuestionIds()
+    if (!request_id) throw new Error('Expected a pending question before reconnect')
+    // A replacement desktop can reattach, while the Superagent's original
+    // window is still viewing a different session and cannot answer there.
+    const reconnected = connectInMemory(server)
+    try {
+      const sessionKey = runtime.listSessions().find(s => s.id === taskId)!.sessionKey
+      const reopened = await reconnected.call('session.open', { session_key: sessionKey, history_limit: 0 })
+      expect(reopened.session).toMatchObject({ id: taskId, key: sessionKey })
+      expect(reopened.pending_interactions).toMatchObject([{ type: 'question_request', payload: { id: request_id } }])
+      const guardedStop = await reconnected.call('turn.cancel', { session_key: sessionKey, expected_session_id: taskId, expected_question_id: 'stale' })
+      expect(guardedStop).toMatchObject({ ok: false, error: expect.stringContaining('Nothing was stopped') })
+      if (mode === 'guarded stop') {
+        const guard = { session_key: sessionKey, expected_session_id: taskId, expected_question_id: request_id }
+        expect((await reconnected.call('turn.cancel', { ...guard, expected_session_id: 'other' })).ok).toBe(false)
+        const state = collabState(runtime.sessionStatus(sessionKey)!.metadata)
+        const entry = enqueueSteer(state, { text: 'Keep my draft', display_name: 'user', principal_id: 'local', image_count: 0 })
+        expect(await reconnected.call('turn.cancel', guard)).toMatchObject({ ok: false, error: expect.stringContaining('queued messages') })
+        expect(entry.status).toBe('queued')
+        expect(interactions.pendingQuestionIds()).toEqual([request_id])
+        settleSteers(state, new Set([entry.steer_id]), 'applied')
+        expect((await reconnected.call('turn.cancel', guard)).ok).toBe(true)
+        await until(() => viewer.notifications.some(n => n.method === 'turn_end'))
+        expect(interactions.pendingQuestionIds()).toEqual([])
+        expect(picked).toBe('')
+        return
+      }
+      const reply = { request_id, answers: { answer: 'yes' } }
+      expect((await supervisor.call('question_response', reply)).ok).toBe(false)
+      expect((await reconnected.call('question_response', reply)).ok).toBe(true)
+      expect((await viewer.call('question_response', reply)).ok).toBe(false)
+    } finally { reconnected.close() }
+    await until(() => viewer.notifications.some(n => n.method === 'turn_end'))
+    expect(supervisor.notifications.some(n => n.method === 'question_request')).toBe(false)
+  } finally {
+    if (taskId) interactions.cancelSession(taskId)
+    supervisor.close(); viewer.close(); await server.stop(); await rm(root, { recursive: true, force: true })
   }
 })
 
@@ -1275,6 +1386,11 @@ test('autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or brow
     expect(wakeToolOutputs.filter(out => out.includes('"state":"pending_confirmation"')).length).toBe(2); const opened = agent.open({})
     const pendingCards = (opened.confirmations as Array<{ tool: string; state: string }>).filter(c => c.state === 'pending')
     expect(pendingCards.map(c => c.tool).sort()).toEqual(['workspace.run', 'workspace.write'])
+    const run = pendingCards.find(c => c.tool === 'workspace.run') as { id: string; tool: string; state: string; created_at: string }
+    expect(Date.parse(run.created_at)).toBeGreaterThan(0)
+    expect(await agent.list({ kind: 'run_preview', confirmation_id: run.id })).toMatchObject({ ok: true, kind: 'argv', preview: '["bun","--version"]' })
+    await agent.respond({ confirmation_id: run.id, decision: 'cancel' })
+    expect(await agent.list({ kind: 'run_preview', confirmation_id: run.id })).toEqual({ ok: false })
   } finally {
     agent.close(); await rm(root, { recursive: true, force: true })
   }
@@ -1709,5 +1825,123 @@ test('local Superagent allows live owner local task_start(antigravity), blocks t
     expect(pendingCards.some(c => c.tool === 'task.start' && c.summary.includes('Background wake AGY prompt'))).toBe(true)
   } finally {
     agent.close(); await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(['manual', 'auto', 'observe', 'first', 'unsure', 'wrong', 'unexpected tool', 'consent', 'paused'] as const)('native question handoff through local Superagent (%s)', async mode => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-delegated-question-')))
+  const profileStore = new ProfileStore(join(root, 'profiles.json')), model = 'gpt-4o'
+  profileStore.save({ name: 'fixture', provider: 'openrouter', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1', model, setActive: true })
+  const interactions = new DaemonInteractionBoard()
+  let taskId = '', requestId = '', step = 0, pendingRead = ''
+  const replies: string[] = []
+  const first = !['manual', 'auto', 'observe'].includes(mode)
+  const prompt = mode === 'consent' ? 'Can I take over the screen for about 5 minutes to record the demo?' : 'Which report?'
+  const exposed: string[] = []
+  const runner = new AgentTurnRunner({
+    interactions, model, tools: [{ type: 'function', function: { name: 'AskUserQuestionTool', description: 'Ask', parameters: { type: 'object' } } }],
+    llm: { async *stream(req) {
+      const completed = req.messages.find(m => m.role === 'tool')
+      if (completed) {
+        replies.push(String(completed.content))
+        yield { content: 'Done' }
+        return
+      }
+      yield { toolCalls: [{ id: 'ask', type: 'function', function: { name: 'AskUserQuestionTool', arguments: {
+        id: 'report', question: prompt, options: ['Daily', 'Weekly'], allow_free_form: false,
+      } } }] }
+    } },
+  })
+  const runtime = new InMemoryDaemonRuntime(runner, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), model, interactions })
+  const server = new DaemonServer({
+    runtime, interactions, profileStore, skillDirectories: [], projectDirectory: root, socketPath: join(root, 'rpc.sock'),
+    eventJournal: { directory: join(root, 'events') }, localSuperagentDbPath: join(root, 'local.sqlite'), autoTitle: false, autoSnapshotTurns: false,
+    hubModelClientFactory: () => ({
+      async complete(req): Promise<LlmCompletion> {
+        step++
+        if (step === 1) exposed.push(...(req.tools ?? []).map(t => t.function.name))
+        if (mode === 'unexpected tool') return {
+          content: '', thinking: '', usage: { inputTokens: 1, outputTokens: 1 },
+          toolCalls: [{ id: 'stop', type: 'function', function: { name: 'task_stop', arguments: { workspace_id: 'local', task_id: taskId } } }],
+        }
+        if (mode === 'unsure') return { content: 'I am unsure.', thinking: '', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls: [] }
+        if (step === 2) pendingRead = JSON.stringify(req.messages.filter(m => m.role === 'tool'))
+        const args = { workspace_id: 'local', task_id: taskId }
+        const toolCalls: ToolCall[] = step === 1 ? [{ id: 'list', type: 'function', function: { name: 'pending_interactions', arguments: args } }]
+          : step === 2 ? [{ id: 'answer', type: 'function', function: { name: 'answer_question', arguments: { ...args, request_id: mode === 'wrong' ? 'other' : interactions.pendingQuestionIds()[0] ?? '', answers: { report: 'Weekly' } } } }] : []
+        return { content: toolCalls.length ? '' : 'Reviewed.', thinking: '', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls }
+      },
+      async *stream(): AsyncGenerator<LlmDelta> {}, async close() {},
+    }),
+  })
+  const client = connectInMemory(server)
+  try {
+    const opened = await client.call('initialize', { session_key: 'work', project_dir: root, session_owned_turns: true, superagent_questions: first })
+    taskId = String(opened.session_id)
+    await client.call('superagent.open')
+    if (mode === 'paused') await client.call('superagent.control', { paused: true })
+    if (mode === 'auto' || mode === 'observe') await client.call('superagent.control', { autopilot: { enabled: true, mode } })
+    const submitted = await client.call('turn.submit', { session_key: 'work', text: 'Help me decide' })
+    expect(submitted.ok).toBe(true)
+    await until(() => client.notifications.some(e => e.method === 'question_request' || e.method === 'turn_end' || e.method === 'approval_request'))
+    expect(client.notifications.some(e => e.method === 'question_request')).toBe(true)
+    const question = client.notifications.find(e => e.method === 'question_request')!.params
+    expect(question).toMatchObject({ questions: [{ id: 'report', question: prompt }] })
+    expect(question.can_delegate).toBe(mode === 'consent' ? undefined : true)
+    if (first) expect(question.superagent_review).toBe(mode === 'consent' ? 'needs_user' : 'reviewing')
+    requestId = String(question.id)
+    const delegation = { session_key: 'work', session_id: taskId, question_request_id: requestId }
+    if (mode === 'manual') {
+      expect(step).toBe(0)
+      const rows = await client.call('session.active_list', { history_limit: 0 })
+      expect(rows.sessions).toContainEqual(expect.objectContaining({ id: taskId, pending_interaction_count: 1 }))
+      expect((await client.call('superagent.send', { ...delegation, session_id: 'wrong' })).accepted).toBe(false)
+      const session = runtime.sessionStatus('work')!
+      const nativeModel = session.model
+      try {
+        session.model = 'antigravity/gemini'
+        expect((await client.call('superagent.send', delegation)).accepted).toBe(false)
+      } finally {
+        session.model = nativeModel
+      }
+      expect((await client.call('superagent.send', delegation)).accepted).toBe(true)
+    }
+    if (first && mode !== 'first') {
+      await until(() => client.notifications.some(e => e.method === 'question_request' && e.params.superagent_review === 'needs_user'))
+      const requests = client.notifications.filter(e => e.method === 'question_request' && e.params.superagent_review === 'needs_user')
+      expect(requests.map(e => e.params.id)).toEqual([requestId])
+      expect(replies).toEqual([])
+      expect(step).toBe(mode === 'wrong' ? 2 : mode === 'unsure' || mode === 'unexpected tool' ? 1 : 0)
+      expect((await client.call('superagent.send', delegation)).accepted).toBe(false)
+      expect(client.notifications.some(e => e.method === 'superagent_event' && e.params.kind === 'message' &&
+        (e.params.message as { text: string }).text.includes(prompt))).toBe(true)
+      expect(interactions.pendingQuestionIds()).toEqual([requestId])
+      expect((await client.call('question_response', { request_id: requestId, answers: { report: 'Daily' } })).ok).toBe(true)
+      await until(() => client.notifications.some(e => e.method === 'turn_end'))
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).not.toContain('answered_by')
+      return
+    }
+    await until(() => step >= (first ? 2 : 3))
+    if (first) expect(exposed.sort()).toEqual(['answer_question', 'pending_interactions'])
+    if (mode === 'observe') {
+      expect(replies).toEqual([])
+      expect((await client.call('question_response', { request_id: requestId, answers: { report: 'Daily' } })).ok).toBe(true)
+    }
+    await until(() => client.notifications.some(e => e.method === 'turn_end'))
+    if (first) expect(client.notifications.filter(e => e.method === 'question_request')).toHaveLength(1)
+    expect(pendingRead).toContain(requestId)
+    expect(pendingRead).toContain('Which report?')
+    expect(pendingRead).toContain('Weekly')
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toContain(mode === 'observe' ? 'Daily' : 'Weekly')
+    expect(replies[0]?.includes('answered_by')).toBe(mode !== 'observe')
+    const response = client.notifications.find(e => e.method === 'question_response')?.params
+    expect(response?.answered_by).toBe(mode === 'observe' ? undefined : 'superagent')
+    expect((await client.call('superagent.send', delegation)).accepted).toBe(false)
+    expect(interactions.pendingQuestionIds()).toEqual([])
+  } finally {
+    if (taskId) interactions.cancelSession(taskId)
+    client.close(); await server.stop(); await rm(root, { recursive: true, force: true })
   }
 })

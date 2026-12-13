@@ -715,10 +715,12 @@ export function sideQuestionToolTarget(args: JsonObject, workspaceDir: string): 
   if (patRaw && pathRaw) return `${patRaw.slice(0, 36)} (${fmt(pathRaw)})`; if (patRaw) return patRaw.slice(0, 48); if (pathRaw) return fmt(pathRaw);
   for (const val of Object.values(args)) if (typeof val === 'string' && val.trim()) return val.trim().slice(0, 48); return ''; }
 export function selectAcpPermissionOption(options: readonly AcpPermissionOption[], decision: 'approve' | 'approve_for_session' | 'reject'): AcpClientPermissionResponse {
-  const pick = (k1: string, k2: string, re: RegExp) => options.find(i => i.kind === k1) ?? options.find(i => i.kind === k2) ?? options.find(i => re.test(i.name));
-  const chosen = (decision === 'approve' ? pick('allow_once', 'allow_always', /\ballow|approve\b/i)
-    : decision === 'approve_for_session' ? pick('allow_always', 'allow_once', /\balways|allow|approve\b/i) : undefined)
-    ?? pick('reject_once', 'reject_always', /\breject|deny|cancel\b/i);
+  // A one-time choice must never become a permanent grant or an arbitrary first option.
+  const once = (kind: 'allow_once' | 'reject_once', label: RegExp) =>
+    options.find(o => o.kind === kind) ?? options.find(o => !o.kind && label.test(o.name.trim()));
+  const chosen = decision === 'reject' ? once('reject_once', /^(deny|reject|cancel)( once)?$/i)
+    : (decision === 'approve_for_session' ? options.find(o => o.kind === 'allow_always') : undefined)
+      ?? once('allow_once', /^(allow|approve)( once)?$/i);
   return chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' };
 }
 const normSlash = (s: string): string => s.trim().replace(/^\/+/, '').toLowerCase();

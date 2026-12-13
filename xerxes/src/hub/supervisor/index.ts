@@ -30,7 +30,7 @@ import { createSupervisorHandlers, type SupervisorHandlers } from './handlers.js
 import { ModelAvailability } from './modelAvailability.js'
 import { DEFAULT_SUPERVISOR_MAX_TOKENS_PER_WINDOW, SupervisorRunner, createModelDigestSummarizer, type SupervisorModelPort, type SupervisorQuotas, type SupervisorStatusInput } from './runner.js'
 import { SupervisorThreads, autopilotThreadId, delegatedScopes, messageToWire, type MessageSource, type ScopeReader, type SupervisorEventSink, type ThreadMessage, type UserPrincipal } from './threads.js'
-import { createSupervisorToolRegistry, type SupervisorToolDeps } from './tools.js'
+import { createSupervisorToolRegistry, type QuestionReview, type SupervisorToolDeps } from './tools.js'
 import { WatchService, type WatchEvent } from './watch.js'
 
 export { SupervisorGrantOverlay } from './actions.js'
@@ -62,6 +62,7 @@ export interface HubSupervisorOptions {
   readonly identity: Pick<HubIdentityPort, 'grantsFor' | 'audit'> & Partial<Pick<HubIdentityPort, 'onRevoked'>>
   readonly overlay: SupervisorGrantOverlay; readonly execute: ActionExecutor
   readonly risk?: Omit<RiskActionHost, 'isOwner'>; readonly resolveWorkspaceRoot?: (workspaceId: string) => string | undefined
+  readonly pendingInteractions?: (workspaceId: string, sessionId: string) => PendingInteractions | undefined
   readonly webResearch?: AbilityWebResearchPorts; readonly isAntigravitySession?: (workspaceId: string, sessionId: string) => boolean
   readonly onDotsChanged?: (owner: string, dots: readonly DotWire[]) => void; readonly onInboxPosted?: (owner: string, item: InboxWire, unreadCount: number) => void
   readonly workspaces: Pick<HubWorkspaceView, 'list' | 'projection' | 'health'>; readonly backend: Pick<CommandBackend, 'call'>
@@ -229,10 +230,12 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     ...(pushSimple === undefined ? {} : { push: pushSimple }), onWatchCard: a => watch.cardProposed(a), onError: report,
   })
 
-  const pendingOf = (ws: string, s: string): PendingInteractions | undefined => options.events === undefined ? undefined : scanPendingInteractions(options.events, ws, s)
+  const pendingOf = options.pendingInteractions ?? ((ws: string, s: string): PendingInteractions | undefined =>
+    options.events === undefined ? undefined : scanPendingInteractions(options.events, ws, s))
   const supervisorAudit = new SupervisorAudit(identity, report)
 
   const answerQuestion = async (input: {
+    readonly questionReview?: QuestionReview
     readonly threadId: string; readonly workspaceId: string; readonly sessionId: string; readonly requestId: string
     readonly answers: Readonly<Record<string, string>>; readonly requester: UserPrincipal; readonly reader: ScopeReader
     readonly trigger: boolean; readonly othersInContext: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
@@ -241,7 +244,16 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     const signal = control.signal, { workspaceId, sessionId, requestId } = input
     const watched = observedAnswer(input, 'question', Object.values(input.answers).join('; '))
     if (watched !== undefined) return watched
-    const grant = autopilotGrant(input)
+    const questionGrant = (): AutopilotGrant | undefined => {
+      const review = input.questionReview
+      if (!review) return autopilotGrant(input)
+      const thread = threads.get(input.threadId)
+      if (!input.trigger || input.othersInContext || thread?.kind !== 'private' || thread.ownerId !== input.requester.id ||
+          !input.requester.hubOwner || !isOwner(input.requester.id) || !review.isCurrent() ||
+          review.workspaceId !== workspaceId || review.sessionId !== sessionId || review.requestId !== requestId) return undefined
+      return { owner: input.requester, wake: true }
+    }
+    const grant = questionGrant()
     if (grant === undefined) throw new SupervisorDenied("XERXES answers a task's question only for the Hub owner, in a conversation with nobody else in it. Ask the owner to answer it.")
     if (input.trigger && (input.target === undefined || input.target.workspaceId !== workspaceId || input.target.sessionId !== sessionId)) {
       throw new SupervisorDenied('Autonomous wake turns may only answer questions on the exact task that triggered the wake. Ask the owner to answer it.')
@@ -273,7 +285,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     signal.throwIfAborted()
     await control.reserve('command', `answer-${sha256Hex(JSON.stringify([workspaceId, sessionId, requestId]))}`)
     signal.throwIfAborted(); control.assertActive()
-    if (!isOwner(owner.id) || autopilotGrant(input)?.owner.id !== owner.id) throw new SupervisorDenied('The current owner or question-answer authority changed')
+    if (!isOwner(owner.id) || questionGrant()?.owner.id !== owner.id) throw new SupervisorDenied('The current owner or question-answer authority changed')
     scopes = delegatedScopes({ ...owner, hubOwner: isOwner(owner.id) }, identity.grantsFor(owner.id), target, clock())
     const current = pendingOf(workspaceId, sessionId)?.questions.find(r => r.request_id === requestId)
     if (!scopes.has('question.delegated') || current === undefined || JSON.stringify(current) !== JSON.stringify(question)) throw new SupervisorDenied('The question or effective authority changed; nothing was answered')
@@ -289,6 +301,14 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       else { report(error, 'autopilot answer dispatch'); state = 'unknown'; message = 'The answer may have been sent; its outcome is unknown.' }
     }
     await supervisorAudit.recordBestEffort(entry('outcome', state))
+    if (input.questionReview) {
+      // Keep local decisions in the owner's conversation, out of the shared feed.
+      if (state === 'accepted') {
+        const { message } = threads.append({ threadId: input.threadId, role: 'system', text: `Superagent answered “${flatClip(question.questions[0]?.question ?? 'Question', 160)}” with “${flatClip(Object.values(answers).join(', '), 300)}”.` })
+        threads.emit(input.threadId, 'supervisor.thread_event', { message: messageToWire(message) })
+      }
+      return { state, request_id: requestId }
+    }
     const title = (workspaces.projection(workspaceId)?.sessions[sessionId]?.title ?? sessionId).replace(/\s+/g, ' ').trim().slice(0, 80)
     try {
       postShared(workspaceId, sessionId, owner.id, state === 'accepted' ? `Autopilot answered “${title}”: ${flatClip(Object.values(answers).join('; '), 300)}` : `Autopilot needs you: it could not answer “${title}”${message === undefined ? '' : ` (${message.slice(0, 200)})`}.`)

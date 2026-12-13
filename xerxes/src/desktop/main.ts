@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, webContents, type IpcMainInvokeEvent } from 'electron'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -37,7 +37,7 @@ import { detachDaemon, registerDaemonBridge, registerSuperagentBridge } from './
 import { LiveSpeech } from './main/liveSpeech.js'
 import { AGY_TERMS_URL, ensureLocalProviderClis, installLocalAgyCli } from './main/localProviderSetup.js'
 import { desktopMachineCommand } from './main/machines.js'
-import { readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
+import { macNotificationDelivered, readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
 import { createMacPermissions, registerMacPermissionsIpc } from './main/macPermissions.js'
 import { electronMacPermissionsPort } from './main/macPermissionsPort.js'
 import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
@@ -162,7 +162,7 @@ function navigateNotificationTarget(win: BrowserWindow, contents: Electron.WebCo
   if (win.isMinimized()) win.restore(); win.show(); win.focus(); activateSurface(contents.id)
   if (target && !contents.isDestroyed()) contents.send('desktop:navigate', target)
 }
-function deliverNotification(win: BrowserWindow, contents: Electron.WebContents, decision: NotifyDecision, stillBound: () => boolean, dedupKey?: string): boolean {
+function deliverNotification(win: BrowserWindow, contents: Electron.WebContents, decision: NotifyDecision, stillBound: () => boolean, dedupKey?: string, onResult?: (shown: boolean) => void): boolean {
   if (win.isDestroyed()) return false
   if (dedupKey) {
     const now = Date.now(), prev = recentNotifications.get(dedupKey)
@@ -174,15 +174,39 @@ function deliverNotification(win: BrowserWindow, contents: Electron.WebContents,
     if (process.platform === 'darwin') { app.dock?.setBadge(String(unreadNotificationCount)); app.dock?.bounce(decision.urgent ? 'critical' : 'informational') }
     else win.flashFrame(true)
   }
-  if (!Notification.isSupported()) return false
-  const ping = new Notification({ title: decision.title, body: decision.body, silent: false, ...(process.platform === 'linux' ? { urgency: decision.urgent ? 'critical' : 'normal' } : {}) })
-  activeNotifications.add(ping)
-  const release = () => { activeNotifications.delete(ping) }
-  ping.once('close', release)
-  ping.once('failed', (_e, err) => { release(); console.warn('[desktop:notify] system notification failed:', err) })
-  ping.on('click', () => { release(); clearUnreadNotifications(); navigateNotificationTarget(win, contents, decision.target, stillBound) })
-  ping.show()
-  return true
+  let resolved = false
+  const finish = (delivered: boolean) => {
+    if (resolved) return
+    resolved = true
+    if (onResult) { onResult(delivered); return }
+    if (delivered || !notificationsEnabled || win.isDestroyed() || contents.isDestroyed() || !stillBound()) return
+    // Route a missed alert to the visible view. A click returns to the originating task.
+    const active = workspaceSurfaces.get(activeSurfaces.get(win.id) ?? -1)
+    const visible = active?.view?.webContents ?? win.webContents
+    if (!visible.isDestroyed()) visible.send('desktop:toast', {
+      id: randomUUID(), title: decision.title, body: decision.body, kind: decision.kind,
+      surfaceId: contents.id, target: decision.target,
+    })
+  }
+  if (!Notification.isSupported()) { finish(false); return false }
+  try {
+    const ping = new Notification({ title: decision.title, body: decision.body, silent: false, ...(process.platform === 'linux' ? { urgency: decision.urgent ? 'critical' : 'normal' } : {}) })
+    activeNotifications.add(ping)
+    const release = () => { activeNotifications.delete(ping) }
+    ping.once('close', release)
+    if (process.platform !== 'darwin') ping.once('show', () => finish(true))
+    ping.once('failed', (_e, err) => { release(); finish(false); console.warn('[desktop:notify] system notification failed:', err) })
+    ping.once('click', () => { release(); finish(true); clearUnreadNotifications(); navigateNotificationTarget(win, contents, decision.target, stillBound) })
+    try { ping.show() } catch (error) { release(); throw error }
+    // A macOS 'show' event alone does not establish that the alert reached Notification Center.
+    if (process.platform === 'darwin') {
+      void macNotificationDelivered(ping.id, () => Notification.getHistory()).then(delivered => {
+        if (!delivered) release()
+        finish(delivered)
+      })
+    }
+    return true
+  } catch (error) { finish(false); console.warn('[desktop:notify] could not show notification:', error); return false }
 }
 function maybeNotify(win: BrowserWindow, contents: Electron.WebContents, type: string, payload: Record<string, unknown>, stillBound: () => boolean, dedupScope = ''): void {
   const unwrapped = unwrapAttentionEvent({ type, payload })
@@ -311,7 +335,12 @@ function openWorkspaceView(host: BrowserWindow, directory: string, sessionId?: s
     const state = windowStates.get(id)?.()
     return state && surface.host === host ? [{ ...state, cwd: surfaceSessions.get(id)?.cwd ?? null, isDestroyed: () => host.isDestroyed(),
       isMinimized: () => host.isMinimized(), restore: () => host.restore(), show: () => host.show(),
-      focus: () => { host.focus(); activateSurface(id); if (sessionId) showTask(id, sessionId) } }] : []
+      focus: () => {
+        if (!sessionId) {
+          try { saveDesktopWorkspace(workspaceFile(), directory) } catch (e) { console.error('Could not update recent workspaces:', errorMessage(e)) }
+        }
+        host.focus(); activateSurface(id); if (sessionId) showTask(id, sessionId)
+      } }] : []
   })
   if (!activateWorkspaceView(views, directory, sessionId)) createWorkspaceWindow(directory, undefined, sessionId, host)
 }
@@ -440,7 +469,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   const attach = (next?: DaemonRpc) => {
     clearTimeout(offlineTurnClearTimer); surfaceRecord.hasActiveTurn = false
     next?.onConnection(online => { clearTimeout(offlineTurnClearTimer); if (!online) { offlineTurnClearTimer = setTimeout(() => { surfaceRecord.hasActiveTurn = false }, REATTACH_GRACE_MS); offlineTurnClearTimer.unref?.() } })
-    registerSuperagentBridge(contents, getLocalSuperagentDaemon, (t, p) => { maybeNotify(window, contents, t, p, () => workspaceSurfaces.has(id), 'superagent') })
+    registerSuperagentBridge(contents, getLocalSuperagentDaemon, (t, p) => { maybeNotify(window, contents, t, p, () => workspaceSurfaces.has(id), 'local') })
     registerDaemonBridge(contents, next, (type, payload) => {
       const eventSid = typeof payload.session_id === 'string' ? payload.session_id : ''
       const matches = !eventSid || !session.current || eventSid === session.current
@@ -777,12 +806,17 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       throw new Error('Unknown provider account action')
     },
     'native:notifications:set': (_e, on) => { if (typeof on !== 'boolean') throw new TypeError('notifications expects a boolean'); return (notificationsEnabled = on) },
-    'native:notifications:test': () => deliverNotification(window, contents, { title: 'Notifications enabled', body: 'Xerxes will send system notifications when an agent saves an artifact, needs input, stops, or finishes.', kind: 'finished' }, () => workspaceSurfaces.has(id)),
+    'native:notifications:test': () => new Promise<boolean>(resolve => {
+      const timeout = setTimeout(() => resolve(false), 5000)
+      const done = (shown: boolean) => { clearTimeout(timeout); resolve(shown) }
+      if (!deliverNotification(window, contents, { title: 'Xerxes notifications', body: 'You’ll get alerts for replies, approvals and completed tasks.', kind: 'finished' }, () => workspaceSurfaces.has(id), undefined, done)) done(false)
+    }),
     'desktop:activate-toast': (_e, surfaceId, target) => {
       clearUnreadNotifications()
       const targetId = typeof surfaceId === 'number' && Number.isSafeInteger(surfaceId) ? surfaceId : id
       const surface = workspaceSurfaces.get(targetId)
-      navigateNotificationTarget(surface?.host ?? window, surface?.view?.webContents ?? surface?.host.webContents ?? contents, target && typeof target === 'object' ? (target as NotifyTarget) : undefined, () => workspaceSurfaces.has(targetId))
+      if (!surface || surface.host !== window) return
+      navigateNotificationTarget(window, surface.view?.webContents ?? window.webContents, target && typeof target === 'object' ? (target as NotifyTarget) : undefined, () => workspaceSurfaces.has(targetId))
     },
     'native:login-item:get': () => app.getLoginItemSettings().openAtLogin,
     'native:login-item:set': (_e, on) => { if (typeof on !== 'boolean') throw new TypeError('login item expects a boolean'); app.setLoginItemSettings({ openAtLogin: on }); return app.getLoginItemSettings().openAtLogin },

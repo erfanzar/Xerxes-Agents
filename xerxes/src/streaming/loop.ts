@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 import { chargeModelCall, ModelCallBudgetError, ModelTokenBudgetError, ModelUsageCheckpointError } from '../llms/callBudget.js'
 import { isScreenshotToolResult, screenshotParts, supersedeScreenshotToolResults } from '../context/screenshotSuperseder.js'
 import { errorMessage, toolSearchLoadedNames, type ToolExecutor, type ToolExecutionContext } from '../executors/toolRegistry.js'
@@ -183,6 +184,7 @@ function roundSignatureOf(calls: readonly ToolCall[]): string {
 }
 
 type ToolDecision =
+  | { readonly call: ToolCall; readonly kind: 'deferred' }
   | { readonly call: ToolCall; readonly effectiveCall: ToolCall; readonly kind: 'allowed' }
   | { readonly call: ToolCall; readonly kind: 'cancelled' }
   | { readonly call: ToolCall; readonly kind: 'truncated' }
@@ -1049,12 +1051,20 @@ export async function* runTurn(
       toolCallsCount += roundToolCalls.length
 
       // PHASE A — decide sequentially inside generator (supports permission yields).
+      // Sibling calls were planned before the model could know the answer. Never
+      // request permission for them or run them speculatively, even in Full Access.
+      const asking = roundToolCalls.some(c => isUserQuestionTool(c.function.name))
+      const reviewing = roundToolCalls.some(c => c.function.name === 'ExitPlanModeTool')
       const decisions: ToolDecision[] = []
       const schemaByName = visibleTools?.length ? new Map(visibleTools.map(t => [t.function.name, t.function.parameters])) : undefined
       for (const call of roundToolCalls) {
         if (!call) continue
         if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
         if (call === truncatedCall) { decisions.push({ call, kind: 'truncated' }); continue }
+        if (asking ? !isUserQuestionTool(call.function.name) : reviewing && call.function.name !== 'ExitPlanModeTool') {
+          decisions.push({ call, kind: 'deferred' })
+          continue
+        }
         const toolSchema = schemaByName?.get(call.function.name)
         const repairedCall = repairToolCall(call, toolSchema)
         const beforeResult = await dispatchHook(hookRunner, 'before_tool_call', {
@@ -1104,8 +1114,10 @@ export async function* runTurn(
             }
           }
           const permissionRequest = createPermissionRequest(effectiveCall)
-          yield { type: 'permission_request', request: permissionRequest }
-          const decision = (await dependencies.permissionBroker?.request(permissionRequest, signal)) ?? 'reject'
+          const broker = dependencies.permissionBroker
+          const registered = broker?.isPending ? broker.request(permissionRequest, signal) : undefined
+          if (!registered || broker?.isPending?.(permissionRequest.requestId)) yield { type: 'permission_request', request: permissionRequest }
+          const decision = (await (registered ?? broker?.request(permissionRequest, signal))) ?? 'reject'
           if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
           if (decision === 'reject') { decisions.push({ call, kind: 'denied', reason: 'permission_rejected' }); continue }
           dependencies.runSafety?.approved(effectiveCall)
@@ -1153,6 +1165,11 @@ export async function* runTurn(
           if (decision.kind === 'cancelled') {
             denialBudget.record('cancelled', decision.call.function.name)
             yield { type: 'tool_end', result: await recordToolResult(cancelledToolResult(decision.call), decision.call) }
+            continue
+          }
+          if (decision.kind === 'deferred') {
+            const result = makeToolResult(decision.call, 'Not run. This action was proposed before the user decision. Read the reply and only request the action again if it is still appropriate.', true)
+            yield { type: 'tool_end', result: await recordToolResult(result, decision.call) }
             continue
           }
           if (decision.kind === 'truncated') {

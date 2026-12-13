@@ -203,6 +203,8 @@ test('leaving plan mode always asks the user, even under accept-all, so the Plan
   for (const mode of ['accept-all', 'auto', 'manual', 'plan', undefined] as const) {
     expect(permissionDisposition(exit, mode)).toBe('prompt')
   }
+  expect(permissionDisposition(exit, 'accept-all', undefined, undefined, { bypassAlwaysApprove: true })).toBe('prompt')
+  expect(permissionDisposition(call('SetInteractionModeTool', { mode: 'code' }), 'plan', undefined, undefined, { bypassAlwaysApprove: true })).toBe('prompt')
   // Entering plan mode only narrows what the session may do.
   expect(permissionDisposition(call('EnterPlanModeTool', {}), 'accept-all')).toBe('allow')
   expect(permissionDisposition(exit, 'accept-all', { check: () => 'deny' })).toBe('deny')

@@ -310,13 +310,12 @@ const loginError = (error: string, loginId = ''): AcpLoginFlowSnapshot => ({ ok:
 function pickPermissionOption(
   options: AcpClientPermissionRequest['options'],
   kinds: readonly string[],
-  fallbackFirst = false,
 ): AcpClientPermissionResponse {
   for (const kind of kinds) {
     const match = options.find(o => o.kind === kind)
     if (match) return { outcome: 'selected', optionId: match.optionId }
   }
-  return fallbackFirst && options[0] ? { outcome: 'selected', optionId: options[0].optionId } : { outcome: 'cancelled' }
+  return { outcome: 'cancelled' }
 }
 
 function clearAcpInteractions(entry: ActiveAcpSession, reason: string): void {
@@ -1402,15 +1401,15 @@ export class DaemonAcpBridgeHost {
           return { action: 'cancel' }
         },
         requestPermission: async permReq => {
+          const interactive = isAcpQuestion(permReq) || isAcpPlanReview(permReq.toolName)
           if (entryRef && permReq.sessionId && permReq.sessionId !== entryRef.externalSessionId) {
-            return isReadOnlySideQuestionPermission(permReq)
-              ? pickPermissionOption(permReq.options, ['allow_once', 'allow_always'], true)
-              : pickPermissionOption(permReq.options, ['reject_once', 'reject_always'], false)
+            return !interactive && isReadOnlySideQuestionPermission(permReq)
+              ? pickPermissionOption(permReq.options, ['allow_once'])
+              : pickPermissionOption(permReq.options, ['reject_once'])
           }
           if (entryRef?.activePermissionHandler) return entryRef.activePermissionHandler(permReq)
-          const isUserInputQuestion = isAntigravity && isAntigravityUserInputRequest(permReq)
-          if (!isUserInputQuestion && entryRef && (entryRef.hostTurboActive || isAcpTurboMode(entryRef.binding))) {
-            const auto = pickPermissionOption(permReq.options, ['allow_once', 'allow_always'], true)
+          if (!interactive && entryRef && (entryRef.hostTurboActive || isAcpTurboMode(entryRef.binding))) {
+            const auto = pickPermissionOption(permReq.options, ['allow_once'])
             if (auto.outcome === 'selected') return auto
           }
           if (entryRef && this.defaultRequestPermission) return this.defaultRequestPermission(params.sessionId, permReq, entryRef.outOfTurnInteractionAbort.signal)
@@ -2085,6 +2084,10 @@ function readNonEmptyString(record: Readonly<Record<string, unknown>>, ...keys: 
 /** Antigravity `interaction_*` requests are multiple-choice user questions; never auto-approve even in Turbo. */
 export const isAntigravityUserInputRequest = (request: AcpClientPermissionRequest): boolean =>
   request.toolCallId.startsWith('interaction_') && request.options.length > 0
+
+export const isAcpQuestion = (request: AcpClientPermissionRequest): boolean =>
+  request.toolCallId.startsWith('interaction_') || /^(AskUserQuestion(Tool)?|ask_user|request_user_input|clarify)$/i.test(request.toolName)
+export const isAcpPlanReview = (name: string): boolean => /^ExitPlanMode(Tool)?$/i.test(name)
 
 export function antigravitySteersWithPrompt(version: string | undefined): boolean {
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? '')

@@ -43,6 +43,23 @@ test('provider configuration failures retain their error and expose a settings a
   }
 })
 
+test('the contour belongs only to a pending response and the waiting composer keeps its live grid', () => {
+  const request = { requestId: 'q1', toolCallId: '', items: [{ id: 'a', question: 'Continue?', options: ['Yes', 'No'], allowFreeform: true }] }
+  const approval = { id: 'a1', action: 'read', description: 'Read the file' }
+  for (const turnActive of [false, true]) {
+    expect(render(snapshot({ turnActive }))).not.toContain('decision-edge')
+    for (const decision of [{ question: request }, { approval }]) {
+      const html = render(snapshot({ turnActive, ...decision }))
+      expect(html.match(/class="decision-edge"/g)).toHaveLength(1)
+      if (turnActive) {
+        const status = html.split('streamstatus composer-status')[1]?.split('streamstatus__clock')[0] ?? ''
+        expectMarkupContainsAll(status, ['Waiting for you', 'data-state="needs"', 'data-tone="waiting"', 'xerxes-dot-grid xerxes-mark-spin'])
+        expect(status).not.toContain('decision-edge')
+      }
+    }
+  }
+})
+
 test('the shell renders the right state in every connectivity mode', () => {
   const cases: Array<[string, Snapshot, string[]]> = [
     ['offline', snapshot({ connection: 'offline' }), ['Runtime offline', 'Not connected']],
@@ -304,7 +321,7 @@ test('the workspace menu lists known folders current-first with an add row', () 
       { id: 's2', key: 'k2', title: 'b', cwd: '/repo', status: 'idle', turns: 2, messages: 4, age: '1h', untitled: false, current: true, kind: 'main' },
     ],
   }))
-  expectMarkupContainsAll(html, ['wsmenu', 'Workspaces', 'Add workspace…'])
+  expectMarkupContainsAll(html, ['wsmenu', 'Switch workspace', 'Search workspaces', 'Recent workspaces', 'New workspace…'])
   const menu = html.slice(html.indexOf('<div class="wsmenu"'))
   expectMarkupContainsAll(menu, ['<div class="wsrow is-cur" aria-current="true">', '<span class="kbd" aria-hidden="true"><svg'])
   expect(menu.indexOf('/repo')).toBeLessThan(menu.indexOf('Switch to /other'))

@@ -20,13 +20,13 @@ export interface DaemonEvent {
   readonly payload: Readonly<Record<string, unknown>>
 }
 
-type ToastTarget = { readonly sessionId?: string; readonly panel?: 'docs'; readonly artifactId?: string }
+type ToastTarget = { readonly sessionId?: string; readonly panel?: 'docs' | 'xerxes'; readonly artifactId?: string }
 
 export interface XerxesBridge {
   getWindowChrome?(): Promise<{ trafficLights: boolean }>
   onWindowChrome?(handler: (state: { trafficLights: boolean }) => void): () => void
   onMenuCommand?(handler: (command: string) => void): () => void
-  onNavigate?(handler: (target: { sessionId?: string; panel?: 'docs'; artifactId?: string }) => void): () => void
+  onNavigate?(handler: (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }) => void): () => void
   onToast?(handler: (toast: {
     readonly id: string; readonly title: string; readonly body: string
     readonly kind?: 'artifact' | 'attention' | 'finished' | 'stopped' | 'failed'
@@ -183,7 +183,7 @@ export interface SessionRow {
 }
 
 export interface Approval {
-  readonly autoAcceptAt?: number; readonly id: string; readonly action: string; readonly description: string
+  readonly id: string; readonly action: string; readonly description: string
   readonly toolCallId?: string; readonly toolName?: string; readonly permissionMode?: string
   readonly inputs?: Readonly<Record<string, unknown>>; readonly cwd?: string; readonly reason?: string
 }
@@ -196,6 +196,10 @@ export interface QuestionItem {
 }
 
 export interface TaskQuestion {
+  readonly canDelegate?: boolean
+  readonly replyState?: 'sending' | 'unavailable' | 'checking' | 'reviewing' | 'locked' | 'stopping'
+  readonly needsOwner?: boolean
+  readonly replyError?: string
   readonly requestId: string; readonly toolCallId: string; readonly items: readonly QuestionItem[]
   readonly mode?: 'form' | 'url'; readonly url?: string; readonly elicitationId?: string; readonly message?: string
 }

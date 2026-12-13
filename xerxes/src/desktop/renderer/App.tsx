@@ -18,7 +18,7 @@ import { connectionFailureKind } from './connectionFailure.js'
 import { failureView } from './turnFailure.js'
 import type { AgentMember, ApprovalResponse, Block } from './types.js'
 import { applyCompletion, wantsHints } from './hints.js'
-import { SIDEBAR_SECTION_ROWS, THIS_MAC, groupByWorkspace, hostOfScope, limitRows, loadCollapsedSections, saveCollapsedSections, sidebarOrder, sidebarSections } from './workspaceGroups.js'
+import { SIDEBAR_SECTION_ROWS, THIS_MAC, groupByWorkspace, hostOfScope, recentWorkspaces, limitRows, loadCollapsedSections, saveCollapsedSections, sidebarOrder, sidebarSections } from './workspaceGroups.js'
 import { CopyButton } from './CopyButton.js'
 import { currentSessionDensity, subscribeSessionDensity } from './displayPrefs.js'
 import { ChangesTab, LogTab, PlanTab } from './Workspaces.js'
@@ -26,6 +26,7 @@ import { Markdown } from './markdown.js'
 import { ImmortalsUpdates, immortalsUpdate } from './SwarmToolCard.js'
 import { WidgetOpenArtifactContext, WidgetSessionContext } from './WidgetFrame.js'
 import { CodeRunContext } from './codeRun.js'
+import { DecisionEdge } from './DecisionEdge.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
 import { insertionAt } from './voiceInput.js'
 import { draftKey, readDraft, transitionDraft, writeDraft, acceptedDraft, queueDraft, flushDraft } from './drafts.js'
@@ -85,7 +86,7 @@ import { T3ModelPicker } from './T3ModelPicker.js'
 import { ProjectMonogram } from './ProjectMonogram.js'
 import { T3Icon } from './T3Icons.js'
 import { ActionDialog } from './ActionDialog.js'
-import { isSnoozedActive, setSettledInState, setSnoozedInState, setThreadInboxState, snoozePresets, togglePinInState, useThreadInbox } from './threadInbox.js'
+import { isSnoozedActive, setSnoozedInState, setThreadInboxState, snoozePresets, togglePinInState, useThreadInbox } from './threadInbox.js'
 
 const LazySupervisorPage = lazy(() => import('./SupervisorPage.js').then(m => ({ default: m.SupervisorPage })))
 const ActivityVisible = createContext(false)
@@ -126,6 +127,7 @@ const statusColor = (status: string): string => status === 'working' || status =
 const workspaceLabel = (cwd: string): string => cwd.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'workspace'
 const announcerMessageOf = (snap: Snapshot): string =>
   snap.approval ? `Approval required for ${snap.approval.toolName || 'a tool call'}`
+  : snap.question?.replyState === 'reviewing' ? 'Superagent is reviewing a question'
   : snap.question ? 'The agent is asking a question'
   : snap.turnActive ? 'Working'
   : snap.submissionPending ? 'Starting'
@@ -149,6 +151,11 @@ const toolLabelOf = (verb: string): string => { const s = verb.replace(/[_-]+/g,
 const turnDurOf = (seconds: number): string => elapsedOf(seconds)
 function composerPhraseOf(snap: Snapshot): string {
   if (snap.networkRetrying) return 'Retrying connection…'
+  if (snap.question?.replyState === 'reviewing') return 'Superagent is reviewing a question…'
+  if (snap.question?.replyState === 'sending') return 'Sending answer…'
+  if (snap.question?.replyState === 'checking') return 'Checking reply access…'
+  if (snap.question?.replyState === 'stopping') return 'Stopping this turn…'
+  if (snap.question?.replyState === 'locked' || snap.question?.replyState === 'unavailable') return 'Reply unavailable in this window'
   if (snap.approval || snap.question) return 'Waiting for you'
   const liveFocus = snap.liveFocus?.trim()
   if (liveFocus) return liveFocus
@@ -187,7 +194,7 @@ export interface NotificationToastItem {
   readonly id: string; readonly title: string; readonly body: string
   readonly kind?: 'artifact' | 'attention' | 'finished' | 'stopped' | 'failed'
   readonly surfaceId?: number
-  readonly target?: { readonly sessionId?: string; readonly panel?: 'docs'; readonly artifactId?: string }
+  readonly target?: { readonly sessionId?: string; readonly panel?: 'docs' | 'xerxes'; readonly artifactId?: string }
 }
 
 const toastIconName = (kind: NotificationToastItem['kind']): 'file' | 'warning' | 'check' | 'stop' | 'error' =>
@@ -204,7 +211,7 @@ export function NotificationToastStack({ toasts, onActivate, onDismiss, onPause,
         const clickable = Boolean(toast.target?.sessionId || toast.target?.artifactId || toast.surfaceId !== undefined)
         const actionLabel = toast.kind === 'artifact' ? 'Open' : clickable ? 'View' : ''
         return (
-          <div key={toast.id} className="notify-toast" data-kind={toast.kind ?? 'finished'} role={toast.kind === 'failed' || toast.kind === 'attention' ? 'alert' : 'status'} onMouseEnter={() => onPause?.(toast.id)} onMouseLeave={() => onResume?.(toast)}>
+          <div key={toast.id} className="notify-toast" data-kind={toast.kind ?? 'finished'} role={toast.kind === 'failed' || toast.kind === 'attention' ? 'alert' : 'status'} onFocus={() => onPause?.(toast.id)} onBlur={() => onResume?.(toast)} onMouseEnter={() => onPause?.(toast.id)} onMouseLeave={() => onResume?.(toast)}>
             <button type="button" className="notify-toast__main" disabled={!clickable} onClick={() => onActivate(toast)}>
               <span className="notify-toast__icon" aria-hidden="true"><Icon name={toastIconName(toast.kind)} size={14} /></span>
               <span className="notify-toast__copy"><strong className="notify-toast__title">{toast.title}</strong>{toast.body && <span className="notify-toast__body">{toast.body}</span>}</span>
@@ -216,6 +223,32 @@ export function NotificationToastStack({ toasts, onActivate, onDismiss, onPause,
       })}
     </div>
   )
+}
+
+function DesktopNotifications(): ReactElement | null {
+  const [toasts, setToasts] = useState<NotificationToastItem[]>([])
+  const [paused, setPaused] = useState(false)
+  const [focused, setFocused] = useState(() => typeof document !== 'undefined' && Boolean(document.hasFocus?.()))
+  useEffect(() => {
+    const focus = () => setFocused(true), blur = () => setFocused(false)
+    window.addEventListener('focus', focus)
+    window.addEventListener('blur', blur)
+    const unsubscribe = window.xerxes?.onToast?.(toast => {
+      setToasts(current => [toast, ...current.filter(t => t.id !== toast.id)].slice(0, 3))
+    })
+    return () => { unsubscribe?.(); window.removeEventListener('focus', focus); window.removeEventListener('blur', blur) }
+  }, [])
+  useEffect(() => {
+    if (!focused || paused || !toasts.length) return
+    const timeout = setTimeout(() => setToasts([]), 10_000)
+    return () => clearTimeout(timeout)
+  }, [focused, paused, toasts])
+  const dismiss = (id: string) => { setPaused(false); setToasts(current => current.filter(t => t.id !== id)) }
+  return <NotificationToastStack toasts={toasts} onDismiss={dismiss} onPause={() => setPaused(true)} onResume={() => setPaused(false)}
+    onActivate={toast => {
+      dismiss(toast.id)
+      void window.xerxes?.activateToast?.(toast.surfaceId, toast.target).catch(error => console.warn('Could not open notification', error))
+    }} />
 }
 
 function LiveRailSlot(props: {
@@ -381,7 +414,6 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   }
   const taskSurface = page === null
   const contextFull = taskSurface && Boolean((rail || railLauncherOpen) && (filesExpanded || contextRequiresFullWidth))
-  const chatHidden = { contextFull, any: contextFull || agentOpen }
   const navigate = useCallback((next: DesktopPanel, filePath?: string): void => {
     if (next === 'review') setReviewPath(filePath ?? '')
     if (next === 'files' && filePath) setFilesTarget(t => ({ path: filePath, count: t.count + 1 }))
@@ -396,8 +428,9 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   }, [snap.cwd, page, filesExpanded, contextRequiresFullWidth, setRail])
   const openWidgetArtifact = useCallback((id: string) => navigate('docs', id), [navigate])
   const pendingArtifact = useRef<{ sessionId?: string; artifactId: string } | null>(null)
-  const handleExternalNavigate = (target: { sessionId?: string; panel?: 'docs'; artifactId?: string }): void => {
+  const handleExternalNavigate = (target: { sessionId?: string; panel?: 'docs' | 'xerxes'; artifactId?: string }): void => {
     const current = store.getSnapshot().currentId
+    if (target.panel === 'xerxes') { navigate('xerxes'); return }
     if (target.artifactId) pendingArtifact.current = { artifactId: target.artifactId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) }
     if (target.sessionId && target.sessionId !== current) { void store.openSession(target.sessionId); return }
     if (target.artifactId) { pendingArtifact.current = null; navigate('docs', target.artifactId); return }
@@ -432,7 +465,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     <DesktopNavigation.Provider value={navigate}><WidgetSessionContext.Provider value={snap.sessionKey}><WidgetOpenArtifactContext.Provider value={openWidgetArtifact}><ActivityVisible.Provider value={rail === 'activity'}><WindowChrome.Provider value={chrome}>
     <div className={`app atelier${trafficLights ? '' : ' app--no-traffic-lights'}${focused ? ' atelier--focus' : ''}${narrow ? ' app--narrow' : ''}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px`, '--inspector-width': `${panelWidth}px` } as React.CSSProperties}>
       <FirstRunSetup snap={snap} />
-      <div className="app__body" data-context-full={chatHidden.contextFull || undefined} data-review={(rail === 'review' && contextFull) || undefined}>
+      <div className="app__body" data-context-full={contextFull || undefined} data-review={(rail === 'review' && contextFull) || undefined}>
         <Sidebar snap={snap} page={page} />
         {narrow && narrowNavigation && <div className="side-scrim" aria-hidden="true" onClick={() => setNarrowNavigation(false)} />}
         {!focused && <PanelDivider label="Resize sessions" value={layout.sidebarWidth} min={180} max={360} onChange={sidebarWidth => setLayout({ sidebarWidth })} />}
@@ -460,14 +493,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
         {!rail && railLauncherOpen && taskSurface && <RightPanelLauncher snap={snap} onPick={surface => navigate(surface)} onClose={() => { setFilesExpanded(false); setRailLauncherOpen(false) }} fullWidth={contextFull} />}
         {!snap.noWorkspace && (typeof window === 'undefined' || typeof window.xerxes?.onToast !== 'function') && <ArtifactToast sessionId={snap.currentId} showingArtifacts={rail === 'docs'} />}
       </div>
-      {chatHidden.any && (snap.approval || snap.question) && (
-        <div className="decision-dock">
-          {snap.interactionHidden
-            ? <button className="badge badge--need" title="Show the request waiting for you" onClick={() => store.showInteraction()}>needs input{snap.turnActive ? ' · acting paused' : ''}</button>
-            : snap.approval ? <ApprovalCard key={`dock:${snap.approval.id}`} approval={snap.approval} policy={snap.permissionMode} />
-            : snap.question ? <QuestionCard key={`dock:${snap.question.requestId}`} question={snap.question} plan={snap.plan} /> : null}
-        </div>
-      )}
+      <DesktopNotifications />
       <FindBar /><Shortcuts /><Announcer snap={snap} /><SettingsModal snap={snap} /><AppUpdatePrompt update={snap.appUpdate} />
       <div className="notice-stack"><HubHealthNotice /><MacPermissionsNotice wanted={snap.computerUseWanted} /></div>
       {snap.taskModalOpen && <TaskModal snap={snap} />}
@@ -583,23 +609,71 @@ function RuntimeStatus({ snap, compact = false, iconOnly = false }: { snap: Pick
 
 // ── Workspace switcher menu (mockup 16) ─────────────────────────────────
 
+function WorkspaceTrigger({ snap, className, children }: { snap: Snapshot; className: string; children: React.ReactNode }): ReactElement {
+  const name = workspaceLabel(snap.cwd) || 'No workspace'
+  return <button type="button" className={className} data-workspace-trigger="" aria-expanded={snap.wsMenuOpen} aria-label={`Switch workspace, ${name}`} aria-haspopup="dialog"
+    title={snap.cwd ? `${snap.cwd} (switch workspace)` : 'Choose workspace'} disabled={snap.workspaceBusy}
+    onClick={e => { e.currentTarget.focus({ preventScroll: true }); store.openWorkspaceMenu() }}>
+    {children}<Icon name="caretDown" size={10} />
+  </button>
+}
+
 function WorkspaceMenu({ snap }: { snap: Snapshot }): ReactElement {
   const chrome = useContext(WindowChrome)
-  const hiddenSet = new Set((chrome.inbox?.state.hiddenWorkspaces ?? []).map(d => d.replace(/\/+$/, '') || '/'))
-  const curClean = snap.cwd.replace(/\/+$/, '') || '/'
-  const groups = groupByWorkspace(snap.sessions, snap.cwd, snap.workspaceDirectories).filter(g => { const c = g.cwd.replace(/\/+$/, '') || '/'; return c === curClean || !hiddenSet.has(c) })
+  const menu = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  useLayoutEffect(() => {
+    const trigger = document.activeElement, el = menu.current
+    if (!el || !trigger?.matches('[data-workspace-trigger]')) return
+    const place = () => {
+      const rect = trigger.getBoundingClientRect(), below = window.innerHeight - rect.bottom
+      const up = rect.top > below
+      el.style.transform = 'none'
+      el.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - el.offsetWidth - 8))}px`
+      el.style.top = up ? 'auto' : `${rect.bottom + 5}px`
+      el.style.bottom = up ? `${window.innerHeight - rect.top + 5}px` : 'auto'
+      el.style.maxHeight = `${Math.min(420, Math.max(rect.top, below) - 14)}px`
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [])
+  useDialogFocus(input)
+  const currentHost = snap.contextHost ?? hostOfScope(snap.storageScope)
+  const needle = query.trim().toLowerCase()
+  const choices = useMemo(() => recentWorkspaces(
+    snap.cwd, currentHost, snap.workspaceDirectories ?? [], sidebarOrder([...snap.live, ...snap.sessions], snap.sessionActivity),
+    snap.contexts ?? [], chrome.inbox?.state.hiddenWorkspaces ?? [],
+  ), [snap.cwd, currentHost, snap.workspaceDirectories, snap.live, snap.sessions, snap.sessionActivity, snap.contexts, chrome.inbox?.state.hiddenWorkspaces])
+  const matches = choices.filter(item => `${item.host} ${item.cwd}`.toLowerCase().includes(needle))
   return <>
     <div className="backdrop backdrop--clear" onClick={() => store.closeWorkspaceMenu()} />
-    <div className="wsmenu" role="group" aria-label="Workspaces">
-      <div className="cap wsmenu__cap">Workspaces</div>
-      <div className="wsrow is-cur" aria-current="true"><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(snap.cwd) || 'No workspace'}</span><span className="wsrow__s">{snap.cwd || 'Choose a folder to begin'}</span></span><span className="kbd" aria-hidden="true"><Icon name="check" size={11} /></span></div>
-      {groups.filter(g => g.cwd && g.cwd !== snap.cwd).map(g => (
-        <button key={g.cwd || g.name} type="button" className="wsrow" title={`Switch to ${g.cwd}`} onClick={() => store.enterWorkspace(g.cwd)}>
-          <span className="dot dot--idle" aria-hidden="true" /><span className="wsrow__main"><span className="wsrow__t">{g.name}</span><span className="wsrow__s">{g.cwd} · {g.rows.length} {g.rows.length === 1 ? 'task' : 'tasks'}</span></span>
-        </button>
-      ))}
-      <div className="menu__sep" />
-      <button type="button" className="menu__item" onClick={() => { store.closeWorkspaceMenu(); store.chooseWorkspace() }}><Icon name="plus" size={13} /> Add workspace…</button>
+    <div className="wsmenu" ref={menu} role="dialog" aria-label="Switch workspace" aria-modal="true" onKeyDown={e => {
+      if (e.nativeEvent.isComposing) return
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); store.closeWorkspaceMenu(); return }
+      if (e.key === 'Enter' && e.target === input.current) { e.preventDefault(); menu.current?.querySelector<HTMLButtonElement>('.wsmenu__list button.wsrow')?.click(); return }
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+      e.preventDefault()
+      const fields = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('input,button:not(:disabled)'))
+      const index = fields.indexOf(document.activeElement as HTMLElement)
+      fields[(index + (e.key === 'ArrowDown' ? 1 : -1) + fields.length) % fields.length]?.focus()
+    }}>
+      <label className="wsmenu__search"><Icon name="search" size={14} /><input ref={input} aria-label="Search workspaces" placeholder="Search workspaces" value={query} onChange={e => setQuery(e.target.value)} /></label>
+      <div className="wsmenu__list">
+        {!needle && snap.cwd && <div className="wsrow is-cur" aria-current="true"><Icon name="folder" size={15} /><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(snap.cwd) || snap.cwd}</span><span className="wsrow__s">{currentHost} · {snap.cwd}</span></span><span className="kbd" aria-hidden="true"><Icon name="check" size={11} /></span></div>}
+        {matches.length > 0 && <div className="cap wsmenu__cap">Recent workspaces</div>}
+        {matches.map(({ cwd, host, contextId }) => (
+          <button key={`${host}\0${cwd}`} type="button" className="wsrow" title={`Switch to ${cwd} · ${host}`} onClick={() => {
+            store.closeWorkspaceMenu()
+            if (contextId !== undefined) void store.activateContext(contextId)
+            else void store.enterWorkspace(cwd)
+          }}>
+            <Icon name="folder" size={15} /><span className="wsrow__main"><span className="wsrow__t">{workspaceLabel(cwd) || cwd}</span><span className="wsrow__s">{host} · {cwd}</span></span>
+          </button>
+        ))}
+        {!matches.length && <div className="wsmenu__empty" role="status">{needle ? 'No matching workspaces' : 'No other recent workspaces'}</div>}
+      </div>
+      <button type="button" className="wsrow wsmenu__new" onClick={() => { store.closeWorkspaceMenu(); void store.chooseWorkspace() }}><Icon name="plus" size={15} /> New workspace…</button>
     </div>
   </>
 }
@@ -732,7 +806,6 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
   const submitRename = () => { void store.renameSession(menu.key, draft) }
   const inboxState = chrome.inbox?.state
   const pinned = inboxState?.pinnedIds.includes(menu.id) ?? false
-  const settled = inboxState?.settledIds.includes(menu.id) ?? false
   const snoozed = inboxState ? isSnoozedActive(inboxState.snoozed, menu.id) : false
   const title = menu.title || 'Thread'
   return <>
@@ -760,7 +833,6 @@ function SessionMenu({ menu }: { menu: Snapshot['sessionMenu'] }): ReactElement 
         <div className="menu__sep" />
         <button type="button" role="menuitem" className="menu__item" onClick={() => { if (chrome.inbox) chrome.inbox.togglePin(menu.id, title); else setThreadInboxState(c => togglePinInState(c, menu.id)); store.closeSessionMenu() }}><T3Icon name={pinned ? 'pinOff' : 'pin'} size={13} /> {pinned ? 'Unpin' : 'Pin'}</button>
         <button type="button" role="menuitem" className="menu__item" onClick={() => { const w = snoozed ? null : snoozePresets()[0]!.wakeAt; if (chrome.inbox) chrome.inbox.snooze(menu.id, title, w); else setThreadInboxState(c => setSnoozedInState(c, menu.id, w)); store.closeSessionMenu() }}><T3Icon name="alarmClock" size={13} /> {snoozed ? 'Wake now' : 'Snooze 1 hour'}</button>
-        <button type="button" role="menuitem" className="menu__item" onClick={() => { if (chrome.inbox) chrome.inbox.settle(menu.id, title, !settled); else setThreadInboxState(c => setSettledInState(c, menu.id, !settled)); store.closeSessionMenu() }}><T3Icon name={settled ? 'undo' : 'check'} size={13} /> {settled ? 'Restore to Inbox' : 'Settle'}</button>
         <div className="menu__sep" />
         <button type="button" role="menuitem" className="menu__item" onClick={() => { copyText(menu.id); store.closeSessionMenu() }}><Icon name="copy" size={13} /> Copy ID</button>
         <button type="button" role="menuitem" className="menu__item" onClick={() => { void store.exportSessionTranscript(menu.key) }}><Icon name="download" size={13} /> Export as Markdown</button>
@@ -786,7 +858,7 @@ export function SidebarViews({ page, open }: { page: DesktopPageName | null; ope
 
 const sidebarFields = [
   'acpBinding', 'savedAcpBinding', 'branch', 'contextHost', 'contexts', 'currentId', 'currentTitle', 'cwd',
-  'live', 'sessions', 'sessionKey', 'sessionActivity', 'snippets', 'turnActive', 'turnCount', 'turnFailed',
+  'live', 'sessions', 'sessionKey', 'sessionActivity', 'snippets', 'approval', 'question', 'turnActive', 'turnCount', 'turnFailed',
   'turnSeconds', 'turnStartedAt', 'workspaceDirectories', 'learningCounts', 'swarm', 'appUpdate', 'connection',
   'daemonWarning', 'error', 'noWorkspace', 'runtimeBlockers', 'runtimeUpdate', 'runtimeUpdateMessage', 'storageScope',
 ] as const satisfies readonly (keyof Snapshot)[]
@@ -816,7 +888,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
   const currentHost = snap.contextHost ?? hostOfScope(snap.storageScope) ?? THIS_MAC
   const currentRow: Snapshot['live'][number] | null = snap.currentId ? {
     id: snap.currentId, key: snap.sessionKey || snap.currentId, title: snap.currentTitle || 'New task',
-    status: snap.turnActive ? 'working' : snap.turnFailed ? 'failed' : 'idle',
+    status: snap.approval || (snap.question && snap.question.replyState !== 'reviewing') ? 'waiting' : snap.turnActive ? 'working' : snap.turnFailed ? 'failed' : 'idle',
     age: snap.turnActive ? elapsedOf(snap.turnSeconds, true) : '',
     ...(snap.turnActive && snap.turnStartedAt != null ? { turnStartedAt: snap.turnStartedAt } : {}),
     ...(snap.sessionActivity?.[snap.currentId] !== undefined ? { activeAt: snap.sessionActivity[snap.currentId]! } : {}),
@@ -867,7 +939,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
         inbox={inbox.state} undo={inbox.undo}
         onUndo={() => { const entry = inbox.undo; inbox.applyUndo(); if (entry?.verb === 'Removed' && entry.threadId) void store.restoreWorkspace(entry.threadId) }}
         onDismissUndo={inbox.dismissUndo} onSetViewMode={inbox.setViewMode} onToggleProjectScope={inbox.toggleProjectScope}
-        onClearProjectScope={inbox.clearProjectScope} onTogglePin={inbox.togglePin} onSettle={inbox.settle}
+        onClearProjectScope={inbox.clearProjectScope} onTogglePin={inbox.togglePin}
         onSnooze={inbox.snooze} onToggleShelf={inbox.toggleShelf}
         onRemoveWorkspace={(cwd, label) => { inbox.hideWorkspace(cwd, label); void store.removeWorkspace(cwd) }}
         onRemoveRemoteHost={alias => { void store.removeRemoteHost(alias) }}
@@ -949,7 +1021,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
 export function VibesModeSwitch({ page }: { page: DesktopPageName | null }): ReactElement {
   const open = useDesktopNavigation(), xerxes = page === 'xerxes'
   return <div className="vibes-mode" role="group" aria-label="Mode">
-    <button type="button" aria-pressed={xerxes} className={xerxes ? 'is-selected' : ''} title="XERXES, the supervisor across every workspace" aria-label="XERXES" onClick={() => open('xerxes')}><Icon name="spark" size={16} /></button>
+    <button type="button" aria-pressed={xerxes} className={xerxes ? 'is-selected' : ''} title="Superagent across all workspaces" aria-label="Superagent" onClick={() => open('xerxes')}><Icon name="spark" size={16} /></button>
     <button type="button" aria-pressed={!xerxes} className={xerxes ? '' : 'is-selected'} title="Code: tasks in this workspace" aria-label="Code" onClick={() => open(null)}><Icon name="code" size={16} /></button>
   </div>
 }
@@ -1032,16 +1104,16 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
   const commitTitleRename = (): void => { const trimmed = titleDraft.trim(); setRenamingTitle(false); if (trimmed && trimmed !== taskTitle && snap.currentId) void store.renameSession(snap.sessionKey || snap.currentId, trimmed) }
   const changes = snap.changes
   const totals = useMemo(() => ({ adds: changes.reduce((s, f) => s + f.adds, 0), dels: changes.reduce((s, f) => s + f.dels, 0) }), [changes])
-  const needsInput = snap.approval !== null || snap.question !== null
+  const needsInput = snap.approval !== null || (snap.question !== null && snap.question.replyState !== 'reviewing')
   const onPage = page !== null
   const home = !onPage && !agent && !isVscodeHost() && snap.tab === 'activity' && isEmptyConversation(snap) && !parseGoal(snap.goal) && !snap.fleet.length && !snap.todos?.length && !snap.plan
   const pageHeading = page === null ? null : desktopPageTitle(page, snap)
   const reviewRequest = (): void => {
     store.showInteraction(); store.setTab('activity'); if (page) open(null); if (agent) openAgent('')
-    requestAnimationFrame(() => { const card = document.querySelector<HTMLElement>('.conversation-surface:not([hidden]) .stream :is(.approval, .plancard, .qcard, .vq)'); card?.scrollIntoView({ block: 'nearest' }); card?.focus({ preventScroll: true }) })
+    requestAnimationFrame(() => { const card = document.querySelector<HTMLElement>('.conversation-surface:not([hidden]) .stream :is(.approval, .plancard, .qcard, .vq, .question-access)'); card?.scrollIntoView({ block: 'nearest' }); card?.focus({ preventScroll: true }) })
   }
   const projectCrumb = snap.cwd ? <>
-    <button type="button" className="t3-breadcrumb__project" title={agent ? snap.cwd : `${snap.cwd} (switch project)`} onClick={() => store.openWorkspaceMenu()}><ProjectMonogram name={projectLabel} seed={snap.cwd} size={16} /><span>{projectLabel}</span></button>
+    <WorkspaceTrigger snap={snap} className="t3-breadcrumb__project"><ProjectMonogram name={projectLabel} seed={snap.cwd} size={16} /><span>{projectLabel}</span></WorkspaceTrigger>
     <span className="t3-breadcrumb__sep" aria-hidden="true">/</span>
   </> : null
 
@@ -1084,7 +1156,7 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
           return <span className="hchip chat__kind chat__acp" data-provider={snap.acpBinding.provider} title={`External runtime: ${snap.acpBinding.name} (${transportBadgeLabel(snap.acpBinding.transport)})${summary ? ` · ${summary}` : ''}`}><RuntimeBrandIcon provider={snap.acpBinding.provider} size={12} /><span>{snap.acpBinding.name} · {transportBadgeLabel(snap.acpBinding.transport)}</span></span>
         })() : (!vibes && <span className="hchip chat__kind" title="Agent preset for this session · fixed after its first turn">{snap.currentAgentPreset === 'creator' ? 'Creator mode' : (snap.currentAgentPreset || 'default')}</span>))}
         <span className="composer__flex" />
-        {needsInput && <button type="button" className="badge badge--need" title={snap.turnActive ? 'Needs input · acting paused' : 'Needs input'} onClick={reviewRequest}>Review request</button>}
+        {needsInput && <button type="button" className="badge badge--need" title={snap.turnActive ? 'Needs input · acting paused' : 'Needs input'} onClick={reviewRequest}>Review request{snap.waitingInteractions?.length ? ` · ${snap.waitingInteractions.length + 1}` : ''}</button>}
         {page === null && snap.tab !== 'activity' && <button type="button" className="chat__view chat__back" aria-label="Back to conversation" title="Back to conversation (Esc)" onClick={() => store.setTab('activity')}><span aria-hidden="true">←</span> Back to conversation</button>}
         {!onPage && !agent && snap.swarm?.active && (() => {
           const sc = swarmMemberCounts(snap.swarm.members)
@@ -1181,14 +1253,31 @@ const ConversationStream = memo(function ConversationStream({ snap }: { snap: Sn
   return <Stream snap={snap} />
 }, (prev, next) => prev.hidden === next.hidden && (prev.snap === next.snap || (next.hidden && prev.snap.sessionKey === next.snap.sessionKey && prev.snap.currentId === next.snap.currentId && prev.snap.sessionOpenRevision === next.snap.sessionOpenRevision)))
 
+/** The visible question already represents this tool. Keep its history and all other calls intact. */
+export function withoutActiveQuestionTool(blocks: readonly Block[], toolId?: string): readonly Block[] {
+  if (!toolId) return blocks
+  const index = blocks.findLastIndex(b => b.kind === 'tools' && b.items.some(i => i.id === toolId && i.state === 'working'))
+  const group = blocks[index]
+  if (group?.kind !== 'tools') return blocks
+  const items = group.items.filter(i => i.id !== toolId || i.state !== 'working')
+  const result = blocks.slice()
+  if (items.length) result[index] = { ...group, items, running: items.some(i => i.state === 'working') }
+  else result.splice(index, 1)
+  return result
+}
+
 function Stream({ snap }: { snap: Snapshot }): ReactElement {
   const sessionScope = `${snap.currentId}:${snap.sessionOpenRevision}`
   const [windowLimit, setWindowLimit] = useState(TRANSCRIPT_TAIL_GROUPS)
   useEffect(() => { setWindowLimit(TRANSCRIPT_TAIL_GROUPS) }, [sessionScope])
   const visible = useMemo(() => (snap.streamThinking ? snap.blocks : snap.blocks.filter(b => b.kind !== 'thinking')), [snap.streamThinking, snap.blocks])
-  const blocks = useMemo(() => (snap.failed && !snap.turnActive ? withoutDuplicateFailure(visible, snap.failed.error) : visible), [snap.failed, snap.turnActive, visible])
+  const question = snap.interactionHidden ? null : snap.question
+  const blocks = useMemo(() => {
+    const transcript = snap.failed && !snap.turnActive ? withoutDuplicateFailure(visible, snap.failed.error) : visible
+    return withoutActiveQuestionTool(transcript, question?.toolCallId)
+  }, [visible, snap.failed, snap.turnActive, question?.toolCallId])
   const offline = snap.connection === 'offline', existingWork = Boolean(parseGoal(snap.goal) || snap.fleet.length || snap.todos?.length || snap.plan), empty = isEmptyConversation(snap)
-  const approval = snap.interactionHidden ? null : snap.approval, question = snap.interactionHidden ? null : snap.question
+  const approval = snap.interactionHidden ? null : snap.approval
   const approvalIndex = approval?.toolCallId ? blocks.findIndex(b => b.kind === 'tools' && b.items.some(i => i.id === approval.toolCallId)) : -1
   const inlineApproval = approval !== null && approvalIndex !== -1, floatApproval = approval !== null && !inlineApproval
   const failedCard = snap.failed && !snap.turnActive ? <FailedCard key={`${snap.sessionKey}:${snap.failed.turn}`} failed={snap.failed} /> : null
@@ -1266,7 +1355,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
           </div>
         )}
         {floatApproval && <div className="stream__col"><ApprovalCard key={approval.id} approval={approval} policy={snap.permissionMode} /></div>}
-        {question && <div className="stream__col"><QuestionCard key={`${snap.currentId}:${question.requestId}`} question={question} plan={snap.plan} /></div>}
+        {question && question.replyState !== 'reviewing' && <div className="stream__col"><QuestionCard key={`${snap.currentId}:${question.requestId}`} question={question} plan={snap.plan} /></div>}
         {showJumpLatest && blocks.length > 0 && <div className="jump-latest-dock" data-scroll-ignore="true"><button type="button" className="jump-latest" aria-label="Scroll to end" data-working={snap.turnActive || undefined} title={snap.turnActive ? 'Still working · scroll to end' : 'Scroll to end'} onClick={scrollToLatest}><span className="jump-latest__label">Scroll to end</span> <Icon name="chevron" size={11} /></button></div>}
       </div>
       {rewindTarget && (
@@ -1327,7 +1416,7 @@ function WelcomeTasks({ snap }: { snap: Snapshot }): ReactElement {
   const resumable = workspaceTasks(snap).map(row => ({ row, state: agentState(row.status) })).filter(({ state }) => state.priority < 2).sort((a, b) => b.state.priority - a.state.priority).slice(0, 4)
   return <div className="welcome--dispatch welcome__next">
     <div className="welcome__context" role="group" aria-label="Where this task runs">
-      <span className="welcome__ctx" title={snap.cwd || undefined}><Icon name="folder" size={13} />{snap.cwd ? workspaceLabel(snap.cwd) : 'No project'}</span>
+      <WorkspaceTrigger snap={snap} className="welcome__ctx welcome__ctx--btn"><Icon name="folder" size={13} /><span>{snap.cwd ? workspaceLabel(snap.cwd) : 'Choose workspace'}</span></WorkspaceTrigger>
       <span className="welcome__ctx-end">
         {snap.branch && <BranchPicker snap={snap} branch={snap.branch} className="welcome__ctx welcome__ctx--btn branch-trigger"><Icon name="branch" size={13} /><span>{snap.branch}</span><Icon name="caretDown" size={10} /></BranchPicker>}
         {snap.permissionMode && !isExternalAcpBinding(snap.acpBinding) && <button type="button" className="welcome__ctx welcome__ctx--btn" title="Approval policy · open settings" onClick={() => store.openSettings('permissions')}><Icon name="shield" size={13} />{permissionLabel(snap.permissionMode)}</button>}
@@ -1503,10 +1592,10 @@ export const PLAN_CHOICES: readonly { readonly value: PlanChoice; readonly label
 
 export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<Snapshot['approval']>; planId?: string | undefined }): ReactElement {
   const open = useDesktopNavigation()
-  const [choice, setChoice] = useState<PlanChoice>('accept-all'), [note, setNote] = useState('')
+  const [choice, setChoice] = useState<PlanChoice>('manual'), [note, setNote] = useState('')
   const [plan, setPlan] = useState<{ readonly title: string; readonly content: string } | null>(null), [expanded, setExpanded] = useState(false)
   const card = useRef<HTMLDivElement>(null)
-  useEffect(() => { card.current?.focus() }, [approval.id])
+  useEffect(() => { if (document.activeElement === document.body) card.current?.focus() }, [approval.id])
   useEffect(() => {
     setPlan(null); if (!planId) return
     let live = true
@@ -1529,19 +1618,19 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
   const canSubmit = choice !== 'keep' || note.trim() !== ''
   return (
     <div ref={card} tabIndex={-1} className="plancard" role="alertdialog" aria-modal="false" aria-label="Review plan" onKeyDown={e => {
-      if (e.defaultPrevented) return
+      if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing) return
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); return }
       if (e.target instanceof HTMLTextAreaElement) return
       const idx = ['1', '2', '3'].indexOf(e.key); if (idx >= 0) { e.preventDefault(); setChoice(PLAN_CHOICES[idx]!.value) }
     }}>
-      <div className="plancard__head"><span className="plancard__dot" aria-hidden="true" /><h2 className="plancard__title">Review plan</h2><button type="button" className="plancard__hide" title="Hide this card without stopping the plan timer" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
+      <DecisionEdge />
+      <div className="plancard__head"><span className="plancard__dot" aria-hidden="true" /><h2 className="plancard__title">Review plan</h2><button type="button" className="plancard__hide" title="Hide this request without answering" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {plan ? (
         <section className="plancard__plan" aria-label={plan.title}>
           <div className={`plancard__doc${expanded ? ' is-open' : ''}`}><Markdown text={plan.content} className="md--compact" /></div>
           <div className="plancard__tools"><button type="button" onClick={() => setExpanded(v => !v)}>{expanded ? 'Show less' : 'Show the whole plan'}</button><button type="button" onClick={() => open('docs', planId)}><Icon name="file" size={12} /> Open beside the chat</button></div>
         </section>
       ) : <button type="button" className="plancard__open" onClick={() => open('docs', planId)}><Icon name="file" size={13} /> Open the plan</button>}
-      {approval.autoAcceptAt !== undefined && <p>If you don’t respond by {new Date(approval.autoAcceptAt).toLocaleTimeString()}, the plan will proceed with edits and commands automatically approved (3-minute timeout).</p>}
       <div className="plancard__opts" role="radiogroup" aria-label="How to proceed">
         {PLAN_CHOICES.map((opt, idx) => <button key={opt.value} type="button" role="radio" aria-checked={choice === opt.value} className="plancard__opt" onClick={() => setChoice(opt.value)}><kbd>{idx + 1}</kbd><span className="plancard__text"><span className="plancard__label">{opt.label}</span><span className="plancard__detail">{opt.detail}</span></span></button>)}
       </div>
@@ -1558,9 +1647,9 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
   const toolSummary = approvalToolSummaryOf(approval.inputs), subtitle = approval.reason || toolSummary
   const hideBodySummary = Boolean(toolSummary && subtitle === toolSummary)
   const optionWarnings = dynamicOptions ? dynamicOptions.filter(o => Boolean(o.warning)).map(o => `${o.name}: ${o.warning}`) : []
-  const primaryOption = dynamicOptions ? (dynamicOptions.find(o => o.kind === 'allow_once') ?? dynamicOptions.find(o => o.kind === 'allow_always') ?? dynamicOptions[0]) : undefined
+  const primaryOption = dynamicOptions?.find(o => o.kind === 'allow_once')
   useEffect(() => {
-    const prev = document.activeElement; card.current?.focus()
+    const prev = document.activeElement; if (prev === document.body) card.current?.focus()
     return () => { if (prev instanceof HTMLElement && prev.isConnected) prev.focus() }
   }, [approval.id])
   const renderDynamic = (forVibes: boolean) => dynamicOptions!.map((opt, idx) => (
@@ -1570,10 +1659,11 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
   if (vibes) {
     return (
       <div ref={card} tabIndex={-1} className="vq vq--approval" role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`} onKeyDown={e => {
-        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (primaryOption) store.approveWithOption(approval.id, primaryOption.optionId, approvalOptionDecision(primaryOption.kind)); else store.approve(approval.id, 'allow_once') }
+        if (!e.repeat && !e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (primaryOption) store.approveWithOption(approval.id, primaryOption.optionId, approvalOptionDecision(primaryOption.kind)); else if (!dynamicOptions) store.approve(approval.id, 'allow_once') }
       }}>
         <span className="vq__pill"><span className="vq__ring" aria-hidden="true" />Needs your input</span>
         <div className="vq__card">
+          <DecisionEdge />
           <div className="vq__q vq__q--approval"><span className="vq__qtitle" title={label || undefined}>{approvalTitle(label)}</span><button type="button" className="vq__hide" title="Hide until you decide; the request stays pending" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
           {subtitle && <p className="vq__reason">{subtitle}</p>}
           <div className="vq__body"><ApprovalBody approval={approval} hideToolSummary={hideBodySummary} /></div>
@@ -1592,6 +1682,7 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
   }
   return (
     <div ref={card} tabIndex={-1} className={`approval${inline ? ' approval--inline' : ''}`} role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`}>
+      <DecisionEdge />
       <div className="approval__head"><span className="approval__dot" aria-hidden="true" /><span className="approval__title" title={label || undefined}>{approvalTitle(label)}</span><button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {subtitle && <p className="approval__reason">{subtitle}</p>}
       <ApprovalBody approval={approval} hideToolSummary={hideBodySummary} />
@@ -1671,6 +1762,43 @@ export function formatQuestionAnswers(items: NonNullable<Snapshot['question']>['
   return answers
 }
 
+function QuestionAccess({ question, prompt }: { question: NonNullable<Snapshot['question']>; prompt: string }): ReactElement {
+  const [confirm, setConfirm] = useState(false)
+  const { requestId, replyState, replyError } = question
+  const busy = replyState === 'stopping' || replyState === 'checking'
+  const recover = (action: 'stop' | 'ask') => {
+    setConfirm(false)
+    void store.checkQuestionAccess(requestId, action)
+  }
+  return <section tabIndex={-1} className="question-access" aria-label="Question awaiting reply access">
+    <strong>{prompt}</strong>
+    {busy ? <div className="question-access__row" role="status">{replyState === 'stopping' ? 'Stopping this turn…' : 'Checking reply access…'}</div>
+      : replyState === 'unavailable' ? <div className="question-access__row">
+        <span role="alert">{replyError}</span>
+        <button type="button" className="btn" onClick={() => void store.checkQuestionAccess(requestId)}>Try again</button>
+      </div> : confirm ? <>
+        <div className="question-access__row">Stopping ends this turn only. Asking again sends a new message in this thread. Your earlier answer stays unsent.</div>
+        <div className="question-access__actions">
+          <button type="button" className="btn btn--ghost" onClick={() => setConfirm(false)}>Keep waiting</button>
+          <button type="button" className="btn btn--danger" onClick={() => recover('stop')}>Stop only</button>
+          <button type="button" className="btn btn--solid" onClick={() => recover('ask')}>Stop and ask again</button>
+        </div>
+      </> : <div className="question-access__row">
+        <span role={replyError ? 'alert' : 'status'}>{replyError ?? 'Only the original connection can answer. If you lost access, you can restart this question here.'}</span>
+        {!question.mode && <button type="button" className="btn" onClick={() => setConfirm(true)}>Recover turn…</button>}
+      </div>}
+  </section>
+}
+
+function QuestionFeedback({ question }: { question: NonNullable<Snapshot['question']> }): ReactElement {
+  if (question.replyState === 'sending') return <div role="status" className="question-feedback">Sending answer…</div>
+  return <>
+    <DecisionEdge />
+    {question.needsOwner && <div className="question-feedback">Superagent needs your input</div>}
+    {question.replyError && <div role="alert" className="question-feedback">{question.replyError}</div>}
+  </>
+}
+
 export function UrlConsentCard({ question }: { readonly question: NonNullable<Snapshot['question']> }): ReactElement {
   const vibes = useVibesStyle(), [opened, setOpened] = useState(false)
   const item = question.items[0], consentKey = item?.id || 'url_consent', url = question.url || ''
@@ -1689,6 +1817,7 @@ export function UrlConsentCard({ question }: { readonly question: NonNullable<Sn
     <div className="vq vq--url" role="alertdialog" aria-modal="false" aria-label="External link confirmation">
       <span className="vq__pill"><span className="vq__ring" aria-hidden="true" />External link requested</span>
       <div className="vq__card">
+        <QuestionFeedback question={question} />
         <div className="vq__q"><Markdown text={promptText} className="md--compact" /></div>{urlBox}
         <div className="vq__actions"><button type="button" className="vq__skip vq__skip--danger" onClick={decline}>Decline</button>{url && <button type="button" className="vq__skip" onClick={openLink}>{opened ? 'Open link again' : 'Open link'}</button>}<button type="button" className="vq__submit" onClick={accept}>Continue / Done</button></div>
       </div>
@@ -1696,11 +1825,30 @@ export function UrlConsentCard({ question }: { readonly question: NonNullable<Sn
   )
   return (
     <div className="qcard qcard--url" role="alertdialog" aria-modal="false" aria-label="External link confirmation">
+      <QuestionFeedback question={question} />
       <div className="qcard__head"><span className="approval__dot" aria-hidden="true" /><span className="qcard__title">External link confirmation</span></div>
       <div className="qcard__q"><Markdown text={promptText} className="md--compact" /></div>{urlBox}
       <div className="approval__row">{url && <button type="button" className="btn" onClick={openLink}>{opened ? 'Open link again' : 'Open link'}</button>}<button type="button" className="btn btn--solid" onClick={accept}>Continue / Done</button><button type="button" className="btn btn--danger" onClick={decline}>Decline</button></div>
     </div>
   )
+}
+
+function AskSuperagentButton({ requestId, vibes }: { requestId: string; vibes: boolean }): ReactElement {
+  const [state, setState] = useState<'ready' | 'sending' | 'sent'>('ready')
+  const [error, setError] = useState('')
+  const ask = async () => {
+    if (state !== 'ready') return
+    setState('sending'); setError('')
+    try { await store.askSuperagent(requestId); setState('sent') }
+    catch (e) { setState('ready'); setError(e instanceof Error ? e.message : 'Superagent is unavailable.') }
+  }
+  return <>
+    <button type="button" className={vibes ? 'vq__skip' : 'btn'} disabled={state !== 'ready'} onClick={() => void ask()}
+      title="Ask Superagent to answer this question for you. You can still answer first.">
+      <Icon name="spark" size={14} />{state === 'sending' ? 'Asking…' : state === 'sent' ? 'Asked Superagent' : 'Ask Superagent'}
+    </button>
+    {error && <span role="alert" className="notice is-error">{error}</span>}
+  </>
 }
 
 export function QuestionCard({ question, plan, initialIndex = 0 }: { question: NonNullable<Snapshot['question']>; plan: Snapshot['plan']; initialIndex?: number }): ReactElement {
@@ -1716,7 +1864,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
     (item.allowFreeform && Boolean(othMap[item.id]?.trim())) || (selMap[item.id]?.length ?? 0) > 0
   const isItemAnswered = (item: NonNullable<Snapshot['question']>['items'][number]) => isItemAnsweredIn(item, selections, others)
   const missingIndices = question.items.map((item, idx) => (isItemAnswered(item) ? -1 : idx)).filter(idx => idx >= 0)
-  const answeredCount = total - missingIndices.length, canSubmit = total > 0 && missingIndices.length === 0
+  const answeredCount = total - missingIndices.length, canSubmit = !question.replyState && total > 0 && missingIndices.length === 0
   const nextUnansweredAfter = (fromIndex: number, selMap: Record<string, string[]>, othMap: Record<string, string>): number => {
     for (let i = fromIndex + 1; i < total; i += 1) if (question.items[i] && !isItemAnsweredIn(question.items[i]!, selMap, othMap)) return i
     for (let i = 0; i < fromIndex; i += 1) if (question.items[i] && !isItemAnsweredIn(question.items[i]!, selMap, othMap)) return i
@@ -1734,7 +1882,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
   const submit = (): void => { cancelAutoAdvance(); if (!canSubmit) { if (missingIndices[0] !== undefined) goToStep(missingIndices[0]); return }; store.answerQuestion(question.requestId, formatQuestionAnswers(question.items, selections, others)) }
   const advanceOrSubmit = (): void => { cancelAutoAdvance(); if (canSubmit) { submit(); return }; const nextMissing = nextUnansweredAfter(safeIndex, selections, others); if (nextMissing >= 0) { goToStep(nextMissing); return }; if (safeIndex + 1 < total) goToStep(safeIndex + 1) }
   const handleCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (event.defaultPrevented || event.key !== 'Enter') return
+    if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.key !== 'Enter') return
     if (event.metaKey || event.ctrlKey) {
       if ((event.target as HTMLElement | null)?.closest('.vq__skip') || !canSubmit) return
       event.preventDefault(); event.stopPropagation(); submit()
@@ -1742,17 +1890,17 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
   }
   useEffect(() => {
     if (review || isUrlMode) return
-    const prev = document.activeElement; cardRef.current?.focus()
+    const prev = document.activeElement; if (prev === document.body) cardRef.current?.focus()
     return () => { if (prev instanceof HTMLElement && prev.isConnected) prev.focus() }
   }, [question.requestId, review, isUrlMode])
   useEffect(() => {
-    if (review || isUrlMode) return
+    if (review || isUrlMode || question.replyState) return
     const onKey = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
       if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return
       const target = event.target as HTMLElement | null, insideCard = Boolean(target && cardRef.current?.contains(target))
       const isEditable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
-      if (isEditable || (target?.tagName === 'BUTTON' && !insideCard)) return
+      if (!insideCard || event.repeat || event.isComposing || isEditable) return
       if (total > 1 && event.key === 'ArrowLeft' && safeIndex > 0) { event.preventDefault(); goToStep(safeIndex - 1); return }
       if (total > 1 && event.key === 'ArrowRight' && safeIndex < total - 1) { event.preventDefault(); goToStep(safeIndex + 1); return }
       const n = Number.parseInt(event.key, 10); const item = question.items[safeIndex]; const opt = Number.isFinite(n) && n >= 1 ? item?.options[n - 1] : undefined
@@ -1763,9 +1911,10 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
       if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]')) return
       const target = event.target as HTMLElement | null, modEnter = event.metaKey || event.ctrlKey
       const insideCard = Boolean(target && cardRef.current?.contains(target))
+      if (!insideCard || event.repeat || event.isComposing) return
       const isEditable = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable))
       if (modEnter) {
-        if (target?.closest('.vq__skip') || (!insideCard && isEditable) || !canSubmit) return
+        if (target?.closest('.vq__skip') || !canSubmit) return
         event.preventDefault(); event.stopPropagation(); submit(); return
       }
       if (target && (isEditable || target.tagName === 'BUTTON')) return
@@ -1776,60 +1925,68 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [question, selections, others, safeIndex, review, isUrlMode])
 
+  if (question.replyState === 'unavailable' || question.replyState === 'checking' || question.replyState === 'locked' || question.replyState === 'stopping') {
+    return <QuestionAccess key={question.requestId} question={question} prompt={activeItem?.question ?? 'Waiting for an answer'} />
+  }
   if (isUrlMode) return <UrlConsentCard question={question} />
   if (review) return <PlanReviewCard question={question} plan={plan} />
   if (!activeItem) return <></>
+  const delegation = question.canDelegate && !question.replyState ? <AskSuperagentButton key={question.requestId} requestId={question.requestId} vibes={vibes} /> : null
   const picked = selections[activeItem.id] ?? [], other = others[activeItem.id] ?? '', multi = activeItem.multiSelect === true
-  const onOtherKey = (e: React.KeyboardEvent) => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) submit(); else advanceOrSubmit() } }
+  const onOtherKey = (e: React.KeyboardEvent) => { if (!e.repeat && !e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); e.stopPropagation(); if (e.metaKey || e.ctrlKey) submit(); else advanceOrSubmit() } }
 
   if (vibes) {
     const skippable = question.items.every(i => i.allowFreeform)
     const skip = () => { cancelAutoAdvance(); store.answerQuestion(question.requestId, Object.fromEntries(question.items.map(i => [i.id, 'Skipped']))) }
     const currentAnswered = isItemAnswered(activeItem), isLastStep = safeIndex >= total - 1
     const showNext = total > 1 && !isLastStep, showSubmit = total === 1 || isLastStep || canSubmit
+    const compactOptions = !multi && activeItem.options.length >= 2 && activeItem.options.length <= 3 &&
+      activeItem.options.every(option => option.length <= 32 && !optionParts(option).detail && !optionParts(option).recommended)
     const progressPct = total > 0 ? Math.round((answeredCount / total) * 100) : 0
     return (
-      <div ref={cardRef} tabIndex={-1} className="vq" role="form" aria-label="Agent questions" onKeyDown={handleCardKeyDown}>
+      <div ref={cardRef} tabIndex={-1} className="vq" data-question="" role="form" aria-label="Agent questions" onKeyDown={handleCardKeyDown}>
         <div className="vq__card">
-          <div className="vq__bar">
-            <div className="vq__bar-title"><span className="vq__ring" aria-hidden="true" /><span>{total > 1 ? `Question ${safeIndex + 1} of ${total}` : 'Needs your input'}</span></div>
-            {total > 1 && <div className="vq__stepper" role="tablist" aria-label="Question steps">
+          <QuestionFeedback question={question} />
+          {total > 1 && <div className="vq__bar">
+            <div className="vq__bar-title">{`Question ${safeIndex + 1} of ${total}`}</div>
+            <div className="vq__stepper" role="tablist" aria-label="Question steps">
               <button type="button" className="vq__nav-btn" aria-label="Previous question" disabled={safeIndex <= 0} onClick={() => goToStep(safeIndex - 1)}><T3Icon name="arrowLeft" size={12} /></button>
               <div className="vq__steps">{question.items.map((stepItem, idx) => { const stepDone = isItemAnswered(stepItem), isCurrent = idx === safeIndex; return <button key={stepItem.id} type="button" role="tab" aria-selected={isCurrent} aria-label={`Question ${idx + 1}${stepDone ? ' (answered)' : ''}`} title={stepItem.question} className={`vq__step${isCurrent ? ' is-current' : ''}${stepDone ? ' is-done' : ''}`} onClick={() => goToStep(idx)}>{stepDone ? <Icon name="check" size={10} /> : idx + 1}</button> })}</div>
               <button type="button" className="vq__nav-btn" aria-label="Next question" disabled={safeIndex >= total - 1} onClick={() => goToStep(safeIndex + 1)}><T3Icon name="arrowRight" size={12} /></button>
-            </div>}
-            {total > 1 && <span className="vq__progress" aria-hidden="true"><span className="vq__progress-fill" style={{ width: `${progressPct}%` }} /></span>}
-          </div>
+            </div>
+            <span className="vq__progress" aria-hidden="true"><span className="vq__progress-fill" style={{ width: `${progressPct}%` }} /></span>
+          </div>}
           <div key={activeItem.id} className="vq__item" data-vq-index={safeIndex} data-answered={currentAnswered ? 'true' : undefined} data-multi={multi ? 'true' : undefined}>
-            <div className="vq__q"><div className="vq__qtext"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div></div>
-            <div className="vq__opts" role={multi ? 'group' : 'radiogroup'} aria-label={activeItem.question}>
+            <div className="vq__q"><span className="vq__prompt-icon" aria-hidden="true"><Icon name="spark" size={18} /></span><div className="vq__qtext"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div></div>
+            {activeItem.options.length > 0 && <div className="vq__opts" data-compact={compactOptions || undefined} role={multi ? 'group' : 'radiogroup'} aria-label={activeItem.question}>
               {activeItem.options.map((option, oi) => {
                 const on = picked.includes(option), { label, detail, recommended } = optionParts(option)
                 return <button key={option} type="button" role={multi ? 'checkbox' : 'radio'} aria-checked={on} className="vq__opt" onClick={() => selectPresetOption(activeItem, option, safeIndex)}>
-                  {multi ? <span className="vq__check" aria-hidden="true">{on ? <Icon name="check" size={12} /> : null}</span> : <span className="vq__radio" aria-hidden="true" />}
+                  {multi ? <span className="vq__check" aria-hidden="true">{on ? <Icon name="check" size={12} /> : null}</span> : <span className="vq__choice" aria-hidden="true">{on ? <Icon name="check" size={14} /> : oi < 9 ? <kbd>{oi + 1}</kbd> : <span className="vq__radio" />}</span>}
                   <span className="vq__text"><span className="vq__label-row"><span className="vq__label">{label}</span>{recommended && <span className="vq__rec">Recommended</span>}</span>{detail && <span className="vq__detail">{detail}</span>}</span>
-                  {oi < 9 && <kbd className="vq__key" aria-hidden="true">{oi + 1}</kbd>}
+                  {multi && oi < 9 && <kbd className="vq__key" aria-hidden="true">{oi + 1}</kbd>}
                 </button>
               })}
-              {activeItem.allowFreeform && (
-                <div className="vq__opt vq__opt--other" data-checked={other.trim() !== '' ? 'true' : 'false'} onClick={e => { if (!(e.target as HTMLElement | null)?.closest('textarea, input, button')) e.currentTarget.querySelector<HTMLElement>('textarea, input')?.focus() }}>
-                  <button type="button" role={multi ? 'checkbox' : 'radio'} aria-checked={other.trim() !== ''} aria-label={activeItem.placeholder || 'Other'} className="vq__other-toggle" onClick={e => { cancelAutoAdvance(); e.currentTarget.parentElement?.querySelector<HTMLElement>('textarea, input')?.focus(); if (!multi) setSelections(p => ({ ...p, [activeItem.id]: [] })) }}>
-                    {multi ? <span className="vq__check" aria-hidden="true">{other.trim() !== '' ? <Icon name="check" size={12} /> : null}</span> : <span className="vq__radio" aria-hidden="true" />}
-                  </button>
-                  <textarea rows={1} className="vq__other-input" aria-label="Other answer" placeholder={activeItem.placeholder || (activeItem.options.length > 0 ? 'Other: type a custom answer…' : 'Type your answer…')} spellCheck={false} value={other} onChange={e => { cancelAutoAdvance(); const el = e.currentTarget; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; setOthers(p => ({ ...p, [activeItem.id]: el.value })); if (!multi) setSelections(p => ({ ...p, [activeItem.id]: [] })) }} onKeyDown={onOtherKey} />
-                </div>
-              )}
-            </div>
+            </div>}
           </div>
           <div className="vq__actions">
-            <div className="vq__actions-left">
+            {activeItem.allowFreeform && (
+                <div className="vq__reply" data-checked={other.trim() !== '' ? 'true' : 'false'} onClick={e => { if (!(e.target as HTMLElement | null)?.closest('textarea, input, button')) e.currentTarget.querySelector<HTMLElement>('textarea, input')?.focus() }}>
+                  <button type="button" role={multi ? 'checkbox' : 'radio'} aria-checked={other.trim() !== ''} aria-label={activeItem.placeholder || 'Other'} className="vq__other-toggle" onClick={e => { cancelAutoAdvance(); e.currentTarget.parentElement?.querySelector<HTMLElement>('textarea, input')?.focus(); if (!multi) setSelections(p => ({ ...p, [activeItem.id]: [] })) }}>
+                    {other.trim() ? <Icon name="check" size={15} /> : <T3Icon name="edit" size={14} />}
+                  </button>
+                  <textarea rows={1} className="vq__other-input" aria-label="Other answer" placeholder={activeItem.placeholder || (activeItem.options.length > 0 ? 'Write your own answer…' : 'Type your answer…')} spellCheck={false} value={other} onChange={e => { cancelAutoAdvance(); const el = e.currentTarget; el.style.height = 'auto'; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; setOthers(p => ({ ...p, [activeItem.id]: el.value })); if (!multi) setSelections(p => ({ ...p, [activeItem.id]: [] })) }} onKeyDown={onOtherKey} />
+                </div>
+            )}
+            {(delegation || total > 1) && <div className="vq__actions-left">
+              {delegation}
               {total > 1 && safeIndex > 0 && <button type="button" className="vq__back" onClick={() => goToStep(safeIndex - 1)}><T3Icon name="arrowLeft" size={12} /><span>Back</span></button>}
               {total > 1 && (missingIndices.length > 0 ? <button type="button" className="vq__status vq__status--pending" onClick={() => goToStep(missingIndices[0]!)}>{answeredCount} of {total} answered</button> : <span className="vq__status vq__status--ready"><Icon name="check" size={12} /> All {total} answered</span>)}
-            </div>
+            </div>}
             <div className="vq__actions-right">
-              {skippable && <button type="button" className="vq__skip" title="Answer “Skipped” and let the agent continue" onClick={skip}>Skip</button>}
+              {skippable && <button type="button" className="vq__skip" title="Answer “Skipped” and let the agent continue" disabled={Boolean(question.replyState)} onClick={skip}>Skip</button>}
               {showNext && <button type="button" className={`vq__next${!showSubmit && currentAnswered ? ' is-primary' : ''}`} onClick={() => goToStep(safeIndex + 1)}><span>Next</span><T3Icon name="arrowRight" size={12} /></button>}
-              {showSubmit && <button type="button" className="vq__submit" disabled={!canSubmit} onClick={submit}>Submit <kbd>⌘</kbd><kbd>↵</kbd></button>}
+              {showSubmit && <button type="button" className="vq__submit" disabled={!canSubmit} onClick={submit}>{total === 1 ? 'Send answer' : 'Submit'} <kbd aria-hidden="true">⌘↵</kbd></button>}
             </div>
           </div>
         </div>
@@ -1839,6 +1996,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
 
   return (
     <div ref={cardRef} tabIndex={-1} className="qcard" role="form" aria-label="Agent questions" onKeyDown={handleCardKeyDown}>
+      <QuestionFeedback question={question} />
       <div className="qcard__head"><span className="approval__dot" aria-hidden="true" /><span className="qcard__title">{total === 1 ? 'The agent has a question' : `Question ${safeIndex + 1} of ${total}`}</span></div>
       <div key={activeItem.id} style={{ display: 'grid', gap: 6 }}>
         <div className="qcard__q"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div>
@@ -1848,6 +2006,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
         {activeItem.allowFreeform && <div className="otherbox"><input aria-label="Other answer" placeholder={activeItem.placeholder || (activeItem.options.length ? 'Or type your own answer…' : 'Type your answer…')} spellCheck={false} value={other} onChange={e => { cancelAutoAdvance(); setOthers(p => ({ ...p, [activeItem.id]: e.target.value })); if (!multi) setSelections(p => ({ ...p, [activeItem.id]: [] })) }} onKeyDown={onOtherKey} /></div>}
       </div>
       <div className="approval__row">
+        {delegation}
         {total > 1 && safeIndex > 0 && <button type="button" className="btn" onClick={() => goToStep(safeIndex - 1)}>Back</button>}
         {total > 1 && safeIndex < total - 1 && <button type="button" className="btn" onClick={() => goToStep(safeIndex + 1)}>Next</button>}
         {(total === 1 || safeIndex === total - 1 || canSubmit) && <button type="button" className="btn btn--solid" disabled={!canSubmit} onClick={submit}>{total === 1 ? 'Send answer' : 'Send answers'} <kbd>⏎</kbd></button>}
@@ -1858,26 +2017,23 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
 
 function PlanReviewCard({ question, plan }: { question: NonNullable<Snapshot['question']>; plan: Snapshot['plan'] }): ReactElement {
   const [feedback, setFeedback] = useState(''), [picked, setPicked] = useState<string | null>(null)
-  const feedbackRef = useRef(''), pickedRef = useRef<string | null>(null), readyToSendRef = useRef(false)
-  feedbackRef.current = feedback; pickedRef.current = picked
   const item = question.items[0]
   const approveOption = item?.options.find(o => /approve|accept|start|proceed|go ahead|yes/i.test(o)) ?? ''
   const otherOptions = item ? item.options.filter(o => o !== approveOption) : [], firstOtherKey = approveOption ? 2 : 1
   const answer = (value: string) => { if (item) store.answerQuestion(question.requestId, { [item.id]: value }) }
-  const readyToSend = feedback.trim() || picked; readyToSendRef.current = Boolean(readyToSend)
-  useEffect(() => {
-    if (!item) return
-    const onKey = (e: KeyboardEvent): void => {
-      const t = e.target as HTMLElement | null; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return
-      if (e.key === '1' && approveOption) { e.preventDefault(); answer(approveOption) }
-      else if (/^[1-9]$/.test(e.key) && otherOptions[Number(e.key) - firstOtherKey]) { e.preventDefault(); setPicked(otherOptions[Number(e.key) - firstOtherKey]!) }
-      else if (e.key === 'Enter' && readyToSendRef.current) { e.preventDefault(); answer(feedbackRef.current.trim() || pickedRef.current!) }
-    }
-    window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
-  }, [item, question, approveOption, otherOptions, firstOtherKey])
+  const readyToSend = feedback.trim() || picked
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || question.replyState) return
+    const target = e.target as HTMLElement
+    if (target.closest('input,textarea,[contenteditable="true"]')) return
+    if (e.key === '1' && approveOption) { e.preventDefault(); answer(approveOption) }
+    else if (/^[1-9]$/.test(e.key) && otherOptions[Number(e.key) - firstOtherKey]) { e.preventDefault(); setPicked(otherOptions[Number(e.key) - firstOtherKey]!) }
+    else if (e.key === 'Enter' && readyToSend && !target.closest('button,a')) { e.preventDefault(); answer(readyToSend) }
+  }
   if (!item) return <></>
   return (
-    <div className="qcard qcard--plan" role="form" aria-label="Plan review">
+    <div className="qcard qcard--plan" tabIndex={-1} role="form" aria-label="Plan review" onKeyDown={onKey}>
+      <QuestionFeedback question={question} />
       <div className="qcard__head"><span className="qcard__header-tag">Plan review</span><span className="appr-policy">Nothing runs until you decide</span></div>
       <div className="qcard__q">{item.question}</div>
       {plan && <Markdown text={plan.markdown} />}
@@ -2160,7 +2316,7 @@ function RepoBar({ snap }: { snap: Snapshot }): ReactElement | null {
   const lines = repo?.lines && repo.lines.added + repo.lines.removed > 0 ? repo.lines : null
   const submitWorktree = () => { const t = worktreeName.trim(); setCreatingWorktree(false); setWorktreeName(''); if (t) void store.createWorktree(t) }
   return <div className={`repobar${vibes ? ' t3-context-strip' : ''}`} data-context-strip={vibes ? 'true' : undefined}>
-    <button type="button" className="repobar__where" title={`${snap.cwd} (switch project)`} onClick={() => vibes ? store.openWorkspaceMenu() : open('workspace')}>{vibes && <ProjectMonogram name={folder} seed={snap.cwd} size={14} />}<span className="repobar__folder">{folder}</span></button>
+    <WorkspaceTrigger snap={snap} className="repobar__where">{vibes && <ProjectMonogram name={folder} seed={snap.cwd} size={14} />}<span className="repobar__folder">{folder}</span></WorkspaceTrigger>
     {branchName && <BranchPicker snap={snap} branch={branchName} className="repobar__branch branch-trigger"><Icon name="branch" size={11} /><span>{branchName}</span><Icon name="caretDown" size={10} /></BranchPicker>}
     {vibes && <div className="t3-wt-anchor">
       <button type="button" className="t3-strip-btn" title="Create a new isolated git worktree" onClick={() => setCreatingWorktree(v => !v)}><T3Icon name="worktree" size={12} /><span>New worktree</span></button>
@@ -2289,7 +2445,7 @@ export function ComposerTaskSummary({ snap }: { snap: Snapshot }): ReactElement 
   useEffect(() => { setExpandedPref(null) }, [snap.sessionKey])
   if (!viewingPlan && !visibleGoal && !todos.length && !snap.queue.length) return null
   const done = todos.filter(i => i.status === 'completed').length, remaining = Math.max(0, todos.length - done)
-  const stepsExpanded = !viewingPlan && todos.length > 0 && (expandedPref ?? (remaining > 0 && todos.length <= 3))
+  const stepsExpanded = !viewingPlan && todos.length > 0 && (expandedPref ?? (!snap.question && !snap.approval && remaining > 0 && todos.length <= 3))
   const statusSummary = remaining > 0 ? `${remaining} left · ${done}/${todos.length}` : `${done}/${todos.length}`
   return <section className="composer-task-summary" aria-label="Current task">
     {visibleGoal && <button onClick={() => open('activity')} title={visibleGoal.objective}><span className="composer-task-summary__label">Goal</span><span className="composer-task-summary__text">{activityVisible ? 'View goal details' : visibleGoal.objective}</span><span className="composer-task-summary__status">{visibleGoal.phase}</span></button>}
@@ -2430,7 +2586,7 @@ function GlobalKeys({ snap, closeSurface, toggleSwarm, toggleTerminalDrawer, tog
         for (const [cond, fn] of escClose) if (cond) { event.preventDefault(); fn(); return }
         return
       }
-      if (!snap.approval || event.metaKey || event.ctrlKey || event.altKey) return
+      if (!snap.approval || event.repeat || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
       const active = document.activeElement
       if (!(active instanceof HTMLElement) || !active.closest('.approval, .vq--approval')) return
       if (snap.approval.options?.length) {

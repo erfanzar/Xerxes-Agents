@@ -12,6 +12,8 @@ The desktop client renders locally and uses the same daemon and persisted sessio
 ## Working in the app
 
 - **Sessions** opens existing conversations and creates new ones. The composer sends real turns; approvals, questions, cancellation, model selection, and session search use the daemon.
+  With a configured local Superagent and Autopilot off, Superagent gets the first chance to answer routine questions from private native desktop tasks, including tasks it started. It can only answer the specific pending question. The conversation shows its answer. If it needs your judgment or cannot reply within 45 seconds, the original question appears with **Superagent needs your input**. Permissions, plan approval, screen access and external ACP questions stay with you. Auto and watch-only modes keep their existing behavior.
+  A moving outline marks a question, approval, or plan waiting for your reply, even if the agent is still running. It stays still with reduced motion enabled. From Superagent or another workspace page, choose **Review request** in the header to return to the question. The desktop checks reply access automatically. If only the original connection can answer, choose **Recover turn…** to review your options. **Stop only** ends the waiting turn. **Stop and ask again** also sends a new message asking the agent to repeat its question. Neither action resends your earlier answer.
 - **Agents** opens project specialists. Select one to read or edit its instructions, choose **New** for a manual definition, or press **G** to describe a specialist and generate a draft with the current model. Generation requires a configured provider. Review and save the draft before it becomes available for delegation.
 - **Extensions** shows installed skills and tools, their instructions, and plugin inventory. Plugin installation and enable/disable actions use the runtime. MCP configuration opens the existing settings editor.
 - **Scheduled work** previews cron timing before creation. Schedules can be edited, paused, resumed, inspected, and removed. History comes from persisted runs. Example: `0 8 * * 1-5` runs at 08:00 on weekdays in the selected timezone.
@@ -50,7 +52,7 @@ is surfaced as an error. Explicit runtime updates still check the managed releas
 
 ## Dictation
 
-Tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D** on Windows and Linux). The prompt outline moves with your voice while the microphone is listening. Tap the checkmark or use the shortcut again to finish. You can also hold the button or shortcut and release to finish. **Esc** discards the recording. Choosing **Send** during recording finishes and submits the message. Edits made during transcription stay in the draft for review.
+Tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D** on Windows and Linux). A small level indicator on the microphone responds to your voice. Tap the checkmark or use the shortcut again to finish. You can also hold the button or shortcut and release to finish. **Esc** discards the recording. Choosing **Send** during recording finishes and submits the message. Edits made during transcription stay in the draft for review.
 
 **Settings → Voice** lets you try dictation without changing a chat, select an input and language, switch between tap and hold, or turn dictation off. Personal spellings and corrections such as `easy dell = EasyDeL` apply on this device. Optional English filler removal also runs locally.
 

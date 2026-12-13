@@ -42,3 +42,6 @@ xerxes/dist/
 .xerxes/
 design/
 PUBLISH-AUDIT.md
+
+# Agent worktree manifests belong under .git/xerxes-agent-worktrees/; never commit strays.
+xerxes-agent-worktrees/

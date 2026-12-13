@@ -443,6 +443,7 @@ export class DaemonServer {
   private readonly goalTransientRetryDelaysMs: readonly number[];
   private readonly goalDrainLapseMs: number;
   private readonly sessionOwnedClients = new WeakSet<DaemonTransportConnection>();
+  private readonly questionReviewClients = new WeakSet<DaemonTransportConnection>();
   private readonly sessionTurnOwners = new WeakSet<DaemonTransportConnection>();
   private readonly sessionObservers = new Set<DaemonTransportConnection>();
   private readonly eventJournal: TransportEventJournal;
@@ -2278,7 +2279,7 @@ export class DaemonServer {
     if (preset.broken) return { ok: false, code: "agent-preset-broken", error: preset.broken };
     const session = await this.runtime.openSession(key, preset.id, { cwd, preserveProject: true });
     connection.activeSessionKey = key;
-    this.sessionObservers.add(connection);
+    if (!this.localSuperagentConnections.has(connection)) this.sessionObservers.add(connection);
     this.recoverMonitorReactions(session);
     await this.rearmGoalAfterRestart(key, connection);
     await this.resumeTurnAfterRestart(key, connection);
@@ -2296,11 +2297,16 @@ export class DaemonServer {
 
   private async rpcSessionActiveList(params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const requestedHistory = mD_historyPage().historyLimit(params.history_limit);
+    const pendingCounts = new Map<string, number>();
+    for (const frame of this.pendingInteractionFrames.values()) {
+      const id = frame.sessionId ?? this.runtime.sessionStatus(frame.owner.activeSessionKey)?.id;
+      if (id) pendingCounts.set(id, (pendingCounts.get(id) ?? 0) + 1);
+    }
     return {
       ok: true,
       sessions: await Promise.all(this.runtime.listSessions().map(async s => {
         const payload = this.sessionWirePayload(s, this.contextLimit(s.model, s), this.mcpStatusRecord(s), requestedHistory, requestedHistory === 0 ? s : await this.historySession(s));
-        return requestedHistory === 0 ? withSummarySubagentRows(payload) : payload;
+        return { ...(requestedHistory === 0 ? withSummarySubagentRows(payload) : payload), pending_interaction_count: pendingCounts.get(s.id) ?? 0 };
       })),
     };
   }
@@ -2336,6 +2342,16 @@ export class DaemonServer {
     if (this.hubContexts.getStore()) return { ok: false, error: "local superagent is only available to local clients" };
     const agent = await this.ensureLocalSuperagent();
     if (method === "superagent.open") return agent.open(params);
+    if (method === "superagent.send" && params.question_request_id !== undefined) {
+      const session = this.runtime.sessionStatus(optionalString(params.session_key) ?? "");
+      const requestId = optionalString(params.question_request_id);
+      if (!session || session.id !== params.session_id || !requestId ||
+          this.pendingInteractionFrames.get(requestId)?.payload.superagent_review || !this.canDelegateQuestion(session, requestId)) {
+        return { ok: false, accepted: false, error: "This question is no longer available for Superagent." };
+      }
+      const target = JSON.stringify({ workspace_id: this.localSuperagentWorkspaceId(session.cwd), task_id: session.id, request_id: requestId });
+      return agent.send({ session_key: session.sessionKey, text: `Answer just this waiting question on my behalf. Use pending_interactions and answer_question for this exact request ${target}. If it has gone away, stop. Leave permissions and unclear or irreversible decisions to me. Do not start or steer any work.` });
+    }
     if (method === "superagent.send") return agent.send(params);
     if (method === "superagent.cancel") return agent.cancel(params);
     if (method === "superagent.respond") return agent.respond(params);
@@ -3092,6 +3108,17 @@ export class DaemonServer {
       const target = this.runtime.sessionStatus(cancelKey);
       if ((target && this.isAntigravitySession(target)) || (hub.session_id && this.isAntigravitySessionId(hub.session_id))) return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
     }
+    if (params.expected_question_id !== undefined || params.expected_session_id !== undefined) {
+      const session = this.runtime.sessionStatus(cancelKey), requestId = optionalString(params.expected_question_id);
+      if (hub || !requestId || !session || session.id !== params.expected_session_id || !session.activeTurnId ||
+          this.interactions.pendingQuestionInfo(requestId)?.sessionId !== session.id || this.interactions.pendingAttention(session.id).length !== 1 ||
+          this.acpBridgeHost.hasActiveBridge(session.id) || [...this.pendingAcpQuestions.values()].some(p => p.sessionId === session.id)) {
+        return { ok: false, error: "The waiting question changed. Nothing was stopped." };
+      }
+      if (mD_collaboration().hasQueuedSteers(session.metadata)) {
+        return { ok: false, error: "This turn has queued messages. Nothing was stopped." };
+      }
+    }
     const dropped = this.cancelQueuedSteers(cancelKey, "turn-cancelled") + (params.drop_pending_steers === true ? (this.runtime.discardPendingSteers?.(cancelKey) ?? 0) : 0);
     return { ok: this.cancelTrackedTurn(cancelKey), ...(dropped ? { cancelled_steers: dropped } : {}) };
   }
@@ -3803,6 +3830,39 @@ export class DaemonServer {
     return resolved === primaryDir ? 'local' : `ws-${createHash('sha256').update(resolved, 'utf8').digest('hex').slice(0, 12)}`;
   }
 
+  private canDelegateQuestion(session: DaemonSession, requestId: string): boolean {
+    return !/^antigravity(?:\/|$)/i.test(session.model.trim()) && !this.isAntigravitySession(session) && !this.isExternalAcpSession(session)
+      && this.interactions.delegatedQuestions(session.id).some(q => q.request_id === requestId);
+  }
+
+  private noteQuestionForOwner(agent: LocalSuperagent, session: DaemonSession, requestId: string): void {
+    const prompt = this.interactions.pendingAttention(session.id).find(item => item.id === requestId)?.title;
+    if (prompt) {
+      try { agent.askOwnerAboutQuestion(prompt); }
+      catch (error) { console.error("Could not post Superagent question", errorMessage(error)); }
+    }
+  }
+
+  private async reviewNativeQuestion(agent: LocalSuperagent, session: DaemonSession, workspaceId: string, requestId: string): Promise<void> {
+    const frame = this.pendingInteractionFrames.get(requestId);
+    if (!frame || frame.sessionId !== session.id || frame.payload.superagent_review !== "reviewing") return;
+    const pending = () => !this.runtimeShutdown && this.pendingInteractionFrames.get(requestId) === frame &&
+      this.interactions.pendingQuestionInfo(requestId)?.sessionId === session.id;
+    const canReview = () => pending() && !mD_collaboration().isSharedSession(session.metadata) && this.canDelegateQuestion(session, requestId);
+    const controller = new AbortController();
+    try {
+      const review = agent.reviewQuestion(workspaceId, session.id, requestId, controller.signal, canReview);
+      await raceWithTimeout(review.catch(error => console.error("Superagent question review failed", errorMessage(error))), 45_000);
+    } finally { controller.abort(); }
+    // A text-only reply, cancellation, failure or timeout never resolves the tool.
+    // Reissue the exact same request to its owner only if nobody has answered it.
+    if (!pending()) return;
+    const payload = { ...frame.payload, superagent_review: "needs_user" };
+    this.emit(frame.owner, "question_request", payload);
+    this.emitSessionAttention(session, { type: "question_request", payload });
+    this.noteQuestionForOwner(agent, session, requestId);
+  }
+
   private async ensureLocalSuperagent(): Promise<LocalSuperagent> {
     if (this.localSuperagent) return this.localSuperagent;
     return (this.localSuperagentPromise ??= (async () => {
@@ -3856,6 +3916,12 @@ export class DaemonServer {
             }),
           })).sort((a, b) => a.id === 'local' ? -1 : b.id === 'local' ? 1 : a.label.localeCompare(b.label));
         },
+        pendingInteractions: (workspaceId, sessionId) => {
+          const s = this.sessionById(sessionId);
+          if (!s || this.localSuperagentWorkspaceId(s.cwd) !== workspaceId || /^antigravity(?:\/|$)/i.test(s.model.trim()) || this.isAntigravitySession(s) || this.isExternalAcpSession(s)) return undefined;
+          const permissionIds = this.interactions.pendingAttention(s.id).filter(item => item.kind === 'approval').map(item => item.id);
+          return { questions: this.interactions.delegatedQuestions(s.id), permissionIds, complete: true };
+        },
         readSessionRecords: (_wsId, sessionId): readonly LocalSessionRecord[] => {
           const s = this.sessionById(sessionId) ?? this.runtime.sessionStatus(sessionId);
           if (!s) return [];
@@ -3883,6 +3949,9 @@ export class DaemonServer {
         callLocalRpc: async (method, rpcParams, projectDir) => {
           const conn: DaemonTransportConnection = { activeSessionKey: optionalString(rpcParams.session_key) ?? 'local-superagent', send: () => {} };
           this.localSuperagentConnections.add(conn);
+          // This one-shot RPC has no reader. Keep the turn, its approval requests
+          // and its answers on the task so attached windows can follow it.
+          this.sessionOwnedClients.add(conn);
           const run = () => this.dispatch(conn, { jsonrpc: '2.0', id: 'local-superagent', method, params: { ...rpcParams } });
           const cwd = projectDir ?? this.projectDirectory;
           if (cwd && this.workspaceResources) {
@@ -6782,8 +6851,9 @@ export class DaemonServer {
   }
 
   private permissionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
+    if (this.localSuperagentConnections.has(connection)) return { ok: false, error: "Tool permissions require a human decision." };
     const requestId = optionalString(params.request_id) ?? "", owner = this.approvalOwners.get(requestId);
-    if (owner && !this.canAnswerInteraction(owner, connection)) return { ok: false, error: "approval owned by another connection" };
+    if (owner && !this.canAnswerInteraction(owner, connection, this.pendingInteractionFrames.get(requestId)?.sessionId)) return { ok: false, error: "approval owned by another connection" };
     const hub = this.hubContexts.getStore(), info = this.interactions.pendingPermissionInfo(requestId);
     if (hub && info) {
       const mismatch = this.interactionSessionMismatch(hub, info.sessionId);
@@ -6800,7 +6870,14 @@ export class DaemonServer {
     if (supplied !== undefined && supplied !== mD_collaboration().PENDING_INTERACTION_REVISION) return { ok: false, code: "interaction-revision-mismatch", error: "interaction-revision-mismatch" };
     const rawResponse = optionalString(params.response) ?? optionalString(params.decision) ?? "reject", optionId = optionalString(params.option_id)?.trim();
     const response = this.acpNonPermanentApprovals.has(requestId) && (rawResponse === "approve_for_session" || rawResponse === "always") ? "approve" : rawResponse;
-    if (optionId) this.acpApprovalOptionChoices.set(requestId, optionId);
+    if (optionId) {
+      const offered = this.pendingInteractionFrames.get(requestId)?.payload.options;
+      const option = Array.isArray(offered) ? offered.find(o => isRecord(o) && (o.option_id ?? o.optionId) === optionId) : undefined;
+      if (!isRecord(option)) return { ok: false, error: "This permission option is no longer available." };
+      const expected = option.kind === "allow_always" ? "approve_for_session" : option.kind === "reject_once" || option.kind === "reject_always" ? "reject" : "approve";
+      if (response !== expected) return { ok: false, error: "Permission response does not match the selected option." };
+      this.acpApprovalOptionChoices.set(requestId, optionId);
+    }
     const ok = this.interactions.respondPermission(requestId, response);
     if (!ok) { this.acpApprovalOptionChoices.delete(requestId); }
     else {
@@ -7024,7 +7101,11 @@ export class DaemonServer {
 
   private async questionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const requestId = optionalString(params.request_id) ?? "", owner = this.questionOwners.get(requestId);
-    if (owner && !this.canAnswerInteraction(owner, connection)) return { ok: false, error: "question owned by another connection" };
+    const delegated = this.localSuperagentConnections.has(connection);
+    const target = delegated ? this.runtime.sessionStatus(connection.activeSessionKey) : undefined;
+    if (delegated) {
+      if (!target || !owner || !this.canDelegateQuestion(target, requestId)) return { ok: false, error: "No delegable question on this task." };
+    } else if (owner && !this.canAnswerInteraction(owner, connection, this.pendingInteractionFrames.get(requestId)?.sessionId)) return { ok: false, error: "question owned by another connection" };
     const rawAnswers = questionAnswersRecord(params.answers), answers = flattenQuestionAnswers(rawAnswers), hub = this.hubContexts.getStore();
     const acpQuestion = this.pendingAcpQuestions.get(requestId);
     const questionInfo = this.interactions.pendingQuestionInfo(requestId) ?? (acpQuestion ? { sessionId: acpQuestion.sessionId, toolCallId: acpQuestion.toolCallId } : undefined);
@@ -7048,18 +7129,33 @@ export class DaemonServer {
       return this.applyProviderFlowTransition(connection, providerFlow, transition);
     }
     if (acpQuestion) {
-      if (Object.keys(rawAnswers).length === 0) return { ok: false };
+      const keys = Object.keys(rawAnswers);
+      const valid = acpQuestion.mode === "url"
+        ? keys.length === 1 && keys[0] === "url_consent" && /^(Open link & continue|accept|yes|done|Decline|no|cancel|reject|skipped)$/i.test(answers.url_consent?.trim() ?? "")
+        : keys.length > 0 && keys.every(k => acpQuestion.specs.some(spec => spec.id === k) && answers[k]?.trim())
+          && acpQuestion.specs.every(spec => {
+            const answer = answers[spec.id]?.trim();
+            if (!answer) return spec.required === false;
+            if (/^skipped$/i.test(answer)) return true;
+            if (spec.fieldType === "integer") return Number.isSafeInteger(Number(answer));
+            if (spec.fieldType === "number") return Number.isFinite(Number(answer));
+            if (spec.fieldType === "boolean") return /^(true|false|yes|no|1|0)$/i.test(answer);
+            if (spec.allowFreeform) return true;
+            const matches = (v: string) => spec.options.includes(v) || spec.choiceMap.some(c => c.const === v);
+            return matches(answer) || (spec.multiSelect && answer.split(/\n|,\s*/).every(matches));
+          });
+      if (!valid) return { ok: false, error: "Provide a valid answer for the pending question." };
       this.pendingAcpQuestions.delete(requestId); acpQuestion.signal?.removeEventListener("abort", acpQuestion.abort); this.questionOwners.delete(requestId);
       const resolution = this.recordResolution(requestId, "question", "answered", hub, acpQuestion.sessionId, acpQuestion.toolCallId);
       this.emit(this.interactionAudience(owner, connection), "question_response", { id: requestId, answers, ...(hub ? mD_collaboration().resolutionEventFields(resolution) : {}) });
       acpQuestion.resolve(rawAnswers); this.touchAcpOutOfTurnWakeup(acpQuestion.sessionId);
       return { ok: true };
     }
-    const ok = this.interactions.respondQuestion(requestId, answers);
+    const ok = this.interactions.respondQuestion(requestId, answers, target?.id);
     if (ok) {
       this.questionOwners.delete(requestId);
       const resolution = this.recordResolution(requestId, "question", "answered", hub, questionInfo?.sessionId ?? "", questionInfo?.toolCallId ?? "");
-      this.emit(this.interactionAudience(owner, connection), "question_response", { id: requestId, answers, ...(hub ? mD_collaboration().resolutionEventFields(resolution) : {}) });
+      this.emit(delegated && owner ? owner : this.interactionAudience(owner, connection), "question_response", { id: requestId, answers, ...(target ? { session_id: target.id, answered_by: 'superagent' } : {}), ...(hub ? mD_collaboration().resolutionEventFields(resolution) : {}) });
     }
     return { ok };
   }
@@ -7331,6 +7427,12 @@ export class DaemonServer {
     const session = await this.runtime.openSession(key, requestedAgent, { cwd, preserveProject: true, ...(adoptsById ? {} : { resume: Boolean(resumeId) }), ...(modelOverride ? { model: modelOverride } : {}) });
     connection.activeSessionKey = key; this.sessionObservers.add(connection);
     if (params.session_owned_turns === true) this.sessionOwnedClients.add(connection);
+    if (!this.hubContexts.getStore() && params.superagent_questions === true && params.session_owned_turns === true) {
+      this.questionReviewClients.add(connection);
+      if (!this.localSuperagent && existsSync(this.localSuperagentDbPath)) {
+        void this.ensureLocalSuperagent().catch(error => console.error("Could not load Superagent for question review", errorMessage(error)));
+      }
+    } else this.questionReviewClients.delete(connection);
     await this.recoverGoalWakeAfterRestart(key); await this.rearmGoalAfterRestart(key, connection); await this.resumeTurnAfterRestart(key, connection);
     const liveAcp = this.acpBridgeHost.getBinding(session.id), externalAcp = Boolean(liveAcp?.connected && liveAcp.transport !== "native");
     if (!externalAcp) await this.refreshSkills(session, { maxAgeMs: 10_000 });
@@ -7453,6 +7555,15 @@ export class DaemonServer {
     if (type === 'init_done' && Object.hasOwn(journalPayload, 'skill_descriptions')) { const { skill_descriptions: _omitted, ...compactInit } = journalPayload; journalPayload = compactInit; }
     const eventProjectDir = projectDirectory ?? session?.cwd ?? this.projectDirectory ?? process.cwd(), eventSessionId = id ?? session?.id;
     this.eventJournal.append({ type, payload: journalPayload, project_dir: eventProjectDir, ...(eventSessionId ? { session_id: eventSessionId } : {}) }, deliver);
+    if (!this.localSuperagent && !this.runtimeShutdown && session && type === 'question_request' && payload.can_delegate === true && existsSync(this.localSuperagentDbPath)) {
+      // Autopilot settings persist across restarts, even before the desktop opens Superagent.
+      const requestId = optionalString(payload.id);
+      if (requestId) void this.ensureLocalSuperagent().then(agent => {
+        if (!this.runtimeShutdown && this.canDelegateQuestion(session, requestId)) {
+          agent.notifyWorkspaceEvent({ workspace_id: this.localSuperagentWorkspaceId(session.cwd), session_id: session.id, type, payload: journalPayload });
+        }
+      }).catch(error => console.error("Could not resume Superagent for a waiting question", errorMessage(error)));
+    }
     if (this.localSuperagent && eventSessionId && (type === 'turn_begin' || type === 'turn_end' || type === 'question_request' || type === 'approval_request' || type === 'permission_request' || type === 'status_update' || type === 'tool_call' || type === 'tool_result')) {
       this.localSuperagent.notifyWorkspaceEvent({ workspace_id: this.localSuperagentWorkspaceId(eventProjectDir), session_id: eventSessionId, type, payload: journalPayload });
     }
@@ -7476,7 +7587,7 @@ export class DaemonServer {
     this.recordInteractionOwner(connection, type, payload);
     if (type === 'approval_response' || type === 'question_response' || type === 'question_resolved') {
       const requestId = optionalString(payload.request_id) ?? optionalString(payload.id);
-      if (requestId) this.pendingInteractionFrames.delete(requestId);
+      if (requestId && this.pendingInteractionFrames.delete(requestId)) this.broadcastEvent("background_changed", { interactions_changed: true }, ALWAYS_ACCEPT, [...this.sessionObservers]);
     }
   }
 
@@ -7739,6 +7850,7 @@ export class DaemonServer {
       return Promise.reject(refusal);
     }
     const activeForOwner = this.runtime.sessionStatus(sessionKey);
+    const reviewQuestions = options.localSuperagentDelegated === true || Boolean(owner && this.questionReviewClients.has(owner));
     if (owner && (this.sessionOwnedClients.has(owner) || Boolean(activeForOwner && this.acpBridgeHost.hasActiveBridge(activeForOwner.id)))) {
       const original = owner, parentKey = original.activeSessionKey, background = parentKey !== sessionKey, taskId = activeForOwner?.id ?? sessionKey;
       const sessionOwner: DaemonTransportConnection = {
@@ -7771,9 +7883,25 @@ export class DaemonServer {
         goalTimeGuard?.refresh();
         if (PRODUCTIVE_TURN_EVENTS.has(event.type)) round_.productive = true;
         if (event.type === "notification" && event.payload?.level === "error") round_.error = String(event.payload.message ?? "");
+        const turnSession = this.runtime.sessionStatus(sessionKey);
+        if (reviewQuestions && turnSession && owner && event.type === "question_request" && this.localSuperagent &&
+            !mD_collaboration().isSharedSession(turnSession.metadata) && !this.hubContexts.getStore()) {
+          const requestId = optionalString(event.payload.id);
+          const workspaceId = this.localSuperagentWorkspaceId(turnSession.cwd);
+          if (requestId && event.payload.can_delegate === true && this.canDelegateQuestion(turnSession, requestId) &&
+              this.localSuperagent.canReviewQuestion(workspaceId)) {
+            event = { type: event.type, payload: { ...event.payload, superagent_review: "reviewing" } };
+            const agent = this.localSuperagent;
+            // Publish ownership first, even when the answer comes back immediately.
+            queueMicrotask(() => { void this.reviewNativeQuestion(agent, turnSession, workspaceId, requestId).catch(error =>
+              console.error("Could not complete Superagent review", errorMessage(error))); });
+          } else if (requestId && event.payload.requires_consent === true) {
+            event = { type: event.type, payload: { ...event.payload, superagent_review: "needs_user" } };
+            this.noteQuestionForOwner(this.localSuperagent, turnSession, requestId);
+          }
+        }
         this.rememberTurnInteraction(event, interactionIds);
         emit(event);
-        const turnSession = this.runtime.sessionStatus(sessionKey);
         this.emitSessionAttention(turnSession, event);
         if (interactionOwner) this.recordEventInteraction(interactionOwner, event.type, event.payload);
         if (turnSession && (event.type === "turn_begin" || event.type === "tool_result" || event.type === "status_update" || event.type === "turn_end")) {
@@ -8101,9 +8229,9 @@ export class DaemonServer {
     if (!elicitationId) return;
     const accepts = (c: DaemonTransportConnection) => this.runtime.sessionStatus(c.activeSessionKey)?.id === session.id;
     for (const [reqId, pending] of [...this.pendingAcpQuestions.entries()]) {
-      if (pending.sessionId !== session.id || pending.elicitationId !== elicitationId) continue;
+      if (pending.sessionId !== session.id || pending.elicitationId !== elicitationId || !pending.completeByAgent) continue;
       this.pendingAcpQuestions.delete(reqId); pending.signal?.removeEventListener("abort", pending.abort);
-      this.questionOwners.delete(reqId); this.pendingInteractionFrames.delete(reqId); pending.completeByAgent?.();
+      this.questionOwners.delete(reqId); this.pendingInteractionFrames.delete(reqId); pending.completeByAgent();
       this.broadcastEvent("question_resolved", { id: reqId, session_id: session.id, elicitation_id: elicitationId, reason: "complete" }, accepts, [...this.sessionObservers], session.cwd);
     }
   }

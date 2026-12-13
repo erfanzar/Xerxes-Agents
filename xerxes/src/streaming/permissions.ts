@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 import { isReadOnlyInvocation, isReadOnlyShellCommand } from '../security/shellAnalysis.js'
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import type { PermissionRequest } from './events.js'
@@ -23,7 +24,11 @@ export interface PermissionGateOptions {
 }
 
 export interface ToolPolicy { check(toolName: string, agentId?: string): PolicyAction }
-export interface PermissionBroker { request(request: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision> }
+export interface PermissionBroker {
+  request(request: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision>
+  /** Brokers registering synchronously can suppress prompts for already resolved grants. */
+  isPending?(requestId: string): boolean
+}
 
 export const SAFE_TOOLS = new Set([
   'ReadFile', 'FileOutlineTool', 'LSPTool', 'XlsxReader', 'GlobTool', 'GrepTool', 'ListDir', 'APIClient', 'RSSReader',
@@ -79,8 +84,9 @@ export function permissionDisposition(
   if (boundary === 'deny' || boundary === 'prompt') return boundary
 
   const bypass = options?.bypassAlwaysApprove === true
-  if (!bypass && (name === 'ExitPlanModeTool'
-    || (mode === 'plan' && name === 'SetInteractionModeTool' && stringInput(inputs, 'mode').trim().toLowerCase() !== 'plan'))) {
+  if (isUserQuestionTool(name)) return 'allow'
+  if (name === 'ExitPlanModeTool'
+    || (mode === 'plan' && name === 'SetInteractionModeTool' && stringInput(inputs, 'mode').trim().toLowerCase() !== 'plan')) {
     return 'prompt'
   }
   const action = stringInput(inputs, 'action')
