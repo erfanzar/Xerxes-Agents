@@ -629,7 +629,8 @@ export async function runDaemonProcess(
           else if (o.status === 'failed') console.error(`Companion CLI auto-install failed (${name}): ${o.error}`)
         }
       })
-      void maintainClaudeCode({ inUse: profileStore.list().some(p => p.provider === 'claude-code') }).then(o => {
+      void maintainClaudeCode({ inUse: profileStore.list().some(p => p.provider === 'claude-code'), signal: bgController.signal }).then(o => {
+        if (bgController.signal.aborted) return
         if (o.action === 'failed') console.error(`Claude Code update failed: ${o.error}`)
         else if (o.action === 'updated' || o.action === 'installed') console.error(`Claude Code ${o.action}: ${o.output}`)
       })

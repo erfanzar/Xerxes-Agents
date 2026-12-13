@@ -3,7 +3,7 @@
 
 import { existsSync } from 'node:fs'
 
-import { formatAgentDefinitionLoadErrors } from '../agents/definitions.js'
+import { formatAgentDefinitionLoadErrors, loadAgentDefinitions } from '../agents/definitions.js'
 import { formatConfigProvenance, getConfigProvenance } from '../core/config.js'
 import { errorMessage } from '../core/parse.js'
 import { xerxesHome } from '../core/paths.js'
@@ -97,7 +97,8 @@ export function checkConfigProvenance(_options: DoctorOptions = {}): Diagnosis {
   }
 }
 
-export function checkAgentDefinitions(_options: DoctorOptions = {}): Diagnosis {
+export function checkAgentDefinitions(options: DoctorOptions = {}): Diagnosis {
+  if (options.home !== undefined) loadAgentDefinitions({ userDirectory: `${options.home}/agents` })
   const formatted = formatAgentDefinitionLoadErrors()
   if (formatted === undefined) return diagnosis('agent-specs', 'ok', 'Agent definitions loaded')
   const firstFile = /^- (.+?): [A-Za-z$_][\w$]*: /.exec(formatted)?.[1]

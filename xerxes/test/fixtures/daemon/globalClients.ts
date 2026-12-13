@@ -19,6 +19,7 @@ process.env.XERXES_MODEL='gpt-4o'
 process.env.XERXES_BASE_URL='http://127.0.0.1:'+provider.port+'/v1'
 process.env.XERXES_API_KEY='local-fixture-only'
 process.env.XERXES_AUTO_INSTALL_COMPANIONS='0'
+process.env.XERXES_CLAUDE_CODE_AUTOUPDATE='0'
 process.env.XERXES_MODELS_DEV='0'
 const home = await mkdtemp('/tmp/xglobal-')
 process.env.XERXES_HOME=home

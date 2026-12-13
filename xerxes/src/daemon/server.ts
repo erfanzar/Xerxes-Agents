@@ -569,6 +569,7 @@ export class DaemonServer {
   private readonly customSnapshotManagerFactory: DaemonServerOptions["snapshotManagerFactory"];
   private readonly autoSnapshotTurns: boolean;
   private readonly snapshotRetention: number;
+  private snapshotPruneTimer: ReturnType<typeof setTimeout> | undefined;
   private server: Server | undefined;
   private readonly socketPath: string;
   private readonly terminalRegistry: TerminalRegistry | undefined;
@@ -1179,11 +1180,17 @@ export class DaemonServer {
   private async unlinkSocketPath(): Promise<void> { if (!mCoreHostPlatform().isNamedPipePath(this.socketPath)) await rm(this.socketPath, { force: true }); }
 
   private pruneSnapshotStore(): void {
-    const dir = mD_paths().resolveProjectDirectory(process.cwd());
-    void (async () => {
-      const removed = await (await this.openSnapshotManager(dir)).prune({ keep: this.snapshotRetention });
-      if (removed > 0) console.info(`Pruned ${removed} old workspace snapshot${removed === 1 ? "" : "s"} for ${dir}`);
-    })().catch((e: unknown) => console.warn(`Could not prune workspace snapshots: ${errorMessage(e)}`));
+    if (this.snapshotPruneTimer) clearTimeout(this.snapshotPruneTimer);
+    this.snapshotPruneTimer = setTimeout(() => {
+      this.snapshotPruneTimer = undefined;
+      if (this.stopPromise) return;
+      const dir = mD_paths().resolveProjectDirectory(this.projectDirectory ?? process.cwd());
+      void (async () => {
+        const removed = await (await this.openSnapshotManager(dir)).prune({ keep: this.snapshotRetention });
+        if (removed > 0) console.info(`Pruned ${removed} old workspace snapshot${removed === 1 ? "" : "s"} for ${dir}`);
+      })().catch((e: unknown) => console.warn(`Could not prune workspace snapshots: ${errorMessage(e)}`));
+    }, 5_000);
+    this.snapshotPruneTimer.unref?.();
   }
 
   private async captureTurnSnapshot(sessionKey: string, owner?: DaemonTransportConnection): Promise<void> {
@@ -1376,6 +1383,7 @@ export class DaemonServer {
   stop(): Promise<void> { return this.stopPromise ??= this.stopOnce(); }
 
   private async stopOnce(): Promise<void> {
+    if (this.snapshotPruneTimer) { clearTimeout(this.snapshotPruneTimer); this.snapshotPruneTimer = undefined; }
     this.observations?.close();
     this.reflectionLifetime.abort();
     for (const u of this.learningSubscriptions) u();

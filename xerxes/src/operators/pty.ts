@@ -52,7 +52,8 @@ export interface WritePtySessionOptions { readonly chars?: string; readonly clos
 interface PtySession {
   readonly command: string; readonly owner?: string; readonly decoder: TextDecoder; readonly id: string
   readonly mirror?: TerminalHandle; readonly output: OutputBuffer; readonly process: Bun.Subprocess
-  readonly terminal: Bun.Terminal; readonly ownsTerminal: boolean; readonly waiters: Set<() => void>; readonly workdir: string
+  readonly terminal: Bun.Terminal; readonly terminalExited: Promise<void>; readonly markTerminalExited: () => void
+  readonly ownsTerminal: boolean; readonly waiters: Set<() => void>; readonly workdir: string
 }
 
 export class PtySessionManager {
@@ -84,12 +85,14 @@ export class PtySessionManager {
         kill: async () => void (await this.close(id)),
       },
     })
+    let markTerminalExited!: () => void
+    const terminalExited = new Promise<void>(resolveExit => { markTerminalExited = resolveExit })
     let terminal: Bun.Terminal
     try {
       terminal = new Bun.Terminal({
         cols: options.cols ?? 80, rows: options.rows ?? 24,
         data: (_t, bytes) => { const text = decoder.decode(bytes, { stream: true }); output.append(text); mirror?.append(text); resolveWaiters(waiters) },
-        exit: () => resolveWaiters(waiters),
+        exit: () => { markTerminalExited(); resolveWaiters(waiters) },
       })
     } catch (error) {
       mirror?.close(null)
@@ -103,7 +106,7 @@ export class PtySessionManager {
     catch (error) { terminal.close(); mirror?.close(null); throw error }
     const session: PtySession = {
       id, command, ...(options.ownerSessionId === undefined ? {} : { owner: options.ownerSessionId }),
-      workdir, process: child, terminal, ownsTerminal: wrapped.claimed, output, waiters, decoder, ...(mirror ? { mirror } : {}),
+      workdir, process: child, terminal, terminalExited, markTerminalExited, ownsTerminal: wrapped.claimed, output, waiters, decoder, ...(mirror ? { mirror } : {}),
     }
     this.sessions.set(id, session)
     void child.exited.then(code => {
@@ -135,6 +138,7 @@ export class PtySessionManager {
       if (session.process.exitCode === null) { session.process.kill('SIGKILL'); await session.process.exited }
     }
     if (!session.terminal.closed) session.terminal.close()
+    session.markTerminalExited()
     session.mirror?.close(session.process.exitCode)
     this.sessions.delete(sessionId)
     return { sessionId, closed: true, exitCode: session.process.exitCode }
@@ -193,6 +197,7 @@ export class PtySessionManager {
     const normMax = requireInt(maxOutputChars, 'maxOutputChars', 0)
     if (!session.output.hasData() && session.process.exitCode === null && normYield > 0) await waitForSessionActivity(session, normYield)
     if (session.output.hasData() && session.process.exitCode === null && normYield > 0) await waitForExit(session.process, Math.min(normYield, OUTPUT_SETTLE_MS))
+    if (session.process.exitCode !== null && normYield > 0) await settlePromise(session.terminalExited, Math.min(normYield, OUTPUT_SETTLE_MS))
     const drained = session.output.take(normMax)
     const summary = this.summary(session)
     return Object.freeze({
@@ -300,6 +305,14 @@ function waitForExit(proc: Bun.Subprocess, timeoutMs: number): Promise<void> {
   return new Promise(resolve => {
     const timer = setTimeout(resolve, timeoutMs)
     void proc.exited.then(() => { clearTimeout(timer); resolve() })
+  })
+}
+
+function settlePromise(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, timeoutMs)
+    timer.unref?.()
+    void promise.then(() => { clearTimeout(timer); resolve() })
   })
 }
 
