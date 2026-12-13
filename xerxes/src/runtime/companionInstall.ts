@@ -47,11 +47,11 @@ export class InstallCommandError extends Error {
   constructor(message: string) { super(message); this.name = 'InstallCommandError' }
 }
 
-type CapturedRunner = (argv: readonly string[], timeoutMs: number) => Promise<{ code: number; output: string }>
+type CapturedRunner = (argv: readonly string[], timeoutMs: number, signal?: AbortSignal) => Promise<{ code: number; output: string }>
 export interface EnsureClaudeCodeHost {
   readonly environment?: Readonly<Record<string, string | undefined>>; readonly bunExecutable?: string
   readonly find: () => string | undefined; readonly run?: CapturedRunner; readonly now?: () => number
-  readonly stateFile?: string; readonly autoInstall?: boolean
+  readonly stateFile?: string; readonly autoInstall?: boolean; readonly signal?: AbortSignal
 }
 export type EnsureClaudeCodeResult = { readonly path: string; readonly status: 'present' | 'installed' }
 export interface EnsureAgyCliHost {
@@ -61,7 +61,7 @@ export interface EnsureAgyCliHost {
 export type EnsureAgyCliResult = { readonly path: string; readonly status: 'present' | 'installed' }
 export interface EnsureCodexCliHost {
   readonly environment?: Readonly<Record<string, string | undefined>>; readonly bunExecutable?: string
-  readonly find: () => string | undefined; readonly run?: CapturedRunner; readonly autoInstall?: boolean
+  readonly find: () => string | undefined; readonly run?: CapturedRunner; readonly autoInstall?: boolean; readonly signal?: AbortSignal
 }
 export type EnsureCodexCliResult = { readonly path: string; readonly status: 'present' | 'installed' }
 export type DaemonCompanionCliOutcome =
@@ -71,7 +71,7 @@ export type DaemonCompanionCliOutcome =
 export interface DaemonCompanionClisResult { readonly claude: DaemonCompanionCliOutcome; readonly codex: DaemonCompanionCliOutcome; readonly agy: DaemonCompanionCliOutcome }
 export interface EnsureDaemonCompanionClisHost {
   readonly environment?: Readonly<Record<string, string | undefined>>; readonly bunExecutable?: string; readonly home?: string
-  readonly find?: (name: 'claude' | 'codex' | 'agy') => string | undefined; readonly run?: CapturedRunner; readonly autoInstall?: boolean
+  readonly find?: (name: 'claude' | 'codex' | 'agy') => string | undefined; readonly run?: CapturedRunner; readonly autoInstall?: boolean; readonly signal?: AbortSignal
 }
 
 const INSTALL_TIMEOUT_MS = 5 * 60_000
@@ -153,10 +153,16 @@ const autoInstallDisabled = (env: Readonly<Record<string, string | undefined>>, 
   isOff(env[key]) || isOff(process.env[key]) || isOff(env.XERXES_AUTO_INSTALL_COMPANIONS) || isOff(process.env.XERXES_AUTO_INSTALL_COMPANIONS)
 const tailLines = (output: string): string => output.trim().split('\n').slice(-3).join(' ') || 'no output'
 
-async function runCaptured(argv: readonly string[], timeoutMs: number): Promise<{ code: number; output: string }> {
+async function runCaptured(argv: readonly string[], timeoutMs: number, signal?: AbortSignal): Promise<{ code: number; output: string }> {
+  if (signal?.aborted) return { code: 1, output: 'aborted' }
   const child = Bun.spawn([...argv], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: timeoutMs })
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-  return { code, output: `${stdout}\n${stderr}`.slice(-4000) }
+  child.unref()
+  const onAbort = (): void => { try { child.kill() } catch { /* already exited */ } }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  try {
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    return { code, output: `${stdout}\n${stderr}`.slice(-4000) }
+  } finally { signal?.removeEventListener('abort', onAbort) }
 }
 
 export function ensureClaudeCode(host: EnsureClaudeCodeHost): Promise<EnsureClaudeCodeResult> {
@@ -170,7 +176,7 @@ export function ensureClaudeCode(host: EnsureClaudeCodeHost): Promise<EnsureClau
     return Promise.reject(new InstallCommandError("Claude Code is not installed and automatic install is off (XERXES_AUTO_INSTALL_CLAUDE_CODE). Install it from claude.com/code, sign in with 'claude', then retry."))
   }
   installingClaude ??= (async () => {
-    const res = await (host.run ?? runCaptured)([host.bunExecutable ?? process.execPath, 'add', '--global', CLAUDE_CODE_PACKAGE], INSTALL_TIMEOUT_MS)
+    const res = await (host.run ?? runCaptured)([host.bunExecutable ?? process.execPath, 'add', '--global', CLAUDE_CODE_PACKAGE], INSTALL_TIMEOUT_MS, host.signal)
     if (res.code !== 0) throw new InstallCommandError(`Could not install Claude Code automatically (bun add exited ${res.code}): ${tailLines(res.output)}. Install it from claude.com/code, sign in with 'claude', then retry.`)
     const path = host.find()
     if (!path) throw new InstallCommandError("Claude Code was installed but its 'claude' command was not found. Set CLAUDE_CODE_CLI to its path, then retry.")
@@ -218,7 +224,7 @@ export function ensureCodexCli(host: EnsureCodexCliHost): Promise<EnsureCodexCli
     return Promise.reject(new InstallCommandError("Codex CLI is not installed and automatic install is off (XERXES_AUTO_INSTALL_CODEX). Install @openai/codex, sign in with 'codex login', then retry."))
   }
   installingCodex ??= (async () => {
-    const res = await (host.run ?? runCaptured)([host.bunExecutable ?? process.execPath, 'add', '--global', CODEX_PACKAGE], INSTALL_TIMEOUT_MS)
+    const res = await (host.run ?? runCaptured)([host.bunExecutable ?? process.execPath, 'add', '--global', CODEX_PACKAGE], INSTALL_TIMEOUT_MS, host.signal)
     if (res.code !== 0) throw new InstallCommandError(`Could not install Codex CLI automatically (bun add exited ${res.code}): ${tailLines(res.output)}. Install @openai/codex and retry.`)
     const path = host.find()
     if (!path) throw new InstallCommandError("Codex CLI was installed but its 'codex' command was not found on PATH. Ensure ~/.bun/bin is on PATH, then retry.")
@@ -267,6 +273,7 @@ export async function ensureDaemonCompanionClis(host: EnsureDaemonCompanionClisH
   const shared = {
     environment, ...(host.bunExecutable ? { bunExecutable: host.bunExecutable } : {}),
     ...(host.run ? { run: host.run } : {}), ...(host.autoInstall !== undefined ? { autoInstall: host.autoInstall } : {}),
+    ...(host.signal ? { signal: host.signal } : {}),
   }
   const [claude, codex] = await Promise.all([
     runOne(() => ensureClaudeCode({ ...shared, find: () => find('claude') })),

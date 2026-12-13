@@ -58,9 +58,9 @@ let katexLoad: Promise<KatexApi> | undefined
 
 function getSyncKatex(): KatexApi | null {
   if (katexApi) return katexApi
-  if (process.env.NODE_ENV !== 'production' && typeof window === 'undefined') {
+  if ('Bun' in globalThis) {
     const req = (import.meta as { require?: (id: string) => unknown }).require
-    if (req) {
+    if (typeof req === 'function') {
       const mod = req('katex') as { default?: KatexApi } | KatexApi
       katexApi = ('default' in mod && mod.default ? mod.default : mod) as KatexApi
     }

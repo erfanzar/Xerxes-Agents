@@ -266,10 +266,17 @@ test('a session with no goal runs exactly one turn', async () => {
 })
 
 test('cancelling a turn withdraws continuation authority without erasing the goal', async () => {
-  const runner = new GoalScriptRunner((s, _t, i) => { if (i === 0) createGoal(s.metadata, s.id, { objective: 'keep going', maxGoalRounds: 9 }, 1_000) })
+  let turns = 0
+  const runner: TurnRunner = { async *run(session, _t, signal, controls) {
+    turns += 1
+    if (controls?.goalRound === undefined) createGoal(session.metadata, session.id, { objective: 'keep going', maxGoalRounds: 9 }, 1_000)
+    yield { type: 'text_part', payload: { text: `turn ${turns}` } }
+    if (!signal.aborted) await new Promise<void>(r => signal.addEventListener('abort', () => r(), { once: true }))
+  } }
   await withServer('xerxes-goal-cancel-', runner, async (client, runtime) => {
-    await client.call('turn.submit', { text: 'start' }); await waitFor(() => runner.turns.length >= 1); runtime.cancelTurn('goal-session'); await Bun.sleep(60)
-    const s = runtime.sessionStatus('goal-session')!, goal = getGoal(s.metadata, s.id)!; expect(goal.objective).toBe('keep going'); expect(goal.activation).toBe('disarmed'); const before = runner.turns.length; await Bun.sleep(40); expect(runner.turns.length).toBe(before)
+    await client.call('turn.submit', { text: 'start' }); await waitFor(() => turns >= 1); runtime.cancelTurn('goal-session')
+    await waitFor(() => !runtime.sessionStatus('goal-session')?.activeTurnId)
+    const s = runtime.sessionStatus('goal-session')!, goal = getGoal(s.metadata, s.id)!; expect(goal.objective).toBe('keep going'); expect(goal.activation).toBe('disarmed'); const before = turns; await Bun.sleep(40); expect(turns).toBe(before)
   })
 })
 

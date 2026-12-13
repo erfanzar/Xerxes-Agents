@@ -609,6 +609,7 @@ export async function runDaemonProcess(
     if (process.platform !== 'win32') process.on('SIGHUP', ignoreSighup)
     process.stderr?.on('error', ignoreBrokenPipe); process.stdout?.on('error', ignoreBrokenPipe)
     let memoryGuard: MemoryGuard | undefined
+    const bgController = new AbortController()
     try {
       await daemon.start()
       if (memoryGuardSupported()) {
@@ -619,9 +620,10 @@ export async function runDaemonProcess(
         })
         memoryGuard.start()
       }
-      void modelsDev.load()
+      void modelsDev.load(false, bgController.signal)
       // Ensure automatic companion CLIs (Claude Code and Codex) are installed (Google Antigravity is strictly opt-in).
-      void ensureDaemonCompanionClis({ environment: process.env, bunExecutable: process.execPath }).then(outcomes => {
+      void ensureDaemonCompanionClis({ environment: process.env, bunExecutable: process.execPath, signal: bgController.signal }).then(outcomes => {
+        if (bgController.signal.aborted) return
         for (const [name, o] of Object.entries(outcomes)) {
           if (o.status === 'installed') console.error(`Companion CLI installed (${name}): ${o.path}`)
           else if (o.status === 'failed') console.error(`Companion CLI auto-install failed (${name}): ${o.error}`)
@@ -633,6 +635,7 @@ export async function runDaemonProcess(
       })
       await channelManager.startConfigured()
     } catch (error) {
+      bgController.abort()
       for (const cleanup of [() => channelManager.stopAll(), () => daemon.stop(), () => workspaces.close(), () => reactionMailbox.close(), () => runHistory.close(), () => goalTokenLedger.close(), () => closeModelUsageLedger()]) {
         try { await cleanup() } catch (e) { console.error('Daemon startup cleanup failed:', e) }
       }
@@ -646,7 +649,7 @@ export async function runDaemonProcess(
       if (process.platform !== 'win32') process.off('SIGHUP', ignoreSighup)
       process.off('SIGINT', finish); process.off('SIGTERM', finish)
       try {
-        memoryGuard?.stop(); await daemon.stop(); await workspaces.close()
+        memoryGuard?.stop(); bgController.abort(); await daemon.stop(); await workspaces.close()
         reactionMailbox.close(); runHistory.close(); goalTokenLedger.close(); closeModelUsageLedger()
       } finally { process.stderr?.off('error', ignoreBrokenPipe); process.stdout?.off('error', ignoreBrokenPipe) }
     }

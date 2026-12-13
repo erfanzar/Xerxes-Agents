@@ -165,16 +165,18 @@ export class ModelsDevCatalog {
   seed(document: unknown): void { this.providers = parseModelsDev(document); this.fetchedAt = this.now() }
   find(query: ModelsDevQuery): LiveModelCapability | undefined { return findInModelsDev(this.providers, query) }
 
-  async load(refresh = false): Promise<readonly ModelsDevProvider[]> {
+  async load(refresh = false, signal?: AbortSignal): Promise<readonly ModelsDevProvider[]> {
     if (this.disabled) return this.providers
     if (!refresh && this.providers.length && this.now() - this.fetchedAt < this.ttlMs) return this.providers
-    this.inflight ??= this.fetch().then(p => { this.providers = p; this.fetchedAt = this.now(); return p }).finally(() => { this.inflight = undefined })
+    this.inflight ??= this.fetch(signal).then(p => { this.providers = p; this.fetchedAt = this.now(); return p }).finally(() => { this.inflight = undefined })
     try { return await this.inflight } catch { return this.providers }
   }
 
-  private async fetch(): Promise<ModelsDevProvider[]> {
+  private async fetch(signal?: AbortSignal): Promise<ModelsDevProvider[]> {
     const url = (this.options.environment ?? process.env).XERXES_MODELS_DEV_URL?.trim() || this.options.url || MODELS_DEV_URL
-    const res = await (this.options.fetchImplementation ?? ((u: string, i?: RequestInit) => fetch(u, i)))(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(20_000) })
+    const timeout = AbortSignal.timeout(20_000)
+    const fetchSignal = signal ? AbortSignal.any([timeout, signal]) : timeout
+    const res = await (this.options.fetchImplementation ?? ((u: string, i?: RequestInit) => fetch(u, i)))(url, { headers: { Accept: 'application/json' }, signal: fetchSignal })
     if (!res.ok) throw new Error(`models.dev answered ${res.status}`)
     const providers = parseModelsDev(await res.json())
     if (!providers.length) throw new Error('models.dev returned no providers')
