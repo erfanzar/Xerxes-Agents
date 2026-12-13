@@ -1,22 +1,29 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+
 import { expect, test } from 'bun:test'
-import { MCPManager } from '../src/mcp/manager.js'
-import { ToolRegistry } from '../src/executors/toolRegistry.js'
-import { addMcpToolsToBuiltinAgents, mcpRuntimeToolName, registerMcpTools } from '../src/tools/mcpTools.js'
+
 import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
-import type { JsonObject, ToolCall } from '../src/types/toolCalls.js'
+import { ToolRegistry } from '../src/executors/toolRegistry.js'
+import { MCPManager } from '../src/mcp/manager.js'
+import { addMcpToolsToBuiltinAgents, mcpRuntimeToolName, registerMcpTools } from '../src/tools/mcpTools.js'
+import type { JsonObject } from '../src/types/toolCalls.js'
+import { toolCall } from './support/mockProvider.js'
 
 const context = { sessionId: 'owner', metadata: {} }
-const call = (name: string, args: JsonObject = {}): ToolCall => ({ id: 'mcp', type: 'function', function: { name, arguments: args } })
+const call = (name: string, args: JsonObject = {}) => toolCall(name, args)
+
 test('MCP runtime schemas validate input, retain server identity and reject stale connections', async () => {
   const calls: Array<{ server: string; args: JsonObject; signal?: AbortSignal }> = []
-  const manager = new MCPManager({ clientFactory: config => ({
-    config, connected: true, tools: [{ name: 'same tool', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false } }], resources: [], prompts: [],
-    async connect() {}, async disconnect() {},
-    async callTool(_name, args = {}, options = {}) { calls.push({ server: config.name, args, ...(options.signal ? { signal: options.signal } : {}) }); return { content: [{ type: 'text', text: config.name }] } },
-    async readResource() { return { contents: [] } }, async getPrompt() { return { messages: [] } },
-  }) })
+  const manager = new MCPManager({
+    clientFactory: config => ({
+      config, connected: true, resources: [], prompts: [],
+      tools: [{ name: 'same tool', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false } }],
+      async connect() {}, async disconnect() {},
+      async callTool(_n, args = {}, opts = {}) { calls.push({ server: config.name, args, ...(opts.signal ? { signal: opts.signal } : {}) }); return { content: [{ type: 'text', text: config.name }] } },
+      async readResource() { return { contents: [] } }, async getPrompt() { return { messages: [] } },
+    }),
+  })
   await manager.addServer({ name: 'a/b' }); await manager.addServer({ name: 'a_b' })
   const registry = new ToolRegistry()
   registerMcpTools(registry, manager)
@@ -40,31 +47,30 @@ test('MCP runtime schemas validate input, retain server identity and reject stal
 
 test('MCP runtime surfaces server errors and cancellation rather than successful tool results', async () => {
   let invoked = 0
-  const manager = new MCPManager({ clientFactory: config => ({
-    config, tools: [{ name: 'error', inputSchema: { type: 'object' } }], resources: [], prompts: [],
-    async connect() {}, async disconnect() {}, async callTool() { invoked++; return { isError: true, content: [{ type: 'text', text: 'fixture failure' }] } },
-    async readResource() { return { contents: [] } }, async getPrompt() { return { messages: [] } },
-  }) })
+  const manager = new MCPManager({
+    clientFactory: config => ({
+      config, tools: [{ name: 'error', inputSchema: { type: 'object' } }], resources: [], prompts: [],
+      async connect() {}, async disconnect() {},
+      async callTool() { invoked++; return { isError: true, content: [{ type: 'text', text: 'fixture failure' }] } },
+      async readResource() { return { contents: [] } }, async getPrompt() { return { messages: [] } },
+    }),
+  })
   await manager.addServer({ name: 'fixture' })
   const registry = new ToolRegistry(); registerMcpTools(registry, manager)
-  const invocation = call(mcpRuntimeToolName('fixture', 'error'))
-  await expect(registry.execute(invocation, { metadata: {} })).rejects.toThrow('authenticated')
-  await expect(registry.execute(invocation, context, AbortSignal.abort())).rejects.toThrow('cancelled')
+  const inv = call(mcpRuntimeToolName('fixture', 'error'))
+  await expect(registry.execute(inv, { metadata: {} })).rejects.toThrow('authenticated')
+  await expect(registry.execute(inv, context, AbortSignal.abort())).rejects.toThrow('cancelled')
   expect(invoked).toBe(0)
-  await expect(registry.execute(invocation, context)).rejects.toThrow('fixture failure')
+  await expect(registry.execute(inv, context)).rejects.toThrow('fixture failure')
   await manager.disconnectAll()
 })
 
 test('MCP profile wiring preserves user definitions and restricted mode allowlists', () => {
-  const definitions = new Map(BUILTIN_AGENTS)
-  const name = mcpRuntimeToolName('fixture', 'echo')
-  const before = new Map(definitions)
+  const definitions = new Map(BUILTIN_AGENTS), name = mcpRuntimeToolName('fixture', 'echo'), before = new Map(definitions)
   addMcpToolsToBuiltinAgents(definitions, [name])
   expect(definitions.get('default')?.tools).toContain(name)
   expect(definitions.get('creator')?.tools).toContain(name)
-  for (const [key, value] of before) {
-    if (key !== 'default' && key !== 'creator') expect(definitions.get(key)).toBe(value)
-  }
+  for (const [k, v] of before) if (k !== 'default' && k !== 'creator') expect(definitions.get(k)).toBe(v)
   const userProfile = { ...before.get('default')!, source: '/workspace/custom.yaml', tools: ['ReadFile'] }
   definitions.set('default', userProfile)
   addMcpToolsToBuiltinAgents(definitions, [name])

@@ -1,49 +1,21 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import { isPlainObject } from '../../client/wireSchema.js'
 import type { CommandDispatchResponse } from '../gatewayTypes.js'
 
 export type RpcResult = Record<string, any>
 
 export const asRpcResult = <T extends RpcResult = RpcResult>(value: unknown): T | null =>
-  !value || typeof value !== 'object' || Array.isArray(value) ? null : (value as T)
+  isPlainObject(value) ? (value as T) : null
 
 export const asCommandDispatch = (value: unknown): CommandDispatchResponse | null => {
   const o = asRpcResult(value)
-
-  if (!o || typeof o.type !== 'string') {
-    return null
-  }
-
+  if (!o || typeof o.type !== 'string') return null
   const t = o.type
-
-  if (t === 'exec' || t === 'plugin') {
-    return { type: t, ...(typeof o.output === 'string' ? { output: o.output } : {}) }
-  }
-
-  if (t === 'alias' && typeof o.target === 'string') {
-    return { type: 'alias', target: o.target }
-  }
-
-  if (t === 'skill' && typeof o.name === 'string') {
-    return { type: 'skill', name: o.name, ...(typeof o.message === 'string' ? { message: o.message } : {}) }
-  }
-
-  if (t === 'send' && typeof o.message === 'string') {
-    return {
-      type: 'send',
-      message: o.message,
-      ...(typeof o.notice === 'string' ? { notice: o.notice } : {})
-    }
-  }
-
-  if (t === 'prefill' && typeof o.message === 'string') {
-    return {
-      type: 'prefill',
-      message: o.message,
-      ...(typeof o.notice === 'string' ? { notice: o.notice } : {})
-    }
-  }
-
+  if (t === 'exec' || t === 'plugin') return { type: t, ...(typeof o.output === 'string' ? { output: o.output } : {}) }
+  if (t === 'alias' && typeof o.target === 'string') return { type: 'alias', target: o.target }
+  if (t === 'skill' && typeof o.name === 'string') return { type: 'skill', name: o.name, ...(typeof o.message === 'string' ? { message: o.message } : {}) }
+  if ((t === 'send' || t === 'prefill') && typeof o.message === 'string') return { type: t, message: o.message, ...(typeof o.notice === 'string' ? { notice: o.notice } : {}) }
   return null
 }
 

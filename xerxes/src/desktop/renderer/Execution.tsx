@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { memo, useMemo, useState, type ReactElement } from 'react'
+import { parseToolArgs } from '../../client/toolFormat.js'
+import { isPlainObject } from '../../client/wireSchema.js'
 import type { ToolContentBlock, ToolItem } from './types.js'
 import { useDesktopNavigation } from './DesktopPanels.js'
 import { OutputViewer, readableOutput } from './OutputViewer.js'
@@ -13,53 +15,33 @@ import { ToolImages } from './ImageView.js'
 import { chatImageTypeOf } from '../chatMediaShared.js'
 import { ArtifactCard, artifactOfTool } from './ArtifactCard.js'
 import { SwarmToolCard, isSwarmToolName, swarmPreviewOf } from './SwarmToolCard.js'
-import { parseArgs } from './blocks.js'
 import { commandGist } from './commandGist.js'
 
-function record(text: string | undefined): Record<string, unknown> | null {
+function parseRecord(text: string | undefined): Record<string, unknown> | null {
   if (typeof text !== 'string' || !text) return null
-  try {
-    const value: unknown = JSON.parse(text)
-    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-  } catch { return null }
+  try { const v: unknown = JSON.parse(text); return isPlainObject(v) ? v : null }
+  catch { return null }
 }
 
-const AGY_COMMAND_ENVELOPE_RE =
-  /^(?:Created At:[^\n]*\r?\n)?(?:Completed At:[^\n]*\r?\n)?Command exited with code (-?\d+)\.?(?:\r?\n+(?:Command output:\r?\n?)?|$)/i
+const AGY_COMMAND_ENVELOPE_RE = /^(?:Created At:[^\n]*\r?\n)?(?:Completed At:[^\n]*\r?\n)?Command exited with code (-?\d+)\.?(?:\r?\n+(?:Command output:\r?\n?)?|$)/i
 
-/**
- * Strip Antigravity ACP's verbose command output envelope
- * (`Created At: ...\nCompleted At: ...\nCommand exited with code N.\n\nCommand output:\n`)
- * so terminal output renders cleanly alongside an accurate exit code.
- */
-export function stripAgyCommandEnvelope(raw: string): {
-  readonly stripped: boolean
-  readonly text: string
-  readonly exitCode: number | null
-} {
-  const match = AGY_COMMAND_ENVELOPE_RE.exec(raw)
-  if (!match) return { stripped: false, text: raw, exitCode: null }
-  const code = Number(match[1])
-  return {
-    stripped: true,
-    text: raw.slice(match[0].length),
-    exitCode: Number.isFinite(code) ? code : null,
-  }
+export function stripAgyCommandEnvelope(raw: string): { readonly stripped: boolean; readonly text: string; readonly exitCode: number | null } {
+  const m = AGY_COMMAND_ENVELOPE_RE.exec(raw)
+  if (!m) return { stripped: false, text: raw, exitCode: null }
+  const code = Number(m[1])
+  return { stripped: true, text: raw.slice(m[0].length), exitCode: Number.isFinite(code) ? code : null }
 }
+
+const exitCodeOf = (o: Record<string, unknown> | null): number | null =>
+  typeof o?.exitCode === 'number' ? o.exitCode : typeof o?.exit_code === 'number' ? o.exit_code : null
 
 const failureByItem = new WeakMap<ToolItem, boolean>()
-/** Share failure status with collapsed group headers without reparsing unchanged results. */
 export function toolHasFailed(item: ToolItem): boolean {
   if (item.state === 'failed') return true
   const cached = failureByItem.get(item)
   if (cached !== undefined) return cached
-  const parsed = record(item.output)
-  let exitCode: number | null =
-    typeof parsed?.exitCode === 'number'
-      ? parsed.exitCode
-      : typeof parsed?.exit_code === 'number'
-        ? parsed.exit_code
-        : null
+  const parsed = parseRecord(item.output)
+  let exitCode = exitCodeOf(parsed)
   if (exitCode === null) {
     const rawText = typeof parsed?.output === 'string' ? parsed.output : item.output
     if (rawText) exitCode = stripAgyCommandEnvelope(rawText).exitCode
@@ -69,569 +51,254 @@ export function toolHasFailed(item: ToolItem): boolean {
   return failed
 }
 
-function shellArgument(value: string): string {
-  return /^[a-zA-Z0-9_./:=,+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
-}
+const shellArg = (v: string): string => (/^[a-zA-Z0-9_./:=,+-]+$/.test(v) ? v : `'${v.replaceAll("'", "'\\''")}'`)
 
 export function executionView(item: ToolItem) {
-  const parsedInput = parseArgs(item.input)
+  const parsedInput = parseToolArgs(item.input)
   const input = Object.keys(parsedInput).length > 0 ? parsedInput : null
-  const output = record(item.output)
-  const commandParts = Array.isArray(output?.command)
-    ? output.command
-    : input && typeof input.cmd === 'string' && Array.isArray(input.args)
-      ? [input.cmd, ...input.args]
-      : null
-  const command = commandParts?.every((part): part is string => typeof part === 'string')
-    ? commandParts.map(shellArgument).join(' ')
-    : typeof input?.cmd === 'string'
-      ? input.cmd
-      : typeof input?.command === 'string'
-        ? input.command
-        : typeof input?.CommandLine === 'string'
-          ? input.CommandLine
-          : typeof input?.script === 'string'
-            ? input.script
-            : null
-  const summary = typeof input?.toolSummary === 'string' && input.toolSummary.trim()
-    ? input.toolSummary.trim()
-    : null
-  const rawExitCode =
-    typeof output?.exitCode === 'number'
-      ? output.exitCode
-      : typeof output?.exit_code === 'number'
-        ? output.exit_code
-        : null
-  let stdout: string | null = null
-  let envelopeExitCode: number | null = null
+  const output = parseRecord(item.output)
+  const parts = Array.isArray(output?.command) ? output.command : input && typeof input.cmd === 'string' && Array.isArray(input.args) ? [input.cmd, ...input.args] : null
+  const command = parts?.every((p): p is string => typeof p === 'string')
+    ? parts.map(shellArg).join(' ')
+    : (['cmd', 'command', 'CommandLine', 'script'].map(k => input?.[k]).find((v): v is string => typeof v === 'string') ?? null)
+  const summary = typeof input?.toolSummary === 'string' && input.toolSummary.trim() ? input.toolSummary.trim() : null
+  const rawExit = exitCodeOf(output)
+  let stdout: string | null = null, envExit: number | null = null
   if (typeof output?.stdout === 'string') {
-    const unwrapped = stripAgyCommandEnvelope(output.stdout)
-    stdout = unwrapped.stripped ? unwrapped.text : output.stdout
-    envelopeExitCode = unwrapped.exitCode
+    const u = stripAgyCommandEnvelope(output.stdout)
+    stdout = u.stripped ? u.text : output.stdout; envExit = u.exitCode
   } else if (typeof output?.output === 'string') {
-    const unwrapped = stripAgyCommandEnvelope(output.output)
-    if (command !== null || rawExitCode !== null || unwrapped.stripped) {
-      stdout = unwrapped.stripped ? unwrapped.text : output.output
-      envelopeExitCode = unwrapped.exitCode
-    }
+    const u = stripAgyCommandEnvelope(output.output)
+    if (command !== null || rawExit !== null || u.stripped) { stdout = u.stripped ? u.text : output.output; envExit = u.exitCode }
   } else if (!output && typeof item.output === 'string' && item.output) {
-    const unwrapped = stripAgyCommandEnvelope(item.output)
-    if (unwrapped.stripped) {
-      stdout = unwrapped.text
-      envelopeExitCode = unwrapped.exitCode
-    }
+    const u = stripAgyCommandEnvelope(item.output)
+    if (u.stripped) { stdout = u.text; envExit = u.exitCode }
   }
-  return {
-    command,
-    summary,
-    stdout,
-    stderr: typeof output?.stderr === 'string' ? output.stderr : null,
-    exitCode: rawExitCode ?? envelopeExitCode,
-    cwd: typeof output?.cwd === 'string' ? output.cwd : null,
-  }
+  return { command, summary, stdout, stderr: typeof output?.stderr === 'string' ? output.stderr : null, exitCode: rawExit ?? envExit, cwd: typeof output?.cwd === 'string' ? output.cwd : null }
 }
 
-export type SemanticToolCategory =
-  | 'swarm'
-  | 'shell'
-  | 'file'
-  | 'search'
-  | 'web'
-  | 'skill'
-  | 'mcp'
-  | 'memory'
-  | 'schedule'
-  | 'monitor'
-  | 'agent'
-  | 'plan'
-  | 'other'
+export type SemanticToolCategory = 'swarm' | 'shell' | 'file' | 'search' | 'web' | 'skill' | 'mcp' | 'memory' | 'schedule' | 'monitor' | 'agent' | 'plan' | 'other'
 
 export interface SemanticToolSummary {
-  readonly category: SemanticToolCategory
-  readonly icon: IconName
-  readonly badge: string
-  readonly target: string
-  readonly scope?: string
-  readonly metaPill?: string
-  readonly metaTone?: 'neutral' | 'ok' | 'failed' | 'working' | 'accent'
-  readonly command?: string
-  readonly exitCode?: number | null
+  readonly category: SemanticToolCategory; readonly icon: IconName; readonly badge: string; readonly target: string
+  readonly scope?: string; readonly metaPill?: string; readonly metaTone?: 'neutral' | 'ok' | 'failed' | 'working' | 'accent'
+  readonly command?: string; readonly exitCode?: number | null
 }
 
-function normalizedTail(rawName: string | undefined): string {
-  const safe = typeof rawName === 'string' ? rawName : ''
-  return (safe.split(/[.:/]/).pop() ?? safe)
-    .trim()
-    .replace(/Tool$/i, '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[\s-]+/g, '_')
-    .toLowerCase()
+const normalizedTail = (raw: string | undefined): string =>
+  (typeof raw === 'string' ? raw.split(/[.:/]/).pop() ?? raw : '').trim().replace(/Tool$/i, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase()
+const clipText = (text: string, max = 88): string => { const f = text.replace(/\s+/g, ' ').trim(); return f.length > max ? `${f.slice(0, max - 1)}…` : f }
+const looksJson = (v: string): boolean => { const t = v.trim(); return (t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']')) || t.startsWith('{"') }
+const cleanArg = (raw: string | undefined): string => { const t = typeof raw === 'string' ? raw.trim() : ''; return !t || t === '{}' || t === '[]' || looksJson(t) ? '' : clipText(t, 88) }
+const basenameOf = (p: string): string => { const c = p.replace(/[\\/]+$/, ''); return c.split(/[\\/]/).pop() || c }
+const pickStr = (args: Record<string, unknown>, ...keys: readonly string[]): string => {
+  for (const k of keys) { const v = args[k]; if (typeof v === 'string' && v.trim()) return v.trim() }
+  return ''
 }
-
-function strVal(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
+const formatUrlTarget = (raw: string): string => {
+  const t = raw.trim()
+  if (!t) return ''
+  try { const u = new URL(t); return clipText(`${u.hostname}${u.pathname && u.pathname !== '/' ? u.pathname : ''}`, 64) }
+  catch { return clipText(t, 64) }
 }
-
-function clipText(text: string, max = 88): string {
-  const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+const humanLabel = (raw: string): string => {
+  const s = raw.replace(/Tool$/i, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.-]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return s ? s[0]!.toUpperCase() + s.slice(1) : 'Tool'
 }
-
-function looksLikeRawJson(value: string): boolean {
-  const trimmed = value.trim()
-  return (trimmed.startsWith('{') && trimmed.endsWith('}'))
-    || (trimmed.startsWith('[') && trimmed.endsWith(']'))
-    || trimmed.startsWith('{"')
-}
-
-function safeCleanArg(raw: string | undefined): string {
-  if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed === '{}' || trimmed === '[]' || looksLikeRawJson(trimmed)) return ''
-  return clipText(trimmed, 88)
-}
-
-function basenameOf(rawPath: string): string {
-  const clean = rawPath.replace(/[\\/]+$/, '')
-  return clean.split(/[\\/]/).pop() || clean
-}
-
-function formatUrlTarget(rawUrl: string): string {
-  const trimmed = rawUrl.trim()
-  if (!trimmed) return ''
-  try {
-    const parsed = new URL(trimmed)
-    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : ''
-    const combined = `${parsed.hostname}${path}`
-    return clipText(combined, 64)
-  } catch {
-    return clipText(trimmed, 64)
-  }
-}
-
-function formatHumanLabel(raw: string): string {
-  const spaced = raw
-    .replace(/Tool$/i, '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[_.-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return spaced ? spaced[0]!.toUpperCase() + spaced.slice(1) : 'Tool'
-}
-
-function parseMcpIdentifier(rawName: string): { readonly server: string; readonly tool: string } | null {
-  const trimmed = rawName.trim()
-  const doubleUnder = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i.exec(trimmed)
-  if (doubleUnder) {
-    return { server: doubleUnder[1]!, tool: formatHumanLabel(doubleUnder[2]!) }
-  }
-  const dotted = /^mcp[.:/]([^.:/]+)[.:/](.+)$/i.exec(trimmed)
-  if (dotted) {
-    return { server: dotted[1]!, tool: formatHumanLabel(dotted[2]!) }
-  }
-  const singleMcp = /^mcp[.:/_-](.+)$/i.exec(trimmed)
-  if (singleMcp) {
-    return { server: 'mcp', tool: formatHumanLabel(singleMcp[1]!) }
-  }
-  return null
+function parseMcpId(raw: string): { readonly server: string; readonly tool: string } | null {
+  const t = raw.trim()
+  const m = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/i.exec(t) ?? /^mcp[.:/]([^.:/]+)[.:/](.+)$/i.exec(t)
+  if (m) return { server: m[1]!, tool: humanLabel(m[2]!) }
+  const s = /^mcp[.:/_-](.+)$/i.exec(t)
+  return s ? { server: 'mcp', tool: humanLabel(s[1]!) } : null
 }
 
 function countOutputMatches(output: string | undefined, unit: 'match' | 'file' | 'item' | 'result'): string | undefined {
-  if (typeof output !== 'string') return undefined
-  const trimmed = output.trim()
+  const trimmed = typeof output === 'string' ? output.trim() : ''
   if (!trimmed) return undefined
-  const plural = (n: number): string => {
-    if (n === 0) return unit === 'match' ? '0 matches' : `0 ${unit}s`
-    if (n === 1) return `1 ${unit}`
-    return unit === 'match' ? `${n} matches` : `${n} ${unit}s`
-  }
+  const plural = (n: number): string => (n === 1 ? `1 ${unit}` : unit === 'match' ? `${n} matches` : `${n} ${unit}s`)
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (Array.isArray(parsed)) return plural(parsed.length)
-      if (parsed && typeof parsed === 'object') {
-        const rec = parsed as Record<string, unknown>
-        for (const key of ['matches', 'files', 'results', 'entries', 'items', 'symbols', 'locations']) {
-          if (Array.isArray(rec[key])) return plural((rec[key] as unknown[]).length)
-        }
-        for (const key of ['total', 'count', 'matchCount', 'totalMatches', 'total_matches']) {
-          if (typeof rec[key] === 'number' && Number.isFinite(rec[key])) return plural(rec[key] as number)
-        }
+      const p: unknown = JSON.parse(trimmed)
+      if (Array.isArray(p)) return plural(p.length)
+      if (isPlainObject(p)) {
+        for (const k of ['matches', 'files', 'results', 'entries', 'items', 'symbols', 'locations']) if (Array.isArray(p[k])) return plural((p[k] as unknown[]).length)
+        for (const k of ['total', 'count', 'matchCount', 'totalMatches', 'total_matches']) if (typeof p[k] === 'number' && Number.isFinite(p[k])) return plural(p[k] as number)
       }
-    } catch {
-      // Fall through to plain-text line counting.
-    }
+    } catch { /* line count fallback */ }
   }
   if (/^(no matches|0 matches|no files|nothing found|empty)/i.test(trimmed)) return plural(0)
-  const explicitCount = /\b(\d+)\s+(match(?:es)?|files?|results?|entries|items?)\b/i.exec(trimmed)
-  if (explicitCount && trimmed.split('\n').length <= 2) {
-    return plural(Number(explicitCount[1]))
-  }
-  const lines = trimmed
-    .split('\n')
-    .map(l => l.trim())
-    .filter(l => l.length > 0 && !/^(?:\.\.\.|\[(?:Grep|Glob|ListDir|Search)|Showing |Truncated )/i.test(l))
-  return plural(lines.length)
+  const exp = /\b(\d+)\s+(match(?:es)?|files?|results?|entries|items?)\b/i.exec(trimmed)
+  if (exp && trimmed.split('\n').length <= 2) return plural(Number(exp[1]))
+  return plural(trimmed.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !/^(?:\.\.\.|\[(?:Grep|Glob|ListDir|Search)|Showing |Truncated )/i.test(l)).length)
 }
 
-function firstReadableArg(args: Record<string, unknown>, fallbackArg: string): string {
-  const preferredKeys = [
-    'title', 'toolSummary', 'name', 'skill', 'file_path', 'path', 'Path',
-    'query', 'Query', 'pattern', 'Pattern', 'url', 'command', 'cmd', 'CommandLine',
-    'target', 'id', 'key', 'topic', 'action', 'message', 'text',
-  ]
-  for (const key of preferredKeys) {
-    const v = args[key]
-    if (typeof v === 'string' && v.trim() && !looksLikeRawJson(v)) return clipText(v, 76)
-    if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  }
-  for (const [, v] of Object.entries(args)) {
-    if (typeof v === 'string' && v.trim() && !looksLikeRawJson(v)) return clipText(v, 76)
-    if (typeof v === 'number' || typeof v === 'boolean') return String(v)
-  }
-  return safeCleanArg(fallbackArg)
+const PREFERRED_ARG_KEYS = ['title', 'toolSummary', 'name', 'skill', 'file_path', 'path', 'Path', 'query', 'Query', 'pattern', 'Pattern', 'url', 'command', 'cmd', 'CommandLine', 'target', 'id', 'key', 'topic', 'action', 'message', 'text'] as const
+function firstReadableArg(args: Record<string, unknown>, fallback: string): string {
+  const read = (v: unknown): string => (typeof v === 'string' && v.trim() && !looksJson(v) ? clipText(v, 76) : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '')
+  for (const k of PREFERRED_ARG_KEYS) { const r = read(args[k]); if (r) return r }
+  for (const v of Object.values(args)) { const r = read(v); if (r) return r }
+  return cleanArg(fallback)
 }
 
-/**
- * Classify any ToolItem into a clean semantic category with icon, action badge,
- * human-readable target (never raw JSON), optional scope, and result/exit pill.
- */
 export function classifyToolItem(item: ToolItem, fallbackLabel?: string): SemanticToolSummary {
   const rawName = item.name || item.verb || ''
   const tail = normalizedTail(rawName)
-  const args = parseArgs(item.input)
+  const args = parseToolArgs(item.input)
   const failed = toolHasFailed(item)
+  const countIf = (unit: 'match' | 'file' | 'item' | 'result') => {
+    const c = item.state === 'done' && !failed ? countOutputMatches(item.output, unit) : undefined
+    return c ? { metaPill: c, metaTone: 'neutral' as const } : {}
+  }
 
-  // 1. Swarm
   if (isSwarmToolName(rawName)) {
-    const preview = swarmPreviewOf(item)
-    return {
-      category: 'swarm',
-      icon: 'tree',
-      badge: preview.verb,
-      target: preview.target,
-      ...(failed ? { metaPill: 'failed', metaTone: 'failed' as const } : {}),
-    }
+    const p = swarmPreviewOf(item)
+    return { category: 'swarm', icon: 'tree', badge: p.verb, target: p.target, ...(failed ? { metaPill: 'failed', metaTone: 'failed' as const } : {}) }
   }
-
-  // 2. File tools (used by live preview strips & ToolCallsSection)
-  const fileTool = fileToolOf(item)
-  if (fileTool) {
-    const verb = fileTool.kind === 'read'
-      ? 'Read'
-      : fileTool.kind === 'edit'
-        ? (fileTool.wholeFile ? 'Rewrite' : 'Edit')
-        : fileTool.kind === 'write'
-          ? (fileTool.append ? 'Append' : 'Write')
-          : fileTool.kind === 'patch'
-            ? 'Patch'
-            : 'Outline'
+  const ft = fileToolOf(item)
+  if (ft) {
+    const badge = ft.kind === 'read' ? 'Read' : ft.kind === 'edit' ? (ft.wholeFile ? 'Rewrite' : 'Edit') : ft.kind === 'write' ? (ft.append ? 'Append' : 'Write') : ft.kind === 'patch' ? 'Patch' : 'Outline'
     const stats = !failed && item.state !== 'working' ? fileToolStats(item) : null
-    return {
-      category: 'file',
-      icon: fileTool.kind === 'read' ? 'file' : fileTool.kind === 'outline' ? 'listBullets' : 'changes',
-      badge: verb,
-      target: basenameOf(fileTool.path),
-      ...(stats ? { metaPill: `+${stats.adds}${stats.dels > 0 ? ` −${stats.dels}` : ''}`, metaTone: 'ok' as const } : {}),
-    }
+    return { category: 'file', icon: ft.kind === 'read' ? 'file' : ft.kind === 'outline' ? 'listBullets' : 'changes', badge, target: basenameOf(ft.path), ...(stats ? { metaPill: `+${stats.adds}${stats.dels > 0 ? ` −${stats.dels}` : ''}`, metaTone: 'ok' as const } : {}) }
   }
-
-  // 3. Shell / Command
   const view = executionView(item)
-  const isShell = /^(exec_?command|check_?command|kill_?command|list_?commands|bash|shell|run_?command|terminal|pty_\w+|read_?terminal_?output)$/.test(tail)
-    || Boolean(view.command)
-  if (isShell) {
-    const cmd = view.command || strVal(args.command) || strVal(args.cmd) || strVal(args.CommandLine) || strVal(args.script) || safeCleanArg(item.arg)
-    const exitMeta = view.exitCode !== null
-      ? {
-          metaPill: `exit ${view.exitCode}`,
-          metaTone: (view.exitCode === 0 ? 'ok' : 'failed') as 'ok' | 'failed',
-        }
-      : {}
+  if (/^(exec_?command|check_?command|kill_?command|list_?commands|bash|shell|run_?command|terminal|pty_\w+|read_?terminal_?output)$/.test(tail) || Boolean(view.command)) {
+    const cmd = view.command || pickStr(args, 'command', 'cmd', 'CommandLine', 'script') || cleanArg(item.arg)
     return {
-      category: 'shell',
-      icon: 'terminal',
-      badge: view.summary || fallbackLabel || 'Shell',
+      category: 'shell', icon: 'terminal', badge: view.summary || fallbackLabel || 'Shell',
       target: cmd || (tail === 'list_commands' ? 'active commands' : 'command'),
       ...(view.cwd ? { scope: basenameOf(view.cwd) } : {}),
-      ...exitMeta,
-      ...(cmd ? { command: cmd } : {}),
-      exitCode: view.exitCode,
+      ...(view.exitCode !== null ? { metaPill: `exit ${view.exitCode}`, metaTone: (view.exitCode === 0 ? 'ok' : 'failed') as 'ok' | 'failed' } : {}),
+      ...(cmd ? { command: cmd } : {}), exitCode: view.exitCode,
     }
   }
-
-  // 4. MCP tools (check before generic search/web so `mcp.github:search_issues` keeps MCP badge!)
-  const mcp = parseMcpIdentifier(rawName)
+  const mcp = parseMcpId(rawName)
   if (mcp || tail === 'mcp') {
-    const server = mcp?.server || strVal(args.server) || 'server'
-    const toolLabel = mcp?.tool || strVal(args.tool) || 'call'
+    const toolLabel = mcp?.tool || pickStr(args, 'tool') || 'call'
     const argTarget = firstReadableArg(args, item.arg)
-    const target = argTarget ? `${toolLabel} · ${argTarget}` : toolLabel
-    return {
-      category: 'mcp',
-      icon: 'code',
-      badge: 'MCP',
-      target,
-      scope: server,
-    }
+    return { category: 'mcp', icon: 'code', badge: 'MCP', target: argTarget ? `${toolLabel} · ${argTarget}` : toolLabel, scope: mcp?.server || pickStr(args, 'server') || 'server' }
   }
-
-  // 5. Search / Discovery (Grep, Ripgrep, Glob, Find, ListDir, LSP, History)
   if (/^(grep|grep_search|ripgrep|rg|search|search_history|find_by_name|tool_search)$/.test(tail)) {
-    const pattern = strVal(args.pattern) || strVal(args.Pattern) || strVal(args.query) || strVal(args.Query) || strVal(args.regex) || strVal(args.text) || safeCleanArg(item.arg)
-    const scope = strVal(args.path) || strVal(args.Path) || strVal(args.directory) || strVal(args.Directory) || strVal(args.dir) || strVal(args.include) || strVal(args.glob)
-    const count = item.state === 'done' && !failed ? countOutputMatches(item.output, 'match') : undefined
-    return {
-      category: 'search',
-      icon: 'search',
-      badge: tail === 'search_history' ? 'History' : 'Search',
-      target: pattern || 'workspace',
-      ...(scope ? { scope } : {}),
-      ...(count ? { metaPill: count, metaTone: 'neutral' as const } : {}),
-    }
+    const scope = pickStr(args, 'path', 'Path', 'directory', 'Directory', 'dir', 'include', 'glob')
+    return { category: 'search', icon: 'search', badge: tail === 'search_history' ? 'History' : 'Search', target: pickStr(args, 'pattern', 'Pattern', 'query', 'Query', 'regex', 'text') || cleanArg(item.arg) || 'workspace', ...(scope ? { scope } : {}), ...countIf('match') }
   }
   if (/^(glob|find|find_files)$/.test(tail)) {
-    const pattern = strVal(args.pattern) || strVal(args.Pattern) || strVal(args.glob) || strVal(args.query) || strVal(args.Query) || safeCleanArg(item.arg)
-    const scope = strVal(args.path) || strVal(args.Path) || strVal(args.directory) || strVal(args.Directory) || strVal(args.cwd)
-    const count = item.state === 'done' && !failed ? countOutputMatches(item.output, 'file') : undefined
-    return {
-      category: 'search',
-      icon: 'folder',
-      badge: 'Find files',
-      target: pattern || '*',
-      ...(scope ? { scope } : {}),
-      ...(count ? { metaPill: count, metaTone: 'neutral' as const } : {}),
-    }
+    const scope = pickStr(args, 'path', 'Path', 'directory', 'Directory', 'cwd')
+    return { category: 'search', icon: 'folder', badge: 'Find files', target: pickStr(args, 'pattern', 'Pattern', 'glob', 'query', 'Query') || cleanArg(item.arg) || '*', ...(scope ? { scope } : {}), ...countIf('file') }
   }
   if (/^(list_dir|listdir|ls)$/.test(tail)) {
-    const dir = strVal(args.path) || strVal(args.Path) || strVal(args.directory) || strVal(args.Directory) || strVal(args.dir) || safeCleanArg(item.arg) || '.'
-    const count = item.state === 'done' && !failed ? countOutputMatches(item.output, 'item') : undefined
-    return {
-      category: 'search',
-      icon: 'folder',
-      badge: 'List',
-      target: dir,
-      ...(count ? { metaPill: count, metaTone: 'neutral' as const } : {}),
-    }
+    return { category: 'search', icon: 'folder', badge: 'List', target: pickStr(args, 'path', 'Path', 'directory', 'Directory', 'dir') || cleanArg(item.arg) || '.', ...countIf('item') }
   }
   if (/^(lsp|code_intel)$/.test(tail)) {
-    const op = strVal(args.operation) || strVal(args.action) || strVal(args.method)
-    const file = strVal(args.file_path) || strVal(args.path) || strVal(args.Path)
-    const sym = strVal(args.symbol) || strVal(args.query) || strVal(args.Query)
+    const op = pickStr(args, 'operation', 'action', 'method'), file = pickStr(args, 'file_path', 'path', 'Path'), sym = pickStr(args, 'symbol', 'query', 'Query')
     const line = typeof args.line === 'number' ? `:${args.line}` : ''
-    const target = [op, sym || (file ? `${basenameOf(file)}${line}` : '')].filter(Boolean).join(' ') || safeCleanArg(item.arg) || 'inspect'
-    const count = item.state === 'done' && !failed ? countOutputMatches(item.output, 'result') : undefined
-    return {
-      category: 'search',
-      icon: 'code',
-      badge: 'LSP',
-      target,
-      ...(file && sym ? { scope: basenameOf(file) } : {}),
-      ...(count ? { metaPill: count, metaTone: 'neutral' as const } : {}),
-    }
+    return { category: 'search', icon: 'code', badge: 'LSP', target: [op, sym || (file ? `${basenameOf(file)}${line}` : '')].filter(Boolean).join(' ') || cleanArg(item.arg) || 'inspect', ...(file && sym ? { scope: basenameOf(file) } : {}), ...countIf('result') }
   }
-
-  // 6. Web / Browser
   if (/^(web_search|search_web|google_search|duck_duck_go_search|duckduckgosearch)$/.test(tail)) {
-    const query = strVal(args.query) || strVal(args.Query) || strVal(args.q) || safeCleanArg(item.arg)
-    const domain = strVal(args.domain)
-    const count = item.state === 'done' && !failed ? countOutputMatches(item.output, 'result') : undefined
-    return {
-      category: 'web',
-      icon: 'cloud',
-      badge: 'Web search',
-      target: query || 'search',
-      ...(domain ? { scope: domain } : {}),
-      ...(count ? { metaPill: count, metaTone: 'neutral' as const } : {}),
-    }
+    const domain = pickStr(args, 'domain')
+    return { category: 'web', icon: 'cloud', badge: 'Web search', target: pickStr(args, 'query', 'Query', 'q') || cleanArg(item.arg) || 'search', ...(domain ? { scope: domain } : {}), ...countIf('result') }
   }
   if (/^(web_fetch|read_url_content|web_scraper|url_analyzer|rss_reader|api_client)$/.test(tail)) {
-    const url = strVal(args.url) || strVal(args.Url) || strVal(args.endpoint) || safeCleanArg(item.arg)
-    const method = strVal(args.method).toUpperCase()
-    return {
-      category: 'web',
-      icon: 'cloud',
-      badge: tail === 'api_client' ? 'API' : 'Web fetch',
-      target: formatUrlTarget(url) || 'request',
-      ...(method ? { scope: method } : {}),
-    }
+    const method = pickStr(args, 'method').toUpperCase()
+    return { category: 'web', icon: 'cloud', badge: tail === 'api_client' ? 'API' : 'Web fetch', target: formatUrlTarget(pickStr(args, 'url', 'Url', 'endpoint') || cleanArg(item.arg)) || 'request', ...(method ? { scope: method } : {}) }
   }
   if (/^(browser|computer_use)/.test(tail)) {
-    const action = tail === 'computer_use'
-      ? strVal(args.action)
-      : tail.replace(/^browser_?/, '').replace(/_/g, ' ') || strVal(args.action)
-    const rawTarget = strVal(args.url) || strVal(args.endpoint) || strVal(args.selector) || strVal(args.text)
-    const formatted = rawTarget.startsWith('http') || rawTarget.startsWith('ws') ? formatUrlTarget(rawTarget) : clipText(rawTarget, 56)
-    const target = [action, formatted].filter(Boolean).join(' · ') || safeCleanArg(item.arg) || 'session'
-    return {
-      category: 'web',
-      icon: 'laptop',
-      badge: 'Browser',
-      target,
-    }
+    const action = tail === 'computer_use' ? pickStr(args, 'action') : tail.replace(/^browser_?/, '').replace(/_/g, ' ') || pickStr(args, 'action')
+    const raw = pickStr(args, 'url', 'endpoint', 'selector', 'text')
+    const fmt = raw.startsWith('http') || raw.startsWith('ws') ? formatUrlTarget(raw) : clipText(raw, 56)
+    return { category: 'web', icon: 'laptop', badge: 'Browser', target: [action, fmt].filter(Boolean).join(' · ') || cleanArg(item.arg) || 'session' }
   }
-
-  // 7. Skill
   if (/^(skill|skill_manage|use_skill|load_skill|read_skill|run_skill)$/.test(tail)) {
-    const skillName = strVal(args.skill) || strVal(args.name) || strVal(args.skill_name) || safeCleanArg(item.arg)
-    const action = strVal(args.action)
-    return {
-      category: 'skill',
-      icon: 'spark',
-      badge: 'Skill',
-      target: skillName || action || 'skill',
-      ...(action && skillName ? { scope: action } : {}),
-    }
+    const sn = pickStr(args, 'skill', 'name', 'skill_name') || cleanArg(item.arg), action = pickStr(args, 'action')
+    return { category: 'skill', icon: 'spark', badge: 'Skill', target: sn || action || 'skill', ...(action && sn ? { scope: action } : {}) }
   }
-
-  // 8. Memory / Lessons / Reflections
   if (/^(memory|save_memory|recall_memory|workspace_memory|lesson_|reflection_)/.test(tail)) {
-    const target = strVal(args.query) || strVal(args.topic) || strVal(args.title) || strVal(args.key) || strVal(args.action) || safeCleanArg(item.arg) || formatHumanLabel(tail)
-    return {
-      category: 'memory',
-      icon: 'brain',
-      badge: 'Memory',
-      target,
-    }
+    return { category: 'memory', icon: 'brain', badge: 'Memory', target: pickStr(args, 'query', 'topic', 'title', 'key', 'action') || cleanArg(item.arg) || humanLabel(tail) }
   }
-
-  // 9. Schedule / Timer
   if (/^(schedule|manage_schedule|list_schedules|cron|timer)/.test(tail)) {
-    const cron = strVal(args.cron) || strVal(args.cron_expression) || strVal(args.CronExpression)
-    const durationSec = typeof args.duration_seconds === 'number'
-      ? args.duration_seconds
-      : typeof args.DurationSeconds === 'number'
-        ? args.DurationSeconds
-        : null
-    const timing = cron || (durationSec !== null ? `in ${durationSec}s` : '')
-    const name = strVal(args.name) || strVal(args.prompt) || strVal(args.Prompt) || strVal(args.action)
-    const target = timing && name ? `${timing} · ${clipText(name, 48)}` : timing || clipText(name, 64) || safeCleanArg(item.arg) || 'schedules'
-    return {
-      category: 'schedule',
-      icon: 'clock',
-      badge: 'Schedule',
-      target,
-    }
+    const cron = pickStr(args, 'cron', 'cron_expression', 'CronExpression')
+    const dur = typeof args.duration_seconds === 'number' ? args.duration_seconds : typeof args.DurationSeconds === 'number' ? args.DurationSeconds : null
+    const timing = cron || (dur !== null ? `in ${dur}s` : ''), name = pickStr(args, 'name', 'prompt', 'Prompt', 'action')
+    return { category: 'schedule', icon: 'clock', badge: 'Schedule', target: timing && name ? `${timing} · ${clipText(name, 48)}` : timing || clipText(name, 64) || cleanArg(item.arg) || 'schedules' }
   }
-
-  // 10. Monitor / Watch
   if (/^(monitor_|list_monitors|stop_monitor|list_monitor_sources)/.test(tail)) {
-    const target = strVal(args.file_path) || strVal(args.path) || strVal(args.source) || strVal(args.match) || strVal(args.terminal_id) || strVal(args.monitor_id) || safeCleanArg(item.arg) || formatHumanLabel(tail)
-    return {
-      category: 'monitor',
-      icon: 'eye',
-      badge: 'Monitor',
-      target,
-    }
+    return { category: 'monitor', icon: 'eye', badge: 'Monitor', target: pickStr(args, 'file_path', 'path', 'source', 'match', 'terminal_id', 'monitor_id') || cleanArg(item.arg) || humanLabel(tail) }
   }
-
-  // 11. Agent / Workflow / Plan
   if (/^(agent|spawn_agents|send_message|await_agents|peek_agent|check_agent_messages|workflow|handoff|task_)/.test(tail)) {
-    const target = strVal(args.name) || strVal(args.agent) || strVal(args.title) || strVal(args.description) || safeCleanArg(item.arg)
-    return {
-      category: 'agent',
-      icon: tail === 'workflow' ? 'lightning' : 'agents',
-      badge: tail === 'workflow' ? 'Workflow' : formatHumanLabel(fallbackLabel || tail),
-      target,
-    }
+    return { category: 'agent', icon: tail === 'workflow' ? 'lightning' : 'agents', badge: tail === 'workflow' ? 'Workflow' : humanLabel(fallbackLabel || tail), target: pickStr(args, 'name', 'agent', 'title', 'description') || cleanArg(item.arg) }
   }
   if (/^(todo_write|plan|enter_plan_mode|exit_plan_mode)$/.test(tail)) {
-    const target = strVal(args.title) || safeCleanArg(item.arg)
-    return {
-      category: 'plan',
-      icon: 'plan',
-      badge: 'Plan',
-      target: target || formatHumanLabel(tail),
-    }
+    return { category: 'plan', icon: 'plan', badge: 'Plan', target: pickStr(args, 'title') || cleanArg(item.arg) || humanLabel(tail) }
   }
-
-  // 12. Fallback — never show raw JSON in target!
-  return {
-    category: 'other',
-    icon: 'tools',
-    badge: fallbackLabel || formatHumanLabel(rawName),
-    target: (item.title && item.title.trim()) || firstReadableArg(args, item.arg),
-  }
+  return { category: 'other', icon: 'tools', badge: fallbackLabel || humanLabel(rawName), target: item.title?.trim() || firstReadableArg(args, item.arg) }
 }
 
-/**
- * An agent's tool calls folded behind one header, closed by default. A busy
- * agent makes hundreds of calls; listing them all pushed its summary and
- * output far below. Rows are built only once the section is first opened.
- */
 export function ToolCallsSection({ items, label = 'Tool calls' }: { items: readonly ToolItem[]; label?: string }): ReactElement {
   const [opened, setOpened] = useState(false)
-  const runningItems = useMemo(() => items.filter(item => item.state === 'working'), [items])
+  const runningItems = useMemo(() => items.filter(i => i.state === 'working'), [items])
   const failed = useMemo(() => items.filter(toolHasFailed).length, [items])
   const diffTotals = useMemo(() => {
-    let adds = 0
-    let dels = 0
+    let adds = 0, dels = 0
     for (const item of items) {
       if (toolHasFailed(item)) continue
-      const stats = fileToolStats(item)
-      if (stats) {
-        adds += stats.adds
-        dels += stats.dels
-      }
+      const s = fileToolStats(item)
+      if (s) { adds += s.adds; dels += s.dels }
     }
     return { adds, dels }
   }, [items])
 
-  return <div className="toolcalls-wrap">
-    <details className="toolcalls" open={opened} onToggle={event => setOpened(event.currentTarget.open)}>
-      <summary>
-        <span className="toolcalls__chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
-        <span className="toolcalls__title">{label}</span>
-        <span className="toolcalls__count">{items.length}</span>
-        {(diffTotals.adds > 0 || diffTotals.dels > 0) && (
-          <span className="toolcalls__diff">
-            <span className="add">+{diffTotals.adds}</span>
-            {diffTotals.dels > 0 && <span className="del">−{diffTotals.dels}</span>}
-          </span>
+  return (
+    <div className="toolcalls-wrap">
+      <details className="toolcalls" open={opened} onToggle={e => setOpened(e.currentTarget.open)}>
+        <summary>
+          <span className="toolcalls__chev" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+          <span className="toolcalls__title">{label}</span>
+          <span className="toolcalls__count">{items.length}</span>
+          {(diffTotals.adds > 0 || diffTotals.dels > 0) && (
+            <span className="toolcalls__diff"><span className="add">+{diffTotals.adds}</span>{diffTotals.dels > 0 && <span className="del">−{diffTotals.dels}</span>}</span>
+          )}
+          {runningItems.length > 0 && <span className="toolcalls__tone" data-tone="working">{runningItems.length} running</span>}
+          {failed > 0 && <span className="toolcalls__tone" data-tone="failed">{failed} failed</span>}
+        </summary>
+        {opened && (
+          <div className="toolcalls__list tool-timeline__rail">
+            {items.map(item => {
+              const stepState = toolHasFailed(item) ? 'failed' : item.state
+              return (
+                <div key={item.id} className="tool-timeline__step" data-kind="tool" data-state={stepState}>
+                  {(stepState === 'working' || stepState === 'failed') && <span className="tool-timeline__node" aria-hidden="true" />}
+                  <div className="tool-timeline__content"><ToolCallRow item={item} label={item.name.replaceAll('_', ' ')} /></div>
+                </div>
+              )
+            })}
+          </div>
         )}
-        {runningItems.length > 0 && <span className="toolcalls__tone" data-tone="working">{runningItems.length} running</span>}
-        {failed > 0 && <span className="toolcalls__tone" data-tone="failed">{failed} failed</span>}
-      </summary>
-      {opened && (
-        <div className="toolcalls__list tool-timeline__rail">
-          {items.map(item => {
-            const itemFailed = toolHasFailed(item)
-            const stepState = itemFailed ? 'failed' : item.state
-            return <div key={item.id} className="tool-timeline__step" data-kind="tool" data-state={stepState}>
-              {(stepState === 'working' || stepState === 'failed') && <span className="tool-timeline__node" aria-hidden="true" />}
-              <div className="tool-timeline__content">
-                <ToolCallRow item={item} label={item.name.replaceAll('_', ' ')} />
+      </details>
+      {!opened && runningItems.length > 0 && (
+        <div className="tool-timeline__live-strip tool-timeline__live-strip--compact" aria-label="Active tool calls">
+          {runningItems.slice(-2).map(item => {
+            const info = classifyToolItem(item, item.name.replaceAll('_', ' '))
+            const previewTarget = info.category === 'shell' && info.command ? commandGist(info.command) : info.target
+            return (
+              <div key={item.id} className="tool-timeline__live-row" data-state="working" data-category={info.category}>
+                <span className="tool-timeline__live-dot" aria-hidden="true" />
+                <span className="tool-timeline__live-icon" aria-hidden="true"><Icon name={info.icon} size={12} /></span>
+                <span className="tool-timeline__live-badge">{info.badge}</span>
+                {previewTarget && <code className="tool-timeline__live-target">{info.category === 'shell' ? `$ ${previewTarget}` : previewTarget}</code>}
               </div>
-            </div>
+            )
           })}
         </div>
       )}
-    </details>
-    {!opened && runningItems.length > 0 && (
-      <div className="tool-timeline__live-strip tool-timeline__live-strip--compact" aria-label="Active tool calls">
-        {runningItems.slice(-2).map(item => {
-          const info = classifyToolItem(item, item.name.replaceAll('_', ' '))
-          const previewTarget = info.category === 'shell' && info.command ? commandGist(info.command) : info.target
-          return <div key={item.id} className="tool-timeline__live-row" data-state="working" data-category={info.category}>
-            <span className="tool-timeline__live-dot" aria-hidden="true" />
-            <span className="tool-timeline__live-icon" aria-hidden="true"><Icon name={info.icon} size={12} /></span>
-            <span className="tool-timeline__live-badge">{info.badge}</span>
-            {previewTarget && <code className="tool-timeline__live-target">{info.category === 'shell' ? `$ ${previewTarget}` : previewTarget}</code>}
-          </div>
-        })}
-      </div>
-    )}
-  </div>
+    </div>
+  )
 }
 
 export const ToolCallRow = memo(function ToolCallRow({ item, label }: { item: ToolItem; label: string }): ReactElement {
-  // A saved artifact is a card with an Open button, not a tool row to decode.
   const artifact = artifactOfTool(item)
   if (artifact) return <ArtifactCard artifact={artifact} />
-  // Swarm orchestration tools render as dedicated Antigravity-grade action cards.
   if (isSwarmToolName(item.name)) return <SwarmToolCard item={item} failed={toolHasFailed(item)} />
   const file = fileToolOf(item)
-  // A read of an image file shows the picture (ToolImages), not its bytes as text lines.
   if (file?.kind === 'read' && chatImageTypeOf(file.path)) return <GenericToolRow item={item} label={label} />
   return file ? <FileToolRow item={item} tool={file} failed={toolHasFailed(item)} /> : <GenericToolRow item={item} label={label} />
 })
@@ -645,125 +312,77 @@ const GenericToolRow = memo(function GenericToolRow({ item, label }: { item: Too
   const dur = item.dur && item.dur !== '0.0s' ? item.dur : ''
   const targetText = isShell ? (view.command || semantic.target) : semantic.target
 
-  return <details
-    className="toolrow execution-row"
-    data-category={semantic.category}
-    data-state={failed ? 'failed' : item.state}
-    data-command={view.command ? '' : undefined}
-    onToggle={event => { if (event.currentTarget.open) setInspected(true) }}
-  >
-    <summary>
-      <span className="execution-row__main">
-        <span className="execution-row__label" data-category={semantic.category} title={label}>
-          <span className="execution-row__icon" aria-hidden="true">
-            <Icon name={item.state === 'working' ? 'spinner' : semantic.icon} size={13} />
+  return (
+    <details className="toolrow execution-row" data-category={semantic.category} data-state={failed ? 'failed' : item.state} data-command={view.command ? '' : undefined} onToggle={e => { if (e.currentTarget.open) setInspected(true) }}>
+      <summary>
+        <span className="execution-row__main">
+          <span className="execution-row__label" data-category={semantic.category} title={label}>
+            <span className="execution-row__icon" aria-hidden="true"><Icon name={item.state === 'working' ? 'spinner' : semantic.icon} size={13} /></span>
+            <span className="execution-row__badge">{isShell ? (view.summary || label) : semantic.badge}</span>
           </span>
-          <span className="execution-row__badge">{isShell ? (view.summary || label) : semantic.badge}</span>
-        </span>
-        {targetText && (
-          <code className={`execution-row__target${isShell ? ' execution-row__target--cmd' : ''}`} title={targetText}>
-            {isShell && <span className="execution-row__prompt" aria-hidden="true">$ </span>}
-            {targetText}
-          </code>
-        )}
-        {semantic.scope && (
-          <span className="execution-row__scope" title={semantic.scope}>{semantic.scope}</span>
-        )}
-        {semantic.metaPill && (
-          <span className="execution-row__meta" data-tone={semantic.metaTone ?? 'neutral'}>{semantic.metaPill}</span>
-        )}
-        <span className="execution-row__trail">
-          {item.diff && (
-            <span className="execution-row__diff">
-              <span className="add">+{item.diff.adds}</span> <span className="del">−{item.diff.dels}</span>
-            </span>
+          {targetText && (
+            <code className={`execution-row__target${isShell ? ' execution-row__target--cmd' : ''}`} title={targetText}>
+              {isShell && <span className="execution-row__prompt" aria-hidden="true">$ </span>}
+              {targetText}
+            </code>
           )}
-          {(item.state === 'working' || failed || dur) && (
-            <span className="execution-row__state">
-              {item.state === 'working' ? 'Running' : failed ? 'Failed' : ''}{dur ? (item.state === 'working' || failed ? ` · ${dur}` : dur) : ''}
-            </span>
-          )}
-          <span className="execution-row__disclosure" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+          {semantic.scope && <span className="execution-row__scope" title={semantic.scope}>{semantic.scope}</span>}
+          {semantic.metaPill && <span className="execution-row__meta" data-tone={semantic.metaTone ?? 'neutral'}>{semantic.metaPill}</span>}
+          <span className="execution-row__trail">
+            {item.diff && <span className="execution-row__diff"><span className="add">+{item.diff.adds}</span> <span className="del">−{item.diff.dels}</span></span>}
+            {(item.state === 'working' || failed || dur) && (
+              <span className="execution-row__state">
+                {item.state === 'working' ? 'Running' : failed ? 'Failed' : ''}{dur ? (item.state === 'working' || failed ? ` · ${dur}` : dur) : ''}
+              </span>
+            )}
+            <span className="execution-row__disclosure" aria-hidden="true"><Icon name="chevron" size={12} /></span>
+          </span>
         </span>
-      </span>
-      {failed && (item.error || view.stderr) && (
-        <span className="execution-row__error">{item.error || view.stderr}</span>
-      )}
-    </summary>
-    {inspected && <ExecutionDetails item={item} />}
-  </details>
+        {failed && (item.error || view.stderr) && <span className="execution-row__error">{item.error || view.stderr}</span>}
+      </summary>
+      {inspected && <ExecutionDetails item={item} />}
+    </details>
+  )
 })
 
 function ToolContentBlocks({ blocks }: { readonly blocks: readonly ToolContentBlock[] }): ReactElement | null {
   const open = useDesktopNavigation()
-  const nonImage = blocks.filter(block => block.type !== 'image' && block.type !== 'text')
+  const nonImage = blocks.filter(b => b.type !== 'image' && b.type !== 'text')
   if (nonImage.length === 0) return null
   return (
     <div className="execution__blocks" role="region" aria-label="Tool attachments">
-      {nonImage.map((block, index) => {
-        if (block.type === 'resource_link') {
-          const isExternal = /^https?:\/\//i.test(block.uri)
-          const label = block.title || block.name || block.uri
+      {nonImage.map((b, i) => {
+        if (b.type === 'resource_link') {
+          const isExt = /^https?:\/\//i.test(b.uri)
           return (
-            <div key={`rlink:${block.uri}:${index}`} className="execution__block execution__block--link">
-              <Icon name={isExternal ? 'cloud' : 'file'} size={12} />
-              {isExternal ? (
-                <button
-                  type="button"
-                  className="execution__block-link"
-                  title={block.uri}
-                  onClick={() => void window.xerxes?.openExternal?.(block.uri)}
-                >
-                  {label}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="execution__block-link"
-                  title={block.uri}
-                  onClick={() => open('files', block.uri.replace(/^file:\/\//i, ''))}
-                >
-                  {label}
-                </button>
-              )}
-              {block.description && <span className="execution__block-meta">{block.description}</span>}
-            </div>
-          )
-        }
-        if (block.type === 'resource') {
-          if (block.mime_type?.toLowerCase().startsWith('image/') && block.blob) return null
-          return (
-            <div key={`res:${block.uri}:${index}`} className="execution__block execution__block--resource">
-              <div className="execution__block-head">
-                <Icon name="file" size={12} />
-                <span title={block.uri}>{block.uri}</span>
-                {block.mime_type && <span className="execution__block-meta">{block.mime_type}</span>}
-              </div>
-              {block.text && <OutputViewer text={block.text} compact />}
-            </div>
-          )
-        }
-        if (block.type === 'terminal') {
-          return (
-            <div key={`term:${block.terminal_id}:${index}`} className="execution__block execution__block--terminal">
-              <Icon name="terminal" size={12} />
-              <button
-                type="button"
-                className="execution__block-link"
-                onClick={() => open('terminal')}
-              >
-                Terminal · {block.terminal_id}
+            <div key={`rlink:${b.uri}:${i}`} className="execution__block execution__block--link">
+              <Icon name={isExt ? 'cloud' : 'file'} size={12} />
+              <button type="button" className="execution__block-link" title={b.uri} onClick={() => (isExt ? void window.xerxes?.openExternal?.(b.uri) : open('files', b.uri.replace(/^file:\/\//i, '')))}>
+                {b.title || b.name || b.uri}
               </button>
+              {b.description && <span className="execution__block-meta">{b.description}</span>}
             </div>
           )
         }
-        if (block.type === 'audio') {
+        if (b.type === 'resource') {
+          if (b.mime_type?.toLowerCase().startsWith('image/') && b.blob) return null
           return (
-            <div key={`audio:${index}`} className="execution__block execution__block--audio">
-              <Icon name="activity" size={12} />
-              <span>Audio ({block.mime_type})</span>
+            <div key={`res:${b.uri}:${i}`} className="execution__block execution__block--resource">
+              <div className="execution__block-head"><Icon name="file" size={12} /><span title={b.uri}>{b.uri}</span>{b.mime_type && <span className="execution__block-meta">{b.mime_type}</span>}</div>
+              {b.text && <OutputViewer text={b.text} compact />}
             </div>
           )
+        }
+        if (b.type === 'terminal') {
+          return (
+            <div key={`term:${b.terminal_id}:${i}`} className="execution__block execution__block--terminal">
+              <Icon name="terminal" size={12} />
+              <button type="button" className="execution__block-link" onClick={() => open('terminal')}>Terminal · {b.terminal_id}</button>
+            </div>
+          )
+        }
+        if (b.type === 'audio') {
+          return <div key={`audio:${i}`} className="execution__block execution__block--audio"><Icon name="activity" size={12} /><span>Audio ({b.mime_type})</span></div>
         }
         return null
       })}
@@ -777,32 +396,41 @@ export function ExecutionDetails({ item }: { item: ToolItem }): ReactElement {
   const failed = toolHasFailed(item)
   const output = view.stdout ?? readableOutput(item.output)
   const structured = view.stdout === null && output === item.output ? structuredOutput(item.output) : null
-  const hasBlocks = Boolean(item.contentBlocks && item.contentBlocks.some(b => b.type !== 'text'))
+  const hasBlocks = Boolean(item.contentBlocks?.some(b => b.type !== 'text'))
   const hasActions = Boolean(view.command || output || item.input)
-  // A finished step says nothing about itself (Claude Code's): only running
-  // or failed steps carry a status line.
-  return <div className="execution">
-    {(item.state === 'working' || failed) && <div className="execution__status" data-failed={failed || undefined}>
-      <span>{item.state === 'working' ? 'Running' : 'Failed'}{view.exitCode !== null ? ` · Exit ${view.exitCode}` : ''}</span>
-      {view.cwd && <span title={view.cwd}>{view.cwd}</span>}
-    </div>}
-    {view.command && <pre className="execution__command" title={view.cwd ?? undefined}>{view.command}</pre>}
-    {output && (structured ? <><div className="execution__viewer-actions"><span>Result</span><button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>{expanded ? 'Compact view' : 'Expand result'}</button></div><div className="execution__viewer" data-expanded={expanded || undefined} tabIndex={0} role="region" aria-label="Tool output"><StructuredResult value={structured} /></div></> : <OutputViewer text={output} compact />)}
-    {!failed && <ToolImages item={item} />}
-    {!failed && item.contentBlocks && item.contentBlocks.length > 0 && <ToolContentBlocks blocks={item.contentBlocks} />}
-    {view.stderr && <div className="execution__error"><strong>Standard error</strong><pre>{view.stderr}</pre></div>}
-    {item.error && item.error !== output && item.error !== view.stderr && <div className="execution__error"><strong>Error</strong><pre>{item.error}</pre></div>}
-    {!output && !item.error && !view.stderr && !hasBlocks && <p className="execution__empty">{item.state === 'working' ? 'Waiting for output…' : 'No output'}</p>}
-    <div className="execution__footer">
-      <details className="execution__raw"><summary>Raw details</summary><code>{item.name} · {item.id}</code><strong>Input</strong><pre>{item.input || '(no arguments)'}</pre><strong>Result</strong><pre>{item.output || '(no result)'}</pre></details>
-      {hasActions && <div className="execution__actions">
-        {view.command && <CopyButton text={view.command} label="Copy command" />}
-        {/* glob, list_dir, memory, browser, skill and MCP results all land in
-            the structured branch, which had no copy control — the output was
-            reachable only by drag-selecting it. */}
-        {output && <CopyButton text={output} label="Copy output" />}
-        {item.input && <CopyButton text={item.input} label="Copy arguments" />}
-      </div>}
+  return (
+    <div className="execution">
+      {(item.state === 'working' || failed) && (
+        <div className="execution__status" data-failed={failed || undefined}>
+          <span>{item.state === 'working' ? 'Running' : 'Failed'}{view.exitCode !== null ? ` · Exit ${view.exitCode}` : ''}</span>
+          {view.cwd && <span title={view.cwd}>{view.cwd}</span>}
+        </div>
+      )}
+      {view.command && <pre className="execution__command" title={view.cwd ?? undefined}>{view.command}</pre>}
+      {output && (structured ? (
+        <>
+          <div className="execution__viewer-actions">
+            <span>Result</span>
+            <button type="button" onClick={() => setExpanded(v => !v)} aria-expanded={expanded}>{expanded ? 'Compact view' : 'Expand result'}</button>
+          </div>
+          <div className="execution__viewer" data-expanded={expanded || undefined} tabIndex={0} role="region" aria-label="Tool output"><StructuredResult value={structured} /></div>
+        </>
+      ) : <OutputViewer text={output} compact />)}
+      {!failed && <ToolImages item={item} />}
+      {!failed && item.contentBlocks && item.contentBlocks.length > 0 && <ToolContentBlocks blocks={item.contentBlocks} />}
+      {view.stderr && <div className="execution__error"><strong>Standard error</strong><pre>{view.stderr}</pre></div>}
+      {item.error && item.error !== output && item.error !== view.stderr && <div className="execution__error"><strong>Error</strong><pre>{item.error}</pre></div>}
+      {!output && !item.error && !view.stderr && !hasBlocks && <p className="execution__empty">{item.state === 'working' ? 'Waiting for output…' : 'No output'}</p>}
+      <div className="execution__footer">
+        <details className="execution__raw"><summary>Raw details</summary><code>{item.name} · {item.id}</code><strong>Input</strong><pre>{item.input || '(no arguments)'}</pre><strong>Result</strong><pre>{item.output || '(no result)'}</pre></details>
+        {hasActions && (
+          <div className="execution__actions">
+            {view.command && <CopyButton text={view.command} label="Copy command" />}
+            {output && <CopyButton text={output} label="Copy output" />}
+            {item.input && <CopyButton text={item.input} label="Copy arguments" />}
+          </div>
+        )}
+      </div>
     </div>
-  </div>
+  )
 }

@@ -10,6 +10,8 @@
     "exactOptionalPropertyTypes": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsc-desktop.tsbuildinfo",
     "types": ["bun", "node"]
   },
   "include": ["src/desktop/**/*.ts", "src/desktop/**/*.tsx", "src/vscode/ui/**/*.tsx"]

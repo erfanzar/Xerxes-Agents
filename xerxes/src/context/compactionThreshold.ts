@@ -1,52 +1,33 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * When automatic compaction starts. One number carries both forms people use:
- * a share of the prompt budget (0 < n <= 1, so 0.6 is 60%) or an absolute
- * token count (n >= MIN_THRESHOLD_TOKENS, so 400000 is 400K tokens). 0 is off.
- * Main sessions, mid-turn checks and delegated children all read it here, so
- * none of them can run against a different threshold.
- */
-
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { ValidationError } from '../core/errors.js'
+import { isRecord, lruGet, lruSet } from './shared.js'
 
-/** Compact once a task's prompt reaches 60% of the model's prompt budget. */
 export const DEFAULT_AUTO_COMPACT_THRESHOLD = 0.6
-
-/** Smallest absolute threshold. Between 1 and this a number is neither a share nor a useful token count. */
 export const MIN_THRESHOLD_TOKENS = 1024
 
-/** Clamp a stored threshold into its encoded form; 0 means off. */
+interface CachedSetting { readonly mtimeMs: number; readonly size: number; readonly ino: number; readonly value: number | undefined }
+const settingCache = new Map<string, CachedSetting>()
+const ensuredDirs = new Map<string, true>()
+const MAX_SETTING_CACHE = 16
+const MAX_ENSURED_DIRS = 64
+
 export function normalizeCompactionThreshold(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0
-  if (value <= 1) return value
-  // An old fraction above 1 meant "only when the window is full".
-  if (value < MIN_THRESHOLD_TOKENS) return 1
-  return Math.floor(value)
+  return value <= 1 ? value : value < MIN_THRESHOLD_TOKENS ? 1 : Math.floor(value)
 }
 
-/**
- * Token count at which a context is due for compaction, or 0 when compaction
- * is disabled or the budget is unknown. A token count at or above a smaller
- * model's budget would only compact once that window is already full, so
- * such a model uses the default share of its own budget instead.
- */
 export function compactionThresholdTokens(promptBudget: number, threshold: number): number {
-  const normalized = normalizeCompactionThreshold(threshold)
-  if (normalized <= 0 || !Number.isFinite(promptBudget) || promptBudget <= 0) return 0
+  const n = normalizeCompactionThreshold(threshold)
+  if (n <= 0 || !Number.isFinite(promptBudget) || promptBudget <= 0) return 0
   const budget = Math.floor(promptBudget)
-  if (normalized <= 1) return Math.floor(budget * normalized)
-  return normalized < budget ? normalized : Math.floor(budget * DEFAULT_AUTO_COMPACT_THRESHOLD)
+  return n <= 1 ? Math.floor(budget * n) : n < budget ? n : Math.floor(budget * DEFAULT_AUTO_COMPACT_THRESHOLD)
 }
 
-/**
- * Read what a person typed or saved: `60%`, `60`, `0.6`, `400k`, `1m`,
- * `400000`, or `off` / `0`. Throws a ValidationError naming the setting.
- */
 export function parseCompactionThreshold(value: unknown): number {
   const parsed = readThreshold(value)
   if (parsed === undefined) {
@@ -59,77 +40,62 @@ export function parseCompactionThreshold(value: unknown): number {
   return parsed
 }
 
-/** Lenient form for values already on disk: an unreadable value is ignored. */
-export function optionalCompactionThreshold(value: unknown): number | undefined {
-  return readThreshold(value)
-}
+export const optionalCompactionThreshold = (value: unknown): number | undefined => readThreshold(value)
 
-/** `60%`, `400K tokens`, or `off`. */
 export function describeCompactionThreshold(value: number): string {
-  const normalized = normalizeCompactionThreshold(value)
-  if (normalized <= 0) return 'off'
-  if (normalized <= 1) return `${Math.round(normalized * 1000) / 10}%`
-  if (normalized % 1_000_000 === 0) return `${normalized / 1_000_000}M tokens`
-  if (normalized % 1_000 === 0) return `${normalized / 1_000}K tokens`
-  return `${normalized.toLocaleString('en-US')} tokens`
+  const n = normalizeCompactionThreshold(value)
+  if (n <= 0) return 'off'
+  if (n <= 1) return `${Math.round(n * 1000) / 10}%`
+  if (n % 1_000_000 === 0) return `${n / 1_000_000}M tokens`
+  if (n % 1_000 === 0) return `${n / 1_000}K tokens`
+  return `${n.toLocaleString('en-US')} tokens`
 }
 
-/** Where Settings keeps the threshold a person chose. */
-export function compactionSettingsPath(home: string): string {
-  return join(home, 'daemon', 'compaction.json')
-}
+export const compactionSettingsPath = (home: string): string => join(home, 'daemon', 'compaction.json')
 
-/** The saved threshold, or undefined when nothing readable is saved. */
 export function readCompactionSetting(file: string): number | undefined {
-  let text: string
+  let st: { mtimeMs: number; size: number; ino: number }
+  try { st = statSync(file) } catch { settingCache.delete(file); return undefined }
+  const hit = lruGet(settingCache, file, MAX_SETTING_CACHE)
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.ino === st.ino) return hit.value
+  let value: number | undefined
   try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return undefined
-  }
-  try {
-    const value: unknown = JSON.parse(text)
-    return value !== null && typeof value === 'object'
-      ? optionalCompactionThreshold((value as Record<string, unknown>).auto_compact_threshold)
-      : undefined
-  } catch {
-    return undefined
-  }
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    value = isRecord(parsed) ? optionalCompactionThreshold(parsed.auto_compact_threshold) : undefined
+  } catch { value = undefined }
+  lruSet(settingCache, file, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, value }, MAX_SETTING_CACHE)
+  return value
 }
 
-/** Save a threshold in its parsed form, atomically. Returns what was saved. */
 export function saveCompactionSetting(file: string, threshold: unknown): number {
   const parsed = parseCompactionThreshold(threshold)
-  mkdirSync(dirname(file), { recursive: true })
+  const dir = dirname(file)
   const temp = `${file}.tmp-${process.pid}`
-  writeFileSync(temp, `${JSON.stringify({ version: 1, auto_compact_threshold: parsed })}\n`, { encoding: 'utf8', mode: 0o600 })
+  const payload = `${JSON.stringify({ version: 1, auto_compact_threshold: parsed })}\n`
+  if (!ensuredDirs.has(dir)) { mkdirSync(dir, { recursive: true }); lruSet(ensuredDirs, dir, true, MAX_ENSURED_DIRS) }
+  try { writeFileSync(temp, payload, { encoding: 'utf8', mode: 0o600 }) }
+  catch { mkdirSync(dir, { recursive: true }); writeFileSync(temp, payload, { encoding: 'utf8', mode: 0o600 }) }
   renameSync(temp, file)
+  try {
+    const st = statSync(file)
+    lruSet(settingCache, file, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, value: parsed }, MAX_SETTING_CACHE)
+  } catch { settingCache.delete(file) }
   return parsed
 }
 
 function readThreshold(value: unknown): number | undefined {
-  if (typeof value === 'number') return fromNumber(value)
+  const fromNum = (n: number): number | undefined =>
+    !Number.isFinite(n) || n < 0 ? undefined : n <= 1 ? n : n <= 100 ? n / 100 : n >= MIN_THRESHOLD_TOKENS ? Math.floor(n) : undefined
+  if (typeof value === 'number') return fromNum(value)
   if (typeof value !== 'string') return undefined
   const text = value.trim().toLowerCase().replace(/[\s,_]/g, '').replace(/tokens?$/, '')
   if (text === 'off') return 0
-  const match = /^(\d+(?:\.\d+)?)(%|k|m)?$/.exec(text)
-  if (!match) return undefined
-  const amount = Number(match[1])
-  const unit = match[2]
+  const m = /^(\d+(?:\.\d+)?)(%|k|m)?$/.exec(text)
+  if (!m) return undefined
+  const amount = Number(m[1])
+  const unit = m[2]
   if (unit === '%') return amount >= 0 && amount <= 100 ? amount / 100 : undefined
-  if (unit === 'k') return tokensOnly(amount * 1_000)
-  if (unit === 'm') return tokensOnly(amount * 1_000_000)
-  return fromNumber(amount)
-}
-
-function fromNumber(value: number): number | undefined {
-  if (!Number.isFinite(value) || value < 0) return undefined
-  if (value <= 1) return value
-  // A bare 60 or 75 is a percentage; nobody compacts at 60 tokens.
-  if (value <= 100) return value / 100
-  return tokensOnly(value)
-}
-
-function tokensOnly(value: number): number | undefined {
-  return Number.isFinite(value) && value >= MIN_THRESHOLD_TOKENS ? Math.floor(value) : undefined
+  if (unit === 'k') return amount * 1_000 >= MIN_THRESHOLD_TOKENS ? Math.floor(amount * 1_000) : undefined
+  if (unit === 'm') return amount * 1_000_000 >= MIN_THRESHOLD_TOKENS ? Math.floor(amount * 1_000_000) : undefined
+  return fromNum(amount)
 }

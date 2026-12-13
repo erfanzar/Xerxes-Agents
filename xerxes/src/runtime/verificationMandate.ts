@@ -1,15 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Claim-verification rules for every agent, main and sub-agent alike.
- *
- * `buildBootstrapSystemPrompt` reads this constant for the prompt the daemon
- * sends on a live turn. The rules once lived in a second, unused prompt
- * assembler only, so a real session ran without them while the repo looked
- * like it had them; keeping them here keeps the live prompt the one that
- * carries them.
- */
+/** Claim-verification rules shared by main and sub-agent live prompts. */
 export const VERIFICATION_MANDATE_RULES: readonly string[] = Object.freeze([
   '- Never claim work is done, fixed, passing, or live without fresh evidence from this session: read the tool output, run the check, or say plainly that it is unverified.',
   '- Before reporting a test, build, or status claim, run the command and report what it actually printed; a claim without a tool result is a guess — label it as one.',

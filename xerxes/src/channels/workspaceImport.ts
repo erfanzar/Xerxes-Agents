@@ -3,32 +3,18 @@
 
 import { readdir } from 'node:fs/promises'
 
+import { errMsg } from './webhookRelay.js'
+import { MAX_CONTEXT_FILE_BYTES, MarkdownAgentWorkspace, isDefaultWorkspaceFile } from './workspace.js'
 import {
-  MAX_CONTEXT_FILE_BYTES,
-  MarkdownAgentWorkspace,
-  isDefaultWorkspaceFile,
-} from './workspace.js'
-import {
-  WorkspaceFilesystemError,
-  existingWorkspaceDirectory,
-  inspectWorkspaceChild,
-  normalizeWorkspacePath,
-  readWorkspaceFile,
-  requireWorkspaceFileSize,
-  writeWorkspaceFile,
+  WorkspaceFilesystemError, existingWorkspaceDirectory, inspectWorkspaceChild, normalizeWorkspacePath,
+  readWorkspaceFile, requireWorkspaceFileSize, writeWorkspaceFile,
 } from './workspaceFilesystem.js'
 
-/** Canonical root-level Markdown files accepted from compatible agent workspaces. */
 export const IMPORTABLE_FILES = ['AGENTS.md', 'SOUL.md', 'USER.md', 'MEMORY.md', 'TOOLS.md', 'IDENTITY.md'] as const
+const LEGACY_DEFAULT_BYTES = 600
 
-const LEGACY_DEFAULT_FILE_BYTES = 600
-
-/** Raised when an external Markdown workspace cannot be safely imported. */
 export class WorkspaceImportError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'WorkspaceImportError'
-  }
+  constructor(message: string) { super(message); this.name = 'WorkspaceImportError' }
 }
 
 export interface ImportResult {
@@ -38,168 +24,68 @@ export interface ImportResult {
   readonly source: string
   readonly target: string
 }
-
 export type WorkspaceImportResult = ImportResult
+export interface ImportWorkspaceOptions { readonly dryRun?: boolean; readonly overwrite?: boolean; readonly targetWorkspace?: MarkdownAgentWorkspace }
 
-export interface ImportWorkspaceOptions {
-  readonly dryRun?: boolean
-  readonly overwrite?: boolean
-  readonly targetWorkspace?: MarkdownAgentWorkspace
-}
-
-/**
- * Copy compatible workspace Markdown into a channel workspace.
- *
- * Imported text remains raw on disk to preserve the source layout; it is always passed
- * through the context prompt scanner later by {@link MarkdownAgentWorkspace.loadContext}.
- */
+/** Copy compatible workspace Markdown into a channel workspace. */
 export async function importWorkspace(sourceDir: string, options: ImportWorkspaceOptions = {}): Promise<ImportResult> {
-  try {
-    return await importWorkspaceSafely(sourceDir, options)
-  } catch (error) {
+  try { return await importSafely(sourceDir, options) } catch (error) {
     if (error instanceof WorkspaceImportError) throw error
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new WorkspaceImportError(`workspace import failed: ${detail}`)
+    throw new WorkspaceImportError(`workspace import failed: ${errMsg(error)}`)
   }
 }
 
-async function importWorkspaceSafely(sourceDir: string, options: ImportWorkspaceOptions): Promise<ImportResult> {
-  const normalizedSource = normalizeWorkspacePath(sourceDir)
-  const source = await existingWorkspaceDirectory(normalizedSource, 'workspace source directory')
-  if (source === undefined) {
-    throw new WorkspaceImportError(`workspace source directory not found: ${normalizedSource}`)
-  }
-
+async function importSafely(sourceDir: string, options: ImportWorkspaceOptions): Promise<ImportResult> {
+  const normSource = normalizeWorkspacePath(sourceDir)
+  const source = await existingWorkspaceDirectory(normSource, 'workspace source directory')
+  if (source === undefined) throw new WorkspaceImportError(`workspace source directory not found: ${normSource}`)
   const workspace = options.targetWorkspace ?? new MarkdownAgentWorkspace()
-  const dryRun = options.dryRun ?? false
-  const overwrite = options.overwrite ?? false
-  let targetRoot: string | undefined
-  if (dryRun) {
-    targetRoot = await existingWorkspaceDirectory(workspace.path, 'workspace target directory')
-  } else {
-    await workspace.ensure()
-    targetRoot = await existingWorkspaceDirectory(workspace.path, 'workspace target directory')
-    if (targetRoot === undefined) {
-      throw new WorkspaceImportError(`workspace target directory was not created: ${workspace.path}`)
-    }
-  }
+  const dryRun = options.dryRun ?? false, overwrite = options.overwrite ?? false
+  if (!dryRun) await workspace.ensure()
+  const targetRoot = await existingWorkspaceDirectory(workspace.path, 'workspace target directory')
+  if (!dryRun && targetRoot === undefined) throw new WorkspaceImportError(`workspace target directory was not created: ${workspace.path}`)
 
-  const result: ImportResult = {
-    source,
-    target: workspace.path,
-    copied: [],
-    skipped: [],
-    conflicts: [],
+  const result: ImportResult = { source, target: workspace.path, copied: [], skipped: [], conflicts: [] }
+  const copyEntry = async (srcDir: string, dstDir: string | undefined, name: string, reportName: string, kind: string, allowDefault: boolean): Promise<boolean> => {
+    const src = await inspectWorkspaceChild(srcDir, name, `source ${kind} ${name}`)
+    if (src.kind !== 'file') return false
+    requireWorkspaceFileSize(src.file, MAX_CONTEXT_FILE_BYTES, `source ${kind} ${name}`)
+    const content = await readWorkspaceFile(src.file, `source ${kind} ${name}`)
+    if (dstDir !== undefined) {
+      const dst = await inspectWorkspaceChild(dstDir, name, `target ${kind} ${name}`)
+      if (dst.kind === 'directory' || dst.kind === 'other') throw new WorkspaceFilesystemError(dst.path, `target ${kind} ${name} must be a regular file`)
+      if (dst.kind === 'file' && !overwrite) {
+        const isDef = allowDefault && (dst.file.size < LEGACY_DEFAULT_BYTES || (dst.file.size <= MAX_CONTEXT_FILE_BYTES && isDefaultWorkspaceFile(name, await readWorkspaceFile(dst.file, `target ${kind} ${name}`))))
+        if (!isDef) { result.conflicts.push(reportName); return true }
+      }
+    }
+    if (!dryRun) {
+      if (dstDir === undefined) throw new WorkspaceImportError(`workspace target directory is unavailable: ${workspace.path}`)
+      await writeWorkspaceFile(dstDir, name, content, `target ${kind} ${name}`)
+    }
+    result.copied.push(reportName)
+    return true
   }
 
   for (const name of IMPORTABLE_FILES) {
-    const sourceEntry = await inspectWorkspaceChild(source, name, `source workspace file ${name}`)
-    if (sourceEntry.kind !== 'file') {
-      result.skipped.push(name)
-      continue
-    }
-    const content = await importableContent(sourceEntry.file, `source workspace file ${name}`)
+    if (!(await copyEntry(source, targetRoot, name, name, 'workspace file', true))) result.skipped.push(name)
+  }
+
+  const srcMem = await inspectWorkspaceChild(source, 'memory', 'source workspace memory directory')
+  if (srcMem.kind === 'directory') {
+    let dstMem: string | undefined
     if (targetRoot !== undefined) {
-      const targetEntry = await inspectWorkspaceChild(targetRoot, name, `target workspace file ${name}`)
-      if (targetEntry.kind === 'directory' || targetEntry.kind === 'other') {
-        throw new WorkspaceFilesystemError(targetEntry.path, `target workspace file ${name} must be a regular file`)
-      }
-      if (targetEntry.kind === 'file' && !overwrite && !(await fileLooksDefault(targetEntry.file, name))) {
-        result.conflicts.push(name)
-        continue
+      const m = await inspectWorkspaceChild(targetRoot, 'memory', 'target workspace memory directory')
+      if (m.kind === 'directory') dstMem = m.path
+      else if (!(m.kind === 'missing' && dryRun)) {
+        throw new WorkspaceFilesystemError(m.kind === 'file' ? m.file.path : m.kind === 'missing' ? targetRoot : m.path, 'target workspace memory directory must be a directory')
       }
     }
-
-    if (!dryRun) {
-      if (targetRoot === undefined) {
-        throw new WorkspaceImportError(`workspace target directory is unavailable: ${workspace.path}`)
-      }
-      await writeWorkspaceFile(targetRoot, name, content, `target workspace file ${name}`)
+    let names: string[]
+    try { names = (await readdir(srcMem.path, { withFileTypes: true })).map(e => e.name).filter(n => n.endsWith('.md')).sort((a, b) => a.localeCompare(b)) } catch (error) {
+      throw new WorkspaceImportError(`cannot list source workspace memory directory: ${errMsg(error)}`)
     }
-    result.copied.push(name)
+    for (const name of names) await copyEntry(srcMem.path, dstMem, name, `memory/${name}`, 'workspace memory file', false)
   }
-
-  await importDailyNotes(source, targetRoot, result, { dryRun, overwrite, workspace })
   return result
-}
-
-async function importDailyNotes(
-  sourceRoot: string,
-  targetRoot: string | undefined,
-  result: ImportResult,
-  options: { readonly dryRun: boolean; readonly overwrite: boolean; readonly workspace: MarkdownAgentWorkspace },
-): Promise<void> {
-  const sourceMemory = await inspectWorkspaceChild(sourceRoot, 'memory', 'source workspace memory directory')
-  if (sourceMemory.kind !== 'directory') return
-
-  const targetMemory = await targetMemoryDirectory(targetRoot, options.dryRun)
-  let entries
-  try {
-    entries = await readdir(sourceMemory.path, { withFileTypes: true })
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new WorkspaceImportError(`cannot list source workspace memory directory: ${detail}`)
-  }
-
-  const names = entries
-    .map(entry => entry.name)
-    .filter(name => name.endsWith('.md'))
-    .sort((left, right) => left.localeCompare(right))
-  for (const name of names) {
-    const sourceEntry = await inspectWorkspaceChild(sourceMemory.path, name, `source workspace memory file ${name}`)
-    if (sourceEntry.kind !== 'file') continue
-    const relativeName = `memory/${name}`
-    const content = await importableContent(sourceEntry.file, `source workspace memory file ${name}`)
-
-    if (targetMemory !== undefined) {
-      const targetEntry = await inspectWorkspaceChild(targetMemory, name, `target workspace memory file ${name}`)
-      if (targetEntry.kind === 'directory' || targetEntry.kind === 'other') {
-        throw new WorkspaceFilesystemError(
-          targetEntry.path,
-          `target workspace memory file ${name} must be a regular file`,
-        )
-      }
-      if (targetEntry.kind === 'file' && !options.overwrite) {
-        result.conflicts.push(relativeName)
-        continue
-      }
-    }
-
-    if (!options.dryRun) {
-      if (targetMemory === undefined) {
-        throw new WorkspaceImportError(`workspace target memory directory is unavailable: ${options.workspace.path}`)
-      }
-      await writeWorkspaceFile(targetMemory, name, content, `target workspace memory file ${name}`)
-    }
-    result.copied.push(relativeName)
-  }
-}
-
-async function targetMemoryDirectory(targetRoot: string | undefined, dryRun: boolean): Promise<string | undefined> {
-  if (targetRoot === undefined) return undefined
-  const targetMemory = await inspectWorkspaceChild(targetRoot, 'memory', 'target workspace memory directory')
-  if (targetMemory.kind === 'missing' && dryRun) return undefined
-  if (targetMemory.kind !== 'directory') {
-    const path = targetMemory.kind === 'file'
-      ? targetMemory.file.path
-      : targetMemory.kind === 'missing'
-        ? targetRoot
-        : targetMemory.path
-    throw new WorkspaceFilesystemError(path, 'target workspace memory directory must be a directory')
-  }
-  return targetMemory.path
-}
-
-async function fileLooksDefault(file: { readonly path: string; readonly size: number }, name: string): Promise<boolean> {
-  if (file.size < LEGACY_DEFAULT_FILE_BYTES) return true
-  if (file.size > MAX_CONTEXT_FILE_BYTES) return false
-  return isDefaultWorkspaceFile(name, await readWorkspaceFile(file, `target workspace file ${name}`))
-}
-
-async function importableContent(
-  file: { readonly path: string; readonly size: number },
-  label: string,
-): Promise<string> {
-  requireWorkspaceFileSize(file, MAX_CONTEXT_FILE_BYTES, label)
-  return readWorkspaceFile(file, label)
 }

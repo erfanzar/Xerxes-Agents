@@ -1,7 +1,9 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+
 import { loadMcpConfig } from './config.js'
 import type { MCPManager } from './manager.js'
 
@@ -13,7 +15,6 @@ export interface ConfiguredMcpOptions {
   readonly onConnected?: (name: string) => void
 }
 
-/** Shared host configuration policy; project modules never override a user registration. */
 export async function startConfiguredMcpServers(manager: MCPManager, options: ConfiguredMcpOptions): Promise<void> {
   const user = loadMcpConfig(join(options.home, 'mcp.json'))
   user.warnings.forEach(options.report)
@@ -25,22 +26,18 @@ export async function startConfiguredMcpServers(manager: MCPManager, options: Co
     } else {
       const project = loadMcpConfig(projectPath)
       project.warnings.forEach(options.report)
-      const known = new Set(servers.map(server => server.name.trim()))
-      for (const server of project.servers) {
-        if (known.has(server.name.trim())) {
-          options.report(`project server '${server.name}' ignored — a higher-priority registration with that name exists`)
-          continue
-        }
-        known.add(server.name.trim())
-        servers.push(server)
+      const known = new Set(servers.map(s => s.name.trim()))
+      for (const s of project.servers) {
+        if (known.has(s.name.trim())) { options.report(`project server '${s.name}' ignored — a higher-priority registration with that name exists`); continue }
+        known.add(s.name.trim()); servers.push(s)
       }
     }
   }
-  await Promise.all(servers.map(async server => {
-    const connected = await manager.addServer(server)
-    if (connected) options.onConnected?.(server.name)
-    else if (server.enabled !== false) {
-      options.report(`server '${server.name}' not connected${manager.lastFailure(server.name)?.error ? `: ${manager.lastFailure(server.name)!.error}` : ' (duplicate registration)'}`)
+  await Promise.all(servers.map(async s => {
+    if (await manager.addServer(s)) options.onConnected?.(s.name)
+    else if (s.enabled !== false) {
+      const err = manager.lastFailure(s.name)?.error
+      options.report(`server '${s.name}' not connected${err ? `: ${err}` : ' (duplicate registration)'}`)
     }
   }))
 }

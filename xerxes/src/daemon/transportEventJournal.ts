@@ -51,8 +51,9 @@ export interface TransportEventJournalOptions {
   /** Fault-injection seam, before the native append; never a replacement storage backend. */
   readonly beforeWrite?: () => void | Promise<void>;
 }
-interface Segment { path: string; bytes: number; events: TransportEvent[] }
-interface Pending { event: TransportEvent; line: string; deliver: () => void }
+interface StoredEntry { readonly event: TransportEvent; readonly bytes: number; readonly occurredAtMs: number }
+interface Segment { path: string; bytes: number; entries: StoredEntry[]; maxOccurredAtMs: number }
+interface Pending { readonly entry: StoredEntry; readonly line: string; readonly lineBytes: number; readonly deliver: () => void }
 export interface JournalPage {
   events: WireTransportEvent[];
   next_cursor: string;
@@ -67,7 +68,34 @@ export const EVENT_BATCH_BYTES = 256 * 1024;
 export const EVENT_HARD_BYTES = 1024 * 1024;
 export const eventBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
 
-/** One writer per daemon state root. All I/O is asynchronous, and token deltas batch per tick. */
+const DELTA_FLUSH_MS = 12;
+const IDENTITY_FLUSH_MS = 5_000;
+const IDENTITY_FLUSH_EVENTS = 10_000;
+const SAFE_DELTA_KEYS = new Set(['text', 'think', 'session_id', 'turn_id', 'chunk', 'delta', 'index', 'agent_id', 'subagent_id']);
+const MAYBE_SENSITIVE_TEXT = /(?:api[_-]?key|sk-|authorization:|password|eyJ|AKIA|ghp_|@|\+\d|\d{3}\)?[\s.-]?\d{3})/i;
+
+function fastRedactPayload(payload: JsonRpcPayload): JsonRpcPayload {
+  for (const key in payload) {
+    if (!Object.prototype.hasOwnProperty.call(payload, key)) continue;
+    if (!SAFE_DELTA_KEYS.has(key)) {
+      const redacted = redactPayload(payload);
+      return isRecord(redacted) ? redacted : {};
+    }
+    const value = payload[key];
+    if (typeof value === 'string') {
+      if (MAYBE_SENSITIVE_TEXT.test(value)) {
+        const redacted = redactPayload(payload);
+        return isRecord(redacted) ? redacted : {};
+      }
+    } else if (value !== null && value !== undefined && typeof value !== 'number' && typeof value !== 'boolean') {
+      const redacted = redactPayload(payload);
+      return isRecord(redacted) ? redacted : {};
+    }
+  }
+  return payload;
+}
+
+/** One writer per daemon state root. All I/O is asynchronous, and token deltas batch cleanly. */
 export class TransportEventJournal {
   streamId: string = randomUUID();
   runtimeId: string = randomUUID();
@@ -77,18 +105,26 @@ export class TransportEventJournal {
   private closed = false;
   private committed = 0;
   private assigned = 0;
+  private identitySequence = 0;
+  private lastIdentitySaveAt = 0;
   private lastOccurredAt = 0;
+  private lastIsoStr = '';
+  private totalBytes = 0;
   private segments: Segment[] = [];
   private file: FileHandle | undefined;
   private pending: Pending[] = [];
   private pendingBytes = 0;
   private readonly projectPaths = new Map<string, string>();
-  private scheduled = false;
+  private flushMode: 'none' | 'timer' | 'microtask' = 'none';
+  private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private inflightTail = 0;
   private tail: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(events: readonly TransportEvent[] | undefined) => void>();
   private readonly maxBytes: number;
   private readonly maxAgeMs: number;
   private readonly segmentBytes: number;
+  private readonly maxPendingBytes: number;
+  private readonly maxEventBytes: number;
   private readonly now: () => number;
   private maintenance: ReturnType<typeof setInterval> | undefined;
 
@@ -96,14 +132,17 @@ export class TransportEventJournal {
     this.maxBytes = positive(options.maxBytes, 64 * 1024 * 1024);
     this.maxAgeMs = positive(options.maxAgeMs, 7 * 24 * 60 * 60 * 1000);
     this.segmentBytes = Math.min(this.maxBytes, positive(options.segmentBytes, EVENT_HARD_BYTES));
+    this.maxPendingBytes = positive(options.maxPendingBytes, 4 * EVENT_HARD_BYTES);
+    this.maxEventBytes = Math.min(this.maxBytes, EVENT_HARD_BYTES) - 128;
     this.now = options.now ?? Date.now;
   }
   get sequence(): number { return this.committed; }
+  get hasPending(): boolean { return this.pending.length > 0 || this.inflightTail > 0; }
   cursor(sequence = this.committed): string { return `${this.streamId}:${sequence}`; }
   get watermark(): string { return this.cursor(); }
   get oldestCursor(): string {
-    const first = this.retainedEvents().next().value;
-    return this.cursor(first ? first.sequence - 1 : this.committed);
+    const first = this.firstRetainedSequence();
+    return this.cursor(first !== undefined ? first - 1 : this.committed);
   }
   listen(listener: (events: readonly TransportEvent[] | undefined) => void): () => void {
     this.listeners.add(listener);
@@ -115,7 +154,7 @@ export class TransportEventJournal {
     try {
       await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
       const identityPath = join(this.options.directory, 'identity.json');
-      const paths = (await readdir(this.options.directory)).filter(path => /^events-\d+-[\w-]+\.jsonl$/.test(path)).sort();
+      const paths = (await readdir(this.options.directory)).filter(p => /^events-\d+-[\w-]+\.jsonl$/.test(p)).sort();
       if (await Bun.file(identityPath).exists()) {
         const identity: unknown = await Bun.file(identityPath).json();
         if (!isRecord(identity) || !isUuid(identity.stream_id) || !isUuid(identity.runtime_id)
@@ -123,6 +162,8 @@ export class TransportEventJournal {
         this.streamId = identity.stream_id;
         this.runtimeId = identity.runtime_id;
         this.committed = Number(identity.sequence);
+        this.identitySequence = this.committed;
+        this.lastIdentitySaveAt = this.now();
       } else {
         if (paths.length) throw new Error('Event journal identity missing; refusing an invented replay');
         await this.saveIdentity();
@@ -133,17 +174,22 @@ export class TransportEventJournal {
         const text = await Bun.file(path).text();
         const lines = text.split('\n');
         lines.pop(); // An incomplete final append was never acknowledged; abandon that tail.
-        const events: TransportEvent[] = [];
+        const entries: StoredEntry[] = [];
+        let maxAt = 0;
         for (const line of lines) {
           const value: unknown = JSON.parse(line);
           if (!validEvent(value) || value.runtime_id !== this.runtimeId || value.cursor !== this.cursor(value.sequence)
             || value.event_id !== value.cursor || (previous !== 0 && value.sequence !== previous + 1)) throw new Error('Invalid or non-contiguous event journal');
+          const at = Date.parse(value.occurred_at);
           previous = value.sequence;
-          events.push(value);
-          this.lastOccurredAt = Math.max(this.lastOccurredAt, Date.parse(value.occurred_at));
-          this.committed = Math.max(this.committed, value.sequence);
+          entries.push({ event: value, bytes: Buffer.byteLength(line), occurredAtMs: at });
+          if (at > maxAt) maxAt = at;
+          if (at > this.lastOccurredAt) { this.lastOccurredAt = at; this.lastIsoStr = value.occurred_at; }
+          if (value.sequence > this.committed) this.committed = value.sequence;
         }
-        this.segments.push({ path, bytes: Buffer.byteLength(text), events });
+        const segBytes = Buffer.byteLength(text);
+        this.segments.push({ path, bytes: segBytes, entries, maxOccurredAtMs: maxAt });
+        this.totalBytes += segBytes;
       }
       if (previous !== 0 && previous < this.committed) throw new Error('Acknowledged event journal tail is missing');
       this.assigned = this.committed;
@@ -157,15 +203,17 @@ export class TransportEventJournal {
   }
   /** Ordered legacy-only delivery for credential-bearing UI responses. Never persisted. */
   deliverPrivate(deliver: () => void): void {
-    if (this.scheduled) this.scheduleFlush();
-    this.tail = this.tail.then(() => { deliver(); }).catch(error => { console.error('Daemon private event delivery failed:', error); });
+    if (this.flushMode !== 'none') this.scheduleFlush();
+    this.inflightTail++;
+    this.tail = this.tail.then(() => { deliver(); }).catch(error => { console.error('Daemon private event delivery failed:', error); }).finally(() => { this.inflightTail--; });
   }
   append(input: JournalInput, deliver: () => void = () => undefined): void {
     // Private desktop/provider transport requests have separate authority and never enter replay.
     if (input.type.startsWith('provider.') || input.type === 'event_batch' || input.type === 'event_gap') { deliver(); return; }
     if (!this.available || this.closed) {
-      if (this.scheduled) this.scheduleFlush();
-      this.tail = this.tail.then(() => { deliver(); }).catch(error => { console.error('Daemon event delivery failed:', error); });
+      if (this.flushMode !== 'none') this.scheduleFlush();
+      this.inflightTail++;
+      this.tail = this.tail.then(() => { deliver(); }).catch(error => { console.error('Daemon event delivery failed:', error); }).finally(() => { this.inflightTail--; });
       return;
     }
     if (this.assigned >= Number.MAX_SAFE_INTEGER) {
@@ -173,90 +221,143 @@ export class TransportEventJournal {
       this.deliverPrivate(deliver);
       return;
     }
-    const redacted: unknown = redactPayload(input.payload);
+    const payload = fastRedactPayload(input.payload);
     let project = this.projectPaths.get(input.project_dir);
     if (!project) {
       project = resolveProjectDirectory(input.project_dir);
       if (this.projectPaths.size >= 1000) this.projectPaths.clear();
       this.projectPaths.set(input.project_dir, project);
     }
-    this.lastOccurredAt = Math.max(this.lastOccurredAt, this.now());
+    const ts = this.now();
+    if (ts > this.lastOccurredAt || !this.lastIsoStr) {
+      this.lastOccurredAt = Math.max(this.lastOccurredAt, ts);
+      this.lastIsoStr = new Date(this.lastOccurredAt).toISOString();
+    }
+    const sequence = ++this.assigned;
+    const cursor = `${this.streamId}:${sequence}`;
     const event: TransportEvent = {
-      event_id: `${this.streamId}:${++this.assigned}`, sequence: this.assigned, cursor: this.cursor(this.assigned),
+      event_id: cursor, sequence, cursor,
       runtime_id: this.runtimeId, instance_id: this.instanceId, project_dir: project,
       ...(input.session_id === undefined ? {} : { session_id: input.session_id }),
-      type: input.type, payload: isRecord(redacted) ? redacted : {}, occurred_at: new Date(this.lastOccurredAt).toISOString(),
+      type: input.type, payload, occurred_at: this.lastIsoStr,
     };
-    // A pathological tool result must not defeat the total disk quota.
-    const bounded = eventBytes(event) > Math.min(this.maxBytes, EVENT_HARD_BYTES) - 128 ? eventStub(event) : event;
-    const line = JSON.stringify(bounded) + '\n';
-    this.pending.push({ event: bounded, line, deliver });
-    this.pendingBytes += Buffer.byteLength(line);
-    if (this.pendingBytes > positive(this.options.maxPendingBytes, 4 * EVENT_HARD_BYTES)) this.fail(new Error('Event journal ingestion queue limit reached'));
-    if (!this.scheduled) {
-      this.scheduled = true;
+    let raw = JSON.stringify(event);
+    let bytes = Buffer.byteLength(raw);
+    let bounded = event;
+    if (bytes > this.maxEventBytes) {
+      bounded = eventStub(event, bytes);
+      raw = JSON.stringify(bounded);
+      bytes = Buffer.byteLength(raw);
+    }
+    const line = `${raw}\n`;
+    const lineBytes = bytes + 1;
+    this.pending.push({ entry: { event: bounded, bytes, occurredAtMs: this.lastOccurredAt }, line, lineBytes, deliver });
+    this.pendingBytes += lineBytes;
+    if (this.pendingBytes > this.maxPendingBytes) this.fail(new Error('Event journal ingestion queue limit reached'));
+    const isDelta = input.type === 'text_part' || input.type === 'think_part';
+    if (isDelta && this.pending.length < 64 && this.pendingBytes < 32_768) {
+      if (this.flushMode === 'none') {
+        this.flushMode = 'timer';
+        this.flushTimer = setTimeout(() => this.scheduleFlush(), DELTA_FLUSH_MS);
+        this.flushTimer.unref?.();
+      }
+    } else if (this.flushMode !== 'microtask') {
+      if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = undefined; }
+      this.flushMode = 'microtask';
       queueMicrotask(() => this.scheduleFlush());
     }
   }
   private scheduleFlush(): void {
-    this.scheduled = false;
+    if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = undefined; }
+    this.flushMode = 'none';
     const pending = this.pending.splice(0);
     if (!pending.length) return;
+    this.inflightTail++;
     this.tail = this.tail.then(async () => {
+      let batchBytes = 0;
+      for (let i = 0; i < pending.length; i++) batchBytes += pending[i]!.lineBytes;
       try {
         if (this.available) {
+          let rotated = false;
           let index = 0;
           while (index < pending.length) {
             const first = pending[index]!;
             let segment = this.segments.at(-1);
-            if (!this.file || !segment || segment.bytes + Buffer.byteLength(first.line) > this.segmentBytes) {
-              if (this.options.fsync === 'batch') await this.file?.sync();
-              await this.file?.close();
-              const path = join(this.options.directory, `events-${String(first.event.sequence).padStart(16, '0')}-${this.instanceId}.jsonl`);
+            if (!this.file || !segment || segment.bytes + first.lineBytes > this.segmentBytes) {
+              if (this.file) {
+                rotated = true;
+                if (this.options.fsync === 'batch') await this.file.sync();
+                await this.file.close();
+              }
+              const path = join(this.options.directory, `events-${String(first.entry.event.sequence).padStart(16, '0')}-${this.instanceId}.jsonl`);
               this.file = await open(path, 'ax', 0o600);
-              segment = { path, bytes: 0, events: [] };
+              segment = { path, bytes: 0, entries: [], maxOccurredAtMs: 0 };
               this.segments.push(segment);
             }
-            const group: Pending[] = [];
+            const start = index;
             let bytes = 0;
             do {
               const item = pending[index]!;
-              if (group.length && segment.bytes + bytes + Buffer.byteLength(item.line) > this.segmentBytes) break;
-              group.push(item);
-              bytes += Buffer.byteLength(item.line);
+              if (index > start && segment.bytes + bytes + item.lineBytes > this.segmentBytes) break;
+              bytes += item.lineBytes;
               index++;
             } while (index < pending.length);
             await this.options.beforeWrite?.();
+            let chunk: string;
+            if (index - start === 1) {
+              chunk = pending[start]!.line;
+            } else {
+              const parts = new Array<string>(index - start);
+              for (let j = start; j < index; j++) parts[j - start] = pending[j]!.line;
+              chunk = parts.join('');
+            }
             // The fd is O_APPEND. One asynchronous native write per batch/segment, not per token.
-            const written = await Bun.write(Bun.file(this.file.fd), group.map(item => item.line).join(''));
+            const written = await Bun.write(Bun.file(this.file.fd), chunk);
             if (written !== bytes) throw new Error('Short event journal append');
             segment.bytes += bytes;
-            segment.events.push(...group.map(item => item.event));
+            this.totalBytes += bytes;
+            for (let j = start; j < index; j++) {
+              const entry = pending[j]!.entry;
+              segment.entries.push(entry);
+              if (entry.occurredAtMs > segment.maxOccurredAtMs) segment.maxOccurredAtMs = entry.occurredAtMs;
+            }
           }
           if (this.options.fsync === 'batch') await this.file?.sync();
-          this.committed = pending.at(-1)!.event.sequence;
-          await this.saveIdentity();
+          this.committed = pending.at(-1)!.entry.event.sequence;
           await this.prune();
-          this.notify(pending.map(item => item.event));
+          const nowMs = this.now();
+          if (rotated || (this.committed - this.identitySequence >= IDENTITY_FLUSH_EVENTS)
+            || (nowMs - this.lastIdentitySaveAt >= IDENTITY_FLUSH_MS && this.committed > this.identitySequence)) {
+            await this.saveIdentity();
+          }
+          if (this.listeners.size > 0) {
+            const committedEvents = new Array<TransportEvent>(pending.length);
+            for (let i = 0; i < pending.length; i++) committedEvents[i] = pending[i]!.entry.event;
+            this.notify(committedEvents);
+          }
         }
       } catch (error) { this.fail(error); }
       finally {
-        this.pendingBytes -= pending.reduce((sum, item) => sum + Buffer.byteLength(item.line), 0);
-        for (const item of pending) {
-          try { item.deliver(); }
+        this.pendingBytes -= batchBytes;
+        for (let i = 0; i < pending.length; i++) {
+          try { pending[i]!.deliver(); }
           catch (error) { console.error('Daemon event delivery failed:', error); }
         }
+        this.inflightTail--;
       }
     });
   }
   async flush(): Promise<void> {
-    if (this.scheduled) this.scheduleFlush();
+    if (this.flushMode !== 'none') this.scheduleFlush();
     await this.tail;
   }
   async close(): Promise<void> {
     await this.flush();
     this.closed = true;
     if (this.maintenance) clearInterval(this.maintenance);
+    if (this.available && this.identitySequence !== this.committed) {
+      try { await this.saveIdentity(); } catch { /* ignore shutdown identity write errors */ }
+    }
     await this.file?.close();
     this.file = undefined;
   }
@@ -268,7 +369,7 @@ export class TransportEventJournal {
     const raw = cursor.slice(split + 1);
     const sequence = Number(raw);
     if (!/^\d+$/.test(raw) || !Number.isSafeInteger(sequence) || sequence > this.committed) return { sequence: this.committed, reason: 'stream_replaced' };
-    const oldest = this.retainedEvents().next().value?.sequence ?? this.committed + 1;
+    const oldest = this.firstRetainedSequence() ?? this.committed + 1;
     return sequence < oldest - 1 ? { sequence, reason: 'retention' } : { sequence };
   }
   read(afterCursor?: string, options: { limit?: number; maxBytes?: number; through?: number; accepts?: (event: TransportEvent) => boolean } = {}): JournalPage {
@@ -282,46 +383,64 @@ export class TransportEventJournal {
     const limit = options.limit ?? 500;
     let bytes = 2;
     let hasMore = false;
-    for (const original of this.retainedEvents(checked.sequence, through)) {
-      if (options.accepts && !options.accepts(original)) { sequence = original.sequence; continue; }
-      let event: WireTransportEvent = eventBytes(original) + 320 > maxBytes ? eventStub(original) : original;
-      if (eventBytes(event) + 322 > maxBytes) {
-        // Very long paths/metadata must not turn a too-small page into an endless empty page.
-        event = { event_id: original.event_id, sequence: original.sequence, cursor: original.cursor,
-          runtime_id: original.runtime_id, instance_id: original.instance_id, type: original.type.slice(0, 32),
-          payload: { truncated: true, original_bytes: eventBytes(original), type: original.type.slice(0, 32) },
-          truncated: true, original_bytes: eventBytes(original) };
+    const cutoff = this.now() - this.maxAgeMs;
+    outer: for (let s = 0; s < this.segments.length; s++) {
+      const segment = this.segments[s]!;
+      if (segment.maxOccurredAtMs <= cutoff || (segment.entries.at(-1)?.event.sequence ?? 0) <= checked.sequence) continue;
+      for (let i = 0; i < segment.entries.length; i++) {
+        const entry = segment.entries[i]!;
+        const original = entry.event;
+        if (original.sequence > through) break outer;
+        if (original.sequence <= checked.sequence || entry.occurredAtMs <= cutoff) continue;
+        if (options.accepts && !options.accepts(original)) { sequence = original.sequence; continue; }
+        let event: WireTransportEvent = original;
+        let evSize = entry.bytes;
+        if (evSize + 320 > maxBytes) {
+          event = eventStub(original, evSize);
+          evSize = eventBytes(event);
+        }
+        if (evSize + 322 > maxBytes) {
+          // Very long paths/metadata must not turn a too-small page into an endless empty page.
+          event = {
+            event_id: original.event_id, sequence: original.sequence, cursor: original.cursor,
+            runtime_id: original.runtime_id, instance_id: original.instance_id, type: original.type.slice(0, 32),
+            payload: { truncated: true, original_bytes: entry.bytes, type: original.type.slice(0, 32) },
+            truncated: true, original_bytes: entry.bytes,
+          };
+          evSize = eventBytes(event);
+        }
+        const size = evSize + (events.length ? 1 : 0);
+        if (events.length >= limit || (events.length > 0 && bytes + size + 320 > maxBytes)) { hasMore = true; break outer; }
+        events.push(event);
+        bytes += size;
+        sequence = original.sequence;
       }
-      const size = eventBytes(event) + (events.length ? 1 : 0);
-      if (events.length >= limit || (events.length > 0 && bytes + size + 320 > maxBytes)) { hasMore = true; break; }
-      events.push(event);
-      bytes += size;
-      sequence = original.sequence;
     }
     if (!hasMore) sequence = through;
     return { ...base, events, next_cursor: this.cursor(sequence), has_more: hasMore };
   }
-  private *retainedEvents(after = 0, through = this.committed): Generator<TransportEvent, undefined> {
+  private firstRetainedSequence(): number | undefined {
     const cutoff = this.now() - this.maxAgeMs;
-    for (const segment of this.segments) {
-      if ((segment.events.at(-1)?.sequence ?? 0) <= after) continue;
-      for (const event of segment.events) {
-        if (event.sequence > through) return;
-        if (event.sequence > after && Date.parse(event.occurred_at) > cutoff) yield event;
+    for (let s = 0; s < this.segments.length; s++) {
+      const segment = this.segments[s]!;
+      if (segment.maxOccurredAtMs <= cutoff) continue;
+      for (let i = 0; i < segment.entries.length; i++) {
+        const entry = segment.entries[i]!;
+        if (entry.occurredAtMs > cutoff) return entry.event.sequence;
       }
     }
+    return undefined;
   }
   private async prune(): Promise<void> {
-    let bytes = this.segments.reduce((sum, segment) => sum + segment.bytes, 0);
     const cutoff = this.now() - this.maxAgeMs;
     while (this.segments.length) {
       const first = this.segments[0]!;
-      if (bytes <= this.maxBytes && first.events.some(event => Date.parse(event.occurred_at) > cutoff)) break;
+      if (this.totalBytes <= this.maxBytes && first.maxOccurredAtMs > cutoff) break;
       // Save the high watermark before deleting even the final retained segment.
-      await this.saveIdentity();
+      if (this.identitySequence !== this.committed) await this.saveIdentity();
       if (this.segments.length === 1) { await this.file?.close(); this.file = undefined; }
       await rm(first.path);
-      bytes -= first.bytes;
+      this.totalBytes -= first.bytes;
       this.segments.shift();
     }
   }
@@ -334,6 +453,8 @@ export class TransportEventJournal {
       if (this.options.fsync === 'batch') await fd.sync();
     } finally { await fd.close(); }
     await rename(temp, target);
+    this.identitySequence = this.committed;
+    this.lastIdentitySaveAt = this.now();
   }
   private fail(error: unknown): void {
     this.available = false;
@@ -347,8 +468,8 @@ export class TransportEventJournal {
     }
   }
 }
-export function eventStub(event: TransportEvent): TransportEvent {
-  return { ...event, payload: { truncated: true, original_bytes: eventBytes(event), type: event.type } };
+export function eventStub(event: TransportEvent, originalBytes?: number): TransportEvent {
+  return { ...event, payload: { truncated: true, original_bytes: originalBytes ?? eventBytes(event), type: event.type } };
 }
 function positive(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;

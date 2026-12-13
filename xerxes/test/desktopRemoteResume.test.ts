@@ -3,68 +3,46 @@
 
 import { expect, test } from 'bun:test'
 import { createServer, type Socket } from 'node:net'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { remoteResumeProgram } from '../src/desktop/main/remoteResume.js'
 import { runCaptured } from '../src/desktop/main/remote.js'
+import { remoteResumeProgram } from '../src/desktop/main/remoteResume.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
-async function probeFixture(reply: string | null, exercise: (path: string, connected: Promise<void>) => Promise<void>): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), 'remote-resume-'))
-  const path = join(root, "daemon's socket.sock")
-  const sockets = new Set<Socket>()
+const skipWin = test.skipIf(process.platform === 'win32')
+const runProbe = (path: string, signal = new AbortController().signal) => runCaptured(process.execPath, ['-e', remoteResumeProgram(path)], signal, 7000)
+
+const probeFixture = (reply: string | null, exercise: (path: string, connected: Promise<void>) => Promise<void>) => withTempDir(async root => {
+  const path = join(root, "daemon's socket.sock"), sockets = new Set<Socket>()
   let accepted!: () => void
-  const connected = new Promise<void>(resolve => { accepted = resolve })
-  const server = createServer(socket => {
-    sockets.add(socket)
-    socket.on('error', () => {})
-    socket.on('close', () => sockets.delete(socket))
-    socket.once('data', data => {
-      expect(JSON.parse(data.toString())).toMatchObject({ method: 'runtime.status', params: {} })
-      accepted()
-      if (reply !== null) socket.end(reply)
-    })
+  const connected = new Promise<void>(r => { accepted = r })
+  const server = createServer(s => {
+    sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s))
+    s.once('data', data => { expect(JSON.parse(data.toString())).toMatchObject({ method: 'runtime.status', params: {} }); accepted(); if (reply !== null) s.end(reply) })
   })
-  await new Promise<void>(resolve => server.listen(path, resolve))
-  try { await exercise(path, connected) }
-  finally {
-    for (const socket of sockets) socket.destroy()
-    await new Promise<void>(resolve => server.close(() => resolve()))
-    await rm(root, { recursive: true, force: true })
+  await new Promise<void>(r => server.listen(path, r))
+  try { await exercise(path, connected) } finally {
+    for (const s of sockets) s.destroy()
+    await new Promise<void>(r => server.close(() => r()))
   }
-}
+}, 'remote-resume-')
 
-test.skipIf(process.platform === 'win32')('SSH reconnect probe recognizes an existing daemon without setup', async () => {
-  await probeFixture('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n', async path => {
-    const result = await runCaptured(process.execPath, ['-e', remoteResumeProgram(path)], new AbortController().signal, 7000)
-    expect(result.trim()).toBe('XERXES_REMOTE_ALIVE')
-  })
-})
+skipWin('SSH reconnect probe recognizes an existing daemon without setup', () => probeFixture('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n', async path => {
+  expect((await runProbe(path)).trim()).toBe('XERXES_REMOTE_ALIVE')
+}))
 
-test.skipIf(process.platform === 'win32')('SSH reconnect probe distinguishes a missing daemon from protocol failures', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'remote-missing-'))
-  try {
-    expect((await runCaptured(process.execPath, ['-e', remoteResumeProgram(join(root, 'absent.sock'))], new AbortController().signal, 7000)).trim()).toBe('XERXES_REMOTE_MISSING')
-  } finally { await rm(root, { recursive: true, force: true }) }
+skipWin('SSH reconnect probe distinguishes a missing daemon from protocol failures', async () => {
+  await withTempDir(async root => { expect((await runProbe(join(root, 'absent.sock'))).trim()).toBe('XERXES_REMOTE_MISSING') }, 'remote-missing-')
   for (const reply of ['not json\n', 'null\n', '{"id":1,"error":{"message":"authentication required"}}\n', '{"id":1,"result":{"ok":false}}\n']) {
-    await probeFixture(reply, async path => {
-      await expect(runCaptured(process.execPath, ['-e', remoteResumeProgram(path)], new AbortController().signal, 7000)).rejects.toThrow()
-    })
+    await probeFixture(reply, async path => { await expect(runProbe(path)).rejects.toThrow() })
   }
 })
 
-test.skipIf(process.platform === 'win32')('SSH reconnect probe bounds an unresponsive daemon without treating it as missing', async () => {
-  await probeFixture(null, async path => {
-    await expect(runCaptured(process.execPath, ['-e', remoteResumeProgram(path)], new AbortController().signal, 7000)).rejects.toThrow('did not answer')
-  })
-}, 10000)
+skipWin('SSH reconnect probe bounds an unresponsive daemon without treating it as missing', () => probeFixture(null, async path => {
+  await expect(runProbe(path)).rejects.toThrow('did not answer')
+}), 10000)
 
-test.skipIf(process.platform === 'win32')('SSH reconnect probe cancellation closes its socket', async () => {
-  await probeFixture(null, async (path, connected) => {
-    const controller = new AbortController()
-    const operation = runCaptured(process.execPath, ['-e', remoteResumeProgram(path)], controller.signal, 7000)
-    await connected
-    controller.abort()
-    await expect(operation).rejects.toThrow('cancelled')
-  })
-})
+skipWin('SSH reconnect probe cancellation closes its socket', () => probeFixture(null, async (path, connected) => {
+  const ac = new AbortController(), op = runProbe(path, ac.signal)
+  await connected; ac.abort()
+  await expect(op).rejects.toThrow('cancelled')
+}))

@@ -3,205 +3,105 @@
 
 import { OfficePackageError, OfficePackagePartNotFoundError } from './errors.js'
 import { officePartBasename, type OfficePackagePort } from './package.js'
-import {
-  appendXmlChild,
-  appendXmlChildByLocalName,
-  escapeXmlAttribute,
-  expandEmptyXmlElement,
-  removeOoxmlRelationships,
-} from './xml.js'
+import { appendXmlChild, appendXmlChildByLocalName, escapeXmlAttribute, expandEmptyXmlElement, removeOoxmlRelationships } from './xml.js'
 
-const CONTENT_TYPES_PART = '[Content_Types].xml'
-const PRESENTATION_PART = 'ppt/presentation.xml'
-const PRESENTATION_RELATIONSHIPS_PART = 'ppt/_rels/presentation.xml.rels'
-const SLIDE_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml'
-const SLIDE_LAYOUT_RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout'
-const SLIDE_RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide'
+const CONTENT_TYPES_PART = '[Content_Types].xml', PRESENTATION_PART = 'ppt/presentation.xml', PRESENTATION_RELS_PART = 'ppt/_rels/presentation.xml.rels'
+const SLIDE_CT = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml'
+const LAYOUT_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout'
+const SLIDE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide'
+const SLIDE_PART_RE = /^ppt\/slides\/slide(\d+)\.xml$/, REL_ID_RE = /\bId\s*=\s*["']rId(\d+)["']/gi
+const SLD_ID_RE = /<(?:[A-Za-z_][\w.-]*:)?sldId\b[^>]*\bid\s*=\s*["'](\d+)["']/gi
+const BLANK_SLIDE_XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
 
-/** The source category recognized by the native slide-adder. */
 export type SlideSourceKind = 'layout' | 'slide'
+export interface SlideSource { readonly fileName: string; readonly kind: SlideSourceKind }
+export interface SlideAddition { readonly presentationEntry: string; readonly relationshipId: string; readonly slideFileName: string; readonly slideId: number; readonly source: SlideSource }
 
-/** A safely classified source passed to `addSlide`. */
-export interface SlideSource {
-  readonly fileName: string
-  readonly kind: SlideSourceKind
-}
-
-/** Result of adding one slide and registering it in the presentation manifest. */
-export interface SlideAddition {
-  readonly presentationEntry: string
-  readonly relationshipId: string
-  readonly slideFileName: string
-  readonly slideId: number
-  readonly source: SlideSource
-}
-
-/** Classify `slideLayoutN.xml` as a layout; every other safe XML filename is an existing slide. */
 export function parseSlideSource(source: string): SlideSource {
   const fileName = requiredXmlFileName(source, 'source')
-  return fileName.startsWith('slideLayout') ? { fileName, kind: 'layout' } : { fileName, kind: 'slide' }
+  return { fileName, kind: fileName.startsWith('slideLayout') ? 'layout' : 'slide' }
 }
 
-/** Return the next free `slideN.xml` number in an unpacked presentation. */
-export async function getNextSlideNumber(packageDirectory: OfficePackagePort): Promise<number> {
-  const numbers = (await packageDirectory.listParts())
-    .map(part => /^ppt\/slides\/slide(\d+)\.xml$/.exec(part)?.[1])
-    .filter((value): value is string => value !== undefined)
-    .map(value => Number(value))
-    .filter(value => Number.isSafeInteger(value) && value >= 0)
-  return numbers.length ? Math.max(...numbers) + 1 : 1
+export async function getNextSlideNumber(pkg: OfficePackagePort): Promise<number> {
+  let max = -1
+  for (const part of await pkg.listParts()) {
+    const raw = SLIDE_PART_RE.exec(part)?.[1]
+    if (raw !== undefined) { const n = Number(raw); if (Number.isSafeInteger(n) && n >= 0 && n > max) max = n }
+  }
+  return max < 0 ? 1 : max + 1
 }
 
-/** Create a blank slide linked to a named layout, then register it in the presentation. */
-export async function createSlideFromLayout(
-  packageDirectory: OfficePackagePort,
-  layoutFile: string,
-): Promise<SlideAddition> {
-  const fileName = requiredXmlFileName(layoutFile, 'layoutFile')
-  const layoutPart = `ppt/slideLayouts/${fileName}`
-  if (!await packageDirectory.hasPart(layoutPart)) throw new OfficePackagePartNotFoundError(layoutPart)
-  return addSlideParts(packageDirectory, { fileName, kind: 'layout' })
+export async function createSlideFromLayout(pkg: OfficePackagePort, layoutFile: string): Promise<SlideAddition> {
+  const fileName = requiredXmlFileName(layoutFile, 'layoutFile'), part = `ppt/slideLayouts/${fileName}`
+  if (!await pkg.hasPart(part)) throw new OfficePackagePartNotFoundError(part)
+  return addSlideParts(pkg, { fileName, kind: 'layout' })
 }
 
-/** Duplicate a slide, omit its notes-slide relation, then register the copy in the presentation. */
-export async function duplicateSlide(packageDirectory: OfficePackagePort, source: string): Promise<SlideAddition> {
-  const fileName = requiredXmlFileName(source, 'source')
-  const sourcePart = `ppt/slides/${fileName}`
-  if (!await packageDirectory.hasPart(sourcePart)) throw new OfficePackagePartNotFoundError(sourcePart)
-  return addSlideParts(packageDirectory, { fileName, kind: 'slide' })
+export async function duplicateSlide(pkg: OfficePackagePort, source: string): Promise<SlideAddition> {
+  const fileName = requiredXmlFileName(source, 'source'), part = `ppt/slides/${fileName}`
+  if (!await pkg.hasPart(part)) throw new OfficePackagePartNotFoundError(part)
+  return addSlideParts(pkg, { fileName, kind: 'slide' })
 }
 
-/** Add a layout-backed blank slide or a duplicate based on a classified source. */
-export async function addSlide(packageDirectory: OfficePackagePort, source: string): Promise<SlideAddition> {
-  const parsed = parseSlideSource(source)
-  return parsed.kind === 'layout'
-    ? createSlideFromLayout(packageDirectory, parsed.fileName)
-    : duplicateSlide(packageDirectory, parsed.fileName)
+export function addSlide(pkg: OfficePackagePort, source: string): Promise<SlideAddition> {
+  const p = parseSlideSource(source)
+  return p.kind === 'layout' ? createSlideFromLayout(pkg, p.fileName) : duplicateSlide(pkg, p.fileName)
 }
 
-async function addSlideParts(packageDirectory: OfficePackagePort, source: SlideSource): Promise<SlideAddition> {
-  const nextNumber = await getNextSlideNumber(packageDirectory)
-  const slideFileName = `slide${nextNumber}.xml`
-  const slidePart = `ppt/slides/${slideFileName}`
-  const slideRelationshipsPart = `ppt/slides/_rels/${slideFileName}.rels`
-  const [contentTypes, presentation, presentationRelationships] = await Promise.all([
-    requiredTextPart(packageDirectory, CONTENT_TYPES_PART),
-    requiredTextPart(packageDirectory, PRESENTATION_PART),
-    requiredTextPart(packageDirectory, PRESENTATION_RELATIONSHIPS_PART),
+async function addSlideParts(pkg: OfficePackagePort, source: SlideSource): Promise<SlideAddition> {
+  const slideFileName = `slide${await getNextSlideNumber(pkg)}.xml`
+  const slidePart = `ppt/slides/${slideFileName}`, slideRelsPart = `ppt/slides/_rels/${slideFileName}.rels`
+  const [contentTypes, presentation, presentationRels] = await Promise.all([
+    reqTextPart(pkg, CONTENT_TYPES_PART), reqTextPart(pkg, PRESENTATION_PART), reqTextPart(pkg, PRESENTATION_RELS_PART),
   ])
-  const relationshipId = nextRelationshipId(presentationRelationships)
-  const slideId = nextPresentationSlideId(presentation)
+  const relationshipId = `rId${maxNumericMatch(presentationRels, REL_ID_RE, 0) + 1}`
+  const slideId = maxNumericMatch(presentation, SLD_ID_RE, 255) + 1
   const presentationEntry = `<p:sldId id="${slideId}" r:id="${relationshipId}"/>`
-  const updatedContentTypes = addSlideContentType(contentTypes, slideFileName)
-  const updatedPresentationRelationships = appendPresentationRelationship(
-    presentationRelationships,
-    relationshipId,
-    slideFileName,
-  )
-  const updatedPresentation = appendPresentationSlide(presentation, presentationEntry)
-
-  if (source.kind === 'layout') {
-    await packageDirectory.writeText(slidePart, blankSlideXml())
-    await packageDirectory.writeText(slideRelationshipsPart, layoutRelationshipsXml(source.fileName))
-  } else {
-    const sourcePart = `ppt/slides/${source.fileName}`
-    await packageDirectory.writeBytes(slidePart, await packageDirectory.readBytes(sourcePart))
-    const sourceRelationshipsPart = `ppt/slides/_rels/${source.fileName}.rels`
-    if (await packageDirectory.hasPart(sourceRelationshipsPart)) {
-      const copiedRelationships = removeOoxmlRelationships(
-        await packageDirectory.readText(sourceRelationshipsPart),
-        relationship => relationship.type.includes('notesSlide'),
-      )
-      await packageDirectory.writeText(slideRelationshipsPart, copiedRelationships)
-    }
-  }
-  await Promise.all([
-    packageDirectory.writeText(CONTENT_TYPES_PART, updatedContentTypes),
-    packageDirectory.writeText(PRESENTATION_PART, updatedPresentation),
-    packageDirectory.writeText(PRESENTATION_RELATIONSHIPS_PART, updatedPresentationRelationships),
-  ])
-  return {
-    presentationEntry,
-    relationshipId,
-    slideFileName,
-    slideId,
-    source,
-  }
-}
-
-function addSlideContentType(contentTypes: string, slideFileName: string): string {
-  const partName = `/ppt/slides/${slideFileName}`
-  if (new RegExp(`\\bPartName\\s*=\\s*(["'])${escapeRegExp(partName)}\\1`, 'i').test(contentTypes)) {
-    return contentTypes
-  }
-  return appendXmlChild(
-    contentTypes,
-    'Types',
-    `  <Override PartName="${partName}" ContentType="${SLIDE_CONTENT_TYPE}"/>\n`,
-  )
-}
-
-function appendPresentationRelationship(xml: string, relationshipId: string, slideFileName: string): string {
-  const target = `slides/${slideFileName}`
-  if (new RegExp(`\\bTarget\\s*=\\s*(["'])${escapeRegExp(target)}\\1`, 'i').test(xml)) {
+  const partName = `/ppt/slides/${slideFileName}`, target = `slides/${slideFileName}`
+  const updatedCT = new RegExp(`\\bPartName\\s*=\\s*(["'])${escapeRegExp(partName)}\\1`, 'i').test(contentTypes)
+    ? contentTypes : appendXmlChild(contentTypes, 'Types', `  <Override PartName="${partName}" ContentType="${SLIDE_CT}"/>\n`)
+  if (new RegExp(`\\bTarget\\s*=\\s*(["'])${escapeRegExp(target)}\\1`, 'i').test(presentationRels)) {
     throw new OfficePackageError(`Presentation relationship already targets ${target}`)
   }
-  return appendXmlChild(
-    xml,
-    'Relationships',
-    `  <Relationship Id="${relationshipId}" Type="${SLIDE_RELATIONSHIP_TYPE}" Target="${target}"/>\n`,
-  )
+  const updatedRels = appendXmlChild(presentationRels, 'Relationships', `  <Relationship Id="${relationshipId}" Type="${SLIDE_REL}" Target="${target}"/>\n`)
+  const updatedPres = appendPresentationSlide(presentation, presentationEntry)
+  if (source.kind === 'layout') {
+    await pkg.writeText(slidePart, BLANK_SLIDE_XML)
+    await pkg.writeText(slideRelsPart, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${LAYOUT_REL}" Target="../slideLayouts/${escapeXmlAttribute(source.fileName)}"/></Relationships>`)
+  } else {
+    await pkg.writeBytes(slidePart, await pkg.readBytes(`ppt/slides/${source.fileName}`))
+    const srcRels = `ppt/slides/_rels/${source.fileName}.rels`
+    if (await pkg.hasPart(srcRels)) await pkg.writeText(slideRelsPart, removeOoxmlRelationships(await pkg.readText(srcRels), r => r.type.includes('notesSlide')))
+  }
+  await Promise.all([pkg.writeText(CONTENT_TYPES_PART, updatedCT), pkg.writeText(PRESENTATION_PART, updatedPres), pkg.writeText(PRESENTATION_RELS_PART, updatedRels)])
+  return { presentationEntry, relationshipId, slideFileName, slideId, source }
 }
 
 function appendPresentationSlide(presentation: string, entry: string): string {
-  const emptyList = expandEmptyXmlElement(presentation, 'p:sldIdLst', entry)
-  if (emptyList !== undefined) return emptyList
-  try {
-    return appendXmlChild(presentation, 'p:sldIdLst', entry)
-  } catch (error) {
+  const expanded = expandEmptyXmlElement(presentation, 'p:sldIdLst', entry)
+  if (expanded !== undefined) return expanded
+  try { return appendXmlChild(presentation, 'p:sldIdLst', entry) } catch (error) {
     if (!(error instanceof OfficePackageError)) throw error
     return appendXmlChildByLocalName(presentation, 'presentation', `<p:sldIdLst>${entry}</p:sldIdLst>`)
   }
 }
 
-function nextRelationshipId(presentationRelationships: string): string {
-  const ids = [...presentationRelationships.matchAll(/\bId\s*=\s*["']rId(\d+)["']/gi)]
-    .map(match => Number(match[1]))
-    .filter(value => Number.isSafeInteger(value) && value >= 0)
-  return `rId${ids.length ? Math.max(...ids) + 1 : 1}`
+function maxNumericMatch(text: string, re: RegExp, initial: number): number {
+  let max = -1
+  for (const m of text.matchAll(re)) { const n = Number(m[1]); if (Number.isSafeInteger(n) && n >= 0 && n > max) max = n }
+  return max < 0 ? initial : max
 }
 
-function nextPresentationSlideId(presentation: string): number {
-  const ids = [...presentation.matchAll(/<(?:[A-Za-z_][\w.-]*:)?sldId\b[^>]*\bid\s*=\s*["'](\d+)["']/gi)]
-    .map(match => Number(match[1]))
-    .filter(value => Number.isSafeInteger(value) && value >= 0)
-  return ids.length ? Math.max(...ids) + 1 : 256
-}
-
-function blankSlideXml(): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
-}
-
-function layoutRelationshipsXml(layoutFileName: string): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${SLIDE_LAYOUT_RELATIONSHIP_TYPE}" Target="../slideLayouts/${escapeXmlAttribute(layoutFileName)}"/></Relationships>`
-}
-
-async function requiredTextPart(packageDirectory: OfficePackagePort, partName: string): Promise<string> {
-  if (!await packageDirectory.hasPart(partName)) throw new OfficePackagePartNotFoundError(partName)
-  return packageDirectory.readText(partName)
+async function reqTextPart(pkg: OfficePackagePort, partName: string): Promise<string> {
+  if (!await pkg.hasPart(partName)) throw new OfficePackagePartNotFoundError(partName)
+  return pkg.readText(partName)
 }
 
 function requiredXmlFileName(value: string, name: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a non-empty XML filename`)
   const trimmed = value.trim()
-  if (trimmed !== officePartBasename(trimmed) || !trimmed.endsWith('.xml')) {
-    throw new OfficePackageError(`${name} must be a simple .xml filename`)
-  }
+  if (trimmed !== officePartBasename(trimmed) || !trimmed.endsWith('.xml')) throw new OfficePackageError(`${name} must be a simple .xml filename`)
   return trimmed
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

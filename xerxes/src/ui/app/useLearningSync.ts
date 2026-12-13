@@ -7,42 +7,30 @@ import type { GatewayClient } from '../gatewayClient.js'
 import type { GatewayEvent, LearningCounts, LearningListResponse } from '../gatewayTypes.js'
 import { $uiSessionId, getUiState, patchUiState } from './uiStore.js'
 
-/** Primitive fields + change-only patches keep idle status chrome from flickering. */
 export function applyLearningCounts(workspace: string, counts: LearningCounts) {
-  patchUiState({
-    learningWorkspace: workspace,
-    pendingProposals: counts.pending_proposals,
-    pendingLessons: counts.pending_lessons
-  })
+  patchUiState({ learningWorkspace: workspace, pendingProposals: counts.pending_proposals, pendingLessons: counts.pending_lessons })
 }
 
-/** Reconcile on session transitions/reconnect, then consume broadcasts. No polling. */
 export function useLearningSync(gw: GatewayClient) {
   const sid = useStore($uiSessionId)
   useEffect(() => {
-    let active = true
-    let version = 0
+    let active = true, version = 0
     const refresh = async () => {
-      const requestVersion = ++version
+      const reqVer = ++version
       try {
-        const result = await gw.request<LearningListResponse>('learning.list', sid ? { session_key: sid } : {})
-        if (active && getUiState().sid === sid && requestVersion === version && result.ok) applyLearningCounts(result.workspace, result.counts)
-      } catch {
-        // Count discovery is best-effort while reconnecting. The review overlay
-        // displays actionable RPC errors and offers an explicit retry.
+        const res = await gw.request<LearningListResponse>('learning.list', sid ? { session_key: sid } : {})
+        if (active && getUiState().sid === sid && reqVer === version && res.ok) applyLearningCounts(res.workspace, res.counts)
+      } catch { /* best-effort while reconnecting */ }
+    }
+    const onEvent = (e: GatewayEvent) => {
+      if (e.type === 'gateway.ready') void refresh()
+      else if (e.type === 'learning.changed') {
+        const s = getUiState()
+        if (e.payload.workspace !== (s.learningWorkspace ?? s.info?.cwd)) return
+        ++version; applyLearningCounts(e.payload.workspace, e.payload.counts)
       }
     }
-    const onEvent = (event: GatewayEvent) => {
-      if (event.type === 'gateway.ready') void refresh()
-      if (event.type === 'learning.changed') {
-        const state = getUiState()
-        if (event.payload.workspace !== (state.learningWorkspace ?? state.info?.cwd)) return
-        ++version // A list response started before this broadcast must not regress it.
-        applyLearningCounts(event.payload.workspace, event.payload.counts)
-      }
-    }
-    gw.on('event', onEvent)
-    void refresh()
+    gw.on('event', onEvent); void refresh()
     return () => { active = false; gw.off('event', onEvent) }
   }, [gw, sid])
 }

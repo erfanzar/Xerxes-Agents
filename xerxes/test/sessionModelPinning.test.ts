@@ -2,272 +2,152 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { LOCAL_PROVIDER_BINDING } from '../src/daemon/remoteProviderBindings.js'
+import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
-async function inRuntime(
-  run: (runtime: InMemoryDaemonRuntime, directory: string) => Promise<void>,
-  model = 'claude-code/default',
-): Promise<void> {
-  const directory = await mkdtemp(join(tmpdir(), 'xerxes-session-model-'))
-  try {
-    await run(
-      // An explicit session store: without one, flushSessions writes
-      // transcripts into the developer's real ~/.xerxes/sessions on every
-      // test run, surfacing as junk workspaces in the GUI sidebar.
-      new InMemoryDaemonRuntime(undefined, {
-        currentProjectDirectory: directory,
-        model,
-        sessionDirectory: join(directory, 'sessions'),
-      }),
-      directory,
-    )
-  } finally {
-    await rm(directory, { force: true, recursive: true })
-  }
-}
+const mkRuntime = (dir: string, extra: Record<string, unknown> = {}) =>
+  new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: dir, model: 'claude-code/default', sessionDirectory: join(dir, 'sessions'), ...extra })
 
-test('two open sessions hold different models at the same time', async () => {
-  await inRuntime(async runtime => {
-    const first = await runtime.openSession('alpha')
-    const second = await runtime.openSession('beta')
+const inRuntime = (run: (rt: InMemoryDaemonRuntime, dir: string) => Promise<void>, model = 'claude-code/default') =>
+  withTempDir(dir => run(mkRuntime(dir, { model }), dir), 'xerxes-session-model-')
 
-    await runtime.setSessionModel('alpha', 'codex/gpt-5.5')
+const seedHistory = (session: { messages: Array<Record<string, unknown>> }) =>
+  session.messages.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi — the pinned reply' })
 
-    // The whole point of scoping: choosing in one session must not retarget
-    // the other, which is what a daemon-wide model made unavoidable.
-    expect(runtime.sessionStatus('alpha')?.model).toBe('codex/gpt-5.5')
-    expect(runtime.sessionStatus('beta')?.model).toBe('claude-code/default')
-    expect(first.id).not.toBe(second.id)
-  })
-})
+test('two open sessions hold different models at the same time', () => inRuntime(async rt => {
+  const first = await rt.openSession('alpha'), second = await rt.openSession('beta')
+  await rt.setSessionModel('alpha', 'codex/gpt-5.5')
+  expect(rt.sessionStatus('alpha')?.model).toBe('codex/gpt-5.5')
+  expect(rt.sessionStatus('beta')?.model).toBe('claude-code/default')
+  expect(first.id).not.toBe(second.id)
+}))
 
-test('a global reload leaves a session that picked its own model alone', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('pinned')
-    await runtime.openSession('follower')
-    await runtime.setSessionModel('pinned', 'codex/gpt-5.5')
+test('a global reload leaves a session that picked its own model alone', () => inRuntime(async rt => {
+  await rt.openSession('pinned'); await rt.openSession('follower')
+  await rt.setSessionModel('pinned', 'codex/gpt-5.5')
+  rt.reload({ model: 'claude-sonnet-4-6' })
+  expect(rt.sessionStatus('pinned')?.model).toBe('codex/gpt-5.5')
+  expect(rt.sessionStatus('follower')?.model).toBe('claude-sonnet-4-6')
+}))
 
-    runtime.reload({ model: 'claude-sonnet-4-6' })
+test('a session that never chose still follows the daemon default', () => inRuntime(async rt => {
+  await rt.openSession('drifter')
+  rt.reload({ model: 'claude-sonnet-4-6' })
+  expect(rt.sessionStatus('drifter')?.model).toBe('claude-sonnet-4-6')
+}))
 
-    // A reload is the daemon default moving, not an instruction to override a
-    // session the user already aimed somewhere else.
-    expect(runtime.sessionStatus('pinned')?.model).toBe('codex/gpt-5.5')
-    expect(runtime.sessionStatus('follower')?.model).toBe('claude-sonnet-4-6')
-  })
-})
+test('local provider sessions do not adopt remote default effort on reload or resume', () => inRuntime(async (rt, dir) => {
+  const local = await rt.openSession('local'), follower = await rt.openSession('remote')
+  local.metadata[LOCAL_PROVIDER_BINDING] = { version: 1, source: 'fixture' }
+  local.messages.push({ role: 'user', content: 'Retain the local selection' }, { role: 'assistant', content: 'Saved local fixture reply' })
+  rt.reload({ reasoning_effort: 'high' })
+  expect(local.reasoningEffort).toBeUndefined()
+  expect(follower.reasoningEffort).toBe('high')
+  await rt.flushSessions()
+  const restarted = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: dir, sessionDirectory: join(dir, 'sessions') })
+  const resumed = await restarted.openSession(local.id, undefined, { resume: true })
+  restarted.reload({ reasoning_effort: 'low' })
+  expect(resumed.reasoningEffort).toBeUndefined()
+  await restarted.setSessionReasoning(resumed.sessionKey, 'off')
+  restarted.reload({ reasoning_effort: 'high' })
+  expect(resumed.reasoningEffort).toBe('off')
+  expect(resumed.reasoningPinned).toBe(true)
+  await restarted.shutdown()
+}))
 
-test('a session that never chose still follows the daemon default', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('drifter')
+test('resuming history continues on the model that wrote it', () => inRuntime(async (rt, dir) => {
+  const opened = await rt.openSession('original')
+  seedHistory(opened)
+  await rt.setSessionModel('original', 'codex/gpt-5.5', 'codex')
+  const restarted = mkRuntime(dir, { model: 'claude-sonnet-4-6' })
+  const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
+  expect(resumed.model).toBe('codex/gpt-5.5')
+  expect(resumed.metadata.provider_profile).toBe('codex')
+  restarted.reload({ model: 'claude-opus-4-6' })
+  expect(restarted.sessionStatus(opened.id)?.model).toBe('codex/gpt-5.5')
+}))
 
-    runtime.reload({ model: 'claude-sonnet-4-6' })
+test('an explicit model on reopen pins the session', () => inRuntime(async rt => {
+  await rt.openSession('reopened')
+  await rt.openSession('reopened', undefined, { model: 'codex/gpt-5.4' })
+  rt.reload({ model: 'claude-sonnet-4-6' })
+  expect(rt.sessionStatus('reopened')?.model).toBe('codex/gpt-5.4')
+}))
 
-    expect(runtime.sessionStatus('drifter')?.model).toBe('claude-sonnet-4-6')
-  })
-})
+test('setting an empty model leaves the session untouched', () => inRuntime(async rt => {
+  await rt.openSession('blank')
+  await rt.setSessionModel('blank', '   ')
+  expect(rt.sessionStatus('blank')?.model).toBe('claude-code/default')
+}))
 
-test('local provider sessions do not adopt remote default effort on reload or resume', async () => {
-  await inRuntime(async (runtime, directory) => {
-    const local = await runtime.openSession('local')
-    const follower = await runtime.openSession('remote')
-    local.metadata[LOCAL_PROVIDER_BINDING] = { version: 1, source: 'fixture' }
-    local.messages.push({ role: 'user', content: 'Retain the local selection' }, { role: 'assistant', content: 'Saved local fixture reply' })
-    runtime.reload({ reasoning_effort: 'high' })
-    expect(local.reasoningEffort).toBeUndefined()
-    expect(follower.reasoningEffort).toBe('high')
-    await runtime.flushSessions()
-    const restarted = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, sessionDirectory: join(directory, 'sessions') })
-    const resumed = await restarted.openSession(local.id, undefined, { resume: true })
-    restarted.reload({ reasoning_effort: 'low' })
-    expect(resumed.reasoningEffort).toBeUndefined()
-    await restarted.setSessionReasoning(resumed.sessionKey, 'off')
-    restarted.reload({ reasoning_effort: 'high' })
-    expect(resumed.reasoningEffort).toBe('off')
-    expect(resumed.reasoningPinned).toBe(true)
-    await restarted.shutdown()
-  })
-})
+test('two open sessions hold different reasoning efforts at the same time', () => inRuntime(async rt => {
+  await rt.openSession('alpha'); await rt.openSession('beta')
+  await rt.setSessionReasoning('alpha', 'xhigh')
+  expect(rt.sessionStatus('alpha')?.reasoningEffort).toBe('xhigh')
+  expect(rt.sessionStatus('beta')?.reasoningEffort).toBeUndefined()
+}))
 
-test('resuming history continues on the model that wrote it', async () => {
-  await inRuntime(async (runtime, directory) => {
-    const opened = await runtime.openSession('original')
-    // An empty transcript is never persisted, so the session needs history for
-    // there to be anything to resume.
-    opened.messages.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi — the pinned reply' })
-    await runtime.setSessionModel('original', 'codex/gpt-5.5', 'codex')
+test('a global reload leaves a session that picked its own effort alone', () => inRuntime(async rt => {
+  await rt.openSession('pinned'); await rt.openSession('follower')
+  await rt.setSessionReasoning('pinned', 'max')
+  rt.reload({ reasoning_effort: 'low' })
+  expect(rt.sessionStatus('pinned')?.reasoningEffort).toBe('max')
+  expect(rt.sessionStatus('follower')?.reasoningEffort).toBe('low')
+}))
 
-    // A fresh daemon whose default is a different provider entirely.
-    const restarted = new InMemoryDaemonRuntime(undefined, {
-      currentProjectDirectory: directory,
-      model: 'claude-sonnet-4-6',
-      sessionDirectory: join(directory, 'sessions'),
-    })
-    const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
+test('resuming history restores an acknowledged effort without a turn or shutdown flush', () => inRuntime(async (rt, dir) => {
+  const opened = await rt.openSession('original')
+  seedHistory(opened)
+  await rt.setSessionModel('original', 'codex/gpt-5.5')
+  await rt.setSessionReasoning('original', 'xhigh')
+  const restarted = mkRuntime(dir, { model: 'claude-sonnet-4-6' })
+  expect((await restarted.openSession(opened.id, undefined, { resume: true })).reasoningEffort).toBe('xhigh')
+  restarted.reload({ reasoning_effort: 'low' })
+  expect(restarted.sessionStatus(opened.id)?.reasoningEffort).toBe('xhigh')
+}))
 
-    // Resuming must not silently move a conversation onto another provider:
-    // the transcript was produced by this model and continues on it.
-    expect(resumed.model).toBe('codex/gpt-5.5')
-    expect(resumed.metadata.provider_profile).toBe('codex')
+test('setting an empty effort leaves the session untouched', () => inRuntime(async rt => {
+  await rt.openSession('blank')
+  await rt.setSessionReasoning('blank', 'high')
+  await rt.setSessionReasoning('blank', '  ')
+  expect(rt.sessionStatus('blank')?.reasoningEffort).toBe('high')
+}))
 
-    // And it stays put when the daemon default moves again.
-    restarted.reload({ model: 'claude-opus-4-6' })
-    expect(restarted.sessionStatus(opened.id)?.model).toBe('codex/gpt-5.5')
-  })
-})
+test('two open sessions hold different permission modes at the same time', () => inRuntime(async rt => {
+  await rt.openSession('careful'); await rt.openSession('throwaway')
+  await rt.setSessionPermissionMode('careful', 'manual')
+  expect(rt.sessionStatus('careful')?.permissionMode).toBe('manual')
+  expect(rt.sessionStatus('throwaway')?.permissionMode).toBeUndefined()
+}))
 
-test('an explicit model on reopen pins the session', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('reopened')
-    await runtime.openSession('reopened', undefined, { model: 'codex/gpt-5.4' })
+test('a global reload leaves a session that set its own permission mode alone', () => inRuntime(async rt => {
+  await rt.openSession('pinned'); await rt.openSession('follower')
+  await rt.setSessionPermissionMode('pinned', 'manual')
+  rt.reload({ permission_mode: 'accept-all' })
+  expect(rt.sessionStatus('pinned')?.permissionMode).toBe('manual')
+  expect(rt.sessionStatus('follower')?.permissionMode).toBe('accept-all')
+}))
 
-    runtime.reload({ model: 'claude-sonnet-4-6' })
+test('resuming restores a stricter stored permission mode', () => inRuntime(async (rt, dir) => {
+  const opened = await rt.openSession('locked')
+  seedHistory(opened)
+  await rt.setSessionPermissionMode('locked', 'manual')
+  await rt.flushSessions()
+  const restarted = mkRuntime(dir, { permissionMode: 'accept-all' })
+  expect((await restarted.openSession(opened.id, undefined, { resume: true })).permissionMode).toBe('manual')
+}))
 
-    expect(runtime.sessionStatus('reopened')?.model).toBe('codex/gpt-5.4')
-  })
-})
-
-test('setting an empty model leaves the session untouched', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('blank')
-    await runtime.setSessionModel('blank', '   ')
-
-    expect(runtime.sessionStatus('blank')?.model).toBe('claude-code/default')
-  })
-})
-
-test('two open sessions hold different reasoning efforts at the same time', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('alpha')
-    await runtime.openSession('beta')
-
-    await runtime.setSessionReasoning('alpha', 'xhigh')
-
-    // Same reasoning as the model: choosing in one session must not retarget
-    // the other, which a daemon-wide effort made unavoidable.
-    expect(runtime.sessionStatus('alpha')?.reasoningEffort).toBe('xhigh')
-    expect(runtime.sessionStatus('beta')?.reasoningEffort).toBeUndefined()
-  })
-})
-
-test('a global reload leaves a session that picked its own effort alone', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('pinned')
-    await runtime.openSession('follower')
-    await runtime.setSessionReasoning('pinned', 'max')
-
-    runtime.reload({ reasoning_effort: 'low' })
-
-    expect(runtime.sessionStatus('pinned')?.reasoningEffort).toBe('max')
-    expect(runtime.sessionStatus('follower')?.reasoningEffort).toBe('low')
-  })
-})
-
-test('resuming history restores an acknowledged effort without a turn or shutdown flush', async () => {
-  await inRuntime(async (runtime, directory) => {
-    const opened = await runtime.openSession('original')
-    opened.messages.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi — the pinned reply' })
-    await runtime.setSessionModel('original', 'codex/gpt-5.5')
-    await runtime.setSessionReasoning('original', 'xhigh')
-
-    const restarted = new InMemoryDaemonRuntime(undefined, {
-      currentProjectDirectory: directory,
-      model: 'claude-sonnet-4-6',
-      sessionDirectory: join(directory, 'sessions'),
-    })
-    const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
-
-    expect(resumed.reasoningEffort).toBe('xhigh')
-
-    // And it holds when the daemon default moves afterwards.
-    restarted.reload({ reasoning_effort: 'low' })
-    expect(restarted.sessionStatus(opened.id)?.reasoningEffort).toBe('xhigh')
-  })
-})
-
-test('setting an empty effort leaves the session untouched', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('blank')
-    await runtime.setSessionReasoning('blank', 'high')
-    await runtime.setSessionReasoning('blank', '  ')
-
-    expect(runtime.sessionStatus('blank')?.reasoningEffort).toBe('high')
-  })
-})
-
-test('two open sessions hold different permission modes at the same time', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('careful')
-    await runtime.openSession('throwaway')
-
-    await runtime.setSessionPermissionMode('careful', 'manual')
-
-    // A session touching something important can stay on manual while another
-    // runs wide open; a daemon-wide mode made that impossible.
-    expect(runtime.sessionStatus('careful')?.permissionMode).toBe('manual')
-    expect(runtime.sessionStatus('throwaway')?.permissionMode).toBeUndefined()
-  })
-})
-
-test('a global reload leaves a session that set its own permission mode alone', async () => {
-  await inRuntime(async runtime => {
-    await runtime.openSession('pinned')
-    await runtime.openSession('follower')
-    await runtime.setSessionPermissionMode('pinned', 'manual')
-
-    runtime.reload({ permission_mode: 'accept-all' })
-
-    // Loosening the daemon default must not quietly un-restrict a session the
-    // user deliberately locked down.
-    expect(runtime.sessionStatus('pinned')?.permissionMode).toBe('manual')
-    expect(runtime.sessionStatus('follower')?.permissionMode).toBe('accept-all')
-  })
-})
-
-test('resuming restores a stricter stored permission mode', async () => {
-  await inRuntime(async (runtime, directory) => {
-    const opened = await runtime.openSession('locked')
-    opened.messages.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi — the pinned reply' })
-    await runtime.setSessionPermissionMode('locked', 'manual')
-    await runtime.flushSessions()
-
-    const restarted = new InMemoryDaemonRuntime(undefined, {
-      currentProjectDirectory: directory,
-      model: 'claude-code/default',
-      permissionMode: 'accept-all',
-      sessionDirectory: join(directory, 'sessions'),
-    })
-    const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
-
-    expect(resumed.permissionMode).toBe('manual')
-  })
-})
-
-test('resuming never loosens permissions from a stored value', async () => {
-  await inRuntime(async (runtime, directory) => {
-    const opened = await runtime.openSession('wideopen')
-    opened.messages.push({ role: 'user', content: 'hello' }, { role: 'assistant', content: 'hi — the pinned reply' })
-    await runtime.setSessionPermissionMode('wideopen', 'accept-all')
-    await runtime.flushSessions()
-
-    // The daemon is now stricter than the transcript was written under.
-    const restarted = new InMemoryDaemonRuntime(undefined, {
-      currentProjectDirectory: directory,
-      model: 'claude-code/default',
-      permissionMode: 'manual',
-      sessionDirectory: join(directory, 'sessions'),
-    })
-    const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
-
-    // Continuity is right for the model and the effort, but re-granting a
-    // looser trust level from a file on disk is not something a resume of an
-    // old transcript should be able to do.
-    expect(resumed.permissionMode).toBeUndefined()
-    expect(resumed.id).toBe(opened.id)
-    expect(resumed.messages).toEqual(opened.messages)
-  })
-})
+test('resuming never loosens permissions from a stored value', () => inRuntime(async (rt, dir) => {
+  const opened = await rt.openSession('wideopen')
+  seedHistory(opened)
+  await rt.setSessionPermissionMode('wideopen', 'accept-all')
+  await rt.flushSessions()
+  const restarted = mkRuntime(dir, { permissionMode: 'manual' })
+  const resumed = await restarted.openSession(opened.id, undefined, { resume: true })
+  expect(resumed.permissionMode).toBeUndefined()
+  expect(resumed.id).toBe(opened.id)
+  expect(resumed.messages).toEqual(opened.messages)
+}))

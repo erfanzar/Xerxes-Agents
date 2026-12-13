@@ -1,32 +1,23 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { timingSafeEqual } from 'node:crypto'
 import { Buffer } from 'node:buffer'
+import { timingSafeEqual } from 'node:crypto'
 
 import type { WebhookHeaders } from './webhooks.js'
 
-/**
- * Read a webhook header case-insensitively.
- *
- * HTTP edges deliver adapter headers with varying casing (Bun lowercases
- * them; tests and proxies may not), while signature schemes are
- * case-sensitive about values only.
- */
+/** Read a webhook header case-insensitively. */
 export function webhookHeaderValue(headers: WebhookHeaders, name: string): string | undefined {
-  const value = Object.entries(headers)
-    .find(([headerName]) => headerName.toLowerCase() === name.toLowerCase())
-    ?.[1]
-  return typeof value === 'string' && value.length ? value : undefined
+  const lower = name.toLowerCase()
+  for (const [headerName, value] of Object.entries(headers)) {
+    if (headerName.toLowerCase() === lower) return typeof value === 'string' && value.length ? value : undefined
+  }
+  return undefined
 }
 
-/**
- * Compare two strings without leaking their first differing byte through
- * early exit. Length differences still short-circuit (length itself is not
- * secret for fixed-algorithm signatures).
- */
+/** Constant-time UTF-8 string comparison for signature verification. */
 export function constantTimeEqualStrings(left: string, right: string): boolean {
-  const leftBytes = Buffer.from(left, 'utf8')
-  const rightBytes = Buffer.from(right, 'utf8')
-  return leftBytes.byteLength === rightBytes.byteLength && timingSafeEqual(leftBytes, rightBytes)
+  const a = Buffer.from(left, 'utf8')
+  const b = Buffer.from(right, 'utf8')
+  return a.byteLength === b.byteLength && timingSafeEqual(a, b)
 }

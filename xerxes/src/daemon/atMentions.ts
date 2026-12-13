@@ -1,258 +1,95 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, relative, resolve } from 'node:path'
+import { resolveProjectFileMentionRoot } from './projectFileMentions.js'
 
-import { resolveProjectFileMentionRoot } from "./projectFileMentions.js";
+export const MAX_ATTACHMENT_BYTES = 100 * 1024
+export const MAX_ATTACHMENT_FILES = 20
 
-export const MAX_ATTACHMENT_BYTES = 100 * 1024;
-export const MAX_ATTACHMENT_FILES = 20;
-const UNQUOTED_AT_RE = /(?:^|\s)@([\w\-./\\~][\w\-./\\~:#]*)/g;
-const QUOTED_AT_RE = /(?:^|\s)@"([^"]+)"/g;
+const UNQUOTED_AT_RE = /(?:^|\s)@([\w\-./\\~][\w\-./\\~:#]*)/g, QUOTED_AT_RE = /(?:^|\s)@"([^"]+)"/g
+const ENCODER = new TextEncoder()
 
-export interface AtMentionedFile {
-  readonly endLine?: number;
-  readonly filePath: string;
-  readonly raw: string;
-  readonly startLine?: number;
-}
-
-export interface RawAtMentionedResource {
-  readonly path: string
-  readonly text: string
-  readonly truncated: boolean
-}
-
+export interface AtMentionedFile { readonly endLine?: number; readonly filePath: string; readonly raw: string; readonly startLine?: number }
+export interface RawAtMentionedResource { readonly path: string; readonly text: string; readonly truncated: boolean }
 export interface ProcessedAtMentions {
-  readonly enhancedMessage: string
-  readonly mentionedFiles: readonly string[]
-  readonly resources?: readonly RawAtMentionedResource[]
+  readonly enhancedMessage: string; readonly mentionedFiles: readonly string[]; readonly resources?: readonly RawAtMentionedResource[]
 }
 
-/** Extract unique file mentions without treating email addresses as paths. */
+const utf8Bytes = (s: string): number => Buffer.byteLength(s, 'utf8')
+const utf8Prefix = (s: string, max: number): string => {
+  const buf = ENCODER.encode(s)
+  return buf.byteLength <= max ? s : new TextDecoder().decode(buf.subarray(0, max), { stream: true })
+}
+const escapeXmlAttr = (s: string): string => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+
 export function extractAtMentionedFiles(text: string): AtMentionedFile[] {
-  const mentions: AtMentionedFile[] = [];
-  const seen = new Set<string>();
-
-  for (const expression of [QUOTED_AT_RE, UNQUOTED_AT_RE]) {
-    expression.lastIndex = 0;
-    for (let match = expression.exec(text); match; match = expression.exec(text)) {
-      const raw = match[1] ?? "";
-      if (!raw || seen.has(raw)) {
-        continue;
-      }
-      seen.add(raw);
-      mentions.push({ raw, ...parseLineRange(raw) });
+  const mentions: AtMentionedFile[] = [], seen = new Set<string>()
+  for (const re of [QUOTED_AT_RE, UNQUOTED_AT_RE]) {
+    re.lastIndex = 0
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      const raw = m[1] ?? ''
+      if (!raw || seen.has(raw)) continue
+      seen.add(raw)
+      const hash = raw.lastIndexOf('#'), range = hash >= 0 ? /^L(\d+)(?:-L?(\d+))?$/.exec(raw.slice(hash + 1)) : null
+      if (!range) { mentions.push({ raw, filePath: raw }); continue }
+      const parsedEnd = range[2] ? Number.parseInt(range[2], 10) : undefined
+      mentions.push({ raw, filePath: raw.slice(0, hash), startLine: Number.parseInt(range[1] ?? '1', 10), ...(parsedEnd === undefined ? {} : { endLine: parsedEnd }) })
     }
   }
-
-  return mentions;
+  return mentions
 }
 
-/**
- * Attach referenced workspace files to the provider prompt while retaining the
- * user's original message below the attachment block. Missing, binary, and
- * out-of-workspace paths stay literal and never become hidden reads.
- */
-export async function processAtMentions(
-  text: string,
-  cwd: string,
-  workspaceRoot?: string,
-): Promise<ProcessedAtMentions> {
-  const mentions = extractAtMentionedFiles(text);
-  if (!mentions.length) {
-    return { enhancedMessage: text, mentionedFiles: [] };
-  }
+export async function processAtMentions(text: string, cwd: string, workspaceRoot?: string): Promise<ProcessedAtMentions> {
+  const mentions = extractAtMentionedFiles(text)
+  if (!mentions.length) return { enhancedMessage: text, mentionedFiles: [] }
+  let root: string | undefined
+  try { const c = await realpath(resolve(workspaceRoot ?? (await resolveProjectFileMentionRoot(cwd)))); if ((await stat(c)).isDirectory()) root = c } catch { /* missing */ }
+  if (!root) return { enhancedMessage: text, mentionedFiles: [] }
 
-  const root = await canonicalDirectory(
-    workspaceRoot ?? (await resolveProjectFileMentionRoot(cwd)),
-  );
-  if (!root) {
-    return { enhancedMessage: text, mentionedFiles: [] };
-  }
+  const fileBlocks: string[] = [], mentionedFiles: string[] = [], resources: RawAtMentionedResource[] = []
+  let remaining = MAX_ATTACHMENT_BYTES - utf8Bytes('<attached_files>\n\n</attached_files>')
+  const kb = MAX_ATTACHMENT_BYTES / 1024
 
-  const fileBlocks: string[] = [];
-  const mentionedFiles: string[] = [];
-  const resources: RawAtMentionedResource[] = [];
-  let remainingBytes =
-    MAX_ATTACHMENT_BYTES - utf8ByteLength("<attached_files>\n\n</attached_files>");
   for (const mention of mentions.slice(0, MAX_ATTACHMENT_FILES)) {
-    const separatorBytes = fileBlocks.length ? 2 : 0;
-    if (remainingBytes <= separatorBytes) {
-      break;
-    }
-    const file = await readMentionedFile(
-      mention,
-      cwd,
-      root,
-      remainingBytes - separatorBytes,
-    );
-    if (!file) {
-      continue;
-    }
-
-    const escapedPath = escapeXmlAttribute(file.path);
-    const prefix = `<file path="${escapedPath}">\n`;
-    const suffix = "\n</file>";
-    const truncationNote = `\n<!-- Note: ${escapedPath} was truncated (attachment limit is ${MAX_ATTACHMENT_BYTES / 1024}KB). Use read_file for the full content. -->`;
-    const aggregateNote = `\n<!-- Note: ${escapedPath} was truncated by the ${MAX_ATTACHMENT_BYTES / 1024}KB aggregate attachment limit. Use read_file for the full content. -->`;
-    const baseBudget =
-      remainingBytes - separatorBytes - utf8ByteLength(`${prefix}${suffix}`);
+    const sepBytes = fileBlocks.length ? 2 : 0
+    if (remaining <= sepBytes) break
+    const file = await readMentionedFile(mention, cwd, root, remaining - sepBytes)
+    if (!file) continue
+    const escaped = escapeXmlAttr(file.path), prefix = `<file path="${escaped}">\n`, suffix = '\n</file>'
+    const baseBudget = remaining - sepBytes - utf8Bytes(`${prefix}${suffix}`)
     const note = file.truncated
-      ? truncationNote
-      : utf8ByteLength(file.content) > baseBudget
-        ? aggregateNote
-        : "";
-    const fixedBytes = utf8ByteLength(`${prefix}${suffix}${note}`);
-    const contentBudget = remainingBytes - separatorBytes - fixedBytes;
-    if (contentBudget <= 0) {
-      break;
-    }
-    const content = utf8Prefix(file.content, contentBudget);
-    const rawContent = utf8Prefix(file.rawContent, contentBudget);
-    const block = `${prefix}${content}${suffix}${note}`;
-    const blockBytes = utf8ByteLength(block) + separatorBytes;
-    if (blockBytes > remainingBytes) {
-      break;
-    }
-    mentionedFiles.push(file.path);
-    resources.push({
-      path: file.path,
-      text: rawContent,
-      truncated: file.truncated || utf8ByteLength(file.rawContent) > contentBudget,
-    });
-    fileBlocks.push(block);
-    remainingBytes -= blockBytes;
+      ? `\n<!-- Note: ${escaped} was truncated (attachment limit is ${kb}KB). Use read_file for the full content. -->`
+      : utf8Bytes(file.content) > baseBudget
+        ? `\n<!-- Note: ${escaped} was truncated by the ${kb}KB aggregate attachment limit. Use read_file for the full content. -->` : ''
+    const contentBudget = remaining - sepBytes - utf8Bytes(`${prefix}${suffix}${note}`)
+    if (contentBudget <= 0) break
+    const block = `${prefix}${utf8Prefix(file.content, contentBudget)}${suffix}${note}`, blockBytes = utf8Bytes(block) + sepBytes
+    if (blockBytes > remaining) break
+    mentionedFiles.push(file.path)
+    resources.push({ path: file.path, text: utf8Prefix(file.rawContent, contentBudget), truncated: file.truncated || utf8Bytes(file.rawContent) > contentBudget })
+    fileBlocks.push(block); remaining -= blockBytes
   }
-
-  if (!fileBlocks.length) {
-    return { enhancedMessage: text, mentionedFiles: [], resources: [] };
-  }
-
-  return {
-    enhancedMessage: `<attached_files>\n${fileBlocks.join("\n\n")}\n</attached_files>\n\n${text}`,
-    mentionedFiles,
-    resources,
-  };
+  if (!fileBlocks.length) return { enhancedMessage: text, mentionedFiles: [], resources: [] }
+  return { enhancedMessage: `<attached_files>\n${fileBlocks.join('\n\n')}\n</attached_files>\n\n${text}`, mentionedFiles, resources }
 }
 
-function parseLineRange(raw: string): Omit<AtMentionedFile, "raw"> {
-  const hash = raw.lastIndexOf("#");
-  if (hash < 0) {
-    return { filePath: raw };
-  }
-
-  const range = raw.slice(hash + 1).match(/^L(\d+)(?:-L?(\d+))?$/);
-  if (!range) {
-    return { filePath: raw };
-  }
-
-  const startLine = Number.parseInt(range[1] ?? "1", 10);
-  const parsedEnd = range[2]
-    ? Number.parseInt(range[2], 10)
-    : undefined;
-  return {
-    filePath: raw.slice(0, hash),
-    startLine,
-    ...(parsedEnd === undefined ? {} : { endLine: parsedEnd }),
-  };
-}
-
-async function canonicalDirectory(path: string): Promise<string | undefined> {
+async function readMentionedFile(mention: AtMentionedFile, cwd: string, root: string, maxBytes: number) {
+  const candidate = isAbsolute(mention.filePath) ? mention.filePath : resolve(cwd, mention.filePath)
   try {
-    const canonical = await realpath(resolve(path));
-    return (await stat(canonical)).isDirectory() ? canonical : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function readMentionedFile(
-  mention: AtMentionedFile,
-  cwd: string,
-  root: string,
-  maxBytes: number,
-): Promise<
-  | {
-      readonly content: string;
-      readonly path: string;
-      readonly rawContent: string;
-      readonly truncated: boolean;
-    }
-  | undefined
-> {
-  const candidate = isAbsolute(mention.filePath)
-    ? mention.filePath
-    : resolve(cwd, mention.filePath);
-  try {
-    const canonical = await realpath(candidate);
-    if (!containedBy(root, canonical) || !(await stat(canonical)).isFile()) {
-      return undefined;
-    }
-
-    const blob = Bun.file(canonical);
-    const sourceTruncated = blob.size > maxBytes;
-    const bytes = new Uint8Array(
-      await blob.slice(0, Math.min(blob.size, maxBytes + 1)).arrayBuffer(),
-    );
-    const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes, {
-      stream: sourceTruncated,
-    });
-    if (raw.includes("\0")) {
-      return undefined;
-    }
-
-    const lines = raw.split("\n");
-    const start = Math.max(0, (mention.startLine ?? 1) - 1);
-    const requestedEnd = Math.max(start + 1, mention.endLine ?? lines.length);
-    const end = Math.min(lines.length, requestedEnd);
-    const selectedLines = lines.slice(start, end);
-    const numbered = selectedLines
-      .map((line, index) => `${start + index + 1} | ${line}`)
-      .join("\n");
-    if (start >= lines.length) {
-      return undefined;
-    }
-    const rawContent = selectedLines.join("\n");
-    const total = sourceTruncated ? `at least ${lines.length}` : String(lines.length);
-    const header = `[${canonical}: lines ${start + 1}-${end} of ${total}]`;
-    const content = `${header}\n${numbered}`;
-    const truncated = sourceTruncated || utf8ByteLength(content) > maxBytes;
-    return {
-      content: truncated ? utf8Prefix(content, maxBytes) : content,
-      path: canonical,
-      rawContent: sourceTruncated || utf8ByteLength(rawContent) > maxBytes ? utf8Prefix(rawContent, maxBytes) : rawContent,
-      truncated,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function containedBy(root: string, candidate: string): boolean {
-  const path = relative(root, candidate);
-  return path === "" || (!path.startsWith("..") && !isAbsolute(path));
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
-}
-
-function utf8Prefix(value: string, maxBytes: number): string {
-  const encoded = new TextEncoder().encode(value);
-  if (encoded.byteLength <= maxBytes) {
-    return value;
-  }
-  return new TextDecoder().decode(encoded.slice(0, maxBytes), {
-    stream: true,
-  });
-}
-
-function escapeXmlAttribute(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    const canonical = await realpath(candidate), rel = relative(root, canonical)
+    if ((rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) || !(await stat(canonical)).isFile()) return undefined
+    const blob = Bun.file(canonical), sourceTruncated = blob.size > maxBytes
+    const bytes = new Uint8Array(await blob.slice(0, Math.min(blob.size, maxBytes + 1)).arrayBuffer())
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: sourceTruncated })
+    if (raw.includes('\0')) return undefined
+    const lines = raw.split('\n'), start = Math.max(0, (mention.startLine ?? 1) - 1)
+    if (start >= lines.length) return undefined
+    const end = Math.min(lines.length, Math.max(start + 1, mention.endLine ?? lines.length)), selected = lines.slice(start, end)
+    const rawContent = selected.join('\n'), total = sourceTruncated ? `at least ${lines.length}` : String(lines.length)
+    const content = `[${canonical}: lines ${start + 1}-${end} of ${total}]\n${selected.map((l, i) => `${start + i + 1} | ${l}`).join('\n')}`
+    const truncated = sourceTruncated || utf8Bytes(content) > maxBytes
+    return { content: truncated ? utf8Prefix(content, maxBytes) : content, path: canonical, rawContent: sourceTruncated || utf8Bytes(rawContent) > maxBytes ? utf8Prefix(rawContent, maxBytes) : rawContent, truncated }
+  } catch { return undefined }
 }

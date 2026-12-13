@@ -3,13 +3,8 @@
 
 import { ValidationError } from '../core/errors.js'
 import {
-  COORDINATOR_NAME,
-  MAIN_CHANNEL,
-  WILDCARD_CHANNEL,
-  type SwarmChannelRecord,
-  type SwarmChannelSummary,
-  type SwarmMemberRecord,
-  type SwarmMemberRole,
+  COORDINATOR_NAME, MAIN_CHANNEL, WILDCARD_CHANNEL,
+  type SwarmChannelRecord, type SwarmChannelSummary, type SwarmMemberRecord, type SwarmMemberRole,
 } from './types.js'
 
 export const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
@@ -17,73 +12,36 @@ export const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export function assertValidChannelName(name: string, field = 'channel'): string {
   const trimmed = name.trim()
   if (!CHANNEL_NAME_PATTERN.test(trimmed)) {
-    throw new ValidationError(
-      field,
-      'channel name must be 1-32 chars of lowercase [a-z0-9_-] starting with a letter or digit',
-      name,
-    )
+    throw new ValidationError(field, 'channel name must be 1-32 chars of lowercase [a-z0-9_-] starting with a letter or digit', name)
   }
   return trimmed
 }
 
-export function roleHasWildcardChannels(role: SwarmMemberRole): boolean {
-  return role === 'coordinator' || role === 'narrator' || role === 'monitor'
-}
+export const roleHasWildcardChannels = (role: SwarmMemberRole): boolean =>
+  role === 'coordinator' || role === 'narrator' || role === 'monitor'
 
-export function defaultChannelsForRole(role: SwarmMemberRole): string[] {
-  return roleHasWildcardChannels(role) ? [WILDCARD_CHANNEL] : [MAIN_CHANNEL]
-}
+export const defaultChannelsForRole = (role: SwarmMemberRole): string[] =>
+  roleHasWildcardChannels(role) ? [WILDCARD_CHANNEL] : [MAIN_CHANNEL]
 
-export function createMainChannel(nowIso: string): SwarmChannelRecord {
-  return {
-    name: MAIN_CHANNEL,
-    topic: 'Primary shared swarm board',
-    created_by: COORDINATOR_NAME,
-    created_at: nowIso,
-    archived: false,
-  }
-}
+export const createMainChannel = (nowIso: string): SwarmChannelRecord => ({
+  name: MAIN_CHANNEL, topic: 'Primary shared swarm board', created_by: COORDINATOR_NAME, created_at: nowIso, archived: false,
+})
 
-export function memberCanSeeChannel(
-  role: SwarmMemberRole,
-  subscribedChannels: readonly string[],
-  channelName: string,
-): boolean {
-  if (channelName === MAIN_CHANNEL) return true
-  if (roleHasWildcardChannels(role)) return true
-  if (subscribedChannels.includes(WILDCARD_CHANNEL)) return true
-  return subscribedChannels.includes(channelName)
-}
+export const memberCanSeeChannel = (role: SwarmMemberRole, subscribed: readonly string[], channelName: string): boolean =>
+  channelName === MAIN_CHANNEL || roleHasWildcardChannels(role) || subscribed.includes(WILDCARD_CHANNEL) || subscribed.includes(channelName)
 
-export function memberExplicitlySubscribedToChannel(
-  role: SwarmMemberRole,
-  subscribedChannels: readonly string[],
-  channelName: string,
-): boolean {
-  if (channelName === MAIN_CHANNEL) return true
-  if (subscribedChannels.includes(channelName)) return true
-  return role === 'coordinator' && subscribedChannels.includes(WILDCARD_CHANNEL)
-}
+export const memberExplicitlySubscribedToChannel = (role: SwarmMemberRole, subscribed: readonly string[], channelName: string): boolean =>
+  channelName === MAIN_CHANNEL || subscribed.includes(channelName) || (role === 'coordinator' && subscribed.includes(WILDCARD_CHANNEL))
 
-export function normalizeWorkerChannelList(
-  role: SwarmMemberRole,
-  requested: readonly string[],
-): string[] {
-  if (roleHasWildcardChannels(role)) {
-    return [WILDCARD_CHANNEL]
-  }
+export function normalizeWorkerChannelList(role: SwarmMemberRole, requested: readonly string[]): string[] {
+  if (roleHasWildcardChannels(role)) return [WILDCARD_CHANNEL]
   const seen = new Set<string>()
   const result: string[] = []
   for (const raw of requested) {
     const clean = assertValidChannelName(raw, 'channels')
-    if (!seen.has(clean)) {
-      seen.add(clean)
-      result.push(clean)
-    }
+    if (!seen.has(clean)) { seen.add(clean); result.push(clean) }
   }
-  if (!seen.has(MAIN_CHANNEL)) {
-    result.push(MAIN_CHANNEL)
-  }
+  if (!seen.has(MAIN_CHANNEL)) result.push(MAIN_CHANNEL)
   return result
 }
 
@@ -91,32 +49,19 @@ export function computeChannelSummaries(
   channels: Iterable<SwarmChannelRecord>,
   members: Iterable<SwarmMemberRecord>,
 ): SwarmChannelSummary[] {
-  const livingMembers = [...members].filter(member => !member.killed)
+  let livingCount = 0
+  const counts = new Map<string, number>()
+  for (const member of members) {
+    if (member.killed) continue
+    livingCount += 1
+    for (const ch of member.channels) counts.set(ch, (counts.get(ch) ?? 0) + 1)
+  }
   const summaries: SwarmChannelSummary[] = []
-  for (const channel of channels) {
-    let subscriberCount = 0
-    if (channel.name === MAIN_CHANNEL) {
-      // Coordinator plus every non-killed swarm member reads #main.
-      subscriberCount = 1 + livingMembers.length
-    } else {
-      for (const member of livingMembers) {
-        if (member.channels.includes(channel.name)) {
-          subscriberCount += 1
-        }
-      }
-    }
+  for (const ch of channels) {
     summaries.push({
-      name: channel.name,
-      topic: channel.topic,
-      created_by: channel.created_by,
-      archived: channel.archived,
-      subscriber_count: subscriberCount,
+      name: ch.name, topic: ch.topic, created_by: ch.created_by, archived: ch.archived,
+      subscriber_count: ch.name === MAIN_CHANNEL ? 1 + livingCount : (counts.get(ch.name) ?? 0),
     })
   }
-  summaries.sort((left, right) => {
-    if (left.name === MAIN_CHANNEL) return -1
-    if (right.name === MAIN_CHANNEL) return 1
-    return left.name.localeCompare(right.name)
-  })
-  return summaries
+  return summaries.sort((a, b) => a.name === MAIN_CHANNEL ? -1 : b.name === MAIN_CHANNEL ? 1 : a.name.localeCompare(b.name))
 }

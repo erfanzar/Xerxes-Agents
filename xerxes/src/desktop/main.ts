@@ -1,285 +1,190 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Electron entry. Owns independent workspace windows and their daemon connections; everything
- * renderer-side crosses the preload bridge (`daemon:call` in, `daemon:event`
- * out). The renderer is sandboxed with no Node access and a self-only CSP —
- * those properties are the design, not configuration.
- */
-
 import { app, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, webContents, type IpcMainInvokeEvent } from 'electron'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { activateWorkspaceView } from './main/workspaceNavigation.js'
-import { cleanFolder, contextKey, contextLabel, contextScope, contextSessions, latestSessionIn, sameRemote, sessionsFor, type WorkspaceContext } from './main/contextNavigation.js'
-import { loadWindowLayout, saveWindowLayout, visibleWindowBounds, WindowLayoutRecorder, type SavedWindow } from './main/windowState.js'
-import {
-  applyChromiumPerformanceSwitches,
-  createIdleCacheTrimmer,
-  pickEvictableBackgroundViews,
-  planStartupSurfaces,
-  setBoundedMapEntry,
-} from './main/perfHygiene.js'
-import { SurfaceSession } from './main/surfaceSession.js'
-import { WindowRoutes } from './main/windowRoutes.js'
-import { windowRecovery } from './main/windowRecovery.js'
-import { desktopMachineCommand } from './main/machines.js'
-import { SavedHostContexts } from './main/savedHosts.js'
-import { SavedLocalContexts } from './main/savedLocal.js'
-import { xerxesHome } from '../daemon/paths.js'
-import { DaemonRpc } from './main/daemon.js'
-import { DesktopProviderForwarding } from './main/providerForwarding.js'
-import { localActiveProfile } from './main/profileSync.js'
-import { ProviderAccountDirectory } from './main/providerAccounts.js'
-import { spawnSecretWriter } from './main/remoteCredentials.js'
-import { ensureRemoteProviderClis } from './main/remoteProviderSetup.js'
-import { ensureLocalProviderClis } from './main/localProviderSetup.js'
+import { errorMessage, isRecord } from '../core/parse.js'
 import { ProviderAccountRegistry } from '../auth/providerAccountRegistry.js'
-import { GlobalProviderAccounts } from './main/globalProviderAccounts.js'
-import { runBunProviderAccountLogin } from './main/providerAccountLogin.js'
-import { RemoteNetwork } from './main/remoteNetwork.js'
-import { BrowserTab } from './main/browserTab.js'
-import { startAppUpdates } from './main/appUpdateController.js'
-import { registerDaemonBridge, registerSuperagentBridge, detachDaemon } from './main/ipc.js'
-import { dictationPort, transcribeDictation } from './main/voice.js'
-import { localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
-import {
-  openRemote,
-  remoteTarget,
-  runCaptured,
-  sshOptions,
-  type RemoteConnection,
-  type RemoteTarget,
-} from './main/remote.js'
-import { SharedRemoteTunnelPool } from './main/remoteTunnelPool.js'
-import { verifyRemoteHost } from './main/remoteHostTrust.js'
+import { xerxesHome } from '../daemon/paths.js'
 import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
 import { sshFailure } from '../security/sshDiagnostics.js'
-import { readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
-import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
+import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatImageRequestOf, externalUrlOf } from './chatMediaShared.js'
+import { FILE_ACTION_CHANNEL, fileActionRequestOf } from './fileActionShared.js'
+import { HUB_HEALTH_STATE_EVENT } from './hubHealthShared.js'
+import { MAC_PERMISSIONS_STATE_EVENT } from './macPermissionsShared.js'
+import { startAppUpdates } from './main/appUpdateController.js'
+import { BrowserTab } from './main/browserTab.js'
+import { readLocalChatImage, readRemoteChatImage } from './main/chatMedia.js'
+import { cleanFolder, contextKey, contextLabel, contextScope, contextSessions, latestSessionIn, sameRemote, sessionsFor, type WorkspaceContext } from './main/contextNavigation.js'
+import { DaemonRpc } from './main/daemon.js'
+import { performFileAction } from './main/fileActions.js'
+import { GlobalProviderAccounts } from './main/globalProviderAccounts.js'
 import { createCliRunner } from './main/hubCli.js'
 import { createHubCockpit } from './main/hubCockpit.js'
 import { registerHubCockpitIpc } from './main/hubCockpitIpc.js'
+import { createHubHealth, createNodeHubHealthPort, registerHubHealthIpc } from './main/hubHealth.js'
 import { nodeHubHttp } from './main/hubHttp.js'
+import { createNodeShareDeps, createShareRegistry, shareRemoteWorkspace, type HubShareDeps, type HubShareHandle } from './main/hubShare.js'
 import { connectHubSocket } from './main/hubSocket.js'
 import { createHubStorage } from './main/hubStorage.js'
-import { createNodeShareDeps, createShareRegistry, shareRemoteWorkspace, type HubShareDeps, type HubShareHandle } from './main/hubShare.js'
+import { detachDaemon, registerDaemonBridge, registerSuperagentBridge } from './main/ipc.js'
+import { LiveSpeech } from './main/liveSpeech.js'
+import { AGY_TERMS_URL, ensureLocalProviderClis, installLocalAgyCli } from './main/localProviderSetup.js'
+import { desktopMachineCommand } from './main/machines.js'
+import { readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
 import { createMacPermissions, registerMacPermissionsIpc } from './main/macPermissions.js'
 import { electronMacPermissionsPort } from './main/macPermissionsPort.js'
-import { MAC_PERMISSIONS_STATE_EVENT } from './macPermissionsShared.js'
-import { createHubHealth, createNodeHubHealthPort, registerHubHealthIpc } from './main/hubHealth.js'
-import { HUB_HEALTH_STATE_EVENT } from './hubHealthShared.js'
-import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatImageRequestOf, externalUrlOf } from './chatMediaShared.js'
-import { readLocalChatImage, readRemoteChatImage } from './main/chatMedia.js'
+import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
+import { applyChromiumPerformanceSwitches, createIdleCacheTrimmer, pickEvictableBackgroundViews, planStartupSurfaces, setBoundedMapEntry } from './main/perfHygiene.js'
+import { localActiveProfile } from './main/profileSync.js'
 import { resolveProjectIconDataUrl } from './main/projectFavicon.js'
-import { FILE_ACTION_CHANNEL, fileActionRequestOf } from './fileActionShared.js'
-import { performFileAction } from './main/fileActions.js'
+import { runBunProviderAccountLogin } from './main/providerAccountLogin.js'
+import { ProviderAccountDirectory } from './main/providerAccounts.js'
+import { DesktopProviderForwarding } from './main/providerForwarding.js'
+import { openRemote, remoteTarget, runCaptured, sshOptions, type RemoteConnection, type RemoteTarget } from './main/remote.js'
+import { verifyRemoteHost } from './main/remoteHostTrust.js'
+import { spawnSecretWriter } from './main/remoteCredentials.js'
+import { RemoteNetwork } from './main/remoteNetwork.js'
+import { ensureRemoteProviderClis, installRemoteAgyCli } from './main/remoteProviderSetup.js'
+import { SharedRemoteTunnelPool } from './main/remoteTunnelPool.js'
 import { sanitizeDesktopInheritedEnv, sanitizeTmpdirEnv } from './main/safeTmp.js'
+import { SavedHostContexts } from './main/savedHosts.js'
+import { SavedLocalContexts } from './main/savedLocal.js'
+import { SurfaceSession } from './main/surfaceSession.js'
+import { appleSpeechRunner, desktopDictation, voiceOptions } from './main/voice.js'
+import { windowRecovery } from './main/windowRecovery.js'
+import { WindowRoutes } from './main/windowRoutes.js'
+import { loadWindowLayout, saveWindowLayout, visibleWindowBounds, WindowLayoutRecorder, type SavedWindow } from './main/windowState.js'
+import { activateWorkspaceView } from './main/workspaceNavigation.js'
+import { loadDesktopWorkspace, localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
 
-// Drop stale TMPDIR/TEMP/TMP inherited from ephemeral launcher shells (ENOENT),
-// and a parent Antigravity sandbox's private variables so a child `agy acp`
-// never borrows another agy instance's internals.
 sanitizeTmpdirEnv()
 sanitizeDesktopInheritedEnv()
 
-/** Keep an SSH conversation on this computer's sign-in provider; a failure is logged, never thrown. */
-async function followLocalProviders(forwarding: DesktopProviderForwarding): Promise<void> {
-  const result = await forwarding.follow()
-  if (result.status === 'failed') console.warn(`Could not use this computer's sign-in provider on the SSH host: ${result.reason}`)
+const APP_NAME = 'Xerxes Agents', REATTACH_GRACE_MS = 35_000, CONTEXT_READER_TTL_MS = 15_000, NOTIFICATION_DEDUP_MS = 2_500
+const MAX_GOAL_PHASE_ENTRIES = 256, MAX_RECENT_NOTIFICATIONS = 128
+const here = dirname(fileURLToPath(import.meta.url)), rendererHtml = join(here, 'renderer', 'index.html')
+const bundledBun = join(here, '..', 'bun'), bundledRuntime = join(here, '..', 'runtime', 'cli.js')
+if (!process.env.XERXES_TUI_BUN_DAEMON && !process.env.XERXES_BUN_DAEMON && existsSync(bundledRuntime)) process.env.XERXES_BUN_DAEMON = bundledRuntime
+if (!process.env.XERXES_TUI_BUN && !process.env.XERXES_BUN && existsSync(bundledBun)) process.env.XERXES_BUN = bundledBun
+const speechPath = join(here, 'xerxes-speech'), runSpeech = appleSpeechRunner()
+const speechHelper = process.platform === 'darwin' && Number.parseInt(process.getSystemVersion(), 10) >= 26 && existsSync(speechPath) ? speechPath : null
+
+app.setName(APP_NAME); process.title = APP_NAME
+if (!app.requestSingleInstanceLock()) app.exit(0)
+applyChromiumPerformanceSwitches(app.commandLine)
+
+interface SuperagentRemoteEntry { readonly id: string; readonly label: string; readonly host: string; readonly project_dir: string; readonly socket_path: string }
+interface WorkspaceSurface {
+  readonly host: BrowserWindow; readonly view: WebContentsView | null; lastActiveAt: number; hasActiveTurn: boolean
+  readonly isBusy: () => boolean; readonly onHostHidden: (hidden: boolean) => void; readonly suspendBrowser: () => void
 }
 
-const APP_NAME = 'Xerxes Agents'
-/** Always-local Mac daemon dedicated to Superagent RPCs + remote SSH workspace federation. */
-let localSuperagentDaemon: DaemonRpc | null = null
-interface SuperagentRemoteEntry {
-  readonly id: string
-  readonly label: string
-  readonly host: string
-  readonly project_dir: string
-  readonly socket_path: string
-}
-const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>()
+let localSuperagentDaemon: DaemonRpc | null = null, localContextDaemon: DaemonRpc | null = null, hubShareDeps: HubShareDeps | null = null
+let notificationsEnabled = true, unreadNotificationCount = 0, systemSuspendedOrLocked = false, quitting = false
+let saveTimer: ReturnType<typeof setTimeout> | undefined, cachedAppIcon: ReturnType<typeof nativeImage.createFromPath> | null | undefined
 
-function collectSuperagentRemotes(): SuperagentRemoteEntry[] {
-  const deduped = new Map<string, SuperagentRemoteEntry>()
-  for (const entry of superagentRemotesBySurface.values()) {
-    deduped.set(entry.id, entry)
-  }
-  return [...deduped.values()]
+const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>(), goalPhases = new Map<string, string>()
+const activeNotifications = new Set<Electron.Notification>(), recentNotifications = new Map<string, number>(), activeHubShares = new Set<() => void>()
+const windowRoutes = new WindowRoutes<IpcMainInvokeEvent>(), registeredChannels = new Set<string>(), cleanupWindows = new Set<() => void>()
+const workspaceSurfaces = new Map<number, WorkspaceSurface>(), activeSurfaces = new Map<number, number>()
+const contextReaders = new Map<number, () => Promise<WorkspaceContext>>(), surfaceSessions = new Map<number, SurfaceSession>()
+const viewClosers = new Map<number, () => void>(), occludedSurfaces = new Set<number>(), hiddenWindows = new WeakSet<BrowserWindow>()
+const remoteTunnelPool = new SharedRemoteTunnelPool(), verifiedSshTargets = new Set<string>(), remoteProviderSetupStarted = new Set<string>()
+const windowStates = new WindowLayoutRecorder()
+
+const workspaceFile = (): string => join(xerxesHome(), 'desktop.json')
+const layoutFile = (): string => join(xerxesHome(), 'desktop-windows.json')
+const loadWorkspace = (): string | null => loadDesktopWorkspace(workspaceFile())
+const fetchSessionLists = async (rpc: DaemonRpc) => {
+  const [savedRows, liveRows] = await Promise.all([
+    rpc.call<Record<string, unknown>>('session.list', { kind: 'main', scope: 'global', limit: 60 }),
+    rpc.call<Record<string, unknown>>('session.active_list', { history_limit: 0 }),
+  ])
+  return { saved: savedRows.sessions, live: liveRows.sessions }
 }
+const hubShareDepsOf = (): HubShareDeps => (hubShareDeps ??= createNodeShareDeps({ home: xerxesHome(), cli: createCliRunner(process.env, homedir()) }))
+const shareWithHub = createShareRegistry(input => shareRemoteWorkspace(hubShareDepsOf(), input))
+const savedHostContexts = new SavedHostContexts({ list: () => desktopMachineCommand(join(xerxesHome(), 'machines.json'), 'list') })
+const savedLocalContexts = new SavedLocalContexts({
+  workspaces: () => localDesktopWorkspaces(workspaceFile()),
+  fetchSessions: () => fetchSessionLists((localContextDaemon ??= new DaemonRpc({ projectDir: homedir() }))),
+})
+
+const superagentRemoteId = (host: string, projectDir: string): string =>
+  `ssh:${host.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'remote'}:${createHash('sha256').update(`${host}:${projectDir}`).digest('hex').slice(0, 12)}`
 
 function syncSuperagentRemotesToLocalDaemon(): void {
-  const remotes = collectSuperagentRemotes()
-  if (localSuperagentDaemon === null && remotes.length === 0) return
-  const daemon = getLocalSuperagentDaemon()
-  void daemon.call('superagent.remotes.sync', { workspaces: remotes }).catch(() => {
-    // Best-effort sync; retries on reconnect or next remote change.
-  })
+  const deduped = new Map<string, SuperagentRemoteEntry>()
+  for (const e of superagentRemotesBySurface.values()) deduped.set(e.id, e)
+  if (localSuperagentDaemon === null && deduped.size === 0) return
+  void getLocalSuperagentDaemon().call('superagent.remotes.sync', { workspaces: [...deduped.values()] }).catch(() => { /* retry on next change */ })
 }
-
 function getLocalSuperagentDaemon(): DaemonRpc {
   if (localSuperagentDaemon !== null) return localSuperagentDaemon
   localSuperagentDaemon = new DaemonRpc({ projectDir: homedir() })
-  localSuperagentDaemon.onConnection(online => {
-    if (online && superagentRemotesBySurface.size > 0) {
-      syncSuperagentRemotesToLocalDaemon()
-    }
-  })
-  if (superagentRemotesBySurface.size > 0) {
-    syncSuperagentRemotesToLocalDaemon()
-  }
+  localSuperagentDaemon.onConnection(online => { if (online && superagentRemotesBySurface.size > 0) syncSuperagentRemotesToLocalDaemon() })
+  if (superagentRemotesBySurface.size > 0) syncSuperagentRemotesToLocalDaemon()
   return localSuperagentDaemon
 }
-
-function superagentRemoteId(host: string, projectDir: string): string {
-  const safeHost = host.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40) || 'remote'
-  const hash = createHash('sha256').update(`${host}:${projectDir}`).digest('hex').slice(0, 12)
-  return `ssh:${safeHost}:${hash}`
+async function followLocalProviders(forwarding: DesktopProviderForwarding): Promise<void> {
+  const res = await forwarding.follow()
+  if (res.status === 'failed') console.warn(`Could not use this computer's sign-in provider on the SSH host: ${res.reason}`)
 }
-/** Longer than the runtime's 30 s connection-lease grace, so a reattach always wins. */
-const REATTACH_GRACE_MS = 35_000
-const here = dirname(fileURLToPath(import.meta.url))
-// Prefer the packaged runtime while preserving explicit developer overrides.
-const bundledBun = join(here, '..', 'bun')
-const bundledRuntime = join(here, '..', 'runtime', 'cli.js')
-if (!process.env.XERXES_TUI_BUN_DAEMON && !process.env.XERXES_BUN_DAEMON && existsSync(bundledRuntime)) process.env.XERXES_BUN_DAEMON = bundledRuntime
-if (!process.env.XERXES_TUI_BUN && !process.env.XERXES_BUN && existsSync(bundledBun)) process.env.XERXES_BUN = bundledBun
-
-// A source launch runs inside Electron's stock executable, whose fallback
-// identity is literally "Electron" unless the application claims its own name
-// before ready. Keep native menus, notifications, window titles, and the macOS
-// dock label aligned with the product instead of exposing the host runtime.
-app.setName(APP_NAME)
-process.title = APP_NAME
-
-// Electron scopes this lock to userData, so isolated profiles remain independent.
-// Exit before registering persistence or runtime handlers: a duplicate must not
-// overwrite the first process's window layout or attach another daemon client.
-if (!app.requestSingleInstanceLock()) app.exit(0)
-// Disable unused Chromium background networking/sync/component services before ready.
-applyChromiumPerformanceSwitches(app.commandLine)
+function appIcon(): ReturnType<typeof nativeImage.createFromPath> | undefined {
+  if (cachedAppIcon !== undefined) return cachedAppIcon ?? undefined
+  for (const c of [join(here, '..', '..', '..', 'assets', 'logo.png'), join(process.cwd(), 'assets', 'logo.png')]) {
+    if (!existsSync(c)) continue
+    const img = nativeImage.createFromPath(c)
+    if (!img.isEmpty()) return (cachedAppIcon = img)
+  }
+  return (cachedAppIcon = null) ?? undefined
+}
 app.on('second-instance', () => {
   void app.whenReady().then(() => {
-    const window = BrowserWindow.getFocusedWindow()
-      ?? BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed())
-      ?? createWorkspaceWindow(loadWorkspace())
-    if (window.isMinimized()) window.restore()
-    window.show()
-    window.focus()
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(c => !c.isDestroyed()) ?? createWorkspaceWindow(loadWorkspace())
+    if (win.isMinimized()) win.restore(); win.show(); win.focus()
   })
 })
-
-/**
- * The phoenix mark lives at the checkout root (assets/logo.png). dist/desktop
- * is three levels down, so resolve up from the bundle — and fall back to cwd
- * for the odd direct launch. Absent file = stock Electron icon, not a crash.
- */
-function appIcon(): ReturnType<typeof nativeImage.createFromPath> | undefined {
-  const candidates = [
-    join(here, '..', '..', '..', 'assets', 'logo.png'),
-    join(process.cwd(), 'assets', 'logo.png'),
-  ]
-  for (const candidate of candidates) {
-    if (!existsSync(candidate)) continue
-    const image = nativeImage.createFromPath(candidate)
-    if (!image.isEmpty()) return image
-  }
-  return undefined
-}
-
-// ── Native notifications + launch at login ──────────────────────────────
-// Local and SSH workspace events share the same native display policy.
-
-let notificationsEnabled = true
-
-/** Last goal phase seen per session, so a repeated status_update never pings twice. */
-const goalPhases = new Map<string, string>()
-const MAX_GOAL_PHASE_ENTRIES = 256
-/** Keep live Electron Notification instances strongly referenced until dismissed so click handlers never GC. */
-const activeNotifications = new Set<Electron.Notification>()
-/** Short-window dedup so multiple retained views attached to one daemon never fire duplicate alerts. */
-const recentNotifications = new Map<string, number>()
-const MAX_RECENT_NOTIFICATIONS = 128
-const NOTIFICATION_DEDUP_MS = 2_500
-let unreadNotificationCount = 0
-
 function clearUnreadNotifications(): void {
   if (unreadNotificationCount === 0) return
   unreadNotificationCount = 0
   if (process.platform === 'darwin') app.dock?.setBadge('')
 }
-
-function navigateNotificationTarget(
-  window: BrowserWindow,
-  contents: Electron.WebContents,
-  target: NotifyTarget | undefined,
-  stillBound: () => boolean,
-): void {
-  if (window.isDestroyed() || contents.isDestroyed() || !stillBound()) return
-  if (window.isMinimized()) window.restore()
-  window.show()
-  window.focus()
-  // The host may still be showing another retained local or SSH workspace.
-  activateSurface(contents.id)
-  // Open what the notification was about: its task, and an artifact when there is one.
+function navigateNotificationTarget(win: BrowserWindow, contents: Electron.WebContents, target: NotifyTarget | undefined, stillBound: () => boolean): void {
+  if (win.isDestroyed() || contents.isDestroyed() || !stillBound()) return
+  if (win.isMinimized()) win.restore(); win.show(); win.focus(); activateSurface(contents.id)
   if (target && !contents.isDestroyed()) contents.send('desktop:navigate', target)
 }
-
-function deliverNotification(
-  window: BrowserWindow,
-  contents: Electron.WebContents,
-  decision: NotifyDecision,
-  stillBound: () => boolean,
-  dedupKey?: string,
-): boolean {
-  if (window.isDestroyed()) return false
+function deliverNotification(win: BrowserWindow, contents: Electron.WebContents, decision: NotifyDecision, stillBound: () => boolean, dedupKey?: string): boolean {
+  if (win.isDestroyed()) return false
   if (dedupKey) {
-    const now = Date.now()
-    const previous = recentNotifications.get(dedupKey)
-    if (previous !== undefined && now - previous < NOTIFICATION_DEDUP_MS) return false
+    const now = Date.now(), prev = recentNotifications.get(dedupKey)
+    if (prev !== undefined && now - prev < NOTIFICATION_DEDUP_MS) return false
     setBoundedMapEntry(recentNotifications, dedupKey, now, MAX_RECENT_NOTIFICATIONS)
   }
-  const focused = window.isFocused()
-  if (!focused) {
+  if (!win.isFocused()) {
     unreadNotificationCount += 1
-    if (process.platform === 'darwin') {
-      app.dock?.setBadge(String(unreadNotificationCount))
-      app.dock?.bounce(decision.urgent ? 'critical' : 'informational')
-    } else {
-      window.flashFrame(true)
-    }
+    if (process.platform === 'darwin') { app.dock?.setBadge(String(unreadNotificationCount)); app.dock?.bounce(decision.urgent ? 'critical' : 'informational') }
+    else win.flashFrame(true)
   }
   if (!Notification.isSupported()) return false
-  const ping = new Notification({
-    title: decision.title,
-    body: decision.body,
-    silent: false,
-    ...(process.platform === 'linux' ? { urgency: decision.urgent ? 'critical' : 'normal' } : {}),
-  })
+  const ping = new Notification({ title: decision.title, body: decision.body, silent: false, ...(process.platform === 'linux' ? { urgency: decision.urgent ? 'critical' : 'normal' } : {}) })
   activeNotifications.add(ping)
   const release = () => { activeNotifications.delete(ping) }
   ping.once('close', release)
-  ping.once('failed', (_event, error) => {
-    release()
-    console.warn('[desktop:notify] system notification failed:', error)
-  })
-  ping.on('click', () => {
-    release()
-    clearUnreadNotifications()
-    navigateNotificationTarget(window, contents, decision.target, stillBound)
-  })
+  ping.once('failed', (_e, err) => { release(); console.warn('[desktop:notify] system notification failed:', err) })
+  ping.on('click', () => { release(); clearUnreadNotifications(); navigateNotificationTarget(win, contents, decision.target, stillBound) })
   ping.show()
   return true
 }
-
-function maybeNotify(window: BrowserWindow, contents: Electron.WebContents, type: string, payload: Record<string, unknown>, stillBound: () => boolean, dedupScope = ''): void {
-  // Track transitions even when notifications are off, so enabling them never replays one.
+function maybeNotify(win: BrowserWindow, contents: Electron.WebContents, type: string, payload: Record<string, unknown>, stillBound: () => boolean, dedupScope = ''): void {
   const unwrapped = unwrapAttentionEvent({ type, payload })
   let previousGoalPhase: string | undefined
   if (unwrapped.type === 'status_update' && typeof unwrapped.payload.goal_phase === 'string') {
@@ -287,483 +192,211 @@ function maybeNotify(window: BrowserWindow, contents: Electron.WebContents, type
     previousGoalPhase = goalPhases.get(key)
     setBoundedMapEntry(goalPhases, key, unwrapped.payload.goal_phase, MAX_GOAL_PHASE_ENTRIES)
   }
-  if (window.isDestroyed()) return
-  const decision = shouldNotify({ type, payload }, { enabled: notificationsEnabled, anyWindowFocused: window.isFocused() }, previousGoalPhase)
-  if (!decision) return
-  const dedupKey = `${dedupScope}:${notificationDedupKey({ type, payload }, decision)}`
-  deliverNotification(window, contents, decision, stillBound, dedupKey)
+  if (win.isDestroyed()) return
+  const decision = shouldNotify({ type, payload }, { enabled: notificationsEnabled, anyWindowFocused: win.isFocused() }, previousGoalPhase)
+  if (decision) deliverNotification(win, contents, decision, stillBound, `${dedupScope}:${notificationDedupKey({ type, payload }, decision)}`)
 }
-
-// ── Workspace selection ─────────────────────────────────────────────────
-// A workspace is a folder: the shared daemon isolates its sessions, and the
-// sidebar groups every chat under its folder name. The chosen folder is the
-// window's daemon target, persisted across launches.
-
-const workspaceFile = (): string => join(xerxesHome(), 'desktop.json')
-// Shares connected SSH workspaces with the linked Hub as a last-resort route. Created on first use.
-let hubShareDeps: HubShareDeps | null = null
-const hubShareDepsOf = (): HubShareDeps => (hubShareDeps ??= createNodeShareDeps({ home: xerxesHome(), cli: createCliRunner(process.env, homedir()) }))
-// One relay per host label across every window and view (see createShareRegistry).
-const shareWithHub = createShareRegistry(input => shareRemoteWorkspace(hubShareDepsOf(), input))
-/** Open remote SSH views that can re-share immediately if the user configures a Hub later. */
-const activeHubShares = new Set<() => void>()
-
-function loadWorkspace(): string | null {
-  // Legacy fallback for installations without a saved window layout.
-  try {
-    const raw = readFileSync(workspaceFile(), 'utf8')
-    const parsed = JSON.parse(raw) as { workspace?: unknown }
-    return typeof parsed.workspace === 'string' && parsed.workspace ? parsed.workspace : null
-  } catch {
-    return null
-  }
+const pickWorkspace = async (): Promise<string | null> => {
+  const res = await dialog.showOpenDialog({ title: 'Choose a workspace folder', defaultPath: homedir(), properties: ['openDirectory', 'createDirectory'] })
+  return res.canceled || !res.filePaths[0] ? null : res.filePaths[0]
 }
-
-async function pickWorkspace(): Promise<string | null> {
-  const result = await dialog.showOpenDialog({
-    title: 'Choose a workspace folder',
-    defaultPath: homedir(),
-    properties: ['openDirectory', 'createDirectory'],
-  })
-  return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
+const sharedWebPreferences = () => ({
+  contextIsolation: true, backgroundThrottling: false, nodeIntegration: false, sandbox: true,
+  spellcheck: false, enableWebSQL: false, webviewTag: false, preload: join(here, 'preload.js'),
+})
+function lockDownContents(contents: Electron.WebContents): void {
+  contents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
+  contents.on('will-navigate', event => event.preventDefault())
 }
-
 function createWindow(saved?: SavedWindow): BrowserWindow {
-  // Windows/Linux window icon (macOS reads the dock tile set at boot).
   const windowIcon = process.platform === 'darwin' ? undefined : appIcon()
-  const window = new BrowserWindow({
-    title: APP_NAME,
-    width: 1560,
-    height: 980,
-    ...(saved ? visibleWindowBounds(saved.bounds, screen.getAllDisplays().map(display => display.workArea)) : {}),
-    minWidth: 760,
-    minHeight: 560,
-    // Native backdrop material is visible through navigation only. Content
-    // remains opaque for legibility; the traffic lights stay system-owned.
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    // Center the 14px native buttons in the renderer's 52px top bar.
-    trafficLightPosition: { x: 16, y: 19 },
+  const win = new BrowserWindow({
+    title: APP_NAME, width: 1560, height: 980, minWidth: 760, minHeight: 560,
+    ...(saved ? visibleWindowBounds(saved.bounds, screen.getAllDisplays().map(d => d.workArea)) : {}),
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default', trafficLightPosition: { x: 16, y: 19 },
     ...(windowIcon ? { icon: windowIcon } : {}),
     backgroundColor: process.platform === 'darwin' ? '#00000000' : '#000000',
-    // Always active: with 'followWindow' the material went inactive whenever
-    // another app had focus and stopped sampling what is behind the window,
-    // so a transparent background kept showing a frozen copy of whatever was
-    // there (another app's window) instead of the live view.
     ...(process.platform === 'darwin' ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const } : {}),
-    show: false,
-    webPreferences: {
-      contextIsolation: true,
-      // Keep the active window's GPU compositor and IPC updates live behind
-      // other apps / macOS Mission Control; covered workspace views are
-      // explicitly throttled via setBackgroundThrottling(true) in syncWindowVisibility.
-      backgroundThrottling: false,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: false,
-      enableWebSQL: false,
-      webviewTag: false,
-      preload: join(here, 'preload.js'),
-    },
+    show: false, webPreferences: sharedWebPreferences(),
   })
-
-  window.once('ready-to-show', () => {
-    if (saved?.maximized) window.maximize()
-    if (saved?.fullscreen) window.setFullScreen(true)
-    window.show()
-  })
-  void window.loadFile(join(here, 'renderer', 'index.html')).catch(error => console.error('Desktop page load failed:', error))
-
-  // Agent output must not navigate the shell away.
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
-    return { action: 'deny' }
-  })
-  window.on('page-title-updated', event => event.preventDefault())
-  window.webContents.on('will-navigate', (event) => event.preventDefault())
-
-  return window
+  win.once('ready-to-show', () => { if (saved?.maximized) win.maximize(); if (saved?.fullscreen) win.setFullScreen(true); win.show() })
+  void win.loadFile(rendererHtml).catch(error => console.error('Desktop page load failed:', error))
+  lockDownContents(win.webContents)
+  win.on('page-title-updated', event => event.preventDefault())
+  return win
 }
-
-const windowRoutes = new WindowRoutes<IpcMainInvokeEvent>()
-const registeredChannels = new Set<string>()
-const cleanupWindows = new Set<() => void>()
-
-interface WorkspaceSurface {
-  readonly host: BrowserWindow
-  readonly view: WebContentsView | null
-  lastActiveAt: number
-  hasActiveTurn: boolean
-  readonly isBusy: () => boolean
-  readonly onHostHidden: (hidden: boolean) => void
-  readonly suspendBrowser: () => void
-}
-
-const workspaceSurfaces = new Map<number, WorkspaceSurface>()
-const activeSurfaces = new Map<number, number>()
-const contextReaders = new Map<number, () => Promise<WorkspaceContext>>()
-const savedHostContexts = new SavedHostContexts({ list: () => desktopMachineCommand(join(xerxesHome(), 'machines.json'), 'list') })
-/** One shared SSH `-L` tunnel per remote host (`machine.target`), multiplexed across views. */
-const remoteTunnelPool = new SharedRemoteTunnelPool()
-/** SSH hosts whose host key already succeeded in this app session (StrictHostKeyChecking=yes still guards every call). */
-const verifiedSshTargets = new Set<string>()
-/** SSH hosts whose background provider CLI check has already started this app session. */
-const remoteProviderSetupStarted = new Set<string>()
-const CONTEXT_READER_TTL_MS = 15_000
-
 function ensureRemoteProviderClisInBackground(machine: RemoteTarget): void {
   if (remoteProviderSetupStarted.has(machine.target)) return
   remoteProviderSetupStarted.add(machine.target)
   const controller = new AbortController()
-  void ensureRemoteProviderClis(machine, controller.signal).catch(error => {
+  void ensureRemoteProviderClis(machine, controller.signal, undefined, { includeAgy: false }).catch(error => {
     remoteProviderSetupStarted.delete(machine.target)
-    console.warn(`Provider CLI setup failed on ${machine.alias}: ${error instanceof Error ? error.message : String(error)}`)
+    console.warn(`Provider CLI setup failed on ${machine.alias}: ${errorMessage(error)}`)
   })
 }
-
 function resultHasExternalAcp(result: unknown): boolean {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return false
-  const rec = result as Record<string, unknown>
-  const sess = rec.session && typeof rec.session === 'object' && !Array.isArray(rec.session)
-    ? (rec.session as Record<string, unknown>)
-    : undefined
-  const check = (binding: unknown): boolean => {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return false
-    const row = binding as Record<string, unknown>
-    return (row.connected === true && row.transport !== 'native')
-      || (typeof row.agent_id === 'string' && row.agent_id !== '' && row.agent_id !== 'xerxes' && row.transport !== 'native')
-  }
-  return check(rec.acp_binding) || check(rec.saved_acp_binding) || check(sess?.acp_binding) || check(sess?.saved_acp_binding)
+  if (!isRecord(result)) return false
+  const sess = isRecord(result.session) ? result.session : undefined
+  const check = (b: unknown): boolean => isRecord(b) && ((b.connected === true && b.transport !== 'native') || (typeof b.agent_id === 'string' && b.agent_id !== '' && b.agent_id !== 'xerxes' && b.transport !== 'native'))
+  return check(result.acp_binding) || check(result.saved_acp_binding) || check(sess?.acp_binding) || check(sess?.saved_acp_binding)
 }
-/**
- * Shared read-only local ("This Mac") session reader so remote SSH views ALWAYS
- * show real local sessions under This Mac — even when no local view is open.
- */
-let localContextDaemon: DaemonRpc | null = null
-const savedLocalContexts = new SavedLocalContexts({
-  workspaces: () => localDesktopWorkspaces(workspaceFile()),
-  fetchSessions: async () => {
-    const rpc = (localContextDaemon ??= new DaemonRpc({ projectDir: homedir() }))
-    const [savedRows, liveRows] = await Promise.all([
-      rpc.call<Record<string, unknown>>('session.list', { kind: 'main', scope: 'global', limit: 60 }),
-      rpc.call<Record<string, unknown>>('session.active_list', { history_limit: 0 }),
-    ])
-    return { saved: savedRows.sessions, live: liveRows.sessions }
-  },
-})
-function openContextRemotes(host?: BrowserWindow): RemoteTarget[] {
-  const remotes: RemoteTarget[] = []
-  for (const [id, surface] of workspaceSurfaces) {
-    if (host && surface.host !== host) continue
-    const machine = windowStates.get(id)?.().remote
-    if (machine) remotes.push(machine)
-  }
-  return remotes
-}
-const surfaceSessions = new Map<number, SurfaceSession>()
-/** Views that can be closed on their own; a window's own page closes with the window. */
-const viewClosers = new Map<number, () => void>()
-/**
- * Surfaces (both base pages and WebContentsViews) currently unseen because they
- * are covered by another workspace view, or their host window is minimized,
- * hidden, or the system is locked/suspended. Kept here as well as pushed so a
- * surface that finishes loading after the push asks and gets the same answer.
- */
-const occludedSurfaces = new Set<number>()
-/** Windows explicitly hidden or minimized by the user (avoids marking a booting pre-ready-to-show window occluded). */
-const hiddenWindows = new WeakSet<BrowserWindow>()
-let systemSuspendedOrLocked = false
-
-const isHostWindowHidden = (host: BrowserWindow): boolean =>
-  systemSuspendedOrLocked || host.isDestroyed() || host.isMinimized() || hiddenWindows.has(host)
-
-const isAppInteractive = (): boolean =>
-  !systemSuspendedOrLocked
-  && BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && !win.isMinimized() && !hiddenWindows.has(win))
-
-const hasFocusedWindow = (): boolean =>
-  !systemSuspendedOrLocked
-  && BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && !win.isMinimized() && !hiddenWindows.has(win) && win.isFocused())
-
-function workspaceWebContents(): Electron.WebContents[] {
-  const list: Electron.WebContents[] = []
-  for (const surface of workspaceSurfaces.values()) {
-    const target = surface.view?.webContents ?? surface.host.webContents
-    if (!target.isDestroyed()) list.push(target)
-  }
-  return list
-}
-
+const openContextRemotes = (host?: BrowserWindow): RemoteTarget[] =>
+  [...workspaceSurfaces].flatMap(([id, s]) => (!host || s.host === host) && windowStates.get(id)?.().remote ? [windowStates.get(id)!().remote!] : [])
+const isHostWindowHidden = (host: BrowserWindow): boolean => systemSuspendedOrLocked || host.isDestroyed() || host.isMinimized() || hiddenWindows.has(host)
+const isAppInteractive = (): boolean => !systemSuspendedOrLocked && BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && !w.isMinimized() && !hiddenWindows.has(w))
+const hasFocusedWindow = (): boolean => !systemSuspendedOrLocked && BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && !w.isMinimized() && !hiddenWindows.has(w) && w.isFocused())
+const workspaceWebContents = (): Electron.WebContents[] =>
+  [...workspaceSurfaces.values()].map(s => s.view?.webContents ?? s.host.webContents).filter(c => !c.isDestroyed())
 const cacheTrimmer = createIdleCacheTrimmer({
-  trim: async () => {
-    // Trim only Chromium HTTP + compiled code caches; NEVER clear cookies, localStorage, or IndexedDB.
-    await Promise.allSettled([
-      electronSession.defaultSession.clearCache(),
-      electronSession.defaultSession.clearCodeCaches({}),
-    ])
-  },
+  trim: async () => { await Promise.allSettled([electronSession.defaultSession.clearCache(), electronSession.defaultSession.clearCodeCaches({})]) },
 })
-
-function syncCacheTrimState(): void {
-  if (isAppInteractive()) cacheTrimmer.markForeground()
-  else cacheTrimmer.markBackground()
-}
-
+const syncCacheTrimState = (): void => { if (isAppInteractive()) cacheTrimmer.markForeground(); else cacheTrimmer.markBackground() }
 function syncWindowVisibility(host: BrowserWindow, forceNotify = false): void {
   if (host.isDestroyed()) return
-  const activeId = activeSurfaces.get(host.id)
-  const hostHidden = isHostWindowHidden(host)
+  const activeId = activeSurfaces.get(host.id), hostHidden = isHostWindowHidden(host)
   for (const [otherId, other] of workspaceSurfaces) {
     if (other.host !== host) continue
-    const isActive = otherId === activeId
-    // `occluded` means covered by another workspace view inside THIS OS window.
-    // Never hide (`visibility:hidden`) or background-throttle the active surface
-    // on window hide/blur/space switch: on macOS with vibrancy, Chromium evicts
-    // the active GPU IOSurface (solid-black Mission Control thumbnail and a
-    // 4-5s repaint stall when switching back).
-    const occluded = !isActive
-    const wasOccluded = occludedSurfaces.has(otherId)
-    if (occluded) occludedSurfaces.add(otherId)
-    else occludedSurfaces.delete(otherId)
-    if (other.view) {
-      other.view.setVisible(isActive)
-      if (!other.view.webContents.isDestroyed()) {
-        other.view.webContents.setBackgroundThrottling(occluded)
-        if (forceNotify || occluded !== wasOccluded) {
-          other.view.webContents.send('desktop:occluded', occluded)
-        }
-      }
-    } else {
-      // Base page: throttle and hide only while covered by a foreground view.
-      if (!other.host.webContents.isDestroyed()) {
-        other.host.webContents.setBackgroundThrottling(occluded)
-        if (forceNotify || occluded !== wasOccluded) {
-          other.host.webContents.send('desktop:occluded', occluded)
-        }
-      }
+    const isActive = otherId === activeId, occluded = !isActive, wasOccluded = occludedSurfaces.has(otherId)
+    if (occluded) occludedSurfaces.add(otherId); else occludedSurfaces.delete(otherId)
+    other.view?.setVisible(isActive)
+    const target = other.view?.webContents ?? other.host.webContents
+    if (!target.isDestroyed()) {
+      target.setBackgroundThrottling(occluded)
+      if (forceNotify || occluded !== wasOccluded) target.send('desktop:occluded', occluded)
     }
     other.onHostHidden(hostHidden || occluded)
   }
   syncCacheTrimState()
 }
-
-function syncAllWindowVisibility(): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) syncWindowVisibility(win)
-  }
-  syncCacheTrimState()
-}
-
+const syncAllWindowVisibility = (): void => { for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) syncWindowVisibility(win); syncCacheTrimState() }
 function evictBackgroundViews(host?: BrowserWindow): void {
   if (quitting) return
-  const hosts = host ? [host] : BrowserWindow.getAllWindows()
   const now = Date.now()
-  for (const win of hosts) {
+  for (const win of host ? [host] : BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue
     const activeId = activeSurfaces.get(win.id)
-    const candidates = []
-    for (const [surfaceId, surface] of workspaceSurfaces) {
-      if (surface.host !== win) continue
-      candidates.push({
-        id: surfaceId,
-        isBasePage: surface.view === null,
-        isActive: surfaceId === activeId,
-        hasActiveTurn: surface.hasActiveTurn,
-        isBusy: surface.isBusy(),
-        lastActiveAt: surface.lastActiveAt,
-      })
-    }
-    for (const victimId of pickEvictableBackgroundViews(candidates, now)) {
-      viewClosers.get(victimId)?.()
-    }
+    const candidates = [...workspaceSurfaces].filter(([, s]) => s.host === win).map(([id, s]) => ({
+      id, isBasePage: s.view === null, isActive: id === activeId, hasActiveTurn: s.hasActiveTurn, isBusy: s.isBusy(), lastActiveAt: s.lastActiveAt,
+    }))
+    for (const victimId of pickEvictableBackgroundViews(candidates, now)) viewClosers.get(victimId)?.()
   }
 }
-
 function activateSurface(id: number): void {
   const surface = workspaceSurfaces.get(id)
   if (!surface || surface.host.isDestroyed()) return
-  surface.lastActiveAt = Date.now()
-  activeSurfaces.set(surface.host.id, id)
-  windowStates.used(id)
-  // An already attached view keeps its old stacking position. Activation must
-  // bring it above the other retained workspaces BEFORE syncWindowVisibility
-  // restores the active surface's BrowserTab view on top of it.
+  surface.lastActiveAt = Date.now(); activeSurfaces.set(surface.host.id, id); windowStates.used(id)
   if (surface.view) surface.host.contentView.addChildView(surface.view)
   syncWindowVisibility(surface.host, true)
   const contents = surface.view?.webContents ?? surface.host.webContents
   if (!contents.isDestroyed()) contents.focus()
   const state = windowStates.get(id)?.()
-  surface.host.setTitle(state?.remote
-    ? `${state.remote.alias} · ${basename(state.remote.workspacePath)} — ${APP_NAME}`
-    : state?.workspace ? `${basename(state.workspace)} — ${APP_NAME}` : APP_NAME)
-  evictBackgroundViews(surface.host)
-  scheduleWindowSave()
+  surface.host.setTitle(state?.remote ? `${state.remote.alias} · ${basename(state.remote.workspacePath)} — ${APP_NAME}` : state?.workspace ? `${basename(state.workspace)} — ${APP_NAME}` : APP_NAME)
+  evictBackgroundViews(surface.host); scheduleWindowSave()
 }
-
-const windowStates = new WindowLayoutRecorder()
-let quitting = false
-let saveTimer: ReturnType<typeof setTimeout> | undefined
-const layoutFile = () => join(xerxesHome(), 'desktop-windows.json')
 function persistWindows(): void {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = undefined
-  try { saveWindowLayout(layoutFile(), windowStates.rows()) }
-  catch (error) { console.error('Could not save desktop windows:', error) }
+  if (saveTimer) clearTimeout(saveTimer); saveTimer = undefined
+  try { saveWindowLayout(layoutFile(), windowStates.rows()) } catch (error) { console.error('Could not save desktop windows:', error) }
 }
 function scheduleWindowSave(): void {
   if (quitting) return
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(persistWindows, 250)
 }
-
-/**
- * Tell a retained view that one of its tasks was clicked. Activating a view
- * only shows it as it was left, so a view last on XERXES (or another page)
- * came back on that page instead of the chat that was clicked.
- */
 function showTask(id: number, sessionId: string): void {
-  const surface = workspaceSurfaces.get(id)
-  const contents = surface?.view?.webContents ?? surface?.host.webContents
+  const surface = workspaceSurfaces.get(id), contents = surface?.view?.webContents ?? surface?.host.webContents
   if (contents && !contents.isDestroyed()) contents.send('desktop:navigate', { sessionId })
 }
-
 function openWorkspaceView(host: BrowserWindow, directory: string, sessionId?: string): void {
   const views = [...workspaceSurfaces].flatMap(([id, surface]) => {
     const state = windowStates.get(id)?.()
     return state && surface.host === host ? [{ ...state, cwd: surfaceSessions.get(id)?.cwd ?? null, isDestroyed: () => host.isDestroyed(),
-      isMinimized: () => host.isMinimized(), restore: () => host.restore(),
-      show: () => host.show(), focus: () => { host.focus(); activateSurface(id); if (sessionId) showTask(id, sessionId) } }] : []
+      isMinimized: () => host.isMinimized(), restore: () => host.restore(), show: () => host.show(),
+      focus: () => { host.focus(); activateSurface(id); if (sessionId) showTask(id, sessionId) } }] : []
   })
   if (!activateWorkspaceView(views, directory, sessionId)) createWorkspaceWindow(directory, undefined, sessionId, host)
 }
-
-/**
- * File > Close. Navigation and mid-turn tasks open views, and nothing else
- * ever closed one: each kept a renderer and a daemon connection for the life
- * of the window and was restored on every launch. Closing the shown view
- * leaves its session in the daemon and the sidebar; the window itself closes
- * only when its own page is what is shown.
- */
 function closeActiveSurface(): void {
-  const window = BrowserWindow.getFocusedWindow()
-  if (!window) return
-  const active = activeSurfaces.get(window.id)
-  const close = active === undefined ? undefined : viewClosers.get(active)
-  if (!close) { window.close(); return }
+  const win = BrowserWindow.getFocusedWindow()
+  if (!win) return
+  const active = activeSurfaces.get(win.id), close = active === undefined ? undefined : viewClosers.get(active)
+  if (!close) { win.close(); return }
   close()
-  const remaining = [...workspaceSurfaces].filter(([, surface]) => surface.host === window).map(([id]) => id)
+  const remaining = [...workspaceSurfaces].filter(([, s]) => s.host === win).map(([id]) => id)
   const next = windowStates.mostRecent(remaining) ?? remaining[0]
   if (next !== undefined) activateSurface(next)
 }
-
-/** Whether an open surface is bound to the same SSH host and folder (accounting for resolved git-root cwd). */
 function matchesRemoteSurface(id: number, state: ReturnType<NonNullable<ReturnType<typeof windowStates.get>>> | undefined, machine: RemoteTarget): boolean {
   if (!state?.remote) return false
   if (sameRemote(state.remote, machine)) return true
   const resolvedCwd = surfaceSessions.get(id)?.cwd
-  return Boolean(
-    state.remote.target === machine.target
-    && resolvedCwd
-    && cleanFolder(resolvedCwd) === cleanFolder(machine.workspacePath),
-  )
+  return Boolean(state.remote.target === machine.target && resolvedCwd && cleanFolder(resolvedCwd) === cleanFolder(machine.workspacePath))
 }
-
-/** The view in this window already showing that SSH workspace (and session, or an idle view to reuse when requested). */
 function remoteViewOf(host: BrowserWindow, machine: RemoteTarget, sessionId?: string, options?: { readonly reuseIdle?: boolean }): number | undefined {
   for (const [id, surface] of workspaceSurfaces) {
     const state = windowStates.get(id)?.()
     if (surface.host === host && matchesRemoteSurface(id, state, machine) && (!sessionId || state?.sessionId === sessionId)) return id
   }
   if (options?.reuseIdle && sessionId) {
-    // Reuse an idle, non-busy view already attached to the same SSH host & folder
-    // instead of spawning a duplicate Chromium renderer and reloading the page.
     let bestIdle: { id: number; lastActiveAt: number } | undefined
     for (const [id, surface] of workspaceSurfaces) {
-      if (surface.host !== host || surface.hasActiveTurn || surface.isBusy()) continue
-      const state = windowStates.get(id)?.()
-      if (!matchesRemoteSurface(id, state, machine)) continue
-      if (!bestIdle || surface.lastActiveAt > bestIdle.lastActiveAt) {
-        bestIdle = { id, lastActiveAt: surface.lastActiveAt }
-      }
+      if (surface.host !== host || surface.hasActiveTurn || surface.isBusy() || !matchesRemoteSurface(id, windowStates.get(id)?.(), machine)) continue
+      if (!bestIdle || surface.lastActiveAt > bestIdle.lastActiveAt) bestIdle = { id, lastActiveAt: surface.lastActiveAt }
     }
     if (bestIdle) return bestIdle.id
   }
   return undefined
 }
-
 function openRemoteView(host: BrowserWindow, machine: RemoteTarget, sessionId?: string): void {
   const existing = remoteViewOf(host, machine, sessionId, { reuseIdle: true })
   if (existing !== undefined) { activateSurface(existing); if (sessionId) showTask(existing, sessionId); return }
-  createWorkspaceWindow(null, { workspace: null, remote: machine, sessionId: sessionId ?? null,
-    bounds: host.getNormalBounds(), maximized: host.isMaximized(), fullscreen: host.isFullScreen(),
-  }, undefined, host)
+  createWorkspaceWindow(null, { workspace: null, remote: machine, sessionId: sessionId ?? null, bounds: host.getNormalBounds(), maximized: host.isMaximized(), fullscreen: host.isFullScreen() }, undefined, host)
 }
 
+const isValidDir = (v: unknown): v is string => typeof v === 'string' && isAbsolute(v) && !/[\x00-\x1f]/.test(v)
+const isValidSession = (v: unknown): boolean => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x1f]/.test(v))
+
 function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: SavedWindow, initialSessionId?: string, host?: BrowserWindow, startFresh = false, startPreset?: string): BrowserWindow {
-  let daemon: DaemonRpc | null = null
-  let remote: RemoteConnection | null = null
-  let remoteMachine: RemoteTarget | null = null
-  let remoteAttempt: AbortController | null = null
-  let remoteError = ''
-  // The connected SSH workspace, relayed to the Hub while this window holds it.
-  let hubShare: HubShareHandle | null = null
-  let hubShareRefresher: (() => void) | null = null
+  let daemon: DaemonRpc | null = null, remote: RemoteConnection | null = null, remoteMachine: RemoteTarget | null = null
+  let remoteAttempt: AbortController | null = null, remoteError = ''
+  let hubShare: HubShareHandle | null = null, hubShareRefresher: (() => void) | null = null
+  let providerForwarding: DesktopProviderForwarding | null = null, localProviderDaemon: DaemonRpc | null = null
+  let accountDirectory: ProviderAccountDirectory | null = null, globalAccounts: GlobalProviderAccounts | null = null
+  let globalAccountsTarget: string | undefined, remoteNetwork: RemoteNetwork | null = null, browserTab: BrowserTab | null = null
+  let selectedWorkspace: string | null = null, voiceRequest: AbortController | null = null
+  let offlineTurnClearTimer: ReturnType<typeof setTimeout> | undefined
+  let cachedSessions: WorkspaceContext['sessions'] = [], lastSessionsFetchedAt = 0, pendingSessions: Promise<void> | undefined
+  const session = new SurfaceSession(initialSessionId ?? saved?.sessionId ?? null)
+  const liveSpeech = new LiveSpeech()
+
+  if (initialWorkspace) { try { saveDesktopWorkspace(workspaceFile(), initialWorkspace) } catch (e) { console.error('Could not record the workspace in recents:', errorMessage(e)) } }
+  const window = host ?? createWindow(saved), view = host ? new WebContentsView({ webPreferences: sharedWebPreferences() }) : null
+  const contents = view?.webContents ?? window.webContents, id = contents.id
+
   const stopHubShare = () => {
     if (hubShareRefresher) { activeHubShares.delete(hubShareRefresher); hubShareRefresher = null }
-    void hubShare?.close()
-    hubShare = null
+    void hubShare?.close(); hubShare = null
     if (superagentRemotesBySurface.delete(id)) syncSuperagentRemotesToLocalDaemon()
   }
   const startHubShare = (label: string, socketPath: string, projectDir?: string) => {
-    stopHubShare()
-    hubShare = shareWithHub({ label, localSocket: socketPath })
-    hubShareRefresher = () => { startHubShare(label, socketPath, projectDir) }
-    activeHubShares.add(hubShareRefresher)
+    stopHubShare(); hubShare = shareWithHub({ label, localSocket: socketPath })
+    hubShareRefresher = () => startHubShare(label, socketPath, projectDir); activeHubShares.add(hubShareRefresher)
     if (projectDir) {
-      const folder = basename(projectDir) || projectDir
-      superagentRemotesBySurface.set(id, {
-        id: superagentRemoteId(label, projectDir),
-        label: `${folder} (ssh: ${label})`,
-        host: label,
-        project_dir: projectDir,
-        socket_path: socketPath,
-      })
+      superagentRemotesBySurface.set(id, { id: superagentRemoteId(label, projectDir), label: `${basename(projectDir) || projectDir} (ssh: ${label})`, host: label, project_dir: projectDir, socket_path: socketPath })
       syncSuperagentRemotesToLocalDaemon()
     }
   }
-  let providerForwarding: DesktopProviderForwarding | null = null
-  let localProviderDaemon: DaemonRpc | null = null
-  // Explicit per-host provider binding; null when local or no host is attached.
-  let accountDirectory: ProviderAccountDirectory | null = null
-  let globalAccounts: GlobalProviderAccounts | null = null
-  let globalAccountsTarget: string | undefined
-  // The SSH workspace's network (browser-tab SOCKS + port forwards) and the Browser tab's page.
-  let remoteNetwork: RemoteNetwork | null = null
-  let browserTab: BrowserTab | null = null
   const networkOf = (): RemoteNetwork | null => remoteMachine ? (remoteNetwork ??= new RemoteNetwork(remoteMachine)) : null
   const closeProviderForwarding = () => {
-    // A workspace change or close ends its tunnels and drops the page that used them.
-    browserTab?.reset()
-    remoteNetwork?.close()
-    remoteNetwork = null
-    accountDirectory = null
-    globalAccounts = null
-    globalAccountsTarget = undefined
-    void providerForwarding?.disconnect()
-    providerForwarding = null
-    localProviderDaemon?.dispose()
-    localProviderDaemon = null
+    browserTab?.reset(); remoteNetwork?.close(); remoteNetwork = null; accountDirectory = null; globalAccounts = null; globalAccountsTarget = undefined
+    void providerForwarding?.disconnect(); providerForwarding = null; localProviderDaemon?.dispose(); localProviderDaemon = null
   }
   const accountCenter = () => {
     const target = remoteMachine?.target
     if (!globalAccounts || globalAccountsTarget !== target) {
       globalAccountsTarget = target
       globalAccounts = new GlobalProviderAccounts(
-        new ProviderAccountRegistry(),
-        remoteMachine ?? undefined,
-        (method, args) => {
-          if (!daemon) throw new Error('The workspace is not connected')
-          return daemon.call(method, args)
-        },
+        new ProviderAccountRegistry(), remoteMachine ?? undefined,
+        (method, args) => { if (!daemon) throw new Error('The workspace is not connected'); return daemon.call(method, args) },
         async (_method, args, onAuthorizationUrl) => {
           const accountId = args?.account_id
           if (typeof accountId !== 'string' || !accountId) throw new Error('An account id is required')
@@ -776,887 +409,464 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     }
     return globalAccounts
   }
-  let selectedWorkspace: string | null = null
-  const session = new SurfaceSession(initialSessionId ?? saved?.sessionId ?? null)
-
-
-  // Recording the workspace in the recents list is bookkeeping, not a
-  // precondition for showing a window. This runs inside the whenReady restore
-  // loop, before the window exists, so letting an unwritable or unparseable
-  // desktop.json throw here left the user with no windows at all.
-  if (initialWorkspace) {
-    try {
-      saveDesktopWorkspace(workspaceFile(), initialWorkspace)
-    } catch (error) {
-      console.error('Could not record the workspace in recents:', error instanceof Error ? error.message : error)
-    }
-  }
-  const window = host ?? createWindow(saved)
-  const view = host ? new WebContentsView({ webPreferences: {
-    contextIsolation: true, backgroundThrottling: false, nodeIntegration: false,
-    sandbox: true, spellcheck: false, enableWebSQL: false, webviewTag: false,
-    preload: join(here, 'preload.js'),
-  } }) : null
-  const contents = view?.webContents ?? window.webContents
   if (view) {
-    // Clear on macOS so a transparent background shows the window's native
-    // material, like the window's own contents do.
     view.setBackgroundColor(process.platform === 'darwin' ? '#00000000' : '#181b23')
     const fit = () => { if (!window.isDestroyed()) { const [width, height] = window.getContentSize(); view.setBounds({ x: 0, y: 0, width: width!, height: height! }) } }
-    window.contentView.addChildView(view)
-    fit()
-    window.on('resize', fit)
-    contents.once('destroyed', () => window.removeListener('resize', fit))
-    contents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
-    contents.on('will-navigate', event => event.preventDefault())
-    void contents.loadFile(join(here, 'renderer', 'index.html')).catch(error => console.error('Workspace view failed:', error))
+    window.contentView.addChildView(view); fit(); window.on('resize', fit); contents.once('destroyed', () => window.removeListener('resize', fit))
+    lockDownContents(contents); void contents.loadFile(rendererHtml).catch(e => console.error('Workspace view failed:', e))
   }
   const recover = windowRecovery({
     closed: () => window.isDestroyed(),
     prompt: async detail => {
       window.show()
-      const result = await dialog.showMessageBox(window, {
+      return (await dialog.showMessageBox(window, {
         type: 'error', message: 'The workspace view stopped responding',
         detail: `${detail}\n\nReload this view to reconnect to your session. Running work stays in the daemon.`,
         buttons: ['Reload view', 'Cancel'], defaultId: 0, cancelId: 1,
-      })
-      return result.response === 0
+      })).response === 0
     },
-    reload: async () => {
-      await contents.loadFile(join(here, 'renderer', 'index.html'))
-      if (!window.isDestroyed()) {
-        window.show()
-        window.focus()
-        contents.focus()
-      }
-    },
+    reload: async () => { await contents.loadFile(rendererHtml); if (!window.isDestroyed()) { window.show(); window.focus(); contents.focus() } },
     report: error => console.error('Desktop recovery failed:', error),
   })
-  contents.on('render-process-gone', (_event, details) => {
-    if (details.reason !== 'clean-exit') void recover(`Renderer exited: ${details.reason} (code ${details.exitCode}).`)
-  })
-  contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-    // ERR_ABORTED is expected when a workspace switch replaces a navigation.
-    if (isMainFrame && code !== -3) void recover(`Page load failed: ${description} (${code}).`)
-  })
-  const id = contents.id
-  let voiceRequest: AbortController | null = null
+  contents.on('render-process-gone', (_e, d) => { liveSpeech.cancel(); voiceRequest?.abort(); if (d.reason !== 'clean-exit') void recover(`Renderer exited: ${d.reason} (code ${d.exitCode}).`) })
+  contents.on('did-fail-load', (_e, code, desc, _u, mainFrame) => { if (mainFrame && code !== -3) void recover(`Page load failed: ${desc} (${code}).`) })
   const surfaceRecord: WorkspaceSurface = {
-    host: window,
-    view,
-    lastActiveAt: Date.now(),
-    hasActiveTurn: false,
-    isBusy: () => Boolean(remoteAttempt || voiceRequest || providerForwarding?.hasActiveGrants()),
-    onHostHidden: hidden => {
-      browserTab?.setHostHidden(hidden)
-    },
-    suspendBrowser: () => {
-      browserTab?.suspend()
-    },
+    host: window, view, lastActiveAt: Date.now(), hasActiveTurn: false,
+    isBusy: () => Boolean(remoteAttempt || voiceRequest || liveSpeech.busy || providerForwarding?.hasActiveGrants()),
+    onHostHidden: hidden => { browserTab?.setHostHidden(hidden) }, suspendBrowser: () => { browserTab?.suspend() },
   }
-  workspaceSurfaces.set(id, surfaceRecord)
-  surfaceSessions.set(id, session)
-  activateSurface(id)
-  let offlineTurnClearTimer: ReturnType<typeof setTimeout> | undefined
-  let cachedSessions: WorkspaceContext['sessions'] = []
-  let lastSessionsFetchedAt = 0
-  let pendingSessions: Promise<void> | undefined
-  const invalidateCachedSessions = () => { lastSessionsFetchedAt = 0 }
+  workspaceSurfaces.set(id, surfaceRecord); surfaceSessions.set(id, session); activateSurface(id)
+
   const attach = (next?: DaemonRpc) => {
-    clearTimeout(offlineTurnClearTimer)
-    surfaceRecord.hasActiveTurn = false
-    next?.onConnection(online => {
-      clearTimeout(offlineTurnClearTimer)
-      if (!online) {
-        // Keep active-turn eviction protection across brief SSH reconnect drops.
-        offlineTurnClearTimer = setTimeout(() => { surfaceRecord.hasActiveTurn = false }, REATTACH_GRACE_MS)
-        offlineTurnClearTimer.unref?.()
-      }
-    })
-    registerSuperagentBridge(contents, getLocalSuperagentDaemon, (type, payload) => {
-      maybeNotify(window, contents, type, payload, () => workspaceSurfaces.has(id), 'superagent')
-    })
+    clearTimeout(offlineTurnClearTimer); surfaceRecord.hasActiveTurn = false
+    next?.onConnection(online => { clearTimeout(offlineTurnClearTimer); if (!online) { offlineTurnClearTimer = setTimeout(() => { surfaceRecord.hasActiveTurn = false }, REATTACH_GRACE_MS); offlineTurnClearTimer.unref?.() } })
+    registerSuperagentBridge(contents, getLocalSuperagentDaemon, (t, p) => { maybeNotify(window, contents, t, p, () => workspaceSurfaces.has(id), 'superagent') })
     registerDaemonBridge(contents, next, (type, payload) => {
-      const eventSessionId = typeof payload.session_id === 'string' ? payload.session_id : ''
-      const matchesCurrent = !eventSessionId || !session.current || eventSessionId === session.current
-      if (matchesCurrent && type === 'turn_begin') surfaceRecord.hasActiveTurn = true
-      else if (matchesCurrent && type === 'turn_end') surfaceRecord.hasActiveTurn = false
-      if (
-        type === 'acp_status'
-        && providerForwarding
-        && matchesCurrent
-        && ((payload.connected === true && payload.transport !== 'native')
-          || (typeof payload.agent_id === 'string' && payload.agent_id !== '' && payload.agent_id !== 'xerxes'))
-      ) {
+      const eventSid = typeof payload.session_id === 'string' ? payload.session_id : ''
+      const matches = !eventSid || !session.current || eventSid === session.current
+      if (matches && (type === 'turn_begin' || type === 'turn_end')) surfaceRecord.hasActiveTurn = type === 'turn_begin'
+      if (type === 'acp_status' && providerForwarding && matches && ((payload.connected === true && payload.transport !== 'native') || (typeof payload.agent_id === 'string' && payload.agent_id !== '' && payload.agent_id !== 'xerxes'))) {
         if (session.current) void providerForwarding.revoke(session.current).catch(() => undefined)
       }
-      // Some session-bound events omit the id. Capture the owning task now,
-      // before a later session.open changes what this surface shows.
-      const current = session.current
-      const notifyPayload = type !== 'session_attention' && current && payload.session_id === undefined
-        ? { ...payload, session_id: current }
-        : payload
-      const dedupScope = remoteMachine?.alias ? `ssh:${remoteMachine.alias}` : 'local'
-      maybeNotify(window, contents, type, notifyPayload,
-        () => workspaceSurfaces.has(id) && daemon === next, dedupScope)
-      // A turn that ended (perhaps because access was lost while it ran, after
-      // an app restart) leaves the conversation idle: bind it again now, so a
-      // Retry works instead of failing the same way.
-      if (type === 'turn_end') invalidateCachedSessions()
-      if (type === 'turn_end' && remote && providerForwarding) void followLocalProviders(providerForwarding)
+      const cur = session.current
+      maybeNotify(window, contents, type, type !== 'session_attention' && cur && payload.session_id === undefined ? { ...payload, session_id: cur } : payload, () => workspaceSurfaces.has(id) && daemon === next, remoteMachine?.alias ? `ssh:${remoteMachine.alias}` : 'local')
+      if (type === 'turn_end') { lastSessionsFetchedAt = 0; if (remote && providerForwarding) void followLocalProviders(providerForwarding) }
     }, (method, result) => {
       if (session.observe(method, result)) scheduleWindowSave()
-      if ((method === 'initialize' || method === 'session.open') && result && typeof result === 'object') {
-        invalidateCachedSessions()
-        const sess = (result as { session?: unknown }).session
-        if (sess && typeof sess === 'object' && !Array.isArray(sess)) {
-          const rec = sess as Record<string, unknown>
-          surfaceRecord.hasActiveTurn = Boolean(
-            (typeof rec.active_turn_id === 'string' && rec.active_turn_id !== '')
-            || rec.status === 'working',
-          )
-        }
-      }
-      // Opening or starting a conversation on an SSH host: keep it on this
-      // computer's sign-in provider (ChatGPT, Claude Code), whose login stays here.
-      // Skip when the session is already bound to an external ACP agent (e.g. Antigravity),
-      // avoiding redundant session.status + relay inventory round-trips on every chat switch.
-      if ((method === 'initialize' || method === 'session.open') && remote && providerForwarding && !resultHasExternalAcp(result)) {
-        void followLocalProviders(providerForwarding)
+      if ((method === 'initialize' || method === 'session.open') && isRecord(result)) {
+        lastSessionsFetchedAt = 0
+        if (isRecord(result.session)) surfaceRecord.hasActiveTurn = Boolean((typeof result.session.active_turn_id === 'string' && result.session.active_turn_id !== '') || result.session.status === 'working')
+        if (remote && providerForwarding && !resultHasExternalAcp(result)) void followLocalProviders(providerForwarding)
       }
     })
   }
   const handle = <Args extends unknown[], Result>(channel: string, handler: (event: IpcMainInvokeEvent, ...args: Args) => Result): void => {
     windowRoutes.bind(id, channel, handler)
-    if (!registeredChannels.has(channel)) {
-      registeredChannels.add(channel)
-      ipcMain.handle(channel, (event, ...args: unknown[]) => windowRoutes.invoke(channel, event, args))
-    }
+    if (!registeredChannels.has(channel)) { registeredChannels.add(channel); ipcMain.handle(channel, (event, ...args: unknown[]) => windowRoutes.invoke(channel, event, args)) }
   }
+  const bindHandlers = (map: Record<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>): void => { for (const [ch, fn] of Object.entries(map)) handle(ch, fn) }
   const chromeState = () => ({ trafficLights: process.platform === 'darwin' && !window.isFullScreen() })
   const sendChrome = () => { if (!contents.isDestroyed()) contents.send('desktop:window-chrome', chromeState()) }
-  handle('desktop:window-chrome', () => chromeState())
-  handle('desktop:browser', async (_event, action: unknown, params: Record<string, unknown> = {}) => {
-    if (window.isDestroyed()) throw new Error('Workspace window is closed')
-    const tab = browserTab ??= new BrowserTab(window, networkOf, state => { if (!contents.isDestroyed()) contents.send('desktop:browser-state', state) })
-    const args = params && typeof params === 'object' ? params : {}
-    switch (action) {
-      case 'state': return tab.state()
-      case 'open': return tab.open(args.url)
-      case 'back': case 'forward': case 'reload': case 'stop': return tab.navigate(action)
-      case 'bounds': tab.setBounds(args.rect ?? null); return { ok: true }
-      case 'external': await tab.openExternal(); return { ok: true }
-      case 'reset': tab.reset(); return { ok: true }
-      case 'ports': return { via: remoteMachine?.alias ?? null, ports: remoteNetwork?.list() ?? [] }
-      case 'port-forward': {
-        const network = networkOf()
-        if (!network) throw new Error('Port forwarding needs an SSH workspace; local ports are already on this computer')
-        const local = await network.forward(args.remote)
-        return { ok: true, remote: Number(args.remote), local, url: `http://localhost:${local}/` }
-      }
-      case 'unforward': remoteNetwork?.stop(args.remote); return { ok: true }
-      default: throw new Error('Unknown browser action')
-    }
-  })
-  window.on('enter-full-screen', sendChrome)
-  window.on('leave-full-screen', sendChrome)
+  window.on('enter-full-screen', sendChrome); window.on('leave-full-screen', sendChrome)
   contents.once('destroyed', () => { window.removeListener('enter-full-screen', sendChrome); window.removeListener('leave-full-screen', sendChrome) })
-  /** Bind a fresh connection to the selected workspace on the shared daemon. */
   function useProject(directory: string, sessionId: string | null = null): void {
     if (window.isDestroyed()) throw new Error('Workspace window is closed')
-    saveDesktopWorkspace(workspaceFile(), directory)
-    remoteAttempt?.abort()
-    remoteAttempt = null
-    closeProviderForwarding()
-    void remote?.close()
-    stopHubShare()
-    remote = null
-    remoteMachine = null
-    remoteError = ''
-    selectedWorkspace = directory
-    window.setTitle(`${basename(directory)} — ${APP_NAME}`)
-    session.bind(sessionId)
-    scheduleWindowSave()
-    const next = new DaemonRpc({ projectDir: directory })
-    const previous = daemon
-    daemon = next
-    attach(next)
-    previous?.dispose()
+    saveDesktopWorkspace(workspaceFile(), directory); remoteAttempt?.abort(); remoteAttempt = null; closeProviderForwarding(); void remote?.close(); stopHubShare()
+    remote = null; remoteMachine = null; remoteError = ''; selectedWorkspace = directory; window.setTitle(`${basename(directory)} — ${APP_NAME}`)
+    session.bind(sessionId); scheduleWindowSave()
+    const next = new DaemonRpc({ projectDir: directory }), prev = daemon
+    daemon = next; attach(next); prev?.dispose()
     if (!window.isDestroyed() && !contents.isDestroyed()) contents.reload()
   }
-
-
-  // Workspace gate: with no saved workspace the shell boots WITHOUT a daemon
-  // and the renderer shows the create-workspace screen. A daemon target only
-  // exists once the user picks a folder — a silent cwd fallback would open
-  // the app on a workspace the user never chose.
-  const workspace = initialWorkspace
-  selectedWorkspace = workspace
-  if (workspace) window.setTitle(`${basename(workspace)} — ${APP_NAME}`)
+  selectedWorkspace = initialWorkspace
+  if (initialWorkspace) window.setTitle(`${basename(initialWorkspace)} — ${APP_NAME}`)
   attach()
-  if (workspace) {
-    daemon = new DaemonRpc({ projectDir: workspace })
-    attach(daemon)
-    // Warm the connection without gating first paint on it.
-    void daemon.call('runtime.status', {}).catch(() => {})
-  }
-  handle('host:pick-files', async () => {
-    if (remote || window.isDestroyed()) throw new Error('Choose a file in a local workspace.')
-    const result = await dialog.showOpenDialog(window, { properties: ['openFile'] })
-    if (result.canceled || window.isDestroyed() || contents.isDestroyed() || remote) return []
-    return result.filePaths
-  })
-  // The renderer's workspace gate lands here: pick a folder (or enter one
-  // from the sidebar), bind the shared-daemon bridge to that workspace, reload for
-  // a clean session view.
-  handle('desktop:choose-workspace', async () => {
-    const picked = await pickWorkspace()
-    if (!picked) return null
-    if (selectedWorkspace || remote) openWorkspaceView(window, picked)
-    else useProject(picked)
-    return picked
-  })
-  handle('desktop:use-workspace', (_event, dir: unknown, sessionId?: unknown) => {
-    if (typeof dir !== 'string' || !isAbsolute(dir) || /[\x00-\x1f]/.test(dir)) throw new TypeError('Invalid workspace directory')
-    if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || /[\x00-\x1f]/.test(sessionId))) throw new TypeError('Invalid resume session id')
-    if (remoteMachine) {
-      // Entering another folder of this host resumes its newest task; a blank
-      // chat made a project with history look empty.
-      // A view already open on that folder is brought forward as it is.
-      const target = { ...remoteMachine, workspacePath: dir }
-      if (typeof sessionId !== 'string') {
-        const existing = remoteViewOf(window, target)
-        if (existing !== undefined) { activateSurface(existing); return dir }
-      }
-      const resume = typeof sessionId === 'string' ? sessionId : latestSessionIn(cachedSessions, dir)
-      openRemoteView(window, target, resume)
-      return dir
-    }
-    if (selectedWorkspace || remote) {
-      if (dir !== selectedWorkspace || remote || sessionId) openWorkspaceView(window, dir, typeof sessionId === 'string' ? sessionId : undefined)
-    } else useProject(dir, typeof sessionId === 'string' ? sessionId : null)
-    return dir
-  })
-  handle('desktop:workspaces', () => remoteMachine || saved?.remote ? [] : localDesktopWorkspaces(workspaceFile()))
-  handle('desktop:remove-workspace', (_event, dir: unknown) => {
-    if (typeof dir !== 'string' || !isAbsolute(dir) || /[\x00-\x1f]/.test(dir)) throw new TypeError('Invalid workspace directory')
-    if (remoteMachine || saved?.remote) return []
-    return removeDesktopWorkspace(workspaceFile(), dir)
-  })
-  handle('desktop:restore-workspace', (_event, dir: unknown) => {
-    if (typeof dir !== 'string' || !isAbsolute(dir) || /[\x00-\x1f]/.test(dir)) throw new TypeError('Invalid workspace directory')
-    if (remoteMachine || saved?.remote) return []
-    return rememberDesktopWorkspace(workspaceFile(), dir)
-  })
-  handle('desktop:context-scope', () => contextScope(remoteMachine ?? saved?.remote))
-  // The name the sidebar gives this view's host: the SSH alias, or null for this Mac.
-  handle('desktop:context-host', () => (remoteMachine ?? saved?.remote)?.alias ?? null)
-  handle('desktop:contexts', async () => {
-    // Keyed by host AND folder: two projects on one SSH host are two contexts.
-    const currentScope = contextKey(remoteMachine ?? saved?.remote)
-    const scopes = new Set([currentScope])
-    const readers: Array<Promise<WorkspaceContext>> = []
-    for (const [otherId, surface] of workspaceSurfaces) {
-      if (surface.host !== window) continue
-      const scope = contextKey(windowStates.get(otherId)?.().remote)
-      const read = contextReaders.get(otherId)
-      if (scopes.has(scope) || !read) continue
-      scopes.add(scope)
-      readers.push(read())
-    }
-    const open = openContextRemotes(window)
-    void savedHostContexts.refresh(open)
-    const openContexts = await Promise.all(readers)
-    // Remote SSH views get `desktop:workspaces` = []; include remembered local
-    // folders WITH their real local sessions so "This Mac" works just like saved
-    // SSH hosts even when no local view is materialized.
-    let localSaved: WorkspaceContext[] = []
-    if (currentScope !== 'local') {
-      const openLocal = openContexts.filter(ctx => !ctx.remote && Boolean(ctx.workspace))
-      if (openLocal.length > 0) {
-        const coveredFolders = new Set<string>()
-        for (const ctx of openLocal) {
-          if (ctx.workspace) coveredFolders.add(cleanFolder(ctx.workspace))
-          for (const row of ctx.sessions) coveredFolders.add(cleanFolder(row.cwd))
-        }
-        localSaved = savedLocalContexts.contexts({ coveredFolders, includeSessions: false })
-      } else {
-        await savedLocalContexts.refresh({ awaitInitial: true })
-        localSaved = savedLocalContexts.contexts()
-      }
-    }
-    return [...openContexts, ...localSaved, ...savedHostContexts.contexts(open)]
-  })
-  handle('desktop:activate-context', async (_event, contextId: unknown, sessionId?: unknown) => {
-    if (typeof contextId !== 'number' || !Number.isSafeInteger(contextId) || sessionId !== undefined && (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(sessionId))) throw new Error('Invalid workspace context')
-    if (savedLocalContexts.has(contextId)) {
-      const selection = savedLocalContexts.selection(contextId, sessionId)
-      openWorkspaceView(window, selection.directory, selection.sessionId)
-      return
-    }
-    if (contextId < 0) {
-      const selection = savedHostContexts.selection(contextId, sessionId)
-      openRemoteView(window, selection.machine, selection.sessionId)
-      return
-    }
-    if (workspaceSurfaces.get(contextId)?.host !== window) throw new Error('Workspace context is unavailable')
-    const state = windowStates.get(contextId)?.()
-    if (!state) throw new Error('Workspace context is closed')
-    if (sessionId === undefined) { activateSurface(contextId); return }
-    const row = (await contextReaders.get(contextId)?.())?.sessions.find(row => row.id === sessionId)
-    if (!row) throw new Error('Session is no longer available in this workspace')
-    if (state.remote) openRemoteView(window, { ...state.remote, workspacePath: row.cwd }, row.id)
-    else openWorkspaceView(window, row.cwd, row.id)
-  })
-  handle('desktop:workspace', () => selectedWorkspace)
-  handle('desktop:occluded', () => occludedSurfaces.has(id))
-  // A bundled background as a data URL. Pixels read from a file:// image
-  // taint a canvas, so the renderer could not bake its blur; only the
-  // shipped backgrounds folder is readable, by exact name.
-  handle('desktop:background-data', async (_event, name: unknown) => {
-    if (typeof name !== 'string' || !/^backgrounds\/background-\d+\.jpg$/.test(name)) throw new TypeError('Invalid background')
-    const bytes = await readFile(join(here, 'renderer', name))
-    return `data:image/jpeg;base64,${bytes.toString('base64')}`
-  })
-  // Transparent background with blur off: remove the native material so the
-  // window is clear glass; any other choice puts it back. Verified on
-  // Electron 44: removing it leaves the window clear, not black.
-  handle('desktop:window-blur', (_event, on: unknown) => {
-    if (typeof on !== 'boolean') throw new TypeError('Invalid window blur')
-    if (process.platform !== 'darwin' || window.isDestroyed()) return
-    window.setVibrancy(on ? 'under-window' : null, { animationDuration: 0 })
-  })
-  // Every load asks, not only the first: a reload the renderer starts itself
-  // (the error screen, View > Reload) must come back to this surface's own
-  // session, not the workspace-wide preference another view last wrote.
-  handle('desktop:resume', () => session.current)
-  // Asked once at startup: a window opened for a fresh task must not resume
-  // the workspace's remembered chat (that is the one still running a turn).
-  let startsFresh = startFresh
-  handle('desktop:starts-fresh', () => {
-    const fresh = startsFresh
-    startsFresh = false
-    return fresh
-  })
-  // The preset a fresh view starts with (Creator mode opened while a turn ran), asked once.
-  let freshPreset = startFresh ? startPreset ?? null : null
-  handle('desktop:fresh-preset', () => {
-    const preset = freshPreset
-    freshPreset = null
-    return preset
-  })
-  handle('desktop:voice', async (_event, action: unknown, value: unknown) => {
-    if (action === 'cancel') {
-      voiceRequest?.abort()
-      return true
-    }
-    const port = dictationPort(process.env)
-    if (action === 'check') return true
-    if (action !== 'transcribe') throw new Error('Unknown dictation action')
-    if (voiceRequest) throw new Error('Dictation is already transcribing')
-    const controller = new AbortController()
-    voiceRequest = controller
-    const timeout = setTimeout(() => controller.abort(), 90000)
-    try {
-      return await transcribeDictation(value, port, controller.signal)
-    } finally {
-      clearTimeout(timeout)
-      if (voiceRequest === controller) voiceRequest = null
-    }
-  })
+  if (initialWorkspace) { daemon = new DaemonRpc({ projectDir: initialWorkspace }); attach(daemon); void daemon.call('runtime.status', {}).catch(() => {}) }
+
   const confirmSshHostKey = async (target: string, prompt: string, signal: AbortSignal): Promise<boolean> => {
     if (window.isDestroyed() || contents.isDestroyed() || signal.aborted) return false
     const result = await dialog.showMessageBox(window, {
-      type: 'warning',
-      title: 'Verify SSH server',
-      message: `Trust the SSH host key for ${target}?`,
+      type: 'warning', title: 'Verify SSH server', message: `Trust the SSH host key for ${target}?`,
       detail: `${prompt}\n\nCompare this fingerprint with one from the server administrator or another trusted connection. Trusting it saves the key in your SSH known_hosts file. A changed key is never accepted here.`,
-      buttons: ['Cancel', 'Trust and connect'],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      signal,
+      buttons: ['Cancel', 'Trust and connect'], defaultId: 0, cancelId: 0, noLink: true, signal,
     })
     return result.response === 1 && !signal.aborted && !window.isDestroyed() && !contents.isDestroyed()
   }
 
   async function connectRemote(params: Record<string, unknown>) {
     if (remoteAttempt) throw new Error('A connection is already being prepared')
-    const machine = remoteTarget(params.machine),
-      controller = new AbortController()
-    remoteAttempt = controller
-    remoteError = ''
+    const machine = remoteTarget(params.machine), controller = new AbortController()
+    remoteAttempt = controller; remoteError = ''
     try {
-      let next = await remoteTunnelPool.acquire(
-        machine,
-        controller.signal,
-        (error) => {
-          remoteError = error.message
-        },
-        (targetMachine, openSignal, onTunnelFailure) =>
-          openRemote(targetMachine, openSignal, onTunnelFailure, undefined, {
-            ...(verifiedSshTargets.has(targetMachine.target) ? {} : { confirmHostKey: confirmSshHostKey }),
-            providerSetup: false,
-          }),
-      )
+      let next = await remoteTunnelPool.acquire(machine, controller.signal, e => { remoteError = e.message },
+        (targetMachine, openSignal, onTunnelFailure) => openRemote(targetMachine, openSignal, onTunnelFailure, undefined, {
+          ...(verifiedSshTargets.has(targetMachine.target) ? {} : { confirmHostKey: confirmSshHostKey }), providerSetup: false,
+        }))
       verifiedSshTargets.add(machine.target)
       ensureRemoteProviderClisInBackground(machine)
-      const localProviders = new DaemonRpc({projectDir:homedir()})
+      const localProviders = new DaemonRpc({ projectDir: homedir() })
       let forwarding: DesktopProviderForwarding
-      const rpc = new DaemonRpc({ projectDir: next.projectDir, socketPath: next.socketPath,
+      const rpc = new DaemonRpc({
+        projectDir: next.projectDir, socketPath: next.socketPath,
         providerRelay: (binding, frame, signal) => forwarding.relay(binding, frame, signal),
         remoteUpdate: force => next.update(force), expectedRemoteBuildId: () => next.expectedBuildId,
         reconnectRemote: async signal => {
-          const replacement = await next.reconnect(signal, error => { remoteError = error.message })
+          const replacement = await next.reconnect(signal, e => { remoteError = e.message })
           if (signal.aborted || replacement.projectDir !== next.projectDir) {
-            await replacement.close()
-            signal.throwIfAborted()
-            throw new Error('Remote workspace changed during reconnect.')
+            await replacement.close(); signal.throwIfAborted(); throw new Error('Remote workspace changed during reconnect.')
           }
-          const previous = next
-          next = replacement
-          if (remote === previous) remote = replacement
-          // The forward socket moved: relay the new one.
+          const prev = next; next = replacement
+          if (remote === prev) remote = replacement
           if (remote === replacement && remoteMachine) startHubShare(remoteMachine.alias, replacement.socketPath, replacement.projectDir)
-          remoteError = ''
-          await previous.close()
+          remoteError = ''; await prev.close()
           return replacement.socketPath
         },
       })
-      forwarding = new DesktopProviderForwarding((method, args) => localProviders.call(method,args),
-        (method,args) => rpc.call(method,args), machine.target, next.projectDir,
-        () => localActiveProfile(join(xerxesHome(), 'profiles.json')))
-      // Access ends with the transport; the open conversation follows this
-      // computer's sign-in provider again once it is back.
-      // A brief drop must not end access: the runtime keeps this window's
-      // bindings while it reattaches, so the grants here wait as long. Only a
-      // link that stays down past that window revokes them.
+      forwarding = new DesktopProviderForwarding((m, a) => localProviders.call(m, a), (m, a) => rpc.call(m, a), machine.target, next.projectDir, () => localActiveProfile(join(xerxesHome(), 'profiles.json')))
       let dropped: ReturnType<typeof setTimeout> | undefined
-      rpc.onConnection(online => {
-        clearTimeout(dropped)
-        if (!online) dropped = setTimeout(() => { void forwarding.disconnect() }, REATTACH_GRACE_MS)
-      })
-      // The window shows when this conversation's prompts run on this computer.
+      rpc.onConnection(online => { clearTimeout(dropped); if (!online) { dropped = setTimeout(() => { void forwarding.disconnect() }, REATTACH_GRACE_MS); dropped.unref?.() } })
       forwarding.onChange(() => { if (!contents.isDestroyed()) contents.send('desktop:provider-relay') })
       localProviders.onConnection(online => { if (!online) void forwarding.disconnect() })
-      const onCancelConnect = () => { rpc.dispose() }
-      controller.signal.addEventListener('abort', onCancelConnect, { once: true })
-      try {
-        await rpc.call('runtime.status')
-        controller.signal.throwIfAborted()
-      } catch (error) {
-        void forwarding.disconnect()
-        localProviders.dispose()
-        rpc.dispose()
-        await next.close()
-        throw error
-      } finally {
-        controller.signal.removeEventListener('abort', onCancelConnect)
-      }
-      session.bind(
-        (remoteMachine ?? saved?.remote)?.target === machine.target &&
-        (remoteMachine ?? saved?.remote)?.workspacePath === machine.workspacePath &&
-        typeof params.resume_session_id === 'string' &&
-        /^[a-zA-Z0-9_-]{1,128}$/.test(params.resume_session_id)
-          ? params.resume_session_id
-          : null)
+      const onCancel = () => { rpc.dispose() }
+      controller.signal.addEventListener('abort', onCancel, { once: true })
+      try { await rpc.call('runtime.status'); controller.signal.throwIfAborted() }
+      catch (error) { void forwarding.disconnect(); localProviders.dispose(); rpc.dispose(); await next.close(); throw error }
+      finally { controller.signal.removeEventListener('abort', onCancel) }
+
+      const prevTarget = remoteMachine ?? saved?.remote
+      session.bind(prevTarget?.target === machine.target && prevTarget.workspacePath === machine.workspacePath && typeof params.resume_session_id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(params.resume_session_id) ? params.resume_session_id : null)
       const previous = remote
       closeProviderForwarding()
-      providerForwarding = forwarding
-      localProviderDaemon = localProviders
-      daemon?.dispose()
-      daemon = rpc
-      attach(rpc)
-      // Explicit per-host provider accounts. No profile or key is copied until
-      // the person reviews and confirms one named account for this host.
-      accountDirectory = new ProviderAccountDirectory(
-        machine,
-        join(xerxesHome(), 'profiles.json'),
-        (method, args) => rpc.call(method, args),
-        (profile, signal) => spawnSecretWriter(machine, profile, signal),
-      )
-      remote = next
-      remoteMachine = machine
-      startHubShare(machine.alias, next.socketPath, next.projectDir)
-      selectedWorkspace = next.projectDir
-      scheduleWindowSave()
+      providerForwarding = forwarding; localProviderDaemon = localProviders
+      daemon?.dispose(); daemon = rpc; attach(rpc)
+      accountDirectory = new ProviderAccountDirectory(machine, join(xerxesHome(), 'profiles.json'), (m, a) => rpc.call(m, a), (profile, signal) => spawnSecretWriter(machine, profile, signal))
+      remote = next; remoteMachine = machine; startHubShare(machine.alias, next.socketPath, next.projectDir)
+      selectedWorkspace = next.projectDir; scheduleWindowSave()
       if (activeSurfaces.get(window.id) === id) window.setTitle(`${machine.alias} · ${basename(next.projectDir)} — ${APP_NAME}`)
       await previous?.close()
       if (!window.isDestroyed() && !contents.isDestroyed()) contents.reload()
       return { ok: true }
-    } catch (error) {
-      remoteError = error instanceof Error ? error.message : String(error)
-      throw error
-    } finally {
-      if (remoteAttempt === controller) remoteAttempt = null
-    }
-
+    } catch (error) { remoteError = errorMessage(error); throw error }
+    finally { if (remoteAttempt === controller) remoteAttempt = null }
   }
-  handle(
-    'desktop:remote',
-    async (_event, action: unknown, params: Record<string, unknown>) => {
-      if (!params || typeof params !== 'object' || Array.isArray(params))
-        throw new Error('Invalid remote parameters')
-      const argument = (value: unknown) => {
-        if (typeof value !== 'string' || /['\x00-\x1f\x7f]/.test(value))
-          throw new Error('Invalid remote argument')
-        return "'" + value + "'"
+
+  let startsFresh = startFresh, freshPreset = startFresh ? startPreset ?? null : null
+  const mutWorkspaceList = (fn: typeof removeDesktopWorkspace) => (_e: IpcMainInvokeEvent, dir: unknown) => {
+    if (!isValidDir(dir)) throw new TypeError('Invalid workspace directory')
+    return remoteMachine || saved?.remote ? [] : fn(workspaceFile(), dir)
+  }
+  handle('desktop:resume', () => session.current)
+  handle('native:notifications:status', async () => ({ enabled: notificationsEnabled, supported: Notification.isSupported(), os: await readMacOsNotificationStatus() }))
+  handle('native:notifications:open-settings', async () => {
+    const url = process.platform === 'darwin' ? 'x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.xerxes.agents' : process.platform === 'win32' ? 'ms-settings:notifications' : null
+    if (!url) return false
+    await shell.openExternal(url); return true
+  })
+  handle('native:preset:open-path', async (_e, value: unknown) => {
+    if (typeof value !== 'string' || !value) throw new TypeError('invalid preset path')
+    const root = resolve(xerxesHome(), 'agents'), candidate = resolve(value), fromRoot = relative(root, candidate)
+    if (!fromRoot || fromRoot.startsWith('..') || isAbsolute(fromRoot)) throw new Error('preset path must be a child of the Xerxes user agent directory')
+    return (await shell.openPath(candidate)) === ''
+  })
+  bindHandlers({
+    'desktop:window-chrome': () => chromeState(),
+    'desktop:workspace': () => selectedWorkspace,
+    'desktop:occluded': () => occludedSurfaces.has(id),
+    'desktop:starts-fresh': () => { const v = startsFresh; startsFresh = false; return v },
+    'desktop:fresh-preset': () => { const v = freshPreset; freshPreset = null; return v },
+    'desktop:workspaces': () => (remoteMachine || saved?.remote ? [] : localDesktopWorkspaces(workspaceFile())),
+    'desktop:remove-workspace': mutWorkspaceList(removeDesktopWorkspace),
+    'desktop:restore-workspace': mutWorkspaceList(rememberDesktopWorkspace),
+    'desktop:context-scope': () => contextScope(remoteMachine ?? saved?.remote),
+    'desktop:context-host': () => (remoteMachine ?? saved?.remote)?.alias ?? null,
+    'desktop:background-data': async (_e, name) => {
+      if (typeof name !== 'string' || !/^backgrounds\/background-\d+\.jpg$/.test(name)) throw new TypeError('Invalid background')
+      return `data:image/jpeg;base64,${(await readFile(join(here, 'renderer', name))).toString('base64')}`
+    },
+    'desktop:window-blur': (_e, on) => {
+      if (typeof on !== 'boolean') throw new TypeError('Invalid window blur')
+      if (process.platform === 'darwin' && !window.isDestroyed()) window.setVibrancy(on ? 'under-window' : null, { animationDuration: 0 })
+    },
+    'host:pick-files': async () => {
+      if (remote || window.isDestroyed()) throw new Error('Choose a file in a local workspace.')
+      const res = await dialog.showOpenDialog(window, { properties: ['openFile'] })
+      return res.canceled || window.isDestroyed() || contents.isDestroyed() || remote ? [] : res.filePaths
+    },
+    'desktop:choose-workspace': async () => {
+      const picked = await pickWorkspace()
+      if (!picked) return null
+      if (selectedWorkspace || remote) openWorkspaceView(window, picked); else useProject(picked)
+      return picked
+    },
+    'desktop:use-workspace': (_e, dir, sessionId) => {
+      if (!isValidDir(dir)) throw new TypeError('Invalid workspace directory')
+      if (!isValidSession(sessionId)) throw new TypeError('Invalid resume session id')
+      if (remoteMachine) {
+        const target = { ...remoteMachine, workspacePath: dir }
+        if (typeof sessionId !== 'string') { const existing = remoteViewOf(window, target); if (existing !== undefined) { activateSurface(existing); return dir } }
+        openRemoteView(window, target, typeof sessionId === 'string' ? sessionId : latestSessionIn(cachedSessions, dir))
+        return dir
       }
-      if (action === 'status')
-        return {
-          ok: true,
-          machine: remoteMachine ?? saved?.remote ?? null,
-          connected: Boolean(remote && daemon?.online),
-          connecting: Boolean(remoteAttempt),
-          resume_session_id: session.current,
-          error: remoteError,
-        }
-      if (action === 'cancel') {
-        remoteAttempt?.abort()
-        return { ok: true }
+      if (selectedWorkspace || remote) { if (dir !== selectedWorkspace || remote || sessionId) openWorkspaceView(window, dir, typeof sessionId === 'string' ? sessionId : undefined) }
+      else useProject(dir, typeof sessionId === 'string' ? sessionId : null)
+      return dir
+    },
+    'desktop:contexts': async () => {
+      const currentScope = contextKey(remoteMachine ?? saved?.remote), scopes = new Set([currentScope]), readers: Array<Promise<WorkspaceContext>> = []
+      for (const [otherId, surface] of workspaceSurfaces) {
+        if (surface.host !== window) continue
+        const scope = contextKey(windowStates.get(otherId)?.().remote), read = contextReaders.get(otherId)
+        if (!scopes.has(scope) && read) { scopes.add(scope); readers.push(read()) }
       }
+      const open = openContextRemotes(window)
+      void savedHostContexts.refresh(open)
+      const openContexts = await Promise.all(readers)
+      let localSaved: WorkspaceContext[] = []
+      if (currentScope !== 'local') {
+        const openLocal = openContexts.filter(c => !c.remote && Boolean(c.workspace))
+        if (openLocal.length > 0) {
+          const coveredFolders = new Set<string>()
+          for (const ctx of openLocal) { if (ctx.workspace) coveredFolders.add(cleanFolder(ctx.workspace)); for (const r of ctx.sessions) coveredFolders.add(cleanFolder(r.cwd)) }
+          localSaved = savedLocalContexts.contexts({ coveredFolders, includeSessions: false })
+        } else { await savedLocalContexts.refresh({ awaitInitial: true }); localSaved = savedLocalContexts.contexts() }
+      }
+      return [...openContexts, ...localSaved, ...savedHostContexts.contexts(open)]
+    },
+    'desktop:activate-context': async (_e, contextId, sessionId) => {
+      if (typeof contextId !== 'number' || !Number.isSafeInteger(contextId) || (sessionId !== undefined && (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(sessionId)))) throw new Error('Invalid workspace context')
+      if (savedLocalContexts.has(contextId)) { const s = savedLocalContexts.selection(contextId, sessionId); openWorkspaceView(window, s.directory, s.sessionId); return }
+      if (contextId < 0) { const s = savedHostContexts.selection(contextId, sessionId); openRemoteView(window, s.machine, s.sessionId); return }
+      if (workspaceSurfaces.get(contextId)?.host !== window) throw new Error('Workspace context is unavailable')
+      const state = windowStates.get(contextId)?.()
+      if (!state) throw new Error('Workspace context is closed')
+      if (sessionId === undefined) { activateSurface(contextId); return }
+      const row = (await contextReaders.get(contextId)?.())?.sessions.find(r => r.id === sessionId)
+      if (!row) throw new Error('Session is no longer available in this workspace')
+      if (state.remote) openRemoteView(window, { ...state.remote, workspacePath: row.cwd }, row.id)
+      else openWorkspaceView(window, row.cwd, row.id)
+    },
+    'desktop:browser': async (_e, action, params = {}) => {
+      if (window.isDestroyed()) throw new Error('Workspace window is closed')
+      const tab = (browserTab ??= new BrowserTab(window, networkOf, state => { if (!contents.isDestroyed()) contents.send('desktop:browser-state', state) }))
+      const args = isRecord(params) ? params : {}
+      if (action === 'state') return tab.state()
+      if (action === 'open') return tab.open(args.url)
+      if (action === 'back' || action === 'forward' || action === 'reload' || action === 'stop') return tab.navigate(action)
+      if (action === 'bounds') { tab.setBounds(args.rect ?? null); return { ok: true } }
+      if (action === 'external') { await tab.openExternal(); return { ok: true } }
+      if (action === 'reset') { tab.reset(); return { ok: true } }
+      if (action === 'ports') return { via: remoteMachine?.alias ?? null, ports: remoteNetwork?.list() ?? [] }
+      if (action === 'port-forward') {
+        const net = networkOf()
+        if (!net) throw new Error('Port forwarding needs an SSH workspace; local ports are already on this computer')
+        const local = await net.forward(args.remote)
+        return { ok: true, remote: Number(args.remote), local, url: `http://localhost:${local}/` }
+      }
+      if (action === 'unforward') { remoteNetwork?.stop(args.remote); return { ok: true } }
+      throw new Error('Unknown browser action')
+    },
+    'desktop:voice': async (_e, action, value) => {
+      if (action === 'options') return voiceOptions(process.env, Boolean(speechHelper))
+      if (typeof action === 'string' && action.startsWith('stream-')) {
+        if (voiceRequest && action === 'stream-start') throw new Error('Already dictating.')
+        return liveSpeech.handle(action, value, speechHelper)
+      }
+      if (action === 'cancel') { voiceRequest?.abort(); return true }
+      if (action !== 'check' && action !== 'transcribe') throw new Error('Unknown dictation action')
+      if (voiceRequest || liveSpeech.busy) throw new Error('Dictation is already transcribing')
+      const controller = new AbortController(); voiceRequest = controller
+      const timeout = setTimeout(() => controller.abort(), action === 'check' ? 240_000 : 120_000)
+      try { return await desktopDictation(action, value, controller.signal, process.env, speechHelper, runSpeech) }
+      catch (error) { if (controller.signal.aborted) throw new Error('Voice input timed out. Check your connection and try again.'); throw error }
+      finally { clearTimeout(timeout); if (voiceRequest === controller) voiceRequest = null }
+    },
+    'desktop:remote': async (_e, action, rawParams) => {
+      if (!isRecord(rawParams)) throw new Error('Invalid remote parameters')
+      const params = rawParams, arg = (v: unknown) => { if (typeof v !== 'string' || /['\x00-\x1f\x7f]/.test(v)) throw new Error('Invalid remote argument'); return `'${v}'` }
+      if (action === 'status') return { ok: true, machine: remoteMachine ?? saved?.remote ?? null, connected: Boolean(remote && daemon?.online), connecting: Boolean(remoteAttempt), resume_session_id: session.current, error: remoteError }
+      if (action === 'cancel') { remoteAttempt?.abort(); return { ok: true } }
       if (action === 'provider-setup') {
-        if (remoteMachine) {
-          const status = await ensureRemoteProviderClis(remoteMachine, new AbortController().signal)
-          return { ok: true, scope: 'remote', ...status }
+        if (params.target === 'agy') {
+          if (params.acceptTerms !== true) throw new Error(`Installing Google Antigravity CLI (agy) requires explicit user opt-in (subject to ${AGY_TERMS_URL}).`)
+          return remoteMachine ? { ok: true, scope: 'remote', ...(await installRemoteAgyCli(remoteMachine, new AbortController().signal)) } : { ok: true, scope: 'local', ...(await installLocalAgyCli()) }
         }
-        const status = await ensureLocalProviderClis()
-        return { ok: true, scope: 'local', ...status }
+        return remoteMachine
+          ? { ok: true, scope: 'remote', ...(await ensureRemoteProviderClis(remoteMachine, new AbortController().signal, undefined, { includeAgy: false })) }
+          : { ok: true, scope: 'local', ...(await ensureLocalProviderClis({ includeAgy: false })) }
       }
-      if (action === 'provider-use-local') {
-        if (!remote || !daemon?.online || !providerForwarding) throw new Error('Reconnect the SSH workspace before choosing a provider on this computer.')
-        return providerForwarding.useLocal(params.profile)
+      if (action === 'provider-activity') return !remote || !daemon?.online || !providerForwarding ? { ok: true, bound: false } : providerForwarding.current()
+      if (typeof action === 'string' && ['provider-use-local', 'provider-use-host', 'provider-review', 'provider-share', 'provider-revoke'].includes(action)) {
+        if (!remote || !daemon?.online || !providerForwarding) {
+          throw new Error(`Reconnect the SSH workspace before ${action === 'provider-use-local' ? 'choosing a provider on this computer' : action === 'provider-use-host' ? 'choosing a provider on the host' : 'reviewing local provider access'}.`)
+        }
+        return action === 'provider-use-local' ? providerForwarding.useLocal(params.profile)
+          : action === 'provider-use-host' ? providerForwarding.useHost(params.profile)
+          : action === 'provider-review' ? providerForwarding.inspect()
+          : action === 'provider-share' ? providerForwarding.authorize(params)
+          : providerForwarding.revoke(params.sessionKey)
       }
-      if (action === 'provider-use-host') {
-        if (!remote || !daemon?.online || !providerForwarding) throw new Error('Reconnect the SSH workspace before choosing a provider on the host.')
-        return providerForwarding.useHost(params.profile)
-      }
-      if (action === 'provider-activity') {
-        if (!remote || !daemon?.online || !providerForwarding) return { ok: true, bound: false }
-        return providerForwarding.current()
-      }
-      if (action === 'provider-review' || action === 'provider-share' || action === 'provider-revoke') {
-        if (!remote || !daemon?.online || !providerForwarding) throw new Error('Reconnect the SSH workspace before reviewing local provider access.')
-        if (action === 'provider-review') return providerForwarding.inspect()
-        if (action === 'provider-share') return providerForwarding.authorize(params)
-        return providerForwarding.revoke(params.sessionKey)
-      }
-      if (action === 'provider-accounts' || action === 'provider-bind-review' || action === 'provider-bind' || action === 'provider-activate' || action === 'provider-quota') {
+      if (typeof action === 'string' && ['provider-accounts', 'provider-bind-review', 'provider-bind', 'provider-activate', 'provider-quota'].includes(action)) {
         if (!remote || !daemon?.online || !accountDirectory) throw new Error('Reconnect the SSH workspace before managing provider accounts.')
         if (action === 'provider-accounts') {
           const accounts = await accountDirectory.list()
-          try { return { ...accounts, provider_setup: await ensureRemoteProviderClis(remoteMachine!, new AbortController().signal) } }
-          catch (error) { return { ...accounts, provider_setup_error: error instanceof Error ? error.message : String(error) } }
+          try { return { ...accounts, provider_setup: await ensureRemoteProviderClis(remoteMachine!, new AbortController().signal, undefined, { includeAgy: false }) } }
+          catch (error) { return { ...accounts, provider_setup_error: errorMessage(error) } }
         }
-        if (action === 'provider-bind-review') return accountDirectory.reviewBind(String(params.profile ?? ''))
-        if (action === 'provider-bind') return accountDirectory.confirmBind(String(params.review ?? ''), params.confirm === true, new AbortController().signal)
-        if (action === 'provider-activate') return accountDirectory.activate(String(params.sessionKey ?? ''))
-        return accountDirectory.quota()
+        return action === 'provider-bind-review' ? accountDirectory.reviewBind(String(params.profile ?? ''))
+          : action === 'provider-bind' ? accountDirectory.confirmBind(String(params.review ?? ''), params.confirm === true, new AbortController().signal)
+          : action === 'provider-activate' ? accountDirectory.activate(String(params.sessionKey ?? '')) : accountDirectory.quota()
       }
       if (action === 'connect') {
-        const machine = remoteTarget(params.machine)
-        // A connection belongs to a retained conversation context. Never replace
-        // a local binding or another host just because the user selected SSH.
-        const bound = remoteMachine ?? saved?.remote
-        if ((selectedWorkspace || bound) && !sameRemote(bound, machine)) {
-          openRemoteView(window, machine)
-          return { ok: true }
-        }
+        const machine = remoteTarget(params.machine), bound = remoteMachine ?? saved?.remote
+        if ((selectedWorkspace || bound) && !sameRemote(bound, machine)) { openRemoteView(window, machine); return { ok: true } }
         return connectRemote(params)
       }
       let command: string
       if (action === 'hosts' || action === 'list') command = action
       else if (action === 'browse') {
         if (!isSshTarget(params.target)) throw new Error('Choose an SSH alias, user@hostname or user@hostname:port')
-        // Verify and prompt for first-time SSH host keys before running batch-mode browse.
-        const browseController = new AbortController()
         let rejectedByUser = false
         try {
-          await verifyRemoteHost(
-            sshDestination(params.target),
-            browseController.signal,
-            async (host, prompt, signal) => {
-              const accepted = await confirmSshHostKey(host, prompt, signal)
-              if (!accepted) rejectedByUser = true
-              return accepted
-            },
-            runCaptured,
-            sshOptions,
-          )
+          await verifyRemoteHost(sshDestination(params.target), new AbortController().signal, async (host, prompt, sig) => {
+            const ok = await confirmSshHostKey(host, prompt, sig); if (!ok) rejectedByUser = true; return ok
+          }, runCaptured, sshOptions)
         } catch (error) {
-          if (rejectedByUser) {
-            throw new Error('SSH host key was not trusted. Accept the fingerprint prompt to browse this host.')
-          }
-          throw sshFailure('browse', error instanceof Error ? error.message : String(error))
+          if (rejectedByUser) throw new Error('SSH host key was not trusted. Accept the fingerprint prompt to browse this host.')
+          throw sshFailure('browse', errorMessage(error))
         }
-        command =
-          'browse ' +
-          argument(params.target) +
-          ' ' +
-          argument(
-            Buffer.from(typeof params.path === 'string' ? params.path : '').toString('base64url'),
-          )
+        command = `browse ${arg(params.target)} ${arg(Buffer.from(typeof params.path === 'string' ? params.path : '').toString('base64url'))}`
       } else if (action === 'save') {
         const m = remoteTarget(params.machine)
-        command = 'add ' + [m.alias, m.target, m.workspacePath].map(argument).join(' ')
-        const result = await desktopMachineCommand(join(xerxesHome(), 'machines.json'), command)
-        savedHostContexts.invalidate()
-        return result
+        const res = await desktopMachineCommand(join(xerxesHome(), 'machines.json'), `add ${[m.alias, m.target, m.workspacePath].map(arg).join(' ')}`)
+        savedHostContexts.invalidate(); return res
       } else if (action === 'remove') {
-        command = 'remove ' + argument(params.alias)
-        const result = await desktopMachineCommand(join(xerxesHome(), 'machines.json'), command)
+        const res = await desktopMachineCommand(join(xerxesHome(), 'machines.json'), `remove ${arg(params.alias)}`)
         if (typeof params.alias === 'string' && params.alias) savedHostContexts.dropAlias(params.alias)
-        return result
+        return res
       } else throw new Error('Unknown remote action')
       return desktopMachineCommand(join(xerxesHome(), 'machines.json'), command)
     },
-  )
-
-  handle('desktop:accounts', async (event, action: unknown, params: Record<string, unknown>) => {
-    if (typeof action !== 'string') throw new TypeError('account action is required')
-    const accounts = accountCenter()
-    if (action === 'list') return accounts.list()
-    if (action === 'create-gemini') {
-      if (typeof params.label !== 'string' || typeof params.apiKey !== 'string' || typeof params.model !== 'string') throw new Error('Gemini account label, API key and model id are required')
-      return accounts.createGemini(params.label, params.apiKey, params.model)
-    }
-    if (action === 'login') {
-      const kind = params.kind
-      if (kind !== 'claude' && kind !== 'codex') throw new Error('Choose Claude or Codex')
-      const loginId = String(params.loginId ?? '')
-      if (!/^[a-f0-9-]{36}$/.test(loginId)) throw new Error('A login id is required')
-      return accounts.login(kind, String(params.label ?? ''), url => {
-        if (!event.sender.isDestroyed()) event.sender.send('desktop:account-login', { type: 'authorization_url', login_id: loginId, url })
-      })
-    }
-    if (action === 'relogin') {
-      const loginId = String(params.loginId ?? '')
-      if (!/^[a-f0-9-]{36}$/.test(loginId)) throw new Error('A login id is required')
-      return accounts.relogin(String(params.accountId ?? ''), url => {
-        if (!event.sender.isDestroyed()) event.sender.send('desktop:account-login', { type: 'authorization_url', login_id: loginId, url })
-      })
-    }
-    if (action === 'copy-login-link') {
-      const url = String(params.url ?? '')
-      if (new URL(url).protocol !== 'https:') throw new Error('Only an HTTPS sign-in link can be copied')
-      clipboard.writeText(url)
-      return { ok: true }
-    }
-    if (action === 'activate') return accounts.activate(String(params.accountId ?? ''), String(params.sessionKey ?? ''))
-    if (action === 'usage') return accounts.usage(String(params.accountId ?? ''))
-    if (action === 'sync-review') return accounts.reviewSync(String(params.accountId ?? ''))
-    if (action === 'sync') return accounts.confirmSync(String(params.review ?? ''), params.confirm === true)
-    if (action === 'remove') return accounts.remove(String(params.accountId ?? ''))
-    if (action === 'agy-status') return accounts.agyStatus()
-    if (action === 'agy-sync-review') return accounts.reviewAgySync(params.mode, typeof params.accountId === 'string' ? params.accountId : undefined)
-    if (action === 'agy-sync') return accounts.confirmAgySync(String(params.review ?? ''), params.confirm === true)
-    throw new Error('Unknown provider account action')
+    'desktop:accounts': async (event, action, rawParams) => {
+      if (typeof action !== 'string') throw new TypeError('account action is required')
+      const params = isRecord(rawParams) ? rawParams : {}, accounts = accountCenter()
+      const sendAuth = (loginId: string) => (url: string) => { if (!event.sender.isDestroyed()) event.sender.send('desktop:account-login', { type: 'authorization_url', login_id: loginId, url }) }
+      if (action === 'create-gemini') {
+        if (typeof params.label !== 'string' || typeof params.apiKey !== 'string' || typeof params.model !== 'string') throw new Error('Gemini account label, API key and model id are required')
+        return accounts.createGemini(params.label, params.apiKey, params.model)
+      }
+      if (action === 'login' || action === 'relogin') {
+        const loginId = String(params.loginId ?? '')
+        if (!/^[a-f0-9-]{36}$/.test(loginId)) throw new Error('A login id is required')
+        if (action === 'relogin') return accounts.relogin(String(params.accountId ?? ''), sendAuth(loginId))
+        if (params.kind !== 'claude' && params.kind !== 'codex') throw new Error('Choose Claude or Codex')
+        return accounts.login(params.kind, String(params.label ?? ''), sendAuth(loginId))
+      }
+      if (action === 'copy-login-link') {
+        const url = String(params.url ?? '')
+        if (new URL(url).protocol !== 'https:') throw new Error('Only an HTTPS sign-in link can be copied')
+        clipboard.writeText(url); return { ok: true }
+      }
+      const simple: Record<string, () => unknown> = {
+        list: () => accounts.list(), activate: () => accounts.activate(String(params.accountId ?? ''), String(params.sessionKey ?? '')),
+        usage: () => accounts.usage(String(params.accountId ?? '')), 'sync-review': () => accounts.reviewSync(String(params.accountId ?? '')),
+        sync: () => accounts.confirmSync(String(params.review ?? ''), params.confirm === true), remove: () => accounts.remove(String(params.accountId ?? '')),
+        'agy-status': () => accounts.agyStatus(), 'agy-sync-review': () => accounts.reviewAgySync(params.mode, typeof params.accountId === 'string' ? params.accountId : undefined),
+        'agy-sync': () => accounts.confirmAgySync(String(params.review ?? ''), params.confirm === true),
+      }
+      if (simple[action]) return simple[action]!()
+      throw new Error('Unknown provider account action')
+    },
+    'native:notifications:set': (_e, on) => { if (typeof on !== 'boolean') throw new TypeError('notifications expects a boolean'); return (notificationsEnabled = on) },
+    'native:notifications:test': () => deliverNotification(window, contents, { title: 'Notifications enabled', body: 'Xerxes will send system notifications when an agent saves an artifact, needs input, stops, or finishes.', kind: 'finished' }, () => workspaceSurfaces.has(id)),
+    'desktop:activate-toast': (_e, surfaceId, target) => {
+      clearUnreadNotifications()
+      const targetId = typeof surfaceId === 'number' && Number.isSafeInteger(surfaceId) ? surfaceId : id
+      const surface = workspaceSurfaces.get(targetId)
+      navigateNotificationTarget(surface?.host ?? window, surface?.view?.webContents ?? surface?.host.webContents ?? contents, target && typeof target === 'object' ? (target as NotifyTarget) : undefined, () => workspaceSurfaces.has(targetId))
+    },
+    'native:login-item:get': () => app.getLoginItemSettings().openAtLogin,
+    'native:login-item:set': (_e, on) => { if (typeof on !== 'boolean') throw new TypeError('login item expects a boolean'); app.setLoginItemSettings({ openAtLogin: on }); return app.getLoginItemSettings().openAtLogin },
+    [OPEN_EXTERNAL_CHANNEL]: async (_e, value) => {
+      const url = externalUrlOf(value)
+      if (!url) throw new TypeError('Only http, https and mailto links can be opened')
+      await shell.openExternal(url); return true
+    },
+    [IMAGE_DATA_CHANNEL]: async (_e, value) => {
+      const request = chatImageRequestOf(value)
+      if ('error' in request) return { ok: false, error: request.error }
+      if (remoteMachine) return daemon ? readRemoteChatImage(request, (m, p) => daemon!.call(m, p)) : { ok: false, error: 'the SSH workspace is not connected' }
+      return readLocalChatImage(request.path, request.cwd ?? selectedWorkspace)
+    },
+    [PROJECT_ICON_CHANNEL]: async (_e, cwd) => {
+      if (!isValidDir(cwd) || /\x7f/.test(cwd)) return null
+      return resolveProjectIconDataUrl(cwd, bytes => { const img = nativeImage.createFromBuffer(bytes); return img.isEmpty() ? null : img.resize({ width: 64, quality: 'good' }).toPNG() })
+    },
+    [FILE_ACTION_CHANNEL]: async (_e, value) => {
+      const request = fileActionRequestOf(value)
+      if ('error' in request) return { ok: false, error: request.error }
+      if (remoteMachine) return { ok: false, error: 'This file is on the SSH host, so it cannot be opened on this computer.' }
+      return performFileAction(request, { openPath: p => shell.openPath(p), showItemInFolder: p => shell.showItemInFolder(p) })
+    },
+    'desktop:new-window': async (_e, directory, sessionId, fresh, existingOnly, agentPreset) => {
+      if (!isValidSession(sessionId)) throw new TypeError('Invalid session identity')
+      if (fresh !== undefined && typeof fresh !== 'boolean') throw new TypeError('Invalid new-window option')
+      if (agentPreset !== undefined && (typeof agentPreset !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(agentPreset) || fresh !== true)) throw new TypeError('Invalid agent preset')
+      if (fresh === true && sessionId !== undefined) throw new TypeError('A fresh task window cannot also resume a session')
+      if (directory !== undefined && !isValidDir(directory)) throw new TypeError('Invalid workspace directory')
+      const preset = typeof agentPreset === 'string' ? agentPreset : undefined
+      if (existingOnly === true) {
+        if (!remoteMachine || typeof directory !== 'string' || directory !== selectedWorkspace || typeof sessionId !== 'string') return null
+        const existing = remoteViewOf(window, { ...remoteMachine, workspacePath: directory }, sessionId)
+        if (existing === undefined || existing === id) return null
+        activateSurface(existing); return directory
+      }
+      const picked = typeof directory === 'string' ? directory : await pickWorkspace()
+      if (!picked || window.isDestroyed()) return null
+      if (remoteMachine && typeof sessionId === 'string' && fresh !== true) openRemoteView(window, { ...remoteMachine, workspacePath: picked }, sessionId)
+      else if (remoteMachine) {
+        const savedWin = windowStates.get(id)?.()
+        if (!savedWin) throw new Error('Remote workspace is not ready')
+        createWorkspaceWindow(null, { ...savedWin, remote: { ...remoteMachine, workspacePath: picked }, sessionId: typeof sessionId === 'string' ? sessionId : null }, undefined, window, fresh === true, preset)
+      } else if (sessionId) openWorkspaceView(window, picked, sessionId as string)
+      else if (fresh === true) createWorkspaceWindow(picked, undefined, undefined, window, true, preset)
+      else createWorkspaceWindow(picked)
+      return picked
+    },
   })
 
-  // Native capabilities behind validated, narrow channels (repo law: every
-  // preload capability has a bridge contract, a default wrapper, and types).
-  handle('native:notifications:set', (_event, on: unknown) => {
-    if (typeof on !== 'boolean') throw new TypeError('notifications expects a boolean')
-    notificationsEnabled = on
-    return notificationsEnabled
-  })
-  handle('native:notifications:test', () => {
-    return deliverNotification(
-      window,
-      contents,
-      {
-        title: 'Notifications enabled',
-        body: 'Xerxes will send system notifications when an agent saves an artifact, needs input, stops, or finishes.',
-        kind: 'finished',
-      },
-      () => workspaceSurfaces.has(id),
-    )
-  })
-  handle('native:notifications:status', async () => {
-    const os = await readMacOsNotificationStatus()
-    return {
-      enabled: notificationsEnabled,
-      supported: Notification.isSupported(),
-      os,
-    }
-  })
-  handle('native:notifications:open-settings', async () => {
-    if (process.platform === 'darwin') {
-      await shell.openExternal('x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.xerxes.agents')
-      return true
-    }
-    if (process.platform === 'win32') {
-      await shell.openExternal('ms-settings:notifications')
-      return true
-    }
-    return false
-  })
-  handle('desktop:activate-toast', (_event, surfaceId: unknown, target: unknown) => {
-    clearUnreadNotifications()
-    const targetId = typeof surfaceId === 'number' && Number.isSafeInteger(surfaceId) ? surfaceId : id
-    const surface = workspaceSurfaces.get(targetId)
-    const targetContents = surface?.view?.webContents ?? surface?.host.webContents ?? contents
-    const hostWindow = surface?.host ?? window
-    const parsedTarget = target && typeof target === 'object' ? (target as NotifyTarget) : undefined
-    navigateNotificationTarget(hostWindow, targetContents, parsedTarget, () => workspaceSurfaces.has(targetId))
-  })
-  handle('native:login-item:get', () => app.getLoginItemSettings().openAtLogin)
-  handle('native:login-item:set', (_event, on: unknown) => {
-    if (typeof on !== 'boolean') throw new TypeError('login item expects a boolean')
-    app.setLoginItemSettings({ openAtLogin: on })
-    return app.getLoginItemSettings().openAtLogin
-  })
-  handle('native:preset:open-path', async (_event, value: unknown) => {
-    if (typeof value !== 'string' || !value) throw new TypeError('invalid preset path')
-    const root = resolve(xerxesHome(), 'agents')
-    const candidate = resolve(value)
-    const fromRoot = relative(root, candidate)
-    if (!fromRoot || fromRoot.startsWith('..') || isAbsolute(fromRoot)) {
-      throw new Error('preset path must be a child of the Xerxes user agent directory')
-    }
-    return (await shell.openPath(candidate)) === ''
-  })
-  // Chat links: only http, https and mailto reach the system browser.
-  handle(OPEN_EXTERNAL_CHANNEL, async (_event, value: unknown) => {
-    const url = externalUrlOf(value)
-    if (!url) throw new TypeError('Only http, https and mailto links can be opened')
-    await shell.openExternal(url)
-    return true
-  })
-  // Chat images as data URLs (the page's CSP has no file: or web origin).
-  // An SSH workspace's files are read by its runtime, never from this disk.
-  handle(IMAGE_DATA_CHANNEL, async (_event, value: unknown) => {
-    const request = chatImageRequestOf(value)
-    if ('error' in request) return { ok: false, error: request.error }
-    if (remoteMachine) {
-      const rpc = daemon
-      if (!rpc) return { ok: false, error: 'the SSH workspace is not connected' }
-      return readRemoteChatImage(request, (method, params) => rpc.call(method, params))
-    }
-    return readLocalChatImage(request.path, request.cwd ?? selectedWorkspace)
-  })
-  // Real project logo / favicon discovery for local workspaces.
-  handle(PROJECT_ICON_CHANNEL, async (_event, cwd: unknown) => {
-    if (typeof cwd !== 'string' || !cwd || !isAbsolute(cwd) || /[\x00-\x1f\x7f]/.test(cwd)) return null
-    return resolveProjectIconDataUrl(cwd, bytes => {
-      const image = nativeImage.createFromBuffer(bytes)
-      if (image.isEmpty()) return null
-      return image.resize({ width: 64, quality: 'good' }).toPNG()
-    })
-  })
-  // Files panel: open a workspace file in its default app, or show it in Finder.
-  handle(FILE_ACTION_CHANNEL, async (_event, value: unknown) => {
-    const request = fileActionRequestOf(value)
-    if ('error' in request) return { ok: false, error: request.error }
-    if (remoteMachine) return { ok: false, error: 'This file is on the SSH host, so it cannot be opened on this computer.' }
-    return performFileAction(request, { openPath: path => shell.openPath(path), showItemInFolder: path => shell.showItemInFolder(path) })
-  })
-  handle('desktop:new-window', async (_event, directory?: unknown, sessionId?: unknown, fresh?: unknown, existingOnly?: unknown, agentPreset?: unknown) => {
-    if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || /[\x00-\x1f]/.test(sessionId))) throw new TypeError('Invalid session identity')
-    if (fresh !== undefined && typeof fresh !== 'boolean') throw new TypeError('Invalid new-window option')
-    if (agentPreset !== undefined && (typeof agentPreset !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(agentPreset) || fresh !== true)) throw new TypeError('Invalid agent preset')
-    const preset = typeof agentPreset === 'string' ? agentPreset : undefined
-    if (fresh === true && sessionId !== undefined) throw new TypeError('A fresh task window cannot also resume a session')
-    if (directory !== undefined && (typeof directory !== 'string' || !isAbsolute(directory) || /[\x00-\x1f]/.test(directory))) throw new TypeError('Invalid workspace directory')
-    if (existingOnly === true) {
-      // Only bring forward a view that already shows this session; the caller
-      // attaches in place when there is none (no new view, connection or reload).
-      if (!remoteMachine || typeof directory !== 'string' || directory !== selectedWorkspace || typeof sessionId !== 'string') return null
-      const existing = remoteViewOf(window, { ...remoteMachine, workspacePath: directory }, sessionId)
-      if (existing === undefined || existing === id) return null
-      activateSurface(existing)
-      return directory
-    }
-    const picked = typeof directory === 'string' ? directory : await pickWorkspace()
-    if (!picked || window.isDestroyed()) return null
-    if (remoteMachine && typeof sessionId === 'string' && fresh !== true) {
-      // Opening a task of this SSH host while another one runs: bring forward a
-      // view that already shows it, or open a remote view on that host's folder
-      // (never falling through to a local workspace view).
-      openRemoteView(window, { ...remoteMachine, workspacePath: picked }, sessionId)
-    } else if (remoteMachine) {
-      const savedWindow = windowStates.get(id)?.()
-      if (!savedWindow) throw new Error('Remote workspace is not ready')
-      createWorkspaceWindow(
-        null,
-        {
-          ...savedWindow,
-          remote: { ...remoteMachine, workspacePath: picked },
-          sessionId: typeof sessionId === 'string' ? sessionId : null,
-        },
-        undefined,
-        window,
-        fresh === true,
-        preset,
-      )
-    } else if (sessionId) openWorkspaceView(window, picked, sessionId as string)
-    // A fresh task opens as another view in THIS window (like opening a
-    // second chat mid-turn does), never as a new OS window; the running task
-    // keeps its own view.
-    else if (fresh === true) createWorkspaceWindow(picked, undefined, undefined, window, true, preset)
-    else createWorkspaceWindow(picked)
-    return picked
-  })
-  const layoutEvents = ['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const
   const onHostHide = () => { hiddenWindows.add(window); syncWindowVisibility(window) }
   const onHostShow = () => { hiddenWindows.delete(window); syncWindowVisibility(window) }
-  const onHostFocus = () => {
-    if (hiddenWindows.delete(window)) syncWindowVisibility(window)
-    syncCacheTrimState()
-  }
+  const onHostFocus = () => { if (hiddenWindows.delete(window)) syncWindowVisibility(window); syncCacheTrimState() }
   const onHostBlur = () => syncCacheTrimState()
+  const hostListeners: ReadonlyArray<readonly [string, () => void]> = [
+    ...(['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const).map(ev => [ev, scheduleWindowSave] as const),
+    ['minimize', onHostHide], ['hide', onHostHide], ['restore', onHostShow], ['show', onHostShow], ['focus', onHostFocus], ['blur', onHostBlur],
+  ]
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
-    occludedSurfaces.delete(id)
-    contextReaders.delete(id)
-    surfaceSessions.delete(id)
-    viewClosers.delete(id)
-    workspaceSurfaces.delete(id)
+    occludedSurfaces.delete(id); contextReaders.delete(id); surfaceSessions.delete(id); viewClosers.delete(id); workspaceSurfaces.delete(id)
     if (activeSurfaces.get(window.id) === id) activeSurfaces.delete(window.id)
-    if (view && !window.isDestroyed()) {
-      // A view closed on its own leaves a live window behind.
-      window.contentView.removeChildView(view)
-    } else if (!view && !window.isDestroyed()) {
+    if (view && !window.isDestroyed()) window.contentView.removeChildView(view)
+    else if (!view && !window.isDestroyed()) {
       hiddenWindows.delete(window)
-      for (const event of layoutEvents) window.removeListener(event as 'move', scheduleWindowSave)
-      window.removeListener('minimize', onHostHide)
-      window.removeListener('hide', onHostHide)
-      window.removeListener('restore', onHostShow)
-      window.removeListener('show', onHostShow)
-      window.removeListener('focus', onHostFocus)
-      window.removeListener('blur', onHostBlur)
+      for (const [ev, fn] of hostListeners) window.removeListener(ev as 'move', fn)
     }
     if (view && !contents.isDestroyed()) contents.close()
-    windowStates.delete(id)
-    if (!quitting) scheduleWindowSave()
-    windowRoutes.remove(id)
-    clearTimeout(offlineTurnClearTimer)
-    detachDaemon(id)
-    closeProviderForwarding()
-    browserTab?.close()
-    browserTab = null
-    daemon?.dispose()
-    remoteAttempt?.abort()
-    voiceRequest?.abort()
-    void remote?.close()
-    stopHubShare()
-    cleanupWindows.delete(cleanup)
-    syncCacheTrimState()
+    windowStates.delete(id); if (!quitting) scheduleWindowSave()
+    windowRoutes.remove(id); clearTimeout(offlineTurnClearTimer); detachDaemon(id)
+    closeProviderForwarding(); browserTab?.close(); browserTab = null; daemon?.dispose()
+    remoteAttempt?.abort(); voiceRequest?.abort(); liveSpeech.cancel(); void remote?.close(); stopHubShare()
+    cleanupWindows.delete(cleanup); syncCacheTrimState()
   }
   cleanupWindows.add(cleanup)
   window.once('closed', cleanup)
-  if (view) viewClosers.set(id, () => {
-    window.removeListener('closed', cleanup)
-    cleanup()
-  })
-  // Snapshot while the window and its views still exist: the 'closed'
-  // teardown below empties the layout before the quit that follows the last
-  // window closing, and saving that wiped every window from the next launch.
+  if (view) viewClosers.set(id, () => { window.removeListener('closed', cleanup); cleanup() })
   else window.once('close', () => windowStates.closing(String(window.id)))
+
   windowStates.set(id, () => ({
-    workspace: remoteMachine || saved?.remote && !selectedWorkspace ? null : selectedWorkspace,
+    workspace: remoteMachine || (saved?.remote && !selectedWorkspace) ? null : selectedWorkspace,
     remote: remoteMachine ?? (selectedWorkspace ? null : saved?.remote ?? null),
     windowGroup: String(window.id), active: activeSurfaces.get(window.id) === id,
     sessionId: session.current, bounds: window.getNormalBounds(), maximized: window.isMaximized(), fullscreen: window.isFullScreen(),
@@ -1664,267 +874,113 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   contextReaders.set(id, async () => {
     const stale = cachedSessions.length === 0 || Date.now() - lastSessionsFetchedAt >= CONTEXT_READER_TTL_MS
     if (daemon?.online && stale && !pendingSessions) {
-      pendingSessions = (async () => { try {
-        const [savedRows, liveRows] = await Promise.all([
-          daemon.call<Record<string, unknown>>('session.list', { kind: 'main', scope: 'global', limit: 60 }),
-          daemon.call<Record<string, unknown>>('session.active_list', { history_limit: 0 }),
-        ])
-        cachedSessions = contextSessions(savedRows.sessions, liveRows.sessions)
-        lastSessionsFetchedAt = Date.now()
-      } catch { /* A disconnected endpoint keeps its last known navigation. */ }
-      finally { pendingSessions = undefined }
-      })()
+      pendingSessions = fetchSessionLists(daemon).then(({ saved: s, live }) => {
+        cachedSessions = contextSessions(s, live); lastSessionsFetchedAt = Date.now()
+      }).catch(() => { /* keep last known navigation */ }).finally(() => { pendingSessions = undefined })
     }
     if (cachedSessions.length === 0 && pendingSessions) {
       let timer: ReturnType<typeof setTimeout> | undefined
-      await Promise.race([
-        pendingSessions,
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, 1500)
-          timer.unref?.()
-        }),
-      ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+      await Promise.race([pendingSessions, new Promise<void>(r => { timer = setTimeout(r, 1500); timer.unref?.() })]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
     }
     const machine = remoteMachine ?? saved?.remote
     if (!machine) return { id, label: 'This Mac', workspace: selectedWorkspace ?? '', remote: false, sessions: cachedSessions }
-    // The host's daemon lists every project on it; keep this folder's tasks
-    // when another folder of the same host is saved or open.
-    const folders = savedHostContexts.folders(machine.target, openContextRemotes())
-    const scopedSessions = sessionsFor(cachedSessions, machine.workspacePath, folders)
-    const displaySessions = daemon?.online
-      ? scopedSessions
-      : scopedSessions.map(row => (row.status === 'working' ? { ...row, status: 'idle' as const } : row))
-    return { id, label: contextLabel(machine.alias, machine.workspacePath),
-      workspace: selectedWorkspace ?? machine.workspacePath, workspacePath: machine.workspacePath, alias: machine.alias, remote: true,
+    const scoped = sessionsFor(cachedSessions, machine.workspacePath, savedHostContexts.folders(machine.target, openContextRemotes()))
+    return {
+      id, label: contextLabel(machine.alias, machine.workspacePath), workspace: selectedWorkspace ?? machine.workspacePath,
+      workspacePath: machine.workspacePath, alias: machine.alias, remote: true,
       ...(daemon?.online ? {} : { availability: 'offline' as const }),
-      sessions: displaySessions }
+      sessions: daemon?.online ? scoped : scoped.map(r => (r.status === 'working' ? { ...r, status: 'idle' as const } : r)),
+    }
   })
-  if (!view) {
-    // Attach host-level layout & visibility listeners once per BrowserWindow, not once per child view.
-    for (const event of layoutEvents) window.on(event as 'move', scheduleWindowSave)
-    window.on('minimize', onHostHide)
-    window.on('hide', onHostHide)
-    window.on('restore', onHostShow)
-    window.on('show', onHostShow)
-    window.on('focus', onHostFocus)
-    window.on('blur', onHostBlur)
-  }
+  if (!view) for (const [ev, fn] of hostListeners) window.on(ev as 'move', fn)
   scheduleWindowSave()
-  // The retained SSH view reads status and offers retry/cancel inline. A modal
-  // on the host can interrupt a different, healthy workspace during restoration.
-  if (saved?.remote) void connectRemote({ machine: saved.remote, resume_session_id: saved.sessionId }).catch(error => {
-    console.error('Could not reopen SSH workspace:', error)
-  })
+  if (saved?.remote) void connectRemote({ machine: saved.remote, resume_session_id: saved.sessionId }).catch(e => console.error('Could not reopen SSH workspace:', e))
   return window
 }
 
 void app.whenReady().then(async () => {
   app.setAboutPanelOptions({ applicationName: APP_NAME })
-  // Claude Code, Codex, and Antigravity (`agy`) CLIs cannot run without their
-  // binaries, and the desktop rarely inherits ~/.bun/bin or ~/.local/bin.
-  // Install only what is missing, in the background: a failure here must not
-  // stop the app from opening.
-  void ensureLocalProviderClis({ onProgress: message => console.log(message) })
-    .then(status => console.log(`Provider CLIs ready: claude=${status.claude} codex=${status.codex} agy=${status.agy}`))
-    .catch(error => console.warn('Provider CLI setup failed:', error instanceof Error ? error.message : error))
-  // Offers new releases from GitHub; installs only when the person says so.
-  const appUpdates = startAppUpdates({
-    settingsDirectory: xerxesHome(),
-    version: app.getVersion(),
-    shouldRunBackgroundCheck: isAppInteractive,
-    targets: workspaceWebContents,
-  })
-  // Hub cockpit: link this Mac, pair a phone and sign in to the XERXES tab.
-  // The CLI, the Hub cookies and the Hub socket stay in this process.
+  void ensureLocalProviderClis({ includeAgy: false, onProgress: m => console.log(m) })
+    .then(s => console.log(`Provider CLIs ready: claude=${s.claude} codex=${s.codex} agy=${s.agy}`))
+    .catch(e => console.warn('Provider CLI setup failed:', errorMessage(e)))
+  const appUpdates = startAppUpdates({ settingsDirectory: xerxesHome(), version: app.getVersion(), shouldRunBackgroundCheck: isAppInteractive, targets: workspaceWebContents })
   const hubCockpit = createHubCockpit({
-    runner: createCliRunner(process.env, homedir()),
-    http: nodeHubHttp,
-    connect: (target, handlers) => connectHubSocket(target, handlers),
-    // The asynchronous keychain API only: the synchronous one waits on the
-    // main thread, and an unanswered keychain prompt kept the app from ever
-    // opening a window.
+    runner: createCliRunner(process.env, homedir()), http: nodeHubHttp, connect: (t, h) => connectHubSocket(t, h),
     storage: createHubStorage(xerxesHome(), {
-      available: () => safeStorage.isAsyncEncryptionAvailable(),
-      encrypt: text => safeStorage.encryptStringAsync(text),
-      decrypt: async bytes => {
-        const opened = await safeStorage.decryptStringAsync(Buffer.from(bytes))
-        return { text: opened.result, stale: opened.shouldReEncrypt }
-      },
+      available: () => safeStorage.isAsyncEncryptionAvailable(), encrypt: text => safeStorage.encryptStringAsync(text),
+      decrypt: async bytes => { const o = await safeStorage.decryptStringAsync(Buffer.from(bytes)); return { text: o.result, stale: o.shouldReEncrypt } },
     }),
-    emit: (senderId, channel, payload) => {
-      const contents = webContents.fromId(senderId)
-      if (contents && !contents.isDestroyed()) contents.send(channel, payload)
-    },
-    log: message => console.warn(message),
-    onHubConfigured: () => { for (const refresh of [...activeHubShares]) refresh() },
+    emit: (senderId, channel, payload) => { const c = webContents.fromId(senderId); if (c && !c.isDestroyed()) c.send(channel, payload) },
+    log: m => console.warn(m), onHubConfigured: () => { for (const r of [...activeHubShares]) r() },
   })
-  registerHubCockpitIpc(ipcMain, hubCockpit, {
-    onDestroyed: (senderId, callback) => {
-      const contents = webContents.fromId(senderId)
-      if (contents) contents.once('destroyed', callback)
-      else callback()
-    },
-  })
-  app.on('will-quit', () => {
-    appUpdates.dispose()
-    hubCockpit.dispose()
-    cacheTrimmer.dispose()
-    localSuperagentDaemon?.dispose()
-    localSuperagentDaemon = null
-  })
-  // macOS privacy permissions for computer use and dictation. Read silently at
-  // start (no prompt), again when a window regains focus (throttled, so coming
-  // back from System Settings updates the notice), and pushed to every workspace page.
+  registerHubCockpitIpc(ipcMain, hubCockpit, { onDestroyed: (senderId, cb) => { const c = webContents.fromId(senderId); if (c) c.once('destroyed', cb); else cb() } })
   const macPermissions = createMacPermissions(electronMacPermissionsPort({ settingsDirectory: xerxesHome(), appName: APP_NAME }))
   registerMacPermissionsIpc(ipcMain, macPermissions)
-  macPermissions.onChange(state => {
-    for (const contents of workspaceWebContents()) {
-      contents.send(MAC_PERMISSIONS_STATE_EVENT, state)
-    }
-  })
-  if (process.platform === 'darwin') {
-    macPermissions.check()
-    app.on('browser-window-focus', () => { if (!systemSuspendedOrLocked) macPermissions.recheckOnFocus() })
-  }
-  // Hub health: a notice when no Hub is set up or the saved one does not
-  // answer its /healthz. Checked at start and again when a window regains focus.
+  macPermissions.onChange(state => { for (const c of workspaceWebContents()) c.send(MAC_PERMISSIONS_STATE_EVENT, state) })
+  if (process.platform === 'darwin') { macPermissions.check(); app.on('browser-window-focus', () => { if (!systemSuspendedOrLocked) macPermissions.recheckOnFocus() }) }
   const hubHealth = createHubHealth(createNodeHubHealthPort({ home: xerxesHome() }))
   registerHubHealthIpc(ipcMain, hubHealth)
-  hubHealth.onChange(state => {
-    for (const contents of workspaceWebContents()) {
-      contents.send(HUB_HEALTH_STATE_EVENT, state)
-    }
-  })
+  hubHealth.onChange(state => { for (const c of workspaceWebContents()) c.send(HUB_HEALTH_STATE_EVENT, state) })
   void hubHealth.check()
-  app.on('browser-window-focus', () => {
-    clearUnreadNotifications()
-    if (systemSuspendedOrLocked) return
-    hubHealth.recheckOnFocus()
-    void savedHostContexts.refresh(openContextRemotes())
-  })
-  // Track macOS app hide/show and OS suspend/lock transitions so renderers,
-  // BrowserTabs, and background pollers pause cleanly while unseen.
-  const onSystemPause = () => {
-    systemSuspendedOrLocked = true
-    syncAllWindowVisibility()
-    for (const surface of workspaceSurfaces.values()) surface.suspendBrowser()
-    cacheTrimmer.triggerNow()
-  }
-  const onSystemResume = () => {
-    systemSuspendedOrLocked = false
-    syncAllWindowVisibility()
-  }
-  powerMonitor.on('suspend', onSystemPause)
-  powerMonitor.on('lock-screen', onSystemPause)
-  powerMonitor.on('resume', onSystemResume)
-  powerMonitor.on('unlock-screen', onSystemResume)
-  app.on('did-become-active', () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed() && !win.isMinimized() && win.isVisible()) hiddenWindows.delete(win)
-    }
-    syncAllWindowVisibility()
-  })
+  app.on('browser-window-focus', () => { clearUnreadNotifications(); if (systemSuspendedOrLocked) return; hubHealth.recheckOnFocus(); void savedHostContexts.refresh(openContextRemotes()) })
+  const onSystemPause = () => { systemSuspendedOrLocked = true; syncAllWindowVisibility(); for (const s of workspaceSurfaces.values()) s.suspendBrowser(); cacheTrimmer.triggerNow() }
+  const onSystemResume = () => { systemSuspendedOrLocked = false; syncAllWindowVisibility() }
+  powerMonitor.on('suspend', onSystemPause); powerMonitor.on('lock-screen', onSystemPause)
+  powerMonitor.on('resume', onSystemResume); powerMonitor.on('unlock-screen', onSystemResume)
+  app.on('did-become-active', () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.isMinimized() && w.isVisible()) hiddenWindows.delete(w); syncAllWindowVisibility() })
   app.on('did-resign-active', () => syncCacheTrimState())
-  // The dock/taskbar icon is the phoenix mark; on macOS the running app's
-  // dock tile only changes through app.dock.
   const icon = appIcon()
   if (icon && process.platform === 'darwin') app.dock?.setIcon(icon)
-
-  // Commands the menu can only express by asking the focused renderer:
-  // the shell owns sessions, the palette and the find bar.
   const toFocused = (command: string) => () => {
     const win = BrowserWindow.getFocusedWindow()
     if (!win) return
     const activeId = activeSurfaces.get(win.id)
-    const activeSurface = activeId === undefined ? undefined : workspaceSurfaces.get(activeId)
-    const target = activeSurface?.view?.webContents ?? win.webContents
+    const target = (activeId === undefined ? undefined : workspaceSurfaces.get(activeId))?.view?.webContents ?? win.webContents
     if (!target.isDestroyed()) target.send('desktop:menu', command)
   }
-  // `role: 'appMenu'` ships no Preferences item, so ⌘, was the one binding
-  // the app honoured and never advertised; there was also no Help menu and
-  // no Find, in an app whose main surface is thousands of lines of output.
-  const appMenu = {
-    label: APP_NAME,
-    submenu: [
-      { role: 'about' as const },
-      { label: 'Check for Updates…', click: () => { void appUpdates.check() } },
-      { type: 'separator' as const },
-      { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: toFocused('settings') },
-      { type: 'separator' as const },
-      { role: 'services' as const },
-      { type: 'separator' as const },
-      { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const },
-      { type: 'separator' as const },
-      { role: 'quit' as const },
-    ],
-  }
+  const sep = { type: 'separator' as const }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(process.platform === 'darwin' ? [appMenu] : []),
+    ...(process.platform === 'darwin' ? [{ label: APP_NAME, submenu: [
+      { role: 'about' as const }, { label: 'Check for Updates…', click: () => { void appUpdates.check() } }, sep,
+      { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: toFocused('settings') }, sep, { role: 'services' as const }, sep,
+      { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, sep, { role: 'quit' as const },
+    ] }] : []),
     { label: 'File', submenu: [
       { label: 'New Task', accelerator: 'CmdOrCtrl+N', click: toFocused('new-task') },
-      { label: 'New Task from Template…', accelerator: 'CmdOrCtrl+Alt+N', click: toFocused('new-task-wizard') },
-      { type: 'separator' as const },
+      { label: 'New Task from Template…', accelerator: 'CmdOrCtrl+Alt+N', click: toFocused('new-task-wizard') }, sep,
       { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => { createWorkspaceWindow() } },
-      { label: 'Open Workspace in New Window…', accelerator: 'CmdOrCtrl+Shift+O', click: () => { void pickWorkspace().then(directory => { if (directory) createWorkspaceWindow(directory) }) } },
-      { type: 'separator' as const },
-      { label: 'Export Transcript…', accelerator: 'CmdOrCtrl+E', click: toFocused('export') },
-      { type: 'separator' }, { label: 'Close', accelerator: 'CmdOrCtrl+W', click: closeActiveSurface },
+      { label: 'Open Workspace in New Window…', accelerator: 'CmdOrCtrl+Shift+O', click: () => { void pickWorkspace().then(d => { if (d) createWorkspaceWindow(d) }) } }, sep,
+      { label: 'Export Transcript…', accelerator: 'CmdOrCtrl+E', click: toFocused('export') }, sep,
+      { label: 'Close', accelerator: 'CmdOrCtrl+W', click: closeActiveSurface },
     ] },
     { label: 'Edit', submenu: [
-      { role: 'undo' as const }, { role: 'redo' as const },
-      { type: 'separator' as const },
-      { role: 'cut' as const }, { role: 'copy' as const }, { role: 'paste' as const }, { role: 'selectAll' as const },
-      { type: 'separator' as const },
+      { role: 'undo' as const }, { role: 'redo' as const }, sep, { role: 'cut' as const }, { role: 'copy' as const }, { role: 'paste' as const }, { role: 'selectAll' as const }, sep,
       { label: 'Find in Conversation…', accelerator: 'CmdOrCtrl+F', click: toFocused('find') },
       { label: 'Search All Tasks…', accelerator: 'CmdOrCtrl+Shift+F', click: toFocused('search') },
       { label: 'Command Palette…', accelerator: 'CmdOrCtrl+K', click: toFocused('palette') },
     ] },
     { role: 'viewMenu' }, { role: 'windowMenu' },
-    { role: 'help', submenu: [
-      { label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: toFocused('shortcuts') },
-    ] },
+    { role: 'help', submenu: [{ label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: toFocused('shortcuts') }] },
   ]))
   const saved = loadWindowLayout(layoutFile())
   if (saved?.length) {
-    // Materialize only the single active surface per OS window group on startup.
-    // Inactive accumulated views stay out of RAM (avoiding N Chromium renderer
-    // processes & N concurrent daemon session hydrations); every session remains
-    // one click away in the sidebar and saved SSH hosts list.
     const plans = planStartupSurfaces(saved)
     for (const { primary } of plans) {
-      const win = createWorkspaceWindow(primary.remote ? null : primary.workspace, primary)
-      const activeId = activeSurfaces.get(win.id)
+      const win = createWorkspaceWindow(primary.remote ? null : primary.workspace, primary), activeId = activeSurfaces.get(win.id)
       if (activeId !== undefined) activateSurface(activeId)
     }
-    if (plans.length > 0 && plans.every(({ primary }) => Boolean(primary.remote))) {
-      void savedLocalContexts.refresh()
-    }
-  }
-  else createWorkspaceWindow(loadWorkspace())
-  // Probe saved endpoints without opening views or running setup. Results are
-  // cached globally and each host has its own timeout and single-flight guard.
+    if (plans.length > 0 && plans.every(({ primary }) => Boolean(primary.remote))) void savedLocalContexts.refresh()
+  } else createWorkspaceWindow(loadWorkspace())
   void savedHostContexts.refresh(openContextRemotes())
-  const savedHostTimer = setInterval(() => {
-    if (!hasFocusedWindow()) return
-    void savedHostContexts.refresh(openContextRemotes())
-  }, 120_000)
-  savedHostTimer.unref()
-  const idleViewTimer = setInterval(() => {
-    if (!systemSuspendedOrLocked) evictBackgroundViews()
-  }, 120_000)
-  idleViewTimer.unref()
+  const savedHostTimer = setInterval(() => { if (hasFocusedWindow()) void savedHostContexts.refresh(openContextRemotes()) }, 120_000)
+  const idleViewTimer = setInterval(() => { if (!systemSuspendedOrLocked) evictBackgroundViews() }, 120_000)
+  savedHostTimer.unref(); idleViewTimer.unref()
   app.once('will-quit', () => {
-    clearInterval(savedHostTimer)
-    clearInterval(idleViewTimer)
-    powerMonitor.removeListener('suspend', onSystemPause)
-    powerMonitor.removeListener('lock-screen', onSystemPause)
-    powerMonitor.removeListener('resume', onSystemResume)
-    powerMonitor.removeListener('unlock-screen', onSystemResume)
-    savedHostContexts.dispose()
-    savedLocalContexts.dispose()
-    void remoteTunnelPool.closeAll()
-    localContextDaemon?.dispose()
-    localContextDaemon = null
+    clearInterval(savedHostTimer); clearInterval(idleViewTimer); appUpdates.dispose(); hubCockpit.dispose(); cacheTrimmer.dispose()
+    localSuperagentDaemon?.dispose(); localSuperagentDaemon = null; localContextDaemon?.dispose(); localContextDaemon = null
+    powerMonitor.removeListener('suspend', onSystemPause); powerMonitor.removeListener('lock-screen', onSystemPause)
+    powerMonitor.removeListener('resume', onSystemResume); powerMonitor.removeListener('unlock-screen', onSystemResume)
+    savedHostContexts.dispose(); savedLocalContexts.dispose(); void remoteTunnelPool.closeAll()
   })
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWorkspaceWindow(loadWorkspace()) })
 })

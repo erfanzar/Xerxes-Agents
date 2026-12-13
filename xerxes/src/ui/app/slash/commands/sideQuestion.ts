@@ -6,21 +6,11 @@ import type { SlashCommand } from '../types.js'
 
 export const sideQuestionCommands: SlashCommand[] = [
   {
-    name: 'btw',
-    aliases: ['side'],
-    group: 'session',
+    name: 'btw', aliases: ['side'], group: 'session', usage: '/btw [question]',
     help: 'ask an ephemeral side question without interrupting or polluting the conversation [question]',
-    usage: '/btw [question]',
     run: (arg, ctx) => {
-      const question = arg.trim()
       patchOverlayState({ sideQuestion: true })
-      if (!question) {
-        return
-      }
-      void askSideQuestion(ctx.gateway.rpc, {
-        sessionId: ctx.sid,
-        question
-      })
+      if (arg.trim()) void askSideQuestion(ctx.gateway.rpc, { sessionId: ctx.sid, question: arg.trim() })
     }
   }
 ]

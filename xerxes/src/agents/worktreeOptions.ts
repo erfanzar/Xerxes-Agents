@@ -9,7 +9,6 @@ export class WorktreeSetupError extends Error {
   }
 }
 
-/** Validate an explicit Git revision before it reaches a subprocess or snapshot. */
 export function parseWorktreeRef(value: unknown): string | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'string' || !value.trim() || value.length > 1024 || /[\x00-\x1f\x7f]/.test(value) || value.trim().startsWith('-')) {
@@ -19,7 +18,6 @@ export function parseWorktreeRef(value: unknown): string | undefined {
 }
 
 export function parseWorktreeSource(value: unknown): 'working-tree' | undefined {
-  if (value === undefined) return undefined
-  if (value === 'working-tree') return value
+  if (value === undefined || value === 'working-tree') return value
   throw new ValidationError('worktree_source', 'must be working-tree when specified', value)
 }

@@ -3,64 +3,38 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getOverlayState, patchOverlayState } from '../app/overlayStore.js'
+import { clearSpawnHistory, getSpawnHistory, reconcileSpawnHistorySubagent } from '../app/spawnHistoryStore.js'
 import { turnController } from '../app/turnController.js'
 import { getTurnState } from '../app/turnStore.js'
-import { LIVE_RENDER_MAX_CHARS } from '../config/limits.js'
 import { getUiState, patchUiState } from '../app/uiStore.js'
-import {
-  clearSpawnHistory,
-  getSpawnHistory,
-  reconcileSpawnHistorySubagent
-} from '../app/spawnHistoryStore.js'
+import { LIVE_RENDER_MAX_CHARS } from '../config/limits.js'
 import type { SubagentEventPayload } from '../gatewayTypes.js'
 import { toolTrailLabel } from '../lib/text.js'
 
 const subagent = (id: string, index: number, goal: string): SubagentEventPayload => ({
   agent_name: index === 0 ? 'runtime-audit' : 'test-review',
   agent_type: index === 0 ? 'researcher' : 'reviewer',
-  depth: 1,
-  goal,
-  parent_id: 'root-agent',
-  status: 'running',
-  subagent_id: id,
-  task_count: 2,
-  task_index: index,
-  tool_count: index
+  depth: 1, goal, parent_id: 'root-agent', status: 'running', subagent_id: id, task_count: 2, task_index: index, tool_count: index,
 })
 
 const seedParallelSubagents = () => {
   turnController.startMessage()
-
-  // Deliver out of order to prove the stable daemon ids and task indexes,
-  // rather than arrival order, define the two durable rows.
-  turnController.upsertSubagent(subagent('review-child', 1, 'run verification'), current => ({
-    notes: [...current.notes, 'checking tests'],
-    status: 'running'
-  }))
-  turnController.upsertSubagent(subagent('research-child', 0, 'inspect runtime'), current => ({
-    notes: [...current.notes, 'reading sources'],
-    status: 'running'
-  }))
-  turnController.upsertSubagent(subagent('research-child', 0, 'inspect runtime'), current => ({
-    summary: 'runtime mapped',
-    status: 'completed'
-  }))
+  turnController.upsertSubagent(subagent('review-child', 1, 'run verification'), c => ({ notes: [...c.notes, 'checking tests'], status: 'running' }))
+  turnController.upsertSubagent(subagent('research-child', 0, 'inspect runtime'), c => ({ notes: [...c.notes, 'reading sources'], status: 'running' }))
+  turnController.upsertSubagent(subagent('research-child', 0, 'inspect runtime'), () => ({ summary: 'runtime mapped', status: 'completed' }))
 }
 
+const SAMPLE_DIFF = ['--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-old', '+new'].join('\n')
+
 describe('turnController', () => {
-  afterEach(() => {
-    turnController.fullReset()
-    clearSpawnHistory()
-    vi.useRealTimers()
-  })
+  afterEach(() => { turnController.fullReset(); clearSpawnHistory(); vi.useRealTimers() })
 
   it('clears user overlays at a full session reset', () => {
     patchOverlayState({ agents: true, reasoningPicker: true, sessions: true })
-
     turnController.fullReset()
-
     expect(getOverlayState()).toMatchObject({ agents: false, reasoningPicker: false, sessions: false })
   })
+
   it('retains reading panels while clearing stale interaction authority during reconnect', () => {
     patchOverlayState({ runs: true, forge: true, presetEditor: true, confirm: { title: 'Old action', detail: 'stale', onConfirm: () => undefined } })
     turnController.fullReset(true)
@@ -69,116 +43,59 @@ describe('turnController', () => {
 
   it('keeps TodoWriteTool state pinned instead of archiving it into the transcript', () => {
     const todos = [{ content: 'verify the fix', id: '1', status: 'completed' as const }]
-
-    turnController.fullReset()
-    turnController.recordTodos(todos)
-
-    const result = turnController.recordMessageComplete({ text: 'Done.' })
-
-    expect(result.finalMessages.some(msg => msg.kind === 'trail' && Boolean(msg.todos?.length))).toBe(false)
-    expect(result.finalMessages).toEqual([{ role: 'assistant', text: 'Done.' }])
+    turnController.fullReset(); turnController.recordTodos(todos)
+    const { finalMessages } = turnController.recordMessageComplete({ text: 'Done.' })
+    expect(finalMessages.some(m => m.kind === 'trail' && Boolean(m.todos?.length))).toBe(false)
+    expect(finalMessages).toEqual([{ role: 'assistant', text: 'Done.' }])
     expect(getTurnState().todos).toEqual(todos)
   })
 
   it('retains session todos when the next assistant turn starts', () => {
     const todos = [{ content: 'verify the fix', id: '1', status: 'completed' as const }]
-
     turnController.recordTodos(todos)
     expect(getTurnState().todos).toEqual(todos)
-
     turnController.startMessage()
-
     expect(getTurnState().todos).toEqual([{ id: '1', content: 'verify the fix', status: 'completed' }])
   })
 
   it('never flashes a reasoning tag split across live deltas', () => {
-    vi.useFakeTimers()
-    patchUiState({ streaming: true })
-    turnController.startMessage()
-    turnController.recordMessageDelta({ text: 'Visible <reaso' })
-
-    vi.runOnlyPendingTimers()
-
+    vi.useFakeTimers(); patchUiState({ streaming: true }); turnController.startMessage()
+    turnController.recordMessageDelta({ text: 'Visible <reaso' }); vi.runOnlyPendingTimers()
     expect(getTurnState().streaming).not.toContain('<reaso')
-
-    turnController.recordMessageDelta({ text: 'ning>hidden</reasoning> after enough text to leave the filter tail.' })
-
-    vi.runOnlyPendingTimers()
-
-    expect(getTurnState().streaming).toContain('Visible')
-    expect(getTurnState().streaming).toContain('after')
-    expect(getTurnState().streaming).not.toContain('hidden')
-    expect(getTurnState().streaming).not.toContain('<reasoning>')
+    turnController.recordMessageDelta({ text: 'ning>hidden</reasoning> after enough text to leave the filter tail.' }); vi.runOnlyPendingTimers()
+    const s = getTurnState().streaming
+    expect(s).toContain('Visible'); expect(s).toContain('after'); expect(s).not.toContain('hidden'); expect(s).not.toContain('<reasoning>')
   })
 
   it('keeps authoritative message and reasoning buffers complete past the live render cap', () => {
-    const head = 'HEAD-MARKER'
-    const oldMessage = head + 'm'.repeat(LIVE_RENDER_MAX_CHARS)
-    const newMessage = 'new-message-tail'
-    const oldReasoning = head + 'r'.repeat(LIVE_RENDER_MAX_CHARS)
-    const newReasoning = 'new-reasoning-tail'
-
+    const head = 'HEAD-MARKER', oldMessage = head + 'm'.repeat(LIVE_RENDER_MAX_CHARS), newMessage = 'new-message-tail'
+    const oldReasoning = head + 'r'.repeat(LIVE_RENDER_MAX_CHARS), newReasoning = 'new-reasoning-tail'
     turnController.startMessage()
-    turnController.recordMessageDelta({ text: oldMessage })
-    turnController.recordMessageDelta({ text: newMessage })
-    turnController.recordReasoningDelta(oldReasoning, true)
-    turnController.recordReasoningDelta(newReasoning, true)
-
-    const controller = turnController as unknown as {
-      activeReasoningText: string
-      bufRef: string
-      liveVisibleText: string
-      reasoningText: string
-    }
-
-    // These buffers are what gets COMMITTED to the transcript: the daemon's
-    // turn_end carries no text to fall back on. Capping them here dropped the
-    // beginning of every long assistant message, so the transcript row began
-    // mid-word while the daemon's saved session still held the whole thing.
-    expect(controller.bufRef.startsWith(head)).toBe(true)
-    expect(controller.bufRef.endsWith(newMessage)).toBe(true)
-    expect(controller.bufRef.length).toBe(oldMessage.length + newMessage.length)
-    expect(controller.liveVisibleText.startsWith(head)).toBe(true)
-    expect(controller.reasoningText.startsWith(head)).toBe(true)
-    expect(controller.reasoningText.endsWith(newReasoning)).toBe(true)
-    expect(controller.activeReasoningText.startsWith(head)).toBe(true)
-    expect(controller.activeReasoningText.endsWith(newReasoning)).toBe(true)
+    turnController.recordMessageDelta({ text: oldMessage }); turnController.recordMessageDelta({ text: newMessage })
+    turnController.recordReasoningDelta(oldReasoning, true); turnController.recordReasoningDelta(newReasoning, true)
+    const c = turnController as unknown as { activeReasoningText: string; bufRef: string; liveVisibleText: string; reasoningText: string }
+    expect(c.bufRef.startsWith(head)).toBe(true); expect(c.bufRef.endsWith(newMessage)).toBe(true)
+    expect(c.bufRef.length).toBe(oldMessage.length + newMessage.length)
+    expect(c.liveVisibleText.startsWith(head)).toBe(true)
+    expect(c.reasoningText.startsWith(head)).toBe(true); expect(c.reasoningText.endsWith(newReasoning)).toBe(true)
+    expect(c.activeReasoningText.startsWith(head)).toBe(true); expect(c.activeReasoningText.endsWith(newReasoning)).toBe(true)
   })
 
   it('still bounds what it renders, and says so', () => {
-    vi.useFakeTimers()
-    patchUiState({ streaming: true })
-    turnController.startMessage()
-    // Comfortably past the cap: the live reasoning filter withholds a short
-    // tail in case it is the start of a split <reasoning> tag, so an input of
-    // exactly LIVE_RENDER_MAX_CHARS leaves the visible text just under it —
-    // and TAIL-MARKER sits clear of that withheld window rather than in it.
-    const body = 'm'.repeat(LIVE_RENDER_MAX_CHARS * 3)
-    turnController.recordMessageDelta({ text: `HEAD-MARKER${body}TAIL-MARKER${'z'.repeat(256)}` })
+    vi.useFakeTimers(); patchUiState({ streaming: true }); turnController.startMessage()
+    turnController.recordMessageDelta({ text: `HEAD-MARKER${'m'.repeat(LIVE_RENDER_MAX_CHARS * 3)}TAIL-MARKER${'z'.repeat(256)}` })
     vi.runOnlyPendingTimers()
-
     const streaming = getTurnState().streaming
-    const controller = turnController as unknown as { bufRef: string }
-
-    // Bounding belongs at the render edge, where it is labelled, rather than in
-    // the buffer the transcript is built from — which keeps every character.
-    expect(controller.bufRef).toContain('HEAD-MARKER')
+    expect((turnController as unknown as { bufRef: string }).bufRef).toContain('HEAD-MARKER')
     expect(streaming.length).toBeLessThanOrEqual(LIVE_RENDER_MAX_CHARS + 128)
-    expect(streaming).toContain('TAIL-MARKER')
-    expect(streaming).toContain('showing live tail')
-    expect(streaming).not.toContain('HEAD-MARKER')
-    vi.useRealTimers()
+    expect(streaming).toContain('TAIL-MARKER'); expect(streaming).toContain('showing live tail'); expect(streaming).not.toContain('HEAD-MARKER')
   })
 
   it('cancels a throttled tool progress repaint when the turn resets', () => {
-    vi.useFakeTimers()
-    turnController.startMessage()
+    vi.useFakeTimers(); turnController.startMessage()
     turnController.recordToolStart('tool-1', 'exec_command', 'old')
     turnController.recordToolProgress('exec_command', 'stale preview')
-    turnController.fullReset()
-
-    vi.runOnlyPendingTimers()
-
+    turnController.fullReset(); vi.runOnlyPendingTimers()
     expect(getTurnState().tools).toEqual([])
   })
 
@@ -187,76 +104,53 @@ describe('turnController', () => {
     turnController.recordReasoningDelta('I should inspect the workspace.', true)
     turnController.recordToolStart('tool-1', 'read_file', 'src/one.ts')
     turnController.recordToolComplete('tool-1', 'read_file', undefined, 'loaded one', 0.1)
-
     expect(getTurnState().streamPendingTools).toHaveLength(1)
     expect(getTurnState().streamPendingTools[0]).toContain('Read File("src/one.ts")')
 
-    // Starting the next call flushes prior narration/details into a settled
-    // live segment. The completed call must remain on the OpenTUI live shelf.
     turnController.recordMessageDelta({ text: 'Now I will inspect the second file.' })
     turnController.recordToolStart('tool-2', 'read_file', 'src/two.ts')
-
     expect(getTurnState().streamPendingTools).toHaveLength(1)
     expect(getTurnState().streamPendingTools[0]).toContain('Read File("src/one.ts")')
-    expect(getTurnState().streamSegments.flatMap(message => message.tools ?? [])[0]).toContain(
-      'Read File("src/one.ts")'
-    )
-    expect(getTurnState().streamSegments.some(message => message.text === 'Now I will inspect the second file.')).toBe(
-      true
-    )
+    expect(getTurnState().streamSegments.flatMap(m => m.tools ?? [])[0]).toContain('Read File("src/one.ts")')
+    expect(getTurnState().streamSegments.some(m => m.text === 'Now I will inspect the second file.')).toBe(true)
 
     turnController.recordToolComplete('tool-2', 'read_file', undefined, 'loaded two', 0.2)
-
     expect(getTurnState().streamPendingTools).toHaveLength(2)
     expect(getTurnState().streamPendingTools[0]).toContain('Read File("src/one.ts")')
     expect(getTurnState().streamPendingTools[1]).toContain('Read File("src/two.ts")')
 
-    const { finalMessages } = turnController.recordMessageComplete({ text: 'Done.' })
-    const persistedTools = finalMessages.flatMap(message => message.tools ?? [])
-
+    const persistedTools = turnController.recordMessageComplete({ text: 'Done.' }).finalMessages.flatMap(m => m.tools ?? [])
     expect(persistedTools).toHaveLength(2)
     expect(persistedTools[0]).toContain('Read File("src/one.ts")')
     expect(persistedTools[1]).toContain('Read File("src/two.ts")')
   })
 
   it('treats repeated normal and inline tool completions as idempotent', () => {
-    const diff = ['--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-old', '+new'].join('\n')
     turnController.startMessage()
     turnController.recordToolStart('read-1', 'ReadFile', 'src/a.ts')
     turnController.recordToolComplete('read-1', 'ReadFile', undefined, 'loaded', 0.1)
     turnController.recordToolComplete('read-1', 'ReadFile', undefined, 'loaded', 0.1)
     turnController.recordToolStart('edit-1', 'FileEditTool', 'src/a.ts')
-    turnController.recordInlineDiffToolComplete(diff, 'edit-1', 'FileEditTool', undefined, 0.2)
-    turnController.recordInlineDiffToolComplete(diff, 'edit-1', 'FileEditTool', undefined, 0.2)
-
+    turnController.recordInlineDiffToolComplete(SAMPLE_DIFF, 'edit-1', 'FileEditTool', undefined, 0.2)
+    turnController.recordInlineDiffToolComplete(SAMPLE_DIFF, 'edit-1', 'FileEditTool', undefined, 0.2)
     expect(getTurnState().streamPendingTools).toHaveLength(2)
-    const { finalMessages } = turnController.recordMessageComplete({ text: 'Done.' })
-    expect(finalMessages.flatMap(message => message.tools ?? [])).toHaveLength(2)
+    expect(turnController.recordMessageComplete({ text: 'Done.' }).finalMessages.flatMap(m => m.tools ?? [])).toHaveLength(2)
   })
 
   it('keeps a deduplicated inline-diff tool row when the final answer repeats the diff', () => {
-    const diff = ['--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1 +1 @@', '-old', '+new'].join('\n')
     turnController.startMessage()
     turnController.recordToolStart('edit-1', 'FileEditTool', 'src/a.ts')
-    turnController.recordInlineDiffToolComplete(diff, 'edit-1', 'FileEditTool', undefined, 0.2)
-
-    const { finalMessages } = turnController.recordMessageComplete({
-      text: `Applied the change.\n\n\`\`\`diff\n${diff}\n\`\`\``
-    })
-
-    expect(finalMessages.some(message => message.kind === 'diff')).toBe(false)
-    const toolRow = finalMessages.find(message => message.kind === 'trail' && message.tools?.length)
+    turnController.recordInlineDiffToolComplete(SAMPLE_DIFF, 'edit-1', 'FileEditTool', undefined, 0.2)
+    const { finalMessages } = turnController.recordMessageComplete({ text: `Applied the change.\n\n\`\`\`diff\n${SAMPLE_DIFF}\n\`\`\`` })
+    expect(finalMessages.some(m => m.kind === 'diff')).toBe(false)
+    const toolRow = finalMessages.find(m => m.kind === 'trail' && m.tools?.length)
     expect(toolRow?.tools).toHaveLength(1)
-    expect(finalMessages.indexOf(toolRow!)).toBeLessThan(finalMessages.findIndex(message => message.role === 'assistant'))
+    expect(finalMessages.indexOf(toolRow!)).toBeLessThan(finalMessages.findIndex(m => m.role === 'assistant'))
   })
 
   it('does not persist a phantom trail for tool-token metadata alone', () => {
-    turnController.startMessage()
-    turnController.toolTokenAcc = 42
-
-    const { finalMessages } = turnController.recordMessageComplete({ text: 'Done.' })
-
-    expect(finalMessages).toEqual([{ role: 'assistant', text: 'Done.' }])
+    turnController.startMessage(); turnController.toolTokenAcc = 42
+    expect(turnController.recordMessageComplete({ text: 'Done.' }).finalMessages).toEqual([{ role: 'assistant', text: 'Done.' }])
   })
 
   it('does not duplicate a clarification row already persisted by its answer', () => {
@@ -265,7 +159,6 @@ describe('turnController', () => {
     turnController.persistedToolIds.add('clarify-1')
     turnController.recordToolComplete('clarify-1', 'clarify', undefined, 'answered', 0.1)
     expect(getTurnState().streamPendingTools).toEqual([])
-
     turnController.recordToolStart('clarify-legacy', 'clarify', 'Which model?')
     turnController.persistedToolLabels.add(toolTrailLabel('clarify'))
     turnController.recordToolComplete('clarify-legacy', 'clarify', undefined, 'answered', 0.1)
@@ -282,38 +175,22 @@ describe('turnController', () => {
     turnController.recordToolComplete('tool-2', 'read_file', undefined, 'raw second result', 0.2)
 
     const live = getTurnState().streamSegments
-
     expect(live).toHaveLength(2)
     expect(live[0]).toMatchObject({ thinking: 'First I will inspect one file.' })
     expect(live[0]?.tools?.[0]).toContain('Read File("src/one.ts")')
     expect(live[1]).toMatchObject({ thinking: 'Now I need the second file.' })
     expect(live[1]?.tools?.[0]).toContain('Read File("src/two.ts")')
-
-    const { finalMessages } = turnController.recordMessageComplete({ text: 'Done.' })
-    const thinking = finalMessages.filter(message => message.thinking).map(message => message.thinking)
-
-    expect(thinking).toEqual(['First I will inspect one file.', 'Now I need the second file.'])
+    expect(turnController.recordMessageComplete({ text: 'Done.' }).finalMessages.filter(m => m.thinking).map(m => m.thinking))
+      .toEqual(['First I will inspect one file.', 'Now I need the second file.'])
   })
 
   it('stores successful tools as one-line rows without raw Args or Result payloads', () => {
     turnController.startMessage()
     turnController.recordToolStart('tool-1', 'exec_command', 'ls -la')
-    turnController.recordToolComplete(
-      'tool-1',
-      'exec_command',
-      undefined,
-      'completed successfully',
-      0.1,
-      undefined,
-      '{"stdout":"thousands of bytes that belong in model context, not the TUI"}'
-    )
-
+    turnController.recordToolComplete('tool-1', 'exec_command', undefined, 'completed successfully', 0.1, undefined, '{"stdout":"thousands of bytes that belong in model context, not the TUI"}')
     const line = getTurnState().streamPendingTools[0] ?? ''
-
     expect(line).toContain('Exec Command("ls -la")')
-    expect(line).not.toContain('Args:')
-    expect(line).not.toContain('Result:')
-    expect(line).not.toContain('stdout')
+    expect(line).not.toContain('Args:'); expect(line).not.toContain('Result:'); expect(line).not.toContain('stdout')
     expect(line.split('\n')).toHaveLength(1)
   })
 
@@ -321,176 +198,109 @@ describe('turnController', () => {
     turnController.startMessage()
     turnController.recordToolStart('tool-1', 'read_file', 'src/one.ts')
     turnController.recordToolComplete('tool-1', 'read_file', undefined, 'loaded one', 0.1)
-
-    const preserved = turnController.recordError()
-
-    expect(preserved.flatMap(message => message.tools ?? [])).toHaveLength(1)
-    expect(preserved.flatMap(message => message.tools ?? [])[0]).toContain('Read File("src/one.ts")')
+    const tools = turnController.recordError().flatMap(m => m.tools ?? [])
+    expect(tools).toHaveLength(1); expect(tools[0]).toContain('Read File("src/one.ts")')
     expect(getTurnState().streamPendingTools).toEqual([])
   })
 
   it('keeps multiple subagents as stable rows and persists them when the message completes', () => {
     seedParallelSubagents()
-
-    expect(getTurnState().subagents.map(agent => agent.id)).toEqual(['research-child', 'review-child'])
-    expect(getTurnState().subagents[0]).toMatchObject({
-      name: 'runtime-audit',
-      notes: ['reading sources'],
-      status: 'completed',
-      summary: 'runtime mapped'
-    })
+    expect(getTurnState().subagents.map(a => a.id)).toEqual(['research-child', 'review-child'])
+    expect(getTurnState().subagents[0]).toMatchObject({ name: 'runtime-audit', notes: ['reading sources'], status: 'completed', summary: 'runtime mapped' })
 
     const { finalMessages } = turnController.recordMessageComplete({ text: 'Parallel work finished.' })
-    const trail = finalMessages.find(message => message.subagents?.length)
-
+    const trail = finalMessages.find(m => m.subagents?.length)
     expect(trail).toMatchObject({ kind: 'trail', role: 'system', text: '' })
-    expect(trail?.subagents?.map(agent => agent.name)).toEqual(['runtime-audit', 'test-review'])
-    expect(trail?.subagents?.map(agent => agent.id)).toEqual(['research-child', 'review-child'])
-    expect(trail?.subagents?.map(agent => agent.status)).toEqual(['completed', 'interrupted'])
-    expect(getSpawnHistory()[0]?.subagents.map(agent => agent.status)).toEqual(['completed', 'interrupted'])
+    expect(trail?.subagents?.map(a => a.name)).toEqual(['runtime-audit', 'test-review'])
+    expect(trail?.subagents?.map(a => a.id)).toEqual(['research-child', 'review-child'])
+    expect(trail?.subagents?.map(a => a.status)).toEqual(['completed', 'interrupted'])
+    expect(getSpawnHistory()[0]?.subagents.map(a => a.status)).toEqual(['completed', 'interrupted'])
     expect(finalMessages.at(-1)).toEqual({ role: 'assistant', text: 'Parallel work finished.' })
     expect(getTurnState().subagents).toEqual([])
 
     reconcileSpawnHistorySubagent(
-      {
-        goal: 'run verification',
-        status: 'completed',
-        subagent_id: 'review-child',
-        summary: 'verification finished after the parent boundary',
-        task_index: 1
-      },
-      () => ({ status: 'completed', summary: 'verification finished after the parent boundary' })
+      { goal: 'run verification', status: 'completed', subagent_id: 'review-child', summary: 'verification finished after the parent boundary', task_index: 1 },
+      () => ({ status: 'completed', summary: 'verification finished after the parent boundary' }),
     )
-    expect(getSpawnHistory()[0]?.subagents[1]).toMatchObject({
-      id: 'review-child',
-      status: 'completed',
-      summary: 'verification finished after the parent boundary'
-    })
+    expect(getSpawnHistory()[0]?.subagents[1]).toMatchObject({ id: 'review-child', status: 'completed', summary: 'verification finished after the parent boundary' })
   })
 
   it('archives queued subagents as interrupted when the parent message completes', () => {
     turnController.startMessage()
     turnController.upsertSubagent(subagent('queued-child', 0, 'wait for a worker slot'), () => ({ status: 'queued' }))
-
-    const { finalMessages } = turnController.recordMessageComplete({ text: 'Parent finished.' })
-    const archived = finalMessages.find(message => message.subagents?.length)?.subagents?.[0]
-
+    const archived = turnController.recordMessageComplete({ text: 'Parent finished.' }).finalMessages.find(m => m.subagents?.length)?.subagents?.[0]
     expect(archived).toMatchObject({ id: 'queued-child', status: 'interrupted' })
     expect(getSpawnHistory()[0]?.subagents[0]).toMatchObject({ id: 'queued-child', status: 'interrupted' })
   })
 
   it('persists every active subagent on a daemon-confirmed interruption before clearing live state', () => {
     seedParallelSubagents()
-    const sys = vi.fn()
-    const request = vi.fn().mockResolvedValue({ ok: true })
-
+    const sys = vi.fn(), request = vi.fn().mockResolvedValue({ ok: true })
     turnController.interruptTurn({ gw: { request }, sid: 'session-interrupt', sys })
-
     expect(request).toHaveBeenCalledWith('session.interrupt', { session_id: 'session-interrupt' })
     expect(getUiState().status).toBe('interrupting…')
 
-    // The [interrupted] archive is deferred until the daemon confirms the
-    // cancellation on its settle edge (a cancelled turn_end).
     const { finalMessages, wasInterrupted } = turnController.recordMessageComplete({ interrupted: true })
-
-    expect(wasInterrupted).toBe(true)
-    expect(finalMessages).toHaveLength(1)
+    expect(wasInterrupted).toBe(true); expect(finalMessages).toHaveLength(1)
     expect(finalMessages[0]).toMatchObject({ role: 'assistant', text: '*[interrupted]*' })
-    expect(finalMessages[0]?.subagents?.map(agent => agent.id)).toEqual(['research-child', 'review-child'])
-    expect(finalMessages[0]?.subagents?.map(agent => agent.status)).toEqual(['completed', 'interrupted'])
-    expect(sys).not.toHaveBeenCalled()
-    expect(getTurnState().subagents).toEqual([])
+    expect(finalMessages[0]?.subagents?.map(a => a.id)).toEqual(['research-child', 'review-child'])
+    expect(finalMessages[0]?.subagents?.map(a => a.status)).toEqual(['completed', 'interrupted'])
+    expect(sys).not.toHaveBeenCalled(); expect(getTurnState().subagents).toEqual([])
   })
 
   it('prefers the turn real ending when a natural completion races the interrupt request', () => {
-    turnController.startMessage()
-    turnController.recordMessageDelta({ text: 'The complete answer.' })
-    const sys = vi.fn()
-    const request = vi.fn().mockResolvedValue({ ok: true })
-
-    turnController.interruptTurn({ gw: { request }, sid: 'session-race', sys })
-
-    // turn_end was already in flight (not cancelled): the real final
-    // messages win over the pending interrupt request.
+    turnController.startMessage(); turnController.recordMessageDelta({ text: 'The complete answer.' })
+    turnController.interruptTurn({ gw: { request: vi.fn().mockResolvedValue({ ok: true }) }, sid: 'session-race', sys: vi.fn() })
     const { finalMessages, finalText, wasInterrupted } = turnController.recordMessageComplete({})
-
-    expect(wasInterrupted).toBe(false)
-    expect(finalText).toBe('The complete answer.')
+    expect(wasInterrupted).toBe(false); expect(finalText).toBe('The complete answer.')
     expect(finalMessages).toEqual([{ role: 'assistant', text: 'The complete answer.' }])
-    expect(finalMessages.some(message => message.text.includes('[interrupted]'))).toBe(false)
+    expect(finalMessages.some(m => m.text.includes('[interrupted]'))).toBe(false)
     expect(getUiState().busy).toBe(false)
   })
 
   it('treats the legacy [interrupted] marker as a daemon confirmation', () => {
-    turnController.startMessage()
-    turnController.recordMessageDelta({ text: 'Partial draft' })
-    const request = vi.fn().mockResolvedValue({ ok: true })
-
-    turnController.interruptTurn({ gw: { request }, sid: 'session-legacy', sys: vi.fn() })
+    turnController.startMessage(); turnController.recordMessageDelta({ text: 'Partial draft' })
+    turnController.interruptTurn({ gw: { request: vi.fn().mockResolvedValue({ ok: true }) }, sid: 'session-legacy', sys: vi.fn() })
     const { finalMessages, wasInterrupted } = turnController.recordMessageComplete({ text: '[interrupted]' })
-
     expect(wasInterrupted).toBe(true)
     expect(finalMessages).toEqual([{ role: 'assistant', text: 'Partial draft\n\n*[interrupted]*' }])
   })
 
   it('reverts a failed interrupt request instead of showing a false interrupted', async () => {
     turnController.startMessage()
-    const sys = vi.fn()
-    const request = vi.fn().mockRejectedValue(new Error('gateway socket closed'))
-
+    const sys = vi.fn(), request = vi.fn().mockRejectedValue(new Error('gateway socket closed'))
     turnController.interruptTurn({ gw: { request }, sid: 'session-flaky', sys })
     expect(getUiState().status).toBe('interrupting…')
-
     await new Promise(resolve => setTimeout(resolve, 0))
-
-    // The daemon never confirmed: live recording re-arms, the failure is
-    // reported once, and no false "interrupted" lands anywhere.
     expect(sys).toHaveBeenCalledWith('error: interrupt failed: gateway socket closed')
-    expect(getUiState().status).toBe('running…')
-    expect(getUiState().busy).toBe(true)
+    expect(getUiState()).toMatchObject({ status: 'running…', busy: true })
 
-    // The turn is still alive — its natural completion renders normally.
     turnController.recordMessageDelta({ text: 'Still finished.' })
     const { finalMessages, wasInterrupted } = turnController.recordMessageComplete({})
-
     expect(wasInterrupted).toBe(false)
     expect(finalMessages).toEqual([{ role: 'assistant', text: 'Still finished.' }])
   })
 
   it('does not let an older interrupt failure cancel a newer interrupt request', async () => {
     turnController.startMessage()
-    const first = Promise.withResolvers<never>()
-    const second = Promise.withResolvers<never>()
-    const sys = vi.fn()
+    const first = Promise.withResolvers<never>(), second = Promise.withResolvers<never>(), sys = vi.fn()
     const request = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-
     turnController.interruptTurn({ gw: { request }, sid: 'session-race', sys })
     turnController.interruptTurn({ gw: { request }, sid: 'session-race', sys })
-    first.reject(new Error('old interrupt failed'))
-    await Promise.resolve()
-    await Promise.resolve()
+    first.reject(new Error('old interrupt failed')); await Promise.resolve(); await Promise.resolve()
+    expect(getUiState()).toMatchObject({ busy: true, status: 'interrupting…' }); expect(sys).not.toHaveBeenCalled()
 
-    expect(getUiState()).toMatchObject({ busy: true, status: 'interrupting…' })
-    expect(sys).not.toHaveBeenCalled()
-
-    second.reject(new Error('new interrupt failed'))
-    await Promise.resolve()
-    await Promise.resolve()
-
+    second.reject(new Error('new interrupt failed')); await Promise.resolve(); await Promise.resolve()
     expect(getUiState()).toMatchObject({ busy: true, status: 'running…' })
-    expect(sys).toHaveBeenCalledOnce()
-    expect(sys).toHaveBeenCalledWith('error: interrupt failed: new interrupt failed')
+    expect(sys).toHaveBeenCalledOnce(); expect(sys).toHaveBeenCalledWith('error: interrupt failed: new interrupt failed')
   })
 
   it('returns every live subagent as transcript state when the turn errors', () => {
     seedParallelSubagents()
-
-    const preserved = turnController.recordError()
-    const trail = preserved.find(message => message.subagents?.length)
-
+    const trail = turnController.recordError().find(m => m.subagents?.length)
     expect(trail).toMatchObject({ kind: 'trail', role: 'system', text: '' })
-    expect(trail?.subagents?.map(agent => agent.id)).toEqual(['research-child', 'review-child'])
-    expect(trail?.subagents?.map(agent => agent.status)).toEqual(['completed', 'interrupted'])
+    expect(trail?.subagents?.map(a => a.id)).toEqual(['research-child', 'review-child'])
+    expect(trail?.subagents?.map(a => a.status)).toEqual(['completed', 'interrupted'])
     expect(getTurnState().subagents).toEqual([])
   })
 
@@ -498,22 +308,17 @@ describe('turnController', () => {
     turnController.startMessage()
     turnController.recordMessageDelta({ text: 'First answer segment.' })
     turnController.recordUserSteer('Please also verify the tests.')
-
     expect(getTurnState().streamSegments).toEqual([
       { role: 'assistant', text: 'First answer segment.' },
-      { role: 'user', text: 'Please also verify the tests.' }
+      { role: 'user', text: 'Please also verify the tests.' },
     ])
-
     turnController.recordMessageDelta({ text: ' Second answer segment.' })
-    const { finalMessages } = turnController.recordMessageComplete({
-      text: 'First answer segment. Second answer segment.'
-    })
-
+    const { finalMessages } = turnController.recordMessageComplete({ text: 'First answer segment. Second answer segment.' })
     expect(finalMessages).toEqual([
       { role: 'assistant', text: 'First answer segment.' },
       { role: 'user', text: 'Please also verify the tests.' },
-      { role: 'assistant', text: 'Second answer segment.' }
+      { role: 'assistant', text: 'Second answer segment.' },
     ])
-    expect(finalMessages.filter(message => message.role === 'user')).toHaveLength(1)
+    expect(finalMessages.filter(m => m.role === 'user')).toHaveLength(1)
   })
 })

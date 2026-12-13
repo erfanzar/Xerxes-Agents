@@ -9,129 +9,64 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { ValidationError } from '../core/errors.js'
 import { xerxesHome } from '../daemon/paths.js'
 import type {
-  SwarmWorkspaceAllocation,
-  SwarmWorkspaceCleanupRequest,
-  SwarmWorkspaceCreateRequest,
-  SwarmWorkspacePatchApplyRequest,
-  SwarmWorkspacePatchInspection,
-  SwarmWorkspacePatchInspectRequest,
-  SwarmWorkspacePort,
+  SwarmWorkspaceAllocation, SwarmWorkspaceCleanupRequest, SwarmWorkspaceCreateRequest,
+  SwarmWorkspacePatchApplyRequest, SwarmWorkspacePatchInspection, SwarmWorkspacePatchInspectRequest, SwarmWorkspacePort,
 } from './types.js'
 
 const gitWorktreeLocks = new Map<string, Promise<void>>()
-
 const CONFLICT_MARKER_LINE_REGEX = /^(?:<{7}(?:\s|$)|={7}\s*$|>{7}(?:\s|$)|\|{7}(?:\s|$))/m
 const ADDED_CONFLICT_MARKER_LINE_REGEX = /^\+(?!\+\+\s)(?:<{7}(?:\s|$)|={7}\s*$|>{7}(?:\s|$)|\|{7}(?:\s|$))/m
+const STRIPPED_GIT_ENV_KEYS = [
+  'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX',
+] as const
 
 async function withWorktreeLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
   const pending = (gitWorktreeLocks.get(lockKey) ?? Promise.resolve()).then(task, task)
   const settled = pending.then(() => undefined, () => undefined)
   gitWorktreeLocks.set(lockKey, settled)
-  try {
-    return await pending
-  } finally {
-    if (gitWorktreeLocks.get(lockKey) === settled) {
-      gitWorktreeLocks.delete(lockKey)
-    }
-  }
+  try { return await pending }
+  finally { if (gitWorktreeLocks.get(lockKey) === settled) gitWorktreeLocks.delete(lockKey) }
 }
 
 function sanitizedGitEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = {
-    ...Bun.env,
-    GIT_OPTIONAL_LOCKS: '0',
-  }
-  for (const key of [
-    'GIT_DIR',
-    'GIT_WORK_TREE',
-    'GIT_COMMON_DIR',
-    'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY',
-    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-    'GIT_PREFIX',
-  ]) {
-    delete env[key]
-  }
+  const env: Record<string, string | undefined> = { ...Bun.env, GIT_OPTIONAL_LOCKS: '0' }
+  for (const key of STRIPPED_GIT_ENV_KEYS) delete env[key]
   return env
 }
 
 async function runGitRaw(
-  args: readonly string[],
-  cwd: string,
-  signal?: AbortSignal,
+  args: readonly string[], cwd: string, signal?: AbortSignal,
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   signal?.throwIfAborted()
-  const timeoutSignal = AbortSignal.timeout(60_000)
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  const timeout = AbortSignal.timeout(60_000)
   const proc = Bun.spawn(['git', '-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd,
-    env: sanitizedGitEnv(),
-    stdout: 'pipe',
-    stderr: 'pipe',
-    signal: combinedSignal,
+    cwd, env: sanitizedGitEnv(), stdout: 'pipe', stderr: 'pipe',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  return {
-    exitCode,
-    stdout,
-    stderr: stderr.trim(),
-  }
+  const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  return { exitCode, stdout, stderr: stderr.trim() }
 }
 
-async function runGit(
-  args: readonly string[],
-  cwd: string,
-  signal?: AbortSignal,
-): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const result = await runGitRaw(args, cwd, signal)
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout.trim(),
-    stderr: result.stderr,
-  }
+async function runGit(args: readonly string[], cwd: string, signal?: AbortSignal) {
+  const r = await runGitRaw(args, cwd, signal)
+  return { exitCode: r.exitCode, stdout: r.stdout.trim(), stderr: r.stderr }
 }
 
-function ensureTrailingNewline(text: string): string {
-  if (!text) return ''
-  return text.endsWith('\n') ? text : `${text}\n`
-}
+const ensureTrailingNewline = (text: string): string => (!text ? '' : text.endsWith('\n') ? text : `${text}\n`)
+const normalizeRelPosix = (v: string): string => v.replaceAll('\\', '/').replace(/^\.\//, '')
+const parseNullPaths = (raw: string): string[] => raw ? raw.split('\0').filter(Boolean).map(normalizeRelPosix) : []
 
-function normalizeRelativePosixPath(value: string): string {
-  return value.replaceAll('\\', '/').replace(/^\.\//, '')
-}
-
-function parseNullDelimitedPaths(raw: string): string[] {
-  if (!raw) return []
-  const result: string[] = []
-  for (const entry of raw.split('\0')) {
-    if (!entry) continue
-    result.push(normalizeRelativePosixPath(entry))
-  }
-  return result
-}
-
-function parseNumstatRecords(raw: string, nullDelimited: boolean): { insertions: number; deletions: number } {
-  let insertions = 0
-  let deletions = 0
+function parseNumstat(raw: string, nullDelimited: boolean): { insertions: number; deletions: number } {
+  let insertions = 0, deletions = 0
   if (!raw) return { insertions, deletions }
-  const records = nullDelimited ? raw.split('\0') : raw.split(/\r?\n/)
-  for (const record of records) {
-    if (!record) continue
-    const parts = record.split('\t')
-    const rawIns = parts[0]
-    const rawDel = parts[1]
-    if (rawIns && rawIns !== '-') {
-      const parsedIns = Number.parseInt(rawIns, 10)
-      if (Number.isFinite(parsedIns) && parsedIns > 0) insertions += parsedIns
-    }
-    if (rawDel && rawDel !== '-') {
-      const parsedDel = Number.parseInt(rawDel, 10)
-      if (Number.isFinite(parsedDel) && parsedDel > 0) deletions += parsedDel
-    }
+  for (const rec of nullDelimited ? raw.split('\0') : raw.split(/\r?\n/)) {
+    if (!rec) continue
+    const [rawIns, rawDel] = rec.split('\t')
+    const ins = rawIns && rawIns !== '-' ? Number.parseInt(rawIns, 10) : 0
+    const del = rawDel && rawDel !== '-' ? Number.parseInt(rawDel, 10) : 0
+    if (Number.isFinite(ins) && ins > 0) insertions += ins
+    if (Number.isFinite(del) && del > 0) deletions += del
   }
   return { insertions, deletions }
 }
@@ -147,8 +82,7 @@ function validateSafeRelativePatchPath(rawPath: string): void {
   if (normalized === '..' || normalized.startsWith('../') || normalized.includes('/../')) {
     throw new ValidationError('patchText', `path traversal in candidate patch: "${rawPath}"`, rawPath)
   }
-  const segments = normalized.split('/')
-  if (segments.includes('.git')) {
+  if (normalized.split('/').includes('.git')) {
     throw new ValidationError('patchText', `candidate patch cannot target .git metadata: "${rawPath}"`, rawPath)
   }
 }
@@ -156,293 +90,148 @@ function validateSafeRelativePatchPath(rawPath: string): void {
 export function assertSafePatchPaths(patchText: string): void {
   for (const line of patchText.split(/\r?\n/)) {
     if (line.startsWith('diff --git ')) {
-      const match = /^diff --git "?a\/([^"\t\r\n]+)"? "?b\/([^"\t\r\n]+)"?$/.exec(line)
-      if (match) {
-        if (match[1]) validateSafeRelativePatchPath(match[1])
-        if (match[2]) validateSafeRelativePatchPath(match[2])
-      }
+      const m = /^diff --git "?a\/([^"\t\r\n]+)"? "?b\/([^"\t\r\n]+)"?$/.exec(line)
+      if (m?.[1]) validateSafeRelativePatchPath(m[1])
+      if (m?.[2]) validateSafeRelativePatchPath(m[2])
     } else if (line.startsWith('--- ') || line.startsWith('+++ ')) {
       const rawTarget = line.slice(4).split('\t')[0]?.trim().replace(/^"|"$/g, '') ?? ''
-      if (rawTarget && rawTarget !== '/dev/null') {
-        validateSafeRelativePatchPath(rawTarget)
-      }
+      if (rawTarget && rawTarget !== '/dev/null') validateSafeRelativePatchPath(rawTarget)
     }
   }
 }
 
-export function hasConflictMarkersInText(content: string): boolean {
-  if (!content || content.includes('\0')) return false
-  return CONFLICT_MARKER_LINE_REGEX.test(content)
-}
+export const hasConflictMarkersInText = (content: string): boolean =>
+  Boolean(content) && !content.includes('\0') && CONFLICT_MARKER_LINE_REGEX.test(content)
 
-async function detectWorkspaceConflictMarkers(
-  workspacePath: string,
-  changedFiles: readonly string[],
-  patchText: string,
-): Promise<boolean> {
-  if (patchText && ADDED_CONFLICT_MARKER_LINE_REGEX.test(patchText)) {
-    return true
-  }
+async function detectConflictMarkers(workspacePath: string, changedFiles: readonly string[], patchText: string): Promise<boolean> {
+  if (patchText && ADDED_CONFLICT_MARKER_LINE_REGEX.test(patchText)) return true
   for (const relPath of changedFiles) {
     validateSafeRelativePatchPath(relPath)
-    const fullPath = join(workspacePath, relPath)
-    try {
-      const content = await readFile(fullPath, 'utf8')
-      if (hasConflictMarkersInText(content)) {
-        return true
-      }
-    } catch {
-      // Deleted or unreadable file in working tree; patchText check already inspected hunks.
-    }
+    try { if (hasConflictMarkersInText(await readFile(join(workspacePath, relPath), 'utf8'))) return true }
+    catch { /* deleted/unreadable; patchText already inspected */ }
   }
   return false
 }
 
-async function withTempPatchFile<T>(
-  patchText: string,
-  task: (patchFilePath: string) => Promise<T>,
-): Promise<T> {
+async function withTempPatchFile<T>(patchText: string, task: (patchFilePath: string) => Promise<T>): Promise<T> {
   const tempDir = await mkdtemp(join(tmpdir(), 'xerxes-swarm-patch-'))
   const patchFilePath = join(tempDir, 'candidate.patch')
   try {
     await writeFile(patchFilePath, ensureTrailingNewline(patchText), { encoding: 'utf8', mode: 0o600 })
     return await task(patchFilePath)
-  } finally {
-    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
-  }
+  } finally { await rm(tempDir, { recursive: true, force: true }).catch(() => undefined) }
 }
 
-export async function checkWorkspacePatchApplicable(
-  request: SwarmWorkspacePatchApplyRequest,
-): Promise<boolean> {
+const resolveReal = (p: string): Promise<string> => realpath(resolve(p)).catch(() => resolve(p))
+
+export async function checkWorkspacePatchApplicable(request: SwarmWorkspacePatchApplyRequest): Promise<boolean> {
   if (!request.patchText.trim()) return false
-  try {
-    assertSafePatchPaths(request.patchText)
-  } catch {
-    return false
-  }
-  const resolvedTarget = await realpath(resolve(request.targetDir)).catch(() => resolve(request.targetDir))
-  return withTempPatchFile(request.patchText, async (patchFilePath) => {
-    const check = await runGit(['apply', '--check', '--binary', patchFilePath], resolvedTarget, request.signal)
-    return check.exitCode === 0
-  })
+  try { assertSafePatchPaths(request.patchText) } catch { return false }
+  const target = await resolveReal(request.targetDir)
+  return withTempPatchFile(request.patchText, async p => (await runGit(['apply', '--check', '--binary', p], target, request.signal)).exitCode === 0)
 }
 
-export async function applyWorkspacePatch(
-  request: SwarmWorkspacePatchApplyRequest,
-): Promise<void> {
-  if (!request.patchText.trim()) {
-    throw new ValidationError('patchText', 'cannot apply an empty patch')
-  }
+export async function applyWorkspacePatch(request: SwarmWorkspacePatchApplyRequest): Promise<void> {
+  if (!request.patchText.trim()) throw new ValidationError('patchText', 'cannot apply an empty patch')
   assertSafePatchPaths(request.patchText)
-  const resolvedTarget = await realpath(resolve(request.targetDir)).catch(() => resolve(request.targetDir))
-  await withTempPatchFile(request.patchText, async (patchFilePath) => {
-    const check = await runGit(['apply', '--check', '--binary', patchFilePath], resolvedTarget, request.signal)
+  const target = await resolveReal(request.targetDir)
+  await withTempPatchFile(request.patchText, async (p) => {
+    const check = await runGit(['apply', '--check', '--binary', p], target, request.signal)
     if (check.exitCode !== 0) {
-      throw new ValidationError(
-        'patchText',
-        `candidate patch failed git apply --check in "${resolvedTarget}": ${check.stderr || `exit ${check.exitCode}`}`,
-      )
+      throw new ValidationError('patchText', `candidate patch failed git apply --check in "${target}": ${check.stderr || `exit ${check.exitCode}`}`)
     }
-    const applied = await runGit(['apply', '--binary', patchFilePath], resolvedTarget, request.signal)
+    const applied = await runGit(['apply', '--binary', p], target, request.signal)
     if (applied.exitCode !== 0) {
-      throw new ValidationError(
-        'patchText',
-        `candidate patch failed git apply in "${resolvedTarget}": ${applied.stderr || `exit ${applied.exitCode}`}`,
-      )
+      throw new ValidationError('patchText', `candidate patch failed git apply in "${target}": ${applied.stderr || `exit ${applied.exitCode}`}`)
     }
   })
 }
 
 async function resolveBaseHeadInGitWorkspace(
-  workspacePath: string,
-  baseDir: string,
-  mode: 'share' | 'branch',
-  explicitBaseHead: string | undefined,
-  signal: AbortSignal | undefined,
+  workspacePath: string, baseDir: string, mode: 'share' | 'branch', explicitBaseHead: string | undefined, signal: AbortSignal | undefined,
 ): Promise<string | undefined> {
   const commitExists = async (rev: string): Promise<string | undefined> => {
     const clean = rev.trim()
     if (!clean) return undefined
-    const resolved = await runGit(['rev-parse', '--verify', `${clean}^{commit}`], workspacePath, signal)
-    return resolved.exitCode === 0 && resolved.stdout ? resolved.stdout : undefined
+    const r = await runGit(['rev-parse', '--verify', `${clean}^{commit}`], workspacePath, signal)
+    return r.exitCode === 0 && r.stdout ? r.stdout : undefined
   }
-
-  if (explicitBaseHead) {
-    const verified = await commitExists(explicitBaseHead)
-    if (verified) return verified
-  }
-  if (mode === 'branch') {
-    const originHead = await commitExists('origin/HEAD')
-    if (originHead) return originHead
-  }
-  const parentHead = await runGit(['rev-parse', '--verify', 'HEAD'], baseDir, signal)
-  if (parentHead.exitCode === 0 && parentHead.stdout) {
-    const verifiedParent = await commitExists(parentHead.stdout)
-    if (verifiedParent) return verifiedParent
-  }
+  if (explicitBaseHead) { const v = await commitExists(explicitBaseHead); if (v) return v }
+  if (mode === 'branch') { const v = await commitExists('origin/HEAD'); if (v) return v }
+  const parent = await runGit(['rev-parse', '--verify', 'HEAD'], baseDir, signal)
+  if (parent.exitCode === 0 && parent.stdout) { const v = await commitExists(parent.stdout); if (v) return v }
   return commitExists('HEAD')
 }
 
 async function walkNonGitFiles(rootDir: string, currentDir = rootDir, acc: string[] = []): Promise<string[]> {
-  const entries = await readdir(currentDir, { withFileTypes: true })
-  for (const entry of entries) {
-    if (entry.name === '.git' || entry.name === 'node_modules') continue
-    const fullPath = join(currentDir, entry.name)
-    if (entry.isDirectory()) {
-      await walkNonGitFiles(rootDir, fullPath, acc)
-    } else if (entry.isFile()) {
-      acc.push(normalizeRelativePosixPath(relative(rootDir, fullPath)))
-    }
+  for (const e of await readdir(currentDir, { withFileTypes: true })) {
+    if (e.name === '.git' || e.name === 'node_modules') continue
+    const full = join(currentDir, e.name)
+    if (e.isDirectory()) await walkNonGitFiles(rootDir, full, acc)
+    else if (e.isFile()) acc.push(normalizeRelPosix(relative(rootDir, full)))
   }
   return acc
 }
 
 function rewriteNoIndexHeaderPaths(rawDiff: string, relPath: string): string {
-  const lines = rawDiff.split('\n')
-  const rewritten = lines.map((line) => {
-    if (line.startsWith('diff --git ')) {
-      return `diff --git a/${relPath} b/${relPath}`
-    }
-    if (line.startsWith('--- ') && !line.startsWith('--- /dev/null')) {
-      return `--- a/${relPath}`
-    }
-    if (line.startsWith('+++ ') && !line.startsWith('+++ /dev/null')) {
-      return `+++ b/${relPath}`
-    }
-    return line
-  })
+  const rewritten = rawDiff.split('\n').map(line =>
+    line.startsWith('diff --git ') ? `diff --git a/${relPath} b/${relPath}`
+    : line.startsWith('--- ') && !line.startsWith('--- /dev/null') ? `--- a/${relPath}`
+    : line.startsWith('+++ ') && !line.startsWith('+++ /dev/null') ? `+++ b/${relPath}`
+    : line)
   return ensureTrailingNewline(rewritten.join('\n').trimEnd())
 }
 
-async function inspectNonGitDirectoryDiff(
-  baseDir: string,
-  workspacePath: string,
-  targetDir: string,
-  signal?: AbortSignal,
-): Promise<SwarmWorkspacePatchInspection> {
-  const [baseFiles, workFiles] = await Promise.all([
-    walkNonGitFiles(baseDir),
-    walkNonGitFiles(workspacePath),
+async function diffNoIndexPair(cwd: string, left: string, right: string, signal?: AbortSignal) {
+  const [diffRes, statRes] = await Promise.all([
+    runGitRaw(['diff', '--binary', '--full-index', '--no-index', '--', left, right], cwd, signal),
+    runGit(['diff', '--numstat', '--no-index', '--', left, right], cwd, signal),
   ])
-  const baseSet = new Set(baseFiles)
-  const workSet = new Set(workFiles)
-  const allCandidates = [...new Set([...baseFiles, ...workFiles])].sort()
+  return { diffRes, stats: parseNumstat(statRes.stdout, false) }
+}
 
-  const changedFiles: string[] = []
-  const patchChunks: string[] = []
-  let insertions = 0
-  let deletions = 0
+async function inspectNonGitDirectoryDiff(baseDir: string, workspacePath: string, targetDir: string, signal?: AbortSignal): Promise<SwarmWorkspacePatchInspection> {
+  const [baseFiles, workFiles] = await Promise.all([walkNonGitFiles(baseDir), walkNonGitFiles(workspacePath)])
+  const baseSet = new Set(baseFiles), workSet = new Set(workFiles)
+  const changedFiles: string[] = [], patchChunks: string[] = []
+  let insertions = 0, deletions = 0
 
-  for (const relPath of allCandidates) {
-    const inBase = baseSet.has(relPath)
-    const inWork = workSet.has(relPath)
-    if (!inBase && inWork) {
-      const diffRes = await runGitRaw(
-        ['diff', '--binary', '--full-index', '--no-index', '--', '/dev/null', relPath],
-        workspacePath,
-        signal,
-      )
-      const statRes = await runGit(
-        ['diff', '--numstat', '--no-index', '--', '/dev/null', relPath],
-        workspacePath,
-        signal,
-      )
-      const stats = parseNumstatRecords(statRes.stdout, false)
-      changedFiles.push(relPath)
-      insertions += stats.insertions
-      deletions += stats.deletions
-      if (diffRes.stdout) patchChunks.push(ensureTrailingNewline(diffRes.stdout))
-    } else if (inBase && !inWork) {
-      const diffRes = await runGitRaw(
-        ['diff', '--binary', '--full-index', '--no-index', '--', relPath, '/dev/null'],
-        baseDir,
-        signal,
-      )
-      const statRes = await runGit(
-        ['diff', '--numstat', '--no-index', '--', relPath, '/dev/null'],
-        baseDir,
-        signal,
-      )
-      const stats = parseNumstatRecords(statRes.stdout, false)
-      changedFiles.push(relPath)
-      insertions += stats.insertions
-      deletions += stats.deletions
-      if (diffRes.stdout) patchChunks.push(ensureTrailingNewline(diffRes.stdout))
-    } else {
-      const absBase = join(baseDir, relPath)
-      const absWork = join(workspacePath, relPath)
-      const [baseBuf, workBuf] = await Promise.all([readFile(absBase), readFile(absWork)])
-      if (baseBuf.equals(workBuf)) continue
-      const diffRes = await runGitRaw(
-        ['diff', '--binary', '--full-index', '--no-index', '--', absBase, absWork],
-        workspacePath,
-        signal,
-      )
-      const statRes = await runGit(
-        ['diff', '--numstat', '--no-index', '--', absBase, absWork],
-        workspacePath,
-        signal,
-      )
-      const stats = parseNumstatRecords(statRes.stdout, false)
-      changedFiles.push(relPath)
-      insertions += stats.insertions
-      deletions += stats.deletions
-      if (diffRes.stdout) patchChunks.push(rewriteNoIndexHeaderPaths(diffRes.stdout, relPath))
+  for (const relPath of [...new Set([...baseFiles, ...workFiles])].sort()) {
+    const inBase = baseSet.has(relPath), inWork = workSet.has(relPath)
+    let cwd = workspacePath, left = '/dev/null', right = relPath, rewrite = false
+    if (inBase && !inWork) { cwd = baseDir; left = relPath; right = '/dev/null' }
+    else if (inBase && inWork) {
+      const [b, w] = await Promise.all([readFile(join(baseDir, relPath)), readFile(join(workspacePath, relPath))])
+      if (b.equals(w)) continue
+      left = join(baseDir, relPath); right = join(workspacePath, relPath); rewrite = true
     }
+    const { diffRes, stats } = await diffNoIndexPair(cwd, left, right, signal)
+    changedFiles.push(relPath); insertions += stats.insertions; deletions += stats.deletions
+    if (diffRes.stdout) patchChunks.push(rewrite ? rewriteNoIndexHeaderPaths(diffRes.stdout, relPath) : ensureTrailingNewline(diffRes.stdout))
   }
 
   const patchText = patchChunks.join('')
-  const hasConflictMarkers = await detectWorkspaceConflictMarkers(workspacePath, changedFiles, patchText)
+  const hasConflictMarkers = await detectConflictMarkers(workspacePath, changedFiles, patchText)
   const applicable = changedFiles.length > 0 && patchText.trim().length > 0
-    ? await checkWorkspacePatchApplicable({
-        patchText,
-        targetDir,
-        ...(signal === undefined ? {} : { signal }),
-      })
-    : false
-
-  return {
-    changedFiles,
-    insertions,
-    deletions,
-    patchText,
-    cleanWorkingTree: changedFiles.length === 0,
-    hasConflictMarkers,
-    applicable,
-  }
+    ? await checkWorkspacePatchApplicable({ patchText, targetDir, ...(signal === undefined ? {} : { signal }) }) : false
+  return { changedFiles, insertions, deletions, patchText, cleanWorkingTree: changedFiles.length === 0, hasConflictMarkers, applicable }
 }
 
-export async function inspectIsolatedWorkspacePatch(
-  request: SwarmWorkspacePatchInspectRequest,
-): Promise<SwarmWorkspacePatchInspection> {
+export async function inspectIsolatedWorkspacePatch(request: SwarmWorkspacePatchInspectRequest): Promise<SwarmWorkspacePatchInspection> {
   if (request.mode === 'inherit') {
-    throw new ValidationError(
-      'workspace',
-      `cannot inspect isolated candidate patch for "${request.memberName}" because its workspace mode is "inherit"; use "share" or "branch"`,
-      request.mode,
-    )
+    throw new ValidationError('workspace', `cannot inspect isolated candidate patch for "${request.memberName}" because its workspace mode is "inherit"; use "share" or "branch"`, request.mode)
   }
-
-  const resolvedBase = await realpath(resolve(request.baseDir)).catch(() => resolve(request.baseDir))
-  const resolvedWork = await realpath(resolve(request.workspacePath)).catch(() => resolve(request.workspacePath))
-  const resolvedTarget = await realpath(resolve(request.targetDir ?? request.baseDir)).catch(() =>
-    resolve(request.targetDir ?? request.baseDir),
-  )
-
+  const [resolvedBase, resolvedWork, resolvedTarget] = await Promise.all([
+    resolveReal(request.baseDir), resolveReal(request.workspacePath), resolveReal(request.targetDir ?? request.baseDir),
+  ])
   const insideGit = await runGit(['rev-parse', '--is-inside-work-tree'], resolvedWork, request.signal)
   if (insideGit.exitCode !== 0 || insideGit.stdout !== 'true') {
     return inspectNonGitDirectoryDiff(resolvedBase, resolvedWork, resolvedTarget, request.signal)
   }
-
-  const baseHead = await resolveBaseHeadInGitWorkspace(
-    resolvedWork,
-    resolvedBase,
-    request.mode,
-    request.baseHead,
-    request.signal,
-  )
-  const headRes = await runGit(['rev-parse', '--verify', 'HEAD'], resolvedWork, request.signal)
+  const [baseHead, headRes] = await Promise.all([
+    resolveBaseHeadInGitWorkspace(resolvedWork, resolvedBase, request.mode, request.baseHead, request.signal),
+    runGit(['rev-parse', '--verify', 'HEAD'], resolvedWork, request.signal),
+  ])
   const head = headRes.exitCode === 0 && headRes.stdout ? headRes.stdout : undefined
   const baseRef = baseHead ?? 'HEAD'
 
@@ -453,199 +242,122 @@ export async function inspectIsolatedWorkspacePatch(
     runGitRaw(['diff', '--no-renames', '--binary', '--full-index', baseRef], resolvedWork, request.signal),
     runGitRaw(['ls-files', '--others', '--exclude-standard', '-z'], resolvedWork, request.signal),
   ])
-
   if (trackedDiffRes.exitCode !== 0) {
-    throw new Error(
-      `Failed to inspect git diff in workspace "${resolvedWork}": ${trackedDiffRes.stderr || `exit ${trackedDiffRes.exitCode}`}`,
-    )
+    throw new Error(`Failed to inspect git diff in workspace "${resolvedWork}": ${trackedDiffRes.stderr || `exit ${trackedDiffRes.exitCode}`}`)
   }
 
-  const trackedFiles = parseNullDelimitedPaths(trackedNamesRes.stdout)
+  const trackedFiles = parseNullPaths(trackedNamesRes.stdout)
   const trackedSet = new Set(trackedFiles)
-  const untrackedFiles = parseNullDelimitedPaths(untrackedRes.stdout)
-    .filter(path => !trackedSet.has(path))
-    .sort()
-
-  const trackedStats = parseNumstatRecords(trackedStatRes.stdout, true)
-  let insertions = trackedStats.insertions
-  let deletions = trackedStats.deletions
-
-  const patchChunks: string[] = []
-  if (trackedDiffRes.stdout.trim().length > 0) {
-    patchChunks.push(ensureTrailingNewline(trackedDiffRes.stdout))
-  }
+  const untrackedFiles = parseNullPaths(untrackedRes.stdout).filter(p => !trackedSet.has(p)).sort()
+  let { insertions, deletions } = parseNumstat(trackedStatRes.stdout, true)
+  const patchChunks: string[] = trackedDiffRes.stdout.trim().length > 0 ? [ensureTrailingNewline(trackedDiffRes.stdout)] : []
 
   for (const relPath of untrackedFiles) {
-    const [untrackedDiff, untrackedStat] = await Promise.all([
-      runGitRaw(
-        ['diff', '--binary', '--full-index', '--no-index', '--', '/dev/null', relPath],
-        resolvedWork,
-        request.signal,
-      ),
-      runGit(
-        ['diff', '--numstat', '--no-index', '--', '/dev/null', relPath],
-        resolvedWork,
-        request.signal,
-      ),
-    ])
-    if (untrackedDiff.exitCode > 1) {
-      throw new Error(
-        `Failed to diff untracked file "${relPath}" in "${resolvedWork}": ${untrackedDiff.stderr || `exit ${untrackedDiff.exitCode}`}`,
-      )
+    const { diffRes, stats } = await diffNoIndexPair(resolvedWork, '/dev/null', relPath, request.signal)
+    if (diffRes.exitCode > 1) {
+      throw new Error(`Failed to diff untracked file "${relPath}" in "${resolvedWork}": ${diffRes.stderr || `exit ${diffRes.exitCode}`}`)
     }
-    const stats = parseNumstatRecords(untrackedStat.stdout, false)
-    insertions += stats.insertions
-    deletions += stats.deletions
-    if (untrackedDiff.stdout.length > 0) {
-      patchChunks.push(ensureTrailingNewline(untrackedDiff.stdout))
-    }
+    insertions += stats.insertions; deletions += stats.deletions
+    if (diffRes.stdout.length > 0) patchChunks.push(ensureTrailingNewline(diffRes.stdout))
   }
 
   const changedFiles = [...new Set([...trackedFiles, ...untrackedFiles])].sort()
   const patchText = patchChunks.join('')
-  const cleanWorkingTree = statusRes.exitCode === 0 && statusRes.stdout.length === 0
-  const hasConflictMarkers = await detectWorkspaceConflictMarkers(resolvedWork, changedFiles, patchText)
+  const hasConflictMarkers = await detectConflictMarkers(resolvedWork, changedFiles, patchText)
   const applicable = changedFiles.length > 0 && patchText.trim().length > 0
-    ? await checkWorkspacePatchApplicable({
-        patchText,
-        targetDir: resolvedTarget,
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
-      })
-    : false
-
+    ? await checkWorkspacePatchApplicable({ patchText, targetDir: resolvedTarget, ...(request.signal === undefined ? {} : { signal: request.signal }) }) : false
   return {
-    ...(baseHead === undefined ? {} : { baseHead }),
-    ...(head === undefined ? {} : { head }),
-    changedFiles,
-    insertions,
-    deletions,
-    patchText,
-    cleanWorkingTree,
-    hasConflictMarkers,
-    applicable,
+    ...(baseHead === undefined ? {} : { baseHead }), ...(head === undefined ? {} : { head }),
+    changedFiles, insertions, deletions, patchText,
+    cleanWorkingTree: statusRes.exitCode === 0 && statusRes.stdout.length === 0,
+    hasConflictMarkers, applicable,
   }
 }
 
-export interface DefaultSwarmWorkspaceOptions {
-  readonly rootDir?: string
+export interface WorkspaceAllocationLayout {
+  readonly shareRootFor: (canonicalCommon: string) => string
+  readonly branchRootFor: (baseDir: string) => string
+  readonly hashLength?: number
 }
 
-/**
- * Default Bun-native workspace allocator and candidate patch inspector for Swarm workers:
- * - `inherit`: shares the adder's workspace path directly.
- * - `share`: creates an isolated detached Git worktree (`git worktree add --detach`).
- * - `branch`: creates an isolated local Git clone (`git clone --local`), falling back
- *   to recursive directory copy when the source directory is not a Git repository.
- */
-export function createDefaultSwarmWorkspacePort(
-  options: DefaultSwarmWorkspaceOptions = {},
-): SwarmWorkspacePort {
-  const rootBase = resolve(options.rootDir ?? join(xerxesHome(), 'swarm-workspaces'))
+export async function allocateSwarmWorkspace(
+  request: SwarmWorkspaceCreateRequest,
+  layout: WorkspaceAllocationLayout,
+): Promise<SwarmWorkspaceAllocation> {
+  const baseDir = resolve(request.baseDir)
+  if (request.mode === 'inherit') return { mode: 'inherit', path: baseDir }
+  const scopeHash = createHash('sha256').update(`${baseDir}\u0000${request.sessionId}`, 'utf8').digest('hex').slice(0, layout.hashLength ?? 16)
+  const token = crypto.randomUUID().slice(0, 8)
 
-  const allocationPathFor = (sessionId: string, baseDir: string, memberName: string, mode: 'share' | 'branch'): string => {
-    const scopeHash = createHash('sha256')
-      .update(`${resolve(baseDir)}\u0000${sessionId}`, 'utf8')
-      .digest('hex')
-      .slice(0, 16)
-    const token = crypto.randomUUID().slice(0, 8)
-    return join(rootBase, scopeHash, `${mode}-${memberName}-${token}`)
+  if (request.mode === 'share') {
+    const [commonProbe, headProbe] = await Promise.all([
+      runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseDir, request.signal),
+      runGit(['rev-parse', '--verify', 'HEAD'], baseDir, request.signal),
+    ])
+    if (commonProbe.exitCode !== 0 || !commonProbe.stdout) {
+      throw new Error(`Cannot allocate "share" git worktree for "${request.memberName}": "${baseDir}" is not a Git repository (${commonProbe.stderr || 'git rev-parse failed'})`)
+    }
+    const canonicalCommon = await resolveReal(commonProbe.stdout)
+    const targetPath = join(layout.shareRootFor(canonicalCommon), scopeHash, `share-${request.memberName}-${token}`)
+    await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 })
+    await withWorktreeLock(canonicalCommon, async () => {
+      const added = await runGit(['worktree', 'add', '--detach', targetPath, 'HEAD'], baseDir, request.signal)
+      if (added.exitCode !== 0) {
+        throw new Error(`Failed to create "share" git worktree for "${request.memberName}": ${added.stderr || `exit ${added.exitCode}`}`)
+      }
+    })
+    const resolvedPath = await resolveReal(targetPath)
+    const baseHead = headProbe.exitCode === 0 && headProbe.stdout ? headProbe.stdout : undefined
+    return { mode: 'share', path: resolvedPath, handle_id: canonicalCommon, ...(baseHead === undefined ? {} : { base_head: baseHead }) }
   }
 
-  return {
-    async createWorkspace(request: SwarmWorkspaceCreateRequest): Promise<SwarmWorkspaceAllocation> {
-      const baseDir = resolve(request.baseDir)
-      if (request.mode === 'inherit') {
-        return {
-          mode: 'inherit',
-          path: baseDir,
-        }
-      }
-
-      const targetPath = allocationPathFor(request.sessionId, baseDir, request.memberName, request.mode)
-      await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 })
-
-      if (request.mode === 'share') {
-        const commonProbe = await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], baseDir, request.signal)
-        if (commonProbe.exitCode !== 0 || !commonProbe.stdout) {
-          throw new Error(
-            `Cannot allocate "share" git worktree for "${request.memberName}": "${baseDir}" is not a Git repository (${commonProbe.stderr || 'git rev-parse failed'})`,
-          )
-        }
-        const canonicalCommon = await realpath(commonProbe.stdout).catch(() => commonProbe.stdout)
-        await withWorktreeLock(canonicalCommon, async () => {
-          const added = await runGit(['worktree', 'add', '--detach', targetPath, 'HEAD'], baseDir, request.signal)
-          if (added.exitCode !== 0) {
-            throw new Error(
-              `Failed to create "share" git worktree for "${request.memberName}": ${added.stderr || `exit ${added.exitCode}`}`,
-            )
-          }
-        })
-        const resolvedPath = await realpath(targetPath).catch(() => targetPath)
-        const headProbe = await runGit(['rev-parse', '--verify', 'HEAD'], resolvedPath, request.signal)
-        return {
-          mode: 'share',
-          path: resolvedPath,
-          handle_id: canonicalCommon,
-          ...(headProbe.exitCode === 0 && headProbe.stdout ? { base_head: headProbe.stdout } : {}),
-        }
-      }
-
-      // mode === 'branch': prefer `git clone --local`, fall back to clean recursive copy for non-git workspaces.
-      const gitTopProbe = await runGit(['rev-parse', '--is-inside-work-tree'], baseDir, request.signal)
-      if (gitTopProbe.exitCode === 0 && gitTopProbe.stdout === 'true') {
-        const cloned = await runGit(['clone', '--local', '--quiet', baseDir, targetPath], baseDir, request.signal)
-        if (cloned.exitCode === 0) {
-          const resolvedPath = await realpath(targetPath).catch(() => targetPath)
-          const headProbe = await runGit(['rev-parse', '--verify', 'HEAD'], resolvedPath, request.signal)
-          return {
-            mode: 'branch',
-            path: resolvedPath,
-            ...(headProbe.exitCode === 0 && headProbe.stdout ? { base_head: headProbe.stdout } : {}),
-          }
-        }
-      }
-
-      await cp(baseDir, targetPath, { recursive: true })
-      const resolvedPath = await realpath(targetPath).catch(() => targetPath)
-      return {
-        mode: 'branch',
-        path: resolvedPath,
-      }
+  const branchRoot = resolve(layout.branchRootFor(baseDir))
+  const targetPath = join(branchRoot, scopeHash, `branch-${request.memberName}-${token}`)
+  await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 })
+  const gitProbe = await runGit(['rev-parse', '--is-inside-work-tree'], baseDir, request.signal)
+  if (gitProbe.exitCode === 0 && gitProbe.stdout === 'true') {
+    const cloned = await runGit(['clone', '--local', '--quiet', baseDir, targetPath], baseDir, request.signal)
+    if (cloned.exitCode === 0) {
+      const resolvedPath = await resolveReal(targetPath)
+      const headProbe = await runGit(['rev-parse', '--verify', 'HEAD'], resolvedPath, request.signal)
+      return { mode: 'branch', path: resolvedPath, ...(headProbe.exitCode === 0 && headProbe.stdout ? { base_head: headProbe.stdout } : {}) }
+    }
+  }
+  await cp(baseDir, targetPath, {
+    recursive: true,
+    filter: (src) => {
+      const s = resolve(src)
+      return s !== branchRoot && !s.startsWith(`${branchRoot}/`) && !s.startsWith(`${branchRoot}\\`)
     },
+  })
+  return { mode: 'branch', path: await resolveReal(targetPath) }
+}
 
-    async cleanupWorkspace(request: SwarmWorkspaceCleanupRequest): Promise<void> {
-      if (request.mode === 'inherit') {
-        return
-      }
-      const baseDir = resolve(request.baseDir)
-      const targetPath = resolve(request.workspacePath)
-      if (!targetPath || targetPath === baseDir) {
-        return
-      }
-
-      if (request.mode === 'share') {
-        const lockKey = request.handleId ?? baseDir
-        await withWorktreeLock(lockKey, async () => {
-          await runGit(['worktree', 'remove', '--force', targetPath], baseDir).catch(() => undefined)
-          await rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
-          await runGit(['worktree', 'prune'], baseDir).catch(() => undefined)
-        })
-        return
-      }
-
+export async function cleanupSwarmWorkspace(request: SwarmWorkspaceCleanupRequest): Promise<void> {
+  if (request.mode === 'inherit') return
+  const baseDir = resolve(request.baseDir), targetPath = resolve(request.workspacePath)
+  if (!targetPath || targetPath === baseDir) return
+  if (request.mode === 'share') {
+    await withWorktreeLock(request.handleId ?? baseDir, async () => {
+      await runGit(['worktree', 'remove', '--force', targetPath], baseDir).catch(() => undefined)
       await rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
-    },
+      await runGit(['worktree', 'prune'], baseDir).catch(() => undefined)
+    })
+    return
+  }
+  await rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
+}
 
-    async inspectWorkspacePatch(request: SwarmWorkspacePatchInspectRequest): Promise<SwarmWorkspacePatchInspection> {
-      return inspectIsolatedWorkspacePatch(request)
-    },
+export interface DefaultSwarmWorkspaceOptions { readonly rootDir?: string }
 
-    async checkPatchApplicable(request: SwarmWorkspacePatchApplyRequest): Promise<boolean> {
-      return checkWorkspacePatchApplicable(request)
-    },
-
-    async applyPatchToWorkspace(request: SwarmWorkspacePatchApplyRequest): Promise<void> {
-      await applyWorkspacePatch(request)
-    },
+export function createDefaultSwarmWorkspacePort(options: DefaultSwarmWorkspaceOptions = {}): SwarmWorkspacePort {
+  const rootBase = resolve(options.rootDir ?? join(xerxesHome(), 'swarm-workspaces'))
+  const layout: WorkspaceAllocationLayout = { shareRootFor: () => rootBase, branchRootFor: () => rootBase, hashLength: 16 }
+  return {
+    createWorkspace: req => allocateSwarmWorkspace(req, layout),
+    cleanupWorkspace: req => cleanupSwarmWorkspace(req),
+    inspectWorkspacePatch: req => inspectIsolatedWorkspacePatch(req),
+    checkPatchApplicable: req => checkWorkspacePatchApplicable(req),
+    applyPatchToWorkspace: req => applyWorkspacePatch(req),
   }
 }

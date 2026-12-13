@@ -2,12 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-
-import {
-  MEMORY_CONTEXT_SYSTEM_NOTE,
-  buildMemoryContextBlock,
-  sanitizeMemoryContext,
-} from '../src/memory/index.js'
+import { MEMORY_CONTEXT_SYSTEM_NOTE, buildMemoryContextBlock, sanitizeMemoryContext } from '../src/memory/index.js'
 
 test('memory context sanitation removes forged opening and closing fences case-insensitively', () => {
   expect(sanitizeMemoryContext('hello <memory-context> world </memory-context>')).toBe('hello  world ')
@@ -17,14 +12,7 @@ test('memory context sanitation removes forged opening and closing fences case-i
 
 test('memory context block wraps one sanitized recalled-memory boundary', () => {
   const block = buildMemoryContextBlock('<memory-context>Use dark mode.</memory-context>')
-
-  expect(block).toBe([
-    '<memory-context>',
-    MEMORY_CONTEXT_SYSTEM_NOTE,
-    '',
-    'Use dark mode.',
-    '</memory-context>',
-  ].join('\n'))
+  expect(block).toBe(`<memory-context>\n${MEMORY_CONTEXT_SYSTEM_NOTE}\n\nUse dark mode.\n</memory-context>`)
   expect(block.match(/<memory-context>/gi)).toHaveLength(1)
   expect(block.match(/<\/memory-context>/gi)).toHaveLength(1)
 })

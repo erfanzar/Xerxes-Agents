@@ -50,7 +50,13 @@ is surfaced as an error. Explicit runtime updates still check the managed releas
 
 ## Dictation
 
-Dictation appends transcribed text to the draft; it does not send a message automatically. It requires microphone permission and an explicitly configured OpenAI-compatible transcription endpoint in the desktop process environment:
+Tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D** on Windows and Linux). The prompt outline moves with your voice while the microphone is listening. Tap the checkmark or use the shortcut again to finish. You can also hold the button or shortcut and release to finish. **Esc** discards the recording. Choosing **Send** during recording finishes and submits the message. Edits made during transcription stay in the draft for review.
+
+**Settings → Voice** lets you try dictation without changing a chat, select an input and language, switch between tap and hold, or turn dictation off. Personal spellings and corrections such as `easy dell = EasyDeL` apply on this device. Optional English filler removal also runs locally.
+
+On supported Macs, Apple Speech runs on the device. Words appear at the cursor in the prompt as you speak. Corrections replace tentative words in place. Press **Esc** to restore the previous text and selection. Typing over a live result ends dictation and keeps your edit. If live transcription is unavailable, the recording is processed locally when you finish. The first use may download a language model from Apple. A local error never switches to a provider. Building this option requires the macOS 26 SDK or newer, and running it requires macOS 26 or newer.
+
+To use an OpenAI-compatible transcription service, configure the desktop process environment and select **Configured provider** in Voice settings.
 
 ```bash
 export XERXES_DICTATION_BASE_URL=https://your-provider.example/v1
@@ -59,7 +65,7 @@ export XERXES_DICTATION_MODEL=whisper-1
 bun run --cwd xerxes desktop
 ```
 
-The model is optional; `whisper-1` is the default. Recording is limited to two minutes and 8 MiB. Stop recording to transcribe, or cancel to discard it. Audio goes to the configured endpoint only after recording stops. Chat-provider credentials are not silently reused.
+The default model is `whisper-1`. Recordings stop after five minutes and have an 8 MiB compressed size limit. Provider mode sends the audio only after recording stops, using separate dictation credentials.
 
 ## macOS permissions
 

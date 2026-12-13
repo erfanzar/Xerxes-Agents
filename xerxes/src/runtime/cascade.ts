@@ -1,522 +1,242 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * The cascade: after an attempt, check what it produced in code, and let the
- * escalation ladder decide by rule whether the model gets another attempt in
- * the same turn, with the findings (or the advisor's answer) as feedback.
- *
- * One implementation for every entry point. The daemon runner calls
- * {@link cascadeStep} inside its own attempt loop; one-shot runs and the SDK
- * call {@link runCascadingTurn}, which wraps the shared streaming loop.
- */
-
+import { errorMessage, isRecord, stringArray } from '../core/parse.js'
 import type { ToolExecutor } from '../executors/toolRegistry.js'
 import type { AgentState, StreamEvent } from '../streaming/events.js'
 import { runTurn, type TurnDependencies, type TurnRequest } from '../streaming/loop.js'
 import { messageText, type MessageContent } from '../types/messages.js'
 import {
-  extractMutatedToolPaths,
-  formatCascadeRollbackNotice,
-  isReadOnlyInspectionTool,
-  READ_ONLY_INSPECTION_TOOL_NAMES,
-  WorkspaceCheckpointManager,
-  type CascadeAttemptSnapshot,
-  type CascadeRollbackResult,
-  type FileStateSnapshot,
-  type WorkspaceCheckpointOptions,
+  extractMutatedToolPaths, formatCascadeRollbackNotice, isReadOnlyInspectionTool, READ_ONLY_INSPECTION_TOOL_NAMES,
+  WorkspaceCheckpointManager, type CascadeAttemptSnapshot, type CascadeRollbackResult, type FileStateSnapshot, type WorkspaceCheckpointOptions,
 } from './cascadeCheckpoints.js'
-import {
-  renderFindings,
-  runResultChecks,
-  type CheckFinding,
-  type ToolRunSummary,
-} from './resultChecks.js'
+import { renderFindings, runResultChecks, type CheckFinding, type ToolRunSummary } from './resultChecks.js'
 
 export {
-  extractMutatedToolPaths,
-  formatCascadeRollbackNotice,
-  isReadOnlyInspectionTool,
-  READ_ONLY_INSPECTION_TOOL_NAMES,
-  WorkspaceCheckpointManager,
-  type CascadeAttemptSnapshot,
-  type CascadeRollbackResult,
-  type FileStateSnapshot,
-  type WorkspaceCheckpointOptions,
+  extractMutatedToolPaths, formatCascadeRollbackNotice, isReadOnlyInspectionTool, READ_ONLY_INSPECTION_TOOL_NAMES,
+  WorkspaceCheckpointManager, type CascadeAttemptSnapshot, type CascadeRollbackResult, type FileStateSnapshot, type WorkspaceCheckpointOptions,
 }
 
-/** Tools whose success means a file on disk changed and a checker could disagree. */
 export const MUTATING_TOOL_NAMES: ReadonlySet<string> = new Set([
   'AppendFile', 'ApplyPatchTool', 'Edit', 'FileEditTool', 'MultiEdit', 'NotebookEdit', 'NotebookEditTool', 'Write', 'WriteFile',
-  'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool', 'notebook_edit_tool', 'replace_in_file', 'write_file',
-  // Coding-group in-place edit of one file_path.
-  'find_and_replace',
+  'append_file', 'apply_patch', 'apply_patch_tool', 'edit_file', 'file_edit_tool', 'notebook_edit_tool', 'replace_in_file', 'write_file', 'find_and_replace',
 ])
+const CHECKED_OUTPUT_TOOL_NAMES = new Set(['XlsxWriter', 'XlsxConvert'])
+const CSV_TOOL_NAMES = new Set(['CSVProcessor', 'csv_processor'])
+const JSON_TOOL_NAMES = new Set(['JSONProcessor', 'json_processor'])
+const SHELL_TOOL_NAMES = new Set(['Bash', 'bash'])
+const PROCESS_POLL_TOOL_NAMES = new Set(['check_command', 'write_stdin'])
 
-/** Tools whose output file the result checks inspect, on top of {@link MUTATING_TOOL_NAMES}. */
-const CHECKED_OUTPUT_TOOL_NAMES: ReadonlySet<string> = new Set(['XlsxWriter', 'XlsxConvert'])
-const CSV_TOOL_NAMES: ReadonlySet<string> = new Set(['CSVProcessor', 'csv_processor'])
-const JSON_TOOL_NAMES: ReadonlySet<string> = new Set(['JSONProcessor', 'json_processor'])
-const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(['Bash', 'bash'])
-const PROCESS_POLL_TOOL_NAMES: ReadonlySet<string> = new Set(['check_command', 'write_stdin'])
-
-/**
- * Backstop on re-runs within one turn. The escalation ladder (local retries,
- * then advisor calls, stopping when nothing improves) ends well before this.
- */
 export const MAX_CASCADE_ROUNDS = 8
-
 export type ResultChecksMode = 'off' | 'warn' | 'enforce'
-
-/** One escalation decision, as `daemon/turnEscalation.ts` produces it. */
+export interface AdvisorRequest { readonly question: string; readonly context: string }
 export interface CascadeEscalation {
-  readonly action: 'retry_local' | 'change_model' | 'ask_advisor' | 'stop'
-  readonly level: 'info' | 'warning'
-  /** Shown to the user. */
-  readonly message: string
-  /** The next harness message; absent for `stop`. */
-  readonly feedback?: string
-  /** For `ask_advisor`: what the host sends the advisor itself. */
-  readonly advisorRequest?: { readonly question: string; readonly context: string }
+  readonly action: 'retry_local' | 'change_model' | 'ask_advisor' | 'stop'; readonly level: 'info' | 'warning'
+  readonly message: string; readonly feedback?: string; readonly advisorRequest?: { readonly question: string; readonly context: string }
 }
-
-export interface AdvisorRequest {
-  readonly question: string
-  readonly context: string
-}
-
-/** What the host supplies. Each piece is optional and off when absent. */
 export interface CascadeHooks {
-  /** Result checks: `warn` reports, `enforce` also tells the model. Default off. */
   checks(): ResultChecksMode
-  /** The session's escalation ladder; undefined means escalation is off. */
   escalate?(findings: readonly CheckFinding[]): CascadeEscalation | undefined
-  /** Consult the cloud advisor from code; returns its answer or why it was not consulted. */
   consultAdvisor?(request: AdvisorRequest, signal: AbortSignal): Promise<string>
-  /** Inputs the run changed or deleted (the safety floor's input check), each reported once. */
   inputFindings?(): Promise<readonly CheckFinding[]>
-  /** Pre-turn code-check baseline fingerprints so pre-existing issues are not blamed on this turn. */
-  readonly baselineFindings?: ReadonlySet<string>
-  /** Per-turn checkpoint tracker used across cascade rounds. */
-  readonly checkpoints?: WorkspaceCheckpointManager
-  /** Restore touched files to the best prior attempt when a retry regresses. Default true when checkpoints are supplied. */
-  readonly rollbackOnRegression?: boolean
+  readonly baselineFindings?: ReadonlySet<string>; readonly checkpoints?: WorkspaceCheckpointManager; readonly rollbackOnRegression?: boolean
 }
-
-/** What the checks and the escalation ladder said about one attempt. */
 export interface CascadeCheck {
-  readonly checksMode: ResultChecksMode
-  readonly findings: readonly CheckFinding[]
-  /** Paths the checked turn mutated across its tool executions. */
-  readonly changedFiles?: readonly string[]
-  /** The checks could not run; the attempt stands. */
-  readonly checkError?: string
-  readonly escalation?: CascadeEscalation
-  readonly escalationError?: string
+  readonly checksMode: ResultChecksMode; readonly findings: readonly CheckFinding[]; readonly changedFiles?: readonly string[]
+  readonly checkError?: string; readonly escalation?: CascadeEscalation; readonly escalationError?: string
 }
-
-/** What happens next, once the advisor (if the ladder reached it) has answered. */
 export interface CascadeNext {
-  /** Set when the host consulted the advisor for this step. */
   readonly advisor?: { readonly answered: true } | { readonly answered: false; readonly error: string }
-  /** Set when touched workspace files were restored to an earlier better-scoring attempt. */
-  readonly rollback?: CascadeRollbackResult
-  /** Run the model again in this turn with this harness message. */
-  readonly feedback?: string
-  /** No re-run, but the model reads this at its next turn (enforce mode without escalation). */
-  readonly enforceMessage?: string
+  readonly rollback?: CascadeRollbackResult; readonly feedback?: string; readonly enforceMessage?: string
+}
+export interface CascadeStep extends CascadeCheck, CascadeNext {}
+export interface TurnResultFindingsOptions { readonly baselineFindings?: ReadonlySet<string> }
+export interface CascadingTurnOptions {
+  readonly hooks: CascadeHooks; readonly projectRoot: string; readonly onStep?: (step: CascadeStep) => void
+  readonly rollbackOnRegression?: boolean; readonly checkpoints?: WorkspaceCheckpointManager; readonly baselineFindings?: ReadonlySet<string>
 }
 
-/** The outcome of checking one attempt. */
-export interface CascadeStep extends CascadeCheck, CascadeNext {}
-
-/** The latest assistant reply, as plain text. */
 export function latestAssistantContent(state: AgentState): string {
-  const message = state.messages.slice().reverse().find(candidate => candidate.role === 'assistant')
-  if (!message) return ''
-  if (typeof message.content === 'string' || Array.isArray(message.content)) return messageText(message)
-  return JSON.stringify(message.content)
+  const msg = state.messages.slice().reverse().find(c => c.role === 'assistant')
+  return !msg ? '' : typeof msg.content === 'string' || Array.isArray(msg.content) ? messageText(msg) : JSON.stringify(msg.content)
 }
 
 function structuredExecutionVerdict(raw: string): { readonly ok: boolean; readonly command?: string } | undefined {
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-    const record = parsed as Record<string, unknown>
-    // exec_command and check_command report `command` as an argv array; older shapes use a string.
-    const rawCommand = Array.isArray(record.command)
-      ? record.command.filter((part): part is string => typeof part === 'string').join(' ')
-      : record.command
-    const command = typeof rawCommand === 'string' && rawCommand.trim() ? rawCommand.trim() : undefined
+    if (!isRecord(parsed)) return undefined
+    const rawCmd = Array.isArray(parsed.command) ? stringArray(parsed.command).join(' ') : parsed.command
+    const cmdSlice = typeof rawCmd === 'string' && rawCmd.trim() ? { command: rawCmd.trim() } : {}
     if (
-      record.running === true
-      || record.timedOut === true
-      || record.timed_out === true
-      || record.ok === false
-      || record.success === false
-      || record.passed === false
-      || record.isError === true
-      || record.is_error === true
-    ) {
-      return { ok: false, ...(command === undefined ? {} : { command }) }
-    }
-    const exitCode = 'exitCode' in record ? record.exitCode : record.exit_code
-    if (typeof exitCode === 'number') return { ok: exitCode === 0, ...(command === undefined ? {} : { command }) }
-    if (exitCode === null) return { ok: false, ...(command === undefined ? {} : { command }) }
-    return { ok: true, ...(command === undefined ? {} : { command }) }
-  } catch {
-    return undefined
-  }
+      parsed.running === true || parsed.timedOut === true || parsed.timed_out === true
+      || parsed.ok === false || parsed.success === false || parsed.passed === false || parsed.isError === true || parsed.is_error === true
+    ) return { ok: false, ...cmdSlice }
+    const exitCode = 'exitCode' in parsed ? parsed.exitCode : parsed.exit_code
+    return { ok: typeof exitCode === 'number' ? exitCode === 0 : exitCode !== null, ...cmdSlice }
+  } catch { return undefined }
 }
 
-export interface TurnResultFindingsOptions {
-  readonly baselineFindings?: ReadonlySet<string>
-}
-
-interface ParsedTurnExecutions {
-  readonly changedFiles: string[]
-  readonly toolRuns: ToolRunSummary[]
-}
-
-function collectTurnExecutions(state: AgentState, executionsBefore: number): ParsedTurnExecutions {
-  const executions = state.toolExecutions.slice(executionsBefore)
-  const changedFiles: string[] = []
-  const toolRuns: ToolRunSummary[] = []
-  for (const execution of executions) {
-    const trimmedResult = execution.result.trimStart()
-    const failed = !execution.permitted
-      || trimmedResult.startsWith('Tool execution failed')
-      || trimmedResult.startsWith('Cancelled before execution')
-      || trimmedResult.startsWith('Denied by permission')
-    // CSVProcessor `write`/`convert` and JSONProcessor `save` write a file; other operations only read.
-    const isDataProcessor = CSV_TOOL_NAMES.has(execution.name) || JSON_TOOL_NAMES.has(execution.name)
-    const csvOperation = isDataProcessor && typeof execution.inputs.operation === 'string'
-      ? execution.inputs.operation.trim()
-      : ''
-    const csvMutates = CSV_TOOL_NAMES.has(execution.name)
-      ? /^(?:write|convert)$/iu.test(csvOperation)
-      : JSON_TOOL_NAMES.has(execution.name) && /^save$/iu.test(csvOperation)
-    if (
-      !failed
-      && !READ_ONLY_INSPECTION_TOOL_NAMES.has(execution.name)
-      && (MUTATING_TOOL_NAMES.has(execution.name) || CHECKED_OUTPUT_TOOL_NAMES.has(execution.name) || csvMutates)
-    ) {
-      const extracted = extractMutatedToolPaths(execution.name, execution.inputs)
-      for (const target of extracted) {
-        changedFiles.push(target)
-      }
+function collectTurnExecutions(state: AgentState, executionsBefore: number): { readonly changedFiles: string[]; readonly toolRuns: ToolRunSummary[] } {
+  const changedFiles: string[] = [], toolRuns: ToolRunSummary[] = []
+  for (const exec of state.toolExecutions.slice(executionsBefore)) {
+    const trimmedResult = exec.result.trimStart()
+    const failed = !exec.permitted || trimmedResult.startsWith('Tool execution failed')
+      || trimmedResult.startsWith('Cancelled before execution') || trimmedResult.startsWith('Denied by permission')
+    const isCsv = CSV_TOOL_NAMES.has(exec.name), isJson = JSON_TOOL_NAMES.has(exec.name)
+    const dataOp = (isCsv || isJson) && typeof exec.inputs.operation === 'string' ? exec.inputs.operation.trim() : ''
+    const dataMutates = isCsv ? /^(?:write|convert)$/iu.test(dataOp) : isJson && /^save$/iu.test(dataOp)
+    if (!failed && !READ_ONLY_INSPECTION_TOOL_NAMES.has(exec.name) && (MUTATING_TOOL_NAMES.has(exec.name) || CHECKED_OUTPUT_TOOL_NAMES.has(exec.name) || dataMutates)) {
+      changedFiles.push(...extractMutatedToolPaths(exec.name, exec.inputs))
     }
-    let ok = !failed
-    let command: string | undefined = csvOperation || undefined
-    if (execution.name === 'exec_command') {
-      const cmd = typeof execution.inputs.cmd === 'string' ? execution.inputs.cmd : ''
-      const args = Array.isArray(execution.inputs.args) ? execution.inputs.args.filter((arg): arg is string => typeof arg === 'string') : []
-      command = [cmd, ...args].join(' ').trim()
-    } else if (SHELL_TOOL_NAMES.has(execution.name)) {
-      const shellCommand = typeof execution.inputs.command === 'string' ? execution.inputs.command.trim() : ''
-      if (shellCommand) command = shellCommand
+    let ok = !failed, command: string | undefined = dataOp || undefined
+    if (exec.name === 'exec_command') {
+      command = [typeof exec.inputs.cmd === 'string' ? exec.inputs.cmd : '', ...stringArray(exec.inputs.args)].join(' ').trim()
+    } else if (SHELL_TOOL_NAMES.has(exec.name) && typeof exec.inputs.command === 'string' && exec.inputs.command.trim()) {
+      command = exec.inputs.command.trim()
     }
-    if (execution.name === 'exec_command' || SHELL_TOOL_NAMES.has(execution.name) || PROCESS_POLL_TOOL_NAMES.has(execution.name)) {
-      const structured = structuredExecutionVerdict(execution.result)
-      if (structured !== undefined) {
-        ok = ok && structured.ok
-        if (!command && structured.command) command = structured.command
-      }
+    if (exec.name === 'exec_command' || SHELL_TOOL_NAMES.has(exec.name) || PROCESS_POLL_TOOL_NAMES.has(exec.name)) {
+      const verdict = structuredExecutionVerdict(exec.result)
+      if (verdict !== undefined) { ok = ok && verdict.ok; if (!command && verdict.command) command = verdict.command }
     }
-    toolRuns.push({ name: execution.name, ok, ...(command ? { command } : {}) })
+    toolRuns.push({ name: exec.name, ok, ...(command ? { command } : {}) })
   }
   return { changedFiles, toolRuns }
 }
 
-/**
- * Run the result checks over the executions since `executionsBefore`: files
- * written, commands run, and what the final reply claims. A cascade keeps
- * `executionsBefore` at the start of the user turn, so a fix in a later round
- * is checked against everything the turn touched.
- */
-export async function turnResultFindings(
+function runCollectedChecks(
   state: AgentState,
-  executionsBefore: number,
+  collected: { readonly changedFiles: string[]; readonly toolRuns: ToolRunSummary[] },
   projectRoot: string,
-  options: TurnResultFindingsOptions = {},
+  baselineFindings?: ReadonlySet<string>,
 ): Promise<CheckFinding[]> {
-  const { changedFiles, toolRuns } = collectTurnExecutions(state, executionsBefore)
-  if (!changedFiles.length && !toolRuns.length) return []
+  if (!collected.changedFiles.length && !collected.toolRuns.length) return Promise.resolve([])
   return runResultChecks({
-    workspaceRoot: projectRoot,
-    changedFiles,
-    finalText: latestAssistantContent(state),
-    toolRuns,
-    ...(options.baselineFindings === undefined ? {} : { baselineFindings: options.baselineFindings }),
+    workspaceRoot: projectRoot, changedFiles: collected.changedFiles, finalText: latestAssistantContent(state), toolRuns: collected.toolRuns,
+    ...(baselineFindings === undefined ? {} : { baselineFindings }),
   })
 }
 
-/** The next harness message after the advisor answered a failed check. */
+export function turnResultFindings(state: AgentState, executionsBefore: number, projectRoot: string, options: TurnResultFindingsOptions = {}): Promise<CheckFinding[]> {
+  return runCollectedChecks(state, collectTurnExecutions(state, executionsBefore), projectRoot, options.baselineFindings)
+}
+
 export function advisorAnswerFeedback(findings: readonly CheckFinding[], answer: string, rollbackNotice?: string): string {
-  const lines = [
+  return [
     ...(rollbackNotice === undefined ? [] : [rollbackNotice, '']),
-    'Your result still fails these checks after local retries:',
-    renderFindings(findings),
-    '',
-    'A stronger model (the advisor) reviewed the failure and answered:',
-    answer.trim(),
-    '',
+    'Your result still fails these checks after local retries:', renderFindings(findings), '',
+    'A stronger model (the advisor) reviewed the failure and answered:', answer.trim(), '',
     'Apply this advice. Fix exactly these problems, then run a check that proves the fix before you report the task as done.',
-  ]
-  return lines.join('\n')
+  ].join('\n')
 }
 
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function mergeBaselines(
-  first: ReadonlySet<string> | undefined,
-  second: ReadonlySet<string> | undefined,
-): ReadonlySet<string> | undefined {
-  if (first === undefined || first.size === 0) return second
-  if (second === undefined || second.size === 0) return first
-  const merged = new Set<string>(first)
-  for (const item of second) merged.add(item)
-  return merged
-}
+const mergeBaselines = (a?: ReadonlySet<string>, b?: ReadonlySet<string>): ReadonlySet<string> | undefined =>
+  !a?.size ? b : !b?.size ? a : new Set([...a, ...b])
 
 function appendRollbackNotice(text: string, rollback: CascadeRollbackResult | undefined): string {
   if (rollback === undefined) return text
-  const bestSummary = rollback.bestFindings.length > 0
-    ? `\nRemaining check failure(s) on the restored workspace:\n${renderFindings(rollback.bestFindings)}`
-    : ''
-  return `${text}\n\n${rollback.notice}${bestSummary}`
+  const rest = rollback.bestFindings.length ? `\nRemaining check failure(s) on the restored workspace:\n${renderFindings(rollback.bestFindings)}` : ''
+  return `${text}\n\n${rollback.notice}${rest}`
 }
 
-/**
- * Check one finished attempt and ask the escalation ladder. Never throws: a
- * check or escalation that cannot run leaves the attempt standing and says why.
- */
-export async function cascadeCheck(
-  state: AgentState,
-  executionsBefore: number,
-  projectRoot: string,
-  hooks: CascadeHooks,
-): Promise<CascadeCheck> {
-  let checksMode: ResultChecksMode = 'off'
-  let findings: readonly CheckFinding[] = []
-  let changedFiles: readonly string[] | undefined
-  let checkError: string | undefined
+export async function cascadeCheck(state: AgentState, executionsBefore: number, projectRoot: string, hooks: CascadeHooks): Promise<CascadeCheck> {
+  let checksMode: ResultChecksMode = 'off', findings: readonly CheckFinding[] = []
+  let changedFiles: readonly string[] | undefined, checkError: string | undefined
   try {
     checksMode = hooks.checks()
     if (checksMode !== 'off') {
       const collected = collectTurnExecutions(state, executionsBefore)
       changedFiles = collected.changedFiles
-      const baselineFindings = mergeBaselines(hooks.checkpoints?.baselineFindings, hooks.baselineFindings)
-      const turnFindings = (!collected.changedFiles.length && !collected.toolRuns.length)
-        ? []
-        : await runResultChecks({
-          workspaceRoot: projectRoot,
-          changedFiles: collected.changedFiles,
-          finalText: latestAssistantContent(state),
-          toolRuns: collected.toolRuns,
-          ...(baselineFindings === undefined ? {} : { baselineFindings }),
-        })
-      findings = [
-        ...turnFindings,
-        ...await hooks.inputFindings?.() ?? [],
-      ]
+      const baseline = mergeBaselines(hooks.checkpoints?.baselineFindings, hooks.baselineFindings)
+      findings = [...await runCollectedChecks(state, collected, projectRoot, baseline), ...(await hooks.inputFindings?.() ?? [])]
     }
-  } catch (error) {
-    checkError = message(error)
-  }
-  let escalation: CascadeEscalation | undefined
-  let escalationError: string | undefined
+  } catch (error) { checkError = errorMessage(error) }
+  let escalation: CascadeEscalation | undefined, escalationError: string | undefined
   if (checksMode !== 'off' && hooks.escalate) {
-    try {
-      escalation = hooks.escalate(findings)
-    } catch (error) {
-      escalationError = message(error)
-    }
+    try { escalation = hooks.escalate(findings) } catch (error) { escalationError = errorMessage(error) }
   }
   return {
-    checksMode,
-    findings,
-    ...(changedFiles === undefined || changedFiles.length === 0 ? {} : { changedFiles }),
-    ...(checkError === undefined ? {} : { checkError }),
-    ...(escalation === undefined ? {} : { escalation }),
+    checksMode, findings, ...(changedFiles?.length ? { changedFiles } : {}),
+    ...(checkError === undefined ? {} : { checkError }), ...(escalation === undefined ? {} : { escalation }),
     ...(escalationError === undefined ? {} : { escalationError }),
   }
 }
 
-/**
- * Decide what follows a checked attempt: another attempt with feedback, a
- * message for the next turn, or nothing. When the ladder reached the advisor
- * and the host can consult it, this consults it. A cancellation during that
- * call propagates; any other advisor failure becomes feedback to fix locally.
- */
 export async function cascadeNext(check: CascadeCheck, hooks: CascadeHooks, signal: AbortSignal): Promise<CascadeNext> {
   const { escalation, findings } = check
   let rollback: CascadeRollbackResult | undefined
-  if (hooks.checkpoints !== undefined && findings.some(finding => finding.severity === 'error')) {
+  if (hooks.checkpoints !== undefined && findings.some(f => f.severity === 'error')) {
     try {
       rollback = await hooks.checkpoints.recordAttemptAndMaybeRollback(findings, {
         ...(check.changedFiles === undefined ? {} : { additionalTouchedPaths: check.changedFiles }),
         ...(escalation?.action === undefined ? {} : { escalationAction: escalation.action }),
         rollbackEnabled: hooks.rollbackOnRegression ?? true,
       })
-    } catch {
-      // Checkpoint I/O failure must never abort a turn's escalation step.
-    }
+    } catch { /* Checkpoint I/O failure must never abort escalation. */ }
   }
-
-  const rollbackSlice = rollback === undefined ? {} : { rollback }
-
-  if (findings.length > 0 && escalation?.action === 'ask_advisor' && escalation.advisorRequest && hooks.consultAdvisor) {
-    // Escalation by rule: the host consults the advisor itself rather than
-    // trusting a small model to make the call.
-    const advisorRequest: AdvisorRequest = rollback === undefined
-      ? escalation.advisorRequest
-      : {
-        question: escalation.advisorRequest.question,
-        context: `${escalation.advisorRequest.context}\n\n${rollback.notice}`,
-      }
+  const rb = rollback === undefined ? {} : { rollback }
+  if (findings.length && escalation?.action === 'ask_advisor' && escalation.advisorRequest && hooks.consultAdvisor) {
+    const req: AdvisorRequest = rollback === undefined ? escalation.advisorRequest : { question: escalation.advisorRequest.question, context: `${escalation.advisorRequest.context}\n\n${rollback.notice}` }
     try {
-      const answer = await hooks.consultAdvisor(advisorRequest, signal)
-      return {
-        ...rollbackSlice,
-        advisor: { answered: true },
-        feedback: advisorAnswerFeedback(findings, answer, rollback?.notice),
-      }
+      return { ...rb, advisor: { answered: true }, feedback: advisorAnswerFeedback(findings, await hooks.consultAdvisor(req, signal), rollback?.notice) }
     } catch (error) {
       if (signal.aborted) throw error
       return {
-        ...rollbackSlice,
-        advisor: { answered: false, error: message(error) },
-        feedback: appendRollbackNotice(
-          `${renderFindings(findings)}\nThe advisor could not be reached. Fix these problems yourself, then run a check that proves the fix before you report the task as done.`,
-          rollback,
-        ),
+        ...rb, advisor: { answered: false, error: errorMessage(error) },
+        feedback: appendRollbackNotice(`${renderFindings(findings)}\nThe advisor could not be reached. Fix these problems yourself, then run a check that proves the fix before you report the task as done.`, rollback),
       }
     }
   }
   const feedback = findings.length ? escalation?.feedback : undefined
-  if (feedback !== undefined) return { ...rollbackSlice, feedback: appendRollbackNotice(feedback, rollback) }
-  if (check.checksMode === 'enforce' && escalation === undefined && findings.some(finding => finding.severity === 'error')) {
-    return {
-      ...rollbackSlice,
-      enforceMessage: appendRollbackNotice(`${renderFindings(findings)}\nFix these before you report the task as done.`, rollback),
-    }
+  if (feedback !== undefined) return { ...rb, feedback: appendRollbackNotice(feedback, rollback) }
+  if (check.checksMode === 'enforce' && escalation === undefined && findings.some(f => f.severity === 'error')) {
+    return { ...rb, enforceMessage: appendRollbackNotice(`${renderFindings(findings)}\nFix these before you report the task as done.`, rollback) }
   }
-  return { ...rollbackSlice }
+  return { ...rb }
 }
 
-/** {@link cascadeCheck} then {@link cascadeNext}, for hosts that report the outcome once. */
-export async function cascadeStep(
-  state: AgentState,
-  executionsBefore: number,
-  projectRoot: string,
-  hooks: CascadeHooks,
-  signal: AbortSignal,
-): Promise<CascadeStep> {
+export async function cascadeStep(state: AgentState, executionsBefore: number, projectRoot: string, hooks: CascadeHooks, signal: AbortSignal): Promise<CascadeStep> {
   const check = await cascadeCheck(state, executionsBefore, projectRoot, hooks)
   return { ...check, ...await cascadeNext(check, hooks, signal) }
 }
 
-export interface CascadingTurnOptions {
-  readonly hooks: CascadeHooks
-  /** Where the checks read the files the turn wrote. */
-  readonly projectRoot: string
-  /** Called after every checked attempt, for the host to report. */
-  readonly onStep?: (step: CascadeStep) => void
-  /** Snapshot touched files and restore the best prior attempt on regression. Default true. */
-  readonly rollbackOnRegression?: boolean
-  /** Optional external checkpoint manager; when omitted, one is created per cascading turn. */
-  readonly checkpoints?: WorkspaceCheckpointManager
-  /** Optional pre-turn baseline fingerprints merged with captured baselines. */
-  readonly baselineFindings?: ReadonlySet<string>
-}
-
-function wrapCheckpointToolExecutor(
-  executor: ToolExecutor | undefined,
-  checkpoints: WorkspaceCheckpointManager,
-): ToolExecutor | undefined {
-  if (executor === undefined) return undefined
-  return {
+function wrapCheckpointToolExecutor(executor: ToolExecutor | undefined, checkpoints: WorkspaceCheckpointManager): ToolExecutor | undefined {
+  return executor === undefined ? undefined : {
     async execute(call, context, signal) {
-      try {
-        await checkpoints.noteBeforeToolExecution(call.function.name, call.function.arguments)
-      } catch {
-        // Pre-mutation snapshotting is best-effort and never blocks tool execution.
-      }
+      try { await checkpoints.noteBeforeToolExecution(call.function.name, call.function.arguments) } catch { /* best-effort */ }
       return executor.execute(call, context, signal)
     },
   }
 }
 
-/**
- * Run one user turn through the shared loop with the cascade around it: after
- * each attempt the checks run, and while escalation hands back feedback the
- * model runs again in the same turn with it as a harness message. An attempt
- * that ended in a provider failure is not re-run.
- */
-export async function* runCascadingTurn(
-  request: TurnRequest,
-  dependencies: TurnDependencies,
-  options: CascadingTurnOptions,
-  signal?: AbortSignal,
-): AsyncGenerator<StreamEvent> {
-  const state = request.state
-  const executionsBefore = state.toolExecutions.length
-  const stepSignal = signal ?? new AbortController().signal
-  const rollbackOnRegression = options.rollbackOnRegression ?? options.hooks.rollbackOnRegression ?? true
-  const checkpoints = options.checkpoints
-    ?? options.hooks.checkpoints
-    ?? new WorkspaceCheckpointManager(options.projectRoot, {
-      ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-    })
-  try {
-    await checkpoints.beginTurn()
-  } catch {
-    // Non-existent or unreadable workspace roots stay non-fatal.
+export async function* runCascadingTurn(request: TurnRequest, dependencies: TurnDependencies, options: CascadingTurnOptions, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
+  const state = request.state, executionsBefore = state.toolExecutions.length, stepSignal = signal ?? new AbortController().signal
+  const checkpoints = options.checkpoints ?? options.hooks.checkpoints
+    ?? new WorkspaceCheckpointManager(options.projectRoot, request.sessionId === undefined ? {} : { sessionId: request.sessionId })
+  try { await checkpoints.beginTurn() } catch { /* non-fatal */ }
+  const wrapped = wrapCheckpointToolExecutor(dependencies.toolExecutor, checkpoints)
+  const deps: TurnDependencies = wrapped === undefined ? dependencies : { ...dependencies, toolExecutor: wrapped }
+  const mergedBaseline = mergeBaselines(options.baselineFindings, options.hooks.baselineFindings)
+  const hooks: CascadeHooks = {
+    ...options.hooks, checkpoints, rollbackOnRegression: options.rollbackOnRegression ?? options.hooks.rollbackOnRegression ?? true,
+    ...(mergedBaseline === undefined ? {} : { baselineFindings: mergedBaseline }),
   }
-
-  const wrappedExecutor = wrapCheckpointToolExecutor(dependencies.toolExecutor, checkpoints)
-  const effectiveDependencies: TurnDependencies = wrappedExecutor === undefined
-    ? dependencies
-    : { ...dependencies, toolExecutor: wrappedExecutor }
-  const mergedExplicitBaseline = mergeBaselines(options.baselineFindings, options.hooks.baselineFindings)
-  const effectiveHooks: CascadeHooks = {
-    ...options.hooks,
-    checkpoints,
-    rollbackOnRegression,
-    ...(mergedExplicitBaseline === undefined ? {} : { baselineFindings: mergedExplicitBaseline }),
-  }
-
   const { userDisplayText: _display, userActor: _actor, ...followUp } = request
   let attempt: TurnRequest = request
   for (let round = 0; ; round += 1) {
     let failed = false
-    for await (const event of runTurn(attempt, effectiveDependencies, signal)) {
+    for await (const event of runTurn(attempt, deps, signal)) {
       if (event.type === 'turn_done' && (event.reason === 'provider_failed' || event.reason === 'turn_failed')) failed = true
       yield event
     }
     if (stepSignal.aborted || failed) return
     let step: CascadeStep
-    try {
-      step = await cascadeStep(state, executionsBefore, options.projectRoot, effectiveHooks, stepSignal)
-    } catch (error) {
-      if (stepSignal.aborted) return
-      throw error
-    }
+    try { step = await cascadeStep(state, executionsBefore, options.projectRoot, hooks, stepSignal) } catch (error) { if (stepSignal.aborted) return; throw error }
     options.onStep?.(step)
     if (step.feedback === undefined) {
-      if (!stepSignal.aborted && step.enforceMessage !== undefined) {
-        state.messages.push({ role: 'user', content: step.enforceMessage, origin: 'harness' })
-      }
+      if (!stepSignal.aborted && step.enforceMessage !== undefined) state.messages.push({ role: 'user', content: step.enforceMessage, origin: 'harness' })
       return
     }
-    if (stepSignal.aborted || round + 1 >= MAX_CASCADE_ROUNDS) {
-      // Cancelled during checks or past the backstop: the model reads it next turn.
-      state.messages.push({ role: 'user', content: step.feedback, origin: 'harness' })
-      return
-    }
+    if (stepSignal.aborted || round + 1 >= MAX_CASCADE_ROUNDS) { state.messages.push({ role: 'user', content: step.feedback, origin: 'harness' }); return }
     const next: MessageContent = step.feedback
     attempt = { ...followUp, userMessage: next, userOrigin: 'harness' }
   }

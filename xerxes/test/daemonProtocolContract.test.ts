@@ -4,12 +4,8 @@
 /**
  * `ui/PROTOCOL.md` calls itself the frozen contract between the daemon and its
  * clients, and AGENTS.md requires the daemon handler, the client and the docs to
- * move together. Nothing enforced that: the document had drifted 25 live RPC
- * methods and 8 emitted events behind the dispatcher, and it still listed 17
- * events that only the optional native bridge can produce.
- *
- * These assertions read the sources rather than a hand-kept list, so a new
- * method or event fails here instead of silently leaving the contract stale.
+ * move together. These assertions read the sources rather than a hand-kept list,
+ * so a new method or event fails here instead of silently leaving the contract stale.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -19,8 +15,15 @@ import { fileURLToPath } from "node:url";
 
 const SOURCE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
-const read = (relative: string): Promise<string> =>
-  Bun.file(join(SOURCE_ROOT, relative)).text();
+const textCache = new Map<string, Promise<string>>();
+const read = (relative: string): Promise<string> => {
+  let cached = textCache.get(relative);
+  if (!cached) {
+    cached = Bun.file(join(SOURCE_ROOT, relative)).text();
+    textCache.set(relative, cached);
+  }
+  return cached;
+};
 
 async function readAll(prefixes: readonly string[]): Promise<{ path: string; text: string }[]> {
   const paths = (await Array.fromAsync(new Glob("**/*.ts").scan({ cwd: SOURCE_ROOT })))
@@ -29,16 +32,56 @@ async function readAll(prefixes: readonly string[]): Promise<{ path: string; tex
   return Promise.all(paths.map(async path => ({ path, text: await read(path) })));
 }
 
-/** Method names the dispatcher actually branches on, in all three spellings it uses. */
+const METHOD_NAME_RE = /^[a-z][a-zA-Z0-9._]*$/;
+
+function collectQuotedMethods(slice: string, methods: Set<string>): void {
+  for (const match of slice.matchAll(/(["'])([a-z][a-zA-Z0-9._]*)\1/g)) {
+    const name = match[2];
+    if (name && METHOD_NAME_RE.test(name)) methods.add(name);
+  }
+}
+
+/**
+ * Method names the dispatcher actually handles — linear O(N) extraction
+ * supporting `if (method === ...)`, `[...].includes(method)` (scanned backward
+ * from the anchor to avoid regex backtracking), `case "...":`, and Map/record
+ * RPC handler tables (`new Map([...])`, `handlers.set(...)`, `registerRpc(...)`).
+ */
 function dispatchableMethods(server: string): Set<string> {
   const methods = new Set<string>();
-  for (const match of server.matchAll(/method === (["'])([a-zA-Z._]+)\1/g)) {
+
+  for (const match of server.matchAll(/method\s*===\s*(["'])([a-zA-Z._]+)\1/g)) {
     methods.add(match[2]!);
   }
-  // `["a", "b"].includes(method)` — whole families are routed this way.
-  for (const match of server.matchAll(/\[((?:\s*(["'])[a-zA-Z._]+\2\s*,?\s*)+)\]\.includes\(method\)/g)) {
-    for (const name of match[1]!.matchAll(/(["'])([a-zA-Z._]+)\1/g)) methods.add(name[2]!);
+
+  // Backward-anchored scan for `["a", "b"].includes(method)`: O(N), zero backtracking.
+  const anchor = "].includes(method)";
+  let pos = 0;
+  while ((pos = server.indexOf(anchor, pos)) !== -1) {
+    const open = server.lastIndexOf("[", pos);
+    if (open !== -1 && pos - open < 4_000) {
+      const inner = server.slice(open + 1, pos);
+      if (/^(?:\s*(?:["'][a-zA-Z._]+["'])\s*,?\s*)+$/.test(inner)) {
+        collectQuotedMethods(inner, methods);
+      }
+    }
+    pos += anchor.length;
   }
+
+  // Support Map / table / switch-case RPC dispatchers as server.ts migrates off the if-chain.
+  for (const match of server.matchAll(/\b(?:rpcHandlers|handlers|dispatchTable|methodHandlers)\.set\(\s*(["'])([a-z][a-zA-Z0-9._]*)\1/g)) {
+    methods.add(match[2]!);
+  }
+  for (const match of server.matchAll(/\bregister(?:Rpc|Method|Handler)\(\s*(["'])([a-z][a-zA-Z0-9._]*)\1/g)) {
+    methods.add(match[2]!);
+  }
+  for (const match of server.matchAll(/\b(?:const|readonly)\s+(?:rpcHandlers|RPC_HANDLERS|methodHandlers|dispatchHandlers)\b[^=]*=\s*(?:new\s+Map[^(]*\(\s*\[|\{)([\s\S]*?)(?:\]\s*\)|^\s*\})/gm)) {
+    const body = match[1] ?? "";
+    for (const entry of body.matchAll(/(?:^\s*|[\[,]\s*)(["'])([a-z][a-zA-Z0-9._]*)\1\s*(?::|,)/gm)) {
+      methods.add(entry[2]!);
+    }
+  }
+
   return methods;
 }
 
@@ -76,14 +119,19 @@ function documentedEvents(doc: string): { all: Set<string>; bridgeOnly: Set<stri
   return { all, bridgeOnly };
 }
 
+const docTokensByText = new Map<string, Set<string>>();
+
 /**
- * A plain `includes` would accept a renamed row: `session.usage` is a substring
- * of `session.usageZZZ`. Require identifier boundaries so only the exact name
- * counts as documentation.
+ * Exact identifier-boundary lookup (`(?<![A-Za-z0-9_.])name(?![A-Za-z0-9_.])`)
+ * pre-tokenized once into a Set: O(1) per lookup instead of O(N) lookbehind regexes.
  */
 function mentions(doc: string, name: string): boolean {
-  const escaped = name.replaceAll(".", "\\.");
-  return new RegExp(`(?<![A-Za-z0-9_.])${escaped}(?![A-Za-z0-9_.])`).test(doc);
+  let tokens = docTokensByText.get(doc);
+  if (!tokens) {
+    tokens = new Set(doc.match(/[A-Za-z0-9_.]+/g) ?? []);
+    docTokensByText.set(doc, tokens);
+  }
+  return tokens.has(name);
 }
 
 describe("daemon ⇄ client protocol contract", () => {
@@ -91,8 +139,6 @@ describe("daemon ⇄ client protocol contract", () => {
     const [server, doc] = await Promise.all([read("daemon/server.ts"), read("ui/PROTOCOL.md")]);
     const methods = dispatchableMethods(server);
 
-    // Guard the extraction itself: a refactor that replaces the if-chain must
-    // update this test rather than silently assert over an empty set.
     expect(methods.size).toBeGreaterThan(100);
 
     const undocumented = [...methods].filter(method => !mentions(doc, method)).sort();
@@ -145,13 +191,9 @@ describe("daemon ⇄ client protocol contract", () => {
       ];
     };
 
-    // A flagged row that grew a live producer is now reachable, and the flag
-    // would tell a client author to ignore an event it will actually receive.
     const nowLive = [...bridgeOnly].filter(name => producedBy(name).some(area => area !== "bridge")).sort();
     expect(nowLive).toEqual([]);
 
-    // The converse: an unflagged row with no live producer is a handler a
-    // socket client would write and never exercise.
     const unreachable = [...all]
       .filter(name => !bridgeOnly.has(name))
       .filter(name => {
@@ -168,9 +210,6 @@ describe("daemon ⇄ client protocol contract", () => {
       read("daemon/turnRunner.ts"),
     ]);
 
-    // `PRODUCTIVE_TURN_EVENTS` gates goal-round productivity. It previously
-    // listed the internal `thinking_part`, which no producer emits, so a round
-    // that only reasoned was recorded as having produced nothing.
     const productive = server
       .match(/PRODUCTIVE_TURN_EVENTS[^=]*=\s*new Set\(\[([\s\S]*?)\]\)/)?.[1]
       ?.match(/"([a-z_]+)"/g)
@@ -191,8 +230,6 @@ describe("daemon ⇄ client protocol contract", () => {
     const bypass = names("QUEUE_BYPASS_METHODS");
     expect(bypass.length).toBeGreaterThan(0);
 
-    // The two tiers were independent hand-kept lists with different members.
-    // Concurrency-safety is now derived from the bypass set; this keeps it so.
     expect(server).toContain("...QUEUE_BYPASS_METHODS");
     for (const method of bypass) {
       expect(server.includes(`"${method}"`) || server.includes(`'${method}'`)).toBe(true);

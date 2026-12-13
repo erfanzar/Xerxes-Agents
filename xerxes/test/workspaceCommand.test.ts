@@ -2,33 +2,21 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-
 import { runWorkspaceCommand } from '../src/runtime/workspaceCommand.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
 test('workspace command creates, writes, reads, executes, and destroys a local workspace', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'xerxes-workspace-cmd-'))
-  try {
-    const createResult = await runWorkspaceCommand({ action: 'create', id: 'ws-test', workingDir: directory })
-    expect(createResult.ok).toBeTrue()
-    expect(createResult.connection?.workingDir).toBe(directory)
-
-    const writeResult = await runWorkspaceCommand({ action: 'write', id: 'ws-test', path: 'hello.txt', content: 'hello workspace', workingDir: directory })
-    expect(writeResult.ok).toBeTrue()
-
-    const readResult = await runWorkspaceCommand({ action: 'read', id: 'ws-test', path: 'hello.txt', workingDir: directory })
-    expect(readResult.ok).toBeTrue()
-    expect(readResult.content).toBe('hello workspace')
-
-    const execResult = await runWorkspaceCommand({ action: 'exec', id: 'ws-test', command: ['cat', 'hello.txt'], workingDir: directory })
-    expect(execResult.ok).toBeTrue()
-    expect(execResult.stdout).toContain('hello workspace')
-
-    const destroyResult = await runWorkspaceCommand({ action: 'destroy', id: 'ws-test', workingDir: directory })
-    expect(destroyResult.ok).toBeTrue()
-  } finally {
-    await rm(directory, { recursive: true, force: true })
-  }
+  await withTempDir(async workingDir => {
+    const create = await runWorkspaceCommand({ action: 'create', id: 'ws-test', workingDir })
+    expect(create.ok).toBeTrue()
+    expect(create.connection?.workingDir).toBe(workingDir)
+    expect((await runWorkspaceCommand({ action: 'write', id: 'ws-test', path: 'hello.txt', content: 'hello workspace', workingDir })).ok).toBeTrue()
+    const read = await runWorkspaceCommand({ action: 'read', id: 'ws-test', path: 'hello.txt', workingDir })
+    expect(read.ok).toBeTrue()
+    expect(read.content).toBe('hello workspace')
+    const exec = await runWorkspaceCommand({ action: 'exec', id: 'ws-test', command: ['cat', 'hello.txt'], workingDir })
+    expect(exec.ok).toBeTrue()
+    expect(exec.stdout).toContain('hello workspace')
+    expect((await runWorkspaceCommand({ action: 'destroy', id: 'ws-test', workingDir })).ok).toBeTrue()
+  }, 'xerxes-workspace-cmd-')
 })

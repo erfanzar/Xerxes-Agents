@@ -1,23 +1,14 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Local, append-only record of what the data boundary let leave the machine.
- *
- * Each line is one {@link DisclosureRecord}: provider, model, trust, purpose,
- * size, a sha256 digest of the outbound text and the decision. The outbound
- * text itself is never written, so the log cannot become a second copy of the
- * private data it is meant to account for.
- */
-
 import { createHash } from 'node:crypto'
 import { appendFileSync, chmodSync, closeSync, fstatSync, mkdirSync, openSync, readSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { isRecord } from '../core/parse.js'
 import { xerxesHome } from '../daemon/paths.js'
 import type { DataTrust, DisclosureRecord, OutboundPurpose, OutboundRequestSummary } from './boundaryTypes.js'
 
-/** Newest bytes of the log a read scans; older records are out of view, never parsed. */
 export const MAX_DISCLOSURE_READ_BYTES = 4 * 1024 * 1024
 export const DEFAULT_DISCLOSURE_READ_LIMIT = 50
 export const MAX_DISCLOSURE_READ_LIMIT = 1000
@@ -27,14 +18,10 @@ const TRUSTS: ReadonlySet<string> = new Set<DataTrust>(['local', 'cloud'])
 const PURPOSES: ReadonlySet<string> = new Set<OutboundPurpose>(['turn', 'subagent', 'advisor', 'title', 'compaction', 'helper'])
 const DECISIONS: ReadonlySet<string> = new Set(['sent', 'approved', 'denied'])
 
-export function defaultDisclosureLogPath(environment: Record<string, string | undefined> = process.env): string {
-  return join(xerxesHome(environment), 'boundary', 'disclosures.jsonl')
-}
+export const defaultDisclosureLogPath = (environment: Record<string, string | undefined> = process.env): string =>
+  join(xerxesHome(environment), 'boundary', 'disclosures.jsonl')
 
-export interface DisclosureLogOptions {
-  readonly path?: string
-  readonly now?: () => Date
-}
+export interface DisclosureLogOptions { readonly path?: string; readonly now?: () => Date }
 
 export class DisclosureLog {
   readonly path: string
@@ -45,20 +32,15 @@ export class DisclosureLog {
     this.now = options.now ?? (() => new Date())
   }
 
-  /** Append one decision. Write failures propagate: an unlogged disclosure must be visible. */
   record(summary: OutboundRequestSummary, decision: DisclosureRecord['decision'], reason?: string): DisclosureRecord {
+    const trimmed = reason?.trim()
     const record: DisclosureRecord = {
       at: this.now().toISOString(),
       ...(summary.sessionId === undefined ? {} : { sessionId: summary.sessionId }),
       ...(summary.agentId === undefined ? {} : { agentId: summary.agentId }),
-      provider: summary.provider,
-      model: summary.model,
-      trust: summary.trust,
-      purpose: summary.purpose,
-      bytes: summary.bytes,
-      digest: createHash('sha256').update(summary.text, 'utf8').digest('hex'),
-      decision,
-      ...(reason?.trim() ? { reason: reason.trim().slice(0, MAX_REASON_CHARS) } : {}),
+      provider: summary.provider, model: summary.model, trust: summary.trust, purpose: summary.purpose,
+      bytes: summary.bytes, digest: createHash('sha256').update(summary.text, 'utf8').digest('hex'), decision,
+      ...(trimmed ? { reason: trimmed.slice(0, MAX_REASON_CHARS) } : {}),
     }
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
     appendFileSync(this.path, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 })
@@ -66,99 +48,72 @@ export class DisclosureLog {
     return record
   }
 
-  /** Newest records first, from at most the last {@link MAX_DISCLOSURE_READ_BYTES} of the file. */
   read(options: { readonly limit?: number; readonly sessionId?: string } = {}): DisclosureRecord[] {
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? DEFAULT_DISCLOSURE_READ_LIMIT)), MAX_DISCLOSURE_READ_LIMIT)
     const tail = readTail(this.path, MAX_DISCLOSURE_READ_BYTES)
-    if (tail === undefined) return []
+    if (!tail) return []
     const lines = tail.text.split('\n')
-    // A tail read that started mid-file begins inside a line; drop that fragment.
     if (tail.truncated) lines.shift()
     const records: DisclosureRecord[] = []
-    for (let index = lines.length - 1; index >= 0 && records.length < limit; index -= 1) {
-      const record = parseRecord(lines[index] ?? '')
-      if (!record) continue
-      if (options.sessionId !== undefined && record.sessionId !== options.sessionId) continue
-      records.push(record)
+    for (let i = lines.length - 1; i >= 0 && records.length < limit; i -= 1) {
+      const rec = parseRecord(lines[i] ?? '')
+      if (rec && (options.sessionId === undefined || rec.sessionId === options.sessionId)) records.push(rec)
     }
     return records
   }
 }
 
-/** A compact fixed-width table for `/boundary log`. */
+const clip = (value: string, limit: number): string => (value.length <= limit ? value : `${value.slice(0, limit - 1)}…`)
+
 export function renderDisclosures(records: readonly DisclosureRecord[]): string {
   if (!records.length) return 'No outbound requests recorded.'
   const header = ['time', 'decision', 'trust', 'purpose', 'provider/model', 'bytes', 'digest', 'reason']
-  const rows = records.map(record => [
-    record.at.replace('T', ' ').replace(/\.\d+Z$/, 'Z'),
-    record.decision,
-    record.trust,
-    record.purpose,
-    clip(`${record.provider}/${record.model}`, 40),
-    String(record.bytes),
-    record.digest.slice(0, 12),
-    clip(record.reason ?? '', 60),
+  const rows = records.map(r => [
+    r.at.replace('T', ' ').replace(/\.\d+Z$/, 'Z'), r.decision, r.trust, r.purpose,
+    clip(`${r.provider}/${r.model}`, 40), String(r.bytes), r.digest.slice(0, 12), clip(r.reason ?? '', 60),
   ])
-  const widths = header.map((title, column) => Math.max(title.length, ...rows.map(row => row[column]?.length ?? 0)))
-  const format = (row: readonly string[]) => row.map((cell, column) => cell.padEnd(widths[column] ?? 0)).join('  ').trimEnd()
-  return [format(header), format(widths.map(width => '-'.repeat(width))), ...rows.map(format)].join('\n')
-}
-
-function clip(value: string, limit: number): string {
-  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`
+  const widths = header.map((t, col) => Math.max(t.length, ...rows.map(r => r[col]?.length ?? 0)))
+  const fmt = (row: readonly string[]) => row.map((cell, col) => cell.padEnd(widths[col] ?? 0)).join('  ').trimEnd()
+  return [fmt(header), fmt(widths.map(w => '-'.repeat(w))), ...rows.map(fmt)].join('\n')
 }
 
 function readTail(path: string, maxBytes: number): { readonly text: string; readonly truncated: boolean } | undefined {
   let fd: number
-  try {
-    fd = openSync(path, 'r')
-  } catch (error) {
+  try { fd = openSync(path, 'r') } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
     throw error
   }
   try {
     const size = fstatSync(fd).size
-    const length = Math.min(size, maxBytes)
-    const buffer = Buffer.alloc(length)
+    const len = Math.min(size, maxBytes)
+    const buf = Buffer.alloc(len)
     let offset = 0
-    while (offset < length) {
-      const read = readSync(fd, buffer, offset, length - offset, size - length + offset)
-      if (read <= 0) break
-      offset += read
+    while (offset < len) {
+      const n = readSync(fd, buf, offset, len - offset, size - len + offset)
+      if (n <= 0) break
+      offset += n
     }
-    return { text: buffer.subarray(0, offset).toString('utf8'), truncated: size > length }
-  } finally {
-    closeSync(fd)
-  }
+    return { text: buf.subarray(0, offset).toString('utf8'), truncated: size > len }
+  } finally { closeSync(fd) }
 }
 
 function parseRecord(line: string): DisclosureRecord | undefined {
   if (!line.trim()) return undefined
   let value: unknown
-  try {
-    value = JSON.parse(line)
-  } catch {
-    return undefined
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const raw = value as Record<string, unknown>
-  if (typeof raw.at !== 'string' || typeof raw.provider !== 'string' || typeof raw.model !== 'string'
-    || typeof raw.trust !== 'string' || !TRUSTS.has(raw.trust)
-    || typeof raw.purpose !== 'string' || !PURPOSES.has(raw.purpose)
-    || typeof raw.bytes !== 'number' || !Number.isSafeInteger(raw.bytes) || raw.bytes < 0
-    || typeof raw.digest !== 'string' || !/^[0-9a-f]{64}$/.test(raw.digest)
-    || typeof raw.decision !== 'string' || !DECISIONS.has(raw.decision)) return undefined
+  try { value = JSON.parse(line) } catch { return undefined }
+  if (!isRecord(value)) return undefined
+  if (typeof value.at !== 'string' || typeof value.provider !== 'string' || typeof value.model !== 'string'
+    || typeof value.trust !== 'string' || !TRUSTS.has(value.trust)
+    || typeof value.purpose !== 'string' || !PURPOSES.has(value.purpose)
+    || typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) || value.bytes < 0
+    || typeof value.digest !== 'string' || !/^[0-9a-f]{64}$/.test(value.digest)
+    || typeof value.decision !== 'string' || !DECISIONS.has(value.decision)) return undefined
   return {
-    at: raw.at,
-    ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
-    ...(typeof raw.agentId === 'string' ? { agentId: raw.agentId } : {}),
-    provider: raw.provider,
-    model: raw.model,
-    trust: raw.trust as DataTrust,
-    purpose: raw.purpose as OutboundPurpose,
-    bytes: raw.bytes,
-    digest: raw.digest,
-    decision: raw.decision as DisclosureRecord['decision'],
-    ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),
+    at: value.at,
+    ...(typeof value.sessionId === 'string' ? { sessionId: value.sessionId } : {}),
+    ...(typeof value.agentId === 'string' ? { agentId: value.agentId } : {}),
+    provider: value.provider, model: value.model, trust: value.trust as DataTrust, purpose: value.purpose as OutboundPurpose,
+    bytes: value.bytes, digest: value.digest, decision: value.decision as DisclosureRecord['decision'],
+    ...(typeof value.reason === 'string' ? { reason: value.reason } : {}),
   }
 }

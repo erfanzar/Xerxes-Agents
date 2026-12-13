@@ -2,8 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 import { useEffect, useRef } from 'react'
 
-import type { MouseTrackingMode } from '../lib/terminalTypes.js'
-
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { ConfigFullResponse, ConfigMtimeResponse } from '../gatewayTypes.js'
@@ -11,164 +9,58 @@ import { DEFAULT_VOICE_RECORD_KEY, type ParsedVoiceRecordKey, parseVoiceRecordKe
 import { asRpcResult } from '../lib/rpc.js'
 import { envDisablesTerminalNotifications } from '../lib/terminalNotify.js'
 import { applyMouseTracking } from '../lib/terminalRuntime.opentui.js'
-
-import {
-  type BusyInputMode,
-  DEFAULT_INDICATOR_STYLE,
-  INDICATOR_STYLES,
-  type IndicatorStyle,
-  type StatusBarMode
-} from './interfaces.js'
+import type { MouseTrackingMode } from '../lib/terminalTypes.js'
+import { type BusyInputMode, DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES, type IndicatorStyle, type StatusBarMode } from './interfaces.js'
 import { turnController } from './turnController.js'
 import { patchUiState } from './uiStore.js'
 
-const STATUSBAR_ALIAS: Record<string, StatusBarMode> = {
-  bottom: 'bottom',
-  off: 'off',
-  on: 'top',
-  top: 'top'
+const MTIME_POLL_MS = 5000
+const STATUSBAR_ALIAS: Record<string, StatusBarMode> = { bottom: 'bottom', off: 'off', on: 'top', top: 'top' }
+const BUSY_MODES: ReadonlySet<BusyInputMode> = new Set(['interrupt', 'queue', 'steer'])
+const INDICATOR_STYLE_SET: ReadonlySet<IndicatorStyle> = new Set(INDICATOR_STYLES)
+const MOUSE_ALIAS: Record<string, MouseTrackingMode> = {
+  '0': 'off', false: 'off', no: 'off', off: 'off',
+  wheel: 'wheel', scroll: 'wheel',
+  buttons: 'buttons', button: 'buttons', click: 'buttons'
+}
+
+const oneOfLower = <T extends string>(raw: unknown, allowed: ReadonlySet<T>, fallback: T): T => {
+  if (typeof raw !== 'string') return fallback
+  const v = raw.trim().toLowerCase() as T
+  return allowed.has(v) ? v : fallback
+}
+
+const nonNegInt = (raw: unknown, fallback: number): number => {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw)
+  if (typeof raw === 'string') {
+    const n = parseInt(raw, 10)
+    if (Number.isFinite(n) && n >= 0) return n
+  }
+  return fallback
 }
 
 export const normalizeStatusBar = (raw: unknown): StatusBarMode =>
   raw === false ? 'off' : typeof raw === 'string' ? (STATUSBAR_ALIAS[raw.trim().toLowerCase()] ?? 'top') : 'top'
 
-const BUSY_MODES = new Set<BusyInputMode>(['interrupt', 'queue', 'steer'])
+export const normalizeBusyInputMode = (raw: unknown): BusyInputMode => oneOfLower(raw, BUSY_MODES, 'steer')
 
-// The busy-input default is `steer`: a mid-turn message is injected into
-// the live turn after the next tool call (falling back to the queue when
-// the turn cannot accept steers), so following up while the agent works
-// never cancels the in-flight turn or its spawned agents. The legacy
-// framework default `interrupt` cancels the active turn — destructive when
-// a turn owns long-running subagent batches — and is now an explicit
-// opt-in via `display.busy_input_mode: interrupt` (`queue` is also
-// available for the hold-for-next-turn style).
-const TUI_BUSY_DEFAULT: BusyInputMode = 'steer'
+export const normalizeIndicatorStyle = (raw: unknown): IndicatorStyle =>
+  oneOfLower(raw, INDICATOR_STYLE_SET, DEFAULT_INDICATOR_STYLE)
 
-export const normalizeBusyInputMode = (raw: unknown): BusyInputMode => {
-  if (typeof raw !== 'string') {
-    return TUI_BUSY_DEFAULT
-  }
-
-  const v = raw.trim().toLowerCase() as BusyInputMode
-
-  return BUSY_MODES.has(v) ? v : TUI_BUSY_DEFAULT
+export const normalizeMouseTracking = (display: { mouse_tracking?: unknown; tui_mouse?: unknown }): MouseTrackingMode => {
+  const raw = Object.hasOwn(display, 'mouse_tracking') ? display.mouse_tracking : display.tui_mouse
+  if (raw === false || raw === 0) return 'off'
+  return typeof raw === 'string' ? (MOUSE_ALIAS[raw.trim().toLowerCase()] ?? 'all') : 'all'
 }
-
-const INDICATOR_STYLE_SET: ReadonlySet<IndicatorStyle> = new Set(INDICATOR_STYLES)
-
-export const normalizeIndicatorStyle = (raw: unknown): IndicatorStyle => {
-  if (typeof raw !== 'string') {
-    return DEFAULT_INDICATOR_STYLE
-  }
-
-  const v = raw.trim().toLowerCase() as IndicatorStyle
-
-  return INDICATOR_STYLE_SET.has(v) ? v : DEFAULT_INDICATOR_STYLE
-}
-
-const FALSEY_MOUSE = new Set(['0', 'false', 'no', 'off'])
-const TRUTHY_MOUSE_ALL = new Set(['1', 'true', 'yes', 'on', 'all', 'full', 'any'])
-const hasOwn = (obj: object, key: PropertyKey) => Object.prototype.hasOwnProperty.call(obj, key)
-
-// `display.mouse_tracking` accepts boolean (`true` ⇒ all modes, `false` ⇒ off)
-// for back-compat, plus the string presets `off|wheel|buttons|all` (aliases:
-// `on`/`full`/`any`/`1`/`true`/... → `all`; `0`/`false`/`no`/`off` → `off`).
-// `wheel` enables 1000+1006 — scroll wheel + click only, no drag or hover,
-// which silences tmux's "No image in clipboard" spam over the prompt row.
-// `buttons` adds 1002 so terminal-side text selection drags still register.
-// Legacy `tui_mouse` is honored only if `mouse_tracking` is absent.
-export const normalizeMouseTracking = (display: {
-  mouse_tracking?: unknown
-  tui_mouse?: unknown
-}): MouseTrackingMode => {
-  const raw = hasOwn(display, 'mouse_tracking') ? display.mouse_tracking : display.tui_mouse
-
-  if (raw === false || raw === 0) {
-    return 'off'
-  }
-
-  if (raw === true || raw === undefined || raw === null) {
-    return 'all'
-  }
-
-  if (typeof raw === 'number') {
-    return 'all'
-  }
-
-  if (typeof raw !== 'string') {
-    return 'all'
-  }
-
-  const v = raw.trim().toLowerCase()
-
-  if (FALSEY_MOUSE.has(v)) {
-    return 'off'
-  }
-
-  if (TRUTHY_MOUSE_ALL.has(v)) {
-    return 'all'
-  }
-
-  if (v === 'wheel' || v === 'scroll') {
-    return 'wheel'
-  }
-
-  if (v === 'buttons' || v === 'button' || v === 'click') {
-    return 'buttons'
-  }
-
-  return 'all'
-}
-
-const MTIME_POLL_MS = 5000
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
   gw: GatewayClient,
   method: string,
   params: Record<string, unknown> = {}
 ): Promise<null | T> => {
-  try {
-    return asRpcResult<T>(await gw.request<T>(method, params))
-  } catch {
-    return null
-  }
+  try { return asRpcResult<T>(await gw.request<T>(method, params)) } catch { return null }
 }
 
-const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceRecordKey => {
-  const raw = cfg?.config?.voice?.record_key
-
-  return raw ? parseVoiceRecordKey(raw) : DEFAULT_VOICE_RECORD_KEY
-}
-
-const _pasteCollapseLinesFromConfig = (cfg: ConfigFullResponse | null): number => {
-  if (!cfg?.config) return 5
-  const raw = cfg.config.paste_collapse_threshold
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw)
-  if (typeof raw === 'string') {
-    const n = parseInt(raw, 10)
-    if (Number.isFinite(n) && n >= 0) return n
-  }
-  return 5
-}
-
-const _pasteCollapseCharsFromConfig = (cfg: ConfigFullResponse | null): number => {
-  if (!cfg?.config) return 2000
-  const raw = cfg.config.paste_collapse_char_threshold
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw)
-  if (typeof raw === 'string') {
-    const n = parseInt(raw, 10)
-    if (Number.isFinite(n) && n >= 0) return n
-  }
-  return 2000
-}
-
-/** Fetch ``config.get full`` and fan the result through ``applyDisplay``.
- *
- * Extracted so the mtime-reload path can be exercised by the test
- * suite without a React runtime (Copilot round-12 review on #19835).
- * Both the initial hydration and the mtime poller use this shared
- * helper, so a regression in the fetch/apply plumbing now fails the
- * useConfigSync tests instead of only being visible at runtime. */
 export async function hydrateFullConfig(
   gw: GatewayClient,
   setBell: (v: boolean) => void,
@@ -176,7 +68,6 @@ export async function hydrateFullConfig(
 ): Promise<ConfigFullResponse | null> {
   const cfg = await quietRpc<ConfigFullResponse>(gw, 'config.get', { key: 'full' })
   applyDisplay(cfg, setBell, setVoiceRecordKey)
-
   return cfg
 }
 
@@ -186,20 +77,12 @@ export const applyDisplay = (
   setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
 ) => {
   const d = cfg?.config?.display ?? {}
-
+  const mouseTracking = normalizeMouseTracking(d)
   setBell(d.bell_on_complete !== false && !envDisablesTerminalNotifications())
-
-  // Only push the voice record key when the RPC actually returned a
-  // config payload. ``quietRpc()`` collapses failures to ``null``; if we
-  // reset the cached shortcut on every null we would clobber a custom
-  // binding after one transient RPC error until the next config edit
-  // (Copilot round-8 review on #19835). The mtime-poll loop advances
-  // ``mtimeRef`` before this call, so staying silent on null preserves
-  // the last-good state and lets the next successful poll refresh it.
   if (setVoiceRecordKey && cfg) {
-    setVoiceRecordKey(_voiceRecordKeyFromConfig(cfg))
+    const rawKey = cfg.config?.voice?.record_key
+    setVoiceRecordKey(rawKey ? parseVoiceRecordKey(rawKey) : DEFAULT_VOICE_RECORD_KEY)
   }
-
   patchUiState({
     busyInputMode: normalizeBusyInputMode(d.busy_input_mode),
     compact: !!d.tui_compact,
@@ -207,100 +90,49 @@ export const applyDisplay = (
     detailsModeCommandOverride: false,
     indicatorStyle: normalizeIndicatorStyle(d.tui_status_indicator),
     inlineDiffs: d.inline_diffs !== false,
-    mouseTracking: normalizeMouseTracking(d),
-    pasteCollapseLines: _pasteCollapseLinesFromConfig(cfg),
-    pasteCollapseChars: _pasteCollapseCharsFromConfig(cfg),
+    mouseTracking,
+    pasteCollapseLines: nonNegInt(cfg?.config?.paste_collapse_threshold, 5),
+    pasteCollapseChars: nonNegInt(cfg?.config?.paste_collapse_char_threshold, 2000),
     sections: resolveSections(d.sections),
     showCost: !!d.show_cost,
     showReasoning: !!d.show_reasoning,
     statusBar: normalizeStatusBar(d.tui_statusbar),
     streaming: d.streaming !== false
   })
-  // The renderer reads no state on its own — apply the resolved tracking
-  // mode so a persisted display.mouse_tracking pref takes effect at boot
-  // instead of only after the first /mouse command.
-  applyMouseTracking(normalizeMouseTracking(d))
+  applyMouseTracking(mouseTracking)
 }
 
-export function useConfigSync({
-  gw,
-  setBellOnComplete,
-  setVoiceEnabled,
-  setVoiceRecordKey,
-  sid
-}: UseConfigSyncOptions) {
+export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid }: UseConfigSyncOptions) {
   const mtimeRef = useRef(0)
-  const generationRef = useRef(0)
 
   useEffect(() => {
-    if (!sid) {
-      return
-    }
-
-    const generation = ++generationRef.current
-    let stopped = false
-    // This native TUI has no microphone capture host port. Do not expose an
-    // enabled voice badge merely because a legacy environment flag is present.
+    if (!sid) return
+    let stopped = false, inFlight = false
     setVoiceEnabled(false)
-    quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
-      if (!stopped && generation === generationRef.current) mtimeRef.current = Number(r?.mtime ?? 0)
+    void quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
+      if (!stopped) mtimeRef.current = Number(r?.mtime ?? 0)
     })
     void quietRpc<ConfigFullResponse>(gw, 'config.get', { key: 'full' }).then(cfg => {
-      if (!stopped && generation === generationRef.current) applyDisplay(cfg, setBellOnComplete, setVoiceRecordKey)
+      if (!stopped) applyDisplay(cfg, setBellOnComplete, setVoiceRecordKey)
     })
-
-    return () => {
-      stopped = true
-      generationRef.current += 1
-    }
-  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
-
-  useEffect(() => {
-    if (!sid) {
-      return
-    }
-
-    let stopped = false
-    let inFlight = false
     const poll = () => {
       if (inFlight) return
       inFlight = true
-      quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
+      void quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
         if (stopped) return
         const next = Number(r?.mtime ?? 0)
-
-        if (!mtimeRef.current) {
-          if (next) {
-            mtimeRef.current = next
-          }
-
-          return
-        }
-
-        if (!next || next === mtimeRef.current) {
-          return
-        }
-
+        if (!mtimeRef.current) { if (next) mtimeRef.current = next; return }
+        if (!next || next === mtimeRef.current) return
         mtimeRef.current = next
-
-        // The old Python gateway reloaded MCP as a side effect of an mtime
-        // poll. Native Bun exposes that operation only through `/reload-mcp`;
-        // do not fire a rejected compatibility RPC in the background.
         turnController.pushActivity('configuration changed · run /reload or /reload-mcp to apply daemon changes')
         void quietRpc<ConfigFullResponse>(gw, 'config.get', { key: 'full' }).then(cfg => {
           if (!stopped) applyDisplay(cfg, setBellOnComplete, setVoiceRecordKey)
         })
-      }).finally(() => {
-        inFlight = false
-      })
+      }).finally(() => { inFlight = false })
     }
     const id = setInterval(poll, MTIME_POLL_MS)
-
-    return () => {
-      stopped = true
-      clearInterval(id)
-    }
-  }, [gw, setBellOnComplete, setVoiceRecordKey, sid])
+    return () => { stopped = true; clearInterval(id) }
+  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
 }
 
 export interface UseConfigSyncOptions {

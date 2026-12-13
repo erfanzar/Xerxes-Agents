@@ -8,71 +8,42 @@ import type { spawn } from 'node:child_process'
 import { expect, it, vi } from 'vitest'
 import { startSshSocketTunnel } from '../lib/sshSocketTunnel.js'
 
-function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'xr-tunnel-'))
-  const processes: ReturnType<typeof processFixture>[] = []
-  function processFixture() { return Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() }) }
-  const launch = vi.fn(() => { const child = processFixture(); processes.push(child); return child })
-  const failure = vi.fn()
-  const options = { ssh: ['-F', '/private/config'], target: 'saved-alias', controlPath: join(dir, 'control.sock'),
-    localSocket: join(dir, 'rpc.sock'), remoteSocket: '/remote/daemon.sock', onFailure: failure,
-    spawnProcess: launch as unknown as typeof spawn, startupTimeoutMs: 100 }
-  return { dir, processes, launch, failure, options }
+type FakeProc = EventEmitter & { stderr: EventEmitter; kill: ReturnType<typeof vi.fn> }
+async function withTunnel(fn: (ctx: { processes: FakeProc[]; launch: ReturnType<typeof vi.fn>; failure: ReturnType<typeof vi.fn>; controlPath: string; localSocket: string; remoteSocket: string; tunnel: { close(): void } }) => Promise<void>, startupTimeoutMs = 100) {
+  const dir = mkdtempSync(join(tmpdir(), 'xr-tunnel-')), processes: FakeProc[] = []
+  const launch = vi.fn(() => { const p = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), kill: vi.fn() }); processes.push(p); return p })
+  const failure = vi.fn(), controlPath = join(dir, 'control.sock'), localSocket = join(dir, 'rpc.sock'), remoteSocket = '/remote/daemon.sock'
+  const tunnel = startSshSocketTunnel({ ssh: ['-F', '/private/config'], target: 'saved-alias', controlPath, localSocket, remoteSocket, onFailure: failure, spawnProcess: launch as unknown as typeof spawn, startupTimeoutMs })
+  try { await fn({ processes, launch, failure, controlPath, localSocket, remoteSocket, tunnel }) }
+  finally { tunnel.close(); rmSync(dir, { recursive: true, force: true }) }
 }
 
-it('adds only the daemon socket through the owned master and keeps that master live', async () => {
-  const f = fixture(); const tunnel = startSshSocketTunnel(f.options)
-  try {
-    expect(f.launch.mock.calls).toHaveLength(1)
-    const masterArgs = (f.launch.mock.calls[0] as unknown as [string, string[]])[1]
-    expect(masterArgs).toEqual(expect.arrayContaining(['-M', '-S', f.options.controlPath, 'ClearAllForwardings=yes', 'ControlPersist=no']))
-    expect(masterArgs).not.toContain('-L')
-    writeFileSync(f.options.controlPath, '')
-    await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(2), { interval: 5 })
-    const controlArgs = (f.launch.mock.calls[1] as unknown as [string, string[]])[1]
-    expect(controlArgs).toEqual(['-F', '/dev/null', '-S', f.options.controlPath, '-o', 'ControlMaster=no', '-O', 'forward', '-L', `${f.options.localSocket}:${f.options.remoteSocket}`, '--', 'saved-alias'])
-    writeFileSync(f.options.localSocket, '')
-    f.processes[1]!.emit('close', 0)
-    expect(f.failure).not.toHaveBeenCalled()
-    expect(f.processes[0]!.kill).not.toHaveBeenCalled()
-    f.processes[0]!.stderr.emit('data', 'Permission denied sensitive-sentinel')
-    f.processes[0]!.emit('close', 255)
-    expect(f.failure).toHaveBeenCalledOnce()
-    expect(f.failure.mock.calls[0]![0].message).toContain('authentication failed')
-    expect(f.failure.mock.calls[0]![0].message).not.toContain('sensitive-sentinel')
-  } finally { tunnel.close(); rmSync(f.dir, { recursive: true, force: true }) }
-})
-
-it('cancellation before master readiness prevents a late control request', async () => {
-  const f = fixture(); const tunnel = startSshSocketTunnel(f.options)
-  try {
-    tunnel.close(); writeFileSync(f.options.controlPath, '')
-    await new Promise(resolve => setTimeout(resolve, 40))
-    expect(f.launch).toHaveBeenCalledOnce()
-    expect(f.processes[0]!.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(f.failure).not.toHaveBeenCalled()
-  } finally { tunnel.close(); rmSync(f.dir, { recursive: true, force: true }) }
-})
-
-it('missing master readiness times out and releases the owned process', async () => {
-  const f = fixture(); const tunnel = startSshSocketTunnel({ ...f.options, startupTimeoutMs: 15 })
-  try {
-    await vi.waitFor(() => expect(f.failure).toHaveBeenCalledOnce(), { interval: 5 })
-    expect(f.failure.mock.calls[0]![0].message).toContain('timed out')
-    expect(f.processes[0]!.kill).toHaveBeenCalledWith('SIGTERM')
-  } finally { tunnel.close(); rmSync(f.dir, { recursive: true, force: true }) }
-})
-
-it('forward refusal closes the master without echoing diagnostics or opening another connection', async () => {
-  const f = fixture(); const tunnel = startSshSocketTunnel(f.options)
-  try {
-    writeFileSync(f.options.controlPath, '')
-    await vi.waitFor(() => expect(f.launch).toHaveBeenCalledTimes(2), { interval: 5 })
-    f.processes[1]!.stderr.emit('data', 'sensitive-forward-diagnostic')
-    f.processes[1]!.emit('close', 255)
-    expect(f.failure).toHaveBeenCalledOnce()
-    expect(f.failure.mock.calls[0]![0].message).not.toContain('sensitive-forward-diagnostic')
-    expect(f.processes[0]!.kill).toHaveBeenCalledWith('SIGTERM')
-    expect(f.launch).toHaveBeenCalledTimes(2)
-  } finally { tunnel.close(); rmSync(f.dir, { recursive: true, force: true }) }
-})
+it.concurrent('adds only the daemon socket through the owned master and keeps that master live', () => withTunnel(async ({ processes, launch, failure, controlPath, localSocket, remoteSocket }) => {
+  expect(launch.mock.calls).toHaveLength(1)
+  const masterArgs = (launch.mock.calls[0] as unknown as [string, string[]])[1]
+  expect(masterArgs).toEqual(expect.arrayContaining(['-M', '-S', controlPath, 'ClearAllForwardings=yes', 'ControlPersist=no']))
+  expect(masterArgs).not.toContain('-L')
+  writeFileSync(controlPath, '')
+  await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2), { interval: 5 })
+  expect((launch.mock.calls[1] as unknown as [string, string[]])[1]).toEqual(['-F', '/dev/null', '-S', controlPath, '-o', 'ControlMaster=no', '-O', 'forward', '-L', `${localSocket}:${remoteSocket}`, '--', 'saved-alias'])
+  writeFileSync(localSocket, ''); processes[1]!.emit('close', 0)
+  expect(failure).not.toHaveBeenCalled(); expect(processes[0]!.kill).not.toHaveBeenCalled()
+  processes[0]!.stderr.emit('data', 'Permission denied sensitive-sentinel'); processes[0]!.emit('close', 255)
+  expect(failure).toHaveBeenCalledOnce()
+  expect(failure.mock.calls[0]![0].message).toContain('authentication failed')
+  expect(failure.mock.calls[0]![0].message).not.toContain('sensitive-sentinel')
+}))
+it.concurrent('cancellation before master readiness prevents a late control request', () => withTunnel(async ({ processes, launch, failure, controlPath, tunnel }) => {
+  tunnel.close(); writeFileSync(controlPath, ''); await new Promise(r => setTimeout(r, 30))
+  expect(launch).toHaveBeenCalledOnce(); expect(processes[0]!.kill).toHaveBeenCalledWith('SIGTERM'); expect(failure).not.toHaveBeenCalled()
+}))
+it.concurrent('missing master readiness times out and releases the owned process', () => withTunnel(async ({ processes, failure }) => {
+  await vi.waitFor(() => expect(failure).toHaveBeenCalledOnce(), { interval: 5 })
+  expect(failure.mock.calls[0]![0].message).toContain('timed out'); expect(processes[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+}, 15))
+it.concurrent('forward refusal closes the master without echoing diagnostics or opening another connection', () => withTunnel(async ({ processes, launch, failure, controlPath }) => {
+  writeFileSync(controlPath, ''); await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2), { interval: 5 })
+  processes[1]!.stderr.emit('data', 'sensitive-forward-diagnostic'); processes[1]!.emit('close', 255)
+  expect(failure).toHaveBeenCalledOnce(); expect(failure.mock.calls[0]![0].message).not.toContain('sensitive-forward-diagnostic')
+  expect(processes[0]!.kill).toHaveBeenCalledWith('SIGTERM'); expect(launch).toHaveBeenCalledTimes(2)
+}))

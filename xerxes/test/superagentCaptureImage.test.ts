@@ -8,23 +8,16 @@ import { captureEnvelope as envelope, chunk, png } from './support/captureImage.
 test('capture validation returns actual inline PNG image content and immutable metadata, not a descriptive substitute', () => {
   const source = envelope(); const image = validateCaptureImage(source)
   expect(image).toMatchObject({ width: 390, height: 900, mime: 'image/png', viewId: source.view_id, sha256: source.sha256 })
-  expect(image.imageUrl).toBe(`data:image/png;base64,${source.png_base64}`)
-  source.png_base64 = 'changed'
-  expect(image.imageUrl).not.toContain('changed')
+  expect(image.imageUrl).toBe(`data:image/png;base64,${source.png_base64}`); source.png_base64 = 'changed'; expect(image.imageUrl).not.toContain('changed')
   expect(Object.isFrozen(image)).toBe(true)
 })
 
 test.each([390, 768, 1280, 1440])('each approved viewport admits a real fixed-height image: %i', width => {
-  const source = { ...envelope(png(width)), width }
-  const image = validateCaptureImage(source)
-  expect(image.width).toBe(width)
-  expect(image.height).toBe(900)
+  const source = { ...envelope(png(width)), width }; const image = validateCaptureImage(source); expect(image.width).toBe(width); expect(image.height).toBe(900)
 })
 
 test('non-interlaced eight-bit RGB captures are supported without an alpha channel', () => {
-  const image = validateCaptureImage(envelope(png(390, 900, [], undefined, undefined, 2)))
-  expect(image.mime).toBe('image/png')
-  expect(image.width).toBe(390)
+  const image = validateCaptureImage(envelope(png(390, 900, [], undefined, undefined, 2))); expect(image.mime).toBe('image/png'); expect(image.width).toBe(390)
 })
 
 test('PNG dimensions, fixed viewports, digest and base64 are validated before image admission', () => {
@@ -44,18 +37,14 @@ test('unknown PNG metadata, CRC corruption and trailing bytes never reach an ima
 })
 
 test('PNG chunk names are exact bytes, not ASCII aliases of high-bit bytes', () => {
-  const bytes = png(); bytes[12] = 0xc9
-  bytes.writeUInt32BE(Bun.hash.crc32(bytes.subarray(12, 29)), 29)
+  const bytes = png(); bytes[12] = 0xc9; bytes.writeUInt32BE(Bun.hash.crc32(bytes.subarray(12, 29)), 29)
   expect(() => validateCaptureImage(envelope(bytes))).toThrow()
 })
 
 test('admitted PNG output is re-encoded from validated raster, excluding unused compressed-stream bytes', () => {
-  const hidden = Buffer.from('fixture-token-not-a-pixel')
-  const image = validateCaptureImage(envelope(png(390, 900, [], undefined, hidden)))
-  const output = Buffer.from(image.imageUrl.split(',')[1] ?? '', 'base64')
-  expect(output.includes(hidden)).toBe(false)
-  expect(image.sourceSha256).toBe(envelope(png(390, 900, [], undefined, hidden)).sha256)
-  expect(image.normalization).toBe('png-raster-v1')
+  const hidden = Buffer.from('fixture-token-not-a-pixel'); const image = validateCaptureImage(envelope(png(390, 900, [], undefined, hidden)))
+  const output = Buffer.from(image.imageUrl.split(',')[1] ?? '', 'base64'); expect(output.includes(hidden)).toBe(false)
+  expect(image.sourceSha256).toBe(envelope(png(390, 900, [], undefined, hidden)).sha256); expect(image.normalization).toBe('png-raster-v1')
   expect(image.sha256).toBe(new Bun.CryptoHasher('sha256').update(output).digest('hex'))
   expect(validateCaptureImage(envelope(output)).imageUrl).toBe(image.imageUrl)
 })

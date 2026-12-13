@@ -10,20 +10,15 @@ import { VoiceCallService, type CallEngineControl } from '../voice/call/service.
 export function voiceServiceFixture() {
   let state: CallSnapshot = { phase: 'idle', tier: 'standard', muted: false, heard: '', reply: '' }
   const observers = new Set<() => void>()
-  const emit = (patch: Partial<CallSnapshot>): void => { state = { ...state, ...patch }; for (const observer of observers) observer() }
+  const emit = (patch: Partial<CallSnapshot>) => { state = { ...state, ...patch }; for (const o of observers) o() }
   const engine: CallEngineControl = {
-    getSnapshot: () => state,
-    subscribe: observer => { observers.add(observer); return () => { observers.delete(observer) } },
-    start: vi.fn(async tier => { emit({ phase: 'listening', tier }) }),
-    hangup: vi.fn(() => emit({ phase: 'idle', debugCapture: undefined })),
-    mute: vi.fn(muted => emit({ muted })),
-    interrupt: vi.fn(() => emit({ phase: 'listening' })),
-    visibility: vi.fn(),
-    setDebugCaptureEnabled: vi.fn(enabled => { if (!enabled) emit({ debugCapture: undefined }) }),
+    getSnapshot: () => state, subscribe: o => { observers.add(o); return () => { observers.delete(o) } },
+    start: vi.fn(async tier => emit({ phase: 'listening', tier })), hangup: vi.fn(() => emit({ phase: 'idle', debugCapture: undefined })),
+    mute: vi.fn(muted => emit({ muted })), interrupt: vi.fn(() => emit({ phase: 'listening' })),
+    visibility: vi.fn(), setDebugCaptureEnabled: vi.fn(enabled => { if (!enabled) emit({ debugCapture: undefined }) }),
   }
-  const createEngine = vi.fn(() => engine)
+  const createEngine = vi.fn(() => engine), beforeStart = vi.fn()
   const modelsStatus = vi.fn(async () => ({ standard: { bytes: tierDownloadBytes('standard'), ready: true }, light: { bytes: tierDownloadBytes('light'), ready: true } }))
-  const beforeStart = vi.fn()
   const service = new VoiceCallService({ engine: createEngine, modelsStatus, beforeStart, canStart: () => true })
   return { service, engine, emit, createEngine, modelsStatus, beforeStart }
 }

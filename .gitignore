@@ -31,6 +31,8 @@ tmp-files/
 .idea/
 .vscode/
 .cache/
+xerxes/.cache/
+*.tsbuildinfo
 .ipynb_checkpoints/
 *.log
 

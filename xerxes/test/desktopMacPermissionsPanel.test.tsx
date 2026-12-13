@@ -5,74 +5,32 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { createMacPermissions, type MacPermissionsPort, type MediaAccessAnswer } from '../src/desktop/main/macPermissions.js'
 import type { MacPermissionsState } from '../src/desktop/macPermissionsShared.js'
-import {
-  MacPermissionsNoticeView, MacPermissionsView, macPermissionsNoticeVisible,
-  type MacPermissionsNoticeProps, type MacPermissionsViewProps,
-} from '../src/desktop/renderer/MacPermissionsPanel.js'
+import { createMacPermissions, type MacPermissionsPort, type MediaAccessAnswer } from '../src/desktop/main/macPermissions.js'
+import { MacPermissionsNoticeView, MacPermissionsView, macPermissionsNoticeVisible, type MacPermissionsNoticeProps, type MacPermissionsViewProps } from '../src/desktop/renderer/MacPermissionsPanel.js'
+import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
-
-function stateOf(patch: { trusted?: boolean; screen?: MediaAccessAnswer; microphone?: MediaAccessAnswer; dismissed?: boolean; platform?: string } = {}): MacPermissionsState {
-  const port: MacPermissionsPort = {
-    platform: patch.platform ?? 'darwin',
-    appLabel: 'Xerxes Agents',
-    isTrustedAccessibilityClient: () => patch.trusted ?? true,
-    getMediaAccessStatus: media => (media === 'screen' ? patch.screen ?? 'granted' : patch.microphone ?? 'granted'),
-    askForMicrophone: async () => true,
-    requestScreenCapture: async () => {},
-    openExternal: async () => {},
-    relaunch: noop,
-    readDismissed: () => patch.dismissed ?? false,
-    writeDismissed: noop,
-    now: () => Date.UTC(2026, 9, 25, 12),
-  }
-  return createMacPermissions(port).check()
-}
-
-function view(patch: Partial<MacPermissionsViewProps> = {}): string {
-  return renderToStaticMarkup(createElement(MacPermissionsView, {
-    available: true, state: stateOf(), busy: null,
-    onOpen: noop, onRequest: noop, onRecheck: noop, onRemind: noop, onRelaunch: noop,
-    ...patch,
-  }))
-}
-
-function notice(patch: Partial<MacPermissionsNoticeProps> = {}): string {
-  return renderToStaticMarkup(createElement(MacPermissionsNoticeView, {
-    state: stateOf(), hidden: false,
-    onOpen: noop, onLater: noop, onDismiss: noop, onRelaunch: noop, onDetails: noop,
-    ...patch,
-  }))
-}
+const stateOf = (p: { trusted?: boolean; screen?: MediaAccessAnswer; microphone?: MediaAccessAnswer; dismissed?: boolean; platform?: string } = {}): MacPermissionsState => createMacPermissions({
+  platform: p.platform ?? 'darwin', appLabel: 'Xerxes Agents', isTrustedAccessibilityClient: () => p.trusted ?? true,
+  getMediaAccessStatus: m => (m === 'screen' ? p.screen ?? 'granted' : p.microphone ?? 'granted'),
+  askForMicrophone: async () => true, requestScreenCapture: async () => {}, openExternal: async () => {},
+  relaunch: noop, readDismissed: () => p.dismissed ?? false, writeDismissed: noop, now: () => Date.UTC(2026, 9, 25, 12),
+} satisfies MacPermissionsPort).check()
+const view = (p: Partial<MacPermissionsViewProps> = {}) => renderToStaticMarkup(createElement(MacPermissionsView, { available: true, state: stateOf(), busy: null, onOpen: noop, onRequest: noop, onRecheck: noop, onRemind: noop, onRelaunch: noop, ...p }))
+const notice = (p: Partial<MacPermissionsNoticeProps> = {}) => renderToStaticMarkup(createElement(MacPermissionsNoticeView, { state: stateOf(), hidden: false, onOpen: noop, onLater: noop, onDismiss: noop, onRelaunch: noop, onDetails: noop, ...p }))
 
 test('the settings section lists every permission with its status, purpose and actions', () => {
   const html = view({ state: stateOf({ trusted: false, screen: 'not-determined', microphone: 'denied' }) })
-  expect(html).toContain('macOS permissions')
-  for (const label of ['Accessibility', 'Screen Recording', 'Automation', 'App Management', 'Microphone', 'Full Disk Access']) expect(html).toContain(label)
-  expect(html).toContain('data-permission="accessibility"')
-  expect(html).toContain('Not asked yet')
-  expect(html).toContain('Cannot be checked')
-  expect(html).toContain('Dictation in the composer.')
-  // Open Settings on every row, Request only where macOS has a prompt to show.
+  expectMarkupContainsAll(html, ['macOS permissions', 'Accessibility', 'Screen Recording', 'Automation', 'App Management', 'Microphone', 'Full Disk Access', 'data-permission="accessibility"', 'Not asked yet', 'Cannot be checked', 'Dictation in the composer.', 'Re-check', 'Relaunch Xerxes Agents', 'VS Code needs them instead', 'only after Xerxes Agents relaunches', 'without asking another app'])
   expect(html.match(/>Open System Settings</g)).toHaveLength(6)
   expect(html.match(/>Request</g)).toHaveLength(2)
-  expect(html).toContain('Re-check')
-  expect(html).toContain('Relaunch Xerxes Agents')
-  // Who needs the grant is said plainly, including the VS Code case.
-  expect(html).toContain('VS Code needs them instead')
-  expect(html).toContain('only after Xerxes Agents relaunches')
-  // The unreadable ones explain why.
-  expect(html).toContain('without asking another app')
-  // No URL is ever rendered into the page.
   expect(html).not.toContain('x-apple.systempreferences')
 })
 
 test('all granted: no Request buttons and no relaunch note', () => {
   const html = view()
-  expect(html).not.toContain('>Request<')
-  expect(html).not.toContain('only after Xerxes Agents relaunches')
+  expect(html).not.toContain('>Request<'); expect(html).not.toContain('only after Xerxes Agents relaunches')
   expect(html.match(/>On</g)?.length).toBe(3)
 })
 
@@ -80,41 +38,25 @@ test('outside the desktop app, before the first answer, and off macOS', () => {
   expect(view({ available: false })).toContain('only checked in the Xerxes desktop app')
   expect(view({ state: undefined })).toContain('Checking permissions…')
   const other = view({ state: stateOf({ platform: 'linux' }) })
-  expect(other).toContain('only exist on macOS')
-  expect(other).not.toContain('Open System Settings')
+  expect(other).toContain('only exist on macOS'); expect(other).not.toContain('Open System Settings')
 })
 
 test('busy disables the buttons; an error is announced', () => {
   const html = view({ state: stateOf({ trusted: false }), busy: 'recheck', error: 'LaunchServices said no' })
-  expect(html).toContain('Checking…')
+  expectMarkupContainsAll(html, ['Checking…', 'role="alert"', 'LaunchServices said no'])
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Open System Settings</)
-  expect(html).toContain('role="alert"')
-  expect(html).toContain('LaunchServices said no')
 })
 
 test('the notice shows when Accessibility or Screen Recording is off and offers the pane, relaunch and opt-out', () => {
-  const html = notice({ state: stateOf({ trusted: false, screen: 'denied' }) })
-  expect(html).toContain('Computer use needs Accessibility and Screen Recording for Xerxes Agents')
-  expect(html).toContain('Accessibility and Screen Recording are off')
-  expect(html).toContain('Open settings')
-  expect(html).toContain('Open Screen Recording')
-  expect(html).toContain('Relaunch now')
-  expect(html).toContain('relaunched after Screen Recording')
-  expect(html).toContain('Don&#x27;t remind me')
-  expect(html).toContain('Not now')
-
-  const accessibilityOnly = notice({ state: stateOf({ trusted: false }) })
-  expect(accessibilityOnly).toContain('Accessibility is off')
-  expect(accessibilityOnly).not.toContain('Relaunch now')
+  expectMarkupContainsAll(notice({ state: stateOf({ trusted: false, screen: 'denied' }) }), ['Computer use needs Accessibility and Screen Recording for Xerxes Agents', 'Accessibility and Screen Recording are off', 'Open settings', 'Open Screen Recording', 'Relaunch now', 'relaunched after Screen Recording', 'Don&#x27;t remind me', 'Not now'])
+  const acc = notice({ state: stateOf({ trusted: false }) })
+  expect(acc).toContain('Accessibility is off'); expect(acc).not.toContain('Relaunch now')
 })
 
 test('the notice hides when granted, dismissed, closed for now, or off macOS', () => {
-  expect(notice()).toBe('')
-  expect(notice({ state: stateOf({ trusted: false, dismissed: true }) })).toBe('')
-  expect(notice({ state: stateOf({ trusted: false }), hidden: true })).toBe('')
-  expect(notice({ state: stateOf({ trusted: false, platform: 'linux' }) })).toBe('')
-  expect(notice({ state: undefined })).toBe('')
-  // Microphone alone is not a computer-use problem.
+  for (const p of [{}, { state: stateOf({ trusted: false, dismissed: true }) }, { state: stateOf({ trusted: false }), hidden: true }, { state: stateOf({ trusted: false, platform: 'linux' }) }, { state: undefined }] as const) {
+    expect(notice(p)).toBe('')
+  }
   expect(macPermissionsNoticeVisible(stateOf({ microphone: 'denied' }), false)).toBe(false)
   expect(macPermissionsNoticeVisible(stateOf({ screen: 'not-determined' }), false)).toBe(true)
 })

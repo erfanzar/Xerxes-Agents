@@ -1,69 +1,40 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { parseJsonlEventLog, truncateTornTail } from '../core/jsonlEventLog.js'
 import type { JsonObject } from '../types/toolCalls.js'
+import { isMissing, isRecord, StatCache, statSig, withKeyLock } from './shared.js'
 
 const governedMemoryWrites = new Map<string, Promise<void>>()
+const eventCache = new StatCache<readonly GovernedMemoryEvent[]>(256)
 
 export type ReviewStatus = 'pending' | 'approved' | 'rejected'
 export type SensitivityLevel = 'public' | 'internal' | 'confidential' | 'restricted'
-
 export interface MemoryRecord {
-  readonly id: string
-  readonly content: string
-  readonly source: string
-  readonly agentId: string
-  readonly turnId?: string
-  readonly createdAt: number
-  readonly reviewStatus: ReviewStatus
-  readonly sensitivity: SensitivityLevel
-  readonly expiresAt?: number
-  readonly correctionOf?: string
-  readonly correctionReason?: string
-  /** Optional structured projection data; legacy records omit it. */
-  readonly payload?: JsonObject
+  readonly id: string; readonly content: string; readonly source: string; readonly agentId: string
+  readonly turnId?: string; readonly createdAt: number; readonly reviewStatus: ReviewStatus; readonly sensitivity: SensitivityLevel
+  readonly expiresAt?: number; readonly correctionOf?: string; readonly correctionReason?: string; readonly payload?: JsonObject
 }
-
-export interface GovernedMemoryState {
-  readonly records: ReadonlyMap<string, MemoryRecord>
-}
-
-/** Read-only history projection; expiration never removes an identity here. */
+export interface GovernedMemoryState { readonly records: ReadonlyMap<string, MemoryRecord> }
 export interface MemoryHistoryRecord extends MemoryRecord {
-  readonly everApproved: boolean
-  readonly reviewedAt?: number
-  readonly reviewReason?: string
-  readonly expiredAt?: number
-  readonly expiredReason?: string
-  /** Optional transport provenance for an imported retirement. */
-  readonly expiredPayload?: JsonObject
+  readonly everApproved: boolean; readonly reviewedAt?: number; readonly reviewReason?: string
+  readonly expiredAt?: number; readonly expiredReason?: string; readonly expiredPayload?: JsonObject
 }
-
-export interface GovernedMemoryHistory {
-  readonly records: ReadonlyMap<string, MemoryHistoryRecord>
-}
-
-export interface GovernedMemoryOptions {
-  readonly directory: string
-  readonly now?: () => number
-}
-
+export interface GovernedMemoryHistory { readonly records: ReadonlyMap<string, MemoryHistoryRecord> }
+export interface GovernedMemoryOptions { readonly directory: string; readonly now?: () => number }
 export interface RecordMemoryOptions {
-  id: string
-  content: string
-  source: string
-  agentId: string
-  turnId?: string
-  sensitivity?: SensitivityLevel
-  expiresAt?: number
-  readonly correctionOf?: string
-  readonly correctionReason?: string
-  /** Optional structured projection data; legacy records omit it. */
-  readonly payload?: JsonObject
+  id: string; content: string; source: string; agentId: string; turnId?: string; sensitivity?: SensitivityLevel
+  expiresAt?: number; readonly correctionOf?: string; readonly correctionReason?: string; readonly payload?: JsonObject
 }
+
+type GovernedMemoryEvent =
+  | { readonly type: 'recorded'; readonly record: MemoryRecord }
+  | { readonly type: 'reviewed'; readonly id: string; readonly status: ReviewStatus; readonly reviewedAt: number; readonly reason?: string }
+  | { readonly type: 'classified'; readonly id: string; readonly sensitivity: SensitivityLevel; readonly classifiedAt: number }
+  | { readonly type: 'payload_updated'; readonly id: string; readonly patch: JsonObject }
+  | { readonly type: 'expired'; readonly id: string; readonly expiredAt: number; readonly reason?: string; readonly payload?: JsonObject }
 
 export class GovernedMemoryStore {
   readonly logPath: string
@@ -75,224 +46,125 @@ export class GovernedMemoryStore {
   }
 
   async load(): Promise<GovernedMemoryState> {
-    const events = await this.readEvents()
-    return project(events)
+    const records = new Map<string, MemoryRecord>()
+    for (const e of await this.readEvents()) {
+      if (e.type === 'recorded') records.set(e.record.id, e.record)
+      else if (e.type === 'expired') records.delete(e.id)
+      else {
+        const cur = records.get(e.id)
+        if (!cur) continue
+        records.set(e.id, e.type === 'reviewed' ? { ...cur, reviewStatus: e.status }
+          : e.type === 'classified' ? { ...cur, sensitivity: e.sensitivity }
+          : { ...cur, payload: { ...cur.payload, ...e.patch } })
+      }
+    }
+    return { records }
   }
 
   async loadHistory(): Promise<GovernedMemoryHistory> {
     const records = new Map<string, MemoryHistoryRecord>()
-    for (const event of await this.readEvents()) {
-      if (event.type === 'recorded') {
-        const previous = records.get(event.record.id)
-        records.set(event.record.id, { ...previous, ...event.record,
-          everApproved: previous?.everApproved === true || event.record.reviewStatus === 'approved' })
+    for (const e of await this.readEvents()) {
+      if (e.type === 'recorded') {
+        const prev = records.get(e.record.id)
+        records.set(e.record.id, { ...prev, ...e.record, everApproved: prev?.everApproved === true || e.record.reviewStatus === 'approved' })
         continue
       }
-      const current = records.get(event.id)
-      if (!current) continue
-      if (event.type === 'reviewed') {
-        const { reviewReason: _previousReason, ...record } = current
-        records.set(event.id, { ...record, reviewStatus: event.status, reviewedAt: event.reviewedAt,
-          everApproved: current.everApproved || event.status === 'approved', ...(event.reason === undefined ? {} : { reviewReason: event.reason }) })
-      } else if (event.type === 'classified') {
-        records.set(event.id, { ...current, sensitivity: event.sensitivity })
-      } else if (event.type === 'payload_updated') {
-        records.set(event.id, { ...current, payload: { ...current.payload, ...event.patch } })
-      } else {
-        const { expiredReason: _previousReason, expiredPayload: _previousPayload, ...record } = current
-        records.set(event.id, { ...record, expiredAt: event.expiredAt,
-          ...(event.reason === undefined ? {} : { expiredReason: event.reason }), ...(event.payload === undefined ? {} : { expiredPayload: event.payload }) })
+      const cur = records.get(e.id)
+      if (!cur) continue
+      if (e.type === 'reviewed') {
+        const { reviewReason: _r, ...rec } = cur
+        records.set(e.id, { ...rec, reviewStatus: e.status, reviewedAt: e.reviewedAt, everApproved: cur.everApproved || e.status === 'approved', ...(e.reason === undefined ? {} : { reviewReason: e.reason }) })
+      } else if (e.type === 'classified') records.set(e.id, { ...cur, sensitivity: e.sensitivity })
+      else if (e.type === 'payload_updated') records.set(e.id, { ...cur, payload: { ...cur.payload, ...e.patch } })
+      else {
+        const { expiredReason: _r, expiredPayload: _p, ...rec } = cur
+        records.set(e.id, { ...rec, expiredAt: e.expiredAt, ...(e.reason === undefined ? {} : { expiredReason: e.reason }), ...(e.payload === undefined ? {} : { expiredPayload: e.payload }) })
       }
     }
     return { records }
   }
 
   async record(options: RecordMemoryOptions): Promise<MemoryRecord> {
-    return this.serializeWrite(async () => {
-      const record = buildRecord(options, this.now())
-      const event: GovernedMemoryEvent = { type: 'recorded', record }
-      await this.appendUnlocked(event)
-      const state = await this.load()
-      const persisted = state.records.get(options.id)
-      if (persisted === undefined) throw new Error('memory record creation failed')
+    return this.serialized(async () => {
+      await this.appendUnlocked({ type: 'recorded', record: buildRecord(options, this.now()) })
+      const persisted = (await this.load()).records.get(options.id)
+      if (!persisted) throw new Error('memory record creation failed')
       return persisted
     })
   }
 
-  async review(id: string, status: ReviewStatus, reason?: string): Promise<void> {
-    await this.serializeWrite(() => this.appendUnlocked({ type: 'reviewed', id, status, reviewedAt: this.now(), ...(reason === undefined ? {} : { reason }) }))
+  review(id: string, status: ReviewStatus, reason?: string): Promise<void> {
+    return this.serialized(() => this.appendUnlocked({ type: 'reviewed', id, status, reviewedAt: this.now(), ...(reason === undefined ? {} : { reason }) }))
   }
-
-  /** Sharing metadata is append-only too; never re-record or resurrect an expired identity. */
-  async updatePayload(id: string, patch: JsonObject): Promise<void> {
-    await this.serializeWrite(() => this.appendUnlocked({ type: 'payload_updated', id, patch }))
+  updatePayload(id: string, patch: JsonObject): Promise<void> {
+    return this.serialized(() => this.appendUnlocked({ type: 'payload_updated', id, patch }))
   }
-
-  async classify(id: string, sensitivity: SensitivityLevel): Promise<void> {
-    await this.serializeWrite(() => this.appendUnlocked({ type: 'classified', id, sensitivity, classifiedAt: this.now() }))
+  classify(id: string, sensitivity: SensitivityLevel): Promise<void> {
+    return this.serialized(() => this.appendUnlocked({ type: 'classified', id, sensitivity, classifiedAt: this.now() }))
   }
-
-  async correct(options: { readonly originalId: string; readonly newId: string; readonly content: string; readonly reason: string; readonly payload?: JsonObject }): Promise<MemoryRecord> {
-    if (options.newId === options.originalId) {
-      throw new Error('corrected memory record must use a distinct id')
-    }
-    return this.serializeWrite(async () => {
-      const history = await this.loadHistory()
-      if (history.records.has(options.newId)) {
-        throw new Error('corrected memory record id already exists')
-      }
-      const original = (await this.load()).records.get(options.originalId)
-      if (original === undefined) throw new Error('original memory record not found')
-      const recordOptions: RecordMemoryOptions = {
-        id: options.newId,
-        content: options.content,
-        source: original.source,
-        agentId: original.agentId,
-        sensitivity: original.sensitivity,
-        correctionOf: options.originalId,
-        correctionReason: options.reason,
-      }
-      if (original.turnId !== undefined) recordOptions.turnId = original.turnId
-      if (original.expiresAt !== undefined) recordOptions.expiresAt = original.expiresAt
-      const payload = options.payload ?? original.payload
-      const record = buildRecord({ ...recordOptions, ...(payload === undefined ? {} : { payload }) }, this.now())
-      await this.appendUnlocked({ type: 'recorded', record })
-      const persisted = (await this.load()).records.get(options.newId)
-      if (persisted === undefined) throw new Error('memory record creation failed')
-      return persisted
-    })
-  }
-
-  async expire(id: string, reason?: string, provenance?: { readonly at: number; readonly payload: JsonObject }): Promise<void> {
-    await this.serializeWrite(() => this.appendUnlocked({
-      type: 'expired',
-      id,
-      expiredAt: provenance?.at ?? this.now(),
-      ...(reason === undefined ? {} : { reason }),
-      ...(provenance === undefined ? {} : { payload: provenance.payload }),
+  expire(id: string, reason?: string, provenance?: { readonly at: number; readonly payload: JsonObject }): Promise<void> {
+    return this.serialized(() => this.appendUnlocked({
+      type: 'expired', id, expiredAt: provenance?.at ?? this.now(),
+      ...(reason === undefined ? {} : { reason }), ...(provenance === undefined ? {} : { payload: provenance.payload }),
     }))
   }
 
-  private async serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
-    const key = resolve(this.logPath)
-    const previous = governedMemoryWrites.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const current = new Promise<void>(done => { release = done })
-    governedMemoryWrites.set(key, current)
-    await previous.catch(() => undefined)
-    try {
-      return await operation()
-    } finally {
-      release()
-      if (governedMemoryWrites.get(key) === current) governedMemoryWrites.delete(key)
-    }
+  async correct(o: { readonly originalId: string; readonly newId: string; readonly content: string; readonly reason: string; readonly payload?: JsonObject }): Promise<MemoryRecord> {
+    if (o.newId === o.originalId) throw new Error('corrected memory record must use a distinct id')
+    return this.serialized(async () => {
+      if ((await this.loadHistory()).records.has(o.newId)) throw new Error('corrected memory record id already exists')
+      const orig = (await this.load()).records.get(o.originalId)
+      if (!orig) throw new Error('original memory record not found')
+      const payload = o.payload ?? orig.payload
+      await this.appendUnlocked({
+        type: 'recorded',
+        record: buildRecord({
+          id: o.newId, content: o.content, source: orig.source, agentId: orig.agentId, sensitivity: orig.sensitivity,
+          correctionOf: o.originalId, correctionReason: o.reason,
+          ...(orig.turnId === undefined ? {} : { turnId: orig.turnId }), ...(orig.expiresAt === undefined ? {} : { expiresAt: orig.expiresAt }),
+          ...(payload === undefined ? {} : { payload }),
+        }, this.now()),
+      })
+      const persisted = (await this.load()).records.get(o.newId)
+      if (!persisted) throw new Error('memory record creation failed')
+      return persisted
+    })
   }
+
+  private serialized<T>(op: () => Promise<T>): Promise<T> { return withKeyLock(governedMemoryWrites, resolve(this.logPath), op) }
 
   private async appendUnlocked(event: GovernedMemoryEvent): Promise<void> {
     await mkdir(dirname(this.logPath), { recursive: true })
-    // Repair a tail torn by an earlier crash before adding to it; appending
-    // onto a partial record fuses the two into one malformed middle line.
     await truncateTornTail(this.logPath)
-    await appendFile(this.logPath, JSON.stringify({ ...event, loggedAt: this.now() }) + '\n', 'utf8')
+    await appendFile(this.logPath, `${JSON.stringify({ ...event, loggedAt: this.now() })}\n`, 'utf8')
+    eventCache.delete(resolve(this.logPath))
   }
 
   private async readEvents(): Promise<readonly GovernedMemoryEvent[]> {
+    const key = resolve(this.logPath)
+    let sig
+    try { sig = statSig(await stat(this.logPath)) } catch (e) { if (isMissing(e)) return []; throw e }
+    const cached = eventCache.get(key, sig)
+    if (cached !== undefined) return cached
     let text = ''
-    try { text = await readFile(this.logPath, 'utf8') } catch (error) {
-      if (!isMissing(error)) throw error
-    }
-    // Tolerate only a torn final record — see parseJsonlEventLog. A crash
-    // during an append otherwise made every later read and write throw.
-    const { events } = parseJsonlEventLog(text, {
-      label: 'governed memory event log',
-      isValid: isGovernedMemoryEvent,
-    })
+    try { text = await readFile(this.logPath, 'utf8') } catch (e) { if (!isMissing(e)) throw e }
+    const { events } = parseJsonlEventLog(text, { label: 'governed memory event log', isValid: isEvent })
+    eventCache.set(key, sig, events)
     return events
   }
 }
 
-type GovernedMemoryEvent =
-  | { readonly type: 'recorded'; readonly record: MemoryRecord }
-  | { readonly type: 'reviewed'; readonly id: string; readonly status: ReviewStatus; readonly reviewedAt: number; readonly reason?: string }
-  | { readonly type: 'classified'; readonly id: string; readonly sensitivity: SensitivityLevel; readonly classifiedAt: number }
-  | { readonly type: 'payload_updated'; readonly id: string; readonly patch: JsonObject }
-  | { readonly type: 'expired'; readonly id: string; readonly expiredAt: number; readonly reason?: string; readonly payload?: JsonObject }
-
-function buildRecord(options: RecordMemoryOptions, now: number): MemoryRecord {
-  const base = {
-    id: options.id,
-    content: options.content,
-    source: options.source,
-    agentId: options.agentId,
-    createdAt: now,
-    reviewStatus: 'pending' as const,
-    sensitivity: options.sensitivity ?? 'internal' as SensitivityLevel,
-  }
-  const extras: { turnId?: string; expiresAt?: number; correctionOf?: string; correctionReason?: string; payload?: JsonObject } = {}
-  if (options.turnId !== undefined) extras.turnId = options.turnId
-  if (options.expiresAt !== undefined) extras.expiresAt = options.expiresAt
-  if (options.correctionOf !== undefined) extras.correctionOf = options.correctionOf
-  if (options.correctionReason !== undefined) extras.correctionReason = options.correctionReason
-  if (options.payload !== undefined) extras.payload = options.payload
-  return { ...base, ...extras } as MemoryRecord
-}
-
-function project(events: readonly GovernedMemoryEvent[]): GovernedMemoryState {
-  const records = new Map<string, MemoryRecord>()
-  for (const event of events) {
-    switch (event.type) {
-      case 'recorded': {
-        records.set(event.record.id, event.record)
-        break
-      }
-      case 'reviewed': {
-        const existing = records.get(event.id)
-        if (existing !== undefined) {
-          records.set(event.id, { ...existing, reviewStatus: event.status })
-        }
-        break
-      }
-      case 'classified': {
-        const existing = records.get(event.id)
-        if (existing !== undefined) {
-          records.set(event.id, { ...existing, sensitivity: event.sensitivity })
-        }
-        break
-      }
-      case 'payload_updated': {
-        const existing = records.get(event.id)
-        if (existing) records.set(event.id, { ...existing, payload: { ...existing.payload, ...event.patch } })
-        break
-      }
-      case 'expired': {
-        records.delete(event.id)
-        break
-      }
-    }
-  }
-  return { records }
-}
-
-function isGovernedMemoryEvent(value: unknown): value is GovernedMemoryEvent {
-  if (!isRecord(value) || typeof value.type !== 'string') return false
-  switch (value.type) {
-    case 'recorded':
-      return isRecord(value.record) && typeof value.record.id === 'string'
-    case 'payload_updated':
-      return typeof value.id === 'string' && isRecord(value.patch)
-    case 'reviewed':
-    case 'classified':
-    case 'expired':
-      return typeof value.id === 'string'
-    default:
-      return false
+function buildRecord(o: RecordMemoryOptions, now: number): MemoryRecord {
+  return {
+    id: o.id, content: o.content, source: o.source, agentId: o.agentId, createdAt: now, reviewStatus: 'pending', sensitivity: o.sensitivity ?? 'internal',
+    ...(o.turnId === undefined ? {} : { turnId: o.turnId }), ...(o.expiresAt === undefined ? {} : { expiresAt: o.expiresAt }),
+    ...(o.correctionOf === undefined ? {} : { correctionOf: o.correctionOf }), ...(o.correctionReason === undefined ? {} : { correctionReason: o.correctionReason }),
+    ...(o.payload === undefined ? {} : { payload: o.payload }),
   }
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && (error as { code: unknown }).code === 'ENOENT'
+function isEvent(v: unknown): v is GovernedMemoryEvent {
+  if (!isRecord(v) || typeof v.type !== 'string') return false
+  if (v.type === 'recorded') return isRecord(v.record) && typeof v.record.id === 'string'
+  if (v.type === 'payload_updated') return typeof v.id === 'string' && isRecord(v.patch)
+  return (v.type === 'reviewed' || v.type === 'classified' || v.type === 'expired') && typeof v.id === 'string'
 }

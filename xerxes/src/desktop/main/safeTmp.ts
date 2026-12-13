@@ -8,46 +8,24 @@ import { join } from 'node:path'
 
 import { AGY_OUTER_HOST_ENV_KEYS, hasOuterAgyHostEnv } from '../../auth/agyRuntimeEnv.js'
 
-/**
- * Strip stale TMPDIR/TEMP/TMP variables inherited from ephemeral launcher shells
- * whose temporary directory was deleted after the launcher exited.
- */
+/** Drop stale TMPDIR/TEMP/TMP variables inherited from ephemeral launcher shells. */
 export function sanitizeTmpdirEnv(env: NodeJS.ProcessEnv = process.env): void {
-  for (const key of ['TMPDIR', 'TEMP', 'TMP'] as const) {
-    const value = env[key]
-    if (value && !existsSync(value)) delete env[key]
-  }
+  for (const key of ['TMPDIR', 'TEMP', 'TMP'] as const) if (env[key] && !existsSync(env[key]!)) delete env[key]
 }
 
-/**
- * Strip a parent Antigravity sandbox's private variables (its CSRF token,
- * language-server address, app-data dir) from the Electron desktop main process
- * so a child `agy acp` never borrows another agy instance's internals. SSH
- * session variables are left alone: how agy stores its sign-in is agy's call.
- */
+/** Strip outer Antigravity sandbox env vars so child `agy acp` stays isolated. */
 export function sanitizeDesktopInheritedEnv(env: NodeJS.ProcessEnv = process.env): void {
-  const outerHostDetected = hasOuterAgyHostEnv(env)
-  for (const key of AGY_OUTER_HOST_ENV_KEYS) {
-    delete env[key]
-  }
-  if (outerHostDetected) {
-    delete env.GEMINI_HOME
-  }
+  const outer = hasOuterAgyHostEnv(env)
+  for (const key of AGY_OUTER_HOST_ENV_KEYS) delete env[key]
+  if (outer) delete env.GEMINI_HOME
 }
 
-/**
- * Create a temporary directory resilient to a deleted TMPDIR: if the primary
- * `os.tmpdir()` directory no longer exists on disk, fall back to `/tmp` on
- * POSIX instead of crashing with ENOENT.
- */
+/** Create a temp dir resilient to a deleted TMPDIR (falls back to `/tmp` on POSIX). */
 export async function mkdtempSafe(prefix: string): Promise<string> {
-  const envTmp = process.env.TMPDIR?.trim()
-  const primary = envTmp || tmpdir()
-  try {
-    return await mkdtemp(join(primary, prefix))
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    if (code !== 'ENOENT' || process.platform === 'win32' || primary === '/tmp') throw error
+  const primary = process.env.TMPDIR?.trim() || tmpdir()
+  try { return await mkdtemp(join(primary, prefix)) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT' || process.platform === 'win32' || primary === '/tmp') throw error
     sanitizeTmpdirEnv()
     return await mkdtemp(join('/tmp', prefix))
   }

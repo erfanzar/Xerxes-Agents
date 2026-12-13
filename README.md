@@ -282,7 +282,11 @@ bun run release:smoke -- "$ARCHIVE"
 
 ## Acknowledgements
 
-Xerxes' OpenTUI presentation was informed by [superagent-ai/grok-cli](https://github.com/superagent-ai/grok-cli) (MIT License). Xerxes keeps separate branding and is not affiliated with Grok or xAI.
+Xerxes' OpenTUI presentation was informed by [superagent-ai/grok-cli](https://github.com/superagent-ai/grok-cli) (MIT License).
+
+## Trademark & Non-Affiliation Notice
+
+Xerxes-Agents is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by Google (Google Antigravity, Gemini), Anthropic (Claude, Claude Code), OpenAI (Codex), or xAI (Grok). All product names, trademarks, and brands are the property of their respective owners and are referenced solely for compatibility and identification.
 
 ## License
 

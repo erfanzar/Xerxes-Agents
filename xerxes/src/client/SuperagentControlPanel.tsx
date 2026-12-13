@@ -5,24 +5,21 @@ import { useEffect, useId, useState, useSyncExternalStore, type ReactElement } f
 import { CONTROL_METRICS, parseDailyLimits, type ControlMetric, type DailyLimitsDraft, type SuperagentControlClient, type SuperagentControlSnapshot } from './superagentControl.js'
 
 const LABELS: Readonly<Record<ControlMetric, string>> = { actions: 'actions', wakes: 'wakes', modelCalls: 'model calls', tokens: 'tokens', usd: 'USD' }
-function draft(data?: SuperagentControlSnapshot): DailyLimitsDraft {
-  return { actions: String(data?.limits.actions ?? ''), wakes: String(data?.limits.wakes ?? ''),
-    modelCalls: String(data?.limits.modelCalls ?? ''), tokens: String(data?.limits.tokens ?? ''), usd: String(data?.limits.usd ?? '') }
-}
+const draft = (data?: SuperagentControlSnapshot): DailyLimitsDraft => ({
+  actions: String(data?.limits.actions ?? ''), wakes: String(data?.limits.wakes ?? ''),
+  modelCalls: String(data?.limits.modelCalls ?? ''), tokens: String(data?.limits.tokens ?? ''), usd: String(data?.limits.usd ?? ''),
+})
 
-/** Shared human-only surface. The Hub independently checks current ownership on every request. */
+/** Shared human-only superagent safety controls. Hub independently checks current ownership on every request. */
 export function SuperagentControlPanel({ client, online }: { readonly client: SuperagentControlClient; readonly online: boolean }): ReactElement {
   const view = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot)
   const [fields, setFields] = useState<DailyLimitsDraft>(() => draft(view.data))
   const [confirmKill, setConfirmKill] = useState(false)
   const [formError, setFormError] = useState<string>()
-  const baseId = useId()
-  const errId = `${baseId}-err`
+  const baseId = useId(), errId = `${baseId}-err`
   useEffect(() => { void client.load() }, [client, online])
   useEffect(() => { setFields(draft(view.data)); setConfirmKill(false) }, [view.data])
-  const ready = online && view.phase === 'ready'
-  const busy = view.phase === 'loading' || view.phase === 'saving'
-  const data = view.data
+  const ready = online && view.phase === 'ready', busy = view.phase === 'loading' || view.phase === 'saving', data = view.data
   return <section className="superagent-controls" aria-label="Superagent safety controls" aria-busy={busy}>
     <h3>Owner controls</h3>
     <p>Pause admissions, kill the current generation, or set daily budgets. These controls never approve a task’s permissions.</p>
@@ -48,11 +45,11 @@ export function SuperagentControlPanel({ client, online }: { readonly client: Su
           </div>
         </div> : null}
       </fieldset>
-      <form onSubmit={event => {
-        event.preventDefault()
+      <form onSubmit={e => {
+        e.preventDefault()
         if (!ready) return
         try { const limits = parseDailyLimits(fields); setFormError(undefined); void client.save({ limits }) }
-        catch (error) { setFormError(error instanceof Error ? error.message : 'Invalid daily budget') }
+        catch (err) { setFormError(err instanceof Error ? err.message : 'Invalid daily budget') }
       }}>
         <fieldset disabled={!ready}>
           <legend>Daily budgets</legend>
@@ -62,16 +59,10 @@ export function SuperagentControlPanel({ client, online }: { readonly client: Su
             return <div key={key} className="superagent-controls__field">
               <label htmlFor={inputId}>Daily {LABELS[key]} limit</label>{' '}
               <input
-                id={inputId}
-                aria-label={`Daily ${LABELS[key]} limit`}
-                type="number"
-                inputMode={key === 'usd' ? 'decimal' : 'numeric'}
-                min="0"
-                step={key === 'usd' ? 'any' : '1'}
-                value={fields[key]}
-                aria-invalid={formError !== undefined ? true : undefined}
-                {...(formError !== undefined ? { 'aria-describedby': errId } : {})}
-                onChange={event => { const value = event.currentTarget.value; setFields(current => ({ ...current, [key]: value })); if (formError) setFormError(undefined) }}
+                id={inputId} aria-label={`Daily ${LABELS[key]} limit`} type="number"
+                inputMode={key === 'usd' ? 'decimal' : 'numeric'} min="0" step={key === 'usd' ? 'any' : '1'} value={fields[key]}
+                aria-invalid={formError !== undefined ? true : undefined} {...(formError !== undefined ? { 'aria-describedby': errId } : {})}
+                onChange={e => { const v = e.currentTarget.value; setFields(c => ({ ...c, [key]: v })); if (formError) setFormError(undefined) }}
               />
               <span className="superagent-controls__usage"> Used/reserved: {data.usage[key] === null ? 'Unknown' : String(data.usage[key])}</span>
             </div>

@@ -26,7 +26,6 @@ export const FUNCTION_CALLING_CAPABILITY: AgentCapability = Object.freeze({
   description: 'Can use tools and function calls',
 })
 
-/** Minimal runtime shape needed for routing, independent of any LLM provider. */
 export interface OrchestratedAgent {
   readonly capabilities?: readonly AgentCapability[]
   readonly fallbackAgentId?: string
@@ -73,37 +72,16 @@ export class AgentOrchestrator {
     this.triggerError = options.onTriggerError ?? (() => undefined)
   }
 
-  get agents(): ReadonlyMap<string, OrchestratedAgent> {
-    return this.agentMap
-  }
-
-  get currentAgentId(): string | undefined {
-    return this.currentId
-  }
-
-  get executionHistory(): readonly AgentSwitchRecord[] {
-    return Object.freeze(this.history.slice())
-  }
-
-  get switchTriggers(): ReadonlyMap<AgentSwitchTrigger, AgentSwitchHandler> {
-    return this.triggers
-  }
+  get agents(): ReadonlyMap<string, OrchestratedAgent> { return this.agentMap }
+  get currentAgentId(): string | undefined { return this.currentId }
+  get executionHistory(): readonly AgentSwitchRecord[] { return Object.freeze(this.history.slice()) }
+  get switchTriggers(): ReadonlyMap<AgentSwitchTrigger, AgentSwitchHandler> { return this.triggers }
 
   registerAgent(agent: OrchestratedAgent): string {
     let id = agent.id
-    if (!id) {
-      // Monotonic auto-ids never collide with explicit ids registered later.
-      do {
-        id = `agent_${this.nextAutoId++}`
-      } while (this.agentMap.has(id))
-    }
-    if (this.agentMap.has(id)) {
-      throw new Error(`Agent ${id} is already registered`)
-    }
-    if (this.agentMap.size >= this.maxAgents) {
-      throw new Error(`Maximum number of agents (${this.maxAgents}) reached`)
-    }
-    // Store a frozen copy instead of mutating the caller's object.
+    if (!id) do { id = `agent_${this.nextAutoId++}` } while (this.agentMap.has(id))
+    if (this.agentMap.has(id)) throw new Error(`Agent ${id} is already registered`)
+    if (this.agentMap.size >= this.maxAgents) throw new Error(`Maximum number of agents (${this.maxAgents}) reached`)
     this.agentMap.set(id, Object.freeze({ ...agent, id }))
     this.currentId ??= id
     return id
@@ -114,93 +92,51 @@ export class AgentOrchestrator {
   }
 
   shouldSwitchAgent(context: Record<string, unknown>): string | undefined {
-    const currentAgent = this.currentId ? this.agentMap.get(this.currentId) : undefined
-    if (currentAgent) {
-      for (const trigger of currentAgent.switchTriggers ?? []) {
-        const target = this.invokeTrigger(trigger, context)
-        if (target && target !== this.currentId) {
-          return target
-        }
-      }
-    }
-    for (const trigger of this.triggers.keys()) {
+    const order = [...(this.currentId ? (this.agentMap.get(this.currentId)?.switchTriggers ?? []) : []), ...this.triggers.keys()]
+    for (const trigger of order) {
       const target = this.invokeTrigger(trigger, context)
-      if (target && target !== this.currentId) {
-        return target
-      }
+      if (target && target !== this.currentId) return target
     }
     return undefined
   }
 
   switchAgent(targetAgentId: string, reason?: string): void {
-    if (!this.agentMap.has(targetAgentId)) {
-      throw new Error(`Agent ${targetAgentId} not found`)
-    }
+    if (!this.agentMap.has(targetAgentId)) throw new Error(`Agent ${targetAgentId} not found`)
     const from = this.currentId
     this.currentId = targetAgentId
-    this.history.push(Object.freeze({
-      action: 'agent_switch',
-      type: 'agent_switch',
-      from,
-      to: targetAgentId,
-      reason,
-      timestamp: this.now().toISOString(),
-    }))
+    this.history.push(Object.freeze({ action: 'agent_switch', type: 'agent_switch', from, to: targetAgentId, reason, timestamp: this.now().toISOString() }))
   }
 
   getCurrentAgent(): OrchestratedAgent {
-    if (!this.currentId) {
-      throw new Error('No active agent')
-    }
-    const agent = this.agentMap.get(this.currentId)
-    if (!agent) {
-      throw new Error('No active agent')
-    }
+    const agent = this.currentId ? this.agentMap.get(this.currentId) : undefined
+    if (!agent) throw new Error('No active agent')
     return agent
   }
 
   private invokeTrigger(trigger: AgentSwitchTrigger, context: Record<string, unknown>): string | undefined {
     const handler = this.triggers.get(trigger)
-    if (!handler) {
-      return undefined
-    }
-    try {
-      return handler(context, this.agentMap, this.currentId)
-    } catch (error) {
-      this.triggerError(trigger, error)
-      return undefined
-    }
+    if (!handler) return undefined
+    try { return handler(context, this.agentMap, this.currentId) } catch (error) { this.triggerError(trigger, error); return undefined }
   }
 }
 
-/** Pick the highest-scoring agent that advertises `context.required_capability`. */
 export const capabilityBasedSwitch: AgentSwitchHandler = (context, agents) => {
-  const requiredCapability = context.required_capability
-  if (typeof requiredCapability !== 'string' || !requiredCapability) {
-    return undefined
-  }
+  const req = context.required_capability
+  if (typeof req !== 'string' || !req) return undefined
   let selected: string | undefined
-  let highestScore = 0
-  for (const [agentId, agent] of agents) {
-    for (const capability of agent.capabilities ?? []) {
-      if (capability.name === requiredCapability && (capability.performanceScore ?? 1) > highestScore) {
-        selected = agentId
-        highestScore = capability.performanceScore ?? 1
-      }
+  let best = 0
+  for (const [id, agent] of agents) {
+    for (const cap of agent.capabilities ?? []) {
+      const score = cap.performanceScore ?? 1
+      if (cap.name === req && score > best) { selected = id; best = score }
     }
   }
   return selected
 }
 
-/** Hand off after an execution error when the current agent names a fallback. */
-export const errorRecoverySwitch: AgentSwitchHandler = (context, agents, currentAgentId) => {
-  if (!context.execution_error || !currentAgentId) {
-    return undefined
-  }
-  return agents.get(currentAgentId)?.fallbackAgentId
-}
+export const errorRecoverySwitch: AgentSwitchHandler = (context, agents, currentAgentId) =>
+  context.execution_error && currentAgentId ? agents.get(currentAgentId)?.fallbackAgentId : undefined
 
-/** Register the standard Xerxes capability and error-recovery switch policies. */
 export function registerDefaultSwitchTriggers(orchestrator: AgentOrchestrator): void {
   orchestrator.registerSwitchTrigger(AgentSwitchTrigger.CAPABILITY_BASED, capabilityBasedSwitch)
   orchestrator.registerSwitchTrigger(AgentSwitchTrigger.ERROR_RECOVERY, errorRecoverySwitch)

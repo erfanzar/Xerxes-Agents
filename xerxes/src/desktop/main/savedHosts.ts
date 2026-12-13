@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { isRecord } from '../../core/parse.js'
 import { cleanFolder, contextKey, contextLabel, contextSessions, latestSessionIn, sameRemote, sessionsFor, type ContextSession, type WorkspaceContext } from './contextNavigation.js'
 import { probeRemote, remoteTarget, type RemoteRunner, type RemoteTarget } from './remote.js'
 import { remoteAttachAddress, remoteAttachProgram } from './remoteAttach.js'
@@ -10,10 +11,8 @@ export function savedHostResult(output: string): Pick<WorkspaceContext, 'availab
   const lines = output.split('\n').filter(line => line.startsWith('XERXES_REMOTE_SESSIONS '))
   if (lines.length !== 1) throw new Error('Missing remote session list')
   const value: unknown = JSON.parse(lines[0]!.slice('XERXES_REMOTE_SESSIONS '.length))
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid remote session list')
-  const row = value as Record<string, unknown>
-  if (!Array.isArray(row.saved) || !Array.isArray(row.live)) throw new Error('Invalid remote session list')
-  return { availability: 'online', sessions: contextSessions(row.saved, row.live) }
+  if (!isRecord(value) || !Array.isArray(value.saved) || !Array.isArray(value.live)) throw new Error('Invalid remote session list')
+  return { availability: 'online', sessions: contextSessions(value.saved, value.live) }
 }
 
 interface HostEntry {
@@ -23,13 +22,9 @@ interface HostEntry {
   pending?: Promise<void> | undefined
   controller?: AbortController | undefined
 }
-export interface SavedHostPorts {
-  list(): Promise<Record<string, unknown>>
-  run?: RemoteRunner
-  now?: () => number
-  timeoutMs?: number
-}
-const REFRESH_MS = 60000
+export interface SavedHostPorts { list(): Promise<Record<string, unknown>>; run?: RemoteRunner; now?: () => number; timeoutMs?: number }
+const REFRESH_MS = 60_000
+
 /** Cached, read-only discovery. No tunnels, bootstrap, credentials, or runtime mutations. */
 export class SavedHostContexts {
   private readonly entries = new Map<string, HostEntry>()
@@ -51,8 +46,6 @@ export class SavedHostContexts {
         if (this.disposed) return
         const retained = new Set<string>()
         for (const machine of machines) {
-          // One context per host AND folder: two saved folders on one host
-          // (EasyDeL and prismcore on v5p-128-dev) are two projects.
           const key = contextKey(machine)
           if (retained.has(key)) continue
           retained.add(key)
@@ -64,85 +57,65 @@ export class SavedHostContexts {
             previous.context.alias = machine.alias
           } else {
             previous?.controller?.abort()
-            this.entries.set(key, { machine, lastAttempt: -Infinity,
-              context: { id: previous?.context.id ?? this.nextId--, label,
-                workspace: machine.workspacePath, workspacePath: machine.workspacePath, alias: machine.alias,
-                remote: true, saved: true, availability: 'offline', reason: 'Checking connection…', sessions: [] },
+            this.entries.set(key, {
+              machine, lastAttempt: -Infinity,
+              context: {
+                id: previous?.context.id ?? this.nextId--, label, workspace: machine.workspacePath,
+                workspacePath: machine.workspacePath, alias: machine.alias, remote: true, saved: true,
+                availability: 'offline', reason: 'Checking connection…', sessions: [],
+              },
             })
           }
         }
-        for (const [key, entry] of this.entries) if (!retained.has(key)) {
-          entry.controller?.abort()
-          this.entries.delete(key)
-        }
-      })().catch(() => { /* Keep cached navigation; never block a window on registry/SSH failures. */ })
-        .finally(() => { this.registryPending = undefined })
+        for (const [key, entry] of this.entries) if (!retained.has(key)) { entry.controller?.abort(); this.entries.delete(key) }
+      })().catch(() => { /* keep cached navigation on registry/SSH failure */ }).finally(() => { this.registryPending = undefined })
     }
     await this.registryPending
     this.contexts(open)
   }
 
-  /** Synchronous cached snapshot; a stale host refresh never delays IPC rendering. */
   contexts(open: readonly RemoteTarget[] = []): WorkspaceContext[] {
     const keys = new Set(open.map(contextKey))
-    const contexts: WorkspaceContext[] = []
+    const out: WorkspaceContext[] = []
     for (const entry of this.entries.values()) {
       if (keys.has(contextKey(entry.machine))) continue
       this.schedule(entry)
-      contexts.push({ ...entry.context, sessions: this.sessionsOf(entry, open) })
+      out.push({ ...entry.context, sessions: this.sessionsOf(entry, open) })
     }
-    return contexts
+    return out
   }
 
-  /** Every project folder known on `target`: saved ones plus folders open in views. */
   folders(target: string, open: readonly RemoteTarget[] = []): string[] {
-    const folders = [...this.entries.values(), ...open.map(machine => ({ machine }))]
-      .filter(entry => entry.machine.target === target)
-      .map(entry => cleanFolder(entry.machine.workspacePath))
-    return [...new Set(folders)]
+    return [...new Set([...this.entries.values(), ...open.map(machine => ({ machine }))].filter(e => e.machine.target === target).map(e => cleanFolder(e.machine.workspacePath)))]
   }
 
-  /** The host lists every project's tasks; keep the ones of this entry's folder. */
   private sessionsOf(entry: HostEntry, open: readonly RemoteTarget[] = []): ContextSession[] {
     return sessionsFor(entry.context.sessions, entry.machine.workspacePath, this.folders(entry.machine.target, open))
   }
 
-  /** Resolve clicks against our validated cache, never a renderer-supplied SSH target/path. */
   selection(id: number, sessionId?: unknown): { machine: RemoteTarget; sessionId?: string } {
-    const entry = [...this.entries.values()].find(entry => entry.context.id === id)
+    const entry = [...this.entries.values()].find(e => e.context.id === id)
     if (!entry) throw new Error('Saved SSH host is unavailable')
     if (sessionId === undefined) {
-      // Opening the folder itself resumes its newest task; a blank chat made
-      // a project with history look empty.
       const latest = latestSessionIn(this.sessionsOf(entry), entry.machine.workspacePath)
       return latest === undefined ? { machine: { ...entry.machine } } : { machine: { ...entry.machine }, sessionId: latest }
     }
     if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,256}$/.test(sessionId)) throw new Error('Invalid remote session id')
-    const row = entry.context.sessions.find(row => row.id === sessionId)
+    const row = entry.context.sessions.find(r => r.id === sessionId)
     if (!row) throw new Error('Session is no longer available on this host')
     return { machine: remoteTarget({ ...entry.machine, workspacePath: row.cwd }), sessionId: row.id }
   }
 
-  /** Force the next refresh() to re-read machines.json without waiting for the 60s TTL. */
-  invalidate(): void {
-    this.lastRegistry = -Infinity
-  }
+  invalidate(): void { this.lastRegistry = -Infinity }
 
-  /** Immediately evict a removed SSH host alias so the sidebar updates without waiting for the 60s poll. */
   dropAlias(alias: string): void {
     for (const [key, entry] of this.entries) {
-      if (entry.machine.alias === alias || entry.context.alias === alias) {
-        entry.controller?.abort()
-        this.entries.delete(key)
-      }
+      if (entry.machine.alias === alias || entry.context.alias === alias) { entry.controller?.abort(); this.entries.delete(key) }
     }
     this.lastRegistry = -Infinity
   }
 
-  dispose(): void {
-    this.disposed = true
-    for (const entry of this.entries.values()) entry.controller?.abort()
-  }
+  dispose(): void { this.disposed = true; for (const entry of this.entries.values()) entry.controller?.abort() }
 
   private schedule(entry: HostEntry): void {
     const now = (this.ports.now ?? Date.now)()
@@ -150,23 +123,18 @@ export class SavedHostContexts {
     entry.lastAttempt = now
     const controller = new AbortController()
     entry.controller = controller
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error('Read-only SSH timeout')) }, this.ports.timeoutMs ?? 20000)
+      timer = setTimeout(() => { controller.abort(); reject(new Error('Read-only SSH timeout')) }, this.ports.timeoutMs ?? 20_000)
+      timer.unref?.()
     })
     entry.pending = Promise.race([
       probeRemote(entry.machine, remoteAttachProgram(entry.machine.workspacePath, true), controller.signal, this.ports.run), timeout,
     ]).then(output => {
-      const result = savedHostResult(output)
-      const { reason: _previousReason, ...context } = entry.context
-      entry.context = { ...context, ...result }
+      const { reason: _prev, ...ctx } = entry.context
+      entry.context = { ...ctx, ...savedHostResult(output) }
     }).catch(() => {
-      // SSH stderr may include private host/config information: never forward it.
       entry.context = { ...entry.context, availability: 'offline', reason: controller.signal.aborted ? 'SSH probe timed out' : 'SSH host unavailable or read-only probe failed' }
-    }).finally(() => {
-      clearTimeout(timer)
-      entry.pending = undefined
-      entry.controller = undefined
-    })
+    }).finally(() => { clearTimeout(timer); entry.pending = undefined; entry.controller = undefined })
   }
 }

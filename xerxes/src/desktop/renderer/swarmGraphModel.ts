@@ -1,223 +1,88 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Pure deterministic replay, layout, and animated GIF export engine for the
- * Xerxes Immortals Graph (`Battlefield` tactical imperial command map +
- * `Mentions` directed graph).
- *
- * Operates strictly on renderer `SwarmStatusSnapshot` / `SwarmBoardMessage`
- * snapshots — never imports runtime `src/swarm/` modules.
- */
-
 import { downloadGifBytes, encodeAnimatedGif, type GifFrame } from './gifEncoder.js'
-import {
-  tokenizeSwarmMessage,
-  type SwarmBoardMessage,
-  type SwarmMemberRole,
-  type SwarmMemberSnapshot,
-  type SwarmStatusSnapshot,
-} from './swarmState.js'
-import {
-  drawSimurghSpriteOnCanvas,
-  resolveSimurghRole,
-  type SimurghSpriteRole,
-  type SimurghSpriteState,
-} from './XerxesSprites.js'
+import { tokenizeSwarmMessage, type SwarmBoardMessage, type SwarmMemberRole, type SwarmMemberSnapshot, type SwarmStatusSnapshot } from './swarmState.js'
+import { drawSimurghSpriteOnCanvas, resolveSimurghRole, type SimurghSpriteRole, type SimurghSpriteState } from './XerxesSprites.js'
 
 export type SwarmGraphViewMode = 'battlefield' | 'mentions'
 export type SwarmGraphModeInput = SwarmGraphViewMode | 'hive'
-
-/** Normalize legacy `'hive'` mode input cleanly into `'battlefield'`. */
-export function normalizeSwarmGraphMode(mode?: SwarmGraphModeInput): SwarmGraphViewMode {
-  return mode === 'mentions' ? 'mentions' : 'battlefield'
-}
+export const normalizeSwarmGraphMode = (mode?: SwarmGraphModeInput): SwarmGraphViewMode => (mode === 'mentions' ? 'mentions' : 'battlefield')
 export type SwarmReplayPacing = 'even' | 'realtime'
 export type SwarmReplaySpeed = 0.5 | 1 | 2 | 4
 export type SwarmGraphMemberState = 'working' | 'waiting' | 'stopped' | 'killed' | 'done' | 'error'
 
 export interface SwarmGraphMemberNode {
-  readonly name: string
-  readonly role: SwarmMemberRole
-  readonly spriteRole: SimurghSpriteRole
-  readonly spriteState: SimurghSpriteState
-  readonly state: SwarmGraphMemberState
-  readonly model: string
-  readonly isCoordinator: boolean
-  readonly postCount: number
-  readonly allCount: number
-  readonly postedWithoutMention: boolean
-  readonly receivedCount: number
-  readonly isActiveSender: boolean
-  readonly isActiveRecipient: boolean
-  readonly lastSeq: number | null
-  readonly error?: string
-  readonly currentActivity?: string
+  readonly name: string; readonly role: SwarmMemberRole; readonly spriteRole: SimurghSpriteRole; readonly spriteState: SimurghSpriteState
+  readonly state: SwarmGraphMemberState; readonly model: string; readonly isCoordinator: boolean
+  readonly postCount: number; readonly allCount: number; readonly postedWithoutMention: boolean; readonly receivedCount: number
+  readonly isActiveSender: boolean; readonly isActiveRecipient: boolean; readonly lastSeq: number | null
+  readonly error?: string; readonly currentActivity?: string
 }
-
 export interface SwarmGraphEdge {
-  readonly id: string
-  readonly from: string
-  readonly to: string
-  readonly count: number
-  readonly kind: 'mention' | 'broadcast'
-  readonly lastSeq: number
-  readonly isActive: boolean
+  readonly id: string; readonly from: string; readonly to: string; readonly count: number
+  readonly kind: 'mention' | 'broadcast'; readonly lastSeq: number; readonly isActive: boolean
 }
-
 export interface SwarmGraphBuckets {
   readonly coordinator: SwarmGraphMemberNode | null
-  readonly working: readonly SwarmGraphMemberNode[]
-  readonly waiting: readonly SwarmGraphMemberNode[]
-  readonly done: readonly SwarmGraphMemberNode[]
-  readonly error: readonly SwarmGraphMemberNode[]
+  readonly working: readonly SwarmGraphMemberNode[]; readonly waiting: readonly SwarmGraphMemberNode[]
+  readonly done: readonly SwarmGraphMemberNode[]; readonly error: readonly SwarmGraphMemberNode[]
 }
-
 export interface SwarmGraphFrame {
-  readonly step: number
-  readonly totalSteps: number
-  readonly isLive: boolean
-  readonly currentMessage: SwarmBoardMessage | null
-  readonly activeSender: string | null
-  readonly activeRecipients: readonly string[]
-  readonly activeIsBroadcast: boolean
-  readonly activeIsDone: boolean
-  readonly members: readonly SwarmGraphMemberNode[]
-  readonly edges: readonly SwarmGraphEdge[]
-  readonly broadcastEdges: readonly SwarmGraphEdge[]
-  readonly allCounts: Readonly<Record<string, number>>
-  readonly postedWithoutMention: ReadonlySet<string>
-  readonly buckets: SwarmGraphBuckets
-  readonly doneCount: number
-  readonly totalWorkers: number
-  readonly postCount: number
-  readonly elapsedLabel: string
+  readonly step: number; readonly totalSteps: number; readonly isLive: boolean; readonly currentMessage: SwarmBoardMessage | null
+  readonly activeSender: string | null; readonly activeRecipients: readonly string[]; readonly activeIsBroadcast: boolean; readonly activeIsDone: boolean
+  readonly members: readonly SwarmGraphMemberNode[]; readonly edges: readonly SwarmGraphEdge[]; readonly broadcastEdges: readonly SwarmGraphEdge[]
+  readonly allCounts: Readonly<Record<string, number>>; readonly postedWithoutMention: ReadonlySet<string>; readonly buckets: SwarmGraphBuckets
+  readonly doneCount: number; readonly totalWorkers: number; readonly postCount: number; readonly elapsedLabel: string
 }
-
 export interface SwarmTimeline {
-  readonly totalPosts: number
-  readonly durationMs: number
-  readonly durationLabel: string
-  readonly timestampsMs: readonly (number | null)[]
+  readonly totalPosts: number; readonly durationMs: number; readonly durationLabel: string; readonly timestampsMs: readonly (number | null)[]
   readonly frameAt: (step: number) => SwarmGraphFrame
   readonly stepDelayMs: (step: number, pacing: SwarmReplayPacing, speed: SwarmReplaySpeed) => number
 }
-
-export interface MentionsLayoutOptions {
-  readonly hideInactive: boolean
-  readonly expandAll: boolean
-  readonly width: number
-  readonly height: number
-}
-
+export interface MentionsLayoutOptions { readonly hideInactive: boolean; readonly expandAll: boolean; readonly width: number; readonly height: number }
 export interface PositionedMentionNode {
-  readonly member: SwarmGraphMemberNode
-  readonly x: number
-  readonly y: number
-  readonly width: number
-  readonly height: number
-  readonly rx: number
-  readonly displayLabel: string
+  readonly member: SwarmGraphMemberNode; readonly x: number; readonly y: number; readonly width: number; readonly height: number
+  readonly rx: number; readonly displayLabel: string
 }
-
 export interface PositionedMentionEdge {
-  readonly edge: SwarmGraphEdge
-  readonly path: string
-  readonly sx: number
-  readonly sy: number
-  readonly cx: number
-  readonly cy: number
-  readonly ex: number
-  readonly ey: number
-  readonly labelX: number
-  readonly labelY: number
-  readonly strokeWidth: number
-  readonly dashed: boolean
+  readonly edge: SwarmGraphEdge; readonly path: string
+  readonly sx: number; readonly sy: number; readonly cx: number; readonly cy: number; readonly ex: number; readonly ey: number
+  readonly labelX: number; readonly labelY: number; readonly strokeWidth: number; readonly dashed: boolean
 }
-
 export interface MentionsGraphLayout {
-  readonly width: number
-  readonly height: number
-  readonly nodes: readonly PositionedMentionNode[]
-  readonly edges: readonly PositionedMentionEdge[]
-  readonly hiddenCount: number
+  readonly width: number; readonly height: number; readonly nodes: readonly PositionedMentionNode[]
+  readonly edges: readonly PositionedMentionEdge[]; readonly hiddenCount: number
 }
 
 export type BattlefieldZoneKind = 'coordinator' | 'working' | 'waiting' | 'done' | 'error'
 export type BattlefieldZoneTone = 'emerald' | 'accent' | 'slate' | 'rose' | 'gold'
-
 export interface BattlefieldMemberSlot {
-  readonly member: SwarmGraphMemberNode
-  readonly x: number
-  readonly y: number
-  readonly spriteSize: number
-  readonly displayLabel: string
-  readonly caption?: string
+  readonly member: SwarmGraphMemberNode; readonly x: number; readonly y: number; readonly spriteSize: number
+  readonly displayLabel: string; readonly caption?: string
 }
-
 export interface BattlefieldZone {
-  readonly id: BattlefieldZoneKind
-  readonly label: string
-  readonly sublabel: string
-  readonly statusTag: string
-  readonly count: number
-  readonly cx: number
-  readonly cy: number
-  readonly x: number
-  readonly y: number
-  readonly width: number
-  readonly height: number
-  readonly chamfer: number
-  readonly radius: number
-  readonly points: string
-  readonly innerPoints: string
-  readonly vertices: ReadonlyArray<readonly [number, number]>
-  readonly innerVertices: ReadonlyArray<readonly [number, number]>
-  readonly cornerPips: ReadonlyArray<readonly [number, number]>
-  readonly tone: BattlefieldZoneTone
-  readonly members: readonly SwarmGraphMemberNode[]
-  readonly slots: readonly BattlefieldMemberSlot[]
-  readonly overflowCount: number
-  readonly progressRatio?: number
-  readonly activeRatio?: number
+  readonly id: BattlefieldZoneKind; readonly label: string; readonly sublabel: string; readonly statusTag: string; readonly count: number
+  readonly cx: number; readonly cy: number; readonly x: number; readonly y: number; readonly width: number; readonly height: number
+  readonly chamfer: number; readonly radius: number; readonly points: string; readonly innerPoints: string
+  readonly vertices: ReadonlyArray<readonly [number, number]>; readonly innerVertices: ReadonlyArray<readonly [number, number]>
+  readonly cornerPips: ReadonlyArray<readonly [number, number]>; readonly tone: BattlefieldZoneTone
+  readonly members: readonly SwarmGraphMemberNode[]; readonly slots: readonly BattlefieldMemberSlot[]; readonly overflowCount: number
+  readonly progressRatio?: number; readonly activeRatio?: number
 }
-
 export type BattlefieldDispatchKind = 'tasks_done' | 'message_sent' | 'waiting_on'
-
 export interface BattlefieldDispatchVector {
-  readonly id: string
-  readonly kind: BattlefieldDispatchKind
-  readonly from: BattlefieldZoneKind
-  readonly to: BattlefieldZoneKind
-  readonly path: string
-  readonly sx: number
-  readonly sy: number
-  readonly cx: number
-  readonly cy: number
-  readonly ex: number
-  readonly ey: number
-  readonly dashed: boolean
+  readonly id: string; readonly kind: BattlefieldDispatchKind; readonly from: BattlefieldZoneKind; readonly to: BattlefieldZoneKind
+  readonly path: string; readonly sx: number; readonly sy: number; readonly cx: number; readonly cy: number
+  readonly ex: number; readonly ey: number; readonly dashed: boolean
 }
-
-export interface BattlefieldRangeRing {
-  readonly cx: number
-  readonly cy: number
-  readonly r: number
-  readonly dashed: boolean
-}
-
+export interface BattlefieldRangeRing { readonly cx: number; readonly cy: number; readonly r: number; readonly dashed: boolean }
 export interface BattlefieldGraphLayout {
-  readonly width: number
-  readonly height: number
-  readonly mapPadding: number
-  readonly gridStep: number
-  readonly commandCenter: readonly [number, number]
-  readonly rings: readonly BattlefieldRangeRing[]
-  readonly zones: readonly BattlefieldZone[]
-  readonly dispatches: readonly BattlefieldDispatchVector[]
+  readonly width: number; readonly height: number; readonly mapPadding: number; readonly gridStep: number
+  readonly commandCenter: readonly [number, number]; readonly rings: readonly BattlefieldRangeRing[]
+  readonly zones: readonly BattlefieldZone[]; readonly dispatches: readonly BattlefieldDispatchVector[]
 }
 
-/** Backwards-compatible type aliases for pre-Battlefield callers. */
 export type HiveCellKind = BattlefieldZoneKind
 export type HiveCellTone = BattlefieldZoneTone
 export type HiveMemberSlot = BattlefieldMemberSlot
@@ -226,1963 +91,551 @@ export type HiveFlightKind = BattlefieldDispatchKind
 export type HiveFlightArc = BattlefieldDispatchVector
 export type HiveGraphLayout = BattlefieldGraphLayout
 
-export interface CanvasLike {
-  width: number
-  height: number
-  getContext(contextId: '2d'): CanvasRenderingContext2D | null
-}
-
+export interface CanvasLike { width: number; height: number; getContext(contextId: '2d'): CanvasRenderingContext2D | null }
 export interface ExportSwarmGraphGifOptions {
-  readonly timeline: SwarmTimeline
-  readonly mode: SwarmGraphModeInput
-  readonly pacing: SwarmReplayPacing
-  readonly speed: SwarmReplaySpeed
-  readonly hideInactive: boolean
-  readonly expandAll: boolean
-  readonly title?: string
-  readonly width?: number
-  readonly height?: number
-  readonly maxFrames?: number
-  readonly filename?: string
+  readonly timeline: SwarmTimeline; readonly mode: SwarmGraphModeInput; readonly pacing: SwarmReplayPacing; readonly speed: SwarmReplaySpeed
+  readonly hideInactive: boolean; readonly expandAll: boolean; readonly title?: string; readonly width?: number; readonly height?: number
+  readonly maxFrames?: number; readonly filename?: string
   readonly createCanvas?: (width: number, height: number) => CanvasLike | null
   readonly download?: (bytes: Uint8Array, filename: string) => boolean
 }
-
 export interface ExportSwarmGraphGifResult {
-  readonly ok: boolean
-  readonly frames: number
-  readonly bytes: number
-  readonly filename: string
-  readonly error?: string
+  readonly ok: boolean; readonly frames: number; readonly bytes: number; readonly filename: string; readonly error?: string
 }
 
 const DAY_MS = 86_400_000
+const r1 = (n: number): number => Math.round(n * 10) / 10
+const inferRole = (name: string): SwarmMemberRole =>
+  name === 'coordinator' ? 'coordinator' : /^narrator(?:-\d+)?$/.test(name) ? 'narrator' : /^monitor(?:-\d+)?$/.test(name) ? 'monitor' : 'worker'
 
-/** Parse board timestamps (`YYYY-MM-DD HH:MM:SS`, ISO 8601, or `HH:MM[:SS]`) into epoch/relative ms. */
 export function parseSwarmTimestampMs(raw: string): number | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-
-  const clockOnly = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(trimmed)
-  if (clockOnly) {
-    const h = Number.parseInt(clockOnly[1] ?? '0', 10)
-    const m = Number.parseInt(clockOnly[2] ?? '0', 10)
-    const s = Number.parseInt(clockOnly[3] ?? '0', 10)
-    const ms = Number.parseInt((clockOnly[4] ?? '0').padEnd(3, '0'), 10)
-    if (h >= 0 && h < 24 && m >= 0 && m < 60 && s >= 0 && s < 60) {
-      return ((h * 3600 + m * 60 + s) * 1000) + ms
-    }
-    return null
+  const t = raw.trim()
+  if (!t) return null
+  const clk = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(t)
+  if (clk) {
+    const h = +clk[1]!, m = +clk[2]!, s = +(clk[3] ?? 0), ms = Number.parseInt((clk[4] ?? '0').padEnd(3, '0'), 10)
+    return h < 24 && m < 60 && s < 60 ? ((h * 3600 + m * 60 + s) * 1000) + ms : null
   }
-
-  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
-    ? trimmed.replace(/\s+/, 'T')
-    : trimmed
-  const parsed = Date.parse(normalized)
+  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(t) ? t.replace(/\s+/, 'T') : t)
   return Number.isFinite(parsed) ? parsed : null
 }
 
-/** Format elapsed duration cleanly (`"21h 02m"`, `"14m 08s"`, `"42s"`, `"0s"`). */
 export function formatSwarmDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0s'
-  const totalSec = Math.max(0, Math.round(ms / 1000))
-  if (totalSec < 60) return `${totalSec}s`
-  const totalMin = Math.floor(totalSec / 60)
-  const sec = totalSec % 60
-  if (totalMin < 60) {
-    return `${totalMin}m ${String(sec).padStart(2, '0')}s`
-  }
-  const hours = Math.floor(totalMin / 60)
-  const mins = totalMin % 60
-  return `${hours}h ${String(mins).padStart(2, '0')}m`
+  const sec = Math.max(0, Math.round(ms / 1000))
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  return min < 60 ? `${min}m ${String(sec % 60).padStart(2, '0')}s` : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}m`
 }
 
-/** Truncate an agent identifier smoothly while preserving legibility. */
-export function truncateLabel(label: string, maxChars: number): string {
-  if (maxChars <= 1) return label.slice(0, 1)
-  if (label.length <= maxChars) return label
-  return `${label.slice(0, maxChars - 1)}…`
-}
+export const truncateLabel = (label: string, max: number): string =>
+  max <= 1 ? label.slice(0, 1) : label.length <= max ? label : `${label.slice(0, max - 1)}…`
 
-function inferRoleFromName(name: string): SwarmMemberRole {
-  if (name === 'coordinator') return 'coordinator'
-  if (name === 'narrator' || /^narrator-\d+$/.test(name)) return 'narrator'
-  if (name === 'monitor' || /^monitor-\d+$/.test(name)) return 'monitor'
-  return 'worker'
-}
-
-interface ParsedMessageSignals {
-  readonly mentions: readonly string[]
-  readonly isBroadcast: boolean
-  readonly isDone: boolean
-}
-
-function parseMessageSignals(message: SwarmBoardMessage): ParsedMessageSignals {
-  const mentionSet = new Set<string>()
-  for (const name of message.mentions) {
-    const clean = name.trim()
-    if (clean && clean.toLowerCase() !== 'all' && clean !== message.agent) {
-      mentionSet.add(clean)
-    }
+function parseMessageSignals(msg: SwarmBoardMessage): { readonly mentions: readonly string[]; readonly isBroadcast: boolean; readonly isDone: boolean } {
+  const set = new Set<string>()
+  const add = (raw: string): void => { const c = raw.trim(); if (c && c.toLowerCase() !== 'all' && c !== msg.agent) set.add(c) }
+  for (const n of msg.mentions) add(n)
+  let isBroadcast = msg.broadcast === true, isDone = false
+  for (const tok of tokenizeSwarmMessage(msg.text, { allowBold: false, allowItalic: false, allowStrike: false })) {
+    if (tok.kind === 'broadcast') isBroadcast = true
+    else if (tok.kind === 'done') isDone = true
+    else if (tok.kind === 'mention') add(tok.name)
   }
-  let isBroadcast = message.broadcast === true
-  let isDone = false
-
-  for (const token of tokenizeSwarmMessage(message.text, { allowBold: false, allowItalic: false, allowStrike: false })) {
-    if (token.kind === 'broadcast') {
-      isBroadcast = true
-    } else if (token.kind === 'done') {
-      isDone = true
-    } else if (token.kind === 'mention') {
-      const clean = token.name.trim()
-      if (clean && clean.toLowerCase() !== 'all' && clean !== message.agent) {
-        mentionSet.add(clean)
-      }
-    }
-  }
-
-  return {
-    mentions: [...mentionSet],
-    isBroadcast,
-    isDone,
-  }
+  return { mentions: [...set], isBroadcast, isDone }
 }
 
 function buildMonotonicTimestamps(messages: readonly SwarmBoardMessage[]): readonly (number | null)[] {
-  const out: (number | null)[] = []
-  let dayOffset = 0
-  let prevClockOnly = false
-  let prevMs: number | null = null
-
-  for (const msg of messages) {
+  let dayOffset = 0, prevClock = false, prevMs: number | null = null
+  return messages.map(msg => {
     const isClock = /^\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(msg.time.trim())
     const parsed = parseSwarmTimestampMs(msg.time)
-    if (parsed === null) {
-      out.push(null)
-      continue
-    }
-    let adjusted = parsed + (isClock ? dayOffset : 0)
-    if (isClock && prevClockOnly && prevMs !== null && adjusted + 60_000 < prevMs) {
-      dayOffset += DAY_MS
-      adjusted += DAY_MS
-    }
-    prevMs = adjusted
-    prevClockOnly = isClock
-    out.push(adjusted)
-  }
-  return out
+    if (parsed === null) return null
+    let adj = parsed + (isClock ? dayOffset : 0)
+    if (isClock && prevClock && prevMs !== null && adj + 60_000 < prevMs) { dayOffset += DAY_MS; adj += DAY_MS }
+    prevMs = adj; prevClock = isClock
+    return adj
+  })
 }
 
-function mapStateToSpriteState(
-  state: SwarmGraphMemberState,
-  isCoordinator: boolean,
-  hasWorkingPeers: boolean,
-  isActiveSender: boolean,
-): SimurghSpriteState {
-  if (state === 'error') return 'error'
-  if (isCoordinator) {
-    if (state === 'killed') return 'killed'
-    return hasWorkingPeers || isActiveSender ? 'working' : 'waiting'
-  }
-  if (state === 'working') return 'working'
-  if (state === 'waiting') return 'waiting'
-  if (state === 'stopped') return 'stopped'
-  return 'killed'
-}
+const mapSpriteState = (state: SwarmGraphMemberState, isCoord: boolean, hasWorking: boolean, activeSender: boolean): SimurghSpriteState =>
+  state === 'error' ? 'error'
+    : isCoord ? (state === 'killed' ? 'killed' : hasWorking || activeSender ? 'working' : 'waiting')
+      : state === 'working' || state === 'waiting' || state === 'stopped' ? state : 'killed'
 
-/**
- * Build a deterministic timeline over board messages and live swarm status so
- * the Graph UI and GIF exporter can scrub smoothly across any step `0..N`.
- */
-export function computeSwarmTimeline(
-  status: SwarmStatusSnapshot | null | undefined,
-  messages: readonly SwarmBoardMessage[],
-): SwarmTimeline {
-  const sortedMessages = [...messages].sort((a, b) => a.seq - b.seq)
-  const parsedSignals = sortedMessages.map(parseMessageSignals)
-  const timestampsMs = buildMonotonicTimestamps(sortedMessages)
-
-  let firstTs: number | null = null
-  let lastTs: number | null = null
-  for (const ts of timestampsMs) {
-    if (ts === null) continue
-    if (firstTs === null) firstTs = ts
-    lastTs = ts
-  }
+export function computeSwarmTimeline(status: SwarmStatusSnapshot | null | undefined, messages: readonly SwarmBoardMessage[]): SwarmTimeline {
+  const sorted = [...messages].sort((a, b) => a.seq - b.seq)
+  const signals = sorted.map(parseMessageSignals)
+  const timestampsMs = buildMonotonicTimestamps(sorted)
+  let firstTs: number | null = null, lastTs: number | null = null
+  for (const ts of timestampsMs) if (ts !== null) { if (firstTs === null) firstTs = ts; lastTs = ts }
   const durationMs = firstTs !== null && lastTs !== null ? Math.max(0, lastTs - firstTs) : 0
   const durationLabel = formatSwarmDuration(durationMs)
-
-  const rosterByName = new Map<string, SwarmMemberSnapshot>()
-  for (const member of status?.members ?? []) {
-    rosterByName.set(member.name, member)
-  }
-
-  // Ensure all participants from board messages have a stable descriptor.
-  const allNames = new Set<string>(rosterByName.keys())
-  for (let i = 0; i < sortedMessages.length; i += 1) {
-    const msg = sortedMessages[i]!
-    const sig = parsedSignals[i]!
-    if (msg.agent) allNames.add(msg.agent)
-    for (const target of sig.mentions) allNames.add(target)
-  }
-
-  const coordinatorName =
-    [...rosterByName.values()].find(m => m.role === 'coordinator')?.name ??
-    (allNames.has('coordinator') ? 'coordinator' : null)
-
+  const roster = new Map((status?.members ?? []).map(m => [m.name, m] as const))
+  const allNames = new Set<string>(roster.keys())
+  sorted.forEach((m, i) => { if (m.agent) allNames.add(m.agent); for (const t of signals[i]!.mentions) allNames.add(t) })
+  const coordName = [...roster.values()].find(m => m.role === 'coordinator')?.name ?? (allNames.has('coordinator') ? 'coordinator' : null)
   const frameCache = new Map<number, SwarmGraphFrame>()
 
   const frameAt = (rawStep: number): SwarmGraphFrame => {
-    const totalSteps = sortedMessages.length
-    const step = Math.max(0, Math.min(totalSteps, Math.trunc(rawStep)))
-    const cached = frameCache.get(step)
-    if (cached) return cached
-
-    const isLive = step === totalSteps
-    const currentMessage = step > 0 ? (sortedMessages[step - 1] ?? null) : null
-    const currentSignal = step > 0 ? (parsedSignals[step - 1] ?? null) : null
-
-    const appeared = new Set<string>()
-    if (coordinatorName) appeared.add(coordinatorName)
-    if (isLive) {
-      for (const name of allNames) appeared.add(name)
-    }
-
-    const postCount = new Map<string, number>()
-    const receivedCount = new Map<string, number>()
-    const allCounts: Record<string, number> = {}
-    const postedWithoutMention = new Set<string>()
-    const lastSeqByMember = new Map<string, number>()
+    const totalSteps = sorted.length, step = Math.max(0, Math.min(totalSteps, Math.trunc(rawStep)))
+    const hit = frameCache.get(step)
+    if (hit) return hit
+    const isLive = step === totalSteps, curMsg = step > 0 ? sorted[step - 1] ?? null : null, curSig = step > 0 ? signals[step - 1] ?? null : null
+    const appeared = new Set<string>(isLive ? allNames : [])
+    if (coordName) appeared.add(coordName)
+    const postCount = new Map<string, number>(), recvCount = new Map<string, number>(), allCounts: Record<string, number> = {}
+    const postedNoMention = new Set<string>(), lastSeq = new Map<string, number>(), donePosted = new Set<string>()
     const edgeMap = new Map<string, { from: string; to: string; count: number; lastSeq: number }>()
-    const replayState = new Map<string, SwarmGraphMemberState>()
-    const donePosted = new Set<string>()
-
-    if (coordinatorName) {
-      replayState.set(coordinatorName, 'waiting')
-    }
+    const replayState = new Map<string, SwarmGraphMemberState>(coordName ? [[coordName, 'waiting']] : [])
 
     for (let i = 0; i < step; i += 1) {
-      const msg = sortedMessages[i]!
-      const sig = parsedSignals[i]!
-      const sender = msg.agent
+      const m = sorted[i]!, sig = signals[i]!, sender = m.agent
       if (!sender) continue
-
-      appeared.add(sender)
-      postCount.set(sender, (postCount.get(sender) ?? 0) + 1)
-      lastSeqByMember.set(sender, msg.seq)
-
-      if (sig.isBroadcast) {
-        allCounts[sender] = (allCounts[sender] ?? 0) + 1
-      }
-      if (sig.mentions.length === 0 && !sig.isBroadcast) {
-        postedWithoutMention.add(sender)
-      }
-
-      if (sig.isDone && sender !== coordinatorName) {
-        donePosted.add(sender)
-        replayState.set(sender, 'done')
-      } else if (sender !== coordinatorName) {
-        replayState.set(sender, sig.mentions.length > 0 ? 'waiting' : 'working')
-      } else {
-        replayState.set(sender, 'working')
-      }
-
+      appeared.add(sender); postCount.set(sender, (postCount.get(sender) ?? 0) + 1); lastSeq.set(sender, m.seq)
+      if (sig.isBroadcast) allCounts[sender] = (allCounts[sender] ?? 0) + 1
+      if (!sig.mentions.length && !sig.isBroadcast) postedNoMention.add(sender)
+      if (sig.isDone && sender !== coordName) { donePosted.add(sender); replayState.set(sender, 'done') }
+      else replayState.set(sender, sender === coordName ? 'working' : sig.mentions.length ? 'waiting' : 'working')
       for (const target of sig.mentions) {
-        appeared.add(target)
-        receivedCount.set(target, (receivedCount.get(target) ?? 0) + 1)
-        const key = `${sender}->${target}`
-        const existing = edgeMap.get(key)
-        if (existing) {
-          existing.count += 1
-          existing.lastSeq = msg.seq
-        } else {
-          edgeMap.set(key, { from: sender, to: target, count: 1, lastSeq: msg.seq })
-        }
-        if (target !== coordinatorName) {
-          // Being explicitly mentioned wakes a worker back up.
-          donePosted.delete(target)
-          replayState.set(target, 'working')
-        }
+        appeared.add(target); recvCount.set(target, (recvCount.get(target) ?? 0) + 1)
+        const key = `${sender}->${target}`, prev = edgeMap.get(key)
+        if (prev) { prev.count += 1; prev.lastSeq = m.seq } else edgeMap.set(key, { from: sender, to: target, count: 1, lastSeq: m.seq })
+        if (target !== coordName) { donePosted.delete(target); replayState.set(target, 'working') }
       }
-
       if (sig.isBroadcast) {
-        for (const name of appeared) {
-          if (name === sender || name === coordinatorName) continue
-          if (replayState.get(name) !== 'done') {
-            replayState.set(name, 'working')
-          }
-        }
+        for (const n of appeared) if (n !== sender && n !== coordName && replayState.get(n) !== 'done') replayState.set(n, 'working')
       }
     }
 
-    const activeSender = currentMessage?.agent ?? null
-    const activeRecipients = currentSignal?.mentions ?? []
-    const activeRecipientSet = new Set(activeRecipients)
-    const activeIsBroadcast = currentSignal?.isBroadcast ?? false
-    const activeIsDone = currentSignal?.isDone ?? false
-
-    // Resolve per-member state.
-    const resolvedStates = new Map<string, SwarmGraphMemberState>()
-    for (const name of appeared) {
-      const live = rosterByName.get(name)
-      const isCoord = name === coordinatorName || live?.role === 'coordinator'
+    const activeSender = curMsg?.agent ?? null, activeRecipients = curSig?.mentions ?? [], activeRecSet = new Set(activeRecipients)
+    const activeIsBroadcast = curSig?.isBroadcast ?? false, activeIsDone = curSig?.isDone ?? false
+    const resolved = new Map<string, SwarmGraphMemberState>()
+    for (const n of appeared) {
+      const live = roster.get(n), isCoord = n === coordName || live?.role === 'coordinator'
       if (isLive && live) {
-        if (live.killed || live.state === 'killed') {
-          resolvedStates.set(name, isCoord ? 'killed' : 'done')
-        } else if (live.error && !isCoord) {
-          resolvedStates.set(name, 'error')
-        } else if (live.state === 'working') {
-          resolvedStates.set(name, 'working')
-        } else if (live.state === 'stopped') {
-          resolvedStates.set(name, donePosted.has(name) && !isCoord ? 'done' : 'waiting')
-        } else {
-          // live.state === 'waiting'
-          resolvedStates.set(name, donePosted.has(name) && !isCoord ? 'done' : 'waiting')
-        }
-      } else {
-        const inferred = replayState.get(name) ?? (donePosted.has(name) && !isCoord ? 'done' : 'waiting')
-        resolvedStates.set(name, inferred)
-      }
+        resolved.set(n, live.killed || live.state === 'killed' ? (isCoord ? 'killed' : 'done')
+          : live.error && !isCoord ? 'error'
+            : live.state === 'working' ? 'working' : donePosted.has(n) && !isCoord ? 'done' : 'waiting')
+      } else resolved.set(n, replayState.get(n) ?? (donePosted.has(n) && !isCoord ? 'done' : 'waiting'))
     }
-
-    const anyWorkerWorking = [...appeared].some(
-      name => name !== coordinatorName && resolvedStates.get(name) === 'working',
-    )
-
+    const anyWorking = [...appeared].some(n => n !== coordName && resolved.get(n) === 'working')
     const members: SwarmGraphMemberNode[] = [...appeared]
-      .sort((a, b) => {
-        if (a === coordinatorName) return -1
-        if (b === coordinatorName) return 1
-        return a.localeCompare(b)
-      })
+      .sort((a, b) => (a === coordName ? -1 : b === coordName ? 1 : a.localeCompare(b)))
       .map(name => {
-        const live = rosterByName.get(name)
-        const role = live?.role ?? inferRoleFromName(name)
-        const isCoordinator = role === 'coordinator' || name === coordinatorName
-        const state = resolvedStates.get(name) ?? 'waiting'
-        const isActiveSender = activeSender === name
-        const isActiveRecipient = activeRecipientSet.has(name) || (activeIsBroadcast && activeSender !== null && name !== activeSender)
-        const spriteRole = resolveSimurghRole(name, role)
-        const spriteState = mapStateToSpriteState(state, isCoordinator, anyWorkerWorking, isActiveSender)
+        const live = roster.get(name), role = live?.role ?? inferRole(name), isCoord = role === 'coordinator' || name === coordName
+        const state = resolved.get(name) ?? 'waiting', isSender = activeSender === name
         return {
-          name,
-          role,
-          spriteRole,
-          spriteState,
-          state,
-          model: live?.model_display_name || live?.model || '',
-          isCoordinator,
-          postCount: postCount.get(name) ?? 0,
-          allCount: allCounts[name] ?? 0,
-          postedWithoutMention: postedWithoutMention.has(name),
-          receivedCount: receivedCount.get(name) ?? 0,
-          isActiveSender,
-          isActiveRecipient,
-          lastSeq: lastSeqByMember.get(name) ?? live?.last_post_seq ?? null,
-          ...(live?.error ? { error: live.error } : {}),
-          ...(live?.current_activity ? { currentActivity: live.current_activity } : {}),
+          name, role, spriteRole: resolveSimurghRole(name, role), spriteState: mapSpriteState(state, isCoord, anyWorking, isSender),
+          state, model: live?.model_display_name || live?.model || '', isCoordinator: isCoord,
+          postCount: postCount.get(name) ?? 0, allCount: allCounts[name] ?? 0, postedWithoutMention: postedNoMention.has(name),
+          receivedCount: recvCount.get(name) ?? 0, isActiveSender: isSender,
+          isActiveRecipient: activeRecSet.has(name) || (activeIsBroadcast && activeSender !== null && name !== activeSender),
+          lastSeq: lastSeq.get(name) ?? live?.last_post_seq ?? null,
+          ...(live?.error ? { error: live.error } : {}), ...(live?.current_activity ? { currentActivity: live.current_activity } : {}),
         }
       })
 
     const edges: SwarmGraphEdge[] = [...edgeMap.values()]
       .sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
-      .map(entry => ({
-        id: `m:${entry.from}->${entry.to}`,
-        from: entry.from,
-        to: entry.to,
-        count: entry.count,
-        kind: 'mention',
-        lastSeq: entry.lastSeq,
-        isActive:
-          currentMessage !== null &&
-          entry.from === currentMessage.agent &&
-          activeRecipientSet.has(entry.to),
-      }))
-
+      .map(e => ({ id: `m:${e.from}->${e.to}`, from: e.from, to: e.to, count: e.count, kind: 'mention', lastSeq: e.lastSeq, isActive: curMsg !== null && e.from === curMsg.agent && activeRecSet.has(e.to) }))
     const broadcastEdges: SwarmGraphEdge[] = []
-    const appearedList = members.map(m => m.name)
     for (const [author, count] of Object.entries(allCounts)) {
       if (count <= 0) continue
-      for (const target of appearedList) {
-        if (target === author) continue
-        broadcastEdges.push({
-          id: `b:${author}->${target}`,
-          from: author,
-          to: target,
-          count,
-          kind: 'broadcast',
-          lastSeq: lastSeqByMember.get(author) ?? step,
-          isActive: activeIsBroadcast && activeSender === author,
-        })
+      for (const m of members) if (m.name !== author) {
+        broadcastEdges.push({ id: `b:${author}->${m.name}`, from: author, to: m.name, count, kind: 'broadcast', lastSeq: lastSeq.get(author) ?? step, isActive: activeIsBroadcast && activeSender === author })
       }
     }
 
     let coordinator: SwarmGraphMemberNode | null = null
-    const working: SwarmGraphMemberNode[] = []
-    const waiting: SwarmGraphMemberNode[] = []
-    const done: SwarmGraphMemberNode[] = []
-    const error: SwarmGraphMemberNode[] = []
-
-    for (const member of members) {
-      if (member.isCoordinator) {
-        coordinator = member
-      } else if (member.state === 'error') {
-        error.push(member)
-      } else if (member.state === 'working') {
-        working.push(member)
-      } else if (member.state === 'done' || member.state === 'killed') {
-        done.push(member)
-      } else {
-        waiting.push(member)
-      }
+    const working: SwarmGraphMemberNode[] = [], waiting: SwarmGraphMemberNode[] = [], done: SwarmGraphMemberNode[] = [], error: SwarmGraphMemberNode[] = []
+    for (const m of members) {
+      if (m.isCoordinator) coordinator = m
+      else if (m.state === 'error') error.push(m)
+      else if (m.state === 'working') working.push(m)
+      else if (m.state === 'done' || m.state === 'killed') done.push(m)
+      else waiting.push(m)
     }
-
-    const stepTs = step > 0 ? (timestampsMs[step - 1] ?? null) : firstTs
-    const elapsedMs = firstTs !== null && stepTs !== null ? Math.max(0, stepTs - firstTs) : 0
-    const elapsedLabel = step === totalSteps ? durationLabel : formatSwarmDuration(elapsedMs)
-
+    const stepTs = step > 0 ? timestampsMs[step - 1] ?? null : firstTs
     const frame: SwarmGraphFrame = {
-      step,
-      totalSteps,
-      isLive,
-      currentMessage,
-      activeSender,
-      activeRecipients,
-      activeIsBroadcast,
-      activeIsDone,
-      members,
-      edges,
-      broadcastEdges,
-      allCounts,
-      postedWithoutMention,
-      buckets: { coordinator, working, waiting, done, error },
-      doneCount: done.length,
-      totalWorkers: working.length + waiting.length + done.length + error.length,
-      postCount: step,
-      elapsedLabel,
+      step, totalSteps, isLive, currentMessage: curMsg, activeSender, activeRecipients, activeIsBroadcast, activeIsDone,
+      members, edges, broadcastEdges, allCounts, postedWithoutMention: postedNoMention,
+      buckets: { coordinator, working, waiting, done, error }, doneCount: done.length,
+      totalWorkers: working.length + waiting.length + done.length + error.length, postCount: step,
+      elapsedLabel: step === totalSteps ? durationLabel : formatSwarmDuration(firstTs !== null && stepTs !== null ? Math.max(0, stepTs - firstTs) : 0),
     }
-
     frameCache.set(step, frame)
     return frame
   }
 
-  const stepDelayMs = (
-    step: number,
-    pacing: SwarmReplayPacing,
-    speed: SwarmReplaySpeed,
-  ): number => {
-    const safeSpeed = speed > 0 ? speed : 1
-    if (pacing === 'even' || step <= 1 || step > sortedMessages.length) {
-      return Math.max(90, Math.round(520 / safeSpeed))
-    }
-    const prevTs = timestampsMs[step - 2] ?? null
-    const currTs = timestampsMs[step - 1] ?? null
-    if (prevTs === null || currTs === null) {
-      return Math.max(90, Math.round(520 / safeSpeed))
-    }
-    const delta = Math.max(0, currTs - prevTs)
-    // Compress multi-hour real-time gaps logarithmically so replay never stalls.
-    const scaled =
-      delta <= 2000
-        ? Math.max(180, delta * 0.65)
-        : 1300 + Math.log10(delta / 2000 + 1) * 750
-    return Math.max(90, Math.min(2600, Math.round(scaled / safeSpeed)))
+  const stepDelayMs = (step: number, pacing: SwarmReplayPacing, speed: SwarmReplaySpeed): number => {
+    const s = speed > 0 ? speed : 1
+    if (pacing === 'even' || step <= 1 || step > sorted.length) return Math.max(90, Math.round(520 / s))
+    const p = timestampsMs[step - 2] ?? null, c = timestampsMs[step - 1] ?? null
+    if (p === null || c === null) return Math.max(90, Math.round(520 / s))
+    const d = Math.max(0, c - p)
+    return Math.max(90, Math.min(2600, Math.round((d <= 2000 ? Math.max(180, d * 0.65) : 1300 + Math.log10(d / 2000 + 1) * 750) / s)))
   }
 
-  return {
-    totalPosts: sortedMessages.length,
-    durationMs,
-    durationLabel,
-    timestampsMs,
-    frameAt,
-    stepDelayMs,
-  }
+  return { totalPosts: sorted.length, durationMs, durationLabel, timestampsMs, frameAt, stepDelayMs }
 }
 
-function pillEdgeAnchor(
-  from: PositionedMentionNode,
-  to: PositionedMentionNode,
-  pad: number,
-): readonly [number, number] {
-  const dx = to.x - from.x
-  const dy = to.y - from.y
-  const len = Math.hypot(dx, dy)
+function pillEdgeAnchor(from: PositionedMentionNode, to: PositionedMentionNode, pad: number): readonly [number, number] {
+  const dx = to.x - from.x, dy = to.y - from.y, len = Math.hypot(dx, dy)
   if (len < 0.001) return [from.x, from.y]
-  const ux = dx / len
-  const uy = dy / len
-  const hw = from.width / 2 + pad
-  const hh = from.height / 2 + pad
-  const tx = Math.abs(ux) > 1e-4 ? hw / Math.abs(ux) : Number.POSITIVE_INFINITY
-  const ty = Math.abs(uy) > 1e-4 ? hh / Math.abs(uy) : Number.POSITIVE_INFINITY
-  const t = Math.min(tx, ty)
+  const ux = dx / len, uy = dy / len
+  const t = Math.min(Math.abs(ux) > 1e-4 ? (from.width / 2 + pad) / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-4 ? (from.height / 2 + pad) / Math.abs(uy) : Infinity)
   return [from.x + ux * t, from.y + uy * t]
 }
 
-/**
- * Compute deterministic non-overlapping Mentions directed graph coordinates
- * matching the top-Coordinator + balanced staggered worker rows layout.
- */
-export function layoutMentionsGraph(
-  frame: SwarmGraphFrame,
-  options: MentionsLayoutOptions,
-): MentionsGraphLayout {
-  const width = Math.max(360, Math.round(options.width))
-  const minHeight = Math.max(280, Math.round(options.height))
-
-  const activeEdgesAll = options.expandAll
-    ? [...frame.edges, ...frame.broadcastEdges]
-    : [...frame.edges]
-
-  const connectedNames = new Set<string>()
-  for (const edge of activeEdgesAll) {
-    connectedNames.add(edge.from)
-    connectedNames.add(edge.to)
+export function layoutMentionsGraph(frame: SwarmGraphFrame, options: MentionsLayoutOptions): MentionsGraphLayout {
+  const width = Math.max(360, Math.round(options.width)), minHeight = Math.max(280, Math.round(options.height))
+  const allEdges = options.expandAll ? [...frame.edges, ...frame.broadcastEdges] : [...frame.edges]
+  const connected = new Set<string>()
+  for (const e of allEdges) { connected.add(e.from); connected.add(e.to) }
+  const visible = frame.members.filter(m => !options.hideInactive || m.isCoordinator || m.state === 'working' || m.state === 'waiting' || m.state === 'error' || connected.has(m.name) || m.postCount > 0)
+  const hiddenCount = Math.max(0, frame.members.length - visible.length)
+  const coord = visible.find(m => m.isCoordinator) ?? null, workers = visible.filter(m => !m.isCoordinator)
+  const nodes: PositionedMentionNode[] = [], nodeByName = new Map<string, PositionedMentionNode>()
+  const usableW = Math.max(300, width - 44)
+  if (coord) {
+    const cn: PositionedMentionNode = { member: coord, x: width / 2, y: 44, width: Math.min(168, Math.max(132, Math.round(coord.name.length * 7.6 + 52))), height: 32, rx: 16, displayLabel: truncateLabel(coord.name, 16) }
+    nodes.push(cn); nodeByName.set(coord.name, cn)
   }
-
-  const visibleMembers = frame.members.filter(member => {
-    if (!options.hideInactive) return true
-    if (member.isCoordinator) return true
-    if (member.state === 'working' || member.state === 'waiting' || member.state === 'error') {
-      return true
-    }
-    return connectedNames.has(member.name) || member.postCount > 0
-  })
-
-  const hiddenCount = Math.max(0, frame.members.length - visibleMembers.length)
-  const coordinator = visibleMembers.find(m => m.isCoordinator) ?? null
-  const workers = visibleMembers.filter(m => !m.isCoordinator)
-
-  const nodes: PositionedMentionNode[] = []
-  const nodeByName = new Map<string, PositionedMentionNode>()
-
-  const padX = 22
-  const usableW = Math.max(300, width - padX * 2)
-
-  if (coordinator) {
-    const coordW = Math.min(168, Math.max(132, Math.round(coordinator.name.length * 7.6 + 52)))
-    const coordNode: PositionedMentionNode = {
-      member: coordinator,
-      x: width / 2,
-      y: 44,
-      width: coordW,
-      height: 32,
-      rx: 16,
-      displayLabel: truncateLabel(coordinator.name, 16),
-    }
-    nodes.push(coordNode)
-    nodeByName.set(coordinator.name, coordNode)
-  }
-
-  const workerCount = workers.length
   let totalHeight = minHeight
-
-  if (workerCount > 0) {
-    const maxColsByWidth = Math.max(2, Math.min(5, Math.floor((usableW + 14) / 132)))
-    const cols =
-      workerCount <= maxColsByWidth
-        ? workerCount
-        : workerCount <= 8
-          ? Math.min(4, maxColsByWidth)
-          : maxColsByWidth
-
-    const gapX = cols >= 5 ? 12 : cols === 4 ? 16 : 22
-    const pillW = Math.min(152, Math.max(96, Math.floor((usableW - gapX * (cols - 1)) / cols)))
-    const pillH = 28
-    const maxChars = Math.max(8, Math.floor((pillW - 40) / 6.8))
-    const staggerY = cols >= 3 && workerCount >= 6 ? 12 : 0
-    const rowGap = Math.max(54, pillH + staggerY + 24)
-    const startY = coordinator ? 116 : 46
-    const rows = Math.ceil(workerCount / cols)
-
-    for (let index = 0; index < workerCount; index += 1) {
-      const worker = workers[index]!
-      const row = Math.floor(index / cols)
-      const col = index % cols
-      const rowCount = row === rows - 1 ? workerCount - row * cols : cols
-      const rowWidth = rowCount * pillW + (rowCount - 1) * gapX
-      const rowStartX = (width - rowWidth) / 2 + pillW / 2
-      const x = rowStartX + col * (pillW + gapX)
-      const colStagger = rowCount >= 3 && col % 2 === 1 ? staggerY : 0
-      const y = startY + row * rowGap + colStagger
-
-      const positioned: PositionedMentionNode = {
-        member: worker,
-        x: Math.round(x * 10) / 10,
-        y: Math.round(y * 10) / 10,
-        width: pillW,
-        height: pillH,
-        rx: 14,
-        displayLabel: truncateLabel(worker.name, maxChars),
-      }
-      nodes.push(positioned)
-      nodeByName.set(worker.name, positioned)
-    }
-
-    const maxNodeY = nodes.reduce((max, n) => Math.max(max, n.y + n.height / 2), 0)
-    totalHeight = Math.max(minHeight, Math.ceil(maxNodeY + 30))
+  if (workers.length > 0) {
+    const maxCols = Math.max(2, Math.min(5, Math.floor((usableW + 14) / 132)))
+    const cols = workers.length <= maxCols ? workers.length : workers.length <= 8 ? Math.min(4, maxCols) : maxCols
+    const gapX = cols >= 5 ? 12 : cols === 4 ? 16 : 22, pillW = Math.min(152, Math.max(96, Math.floor((usableW - gapX * (cols - 1)) / cols)))
+    const pillH = 28, maxChars = Math.max(8, Math.floor((pillW - 40) / 6.8)), staggerY = cols >= 3 && workers.length >= 6 ? 12 : 0
+    const rowGap = Math.max(54, pillH + staggerY + 24), startY = coord ? 116 : 46, rows = Math.ceil(workers.length / cols)
+    workers.forEach((w, idx) => {
+      const row = Math.floor(idx / cols), col = idx % cols, rowCount = row === rows - 1 ? workers.length - row * cols : cols
+      const rowStartX = (width - (rowCount * pillW + (rowCount - 1) * gapX)) / 2 + pillW / 2
+      const pos: PositionedMentionNode = { member: w, x: r1(rowStartX + col * (pillW + gapX)), y: r1(startY + row * rowGap + (rowCount >= 3 && col % 2 === 1 ? staggerY : 0)), width: pillW, height: pillH, rx: 14, displayLabel: truncateLabel(w.name, maxChars) }
+      nodes.push(pos); nodeByName.set(w.name, pos)
+    })
+    totalHeight = Math.max(minHeight, Math.ceil(nodes.reduce((m, n) => Math.max(m, n.y + n.height / 2), 0) + 30))
   }
-
-  const visibleEdges = activeEdgesAll.filter(
-    edge => nodeByName.has(edge.from) && nodeByName.has(edge.to) && edge.from !== edge.to,
-  )
-
-  const directedPairs = new Set(visibleEdges.map(e => `${e.from}->${e.to}`))
-  const placedLabels: Array<{ x: number; y: number }> = []
-
-  const positionedEdges: PositionedMentionEdge[] = visibleEdges.map((edge, idx) => {
-    const fromNode = nodeByName.get(edge.from)!
-    const toNode = nodeByName.get(edge.to)!
-    const [sx, sy] = pillEdgeAnchor(fromNode, toNode, 1)
-    const [ex, ey] = pillEdgeAnchor(toNode, fromNode, 4)
-
-    const dx = ex - sx
-    const dy = ey - sy
-    const dist = Math.hypot(dx, dy) || 1
-    const nx = -dy / dist
-    const ny = dx / dist
-
-    const isBidirectional = directedPairs.has(`${edge.to}->${edge.from}`)
-    let offset = 0
-    if (isBidirectional) {
-      offset = Math.min(26, Math.max(14, dist * 0.14))
-    } else if (edge.kind === 'broadcast') {
-      offset = (idx % 2 === 0 ? 1 : -1) * Math.min(22, dist * 0.09)
-    } else if (Math.abs(dx) < 28 && dist > 90) {
-      // Gently bow long vertical edges so they route cleanly around middle nodes.
-      offset = (idx % 2 === 0 ? 1 : -1) * Math.min(28, dist * 0.12)
-    } else {
-      offset = Math.min(14, dist * 0.06) * (fromNode.x <= toNode.x ? 1 : -1)
-    }
-
-    const cx = (sx + ex) / 2 + nx * offset
-    const cy = (sy + ey) / 2 + ny * offset
-
-    // Evaluate quadratic Bezier slightly off-center (t = 0.44) for cleaner count labels.
-    const t = 0.44
-    const omt = 1 - t
-    let labelX = omt * omt * sx + 2 * omt * t * cx + t * t * ex
-    let labelY = omt * omt * sy + 2 * omt * t * cy + t * t * ey
-
-    for (const prev of placedLabels) {
-      if (Math.hypot(prev.x - labelX, prev.y - labelY) < 15) {
-        labelX += nx * 11
-        labelY += ny * 11
-      }
-    }
-    if (edge.count > 1) {
-      placedLabels.push({ x: labelX, y: labelY })
-    }
-
-    const strokeWidth =
-      edge.kind === 'broadcast'
-        ? 1.15
-        : Math.round(Math.min(3.8, 1.15 + Math.log2(edge.count + 1) * 0.85) * 100) / 100
-
-    const r1 = (n: number): number => Math.round(n * 10) / 10
-
-    return {
-      edge,
-      path: `M ${r1(sx)} ${r1(sy)} Q ${r1(cx)} ${r1(cy)} ${r1(ex)} ${r1(ey)}`,
-      sx: r1(sx),
-      sy: r1(sy),
-      cx: r1(cx),
-      cy: r1(cy),
-      ex: r1(ex),
-      ey: r1(ey),
-      labelX: r1(labelX),
-      labelY: r1(labelY),
-      strokeWidth,
-      dashed: edge.kind === 'broadcast',
-    }
+  const visEdges = allEdges.filter(e => nodeByName.has(e.from) && nodeByName.has(e.to) && e.from !== e.to)
+  const pairs = new Set(visEdges.map(e => `${e.from}->${e.to}`)), placedLabels: Array<{ x: number; y: number }> = []
+  const edges: PositionedMentionEdge[] = visEdges.map((edge, idx) => {
+    const f = nodeByName.get(edge.from)!, t = nodeByName.get(edge.to)!
+    const [sx, sy] = pillEdgeAnchor(f, t, 1), [ex, ey] = pillEdgeAnchor(t, f, 4)
+    const dx = ex - sx, dy = ey - sy, dist = Math.hypot(dx, dy) || 1, nx = -dy / dist, ny = dx / dist
+    const offset = pairs.has(`${edge.to}->${edge.from}`) ? Math.min(26, Math.max(14, dist * 0.14))
+      : edge.kind === 'broadcast' ? (idx % 2 === 0 ? 1 : -1) * Math.min(22, dist * 0.09)
+        : Math.abs(dx) < 28 && dist > 90 ? (idx % 2 === 0 ? 1 : -1) * Math.min(28, dist * 0.12)
+          : Math.min(14, dist * 0.06) * (f.x <= t.x ? 1 : -1)
+    const cx = (sx + ex) / 2 + nx * offset, cy = (sy + ey) / 2 + ny * offset, u = 0.44, o = 1 - u
+    let lx = o * o * sx + 2 * o * u * cx + u * u * ex, ly = o * o * sy + 2 * o * u * cy + u * u * ey
+    for (const p of placedLabels) if (Math.hypot(p.x - lx, p.y - ly) < 15) { lx += nx * 11; ly += ny * 11 }
+    if (edge.count > 1) placedLabels.push({ x: lx, y: ly })
+    const sw = edge.kind === 'broadcast' ? 1.15 : Math.round(Math.min(3.8, 1.15 + Math.log2(edge.count + 1) * 0.85) * 100) / 100
+    return { edge, path: `M ${r1(sx)} ${r1(sy)} Q ${r1(cx)} ${r1(cy)} ${r1(ex)} ${r1(ey)}`, sx: r1(sx), sy: r1(sy), cx: r1(cx), cy: r1(cy), ex: r1(ex), ey: r1(ey), labelX: r1(lx), labelY: r1(ly), strokeWidth: sw, dashed: edge.kind === 'broadcast' }
   })
-
-  return {
-    width,
-    height: totalHeight,
-    nodes,
-    edges: positionedEdges,
-    hiddenCount,
-  }
+  return { width, height: totalHeight, nodes, edges, hiddenCount }
 }
 
-/** Generate 8 clockwise vertices for a crisp chamfered-octagon (cut-corner) tactical zone. */
-export function chamferedOctagonVertices(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  chamfer: number,
-): ReadonlyArray<readonly [number, number]> {
-  const c = Math.max(0, Math.min(chamfer, width / 2, height / 2))
-  const r1 = (n: number): number => Math.round(n * 10) / 10
-  return [
-    [r1(x + c), r1(y)],
-    [r1(x + width - c), r1(y)],
-    [r1(x + width), r1(y + c)],
-    [r1(x + width), r1(y + height - c)],
-    [r1(x + width - c), r1(y + height)],
-    [r1(x + c), r1(y + height)],
-    [r1(x), r1(y + height - c)],
-    [r1(x), r1(y + c)],
-  ]
+export function chamferedOctagonVertices(x: number, y: number, w: number, h: number, chamfer: number): ReadonlyArray<readonly [number, number]> {
+  const c = Math.max(0, Math.min(chamfer, w / 2, h / 2))
+  return [[r1(x + c), r1(y)], [r1(x + w - c), r1(y)], [r1(x + w), r1(y + c)], [r1(x + w), r1(y + h - c)], [r1(x + w - c), r1(y + h)], [r1(x + c), r1(y + h)], [r1(x), r1(y + h - c)], [r1(x), r1(y + c)]]
 }
 
-/** Exact containment check for a chamfered octagonal zone with optional outer clearance `pad`. */
-export function isPointInsideChamferedRect(
-  px: number,
-  py: number,
-  zone: Pick<BattlefieldZone, 'cx' | 'cy' | 'width' | 'height' | 'chamfer'>,
-  pad = 0,
-): boolean {
-  const hx = zone.width / 2
-  const hy = zone.height / 2
-  const dx = Math.abs(px - zone.cx)
-  const dy = Math.abs(py - zone.cy)
-  return (
-    dx <= hx + pad &&
-    dy <= hy + pad &&
-    dx + dy <= hx + hy - zone.chamfer + pad * Math.SQRT2
-  )
+export function isPointInsideChamferedRect(px: number, py: number, zone: Pick<BattlefieldZone, 'cx' | 'cy' | 'width' | 'height' | 'chamfer'>, pad = 0): boolean {
+  const hx = zone.width / 2, hy = zone.height / 2, dx = Math.abs(px - zone.cx), dy = Math.abs(py - zone.cy)
+  return dx <= hx + pad && dy <= hy + pad && dx + dy <= hx + hy - zone.chamfer + pad * Math.SQRT2
 }
 
-function chamferedRectRayDistance(
-  width: number,
-  height: number,
-  chamfer: number,
-  ux: number,
-  uy: number,
-): number {
-  const hx = width / 2
-  const hy = height / 2
-  const ax = Math.abs(ux)
-  const ay = Math.abs(uy)
-  const tx = ax > 1e-6 ? hx / ax : Number.POSITIVE_INFINITY
-  const ty = ay > 1e-6 ? hy / ay : Number.POSITIVE_INFINITY
-  const td = ax + ay > 1e-6 ? (hx + hy - chamfer) / (ax + ay) : Number.POSITIVE_INFINITY
-  return Math.min(tx, ty, td)
+function chamferedRayDist(w: number, h: number, chamfer: number, ux: number, uy: number): number {
+  const hx = w / 2, hy = h / 2, ax = Math.abs(ux), ay = Math.abs(uy)
+  return Math.min(ax > 1e-6 ? hx / ax : Infinity, ay > 1e-6 ? hy / ay : Infinity, ax + ay > 1e-6 ? (hx + hy - chamfer) / (ax + ay) : Infinity)
 }
 
-function battlefieldZoneHeight(memberCount: number): number {
-  const shown = Math.max(1, Math.min(6, memberCount))
-  const overflow = memberCount > 6 ? 26 : 10
-  return 34 + 6 + shown * 28 + overflow
+const zoneHeight = (n: number): number => 40 + Math.max(1, Math.min(6, n)) * 28 + (n > 6 ? 26 : 10)
+const rowCaption = (m: SwarmGraphMemberNode): string => m.error || m.currentActivity || (m.state === 'done' || m.state === 'killed' ? 'done' : m.state === 'error' ? 'failed' : m.state === 'working' || m.state === 'waiting' ? m.state : 'idle')
+
+interface RawZone {
+  readonly id: BattlefieldZoneKind; readonly label: string; readonly sublabel: string; readonly statusTag: string; readonly count: number
+  readonly cx: number; readonly cy: number; readonly width: number; readonly height: number; readonly chamfer: number
+  readonly tone: BattlefieldZoneTone; readonly members: readonly SwarmGraphMemberNode[]; readonly progressRatio?: number; readonly activeRatio?: number
 }
 
-function memberRowCaption(member: SwarmGraphMemberNode): string {
-  if (member.error) return member.error
-  if (member.currentActivity) return member.currentActivity
-  if (member.state === 'working') return 'working'
-  if (member.state === 'waiting') return 'waiting'
-  if (member.state === 'done' || member.state === 'killed') return 'done'
-  if (member.state === 'error') return 'failed'
-  return 'idle'
-}
-
-function buildBattlefieldWorkerSlots(
-  members: readonly SwarmGraphMemberNode[],
-  x: number,
-  y: number,
-  width: number,
-  _height: number,
-): { readonly slots: readonly BattlefieldMemberSlot[]; readonly overflowCount: number } {
-  const maxVisible = 6
-  const shown = members.slice(0, maxVisible)
-  const overflowCount = Math.max(0, members.length - shown.length)
-  if (shown.length === 0) return { slots: [], overflowCount }
-
-  const r1 = (n: number): number => Math.round(n * 10) / 10
-  const rowH = 28
-  const startY = y + 34 + 6 + rowH / 2
-  const availTextW = Math.max(100, width - 38 - 28)
-  const maxNameChars = Math.max(12, Math.min(22, Math.floor((availTextW * 0.62) / 6.8)))
-
-  const slots: BattlefieldMemberSlot[] = shown.map((member, rowIdx) => {
-    const displayLabel = truncateLabel(member.name, maxNameChars)
-    const namePx = displayLabel.length * 7.2
-    const remPx = availTextW - namePx - 14
-    const rawCaption = memberRowCaption(member)
-    const caption =
-      remPx >= 42 ? truncateLabel(rawCaption, Math.max(6, Math.floor(remPx / 5.8))) : undefined
-
-    return {
-      member,
-      x: r1(x + width / 2),
-      y: r1(startY + rowIdx * rowH),
-      spriteSize: 14,
-      displayLabel,
-      ...(caption ? { caption } : {}),
-    }
-  })
-
-  return { slots, overflowCount }
-}
-
-function makeBattlefieldZone(input: {
-  readonly id: BattlefieldZoneKind
-  readonly label: string
-  readonly sublabel: string
-  readonly statusTag: string
-  readonly count: number
-  readonly cx: number
-  readonly cy: number
-  readonly width: number
-  readonly height: number
-  readonly chamfer: number
-  readonly tone: BattlefieldZoneTone
-  readonly members: readonly SwarmGraphMemberNode[]
-  readonly progressRatio?: number
-  readonly activeRatio?: number
-}): BattlefieldZone {
-  const r1 = (n: number): number => Math.round(n * 10) / 10
-  const x = r1(input.cx - input.width / 2)
-  const y = r1(input.cy - input.height / 2)
+function makeBattlefieldZone(input: RawZone): BattlefieldZone {
+  const x = r1(input.cx - input.width / 2), y = r1(input.cy - input.height / 2)
   const vertices = chamferedOctagonVertices(x, y, input.width, input.height, input.chamfer)
   const points = vertices.map(([vx, vy]) => `${vx},${vy}`).join(' ')
-  const radius = 10
-
+  let slots: BattlefieldMemberSlot[], overflowCount = 0
   if (input.id === 'coordinator') {
     const coord = input.members[0]
-    const slots: BattlefieldMemberSlot[] = coord
-      ? [
-          {
-            member: coord,
-            x: r1(x + 23),
-            y: r1(y + 24),
-            spriteSize: 14,
-            displayLabel: coord.name,
-            caption: input.sublabel,
-          },
-        ]
-      : []
-    return {
-      ...input,
-      x,
-      y,
-      radius,
-      points,
-      innerPoints: points,
-      vertices,
-      innerVertices: vertices,
-      cornerPips: [],
-      slots,
-      overflowCount: 0,
-    }
+    slots = coord ? [{ member: coord, x: r1(x + 23), y: r1(y + 24), spriteSize: 14, displayLabel: coord.name, caption: input.sublabel }] : []
+  } else {
+    const shown = input.members.slice(0, 6)
+    overflowCount = Math.max(0, input.members.length - shown.length)
+    const availW = Math.max(100, input.width - 66), maxName = Math.max(12, Math.min(22, Math.floor((availW * 0.62) / 6.8)))
+    slots = shown.map((member, i) => {
+      const displayLabel = truncateLabel(member.name, maxName), rem = availW - displayLabel.length * 7.2 - 14
+      const caption = rem >= 42 ? truncateLabel(rowCaption(member), Math.max(6, Math.floor(rem / 5.8))) : undefined
+      return { member, x: r1(x + input.width / 2), y: r1(y + 54 + i * 28), spriteSize: 14, displayLabel, ...(caption ? { caption } : {}) }
+    })
   }
-
-  const { slots, overflowCount } = buildBattlefieldWorkerSlots(
-    input.members,
-    x,
-    y,
-    input.width,
-    input.height,
-  )
-  return {
-    ...input,
-    x,
-    y,
-    radius,
-    points,
-    innerPoints: points,
-    vertices,
-    innerVertices: vertices,
-    cornerPips: [],
-    slots,
-    overflowCount,
-  }
+  return { ...input, x, y, radius: 10, points, innerPoints: points, vertices, innerVertices: vertices, cornerPips: [], slots, overflowCount }
 }
 
-/**
- * Compute deterministic clean developer-tool topology layout for the Map view.
- *
- * - Single-bucket or all-completed swarms render a clean 2-tier vertical stack
- *   (`Completed` / active sector above `Coordinator`).
- * - Multi-state swarms arrange `Completed` (top), `Active` (left) & `Waiting`
- *   (right), `Coordinator` (bottom center), and `Errors` (below when present)
- *   as rounded `rx=10` cards with guaranteed unobstructed connector corridors.
- */
-export function layoutBattlefieldGraph(
-  frame: SwarmGraphFrame,
-  options: { readonly width: number; readonly height: number },
-): BattlefieldGraphLayout {
-  const minW = Math.max(660, Math.round(options.width))
-  const minH = Math.max(430, Math.round(options.height))
-  const mapPadding = 12
-  const gridStep = 32
-
+export function layoutBattlefieldGraph(frame: SwarmGraphFrame, options: { readonly width: number; readonly height: number }): BattlefieldGraphLayout {
+  const minW = Math.max(660, Math.round(options.width)), minH = Math.max(430, Math.round(options.height)), mapPadding = 12, gridStep = 32
   const { coordinator, working, waiting, done, error } = frame.buckets
-  const activeBuckets: Array<{
-    readonly id: Exclude<BattlefieldZoneKind, 'coordinator'>
-    readonly label: string
-    readonly statusTag: string
-    readonly tone: BattlefieldZoneTone
-    readonly members: readonly SwarmGraphMemberNode[]
-  }> = []
-
-  if (done.length > 0) {
-    activeBuckets.push({
-      id: 'done',
-      label: 'Completed',
-      statusTag: `${done.length} done`,
-      tone: 'emerald',
-      members: done,
-    })
-  }
-  if (working.length > 0) {
-    activeBuckets.push({
-      id: 'working',
-      label: 'Active',
-      statusTag: `${working.length} active`,
-      tone: 'accent',
-      members: working,
-    })
-  }
-  if (waiting.length > 0) {
-    activeBuckets.push({
-      id: 'waiting',
-      label: 'Waiting',
-      statusTag: `${waiting.length} waiting`,
-      tone: 'slate',
-      members: waiting,
-    })
-  }
-  if (error.length > 0) {
-    activeBuckets.push({
-      id: 'error',
-      label: 'Errors',
-      statusTag: `${error.length} failed`,
-      tone: 'rose',
-      members: error,
-    })
-  }
-
+  const specs: Array<{ id: Exclude<BattlefieldZoneKind, 'coordinator'>; label: string; statusTag: string; tone: BattlefieldZoneTone; members: readonly SwarmGraphMemberNode[] }> = [
+    ...(done.length ? [{ id: 'done' as const, label: 'Completed', statusTag: `${done.length} done`, tone: 'emerald' as const, members: done }] : []),
+    ...(working.length ? [{ id: 'working' as const, label: 'Active', statusTag: `${working.length} active`, tone: 'accent' as const, members: working }] : []),
+    ...(waiting.length ? [{ id: 'waiting' as const, label: 'Waiting', statusTag: `${waiting.length} waiting`, tone: 'slate' as const, members: waiting }] : []),
+    ...(error.length ? [{ id: 'error' as const, label: 'Errors', statusTag: `${error.length} failed`, tone: 'rose' as const, members: error }] : []),
+  ]
   const allDone = frame.totalWorkers > 0 && frame.doneCount === frame.totalWorkers
-  const coordTone: BattlefieldZoneTone = allDone
-    ? 'emerald'
-    : working.length > 0
-      ? 'accent'
-      : error.length > 0
-        ? 'rose'
-        : 'slate'
-
-  const coordSublabel =
-    frame.totalWorkers === 0
-      ? 'Standing by'
-      : `${frame.doneCount} of ${frame.totalWorkers} completed`
-
-  const coordStatusTag = allDone
-    ? 'Completed'
-    : working.length > 0
-      ? `${working.length} active`
-      : error.length > 0
-        ? 'Needs attention'
-        : frame.totalWorkers > 0
-          ? 'Waiting'
-          : 'Idle'
-
+  const coordTone: BattlefieldZoneTone = allDone ? 'emerald' : working.length ? 'accent' : error.length ? 'rose' : 'slate'
+  const coordSub = frame.totalWorkers === 0 ? 'Standing by' : `${frame.doneCount} of ${frame.totalWorkers} completed`
+  const coordTag = allDone ? 'Completed' : working.length ? `${working.length} active` : error.length ? 'Needs attention' : frame.totalWorkers ? 'Waiting' : 'Idle'
   const progressRatio = frame.totalWorkers > 0 ? frame.doneCount / frame.totalWorkers : 0
   const activeRatio = frame.totalWorkers > 0 ? working.length / frame.totalWorkers : 0
+  const rawZones: RawZone[] = [], usableW = Math.min(760, minW) - mapPadding * 2, cmdH = frame.totalWorkers > 0 ? 88 : 68
+  const pushCoord = (cx: number, cy: number, width: number) => coordinator && rawZones.push({
+    id: 'coordinator', label: 'Coordinator', sublabel: coordSub, statusTag: coordTag, count: 1, cx, cy, width, height: cmdH, chamfer: 0, tone: coordTone, members: [coordinator], progressRatio, activeRatio,
+  })
+  const pushBucket = (b: typeof specs[number], cx: number, cy: number, width: number, height: number) =>
+    rawZones.push({ id: b.id, label: b.label, sublabel: b.statusTag, statusTag: b.statusTag, count: b.members.length, cx, cy, width, height, chamfer: 0, tone: b.tone, members: b.members })
 
-  interface RawZonePlacement {
-    readonly id: BattlefieldZoneKind
-    readonly label: string
-    readonly sublabel: string
-    readonly statusTag: string
-    readonly count: number
-    readonly cx: number
-    readonly cy: number
-    readonly width: number
-    readonly height: number
-    readonly chamfer: number
-    readonly tone: BattlefieldZoneTone
-    readonly members: readonly SwarmGraphMemberNode[]
-    readonly progressRatio?: number
-    readonly activeRatio?: number
-  }
-
-  const rawZones: RawZonePlacement[] = []
-  const usableW = Math.min(760, minW) - mapPadding * 2
-  const cmdHeight = frame.totalWorkers > 0 ? 88 : 68
-
-  if (activeBuckets.length === 0) {
-    if (coordinator) {
-      rawZones.push({
-        id: 'coordinator',
-        label: 'Coordinator',
-        sublabel: coordSublabel,
-        statusTag: coordStatusTag,
-        count: 1,
-        cx: 0,
-        cy: 0,
-        width: 312,
-        height: cmdHeight,
-        chamfer: 0,
-        tone: coordTone,
-        members: [coordinator],
-        progressRatio,
-        activeRatio,
-      })
-    }
-  } else if (activeBuckets.length === 1) {
-    const only = activeBuckets[0]!
-    const bannerW = Math.min(344, Math.max(304, Math.floor(usableW * 0.52)))
-    const bannerH = battlefieldZoneHeight(only.members.length)
-    const tierGap = 44
-    const totalStack = bannerH + tierGap + cmdHeight
-    const topY = -totalStack / 2
-
-    rawZones.push({
-      id: only.id,
-      label: only.label,
-      sublabel: only.statusTag,
-      statusTag: only.statusTag,
-      count: only.members.length,
-      cx: 0,
-      cy: topY + bannerH / 2,
-      width: bannerW,
-      height: bannerH,
-      chamfer: 0,
-      tone: only.tone,
-      members: only.members,
-    })
-
-    if (coordinator) {
-      rawZones.push({
-        id: 'coordinator',
-        label: 'Coordinator',
-        sublabel: coordSublabel,
-        statusTag: coordStatusTag,
-        count: 1,
-        cx: 0,
-        cy: topY + bannerH + tierGap + cmdHeight / 2,
-        width: bannerW,
-        height: cmdHeight,
-        chamfer: 0,
-        tone: coordTone,
-        members: [coordinator],
-        progressRatio,
-        activeRatio,
-      })
-    }
+  if (specs.length === 0) pushCoord(0, 0, 312)
+  else if (specs.length === 1) {
+    const only = specs[0]!, w = Math.min(344, Math.max(304, Math.floor(usableW * 0.52))), h = zoneHeight(only.members.length), topY = -(h + 44 + cmdH) / 2
+    pushBucket(only, 0, topY + h / 2, w, h)
+    pushCoord(0, topY + h + 44 + cmdH / 2, w)
   } else {
-    const flankW = Math.min(282, Math.max(256, Math.floor(usableW * 0.39)))
-    const victoryW = Math.min(304, Math.max(272, Math.floor(usableW * 0.43)))
-    const cmdW = Math.min(316, Math.max(292, Math.floor(usableW * 0.45)))
-    const errorW = Math.min(276, Math.max(248, Math.floor(usableW * 0.39)))
-
-    const flankOuter = Math.min(usableW / 2 - 12, 360)
-    const flankOffsetX = Math.max(flankW / 2 + 56, flankOuter - flankW / 2)
-    const tierGap = 48
-
-    const doneBucket = activeBuckets.find(b => b.id === 'done') ?? null
-    const workingBucket = activeBuckets.find(b => b.id === 'working') ?? null
-    const waitingBucket = activeBuckets.find(b => b.id === 'waiting') ?? null
-    const errorBucket = activeBuckets.find(b => b.id === 'error') ?? null
-
-    let cursorY = 0
-
-    if (doneBucket) {
-      const h = battlefieldZoneHeight(doneBucket.members.length)
-      rawZones.push({
-        id: 'done',
-        label: doneBucket.label,
-        sublabel: doneBucket.statusTag,
-        statusTag: doneBucket.statusTag,
-        count: doneBucket.members.length,
-        cx: 0,
-        cy: cursorY + h / 2,
-        width: victoryW,
-        height: h,
-        chamfer: 0,
-        tone: doneBucket.tone,
-        members: doneBucket.members,
-      })
-      cursorY += h + tierGap
+    const flankW = Math.min(282, Math.max(256, Math.floor(usableW * 0.39))), flankOff = Math.max(flankW / 2 + 56, Math.min(usableW / 2 - 12, 360) - flankW / 2), gap = 48
+    const byId = new Map(specs.map(s => [s.id, s] as const))
+    let y = 0
+    const dB = byId.get('done'), wB = byId.get('working'), waB = byId.get('waiting'), eB = byId.get('error')
+    if (dB) { const h = zoneHeight(dB.members.length); pushBucket(dB, 0, y + h / 2, Math.min(304, Math.max(272, Math.floor(usableW * 0.43))), h); y += h + gap }
+    if (wB || waB) {
+      const fh = Math.max(wB ? zoneHeight(wB.members.length) : 0, waB ? zoneHeight(waB.members.length) : 0)
+      if (wB) pushBucket(wB, -flankOff, y + fh / 2, flankW, fh)
+      if (waB) pushBucket(waB, flankOff, y + fh / 2, flankW, fh)
+      y += fh + gap
     }
-
-    if (workingBucket || waitingBucket) {
-      const workH = workingBucket ? battlefieldZoneHeight(workingBucket.members.length) : 0
-      const waitH = waitingBucket ? battlefieldZoneHeight(waitingBucket.members.length) : 0
-      const flankH = Math.max(workH, waitH)
-      const flankCy = cursorY + flankH / 2
-
-      if (workingBucket) {
-        rawZones.push({
-          id: 'working',
-          label: workingBucket.label,
-          sublabel: workingBucket.statusTag,
-          statusTag: workingBucket.statusTag,
-          count: workingBucket.members.length,
-          cx: -flankOffsetX,
-          cy: flankCy,
-          width: flankW,
-          height: flankH,
-          chamfer: 0,
-          tone: workingBucket.tone,
-          members: workingBucket.members,
-        })
-      }
-      if (waitingBucket) {
-        rawZones.push({
-          id: 'waiting',
-          label: waitingBucket.label,
-          sublabel: waitingBucket.statusTag,
-          statusTag: waitingBucket.statusTag,
-          count: waitingBucket.members.length,
-          cx: flankOffsetX,
-          cy: flankCy,
-          width: flankW,
-          height: flankH,
-          chamfer: 0,
-          tone: waitingBucket.tone,
-          members: waitingBucket.members,
-        })
-      }
-      cursorY += flankH + tierGap
-    }
-
-    if (coordinator) {
-      rawZones.push({
-        id: 'coordinator',
-        label: 'Coordinator',
-        sublabel: coordSublabel,
-        statusTag: coordStatusTag,
-        count: 1,
-        cx: 0,
-        cy: cursorY + cmdHeight / 2,
-        width: cmdW,
-        height: cmdHeight,
-        chamfer: 0,
-        tone: coordTone,
-        members: [coordinator],
-        progressRatio,
-        activeRatio,
-      })
-      cursorY += cmdHeight + (errorBucket ? tierGap : 0)
-    }
-
-    if (errorBucket) {
-      const errH = battlefieldZoneHeight(errorBucket.members.length)
-      rawZones.push({
-        id: 'error',
-        label: errorBucket.label,
-        sublabel: errorBucket.statusTag,
-        statusTag: errorBucket.statusTag,
-        count: errorBucket.members.length,
-        cx: 0,
-        cy: cursorY + errH / 2,
-        width: errorW,
-        height: errH,
-        chamfer: 0,
-        tone: errorBucket.tone,
-        members: errorBucket.members,
-      })
-    }
+    if (coordinator) { pushCoord(0, y + cmdH / 2, Math.min(316, Math.max(292, Math.floor(usableW * 0.45)))); y += cmdH + (eB ? gap : 0) }
+    if (eB) { const h = zoneHeight(eB.members.length); pushBucket(eB, 0, y + h / 2, Math.min(276, Math.max(248, Math.floor(usableW * 0.39))), h) }
   }
 
-  let minX = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  let minY = Number.POSITIVE_INFINITY
-  let maxY = Number.NEGATIVE_INFINITY
-  for (const z of rawZones) {
-    minX = Math.min(minX, z.cx - z.width / 2)
-    maxX = Math.max(maxX, z.cx + z.width / 2)
-    minY = Math.min(minY, z.cy - z.height / 2)
-    maxY = Math.max(maxY, z.cy + z.height / 2)
-  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (const z of rawZones) { minX = Math.min(minX, z.cx - z.width / 2); maxX = Math.max(maxX, z.cx + z.width / 2); minY = Math.min(minY, z.cy - z.height / 2); maxY = Math.max(maxY, z.cy + z.height / 2) }
+  const cW = Number.isFinite(minX) ? maxX - minX : 0, cH = Number.isFinite(minY) ? maxY - minY : 0
+  const finalW = Math.max(minW, Math.ceil(cW + 76)), finalH = Math.max(specs.length === 0 ? 152 : minH, Math.ceil(cH + 84))
+  const offX = Number.isFinite(minX) ? (finalW - cW) / 2 - minX : finalW / 2, offY = Number.isFinite(minY) ? (finalH - cH) / 2 - minY : finalH / 2
+  const zones = rawZones.map(z => makeBattlefieldZone({ ...z, cx: r1(z.cx + offX), cy: r1(z.cy + offY) }))
+  const zoneById = new Map(zones.map(z => [z.id, z] as const)), memberZone = new Map<string, BattlefieldZoneKind>()
+  for (const z of zones) for (const m of z.members) memberZone.set(m.name, z.id)
+  const cmdZ = zoneById.get('coordinator'), commandCenter: readonly [number, number] = cmdZ ? [cmdZ.cx, cmdZ.cy] : [r1(finalW / 2), r1(finalH * 0.72)]
+  const dispatches: BattlefieldDispatchVector[] = [], seen = new Set<string>(), pairUsed = new Set<string>()
 
-  const contentW = Number.isFinite(minX) ? maxX - minX : 0
-  const contentH = Number.isFinite(minY) ? maxY - minY : 0
-  const targetMinH = activeBuckets.length === 0 ? 152 : minH
-  const finalW = Math.max(minW, Math.ceil(contentW + 76))
-  const finalH = Math.max(targetMinH, Math.ceil(contentH + 84))
-  const offsetX = Number.isFinite(minX) ? (finalW - contentW) / 2 - minX : finalW / 2
-  const offsetY = Number.isFinite(minY) ? (finalH - contentH) / 2 - minY : finalH / 2
-
-  const r1 = (n: number): number => Math.round(n * 10) / 10
-
-  const zones: BattlefieldZone[] = rawZones.map(z =>
-    makeBattlefieldZone({
-      id: z.id,
-      label: z.label,
-      sublabel: z.sublabel,
-      statusTag: z.statusTag,
-      count: z.count,
-      cx: r1(z.cx + offsetX),
-      cy: r1(z.cy + offsetY),
-      width: z.width,
-      height: z.height,
-      chamfer: z.chamfer,
-      tone: z.tone,
-      members: z.members,
-      ...(z.progressRatio !== undefined ? { progressRatio: z.progressRatio } : {}),
-      ...(z.activeRatio !== undefined ? { activeRatio: z.activeRatio } : {}),
-    }),
-  )
-
-  const zoneById = new Map<BattlefieldZoneKind, BattlefieldZone>(zones.map(z => [z.id, z]))
-  const memberZone = new Map<string, BattlefieldZoneKind>()
-  for (const zone of zones) {
-    for (const member of zone.members) {
-      memberZone.set(member.name, zone.id)
-    }
-  }
-
-  const cmdZone = zoneById.get('coordinator')
-  const commandCenter: readonly [number, number] = cmdZone
-    ? [cmdZone.cx, cmdZone.cy]
-    : [r1(finalW / 2), r1(finalH * 0.72)]
-
-  const rings: BattlefieldRangeRing[] = []
-
-  const dispatches: BattlefieldDispatchVector[] = []
-  const seenDispatches = new Set<string>()
-  const pairUsed = new Set<string>()
-
-  const addDispatch = (
-    from: BattlefieldZoneKind,
-    to: BattlefieldZoneKind,
-    kind: BattlefieldDispatchKind,
-  ): void => {
-    if (from === to) return
+  const addDispatch = (from: BattlefieldZoneKind, to: BattlefieldZoneKind, kind: BattlefieldDispatchKind): void => {
     const key = `${kind}:${from}->${to}`
-    if (seenDispatches.has(key)) return
-    const zFrom = zoneById.get(from)
-    const zTo = zoneById.get(to)
-    if (!zFrom || !zTo) return
-    seenDispatches.add(key)
-
-    const dx = zTo.cx - zFrom.cx
-    const dy = zTo.cy - zFrom.cy
-    const dist = Math.hypot(dx, dy) || 1
-    const ux = dx / dist
-    const uy = dy / dist
-    const nx = -uy
-    const ny = ux
-    const theta = Math.atan2(dy, dx)
-    const otherZones = zones.filter(z => z.id !== from && z.id !== to)
-
-    const pairKey = [from, to].sort().join('<->')
-    const hasReverseOrTwin = pairUsed.has(pairKey)
-    pairUsed.add(pairKey)
-
-    interface CandidateVector {
-      readonly sx: number
-      readonly sy: number
-      readonly cx: number
-      readonly cy: number
-      readonly ex: number
-      readonly ey: number
-    }
-
-    const straightCandidate = (lateral = 0): CandidateVector => {
-      const startDist = chamferedRectRayDistance(zFrom.width, zFrom.height, zFrom.chamfer, ux, uy) + 3
-      const endDist = chamferedRectRayDistance(zTo.width, zTo.height, zTo.chamfer, -ux, -uy) + 6
-      const sx = zFrom.cx + ux * startDist + nx * lateral
-      const sy = zFrom.cy + uy * startDist + ny * lateral
-      const ex = zTo.cx - ux * endDist + nx * lateral
-      const ey = zTo.cy - uy * endDist + ny * lateral
+    if (from === to || seen.has(key)) return
+    const zF = zoneById.get(from), zT = zoneById.get(to)
+    if (!zF || !zT) return
+    seen.add(key)
+    const dx = zT.cx - zF.cx, dy = zT.cy - zF.cy, dist = Math.hypot(dx, dy) || 1, ux = dx / dist, uy = dy / dist, nx = -uy, ny = ux, theta = Math.atan2(dy, dx)
+    const others = zones.filter(z => z.id !== from && z.id !== to), pk = [from, to].sort().join('<->'), hasTwin = pairUsed.has(pk)
+    pairUsed.add(pk)
+    type Vec = { sx: number; sy: number; cx: number; cy: number; ex: number; ey: number }
+    const straight = (lat = 0): Vec => {
+      const sd = chamferedRayDist(zF.width, zF.height, zF.chamfer, ux, uy) + 3, ed = chamferedRayDist(zT.width, zT.height, zT.chamfer, -ux, -uy) + 6
+      const sx = zF.cx + ux * sd + nx * lat, sy = zF.cy + uy * sd + ny * lat, ex = zT.cx - ux * ed + nx * lat, ey = zT.cy - uy * ed + ny * lat
       return { sx, sy, cx: (sx + ex) / 2, cy: (sy + ey) / 2, ex, ey }
     }
-
-    const bowedCandidate = (side: 1 | -1, shoulder: number, bowPx: number): CandidateVector => {
-      const aStart = theta + side * shoulder
-      const aEnd = theta + Math.PI - side * shoulder
-      const sux = Math.cos(aStart)
-      const suy = Math.sin(aStart)
-      const eux = Math.cos(aEnd)
-      const euy = Math.sin(aEnd)
-      const sDist = chamferedRectRayDistance(zFrom.width, zFrom.height, zFrom.chamfer, sux, suy) + 3
-      const eDist = chamferedRectRayDistance(zTo.width, zTo.height, zTo.chamfer, eux, euy) + 6
-      const sx = zFrom.cx + sux * sDist
-      const sy = zFrom.cy + suy * sDist
-      const ex = zTo.cx + eux * eDist
-      const ey = zTo.cy + euy * eDist
-      return {
-        sx,
-        sy,
-        cx: (sx + ex) / 2 + nx * side * bowPx,
-        cy: (sy + ey) / 2 + ny * side * bowPx,
-        ex,
-        ey,
-      }
+    const bowed = (side: 1 | -1, sh: number, bow: number): Vec => {
+      const sux = Math.cos(theta + side * sh), suy = Math.sin(theta + side * sh), eux = Math.cos(theta + Math.PI - side * sh), euy = Math.sin(theta + Math.PI - side * sh)
+      const sd = chamferedRayDist(zF.width, zF.height, zF.chamfer, sux, suy) + 3, ed = chamferedRayDist(zT.width, zT.height, zT.chamfer, eux, euy) + 6
+      const sx = zF.cx + sux * sd, sy = zF.cy + suy * sd, ex = zT.cx + eux * ed, ey = zT.cy + euy * ed
+      return { sx, sy, cx: (sx + ex) / 2 + nx * side * bow, cy: (sy + ey) / 2 + ny * side * bow, ex, ey }
     }
-
-    const flankBypassCandidate = (side: 1 | -1, clearanceX: number): CandidateVector => {
-      const sux = side
-      const suy = 0
-      const eux = side
-      const euy = 0
-      const sDist = chamferedRectRayDistance(zFrom.width, zFrom.height, zFrom.chamfer, sux, suy) + 3
-      const eDist = chamferedRectRayDistance(zTo.width, zTo.height, zTo.chamfer, eux, euy) + 6
-      const sx = zFrom.cx + sux * sDist
-      const sy = zFrom.cy + suy * sDist
-      const ex = zTo.cx + eux * eDist
-      const ey = zTo.cy + euy * eDist
-      const targetX = side > 0 ? finalW - clearanceX : clearanceX
-      return {
-        sx,
-        sy,
-        cx: targetX,
-        cy: (sy + ey) / 2,
-        ex,
-        ey,
-      }
+    const flank = (side: 1 | -1, clr: number): Vec => {
+      const sd = chamferedRayDist(zF.width, zF.height, zF.chamfer, side, 0) + 3, ed = chamferedRayDist(zT.width, zT.height, zT.chamfer, side, 0) + 6
+      const sx = zF.cx + side * sd, sy = zF.cy, ex = zT.cx + side * ed, ey = zT.cy
+      return { sx, sy, cx: side > 0 ? finalW - clr : clr, cy: (sy + ey) / 2, ex, ey }
     }
-
-    const isUnobstructed = (vec: CandidateVector, pad: number): boolean => {
-      if (otherZones.length === 0) return true
+    const clear = (v: Vec, pad: number): boolean => {
+      if (!others.length) return true
       for (let i = 1; i <= 23; i += 1) {
-        const t = i / 24
-        const omt = 1 - t
-        const px = omt * omt * vec.sx + 2 * omt * t * vec.cx + t * t * vec.ex
-        const py = omt * omt * vec.sy + 2 * omt * t * vec.cy + t * t * vec.ey
-        if (px < mapPadding + 2 || px > finalW - mapPadding - 2) return false
-        if (py < mapPadding + 2 || py > finalH - mapPadding - 2) return false
-        for (const other of otherZones) {
-          if (isPointInsideChamferedRect(px, py, other, pad)) {
-            return false
-          }
-        }
+        const t = i / 24, o = 1 - t, px = o * o * v.sx + 2 * o * t * v.cx + t * t * v.ex, py = o * o * v.sy + 2 * o * t * v.cy + t * t * v.ey
+        if (px < mapPadding + 2 || px > finalW - mapPadding - 2 || py < mapPadding + 2 || py > finalH - mapPadding - 2) return false
+        if (others.some(oz => isPointInsideChamferedRect(px, py, oz, pad))) return false
       }
       return true
     }
-
-    const preferredSide: 1 | -1 = kind === 'waiting_on' ? 1 : -1
-    const otherSide: 1 | -1 = preferredSide === 1 ? -1 : 1
-
-    const candidates: CandidateVector[] = hasReverseOrTwin
-      ? [
-          bowedCandidate(preferredSide, 0.24, 24),
-          bowedCandidate(otherSide, 0.24, 24),
-          straightCandidate(preferredSide * 10),
-          bowedCandidate(preferredSide, 0.36, 56),
-          bowedCandidate(otherSide, 0.36, 56),
-          flankBypassCandidate(preferredSide, 22),
-          flankBypassCandidate(otherSide, 22),
-        ]
-      : [
-          straightCandidate(0),
-          bowedCandidate(preferredSide, 0.22, 22),
-          bowedCandidate(otherSide, 0.22, 22),
-          bowedCandidate(preferredSide, 0.34, 54),
-          bowedCandidate(otherSide, 0.34, 54),
-          bowedCandidate(preferredSide, 0.44, 118),
-          bowedCandidate(otherSide, 0.44, 118),
-          flankBypassCandidate(preferredSide, 20),
-          flankBypassCandidate(otherSide, 20),
-        ]
-
-    const chosen =
-      candidates.find(vec => isUnobstructed(vec, 6)) ??
-      candidates.find(vec => isUnobstructed(vec, 2)) ??
-      straightCandidate(0)
-
-    const { sx, sy, cx, cy, ex, ey } = chosen
-
-    dispatches.push({
-      id: key,
-      kind,
-      from,
-      to,
-      path: `M ${r1(sx)} ${r1(sy)} Q ${r1(cx)} ${r1(cy)} ${r1(ex)} ${r1(ey)}`,
-      sx: r1(sx),
-      sy: r1(sy),
-      cx: r1(cx),
-      cy: r1(cy),
-      ex: r1(ex),
-      ey: r1(ey),
-      dashed: kind === 'waiting_on',
-    })
+    const pS: 1 | -1 = kind === 'waiting_on' ? 1 : -1, oS: 1 | -1 = pS === 1 ? -1 : 1
+    const cands = hasTwin
+      ? [bowed(pS, 0.24, 24), bowed(oS, 0.24, 24), straight(pS * 10), bowed(pS, 0.36, 56), bowed(oS, 0.36, 56), flank(pS, 22), flank(oS, 22)]
+      : [straight(0), bowed(pS, 0.22, 22), bowed(oS, 0.22, 22), bowed(pS, 0.34, 54), bowed(oS, 0.34, 54), bowed(pS, 0.44, 118), bowed(oS, 0.44, 118), flank(pS, 20), flank(oS, 20)]
+    const { sx, sy, cx, cy, ex, ey } = cands.find(v => clear(v, 6)) ?? cands.find(v => clear(v, 2)) ?? straight(0)
+    dispatches.push({ id: key, kind, from, to, path: `M ${r1(sx)} ${r1(sy)} Q ${r1(cx)} ${r1(cy)} ${r1(ex)} ${r1(ey)}`, sx: r1(sx), sy: r1(sy), cx: r1(cx), cy: r1(cy), ex: r1(ex), ey: r1(ey), dashed: kind === 'waiting_on' })
   }
 
-  // 1. Live or scrubbed active message dispatch vectors
   if (frame.activeSender) {
-    const fromZone = memberZone.get(frame.activeSender)
-    if (fromZone) {
-      const targetZones = new Set<BattlefieldZoneKind>()
-      for (const recipient of frame.activeRecipients) {
-        const toZone = memberZone.get(recipient)
-        if (toZone && toZone !== fromZone) targetZones.add(toZone)
-      }
-      if (frame.activeIsBroadcast) {
-        for (const zone of zones) {
-          if (zone.id !== fromZone) targetZones.add(zone.id)
-        }
-      }
-      const dispatchKind: BattlefieldDispatchKind = frame.activeIsDone
-        ? 'tasks_done'
-        : 'message_sent'
-      for (const toZone of targetZones) {
-        addDispatch(fromZone, toZone, dispatchKind)
-      }
+    const fz = memberZone.get(frame.activeSender)
+    if (fz) {
+      const targets = new Set<BattlefieldZoneKind>()
+      for (const r of frame.activeRecipients) { const tz = memberZone.get(r); if (tz && tz !== fz) targets.add(tz) }
+      if (frame.activeIsBroadcast) for (const z of zones) if (z.id !== fz) targets.add(z.id)
+      for (const tz of targets) addDispatch(fz, tz, frame.activeIsDone ? 'tasks_done' : 'message_sent')
     }
   }
+  if (zoneById.has('coordinator') && zoneById.has('working') && !dispatches.some(d => d.kind === 'message_sent') && (frame.isLive || frame.edges.some(e => memberZone.get(e.from) === 'coordinator' && memberZone.get(e.to) === 'working'))) addDispatch('coordinator', 'working', 'message_sent')
+  if (zoneById.has('done') && zoneById.has('coordinator') && frame.doneCount > 0 && frame.isLive && !dispatches.some(d => d.kind === 'tasks_done')) addDispatch('done', 'coordinator', 'tasks_done')
+  if (zoneById.has('waiting')) addDispatch('waiting', zoneById.has('working') ? 'working' : 'coordinator', 'waiting_on')
 
-  // 2. Ensure live active command dispatch from Command Pavilion -> Vanguard is visible
-  if (
-    zoneById.has('coordinator') &&
-    zoneById.has('working') &&
-    !dispatches.some(d => d.kind === 'message_sent') &&
-    (frame.isLive || frame.edges.some(e => memberZone.get(e.from) === 'coordinator' && memberZone.get(e.to) === 'working'))
-  ) {
-    addDispatch('coordinator', 'working', 'message_sent')
-  }
-
-  // 3. Ensure completed Victory -> Command Pavilion signal is visible when workers completed
-  if (
-    zoneById.has('done') &&
-    zoneById.has('coordinator') &&
-    frame.doneCount > 0 &&
-    frame.isLive &&
-    !dispatches.some(d => d.kind === 'tasks_done')
-  ) {
-    addDispatch('done', 'coordinator', 'tasks_done')
-  }
-
-  // 4. Show "Awaiting handoff" vector whenever Reserve awaits active Vanguard or Command
-  if (zoneById.has('waiting')) {
-    if (zoneById.has('working')) {
-      addDispatch('waiting', 'working', 'waiting_on')
-    } else if (zoneById.has('coordinator')) {
-      addDispatch('waiting', 'coordinator', 'waiting_on')
-    }
-  }
-
-  return {
-    width: finalW,
-    height: finalH,
-    mapPadding,
-    gridStep,
-    commandCenter,
-    rings,
-    zones,
-    dispatches,
-  }
+  return { width: finalW, height: finalH, mapPadding, gridStep, commandCenter, rings: [], zones, dispatches }
 }
 
-/** Backwards-compatible alias for `layoutBattlefieldGraph`. */
-export function layoutHiveGraph(
-  frame: SwarmGraphFrame,
-  options: { readonly width: number; readonly height: number },
-): BattlefieldGraphLayout {
-  return layoutBattlefieldGraph(frame, options)
+export const layoutHiveGraph = layoutBattlefieldGraph
+
+const GIF = { bg: '#0e1015', card: '#151821', chip: '#1d222e', grid: '#1d222c', border: '#343b4c', text: '#e8ecf3', sec: '#a5aec1', muted: '#8892a6', edge: '#717a8c', emerald: '#57ca85', accent: '#6ea8fe', gold: '#d8ae58', rose: '#f47067', slate: '#8892a6' } as const
+const toneHex = (t: BattlefieldZoneTone): string => GIF[t] ?? GIF.slate
+
+function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rad = Math.min(r, w / 2, h / 2)
+  ctx.beginPath(); ctx.moveTo(x + rad, y); ctx.lineTo(x + w - rad, y); ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+  ctx.lineTo(x + w, y + h - rad); ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h); ctx.lineTo(x + rad, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad); ctx.lineTo(x, y + rad); ctx.quadraticCurveTo(x, y, x + rad, y); ctx.closePath()
 }
-
-/* ── Canvas Renderer & Animated GIF Exporter ────────────────────────────── */
-
-const GIF_BG = '#0e1015'
-const GIF_CARD = '#151821'
-const GIF_CHIP = '#1d222e'
-const GIF_GRID = '#1d222c'
-const GIF_BORDER = '#343b4c'
-const GIF_TEXT = '#e8ecf3'
-const GIF_SECONDARY = '#a5aec1'
-const GIF_MUTED = '#8892a6'
-const GIF_EDGE = '#717a8c'
-const GIF_EMERALD = '#57ca85'
-const GIF_ACCENT = '#6ea8fe'
-const GIF_GOLD = '#d8ae58'
-const GIF_ROSE = '#f47067'
-const GIF_SLATE = '#8892a6'
-
-function toneStrokeHex(tone: BattlefieldZoneTone): string {
-  switch (tone) {
-    case 'emerald':
-      return GIF_EMERALD
-    case 'accent':
-      return GIF_ACCENT
-    case 'rose':
-      return GIF_ROSE
-    case 'gold':
-      return GIF_GOLD
-    default:
-      return GIF_SLATE
-  }
-}
-
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const radius = Math.min(r, w / 2, h / 2)
-  ctx.beginPath()
-  ctx.moveTo(x + radius, y)
-  ctx.lineTo(x + w - radius, y)
-  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
-  ctx.lineTo(x + w, y + h - radius)
-  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
-  ctx.lineTo(x + radius, y + h)
-  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
-  ctx.lineTo(x, y + radius)
-  ctx.quadraticCurveTo(x, y, x + radius, y)
-  ctx.closePath()
-}
-
-function drawStatusDot(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  r: number,
-  fill: string,
-): void {
-  ctx.fillStyle = fill
-  ctx.beginPath()
-  if (typeof ctx.arc === 'function') {
-    ctx.arc(cx, cy, r, 0, Math.PI * 2)
-  } else {
-    ctx.moveTo(cx, cy - r)
-    ctx.lineTo(cx + r, cy)
-    ctx.lineTo(cx, cy + r)
-    ctx.lineTo(cx - r, cy)
-    ctx.closePath()
-  }
+function drawDot(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, fill: string): void {
+  ctx.fillStyle = fill; ctx.beginPath()
+  if (typeof ctx.arc === 'function') ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  else { ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath() }
   ctx.fill()
 }
-
-function drawArrowHead(
-  ctx: CanvasRenderingContext2D,
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-  color: string,
-  size = 5.5,
-): void {
-  const angle = Math.atan2(toY - fromY, toX - fromX)
-  ctx.fillStyle = color
-  ctx.beginPath()
-  ctx.moveTo(toX, toY)
-  ctx.lineTo(toX - size * Math.cos(angle - Math.PI / 6), toY - size * Math.sin(angle - Math.PI / 6))
-  ctx.lineTo(toX - size * Math.cos(angle + Math.PI / 6), toY - size * Math.sin(angle + Math.PI / 6))
-  ctx.closePath()
-  ctx.fill()
+function drawArrow(ctx: CanvasRenderingContext2D, fx: number, fy: number, tx: number, ty: number, color: string, size = 5.5): void {
+  const a = Math.atan2(ty - fy, tx - fx)
+  ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(tx, ty)
+  ctx.lineTo(tx - size * Math.cos(a - Math.PI / 6), ty - size * Math.sin(a - Math.PI / 6))
+  ctx.lineTo(tx - size * Math.cos(a + Math.PI / 6), ty - size * Math.sin(a + Math.PI / 6))
+  ctx.closePath(); ctx.fill()
+}
+function drawText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, fill: string, font: string, align: CanvasTextAlign = 'left'): void {
+  ctx.fillStyle = fill; ctx.font = font; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y)
 }
 
 function renderFrameToCanvas(
-  ctx: CanvasRenderingContext2D,
-  frame: SwarmGraphFrame,
-  options: {
-    readonly width: number
-    readonly height: number
-    readonly mode: SwarmGraphViewMode
-    readonly hideInactive: boolean
-    readonly expandAll: boolean
-    readonly title: string
-    readonly frameIndex: number
-    readonly durationLabel: string
-  },
+  ctx: CanvasRenderingContext2D, frame: SwarmGraphFrame,
+  opt: { readonly width: number; readonly height: number; readonly mode: SwarmGraphViewMode; readonly hideInactive: boolean; readonly expandAll: boolean; readonly title: string; readonly frameIndex: number; readonly durationLabel: string },
 ): void {
-  const { width, height, mode, title, frameIndex } = options
-  ctx.fillStyle = GIF_BG
-  ctx.fillRect(0, 0, width, height)
-
-  // Clean top title bar
-  ctx.fillStyle = GIF_TEXT
-  ctx.font = '600 12.5px -apple-system, BlinkMacSystemFont, sans-serif'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  const cleanTitle = title.trim()
-  const modeLabel = mode === 'battlefield' ? 'Map' : 'Mentions'
-  const canvasHeader =
-    mode === 'battlefield'
-      ? 'XERXES IMMORTALS · MAP'
-      : cleanTitle && !/^xerxes\s+immortals$/i.test(cleanTitle)
-        ? `XERXES IMMORTALS · ${cleanTitle}`
-        : `XERXES IMMORTALS · ${modeLabel.toUpperCase()}`
-  ctx.fillText(truncateLabel(canvasHeader, 46), 18, 22)
-
-  ctx.fillStyle = GIF_MUTED
-  ctx.font = '500 10.5px Menlo, monospace'
-  ctx.textAlign = 'right'
-  ctx.fillText(
-    `#${frame.step}/${frame.totalSteps} · ${frame.elapsedLabel}`,
-    width - 18,
-    22,
-  )
-
-  // Hairline divider
-  ctx.strokeStyle = GIF_GRID
-  ctx.lineWidth = 1
-  ctx.beginPath()
-  ctx.moveTo(0, 38)
-  ctx.lineTo(width, 38)
-  ctx.stroke()
-
-  const stageY = 42
+  const { width, height, mode, title, frameIndex } = opt, cleanTitle = title.trim()
+  ctx.fillStyle = GIF.bg; ctx.fillRect(0, 0, width, height)
+  const header = mode === 'battlefield' ? 'XERXES IMMORTALS · MAP' : cleanTitle && !/^xerxes\s+immortals$/i.test(cleanTitle) ? `XERXES IMMORTALS · ${cleanTitle}` : 'XERXES IMMORTALS · MENTIONS'
+  drawText(ctx, truncateLabel(header, 46), 18, 22, GIF.text, '600 12.5px -apple-system, BlinkMacSystemFont, sans-serif')
+  drawText(ctx, `#${frame.step}/${frame.totalSteps} · ${frame.elapsedLabel}`, width - 18, 22, GIF.muted, '500 10.5px Menlo, monospace', 'right')
+  ctx.strokeStyle = GIF.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, 38); ctx.lineTo(width, 38); ctx.stroke()
   const stageH = height - 76
-
-  ctx.save()
-  ctx.translate(0, stageY)
-
+  ctx.save(); ctx.translate(0, 42)
   if (mode === 'battlefield') {
     const layout = layoutBattlefieldGraph(frame, { width: Math.max(660, width), height: Math.max(430, stageH) })
     const scale = Math.min(1, width / layout.width, stageH / layout.height)
-    const ox = (width - layout.width * scale) / 2
-    const oy = (stageH - layout.height * scale) / 2
-    ctx.translate(ox, oy)
-    ctx.scale(scale, scale)
-
-    // 1. Clean rounded cards (`rx = 10`, hairline border, zero chamfer/HUD chrome)
-    for (const zone of layout.zones) {
-      const toneColor = toneStrokeHex(zone.tone)
-      const isCoord = zone.id === 'coordinator'
-
-      drawRoundedRect(ctx, zone.x, zone.y, zone.width, zone.height, zone.radius)
-      ctx.fillStyle = GIF_CARD
-      ctx.fill()
-      ctx.lineWidth = 1
-      ctx.strokeStyle = GIF_BORDER
-      ctx.stroke()
-
-      if (isCoord) {
-        const slot = zone.slots[0]
-        if (slot) {
-          drawSimurghSpriteOnCanvas(
-            ctx,
-            slot.member.spriteRole,
-            slot.member.spriteState,
-            zone.x + 16,
-            zone.y + 17,
-            14,
-            frameIndex,
-          )
-        }
-
-        const rightEdge = zone.x + zone.width - 16
-        ctx.fillStyle = GIF_TEXT
-        ctx.font = '600 12.5px -apple-system, sans-serif'
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(zone.label, zone.x + 38, zone.y + 24)
-
-        drawStatusDot(ctx, rightEdge - 3, zone.y + 24, 3, toneColor)
-        ctx.fillStyle = GIF_MUTED
-        ctx.font = '500 10.5px -apple-system, sans-serif'
-        ctx.textAlign = 'right'
-        ctx.fillText(zone.statusTag, rightEdge - 12, zone.y + 24)
-
-        ctx.fillStyle = GIF_SECONDARY
-        ctx.font = '400 11px -apple-system, sans-serif'
-        ctx.textAlign = 'left'
-        ctx.fillText(zone.sublabel, zone.x + 38, zone.y + 46)
-
+    ctx.translate((width - layout.width * scale) / 2, (stageH - layout.height * scale) / 2); ctx.scale(scale, scale)
+    for (const z of layout.zones) {
+      const tc = toneHex(z.tone)
+      drawRoundedRect(ctx, z.x, z.y, z.width, z.height, z.radius); ctx.fillStyle = GIF.card; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = GIF.border; ctx.stroke()
+      if (z.id === 'coordinator') {
+        const s = z.slots[0]
+        if (s) drawSimurghSpriteOnCanvas(ctx, s.member.spriteRole, s.member.spriteState, z.x + 16, z.y + 17, 14, frameIndex)
+        const re = z.x + z.width - 16
+        drawText(ctx, z.label, z.x + 38, z.y + 24, GIF.text, '600 12.5px -apple-system, sans-serif')
+        drawDot(ctx, re - 3, z.y + 24, 3, tc)
+        drawText(ctx, z.statusTag, re - 12, z.y + 24, GIF.muted, '500 10.5px -apple-system, sans-serif', 'right')
+        drawText(ctx, z.sublabel, z.x + 38, z.y + 46, GIF.sec, '400 11px -apple-system, sans-serif')
         if (frame.totalWorkers > 0) {
-          const pct = Math.round((zone.progressRatio ?? 0) * 100)
-          ctx.fillStyle = GIF_MUTED
-          ctx.font = '500 10px Menlo, monospace'
-          ctx.textAlign = 'right'
-          ctx.fillText(`${pct}%`, rightEdge, zone.y + 46)
-
-          const barX = zone.x + 16
-          const barY = zone.y + 68
-          const barW = zone.width - 32
-          const barH = 3.5
-          drawRoundedRect(ctx, barX, barY, barW, barH, 1.75)
-          ctx.fillStyle = GIF_CHIP
-          ctx.fill()
-
-          const doneW = Math.round(barW * Math.max(0, Math.min(1, zone.progressRatio ?? 0)))
-          if (doneW > 0) {
-            drawRoundedRect(ctx, barX, barY, Math.max(4, doneW), barH, 1.75)
-            ctx.fillStyle = GIF_EMERALD
-            ctx.fill()
-          }
-          const activeW = Math.round(
-            barW * Math.max(0, Math.min(1 - (zone.progressRatio ?? 0), zone.activeRatio ?? 0)),
-          )
-          if (activeW > 0) {
-            ctx.fillStyle = GIF_ACCENT
-            ctx.fillRect(barX + doneW, barY, Math.max(2, activeW), barH)
-          }
+          drawText(ctx, `${Math.round((z.progressRatio ?? 0) * 100)}%`, re, z.y + 46, GIF.muted, '500 10px Menlo, monospace', 'right')
+          const bx = z.x + 16, by = z.y + 68, bw = z.width - 32, bh = 3.5
+          drawRoundedRect(ctx, bx, by, bw, bh, 1.75); ctx.fillStyle = GIF.chip; ctx.fill()
+          const dw = Math.round(bw * Math.max(0, Math.min(1, z.progressRatio ?? 0)))
+          if (dw > 0) { drawRoundedRect(ctx, bx, by, Math.max(4, dw), bh, 1.75); ctx.fillStyle = GIF.emerald; ctx.fill() }
+          const aw = Math.round(bw * Math.max(0, Math.min(1 - (z.progressRatio ?? 0), z.activeRatio ?? 0)))
+          if (aw > 0) { ctx.fillStyle = GIF.accent; ctx.fillRect(bx + dw, by, Math.max(2, aw), bh) }
         }
       } else {
-        drawStatusDot(ctx, zone.x + 16, zone.y + 17, 3, toneColor)
-        ctx.fillStyle = GIF_MUTED
-        ctx.font = '500 11.5px -apple-system, sans-serif'
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(zone.label, zone.x + 26, zone.y + 17)
-
-        ctx.fillStyle = GIF_MUTED
-        ctx.font = '400 10.5px -apple-system, sans-serif'
-        ctx.textAlign = 'right'
-        ctx.fillText(zone.statusTag, zone.x + zone.width - 14, zone.y + 17)
-
-        // Edge-to-edge hairline divider
-        ctx.strokeStyle = GIF_GRID
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.moveTo(zone.x, zone.y + 34)
-        ctx.lineTo(zone.x + zone.width, zone.y + 34)
-        ctx.stroke()
-
-        // Clean horizontal member list rows
-        for (const slot of zone.slots) {
-          drawSimurghSpriteOnCanvas(
-            ctx,
-            slot.member.spriteRole,
-            slot.member.spriteState,
-            zone.x + 14,
-            slot.y - 7,
-            14,
-            frameIndex,
-          )
-          ctx.fillStyle =
-            slot.member.state === 'done' || slot.member.state === 'killed' ? GIF_SECONDARY : GIF_TEXT
-          ctx.font = '500 12px -apple-system, sans-serif'
-          ctx.textAlign = 'left'
-          ctx.textBaseline = 'middle'
-          ctx.fillText(slot.displayLabel, zone.x + 36, slot.y)
-
-          const dotColor =
-            slot.member.state === 'error'
-              ? GIF_ROSE
-              : slot.member.state === 'done' || slot.member.state === 'killed'
-                ? GIF_EMERALD
-                : slot.member.state === 'working'
-                  ? GIF_ACCENT
-                  : GIF_MUTED
-          drawStatusDot(ctx, zone.x + zone.width - 16, slot.y, 3, dotColor)
-          if (slot.caption) {
-            ctx.fillStyle = GIF_MUTED
-            ctx.font = '400 10px -apple-system, sans-serif'
-            ctx.textAlign = 'right'
-            ctx.fillText(slot.caption, zone.x + zone.width - 26, slot.y)
-          }
+        drawDot(ctx, z.x + 16, z.y + 17, 3, tc)
+        drawText(ctx, z.label, z.x + 26, z.y + 17, GIF.muted, '500 11.5px -apple-system, sans-serif')
+        drawText(ctx, z.statusTag, z.x + z.width - 14, z.y + 17, GIF.muted, '400 10.5px -apple-system, sans-serif', 'right')
+        ctx.strokeStyle = GIF.grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(z.x, z.y + 34); ctx.lineTo(z.x + z.width, z.y + 34); ctx.stroke()
+        for (const s of z.slots) {
+          drawSimurghSpriteOnCanvas(ctx, s.member.spriteRole, s.member.spriteState, z.x + 14, s.y - 7, 14, frameIndex)
+          drawText(ctx, s.displayLabel, z.x + 36, s.y, s.member.state === 'done' || s.member.state === 'killed' ? GIF.sec : GIF.text, '500 12px -apple-system, sans-serif')
+          drawDot(ctx, z.x + z.width - 16, s.y, 3, s.member.state === 'error' ? GIF.rose : s.member.state === 'done' || s.member.state === 'killed' ? GIF.emerald : s.member.state === 'working' ? GIF.accent : GIF.muted)
+          if (s.caption) drawText(ctx, s.caption, z.x + z.width - 26, s.y, GIF.muted, '400 10px -apple-system, sans-serif', 'right')
         }
-
-        if (zone.overflowCount > 0) {
-          const pillText = `+${zone.overflowCount} more`
-          ctx.fillStyle = GIF_MUTED
-          ctx.font = '500 10px -apple-system, sans-serif'
-          ctx.textAlign = 'left'
-          ctx.fillText(pillText, zone.x + 14, zone.y + zone.height - 14)
-        }
+        if (z.overflowCount > 0) drawText(ctx, `+${z.overflowCount} more`, z.x + 14, z.y + z.height - 14, GIF.muted, '500 10px -apple-system, sans-serif')
       }
     }
-
-    // 2. Subtle smooth connector edges between cards
-    for (let dIdx = 0; dIdx < layout.dispatches.length; dIdx += 1) {
-      const dispatch = layout.dispatches[dIdx]!
-      const color =
-        dispatch.kind === 'tasks_done'
-          ? GIF_EMERALD
-          : dispatch.kind === 'waiting_on'
-            ? GIF_MUTED
-            : GIF_ACCENT
-      ctx.save()
-      ctx.strokeStyle = color
-      ctx.lineWidth = 1.4
-      ctx.globalAlpha = 0.72
-      if (dispatch.dashed) ctx.setLineDash([4, 4])
-      ctx.beginPath()
-      ctx.moveTo(dispatch.sx, dispatch.sy)
-      ctx.quadraticCurveTo(dispatch.cx, dispatch.cy, dispatch.ex, dispatch.ey)
-      ctx.stroke()
-      ctx.restore()
-
-      drawArrowHead(ctx, dispatch.cx, dispatch.cy, dispatch.ex, dispatch.ey, color, 5.5)
+    for (const d of layout.dispatches) {
+      const col = d.kind === 'tasks_done' ? GIF.emerald : d.kind === 'waiting_on' ? GIF.muted : GIF.accent
+      ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = 1.4; ctx.globalAlpha = 0.72
+      if (d.dashed) ctx.setLineDash([4, 4])
+      ctx.beginPath(); ctx.moveTo(d.sx, d.sy); ctx.quadraticCurveTo(d.cx, d.cy, d.ex, d.ey); ctx.stroke(); ctx.restore()
+      drawArrow(ctx, d.cx, d.cy, d.ex, d.ey, col, 5.5)
     }
   } else {
-    const layout = layoutMentionsGraph(frame, {
-      hideInactive: options.hideInactive,
-      expandAll: options.expandAll,
-      width,
-      height: stageH,
-    })
+    const layout = layoutMentionsGraph(frame, { hideInactive: opt.hideInactive, expandAll: opt.expandAll, width, height: stageH })
     const scale = Math.min(1, width / layout.width, stageH / layout.height)
-    const ox = (width - layout.width * scale) / 2
-    const oy = (stageH - layout.height * scale) / 2
-    ctx.translate(ox, oy)
-    ctx.scale(scale, scale)
-
-    // Draw edges
+    ctx.translate((width - layout.width * scale) / 2, (stageH - layout.height * scale) / 2); ctx.scale(scale, scale)
     for (const pe of layout.edges) {
-      const color = pe.edge.isActive
-        ? GIF_ACCENT
-        : pe.dashed
-          ? '#64748b'
-          : GIF_EDGE
-      ctx.save()
-      ctx.strokeStyle = color
-      ctx.lineWidth = pe.edge.isActive ? Math.max(2, pe.strokeWidth) : pe.strokeWidth
+      const col = pe.edge.isActive ? GIF.accent : pe.dashed ? '#64748b' : GIF.edge
+      ctx.save(); ctx.strokeStyle = col; ctx.lineWidth = pe.edge.isActive ? Math.max(2, pe.strokeWidth) : pe.strokeWidth
       ctx.globalAlpha = pe.edge.isActive ? 0.96 : pe.dashed ? 0.55 : 0.68
       if (pe.dashed) ctx.setLineDash([4, 3])
-      ctx.beginPath()
-      ctx.moveTo(pe.sx, pe.sy)
-      ctx.quadraticCurveTo(pe.cx, pe.cy, pe.ex, pe.ey)
-      ctx.stroke()
-      ctx.restore()
-
-      drawArrowHead(ctx, pe.cx, pe.cy, pe.ex, pe.ey, color, pe.edge.isActive ? 7 : 5)
-
+      ctx.beginPath(); ctx.moveTo(pe.sx, pe.sy); ctx.quadraticCurveTo(pe.cx, pe.cy, pe.ex, pe.ey); ctx.stroke(); ctx.restore()
+      drawArrow(ctx, pe.cx, pe.cy, pe.ex, pe.ey, col, pe.edge.isActive ? 7 : 5)
       if (pe.edge.count > 1 && !pe.dashed) {
-        ctx.fillStyle = GIF_BG
-        drawRoundedRect(ctx, pe.labelX - 9, pe.labelY - 6, 18, 12, 4)
-        ctx.fill()
-        ctx.fillStyle = GIF_TEXT
-        ctx.font = '600 9px Menlo, monospace'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(String(pe.edge.count), pe.labelX, pe.labelY)
+        ctx.fillStyle = GIF.bg; drawRoundedRect(ctx, pe.labelX - 9, pe.labelY - 6, 18, 12, 4); ctx.fill()
+        drawText(ctx, String(pe.edge.count), pe.labelX, pe.labelY, GIF.text, '600 9px Menlo, monospace', 'center')
       }
     }
-
-    // Draw nodes
-    for (const node of layout.nodes) {
-      const x = node.x - node.width / 2
-      const y = node.y - node.height / 2
-      ctx.save()
-      drawRoundedRect(ctx, x, y, node.width, node.height, node.rx)
-      ctx.fillStyle = node.member.isActiveSender ? GIF_CHIP : GIF_CARD
-      ctx.fill()
-      ctx.lineWidth = node.member.isCoordinator || node.member.isActiveSender ? 1.6 : 1.1
-      ctx.strokeStyle = node.member.isActiveSender
-        ? GIF_ACCENT
-        : node.member.isCoordinator
-          ? GIF_GOLD
-          : GIF_BORDER
-      if (node.member.postedWithoutMention) ctx.setLineDash([3, 3])
-      ctx.stroke()
-      ctx.restore()
-
-      const spriteSize = 16
-      drawSimurghSpriteOnCanvas(
-        ctx,
-        node.member.spriteRole,
-        node.member.spriteState,
-        x + 8,
-        node.y - spriteSize / 2,
-        spriteSize,
-        frameIndex,
-      )
-
-      ctx.fillStyle = node.member.state === 'done' || node.member.state === 'killed' ? GIF_MUTED : GIF_TEXT
-      ctx.font = node.member.isCoordinator ? '600 11px Menlo, monospace' : '500 10.5px Menlo, monospace'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(node.displayLabel, x + 28, node.y)
-
-      if (node.member.allCount > 0) {
-        const badgeText = `@all ${node.member.allCount}`
-        const badgeW = Math.max(36, badgeText.length * 6 + 10)
-        const bx = x + node.width - badgeW + 6
-        const by = y - 10
-        drawRoundedRect(ctx, bx, by, badgeW, 14, 7)
-        ctx.fillStyle = '#232832'
-        ctx.fill()
-        ctx.strokeStyle = GIF_BORDER
-        ctx.lineWidth = 1
-        ctx.stroke()
-        ctx.fillStyle = GIF_MUTED
-        ctx.font = '500 9px Menlo, monospace'
-        ctx.textAlign = 'center'
-        ctx.fillText(badgeText, bx + badgeW / 2, by + 7)
+    for (const n of layout.nodes) {
+      const x = n.x - n.width / 2, y = n.y - n.height / 2
+      ctx.save(); drawRoundedRect(ctx, x, y, n.width, n.height, n.rx); ctx.fillStyle = n.member.isActiveSender ? GIF.chip : GIF.card; ctx.fill()
+      ctx.lineWidth = n.member.isCoordinator || n.member.isActiveSender ? 1.6 : 1.1
+      ctx.strokeStyle = n.member.isActiveSender ? GIF.accent : n.member.isCoordinator ? GIF.gold : GIF.border
+      if (n.member.postedWithoutMention) ctx.setLineDash([3, 3])
+      ctx.stroke(); ctx.restore()
+      drawSimurghSpriteOnCanvas(ctx, n.member.spriteRole, n.member.spriteState, x + 8, n.y - 8, 16, frameIndex)
+      drawText(ctx, n.displayLabel, x + 28, n.y, n.member.state === 'done' || n.member.state === 'killed' ? GIF.muted : GIF.text, n.member.isCoordinator ? '600 11px Menlo, monospace' : '500 10.5px Menlo, monospace')
+      if (n.member.allCount > 0) {
+        const bt = `@all ${n.member.allCount}`, bw = Math.max(36, bt.length * 6 + 10), bx = x + n.width - bw + 6, by = y - 10
+        drawRoundedRect(ctx, bx, by, bw, 14, 7); ctx.fillStyle = '#232832'; ctx.fill(); ctx.strokeStyle = GIF.border; ctx.lineWidth = 1; ctx.stroke()
+        drawText(ctx, bt, bx + bw / 2, by + 7, GIF.muted, '500 9px Menlo, monospace', 'center')
       }
     }
   }
-
   ctx.restore()
-
-  // Bottom footer bar
-  ctx.fillStyle = GIF_MUTED
-  ctx.font = '400 10px -apple-system, sans-serif'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(
-    mode === 'battlefield'
-      ? '— Completed   — Dispatch sent   --> Awaiting handoff'
-      : '→ @mention, width = count   ⋯→ via @all   ◌ posted with no mention',
-    18,
-    height - 16,
-  )
+  drawText(ctx, mode === 'battlefield' ? '— Completed   — Dispatch sent   --> Awaiting handoff' : '→ @mention, width = count   ⋯→ via @all   ◌ posted with no mention', 18, height - 16, GIF.muted, '400 10px -apple-system, sans-serif')
 }
 
-/**
- * Sample replay frames from `timeline`, render them onto a 2D `<canvas>` using
- * crisp Xerxes Simurgh sprites, encode a looping GIF89a binary, and trigger download.
- */
 export function exportSwarmGraphGif(options: ExportSwarmGraphGifOptions): ExportSwarmGraphGifResult {
-  const mode = normalizeSwarmGraphMode(options.mode)
-  const width = Math.max(240, Math.round(options.width ?? 720))
-  const height = Math.max(180, Math.round(options.height ?? 520))
+  const mode = normalizeSwarmGraphMode(options.mode), width = Math.max(240, Math.round(options.width ?? 720)), height = Math.max(180, Math.round(options.height ?? 520))
   const maxFrames = Math.max(2, Math.min(36, Math.round(options.maxFrames ?? 32)))
-  const rawSlug = (options.title || '')
-    .toLowerCase()
-    .replace(/^xerxes[-_\s]+immortals[-_\s]*/i, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-  const slug = rawSlug || 'session'
+  const slug = (options.title || '').toLowerCase().replace(/^xerxes[-_\s]+immortals[-_\s]*/i, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'session'
   const filename = options.filename || `xerxes-immortals-${slug}-${mode}.gif`
-
-  const canvasFactory =
-    options.createCanvas ??
-    ((w: number, h: number): CanvasLike | null => {
-      if (typeof document === 'undefined') return null
-      const el = document.createElement('canvas')
-      el.width = w
-      el.height = h
-      return el
-    })
-
-  const canvas = canvasFactory(width, height)
+  const canvas = (options.createCanvas ?? ((w, h): CanvasLike | null => typeof document === 'undefined' ? null : Object.assign(document.createElement('canvas'), { width: w, height: h })))(width, height)
   const ctx = canvas?.getContext('2d') ?? null
-  if (!canvas || !ctx) {
-    return { ok: false, frames: 0, bytes: 0, filename, error: '2D canvas unavailable for GIF export.' }
+  if (!canvas || !ctx) return { ok: false, frames: 0, bytes: 0, filename, error: '2D canvas unavailable for GIF export.' }
+  const total = options.timeline.totalPosts, steps: number[] = []
+  if (total === 0) steps.push(0)
+  else if (total + 1 <= maxFrames) for (let s = 0; s <= total; s += 1) steps.push(s)
+  else {
+    for (let i = 0; i < maxFrames; i += 1) { const s = Math.round((i * total) / (maxFrames - 1)); if (steps.at(-1) !== s) steps.push(s) }
+    if (steps.at(-1) !== total) steps.push(total)
   }
-
-  const total = options.timeline.totalPosts
-  const stepIndices: number[] = []
-  if (total === 0) {
-    stepIndices.push(0)
-  } else if (total + 1 <= maxFrames) {
-    for (let s = 0; s <= total; s += 1) stepIndices.push(s)
-  } else {
-    for (let i = 0; i < maxFrames; i += 1) {
-      const s = Math.round((i * total) / (maxFrames - 1))
-      if (stepIndices.at(-1) !== s) stepIndices.push(s)
-    }
-    if (stepIndices.at(-1) !== total) stepIndices.push(total)
-  }
-
-  const gifFrames: GifFrame[] = []
-  for (let i = 0; i < stepIndices.length; i += 1) {
-    const step = stepIndices[i]!
-    const frame = options.timeline.frameAt(step)
-    renderFrameToCanvas(ctx, frame, {
-      width,
-      height,
-      mode,
-      hideInactive: options.hideInactive,
-      expandAll: options.expandAll,
-      title: options.title ?? 'XERXES IMMORTALS',
-      frameIndex: i,
-      durationLabel: options.timeline.durationLabel,
-    })
-    const img = ctx.getImageData(0, 0, width, height)
-    const isLast = i === stepIndices.length - 1
-    const baseDelay = options.timeline.stepDelayMs(step, options.pacing, options.speed)
-    gifFrames.push({
-      width,
-      height,
-      rgba: img.data,
-      delayMs: isLast ? Math.max(1200, baseDelay * 2) : Math.max(120, Math.min(900, baseDelay)),
-    })
-  }
-
+  const gifFrames: GifFrame[] = steps.map((step, i) => {
+    renderFrameToCanvas(ctx, options.timeline.frameAt(step), { width, height, mode, hideInactive: options.hideInactive, expandAll: options.expandAll, title: options.title ?? 'XERXES IMMORTALS', frameIndex: i, durationLabel: options.timeline.durationLabel })
+    const base = options.timeline.stepDelayMs(step, options.pacing, options.speed)
+    return { width, height, rgba: ctx.getImageData(0, 0, width, height).data, delayMs: i === steps.length - 1 ? Math.max(1200, base * 2) : Math.max(120, Math.min(900, base)) }
+  })
   const bytes = encodeAnimatedGif(gifFrames, { loop: 0, defaultDelayMs: 360 })
-  const downloader = options.download ?? downloadGifBytes
-  downloader(bytes, filename)
-
-  return {
-    ok: true,
-    frames: gifFrames.length,
-    bytes: bytes.byteLength,
-    filename,
-  }
+  ;(options.download ?? downloadGifBytes)(bytes, filename)
+  return { ok: true, frames: gifFrames.length, bytes: bytes.byteLength, filename }
 }

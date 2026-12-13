@@ -2,77 +2,56 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, realpath, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
-
 import { createBridge } from '../src/desktop/bridgeApi.js'
 import { FILE_ACTION_CHANNEL, asFileActionResult, fileActionRequestOf } from '../src/desktop/fileActionShared.js'
 import { isLaunchable, performFileAction } from '../src/desktop/main/fileActions.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
-function recorder(failure = '') {
+const recorder = (failure = '') => {
   const calls: string[] = []
-  return { calls, port: { openPath: async (path: string) => { calls.push(`open ${path}`); return failure }, showItemInFolder: (path: string) => { calls.push(`reveal ${path}`) } } }
+  return { calls, port: { openPath: async (p: string) => { calls.push(`open ${p}`); return failure }, showItemInFolder: (p: string) => { calls.push(`reveal ${p}`) } } }
 }
 
-test('open and reveal resolve inside the task folder, symlinks included', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'file-actions-'))
-  const workspace = join(root, 'workspace')
-  try {
-    await mkdir(join(workspace, 'out'), { recursive: true })
-    await Bun.write(join(workspace, 'out', 'report.xlsx'), 'x')
-    await Bun.write(join(root, 'private.pdf'), 'x')
-    await symlink(join(root, 'private.pdf'), join(workspace, 'link.pdf'))
-    const { calls, port } = recorder()
-    expect(await performFileAction({ action: 'open', path: 'out/report.xlsx', cwd: workspace }, port)).toEqual({ ok: true })
-    expect(await performFileAction({ action: 'reveal', path: './out/report.xlsx', cwd: workspace }, port)).toEqual({ ok: true })
-    const real = await realpath(join(workspace, 'out', 'report.xlsx'))
-    expect(calls).toEqual([`open ${real}`, `reveal ${real}`])
-    for (const path of ['../private.pdf', 'link.pdf', join(root, 'private.pdf')]) {
-      expect(await performFileAction({ action: 'open', path, cwd: workspace }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
-    }
-    expect(await performFileAction({ action: 'open', path: 'out', cwd: workspace }, port)).toMatchObject({ ok: false, error: expect.stringContaining('Only files') })
-    expect(await performFileAction({ action: 'open', path: 'gone.pdf', cwd: workspace }, port)).toMatchObject({ ok: false, error: expect.stringContaining('no longer exists') })
-    expect(calls.length).toBe(2)
-    // Reveal allows showing the workspace root or a child folder in Finder, while still rejecting escapes.
-    expect(await performFileAction({ action: 'reveal', path: '.', cwd: workspace }, port)).toEqual({ ok: true })
-    expect(await performFileAction({ action: 'reveal', path: 'out', cwd: workspace }, port)).toEqual({ ok: true })
-    expect(await performFileAction({ action: 'reveal', path: '..', cwd: workspace }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
-    const realRoot = await realpath(workspace)
-    const realOut = await realpath(join(workspace, 'out'))
-    expect(calls.slice(2)).toEqual([`reveal ${realRoot}`, `reveal ${realOut}`])
-  } finally { await rm(root, { recursive: true, force: true }) }
-})
+test('open and reveal resolve inside the task folder, symlinks included', () => withTempDir(async root => {
+  const ws = join(root, 'workspace'), out = join(ws, 'out'), file = join(out, 'report.xlsx'), priv = join(root, 'private.pdf')
+  await mkdir(out, { recursive: true })
+  await Promise.all([Bun.write(file, 'x'), Bun.write(priv, 'x')])
+  await symlink(priv, join(ws, 'link.pdf'))
+  const { calls, port } = recorder()
+  expect(await performFileAction({ action: 'open', path: 'out/report.xlsx', cwd: ws }, port)).toEqual({ ok: true })
+  expect(await performFileAction({ action: 'reveal', path: './out/report.xlsx', cwd: ws }, port)).toEqual({ ok: true })
+  const real = await realpath(file)
+  expect(calls).toEqual([`open ${real}`, `reveal ${real}`])
+  for (const path of ['../private.pdf', 'link.pdf', priv]) expect(await performFileAction({ action: 'open', path, cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
+  expect(await performFileAction({ action: 'open', path: 'out', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('Only files') })
+  expect(await performFileAction({ action: 'open', path: 'gone.pdf', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('no longer exists') })
+  expect(calls.length).toBe(2)
+  expect(await performFileAction({ action: 'reveal', path: '.', cwd: ws }, port)).toEqual({ ok: true })
+  expect(await performFileAction({ action: 'reveal', path: 'out', cwd: ws }, port)).toEqual({ ok: true })
+  expect(await performFileAction({ action: 'reveal', path: '..', cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('inside this task') })
+  expect(calls.slice(2)).toEqual([`reveal ${await realpath(ws)}`, `reveal ${await realpath(out)}`])
+}, 'file-actions-'))
 
-test('a file that would run as a program is never opened, only shown', async () => {
-  const workspace = await mkdtemp(join(tmpdir(), 'file-actions-launch-'))
-  try {
-    await Bun.write(join(workspace, 'report.command'), 'echo hi')
-    await Bun.write(join(workspace, 'run'), '#!/bin/sh\n')
-    await chmod(join(workspace, 'run'), 0o755)
-    // Copied from an exFAT drive: executable, but a document type opens by type.
-    await Bun.write(join(workspace, 'summary.pdf'), '%PDF-')
-    await chmod(join(workspace, 'summary.pdf'), 0o755)
-    const { calls, port } = recorder()
-    for (const path of ['report.command', 'run']) {
-      expect(await performFileAction({ action: 'open', path, cwd: workspace }, port)).toMatchObject({ ok: false, error: expect.stringContaining('run as a program') })
-      expect(await performFileAction({ action: 'reveal', path, cwd: workspace }, port)).toEqual({ ok: true })
-    }
-    expect(await performFileAction({ action: 'open', path: 'summary.pdf', cwd: workspace }, port)).toEqual({ ok: true })
-    expect(calls.filter(call => call.startsWith('open')).length).toBe(1)
-    expect(isLaunchable('/a/Setup.PKG', 0o644)).toBe(true)
-    expect(isLaunchable('/a/notes.txt', 0o644)).toBe(false)
-  } finally { await rm(workspace, { recursive: true, force: true }) }
-})
+test('a file that would run as a program is never opened, only shown', () => withTempDir(async ws => {
+  await Promise.all([Bun.write(join(ws, 'report.command'), 'echo hi'), Bun.write(join(ws, 'run'), '#!/bin/sh\n'), Bun.write(join(ws, 'summary.pdf'), '%PDF-')])
+  await Promise.all([chmod(join(ws, 'run'), 0o755), chmod(join(ws, 'summary.pdf'), 0o755)])
+  const { calls, port } = recorder()
+  for (const path of ['report.command', 'run']) {
+    expect(await performFileAction({ action: 'open', path, cwd: ws }, port)).toMatchObject({ ok: false, error: expect.stringContaining('run as a program') })
+    expect(await performFileAction({ action: 'reveal', path, cwd: ws }, port)).toEqual({ ok: true })
+  }
+  expect(await performFileAction({ action: 'open', path: 'summary.pdf', cwd: ws }, port)).toEqual({ ok: true })
+  expect(calls.filter(c => c.startsWith('open')).length).toBe(1)
+  expect(isLaunchable('/a/Setup.PKG', 0o644)).toBe(true)
+  expect(isLaunchable('/a/notes.txt', 0o644)).toBe(false)
+}, 'file-actions-launch-'))
 
-test('a host failure to open is reported, not swallowed', async () => {
-  const workspace = await mkdtemp(join(tmpdir(), 'file-actions-fail-'))
-  try {
-    await Bun.write(join(workspace, 'a.docx'), 'x')
-    expect(await performFileAction({ action: 'open', path: 'a.docx', cwd: workspace }, recorder('No application knows how to open it').port))
-      .toEqual({ ok: false, error: 'The file could not be opened: No application knows how to open it' })
-  } finally { await rm(workspace, { recursive: true, force: true }) }
-})
+test('a host failure to open is reported, not swallowed', () => withTempDir(async ws => {
+  await Bun.write(join(ws, 'a.docx'), 'x')
+  expect(await performFileAction({ action: 'open', path: 'a.docx', cwd: ws }, recorder('No application knows how to open it').port)).toEqual({ ok: false, error: 'The file could not be opened: No application knows how to open it' })
+}, 'file-actions-fail-'))
 
 test('requests are validated on both sides of the bridge, and the bridge never rejects', async () => {
   expect(fileActionRequestOf({ action: 'open', path: 'a.pdf', cwd: '/w' })).toEqual({ action: 'open', path: 'a.pdf', cwd: '/w' })
@@ -82,11 +61,7 @@ test('requests are validated on both sides of the bridge, and the bridge never r
   expect(asFileActionResult({ ok: true, extra: 1 })).toEqual({ ok: true })
   expect(asFileActionResult(null)).toMatchObject({ ok: false })
   const sent: unknown[][] = []
-  const bridge = createBridge({
-    invoke: async (channel, ...args) => { sent.push([channel, ...args]); if (args[0] && (args[0] as { path: string }).path === 'boom.pdf') throw new Error("Error invoking remote method 'x': Error: host died"); return { ok: true } },
-    on: () => () => {},
-    setZoomFactor: () => {},
-  })
+  const bridge = createBridge({ invoke: async (ch, ...args) => { sent.push([ch, ...args]); if (args[0] && (args[0] as { path: string }).path === 'boom.pdf') throw new Error("Error invoking remote method 'x': Error: host died"); return { ok: true } }, on: () => () => {}, setZoomFactor: () => {} })
   expect(await bridge.fileAction('reveal', 'a.pdf', '/w')).toEqual({ ok: true })
   expect(sent).toEqual([[FILE_ACTION_CHANNEL, { action: 'reveal', path: 'a.pdf', cwd: '/w' }]])
   expect(await bridge.fileAction('open', 'boom.pdf', '/w')).toEqual({ ok: false, error: 'host died' })

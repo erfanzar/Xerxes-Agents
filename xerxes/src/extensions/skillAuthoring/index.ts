@@ -8,14 +8,7 @@ export * from './matcher.js'
 export * from './model.js'
 export * from './pipeline.js'
 export * from './proposal.js'
-export { attachSkillTelemetry } from './telemetry.js'
-export type { SkillTelemetrySourcePort, SkillTelemetrySubscription } from './telemetry.js'
-export type {
-  SkillCandidateOptions as TrackerSkillCandidateOptions,
-  ToolArguments as TrackerToolArguments,
-  ToolCallEvent as TrackerToolCallEvent,
-  ToolCallInput as TrackerToolCallInput,
-  ToolSequenceTrackerOptions as TrackerToolSequenceTrackerOptions,
-} from './tracker.js'
+export { attachSkillTelemetry, type SkillTelemetrySourcePort, type SkillTelemetrySubscription } from './telemetry.js'
+export type { SkillCandidateOptions as TrackerSkillCandidateOptions, ToolArguments as TrackerToolArguments, ToolCallEvent as TrackerToolCallEvent, ToolCallInput as TrackerToolCallInput, ToolSequenceTrackerOptions as TrackerToolSequenceTrackerOptions } from './tracker.js'
 export * from './trigger.js'
 export * from './verifier.js'

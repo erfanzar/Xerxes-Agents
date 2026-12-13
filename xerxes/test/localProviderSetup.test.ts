@@ -2,50 +2,39 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { AGY_TERMS_URL, cliSearchDirectories, ensureLocalProviderClis, installLocalAgyCli, probeLocalProviderClis } from '../src/desktop/main/localProviderSetup.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
-import { cliSearchDirectories, ensureLocalProviderClis, probeLocalProviderClis } from '../src/desktop/main/localProviderSetup.js'
+test('a CLI installed in ~/.bun/bin or ~/.local/bin counts even when PATH omits it', () => withTempDir(async home => {
+  expect(await probeLocalProviderClis({ PATH: '/nonexistent' }, home)).toEqual({ claude: false, codex: false, agy: false })
+  await Promise.all([mkdir(join(home, '.bun', 'bin'), { recursive: true }), mkdir(join(home, '.local', 'bin'), { recursive: true })])
+  await Promise.all([writeFile(join(home, '.bun', 'bin', 'claude'), '#!/bin/sh\n', { mode: 0o755 }), writeFile(join(home, '.local', 'bin', 'agy'), '#!/bin/sh\n', { mode: 0o755 })])
+  expect(await probeLocalProviderClis({ PATH: '/nonexistent' }, home)).toEqual({ claude: true, codex: false, agy: true })
+  expect(cliSearchDirectories(home)[0]).toBe(join(home, '.bun', 'bin'))
+  expect(cliSearchDirectories(home)[1]).toBe(join(home, '.local', 'bin'))
+}, 'local-cli-home-'))
 
-test('a CLI installed in ~/.bun/bin or ~/.local/bin counts even when PATH omits it', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'local-cli-home-'))
-  try {
-    // PATH deliberately excludes it: the desktop process rarely inherits ~/.bun/bin or ~/.local/bin.
-    expect(await probeLocalProviderClis({ PATH: '/nonexistent' }, home)).toEqual({ claude: false, codex: false, agy: false })
-    await mkdir(join(home, '.bun', 'bin'), { recursive: true })
-    await mkdir(join(home, '.local', 'bin'), { recursive: true })
-    await writeFile(join(home, '.bun', 'bin', 'claude'), '#!/bin/sh\n', { mode: 0o755 })
-    await writeFile(join(home, '.local', 'bin', 'agy'), '#!/bin/sh\n', { mode: 0o755 })
-    expect(await probeLocalProviderClis({ PATH: '/nonexistent' }, home)).toEqual({ claude: true, codex: false, agy: true })
-    expect(cliSearchDirectories(home)[0]).toBe(join(home, '.bun', 'bin'))
-    expect(cliSearchDirectories(home)[1]).toBe(join(home, '.local', 'bin'))
-  } finally { await rm(home, { recursive: true, force: true }) }
+test('only missing automatic CLIs (claude, codex) are installed by default; agy is strictly opt-in', async () => {
+  const installed: string[] = [], status = { claude: false, codex: true, agy: false }
+  const after = await ensureLocalProviderClis({ probe: async () => ({ ...status }), install: async n => { installed.push(n); status[n] = true } })
+  expect(installed).toEqual(['claude']); expect(after).toEqual({ claude: true, codex: true, agy: false })
+  installed.length = 0
+  await expect(ensureLocalProviderClis({ probe: async () => ({ claude: false, codex: false, agy: false }), install: async n => { installed.push(n); throw new Error('network down') } })).rejects.toThrow('did not finish')
+  expect(installed).toEqual(['claude', 'codex'])
 })
 
-test('only missing CLIs are installed, and one failure never hides the others', async () => {
-  const installed: string[] = []
-  const status = { claude: false, codex: true, agy: false }
-  await ensureLocalProviderClis({
-    probe: async () => ({ ...status }),
-    install: async name => { installed.push(name); status[name] = true },
-  })
-  expect(installed).toEqual(['claude', 'agy'])
-
-  installed.length = 0
-  await expect(ensureLocalProviderClis({
-    probe: async () => ({ claude: false, codex: false, agy: false }),
-    install: async name => { installed.push(name); throw new Error('network down') },
-  })).rejects.toThrow('did not finish')
-  // All three are attempted, so one broken install does not strand the others.
-  expect(installed).toEqual(['claude', 'codex', 'agy'])
+test('explicit installLocalAgyCli installs agy with Terms notice and verifies PATH', async () => {
+  const installed: string[] = [], progress: string[] = [], status = { claude: false, codex: false, agy: false }
+  const after = await installLocalAgyCli({ probe: async () => ({ ...status }), install: async n => { installed.push(n); status[n] = true }, onProgress: m => progress.push(m) })
+  expect(installed).toEqual(['agy']); expect(after).toEqual({ claude: false, codex: false, agy: true })
+  expect(progress.join('\n')).toContain(AGY_TERMS_URL)
+  await expect(installLocalAgyCli({ probe: async () => ({ claude: false, codex: false, agy: false }), install: async () => {} })).rejects.toThrow(AGY_TERMS_URL)
 })
 
 test('an already-complete computer installs nothing', async () => {
   const installed: string[] = []
-  expect(await ensureLocalProviderClis({
-    probe: async () => ({ claude: true, codex: true, agy: true }),
-    install: async name => { installed.push(name) },
-  })).toEqual({ claude: true, codex: true, agy: true })
+  expect(await ensureLocalProviderClis({ probe: async () => ({ claude: true, codex: true, agy: true }), install: async n => { installed.push(n) } })).toEqual({ claude: true, codex: true, agy: true })
   expect(installed).toEqual([])
 })

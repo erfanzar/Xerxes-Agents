@@ -52,6 +52,8 @@ export interface HubIdentityPort {
   authenticate(request: HubHttpRequestInfo): Promise<AuthenticatedContext | null>
   /** Current grants for a principal (grants can change while a socket is open). */
   grantsFor(principalId: string): readonly HubGrant[]
+  /** Optional monotonic epoch bumped whenever grants change, for O(1) ACL cache checks. */
+  grantsVersion?(): number
   /** Fires when a device, user or browser session is revoked. */
   onRevoked(listener: RevocationListener): () => void
   /** Append to the audit log. Rejects when the write fails; callers fail closed on sensitive mutations. */

@@ -6,85 +6,30 @@ import { deterministicToolCallId } from '../toolCallIds.js'
 import { isJsonObject, type JsonObject, type ToolCall } from '../../types/toolCalls.js'
 
 export type ToolCallParserName =
-  | 'deepseek_v3'
-  | 'deepseek_v3_1'
-  | 'glm45'
-  | 'glm47'
-  | 'kimi_k2'
-  | 'llama'
-  | 'longcat'
-  | 'mistral'
-  | 'qwen'
-  | 'qwen3_coder'
-  | 'xml_tool_call'
+  | 'deepseek_v3' | 'deepseek_v3_1' | 'glm45' | 'glm47' | 'kimi_k2'
+  | 'llama' | 'longcat' | 'mistral' | 'qwen' | 'qwen3_coder' | 'xml_tool_call'
 
-/** A tool call extracted from a model's raw text response. */
-export interface ParsedToolCall {
-  readonly arguments: JsonObject
-  readonly name: string
-  readonly rawId: string
-}
+export interface ParsedToolCall { readonly arguments: JsonObject; readonly name: string; readonly rawId: string }
+export interface ToolCallTextParser { readonly name: ToolCallParserName; readonly parse: (text: string) => ParsedToolCall[] }
 
-/** Stateless parser for one raw-text model tool-call format. */
-export interface ToolCallTextParser {
-  readonly name: ToolCallParserName
-  readonly parse: (text: string) => ParsedToolCall[]
-}
+export const createToolCallParser = (name: ToolCallParserName, parse: (text: string) => ParsedToolCall[]): ToolCallTextParser =>
+  Object.freeze({ name, parse })
 
-/** Create an immutable parser record for the model-format registry. */
-export function createToolCallParser(
-  name: ToolCallParserName,
-  parse: (text: string) => ParsedToolCall[],
-): ToolCallTextParser {
-  return Object.freeze({ name, parse })
-}
-
-/**
- * Normalize raw-text parser output into the runtime's canonical tool calls.
- *
- * Provider-supplied IDs are retained. Calls without IDs use the same stable
- * fallback as structured OpenAI-, Anthropic-, Gemini-, and Ollama-style
- * stream adapters.
- */
 export function normalizeParsedToolCalls(calls: readonly ParsedToolCall[]): ToolCall[] {
-  const generatedIdOccurrences = new Map<string, number>()
-  return calls.map((candidate, index) => {
-    const call = validateParsedToolCall(candidate, index)
-    let id = call.rawId
+  const seen = new Map<string, number>()
+  return calls.map((candidate, i) => {
+    if (!isJsonObject(candidate)) throw new ValidationError(`parsedToolCalls[${i}]`, 'must be an object', candidate)
+    if (typeof candidate.name !== 'string' || !candidate.name.trim()) throw new ValidationError(`parsedToolCalls[${i}].name`, 'must be a non-empty string', candidate.name)
+    if (!isJsonObject(candidate.arguments)) throw new ValidationError(`parsedToolCalls[${i}].arguments`, 'must be a JSON object', candidate.arguments)
+    if (typeof candidate.rawId !== 'string') throw new ValidationError(`parsedToolCalls[${i}].rawId`, 'must be a string', candidate.rawId)
+    const name = candidate.name.trim()
+    let id = candidate.rawId.trim()
     if (!id) {
-      const generated = deterministicToolCallId(call.name, call.arguments)
-      const occurrence = generatedIdOccurrences.get(generated) ?? 0
-      generatedIdOccurrences.set(generated, occurrence + 1)
-      // Identical raw-text calls hash to the same fallback ID; suffix later
-      // occurrences so tool_use/tool_result correlation IDs stay unique.
-      id = occurrence === 0 ? generated : `${generated}#${occurrence + 1}`
+      const gen = deterministicToolCallId(name, candidate.arguments)
+      const count = seen.get(gen) ?? 0
+      seen.set(gen, count + 1)
+      id = count === 0 ? gen : `${gen}#${count + 1}`
     }
-    return {
-      id,
-      type: 'function',
-      function: {
-        name: call.name,
-        arguments: call.arguments,
-      },
-    }
+    return { id, type: 'function', function: { name, arguments: candidate.arguments } }
   })
-}
-
-function validateParsedToolCall(candidate: ParsedToolCall, index: number): ParsedToolCall {
-  if (!isJsonObject(candidate)) {
-    throw new ValidationError(`parsedToolCalls[${index}]`, 'must be an object', candidate)
-  }
-  const name = candidate.name
-  if (typeof name !== 'string' || !name.trim()) {
-    throw new ValidationError(`parsedToolCalls[${index}].name`, 'must be a non-empty string', name)
-  }
-  const arguments_ = candidate.arguments
-  if (!isJsonObject(arguments_)) {
-    throw new ValidationError(`parsedToolCalls[${index}].arguments`, 'must be a JSON object', arguments_)
-  }
-  const rawId = candidate.rawId
-  if (typeof rawId !== 'string') {
-    throw new ValidationError(`parsedToolCalls[${index}].rawId`, 'must be a string', rawId)
-  }
-  return { name: name.trim(), arguments: arguments_, rawId: rawId.trim() }
 }

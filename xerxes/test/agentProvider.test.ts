@@ -1,22 +1,23 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+
 import { expect, test } from 'bun:test'
 import { agentProviderResolver, agentProviderRouteResolver, providerRouteIdentity } from '../src/daemon/agentProvider.js'
 import type { ProviderProfile } from '../src/bridge/profiles.js'
 
+const ready = () => ({ async *stream() { yield { content: 'ready' } } })
+
 test('missing child profiles suggest exact host names before routing or client creation', () => {
-  const profile: ProviderProfile = {name:'zai-glm',provider:'zhipu',api_key:'never-expose',base_url:'https://private-endpoint.invalid',model:'glm-5.3-flash',sampling:{}}
-  const profiles={get:(name:string)=>name===profile.name?profile:undefined,list:()=>[{...profile,active:false}]}
-  let clients=0
-  const resolver=agentProviderResolver(profiles,()=>{clients++;throw Error('Must not construct a client')})
-  for (const resolve of [resolver,agentProviderRouteResolver(profiles)]) {
-    try {resolve('zai','glm-5.3-flash');throw Error('Expected rejection')}
-    catch(error){
-      const message=error instanceof Error?error.message:''
-      expect(message).toContain('Configured profiles for this model on the execution host: "zai-glm"')
-      expect(message).toContain('No fallback provider was selected')
-      expect(message).not.toContain(profile.api_key)
-      expect(message).not.toContain(profile.base_url)
+  const profile: ProviderProfile = { name: 'zai-glm', provider: 'zhipu', api_key: 'never-expose', base_url: 'https://private-endpoint.invalid', model: 'glm-5.3-flash', sampling: {} }
+  const profiles = { get: (n: string) => n === profile.name ? profile : undefined, list: () => [{ ...profile, active: false }] }
+  let clients = 0
+  for (const resolve of [agentProviderResolver(profiles, () => { clients++; throw Error('Must not construct a client') }), agentProviderRouteResolver(profiles)]) {
+    try { resolve('zai', 'glm-5.3-flash'); throw Error('Expected rejection') } catch (error) {
+      const msg = error instanceof Error ? error.message : ''
+      expect(msg).toContain('Configured profiles for this model on the execution host: "zai-glm"')
+      expect(msg).toContain('No fallback provider was selected')
+      expect(msg).not.toContain(profile.api_key)
+      expect(msg).not.toContain(profile.base_url)
     }
   }
   expect(clients).toBe(0)
@@ -25,10 +26,7 @@ test('missing child profiles suggest exact host names before routing or client c
 test('child provider resolver isolates credentials and limits for each selected profile', () => {
   const profile: ProviderProfile = { name: 'child', provider: 'openai', api_key: 'fixture-child-key', base_url: 'https://child.invalid/v1', model: 'fixture', sampling: {}, model_overrides: { fixture: { context_limit: 8192, max_output_tokens: 1024 } } }
   const calls: unknown[] = []
-  const resolver = agentProviderResolver({ get: name => name === 'child' ? profile : undefined }, (model, overrides) => {
-    calls.push({ model, overrides })
-    return { async *stream() { yield { content: 'ready' } } }
-  })
+  const resolver = agentProviderResolver({ get: n => n === 'child' ? profile : undefined }, (model, overrides) => { calls.push({ model, overrides }); return ready() })
   const selected = resolver('child', 'fixture')
   expect(calls).toEqual([{ model: 'fixture', overrides: { provider: 'openai', api_key: 'fixture-child-key', base_url: 'https://child.invalid/v1' } }])
   expect(selected.contextLimit?.('fixture')).toBe(8192)
@@ -39,13 +37,8 @@ test('child provider resolver isolates credentials and limits for each selected 
 
 test('saved routes permit credential rotation but reject endpoint changes before client creation', () => {
   let profile: ProviderProfile = { name: 'child', provider: 'openai', api_key: 'old-key', base_url: 'https://one.invalid/v1', model: 'fixture', sampling: {} }
-  const store = { get: () => profile }
-  const route = agentProviderRouteResolver(store)('child', 'fixture')
-  const credentials: unknown[] = []
-  const resolver = agentProviderResolver(store, (_model, overrides) => {
-    credentials.push(overrides?.api_key)
-    return { async *stream() { yield { content: 'ready' } } }
-  })
+  const store = { get: () => profile }, route = agentProviderRouteResolver(store)('child', 'fixture'), credentials: unknown[] = []
+  const resolver = agentProviderResolver(store, (_m, o) => { credentials.push(o?.api_key); return ready() })
   profile = { ...profile, api_key: 'rotated-key' }
   resolver('child', 'fixture', route)
   expect(credentials).toEqual(['rotated-key'])
@@ -56,19 +49,13 @@ test('saved routes permit credential rotation but reject endpoint changes before
 })
 
 test('named OAuth child profiles keep isolated sessions when the active workspace changes', () => {
-  const first = '11111111-1111-4111-8111-111111111111'
-  const second = '22222222-2222-4222-8222-222222222222'
+  const first = '11111111-1111-4111-8111-111111111111', second = '22222222-2222-4222-8222-222222222222'
   let profile: ProviderProfile = { name: 'account-a', provider: 'openai-codex', api_key: '', base_url: 'https://chatgpt.com/backend-api/codex', model: 'gpt-5.6-codex', sampling: {}, oauth_account_id: first }
   const paths: (string | undefined)[] = []
-  const resolver = agentProviderResolver({ get: () => profile }, (_model, _overrides, options) => {
-    paths.push(options?.anthropicOAuthSession?.storedPath())
-    return { async *stream() { yield { content: 'ready' } } }
-  })
+  const resolver = agentProviderResolver({ get: () => profile }, (_m, _o, opts) => { paths.push(opts?.anthropicOAuthSession?.storedPath()); return ready() })
   resolver('account-a', profile.model)
-  profile = { ...profile, name: 'account-b', oauth_account_id: second }
-  resolver('account-b', profile.model)
-  profile = { ...profile, name: 'account-a', oauth_account_id: first }
-  resolver('account-a', profile.model)
+  profile = { ...profile, name: 'account-b', oauth_account_id: second }; resolver('account-b', profile.model)
+  profile = { ...profile, name: 'account-a', oauth_account_id: first }; resolver('account-a', profile.model)
   expect(paths[0]).toContain(first)
   expect(paths[1]).toContain(second)
   expect(paths[2]).toBe(paths[0])
@@ -77,7 +64,9 @@ test('named OAuth child profiles keep isolated sessions when the active workspac
 test('routing identity distinguishes providers and transport while honoring inline connections', () => {
   const original = providerRouteIdentity('fixture', { provider: 'openai', baseUrl: 'https://inline.invalid/v1' })
   expect(providerRouteIdentity('fixture', { provider: 'openai', baseUrl: 'https://inline.invalid/v1' })).toBe(original)
-  expect(providerRouteIdentity('fixture', { provider: 'openai', baseUrl: 'https://profile.invalid/v1' })).not.toBe(original)
-  expect(providerRouteIdentity('fixture', { provider: 'openai-codex', baseUrl: 'https://inline.invalid/v1' })).not.toBe(original)
-  expect(providerRouteIdentity('fixture', { provider: 'openai', baseUrl: 'https://inline.invalid/v1', responsesApi: true })).not.toBe(original)
+  for (const opts of [
+    { provider: 'openai', baseUrl: 'https://profile.invalid/v1' },
+    { provider: 'openai-codex', baseUrl: 'https://inline.invalid/v1' },
+    { provider: 'openai', baseUrl: 'https://inline.invalid/v1', responsesApi: true },
+  ]) expect(providerRouteIdentity('fixture', opts)).not.toBe(original)
 })

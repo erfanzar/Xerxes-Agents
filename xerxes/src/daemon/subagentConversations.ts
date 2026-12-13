@@ -3,130 +3,67 @@
 
 import { compactionHistory } from '../context/compactionHistory.js'
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
-import type { PermissionMode } from '../streaming/permissions.js'
+import type { DaemonTranscript, DaemonTranscriptStore, RawMessage } from '../session/daemonTranscript.js'
 import { createAgentState, type AgentState } from '../streaming/events.js'
+import type { PermissionMode } from '../streaming/permissions.js'
 import type { ChatMessage, MessageContent } from '../types/messages.js'
 import type { ToolCall } from '../types/toolCalls.js'
-import {
-  type DaemonTranscript,
-  DaemonTranscriptStore,
-  type RawMessage,
-} from '../session/daemonTranscript.js'
 
 export type PersistedSubagentStatus = 'cancelled' | 'completed' | 'error' | 'running'
-
-/** In-flight provider output written without mutating the live turn state. */
-export interface SubagentConversationCheckpoint {
-  readonly content: string
-  readonly thinking: string
-}
-
-/** Stable identity and delegated policy recorded with one child conversation. */
+export interface SubagentConversationCheckpoint { readonly content: string; readonly thinking: string }
 export interface SubagentConversationContext {
-  readonly agentId: string
-  readonly creatorAgentId?: string
-  /** Actual execution directory, which may be an isolated worktree. */
-  readonly cwd: string
-  readonly handleId: string
-  readonly historySessionId: string
-  readonly model: string
-  readonly parentAgentId?: string
-  readonly parentSessionId?: string
-  readonly permissionCeiling: PermissionMode
-  readonly permissionMode: PermissionMode
-  readonly profile: string
-  readonly projectRoot: string
-  readonly rules: readonly string[]
-  readonly title: string
-  readonly toolsAllowed: readonly string[]
-  readonly toolsExcluded: readonly string[]
-  readonly toolsWhitelist: readonly string[]
-  readonly toolsets: readonly string[]
+  readonly agentId: string; readonly creatorAgentId?: string; readonly cwd: string; readonly handleId: string
+  readonly historySessionId: string; readonly model: string; readonly parentAgentId?: string; readonly parentSessionId?: string
+  readonly permissionCeiling: PermissionMode; readonly permissionMode: PermissionMode; readonly profile: string
+  readonly projectRoot: string; readonly rules: readonly string[]; readonly title: string
+  readonly toolsAllowed: readonly string[]; readonly toolsExcluded: readonly string[]
+  readonly toolsWhitelist: readonly string[]; readonly toolsets: readonly string[]
 }
 
-interface ActiveConversationOwners {
-  direct: number
-  native: number
-}
+const activeOwners = new Map<string, { direct: number; native: number }>()
+const TERMINAL_STATUSES: ReadonlySet<PersistedSubagentStatus> = new Set(['cancelled', 'completed', 'error'])
 
-const activeConversationOwners = new Map<string, ActiveConversationOwners>()
+export const claimSubagentConversation = (historySessionId: string): (() => void) => claimConversation(historySessionId, 'native')
+export const isSubagentConversationActive = (historySessionId: string): boolean => activeOwners.has(historySessionId)
 
-/** Reserve one child transcript against a second direct resume in this daemon. */
-export function claimSubagentConversation(historySessionId: string): () => void {
-  return claimConversation(historySessionId, 'native')
-}
-
-/** Claim a completed child for direct TUI use, failing closed against live native work. */
 export function claimDirectSubagentConversation(historySessionId: string): () => void {
-  const owners = activeConversationOwners.get(historySessionId)
-  if (owners && owners.direct + owners.native > 0) {
-    throw new Error('Subagent conversation is already active')
-  }
+  const owners = activeOwners.get(historySessionId)
+  if (owners && owners.direct + owners.native > 0) throw new Error('Subagent conversation is already active')
   return claimConversation(historySessionId, 'direct')
 }
 
-function claimConversation(historySessionId: string, owner: 'direct' | 'native'): () => void {
-  const owners = activeConversationOwners.get(historySessionId) ?? { direct: 0, native: 0 }
-  if (owner === 'native' && owners.direct > 0) {
-    throw new Error('Subagent conversation is open as a direct session')
-  }
+function claimConversation(id: string, owner: 'direct' | 'native'): () => void {
+  const owners = activeOwners.get(id) ?? { direct: 0, native: 0 }
+  if (owner === 'native' && owners.direct > 0) throw new Error('Subagent conversation is open as a direct session')
   owners[owner] += 1
-  activeConversationOwners.set(historySessionId, owners)
+  activeOwners.set(id, owners)
   let released = false
   return () => {
     if (released) return
     released = true
-    const current = activeConversationOwners.get(historySessionId)
-    if (!current) return
-    current[owner] = Math.max(0, current[owner] - 1)
-    if (current.direct + current.native > 0) activeConversationOwners.set(historySessionId, current)
-    else activeConversationOwners.delete(historySessionId)
+    const cur = activeOwners.get(id)
+    if (!cur) return
+    cur[owner] = Math.max(0, cur[owner] - 1)
+    if (cur.direct + cur.native > 0) activeOwners.set(id, cur)
+    else activeOwners.delete(id)
   }
 }
 
-/** True only while this process has a native child actively writing the transcript. */
-export function isSubagentConversationActive(historySessionId: string): boolean {
-  return activeConversationOwners.has(historySessionId)
-}
-
-const TERMINAL_PERSISTED_STATUSES: ReadonlySet<PersistedSubagentStatus> = new Set([
-  'cancelled',
-  'completed',
-  'error',
-])
-
-/**
- * Owns complete child-agent state independently from the bounded task summary
- * stored on the parent. The daemon injects the same atomic transcript store it
- * uses for main sessions; tests remain ephemeral unless they inject one too.
- * Live states are evicted once a terminal status is durable so the cache holds
- * only in-flight conversations instead of every conversation forever.
- */
 export class SubagentConversationPersistence {
   private readonly states = new Map<string, Promise<AgentState>>()
-
   constructor(private readonly transcripts?: DaemonTranscriptStore) {}
 
   async stateFor(context: SubagentConversationContext): Promise<AgentState> {
     const existing = this.states.get(context.historySessionId)
     if (existing) return existing
-
     const loading = this.loadState(context)
     this.states.set(context.historySessionId, loading)
-    try {
-      return await loading
-    } catch (error) {
-      this.states.delete(context.historySessionId)
-      throw error
-    }
+    try { return await loading } catch (e) { this.states.delete(context.historySessionId); throw e }
   }
 
   async save(
-    context: SubagentConversationContext,
-    state: AgentState,
-    status: PersistedSubagentStatus,
-    error?: unknown,
-    checkpoint?: SubagentConversationCheckpoint,
+    context: SubagentConversationContext, state: AgentState, status: PersistedSubagentStatus,
+    error?: unknown, checkpoint?: SubagentConversationCheckpoint,
   ): Promise<void> {
     if (!this.transcripts) return
     const history = compactionHistory(state.metadata)
@@ -135,200 +72,92 @@ export class SubagentConversationPersistence {
       ...(history.length ? { compaction_history: history, last_compaction: history[history.length - 1] } : {}),
     }
     state.metadata = { ...state.metadata, ...metadata }
-    const persisted = await this.transcripts.load(context.historySessionId, {
-      currentProjectDirectory: context.projectRoot,
-    })
+    const persisted = await this.transcripts.load(context.historySessionId, { currentProjectDirectory: context.projectRoot })
     await this.transcripts.save(transcriptFromState(context, state, metadata, checkpoint), {
-      mode: 'rewrite',
-      expectedGeneration: persisted?.generation ?? 0,
+      mode: 'rewrite', expectedGeneration: persisted?.generation ?? 0,
     })
-    // A terminal status is durable now, so drop the live copy: any follow-up
-    // run reloads from the store instead of pinning the conversation in memory.
-    if (TERMINAL_PERSISTED_STATUSES.has(status)) this.states.delete(context.historySessionId)
+    if (TERMINAL_STATUSES.has(status)) this.states.delete(context.historySessionId)
   }
 
-  private async loadState(context: SubagentConversationContext): Promise<AgentState> {
+  private async loadState(ctx: SubagentConversationContext): Promise<AgentState> {
     if (!this.transcripts) return createAgentState()
-    const transcript = await this.transcripts.load(context.historySessionId, {
-      currentProjectDirectory: context.projectRoot,
+    const t = await this.transcripts.load(ctx.historySessionId, { currentProjectDirectory: ctx.projectRoot })
+    const state = createAgentState(t?.messages.flatMap(rawMessageToChatMessage) ?? [])
+    if (!t) return state
+    return Object.assign(state, {
+      apiCallsComplete: t.apiCallsComplete ?? t.turnCount === 0, metadata: { ...t.metadata },
+      thinkingContent: t.thinkingContent.filter((v): v is string => typeof v === 'string'),
+      toolExecutions: t.toolExecutions.filter(isToolExecutionRecord),
+      totalApiCalls: t.totalApiCalls ?? 0, totalInputTokens: t.totalInputTokens,
+      totalOutputTokens: t.totalOutputTokens, turnCount: t.turnCount, usageComplete: t.usageComplete ?? t.turnCount === 0,
     })
-    const state = createAgentState(transcript?.messages.flatMap(rawMessageToChatMessage) ?? [])
-    if (!transcript) return state
-
-    state.apiCallsComplete = transcript.apiCallsComplete ?? transcript.turnCount === 0
-    state.metadata = { ...transcript.metadata }
-    state.thinkingContent = transcript.thinkingContent.filter((value): value is string => typeof value === 'string')
-    state.toolExecutions = transcript.toolExecutions.filter(isToolExecutionRecord)
-    state.totalApiCalls = transcript.totalApiCalls ?? 0
-    state.totalInputTokens = transcript.totalInputTokens
-    state.totalOutputTokens = transcript.totalOutputTokens
-    state.turnCount = transcript.turnCount
-    state.usageComplete = transcript.usageComplete ?? transcript.turnCount === 0
-    return state
   }
 }
 
 function transcriptFromState(
-  context: SubagentConversationContext,
-  state: AgentState,
-  metadata: Readonly<Record<string, unknown>>,
-  checkpoint?: SubagentConversationCheckpoint,
+  ctx: SubagentConversationContext, state: AgentState, metadata: Readonly<Record<string, unknown>>, checkpoint?: SubagentConversationCheckpoint,
 ): DaemonTranscript {
-  const checkpointMessage = partialAssistantMessage(checkpoint)
+  const partial: RawMessage | undefined = checkpoint && (checkpoint.content || checkpoint.thinking)
+    ? { role: 'assistant', content: checkpoint.content || '[interrupted while reasoning]', ...(checkpoint.thinking ? { thinking: checkpoint.thinking } : {}), checkpoint_partial: true }
+    : undefined
   return {
-    agentId: context.agentId,
-    apiCallsComplete: state.apiCallsComplete,
-    cwd: context.cwd,
-    extra: {},
-    format: 'bun-v2',
-    generation: 0,
-    interactionMode: 'code',
-    key: context.historySessionId,
-    messages: [
-      ...state.messages.map(chatMessageToRawMessage),
-      ...(checkpointMessage ? [checkpointMessage] : []),
-    ],
-    metadata,
-    pendingResumeReplays: [],
-    planMode: false,
-    schemaVersion: undefined,
-    sessionId: context.historySessionId,
-    thinkingContent: checkpoint?.thinking
-      ? [...state.thinkingContent, checkpoint.thinking]
-      : state.thinkingContent,
-    toolExecutions: state.toolExecutions,
-    totalApiCalls: state.totalApiCalls,
-    totalInputTokens: state.totalInputTokens,
-    totalOutputTokens: state.totalOutputTokens,
-    turnCount: state.turnCount,
-    updatedAt: new Date().toISOString(),
-    usageComplete: state.usageComplete,
-    workspace: '',
+    agentId: ctx.agentId, apiCallsComplete: state.apiCallsComplete, cwd: ctx.cwd, extra: {}, format: 'bun-v2', generation: 0,
+    interactionMode: 'code', key: ctx.historySessionId,
+    messages: [...state.messages.map(chatMessageToRawMessage), ...(partial ? [partial] : [])],
+    metadata, pendingResumeReplays: [], planMode: false, schemaVersion: undefined, sessionId: ctx.historySessionId,
+    thinkingContent: checkpoint?.thinking ? [...state.thinkingContent, checkpoint.thinking] : state.thinkingContent,
+    toolExecutions: state.toolExecutions, totalApiCalls: state.totalApiCalls, totalInputTokens: state.totalInputTokens,
+    totalOutputTokens: state.totalOutputTokens, turnCount: state.turnCount, updatedAt: new Date().toISOString(),
+    usageComplete: state.usageComplete, workspace: '',
   }
 }
 
-function partialAssistantMessage(
-  checkpoint: SubagentConversationCheckpoint | undefined,
-): RawMessage | undefined {
-  if (!checkpoint || (!checkpoint.content && !checkpoint.thinking)) return undefined
+function conversationMetadata(ctx: SubagentConversationContext, status: PersistedSubagentStatus, error: unknown): Record<string, unknown> {
+  const parent = ctx.parentSessionId?.trim() || null
   return {
-    role: 'assistant',
-    // Provider thinking signatures are not available until the round commits.
-    // Keep a thinking-only crash snapshot resumable as a nonempty text message;
-    // signed reasoning from committed rounds remains preserved separately.
-    content: checkpoint.content || '[interrupted while reasoning]',
-    ...(checkpoint.thinking ? { thinking: checkpoint.thinking } : {}),
-    checkpoint_partial: true,
-  }
-}
-
-function conversationMetadata(
-  context: SubagentConversationContext,
-  status: PersistedSubagentStatus,
-  error: unknown,
-): Record<string, unknown> {
-  const parentSessionId = context.parentSessionId?.trim() || null
-  return {
-    session_kind: 'subagent',
-    parent_session_id: parentSessionId,
-    root_session_id: parentSessionId ?? context.historySessionId,
-    subagent_id: context.handleId,
-    subagent_handle_id: context.handleId,
-    history_session_id: context.historySessionId,
-    source_agent_id: parentSessionId,
-    creator_agent_id: context.creatorAgentId ?? null,
-    parent_agent_id: context.parentAgentId ?? null,
-    agent_profile: context.profile,
-    prompt_profile: context.profile,
-    title: context.title,
-    status,
-    model: context.model,
-    project_root: context.projectRoot,
-    permission_mode: context.permissionMode,
-    delegated_permission_mode: context.permissionMode,
-    permission_ceiling: context.permissionCeiling,
-    tools_allowed: [...context.toolsAllowed],
-    tools_excluded: [...context.toolsExcluded],
-    tools_whitelist: [...context.toolsWhitelist],
-    rules: [...context.rules],
-    toolsets: [...context.toolsets],
-    tool_policy: {
-      rules: [...context.rules],
-      toolsets: [...context.toolsets],
-    },
-    last_error: error === undefined ? null : errorMessage(error),
+    session_kind: 'subagent', parent_session_id: parent, root_session_id: parent ?? ctx.historySessionId,
+    subagent_id: ctx.handleId, subagent_handle_id: ctx.handleId, history_session_id: ctx.historySessionId,
+    source_agent_id: parent, creator_agent_id: ctx.creatorAgentId ?? null, parent_agent_id: ctx.parentAgentId ?? null,
+    agent_profile: ctx.profile, prompt_profile: ctx.profile, title: ctx.title, status, model: ctx.model,
+    project_root: ctx.projectRoot, permission_mode: ctx.permissionMode, delegated_permission_mode: ctx.permissionMode,
+    permission_ceiling: ctx.permissionCeiling, tools_allowed: [...ctx.toolsAllowed], tools_excluded: [...ctx.toolsExcluded],
+    tools_whitelist: [...ctx.toolsWhitelist], rules: [...ctx.rules], toolsets: [...ctx.toolsets],
+    tool_policy: { rules: [...ctx.rules], toolsets: [...ctx.toolsets] },
+    last_error: error === undefined ? null : error instanceof Error ? error.message : String(error),
   }
 }
 
 function chatMessageToRawMessage(message: ChatMessage): RawMessage {
   if (message.role !== 'user' || !message.displayText) return { ...message }
-  const { displayText, ...providerMessage } = message
-  return { ...providerMessage, text: displayText }
+  const { displayText, ...rest } = message
+  return { ...rest, text: displayText }
 }
 
-function rawMessageToChatMessage(message: RawMessage): ChatMessage[] {
-  const role = message.role
-  const content = message.content
-  if (role === 'assistant' && isMessageContent(content)) {
+function rawMessageToChatMessage(m: RawMessage): ChatMessage[] {
+  const { role, content } = m
+  const isContent = (v: unknown): v is MessageContent => typeof v === 'string' || Array.isArray(v)
+  if (role === 'assistant' && isContent(content)) {
     return [{
-      role,
-      content,
-      ...(typeof message.thinking === 'string' ? { thinking: message.thinking } : {}),
-      ...(typeof message.thinking_signature === 'string'
-        ? { thinking_signature: message.thinking_signature }
-        : {}),
-      ...(Array.isArray(message.tool_calls) ? { tool_calls: message.tool_calls.filter(isToolCall) } : {}),
+      role, content,
+      ...(typeof m.thinking === 'string' ? { thinking: m.thinking } : {}),
+      ...(typeof m.thinking_signature === 'string' ? { thinking_signature: m.thinking_signature } : {}),
+      ...(Array.isArray(m.tool_calls) ? { tool_calls: m.tool_calls.filter(isToolCall) } : {}),
     }]
   }
-  if (role === 'system' && isMessageContent(content)) return [{ role, content }]
-  if (role === 'user' && isMessageContent(content)) {
+  if (role === 'system' && isContent(content)) return [{ role, content }]
+  if (role === 'user' && isContent(content)) {
     return [{
-      role,
-      content,
-      ...(typeof message.text === 'string' ? { displayText: message.text } : {}),
-      ...(message[COMPACTION_SUMMARY_MARKER] === true ? { [COMPACTION_SUMMARY_MARKER]: true as const } : {}),
+      role, content, ...(typeof m.text === 'string' ? { displayText: m.text } : {}),
+      ...(m[COMPACTION_SUMMARY_MARKER] === true ? { [COMPACTION_SUMMARY_MARKER]: true as const } : {}),
     }]
   }
-  if (role === 'tool' && typeof content === 'string' && typeof message.tool_call_id === 'string') {
-    return [{
-      role,
-      content,
-      tool_call_id: message.tool_call_id,
-      ...(typeof message.name === 'string' ? { name: message.name } : {}),
-      ...(message.is_error === true ? { is_error: true } : {}),
-    }]
+  if (role === 'tool' && typeof content === 'string' && typeof m.tool_call_id === 'string') {
+    return [{ role, content, tool_call_id: m.tool_call_id, ...(typeof m.name === 'string' ? { name: m.name } : {}), ...(m.is_error === true ? { is_error: true } : {}) }]
   }
   return []
 }
 
-function isMessageContent(value: unknown): value is MessageContent {
-  return typeof value === 'string' || Array.isArray(value)
-}
-
-function isToolCall(value: unknown): value is ToolCall {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  if (typeof record.id !== 'string' || record.type !== 'function') return false
-  const fn = record.function
-  return typeof fn === 'object'
-    && fn !== null
-    && !Array.isArray(fn)
-    && typeof (fn as Record<string, unknown>).name === 'string'
-}
-
-function isToolExecutionRecord(value: unknown): value is AgentState['toolExecutions'][number] {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  return typeof record.durationMs === 'number'
-    && typeof record.name === 'string'
-    && typeof record.permitted === 'boolean'
-    && typeof record.result === 'string'
-    && typeof record.toolCallId === 'string'
-    && typeof record.inputs === 'object'
-    && record.inputs !== null
-    && !Array.isArray(record.inputs)
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isToolCall = (v: unknown): v is ToolCall => isObj(v) && typeof v.id === 'string' && v.type === 'function' && isObj(v.function) && typeof v.function.name === 'string'
+const isToolExecutionRecord = (v: unknown): v is AgentState['toolExecutions'][number] =>
+  isObj(v) && typeof v.durationMs === 'number' && typeof v.name === 'string' && typeof v.permitted === 'boolean' && typeof v.result === 'string' && typeof v.toolCallId === 'string' && isObj(v.inputs)

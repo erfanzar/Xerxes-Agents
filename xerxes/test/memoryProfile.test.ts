@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-
 import { SimpleStorage } from '../src/memory/storage.js'
 import { ConfidentValue, UserProfile, UserProfileStore } from '../src/memory/userProfile.js'
 
@@ -13,7 +12,6 @@ test('confident values reinforce, demote, and user profiles render only confiden
   expect(value.evidenceCount).toBe(1)
   value.demote(0.2)
   expect(value.confidence).toBeCloseTo(0.5)
-
   const profile = new UserProfile({ userId: 'u1', domains: ['typescript'] })
   profile.expertise.set('typescript', new ConfidentValue('expert', { confidence: 0.9 }))
   profile.expertise.set('rust', new ConfidentValue('novice', { confidence: 0.1 }))
@@ -25,15 +23,12 @@ test('confident values reinforce, demote, and user profiles render only confiden
 })
 
 test('profile feedback stays bounded and profiles round trip through persistent storage', () => {
-  const storage = new SimpleStorage()
-  const store = new UserProfileStore(storage)
-  const profile = store.getOrCreate('alice')
+  const storage = new SimpleStorage(), store = new UserProfileStore(storage), profile = store.getOrCreate('alice')
   profile.domains.push('python')
   profile.tone = new ConfidentValue('terse', { confidence: 0.8 })
   profile.expertise.set('python', new ConfidentValue('expert', { confidence: 0.9 }))
-  for (let index = 0; index < 300; index += 1) profile.recordFeedback('ping')
+  for (let i = 0; i < 300; i++) profile.recordFeedback('ping')
   store.save(profile)
-
   expect(profile.feedbackHistory.length).toBeLessThanOrEqual(256)
   const restored = new UserProfileStore(storage).get('alice')
   expect(restored?.domains).toEqual(['python'])
@@ -42,14 +37,11 @@ test('profile feedback stays bounded and profiles round trip through persistent 
 })
 
 test('profile decay prunes stale facts and persists the pruned profile', () => {
-  const storage = new SimpleStorage()
-  const store = new UserProfileStore(storage)
-  const profile = store.getOrCreate('alice')
+  const storage = new SimpleStorage(), store = new UserProfileStore(storage), profile = store.getOrCreate('alice')
   const stale = new ConfidentValue('expert', { confidence: 1 })
   stale.lastUpdated = new Date(Date.now() - 300 * 86_400_000)
   profile.expertise.set('obsolete', stale)
   store.save(profile)
-
   expect(store.decayAll({ halfLifeDays: 30, pruneThreshold: 0.05 }).alice).toBe(1)
   expect(store.get('alice')?.expertise.has('obsolete')).toBeFalse()
   expect(new UserProfileStore(storage).get('alice')?.expertise.has('obsolete')).toBeFalse()

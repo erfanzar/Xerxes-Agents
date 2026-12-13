@@ -20,13 +20,12 @@ export class WorkspaceObservationCalls {
     const controller = new AbortController()
     controllers.add(controller); this.active.set(connection, controllers); this.count += 1
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    timer.unref?.()
     let cancel = (): void => {}
     const cancelled = new Promise<never>((_resolve, reject) => {
       cancel = () => reject(new Error('Observation cancelled or deadline exceeded'))
       controller.signal.addEventListener('abort', cancel, { once: true })
     })
-    // Cancellation ends the caller's wait, not the host's work. Keep the slot
-    // until actual settlement so an abort-ignoring host cannot accumulate reads.
     const operation = Promise.resolve().then(() => {
       controller.signal.throwIfAborted()
       return observeWorkspace(root, input, this.hosts(root), controller.signal)
@@ -42,6 +41,6 @@ export class WorkspaceObservationCalls {
       clearTimeout(timer); controller.signal.removeEventListener('abort', cancel)
     }
   }
-  cancel(connection: object): void { this.disconnected.add(connection); for (const controller of this.active.get(connection) ?? []) controller.abort() }
+  cancel(connection: object): void { this.disconnected.add(connection); for (const c of this.active.get(connection) ?? []) c.abort() }
   close(): void { this.closed = true; for (const connection of this.active.keys()) this.cancel(connection) }
 }

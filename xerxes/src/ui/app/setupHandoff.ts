@@ -1,9 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import type { RunExternalProcess } from '../lib/terminalTypes.js'
-
 import type { SetupStatusResponse } from '../gatewayTypes.js'
 import type { LaunchResult } from '../lib/externalCli.js'
+import type { RunExternalProcess } from '../lib/terminalTypes.js'
 
 import type { SlashHandlerContext } from './interfaces.js'
 import { patchUiState } from './uiStore.js'
@@ -16,41 +15,17 @@ export interface RunExternalSetupOptions {
   suspend: (run: RunExternalProcess) => Promise<void>
 }
 
-export async function runExternalSetup({ args, ctx, done, launcher, suspend }: RunExternalSetupOptions) {
-  const { gateway, session, transcript } = ctx
-
+export async function runExternalSetup({ args, ctx: { gateway, session, transcript }, done, launcher, suspend }: RunExternalSetupOptions) {
   transcript.sys(`launching \`xerxes ${args.join(' ')}\`…`)
   patchUiState({ status: 'setup running…' })
-
   let result: LaunchResult = { code: null }
+  await suspend(async () => { result = await launcher(args) })
 
-  await suspend(async () => {
-    result = await launcher(args)
-  })
-
-  if (result.error) {
-    transcript.sys(`error launching xerxes: ${result.error}`)
-    patchUiState({ status: 'setup required' })
-
-    return
-  }
-
-  if (result.code !== 0) {
-    transcript.sys(`xerxes ${args[0]} exited with code ${result.code}`)
-    patchUiState({ status: 'setup required' })
-
-    return
-  }
-
+  const fail = (msg: string) => { transcript.sys(msg); patchUiState({ status: 'setup required' }) }
+  if (result.error) return fail(`error launching xerxes: ${result.error}`)
+  if (result.code !== 0) return fail(`xerxes ${args[0]} exited with code ${result.code}`)
   const setup = await gateway.rpc<SetupStatusResponse>('setup.status', {})
-
-  if (setup?.provider_configured === false) {
-    transcript.sys('still no provider configured')
-    patchUiState({ status: 'setup required' })
-
-    return
-  }
-
+  if (setup?.provider_configured === false) return fail('still no provider configured')
   transcript.sys(done)
   session.newSession()
 }

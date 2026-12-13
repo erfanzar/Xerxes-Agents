@@ -1,27 +1,11 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { postJson, providerUrl, type ChannelFetch } from './http.js'
-import {
-  recordValue,
-  resolveAccessToken,
-  stringValue,
-  throwOnProviderErrorCode,
-  urlWithQuery,
-  type ChannelAccessTokenProvider,
-  type RelayChannelTransport,
-} from './relay.js'
-import { createChannelMessage, MessageDirection, type ChannelMessage } from './types.js'
-import {
-  parseJsonBody,
-  WebhookChannel,
-  type WebhookHeaders,
-  type WebhookResponse,
-} from './webhooks.js'
+import { providerUrl, type ChannelFetch } from './http.js'
+import { recordValue, resolveAccessToken, stringValue, urlWithQuery, type ChannelAccessTokenProvider, type RelayChannelTransport } from './relay.js'
+import { bearerHeader, fetchOpt, relayInboundMessage, WebhookRelayAdapter } from './webhookRelay.js'
+import { parseJsonBody } from './webhooks.js'
 
-const FEISHU_API_BASE = 'https://open.feishu.cn/'
-
-/** Feishu/Lark event callbacks are relayed here; encrypted callbacks are not decrypted. */
 export const FEISHU_TRANSPORT: RelayChannelTransport = {
   inbound: 'webhook-relay',
   outbound: 'http-api',
@@ -29,107 +13,49 @@ export const FEISHU_TRANSPORT: RelayChannelTransport = {
 }
 
 export interface FeishuChannelOptions {
-  /** Override for Lark-compatible deployments or tests. */
   readonly apiBaseUrl?: string
   readonly fetchImplementation?: ChannelFetch
   readonly tenantAccessToken?: string
-  /** Called on every outbound request to support externally refreshed tokens. */
   readonly tokenProvider?: ChannelAccessTokenProvider
 }
 
-/**
- * Feishu/Lark webhook relay and `im/v1/messages` text sender.
- *
- * URL-verification challenges are answered, while encrypted webhook events
- * and long-lived provider connections intentionally remain outside this
- * dependency-free adapter.
- */
-export class FeishuChannel extends WebhookChannel {
-  readonly name = 'feishu'
-  readonly transport = FEISHU_TRANSPORT
-
-  private readonly apiBaseUrl: string
-  private readonly fetchImplementation: ChannelFetch | undefined
-  private readonly staticToken: string
-  private readonly tokenProvider: ChannelAccessTokenProvider | undefined
+/** Feishu/Lark webhook relay and `im/v1/messages` text sender. */
+export class FeishuChannel extends WebhookRelayAdapter {
+  override readonly transport = FEISHU_TRANSPORT
 
   constructor(options: FeishuChannelOptions = {}) {
-    super()
-    this.apiBaseUrl = options.apiBaseUrl ?? FEISHU_API_BASE
-    this.fetchImplementation = options.fetchImplementation
-    this.staticToken = options.tenantAccessToken ?? ''
-    this.tokenProvider = options.tokenProvider
-  }
-
-  override async handleWebhook(
-    headers: WebhookHeaders,
-    body: Uint8Array,
-  ): Promise<WebhookResponse> {
-    const payload = parseJsonBody(body)
-    if (payload.type === 'url_verification') {
-      return {
-        status: 200,
-        body: stringValue(payload.challenge),
-        headers: { 'content-type': 'text/plain; charset=utf-8' },
-      }
-    }
-    return super.handleWebhook(headers, body)
-  }
-
-  protected parseInbound(
-    _headers: WebhookHeaders,
-    body: Uint8Array,
-  ): readonly ChannelMessage[] {
-    const payload = parseJsonBody(body)
-    if (payload.type === 'url_verification') {
-      return []
-    }
-    const event = recordValue(payload.event)
-    const message = recordValue(event.message)
-    const sender = recordValue(event.sender)
-    const senderId = recordValue(sender.sender_id)
-    const text = feishuText(message.content)
-    if (!text) {
-      return []
-    }
-    return [createChannelMessage({
-      channel: this.name,
-      direction: MessageDirection.INBOUND,
-      text,
-      channelUserId: stringValue(senderId.open_id),
-      roomId: stringValue(message.chat_id),
-      platformMessageId: stringValue(message.message_id),
-      metadata: { message_type: stringValue(message.message_type) },
-    })]
-  }
-
-  protected async sendOutbound(message: ChannelMessage): Promise<void> {
-    if (!message.roomId) {
-      throw new TypeError('Feishu outbound messages require roomId')
-    }
-    const token = await resolveAccessToken(this.staticToken, this.tokenProvider, 'Feishu')
-    const url = urlWithQuery(providerUrl(this.apiBaseUrl, 'open-apis/im/v1/messages'), 'receive_id_type', 'chat_id')
-    const response = await postJson(url, {
-      body: {
-        receive_id: message.roomId,
-        msg_type: 'text',
-        content: JSON.stringify({ text: message.text }),
+    const apiBaseUrl = options.apiBaseUrl ?? 'https://open.feishu.cn/'
+    const staticToken = options.tenantAccessToken ?? ''
+    super({
+      name: 'feishu', transport: FEISHU_TRANSPORT, ...fetchOpt(options.fetchImplementation),
+      beforeWebhook: (_h, body) => {
+        const p = parseJsonBody(body)
+        return p.type === 'url_verification'
+          ? { status: 200, body: stringValue(p.challenge), headers: { 'content-type': 'text/plain; charset=utf-8' } }
+          : undefined
       },
-      headers: { Authorization: `Bearer ${token}` },
-      ...(this.fetchImplementation ? { fetchImplementation: this.fetchImplementation } : {}),
+      parseJson: payload => {
+        if (payload.type === 'url_verification') return undefined
+        const event = recordValue(payload.event), msg = recordValue(event.message)
+        const raw = stringValue(msg.content)
+        let text = ''
+        if (raw) { try { text = stringValue(recordValue(JSON.parse(raw)).text) } catch { text = raw } }
+        return text ? relayInboundMessage('feishu', text, {
+          channelUserId: stringValue(recordValue(recordValue(event.sender).sender_id).open_id),
+          roomId: stringValue(msg.chat_id),
+          platformMessageId: stringValue(msg.message_id),
+          metadata: { message_type: stringValue(msg.message_type) },
+        }) : undefined
+      },
+      send: async message => {
+        if (!message.roomId) throw new TypeError('Feishu outbound messages require roomId')
+        const token = await resolveAccessToken(staticToken, options.tokenProvider, 'Feishu')
+        return {
+          url: urlWithQuery(providerUrl(apiBaseUrl, 'open-apis/im/v1/messages'), 'receive_id_type', 'chat_id'),
+          body: { receive_id: message.roomId, msg_type: 'text', content: JSON.stringify({ text: message.text }) },
+          headers: bearerHeader(token), provider: 'Feishu', errorField: 'code',
+        }
+      },
     })
-    throwOnProviderErrorCode(response, 'Feishu', 'code')
-  }
-}
-
-function feishuText(value: unknown): string {
-  const raw = stringValue(value)
-  if (!raw) {
-    return ''
-  }
-  try {
-    return stringValue(recordValue(JSON.parse(raw)).text)
-  } catch {
-    return raw
   }
 }

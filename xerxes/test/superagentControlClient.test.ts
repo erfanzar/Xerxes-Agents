@@ -20,23 +20,18 @@ test('malformed control snapshots fail closed instead of enabling guessed contro
 
 test('owner control client binds the current revision and serializes a mutation without retries', async () => {
   const calls: { method: string; params: Readonly<Record<string, unknown>> }[] = []
-  const client = createSuperagentControlClient({ allowed: () => true, request: async (method, params) => {
-    calls.push({ method, params }); return reply
-  } })
-  await client.load()
-  expect(await client.save({ paused: true })).toBe(true)
+  const client = createSuperagentControlClient({ allowed: () => true, request: async (method, params) => { calls.push({ method, params }); return reply } })
+  await client.load(); expect(await client.save({ paused: true })).toBe(true)
   expect(calls).toEqual([{ method: 'supervisor.control.get', params: {} }, { method: 'supervisor.control.set', params: { revision: 2, paused: true } }])
 })
 
 test('a second save cannot overlap an unresolved first save', async () => {
-  let writes = 0; let finish = (_value: unknown): void => {}
-  const pending = new Promise<unknown>(resolve => { finish = resolve })
+  let writes = 0; let finish = (_value: unknown): void => {}; const pending = new Promise<unknown>(resolve => { finish = resolve })
   const client = createSuperagentControlClient({ allowed: () => true, request: async method => {
     if (method.endsWith('.set')) { writes += 1; return pending }
     return reply
   } })
-  await client.load(); const first = client.save({ paused: true })
-  expect(await client.save({ paused: false })).toBe(false); expect(writes).toBe(1)
+  await client.load(); const first = client.save({ paused: true }); expect(await client.save({ paused: false })).toBe(false); expect(writes).toBe(1)
   finish(reply); expect(await first).toBe(true)
 })
 
@@ -46,27 +41,19 @@ test('refused or unknown saves lock further mutations until an explicit reload',
     if (method.endsWith('.set')) { writes += 1; throw new Error('unknown outcome') }
     return reply
   } })
-  await client.load(); expect(await client.save({ killed: true })).toBe(false)
-  expect(await client.save({ killed: true })).toBe(false)
-  expect(writes).toBe(1); expect(client.getSnapshot().phase).toBe('error')
-  await client.load(); await client.save({ killed: true }); expect(writes).toBe(2)
+  await client.load(); expect(await client.save({ killed: true })).toBe(false); expect(await client.save({ killed: true })).toBe(false); expect(writes).toBe(1); expect(client.getSnapshot().phase).toBe('error'); await client.load(); await client.save({ killed: true }); expect(writes).toBe(2)
 })
 
 test('offline or non-owner control clients make no requests', async () => {
   let calls = 0
   const client = createSuperagentControlClient({ allowed: () => false, request: async () => { calls += 1; return reply } })
-  await client.load(); expect(await client.save({ paused: true })).toBe(false)
-  expect(calls).toBe(0)
+  await client.load(); expect(await client.save({ paused: true })).toBe(false); expect(calls).toBe(0)
 })
 
 test('late responses after disposal or revoked ownership cannot publish a saved state', async () => {
-  let finish = (_value: unknown): void => {}; let allowed = true
-  const pending = new Promise<unknown>(resolve => { finish = resolve })
-  const client = createSuperagentControlClient({ allowed: () => allowed, request: async () => pending })
-  const loading = client.load(); allowed = false; finish(reply); await loading
-  expect(client.getSnapshot().data).toBeUndefined()
-  const disposed = createSuperagentControlClient({ allowed: () => true, request: async () => reply })
-  disposed.dispose(); await disposed.load(); expect(disposed.getSnapshot().data).toBeUndefined()
+  let finish = (_value: unknown): void => {}; let allowed = true; const pending = new Promise<unknown>(resolve => { finish = resolve })
+  const client = createSuperagentControlClient({ allowed: () => allowed, request: async () => pending }); const loading = client.load(); allowed = false; finish(reply); await loading; expect(client.getSnapshot().data).toBeUndefined()
+  const disposed = createSuperagentControlClient({ allowed: () => true, request: async () => reply }); disposed.dispose(); await disposed.load(); expect(disposed.getSnapshot().data).toBeUndefined()
 })
 
 test('daily cap input distinguishes no cap, explicit zero, integer counters and decimal USD', () => {

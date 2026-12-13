@@ -2,23 +2,16 @@
 // Licensed under the Apache License, Version 2.0.
 import { atom, computed } from 'nanostores'
 
+import { mergeSwarmMessages } from '../../client/swarmCore.js'
+import { trimStr } from '../../client/wireSchema.js'
 import type {
-  SwarmBoardMessage,
-  SwarmBoardResponse,
-  SwarmEventPayload,
-  SwarmMemberActivitySnapshot,
-  SwarmStatusSnapshot
+  SwarmBoardMessage, SwarmBoardResponse, SwarmEventPayload, SwarmMemberActivitySnapshot, SwarmStatusSnapshot
 } from '../gatewayTypes.js'
-import {
-  normalizeSwarmBoardResponse,
-  normalizeSwarmEventPayload,
-  normalizeSwarmStatus
-} from '../lib/swarmFormat.js'
+import { normalizeSwarmBoardResponse, normalizeSwarmEventPayload, normalizeSwarmStatus } from '../lib/swarmFormat.js'
 
 import type { GatewayRpc } from './interfaces.js'
 import { $uiSessionId, getUiState } from './uiStore.js'
 
-const MAX_CACHED_BOARD_MESSAGES = 500
 const UNSCOPED_SESSION_KEY = '__unscoped__'
 
 export interface SwarmSessionSlice {
@@ -29,96 +22,46 @@ export interface SwarmSessionSlice {
   readonly updatedAt: number
 }
 
-export const EMPTY_SWARM_SLICE: SwarmSessionSlice = {
-  status: null,
-  messages: [],
-  activities: {},
-  head: 0,
-  updatedAt: 0
-}
-
+export const EMPTY_SWARM_SLICE: SwarmSessionSlice = { status: null, messages: [], activities: {}, head: 0, updatedAt: 0 }
 export const $swarmStore = atom<Record<string, SwarmSessionSlice>>({})
 
-const resolveTargetKey = (sessionId?: string | null): string => {
-  const explicit = typeof sessionId === 'string' ? sessionId.trim() : ''
-  if (explicit) return explicit
-  const current = getUiState().sid?.trim() ?? ''
-  return current || UNSCOPED_SESSION_KEY
-}
+const resolveTargetKey = (sessionId?: string | null): string =>
+  trimStr(sessionId) ?? trimStr(getUiState().sid) ?? UNSCOPED_SESSION_KEY
 
-const mergeMessagesBySeq = (
-  existing: readonly SwarmBoardMessage[],
-  incoming: readonly SwarmBoardMessage[]
-): SwarmBoardMessage[] => {
-  if (!incoming.length) return [...existing]
-  const bySeq = new Map<number, SwarmBoardMessage>()
-  for (const msg of existing) bySeq.set(msg.seq, msg)
-  for (const msg of incoming) bySeq.set(msg.seq, msg)
-  const merged = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
-  return merged.length > MAX_CACHED_BOARD_MESSAGES
-    ? merged.slice(merged.length - MAX_CACHED_BOARD_MESSAGES)
-    : merged
-}
+const setSlice = (key: string, slice: SwarmSessionSlice) => $swarmStore.set({ ...$swarmStore.get(), [key]: slice })
+const mergeBoard = (a: readonly SwarmBoardMessage[], b: readonly SwarmBoardMessage[]): SwarmBoardMessage[] =>
+  [...(mergeSwarmMessages(a, b) as readonly SwarmBoardMessage[])]
 
 export function getSwarmSliceForSession(
   store: Readonly<Record<string, SwarmSessionSlice>>,
   sessionId?: string | null
 ): SwarmSessionSlice {
-  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  const sid = trimStr(sessionId)
   if (sid) {
     if (store[sid]) return store[sid]!
     const unscoped = store[UNSCOPED_SESSION_KEY]
-    if (unscoped && (!unscoped.status?.session_id || unscoped.status.session_id === sid)) {
-      return unscoped
-    }
-    return EMPTY_SWARM_SLICE
+    return unscoped && (!unscoped.status?.session_id || unscoped.status.session_id === sid) ? unscoped : EMPTY_SWARM_SLICE
   }
   return store[UNSCOPED_SESSION_KEY] ?? Object.values(store).at(-1) ?? EMPTY_SWARM_SLICE
 }
 
-export const $activeSwarmSlice = computed([$swarmStore, $uiSessionId], (store, sid) =>
-  getSwarmSliceForSession(store, sid)
-)
-
+export const $activeSwarmSlice = computed([$swarmStore, $uiSessionId], (store, sid) => getSwarmSliceForSession(store, sid))
 export const $activeSwarmStatus = computed($activeSwarmSlice, slice => slice.status)
+export const getActiveSwarmSlice = (): SwarmSessionSlice => $activeSwarmSlice.get()
 
-export function getActiveSwarmSlice(): SwarmSessionSlice {
-  return $activeSwarmSlice.get()
-}
-
-export function hasPersistedSwarmContent(status: SwarmStatusSnapshot | null | undefined): boolean {
-  if (!status) return false
-  return Boolean(
-    status.active ||
-    status.head > 0 ||
-    status.members.length > 1 ||
-    status.title.trim() ||
-    status.overview
-  )
-}
+export const hasPersistedSwarmContent = (status: SwarmStatusSnapshot | null | undefined): boolean =>
+  Boolean(status && (status.active || status.head > 0 || status.members.length > 1 || status.title.trim() || status.overview))
 
 export function applySwarmStatus(rawStatus: unknown, fallbackSessionId?: string | null): SwarmStatusSnapshot {
-  const fallback = typeof fallbackSessionId === 'string' ? fallbackSessionId.trim() : getUiState().sid?.trim() ?? ''
+  const fallback = trimStr(fallbackSessionId) ?? trimStr(getUiState().sid) ?? ''
   const status = normalizeSwarmStatus(rawStatus, fallback)
   const key = resolveTargetKey(status.session_id || fallback)
-  const current = $swarmStore.get()
-  const prev = current[key] ?? EMPTY_SWARM_SLICE
+  const prev = $swarmStore.get()[key] ?? EMPTY_SWARM_SLICE
   const emptyUnstarted = !hasPersistedSwarmContent(status)
   const messages = emptyUnstarted ? [] : prev.messages
   const head = Math.max(status.head, messages.at(-1)?.seq ?? 0)
   const nextStatus = head !== status.head ? { ...status, head } : status
-
-  $swarmStore.set({
-    ...current,
-    [key]: {
-      status: nextStatus,
-      messages,
-      activities: emptyUnstarted ? {} : prev.activities,
-      head,
-      updatedAt: Date.now()
-    }
-  })
-
+  setSlice(key, { status: nextStatus, messages, activities: emptyUnstarted ? {} : prev.activities, head, updatedAt: Date.now() })
   return nextStatus
 }
 
@@ -129,98 +72,47 @@ export function applySwarmBoard(
 ): SwarmBoardResponse {
   const board = normalizeSwarmBoardResponse(rawBoard)
   const key = resolveTargetKey(sessionId)
-  const current = $swarmStore.get()
-  const prev = current[key] ?? EMPTY_SWARM_SLICE
-  const messages =
-    options.resetIfEmptyHead && board.head === 0 && board.messages.length === 0
-      ? []
-      : mergeMessagesBySeq(prev.messages, board.messages)
+  const prev = $swarmStore.get()[key] ?? EMPTY_SWARM_SLICE
+  const messages = options.resetIfEmptyHead && board.head === 0 && board.messages.length === 0
+    ? []
+    : mergeBoard(prev.messages, board.messages)
   const head = Math.max(prev.head, board.head, messages.at(-1)?.seq ?? 0)
   const status = prev.status ? { ...prev.status, head: Math.max(prev.status.head, head) } : null
-
-  $swarmStore.set({
-    ...current,
-    [key]: {
-      status,
-      messages,
-      activities: prev.activities,
-      head,
-      updatedAt: Date.now()
-    }
-  })
-
+  setSlice(key, { status, messages, activities: prev.activities, head, updatedAt: Date.now() })
   return { head, messages }
 }
 
 export function applySwarmEvent(rawEvent: unknown, fallbackSessionId?: string | null): SwarmEventPayload {
   const event = normalizeSwarmEventPayload(rawEvent)
   const key = resolveTargetKey(event.session_id || event.status?.session_id || fallbackSessionId)
-  const current = $swarmStore.get()
-  const prev = current[key] ?? EMPTY_SWARM_SLICE
-
-  const messages = event.message ? mergeMessagesBySeq(prev.messages, [event.message]) : prev.messages
-  const head = Math.max(
-    prev.head,
-    event.head,
-    event.status?.head ?? 0,
-    messages.at(-1)?.seq ?? 0
-  )
-
+  const prev = $swarmStore.get()[key] ?? EMPTY_SWARM_SLICE
+  const messages = event.message ? mergeBoard(prev.messages, [event.message]) : prev.messages
+  const head = Math.max(prev.head, event.head, event.status?.head ?? 0, messages.at(-1)?.seq ?? 0)
   const targetMemberName = event.member_name ?? event.member?.name
-  const nextActivities =
-    targetMemberName && event.activity
-      ? { ...prev.activities, [targetMemberName]: event.activity }
-      : prev.activities
+  const activities = targetMemberName && event.activity ? { ...prev.activities, [targetMemberName]: event.activity } : prev.activities
 
-  let nextStatus: SwarmStatusSnapshot | null = event.status ?? prev.status
-  if (nextStatus) {
-    let nextMembers = nextStatus.members
+  let status: SwarmStatusSnapshot | null = event.status ?? prev.status
+  if (status) {
+    let members = status.members
     if (!event.status && targetMemberName && (event.member || event.activity)) {
-      nextMembers = nextMembers.map(existing => {
+      members = members.map(existing => {
         if (existing.name !== targetMemberName) return existing
         const merged = event.member ? { ...existing, ...event.member } : existing
         if (!event.activity) return merged
-        const activityLabel =
-          merged.state === 'working'
-            ? event.activity.summary ??
-              (event.activity.phase === 'thinking'
-                ? 'Thinking…'
-                : event.activity.phase === 'responding'
-                  ? 'Responding…'
-                  : undefined)
-            : undefined
-        const { current_activity: _prevAct, ...withoutAct } = merged
-        return activityLabel ? { ...withoutAct, current_activity: activityLabel } : withoutAct
+        const label = merged.state === 'working'
+          ? event.activity.summary ?? (event.activity.phase === 'thinking' ? 'Thinking…' : event.activity.phase === 'responding' ? 'Responding…' : undefined)
+          : undefined
+        const { current_activity: _prev, ...withoutAct } = merged
+        return label ? { ...withoutAct, current_activity: label } : withoutAct
       })
     }
-    nextStatus = {
-      ...nextStatus,
-      members: nextMembers,
-      head: Math.max(nextStatus.head, head),
-      active: event.status ? event.status.active : nextStatus.active || Boolean(event.message)
-    }
+    status = { ...status, members, head: Math.max(status.head, head), active: event.status ? event.status.active : status.active || Boolean(event.message) }
   } else if (event.message || event.kind === 'member_added' || event.kind === 'titled') {
-    nextStatus = normalizeSwarmStatus(
-      {
-        active: true,
-        session_id: event.session_id || (typeof fallbackSessionId === 'string' ? fallbackSessionId : ''),
-        head
-      },
-      typeof fallbackSessionId === 'string' ? fallbackSessionId : ''
-    )
+    const fb = typeof fallbackSessionId === 'string' ? fallbackSessionId : ''
+    status = normalizeSwarmStatus({ active: true, session_id: event.session_id || fb, head }, fb)
   }
 
-  $swarmStore.set({
-    ...current,
-    [key]: {
-      status: nextStatus,
-      messages,
-      activities: nextActivities,
-      head,
-      updatedAt: Date.now()
-    }
-  })
-
+  setSlice(key, { status, messages, activities, head, updatedAt: Date.now() })
   return event
 }
 
@@ -229,31 +121,22 @@ export async function refreshSwarmSession(
   sessionId?: string | null,
   options: { reportError?: boolean; channel?: string; limit?: number } = {}
 ): Promise<{ status: SwarmStatusSnapshot | null; board: SwarmBoardResponse | null }> {
-  const sid = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : getUiState().sid?.trim()
+  const sid = trimStr(sessionId) ?? trimStr(getUiState().sid)
   const sessionParam = sid ? { session_id: sid } : {}
   const boardParams: Record<string, unknown> = {
-    ...sessionParam,
-    limit: options.limit ?? 100,
+    ...sessionParam, limit: options.limit ?? 100,
     ...(options.channel && options.channel !== '*' ? { channel: options.channel } : {})
   }
-
   const rpcOpts = options.reportError === undefined ? undefined : { reportError: options.reportError }
-
   const [rawStatus, rawBoard] = await Promise.all([
     rpc<Record<string, unknown>>('swarm.status', sessionParam, rpcOpts),
     rpc<Record<string, unknown>>('swarm.board', boardParams, rpcOpts)
   ])
-
-  const status =
-    rawStatus && rawStatus.ok !== false ? applySwarmStatus(rawStatus, sid) : null
-  const board =
-    rawBoard && rawBoard.ok !== false
-      ? applySwarmBoard(status?.session_id ?? sid, rawBoard, { resetIfEmptyHead: !options.channel || options.channel === '*' })
-      : null
-
+  const status = rawStatus && rawStatus.ok !== false ? applySwarmStatus(rawStatus, sid) : null
+  const board = rawBoard && rawBoard.ok !== false
+    ? applySwarmBoard(status?.session_id ?? sid, rawBoard, { resetIfEmptyHead: !options.channel || options.channel === '*' })
+    : null
   return { status, board }
 }
 
-export function resetSwarmStore(): void {
-  $swarmStore.set({})
-}
+export const resetSwarmStore = (): void => { $swarmStore.set({}) }

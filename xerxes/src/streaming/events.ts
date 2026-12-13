@@ -3,11 +3,11 @@
 
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import type { TokenUsage } from '../llms/client.js'
+import type { ChatMessage } from '../types/messages.js'
 
 export interface AgentState {
-  /** False when an imported history predates exact cumulative API-call accounting. */
   apiCallsComplete: boolean
-  readonly messages: import('../types/messages.js').ChatMessage[]
+  readonly messages: ChatMessage[]
   metadata: Record<string, unknown>
   thinkingContent: string[]
   toolExecutions: ToolExecutionRecord[]
@@ -17,7 +17,6 @@ export interface AgentState {
   totalInputTokens: number
   totalOutputTokens: number
   turnCount: number
-  /** False when any provider round omitted usage or failed after it may have consumed tokens. */
   usageComplete: boolean
 }
 
@@ -45,12 +44,6 @@ export interface ToolResult {
   readonly toolCallId: string
 }
 
-/**
- * Why a turn stopped, as a closed vocabulary rather than the prose the loop
- * also streams. Three of the loop's exits used to be distinguishable only by
- * matching the sentence the model itself re-reads, so any reword silently
- * changed daemon, TUI, and test behavior.
- */
 export type TurnStopReason =
   | 'aborted'
   | 'completed'
@@ -64,80 +57,19 @@ export type TurnStopReason =
   | 'unconfigured_tools'
 
 export type StreamEvent =
-  /**
-   * `promptTokens` (on `active: true`) is a rough size of the request the model
-   * must read before its first token: characters of messages and tools ÷ 4.
-   */
   | { readonly type: 'provider_wait'; readonly active: boolean; readonly promptTokens?: number }
-  | {
-    readonly type: 'compaction'
-    readonly active: boolean
-    readonly compacted?: boolean
-    readonly tokensBefore?: number
-    readonly tokensAfter?: number
-  }
+  | { readonly type: 'compaction'; readonly active: boolean; readonly compacted?: boolean; readonly tokensBefore?: number; readonly tokensAfter?: number }
   | { readonly text: string; readonly type: 'text' }
   | { readonly text: string; readonly type: 'thinking' }
-  | {
-    readonly attempt: number
-    /**
-     * Set when the attempt did not fail but the harness stopped it:
-     * `reply_budget` means the reply reasoned past its budget without acting,
-     * and the next attempt carries a note to the model. Absent for a failure.
-     */
-    readonly cause?: 'reply_budget'
-    readonly delay: number
-    readonly error: string
-    readonly final: boolean
-    readonly maxAttempts: number
-    readonly type: 'provider_retry'
-  }
-  | {
-    readonly call: ToolCall
-    /** The model's visible reasoning that preceded this call, when it exists. */
-    readonly reasoning?: string
-    readonly type: 'tool_start'
-  }
+  | { readonly attempt: number; readonly cause?: 'reply_budget'; readonly delay: number; readonly error: string; readonly final: boolean; readonly maxAttempts: number; readonly type: 'provider_retry' }
+  | { readonly call: ToolCall; readonly reasoning?: string; readonly type: 'tool_start' }
   | { readonly request: PermissionRequest; readonly type: 'permission_request' }
-  | {
-    readonly result: ToolResult
-    /** The model's visible reasoning that preceded this call, when it exists. */
-    readonly reasoning?: string
-    readonly type: 'tool_end'
-  }
-  | {
-    readonly apiCallsCount?: number
-    readonly model: string
-    /** Optional so the many hand-built turn_done fixtures outside the loop stay valid. */
-    readonly reason?: TurnStopReason
-    readonly toolCallsCount: number
-    readonly type: 'turn_done'
-    readonly usage: TokenUsage
-    /** True only when every provider round supplied exact token usage. */
-    readonly usageComplete?: boolean
-  }
-  | {
-    /** Running totals for the turn so far, so consumers never re-accumulate. */
-    readonly cumulative: TokenUsage
-    /** Wall-clock duration of this completed provider round. */
-    readonly durationMs?: number
-    /** Cache-served share of provider input, from 0 through 1. */
-    readonly cacheHitRate?: number
-    readonly model: string
-    /** Milliseconds from request start to the first model-output delta. */
-    readonly ttftMs?: number
-    /** Decode throughput after the first output delta. */
-    readonly tokensPerSecond?: number
-    /**
-     * Token usage from one provider round, emitted as soon as it lands.
-     * Without this the only usage signal is turn_done.
-     */
-    readonly type: 'usage_update'
-    readonly usage: TokenUsage
-  }
+  | { readonly result: ToolResult; readonly reasoning?: string; readonly type: 'tool_end' }
+  | { readonly apiCallsCount?: number; readonly model: string; readonly reason?: TurnStopReason; readonly toolCallsCount: number; readonly type: 'turn_done'; readonly usage: TokenUsage; readonly usageComplete?: boolean }
+  | { readonly cumulative: TokenUsage; readonly durationMs?: number; readonly cacheHitRate?: number; readonly model: string; readonly ttftMs?: number; readonly tokensPerSecond?: number; readonly type: 'usage_update'; readonly usage: TokenUsage }
   | { readonly description: string; readonly skillName: string; readonly sourcePath: string; readonly toolCount: number; readonly type: 'skill_suggestion'; readonly uniqueTools: readonly string[]; readonly version: string }
 
-export function createAgentState(messages: import('../types/messages.js').ChatMessage[] = []): AgentState {
+export function createAgentState(messages: ChatMessage[] = []): AgentState {
   return {
     apiCallsComplete: true,
     messages,

@@ -5,13 +5,7 @@ import { APPEARANCE_KEY, applyAppearance, applyStyle, loadAppearance, saveAppear
 import { applyBackdrop, BACKDROP_KEY, loadBackdrop } from './backdrop.js'
 import { PALETTE_KEY } from './palettes.js'
 
-/**
- * Switch styles in place: remember the choice, stamp the page and repaint
- * the background. No reload and no other appearance preference is changed.
- */
 export function chooseStyle(style: StyleChoice, root: HTMLElement = document.documentElement): void {
-  // In VS Code the choice is the Xerxes: Style setting; the extension pushes
-  // it back to every open view (vscode/ui/main.tsx applies it).
   if (root.getAttribute('data-host') === 'vscode') {
     if (typeof window !== 'undefined' && window.xerxes?.setStyle) void window.xerxes.setStyle(style)
     return
@@ -21,31 +15,17 @@ export function chooseStyle(style: StyleChoice, root: HTMLElement = document.doc
   applyBackdrop(loadBackdrop(), root)
 }
 
-/** Storage keys that together decide how every page looks. */
 export const SHARED_APPEARANCE_KEYS: ReadonlySet<string> = new Set([APPEARANCE_KEY, BACKDROP_KEY, PALETTE_KEY])
 
-/** Re-apply theme, text size, background and palette from shared storage. */
 export function applyStoredAppearance(): void {
   applyAppearance(loadAppearance())
   applyBackdrop(loadBackdrop())
 }
 
-type StorageTarget = {
-  addEventListener(type: 'storage', listener: (event: StorageEvent) => void): void
-  removeEventListener(type: 'storage', listener: (event: StorageEvent) => void): void
-}
+type StorageTarget = { addEventListener(type: 'storage', listener: (event: StorageEvent) => void): void; removeEventListener(type: 'storage', listener: (event: StorageEvent) => void): void }
 
-/**
- * Every workspace window and SSH view is its own page over one shared storage.
- * Pages read the look once at startup, so a theme picked in one view stayed
- * there and every other open view kept the old one until it was reloaded. The
- * browser fires `storage` in every other page when one writes, so follow it.
- * A `null` key means storage was cleared. Returns the stop function.
- */
 export function followAppearanceChanges(target: StorageTarget = window, apply: () => void = applyStoredAppearance): () => void {
-  const listener = (event: StorageEvent) => {
-    if (event.key === null || SHARED_APPEARANCE_KEYS.has(event.key)) apply()
-  }
+  const listener = (e: StorageEvent): void => { if (e.key === null || SHARED_APPEARANCE_KEYS.has(e.key)) apply() }
   target.addEventListener('storage', listener)
   return () => target.removeEventListener('storage', listener)
 }

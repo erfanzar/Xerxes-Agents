@@ -2,116 +2,79 @@
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
 import { useEffect, useState } from 'react'
+import { intNum, isPlainObject } from '../../client/wireSchema.js'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 import { patchOverlayState } from '../app/overlayStore.js'
+import { parseScheduleTokens, scheduleTokensLabel, type ScheduleTokens } from '../lib/scheduleTokens.js'
 import type { Theme } from '../theme.js'
 import { Box, Text } from './primitives.js'
-import { parseScheduleTokens, scheduleTokensLabel, type ScheduleTokens } from '../lib/scheduleTokens.js'
 
 interface Followup {
-  id: string
-  prompt: string
-  paused: boolean
-  execution: 'idle' | 'running' | 'cancelling'
-  used: number
-  maximum: number
-  expires: number
-  next: number | null
-  last: number | null
-  recovery: boolean
-  outcome: string | null
-  completed: boolean
-  tokens?: ScheduleTokens
+  id: string; prompt: string; paused: boolean; execution: 'idle' | 'running' | 'cancelling'; used: number; maximum: number
+  expires: number; next: number | null; last: number | null; recovery: boolean; outcome: string | null; completed: boolean; tokens: ScheduleTokens | undefined
 }
-const record = (value: unknown): Record<string, unknown> => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid follow-up response')
-  return value as Record<string, unknown>
-}
-const time = (value: unknown): number | null => {
-  if (value == null) return null
-  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) throw new Error('Invalid follow-up time')
-  return Date.parse(value)
-}
+const EXEC_STATES = new Set(['idle', 'running', 'cancelling'])
+const OUTCOMES = new Set(['running', 'succeeded', 'failed', 'cancelled', 'interrupted'])
+const asObj = (v: unknown): Record<string, unknown> => { if (!isPlainObject(v)) throw new Error('Invalid follow-up response'); return v }
+const parseTime = (v: unknown): number | null => { if (v == null) return null; if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) throw new Error('Invalid follow-up time'); return Date.parse(v) }
+
 function parse(value: unknown, owner: string): Followup[] {
-  const response = record(value)
-  if (response.ok !== true) throw new Error(typeof response.error === 'string' ? response.error : 'Follow-ups unavailable')
-  if (response.owner_session_id !== owner) throw new Error('Conversation changed; refreshing follow-ups')
-  if (!Array.isArray(response.jobs)) throw new Error('Invalid follow-up list')
-  return response.jobs.map(value => {
-    const row = record(value)
-    const execution = row.execution_state
-    if (typeof row.id !== 'string' || typeof row.prompt !== 'string' || typeof row.paused !== 'boolean'
-      || row.target_session_id !== owner || !['idle', 'running', 'cancelling'].includes(String(execution))
-      || typeof row.runs_started !== 'number' || !Number.isSafeInteger(row.runs_started) || row.runs_started < 0
-      || typeof row.max_runs !== 'number' || !Number.isSafeInteger(row.max_runs) || row.max_runs < 1) {
-      throw new Error('Invalid bounded follow-up')
-    }
-    const expires = time(row.expires_at)
-    if (expires === null) throw new Error('Follow-up expiry missing')
-    const outcome = row.latest_attempt == null ? null : record(row.latest_attempt).state
-    if (outcome !== null && !['running', 'succeeded', 'failed', 'cancelled', 'interrupted'].includes(String(outcome))) throw new Error('Invalid follow-up outcome')
-    return { id: row.id, tokens: parseScheduleTokens(row.token_budget), prompt: row.prompt, paused: row.paused, execution: execution as Followup['execution'],
-      used: row.runs_started, maximum: row.max_runs, expires, next: time(row.next_run_at), last: time(row.last_run_at), outcome: outcome as string | null,
-      completed: row.metadata != null && record(row.metadata).followup_completion != null,
-      recovery: row.metadata != null && record(row.metadata).execution_recovery_required === true }
+  const res = asObj(value)
+  if (res.ok !== true) throw new Error(typeof res.error === 'string' ? res.error : 'Follow-ups unavailable')
+  if (res.owner_session_id !== owner) throw new Error('Conversation changed; refreshing follow-ups')
+  if (!Array.isArray(res.jobs)) throw new Error('Invalid follow-up list')
+  return res.jobs.map(item => {
+    const r = asObj(item), used = intNum(r.runs_started, 0), maximum = intNum(r.max_runs, 1)
+    if (typeof r.id !== 'string' || typeof r.prompt !== 'string' || typeof r.paused !== 'boolean' || r.target_session_id !== owner || !EXEC_STATES.has(String(r.execution_state)) || used === undefined || maximum === undefined) throw new Error('Invalid bounded follow-up')
+    const expires = parseTime(r.expires_at); if (expires === null) throw new Error('Follow-up expiry missing')
+    const outcome = r.latest_attempt == null ? null : asObj(r.latest_attempt).state
+    if (outcome !== null && !OUTCOMES.has(String(outcome))) throw new Error('Invalid follow-up outcome')
+    const meta = r.metadata != null ? asObj(r.metadata) : null
+    return { id: r.id, tokens: parseScheduleTokens(r.token_budget), prompt: r.prompt, paused: r.paused, execution: r.execution_state as Followup['execution'], used, maximum, expires, next: parseTime(r.next_run_at), last: parseTime(r.last_run_at), outcome: outcome as string | null, completed: meta?.followup_completion != null, recovery: meta?.execution_recovery_required === true }
   })
 }
-function status(job: Followup, now: number): string {
-  if (job.execution === 'cancelling') return 'Cancelling'
-  if (job.execution === 'running') return 'Running or queued for conversation'
-  if (job.completed) return 'Condition met · model reported'
-  if (job.recovery) return 'Needs review after interruption'
-  if (job.expires <= now) return 'Expired'
-  if (job.used >= job.maximum) return 'Attempt limit reached'
-  if (job.tokens?.blocked) return job.tokens.complete ? 'Token threshold reached' : 'Token usage incomplete · needs review'
-  if (job.paused) return 'Paused'
-  if (job.next === null) return 'No next wake scheduled'
-  if (job.next <= now) return 'Due · waiting for scheduler'
-  return `Next ${new Date(job.next).toLocaleString()}`
-}
-export function openSessionFollowups(): void {
-  patchOverlayState({ goal: false, schedules: false, loops: true })
-}
+const status = (j: Followup, now: number): string =>
+  j.execution === 'cancelling' ? 'Cancelling' : j.execution === 'running' ? 'Running or queued for conversation'
+    : j.completed ? 'Condition met · model reported' : j.recovery ? 'Needs review after interruption'
+      : j.expires <= now ? 'Expired' : j.used >= j.maximum ? 'Attempt limit reached'
+        : j.tokens?.blocked ? (j.tokens.complete ? 'Token threshold reached' : 'Token usage incomplete · needs review')
+          : j.paused ? 'Paused' : j.next === null ? 'No next wake scheduled' : j.next <= now ? 'Due · waiting for scheduler' : `Next ${new Date(j.next).toLocaleString()}`
 
-/** Read-only polling of deterministic scheduler state; never invokes a model. */
+export function openSessionFollowups(): void { patchOverlayState({ goal: false, schedules: false, loops: true }) }
+
 export function SessionFollowups({ t, sessionId, expanded = false }: { t: Theme; sessionId?: string | null; expanded?: boolean }) {
   const gateway = useOptionalGateway()
   const [snapshot, setSnapshot] = useState<{ owner: string; jobs: Followup[]; now: number; error: string } | null>(null)
   useEffect(() => {
     if (!gateway || !sessionId) return
-    let alive = true
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined
     const load = async () => {
       try {
-        // This poll owns its inline error display. A late failure from a
-        // previous conversation must never become current transcript content.
-        const result = await gateway.rpc<{ ok: boolean; owner_session_id?: string; jobs?: unknown; error?: string }>('schedule.list', { scope: 'session', owner_session_id: sessionId, summary: true }, { reportError: false })
-        const jobs = parse(result, sessionId)
-        if (alive) setSnapshot({ owner: sessionId, jobs, now: Date.now(), error: '' })
-      } catch (error) {
-        if (alive) setSnapshot({ owner: sessionId, jobs: [], now: Date.now(), error: String(error) })
-      } finally {
-        if (alive) timer = setTimeout(() => { void load() }, 5000)
-      }
+        const res = await gateway.rpc<{ ok: boolean; owner_session_id?: string; jobs?: unknown; error?: string }>('schedule.list', { scope: 'session', owner_session_id: sessionId, summary: true }, { reportError: false })
+        const jobs = parse(res, sessionId); if (alive) setSnapshot({ owner: sessionId, jobs, now: Date.now(), error: '' })
+      } catch (e) { if (alive) setSnapshot({ owner: sessionId, jobs: [], now: Date.now(), error: String(e) }) }
+      finally { if (alive) timer = setTimeout(() => { void load() }, 5000) }
     }
-    void load()
-    return () => { alive = false; if (timer) clearTimeout(timer) }
+    void load(); return () => { alive = false; if (timer) clearTimeout(timer) }
   }, [gateway, sessionId])
   if (!gateway || !sessionId) return null
-  const current = snapshot?.owner === sessionId ? snapshot : null
-  if (!current) return expanded ? <Text color={t.ds.secondary}>Loading follow-ups…</Text> : null
-  if (current.error) return <Text color={t.color.warn} wrap={expanded ? 'wrap' : 'truncate-end'}>{expanded ? current.error : 'Follow-ups unavailable · /loop to retry'}</Text>
-  if (!current.jobs.length) return expanded ? <Text color={t.ds.secondary}>No follow-ups · L to create</Text> : null
-  // Surface active and eligible jobs first; retain paused/expired jobs in the inspector.
-  const priority = (job: Followup) => job.execution !== 'idle' ? 0 : job.recovery || job.tokens?.blocked ? 1 : !job.paused && job.expires > current.now && job.used < job.maximum ? 2 : 3
-  const jobs = [...current.jobs].sort((a, b) => priority(a) - priority(b) || (a.next ?? Infinity) - (b.next ?? Infinity) || a.id.localeCompare(b.id))
-  const visible = expanded ? jobs : jobs.slice(0, 1)
-  return <Box flexDirection="column" flexShrink={0} onClick={openSessionFollowups}>
-    {visible.map(job => <Box key={job.id} flexDirection="column" flexShrink={0} marginTop={expanded ? 1 : 0}>
-      <Text color={t.color.accent} wrap={expanded ? 'wrap' : 'truncate-end'}>{expanded ? job.prompt : 'Follow-ups'} · {status(job, current.now)}</Text>
-      <Text color={t.ds.secondary} wrap={expanded ? 'wrap' : 'truncate-end'}>{job.used}/{job.maximum} attempts · {Math.max(0, job.maximum - job.used)} remaining{job.outcome ? ` · Latest: ${job.outcome}` : ''}{expanded ? '' : ` · ${jobs.length} total · /loop controls`}</Text>
-      {expanded ? <Text color={t.ds.secondary} wrap="wrap">Last run: {job.last === null ? 'none recorded' : new Date(job.last).toLocaleString()} · L for output history and pause/cancel</Text> : null}
-      {expanded && job.tokens ? <Text color={job.tokens.blocked ? t.color.warn : t.ds.secondary} wrap="wrap">{scheduleTokensLabel(job.tokens)}</Text> : null}
-    </Box>)}
-  </Box>
+  const cur = snapshot?.owner === sessionId ? snapshot : null
+  if (!cur) return expanded ? <Text color={t.ds.secondary}>Loading follow-ups…</Text> : null
+  if (cur.error) return <Text color={t.color.warn} wrap={expanded ? 'wrap' : 'truncate-end'}>{expanded ? cur.error : 'Follow-ups unavailable · /loop to retry'}</Text>
+  if (!cur.jobs.length) return expanded ? <Text color={t.ds.secondary}>No follow-ups · L to create</Text> : null
+  const prio = (j: Followup) => j.execution !== 'idle' ? 0 : j.recovery || j.tokens?.blocked ? 1 : !j.paused && j.expires > cur.now && j.used < j.maximum ? 2 : 3
+  const jobs = [...cur.jobs].sort((a, b) => prio(a) - prio(b) || (a.next ?? Infinity) - (b.next ?? Infinity) || a.id.localeCompare(b.id))
+  const wrap = expanded ? 'wrap' : 'truncate-end'
+  return (
+    <Box flexDirection="column" flexShrink={0} onClick={openSessionFollowups}>
+      {(expanded ? jobs : jobs.slice(0, 1)).map(j => (
+        <Box key={j.id} flexDirection="column" flexShrink={0} marginTop={expanded ? 1 : 0}>
+          <Text color={t.color.accent} wrap={wrap}>{expanded ? j.prompt : 'Follow-ups'} · {status(j, cur.now)}</Text>
+          <Text color={t.ds.secondary} wrap={wrap}>{j.used}/{j.maximum} attempts · {Math.max(0, j.maximum - j.used)} remaining{j.outcome ? ` · Latest: ${j.outcome}` : ''}{expanded ? '' : ` · ${jobs.length} total · /loop controls`}</Text>
+          {expanded ? <Text color={t.ds.secondary} wrap="wrap">Last run: {j.last === null ? 'none recorded' : new Date(j.last).toLocaleString()} · L for output history and pause/cancel</Text> : null}
+          {expanded && j.tokens ? <Text color={j.tokens.blocked ? t.color.warn : t.ds.secondary} wrap="wrap">{scheduleTokensLabel(j.tokens)}</Text> : null}
+        </Box>
+      ))}
+    </Box>
+  )
 }

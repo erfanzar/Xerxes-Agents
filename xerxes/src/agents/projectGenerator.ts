@@ -13,7 +13,7 @@ export async function generateProjectAgent(
   if (content.length > 64_000 || !/^---\r?\n/.test(content)) throw new Error('The model returned an invalid agent draft. Try generating again.')
   const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)
   const fields = yamlMap(parseYaml(header?.[1] ?? '', 'generated-agent.md'), 'generated-agent.md')
-  if (typeof fields.name !== 'string' || Object.keys(fields).some(key => key !== 'name' && key !== 'description')) throw new Error('Generated drafts must contain only name and description fields. Try generating again.')
+  if (typeof fields.name !== 'string' || Object.keys(fields).some(k => k !== 'name' && k !== 'description')) throw new Error('Generated drafts must contain only name and description fields. Try generating again.')
   const definition = parseAgentMarkdownContent(content, 'generated-agent.md', 'project')
   if (!definition.description.trim() || !definition.systemPrompt.trim()) throw new Error('Generated agent needs a name, description and instructions.')
   return { id: definition.name, content, revision: null }

@@ -8,20 +8,9 @@ export * from './core/multimodal.js'
 export * from './core/promptTemplate.js'
 export * from './core/streamerBuffer.js'
 export * from './core/utils.js'
-export {
-  XERXES_HOME_ENV,
-  agentsHome,
-  agentsSubdir,
-  agentsSubdirFor,
-  xerxesSubdir,
-  xerxesSubdirFor,
-} from './core/paths.js'
+export { XERXES_HOME_ENV, agentsHome, agentsSubdir, agentsSubdirFor, xerxesSubdir, xerxesSubdirFor } from './core/paths.js'
 export * from './context/index.js'
-// The cortex task-graph engine stays in-tree (import './cortex/*' directly if
-// needed) but is deliberately NOT re-exported here: nothing in the runtime
-// wired it, and deterministic multi-agent decomposition is served by PlanTool
-// (tools/claudeTools/workflow.ts), which executes through the managed subagent
-// pool with depth caps, cohort join, and persistence.
+// Note: cortex stays in-tree (not re-exported); PlanTool serves multi-agent decomposition.
 export * from './cron/index.js'
 export * from './api-server/protocol.js'
 export * from './audit/index.js'
@@ -39,14 +28,8 @@ export * from './daemon/config.js'
 export * from './daemon/channels.js'
 export * from './daemon/interactions.js'
 export {
-  DAEMON_FINGERPRINT_FILES,
-  DaemonBuildFingerprint,
-  captureDaemonBuildFingerprint,
-  computeDaemonBuildId,
-  daemonBuildId,
-  type DaemonBuildIdentityRecord,
-  type DaemonBuildIdOptions,
-  type DaemonSourceReader,
+  DAEMON_FINGERPRINT_FILES, DaemonBuildFingerprint, captureDaemonBuildFingerprint, computeDaemonBuildId, daemonBuildId,
+  type DaemonBuildIdentityRecord, type DaemonBuildIdOptions, type DaemonSourceReader,
 } from './daemon/fingerprint.js'
 export * from './daemon/log.js'
 export * from './daemon/providerFlow.js'
@@ -67,25 +50,11 @@ export * from './extensions/dependency.js'
 export * from './extensions/hooks.js'
 export * from './extensions/plugins.js'
 export {
-  SlashPluginConflictError,
-  SlashPluginRegistry,
-  defaultSlashPluginRegistry,
-  getDefaultSlashPluginRegistry,
-  registerSlash,
-  registeredSlashes,
-  resolveSlash,
-  unregisterSlash,
-  type SlashHandler,
-  type SlashPlugin,
-  type SlashPluginContext,
-  type SlashPluginOptions,
+  SlashPluginConflictError, SlashPluginRegistry, defaultSlashPluginRegistry, getDefaultSlashPluginRegistry,
+  registerSlash, registeredSlashes, resolveSlash, unregisterSlash,
+  type SlashHandler, type SlashPlugin, type SlashPluginContext, type SlashPluginOptions,
 } from './extensions/slashPlugins.js'
-export {
-  MANAGED_PLUGIN_ACTIONS,
-  ManagedPlugins,
-  type ManagedPluginAction,
-  type ManagedPluginInventoryEntry,
-} from './extensions/managedPlugins.js'
+export { MANAGED_PLUGIN_ACTIONS, ManagedPlugins, type ManagedPluginAction, type ManagedPluginInventoryEntry } from './extensions/managedPlugins.js'
 export * as SkillAuthoring from './extensions/skillAuthoring.js'
 export * from './extensions/skills.js'
 export * from './extensions/skillsGuard.js'
@@ -101,23 +70,10 @@ export * from './llms/providerRegistry.js'
 export * from './memory/index.js'
 export * from './operators/index.js'
 export * from './mcp/index.js'
+export { OAuthClient, anthropicPreset, copilotPreset, githubPatPreset, openaiPreset, type AuthorizeContext, type OAuthClientOptions } from './auth/oauth.js'
 export {
-  OAuthClient,
-  anthropicPreset,
-  copilotPreset,
-  githubPatPreset,
-  openaiPreset,
-  type AuthorizeContext,
-  type OAuthClientOptions,
-} from './auth/oauth.js'
-export {
-  CredentialStorage,
-  CredentialTamperedError,
-  defaultCredentialStorage,
-  listProviders as listCredentialProviders,
-  load as loadCredential,
-  remove as removeCredential,
-  save as saveCredential,
+  CredentialStorage, CredentialTamperedError, defaultCredentialStorage,
+  listProviders as listCredentialProviders, load as loadCredential, remove as removeCredential, save as saveCredential,
   type CredentialStorageOptions,
 } from './auth/storage.js'
 export * from './runtime/index.js'
@@ -135,18 +91,8 @@ export * from './streaming/toolCallIds.js'
 export * from './streaming/toolCallParsers.js'
 export * from './streaming/toolMarkers.js'
 export {
-  DEFAULT_PERMISSION_MODE,
-  SAFE_TOOLS,
-  checkPermission,
-  deniedResult,
-  isSafeShellCommand,
-  isWritingTool,
-  permissionDescription,
-  permissionDisposition,
-  type PermissionBroker,
-  type PermissionDecision,
-  type PermissionDisposition,
-  type PermissionMode,
+  DEFAULT_PERMISSION_MODE, SAFE_TOOLS, checkPermission, deniedResult, isSafeShellCommand, isWritingTool,
+  permissionDescription, permissionDisposition, type PermissionBroker, type PermissionDecision, type PermissionDisposition, type PermissionMode,
 } from './streaming/permissions.js'
 export * from './streaming/thinkingParser.js'
 export * from './security/index.js'

@@ -1,111 +1,59 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-
 import type { RpcResult } from '../../../lib/rpc.js'
-import type { SlashCommand } from '../types.js'
 import { patchOverlayState } from '../../overlayStore.js'
-import { runNativeSlash } from '../nativeSlash.js'
+import type { SlashCommand } from '../types.js'
+import { panelOrNative, rpcCall, words } from './helpers.js'
 
-interface PresetRow extends RpcResult {
-  id: string
-  name?: string
-  description?: string
-  trust?: string
-  is_default?: boolean
-  broken?: string
-}
+interface PresetRow extends RpcResult { id: string; name?: string; description?: string; trust?: string; is_default?: boolean; broken?: string }
+
+const sessionPresetCmd = (name: string, help: string, busyWhat: string, msg: string, title: string, preset: string): SlashCommand => ({
+  name, help, run: (_arg, ctx) => { if (!ctx.session.guardBusySessionSwitch(busyWhat)) ctx.session.newSession(msg, title, preset) }
+})
 
 export const presetCommands: SlashCommand[] = [
+  panelOrNative('forge', 'discover, define and run reusable text-template packages', { forge: true }, 'Forge packages', { group: 'tools', usage: '/forge [list|inspect <name> [version]]' }),
+  sessionPresetCmd('plugin-creator', 'start a plugin authoring session with examples and Bun verification', 'start Plugin Creator mode', 'Plugin Creator ready — describe the tool you want. Example: build a text-statistics plugin with tests and installation instructions.', 'Plugin Creator', 'plugin-creator'),
+  sessionPresetCmd('creator', 'start a fresh visible Creator mode session', 'start Creator mode', 'Creator mode started — describe the agent preset you want to build.', 'Creator mode', 'creator'),
   {
-    name: 'forge',
-    group: 'tools',
-    help: 'discover, define and run reusable text-template packages',
-    usage: '/forge [list|inspect <name> [version]]',
-    run: (argument, ctx) => { if (argument.trim()) runNativeSlash(ctx, `forge ${argument.trim()}`, 'Forge packages'); else patchOverlayState({ forge: true }) },
-  },
-  {
-    name: 'plugin-creator',
-    help: 'start a plugin authoring session with examples and Bun verification',
-    run: (_argument, ctx) => {
-      if (ctx.session.guardBusySessionSwitch('start Plugin Creator mode')) return
-      ctx.session.newSession('Plugin Creator ready — describe the tool you want. Example: build a text-statistics plugin with tests and installation instructions.', 'Plugin Creator', 'plugin-creator')
-    },
-  },
-  {
-    name: 'creator',
-    help: 'start a fresh visible Creator mode session',
-    run: (_argument, ctx) => {
-      if (ctx.session.guardBusySessionSwitch('start Creator mode')) return
-      ctx.session.newSession('Creator mode started — describe the agent preset you want to build.', 'Creator mode', 'creator')
-    },
-  },
-  {
-    name: 'preset',
-    group: 'config',
-    aliases: ['presets'],
+    name: 'preset', group: 'config', aliases: ['presets'],
     help: 'inspect/edit full compositions, select, duplicate, or manage agent presets',
     usage: '/preset [manage|list|use <id>|default <id>|copy <from> <id> [name]|remove <id>|creator]',
     run: (argument, ctx) => {
-      const [verb = 'list', ...parts] = argument.trim().split(/\s+/).filter(Boolean)
-      if (verb === 'manage') { patchOverlayState({ presetEditor: true }); return }
+      const [verb = 'list', ...parts] = words(argument)
+      if (verb === 'manage') return patchOverlayState({ presetEditor: true })
       if (verb === 'list') {
-        void ctx.gateway.rpc('agentPreset.list', {}).then(ctx.guarded(result => {
-          if (!result || result.ok === false) {
-            ctx.transcript.sys(String(result?.error ?? 'could not load agent presets'))
-            return
-          }
-          const rows = Array.isArray(result.presets) ? result.presets as PresetRow[] : []
-          const lines = rows.map(row => {
+        return rpcCall(ctx, 'agentPreset.list', {}, result => {
+          if (result.ok === false) return ctx.transcript.sys(String(result.error ?? 'could not load agent presets'))
+          const lines = (Array.isArray(result.presets) ? (result.presets as PresetRow[]) : []).map(row => {
             const flags = [row.trust, row.is_default ? 'default' : '', row.broken ? 'broken' : ''].filter(Boolean).join(' · ')
             return `${row.is_default ? '●' : '○'} ${row.name || row.id} \`${row.id}\`${flags ? ` — ${flags}` : ''}${row.broken ? `\n  ${row.broken}` : row.description ? `\n  ${row.description}` : ''}`
           })
           ctx.transcript.page(lines.join('\n') || 'No agent presets are available.', 'Agent presets')
-        })).catch(ctx.guardedErr)
-        return
+        })
       }
-      const use = verb === 'creator' ? 'creator' : parts[0]
-      if (verb === 'use' || verb === 'select' || verb === 'creator') {
-        if (!use) return ctx.transcript.sys('usage: /preset use <id>')
-        void ctx.gateway.rpc('agentPreset.select', { agent_preset: use }).then(ctx.guarded(result => {
-          ctx.transcript.sys(result?.ok === false
-            ? String(result.error ?? 'preset selection refused')
-            : `agent preset \`${String(result?.agent_preset ?? use)}\` selected — fixed after the first turn`)
-        })).catch(ctx.guardedErr)
-        return
-      }
-      if (verb === 'default') {
-        const id = parts[0]
-        if (!id) return ctx.transcript.sys('usage: /preset default <id>')
-        void ctx.gateway.rpc('agentPreset.setDefault', { agent_preset: id }).then(ctx.guarded(result => {
-          ctx.transcript.config(result?.ok === false
-            ? String(result.error ?? 'could not set default preset')
-            : `default agent preset: ${id} (future sessions only)`)
-        })).catch(ctx.guardedErr)
-        return
+      if (verb === 'use' || verb === 'select' || verb === 'creator' || verb === 'default' || verb === 'remove') {
+        const id = verb === 'creator' ? 'creator' : parts[0]
+        const label = verb === 'select' || verb === 'creator' ? 'use' : verb
+        if (!id) return ctx.transcript.sys(`usage: /preset ${label} <id>`)
+        const method = label === 'use' ? 'agentPreset.select' : label === 'default' ? 'agentPreset.setDefault' : 'agentPreset.remove'
+        const fallback = label === 'use' ? 'preset selection refused' : label === 'default' ? 'could not set default preset' : 'could not remove preset'
+        return rpcCall(ctx, method, { agent_preset: id }, r => {
+          const text = r.ok === false ? String(r.error ?? fallback)
+            : label === 'use' ? `agent preset \`${String(r.agent_preset ?? id)}\` selected — fixed after the first turn`
+            : label === 'default' ? `default agent preset: ${id} (future sessions only)`
+            : `removed agent preset \`${id}\``
+          label === 'default' ? ctx.transcript.config(text) : ctx.transcript.sys(text)
+        })
       }
       if (verb === 'copy') {
         const [from, id, ...name] = parts
         if (!from || !id) return ctx.transcript.sys('usage: /preset copy <from> <id> [display name]')
-        void ctx.gateway.rpc('agentPreset.copy', {
-          from,
-          agent_preset: id,
-          ...(name.length ? { name: name.join(' ') } : {}),
-        }).then(ctx.guarded(result => {
-          ctx.transcript.sys(result?.ok === false
-            ? String(result.error ?? 'could not duplicate preset')
-            : `created agent preset \`${id}\`${typeof result?.path === 'string' && result.path ? ` at ${result.path}` : ''}`)
-        })).catch(ctx.guardedErr)
-        return
-      }
-      if (verb === 'remove') {
-        const id = parts[0]
-        if (!id) return ctx.transcript.sys('usage: /preset remove <id>')
-        void ctx.gateway.rpc('agentPreset.remove', { agent_preset: id }).then(ctx.guarded(result => {
-          ctx.transcript.sys(result?.ok === false ? String(result.error ?? 'could not remove preset') : `removed agent preset \`${id}\``)
-        })).catch(ctx.guardedErr)
-        return
+        return rpcCall(ctx, 'agentPreset.copy', { from, agent_preset: id, ...(name.length ? { name: name.join(' ') } : {}) }, r =>
+          ctx.transcript.sys(r.ok === false ? String(r.error ?? 'could not duplicate preset') : `created agent preset \`${id}\`${typeof r.path === 'string' && r.path ? ` at ${r.path}` : ''}`)
+        )
       }
       ctx.transcript.sys('usage: /preset [manage|list|use <id>|default <id>|copy <from> <id> [name]|remove <id>|creator]')
-    },
-  },
+    }
+  }
 ]

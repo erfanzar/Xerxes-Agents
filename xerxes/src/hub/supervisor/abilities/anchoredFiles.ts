@@ -26,19 +26,16 @@ export class AnchoredWorkspaceFiles {
     native ??= loadNative()
     if (isAbsolute(path) || path.includes('\\') || /[\0\r\n]/.test(path) || path.length > 4096) throw new Error('Invalid anchored path')
     const parts = path === '.' ? [] : path.split('/')
-    if (parts.some(part => part === '' || part === '.' || part === '..')) throw new Error('Invalid anchored path')
+    if (parts.some(p => p === '' || p === '.' || p === '..')) throw new Error('Invalid anchored path')
     if (!isAbsolute(this.root) || this.root.includes('\\') || /[\0\r\n]/.test(this.root)) throw new Error('Invalid workspace anchor root')
     const rootParts = this.root === '/' ? [] : this.root.slice(1).split('/')
-    if (rootParts.some(part => part === '' || part === '.' || part === '..')) throw new Error('Workspace anchor root must be canonical')
+    if (rootParts.some(p => p === '' || p === '.' || p === '..')) throw new Error('Workspace anchor root must be canonical')
     const components = [...rootParts, ...parts]
-    // Walk the registered root itself from / as well: realpath(root) would
-    // silently authorize a replacement symlink or a changed ancestor target.
     let fd = openSync('/', constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
-      for (let index = 0; index < components.length; index++) {
-        const name = Buffer.from(`${components[index]}\0`)
-        const isDirectory = index < rootParts.length || directory || index < components.length - 1
-        const next = native.symbols.openat(fd, ptr(name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (isDirectory ? constants.O_DIRECTORY : 0))
+      for (let i = 0; i < components.length; i++) {
+        const isDir = i < rootParts.length || directory || i < components.length - 1
+        const next = native.symbols.openat(fd, ptr(Buffer.from(`${components[i]}\0`)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (isDir ? constants.O_DIRECTORY : 0))
         if (next < 0) throw new Error('Secure workspace anchor refused a symlink or inaccessible component')
         closeSync(fd); fd = next
       }
@@ -54,9 +51,7 @@ export class AnchoredWorkspaceFiles {
       if (!info.isFile() || info.nlink !== 1) throw new Error('Only regular, non-hardlinked anchored files can be read')
       if (info.size > 1024 * 1024) throw new OversizedObservationFile('File exceeds 1 MiB observation limit')
       const bytes = new Uint8Array(maxBytes)
-      const count = await new Promise<number>((resolve, reject) => {
-        readFd(fd, bytes, 0, maxBytes, offset, (error, count) => { if (error) reject(error); else resolve(count) })
-      })
+      const count = await new Promise<number>((res, rej) => { readFd(fd, bytes, 0, maxBytes, offset, (err, n) => err ? rej(err) : res(n)) })
       return { bytes: bytes.subarray(0, count), totalBytes: info.size }
     } finally { closeSync(fd) }
   }
@@ -64,30 +59,27 @@ export class AnchoredWorkspaceFiles {
   async list(path: string) {
     const fd = await this.open(path, true)
     native ??= loadNative()
-    const directory = native.symbols.fdopendir(fd)
-    if (directory === null) { closeSync(fd); throw new Error('Unable to list workspace anchor') }
+    const dir = native.symbols.fdopendir(fd)
+    if (dir === null) { closeSync(fd); throw new Error('Unable to list workspace anchor') }
     const entries: { name: string; kind: 'directory' | 'file' | 'symlink' | 'other' }[] = []
+    const darwin = process.platform === 'darwin', nameOffset = darwin ? 21 : 19
     try {
       while (true) {
-        const item = native.symbols.readdir(directory)
+        const item = native.symbols.readdir(dir)
         if (item === null) break
-        // Native dirent layout is platform ABI, not a user-controlled structure.
-        const darwin = process.platform === 'darwin'
-        const header = new DataView(toArrayBuffer(item, 0, darwin ? 21 : 19))
-        const recordLength = header.getUint16(darwin ? 16 : 16, true)
-        const nameOffset = darwin ? 21 : 19
-        if (recordLength <= nameOffset || recordLength > 4096) throw new Error('Invalid native directory entry')
-        const type = header.getUint8(darwin ? 20 : 18)
-        const raw = new Uint8Array(toArrayBuffer(item, nameOffset, recordLength - nameOffset))
+        const header = new DataView(toArrayBuffer(item, 0, nameOffset))
+        const recLen = header.getUint16(16, true)
+        if (recLen <= nameOffset || recLen > 4096) throw new Error('Invalid native directory entry')
+        const raw = new Uint8Array(toArrayBuffer(item, nameOffset, recLen - nameOffset))
         const end = raw.indexOf(0)
         if (end < 0) throw new Error('Invalid native directory name')
         const name = new TextDecoder('utf-8', { fatal: true }).decode(raw.subarray(0, end))
         if (name === '.' || name === '..') continue
-        const kind = type === 4 ? 'directory' : type === 8 ? 'file' : type === 10 ? 'symlink' : 'other'
-        entries.push({ name, kind })
+        const type = header.getUint8(darwin ? 20 : 18)
+        entries.push({ name, kind: type === 4 ? 'directory' : type === 8 ? 'file' : type === 10 ? 'symlink' : 'other' })
         if (entries.length > 10000) throw new Error('Directory observation exceeds 10000 entries')
       }
       return entries
-    } finally { native.symbols.closedir(directory) }
+    } finally { native.symbols.closedir(dir) }
   }
 }

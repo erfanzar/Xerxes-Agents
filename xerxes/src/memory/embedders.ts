@@ -17,58 +17,35 @@ export class HashEmbedder implements Embedder {
   readonly name = 'hash'
 
   constructor(readonly dimension = 256) {
-    if (!Number.isInteger(dimension) || dimension <= 0) {
-      throw new Error('HashEmbedder dimension must be a positive integer')
-    }
+    if (!Number.isInteger(dimension) || dimension <= 0) throw new Error('HashEmbedder dimension must be a positive integer')
   }
 
   embed(text: string): Vector {
     const tokens = text.toLowerCase().split(/\s+/).filter(Boolean)
     const vector = Array<number>(this.dimension).fill(0)
     if (tokens.length === 0) return vector
+    const step = 1 / tokens.length
     for (const token of tokens) {
-      const digest = createHash('sha256').update(token).digest()
-      const bucket = digest.readUInt32LE(0) % this.dimension
-      vector[bucket] = (vector[bucket] ?? 0) + 1 / tokens.length
+      const bucket = createHash('sha256').update(token).digest().readUInt32LE(0) % this.dimension
+      vector[bucket] = (vector[bucket] ?? 0) + step
     }
-    return normalize(vector)
+    const norm = Math.sqrt(vector.reduce((sum, v) => sum + v * v, 0))
+    return norm === 0 ? vector : vector.map(v => v / norm)
   }
 
-  embedBatch(texts: readonly string[]): Vector[] {
-    return texts.map(text => this.embed(text))
-  }
+  embedBatch(texts: readonly string[]): Vector[] { return texts.map(t => this.embed(t)) }
 }
 
 let defaultEmbedder: Embedder | undefined
-
-/** Return the process-wide dependency-free default embedder. */
-export function getDefaultEmbedder(): Embedder {
-  defaultEmbedder ??= new HashEmbedder()
-  return defaultEmbedder
-}
-
-/** Clear the cached default, primarily for isolated tests. */
-export function resetDefaultEmbedder(): void {
-  defaultEmbedder = undefined
-}
+export function getDefaultEmbedder(): Embedder { return (defaultEmbedder ??= new HashEmbedder()) }
+export function resetDefaultEmbedder(): void { defaultEmbedder = undefined }
 
 export function cosineSimilarity(left: readonly number[], right: readonly number[]): number {
   if (left.length !== right.length || left.length === 0) return 0
-  let dot = 0
-  let leftNorm = 0
-  let rightNorm = 0
-  for (let index = 0; index < left.length; index += 1) {
-    const a = left[index] ?? 0
-    const b = right[index] ?? 0
-    dot += a * b
-    leftNorm += a * a
-    rightNorm += b * b
+  let dot = 0, leftNorm = 0, rightNorm = 0
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i] ?? 0, b = right[i] ?? 0
+    dot += a * b; leftNorm += a * a; rightNorm += b * b
   }
-  if (leftNorm === 0 || rightNorm === 0) return 0
-  return dot / Math.sqrt(leftNorm * rightNorm)
-}
-
-function normalize(vector: Vector): Vector {
-  const norm = Math.sqrt(vector.reduce((total, value) => total + value * value, 0))
-  return norm === 0 ? vector : vector.map(value => value / norm)
+  return leftNorm === 0 || rightNorm === 0 ? 0 : dot / Math.sqrt(leftNorm * rightNorm)
 }

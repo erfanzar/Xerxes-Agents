@@ -5,14 +5,13 @@ import { lstat, mkdir, realpath, rename, unlink, writeFile } from 'node:fs/promi
 import { join } from 'node:path'
 import { loadAgentSpecData } from '../agents/agentSpec.js'
 import { parseYaml } from '../agents/yaml.js'
+import { errorMessage, isRecord } from '../core/parse.js'
 import type { SkillBundleStore } from '../tools/agentMetaTools.js'
 import type { ReflectionApplier } from './reflection.js'
 
-/** One host-owned applier, shared by model tools and human slash review. */
-export function createReflectionApplier(options: {
-  readonly skills: SkillBundleStore
-  readonly activeWorkspace: () => string
-}): ReflectionApplier {
+const isEnoent = (e: unknown): boolean => isRecord(e) && e.code === 'ENOENT'
+
+export function createReflectionApplier(options: { readonly skills: SkillBundleStore; readonly activeWorkspace: () => string }): ReflectionApplier {
   return {
     async applySkill(request) {
       await mkdir(options.skills.directory, { recursive: true })
@@ -23,22 +22,14 @@ export function createReflectionApplier(options: {
       let temporary: string | undefined
       try {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(name)) throw new Error('Agent target must be a name without path separators or ..')
-        const workspace = await realpath(options.activeWorkspace())
-        const directory = join(workspace, '.xerxes', 'agents')
-        const target = join(directory, `${name}.yaml`)
-        const spec = loadAgentSpecData(target, parseYaml(yaml, target))
-        if (spec.name !== name) throw new Error(`Agent YAML name must equal approved target '${name}'.`)
-        // Refuse even internal symlinks: approvals name a project file, not an alias.
+        const workspace = await realpath(options.activeWorkspace()), directory = join(workspace, '.xerxes', 'agents'), target = join(directory, `${name}.yaml`)
+        if (loadAgentSpecData(target, parseYaml(yaml, target)).name !== name) throw new Error(`Agent YAML name must equal approved target '${name}'.`)
         for (const path of [join(workspace, '.xerxes'), directory]) {
-          try {
-            const info = await lstat(path)
-            if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`Agent directory must be a regular project directory: ${path}`)
-          } catch (error) { if (!isMissing(error)) throw error }
+          try { const info = await lstat(path); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`Agent directory must be a regular project directory: ${path}`) }
+          catch (e) { if (!isEnoent(e)) throw e }
         }
-        try {
-          const info = await lstat(target)
-          if (!info.isFile() || info.isSymbolicLink()) throw new Error('Agent target must be a regular project agent file or a new file.')
-        } catch (error) { if (!isMissing(error)) throw error }
+        try { const info = await lstat(target); if (!info.isFile() || info.isSymbolicLink()) throw new Error('Agent target must be a regular project agent file or a new file.') }
+        catch (e) { if (!isEnoent(e)) throw e }
         await mkdir(directory, { recursive: true })
         if (await realpath(directory) !== directory) throw new Error('Agent directory escapes the project agent directory.')
         temporary = join(directory, `.${name}.${crypto.randomUUID()}.tmp`)
@@ -46,13 +37,8 @@ export function createReflectionApplier(options: {
         await rename(temporary, target)
         temporary = undefined
         return { ok: true, name, path: target }
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) }
-      } finally { if (temporary !== undefined) await unlink(temporary) }
+      } catch (e) { return { ok: false, error: errorMessage(e) } }
+      finally { if (temporary !== undefined) await unlink(temporary) }
     },
   }
-}
-
-function isMissing(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
 }

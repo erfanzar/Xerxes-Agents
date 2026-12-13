@@ -7,66 +7,34 @@ import { AuthCommandError, runAuthCommand } from '../src/auth/command.js'
 import type { OAuthFlowCredential } from '../src/auth/oauthFlows.js'
 import { CliWriter } from '../src/runtime/cliStyle.js'
 
-function capture(): { lines: string[]; writer: CliWriter } {
-  const lines: string[] = []
-  return { lines, writer: new CliWriter({ write: line => lines.push(line) }) }
-}
+const CREDENTIAL: OAuthFlowCredential = { access: 'session-access', refresh: 'session-refresh', expires: Math.floor(Date.now() / 1000) + 3_600 }
 
-const CREDENTIAL: OAuthFlowCredential = {
-  access: 'session-access',
-  refresh: 'session-refresh',
-  expires: Math.floor(Date.now() / 1000) + 3_600,
-}
-
-/** A session that records calls and behaves like every OAuth session surface. */
-function stubSession(): {
-  calls: string[]
-  session: Record<string, unknown>
-} {
+function stubSession() {
   const calls: string[] = []
   return {
     calls,
     session: {
-      credential: async () => {
-        calls.push('credential')
-        return CREDENTIAL
-      },
+      credential: async () => { calls.push('credential'); return CREDENTIAL },
       login: async (...args: unknown[]) => {
-        calls.push(`login:${args.map(argument => JSON.stringify(argument, (_key, value) => typeof value === 'function' ? '[fn]' : value) ?? 'undefined').join('|')}`)
+        calls.push(`login:${args.map(a => JSON.stringify(a, (_k, v) => typeof v === 'function' ? '[fn]' : v) ?? 'undefined').join('|')}`)
         return CREDENTIAL
       },
-      refresh: async () => {
-        calls.push('refresh')
-        return CREDENTIAL
-      },
-      stored: async () => {
-        calls.push('stored')
-        return CREDENTIAL
-      },
-      logout: async () => {
-        calls.push('logout')
-        return true
-      },
+      refresh: async () => { calls.push('refresh'); return CREDENTIAL },
+      stored: async () => { calls.push('stored'); return CREDENTIAL },
+      logout: async () => { calls.push('logout'); return true },
       resolveGateway: (explicit?: string) => explicit ?? 'https://default.example.com',
     },
   }
 }
 
 test('auth login/status/logout route anthropic, kimi, openrouter, xai, and radius aliases', async () => {
-  for (const [provider, alias] of [
-    ['anthropic', 'claude'],
-    ['kimi', 'kimi-code'],
-    ['openrouter', 'openrouter'],
-    ['xai', 'grok'],
-    ['radius', 'radius'],
-  ] as const) {
+  for (const [provider, alias] of [['anthropic', 'claude'], ['kimi', 'kimi-code'], ['openrouter', 'openrouter'], ['xai', 'grok'], ['radius', 'radius']] as const) {
     const { calls, session } = stubSession()
-    const key = `${provider}OAuthSession`
-    const options = { [key]: session } as never
+    const options = { [`${provider}OAuthSession`]: session } as never
     await runAuthCommand(['login', alias], options)
     await runAuthCommand(['status', alias], options)
     await runAuthCommand(['logout', alias], options)
-    expect(calls.filter(call => call.startsWith('login:'))).toHaveLength(1)
+    expect(calls.filter(c => c.startsWith('login:'))).toHaveLength(1)
     expect(calls).toContain('stored')
     expect(calls).toContain('logout')
   }
@@ -74,19 +42,14 @@ test('auth login/status/logout route anthropic, kimi, openrouter, xai, and radiu
 
 test('radius login forwards the gateway positional and --device method', async () => {
   const { calls, session } = stubSession()
-  await runAuthCommand(['login', 'radius', 'gw.example.com', '--device'], {
-    radiusOAuthSession: session,
-  } as never)
+  await runAuthCommand(['login', 'radius', 'gw.example.com', '--device'], { radiusOAuthSession: session } as never)
   expect(calls[0]).toContain('"method":"device"')
   expect(calls[0]).toContain('gw.example.com')
 })
 
 test('anthropic login forwards a --code paste as manual input', async () => {
   const { calls, session } = stubSession()
-  await runAuthCommand(['login', 'anthropic', '--code', 'pasted#state'], {
-    anthropicOAuthSession: session,
-  } as never)
-  // login receives { manualInput, openUrl }; the replacer keeps the key.
+  await runAuthCommand(['login', 'anthropic', '--code', 'pasted#state'], { anthropicOAuthSession: session } as never)
   expect(calls[0]).toContain('manualInput')
 })
 
@@ -96,10 +59,8 @@ test('unknown providers still fail with a usage error listing the new aliases', 
 })
 
 test('auth help mentions every new provider', async () => {
-  const { lines, writer } = capture()
-  await runAuthCommand([], { writer })
+  const lines: string[] = []
+  await runAuthCommand([], { writer: new CliWriter({ write: l => lines.push(l) }) })
   const help = lines.join('\n')
-  for (const provider of ['anthropic', 'kimi', 'openrouter', 'xai', 'radius']) {
-    expect(help).toContain(provider)
-  }
+  for (const provider of ['anthropic', 'kimi', 'openrouter', 'xai', 'radius']) expect(help).toContain(provider)
 })

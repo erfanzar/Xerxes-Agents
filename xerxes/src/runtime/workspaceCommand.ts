@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { errResult } from './commandOptions.js'
 import { localWorkspaceHost } from './workspaceLocalHost.js'
 import { WorkspaceProviderRegistry, createLocalWorkspaceProvider, defaultWorkspaceDir } from './workspaceProvider.js'
 
@@ -29,44 +30,35 @@ export async function runWorkspaceCommand(options: WorkspaceCommandOptions): Pro
   const registry = new WorkspaceProviderRegistry()
   registry.register(createLocalWorkspaceProvider(localWorkspaceHost))
   const provider = registry.get('local')
-
+  const conn = (id: string) => ({ id, kind: 'local' as const, workingDir: options.workingDir ?? defaultWorkspaceDir(id), env: {} })
   try {
     switch (options.action) {
       case 'create': {
-        if (!options.id) return { ok: false, error: 'workspace create requires --id' }
-        const connection = await provider.prepare({
-          id: options.id,
-          kind: 'local',
-          ...(options.workingDir === undefined ? {} : { workingDir: options.workingDir }),
-        })
-        return { ok: true, connection: { id: connection.id, kind: connection.kind, workingDir: connection.workingDir } }
+        if (!options.id) return errResult('workspace create requires --id')
+        const c = await provider.prepare({ id: options.id, kind: 'local', ...(options.workingDir === undefined ? {} : { workingDir: options.workingDir }) })
+        return { ok: true, connection: { id: c.id, kind: c.kind, workingDir: c.workingDir } }
       }
       case 'exec': {
-        if (!options.id || !options.command?.length) return { ok: false, error: 'workspace exec requires --id and a command' }
-        const connection = { id: options.id, kind: 'local' as const, workingDir: options.workingDir ?? defaultWorkspaceDir(options.id), env: {} }
-        const result = await provider.exec(connection, options.command)
-        return { ok: result.exitCode === 0, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr }
+        if (!options.id || !options.command?.length) return errResult('workspace exec requires --id and a command')
+        const res = await provider.exec(conn(options.id), options.command)
+        return { ok: res.exitCode === 0, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr }
       }
       case 'read': {
-        if (!options.id || !options.path) return { ok: false, error: 'workspace read requires --id and --path' }
-        const connection = { id: options.id, kind: 'local' as const, workingDir: options.workingDir ?? defaultWorkspaceDir(options.id), env: {} }
-        const content = await provider.readFile(connection, options.path)
-        return { ok: true, content }
+        if (!options.id || !options.path) return errResult('workspace read requires --id and --path')
+        return { ok: true, content: await provider.readFile(conn(options.id), options.path) }
       }
       case 'write': {
-        if (!options.id || !options.path || options.content === undefined) return { ok: false, error: 'workspace write requires --id, --path, and --content' }
-        const connection = { id: options.id, kind: 'local' as const, workingDir: options.workingDir ?? defaultWorkspaceDir(options.id), env: {} }
-        await provider.writeFile(connection, options.path, options.content)
+        if (!options.id || !options.path || options.content === undefined) return errResult('workspace write requires --id, --path, and --content')
+        await provider.writeFile(conn(options.id), options.path, options.content)
         return { ok: true }
       }
       case 'destroy': {
-        if (!options.id) return { ok: false, error: 'workspace destroy requires --id' }
-        const connection = { id: options.id, kind: 'local' as const, workingDir: options.workingDir ?? defaultWorkspaceDir(options.id), env: {} }
-        await provider.destroy(connection)
+        if (!options.id) return errResult('workspace destroy requires --id')
+        await provider.destroy(conn(options.id))
         return { ok: true }
       }
     }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    return errResult(error)
   }
 }

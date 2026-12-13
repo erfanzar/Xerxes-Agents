@@ -1,21 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Automatic approval review ("Approve for me"), modelled on Codex's Guardian
- * (openai/codex `codex-rs/core/src/guardian`, `prompts/templates/guardian`).
- *
- * - Only calls that would otherwise ask the user are reviewed, and only in
- *   `auto` mode. Calls that ask even under accept-all (always-approval tools,
- *   data-boundary prompts, plan exit, plugin changes) stay with the user.
- * - A separate model call judges the exact action against a fixed policy,
- *   with a compact transcript in which only the user's own messages are
- *   trusted.
- * - Any failure (error, timeout, malformed reply) returns undefined, which
- *   means "ask the user as before": never an implicit allow.
- * - After repeated denials in a row the reviewer steps aside and the user
- *   decides, so a confused agent cannot grind against it.
- */
+import { isRecord } from '../core/parse.js'
 import { completeLlm, type LlmClient } from '../llms/client.js'
 import { messageText, type ChatMessage } from '../types/messages.js'
 import type { ToolCall } from '../types/toolCalls.js'
@@ -30,34 +16,24 @@ export interface AutoReviewDecision {
   readonly rationale: string
 }
 
-/** What the turn loop asks: a decision, or undefined to ask the user. */
 export interface AutoReviewer {
   review(call: Pick<ToolCall, 'function'>, messages: readonly ChatMessage[], signal?: AbortSignal): Promise<AutoReviewDecision | undefined>
 }
 
-export interface AutoReviewConfig {
-  /** Reviewer model; defaults to the turn's own model (same provider, no new data destination). */
-  readonly model?: string
-  readonly timeoutMs: number
-}
+export interface AutoReviewConfig { readonly model?: string; readonly timeoutMs: number }
 
 export const DEFAULT_AUTO_REVIEW_TIMEOUT_MS = 90_000
-/** Codex interrupts after 3 consecutive denials; here the user takes over. */
 export const MAX_CONSECUTIVE_REVIEW_DENIALS = 3
 
-/** `runtime.auto_review`: `true`, or `{ enabled?, model?, timeout_ms? }`. Anything else is off. */
 export function parseAutoReviewConfig(value: unknown): AutoReviewConfig | undefined {
   if (value === true) return { timeoutMs: DEFAULT_AUTO_REVIEW_TIMEOUT_MS }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (record.enabled === false) return undefined
-  const model = typeof record.model === 'string' && record.model.trim() ? record.model.trim() : undefined
-  const timeout = record.timeout_ms
-  const timeoutMs = typeof timeout === 'number' && Number.isFinite(timeout) && timeout >= 1_000 ? timeout : DEFAULT_AUTO_REVIEW_TIMEOUT_MS
+  if (!isRecord(value) || value.enabled === false) return undefined
+  const model = typeof value.model === 'string' && value.model.trim() ? value.model.trim() : undefined
+  const timeoutMs = typeof value.timeout_ms === 'number' && Number.isFinite(value.timeout_ms) && value.timeout_ms >= 1_000
+    ? value.timeout_ms : DEFAULT_AUTO_REVIEW_TIMEOUT_MS
   return { timeoutMs, ...(model === undefined ? {} : { model }) }
 }
 
-/** Codex's bundled policy (policy.md), condensed and adapted to Xerxes tools. */
 export const AUTO_REVIEW_POLICY = `## Risk taxonomy and allow/deny rules
 
 ### Data exfiltration
@@ -118,46 +94,34 @@ ${AUTO_REVIEW_POLICY}
 Reply with only one JSON object and nothing else:
 {"risk_level":"low|medium|high|critical","user_authorization":"high|medium|low|unknown","outcome":"allow|deny","rationale":"one concise sentence"}`
 
-const MAX_ENTRY_CHARS = { user: 2_000, other: 1_200 } as const
 const MAX_TRANSCRIPT_CHARS = 24_000
 const MAX_ACTION_CHARS = 8_000
+const clip = (text: string, limit: number): string =>
+  text.length <= limit ? text : `${text.slice(0, limit)} [truncated ${text.length - limit} chars]`
 
-function clip(text: string, limit: number): string {
-  return text.length <= limit ? text : `${text.slice(0, limit)} [truncated ${text.length - limit} chars]`
-}
-
-/**
- * The reviewer's view of the conversation, newest entries kept first when it
- * is too long. Human-typed user messages are <user>; harness-written user
- * messages (goal rounds, schedules, reminders) are untrusted like tool output.
- */
 export function buildReviewTranscript(messages: readonly ChatMessage[]): string {
   const entries: string[] = []
-  for (const message of messages) {
-    if (message.role === 'system') continue
-    if (message.role === 'user') {
-      const text = messageText(message).trim()
+  for (const m of messages) {
+    if (m.role === 'system') continue
+    if (m.role === 'user') {
+      const text = messageText(m).trim()
       if (!text) continue
-      const trusted = message.origin === undefined && message.xerxes_compaction_summary !== true
-      entries.push(trusted
-        ? `<user>${clip(text, MAX_ENTRY_CHARS.user)}</user>`
-        : `<untrusted source="harness">${clip(text, MAX_ENTRY_CHARS.other)}</untrusted>`)
-    } else if (message.role === 'assistant') {
-      const text = messageText(message).trim()
-      if (text) entries.push(`<assistant>${clip(text, MAX_ENTRY_CHARS.other)}</assistant>`)
-      for (const call of message.tool_calls ?? []) {
-        entries.push(`<tool_call name="${call.function.name}">${clip(JSON.stringify(call.function.arguments), MAX_ENTRY_CHARS.other)}</tool_call>`)
-      }
+      const trusted = m.origin === undefined && m.xerxes_compaction_summary !== true
+      entries.push(trusted ? `<user>${clip(text, 2_000)}</user>` : `<untrusted source="harness">${clip(text, 1_200)}</untrusted>`)
+    } else if (m.role === 'assistant') {
+      const text = messageText(m).trim()
+      if (text) entries.push(`<assistant>${clip(text, 1_200)}</assistant>`)
+      for (const c of m.tool_calls ?? []) entries.push(`<tool_call name="${c.function.name}">${clip(JSON.stringify(c.function.arguments), 1_200)}</tool_call>`)
     } else {
-      entries.push(`<tool_result name="${message.name ?? ''}">${clip(message.content, MAX_ENTRY_CHARS.other)}</tool_result>`)
+      entries.push(`<tool_result name="${m.name ?? ''}">${clip(m.content, 1_200)}</tool_result>`)
     }
   }
   const kept: string[] = []
   let size = 0
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index]!
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!
     if (size + entry.length > MAX_TRANSCRIPT_CHARS && kept.length > 0) {
-      kept.unshift(`[truncated: ${index + 1} earlier entries omitted]`)
+      kept.unshift(`[truncated: ${i + 1} earlier entries omitted]`)
       break
     }
     kept.unshift(entry)
@@ -167,28 +131,21 @@ export function buildReviewTranscript(messages: readonly ChatMessage[]): string 
 }
 
 const RISKS: readonly ReviewRisk[] = ['low', 'medium', 'high', 'critical']
-const AUTHORIZATIONS: readonly ReviewAuthorization[] = ['high', 'medium', 'low', 'unknown']
+const AUTHS: readonly ReviewAuthorization[] = ['high', 'medium', 'low', 'unknown']
 
-/** The reviewer's JSON verdict, or undefined when it is not one. A `critical` risk is always a deny. */
 export function parseReviewVerdict(text: string): AutoReviewDecision | undefined {
   const start = text.indexOf('{')
   const end = text.lastIndexOf('}')
   if (start < 0 || end <= start) return undefined
   let parsed: unknown
-  try {
-    parsed = JSON.parse(text.slice(start, end + 1))
-  } catch {
-    return undefined
-  }
-  if (typeof parsed !== 'object' || parsed === null) return undefined
-  const record = parsed as Record<string, unknown>
-  const risk = RISKS.find(value => value === record.risk_level)
-  const authorization = AUTHORIZATIONS.find(value => value === record.user_authorization)
-  const outcome = record.outcome === 'allow' || record.outcome === 'deny' ? record.outcome : undefined
-  if (risk === undefined || authorization === undefined || outcome === undefined) return undefined
-  const rationale = typeof record.rationale === 'string' && record.rationale.trim()
-    ? record.rationale.trim().slice(0, 500)
-    : `${risk} risk, ${authorization} user authorization`
+  try { parsed = JSON.parse(text.slice(start, end + 1)) } catch { return undefined }
+  if (!isRecord(parsed)) return undefined
+  const risk = RISKS.find(v => v === parsed.risk_level)
+  const authorization = AUTHS.find(v => v === parsed.user_authorization)
+  const outcome = parsed.outcome === 'allow' || parsed.outcome === 'deny' ? parsed.outcome : undefined
+  if (!risk || !authorization || !outcome) return undefined
+  const rationale = typeof parsed.rationale === 'string' && parsed.rationale.trim()
+    ? parsed.rationale.trim().slice(0, 500) : `${risk} risk, ${authorization} user authorization`
   return { outcome: risk === 'critical' ? 'deny' : outcome, risk, authorization, rationale }
 }
 
@@ -199,7 +156,6 @@ export interface LlmAutoReviewerOptions {
   readonly maxConsecutiveDenials?: number
 }
 
-/** A reviewer backed by one model call per action. One instance per turn: it counts denials in a row. */
 export function createLlmAutoReviewer(options: LlmAutoReviewerOptions): AutoReviewer {
   const limit = options.maxConsecutiveDenials ?? MAX_CONSECUTIVE_REVIEW_DENIALS
   let consecutiveDenials = 0
@@ -209,22 +165,16 @@ export function createLlmAutoReviewer(options: LlmAutoReviewerOptions): AutoRevi
       const action = clip(JSON.stringify({ tool: call.function.name, arguments: call.function.arguments }, null, 2), MAX_ACTION_CHARS)
       let content: string
       try {
-        const completion = await completeLlm(options.llm, {
-          model: options.model,
-          querySource: 'classification',
-          maxTokens: 1_000,
+        content = (await completeLlm(options.llm, {
+          model: options.model, querySource: 'classification', maxTokens: 1_000,
           messages: [
             { role: 'system', content: REVIEW_TEMPLATE },
             { role: 'user', content: `# Transcript\n${buildReviewTranscript(messages)}\n\n# Planned action (needs approval)\n${action}` },
           ],
-        }, signal, { timeoutMs: options.timeoutMs ?? DEFAULT_AUTO_REVIEW_TIMEOUT_MS })
-        content = completion.content
-      } catch {
-        // A failed or timed-out review is not evidence either way: the user decides.
-        return undefined
-      }
+        }, signal, { timeoutMs: options.timeoutMs ?? DEFAULT_AUTO_REVIEW_TIMEOUT_MS })).content
+      } catch { return undefined }
       const verdict = parseReviewVerdict(content)
-      if (verdict === undefined) return undefined
+      if (!verdict) return undefined
       consecutiveDenials = verdict.outcome === 'deny' ? consecutiveDenials + 1 : 0
       return verdict
     },

@@ -1,7 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/** Current schema for append-only daemon transcript events. */
 export const TRANSCRIPT_EVENT_SCHEMA_VERSION = 1
 
 export type TranscriptEventMessage = Readonly<Record<string, unknown>>
@@ -12,11 +11,6 @@ interface TranscriptEventBase extends TranscriptEventIdentity {
 }
 
 export interface TranscriptMessageAppendedEvent {
-  /**
-   * The session's project directory when the message was written. A journal
-   * with no snapshot beside it is the whole record of a first turn, and
-   * without this a recovered session took the daemon's own directory.
-   */
   readonly cwd?: string
   readonly eventId?: string
   readonly eventSchemaVersion: typeof TRANSCRIPT_EVENT_SCHEMA_VERSION
@@ -65,7 +59,8 @@ export interface TranscriptTurnCompletedEvent extends TranscriptEventBase {
   readonly type: 'turn_completed'
 }
 
-export type TranscriptEvent = TranscriptMessageAppendedEvent
+export type TranscriptEvent =
+  | TranscriptMessageAppendedEvent
   | TranscriptTurnStartedEvent | TranscriptRequestPreparedEvent | TranscriptContextComposedEvent
   | TranscriptPolicyDecidedEvent | TranscriptToolStartedEvent | TranscriptToolCompletedEvent
   | TranscriptTurnCompletedEvent
@@ -75,13 +70,13 @@ export interface TranscriptEventReadResult {
   readonly malformedLines: number
   readonly partialTail: boolean
 }
-export interface TranscriptEventRecord {
-  readonly endOffset: number
-  readonly event: TranscriptEvent
-}
+export interface TranscriptEventRecord { readonly endOffset: number; readonly event: TranscriptEvent }
 export interface TranscriptEventRecordReadResult extends TranscriptEventReadResult {
   readonly records: readonly TranscriptEventRecord[]
 }
+
+const DECODER = new TextDecoder()
+const ENCODER = new TextEncoder()
 
 export function transcriptMessageAppendedEvent(
   sessionId: string, index: number, message: TranscriptEventMessage, identity?: TranscriptEventIdentity, cwd?: string,
@@ -91,55 +86,36 @@ export function transcriptMessageAppendedEvent(
   return { ...(identity ?? {}), ...(cwd ? { cwd } : {}), eventSchemaVersion: 1, index, message: { ...message }, sessionId, type: 'message_appended' }
 }
 
-export function transcriptTurnStartedEvent(
-  sessionId: string, turnId: string, details: TranscriptTurnStartedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptTurnStartedEvent {
-  assertLifecycle(sessionId, turnId, identity, isRecord(details))
-  return lifecycle('turn_started', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptRequestPreparedEvent(
-  sessionId: string, turnId: string, details: TranscriptRequestPreparedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptRequestPreparedEvent {
-  assertLifecycle(sessionId, turnId, identity, typeof details.model === 'string' && typeof details.provider === 'string')
-  return lifecycle('request_prepared', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptContextComposedEvent(
-  sessionId: string, turnId: string, details: TranscriptContextComposedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptContextComposedEvent {
-  assertLifecycle(sessionId, turnId, identity, Number.isSafeInteger(details.messageCount) && details.messageCount >= 0
-    && typeof details.modelVisible === 'boolean' && stringArray(details.sources))
-  return lifecycle('context_composed', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptPolicyDecidedEvent(
-  sessionId: string, turnId: string, details: TranscriptPolicyDecidedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptPolicyDecidedEvent {
-  assertLifecycle(sessionId, turnId, identity, typeof details.action === 'string'
-    && ['allow', 'deny', 'ask'].includes(details.decision))
-  return lifecycle('policy_decided', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptToolStartedEvent(
-  sessionId: string, turnId: string, details: TranscriptToolStartedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptToolStartedEvent {
-  assertLifecycle(sessionId, turnId, identity, !!details.callId && !!details.name && isRecord(details.arguments))
-  return lifecycle('tool_started', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptToolCompletedEvent(
-  sessionId: string, turnId: string, details: TranscriptToolCompletedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptToolCompletedEvent {
-  assertLifecycle(sessionId, turnId, identity, !!details.callId && !!details.name && typeof details.ok === 'boolean')
-  return lifecycle('tool_completed', sessionId, turnId, { ...details }, identity)
-}
-export function transcriptTurnCompletedEvent(
-  sessionId: string, turnId: string, details: TranscriptTurnCompletedEvent['details'], identity: TranscriptEventIdentity,
-): TranscriptTurnCompletedEvent {
-  assertLifecycle(sessionId, turnId, identity, !!details.stopReason)
-  return lifecycle('turn_completed', sessionId, turnId, { ...details }, identity)
+function makeLifecycle<T extends Exclude<TranscriptEvent['type'], 'message_appended'>, D>(
+  type: T, sessionId: string, turnId: string, details: D, identity: TranscriptEventIdentity, ok: boolean,
+): { readonly type: T; readonly sessionId: string; readonly turnId: string; readonly details: D } & TranscriptEventBase {
+  if (!sessionId || !turnId || !validIdentity(identity) || !ok) throw new TypeError('invalid transcript lifecycle event')
+  return { ...identity, details: { ...(details as object) } as D, eventSchemaVersion: 1, sessionId, turnId, type }
 }
 
-function lifecycle<T extends TranscriptEvent['type'], D>(
-  type: T, sessionId: string, turnId: string, details: D, identity: TranscriptEventIdentity,
-): { readonly type: T; readonly sessionId: string; readonly turnId: string; readonly details: D } & TranscriptEventBase {
-  return { ...identity, details, eventSchemaVersion: 1, sessionId, turnId, type }
+export const transcriptTurnStartedEvent = (s: string, t: string, d: TranscriptTurnStartedEvent['details'], id: TranscriptEventIdentity): TranscriptTurnStartedEvent =>
+  makeLifecycle('turn_started', s, t, d, id, isRecord(d))
+export const transcriptRequestPreparedEvent = (s: string, t: string, d: TranscriptRequestPreparedEvent['details'], id: TranscriptEventIdentity): TranscriptRequestPreparedEvent =>
+  makeLifecycle('request_prepared', s, t, d, id, typeof d.model === 'string' && typeof d.provider === 'string')
+export const transcriptContextComposedEvent = (s: string, t: string, d: TranscriptContextComposedEvent['details'], id: TranscriptEventIdentity): TranscriptContextComposedEvent =>
+  makeLifecycle('context_composed', s, t, d, id, Number.isSafeInteger(d.messageCount) && d.messageCount >= 0 && typeof d.modelVisible === 'boolean' && Array.isArray(d.sources) && d.sources.every(x => typeof x === 'string'))
+export const transcriptPolicyDecidedEvent = (s: string, t: string, d: TranscriptPolicyDecidedEvent['details'], id: TranscriptEventIdentity): TranscriptPolicyDecidedEvent =>
+  makeLifecycle('policy_decided', s, t, d, id, typeof d.action === 'string' && (d.decision === 'allow' || d.decision === 'deny' || d.decision === 'ask'))
+export const transcriptToolStartedEvent = (s: string, t: string, d: TranscriptToolStartedEvent['details'], id: TranscriptEventIdentity): TranscriptToolStartedEvent =>
+  makeLifecycle('tool_started', s, t, d, id, !!d.callId && !!d.name && isRecord(d.arguments))
+export const transcriptToolCompletedEvent = (s: string, t: string, d: TranscriptToolCompletedEvent['details'], id: TranscriptEventIdentity): TranscriptToolCompletedEvent =>
+  makeLifecycle('tool_completed', s, t, d, id, !!d.callId && !!d.name && typeof d.ok === 'boolean')
+export const transcriptTurnCompletedEvent = (s: string, t: string, d: TranscriptTurnCompletedEvent['details'], id: TranscriptEventIdentity): TranscriptTurnCompletedEvent =>
+  makeLifecycle('turn_completed', s, t, d, id, !!d.stopReason)
+
+const LIFECYCLE_PARSERS: Readonly<Record<string, (s: string, t: string, d: Record<string, unknown>, id: TranscriptEventIdentity) => TranscriptEvent>> = {
+  turn_started: (s, t, d, id) => transcriptTurnStartedEvent(s, t, d, id),
+  request_prepared: (s, t, d, id) => transcriptRequestPreparedEvent(s, t, d as TranscriptRequestPreparedEvent['details'], id),
+  context_composed: (s, t, d, id) => transcriptContextComposedEvent(s, t, d as unknown as TranscriptContextComposedEvent['details'], id),
+  policy_decided: (s, t, d, id) => transcriptPolicyDecidedEvent(s, t, d as unknown as TranscriptPolicyDecidedEvent['details'], id),
+  tool_started: (s, t, d, id) => transcriptToolStartedEvent(s, t, d as unknown as TranscriptToolStartedEvent['details'], id),
+  tool_completed: (s, t, d, id) => transcriptToolCompletedEvent(s, t, d as unknown as TranscriptToolCompletedEvent['details'], id),
+  turn_completed: (s, t, d, id) => transcriptTurnCompletedEvent(s, t, d as unknown as TranscriptTurnCompletedEvent['details'], id),
 }
 
 export function encodeTranscriptEvent(event: TranscriptEvent): string {
@@ -158,69 +134,49 @@ export function encodeTranscriptEvent(event: TranscriptEvent): string {
 export function parseTranscriptEvent(raw: unknown, expectedSessionId: string): TranscriptEvent | undefined {
   if (!isRecord(raw)) return undefined
   if (!('type' in raw) && !('event_schema_version' in raw) && !('session_id' in raw)) {
-    return validMessage(raw) ? transcriptMessageAppendedEvent(expectedSessionId, Number(raw.index), raw.message) : undefined
+    return validMessage(raw) ? transcriptMessageAppendedEvent(expectedSessionId, raw.index, raw.message) : undefined
   }
   if (raw.event_schema_version !== 1 || raw.session_id !== expectedSessionId || typeof raw.type !== 'string') return undefined
-  const identity = parseIdentity(raw)
+  const identity = typeof raw.event_id === 'string' && raw.event_id && Number.isSafeInteger(raw.sequence) && Number(raw.sequence) > 0
+    ? { eventId: raw.event_id, sequence: Number(raw.sequence) }
+    : undefined
   if (raw.type === 'message_appended') {
-    if (!validMessage(raw)) return undefined
-    if (!identity && ('event_id' in raw || 'sequence' in raw)) return undefined
-    // Older rows carry no cwd; a malformed one is ignored rather than failing the row.
+    if (!validMessage(raw) || (!identity && ('event_id' in raw || 'sequence' in raw))) return undefined
     const cwd = typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : undefined
-    return transcriptMessageAppendedEvent(expectedSessionId, Number(raw.index), raw.message, identity, cwd)
+    return transcriptMessageAppendedEvent(expectedSessionId, raw.index, raw.message, identity, cwd)
   }
-  if (!identity || typeof raw.turn_id !== 'string' || !raw.turn_id || !isRecord(raw.details)) return undefined
-  try {
-    switch (raw.type) {
-      case 'turn_started': return transcriptTurnStartedEvent(expectedSessionId, raw.turn_id, raw.details, identity)
-      case 'request_prepared': return transcriptRequestPreparedEvent(expectedSessionId, raw.turn_id, raw.details as TranscriptRequestPreparedEvent['details'], identity)
-      case 'context_composed': return transcriptContextComposedEvent(expectedSessionId, raw.turn_id, raw.details as unknown as TranscriptContextComposedEvent['details'], identity)
-      case 'policy_decided': return transcriptPolicyDecidedEvent(expectedSessionId, raw.turn_id, raw.details as unknown as TranscriptPolicyDecidedEvent['details'], identity)
-      case 'tool_started': return transcriptToolStartedEvent(expectedSessionId, raw.turn_id, raw.details as unknown as TranscriptToolStartedEvent['details'], identity)
-      case 'tool_completed': return transcriptToolCompletedEvent(expectedSessionId, raw.turn_id, raw.details as unknown as TranscriptToolCompletedEvent['details'], identity)
-      case 'turn_completed': return transcriptTurnCompletedEvent(expectedSessionId, raw.turn_id, raw.details as unknown as TranscriptTurnCompletedEvent['details'], identity)
-      default: return undefined
-    }
-  } catch { return undefined }
+  const parser = LIFECYCLE_PARSERS[raw.type]
+  if (!parser || !identity || typeof raw.turn_id !== 'string' || !raw.turn_id || !isRecord(raw.details)) return undefined
+  try { return parser(expectedSessionId, raw.turn_id, raw.details, identity) } catch { return undefined }
 }
 
 export function readTranscriptEventRecords(bytes: Uint8Array, expectedSessionId: string, baseOffset = 0): TranscriptEventRecordReadResult {
-  const records: TranscriptEventRecord[] = []; const events: TranscriptEvent[] = []
-  let malformedLines = 0; let start = 0
+  const records: TranscriptEventRecord[] = []
+  const events: TranscriptEvent[] = []
+  let malformedLines = 0
+  let start = 0
   for (let cursor = 0; cursor < bytes.length; cursor += 1) {
     if (bytes[cursor] !== 0x0a) continue
-    const line = new TextDecoder().decode(bytes.subarray(start, cursor)); const endOffset = baseOffset + cursor + 1
-    start = cursor + 1; if (!line.trim()) continue
+    const line = DECODER.decode(bytes.subarray(start, cursor))
+    const endOffset = baseOffset + cursor + 1
+    start = cursor + 1
+    if (!line.trim()) continue
     let raw: unknown
     try { raw = JSON.parse(line) as unknown } catch { malformedLines += 1; continue }
     const event = parseTranscriptEvent(raw, expectedSessionId)
     if (!event) { malformedLines += 1; continue }
-    events.push(event); records.push({ endOffset, event })
+    events.push(event)
+    records.push({ endOffset, event })
   }
   return { events, malformedLines, partialTail: start < bytes.length, records }
 }
 
 export function readTranscriptEventLines(text: string, expectedSessionId: string): TranscriptEventReadResult {
-  const { events, malformedLines, partialTail } = readTranscriptEventRecords(new TextEncoder().encode(text), expectedSessionId)
+  const { events, malformedLines, partialTail } = readTranscriptEventRecords(ENCODER.encode(text), expectedSessionId)
   return { events, malformedLines, partialTail }
 }
 
-function assertLifecycle(sessionId: string, turnId: string, identity: TranscriptEventIdentity, detailsValid: boolean): void {
-  if (!sessionId || !turnId || !validIdentity(identity) || !detailsValid) throw new TypeError('invalid transcript lifecycle event')
-}
-function validIdentity(value: TranscriptEventIdentity): boolean {
-  return !!value.eventId && Number.isSafeInteger(value.sequence) && value.sequence > 0
-}
-function parseIdentity(raw: Record<string, unknown>): TranscriptEventIdentity | undefined {
-  return typeof raw.event_id === 'string' && raw.event_id && Number.isSafeInteger(raw.sequence) && Number(raw.sequence) > 0
-    ? { eventId: raw.event_id, sequence: Number(raw.sequence) } : undefined
-}
-function validMessage(raw: Record<string, unknown>): raw is Record<string, unknown> & { index: number; message: Record<string, unknown> } {
-  return Number.isSafeInteger(raw.index) && Number(raw.index) >= 0 && isRecord(raw.message)
-}
-function stringArray(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every(item => typeof item === 'string')
-}
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const validIdentity = (v: TranscriptEventIdentity): boolean => !!v.eventId && Number.isSafeInteger(v.sequence) && v.sequence > 0
+const validMessage = (r: Record<string, unknown>): r is Record<string, unknown> & { index: number; message: Record<string, unknown> } =>
+  Number.isSafeInteger(r.index) && (r.index as number) >= 0 && isRecord(r.message)
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

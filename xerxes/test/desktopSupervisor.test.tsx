@@ -6,57 +6,36 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { initialHubState, initialSupervisorConfig, type HubState } from '../src/client/hubStore.js'
-import { SidebarViews } from '../src/desktop/renderer/App.js'
 import { ActionConfirmationCard } from '../src/desktop/renderer/ActionConfirmationCard.js'
-import {
-  CONNECT_HUB_TITLE, ConnectHub, SUPERVISOR_OLD_HUB, SignInFailed, SupervisorView, modelChipText,
-  type SupervisorViewProps,
-} from '../src/desktop/renderer/SupervisorPage.js'
+import { SidebarViews } from '../src/desktop/renderer/App.js'
 import { clearLegacyHubUrl } from '../src/desktop/renderer/hubPrefs.js'
+import { CONNECT_HUB_TITLE, ConnectHub, SUPERVISOR_OLD_HUB, SignInFailed, SupervisorView, modelChipText, type SupervisorViewProps } from '../src/desktop/renderer/SupervisorPage.js'
+import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
 const live: HubState = { ...initialHubState(), connection: { state: 'live' } }
-
 const configured: HubState['supervisorConfig'] = {
-  ...initialSupervisorConfig(),
-  phase: 'ready',
-  status: 'configured',
-  canEdit: true,
+  ...initialSupervisorConfig(), phase: 'ready', status: 'configured', canEdit: true,
   config: { machineId: 'm1', machineLabel: 'Mac', profile: 'work', model: 'model-a', effort: 'high' },
 }
-
-function view(state: HubState, extra: Partial<SupervisorViewProps> = {}): string {
-  return renderToStaticMarkup(createElement(SupervisorView, {
-    state, hubLabel: 'hub.example.ts.net', now: Date.now(), onSend: async () => true, onRespond: noop, onReopen: noop,
-    onOpenSettings: noop, chooserOpen: false, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true,
-    ...extra,
-  }))
-}
-
-const ready = (patch: Partial<HubState> = {}): HubState => ({
-  ...live,
-  supervisor: { phase: 'ready', busy: false, messages: [], confirmations: [] },
-  supervisorConfig: configured,
-  ...patch,
-})
+const view = (state: HubState, extra: Partial<SupervisorViewProps> = {}): string => renderToStaticMarkup(createElement(SupervisorView, {
+  state, hubLabel: 'hub.example.ts.net', now: Date.now(), onSend: async () => true, onRespond: noop, onReopen: noop,
+  onOpenSettings: noop, chooserOpen: false, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true, ...extra,
+}))
+const ready = (patch: Partial<HubState> = {}): HubState => ({ ...live, supervisor: { phase: 'ready', busy: false, messages: [], confirmations: [] }, supervisorConfig: configured, ...patch })
+const notContainsAll = (html: string, items: readonly string[]) => { for (const s of items) expect(html).not.toContain(s) }
 
 test('the sidebar offers Tasks, Agents and XERXES, with the selected one pressed', () => {
   const html = renderToStaticMarkup(createElement(SidebarViews, { page: 'xerxes', open: noop }))
-  expect(html).toContain('>Tasks<')
-  expect(html).toContain('>Agents<')
-  expect(html).toContain('>XERXES<')
+  expectMarkupContainsAll(html, ['>Tasks<', '>Agents<', '>XERXES<'])
   expect(html).toMatch(/aria-pressed="true" class="is-selected">XERXES</)
 })
 
 test('with no Hub saved the tab says Connect a Hub, points at Settings, and has no address form', () => {
   const html = renderToStaticMarkup(createElement(ConnectHub, { onOpenSettings: noop }))
-  expect(html).toContain(CONNECT_HUB_TITLE)
-  expect(html).toContain('Open Hub &amp; phone settings')
-  expect(html).toContain('Connect a Hub in Settings')
-  expect(html).not.toContain('continue with Local')
+  expectMarkupContainsAll(html, [CONNECT_HUB_TITLE, 'Open Hub &amp; phone settings', 'Connect a Hub in Settings'])
+  notContainsAll(html, ['continue with Local', '<input', 'Conversation'])
   expect(renderToStaticMarkup(createElement(ConnectHub, { onOpenSettings: noop, onUseLocal: noop }))).toContain('continue with Local')
-  expect(html).not.toContain('<input')
-  expect(html).not.toContain('Conversation')
 })
 
 test('outside the desktop app the tab says so instead of offering a setup', () => {
@@ -67,42 +46,30 @@ test('outside the desktop app the tab says so instead of offering a setup', () =
 
 test('a failed sign-in offers Try again, or Pair again when the Hub refused this desktop', () => {
   const retry = renderToStaticMarkup(createElement(SignInFailed, { message: 'The Hub did not answer: timeout', denied: false, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop }))
-  expect(retry).toContain('role="alert"')
-  expect(retry).toContain('The Hub did not answer: timeout')
-  expect(retry).toContain('>Try again<')
-  expect(retry).not.toContain('Pair this desktop again')
+  expectMarkupContainsAll(retry, ['role="alert"', 'The Hub did not answer: timeout', '>Try again<'])
+  notContainsAll(retry, ['Pair this desktop again', 'Use Local XERXES'])
   const denied = renderToStaticMarkup(createElement(SignInFailed, { message: 'pairing expired', denied: true, onRetry: noop, onSignInAgain: noop, onOpenSettings: noop, onUseLocal: noop }))
-  expect(denied).toContain('Pair this desktop again')
+  expectMarkupContainsAll(denied, ['Pair this desktop again', '>Use Local XERXES<'])
   expect(denied).not.toContain('>Try again<')
-  expect(denied).toContain('>Use Local XERXES<')
-  expect(retry).not.toContain('Use Local XERXES')
 })
 
 test('switching hosts does not advertise local dashboards on a Hub', () => {
   const html = view(ready(), { onSwitchHost: noop })
-  expect(html).toContain('aria-label="Superagent host"')
+  expectMarkupContainsAll(html, ['aria-label="Superagent host"', 'aria-pressed="true">Hub<'])
   expect(html).toMatch(/aria-label="Connection"><div class="xseg xmode"/)
   expect(html).toMatch(/aria-label="Hub settings"[^>]*>.*?<\/button><\/div><\/header>/)
-  expect(html).toContain('aria-pressed="true">Hub<')
-  expect(html).not.toContain('>Satraps<')
-  expect(html).not.toContain('>Inbox<')
-  expect(html).not.toContain('>Watches<')
-  expect(html).not.toContain('>Jobs<')
+  notContainsAll(html, ['>Satraps<', '>Inbox<', '>Watches<', '>Jobs<'])
 })
 
 test('the old env-var instructions are gone; an old Hub gets a plain update notice', () => {
-  const state: HubState = { ...live, supervisor: { phase: 'unsupported', messages: [], confirmations: [], busy: false } }
-  const html = view(state)
+  const html = view({ ...live, supervisor: { phase: 'unsupported', messages: [], confirmations: [], busy: false } })
   expect(html).toContain(SUPERVISOR_OLD_HUB)
   expect(html).not.toContain('XERXES_HUB_SUPERVISOR')
 })
 
 test('the header shows the model chip with model and effort, and a Model button', () => {
   const html = view(ready())
-  expect(html).toContain('title="Model: model-a · high"')
-  expect(html).toContain('<span class="xpill__value">model-a · high</span>')
-  expect(html).toContain('>Model<')
-  expect(html).toContain('aria-expanded="false"')
+  expectMarkupContainsAll(html, ['title="Model: model-a · high"', '<span class="xpill__value">model-a · high</span>', '>Model<', 'aria-expanded="false"'])
   expect(html).not.toContain('aria-label="XERXES model" aria-busy')
 })
 
@@ -118,29 +85,16 @@ test('the model chip states: unconfigured, offline, loading, unavailable, no eff
 test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via modal, disables the composer and never mentions env vars', () => {
   const state = ready({ supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true } })
   const closedHtml = view(state)
-  // Logs and empty state are never buried under a permanent inline form.
-  expect(closedHtml).not.toContain('aria-label="XERXES model"')
-  expect(closedHtml).not.toContain('class="supervisor__panel"')
-  expect(closedHtml).toContain('XERXES has no model yet')
-  expect(closedHtml).toContain('>Choose model<')
-  expect(closedHtml).toContain('Choose a model first')
+  notContainsAll(closedHtml, ['aria-label="XERXES model"', 'class="supervisor__panel"', 'XERXES_HUB_SUPERVISOR'])
+  expectMarkupContainsAll(closedHtml, ['XERXES has no model yet', '>Choose model<', 'Choose a model first'])
   expect(closedHtml).toMatch(/<button[^>]*aria-label="Send to XERXES"[^>]*disabled=""/)
-  expect(closedHtml).not.toContain('XERXES_HUB_SUPERVISOR')
-  // Opening the Model tab opens the controls dialog even while unconfigured.
-  const openHtml = view(state, { chooserOpen: true })
-  expect(openHtml).toContain('aria-label="XERXES model"')
-  expect(openHtml).toContain('XERXES has no model yet')
-  expect(openHtml).toContain('>Close<')
-  // Raw health tokens are humanized and online machines sort ahead of offline ones.
+  expectMarkupContainsAll(view(state, { chooserOpen: true }), ['aria-label="XERXES model"', 'XERXES has no model yet', '>Close<'])
   const machinesHtml = view(ready({
-    machines: {
-      phase: 'ready',
-      list: [
-        { id: 'off', label: 'Offline Box', health: 'offline', readOnly: false, modelsSupported: false, workspaceIds: [] },
-        { id: 'attn', label: 'MacBook', health: 'needs_operator', readOnly: false, modelsSupported: true, workspaceIds: [] },
-        { id: 'ok', label: 'Live TPU', health: 'online', readOnly: false, modelsSupported: true, workspaceIds: [] },
-      ],
-    },
+    machines: { phase: 'ready', list: [
+      { id: 'off', label: 'Offline Box', health: 'offline', readOnly: false, modelsSupported: false, workspaceIds: [] },
+      { id: 'attn', label: 'MacBook', health: 'needs_operator', readOnly: false, modelsSupported: true, workspaceIds: [] },
+      { id: 'ok', label: 'Live TPU', health: 'online', readOnly: false, modelsSupported: true, workspaceIds: [] },
+    ] },
     supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'unconfigured', canEdit: true },
   }), { chooserOpen: true })
   expect(machinesHtml).not.toContain('needs_operator')
@@ -149,73 +103,37 @@ test('an unconfigured XERXES keeps logs unobstructed, opens the chooser via moda
   expect(machinesHtml.indexOf('MacBook')).toBeLessThan(machinesHtml.indexOf('Offline Box'))
 })
 
-test('while XERXES works the page shows the task view\'s Thinking row with a clock', () => {
-  const html = view(ready({ supervisor: { phase: 'ready', busy: true, messages: [], confirmations: [] } }))
-  expect(html).toContain('class="streamstatus supervisor__thinking"')
-  expect(html).toContain('Thinking…')
-  expect(html).toContain('class="streamstatus__clock"')
+test("while XERXES works the page shows the task view's Thinking row with a clock", () => {
+  expectMarkupContainsAll(view(ready({ supervisor: { phase: 'ready', busy: true, messages: [], confirmations: [] } })), ['class="streamstatus supervisor__thinking"', 'Thinking…', 'class="streamstatus__clock"'])
   expect(view(ready())).not.toContain('Thinking…')
-  // The submit request has returned but the Hub is still running the turn.
-  const working = view(ready({ supervisor: { phase: 'ready', busy: false, working: true, messages: [], confirmations: [] } }))
-  expect(working).toContain('Thinking…')
+  expect(view(ready({ supervisor: { phase: 'ready', busy: false, working: true, messages: [], confirmations: [] } }))).toContain('Thinking…')
 })
 
 test('a XERXES reply is never a scroll box inside the conversation', async () => {
-  const css = await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()
-  expect(css).toContain('.supervisor__message--xerxes .md{max-height:none;overflow:visible;padding:0}')
+  expect(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()).toContain('.supervisor__message--xerxes .md{max-height:none;overflow:visible;padding:0}')
 })
 
 test('the XERXES toolbar adapts to its content width with sidebars open', async () => {
-  const css = await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()
-  expect(css).toContain('.supervisor{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden;container-type:inline-size}')
-  expect(css).toContain('@container (max-width:980px){.xpill__value{display:none}.supervisor__hub{max-width:28px}.supervisor__hubname{display:none}}')
+  expectMarkupContainsAll(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text(), [
+    '.supervisor{display:flex;flex-direction:column;flex:1 1 auto;min-width:0;min-height:0;overflow:hidden;container-type:inline-size}',
+    '@container (max-width:980px){.xpill__value{display:none}.supervisor__hub{max-width:28px}.supervisor__hubname{display:none}}',
+  ])
 })
 
 test('XERXES replies render as Markdown and the page uses the task composer, not raw text in boxes', () => {
-  const state = ready({
-    supervisor: {
-      phase: 'ready', busy: false, confirmations: [],
-      messages: [
-        { id: 'u1', role: 'user', text: 'hi what can u do?', at: new Date().toISOString(), source: 'text' },
-        { id: 'x1', role: 'xerxes', text: '**Look**\n- List your tasks', at: new Date().toISOString(), source: 'text' },
-      ],
-    },
-  })
-  const html = view(state)
-  expect(html).toContain('<strong>Look</strong>')
+  const html = view(ready({ supervisor: { phase: 'ready', busy: false, confirmations: [], messages: [{ id: 'u1', role: 'user', text: 'hi what can u do?', at: new Date().toISOString(), source: 'text' }, { id: 'x1', role: 'xerxes', text: '**Look**\n- List your tasks', at: new Date().toISOString(), source: 'text' }] } }))
+  expectMarkupContainsAll(html, ['<strong>Look</strong>', 'class="msg msg--user"', 'class="composer__input"', 'class="supervisor__stream"'])
   expect(html).not.toContain('**Look**')
-  expect(html).toContain('class="msg msg--user"')
-  expect(html).toContain('class="composer__input"')
-  expect(html).toContain('class="supervisor__stream"')
 })
 
 test('the chooser lists machine, profile, model and effort from the options, and saves only for the owner', () => {
-  const options = {
-    machineId: 'm1',
-    profiles: [{ name: 'work', label: 'Work', provider: 'anthropic', defaultModel: 'model-a' }],
-    profile: 'work',
-    models: [{ id: 'model-a', label: 'Model A' }, { id: 'model-b', label: 'Model B' }],
-    model: 'model-a',
-    efforts: [{ effort: 'low' }, { effort: 'high', description: 'think harder' }],
-    defaultEffort: 'low',
-  }
-  const state = ready({
-    machines: { phase: 'ready', list: [{ id: 'm1', label: 'Mac', health: 'online', readOnly: false, modelsSupported: true, workspaceIds: ['w'] }] },
-    supervisorConfig: { ...configured, options: { phase: 'ready', options } },
-  })
+  const options = { machineId: 'm1', profiles: [{ name: 'work', label: 'Work', provider: 'anthropic', defaultModel: 'model-a' }], profile: 'work', models: [{ id: 'model-a', label: 'Model A' }, { id: 'model-b', label: 'Model B' }], model: 'model-a', efforts: [{ effort: 'low' }, { effort: 'high', description: 'think harder' }], defaultEffort: 'low' }
+  const state = ready({ machines: { phase: 'ready', list: [{ id: 'm1', label: 'Mac', health: 'online', readOnly: false, modelsSupported: true, workspaceIds: ['w'] }] }, supervisorConfig: { ...configured, options: { phase: 'ready', options } } })
   const html = view(state, { chooserOpen: true })
-  expect(html).toContain('aria-expanded="true"')
-  expect(html).toContain('>Close<')
-  // Pickable lists and chips, never native dropdowns.
+  expectMarkupContainsAll(html, ['aria-expanded="true"', '>Close<', '>Mac<', '<span class="xlist__label">Work</span><span class="xlist__hint">anthropic</span>', '>Model B<', 'title="think harder"', '>Default (low)<'])
   expect(html).not.toContain('<select')
-  expect(html).toContain('>Mac<')
-  expect(html).toContain('<span class="xlist__label">Work</span><span class="xlist__hint">anthropic</span>')
-  expect(html).toContain('>Model B<')
   expect(html).toMatch(/role="radio" aria-checked="true" class="xlist__row is-on"[^>]*>[\s\S]*?>Model A</)
-  expect(html).toContain('title="think harder"')
-  expect(html).toContain('>Default (low)<')
   expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Save</)
-  // A non-owner sees the choice read-only.
   const readOnly = view({ ...state, supervisorConfig: { ...state.supervisorConfig, canEdit: false } }, { chooserOpen: true })
   expect(readOnly).toContain('Only the Hub owner can change')
   expect(readOnly).toMatch(/<button type="button" role="radio"[^>]*disabled=""/)
@@ -223,47 +141,24 @@ test('the chooser lists machine, profile, model and effort from the options, and
 })
 
 test('chooser errors and a missing machine are stated, not hidden', () => {
-  const state = ready({
-    machines: { phase: 'ready', list: [] },
-    supervisorConfig: { ...configured, saveError: 'The Hub did not accept that choice.', options: { phase: 'error', error: 'machine offline' } },
-  })
-  const html = view(state, { chooserOpen: true })
-  expect(html).toContain('No machine is linked to this Hub yet')
-  expect(html).toContain('The Hub did not accept that choice.')
-  expect(html).toContain('machine offline')
+  const html = view(ready({ machines: { phase: 'ready', list: [] }, supervisorConfig: { ...configured, saveError: 'The Hub did not accept that choice.', options: { phase: 'error', error: 'machine offline' } } }), { chooserOpen: true })
+  expectMarkupContainsAll(html, ['No machine is linked to this Hub yet', 'The Hub did not accept that choice.', 'machine offline'])
 })
 
-test('legacy typed Hub address cleanup is safe without localStorage', () => {
-  expect(() => clearLegacyHubUrl()).not.toThrow()
-})
+test('legacy typed Hub address cleanup is safe without localStorage', () => { expect(() => clearLegacyHubUrl()).not.toThrow() })
 
 test('a pending confirmation renders a card with Confirm and Cancel, who asked, and the truth about what runs', () => {
-  const state: HubState = {
-    ...ready(),
-    supervisor: {
-      phase: 'ready', busy: false,
-      messages: [{ id: 'm1', role: 'xerxes', text: 'I proposed a steer.', at: new Date().toISOString(), source: 'text' }],
-      confirmations: [{ id: 'act-1', tool: 'task.steer', summary: 'Steer the task: focus on tests', targets: ['One / First task'], requestedBy: 'ALICE', state: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() }],
-    },
-  }
-  const html = view(state)
-  expect(html).toContain('I proposed a steer.')
-  expect(html).toContain('XERXES proposes: task.steer')
-  expect(html).toContain('Requested by ALICE')
-  expect(html).toContain('Nothing runs until you confirm')
-  expect(html).toContain('>Confirm<')
-  expect(html).toContain('>Cancel<')
+  const html = view(ready({ supervisor: { phase: 'ready', busy: false, messages: [{ id: 'm1', role: 'xerxes', text: 'I proposed a steer.', at: new Date().toISOString(), source: 'text' }], confirmations: [{ id: 'act-1', tool: 'task.steer', summary: 'Steer the task: focus on tests', targets: ['One / First task'], requestedBy: 'ALICE', state: 'pending', expiresAt: new Date(Date.now() + 60_000).toISOString() }] } }))
+  expectMarkupContainsAll(html, ['I proposed a steer.', 'XERXES proposes: task.steer', 'Requested by ALICE', 'Nothing runs until you confirm', '>Confirm<', '>Cancel<'])
 })
 
 test('card states are honest: failed shows the error, expired offers no buttons, offline disables them', () => {
   const base = { id: 'a', tool: 'task.stop', summary: 'Stop it', targets: [] as string[] }
   const failed = renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...base, state: 'failed', message: 'Could not confirm whether this was applied.' }, canAct: true, onRespond: noop }))
-  expect(failed).toContain('role="alert"')
-  expect(failed).toContain('Could not confirm whether this was applied.')
+  expectMarkupContainsAll(failed, ['role="alert"', 'Could not confirm whether this was applied.'])
   expect(failed).not.toContain('>Confirm<')
   const expired = renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...base, state: 'expired' }, canAct: true, onRespond: noop }))
   expect(expired).toContain('Expired')
   expect(expired).not.toContain('>Confirm<')
-  const offline = renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...base, state: 'pending' }, canAct: false, onRespond: noop }))
-  expect(offline).toMatch(/<button[^>]*disabled=""[^>]*>Confirm</)
+  expect(renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...base, state: 'pending' }, canAct: false, onRespond: noop }))).toMatch(/<button[^>]*disabled=""[^>]*>Confirm</)
 })

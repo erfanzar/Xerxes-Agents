@@ -9,13 +9,15 @@ import { createInterface } from 'node:readline/promises'
 import { ShortTermMemory, Xerxes } from '../xerxes/src/index.js'
 import { divider, exampleLlm, hasFlag, runMain } from './native_demo_support.js'
 
+const ERROR_DEMOS: Readonly<Record<string, string>> = {
+  timeout: 'Timeout handling: a caller-owned AbortSignal terminates the request and reports cancellation.',
+  validation: 'Validation handling: typed tool schemas reject malformed input before a handler runs.',
+  provider: 'Provider handling: terminal stream failures are retained as explicit failed-turn state.',
+}
+
 export class InteractiveWorkspace {
   readonly memory = new ShortTermMemory({ capacity: 50 })
-  private readonly config = new Map<string, string>([
-    ['model', 'gpt-4o-mini'],
-    ['permission_mode', 'auto'],
-    ['memory_capacity', '50'],
-  ])
+  private readonly config = new Map<string, string>([['model', 'gpt-4o-mini'], ['permission_mode', 'auto'], ['memory_capacity', '50']])
   private logCount = 0
 
   listImprovements(): string {
@@ -28,17 +30,13 @@ export class InteractiveWorkspace {
   }
 
   testMemorySystem(action = 'demo', content = '', tags = ''): string {
-    if (action === 'clear') {
-      this.memory.clear()
-      return 'Memory cleared.'
-    }
+    if (action === 'clear') { this.memory.clear(); return 'Memory cleared.' }
     if (action === 'add') {
-      this.memory.save(content || 'Example memory', { tags }, { agentId: 'interactive_agent', memoryType: 'interactive' })
-      return `Saved memory: ${content || 'Example memory'}`
+      const entry = content || 'Example memory'
+      this.memory.save(entry, { tags }, { agentId: 'interactive_agent', memoryType: 'interactive' })
+      return `Saved memory: ${entry}`
     }
-    if (action === 'search') {
-      return this.memory.search(content, 10).map(item => item.content).join('\n') || 'No matching memories.'
-    }
+    if (action === 'search') return this.memory.search(content, 10).map(i => i.content).join('\n') || 'No matching memories.'
     this.memory.save('Interactive memory demonstration', { tags: 'demo' }, { agentId: 'interactive_agent', memoryType: 'interactive' })
     return `Memory demo: ${JSON.stringify(this.memory.getStatistics())}`
   }
@@ -49,16 +47,11 @@ export class InteractiveWorkspace {
       this.config.set(key, value)
       return `Configured ${key} = ${value}`
     }
-    return [...this.config.entries()].map(([name, setting]) => `${name} = ${setting}`).join('\n')
+    return [...this.config.entries()].map(([k, v]) => `${k} = ${v}`).join('\n')
   }
 
   testErrorHandling(scenario = 'timeout'): string {
-    const demonstrations: Readonly<Record<string, string>> = {
-      timeout: 'Timeout handling: a caller-owned AbortSignal terminates the request and reports cancellation.',
-      validation: 'Validation handling: typed tool schemas reject malformed input before a handler runs.',
-      provider: 'Provider handling: terminal stream failures are retained as explicit failed-turn state.',
-    }
-    return demonstrations[scenario] ?? `Unknown error scenario: ${scenario}`
+    return ERROR_DEMOS[scenario] ?? `Unknown error scenario: ${scenario}`
   }
 
   testLoggingMetrics(message = 'Test log'): string {
@@ -74,12 +67,7 @@ export class InteractiveWorkspace {
   }
 
   getSystemInfo(): string {
-    return [
-      `Runtime: Bun ${Bun.version}`,
-      `Platform: ${process.platform}/${process.arch}`,
-      `Memory entries: ${this.memory.size}`,
-      `Working directory: ${process.cwd()}`,
-    ].join('\n')
+    return [`Runtime: Bun ${Bun.version}`, `Platform: ${process.platform}/${process.arch}`, `Memory entries: ${this.memory.size}`, `Working directory: ${process.cwd()}`].join('\n')
   }
 }
 
@@ -87,24 +75,19 @@ export function createInteractiveRuntime(args: readonly string[]): Xerxes {
   return new Xerxes({
     model: 'gpt-4o-mini',
     coreTools: false,
-    llm: exampleLlm(args, request => {
-      const last = request.messages.at(-1)?.content
+    llm: exampleLlm(args, req => {
+      const last = req.messages.at(-1)?.content
       return `Native interactive reply: ${typeof last === 'string' ? last.slice(0, 120) : 'received a multimodal prompt'}`
     }),
     systemPrompt: 'You are a concise Bun-native diagnostics assistant.',
   })
 }
 
-export async function executeInteractiveCommand(
-  workspace: InteractiveWorkspace,
-  runtime: Xerxes,
-  line: string,
-): Promise<string> {
+export async function executeInteractiveCommand(workspace: InteractiveWorkspace, runtime: Xerxes, line: string): Promise<string> {
   const [command = '', ...parts] = line.trim().split(/\s+/)
   const argument = parts.join(' ')
   switch (command.toLowerCase()) {
-    case 'help':
-      return 'Commands: help, improvements, memory [add|search|clear] ..., config [show|set] ..., error <kind>, log <text>, analyze <path>, system, ask <prompt>, quit'
+    case 'help': return 'Commands: help, improvements, memory [add|search|clear] ..., config [show|set] ..., error <kind>, log <text>, analyze <path>, system, ask <prompt>, quit'
     case 'improvements': return workspace.listImprovements()
     case 'memory': return workspace.testMemorySystem(parts[0], parts.slice(1).join(' '))
     case 'config': return workspace.testConfiguration(parts[0], parts[1], parts.slice(2).join(' '))
@@ -123,8 +106,8 @@ async function main(): Promise<void> {
   const runtime = createInteractiveRuntime(args)
   divider('INTERACTIVE BUN AGENT')
   if (!hasFlag(args, '--interactive')) {
-    for (const command of ['improvements', 'memory demo', 'config show', 'error timeout', 'log startup', 'system', 'ask summarize native status']) {
-      console.log(`> ${command}\n${await executeInteractiveCommand(workspace, runtime, command)}\n`)
+    for (const cmd of ['improvements', 'memory demo', 'config show', 'error timeout', 'log startup', 'system', 'ask summarize native status']) {
+      console.log(`> ${cmd}\n${await executeInteractiveCommand(workspace, runtime, cmd)}\n`)
     }
     console.log('Run again with --interactive for a readline command loop.')
     return

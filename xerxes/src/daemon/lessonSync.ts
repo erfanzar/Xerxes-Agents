@@ -21,9 +21,8 @@ export async function sharedLessonsRpc(method: string, params: Readonly<Record<s
       if (params.after_id !== undefined && (typeof params.after_id !== 'string' || !SHARED_LESSON_ID_PATTERN.test(params.after_id))) return fail('invalid_request', 'after_id must be a lesson id when supplied.')
       const snapshot = await sharing.snapshot(params.project_dir, { markShared: false })
       const candidates = snapshot.lessons.filter(row => params.after_id === undefined || row.id > String(params.after_id))
-        .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       const lessons = []
-      // Leave room for the non-null cursor and the JSON-RPC envelope.
       let bytes = Buffer.byteLength(JSON.stringify({ ok: true, repo: snapshot.repo, lessons: [], next_after_id: null })) + 1024
       for (const lesson of candidates.slice(0, SHARED_LESSON_LIMITS.listLessons)) {
         const size = Buffer.byteLength(JSON.stringify(lesson)) + (lessons.length ? 1 : 0)
@@ -42,8 +41,7 @@ export async function sharedLessonsRpc(method: string, params: Readonly<Record<s
       if (!parsed.ok) return fail('invalid_request', parsed.error)
       if (parsed.lesson.repo !== params.repo) return fail('repo_mismatch', 'Every lesson must belong to the requested repository.')
     }
-    const repo = await sharing.repoForWorkspace(params.project_dir)
-    if (repo !== params.repo) return fail('repo_mismatch', 'The requested repository does not match this workspace.')
+    if (await sharing.repoForWorkspace(params.project_dir) !== params.repo) return fail('repo_mismatch', 'The requested repository does not match this workspace.')
     return { ok: true, ...await sharing.apply(params.project_dir, params.lessons, 'hub') }
   } catch (error) {
     return fail(error instanceof LessonSyncError ? error.code : 'invalid_request', error instanceof Error ? error.message : 'Lesson sharing failed.')

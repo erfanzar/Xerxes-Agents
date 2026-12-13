@@ -1,68 +1,37 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import type { JsonObject } from '../types/toolCalls.js'
+import { isRecord } from './shared.js'
 
 const COMPACTION_UNAVAILABLE_RESULT = '[Tool result unavailable after context compaction]'
 
-/**
- * Make a compaction window safe for providers: discard orphan tool results and
- * append synthetic errors for assistant calls whose paired result was removed.
- */
 export function repairToolMessageSequence<T extends Record<string, unknown>>(messages: readonly T[]): T[] {
   const output: T[] = []
   let pending = new Map<string, string>()
-  for (const message of messages) {
-    if (message.role === 'assistant') {
-      completePending(output, pending)
-      output.push(message)
-      pending = callsFor(message)
-      continue
+  const flush = () => {
+    for (const [toolCallId, name] of pending) {
+      output.push({ role: 'tool', tool_call_id: toolCallId, name, content: COMPACTION_UNAVAILABLE_RESULT, is_error: true } as unknown as T)
     }
-    if (message.role === 'tool') {
-      const callId = typeof message.tool_call_id === 'string' ? message.tool_call_id : ''
-      if (callId && pending.has(callId)) {
-        output.push(message)
-        pending.delete(callId)
+    pending.clear()
+  }
+  for (const m of messages) {
+    if (m.role === 'assistant') {
+      flush(); output.push(m); pending = new Map<string, string>()
+      if (Array.isArray(m.tool_calls)) {
+        for (const c of m.tool_calls) {
+          if (!isRecord(c) || typeof c.id !== 'string' || !c.id) continue
+          pending.set(c.id, typeof c.name === 'string' && c.name ? c.name : (isRecord(c.function) && typeof c.function.name === 'string' ? c.function.name : ''))
+        }
       }
       continue
     }
-    completePending(output, pending)
-    output.push(message)
-  }
-  completePending(output, pending)
-  return output
-}
-
-function callsFor(message: Record<string, unknown>): Map<string, string> {
-  const pending = new Map<string, string>()
-  if (!Array.isArray(message.tool_calls)) {
-    return pending
-  }
-  for (const call of message.tool_calls) {
-    if (!isRecord(call) || typeof call.id !== 'string' || !call.id) {
+    if (m.role === 'tool') {
+      const id = typeof m.tool_call_id === 'string' ? m.tool_call_id : ''
+      if (id && pending.has(id)) { output.push(m); pending.delete(id) }
       continue
     }
-    const directName = typeof call.name === 'string' ? call.name : ''
-    const functionName = isRecord(call.function) && typeof call.function.name === 'string' ? call.function.name : ''
-    pending.set(call.id, directName || functionName)
+    flush(); output.push(m)
   }
-  return pending
-}
-
-function completePending<T extends Record<string, unknown>>(output: T[], pending: Map<string, string>): void {
-  for (const [toolCallId, name] of pending) {
-    output.push({
-      role: 'tool',
-      tool_call_id: toolCallId,
-      name,
-      content: COMPACTION_UNAVAILABLE_RESULT,
-      is_error: true,
-    } as unknown as T)
-  }
-  pending.clear()
-}
-
-function isRecord(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  flush()
+  return output
 }

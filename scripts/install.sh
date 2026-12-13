@@ -19,6 +19,8 @@ set -eu
 REPO_URL="https://github.com/erfanzar/Xerxes-Agents.git"
 INSTALL_DIRECTORY="${XERXES_INSTALL_DIRECTORY:-$HOME/.xerxes-bun}"
 BIN_DIRECTORY="${XERXES_BIN_DIRECTORY:-$HOME/.local/bin}"
+AGY_TERMS_URL="https://antigravity.google/terms/"
+INSTALL_AGY="${XERXES_INSTALL_AGY:-0}"
 
 # Presentation. Colour is emitted only for an interactive stdout with a capable
 # TERM, and never when NO_COLOR is set; the glyphs degrade to ASCII without a
@@ -137,12 +139,17 @@ ensure_bun() {
     note "Bun was added to PATH for this run; open a new terminal for other sessions to see it"
 }
 
-# Install Google Antigravity CLI (agy) alongside Xerxes when missing so
-# Antigravity sessions work out of the box. Decline with
-# XERXES_SKIP_AGY_INSTALL=1 or XERXES_SKIP_COMPANION_INSTALL=1.
+# Google Antigravity CLI (agy) is strictly opt-in because installing it is
+# subject to the Google Antigravity Terms of Service. Pass --with-agy or set
+# XERXES_INSTALL_AGY=1 to install it now, or run `xerxes install --agy` later.
 ensure_agy() {
     if command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ] || [ -x "$BIN_DIRECTORY/agy" ]; then
         ok "agy present"
+        return 0
+    fi
+    if [ "${INSTALL_AGY:-0}" != "1" ] && [ "${XERXES_INSTALL_AGY:-0}" != "1" ]; then
+        note "Antigravity CLI (agy) is optional and not installed automatically."
+        note "To install it explicitly, run: xerxes install --agy (subject to $AGY_TERMS_URL)"
         return 0
     fi
     if [ "${XERXES_SKIP_COMPANION_INSTALL:-0}" = "1" ] || [ "${XERXES_SKIP_AGY_INSTALL:-0}" = "1" ]; then
@@ -150,11 +157,11 @@ ensure_agy() {
         return 0
     fi
     if ! command -v curl >/dev/null 2>&1 || ! command -v bash >/dev/null 2>&1; then
-        warn "could not auto-install Antigravity CLI (agy): curl and bash are required"
+        warn "could not install Antigravity CLI (agy): curl and bash are required"
         return 0
     fi
 
-    note "agy was not found; installing Antigravity CLI from https://antigravity.google"
+    note "Installing Google Antigravity CLI (agy) (subject to $AGY_TERMS_URL)"
     agy_install_url="${XERXES_AGY_INSTALL_URL:-https://antigravity.google/cli/install.sh}"
     agy_install_script="$(mktemp "${TMPDIR:-/tmp}/xerxes-agy-install.XXXXXX")" || {
         warn "could not create a temporary file for the Antigravity CLI installer"
@@ -167,7 +174,7 @@ ensure_agy() {
     }
     if ! curl -fsSL --connect-timeout 10 --max-time 60 "$agy_install_url" -o "$agy_install_script"; then
         rm -f "$agy_install_script" "$agy_install_log"
-        warn "could not download Antigravity CLI (agy); install later with: curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        warn "could not download Antigravity CLI (agy); install later with: xerxes install --agy (subject to $AGY_TERMS_URL)"
         return 0
     fi
     if bash "$agy_install_script" >"$agy_install_log" 2>&1; then
@@ -175,12 +182,12 @@ ensure_agy() {
         ok "installed Antigravity CLI (agy)"
     else
         rm -f "$agy_install_script" "$agy_install_log"
-        warn "Antigravity CLI (agy) install did not finish; install later from https://antigravity.google/docs/install"
+        warn "Antigravity CLI (agy) install did not finish; install later with: xerxes install --agy (subject to $AGY_TERMS_URL)"
     fi
 }
 
 # Install Claude Code and Codex CLIs globally with Bun when missing so every
-# machine running the Xerxes daemon has claude, codex, and agy ready.
+# machine running the Xerxes daemon has claude and codex ready.
 ensure_bun_companion() {
     tool_bin="$1"
     tool_label="$2"
@@ -490,7 +497,27 @@ warn_running_xerxes_processes() {
     warn_note "The installer leaves active sessions running so it cannot destroy in-progress work."
 }
 
+parse_installer_args() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --with-agy|--agy)
+                INSTALL_AGY=1
+                ;;
+            -h|--help)
+                printf '%s\n' "Usage: install.sh [--with-agy]"
+                printf '%s\n' "  --with-agy  Also install Google Antigravity CLI (agy) (subject to $AGY_TERMS_URL)"
+                exit 0
+                ;;
+            *)
+                die "unknown installer option: $1"
+                ;;
+        esac
+        shift
+    done
+}
+
 main() {
+    parse_installer_args "$@"
     banner
 
     info "checking prerequisites"

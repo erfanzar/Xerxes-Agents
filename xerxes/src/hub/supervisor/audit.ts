@@ -4,36 +4,76 @@
 import { createHash } from 'node:crypto'
 
 import { canonicalJson } from '../../security/hubAuthEnvelope.js'
-import type { HubAuditDecision, HubAuditOutcome, HubIdentityPort } from '../identityPort.js'
-import type { HubActor } from '../protocol.js'
-
-/**
- * Audit trail of the XERXES supervisor. Every stage of an action (intent,
- * confirm or cancel, dispatch, outcome) goes through the Hub identity audit
- * log. Only a request hash is recorded, never raw tool arguments.
- */
+import type { JsonObject } from '../../types/toolCalls.js'
+import type { AuthenticatedContext, HubAuditDecision, HubAuditOutcome, HubIdentityPort } from '../identityPort.js'
+import { HubProtocolError, type HubActor } from '../protocol.js'
 
 export const SUPERVISOR_PRINCIPAL_ID = 'xerxes-supervisor'
 export const SUPERVISOR_DISPLAY_NAME = 'XERXES'
 
 export type SupervisorAuditStage = 'intent' | 'confirm' | 'cancel' | 'dispatch' | 'outcome' | 'denied' | 'expired' | 'notify'
 
-/** The supervisor as an actor. `requested_by` and `confirmed_by` are attribution only, never authority. */
 export function supervisorActor(requestedBy: string, confirmedBy?: string): HubActor {
   return {
-    principal_kind: 'agent',
-    principal_id: SUPERVISOR_PRINCIPAL_ID,
-    display_name: SUPERVISOR_DISPLAY_NAME,
-    requested_by: requestedBy,
-    ...(confirmedBy === undefined ? {} : { confirmed_by: confirmedBy }),
+    principal_kind: 'agent', principal_id: SUPERVISOR_PRINCIPAL_ID, display_name: SUPERVISOR_DISPLAY_NAME,
+    requested_by: requestedBy, ...(confirmedBy === undefined ? {} : { confirmed_by: confirmedBy }),
   }
 }
 
-/** sha256 of the canonical request. This is the only trace of the arguments that reaches the audit log. */
+export function sha256Hex(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
 export function supervisorRequestHash(tool: string, workspaceId: string | undefined, sessionId: string | undefined, args: unknown): string {
-  return createHash('sha256')
-    .update(canonicalJson({ tool, workspace_id: workspaceId ?? null, session_id: sessionId ?? null, args }))
-    .digest('hex')
+  return sha256Hex(canonicalJson({ tool, workspace_id: workspaceId ?? null, session_id: sessionId ?? null, args }))
+}
+
+export function clipText(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+}
+
+export function flatClip(text: string, max: number): string {
+  return clipText(text.replace(/\s+/g, ' ').trim(), max)
+}
+
+export function isoOrNull(ms: number | null): string | null {
+  return ms === null ? null : new Date(ms).toISOString()
+}
+
+export function formatAgo(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  return m < 60 ? `${m} min` : `${Math.round(m / 60)} h`
+}
+
+export function strArg(args: JsonObject, key: string): string | undefined {
+  const v = args[key]
+  return typeof v === 'string' ? v : undefined
+}
+
+export function exactKeys(params: Readonly<Record<string, unknown>>, allowed: readonly string[]): void {
+  for (const key of Object.keys(params)) {
+    if (!allowed.includes(key)) throw new HubProtocolError('invalid_request', `unknown parameter ${JSON.stringify(key.slice(0, 40))}`)
+  }
+}
+
+export function requireSignedInUser(context: AuthenticatedContext, message: string) {
+  if (context.principal.kind !== 'user') throw new HubProtocolError('forbidden', message)
+  return context.principal
+}
+
+export function parseOptionalExpiry(raw: unknown, existing: number | null, enabled: boolean, now: number, maxAheadMs: number): number | null {
+  if (raw === null) return null
+  if (raw !== undefined) {
+    const parsed = typeof raw === 'string' ? Date.parse(raw) : Number.NaN
+    if (!Number.isFinite(parsed)) throw new HubProtocolError('invalid_request', 'expires_at must be an ISO timestamp or null')
+    if (parsed <= now) throw new HubProtocolError('invalid_request', 'expires_at must be in the future')
+    if (parsed > now + maxAheadMs) throw new HubProtocolError('invalid_request', 'expires_at can be at most 30 days ahead')
+    return parsed
+  }
+  if (enabled && existing !== null && existing <= now) throw new HubProtocolError('invalid_request', 'the current expiry has passed; choose a new expiry')
+  return existing
 }
 
 export interface SupervisorAuditEntry {
@@ -54,26 +94,16 @@ export class SupervisorAudit {
     private readonly onError?: (error: unknown, context: string) => void,
   ) {}
 
-  /** Rejects when the audit write fails. Callers fail closed on stages that precede a mutation. */
   async record(entry: SupervisorAuditEntry): Promise<void> {
     await this.identity.audit({
-      actor: entry.actor,
-      action: `supervisor.${entry.stage}:${entry.tool}`,
+      actor: entry.actor, action: `supervisor.${entry.stage}:${entry.tool}`,
       ...(entry.workspaceId === undefined ? {} : { workspaceId: entry.workspaceId }),
       ...(entry.sessionId === undefined ? {} : { sessionId: entry.sessionId }),
-      submissionId: entry.actionId,
-      requestHash: entry.requestHash,
-      decision: entry.decision,
-      outcome: entry.outcome,
+      submissionId: entry.actionId, requestHash: entry.requestHash, decision: entry.decision, outcome: entry.outcome,
     })
   }
 
-  /** For stages after the fact (a denial is refused either way; an outcome is already established). */
   async recordBestEffort(entry: SupervisorAuditEntry): Promise<void> {
-    try {
-      await this.record(entry)
-    } catch (error) {
-      this.onError?.(error, `supervisor audit ${entry.stage}`)
-    }
+    try { await this.record(entry) } catch (error) { this.onError?.(error, `supervisor audit ${entry.stage}`) }
   }
 }

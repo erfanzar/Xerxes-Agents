@@ -4,22 +4,15 @@
 import { ValidationError } from '../core/errors.js'
 import type { ToolDefinition } from '../types/toolCalls.js'
 
-/** Environment variable that turns a protected run on or off. */
 export const PROTECTED_RUN_ENV = 'XERXES_PROTECTED_RUN'
 
 const TRUE_WORDS = new Set(['1', 'true', 'yes', 'on'])
 const FALSE_WORDS = new Set(['0', 'false', 'no', 'off'])
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['exec_command', 'executeshell', 'bash', 'shell', 'run_command', 'write_stdin', 'check_command', 'kill_command', 'list_commands'])
+const PRIVILEGED_TOOLS: ReadonlySet<string> = new Set(['pluginmanagetool', 'computer_use'])
 
-/**
- * Resolve whether a protected run is requested. Precedence: explicit CLI flag,
- * then `XERXES_PROTECTED_RUN`, then `runtime.protected_run`, then false.
- * An unreadable value is a ValidationError, never a silent `false`.
- */
-export function parseProtectedRunConfig(
-  runtime: Record<string, unknown>,
-  env: Record<string, string | undefined>,
-  flag?: boolean,
-): boolean {
+/** Resolve whether a protected run is requested: flag, XERXES_PROTECTED_RUN, runtime.protected_run, or false. */
+export function parseProtectedRunConfig(runtime: Record<string, unknown>, env: Record<string, string | undefined>, flag?: boolean): boolean {
   if (flag !== undefined) return flag
   const fromEnv = env[PROTECTED_RUN_ENV]?.trim().toLowerCase()
   if (fromEnv) {
@@ -33,47 +26,17 @@ export function parseProtectedRunConfig(
   return fromFile
 }
 
-/** Shell, terminal and background-process tools (compared case-insensitively). */
-const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'exec_command',
-  'executeshell',
-  'bash',
-  'shell',
-  'run_command',
-  'write_stdin',
-  // Background-process companions of exec_command: with no shell there is nothing to poll or kill.
-  'check_command',
-  'kill_command',
-  'list_commands',
-])
-
-const OTHER_PRIVILEGED_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'pluginmanagetool',
-  'computer_use',
-])
-
-/** Why a tool is not available in a protected run, or undefined when it is allowed. */
 export function protectedRunExclusion(name: string): 'shell' | 'mcp' | 'plugin' | 'privileged' | undefined {
   const lower = name.toLowerCase()
-  if (SHELL_TOOL_NAMES.has(lower) || lower.startsWith('pty_')) return 'shell'
+  if (SHELL_TOOLS.has(lower) || lower.startsWith('pty_')) return 'shell'
   if (lower.startsWith('mcp__') || lower.startsWith('mcp_')) return 'mcp'
   if (lower.startsWith('plugin_')) return 'plugin'
-  if (OTHER_PRIVILEGED_TOOL_NAMES.has(lower)) return 'privileged'
+  if (PRIVILEGED_TOOLS.has(lower)) return 'privileged'
   return undefined
 }
 
-/**
- * Split tool definitions for a protected run: shell/terminal tools, MCP tools,
- * plugin tools, PluginManageTool and computer_use are removed. Order is kept.
- */
-export function filterProtectedTools<T extends ToolDefinition>(
-  definitions: readonly T[],
-): { readonly kept: T[]; readonly removed: T[] } {
-  const kept: T[] = []
-  const removed: T[] = []
-  for (const definition of definitions) {
-    if (protectedRunExclusion(definition.function.name) === undefined) kept.push(definition)
-    else removed.push(definition)
-  }
+export function filterProtectedTools<T extends ToolDefinition>(definitions: readonly T[]): { readonly kept: T[]; readonly removed: T[] } {
+  const kept: T[] = [], removed: T[] = []
+  for (const d of definitions) (protectedRunExclusion(d.function.name) === undefined ? kept : removed).push(d)
   return { kept, removed }
 }

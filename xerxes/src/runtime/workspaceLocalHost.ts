@@ -7,26 +7,11 @@ import type { LocalWorkspaceHostPort, WorkspaceExecResult } from './workspacePro
 
 export const localWorkspaceHost: LocalWorkspaceHostPort = {
   async spawn(command, options): Promise<WorkspaceExecResult> {
-    const child = Bun.spawn([...command], {
-      cwd: options.cwd,
-      ...(options.env === undefined ? {} : { env: options.env }),
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    const [stdout, stderr] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ])
-    const exitCode = await child.exited
+    const child = Bun.spawn([...command], { cwd: options.cwd, ...(options.env === undefined ? {} : { env: options.env }), stdout: 'pipe', stderr: 'pipe' })
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     return { exitCode, stdout, stderr }
   },
-  async readFile(path) {
-    return Bun.file(path).text()
-  },
-  async writeFile(path, content) {
-    await writeFile(path, content, 'utf8')
-  },
-  async mkdir(path) {
-    await mkdir(path, { recursive: true })
-  },
+  readFile: path => Bun.file(path).text(),
+  writeFile: (path, content) => writeFile(path, content, 'utf8'),
+  async mkdir(path) { await mkdir(path, { recursive: true }) },
 }

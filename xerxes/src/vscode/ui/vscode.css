@@ -1,505 +1,285 @@
-/* Xerxes in VS Code: Xerxes Desktop's visual language (Vibes & Neo) adapted
-   seamlessly onto the VS Code sidebar/editor canvas and narrow-pane ergonomics.
-   Loaded LAST (after layout.css, vibes.css, neo.css);
-   `:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer)` outranks
-   every desktop `:not(#layout)` / `:not(#vibes)` / `:not(#neo)` rule, so the
-   host canvas, High Contrast accessibility, full-width single-page Settings,
-   flat sheets, and responsive narrow-pane composer ALWAYS win. */
-
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer){
-  --fg:var(--vscode-foreground);
-  --x-screen:var(--vscode-sideBar-background,var(--vscode-editor-background));
-  --x-backdrop:var(--x-screen);
-  --x-chrome:var(--x-screen);
-  --x-panel:var(--x-screen);
-  --x-dialog:var(--x-screen);
-  --x-card:color-mix(in srgb,var(--fg) 4.2%,var(--x-screen));
-  --x-sunken:color-mix(in srgb,#000000 28%,var(--x-screen));
-  --x-selected:color-mix(in srgb,var(--fg) 9%,var(--x-screen));
-  --x-chip:color-mix(in srgb,var(--fg) 6%,var(--x-screen));
-  --x-popover:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen));
-  --x-hairline:color-mix(in srgb,var(--fg) 10%,transparent);
-  --x-divider:color-mix(in srgb,var(--fg) 7%,transparent);
-  --x-rule:var(--x-divider);
-  --x-separator:color-mix(in srgb,var(--fg) 16%,transparent);
-  --x-seam:var(--x-hairline);
-  --x-strong:color-mix(in srgb,var(--fg) 100%,#ffffff);
-  --x-title:var(--fg);
-  --x-prose:color-mix(in srgb,var(--fg) 90%,var(--x-screen));
-  --x-secondary:var(--vscode-descriptionForeground,color-mix(in srgb,var(--fg) 70%,var(--x-screen)));
-  --x-meta:color-mix(in srgb,var(--vscode-descriptionForeground,var(--fg)) 84%,var(--x-screen));
-  --x-caption:var(--x-meta);
-  --x-numeric:var(--x-secondary);
-  /* Xerxes Desktop Vibes cobalt accent & semantic palette (High Contrast below restores VS Code's own) */
-  --x-accent:#346bf1;
-  --x-accent-hover:#2b60e6;
-  --x-accent-text:#60a5fa;
-  --x-accent-bright:#60a5fa;
-  --x-accent-soft:rgb(52 107 241 / 14%);
-  --x-on-accent:#ffffff;
-  --x-working:#60a5fa;
-  --x-working-bg:var(--x-card);
-  --x-focus:#60a5fa;
-  --x-activity:#60a5fa;
-  --x-structure:#60a5fa;
-  --x-fleet-blue:#60a5fa;
-  --x-local:#60a5fa;
-  --x-cloud:#38bdf8;
-  --x-done:#6cb17b;
-  --x-bridge:#6cb17b;
-  --x-done-bg:rgb(108 177 123 / 11%);
-  --x-done-border:rgb(108 177 123 / 28%);
-  --x-needs:#c09664;
-  --x-needs-text:#c09664;
-  --x-needs-bg:rgb(192 150 100 / 11%);
-  --x-needs-border:rgb(192 150 100 / 30%);
-  --x-failed:#d8847b;
-  --x-danger:#d8847b;
-  --x-failed-text:#d8847b;
-  --x-fail-text:#d8847b;
-  --x-failed-bg:rgb(216 132 123 / 11%);
-  --x-failed-border:rgb(216 132 123 / 30%);
-  --x-dot-done:#35c264;
-  --x-dot-failed:#f7796d;
-  --x-dot-needs:#db932e;
-  --x-dot-working:#5caaf6;
-  --x-stop-bg:#b82937;
-  --x-stop-hover:#c93342;
-  --x-stop-fg:#fff5f6;
-  --x-diff-add:var(--vscode-diffEditor-insertedLineBackground,rgb(52 211 153 / 12%));
-  --x-diff-del:var(--vscode-diffEditor-removedLineBackground,rgb(251 65 74 / 12%));
-  --x-diff-add-word-bg:var(--vscode-diffEditor-insertedTextBackground,rgb(52 211 153 / 28%));
-  --x-diff-del-word-bg:var(--vscode-diffEditor-removedTextBackground,rgb(251 65 74 / 28%));
-  --x-diff-add-word-fg:var(--fg);
-  --x-diff-del-word-fg:var(--fg);
-  --x-diff-context:var(--x-meta);
-  --x-diff-hunk:var(--x-card);
-  --x-diff-fold:var(--x-card);
-  --x-user-bubble:color-mix(in srgb,var(--fg) 7.5%,var(--x-screen));
-  --x-inverse:var(--x-screen);
-  --glass-overlay:var(--x-popover);
-  --glass-navigation:var(--x-screen);
-  --mac-toolbar:var(--x-screen);
-  --glass-edge:var(--x-separator);
-  --glass-highlight:inset 0 1px 0 color-mix(in srgb,var(--fg) 6%,transparent);
-  --glass-blur:none;
-  --glass-control:none;
-  --glass-shadow:none;
-  --mac-control:color-mix(in srgb,var(--fg) 6%,transparent);
-  --sh-composer:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen));
-  --sh-composer-shadow:0 12px 30px rgb(0 0 0 / 38%),inset 0 1px 0 color-mix(in srgb,var(--fg) 6%,transparent);
-  --sh-card-edge:var(--x-hairline);
-  --sh-switch-off:color-mix(in srgb,var(--fg) 26%,var(--x-screen));
-  --t3-glass-bg:var(--x-popover);
-  --t3-glass-border:color-mix(in srgb,var(--fg) 13%,transparent);
-  --t3-grain:none;
-  --x-lit:transparent;
-  --x-elev:0 8px 26px rgb(0 0 0 / 38%);
-  --mac-shadow:0 18px 48px rgb(0 0 0 / 56%),0 4px 14px rgb(0 0 0 / 34%);
-  --x-backdrop-image:none;--x-backdrop-gradient:none;--x-backdrop-paint:none;--x-chat-blur:none;
-  --sans:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Inter Variable','SF Pro Text','Segoe UI',system-ui,sans-serif);
-  --prose:var(--sans);
-  --mono:var(--x-terminal-font,var(--vscode-editor-font-family,ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace));
-  --x-mono:var(--mono);
-  --ui-large:var(--vscode-font-size,13px);
-  /* VS Code reads at the editor's own size: the conversation size is the large size here. */
-  --ui-prose:var(--vscode-font-size,13px);
-  --ui-font:var(--vscode-font-size,13px);
-  --ui-small:calc(var(--vscode-font-size,13px) - 1px);
-  --t-prose:400 var(--ui-large)/1.6 var(--sans);
-  --t-body:400 var(--ui-large)/1.5 var(--sans);
-  --t-caption:500 var(--ui-small)/1.4 var(--sans);
-  --t-title:600 var(--ui-large)/1.4 var(--sans);
-  --r-sm:6px;--r-md:10px;--r-lg:14px;
-  --conversation-width:100%;--reading-width:100%;
-  --xv-column:820px;
-  background:var(--x-screen);
-}
+/* Xerxes in VS Code: double-ID overrides for narrow panes, High Contrast, Vibes & Neo (cascade 6/6). */
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer){ --fg:var(--vscode-foreground); --x-screen:var(--vscode-sideBar-background,var(--vscode-editor-background)); --x-backdrop:var(--x-screen); --x-chrome:var(--x-screen); --x-panel:var(--x-screen); --x-dialog:var(--x-screen); --x-card:color-mix(in srgb,var(--fg) 4.2%,var(--x-screen)); --x-sunken:color-mix(in srgb,#000000 28%,var(--x-screen)); --x-selected:color-mix(in srgb,var(--fg) 9%,var(--x-screen)); --x-chip:color-mix(in srgb,var(--fg) 6%,var(--x-screen)); --x-popover:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen)); --x-hairline:color-mix(in srgb,var(--fg) 10%,transparent); --x-divider:color-mix(in srgb,var(--fg) 7%,transparent); --x-rule:var(--x-divider); --x-separator:color-mix(in srgb,var(--fg) 16%,transparent); --x-seam:var(--x-hairline); --x-strong:color-mix(in srgb,var(--fg) 100%,#ffffff); --x-title:var(--fg); --x-prose:color-mix(in srgb,var(--fg) 90%,var(--x-screen)); --x-secondary:var(--vscode-descriptionForeground,color-mix(in srgb,var(--fg) 70%,var(--x-screen))); --x-meta:color-mix(in srgb,var(--vscode-descriptionForeground,var(--fg)) 84%,var(--x-screen)); --x-caption:var(--x-meta); --x-numeric:var(--x-secondary); --x-accent:#346bf1; --x-accent-hover:#2b60e6; --x-accent-text:#60a5fa; --x-accent-bright:#60a5fa; --x-accent-soft:rgb(52 107 241 / 14%); --x-on-accent:#ffffff; --x-working:#60a5fa; --x-working-bg:var(--x-card); --x-focus:#60a5fa; --x-activity:#60a5fa; --x-structure:#60a5fa; --x-fleet-blue:#60a5fa; --x-local:#60a5fa; --x-cloud:#38bdf8; --x-done:#6cb17b; --x-bridge:#6cb17b; --x-done-bg:rgb(108 177 123 / 11%); --x-done-border:rgb(108 177 123 / 28%); --x-needs:#c09664; --x-needs-text:#c09664; --x-needs-bg:rgb(192 150 100 / 11%); --x-needs-border:rgb(192 150 100 / 30%); --x-failed:#d8847b; --x-danger:#d8847b; --x-failed-text:#d8847b; --x-fail-text:#d8847b; --x-failed-bg:rgb(216 132 123 / 11%); --x-failed-border:rgb(216 132 123 / 30%); --x-dot-done:#35c264; --x-dot-failed:#f7796d; --x-dot-needs:#db932e; --x-dot-working:#5caaf6; --x-stop-bg:#b82937; --x-stop-hover:#c93342; --x-stop-fg:#fff5f6; --x-diff-add:var(--vscode-diffEditor-insertedLineBackground,rgb(52 211 153 / 12%)); --x-diff-del:var(--vscode-diffEditor-removedLineBackground,rgb(251 65 74 / 12%)); --x-diff-add-word-bg:var(--vscode-diffEditor-insertedTextBackground,rgb(52 211 153 / 28%)); --x-diff-del-word-bg:var(--vscode-diffEditor-removedTextBackground,rgb(251 65 74 / 28%)); --x-diff-add-word-fg:var(--fg); --x-diff-del-word-fg:var(--fg); --x-diff-context:var(--x-meta); --x-diff-hunk:var(--x-card); --x-diff-fold:var(--x-card); --x-user-bubble:color-mix(in srgb,var(--fg) 7.5%,var(--x-screen)); --x-inverse:var(--x-screen); --glass-overlay:var(--x-popover); --glass-navigation:var(--x-screen); --mac-toolbar:var(--x-screen); --glass-edge:var(--x-separator); --glass-highlight:inset 0 1px 0 color-mix(in srgb,var(--fg) 6%,transparent); --glass-blur:none; --glass-control:none; --glass-shadow:none; --mac-control:color-mix(in srgb,var(--fg) 6%,transparent); --sh-composer:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen)); --sh-composer-shadow:0 12px 30px rgb(0 0 0 / 38%),inset 0 1px 0 color-mix(in srgb,var(--fg) 6%,transparent); --sh-card-edge:var(--x-hairline); --sh-switch-off:color-mix(in srgb,var(--fg) 26%,var(--x-screen)); --t3-glass-bg:var(--x-popover); --t3-glass-border:color-mix(in srgb,var(--fg) 13%,transparent); --t3-grain:none; --x-lit:transparent; --x-elev:0 8px 26px rgb(0 0 0 / 38%); --mac-shadow:0 18px 48px rgb(0 0 0 / 56%),0 4px 14px rgb(0 0 0 / 34%); --x-backdrop-image:none;--x-backdrop-gradient:none;--x-backdrop-paint:none;--x-chat-blur:none; --sans:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Inter Variable','SF Pro Text','Segoe UI',system-ui,sans-serif); --prose:var(--sans); --mono:var(--x-terminal-font,var(--vscode-editor-font-family,ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace)); --x-mono:var(--mono); --ui-large:var(--vscode-font-size,13px); --ui-prose:var(--vscode-font-size,13px); --ui-font:var(--vscode-font-size,13px); --ui-small:calc(var(--vscode-font-size,13px) - 1px); --t-prose:400 var(--ui-large)/1.6 var(--sans); --t-body:400 var(--ui-large)/1.5 var(--sans); --t-caption:500 var(--ui-small)/1.4 var(--sans); --t-title:600 var(--ui-large)/1.4 var(--sans); --r-sm:6px;--r-md:10px;--r-lg:14px; --conversation-width:100%;--reading-width:100%; --xv-column:820px; background:var(--x-screen); }
 :root[data-host='vscode'][data-font='11']:not(#vscode-host):not(#vscode-layer){--ui-font:11px;--ui-small:10px;--ui-large:12px;--ui-prose:12px}
 :root[data-host='vscode'][data-font='12']:not(#vscode-host):not(#vscode-layer){--ui-font:12px;--ui-small:11px;--ui-large:13px;--ui-prose:13px}
 :root[data-host='vscode'][data-font='13']:not(#vscode-host):not(#vscode-layer){--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:14px}
 :root[data-host='vscode'][data-font='15']:not(#vscode-host):not(#vscode-layer){--ui-font:15px;--ui-small:13px;--ui-large:16px;--ui-prose:16px}
 :root[data-host='vscode'][data-font='17']:not(#vscode-host):not(#vscode-layer){--ui-font:17px;--ui-small:15px;--ui-large:19px;--ui-prose:19px}
 :root[data-host='vscode'][data-theme='dark']:not(#vscode-host):not(#vscode-layer){color-scheme:dark}
-:root[data-host='vscode'][data-user-theme='dark']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --fg:#f4f5f5;
-  --x-screen:#17191a;
-}
-:root[data-host='vscode'][data-theme='light']:not(#vscode-host):not(#vscode-layer){
-  color-scheme:light;
-  --x-card:color-mix(in srgb,#ffffff 86%,var(--x-screen));
-  --x-sunken:color-mix(in srgb,var(--fg) 5%,var(--x-screen));
-  --x-selected:color-mix(in srgb,var(--fg) 7.5%,var(--x-screen));
-  --x-chip:color-mix(in srgb,var(--fg) 5%,var(--x-screen));
-  --x-popover:color-mix(in srgb,#ffffff 96%,var(--x-screen));
-  --x-user-bubble:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen));
-  --sh-composer:color-mix(in srgb,#ffffff 92%,var(--x-screen));
-  --sh-composer-shadow:0 6px 20px rgb(24 24 27 / 6%),0 1px 2px rgb(24 24 27 / 4%);
-  --x-hairline:color-mix(in srgb,var(--fg) 12%,transparent);
-  --x-divider:color-mix(in srgb,var(--fg) 7%,transparent);
-  --x-separator:color-mix(in srgb,var(--fg) 20%,transparent);
-  --t3-glass-border:color-mix(in srgb,var(--fg) 15%,transparent);
-  --x-strong:#09090b;
-  --x-prose:color-mix(in srgb,var(--fg) 92%,var(--x-screen));
-  --x-accent:#1b4ed8;
-  --x-accent-hover:#1641b8;
-  --x-accent-text:#1b4ed8;
-  --x-accent-bright:#1b4ed8;
-  --x-accent-soft:rgb(27 78 216 / 9%);
-  --x-on-accent:#ffffff;
-  --x-focus:#1b4ed8;
-  --x-working:#1b4ed8;
-  --x-activity:#1d4ed8;
-  --x-structure:#2563eb;
-  --x-fleet-blue:#2563eb;
-  --x-done:#3e704a;
-  --x-bridge:#3e704a;
-  --x-done-bg:rgb(62 112 74 / 10%);
-  --x-done-border:rgb(62 112 74 / 26%);
-  --x-needs:#7b5d39;
-  --x-needs-text:#7b5d39;
-  --x-needs-bg:#fffbeb;
-  --x-needs-border:#f3dfad;
-  --x-failed:#9d433b;
-  --x-danger:#9d433b;
-  --x-failed-text:#9d433b;
-  --x-fail-text:#9d433b;
-  --x-failed-bg:#fdf2f2;
-  --x-failed-border:#f5d0ce;
-  --x-dot-done:#299f51;
-  --x-dot-failed:#f12e2f;
-  --x-dot-needs:#b37824;
-  --x-dot-working:#268ae0;
-  --x-stop-bg:#c42838;
-  --x-stop-hover:#ae2230;
-  --x-stop-fg:#ffffff;
-  --mac-control:color-mix(in srgb,var(--fg) 4.5%,transparent);
-  --glass-highlight:inset 0 1px 0 rgb(255 255 255 / 92%);
-  --x-elev:0 8px 24px rgb(24 24 27 / 10%);
-  --mac-shadow:0 16px 40px rgb(24 24 27 / 13%),0 2px 8px rgb(24 24 27 / 6%);
-}
-:root[data-host='vscode'][data-user-theme='light']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --fg:#1a1a1e;
-  --x-screen:#ffffff;
-  --x-secondary:#585862;
-  --x-meta:#62626b;
-}
-/* An editor tab sits on the editor background, not the sidebar's (when following VS Code's own colours). */
+:root[data-host='vscode'][data-user-theme='dark']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--fg:#f4f5f5;--x-screen:#17191a}
+:root[data-host='vscode'][data-theme='light']:not(#vscode-host):not(#vscode-layer){color-scheme:light;--x-card:color-mix(in srgb,#ffffff 86%,var(--x-screen));--x-sunken:color-mix(in srgb,var(--fg) 5%,var(--x-screen));--x-selected:color-mix(in srgb,var(--fg) 7.5%,var(--x-screen));--x-chip:color-mix(in srgb,var(--fg) 5%,var(--x-screen));--x-popover:color-mix(in srgb,#ffffff 96%,var(--x-screen));--x-user-bubble:color-mix(in srgb,var(--fg) 5.5%,var(--x-screen));--sh-composer:color-mix(in srgb,#ffffff 92%,var(--x-screen));--x-hairline:color-mix(in srgb,var(--fg) 12%,transparent);--x-divider:color-mix(in srgb,var(--fg) 7%,transparent);--x-separator:color-mix(in srgb,var(--fg) 20%,transparent);--t3-glass-border:color-mix(in srgb,var(--fg) 15%,transparent);--x-strong:#09090b;--x-prose:color-mix(in srgb,var(--fg) 92%,var(--x-screen));--x-accent:#1b4ed8;--x-accent-hover:#1641b8;--x-accent-text:#1b4ed8;--x-accent-bright:#1b4ed8;--x-accent-soft:rgb(27 78 216 / 9%);--x-on-accent:#ffffff;--x-focus:#1b4ed8;--x-working:#1b4ed8;--x-activity:#1d4ed8;--x-structure:#2563eb;--x-fleet-blue:#2563eb;--x-done:#3e704a;--x-needs:#7b5d39;--x-needs-text:#7b5d39;--x-needs-bg:#fffbeb;--x-needs-border:#f3dfad;--x-failed:#9d433b;--x-danger:#9d433b;--x-failed-text:#9d433b;--x-fail-text:#9d433b;--x-failed-bg:#fdf2f2;--x-failed-border:#f5d0ce;--x-dot-done:#299f51;--x-dot-failed:#f12e2f;--x-dot-needs:#b37824;--x-dot-working:#268ae0;--x-stop-bg:#c42838;--x-stop-hover:#ae2230;--x-stop-fg:#ffffff;--mac-control:color-mix(in srgb,var(--fg) 4.5%,transparent);--glass-highlight:inset 0 1px 0 rgb(255 255 255 / 92%);--x-elev:0 8px 24px rgb(24 24 27 / 10%);--mac-shadow:0 16px 40px rgb(24 24 27 / 13%),0 2px 8px rgb(24 24 27 / 6%)}
+:root[data-host='vscode'][data-user-theme='light']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--fg:#1a1a1e;--x-screen:#ffffff;--x-secondary:#585862;--x-meta:#62626b}
 :root[data-host='vscode'][data-surface='panel']:not([data-user-theme]):not([data-palette]):not(#vscode-host):not(#vscode-layer){--x-screen:var(--vscode-editor-background)}
-/* High contrast preserves VS Code's own contrast borders, colours, and focus outlines. */
+:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer){ --x-card:var(--vscode-editorWidget-background,var(--x-screen)); --x-sunken:var(--vscode-input-background,var(--x-screen)); --x-popover:var(--vscode-quickInput-background,var(--x-screen)); --x-user-bubble:var(--vscode-input-background,var(--x-screen)); --sh-composer:var(--vscode-input-background,var(--x-screen)); --x-accent:var(--vscode-button-background); --x-accent-hover:var(--vscode-button-hoverBackground,var(--vscode-button-background)); --x-accent-text:var(--vscode-textLink-foreground); --x-accent-bright:var(--vscode-textLink-foreground); --x-on-accent:var(--vscode-button-foreground); --x-hairline:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor)); --x-divider:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor)); --x-separator:var(--vscode-contrastBorder,currentColor); --x-seam:var(--vscode-contrastBorder,currentColor); --x-focus:var(--vscode-contrastActiveBorder,var(--vscode-focusBorder)); --glass-edge:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor)); --t3-glass-border:var(--vscode-contrastBorder,currentColor); --r-sm:4px;--r-md:6px;--r-lg:8px; }
+:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--sans:var(--mono);--prose:var(--mono);--r-sm:0px;--r-md:0px;--r-lg:0px}
+:root[data-host='vscode'][data-style='neo']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--x-accent:#60a5fa;--x-accent-hover:#3b82f6;--x-accent-text:#60a5fa;--x-accent-soft:#60a5fa18;--x-focus:#60a5fa;--x-on-accent:#06070b;--x-user-bubble:color-mix(in srgb,var(--x-accent) 7%,var(--x-screen))}
+:root[data-host='vscode'][data-style='neo'][data-theme='light']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--x-accent:#1d4ed8;--x-accent-hover:#1e40af;--x-accent-text:#1d4ed8;--x-accent-soft:#1d4ed814;--x-focus:#1d4ed8;--x-on-accent:#ffffff}
+:root[data-host='vscode'][data-palette]:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){--fg:var(--x-title);--x-panel:var(--x-screen);--sh-composer:var(--x-card);--t3-glass-border:var(--x-separator);--x-accent-hover:color-mix(in srgb,var(--x-accent) 85%,var(--x-title));--x-accent-text:var(--x-accent);--x-accent-bright:var(--x-accent);--x-structure:var(--x-accent);--x-local:var(--x-accent);--x-danger:var(--x-failed);--x-failed-text:var(--x-failed);--x-fail-text:var(--x-failed);--x-failed-bg:color-mix(in srgb,var(--x-failed) 12%,transparent);--x-failed-border:color-mix(in srgb,var(--x-failed) 34%,transparent)}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer){
+  & body{background:var(--x-screen);background-image:none;color:var(--fg);font:var(--t-body);-webkit-font-smoothing:antialiased}
+  & .atelier{&.xv{--sans:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Inter Variable','SF Pro Text','Segoe UI',system-ui,sans-serif);--prose:var(--sans);--mono:var(--x-terminal-font,var(--vscode-editor-font-family,ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace));--x-mono:var(--mono);--t-prose:400 var(--ui-large)/1.6 var(--sans);--t-body:400 var(--ui-large)/1.5 var(--sans);--t-caption:500 var(--ui-small)/1.4 var(--sans);--t-title:600 var(--ui-large)/1.4 var(--sans);--conversation-width:100%;--reading-width:100%;display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden;background:var(--x-screen)}& .t3-mpop{max-width:calc(100vw / var(--ui-zoom,1) - 16px);max-height:min(460px,calc(100dvh / var(--ui-zoom,1) - 76px));background:var(--x-popover);border:1px solid var(--t3-glass-border,var(--x-separator));box-shadow:var(--mac-shadow)}}
+  & .xv-head{position:relative;z-index:20;flex:none;display:flex;align-items:center;gap:6px;min-width:0;height:36px;padding:0 10px 0 8px;border-bottom:0;overflow:visible;background:var(--x-screen);& button{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer}}
+  & .xv-head--solo{border-bottom:1px solid var(--x-divider)}
+  & .xv-title{flex:0 1 auto;display:flex;align-items:center;gap:5px;min-width:0;height:26px;padding:0 7px;border-radius:var(--r-sm);color:var(--x-title);font-weight:400 !important;transition:background-color 110ms ease;& svg{flex:none;color:var(--x-meta)}}
+  & :is(.xv-title__text,.xv-pill__label,.xv-nav__more-label,.xv-history__title),& .xv-pill>span:not(.add):not(.del){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  & .xv-head__flex{flex:1 1 0;min-width:0}
+  & .xv-pill{flex:0 1 auto;display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:140px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--x-hairline) !important;font-size:var(--ui-small) !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--x-chip) !important;color:var(--x-secondary) !important;transition:background-color 110ms ease,border-color 110ms ease,color 110ms ease;&:hover,&.is-on{background:var(--x-selected) !important;border-color:var(--x-separator) !important;color:var(--x-title) !important}&>svg{flex:none}& .add{color:var(--x-done);font-weight:500}& .del{color:var(--x-failed-text);font-weight:500}}
+  & .xv-pill--diff{flex:none;max-width:none;font-family:var(--mono);font-variant-numeric:tabular-nums}
+  & .xv-pill--need{color:var(--x-needs-text) !important;background:var(--x-needs-bg) !important;border-color:var(--x-needs-border) !important}
+  & .xv-icon{flex:none;display:inline-grid;place-items:center;width:26px;height:26px;border-radius:var(--r-sm);color:var(--x-meta) !important;transition:background-color 110ms ease,color 110ms ease;&:hover{background:var(--mac-control);color:var(--x-title) !important}}
+  & .xv-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--x-dot-done,var(--x-done));box-shadow:none;&[data-state='connecting']{background:var(--x-dot-needs,var(--x-needs));box-shadow:none}}
+  & .xv-dot[data-state='offline']{background:var(--x-dot-failed,var(--x-failed));box-shadow:none}
+  & .xv-nav{position:relative;z-index:19;flex:none;display:flex;align-items:stretch;height:32px;padding:0 10px;border-bottom:1px solid var(--x-divider);background:var(--x-screen);box-sizing:border-box}
+  & .xv-nav__tabs{display:flex;align-items:stretch;gap:2px;min-width:0;width:100%;height:100%;overflow-x:auto;scrollbar-width:none;&::-webkit-scrollbar{display:none}}
+  & .xv-nav__tab{position:relative;flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:5px;height:100%;padding:0 9px;border:0;border-radius:0;background:transparent;color:var(--x-meta);font:450 var(--ui-font)/1 var(--sans);white-space:nowrap;cursor:pointer;transition:color 110ms ease;&>svg{flex:none;opacity:.75;transition:opacity 110ms ease,color 110ms ease}&:hover>svg,&.is-open>svg{opacity:1}}
+  & .xv-nav__tab:hover,& .xv-nav__tab.is-open,& .xv .artifact-card__title{color:var(--x-title)}
+  & .xv-nav__tab.is-on{color:var(--x-title);font-weight:500;&>svg{opacity:1;color:var(--x-accent-text,var(--x-accent))}&::after{content:'';position:absolute;left:6px;right:6px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--x-accent)}}
+  & .xv-nav__tab--more{gap:4px}
+  & .xv-history{position:absolute;z-index:140;top:36px;left:8px;right:8px;max-width:420px;max-height:min(420px,calc(100dvh / var(--ui-zoom,1) - 52px));display:flex;flex-direction:column;background:var(--x-popover);color:var(--x-title);border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:12px;box-shadow:var(--mac-shadow);overflow:hidden}
+  & .xv-history__search{display:flex;align-items:center;gap:7px;height:36px;margin:0;padding:0 12px;background:transparent;border:0;border-bottom:1px solid var(--x-hairline);border-radius:0;color:var(--x-meta);& input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--x-title);font:inherit;box-shadow:none}}
+  & .xv-history__search input::placeholder,& .xv .artifact-card__meta{color:var(--x-meta)}
+  & .xv-history__new{display:flex !important;align-items:center;gap:7px;margin:6px 6px 2px;padding:6px 10px !important;border-radius:7px;color:var(--x-secondary) !important;font-weight:500;text-align:left;transition:background-color 100ms ease,color 100ms ease;&:hover{background:var(--mac-control) !important;color:var(--x-title) !important}}
+  & .xv-history__list{min-height:0;overscroll-behavior:contain;scroll-padding-block:4px;overflow:auto;padding:4px 6px 6px;display:flex;flex-direction:column;gap:2px}
+  & .xv-history__row{display:flex !important;align-items:center;gap:8px;width:100%;min-height:32px;padding:5px 10px !important;text-align:left;border-radius:7px;color:var(--x-prose) !important;transition:background-color 100ms ease,color 100ms ease;&.is-on{background:var(--x-selected) !important;color:var(--x-title) !important}}
+  & .xv-history__row--detailed{align-items:flex-start;padding:7px 10px !important}
+  & .xv-history__row[aria-current]{font-weight:500;color:var(--x-title) !important}
+  & .xv-history__main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  & .xv-history__meta{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--ui-small);font-weight:400;color:var(--x-meta)}
+  & .xv-history__shelf{padding:6px 10px 3px;font-size:10.5px;font-weight:500;letter-spacing:.03em;text-transform:uppercase;color:var(--x-meta)}
+  & .xv-history__age{flex:none;font-size:var(--ui-small);color:var(--x-meta);font-variant-numeric:tabular-nums}
+  & .xv-history__live{flex:none;font-size:var(--ui-small);color:var(--x-working);font-weight:500}
+  & .xv-history__empty{margin:10px 10px;color:var(--x-meta)}
+  & .xv-panels{position:absolute;z-index:145;top:calc(100% + 4px);left:8px;right:auto;width:min(276px,calc(100% - 16px));max-height:min(540px,calc(100dvh / var(--ui-zoom,1) - 88px));overflow:auto;padding:5px;display:flex;flex-direction:column;gap:1px;background:var(--x-popover);color:var(--x-title);border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:12px;box-shadow:var(--mac-shadow);box-sizing:border-box}
+  & .xv-panels__row{flex:none;display:flex !important;align-items:center;gap:9px;width:100%;min-height:32px;padding:6px 9px !important;border:0;border-radius:8px;background:transparent;text-align:left;color:var(--x-title) !important;cursor:pointer;transition:background-color 100ms ease;&:hover{background:var(--mac-control) !important}}
+  & .xv-panels__row.is-on{background:var(--x-selected) !important;& .xv-panels__icon{background:var(--x-accent-soft);color:var(--x-accent-text,var(--x-accent))}}
+  & .xv-panels__icon{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--x-chip);color:var(--x-secondary)}
+  & .xv-panels__text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  & .xv-panels__label{font:400 var(--ui-font)/1.25 var(--sans);color:var(--x-title);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & .xv-panels__desc{font:400 var(--ui-small)/1.3 var(--sans);color:var(--x-meta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & .xv-panels__sep{height:1px;margin:4px -5px;background:var(--x-separator)}
+  & .xv-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--x-meta);& h2{margin:0;font:500 calc(var(--ui-large) + 3px)/1.3 var(--sans);letter-spacing:-.02em;color:var(--x-title)}& p{margin:0;max-width:34ch}}
+  & .xv-button,& .atelier.xv .btn--primary{background:var(--x-accent);color:var(--x-on-accent);border:0;border-radius:999px;padding:7px 15px;font:inherit;font-weight:500;cursor:pointer;transition:background-color 110ms ease,opacity 110ms ease,transform 80ms ease}
+  & .xv-button{&:hover{background:var(--x-accent-hover)}&:disabled{opacity:.5;cursor:default}}
+  & .xv-button:active,& .atelier.xv .xv-runtime button:active:not(:disabled),& .atelier.xv :is(.composer__send:active:not(:disabled),.xv-btw__send:active:not(:disabled)){transform:translateY(.5px)}
+  & .xv :is(.modal,.palette){max-width:calc(100vw / var(--ui-zoom,1) - 16px)}
+  & .xv-pill--swarm[data-working='true']{color:var(--x-working) !important;background:var(--x-accent-soft) !important;border-color:color-mix(in srgb,var(--x-accent) 32%,transparent) !important}
+  & .xv{& .swarm-board{padding:10px 14px 14px;gap:8px;background:var(--x-screen)}& .swarm-board__overview,& .swarm-inspector{border:0;border-radius:0;background:transparent;padding:0;box-shadow:none}& .swarm-member,& .swarm-msg,& .swarm-inspector__turn{border:0;border-bottom:1px solid var(--x-hairline);border-radius:0;background:transparent;padding:7px 2px;box-shadow:none}& .swarm-member__activity{color:var(--x-meta);font:400 var(--ui-small)/1.35 var(--sans)}& .swarm-inspector__bar{display:flex;align-items:center;gap:6px;padding:0 0 8px;border-bottom:1px solid var(--x-hairline)}& .swarm-inspector__spacer{flex:1}& .swarm-inspector__facts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0;color:var(--x-meta);font:400 var(--ui-small)/1.35 var(--sans)}& .swarm-inspector__cap{margin:0 0 6px;color:var(--x-meta);font:600 var(--ui-small)/1.2 var(--sans)}& .swarm-inspector__tool{display:flex;align-items:center;gap:6px;padding:3px 0;font-size:var(--ui-small)}& .swarm-inspector__tool-sum,& .swarm-inspector__tool-state,& .swarm-inspector__turn-role{color:var(--x-meta);font-size:var(--ui-small)}& .swarm-inspector__tool-state{margin-left:auto}}
+  & .xv .swarm-inspector input{background:var(--x-sunken);color:var(--x-title);border:1px solid var(--x-hairline);border-radius:var(--r-sm)}
+  & .xv{& .swarm-board__graph{background:var(--x-screen);border-top:1px solid var(--x-hairline)}& .swarm-graph__replay{padding:7px 4px;background:transparent}& .swarm-graph__controls,& .swarm-graph__stage{padding:6px 4px}& .swarm-battlefield__zone-outer{fill:var(--x-card)}& .swarm-graph__legend{padding:8px 4px}& .swarm-inspector__tool-output{background:var(--x-sunken);border-color:var(--x-hairline)}& .widget-frame{border-color:var(--x-hairline);background:var(--x-card);border-radius:var(--r-lg)}& .widget-frame__bar{background:var(--x-card);border-bottom-color:var(--x-hairline)}& .widget-frame__badge{background:var(--x-chip);border-color:var(--x-hairline);color:var(--x-secondary)}& .widget-frame__btn{color:var(--x-secondary)}& .widget-frame__stage{background:var(--x-screen)}& .widget-frame__source{background:var(--x-sunken)}& .artifact-card{width:100%;max-width:none;min-height:36px;padding:7px 11px;border:1px solid var(--x-hairline);border-radius:12px;background:var(--x-card)}& .artifact-card__icon{width:auto;height:auto;background:transparent;border:0;color:var(--x-meta)}}
+  & .xv .swarm-graph__select,& :is(.swarm-model-picker__search,.swarm-model-picker__custom-input,.btw-model-pop__search,.btw-model-pop__custom-input){background:var(--x-sunken);color:var(--x-title);border-color:var(--x-hairline)}
+  & .swarm-model-picker__item.is-active,& .btw-model-pop__item.is-active{background:var(--x-selected);color:var(--x-title)}
+  & .xv{& .artifact-card__open{border:1px solid var(--x-hairline);background:transparent;color:var(--x-secondary);border-radius:999px;padding:0 10px}& .learned-badge{background:transparent;border:0;border-radius:0;min-width:0;padding:0;color:var(--x-meta);font-variant-numeric:tabular-nums;box-shadow:none}}
+}
+:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
+  & body :is(button,input,textarea,select,summary,a,[tabindex]):is(:focus,:focus-visible){outline:none !important;outline-offset:0 !important}
+  & body :is(button,summary,a,[tabindex='0']):focus-visible{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fg) 24%,transparent)}
+  & .atelier.xv .modal__main :is(input,select,textarea):is(:focus,:focus-visible){border-color:color-mix(in srgb,var(--fg) 28%,transparent);box-shadow:none}
+  & .xv-history__search:focus-within{border-bottom-color:color-mix(in srgb,var(--fg) 22%,transparent);color:var(--x-title)}
+  & .atelier .t3-mpop__search{&:focus-within{border-bottom-color:color-mix(in srgb,var(--fg) 22%,transparent)}& input:focus,& input:focus-visible{outline:none;box-shadow:none;border-color:transparent}}
+}
 :root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer){
-  --x-card:var(--vscode-editorWidget-background,var(--x-screen));
-  --x-sunken:var(--vscode-input-background,var(--x-screen));
-  --x-popover:var(--vscode-quickInput-background,var(--x-screen));
-  --x-user-bubble:var(--vscode-input-background,var(--x-screen));
-  --sh-composer:var(--vscode-input-background,var(--x-screen));
-  --x-accent:var(--vscode-button-background);
-  --x-accent-hover:var(--vscode-button-hoverBackground,var(--vscode-button-background));
-  --x-accent-text:var(--vscode-textLink-foreground);
-  --x-accent-bright:var(--vscode-textLink-foreground);
-  --x-on-accent:var(--vscode-button-foreground);
-  --x-hairline:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor));
-  --x-divider:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor));
-  --x-separator:var(--vscode-contrastBorder,currentColor);
-  --x-seam:var(--vscode-contrastBorder,currentColor);
-  --x-focus:var(--vscode-contrastActiveBorder,var(--vscode-focusBorder));
-  --glass-edge:var(--vscode-contrastBorder,var(--vscode-widget-border,currentColor));
-  --t3-glass-border:var(--vscode-contrastBorder,currentColor);
-  --r-sm:4px;--r-md:6px;--r-lg:8px;
+  & .xv-head button:focus-visible,& :is(.xv-button,.atelier.xv .xv-runtime button,.atelier.xv .composer__send,.atelier.xv .composer__toolbar .cchip,.atelier.xv .composer__toolbar .composer__icon,.atelier.xv .xv-btw__action,.atelier.xv .xv-btw__close,.atelier.xv .xv-btw__send,.xv .widget-frame__btn,.xv .artifact-card__open):focus-visible{outline:2px solid var(--x-focus);outline-offset:1px}
+  & .xv-nav__tab.is-on::after{background:var(--vscode-panelTitle-activeBorder,var(--x-focus))}
+  & .xv-history__search:focus-within{border-bottom-color:var(--x-focus);color:var(--x-title)}
+  & .xv-history__row.is-on{background:var(--vscode-quickInputList-focusBackground,var(--vscode-list-activeSelectionBackground)) !important;color:var(--vscode-quickInputList-focusForeground,var(--vscode-list-activeSelectionForeground,var(--fg))) !important}
+  & .atelier.xv .composer-wrap:focus-within :is(.composer-dock,.composer__toolbar),& .atelier.xv .studio-sheet .rsec__search:focus-within{border-color:var(--x-focus)}
 }
-/* Neo style in VS Code keeps monospace + square corners + Neo accent while sitting on VS Code's canvas. */
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --sans:var(--mono);--prose:var(--mono);
-  --r-sm:0px;--r-md:0px;--r-lg:0px;
-}
-:root[data-host='vscode'][data-style='neo']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --x-accent:#60a5fa;--x-accent-hover:#3b82f6;--x-accent-text:#60a5fa;--x-accent-soft:#60a5fa18;--x-focus:#60a5fa;--x-on-accent:#06070b;
-  --x-user-bubble:color-mix(in srgb,var(--x-accent) 7%,var(--x-screen));
-}
-:root[data-host='vscode'][data-style='neo'][data-theme='light']:not([data-palette]):not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --x-accent:#1d4ed8;--x-accent-hover:#1e40af;--x-accent-text:#1d4ed8;--x-accent-soft:#1d4ed814;--x-focus:#1d4ed8;--x-on-accent:#ffffff;
-}
-/* Colour themes (palettes): align derived VS Code tokens with the inline paletteTokens() painted on :root. */
-:root[data-host='vscode'][data-palette]:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer){
-  --fg:var(--x-title);
-  --x-panel:var(--x-screen);
-  --x-rule:var(--x-divider);
-  --x-working-bg:var(--x-card);
-  --sh-composer:var(--x-card);
-  --t3-glass-border:var(--x-separator);
-  --x-accent-hover:color-mix(in srgb,var(--x-accent) 85%,var(--x-title));
-  --x-accent-text:var(--x-accent);
-  --x-accent-bright:var(--x-accent);
-  --x-structure:var(--x-accent);
-  --x-local:var(--x-accent);
-  --x-danger:var(--x-failed);
-  --x-failed-text:var(--x-failed);
-  --x-fail-text:var(--x-failed);
-  --x-failed-bg:color-mix(in srgb,var(--x-failed) 12%,transparent);
-  --x-failed-border:color-mix(in srgb,var(--x-failed) 34%,transparent);
-}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) body{background:var(--x-screen);background-image:none;color:var(--fg);font:var(--t-body);-webkit-font-smoothing:antialiased}
-/* Calm focus chrome in VS Code: suppress VS Code's injected _defaultStyles &
-   Desktop's loud 2px blue focus halos; keep a quiet neutral inset hairline for
-   keyboard Tab navigation while preserving explicit High Contrast outlines. */
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) body :is(button,input,textarea,select,summary,a,[tabindex]):is(:focus,:focus-visible){outline:none !important;outline-offset:0 !important}
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) body :is(button,summary,a,[tabindex='0']):focus-visible{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--fg) 24%,transparent)}
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main :is(input,select,textarea):is(:focus,:focus-visible){border-color:color-mix(in srgb,var(--fg) 28%,transparent);box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv{
-  --sans:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,'Inter Variable','SF Pro Text','Segoe UI',system-ui,sans-serif);
-  --prose:var(--sans);
-  --mono:var(--x-terminal-font,var(--vscode-editor-font-family,ui-monospace,'SF Mono','SFMono-Regular',Menlo,Consolas,monospace));
-  --x-mono:var(--mono);
-  --t-prose:400 var(--ui-large)/1.6 var(--sans);
-  --t-body:400 var(--ui-large)/1.5 var(--sans);
-  --t-caption:500 var(--ui-small)/1.4 var(--sans);
-  --t-title:600 var(--ui-large)/1.4 var(--sans);
-  --conversation-width:100%;--reading-width:100%;
-}
+:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on::after,:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) :is(.xv-pill,.xv-history,.xv-history__new,.xv-history__row,.xv-panels,.xv-panels__row,.xv-panels__icon,.xv-button),:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv :is(.artifact-card,.artifact-card__open),:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .btn--primary,:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop{border-radius:0}
+@media (max-width:340px){:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer){& .xv-head{gap:4px;padding:0 6px 0 4px}& .xv-pill{max-width:96px;padding:0 6px}& .xv-nav{padding:0 6px}& .xv-nav__tab{padding:0 7px;gap:4px}}}
+@media (max-width:300px){:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab>svg:first-child:not(:last-child){display:none}:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab{padding:0 6px}}
+:root[data-host='vscode'][data-session-density='compact']:not(#vscode-host):not(#vscode-layer) .xv-history__row{min-height:26px;padding:3px 8px !important}
 :root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv{
   --sans:var(--mono);--prose:var(--mono);
+  & .msg-turn--user,& .msg-turn--user>.msg__images{justify-content:flex-start}
+  & .msg-turn--user>.msg--user{width:100%;max-width:none;border:0;border-radius:0;box-shadow:inset 2px 0 0 var(--x-accent);padding:8px 12px}
+  & .composer__toolbar :is(.cchip,.composer__icon,.t3-model-trigger),& .modal__main :is(.seg,.seg button,.btn),& :is(.md__codewrap,.xerxes-logo-mark,.palette,.xv-btw__send),& .welcome--compact .t3-hero__chip,& .studio-sheet :is(.rsec__search,.artifacts-page__export),& .modal__main :is(.palette-card,.palette-preview),& .xv-runtime button{border-radius:0}
+  & .welcome__logo--compact{border-radius:0;box-shadow:0 0 0 1px var(--x-separator)}
+  & .stream{padding-left:20px;padding-right:12px}
+  & .stream--welcome{padding-left:20px;padding-right:20px}
+  & .composer-wrap{gap:6px;padding:8px 20px 12px;&>.composer-dock{border:1px solid var(--x-separator);border-radius:0;background:var(--sh-composer)}&:not(.agent-dock) .composer__input{min-height:24px;padding:2px 0;line-height:20px}&>.composer__toolbar{margin-top:0;min-height:30px;padding:0;border:0;border-radius:0;background:transparent;flex-wrap:nowrap}&:focus-within .composer-dock{border-color:var(--x-accent)}&:focus-within .composer__toolbar{border-color:transparent}}
+  & .composer-wrap>.composer-dock>.composer{padding:8px 8px 8px 11px;align-items:center}
+  & .composer__send{height:28px;border-radius:0;box-shadow:none}
+  & .composer-task-summary{border-radius:0 !important}
+  & .xv-settings-jump__pill{border-radius:0;padding:0 7px;font:500 11px/1 var(--mono)}
+  & .xv-btw{border-radius:0;box-shadow:none}
 }
-
-/* ── Frame: header, conversation, composer — one column, edge to edge & zoom-safe ── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv{display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-chat{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--x-screen);border:0;border-radius:0;box-shadow:none}
-
-/* ── Calm 36px Header + Unified Left-Aligned Workspace Navigation Bar ── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-head{position:relative;z-index:20;flex:none;display:flex;align-items:center;gap:6px;min-width:0;height:36px;padding:0 10px 0 8px;border-bottom:0;overflow:visible;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-head--solo{border-bottom:1px solid var(--x-divider)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-head button{font:inherit;color:inherit;background:transparent;border:0;cursor:pointer}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .xv-head button:focus-visible{outline:2px solid var(--x-focus);outline-offset:1px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-title{flex:0 1 auto;display:flex;align-items:center;gap:5px;min-width:0;height:26px;padding:0 7px;border-radius:var(--r-sm);color:var(--x-title);font-weight:400 !important;transition:background-color 110ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-title:hover,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-title[aria-expanded='true']{background:var(--mac-control)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-title__text{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-title svg{flex:none;color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-head__flex{flex:1 1 0;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill{flex:0 1 auto;display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:140px;height:22px;padding:0 8px;border-radius:999px;border:1px solid var(--x-hairline) !important;font-size:var(--ui-small) !important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:var(--x-chip) !important;color:var(--x-secondary) !important;transition:background-color 110ms ease,border-color 110ms ease,color 110ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-pill{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill:hover{background:var(--x-selected) !important;border-color:var(--x-separator) !important;color:var(--x-title) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill>svg{flex:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill__label,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill>span:not(.add):not(.del){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill--diff{flex:none;max-width:none;font-family:var(--mono);font-variant-numeric:tabular-nums}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill.is-on{background:var(--x-selected) !important;border-color:var(--x-separator) !important;color:var(--x-title) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill .add{color:var(--x-done);font-weight:500}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill .del{color:var(--x-failed-text);font-weight:500}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill--need{color:var(--x-needs-text) !important;background:var(--x-needs-bg) !important;border-color:var(--x-needs-border) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-icon{flex:none;display:inline-grid;place-items:center;width:26px;height:26px;border-radius:var(--r-sm);color:var(--x-meta) !important;transition:background-color 110ms ease,color 110ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-icon:hover{background:var(--mac-control);color:var(--x-title) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-dot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--x-dot-done,var(--x-done));box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-dot[data-state='connecting']{background:var(--x-dot-needs,var(--x-needs));box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-dot[data-state='offline']{background:var(--x-dot-failed,var(--x-failed));box-shadow:none}
-
-/* Left-aligned workspace view strip (`Chat`, `Artifacts`, `Activity`, `More ▾`). */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav{position:relative;z-index:19;flex:none;display:flex;align-items:stretch;height:32px;padding:0 10px;border-bottom:1px solid var(--x-divider);background:var(--x-screen);box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tabs{display:flex;align-items:stretch;gap:2px;min-width:0;width:100%;height:100%;overflow-x:auto;scrollbar-width:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tabs::-webkit-scrollbar{display:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab{position:relative;flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:5px;height:100%;padding:0 9px;border:0;border-radius:0;background:transparent;color:var(--x-meta);font:450 var(--ui-font)/1 var(--sans);white-space:nowrap;cursor:pointer;transition:color 110ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab>svg{flex:none;opacity:.75;transition:opacity 110ms ease,color 110ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab:hover,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-open{color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab:hover>svg,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-open>svg{opacity:1}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on{color:var(--x-title);font-weight:500}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on>svg{opacity:1;color:var(--x-accent-text,var(--x-accent))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on::after{content:'';position:absolute;left:6px;right:6px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:var(--x-accent)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on::after{border-radius:0}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .xv-nav__tab.is-on::after{background:var(--vscode-panelTitle-activeBorder,var(--x-focus))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab--more{gap:4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__more-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (max-width:340px){
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-head{gap:4px;padding:0 6px 0 4px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill{max-width:96px;padding:0 6px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav{padding:0 6px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab{padding:0 7px;gap:4px}
+:root[data-host='vscode'][data-font]:not(#vscode-host):not(#vscode-layer) .atelier.xv :is(code,pre,kbd){font-size:calc(var(--ui-font) - .5px)}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv{
+  & .xv-chat{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--x-screen);border:0;border-radius:0;box-shadow:none}
+  & .stream{padding:14px 12px 24px;font:var(--t-prose);scrollbar-gutter:stable;background:var(--x-screen);overflow-x:hidden;&::-webkit-scrollbar{width:8px}}
+  & .msg-turn--user{position:relative;display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;column-gap:4px;max-width:100%;width:100%;&>.msg--user{order:2;flex:0 1 auto;width:fit-content;max-width:min(88%,540px);margin:4px 0 2px;padding:9px 13px;background:var(--x-user-bubble);border:1px solid var(--x-hairline);border-radius:14px;color:var(--x-title);box-shadow:none}&>.msg__images{order:0;flex:1 0 100%;width:100%;max-width:none;padding:0;margin:0 0 6px;justify-content:flex-end}&>.msg__actions{position:static;order:1;flex:none;align-self:flex-end;margin:0 2px 6px 0;opacity:0;transition:opacity 120ms}&:is(:hover,:focus-within)>.msg__actions{opacity:1;pointer-events:auto}}
+  & .msg--user .msg__text{font:var(--t-body);color:var(--x-title)}
+  & .md,& .msg__text{font-size:var(--ui-large)}
+  & code,& pre,& kbd{font-family:var(--mono);font-size:var(--vscode-editor-font-size,12px)}
+  & .md__codewrap{background:var(--x-sunken);border:1px solid var(--x-hairline);border-radius:10px;&>.md__code{background:transparent;padding:10px 12px}}
+  & .md__codebar{height:30px;padding:0 8px 0 12px;background:color-mix(in srgb,var(--fg) 3%,transparent);border-bottom:1px solid var(--x-divider);color:var(--x-meta)}
+  & pre{background:var(--x-sunken);border-radius:var(--r-md)}
+  & :not(pre):not(.md__link--code)>code:not(pre code){background:color-mix(in srgb,var(--fg) 8%,transparent);border:1px solid color-mix(in srgb,var(--fg) 7%,transparent);border-radius:5px;padding:1px 4.5px;color:var(--x-title)}
+  & a{color:var(--x-accent-text,var(--vscode-textLink-foreground))}
+  & a:hover{color:var(--x-accent-bright,var(--vscode-textLink-activeForeground))}
+  & .jump-latest{font-size:var(--ui-small);background:var(--x-popover);border:1px solid var(--x-separator);box-shadow:var(--x-elev)}
+  & .history-pager .btn,& .composer-status,& .streamstatus{font-size:var(--ui-small)}
+  & .stream--welcome{padding:20px 16px;display:flex;justify-content:center}
+  & .welcome--compact{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;max-width:440px;margin:0 auto;text-align:center;& .t3-hero__chip{display:inline-flex;align-items:center;gap:5px;height:auto;padding:0;border-radius:0;border:0;background:transparent;color:var(--x-meta);font:400 var(--ui-small)/1.2 var(--sans);font-variant-numeric:tabular-nums}}
+  & .welcome__compact-title{margin:0;font:600 calc(var(--ui-large) + 5px)/1.3 var(--sans);letter-spacing:-.022em;color:var(--x-title)}
+  & .welcome__compact-meta{margin-top:-2px;display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px}
+  & .welcome__resume{width:100%;margin-top:8px}
+  & .composer-wrap{&::before,&>.composer-dock>.composer::before{content:none}&>.composer-dock{display:block;max-width:var(--xv-column);width:100%;margin-left:auto;margin-right:auto;border:1px solid var(--t3-glass-border,var(--x-separator));border-bottom:0;border-radius:var(--r-md) var(--r-md) 0 0;background:var(--sh-composer);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;transition:border-color 140ms ease;box-sizing:border-box}&:focus-within :is(.composer-dock,.composer__toolbar){border-color:color-mix(in srgb,var(--fg) 22%,transparent)}}
+  & .composer-dock:focus-within{border-color:color-mix(in srgb,var(--fg) 22%,transparent);box-shadow:none}
+  & .composer__input::placeholder{color:var(--x-meta);opacity:1}
+  & .composer__send:disabled{background:var(--x-selected);color:var(--x-meta);box-shadow:none;opacity:.5}
+  & .composer__send--stop:hover{background:var(--x-stop-hover)}
+  & .composer-wrap>.composer__toolbar{position:static;width:100%;max-width:var(--xv-column);min-height:34px;padding:2px 6px 6px;display:flex;align-items:center;flex-wrap:wrap;gap:2px;overflow:hidden;background:var(--sh-composer);border:1px solid var(--t3-glass-border,var(--x-separator));border-top:0;border-radius:0 0 var(--r-md) var(--r-md);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-sizing:border-box;transition:border-color 140ms ease;margin:-6px auto 0;&>.composer__flex{display:block;flex:1 1 auto;min-width:4px}&>.composer__icon:first-child,&>.dictation{position:static;left:auto;right:auto;bottom:auto}}
+  & .composer__toolbar :is(.cchip,.composer__icon){height:26px;padding:0 7px;gap:4px;border-radius:7px;font:400 var(--ui-small)/1 var(--sans);color:var(--x-meta);background:transparent;border-color:transparent;box-shadow:none;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & .composer__toolbar :is(.cchip,.composer__icon):hover:not(:disabled),& .studio-sheet>header>button:hover,& .xv-settings-jump__pill:hover,& .modal__main .seg button:hover:not(.is-on),& .xv-btw__action:hover,& .xv-btw__close:hover{background:var(--mac-control);color:var(--x-title)}
+  & .composer__toolbar{& .composer__icon{width:28px;padding:0;flex:none}& .t3-model-trigger{min-width:0;max-width:100%;height:28px;padding:0 8px;gap:5px;border-radius:8px;overflow:hidden;font-size:var(--ui-font)}& .t3-model-trigger__name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}& .t3-model-trigger__effort{flex:none;white-space:nowrap}}
+  & .composer__toolbar .composer__aside-icon.is-on{background:var(--x-accent-soft);color:var(--x-accent-text,var(--x-accent))}
+  & .composer__toolbar .chipanchor{min-width:0;max-width:100%;&>.cchip{max-width:100%}}
+  & .composer-task-summary>button{padding:4px 2px}
+  & .xv-sheet-host{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;min-height:0;background:var(--x-screen);& .studio-backdrop{position:absolute;inset:0;z-index:auto}}
+  & .xv-stage--with-nav .xv-sheet-host .studio-sheet>header,& .modal.xcontrols>.modal__side .cap,& .modal.xcontrols>.modal__side .mtab.xcontrols__tab .xcontrols__hint{display:none}
+  &~.studio-backdrop,& .studio-backdrop{padding:0;align-items:stretch;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
+  & .studio-sheet{
+    &>.studio-sheet-content{flex:1 1 auto;min-height:0;background:var(--x-screen);overflow:hidden auto;&:has(>.swarm-board){display:flex;flex-direction:column;overflow:hidden}}
+    &>header{flex:none;height:38px;padding:0 8px 0 14px;border-bottom:1px solid var(--x-divider);background:var(--x-screen);&>button{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--x-meta);cursor:pointer;transition:background-color 110ms ease,color 110ms ease}}
+    & .acp-customize{padding:16px 14px 32px}
+    & .acp-customize__heading h1{margin:0;line-height:1.2}
+    & .studio-form{padding:12px 14px 28px;min-width:0;box-sizing:border-box}
+    & .artifacts-page{padding:12px 14px 14px;min-height:100%;display:flex;flex-direction:column;min-width:0;box-sizing:border-box}
+    &>.studio-sheet-content>.rsec,& .activity-panel{padding:12px 14px 24px}
+    & .artifacts-page>.rsec{flex:1 1 auto;display:flex;flex-direction:column;padding:0;min-height:0}
+    & .rsec__search{display:flex;align-items:center;gap:8px;height:32px;margin:0 0 12px;padding:0 10px;border:1px solid var(--x-hairline);border-radius:var(--r-sm);background:var(--x-sunken);color:var(--x-meta);box-sizing:border-box;transition:border-color 120ms ease,color 120ms ease;&:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent);color:var(--x-title)}&>svg{flex:none}& input{flex:1 1 auto;min-width:0;width:100%;height:100%;margin:0 !important;padding:0 !important;border:0 !important;border-radius:0 !important;background:transparent !important;color:var(--x-title);font:400 var(--ui-font)/1 var(--sans);box-shadow:none !important;outline:none !important}}
+    & .artifacts-page__footer{flex:none;margin-top:auto;padding-top:12px;border-top:1px solid var(--x-divider);display:flex;align-items:center;justify-content:flex-start;gap:8px}
+    & .artifacts-page__export{display:inline-flex;align-items:center;gap:6px;height:30px;margin:0;padding:0 13px;border:1px solid var(--x-hairline);border-radius:999px;background:var(--x-card);color:var(--x-secondary);font:500 var(--ui-small)/1 var(--sans);transition:background-color 110ms ease,border-color 110ms ease,color 110ms ease;&:hover:not(:disabled){background:var(--x-selected);border-color:var(--x-separator);color:var(--x-title)}}
+    & .rsec,& .artdoc{min-width:0;max-width:100%;box-sizing:border-box}
+    & .artdoc__head{flex-wrap:wrap;gap:6px}
+    & .outputs,& .specialists{padding:12px 14px 24px;min-width:0;box-sizing:border-box}
+    & .studio-split{grid-template-columns:minmax(0,1fr);min-height:0;&>nav{border-right:0;border-bottom:1px solid var(--x-hairline);max-height:180px}&>section{padding:14px 10px}}
+    & .usage{padding:14px 14px 28px}
+    & .activity-details{padding:12px 14px 0}
+    & .railstatus__head>strong{font:600 calc(var(--ui-large) + 3px)/1.3 var(--sans);letter-spacing:-.02em}
+    & h2{font:600 var(--ui-large)/1.2 var(--sans);color:var(--x-title)}
+    & button{font-size:var(--ui-font)}
+  }
+  & .xv-pill--acp{&>.xv-pill__label{line-height:1.15}&>:is(svg,img){display:block;flex:none}}
+  & .setup-steps>div{grid-template-columns:22px minmax(0,1fr);gap:4px 10px;&>button{grid-column:2;justify-self:start;margin-top:4px}}
+  & :is(.palette__in,.xv-btw__input,.xv-history__search input):is(:focus,:focus-visible){outline:none !important;box-shadow:none !important}
+  & .palette__foot{flex-wrap:wrap;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--x-divider);background:color-mix(in srgb,var(--fg) 2%,transparent);& .palette__hint{margin-left:0;max-width:100%;min-width:0;overflow:hidden}}
+  & .vq{margin:6px auto 4px}
+  & .vq__card{border-color:var(--t3-glass-border,var(--x-separator));background:var(--x-card);box-shadow:var(--x-elev)}
+  & .vq__bar{padding:9px 12px}
+  & .vq__q{padding:12px 14px 8px}
+  & .vq__q--approval{padding:11px 14px}
+  & .vq__body{padding:10px 14px 0}
+  & .vq__opts{padding:4px 12px 12px}
+  & .vq__actions{padding:10px 12px;gap:8px;justify-content:flex-end}
+  & .vq__actions-left{margin-right:auto}
+  & .vq__actions-right{justify-content:flex-end}
+  & .composer__toolbar .composer__text[aria-pressed]{display:inline-flex}
+  & .backdrop:has(>.modal){align-items:stretch;justify-content:stretch;padding:0;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
+  & .modal__head{flex:none;display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 8px 0 14px;border-bottom:1px solid var(--x-divider);background:var(--x-screen);font:500 var(--ui-large)/1 var(--sans);color:var(--x-title)}
+  & .xv-settings-head__title{font:500 var(--ui-large)/1 var(--sans);letter-spacing:-.01em;color:var(--x-title)}
+  & .xv-settings-jump__pill.is-on{background:var(--x-selected);color:var(--x-title);font-weight:500}
+  & .modal__main{
+    &>*{max-width:none;min-width:0;box-sizing:border-box}
+    &>h2.modal__title:not(:first-child){margin-top:28px;padding-top:18px;border-top:1px solid var(--x-divider)}
+    & :is(.row__t,.opt__label,.pcard__name,.settings-group--padded>.field>label){font-weight:400;color:var(--x-title)}
+    & :is(.row__s,.opt__desc,.pcard__meta,.settings-group--padded>.field>.field__note){color:var(--x-secondary)}
+    & :is(.settings-group,.rowlist,.optlist,.pcardlist,.tiercard,.tierdefault-card,.modecard,.provcard){background:var(--x-card);border:1px solid var(--x-hairline);box-shadow:none}
+    & .seg{padding:3px;gap:2px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-sunken);flex-wrap:wrap;max-width:100%;box-sizing:border-box;& button{height:28px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:var(--x-secondary);font:400 12px/1 var(--sans);box-shadow:none}}
+    & .seg button.is-on{background:var(--x-selected);border:0;color:var(--x-title);font-weight:500;box-shadow:none}
+    & .btn{border-radius:999px}
+    & .provgrid{grid-template-columns:minmax(0,1fr);gap:10px}
+    & .tiercard{width:100%;min-width:0;padding:14px 15px}
+    & .tierdefault-card{width:100%;min-width:0;box-sizing:border-box;padding:14px 15px;margin-top:12px}
+    & .tieractions{width:100%;box-sizing:border-box;flex-wrap:wrap;margin-top:14px;padding-top:14px}
+    & .provcard{width:100%;min-width:0;box-sizing:border-box;padding:13px 14px}
+    & .provcard__main{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-width:0}
+    & .provcard__title{flex-wrap:wrap}
+    & .provcard__tools{display:flex;flex-wrap:wrap;gap:6px;flex:none}
+    & .provcard--add{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;text-align:left}
+    & .settings-group--padded{padding:14px 15px}
+    & .terminal-font-field{width:100%;min-width:0;box-sizing:border-box}
+    & .terminal-font-field__row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:100%;min-width:0;box-sizing:border-box;&>input{flex:1 1 160px;min-width:0;max-width:100%;box-sizing:border-box}}
+    & .terminal-font-field__preview{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;width:100%;min-width:0;margin:6px 0 0;overflow-wrap:anywhere}
+    & .palette-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:8px;width:100%;min-width:0;box-sizing:border-box}
+    & .palette-card{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;padding:8px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-sunken);color:var(--x-title);text-align:left;cursor:pointer;box-sizing:border-box;&:hover{border-color:var(--x-separator);background:var(--x-card)}}
+    & .palette-card.is-on{border-color:var(--x-accent);background:color-mix(in srgb,var(--x-accent) 9%,var(--x-card));box-shadow:0 0 0 1px var(--x-accent)}
+    & .palette-preview{height:44px;border-radius:6px}
+    & .palette-card__label{font:500 var(--ui-font)/1.25 var(--sans);color:var(--x-title);overflow:hidden}
+    & .palette-card__desc{font:400 var(--ui-small)/1.35 var(--sans);color:var(--x-meta);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    & .optlist{width:100%;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;gap:0;&>.opt{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:13px 14px}}
+    & .modecards{display:grid;gap:8px;width:100%;min-width:0}
+    & .modecard{min-width:0}
+    & .provider-accounts__login{display:flex;align-items:stretch;gap:8px;width:100%;box-sizing:border-box;&>input{flex:1 1 140px;min-width:0}}
+    & .provider-accounts__select{flex:1 1 180px;min-width:0}
+    & .keyhints{display:flex;flex-wrap:wrap;gap:6px 12px}
+  }
+  & .xv-settings-body{display:flex;flex-direction:column;gap:0;width:100%;max-width:720px;margin:0 auto;min-width:0;box-sizing:border-box}
+  & .xv-settings-section{display:flex;flex-direction:column;width:100%;min-width:0;box-sizing:border-box;scroll-margin-top:12px;&+.xv-settings-section{margin-top:26px;padding-top:22px;border-top:1px solid var(--x-divider)}&>*+:is(.field,section,.rowlist,.tierlist,.row,.pcardlist,.optlist,.modecards,.settings-group,.provgrid,.provider-accounts,.settings-actions){margin-top:14px}}
+  & .modal__title{font:500 calc(var(--ui-large) + 5px)/1.25 var(--sans);letter-spacing:-.02em;color:var(--x-title);margin:0 0 6px}
+  & .modal__sub{font:400 var(--ui-font)/1.55 var(--sans);color:var(--x-secondary);margin:0 0 16px;max-width:none}
+  & .modal__main{& .tierlist{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;margin:0}& .rowlist,& .palette-field{width:100%;min-width:0;box-sizing:border-box;margin:0}}
+  & .modal__main .provcard__text,& .xv-body>.xv-chat,& .xv-body>.xv-empty{min-width:0;flex:1 1 auto}
+  & :is(.stream__col,.composer-dock,.composer__toolbar,.composer-status,.composer-task-summary,.hints){width:100%;max-width:var(--xv-column);margin-left:auto;margin-right:auto;box-sizing:border-box}
+  & .msg--agent{max-width:none}
+  & .xv-body{flex:1 1 auto;min-height:0;display:flex;&[hidden]{display:none !important}}
+  & .xv-runtime__text{flex:1 1 160px;min-width:0;color:var(--x-prose)}
+  & .xv-runtime button{&:hover:not(:disabled){background:var(--x-selected);border-color:var(--x-accent)}&:disabled{opacity:.5;cursor:default}}
+  & .xv-btw__head{flex:none;display:flex;align-items:center;gap:6px;min-width:0;min-height:32px;padding:0 6px 0 12px;border-bottom:1px solid var(--x-divider);background:color-mix(in srgb,var(--fg) 2.5%,transparent)}
+  & .xv-btw__flex{flex:1 1 4px;min-width:4px}
+  & .xv-btw__actions{flex:none;display:inline-flex;align-items:center;gap:2px}
+  & .xv-btw__bar{flex:none;display:flex;align-items:center;min-width:0;min-height:28px;padding:2px 8px;border-bottom:1px solid var(--x-divider);background:transparent}
+  & .xv-btw__model-btn{&:hover,&[aria-expanded='true']{background:var(--mac-control);color:var(--x-title)}&.is-custom{color:var(--x-title)}}
+  & .xv-btw__turn+.xv-btw__turn{padding-top:10px;border-top:1px solid var(--x-divider)}
+  & .xv-btw__input::placeholder{color:var(--x-meta)}
+  & .xv-btw__send{&:hover:not(:disabled){background:var(--x-accent-hover)}&:disabled{background:var(--x-selected);color:var(--x-meta);opacity:.65;cursor:default}}
+  & .modal.xcontrols>.modal__side{flex:none;flex-direction:row;align-items:stretch;gap:4px;padding:8px 10px;border-right:0;border-bottom:1px solid var(--x-divider);overflow-x:auto;& .mtab.xcontrols__tab{width:auto;flex:none;min-height:36px;padding:6px 10px}}
+  & .modal.xcontrols .xcontrols__body{padding:16px 14px 28px}
+  & .superagent-controls__field>.superagent-controls__usage{grid-column:1}
+  & .xerxes-logo-mark{overflow:hidden;border-radius:4px}
+  & .composer__images{border:0;border-radius:0;background:transparent;padding:8px 12px 0;-webkit-backdrop-filter:none;backdrop-filter:none}
+  & .composer__send{flex:none;grid-column:auto;grid-row:auto;margin:0;width:28px;height:28px;display:inline-grid;place-items:center;border:0;border-radius:999px;background:var(--x-accent);color:var(--x-on-accent);box-shadow:none;transition:background-color 110ms ease,color 110ms ease,opacity 110ms ease,transform 80ms ease;&:hover:not(:disabled){background:var(--x-accent-hover);filter:none}}
+  & .composer__send--stop{background:var(--x-stop-bg);color:var(--x-stop-fg);box-shadow:none;opacity:1}
+  & .composer-task-summary{padding:5px 11px;border:1px solid transparent !important;border-radius:10px !important;background:var(--x-chip) !important;font-size:var(--ui-font)}
+  & .xv-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--x-screen)}
+  & .studio-sheet{width:100%;max-width:none;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none;background:var(--x-screen);-webkit-backdrop-filter:none;backdrop-filter:none;animation:none}
+  & .setup-card{width:100%;max-width:520px;margin:auto;padding:16px;border:1px solid var(--x-hairline);border-radius:var(--r-lg);background:var(--x-card);box-shadow:var(--x-elev);&>footer{flex-wrap:wrap;gap:8px}}
+  & .render-error{margin:16px;padding:14px;border:1px solid var(--x-failed-border);border-radius:var(--r-md);background:var(--x-card);color:var(--x-title)}
+  & .palette{top:44px;width:min(520px,calc(100vw / var(--ui-zoom,1) - 16px));max-height:calc(100dvh / var(--ui-zoom,1) - 60px);border:1px solid var(--t3-glass-border,var(--x-separator));background:var(--x-popover);box-shadow:var(--mac-shadow);overflow:hidden}
+  & .xv-settings-jump__pill{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--x-secondary);font:400 12px/1 var(--sans);cursor:pointer;white-space:nowrap;transition:background-color 110ms ease,color 110ms ease}
+  & .xv-activity{flex:0 0 340px;min-width:0;overflow:auto;border-left:1px solid var(--x-divider);background:var(--x-screen)}
+  & .xv-runtime{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;width:calc(100% - 24px);max-width:var(--xv-column);margin:8px auto 0;box-sizing:border-box;padding:8px 11px;border:1px solid var(--x-needs-border);border-radius:var(--r-md);background:var(--x-needs-bg);color:var(--x-title);font-size:var(--ui-small);line-height:1.4;& button{flex:none;height:28px;padding:0 12px;border:1px solid var(--x-separator);border-radius:999px;background:var(--x-card);color:var(--x-title);font:500 var(--ui-small)/1 var(--sans);cursor:pointer;transition:background-color 110ms ease,border-color 110ms ease}}
+  & .xv-btw{container-type:inline-size;flex:none;display:flex;flex-direction:column;width:calc(100% - 24px);max-width:var(--xv-column);max-height:min(44vh,360px);margin:4px auto 4px;box-sizing:border-box;border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:14px;background:var(--x-popover);box-shadow:var(--x-elev);overflow:hidden}
+  & .xv-btw__title{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:600 var(--ui-font)/1.2 var(--sans);color:var(--x-title)}
+  & .xv-btw__badge{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:400 var(--ui-small)/1.2 var(--sans);color:var(--x-meta)}
+  & .xv-btw__action,& .xv-btw__close{flex:none;display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--x-meta);font:400 var(--ui-small)/1 var(--sans);white-space:nowrap;cursor:pointer;transition:background-color 100ms ease,color 100ms ease}
 }
-@media (max-width:300px){
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab>svg:first-child:not(:last-child){display:none}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-nav__tab{padding:0 6px}
-}
-
-/* History: Desktop-style popover anchored cleanly under the task title. */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history{position:absolute;z-index:140;top:36px;left:8px;right:8px;max-width:420px;max-height:min(420px,calc(100dvh / var(--ui-zoom,1) - 52px));display:flex;flex-direction:column;background:var(--x-popover);color:var(--x-title);border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:12px;box-shadow:var(--mac-shadow);overflow:hidden}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-history{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__search{display:flex;align-items:center;gap:7px;height:36px;margin:0;padding:0 12px;background:transparent;border:0;border-bottom:1px solid var(--x-hairline);border-radius:0;color:var(--x-meta)}
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-history__search:focus-within{border-bottom-color:color-mix(in srgb,var(--fg) 22%,transparent);color:var(--x-title)}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .xv-history__search:focus-within{border-bottom-color:var(--x-focus);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--x-title);font:inherit;box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__search input::placeholder{color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__new{display:flex !important;align-items:center;gap:7px;margin:6px 6px 2px;padding:6px 10px !important;border-radius:7px;color:var(--x-secondary) !important;font-weight:500;text-align:left;transition:background-color 100ms ease,color 100ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-history__new{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__new:hover{background:var(--mac-control) !important;color:var(--x-title) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__list{min-height:0;overscroll-behavior:contain;scroll-padding-block:4px;overflow:auto;padding:4px 6px 6px;display:flex;flex-direction:column;gap:2px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__row{display:flex !important;align-items:center;gap:8px;width:100%;min-height:32px;padding:5px 10px !important;text-align:left;border-radius:7px;color:var(--x-prose) !important;transition:background-color 100ms ease,color 100ms ease}
-:root[data-host='vscode'][data-session-density='compact']:not(#vscode-host):not(#vscode-layer) .xv-history__row{min-height:26px;padding:3px 8px !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__row--detailed{align-items:flex-start;padding:7px 10px !important}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-history__row{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__row.is-on{background:var(--x-selected) !important;color:var(--x-title) !important}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .xv-history__row.is-on{background:var(--vscode-quickInputList-focusBackground,var(--vscode-list-activeSelectionBackground)) !important;color:var(--vscode-quickInputList-focusForeground,var(--vscode-list-activeSelectionForeground,var(--fg))) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__row[aria-current]{font-weight:500;color:var(--x-title) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__meta{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--ui-small);font-weight:400;color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__shelf{padding:6px 10px 3px;font-size:10.5px;font-weight:500;letter-spacing:.03em;text-transform:uppercase;color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__age{flex:none;font-size:var(--ui-small);color:var(--x-meta);font-variant-numeric:tabular-nums}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__live{flex:none;font-size:var(--ui-small);color:var(--x-working);font-weight:500}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-history__empty{margin:10px 10px;color:var(--x-meta)}
-
-/* Workspace panels quick-launcher popover anchored cleanly under the left navigation strip */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels{position:absolute;z-index:145;top:calc(100% + 4px);left:8px;right:auto;width:min(276px,calc(100% - 16px));max-height:min(540px,calc(100dvh / var(--ui-zoom,1) - 88px));overflow:auto;padding:5px;display:flex;flex-direction:column;gap:1px;background:var(--x-popover);color:var(--x-title);border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:12px;box-shadow:var(--mac-shadow);box-sizing:border-box}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-panels{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__row{flex:none;display:flex !important;align-items:center;gap:9px;width:100%;min-height:32px;padding:6px 9px !important;border:0;border-radius:8px;background:transparent;text-align:left;color:var(--x-title) !important;cursor:pointer;transition:background-color 100ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-panels__row{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__row:hover{background:var(--mac-control) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__row.is-on{background:var(--x-selected) !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__row.is-on .xv-panels__icon{background:var(--x-accent-soft);color:var(--x-accent-text,var(--x-accent))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__icon{flex:none;display:inline-grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--x-chip);color:var(--x-secondary)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-panels__icon{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__label{font:400 var(--ui-font)/1.25 var(--sans);color:var(--x-title);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__desc{font:400 var(--ui-small)/1.3 var(--sans);color:var(--x-meta);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-panels__sep{height:1px;margin:4px -5px;background:var(--x-separator)}
-
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;text-align:center;color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-empty h2{margin:0;font:500 calc(var(--ui-large) + 3px)/1.3 var(--sans);letter-spacing:-.02em;color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-empty p{margin:0;max-width:34ch}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .btn--primary{background:var(--x-accent);color:var(--x-on-accent);border:0;border-radius:999px;padding:7px 15px;font:inherit;font-weight:500;cursor:pointer;transition:background-color 110ms ease,opacity 110ms ease,transform 80ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv-button,:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .btn--primary{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button:hover{background:var(--x-accent-hover)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button:disabled{opacity:.5;cursor:default}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button:active,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button:active:not(:disabled),:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send:active:not(:disabled),:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send:active:not(:disabled){transform:translateY(0.5px)}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) :is(.xv-button,.atelier.xv .xv-runtime button,.atelier.xv .composer__send,.atelier.xv .composer__toolbar .cchip,.atelier.xv .composer__toolbar .composer__icon,.atelier.xv .xv-btw__action,.atelier.xv .xv-btw__close,.atelier.xv .xv-btw__send,.xv .widget-frame__btn,.xv .artifact-card__open):focus-visible{outline:2px solid var(--x-focus);outline-offset:1px}
-
-/* ── Conversation & Reading Surface (Desktop Vibes / Neo parity) ───── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .stream{padding:14px 12px 24px;font:var(--t-prose);scrollbar-gutter:stable;background:var(--x-screen);overflow-x:hidden}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .stream::-webkit-scrollbar{width:8px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .stream__col{max-width:var(--xv-column);gap:12px}
-/* User message: Desktop Vibes right-aligned rounded bubble; Neo keeps left-accented quoted block */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user{position:relative;display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;align-items:flex-end;column-gap:4px;max-width:100%;width:100%}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user>.msg--user{order:2;flex:0 1 auto;width:fit-content;max-width:min(88%,540px);margin:4px 0 2px;padding:9px 13px;background:var(--x-user-bubble);border:1px solid var(--x-hairline);border-radius:14px;color:var(--x-title);box-shadow:none}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user{justify-content:flex-start}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user>.msg--user{width:100%;max-width:none;border:0;border-radius:0;box-shadow:inset 2px 0 0 var(--x-accent);padding:8px 12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user>.msg__images{order:0;flex:1 0 100%;width:100%;max-width:none;padding:0;margin:0 0 6px;justify-content:flex-end}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user>.msg__images{justify-content:flex-start}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user>.msg__actions{position:static;order:1;flex:none;align-self:flex-end;margin:0 2px 6px 0;opacity:0;transition:opacity 120ms}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg-turn--user:is(:hover,:focus-within)>.msg__actions{opacity:1;pointer-events:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg--user .msg__text{font:var(--t-body);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .md,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg__text{font-size:var(--ui-large)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv code,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv pre,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv kbd{font-family:var(--mono);font-size:var(--vscode-editor-font-size,12px)}
-:root[data-host='vscode'][data-font]:not(#vscode-host):not(#vscode-layer) .atelier.xv code,:root[data-host='vscode'][data-font]:not(#vscode-host):not(#vscode-layer) .atelier.xv pre,:root[data-host='vscode'][data-font]:not(#vscode-host):not(#vscode-layer) .atelier.xv kbd{font-size:calc(var(--ui-font) - 0.5px)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .md__codewrap{background:var(--x-sunken);border:1px solid var(--x-hairline);border-radius:10px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .md__codewrap{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .md__codebar{height:30px;padding:0 8px 0 12px;background:color-mix(in srgb,var(--fg) 3%,transparent);border-bottom:1px solid var(--x-divider);color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .md__codewrap>.md__code{background:transparent;padding:10px 12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv pre{background:var(--x-sunken);border-radius:var(--r-md)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv :not(pre):not(.md__link--code)>code:not(pre code){background:color-mix(in srgb,var(--fg) 8%,transparent);border:1px solid color-mix(in srgb,var(--fg) 7%,transparent);border-radius:5px;padding:1px 4.5px;color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv a{color:var(--x-accent-text,var(--vscode-textLink-foreground))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv a:hover{color:var(--x-accent-bright,var(--vscode-textLink-activeForeground))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .jump-latest{font-size:var(--ui-small);background:var(--x-popover);border:1px solid var(--x-separator);box-shadow:var(--x-elev)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .history-pager .btn{font-size:var(--ui-small)}
-
-/* Compact welcome: shares Desktop's hero polish, Phoenix emblem, meta chips & recent rows */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xerxes-logo-mark{overflow:hidden;border-radius:4px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .xerxes-logo-mark{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .stream--welcome{padding:20px 16px;display:flex;flex-direction:column;justify-content:center}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome--compact{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;max-width:440px;margin:0 auto;text-align:center}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__logo--compact{width:38px;height:38px;border-radius:10px;overflow:hidden;margin:0 auto 2px;object-fit:cover;box-shadow:none}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__logo--compact{border-radius:0;box-shadow:0 0 0 1px var(--x-separator)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__compact-title{margin:0;font:600 calc(var(--ui-large) + 5px)/1.3 var(--sans);letter-spacing:-.022em;color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__compact-meta{margin-top:-2px;display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome--compact .t3-hero__chip{display:inline-flex;align-items:center;gap:5px;height:auto;padding:0;border-radius:0;border:0;background:transparent;color:var(--x-meta);font:400 var(--ui-small)/1.2 var(--sans);font-variant-numeric:tabular-nums}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome--compact .t3-hero__chip{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .welcome__resume{width:100%;margin-top:8px;text-align:left}
-
-/* ── Composer: base/HC/Neo flex frame (never wraps Send button under textarea) ── */
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap{display:flex;flex-direction:column;gap:6px;width:100%;max-width:none;padding:6px 12px 10px;background:var(--x-screen);box-sizing:border-box;position:relative}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap::before{content:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock{display:block;max-width:var(--xv-column);width:100%;margin-left:auto;margin-right:auto;border:1px solid var(--t3-glass-border,var(--x-separator));border-bottom:0;border-radius:var(--r-md) var(--r-md) 0 0;background:var(--sh-composer);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;transition:border-color 140ms ease;box-sizing:border-box}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock>.composer{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:flex-end;gap:8px;padding:10px 10px 4px 12px;width:100%;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock>.composer::before{content:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-dock:focus-within{border-color:color-mix(in srgb,var(--fg) 22%,transparent);box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__images{border:0;border-radius:0;background:transparent;padding:8px 12px 0;-webkit-backdrop-filter:none;backdrop-filter:none}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__input{flex:1 1 auto;width:auto;min-width:0;min-height:38px;padding:2px 0;border:0;border-radius:0;background:transparent;outline:none;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;font:var(--t-body);line-height:20px;color:var(--x-title)}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__input:is(:focus,:focus-visible){outline:none !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__input::placeholder{color:var(--x-meta);opacity:1}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send{flex:none;grid-column:auto;grid-row:auto;margin:0;width:28px;height:28px;display:inline-grid;place-items:center;border:0;border-radius:999px;background:var(--x-accent);color:var(--x-on-accent);box-shadow:none;transition:background-color 110ms ease,color 110ms ease,opacity 110ms ease,transform 80ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send:hover:not(:disabled){background:var(--x-accent-hover);filter:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send:disabled{background:var(--x-selected);color:var(--x-meta);box-shadow:none;opacity:.5}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send--stop{background:var(--x-stop-bg);color:var(--x-stop-fg);box-shadow:none;opacity:1}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send--stop:hover{background:var(--x-stop-hover)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer__toolbar{position:static;margin-top:-6px;margin-bottom:0;width:100%;max-width:var(--xv-column);margin-left:auto;margin-right:auto;min-height:34px;padding:2px 6px 6px;display:flex;align-items:center;flex-wrap:wrap;gap:2px;overflow:hidden;background:var(--sh-composer);border:1px solid var(--t3-glass-border,var(--x-separator));border-top:0;border-radius:0 0 var(--r-md) var(--r-md);box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none;box-sizing:border-box;transition:border-color 140ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer__toolbar>.composer__flex{display:block;flex:1 1 auto;min-width:4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer__toolbar>.composer__icon:first-child,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer__toolbar>.dictation{position:static;left:auto;right:auto;bottom:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:focus-within :is(.composer-dock,.composer__toolbar){border-color:color-mix(in srgb,var(--fg) 22%,transparent)}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:focus-within :is(.composer-dock,.composer__toolbar){border-color:var(--x-focus)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar :is(.cchip,.composer__icon){height:26px;padding:0 7px;gap:4px;border-radius:7px;font:400 var(--ui-small)/1 var(--sans);color:var(--x-meta);background:transparent;border-color:transparent;box-shadow:none;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar :is(.cchip,.composer__icon):hover:not(:disabled){background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .composer__icon{width:28px;padding:0;justify-content:center;flex:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .composer__aside-icon.is-on{background:var(--x-accent-soft);color:var(--x-accent-text,var(--x-accent))}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .chipanchor{min-width:0;max-width:100%}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .chipanchor>.cchip{max-width:100%}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .t3-model-trigger{min-width:0;max-width:100%;height:28px;padding:0 8px;gap:5px;border-radius:8px;overflow:hidden;font-size:var(--ui-font)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .t3-model-trigger__name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .t3-model-trigger__effort{flex:none;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-status,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .streamstatus{font-size:var(--ui-small)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-task-summary{max-width:var(--xv-column);padding:5px 11px;border:1px solid transparent !important;border-radius:10px !important;background:var(--x-chip) !important;font-size:var(--ui-font)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-task-summary>button{padding:4px 2px}
 @container (max-width:420px){:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .delegation-chip{display:none}}
-
-/* ── Vibes Composer: concentric rounded card + circular bottom-right Send ── */
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock){
-  display:grid;
-  grid-template-columns:minmax(0,1fr) auto;
-  column-gap:0;
-  row-gap:0;
-  width:100%;
-  max-width:calc(var(--xv-column) + 24px);
-  margin-inline:auto;
-  padding:6px 12px 12px;
-  background:var(--x-screen);
-  isolation:isolate;
+:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock){ display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:0; row-gap:0; width:100%; max-width:calc(var(--xv-column) + 24px); margin-inline:auto; padding:6px 12px 12px; background:var(--x-screen); isolation:isolate; }
+:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv{
+  & .composer-wrap:not(.agent-dock){
+    &::before{content:'';position:absolute;left:0;right:0;top:-24px;height:24px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--x-screen))}
+    &>*{grid-column:1 / -1}
+    &>.hints{grid-row:1}
+    &>:is(.acp-banner){grid-row:1;margin:0 0 8px}
+    &>.composer-status{grid-row:2;margin-bottom:6px}
+    &>.composer-task-summary{grid-row:3;margin-bottom:8px}
+    &>.composer-dock,&>.composer-dock>.composer{display:contents}
+    & .composer__images{grid-column:1 / -1;grid-row:4;background:var(--sh-composer);border:1px solid var(--x-hairline);border-bottom:0;border-radius:18px 18px 0 0;padding:10px 12px 4px}
+    & .composer__input{grid-column:1 / -1;grid-row:5;width:100%;min-height:46px;padding:12px 14px 4px;background:var(--sh-composer);border:1px solid var(--x-hairline);border-bottom:0;border-radius:18px 18px 0 0;box-shadow:none;box-sizing:border-box;position:relative;z-index:1;transition:border-color 140ms ease}
+    &:has(.composer__images) .composer__input{border-top:0;border-radius:0;box-shadow:none;padding-top:6px}
+    &>.composer__toolbar{grid-column:1 / -1;grid-row:6;margin:0;min-height:42px;padding:4px 46px 8px 8px;display:flex;align-items:center;flex-wrap:nowrap;gap:2px;overflow:hidden;background:var(--sh-composer);border:1px solid var(--x-hairline);border-top:0;border-radius:0 0 18px 18px;box-shadow:none;transition:border-color 140ms ease}
+    & .composer__send{grid-column:2;grid-row:6;align-self:center;justify-self:end;z-index:2;width:30px;height:30px;margin:0 8px 4px 0;border-radius:999px}
+    &:focus-within :is(.composer__images,.composer__input,.composer__toolbar){border-color:color-mix(in srgb,var(--fg) 22%,transparent)}
+  }
 }
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)::before{
-  content:'';
-  position:absolute;
-  left:0;right:0;top:-24px;height:24px;
-  pointer-events:none;
-  background:linear-gradient(to bottom,transparent,var(--x-screen));
-}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>*{grid-column:1 / -1}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.hints{grid-row:1}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>:is(.acp-banner,.acp-banner-stack){grid-row:1;margin:0 0 8px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-status{grid-row:2;margin-bottom:6px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-task-summary{grid-row:3;margin-bottom:8px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock,
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer{display:contents}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock) .composer__images{grid-column:1 / -1;grid-row:4;background:var(--sh-composer);border:1px solid var(--x-hairline);border-bottom:0;border-radius:18px 18px 0 0;padding:10px 12px 4px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock) .composer__input{grid-column:1 / -1;grid-row:5;width:100%;min-height:46px;padding:12px 14px 4px;background:var(--sh-composer);border:1px solid var(--x-hairline);border-bottom:0;border-radius:18px 18px 0 0;box-shadow:none;box-sizing:border-box;position:relative;z-index:1;transition:border-color 140ms ease}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock):has(.composer__images) .composer__input{border-top:0;border-radius:0;box-shadow:none;padding-top:6px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer__toolbar{grid-column:1 / -1;grid-row:6;margin:0;min-height:42px;padding:4px 46px 8px 8px;display:flex;align-items:center;flex-wrap:nowrap;gap:2px;overflow:hidden;background:var(--sh-composer);border:1px solid var(--x-hairline);border-top:0;border-radius:0 0 18px 18px;box-shadow:none;transition:border-color 140ms ease}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock) .composer__send{grid-column:2;grid-row:6;align-self:center;justify-self:end;z-index:2;width:30px;height:30px;margin:0 8px 4px 0;border-radius:999px}
-:root[data-host='vscode'][data-style='vibes']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock):focus-within :is(.composer__images,.composer__input,.composer__toolbar){border-color:color-mix(in srgb,var(--fg) 22%,transparent)}
-
-/* ── Neo Composer in VS Code: crisp square framed input + unframed toolbar below ── */
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .stream{scrollbar-gutter:stable;padding-left:20px;padding-right:12px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .stream--welcome{padding-left:20px;padding-right:20px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap{gap:6px;padding:8px 20px 12px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock{border:1px solid var(--x-separator);border-radius:0;background:var(--sh-composer)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer-dock>.composer{padding:8px 8px 8px 11px;align-items:center;gap:8px}
 :root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{content:'❯';grid-column:auto;grid-row:auto;flex:none;align-self:center;justify-self:auto;padding:0;line-height:20px;font:700 13px/20px var(--mono);color:var(--x-accent);pointer-events:none}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock) .composer__input{min-height:24px;padding:2px 0;line-height:20px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send{width:28px;height:28px;border-radius:0;box-shadow:none}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap>.composer__toolbar{margin-top:0;min-height:30px;padding:0;border:0;border-radius:0;background:transparent;flex-wrap:nowrap}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:focus-within .composer-dock{border-color:var(--x-accent)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:focus-within .composer__toolbar{border-color:transparent}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar :is(.cchip,.composer__icon,.t3-model-trigger){border-radius:0}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-task-summary{border-radius:0 !important}
-
-/* ── Unified Model Popover (.t3-mpop) in narrow VS Code sidebars ───── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop{max-width:calc(100vw / var(--ui-zoom,1) - 16px);max-height:min(460px,calc(100dvh / var(--ui-zoom,1) - 76px));background:var(--x-popover);border:1px solid var(--t3-glass-border,var(--x-separator));box-shadow:var(--mac-shadow)}
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__search:focus-within{border-bottom-color:color-mix(in srgb,var(--fg) 22%,transparent)}
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__search input:focus,
-:root[data-host='vscode']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__search input:focus-visible{outline:none;box-shadow:none;border-color:transparent}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop{border-radius:0}
 @media (max-width:540px){
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop{width:calc(100vw / var(--ui-zoom,1) - 16px);height:auto;max-height:min(480px,calc(100dvh / var(--ui-zoom,1) - 76px))}
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__rail{width:42px;padding:6px 4px}
@@ -509,155 +289,13 @@
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__effort{width:100%;flex:none;border-left:0;border-top:1px solid var(--x-hairline);padding-bottom:10px;overflow:visible}
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__kbd{display:none}
 }
-
-/* ── Inline workspace view stage & clean sheets ────────────────────── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-stage{position:relative;flex:1 1 auto;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-body[hidden]{display:none !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-sheet-host{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;min-height:0;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-sheet-host .studio-backdrop{position:absolute;inset:0;z-index:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-stage--with-nav .xv-sheet-host .studio-sheet>header{display:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv ~ .studio-backdrop,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-backdrop{padding:0;align-items:stretch;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet{width:100%;max-width:none;max-height:none;height:100%;border:0;border-radius:0;box-shadow:none;background:var(--x-screen);-webkit-backdrop-filter:none;backdrop-filter:none;animation:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>.studio-sheet-content{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>.studio-sheet-content:has(>.swarm-board){display:flex;flex-direction:column;overflow:hidden}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>.studio-sheet-content>.swarm-board{flex:1 1 auto;min-height:0;height:100%;max-height:100%;overflow:hidden}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>header{flex:none;height:38px;padding:0 8px 0 14px;border-bottom:1px solid var(--x-divider);background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>header>button{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:var(--x-meta);cursor:pointer;transition:background-color 110ms ease,color 110ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>header>button:hover{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .acp-customize{padding:16px 14px 32px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .acp-customize__heading h1{margin:0;line-height:1.2}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .studio-form{padding:12px 14px 28px;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page{padding:12px 14px 14px;min-height:100%;display:flex;flex-direction:column;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet>.studio-sheet-content>.rsec{padding:12px 14px 24px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page>.rsec{flex:1 1 auto;display:flex;flex-direction:column;padding:0;min-height:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search{display:flex;align-items:center;gap:8px;height:32px;margin:0 0 12px;padding:0 10px;border:1px solid var(--x-hairline);border-radius:var(--r-sm);background:var(--x-sunken);color:var(--x-meta);box-sizing:border-box;transition:border-color 120ms ease,color 120ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent);color:var(--x-title)}
-:root[data-host='vscode'][data-high-contrast]:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search:focus-within{border-color:var(--x-focus)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search>svg{flex:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec__search input{flex:1 1 auto;min-width:0;width:100%;height:100%;margin:0 !important;padding:0 !important;border:0 !important;border-radius:0 !important;background:transparent !important;color:var(--x-title);font:400 var(--ui-font)/1 var(--sans);box-shadow:none !important;outline:none !important}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page__footer{flex:none;margin-top:auto;padding-top:12px;border-top:1px solid var(--x-divider);display:flex;align-items:center;justify-content:flex-start;gap:8px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page__export{display:inline-flex;align-items:center;gap:6px;height:30px;margin:0;padding:0 13px;border:1px solid var(--x-hairline);border-radius:999px;background:var(--x-card);color:var(--x-secondary);font:500 var(--ui-small)/1 var(--sans);transition:background-color 110ms ease,border-color 110ms ease,color 110ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page__export{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artifacts-page__export:hover:not(:disabled){background:var(--x-selected);border-color:var(--x-separator);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .rsec,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artdoc{min-width:0;max-width:100%;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .artdoc__head{flex-wrap:wrap;gap:6px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .outputs,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .specialists{padding:12px 14px 24px;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .studio-split{grid-template-columns:minmax(0,1fr);min-height:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .studio-split>nav{border-right:0;border-bottom:1px solid var(--x-hairline);max-height:180px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .studio-split>section{padding:14px 10px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .usage{padding:14px 14px 28px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .activity-details{padding:12px 14px 0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .activity-panel{padding:12px 14px 24px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet .railstatus__head>strong{font:600 calc(var(--ui-large) + 3px)/1.3 var(--sans);letter-spacing:-.02em}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-pill--acp>:is(svg,img){display:block;flex:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-pill--acp>.xv-pill__label{line-height:1.15}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet h2{font:600 var(--ui-large)/1.2 var(--sans);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .studio-sheet button{font-size:var(--ui-font)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv :is(.modal,.palette){max-width:calc(100vw / var(--ui-zoom,1) - 16px)}
-
-/* First-run setup & error fallback: opaque solid backdrop + narrow-pane safe stacking */
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .setup-backdrop{position:fixed;inset:0;z-index:160;display:flex;align-items:flex-start;justify-content:center;padding:14px;overflow-y:auto;background:var(--x-screen);-webkit-backdrop-filter:none;backdrop-filter:none;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .setup-card{width:100%;max-width:520px;margin:auto;padding:16px;border:1px solid var(--x-hairline);border-radius:var(--r-lg);background:var(--x-card);box-shadow:var(--x-elev);box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .setup-steps>div{grid-template-columns:22px minmax(0,1fr);gap:4px 10px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .setup-steps>div>button{grid-column:2;justify-self:start;margin-top:4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .setup-card>footer{flex-wrap:wrap;gap:8px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .render-error{margin:16px;padding:14px;border:1px solid var(--x-failed-border);border-radius:var(--r-md);background:var(--x-card);color:var(--x-title)}
-
-/* Command Palette & Session Search: Desktop popover polish + narrow-width safe footer */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .palette{top:44px;width:min(520px,calc(100vw / var(--ui-zoom,1) - 16px));max-height:calc(100dvh / var(--ui-zoom,1) - 60px);border:1px solid var(--t3-glass-border,var(--x-separator));background:var(--x-popover);box-shadow:var(--mac-shadow);overflow:hidden}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv :is(.palette__in,.xv-btw__input,.xv-history__search input):is(:focus,:focus-visible){outline:none !important;box-shadow:none !important}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .palette{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .palette__foot{flex-wrap:wrap;gap:6px 10px;padding:8px 12px;border-top:1px solid var(--x-divider);background:color-mix(in srgb,var(--fg) 2%,transparent)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .palette__foot .palette__hint{margin-left:0;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-
-/* Question & Approval Cards (.vq): crisp narrow-pane padding and balanced action bar */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq{margin:6px auto 4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__card{border-color:var(--t3-glass-border,var(--x-separator));background:var(--x-card);box-shadow:var(--x-elev)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__bar{padding:9px 12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__q{padding:12px 14px 8px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__q--approval{padding:11px 14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__body{padding:10px 14px 0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__opts{padding:4px 12px 12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__actions{padding:10px 12px;gap:8px;justify-content:flex-end}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__actions-left{margin-right:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .vq__actions-right{justify-content:flex-end}
-
-/* Plan stays reachable in High Contrast fallback toolbar. */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .composer__text[aria-pressed]{display:inline-flex}
 @container (max-width:300px){:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__toolbar .composer__text[aria-pressed]{display:none}}
-
-/* ── Settings: single scrolling page with Desktop's grouped cards & zero clipping ── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .backdrop:has(>.modal){align-items:stretch;justify-content:stretch;padding:0;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .backdrop>.modal,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal{width:100%;max-width:none;height:100%;max-height:none;flex-direction:column;border:0;border-radius:0;box-shadow:none;background:var(--x-screen);-webkit-backdrop-filter:none;backdrop-filter:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__head{flex:none;display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 8px 0 14px;border-bottom:1px solid var(--x-divider);background:var(--x-screen);font:500 var(--ui-large)/1 var(--sans);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-head__title{font:500 var(--ui-large)/1 var(--sans);letter-spacing:-.01em;color:var(--x-title)}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .backdrop>.modal, :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal{width:100%;max-width:none;height:100%;max-height:none;flex-direction:column;border:0;border-radius:0;box-shadow:none;background:var(--x-screen);-webkit-backdrop-filter:none;backdrop-filter:none}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-jump{flex:none;display:flex;flex-wrap:wrap;max-height:24dvh;overflow:auto;overscroll-behavior:contain;align-items:center;gap:4px;padding:7px 12px;border-bottom:1px solid var(--x-divider);background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-jump__pill{flex:none;height:26px;padding:0 10px;border:0;border-radius:999px;background:transparent;color:var(--x-secondary);font:400 12px/1 var(--sans);cursor:pointer;white-space:nowrap;transition:background-color 110ms ease,color 110ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-jump__pill{border-radius:0;padding:0 7px;font:500 11px/1 var(--mono)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-jump__pill:hover{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-jump__pill.is-on{background:var(--x-selected);color:var(--x-title);font-weight:500}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .backdrop>.modal>.modal__main,
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main{container-type:inline-size;flex:1 1 auto;min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;padding:14px 14px 24px;scrollbar-gutter:auto;background:var(--x-screen);box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main>*{max-width:none;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-body{display:flex;flex-direction:column;gap:0;width:100%;max-width:720px;margin:0 auto;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-section{display:flex;flex-direction:column;width:100%;min-width:0;box-sizing:border-box;scroll-margin-top:12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-section+.xv-settings-section{margin-top:26px;padding-top:22px;border-top:1px solid var(--x-divider)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-settings-section>*+:is(.field,section,.rowlist,.tierlist,.row,.pcardlist,.optlist,.modecards,.settings-group,.provgrid,.provider-accounts,.settings-actions){margin-top:14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main>h2.modal__title:not(:first-child){margin-top:28px;padding-top:18px;border-top:1px solid var(--x-divider)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__title{font:500 calc(var(--ui-large) + 5px)/1.25 var(--sans);letter-spacing:-.02em;color:var(--x-title);margin:0 0 6px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__sub{font:400 var(--ui-font)/1.55 var(--sans);color:var(--x-secondary);margin:0 0 16px;max-width:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main :is(.row__t,.opt__label,.pcard__name,.settings-group--padded>.field>label){font-weight:400;color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main :is(.row__s,.opt__desc,.pcard__meta,.settings-group--padded>.field>.field__note){color:var(--x-secondary)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main :is(.settings-group,.rowlist,.optlist,.pcardlist,.tiercard,.tierdefault-card,.modecard,.provcard){background:var(--x-card);border:1px solid var(--x-hairline);box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg{flex-wrap:wrap;max-width:100%;box-sizing:border-box;padding:3px;gap:2px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-sunken)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main :is(.seg,.seg button,.btn){border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg button{height:28px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:var(--x-secondary);font:400 12px/1 var(--sans);box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg button:hover:not(.is-on){background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg button.is-on{background:var(--x-selected);border:0;color:var(--x-title);font-weight:500;box-shadow:none}
-:root[data-host='vscode'][data-theme='light']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg button.is-on{background:#ffffff;box-shadow:0 1px 2px rgb(0 0 0 / 6%)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .btn{border-radius:999px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provgrid{grid-template-columns:minmax(0,1fr);gap:10px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tierlist{display:flex;flex-direction:column;gap:10px;width:100%;min-width:0;margin:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tiercard{width:100%;min-width:0;box-sizing:border-box;padding:14px 15px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tierdefault-card{width:100%;min-width:0;box-sizing:border-box;padding:14px 15px;margin-top:12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tieractions{width:100%;box-sizing:border-box;flex-wrap:wrap;margin-top:14px;padding-top:14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard{width:100%;min-width:0;box-sizing:border-box;padding:13px 14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__main{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__text{min-width:0;flex:1 1 auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__title{flex-wrap:wrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__tools{display:flex;flex-wrap:wrap;gap:6px;flex:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard--add{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;text-align:left}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .rowlist{width:100%;min-width:0;box-sizing:border-box;margin:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .settings-group--padded{padding:14px 15px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg{flex-wrap:wrap;max-width:100%;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .terminal-font-field{width:100%;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .terminal-font-field__row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:100%;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .terminal-font-field__row>input{flex:1 1 160px;min-width:0;max-width:100%;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .terminal-font-field__preview{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;width:100%;min-width:0;margin:6px 0 0;overflow-wrap:anywhere}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-field{width:100%;min-width:0;margin:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:8px;width:100%;min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-width:0;padding:8px;border:1px solid var(--x-hairline);border-radius:10px;background:var(--x-sunken);color:var(--x-title);text-align:left;cursor:pointer;box-sizing:border-box}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card:hover{border-color:var(--x-separator);background:var(--x-card)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card.is-on{border-color:var(--x-accent);background:color-mix(in srgb,var(--x-accent) 9%,var(--x-card));box-shadow:0 0 0 1px var(--x-accent)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-preview{height:44px;border-radius:6px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-preview{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card__label{font:500 var(--ui-font)/1.25 var(--sans);color:var(--x-title);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .palette-card__desc{font:400 var(--ui-small)/1.35 var(--sans);color:var(--x-meta);white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .optlist{width:100%;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;gap:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .optlist>.opt{width:100%;min-width:0;box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:13px 14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .modecards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .modecard{min-width:0;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provider-accounts__login{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;width:100%;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provider-accounts__select{flex:1 1 180px;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provider-accounts__login>input{flex:1 1 140px;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .keyhints{display:flex;flex-wrap:wrap;gap:6px 12px}
-/* Container-responsive stacking so 300px–540px VS Code sidebars NEVER clip Settings */
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .backdrop>.modal>.modal__main, :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main{container-type:inline-size;flex:1 1 auto;min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;padding:14px 14px 24px;scrollbar-gutter:auto;background:var(--x-screen);box-sizing:border-box}
+:root[data-host='vscode'][data-theme='light']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .seg button.is-on{background:#fff;box-shadow:0 1px 2px rgb(0 0 0 / 6%)}
 @container (max-width:560px){
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .rowlist>.row.settings-row-control{grid-template-columns:minmax(0,1fr);gap:10px}
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .modecards{grid-template-columns:minmax(0,1fr)}
@@ -669,53 +307,26 @@
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provider-accounts__select{flex:1 1 100%}
 }
 @media (max-width:560px){
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .rowlist>.row.settings-row-control{grid-template-columns:minmax(0,1fr);gap:10px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .modecards{grid-template-columns:minmax(0,1fr)}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tiercard__fields{grid-template-columns:minmax(0,1fr);gap:10px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tierdefault-card{flex-direction:column;align-items:stretch;gap:10px}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .tierdefault-card__control{flex:none;width:100%;min-width:0}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__main{flex-direction:column;align-items:stretch}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provcard__tools{width:100%}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal__main .provider-accounts__select{flex:1 1 100%}
+  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv{
+    & .modal__main{& .rowlist>.row.settings-row-control,& .tiercard__fields{grid-template-columns:minmax(0,1fr);gap:10px}& .modecards{grid-template-columns:minmax(0,1fr)}& .tierdefault-card{flex-direction:column;align-items:stretch;gap:10px}& .tierdefault-card__control{flex:none;width:100%;min-width:0}& .provcard__main{flex-direction:column;align-items:stretch}& .provcard__tools{width:100%}& .provider-accounts__select{flex:1 1 100%}}
+  }
 }
-
-/* The working/compacting status line spans the box it sits on. */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv :is(.composer-status,.hints){max-width:var(--xv-column);margin-left:auto;margin-right:auto}
-
-/* One conversation column: full width in a sidebar, centred reading column in a wide editor. */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv :is(.stream__col,.composer-dock,.composer__toolbar,.composer-status,.composer-task-summary,.hints){width:100%;max-width:var(--xv-column);margin-left:auto;margin-right:auto;box-sizing:border-box}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .msg--agent{max-width:none}
-
-/* Wide view: the conversation and, beside it, the task's activity. */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-body{flex:1 1 auto;min-height:0;display:flex}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-body>.xv-chat,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-body>.xv-empty{flex:1 1 auto;min-width:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-activity{flex:0 0 340px;min-width:0;overflow:auto;border-left:1px solid var(--x-divider);background:var(--x-screen)}
-/* Runtime update notice: inset banner matching Desktop's calm amber notice grammar */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;width:calc(100% - 24px);max-width:var(--xv-column);margin:8px auto 0;box-sizing:border-box;padding:8px 11px;border:1px solid var(--x-needs-border);border-radius:var(--r-md);background:var(--x-needs-bg);color:var(--x-title);font-size:var(--ui-small);line-height:1.4}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime__text{flex:1 1 160px;min-width:0;color:var(--x-prose)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button{flex:0 0 auto;height:28px;padding:0 12px;border:1px solid var(--x-separator);border-radius:999px;background:var(--x-card);color:var(--x-title);font:500 var(--ui-small)/1 var(--sans);cursor:pointer;transition:background-color 110ms ease,border-color 110ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button:hover:not(:disabled){background:var(--x-selected);border-color:var(--x-accent)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button:disabled{opacity:.5;cursor:default}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-pill--swarm[data-working='true']{color:var(--x-working) !important;background:var(--x-accent-soft) !important;border-color:color-mix(in srgb,var(--x-accent) 32%,transparent) !important}
-
-/* ── Ephemeral Side Question (/btw) floating card above composer ───── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw{container-type:inline-size;flex:0 0 auto;display:flex;flex-direction:column;width:calc(100% - 24px);max-width:var(--xv-column);max-height:min(44vh,360px);margin:4px auto 4px;box-sizing:border-box;border:1px solid var(--t3-glass-border,var(--x-separator));border-radius:14px;background:var(--x-popover);box-shadow:var(--x-elev);overflow:hidden}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw{border-radius:0;box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__head{flex:none;display:flex;align-items:center;gap:6px;min-width:0;min-height:32px;padding:0 6px 0 12px;border-bottom:1px solid var(--x-divider);background:color-mix(in srgb,var(--fg) 2.5%,transparent)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__title{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:600 var(--ui-font)/1.2 var(--sans);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__badge{flex:0 1 auto;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:400 var(--ui-small)/1.2 var(--sans);color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__flex{flex:1 1 4px;min-width:4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__actions{flex:none;display:inline-flex;align-items:center;gap:2px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__action,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__close{flex:none;display:inline-flex;align-items:center;gap:3px;height:24px;padding:0 6px;border:0;border-radius:6px;background:transparent;color:var(--x-meta);font:400 var(--ui-small)/1 var(--sans);white-space:nowrap;cursor:pointer;transition:background-color 100ms ease,color 100ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__action:hover,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__close:hover{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__bar{flex:none;display:flex;align-items:center;min-width:0;min-height:28px;padding:2px 8px;border-bottom:1px solid var(--x-divider);background:transparent}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;height:24px;min-height:24px;padding:0 7px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--x-secondary);font:400 var(--ui-small)/1 var(--sans);cursor:pointer;transition:background-color 100ms ease,color 100ms ease}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn:hover,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn[aria-expanded='true']{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn.is-custom{color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn:focus{outline:none;box-shadow:none}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv{
+  & .xv-btw__model-btn{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;height:24px;min-height:24px;padding:0 7px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--x-secondary);font:400 var(--ui-small)/1 var(--sans);cursor:pointer;transition:background-color 100ms ease,color 100ms ease;&:focus{outline:none;box-shadow:none}}
+  & .xv-btw__body{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px}
+  & .xv-btw__empty{margin:0;color:var(--x-secondary);font:400 var(--ui-font)/1.5 var(--sans)}
+  & .xv-btw__q{font:500 var(--ui-font)/1.4 var(--sans);color:var(--x-title)}
+  & .xv-btw__a{display:flex;flex-direction:column;gap:4px;color:var(--x-prose);font:400 var(--ui-font)/1.55 var(--sans)}
+  & .xv-btw__thinking{color:var(--x-meta);font-style:italic}
+  & .xv-btw__err{margin:0;color:var(--x-failed-text);font-size:var(--ui-small)}
+  & .xv-btw__model{color:var(--x-meta);font:400 var(--ui-small)/1.2 var(--mono)}
+  & .xv-btw__form{flex:none;display:flex;align-items:center;gap:6px;padding:7px 8px 7px 12px;border-top:1px solid var(--x-divider);background:var(--sh-composer)}
+  & .xv-btw__input{flex:1 1 auto;min-width:0;border:0;outline:0;background:transparent;color:var(--x-title);font:400 var(--ui-font)/1.4 var(--sans)}
+  & .xv-btw__send{flex:none;display:inline-grid;place-items:center;width:26px;height:26px;border:0;border-radius:999px;background:var(--x-accent);color:var(--x-on-accent);cursor:pointer;transition:background-color 110ms ease}
+  & .modal.xcontrols{flex-direction:column;width:calc(100vw - 16px);height:calc(100dvh - 16px);max-width:none;max-height:none}
+  & .superagent-controls__field{grid-template-columns:minmax(0,1fr);gap:4px}
+}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model-btn:focus-visible{outline:none;box-shadow:0 0 0 1px var(--x-accent)}
-/* Hide ephemeral badge on narrow sidebars (<420px) so Copy/Clear/Close stay comfortably visible. */
 @container (max-width:420px){
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__badge{display:none}
 }
@@ -723,88 +334,17 @@
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw{width:calc(100% - 20px)}
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__badge{display:none}
 }
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__body{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:10px 12px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__empty{margin:0;color:var(--x-secondary);font:400 var(--ui-font)/1.5 var(--sans)}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__turn{display:flex;flex-direction:column;gap:6px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__turn+.xv-btw__turn{padding-top:10px;border-top:1px solid var(--x-divider)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__q{font:500 var(--ui-font)/1.4 var(--sans);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__a{display:flex;flex-direction:column;gap:4px;color:var(--x-prose);font:400 var(--ui-font)/1.55 var(--sans)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__thinking{color:var(--x-meta);font-style:italic}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__err{margin:0;color:var(--x-failed-text);font-size:var(--ui-small)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__model{color:var(--x-meta);font:400 var(--ui-small)/1.2 var(--mono)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__form{flex:none;display:flex;align-items:center;gap:6px;padding:7px 8px 7px 12px;border-top:1px solid var(--x-divider);background:var(--sh-composer)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__input{flex:1 1 auto;min-width:0;border:0;outline:0;background:transparent;color:var(--x-title);font:400 var(--ui-font)/1.4 var(--sans)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__input::placeholder{color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send{flex:none;display:inline-grid;place-items:center;width:26px;height:26px;border:0;border-radius:999px;background:var(--x-accent);color:var(--x-on-accent);cursor:pointer;transition:background-color 110ms ease}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send:hover:not(:disabled){background:var(--x-accent-hover)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send:disabled{background:var(--x-selected);color:var(--x-meta);opacity:.65;cursor:default}
-
-/* ── Polished flat hairline Swarm Board styles in VS Code ─────────── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-board{padding:10px 14px 14px;gap:8px;background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-board__overview,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-roster,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-feed-pane,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector{border:0;border-radius:0;background:transparent;padding:0;box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-member,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-msg,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__turn{border:0;border-bottom:1px solid var(--x-hairline);border-radius:0;background:transparent;padding:7px 2px;box-shadow:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-member:last-child,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-msg:last-child,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__turn:last-child{border-bottom:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-member__activity{color:var(--x-meta);font:400 var(--ui-small)/1.35 var(--sans)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__bar{display:flex;align-items:center;gap:6px;padding:0 0 8px;border-bottom:1px solid var(--x-hairline)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__spacer{flex:1}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__facts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 0;color:var(--x-meta);font:400 var(--ui-small)/1.35 var(--sans)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__section+.swarm-inspector__section{margin-top:10px;padding-top:10px;border-top:1px solid var(--x-hairline)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__cap{margin:0 0 6px;color:var(--x-meta);font:600 var(--ui-small)/1.2 var(--sans)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__tool{display:flex;align-items:center;gap:6px;padding:3px 0;font-size:var(--ui-small)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__tool-sum,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__tool-state,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__turn-role{color:var(--x-meta);font-size:var(--ui-small)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__tool-state{margin-left:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-composer{border-top:1px solid var(--x-hairline);padding-top:8px;background:transparent}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-composer textarea,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-composer input,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector input{background:var(--x-sunken);color:var(--x-title);border:1px solid var(--x-hairline);border-radius:var(--r-sm)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-composer textarea:focus,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-composer input:focus,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector input:focus{border-color:var(--x-focus);outline:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-board__graph{background:var(--x-screen);border-top:1px solid var(--x-hairline)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__replay{padding:7px 4px;background:transparent}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__controls{padding:6px 4px}
-
-/* ── XERXES Supervisor Controls & Safety Panel in narrow VS Code panes ─── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols{flex-direction:column;width:calc(100vw - 16px);height:calc(100dvh - 16px);max-width:none;max-height:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side{flex:none;flex-direction:row;align-items:stretch;gap:4px;padding:8px 10px;border-right:0;border-bottom:1px solid var(--x-divider);overflow-x:auto}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .cap{display:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .mtab.xcontrols__tab{width:auto;flex:none;min-height:36px;padding:6px 10px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols>.modal__side .mtab.xcontrols__tab .xcontrols__hint{display:none}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .modal.xcontrols .xcontrols__body{padding:16px 14px 28px}
+:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer){
+  & .xv{& .swarm-member:last-child,& .swarm-msg:last-child,& .swarm-inspector__turn:last-child{border-bottom:0}& .widget-frame__btn:hover,& .artifact-card__open:hover{background:var(--mac-control);color:var(--x-title)}}
+  & .xv .swarm-inspector__section+.swarm-inspector__section{margin-top:10px;padding-top:10px;border-top:1px solid var(--x-hairline)}
+  & .xv .swarm-inspector input:focus{border-color:var(--x-focus);outline:0}
+  & .xv-title:hover,& .xv-title[aria-expanded='true'],& .swarm-model-picker__item:hover:not(:disabled),& .btw-model-pop__item:hover:not(:disabled){background:var(--mac-control)}
+  & .xv .artifact-card:hover{border-color:var(--x-separator)}
+}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls fieldset{padding:12px 14px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls__field{grid-template-columns:minmax(0,1fr);gap:4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .superagent-controls__field>.superagent-controls__usage{grid-column:1}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__select{background:var(--x-sunken);color:var(--x-title);border-color:var(--x-hairline)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__stage{padding:6px 4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-battlefield__zone-outer{fill:var(--x-card)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-graph__legend{padding:8px 4px}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .swarm-inspector__tool-output{background:var(--x-sunken);border-color:var(--x-hairline)}
 :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .swarm-model-picker,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .btw-model-pop,:root[data-host='vscode'] .btw-model-pop{background:var(--x-popover);border-color:var(--t3-glass-border,var(--x-separator));color:var(--x-title);box-shadow:var(--mac-shadow)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .swarm-model-picker__search,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .swarm-model-picker__custom-input,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .btw-model-pop__search,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .btw-model-pop__custom-input{background:var(--x-sunken);border-color:var(--x-hairline);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .swarm-model-picker__item:hover:not(:disabled),:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .btw-model-pop__item:hover:not(:disabled){background:var(--mac-control)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .swarm-model-picker__item.is-active,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .btw-model-pop__item.is-active{background:var(--x-selected);color:var(--x-title)}
-
-/* ── Generative UI widget frame, ArtifactCard & LearnedBadge parity ── */
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame{border-color:var(--x-hairline);background:var(--x-card);border-radius:var(--r-lg)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__bar{background:var(--x-card);border-bottom-color:var(--x-hairline)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__badge{background:var(--x-chip);border-color:var(--x-hairline);color:var(--x-secondary)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__btn{color:var(--x-secondary)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__btn:hover{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__stage{background:var(--x-screen)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .widget-frame__source{background:var(--x-sunken)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card{width:100%;max-width:none;min-height:36px;padding:7px 11px;border:1px solid var(--x-hairline);border-radius:12px;background:var(--x-card)}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv .artifact-card{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card:hover{border-color:var(--x-separator)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card__icon{width:auto;height:auto;background:transparent;border:0;color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card__title{color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card__meta{color:var(--x-meta)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card__open{border:1px solid var(--x-hairline);background:transparent;color:var(--x-secondary);border-radius:999px;padding:0 10px}
-:root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .xv .artifact-card__open{border-radius:0}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .artifact-card__open:hover{background:var(--mac-control);color:var(--x-title)}
-:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv .learned-badge{background:transparent;border:0;border-radius:0;min-width:0;padding:0;color:var(--x-meta);font-variant-numeric:tabular-nums;box-shadow:none}
 @media (prefers-reduced-motion:reduce){
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *,
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *::before,
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *::after{transition-duration:.001ms !important;animation-duration:.001ms !important}
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button:active,
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button:active,
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .composer__send:active,
-  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-btw__send:active{transform:none !important}
+  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *::before,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv *::after{transition-duration:.001ms !important;animation-duration:.001ms !important}
+  :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .xv-button:active,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv .xv-runtime button:active,:root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier.xv :is(.composer__send:active,.xv-btw__send:active){transform:none !important}
 }

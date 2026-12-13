@@ -1,55 +1,35 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { applyWorkspacePatch, inspectDestination, recoverWorkspaceApply, listWorkspaceIntegrations, inspectWorkspaceIntegration, type WorkspaceApplyResult } from './workspaceApply.js'
-import { createHash } from 'node:crypto'
-import { parseWorktreeRef, parseWorktreeSource, WorktreeSetupError } from '../agents/worktreeOptions.js'
-import { mkdir, realpath, unlink, readdir, lstat, rename } from 'node:fs/promises'
+
+import { lstat, mkdir, readdir, realpath, unlink } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+
 import type { SubagentWorktree, SubagentWorktreePort } from '../agents/subagentManager.js'
-import { loadWorkspaceSetup, runWorkspaceSetup } from './workspaceSetup.js'
+import { parseWorktreeRef, parseWorktreeSource, WorktreeSetupError } from '../agents/worktreeOptions.js'
+import { atomicWriteJson, isMissingFileError } from '../core/atomicFs.js'
+import { GIT_NO_HOOKS_ARGS, sanitizedGitEnv } from '../core/git.js'
+import { errorMessage } from '../core/parse.js'
 import { captureWorkingTree } from './workingTreeCapture.js'
+import { applyWorkspacePatch, inspectDestination, inspectWorkspaceIntegration, listWorkspaceIntegrations, recoverWorkspaceApply, type WorkspaceApplyResult } from './workspaceApply.js'
+import { loadWorkspaceSetup, runWorkspaceSetup } from './workspaceSetup.js'
 
 interface Ownership { id: string; taskId: string; path: string; branch: string; base: string; snapshotTree?: string }
 
-// Git enumerates sibling worktrees while registering/removing one. Concurrent
-// mutations can expose a directory before its commondir file has been written.
-// Share the queue across adapters for the same canonical Git common directory;
-// only registry mutations serialize, never the children's tool/provider work.
+const UUID_RE = /^[a-f0-9-]{36}$/, SHA_RE = /^[a-f0-9]{40,64}$/, SHA256_RE = /^[a-f0-9]{64}$/
+const STATUS_ARGS = ['status', '--porcelain', '--untracked-files=all', '--ignored'] as const
 const worktreeRegistryMutations = new Map<string, Promise<void>>()
 
 async function mutateWorktreeRegistry<Value>(root: string, operation: () => Promise<Value>): Promise<Value> {
   const pending = (worktreeRegistryMutations.get(root) ?? Promise.resolve()).then(operation)
   const settled = pending.then(() => undefined, () => undefined)
   worktreeRegistryMutations.set(root, settled)
-  try { return await pending }
-  finally { if (worktreeRegistryMutations.get(root) === settled) worktreeRegistryMutations.delete(root) }
+  try { return await pending } finally { if (worktreeRegistryMutations.get(root) === settled) worktreeRegistryMutations.delete(root) }
 }
 
-export interface AgentWorkspaceRecord {
-  readonly id: string
-  readonly taskId?: string
-  readonly path: string
-  readonly branch: string
-  readonly error?: string
-}
-export interface AgentWorkspaceReview extends AgentWorkspaceRecord {
-  readonly setup?: string
-  readonly reviewId: string
-  readonly base: string
-  readonly snapshotTree?: string
-  readonly head: string
-  readonly status: string
-  readonly diff: string
-}
-export interface AgentWorkspaceApplyCheck {
-  readonly destinationState?: string
-  readonly reviewId: string
-  readonly destination: string
-  readonly destinationHead: string
-  readonly canApply: boolean
-  readonly checkedAt: string
-  readonly error?: string
-}
+export interface AgentWorkspaceRecord { readonly id: string; readonly taskId?: string; readonly path: string; readonly branch: string; readonly error?: string }
+export interface AgentWorkspaceReview extends AgentWorkspaceRecord { readonly setup?: string; readonly reviewId: string; readonly base: string; readonly snapshotTree?: string; readonly head: string; readonly status: string; readonly diff: string }
+export interface AgentWorkspaceApplyCheck { readonly destinationState?: string; readonly reviewId: string; readonly destination: string; readonly destinationHead: string; readonly canApply: boolean; readonly checkedAt: string; readonly error?: string }
+
 export interface ManagedAgentWorktrees extends SubagentWorktreePort {
   list(after?: string): Promise<{ records: readonly AgentWorkspaceRecord[]; next?: string }>
   inspect(id: string): Promise<AgentWorkspaceReview>
@@ -60,175 +40,151 @@ export interface ManagedAgentWorktrees extends SubagentWorktreePort {
   inspectIntegration(id: string): ReturnType<typeof inspectWorkspaceIntegration>
 }
 
+const unlinkQuiet = (path: string): Promise<void> => unlink(path).catch(error => { if (!isMissingFileError(error)) throw error })
+const withDeadline = (signal?: AbortSignal): AbortSignal => signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000)
+const treeFor = (root: string, id: string): SubagentWorktree => ({ path: join(root, id), branch: `xerxes/agent-${id}` })
+
+async function collectBounded(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader(), decoder = new TextDecoder()
+  let bytes = 0, text = ''
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return text + decoder.decode()
+      if ((bytes += chunk.value.byteLength) > 1_048_576) throw new Error('Agent worktree Git output exceeds 1 MiB; preserve the checkout for inspection')
+      text += decoder.decode(chunk.value, { stream: true })
+    }
+  } finally { reader.releaseLock() }
+}
+
 /** Git-only isolation adapter. No shared-checkout fallback and no automatic commits. */
 export function nativeSubagentWorktrees(repository: string, options: { setupConfigPath?: string; setupPolicy?: 'configured' | 'disabled' } = {}): ManagedAgentWorktrees {
   const cwd = resolve(repository)
-  const gitEnvironment: Record<string, string | undefined> = { ...Bun.env, GIT_OPTIONAL_LOCKS: '0' }
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX']) delete gitEnvironment[name]
+  const gitEnv = sanitizedGitEnv(Bun.env, { GIT_OPTIONAL_LOCKS: '0' })
+
   const git = async (args: readonly string[], directory = cwd, environment: Record<string, string> = {}, raw = false, signal?: AbortSignal): Promise<string> => {
     signal?.throwIfAborted()
-    const process = Bun.spawn(['git', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: directory, env: { ...gitEnvironment, ...environment }, stdout: 'pipe', stderr: 'pipe', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000) })
-    const collect = async (stream: ReadableStream<Uint8Array>) => {
-      const reader = stream.getReader()
-      const decoder = new TextDecoder()
-      let bytes = 0, text = ''
-      try {
-        for (;;) {
-          const chunk = await reader.read()
-          if (chunk.done) return text + decoder.decode()
-          bytes += chunk.value.byteLength
-          if (bytes > 1_048_576) throw new Error('Agent worktree Git output exceeds 1 MiB; preserve the checkout for inspection')
-          text += decoder.decode(chunk.value, { stream: true })
-        }
-      } finally { reader.releaseLock() }
-    }
+    const proc = Bun.spawn(['git', ...GIT_NO_HOOKS_ARGS, ...args], { cwd: directory, env: { ...gitEnv, ...environment }, stdout: 'pipe', stderr: 'pipe', signal: withDeadline(signal) })
     let result: [number, string, string]
-    try { result = await Promise.all([process.exited, collect(process.stdout), collect(process.stderr)]) }
-    catch (error) { process.kill(); await process.exited; throw error }
-    const [code, output, error] = result
-    if (code !== 0) throw new Error(`Agent worktree Git operation failed: ${error.trim().slice(0, 4000) || `exit ${code}`}`)
-    return raw ? output : output.trim()
+    try { result = await Promise.all([proc.exited, collectBounded(proc.stdout), collectBounded(proc.stderr)]) }
+    catch (error) { proc.kill(); await proc.exited; throw error }
+    if (result[0] !== 0) throw new Error(`Agent worktree Git operation failed: ${result[2].trim().slice(0, 4000) || `exit ${result[0]}`}`)
+    return raw ? result[1] : result[1].trim()
   }
-  const storage = async (create = true) => {
-    const common = await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])
-    const root = join(await realpath(common), 'xerxes-agent-worktrees')
+
+  const toplevel = () => git(['rev-parse', '--show-toplevel'])
+  const storage = async (create = true): Promise<string> => {
+    const root = join(await realpath(await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])), 'xerxes-agent-worktrees')
     if (create) await mkdir(root, { recursive: true, mode: 0o700 })
-    // A redirected ownership directory cannot authorize cleanup elsewhere.
-    const canonical = await realpath(root).catch(error => { if (!create && (error as NodeJS.ErrnoException).code === 'ENOENT') return root; throw error })
+    const canonical = await realpath(root).catch(error => { if (!create && isMissingFileError(error)) return root; throw error })
     if (canonical !== root) throw new Error('Agent worktree ownership directory must not be a symlink')
     return root
   }
+
   const ownership = async (tree: SubagentWorktree): Promise<{ record: Ownership; manifest: string }> => {
-    const root = await storage(false)
-    const id = tree.branch.replace(/^xerxes\/agent-/, '')
-    if (!/^[a-f0-9-]{36}$/.test(id) || tree.branch !== `xerxes/agent-${id}` || tree.path !== join(root, id)) throw new Error('Worktree is not owned by this agent host')
-    const manifest = join(root, `${id}.json`)
-    const info = await lstat(manifest)
+    const root = await storage(false), id = tree.branch.replace(/^xerxes\/agent-/, '')
+    if (!UUID_RE.test(id) || tree.branch !== `xerxes/agent-${id}` || tree.path !== join(root, id)) throw new Error('Worktree is not owned by this agent host')
+    const manifest = join(root, `${id}.json`), info = await lstat(manifest)
     if (!info.isFile() || info.size > 65536) throw new Error('Invalid agent worktree manifest file')
     const record = await Bun.file(manifest).json() as Partial<Ownership>
-    if (record.id !== id || record.path !== tree.path || record.branch !== tree.branch || typeof record.taskId !== 'string' || typeof record.base !== 'string' || !/^[a-f0-9]{40,64}$/.test(record.base)) throw new Error('Invalid agent worktree ownership record')
-    if (record.snapshotTree !== undefined && (typeof record.snapshotTree !== 'string' || !/^[a-f0-9]{40,64}$/.test(record.snapshotTree))) throw new Error('Invalid captured workspace tree')
+    if (record.id !== id || record.path !== tree.path || record.branch !== tree.branch || typeof record.taskId !== 'string' || typeof record.base !== 'string' || !SHA_RE.test(record.base)) throw new Error('Invalid agent worktree ownership record')
+    if (record.snapshotTree !== undefined && (typeof record.snapshotTree !== 'string' || !SHA_RE.test(record.snapshotTree))) throw new Error('Invalid captured workspace tree')
     if (await realpath(tree.path) !== tree.path || await git(['rev-parse', '--show-toplevel'], tree.path) !== tree.path || await git(['branch', '--show-current'], tree.path) !== tree.branch) throw new Error('Agent worktree identity changed; preserve it for review')
     return { record: record as Ownership, manifest }
   }
-  const clean = async (tree: SubagentWorktree, record: Ownership) => {
-    if (await git(['rev-parse', 'HEAD'], tree.path) !== record.base) return false
-    // Ignored files may be valuable setup/results; they also prevent removal.
-    return (await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], tree.path)) === ''
-  }
+
+  const clean = async (tree: SubagentWorktree, record: Ownership): Promise<boolean> =>
+    await git(['rev-parse', 'HEAD'], tree.path) === record.base && (await git(STATUS_ARGS, tree.path)) === ''
+
   const service: ManagedAgentWorktrees = {
     async list(after) {
-      if (after !== undefined && !/^[a-f0-9-]{36}$/.test(after)) throw new Error('Invalid workspace cursor')
+      if (after !== undefined && !UUID_RE.test(after)) throw new Error('Invalid workspace cursor')
       const root = await storage(false)
-      const names = await readdir(root).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error })
+      const names = await readdir(root).catch(error => { if (isMissingFileError(error)) return [] as string[]; throw error })
       if (names.length > 4096) throw new Error('Workspace inventory exceeds 4096 entries; inspect a specific workspace ID')
-      const results: AgentWorkspaceRecord[] = []
-      const selected = names.filter(name => /^[a-f0-9-]{36}\.json$/.test(name) && (after === undefined || name.slice(0, -5) > after)).sort()
+      const selected = names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n) && (after === undefined || n.slice(0, -5) > after)).sort()
+      const records: AgentWorkspaceRecord[] = []
       for (const name of selected.slice(0, 100)) {
-        if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue
-        const id = name.slice(0, -5)
-        const tree = { path: join(root, id), branch: 'xerxes/agent-' + id }
-        try {
-          const { record } = await ownership(tree)
-          results.push({ id, taskId: record.taskId, ...tree })
-        } catch (error) { results.push({ id, ...tree, error: error instanceof Error ? error.message : String(error) }) }
+        const id = name.slice(0, -5), tree = treeFor(root, id)
+        try { records.push({ id, taskId: (await ownership(tree)).record.taskId, ...tree }) }
+        catch (error) { records.push({ id, ...tree, error: errorMessage(error) }) }
       }
-      return { records: results, ...(selected.length > 100 ? { next: results.at(-1)!.id } : {}) }
+      return { records, ...(selected.length > 100 ? { next: records.at(-1)!.id } : {}) }
     },
+
     async inspect(id) {
-      if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Workspace ID must be the allocation UUID from /workspaces')
-      const root = await storage(false)
-      const tree = { path: join(root, id), branch: 'xerxes/agent-' + id }
-      const { record } = await ownership(tree)
-      const baseline = record.snapshotTree ?? record.base
-      const head = await git(['rev-parse', 'HEAD'], tree.path)
-      const status = await git(['status', '--porcelain', '--untracked-files=all', '--ignored'], tree.path)
-      const index = join(root, id + '.review-index-' + crypto.randomUUID())
-      const environment = { GIT_INDEX_FILE: index }
+      if (!UUID_RE.test(id)) throw new Error('Workspace ID must be the allocation UUID from /workspaces')
+      const root = await storage(false), tree = treeFor(root, id), { record } = await ownership(tree), baseline = record.snapshotTree ?? record.base
+      const head = await git(['rev-parse', 'HEAD'], tree.path), status = await git(STATUS_ARGS, tree.path)
+      const index = join(root, `${id}.review-index-${crypto.randomUUID()}`), env = { GIT_INDEX_FILE: index }
       let diff: string
       try {
-        await git(['read-tree', baseline], tree.path, environment)
-        await git(['add', '--intent-to-add', '-A', '--', '.'], tree.path, environment)
-        diff = await git(['diff', '--no-renames', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', baseline, '--'], tree.path, environment, true)
-      } finally {
-        await unlink(index).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error })
-      }
-      const reviewId = createHash('sha256').update(JSON.stringify({ id, base: record.base, snapshotTree: record.snapshotTree, head, diff })).digest('hex')
+        await git(['read-tree', baseline], tree.path, env)
+        await git(['add', '--intent-to-add', '-A', '--', '.'], tree.path, env)
+        diff = await git(['diff', '--no-renames', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', baseline, '--'], tree.path, env, true)
+      } finally { await unlinkQuiet(index) }
+      const reviewId = new Bun.CryptoHasher('sha256').update(JSON.stringify({ id, base: record.base, snapshotTree: record.snapshotTree, head, diff })).digest('hex')
       const setupFile = Bun.file(join(root, `${id}.setup.json`))
       let setup: string | undefined
       if (await setupFile.exists()) {
         if (setupFile.size > 65536) throw new Error('Workspace setup record exceeds 64 KiB')
-        const result = await setupFile.json() as Record<string, unknown>
-        setup = ['status', 'error', 'stdout', 'stderr'].filter(key => typeof result[key] === 'string').map(key => `${key}: ${key === 'status' && result[key] === 'running' ? 'incomplete; completion not recorded' : String(result[key]).slice(0, 4000)}`).join('\n')
+        const res = await setupFile.json() as Record<string, unknown>
+        setup = ['status', 'error', 'stdout', 'stderr'].filter(k => typeof res[k] === 'string')
+          .map(k => `${k}: ${k === 'status' && res[k] === 'running' ? 'incomplete; completion not recorded' : String(res[k]).slice(0, 4000)}`).join('\n')
       }
       return { id, reviewId, taskId: record.taskId, ...tree, base: record.base, ...(record.snapshotTree ? { snapshotTree: record.snapshotTree } : {}), ...(setup === undefined ? {} : { setup }), head, status, diff }
     },
+
     async checkApply(id, reviewId) {
-      if (!/^[a-f0-9]{64}$/.test(reviewId)) throw new Error('Refresh the workspace review before checking integration')
+      if (!SHA256_RE.test(reviewId)) throw new Error('Refresh the workspace review before checking integration')
       const review = await service.inspect(id)
       if (review.reviewId !== reviewId) throw new Error('Agent changes changed since review; refresh before checking integration')
-      const destination = await git(['rev-parse', '--show-toplevel'])
-      const destinationHead = await git(['rev-parse', 'HEAD'])
-      const result = { reviewId, destination, destinationHead, checkedAt: new Date().toISOString() }
+      const destination = await toplevel(), destinationHead = await git(['rev-parse', 'HEAD'])
+      const base = { reviewId, destination, destinationHead, checkedAt: new Date().toISOString() }
       if (destination === review.path) throw new Error('Cannot integrate a workspace into itself')
-      if (!review.diff) return { ...result, canApply: false, error: 'No changes from starting state' }
-      const root = await storage(false)
-      const patch = join(root, id + '.apply-check-' + crypto.randomUUID() + '.patch')
+      if (!review.diff) return { ...base, canApply: false, error: 'No changes from starting state' }
+      const patch = join(await storage(false), `${id}.apply-check-${crypto.randomUUID()}.patch`)
       try {
         await Bun.write(patch, review.diff, { mode: 0o600 })
         try {
           await git(['apply', '--check', '--whitespace=nowarn', patch], destination)
-          const snapshot = await inspectDestination(git, destination, patch)
-          return { ...result, destinationHead: snapshot.head, destinationState: snapshot.state, canApply: true }
-        } catch (error) {
-          return { ...result, canApply: false, error: error instanceof Error ? error.message : String(error) }
-        }
-      } finally { await unlink(patch).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }) }
+          const snap = await inspectDestination(git, destination, patch)
+          return { ...base, destinationHead: snap.head, destinationState: snap.state, canApply: true }
+        } catch (error) { return { ...base, canApply: false, error: errorMessage(error) } }
+      } finally { await unlinkQuiet(patch) }
     },
+
     async apply(id, reviewId, destinationState) {
       const review = await service.inspect(id)
       if (review.reviewId !== reviewId) throw new Error('Agent changes changed since review; refresh before applying')
-      if (!/^[a-f0-9]{64}$/.test(destinationState)) throw new Error('Check integration before applying changes')
-      const destination = await git(['rev-parse', '--show-toplevel'])
+      if (!SHA256_RE.test(destinationState)) throw new Error('Check integration before applying changes')
+      const destination = await toplevel()
       if (destination === review.path) throw new Error('Cannot integrate a workspace into itself')
       return applyWorkspacePatch({ git, destination, storage: await storage(false), patch: review.diff, destinationState, reviewId })
     },
-    async recoverIntegration(id) {
-      return recoverWorkspaceApply({ git, destination: await git(['rev-parse', '--show-toplevel']), storage: await storage(false), id })
-    },
-    async integrations(after) {
-      return listWorkspaceIntegrations(await storage(false), await git(['rev-parse', '--show-toplevel']), after)
-    },
-    async inspectIntegration(id) {
-      return inspectWorkspaceIntegration(git, await storage(false), await git(['rev-parse', '--show-toplevel']), id)
-    },
+
+    async recoverIntegration(id) { return recoverWorkspaceApply({ git, destination: await toplevel(), storage: await storage(false), id }) },
+    async integrations(after) { return listWorkspaceIntegrations(await storage(false), await toplevel(), after) },
+    async inspectIntegration(id) { return inspectWorkspaceIntegration(git, await storage(false), await toplevel(), id) },
+
     async create(request) {
       request.signal?.throwIfAborted()
-      const allocateGit = (args: readonly string[], directory = cwd, environment: Record<string, string> = {}, raw = false) => git(args, directory, environment, raw, request.signal)
+      const allocateGit = (args: readonly string[], dir = cwd, env: Record<string, string> = {}, raw = false) => git(args, dir, env, raw, request.signal)
       if (!request.taskId.trim()) throw new Error('Agent worktree requires a task identity')
-      const selectedRef = parseWorktreeRef(request.config?._nativeSubagentWorktreeRef)
-      const source = parseWorktreeSource(request.config?._nativeSubagentWorktreeSource)
+      const selectedRef = parseWorktreeRef(request.config?._nativeSubagentWorktreeRef), source = parseWorktreeSource(request.config?._nativeSubagentWorktreeSource)
       if (source && selectedRef) throw new Error('worktree_source and worktree_ref are mutually exclusive')
-      const ref = selectedRef ?? 'HEAD'
-      const base = await allocateGit(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])
-      // Sandboxed execution hosts must never run an owner/repository setup
-      // command on the host before their enforced execution boundary exists.
-      const setup = options.setupPolicy === 'disabled' ? undefined
-        : await loadWorkspaceSetup(await allocateGit(['rev-parse', '--show-toplevel']), options.setupConfigPath)
-      const root = await storage()
-      const id = crypto.randomUUID()
-      const record: Ownership = { id, taskId: request.taskId, path: join(root, id), branch: `xerxes/agent-${id}`, base }
+      const base = await allocateGit(['rev-parse', '--verify', '--end-of-options', `${selectedRef ?? 'HEAD'}^{commit}`])
+      const setup = options.setupPolicy === 'disabled' ? undefined : await loadWorkspaceSetup(await allocateGit(['rev-parse', '--show-toplevel']), options.setupConfigPath)
+      const root = await storage(), id = crypto.randomUUID(), record: Ownership = { id, taskId: request.taskId, ...treeFor(root, id), base }
       let flattened = false
       if (source) {
-        const sourceRoot = await allocateGit(['rev-parse', '--show-toplevel'])
-        const snapshot = await captureWorkingTree({ git: allocateGit, directory: sourceRoot, indexDirectory: root, base,
+        const snapshot = await captureWorkingTree({
+          git: allocateGit, directory: await allocateGit(['rev-parse', '--show-toplevel']), indexDirectory: root, base,
           importObjects: async (directory, tree, destination) => {
-            const deadline = request.signal ? AbortSignal.any([request.signal, AbortSignal.timeout(60_000)]) : AbortSignal.timeout(60_000)
-            // Transfer only objects reachable from this captured tree. No refs,
-            // configuration, ignored files, or child Git directories are copied.
-            const pack = Bun.spawn(['git', 'pack-objects', '--stdout', '--revs'], { cwd: directory, env: gitEnvironment, stdin: new Blob([tree + '\n']), stdout: 'pipe', stderr: 'pipe', signal: deadline })
+            const deadline = withDeadline(request.signal)
+            const pack = Bun.spawn(['git', ...GIT_NO_HOOKS_ARGS, 'pack-objects', '--stdout', '--revs'], { cwd: directory, env: gitEnv, stdin: new Blob([tree + '\n']), stdout: 'pipe', stderr: 'pipe', signal: deadline })
             try {
-              const unpack = Bun.spawn(['git', 'index-pack', '--stdin'], { cwd: destination, env: gitEnvironment, stdin: pack.stdout, stdout: 'ignore', stderr: 'pipe', signal: deadline })
+              const unpack = Bun.spawn(['git', ...GIT_NO_HOOKS_ARGS, 'index-pack', '--stdin'], { cwd: destination, env: gitEnv, stdin: pack.stdout, stdout: 'ignore', stderr: 'pipe', signal: deadline })
               try {
                 const [packed, unpacked] = await Promise.all([pack.exited, unpack.exited, new Response(pack.stderr).text(), new Response(unpack.stderr).text()])
                 if (packed !== 0 || unpacked !== 0) throw new Error('Could not transfer captured nested repository objects; retry workspace creation')
@@ -236,38 +192,28 @@ export function nativeSubagentWorktrees(repository: string, options: { setupConf
             } finally { pack.kill(); await pack.exited }
           },
         })
-        record.snapshotTree = snapshot.tree
-        flattened = snapshot.flattened
+        record.snapshotTree = snapshot.tree; flattened = snapshot.flattened
       }
-      // Write ownership before Git can create resources. Failed setup leaves
-      // its record and any partial checkout available for explicit recovery.
-      await Bun.write(join(root, `${id}.json`), JSON.stringify(record), { mode: 0o600 })
+      await atomicWriteJson(join(root, `${id}.json`), record, { mode: 0o600, spaces: 0 })
       await mutateWorktreeRegistry(root, () => allocateGit(['worktree', 'add', '-b', record.branch, record.path, base]))
       if (record.snapshotTree) {
         await allocateGit(['read-tree', '--reset', '-u', record.snapshotTree], record.path)
-        // Copied edits remain ordinary working files, visible to git diff; do not
-        // import the parent staging selection into an independent agent index.
-        // Flattened child files must stay in the independent index: restoring
-        // gitlinks would hide their contents from ordinary agent Git commands.
         if (!flattened) await allocateGit(['read-tree', base], record.path)
       }
       if (setup) {
-        try { await runWorkspaceSetup(setup, record.path, request.signal, async result => {
-          const temporary = join(root, `${id}.setup-${crypto.randomUUID()}.tmp`)
-          await Bun.write(temporary, JSON.stringify(result), { mode: 0o600 })
-          await rename(temporary, join(root, `${id}.setup.json`))
-        }) }
-        catch (error) { throw new WorktreeSetupError(`Workspace setup failed; retained checkout ${record.path}; details ${join(root, `${id}.setup.json`)}`, { path: record.path, branch: record.branch }, error) }
+        const setupPath = join(root, `${id}.setup.json`)
+        try { await runWorkspaceSetup(setup, record.path, request.signal, result => atomicWriteJson(setupPath, result, { mode: 0o600, spaces: 0 })) }
+        catch (error) { throw new WorktreeSetupError(`Workspace setup failed; retained checkout ${record.path}; details ${setupPath}`, { path: record.path, branch: record.branch }, error) }
       }
       return { path: record.path, branch: record.branch }
     },
-    async isClean(tree) { const { record } = await ownership(tree); return clean(tree, record) },
+
+    async isClean(tree) { return clean(tree, (await ownership(tree)).record) },
     async remove(tree) {
       const { record, manifest } = await ownership(tree)
       if (!await clean(tree, record)) throw new Error('Agent worktree has files or commits to review; refusing cleanup')
       await mutateWorktreeRegistry(dirname(manifest), () => git(['worktree', 'remove', tree.path]))
       await unlink(manifest)
-      // Keep the branch reference. Cleanup never deletes unmerged history.
     },
   }
   return service

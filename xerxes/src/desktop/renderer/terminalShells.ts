@@ -3,17 +3,10 @@
 
 import { text, type RpcRecord } from './desktopRpc.js'
 
-export interface ShellRow {
-  readonly id: string
-  readonly running: boolean
-}
-
-/** Label the runtime gives shells opened from this tab (daemon `terminal.open`). */
+export interface ShellRow { readonly id: string; readonly running: boolean }
 export const USER_SHELL_LABEL = 'User shell'
 
-/** Shells you opened here, by label — agent PTYs are labelled with their command. */
-export function userShells(terminals: readonly RpcRecord[]): ShellRow[] {
-  return terminals
-    .filter(row => row.kind === 'pty' && text(row.label) === USER_SHELL_LABEL && row.running === true && typeof row.id === 'string')
-    .map(row => ({ id: row.id as string, running: true }))
-}
+export const userShells = (terminals: readonly RpcRecord[]): ShellRow[] =>
+  terminals
+    .filter(r => r.kind === 'pty' && text(r.label) === USER_SHELL_LABEL && r.running === true && typeof r.id === 'string')
+    .map(r => ({ id: r.id as string, running: true }))

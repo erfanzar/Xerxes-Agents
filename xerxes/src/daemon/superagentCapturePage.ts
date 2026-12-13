@@ -8,8 +8,7 @@ import { workspaceCaptureView } from './superagentCaptureView.js'
 export function openWorkspaceCapturePage(runtime: Pick<DaemonRuntime, 'listSessions'>, root: string, capturedAt: number, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const view = workspaceCaptureView(runtime, root, capturedAt)
-  let closed = false
-  let origin = ''
+  let closed = false, origin = ''
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const url = new URL(request.url)
     if (closed || url.origin !== origin || url.pathname !== `/capture/${view.viewId}` || url.search || url.hash) return new Response('Not found', { status: 404 })
@@ -19,14 +18,11 @@ export function openWorkspaceCapturePage(runtime: Pick<DaemonRuntime, 'listSessi
   origin = `http://127.0.0.1:${server.port}`
   const close = (): void => {
     if (closed) return
-    closed = true
-    clearTimeout(timer)
-    signal?.removeEventListener('abort', close)
-    void server.stop(true)
+    closed = true; clearTimeout(timer); signal?.removeEventListener('abort', close); void server.stop(true)
   }
   const timer = setTimeout(close, 10_000)
+  timer.unref?.()
   signal?.addEventListener('abort', close, { once: true })
   if (signal?.aborted) close()
-  return Object.freeze({ root: view.root, viewId: view.viewId, capturedAt: view.capturedAt,
-    url: `${origin}/capture/${view.viewId}`, current: () => !closed, close })
+  return Object.freeze({ root: view.root, viewId: view.viewId, capturedAt: view.capturedAt, url: `${origin}/capture/${view.viewId}`, current: () => !closed, close })
 }

@@ -4,133 +4,69 @@
 import { expect, test } from 'bun:test'
 
 import {
-  MemoryProviderRegistry,
-  MemoryProviderRegistryError,
-  UnknownMemoryProviderError,
-  activeMemoryProvider,
-  createMemoryToolCall,
-  memoryProviderRegistry,
-  registerMemoryProvider,
-  setActiveMemoryProvider,
-  type MemoryProvider,
-  type MemoryToolCall,
+  MemoryProviderRegistry, MemoryProviderRegistryError, UnknownMemoryProviderError, activeMemoryProvider,
+  createMemoryToolCall, memoryProviderRegistry, registerMemoryProvider, setActiveMemoryProvider,
+  type MemoryProvider, type MemoryToolCall,
 } from '../src/memory/index.js'
 
-class RecordingMemoryProvider implements MemoryProvider {
-  readonly calls: MemoryToolCall[] = []
-  readonly lifecycle: string[] = []
-  readonly name: string
-
-  constructor(name: string) {
-    this.name = name
-  }
-
-  async getToolSchemas() {
-    return [{ name: `${this.name}_search` }]
-  }
-
-  async handleToolCall(call: MemoryToolCall) {
-    this.calls.push(call)
-    return { ok: true }
-  }
-
-  async initialize(): Promise<void> {
-    this.lifecycle.push('initialize')
-  }
-
-  async isAvailable(): Promise<boolean> {
-    return true
-  }
-
-  async onDelegation(parentSessionId: string, childSessionId: string): Promise<void> {
-    this.lifecycle.push(`delegation:${parentSessionId}:${childSessionId}`)
-  }
-
-  async onMemoryWrite(reference: string, content: string): Promise<void> {
-    this.lifecycle.push(`write:${reference}:${content}`)
-  }
-
-  async onPreCompress(_state: unknown): Promise<void> {
-    this.lifecycle.push('pre-compress')
-  }
-
-  async onSessionEnd(_state: unknown): Promise<void> {
-    this.lifecycle.push('session-end')
-  }
-
-  async onTurnStart(_state: unknown): Promise<void> {
-    this.lifecycle.push('turn-start')
-  }
-
-  async shutdown(): Promise<void> {
-    this.lifecycle.push('shutdown')
+function recordingProvider(name: string): MemoryProvider & { calls: MemoryToolCall[]; lifecycle: string[] } {
+  const calls: MemoryToolCall[] = [], lifecycle: string[] = []
+  return {
+    name, calls, lifecycle,
+    getToolSchemas: async () => [{ name: `${name}_search` }],
+    handleToolCall: async c => { calls.push(c); return { ok: true } },
+    initialize: async () => void lifecycle.push('initialize'),
+    isAvailable: async () => true,
+    onDelegation: async (p, c) => void lifecycle.push(`delegation:${p}:${c}`),
+    onMemoryWrite: async (r, c) => void lifecycle.push(`write:${r}:${c}`),
+    onPreCompress: async () => void lifecycle.push('pre-compress'),
+    onSessionEnd: async () => void lifecycle.push('session-end'),
+    onTurnStart: async () => void lifecycle.push('turn-start'),
+    shutdown: async () => void lifecycle.push('shutdown'),
   }
 }
 
 test('memory provider registry lists, selects, replaces, and removes one active provider', () => {
-  const registry = new MemoryProviderRegistry()
-  const alpha = new RecordingMemoryProvider('alpha')
-  const beta = new RecordingMemoryProvider('beta')
-
-  registry.register(beta)
-  registry.register(alpha)
-  expect(registry.listNames()).toEqual(['alpha', 'beta'])
-  expect(registry.active()).toBeUndefined()
-  expect(registry.setActive('alpha')).toBe(alpha)
-  expect(registry.active()).toBe(alpha)
-
-  const replacement = new RecordingMemoryProvider('alpha')
-  registry.register(replacement)
-  expect(registry.active()).toBe(replacement)
-  expect(registry.unregister('alpha')).toBeTrue()
-  expect(registry.active()).toBeUndefined()
-  expect(registry.unregister('alpha')).toBeFalse()
-  expect(() => registry.setActive('missing')).toThrow(UnknownMemoryProviderError)
-  expect(() => registry.register(new RecordingMemoryProvider(' '))).toThrow(MemoryProviderRegistryError)
+  const reg = new MemoryProviderRegistry(), alpha = recordingProvider('alpha'), beta = recordingProvider('beta')
+  reg.register(beta); reg.register(alpha)
+  expect(reg.listNames()).toEqual(['alpha', 'beta'])
+  expect(reg.active()).toBeUndefined()
+  expect(reg.setActive('alpha')).toBe(alpha)
+  expect(reg.active()).toBe(alpha)
+  const replacement = recordingProvider('alpha')
+  reg.register(replacement)
+  expect(reg.active()).toBe(replacement)
+  expect(reg.unregister('alpha')).toBeTrue()
+  expect(reg.active()).toBeUndefined()
+  expect(reg.unregister('alpha')).toBeFalse()
+  expect(() => reg.setActive('missing')).toThrow(UnknownMemoryProviderError)
+  expect(() => reg.register(recordingProvider(' '))).toThrow(MemoryProviderRegistryError)
 })
 
 test('memory provider tool calls and optional lifecycle hooks remain provider-owned', async () => {
-  const provider = new RecordingMemoryProvider('local-test')
-  const call = createMemoryToolCall(' local-test_search ', { query: 'tea' })
-
+  const p = recordingProvider('local-test'), call = createMemoryToolCall(' local-test_search ', { query: 'tea' })
   expect(call).toEqual({ arguments: { query: 'tea' }, name: 'local-test_search' })
-  await provider.initialize()
-  expect(await provider.isAvailable()).toBeTrue()
-  expect(await provider.getToolSchemas()).toEqual([{ name: 'local-test_search' }])
-  expect(await provider.handleToolCall(call)).toEqual({ ok: true })
-  await provider.onTurnStart?.({ turn: 1 })
-  await provider.onPreCompress?.({ messages: [] })
-  await provider.onMemoryWrite?.('memory:1', 'tea preference')
-  await provider.onDelegation?.('parent', 'child')
-  await provider.onSessionEnd?.({})
-  await provider.shutdown?.()
-
-  expect(provider.calls).toEqual([call])
-  expect(provider.lifecycle).toEqual([
-    'initialize',
-    'turn-start',
-    'pre-compress',
-    'write:memory:1:tea preference',
-    'delegation:parent:child',
-    'session-end',
-    'shutdown',
-  ])
+  await p.initialize()
+  expect(await p.isAvailable()).toBeTrue()
+  expect(await p.getToolSchemas()).toEqual([{ name: 'local-test_search' }])
+  expect(await p.handleToolCall(call)).toEqual({ ok: true })
+  await p.onTurnStart?.({ turn: 1 })
+  await p.onPreCompress?.({ messages: [] })
+  await p.onMemoryWrite?.('memory:1', 'tea preference')
+  await p.onDelegation?.('parent', 'child')
+  await p.onSessionEnd?.({})
+  await p.shutdown?.()
+  expect(p.calls).toEqual([call])
+  expect(p.lifecycle).toEqual(['initialize', 'turn-start', 'pre-compress', 'write:memory:1:tea preference', 'delegation:parent:child', 'session-end', 'shutdown'])
   expect(() => createMemoryToolCall('')).toThrow(MemoryProviderRegistryError)
 })
 
 test('default memory-provider helpers share one active registry slot', () => {
-  const registry = memoryProviderRegistry()
-  const previous = registry.active()
-  const provider = new RecordingMemoryProvider(`default-test-${crypto.randomUUID()}`)
+  const reg = memoryProviderRegistry(), prev = reg.active(), p = recordingProvider(`default-test-${crypto.randomUUID()}`)
   try {
-    registerMemoryProvider(provider)
-    expect(setActiveMemoryProvider(provider.name)).toBe(provider)
-    expect(activeMemoryProvider()).toBe(provider)
+    registerMemoryProvider(p)
+    expect(setActiveMemoryProvider(p.name)).toBe(p)
+    expect(activeMemoryProvider()).toBe(p)
     expect(setActiveMemoryProvider(null)).toBeUndefined()
-  } finally {
-    registry.unregister(provider.name)
-    if (previous) {
-      registry.setActive(previous.name)
-    }
-  }
+  } finally { reg.unregister(p.name); if (prev) reg.setActive(prev.name) }
 })

@@ -16,34 +16,26 @@ export interface TranscriptEventInspection {
   readonly sessionId: string
 }
 
-/** Inspect immutable event bytes without mutating or attempting repair. */
 export function inspectTranscriptEventLog(bytes: Uint8Array, sessionId: string): TranscriptEventInspection {
   const decoded = readTranscriptEventRecords(bytes, sessionId)
-  const ids = new Set<string>()
-  const duplicateIds = new Set<string>()
-  const sequenceCounts = new Map<number, number>()
-  for (const event of decoded.events) {
-    if (event.eventId !== undefined) {
-      if (ids.has(event.eventId)) duplicateIds.add(event.eventId)
-      ids.add(event.eventId)
+  const ids = new Set<string>(), dupIds = new Set<string>(), seqCounts = new Map<number, number>()
+  for (const ev of decoded.events) {
+    if (ev.eventId !== undefined) {
+      if (ids.has(ev.eventId)) dupIds.add(ev.eventId)
+      ids.add(ev.eventId)
     }
-    if (event.sequence !== undefined) sequenceCounts.set(event.sequence, (sequenceCounts.get(event.sequence) ?? 0) + 1)
+    if (ev.sequence !== undefined) seqCounts.set(ev.sequence, (seqCounts.get(ev.sequence) ?? 0) + 1)
   }
-  const sequences = [...sequenceCounts.keys()].sort((left, right) => left - right)
+  const seqs = [...seqCounts.keys()].sort((a, b) => a - b)
   const gaps: TranscriptEventSequenceGap[] = []
-  for (let index = 1; index < sequences.length; index += 1) {
-    const previous = sequences[index - 1]!
-    const current = sequences[index]!
-    if (current > previous + 1) gaps.push({ from: previous + 1, to: current - 1 })
+  for (let i = 1; i < seqs.length; i += 1) {
+    if (seqs[i]! > seqs[i - 1]! + 1) gaps.push({ from: seqs[i - 1]! + 1, to: seqs[i]! - 1 })
   }
   return {
-    duplicateEventIds: [...duplicateIds].sort(),
-    duplicateSequences: [...sequenceCounts].filter(([, count]) => count > 1).map(([sequence]) => sequence),
+    duplicateEventIds: [...dupIds].sort(),
+    duplicateSequences: [...seqCounts].filter(([, c]) => c > 1).map(([s]) => s),
     eventCount: decoded.events.length,
-    ...(sequences.length === 0 ? {} : { firstSequence: sequences[0]!, lastSequence: sequences[sequences.length - 1]! }),
-    gaps,
-    malformedLines: decoded.malformedLines,
-    partialTail: decoded.partialTail,
-    sessionId,
+    ...(seqs.length === 0 ? {} : { firstSequence: seqs[0]!, lastSequence: seqs.at(-1)! }),
+    gaps, malformedLines: decoded.malformedLines, partialTail: decoded.partialTail, sessionId,
   }
 }

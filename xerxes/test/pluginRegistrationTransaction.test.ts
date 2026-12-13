@@ -8,17 +8,13 @@ import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { PluginRegistry } from '../src/extensions/plugins.js'
 
-interface FixtureModule {
-  readonly entered: { promise: Promise<void> }
-  readonly gate: { resolve(): void }
-  late(): void
-}
+interface FixtureModule { readonly entered: { promise: Promise<void> }; readonly gate: { resolve(): void }; late(): void }
+
 async function fixture(fail: boolean) {
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-plugin-transaction-'))
   const path = join(directory, 'plugin.mjs')
   await writeFile(path, `
-export const entered = Promise.withResolvers()
-export const gate = Promise.withResolvers()
+export const entered = Promise.withResolvers(), gate = Promise.withResolvers()
 let registry
 export function late() { registry.registerTool('late-mutation', () => null, undefined, 'pending') }
 export async function register(value) {
@@ -28,18 +24,14 @@ export async function register(value) {
   registry.registerHook('on_turn_end', () => 'pending', undefined, 'pending')
   registry.registerChannel('pending-channel', { kind: 'test' }, undefined, 'pending')
   registry.registerProvider('pending-provider', { createClient() { throw new Error('not invoked') } }, undefined, 'pending')
-  entered.resolve()
-  await gate.promise
+  entered.resolve(); await gate.promise
   ${fail ? "throw new Error('registration failed')" : ''}
-}
-`)
-  const module = await import(pathToFileURL(path).href) as FixtureModule
-  return { directory, module, close: () => rm(directory, { recursive: true, force: true }) }
+}`)
+  return { directory, module: await import(pathToFileURL(path).href) as FixtureModule, close: () => rm(directory, { recursive: true, force: true }) }
 }
 
 test('pending and failed registrations never publish capabilities or roll back concurrent host changes', async () => {
-  const f = await fixture(true), registry = new PluginRegistry()
-  const loading = registry.discover(f.directory)
+  const f = await fixture(true), registry = new PluginRegistry(), loading = registry.discover(f.directory)
   try {
     await f.module.entered.promise
     expect(registry.pluginNames).toEqual([])
@@ -62,8 +54,7 @@ test('pending and failed registrations never publish capabilities or roll back c
 })
 
 test('successful registration publishes together and retained readers follow the live registry', async () => {
-  const f = await fixture(false), registry = new PluginRegistry()
-  const loading = registry.discover(f.directory)
+  const f = await fixture(false), registry = new PluginRegistry(), loading = registry.discover(f.directory)
   try {
     await f.module.entered.promise
     expect(registry.inventory()).toEqual([])
@@ -81,8 +72,7 @@ test('successful registration publishes together and retained readers follow the
 })
 
 test('live conflicts detected at commit reject the entire staged registration', async () => {
-  const f = await fixture(false), registry = new PluginRegistry()
-  const loading = registry.discover(f.directory)
+  const f = await fixture(false), registry = new PluginRegistry(), loading = registry.discover(f.directory)
   try {
     await f.module.entered.promise
     registry.registerTool('pending-tool', () => 'host winner')

@@ -1,382 +1,118 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { expect, test } from "bun:test";
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { expect, test } from 'bun:test'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
-import {
-  BunDocsBuildError,
-  BUN_DOCS_BUILD_REPORT_FILENAME,
-  BUN_DOCS_MANIFEST_FILENAME,
-  buildBunDocsSite,
-} from "../src/docs/siteBuilder.js";
+import { BUN_DOCS_BUILD_REPORT_FILENAME, BUN_DOCS_MANIFEST_FILENAME, BunDocsBuildError, buildBunDocsSite } from '../src/docs/siteBuilder.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
-test("native Bun docs builder renders Markdown and generated TypeScript API pages deterministically", async () => {
-  const root = await mkdtemp(join(tmpdir(), "xerxes-bun-docs-"));
-  const docsDirectory = join(root, "docs");
-  const outputDirectory = join(docsDirectory, "output");
-  try {
-    await writeFixture(
-      docsDirectory,
-      "bun-docs.json",
-      JSON.stringify(
-        {
-          outputDirectory: "output",
-          sourceDirectory: ".",
-          staticDirectory: "_static",
-          title: "Fixture Xerxes",
-          typescriptApi: {
-            outputDirectory: "typescript-api",
-            packageName: "@fixture/runtime",
-            sourceDirectory: "../runtime",
-          },
-          version: 1,
-        },
-        null,
-        2,
-      ),
-    );
-    await writeFixture(
-      docsDirectory,
-      "index.md",
-      [
-        "# Fixture documentation",
-        "",
-        "[Guide](guide.md) · [Nested docs](nested/index.md)",
-        "",
-      ].join("\n"),
-    );
-    await writeFixture(
-      docsDirectory,
-      "guide.md",
-      [
-        "# Guide",
-        "",
-        "Read the [home](index.md) and keep **deterministic** output.",
-        "",
-        "- one",
-        "- two",
-        "",
-      ].join("\n"),
-    );
-    await writeFixture(
-      docsDirectory,
-      "nested/index.md",
-      "# Nested docs\n\n[Snippet](snippet.md)\n",
-    );
-    await writeFixture(
-      docsDirectory,
-      "nested/snippet.md",
-      ["# Snippet", "", "```ts", "export const value = 1", "```", ""].join(
-        "\n",
-      ),
-    );
-    await writeFixture(
-      docsDirectory,
-      "obsolete.rst",
-      ".. automodule:: obsolete.python.module\n",
-    );
-    await writeFixture(docsDirectory, "example.ipynb", "{}\n");
-    await writeFixture(
-      docsDirectory,
-      "_static/custom.css",
-      ".native { color: green; }\n",
-    );
-    await writeFixture(
-      root,
-      "runtime/index.ts",
-      [
-        "/** Root runtime contract. */",
-        "export interface Runtime { readonly name: string }",
-        'export const runtime: Runtime = { name: "fixture" }',
-        "",
-      ].join("\n"),
-    );
-    await writeFixture(
-      root,
-      "runtime/feature.ts",
-      [
-        "/** A feature exported by the fixture runtime. */",
-        'export function feature(): string { return "ready" }',
-        "",
-      ].join("\n"),
-    );
-
-    const first = await buildBunDocsSite({
-      configPath: join(docsDirectory, "bun-docs.json"),
-    });
-    expect(first.changed).toBeTrue();
-    expect(first.typeScriptApiModules).toBe(2);
-    expect(first.diagnostics).toEqual([
-      {
-        code: "unsupported-jupyter-notebook",
-        level: "warning",
-        message:
-          "Jupyter notebooks are preserved as source but are not executed or rendered by the native Bun builder.",
-        source: "example.ipynb",
-      },
-    ]);
-    expect(
-      first.documents.some(
-        (document) => document.sourcePath === "obsolete.rst",
-      ),
-    ).toBeFalse();
-
-    const index = await readFile(join(outputDirectory, "index.html"), "utf8");
-    expect(index).toContain('href="guide.html"');
-    expect(index).toContain('href="nested/index.html"');
-
-    const guide = await readFile(join(outputDirectory, "guide.html"), "utf8");
-    expect(guide).toContain('href="index.html"');
-    expect(guide).toContain("<strong>deterministic</strong>");
-    expect(guide).toContain("<li>one</li>");
-
-    const nestedIndex = await readFile(
-      join(outputDirectory, "nested/index.html"),
-      "utf8",
-    );
-    expect(nestedIndex).toContain('href="snippet.html"');
-    const snippet = await readFile(
-      join(outputDirectory, "nested/snippet.html"),
-      "utf8",
-    );
-    expect(snippet).toContain(
-      '<code class="language-ts">export const value = 1</code>',
-    );
-    await expect(
-      access(join(outputDirectory, "obsolete.html")),
-    ).rejects.toThrow();
-
-    const apiRoot = await readFile(
-      join(outputDirectory, "typescript-api/index.html"),
-      "utf8",
-    );
-    expect(apiRoot).toContain("@fixture/runtime API Reference");
-    const apiModule = await readFile(
-      join(outputDirectory, "typescript-api/index.api.html"),
-      "utf8",
-    );
-    expect(apiModule).toContain("Root runtime contract.");
-    expect(apiModule).toContain("<h3><code>runtime</code> (const)</h3>");
-
-    expect(
-      await readFile(join(outputDirectory, "assets/custom.css"), "utf8"),
-    ).toBe(".native { color: green; }\n");
-    const documentationReport = await readFile(
-      join(outputDirectory, "documentation-report.html"),
-      "utf8",
-    );
-    expect(documentationReport).toContain("Native Bun documentation report");
-    expect(documentationReport).toContain("example.ipynb");
-
-    const report = JSON.parse(
-      await readFile(
-        join(outputDirectory, BUN_DOCS_BUILD_REPORT_FILENAME),
-        "utf8",
-      ),
-    ) as {
-      legacy?: unknown;
-      notices: typeof first.diagnostics;
-      typescriptApi: { modules: number };
-    };
-    expect(report.legacy).toBeUndefined();
-    expect(report.notices).toEqual(first.diagnostics);
-    expect(report.typescriptApi.modules).toBe(2);
-    await expect(
-      access(join(outputDirectory, BUN_DOCS_MANIFEST_FILENAME)),
-    ).resolves.toBeNull();
-
-    const second = await buildBunDocsSite({
-      configPath: join(docsDirectory, "bun-docs.json"),
-    });
-    expect(second.changed).toBeFalse();
-    expect(
-      second.changes.every((change) => change.action === "unchanged"),
-    ).toBeTrue();
-
-    await rm(join(docsDirectory, "nested/snippet.md"));
-    const cleaned = await buildBunDocsSite({
-      configPath: join(docsDirectory, "bun-docs.json"),
-    });
-    expect(cleaned.changes).toContainEqual({
-      action: "deleted",
-      path: join(outputDirectory, "nested/snippet.html"),
-    });
-    await expect(
-      access(join(outputDirectory, "nested/snippet.html")),
-    ).rejects.toThrow();
-  } finally {
-    await rm(root, { force: true, recursive: true });
+const writeFiles = async (root: string, files: Record<string, string>) => {
+  for (const [rel, content] of Object.entries(files)) {
+    const p = join(root, rel)
+    await mkdir(join(p, '..'), { recursive: true })
+    await writeFile(p, content, 'utf8')
   }
-});
-
-test("native builder refuses unowned output and does not process retired RST sources", async () => {
-  const root = await mkdtemp(join(tmpdir(), "xerxes-bun-docs-owned-"));
-  const docsDirectory = join(root, "docs");
-  const outputDirectory = join(docsDirectory, "output");
-  try {
-    await writeFixture(
-      docsDirectory,
-      "bun-docs.json",
-      JSON.stringify(
-        {
-          outputDirectory: "output",
-          sourceDirectory: ".",
-          title: "Fixture",
-          typescriptApi: {
-            outputDirectory: "typescript-api",
-            packageName: "@fixture/runtime",
-            sourceDirectory: "../runtime",
-          },
-          version: 1,
-        },
-        null,
-        2,
-      ),
-    );
-    await writeFixture(docsDirectory, "index.md", "# Fixture\n");
-    await writeFixture(docsDirectory, "retired.rst", "Retired\n=======\n");
-    await writeFixture(root, "runtime/index.ts", "export const value = true\n");
-    await mkdir(outputDirectory, { recursive: true });
-    await writeFile(
-      join(outputDirectory, "manual.html"),
-      "<p>keep</p>\n",
-      "utf8",
-    );
-
-    await expect(
-      buildBunDocsSite({ configPath: join(docsDirectory, "bun-docs.json") }),
-    ).rejects.toBeInstanceOf(BunDocsBuildError);
-    expect(await readFile(join(outputDirectory, "manual.html"), "utf8")).toBe(
-      "<p>keep</p>\n",
-    );
-  } finally {
-    await rm(root, { force: true, recursive: true });
-  }
-});
-
-test("native builder preserves wrapped list items and surrounding paragraph boundaries", async () => {
-  const root = await mkdtemp(join(tmpdir(), "xerxes-bun-docs-lists-"));
-  const docsDirectory = join(root, "docs");
-  const outputDirectory = join(docsDirectory, "output");
-  try {
-    await writeFixture(
-      docsDirectory,
-      "bun-docs.json",
-      JSON.stringify(
-        {
-          outputDirectory: "output",
-          sourceDirectory: ".",
-          title: "Fixture",
-          typescriptApi: {
-            outputDirectory: "typescript-api",
-            packageName: "@fixture/runtime",
-            sourceDirectory: "../runtime",
-          },
-          version: 1,
-        },
-        null,
-        2,
-      ),
-    );
-    await writeFixture(
-      docsDirectory,
-      "index.md",
-      [
-        "# Wrapped lists",
-        "",
-        "Introduction.",
-        "",
-        "- first item starts here",
-        "  and continues on the next source line",
-        "- second item",
-        "",
-        "Between the lists.",
-        "",
-        "1. ordered item starts here",
-        "   and continues with deeper indentation",
-        "2. final ordered item",
-        "",
-        "After the lists.",
-        "",
-      ].join("\n"),
-    );
-    await writeFixture(root, "runtime/index.ts", "export const value = true\n");
-
-    await buildBunDocsSite({
-      configPath: join(docsDirectory, "bun-docs.json"),
-    });
-
-    const html = await readFile(join(outputDirectory, "index.html"), "utf8");
-    const introduction = "<p>Introduction.</p>";
-    const unordered =
-      "<ul><li>first item starts here and continues on the next source line</li><li>second item</li></ul>";
-    const between = "<p>Between the lists.</p>";
-    const ordered =
-      "<ol><li>ordered item starts here and continues with deeper indentation</li><li>final ordered item</li></ol>";
-    const after = "<p>After the lists.</p>";
-
-    expect(html).toContain(unordered);
-    expect(html).toContain(ordered);
-    expect(html.indexOf(introduction)).toBeLessThan(html.indexOf(unordered));
-    expect(html.indexOf(unordered)).toBeLessThan(html.indexOf(between));
-    expect(html.indexOf(between)).toBeLessThan(html.indexOf(ordered));
-    expect(html.indexOf(ordered)).toBeLessThan(html.indexOf(after));
-  } finally {
-    await rm(root, { force: true, recursive: true });
-  }
-});
-
-test("native configuration rejects the retired documentation compatibility field", async () => {
-  const root = await mkdtemp(join(tmpdir(), "xerxes-bun-docs-config-"));
-  const docsDirectory = join(root, "docs");
-  try {
-    await writeFixture(
-      docsDirectory,
-      "bun-docs.json",
-      JSON.stringify(
-        {
-          legacy: {},
-          outputDirectory: "output",
-          sourceDirectory: ".",
-          title: "Fixture",
-          typescriptApi: {
-            outputDirectory: "typescript-api",
-            packageName: "@fixture/runtime",
-            sourceDirectory: "../runtime",
-          },
-          version: 1,
-        },
-        null,
-        2,
-      ),
-    );
-    await writeFixture(docsDirectory, "index.md", "# Fixture\n");
-    await writeFixture(root, "runtime/index.ts", "export const value = true\n");
-
-    await expect(
-      buildBunDocsSite({ configPath: join(docsDirectory, "bun-docs.json") }),
-    ).rejects.toThrow('Unsupported Bun docs configuration key "legacy"');
-  } finally {
-    await rm(root, { force: true, recursive: true });
-  }
-});
-
-async function writeFixture(
-  root: string,
-  relativePath: string,
-  content: string,
-): Promise<void> {
-  const path = join(root, relativePath);
-  await mkdir(join(path, ".."), { recursive: true });
-  await writeFile(path, content, "utf8");
 }
+const baseConfig = (extra: Record<string, unknown> = {}) => JSON.stringify({
+  outputDirectory: 'output', sourceDirectory: '.', title: 'Fixture',
+  typescriptApi: { outputDirectory: 'typescript-api', packageName: '@fixture/runtime', sourceDirectory: '../runtime' },
+  version: 1, ...extra,
+}, null, 2)
+
+test('native Bun docs builder renders Markdown and generated TypeScript API pages deterministically', () => withTempDir(async root => {
+  const docsDir = join(root, 'docs')
+  const outDir = join(docsDir, 'output')
+  const configPath = join(docsDir, 'bun-docs.json')
+  await writeFiles(root, {
+    'docs/bun-docs.json': baseConfig({ staticDirectory: '_static', title: 'Fixture Xerxes' }),
+    'docs/index.md': '# Fixture documentation\n\n[Guide](guide.md) · [Nested docs](nested/index.md)\n',
+    'docs/guide.md': '# Guide\n\nRead the [home](index.md) and keep **deterministic** output.\n\n- one\n- two\n',
+    'docs/nested/index.md': '# Nested docs\n\n[Snippet](snippet.md)\n',
+    'docs/nested/snippet.md': '# Snippet\n\n```ts\nexport const value = 1\n```\n',
+    'docs/obsolete.rst': '.. automodule:: obsolete.python.module\n',
+    'docs/example.ipynb': '{}\n',
+    'docs/_static/custom.css': '.native { color: green; }\n',
+    'runtime/index.ts': '/** Root runtime contract. */\nexport interface Runtime { readonly name: string }\nexport const runtime: Runtime = { name: "fixture" }\n',
+    'runtime/feature.ts': '/** A feature exported by the fixture runtime. */\nexport function feature(): string { return "ready" }\n',
+  })
+  const first = await buildBunDocsSite({ configPath })
+  expect(first.changed).toBeTrue()
+  expect(first.typeScriptApiModules).toBe(2)
+  expect(first.diagnostics).toEqual([{
+    code: 'unsupported-jupyter-notebook', level: 'warning',
+    message: 'Jupyter notebooks are preserved as source but are not executed or rendered by the native Bun builder.',
+    source: 'example.ipynb',
+  }])
+  expect(first.documents.some(d => d.sourcePath === 'obsolete.rst')).toBeFalse()
+
+  const readOut = (rel: string) => readFile(join(outDir, rel), 'utf8')
+  const index = await readOut('index.html')
+  expect(index).toContain('href="guide.html"')
+  expect(index).toContain('href="nested/index.html"')
+  const guide = await readOut('guide.html')
+  expect(guide).toContain('href="index.html"')
+  expect(guide).toContain('<strong>deterministic</strong>')
+  expect(guide).toContain('<li>one</li>')
+  expect(await readOut('nested/index.html')).toContain('href="snippet.html"')
+  expect(await readOut('nested/snippet.html')).toContain('<code class="language-ts">export const value = 1</code>')
+  await expect(access(join(outDir, 'obsolete.html'))).rejects.toThrow()
+  expect(await readOut('typescript-api/index.html')).toContain('@fixture/runtime API Reference')
+  const apiMod = await readOut('typescript-api/index.api.html')
+  expect(apiMod).toContain('Root runtime contract.')
+  expect(apiMod).toContain('<h3><code>runtime</code> (const)</h3>')
+  expect(await readOut('assets/custom.css')).toBe('.native { color: green; }\n')
+  const docReport = await readOut('documentation-report.html')
+  expect(docReport).toContain('Native Bun documentation report')
+  expect(docReport).toContain('example.ipynb')
+
+  const report = JSON.parse(await readOut(BUN_DOCS_BUILD_REPORT_FILENAME)) as { legacy?: unknown; notices: typeof first.diagnostics; typescriptApi: { modules: number } }
+  expect(report.legacy).toBeUndefined()
+  expect(report.notices).toEqual(first.diagnostics)
+  expect(report.typescriptApi.modules).toBe(2)
+  await expect(access(join(outDir, BUN_DOCS_MANIFEST_FILENAME))).resolves.toBeNull()
+
+  const second = await buildBunDocsSite({ configPath })
+  expect(second.changed).toBeFalse()
+  expect(second.changes.every(c => c.action === 'unchanged')).toBeTrue()
+
+  await rm(join(docsDir, 'nested/snippet.md'))
+  const cleaned = await buildBunDocsSite({ configPath })
+  expect(cleaned.changes).toContainEqual({ action: 'deleted', path: join(outDir, 'nested/snippet.html') })
+  await expect(access(join(outDir, 'nested/snippet.html'))).rejects.toThrow()
+}))
+
+test('native builder refuses unowned output and does not process retired RST sources', () => withTempDir(async root => {
+  await writeFiles(root, {
+    'docs/bun-docs.json': baseConfig(), 'docs/index.md': '# Fixture\n', 'docs/retired.rst': 'Retired\n=======\n',
+    'runtime/index.ts': 'export const value = true\n', 'docs/output/manual.html': '<p>keep</p>\n',
+  })
+  await expect(buildBunDocsSite({ configPath: join(root, 'docs/bun-docs.json') })).rejects.toBeInstanceOf(BunDocsBuildError)
+  expect(await readFile(join(root, 'docs/output/manual.html'), 'utf8')).toBe('<p>keep</p>\n')
+}))
+
+test('native builder preserves wrapped list items and surrounding paragraph boundaries', () => withTempDir(async root => {
+  await writeFiles(root, {
+    'docs/bun-docs.json': baseConfig(),
+    'docs/index.md': '# Wrapped lists\n\nIntroduction.\n\n- first item starts here\n  and continues on the next source line\n- second item\n\nBetween the lists.\n\n1. ordered item starts here\n   and continues with deeper indentation\n2. final ordered item\n\nAfter the lists.\n',
+    'runtime/index.ts': 'export const value = true\n',
+  })
+  await buildBunDocsSite({ configPath: join(root, 'docs/bun-docs.json') })
+  const html = await readFile(join(root, 'docs/output/index.html'), 'utf8')
+  const parts = [
+    '<p>Introduction.</p>',
+    '<ul><li>first item starts here and continues on the next source line</li><li>second item</li></ul>',
+    '<p>Between the lists.</p>',
+    '<ol><li>ordered item starts here and continues with deeper indentation</li><li>final ordered item</li></ol>',
+    '<p>After the lists.</p>',
+  ]
+  expect(html).toContain(parts[1]!)
+  expect(html).toContain(parts[3]!)
+  for (let i = 0; i < parts.length - 1; i += 1) expect(html.indexOf(parts[i]!)).toBeLessThan(html.indexOf(parts[i + 1]!))
+}))
+
+test('native configuration rejects the retired documentation compatibility field', () => withTempDir(async root => {
+  await writeFiles(root, { 'docs/bun-docs.json': baseConfig({ legacy: {} }), 'docs/index.md': '# Fixture\n', 'runtime/index.ts': 'export const value = true\n' })
+  await expect(buildBunDocsSite({ configPath: join(root, 'docs/bun-docs.json') })).rejects.toThrow('Unsupported Bun docs configuration key "legacy"')
+}))

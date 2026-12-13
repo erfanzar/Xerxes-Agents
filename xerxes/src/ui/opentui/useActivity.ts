@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 import { useEffect, useState } from 'react'
+import { isPlainObject, nonNegNum } from '../../client/wireSchema.js'
 import { useOptionalGateway } from '../app/gatewayContext.js'
 
 export interface ActivityRow {
@@ -10,69 +11,45 @@ export interface ActivityRow {
   lastState?: string | null; lastEndedAt?: number | null; exitCode?: number | null
 }
 export interface ActivitySnapshot { rows: ActivityRow[]; omitted: number }
-export function parseActivity(value: unknown): ActivitySnapshot {
-  if (!value || typeof value !== 'object') throw new Error('Invalid activity response')
-  const response = value as Record<string, unknown>
-  if (response.ok !== true || !Array.isArray(response.rows)) throw new Error(typeof response.error === 'string' ? response.error : 'Activity unavailable')
-  const rows = response.rows.map((value: unknown): ActivityRow => {
-    if (!value || typeof value !== 'object') throw new Error('Invalid activity row')
-    const r = value as Record<string, unknown>
-    if (typeof r.id !== 'string' || !r.id || !['shell','watcher','schedule','task'].includes(String(r.kind)) || typeof r.title !== 'string' || typeof r.state !== 'string' || typeof r.detail !== 'string' || !['session','workspace'].includes(String(r.scope)) || ![null,'stop','pause','cancel'].includes(r.action as null | string)) throw new Error('Invalid activity row')
-    for (const key of ['startedAt','endedAt']) if (r[key] !== null && (typeof r[key] !== 'number' || !Number.isFinite(r[key]) || Number(r[key]) < 0)) throw new Error('Invalid activity timestamp')
-    return r as unknown as ActivityRow
-  })
-  return { rows, omitted: typeof response.omitted === 'number' && response.omitted >= 0 ? response.omitted : 0 }
-}
 export const ACTIVITY_NOTICE_MS = 30_000
-export const isActive = (row: ActivityRow) => ['running','watching','cancelling'].includes(row.state)
-export function recentOutcomes(rows: ActivityRow[], now: number) {
-  return rows.filter(row => {
-    const ended = row.kind === 'schedule' ? row.lastEndedAt : row.endedAt
-    return typeof ended === 'number' && ended <= now && now - ended < ACTIVITY_NOTICE_MS
-  })
-}
+const KINDS = new Set(['shell', 'watcher', 'schedule', 'task']), SCOPES = new Set(['session', 'workspace'])
+const ACTIONS = new Set<string | null>([null, 'stop', 'pause', 'cancel'])
 
-/** Subscribe before reading; coalesce invalidations without losing one during a request. */
+export function parseActivity(value: unknown): ActivitySnapshot {
+  if (!isPlainObject(value)) throw new Error('Invalid activity response')
+  if (value.ok !== true || !Array.isArray(value.rows)) throw new Error(typeof value.error === 'string' ? value.error : 'Activity unavailable')
+  const rows = value.rows.map((item: unknown): ActivityRow => {
+    if (!isPlainObject(item) || typeof item.id !== 'string' || !item.id || !KINDS.has(String(item.kind)) || typeof item.title !== 'string' || typeof item.state !== 'string' || typeof item.detail !== 'string' || !SCOPES.has(String(item.scope)) || !ACTIONS.has(item.action as string | null)) throw new Error('Invalid activity row')
+    if ((item.startedAt !== null && nonNegNum(item.startedAt) === undefined) || (item.endedAt !== null && nonNegNum(item.endedAt) === undefined)) throw new Error('Invalid activity timestamp')
+    return item as unknown as ActivityRow
+  })
+  return { rows, omitted: nonNegNum(value.omitted) ?? 0 }
+}
+export const isActive = (row: ActivityRow) => row.state === 'running' || row.state === 'watching' || row.state === 'cancelling'
+export const recentOutcomes = (rows: ActivityRow[], now: number) => rows.filter(r => { const ended = r.kind === 'schedule' ? r.lastEndedAt : r.endedAt; return typeof ended === 'number' && ended <= now && now - ended < ACTIVITY_NOTICE_MS })
+
 export function useActivity(sessionId: string | null) {
   const gateway = useOptionalGateway()
   const [snapshot, setSnapshot] = useState<{ sessionId: string; value: ActivitySnapshot | null; error: string } | null>(null)
-  const [revision, setRevision] = useState(0)
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [])
+  const [revision, setRevision] = useState(0), [now, setNow] = useState(Date.now)
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); timer.unref?.(); return () => clearInterval(timer) }, [])
   useEffect(() => {
     if (!gateway?.gw || !sessionId) return
-    let active = true, pending = false, dirty = false
-    let generation = 0
+    let active = true, pending = false, dirty = false, generation = 0
     const load = async () => {
       if (pending) { dirty = true; return }
-      pending = true
-      const attempt = generation
-      try {
-        const value = parseActivity(await gateway.gw.request('background.activity', { session_id: sessionId }))
-        if (active && attempt === generation) setSnapshot({ sessionId, value, error: '' })
-      } catch (error) {
-        if (active && attempt === generation) setSnapshot({ sessionId, value: null, error: error instanceof Error ? error.message : String(error) })
-      } finally {
-        pending = false
-        if (active && dirty) { dirty = false; void load() }
-      }
+      pending = true; const attempt = generation
+      try { const value = parseActivity(await gateway.gw.request('background.activity', { session_id: sessionId })); if (active && attempt === generation) setSnapshot({ sessionId, value, error: '' }) }
+      catch (e) { if (active && attempt === generation) setSnapshot({ sessionId, value: null, error: e instanceof Error ? e.message : String(e) }) }
+      finally { pending = false; if (active && dirty) { dirty = false; void load() } }
     }
     const refresh = () => { void load() }
     const disconnected = () => { generation++; if (active) setSnapshot({ sessionId, value: null, error: 'Daemon disconnected' }) }
-    gateway.gw.on('background_changed', refresh)
-    gateway.gw.on('session.info', refresh)
-    gateway.gw.on('close', disconnected)
-    gateway.gw.on('exit', disconnected)
+    const bindings = [['background_changed', refresh], ['session.info', refresh], ['close', disconnected], ['exit', disconnected]] as const
+    for (const [ev, fn] of bindings) gateway.gw.on(ev, fn)
     void load()
-    return () => {
-      active = false
-      gateway.gw.off('background_changed', refresh)
-      gateway.gw.off('session.info', refresh)
-      gateway.gw.off('close', disconnected)
-      gateway.gw.off('exit', disconnected)
-    }
+    return () => { active = false; for (const [ev, fn] of bindings) gateway.gw.off(ev, fn) }
   }, [gateway, sessionId, revision])
-  const connected = Boolean(gateway?.gw && sessionId)
-  const current = connected && snapshot?.sessionId === sessionId ? snapshot : null
+  const connected = Boolean(gateway?.gw && sessionId), current = connected && snapshot?.sessionId === sessionId ? snapshot : null
   return { rows: current?.value?.rows ?? [], omitted: current?.value?.omitted ?? 0, error: current?.error ?? '', hasSnapshot: Boolean(current?.value), loading: connected && !current, revision, now, refresh: () => setRevision(n => n + 1), gateway }
 }

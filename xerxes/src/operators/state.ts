@@ -2,32 +2,23 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { ValidationError } from '../core/errors.js'
+import { isRecord } from '../core/parse.js'
 import { ToolRegistry, type ToolExecutionContext, type ToolHandler } from '../executors/toolRegistry.js'
 import type { TerminalRegistry } from '../runtime/terminalRegistry.js'
+import { ASK_USER_POLICY } from '../tools/askUserPolicy.js'
 import type { UserMessage } from '../types/messages.js'
 import type { JsonObject, JsonValue, ToolDefinition } from '../types/toolCalls.js'
 import { BrowserManager } from './browser.js'
-import { HIGH_POWER_OPERATOR_TOOLS, createOperatorRuntimeConfig, type OperatorRuntimeConfig } from './config.js'
+import { createOperatorRuntimeConfig, HIGH_POWER_OPERATOR_TOOLS, type OperatorRuntimeConfig } from './config.js'
 import {
-  offsetTime,
-  requireImageInspector,
-  requirePatchApplier,
-  requireWebPort,
-  runParallelReadonlyCalls,
-  validateUnifiedPatch,
-  type OperatorClock,
-  type OperatorImageInspection,
-  type OperatorImageInspector,
-  type OperatorPatchApplier,
-  type OperatorPatchResult,
-  type OperatorWebPort,
-  type ParallelReadonlyToolPort,
+  offsetTime, requireImageInspector, requirePatchApplier, requireWebPort, runParallelReadonlyCalls, validateUnifiedPatch,
+  type OperatorClock, type OperatorImageInspection, type OperatorImageInspector, type OperatorPatchApplier,
+  type OperatorPatchResult, type OperatorWebPort, type ParallelReadonlyToolPort,
 } from './operatorPorts.js'
 import { PlanStateManager } from './plans.js'
 import { PtySessionManager } from './pty.js'
 import { SpawnedAgentManager, type SpawnedAgentDescriptor, type SpawnedAgentSnapshot } from './subagents.js'
 import { UserPromptManager } from './userPrompt.js'
-import { ASK_USER_POLICY } from '../tools/askUserPolicy.js'
 
 export interface OperatorStateOptions {
   readonly agentResolver?: (agentId: string | undefined) => SpawnedAgentDescriptor | undefined
@@ -40,20 +31,16 @@ export interface OperatorStateOptions {
   readonly planManager?: PlanStateManager
   readonly ptyManager?: PtySessionManager
   readonly subagentManager?: SpawnedAgentManager
-  /** Mirror PTY sessions here so the TUI terminal panel can watch them. */
   readonly terminals?: TerminalRegistry
   readonly userPromptManager?: UserPromptManager
   readonly webPort?: OperatorWebPort
 }
 
-export interface OperatorToolRegistrationOptions {
-  readonly agentId?: string
-}
+export interface OperatorToolRegistrationOptions { readonly agentId?: string }
 
-/**
- * Session attachment point for persistent terminals, browser state, plans,
- * human prompts, and spawned-agent handles.
- */
+interface OperatorToolEntry { readonly definition: ToolDefinition; readonly handler: ToolHandler }
+interface OperatorToolRegistration { readonly agentId: string; readonly registry: ToolRegistry; names: Set<string> }
+
 export class OperatorState {
   readonly browserManager: BrowserManager
   readonly config: OperatorRuntimeConfig
@@ -89,10 +76,7 @@ export class OperatorState {
     this.powerToolsEnabled = this.config.powerToolsEnabled
   }
 
-  setSubagentManager(manager: SpawnedAgentManager | undefined): void {
-    this.subagentManager = manager
-    this.refreshRegistrations()
-  }
+  setSubagentManager(manager: SpawnedAgentManager | undefined): void { this.subagentManager = manager; this.refreshRegistrations() }
 
   setPowerToolsEnabled(enabled: boolean): void {
     if (this.powerToolsEnabled === enabled) return
@@ -101,65 +85,46 @@ export class OperatorState {
   }
 
   listOperatorState(): Record<string, unknown> {
+    const pending = this.userPromptManager.getPending()
     return Object.freeze({
       power_tools_enabled: this.powerToolsEnabled,
       pty_sessions: this.ptyManager.listSessions().map(ptyWire),
-      browser_pages: this.browserManager.listPages().map(page => ({
-        ref_id: page.refId,
-        url: page.url,
-        title: page.title,
-      })),
+      browser_pages: this.browserManager.listPages().map(p => ({ ref_id: p.refId, url: p.url, title: p.title })),
       spawned_agents: this.subagentManager?.listHandles().map(spawnedAgentWire) ?? [],
       plan: planWire(this.planManager.state),
-      pending_user_prompt: this.userPromptManager.getPending() === undefined
-        ? null
-        : pendingPromptWire(this.userPromptManager.getPending()!),
+      pending_user_prompt: pending === undefined ? null : Object.freeze({
+        request_id: pending.requestId, question: pending.question,
+        options: pending.options.map(o => ({ label: o.label, value: o.value })),
+        allow_freeform: pending.allowFreeform, placeholder: pending.placeholder ?? null, created_at: pending.createdAt,
+      }),
     })
   }
 
-  /**
-   * Build a follow-up multimodal message from a host-owned image inspection.
-   *
-   * The normal tool wire intentionally strips the data URL, so embedding
-   * runtimes that support image reinvocation retain the original host result
-   * and call this method before sending the next model request.
-   */
   createReinvokeMessage(result: unknown): UserMessage | undefined {
     if (!isImageInspection(result) || !result.imageDataUrl?.startsWith('data:')) return undefined
     const message: UserMessage = {
       role: 'user',
       content: [
-        { type: 'text', text: `[TOOL IMAGE RESULT] ${imageSummary(result)}` },
-        {
-          type: 'image_url',
-          image_url: {
-            url: result.imageDataUrl,
-            detail: result.detail === 'original' ? 'high' : result.detail,
-          },
-        },
+        { type: 'text', text: `[TOOL IMAGE RESULT] ${result.format ? `${result.format} ` : ''}${result.width}x${result.height} ${result.mode} image at ${result.path}` },
+        { type: 'image_url', image_url: { url: result.imageDataUrl, detail: result.detail === 'original' ? 'high' : result.detail } },
       ],
     }
     return Object.freeze(message)
   }
 
-  /** Install the available operator tools, replacing same-agent temporary implementations. */
   registerTools(registry: ToolRegistry, options: OperatorToolRegistrationOptions = {}): ToolDefinition[] {
-    const agentId = options.agentId ?? 'default'
     const tools = this.availableToolEntries()
-    this.synchronizeRegistration(registry, agentId, tools)
-    return tools.map(tool => tool.definition)
+    this.synchronizeRegistration(registry, options.agentId ?? 'default', tools)
+    return tools.map(t => t.definition)
   }
 
-  toolDefinitions(): ToolDefinition[] {
-    return this.availableToolEntries()
-      .map(entry => entry.definition)
-  }
+  toolDefinitions(): ToolDefinition[] { return this.availableToolEntries().map(e => e.definition) }
 
   private availableToolEntries(): OperatorToolEntry[] {
-    return this.toolEntries()
-      .filter(entry => this.config.enabled)
-      .filter(entry => this.config.allowedToolNames.has(entry.definition.function.name))
-      .filter(entry => this.powerToolsEnabled || !HIGH_POWER_OPERATOR_TOOLS.has(entry.definition.function.name))
+    if (!this.config.enabled) return []
+    return this.toolEntries().filter(e =>
+      this.config.allowedToolNames.has(e.definition.function.name)
+      && (this.powerToolsEnabled || !HIGH_POWER_OPERATOR_TOOLS.has(e.definition.function.name)))
   }
 
   async close(): Promise<void> {
@@ -169,688 +134,267 @@ export class OperatorState {
 
   private toolEntries(): OperatorToolEntry[] {
     const entries: OperatorToolEntry[] = [
-      {
-        definition: definition(
-          'exec_command',
-          'Start a persistent PTY-backed shell session: an interactive terminal session that stays alive across calls.',
-          {
-            cmd: stringSchema('Shell command to launch in a persistent terminal.'),
-            workdir: stringSchema('Workspace-relative directory for the terminal.'),
-            yield_time_ms: integerSchema('Soft output deadline in milliseconds.'),
-            max_output_chars: integerSchema('Maximum output characters returned.'),
-            login: booleanSchema('Use login shell semantics where available.'),
-          },
-          ['cmd'],
-        ),
-        handler: async (inputs, context) => {
-          const workdir = optionalString(inputs, 'workdir') ?? this.config.shellDefaultWorkdir
-          // Ad-hoc terminal use without a daemon session is allowed again; the
-          // owner id only feeds the optional TUI terminal mirror.
-          const ownerSessionId = context.sessionId?.trim() || undefined
-          return ptyWire(await this.ptyManager.createSession(requiredString(inputs, 'cmd'), {
-            ...(workdir === undefined ? {} : { workdir }),
-            ...(ownerSessionId === undefined ? {} : { ownerSessionId }),
-            yieldTimeMs: optionalInteger(inputs, 'yield_time_ms') ?? this.config.shellDefaultYieldMs,
-            maxOutputChars: optionalInteger(inputs, 'max_output_chars') ?? this.config.shellDefaultMaxOutputChars,
-            login: optionalBoolean(inputs, 'login') ?? true,
-          }))
-        },
-      },
-      {
-        definition: definition('write_stdin', 'Send text, EOF, or an interrupt to a persistent terminal session.', {
-          session_id: stringSchema('Session id returned by exec_command.'),
-          chars: stringSchema('Characters to send; leave empty to poll.'),
-          yield_time_ms: integerSchema('Soft output deadline in milliseconds.'),
-          max_output_chars: integerSchema('Maximum output characters returned.'),
-          close_stdin: booleanSchema('Send EOF after writing.'),
-          interrupt: booleanSchema('Send SIGINT before writing.'),
-        }, ['session_id']),
-        handler: async inputs => {
-          const chars = optionalString(inputs, 'chars')
-          return ptyWire(await this.ptyManager.write(requiredString(inputs, 'session_id'), {
-            ...(chars === undefined ? {} : { chars }),
-            yieldTimeMs: optionalInteger(inputs, 'yield_time_ms') ?? this.config.shellDefaultYieldMs,
-            maxOutputChars: optionalInteger(inputs, 'max_output_chars') ?? this.config.shellDefaultMaxOutputChars,
-            closeStdin: optionalBoolean(inputs, 'close_stdin') ?? false,
-            interrupt: optionalBoolean(inputs, 'interrupt') ?? false,
-          }))
-        },
-      },
-      {
-        definition: definition('list_terminal_sessions', 'List persistent terminal sessions for this Xerxes session.', {}),
-        handler: () => this.ptyManager.listSessions().map(ptyWire),
-      },
-      {
-        definition: definition('close_terminal_session', 'Terminate and forget a persistent terminal session.', {
-          session_id: stringSchema('Session id returned by exec_command.'),
-        }, ['session_id']),
-        handler: async inputs => ptyClosedWire(await this.ptyManager.close(requiredString(inputs, 'session_id'))),
-      },
-      {
-        definition: definition('apply_patch', 'Apply a validated unified diff through an explicitly configured workspace patch host.', {
-          patch: stringSchema('Unified diff with ---/+++ headers and @@ hunks.'),
-          check: booleanSchema('Validate the patch without modifying the workspace.'),
-          workdir: stringSchema('Host-approved workspace directory for the patch.'),
-        }, ['patch']),
-        handler: async (inputs, _context, signal) => {
-          const patch = validateUnifiedPatch(requiredString(inputs, 'patch'))
-          const workdir = optionalString(inputs, 'workdir')
-          const result = await requirePatchApplier(this.patchApplier).applyPatch({
-            patch,
-            check: optionalBoolean(inputs, 'check') ?? false,
-            ...(workdir === undefined ? {} : { workdir }),
-          }, signal)
-          return patchWire(result)
-        },
-      },
-      {
-        definition: definition('parallel_tools', 'Run independent read-only Xerxes tool calls concurrently through an injected safe dispatcher.', {
-          calls: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                name: stringSchema('Registered read-only tool name.'),
-                input: { type: 'object', description: 'JSON object passed to the named tool.' },
-                arguments: { type: 'object', description: 'Alias for input.' },
-              },
-            },
-          },
-          max_workers: integerSchema('Maximum concurrent calls, clamped from 1 through 16.'),
-        }, ['calls']),
-        handler: async (inputs, _context, signal) => {
-          const calls = inputs.calls
-          if (!Array.isArray(calls)) throw new ValidationError('calls', 'must be an array of call objects', calls)
-          const result = await runParallelReadonlyCalls(
-            calls,
-            optionalInteger(inputs, 'max_workers') ?? 4,
-            this.parallelReadonlyToolPort,
-            signal,
-          )
-          return Object.freeze({ max_workers: result.maxWorkers, results: result.results })
-        },
-      },
-      {
-        definition: definition('ask_user', ASK_USER_POLICY + ' Pauses the run until they answer.', {
-          question: stringSchema('Question shown to the user.'),
-          options: stringArraySchema('Optional selectable choices.'),
-          allow_freeform: booleanSchema('Whether custom text answers are allowed.'),
-          placeholder: stringSchema('Optional input placeholder.'),
-        }, ['question']),
-        handler: async (inputs, _context, signal) => {
-          const options = optionalStringArray(inputs, 'options')
-          const placeholder = optionalString(inputs, 'placeholder')
-          return userPromptAnswerWire(await this.userPromptManager.request({
-            question: requiredString(inputs, 'question'),
-            ...(options === undefined ? {} : { options }),
-            allowFreeform: optionalBoolean(inputs, 'allow_freeform') ?? true,
-            ...(placeholder === undefined ? {} : { placeholder }),
-          }, signal))
-        },
-      },
-      {
-        definition: definition('view_image', 'Inspect a local image through an explicitly configured image host.', {
-          path: stringSchema('Host-approved local image path.'),
-          detail: stringSchema('Requested inspection detail: auto, low, high, or original.'),
-        }, ['path']),
-        handler: async (inputs, _context, signal) => {
-          const path = requiredString(inputs, 'path')
-          const detail = imageDetail(optionalString(inputs, 'detail'))
-          return imageInspectionWire(await requireImageInspector(this.imageInspector).inspectImage({ path, detail }, signal))
-        },
-      },
-      {
-        definition: definition('update_plan', 'Replace this session’s structured execution plan.', {
-          explanation: stringSchema('Optional plan preamble.'),
-          plan: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: { step: stringSchema('Imperative plan step.'), status: stringSchema('Step status.') },
-              required: ['step'],
-            },
-          },
-        }),
-        handler: inputs => planWire(this.planManager.update(optionalString(inputs, 'explanation'), planSteps(inputs.plan))),
-      },
-      {
-        definition: definition('web.open', 'Open or revisit a browser page through the configured browser adapter.', {
-          url: stringSchema('Public http(s) URL.'),
-          ref_id: stringSchema('Existing browser page id.'),
-          wait_ms: integerSchema('Wait after navigation in milliseconds.'),
-        }),
-        handler: async inputs => {
-          const url = optionalString(inputs, 'url')
-          const refId = optionalString(inputs, 'ref_id')
-          const waitMs = optionalInteger(inputs, 'wait_ms')
-          return browserOpenWire(await this.browserManager.open({
-            ...(url === undefined ? {} : { url }),
-            ...(refId === undefined ? {} : { refId }),
-            ...(waitMs === undefined ? {} : { waitMs }),
-          }))
-        },
-      },
-      {
-        definition: definition('web.click', 'Click a discovered browser link, selector, or text target.', {
-          ref_id: stringSchema('Browser page id.'),
-          link_id: integerSchema('Numeric link id from web.open.'),
-          selector: stringSchema('CSS selector.'),
-          text: stringSchema('Visible text target.'),
-          wait_ms: integerSchema('Wait after interaction in milliseconds.'),
-        }, ['ref_id']),
-        handler: async inputs => {
-          const linkId = optionalInteger(inputs, 'link_id')
-          const selector = optionalString(inputs, 'selector')
-          const text = optionalString(inputs, 'text')
-          const waitMs = optionalInteger(inputs, 'wait_ms')
-          return browserOpenWire(await this.browserManager.click(requiredString(inputs, 'ref_id'), {
-            ...(linkId === undefined ? {} : { linkId }),
-            ...(selector === undefined ? {} : { selector }),
-            ...(text === undefined ? {} : { text }),
-            ...(waitMs === undefined ? {} : { waitMs }),
-          }))
-        },
-      },
-      {
-        definition: definition('web.find', 'Find a regex pattern in a browser page.', {
-          ref_id: stringSchema('Browser page id.'),
-          pattern: stringSchema('Case-insensitive regular expression.'),
-        }, ['ref_id', 'pattern']),
-        handler: async inputs => browserFindWire(await this.browserManager.find(
-          requiredString(inputs, 'ref_id'),
-          requiredString(inputs, 'pattern'),
-        )),
-      },
-      {
-        definition: definition('web.screenshot', 'Save a browser-page screenshot through the configured browser adapter.', {
-          ref_id: stringSchema('Browser page id.'),
-          path: stringSchema('Optional output path.'),
-          full_page: booleanSchema('Capture the entire page.'),
-        }, ['ref_id']),
-        handler: async inputs => {
-          const path = optionalString(inputs, 'path')
-          const fullPage = optionalBoolean(inputs, 'full_page')
-          return browserScreenshotWire(await this.browserManager.screenshot(requiredString(inputs, 'ref_id'), {
-            ...(path === undefined ? {} : { path }),
-            ...(fullPage === undefined ? {} : { fullPage }),
-          }))
-        },
-      },
-      {
-        definition: definition('web.search_query', 'Search the public web through an explicitly configured search host.', {
-          q: stringSchema('Public-web search query.'),
-          search_type: stringSchema('Search mode: text or news.'),
-          n_results: integerSchema('Maximum number of result records.'),
-          domains: stringArraySchema('Optional public-domain restrictions.'),
-        }, ['q']),
-        handler: async (inputs, _context, signal) => {
-          const query = requiredString(inputs, 'q')
-          const searchType = webSearchType(optionalString(inputs, 'search_type'))
-          const response = await requireWebPort(this.webPort).search({
-            kind: 'text',
-            query,
-            maxResults: webResultCount(optionalInteger(inputs, 'n_results')),
-            domains: normalizedDomains(optionalStringArray(inputs, 'domains')),
-            recency: searchType === 'news' ? 'day' : undefined,
-          }, signal)
-          return Object.freeze({
-            query,
-            search_type: searchType,
-            results: response.results,
-            engine: response.engine ?? 'host',
-          })
-        },
-      },
-      {
-        definition: definition('web.image_query', 'Search public image references through an explicitly configured search host.', {
-          q: stringSchema('Public image-search query.'),
-          n_results: integerSchema('Maximum number of result records.'),
-          domains: stringArraySchema('Optional public-domain restrictions.'),
-        }, ['q']),
-        handler: async (inputs, _context, signal) => {
-          const query = requiredString(inputs, 'q')
-          const response = await requireWebPort(this.webPort).search({
-            kind: 'image',
-            query,
-            maxResults: webResultCount(optionalInteger(inputs, 'n_results')),
-            domains: normalizedDomains(optionalStringArray(inputs, 'domains')),
-            recency: undefined,
-          }, signal)
-          return Object.freeze({ query, results: response.results, engine: response.engine ?? 'host' })
-        },
-      },
-      {
-        definition: definition('web.weather', 'Fetch a weather report through an explicitly configured public-data host.', {
-          location: stringSchema('Location name or host-supported location identifier.'),
-        }, ['location']),
-        handler: async (inputs, _context, signal) => requireWebPort(this.webPort).weather({
-          location: requiredString(inputs, 'location'),
-        }, signal),
-      },
-      {
-        definition: definition('web.finance', 'Fetch a current market quote through an explicitly configured public-data host.', {
-          ticker: stringSchema('Ticker or symbol.'),
-          market: stringSchema('Optional market suffix.'),
-          kind: stringSchema('Asset kind, such as equity, fund, crypto, or index.'),
-        }, ['ticker']),
-        handler: async (inputs, _context, signal) => {
-          const market = optionalString(inputs, 'market')
-          return requireWebPort(this.webPort).finance({
-            ticker: requiredString(inputs, 'ticker'),
-            kind: optionalString(inputs, 'kind')?.trim() || 'equity',
-            ...(market?.trim() ? { market: market.trim() } : {}),
-          }, signal)
-        },
-      },
-      {
-        definition: definition('web.sports', 'Fetch a sports schedule or standings report through an explicitly configured public-data host.', {
-          league: stringSchema('League identifier accepted by the configured host.'),
-          fn: stringSchema('Requested operation: schedule or standings.'),
-          team: stringSchema('Optional team identifier.'),
-          opponent: stringSchema('Optional opponent identifier.'),
-          date_from: stringSchema('Optional ISO date lower bound.'),
-          date_to: stringSchema('Optional ISO date upper bound.'),
-          num_games: integerSchema('Optional maximum number of games.'),
-        }, ['league']),
-        handler: async (inputs, _context, signal) => {
-          const team = optionalString(inputs, 'team')
-          const opponent = optionalString(inputs, 'opponent')
-          const dateFrom = optionalString(inputs, 'date_from')
-          const dateTo = optionalString(inputs, 'date_to')
-          const numGames = optionalInteger(inputs, 'num_games')
-          return requireWebPort(this.webPort).sports({
-            league: requiredString(inputs, 'league'),
-            fn: sportsFunction(optionalString(inputs, 'fn')),
-            ...(team?.trim() ? { team: team.trim() } : {}),
-            ...(opponent?.trim() ? { opponent: opponent.trim() } : {}),
-            ...(dateFrom?.trim() ? { dateFrom: dateFrom.trim() } : {}),
-            ...(dateTo?.trim() ? { dateTo: dateTo.trim() } : {}),
-            ...(numGames === undefined ? {} : { numGames: positiveInteger('num_games', numGames) }),
-          }, signal)
-        },
-      },
-      {
-        definition: definition('web.time', 'Return the current wall time for a UTC offset without using the network.', {
-          utc_offset: stringSchema('UTC offset in +HH:MM or -HH:MM form.'),
-        }, ['utc_offset']),
-        handler: inputs => offsetTime(requiredString(inputs, 'utc_offset'), this.clock),
-      },
+      entry('exec_command', 'Start a persistent PTY-backed shell session: an interactive terminal session that stays alive across calls.', {
+        cmd: s('Shell command to launch in a persistent terminal.'), workdir: s('Workspace-relative directory for the terminal.'),
+        yield_time_ms: i('Soft output deadline in milliseconds.'), max_output_chars: i('Maximum output characters returned.'), login: b('Use login shell semantics where available.'),
+      }, ['cmd'], async (inp, ctx) => {
+        const workdir = optStr(inp, 'workdir') ?? this.config.shellDefaultWorkdir
+        const ownerSessionId = ctx.sessionId?.trim() || undefined
+        return ptyWire(await this.ptyManager.createSession(reqStr(inp, 'cmd'), {
+          ...(workdir === undefined ? {} : { workdir }), ...(ownerSessionId === undefined ? {} : { ownerSessionId }),
+          yieldTimeMs: optInt(inp, 'yield_time_ms') ?? this.config.shellDefaultYieldMs,
+          maxOutputChars: optInt(inp, 'max_output_chars') ?? this.config.shellDefaultMaxOutputChars,
+          login: optBool(inp, 'login') ?? true,
+        }))
+      }),
+      entry('write_stdin', 'Send text, EOF, or an interrupt to a persistent terminal session.', {
+        session_id: s('Session id returned by exec_command.'), chars: s('Characters to send; leave empty to poll.'),
+        yield_time_ms: i('Soft output deadline in milliseconds.'), max_output_chars: i('Maximum output characters returned.'),
+        close_stdin: b('Send EOF after writing.'), interrupt: b('Send SIGINT before writing.'),
+      }, ['session_id'], async inp => {
+        const chars = optStr(inp, 'chars')
+        return ptyWire(await this.ptyManager.write(reqStr(inp, 'session_id'), {
+          ...(chars === undefined ? {} : { chars }),
+          yieldTimeMs: optInt(inp, 'yield_time_ms') ?? this.config.shellDefaultYieldMs,
+          maxOutputChars: optInt(inp, 'max_output_chars') ?? this.config.shellDefaultMaxOutputChars,
+          closeStdin: optBool(inp, 'close_stdin') ?? false, interrupt: optBool(inp, 'interrupt') ?? false,
+        }))
+      }),
+      entry('list_terminal_sessions', 'List persistent terminal sessions for this Xerxes session.', {}, [], () => this.ptyManager.listSessions().map(ptyWire)),
+      entry('close_terminal_session', 'Terminate and forget a persistent terminal session.', { session_id: s('Session id returned by exec_command.') }, ['session_id'], async inp => {
+        const v = await this.ptyManager.close(reqStr(inp, 'session_id'))
+        return Object.freeze({ session_id: v.sessionId, closed: v.closed, exit_code: v.exitCode })
+      }),
+      entry('apply_patch', 'Apply a validated unified diff through an explicitly configured workspace patch host.', {
+        patch: s('Unified diff with ---/+++ headers and @@ hunks.'), check: b('Validate the patch without modifying the workspace.'), workdir: s('Host-approved workspace directory for the patch.'),
+      }, ['patch'], async (inp, _ctx, sig) => {
+        const workdir = optStr(inp, 'workdir')
+        const r: OperatorPatchResult = await requirePatchApplier(this.patchApplier).applyPatch({ patch: validateUnifiedPatch(reqStr(inp, 'patch')), check: optBool(inp, 'check') ?? false, ...(workdir === undefined ? {} : { workdir }) }, sig)
+        return Object.freeze({ applied: r.applied, checked: r.checked, ...(r.workdir === undefined ? {} : { workdir: r.workdir }), ...(r.stdout === undefined ? {} : { stdout: r.stdout }) })
+      }),
+      entry('parallel_tools', 'Run independent read-only Xerxes tool calls concurrently through an injected safe dispatcher.', {
+        calls: { type: 'array', items: { type: 'object', properties: { name: s('Registered read-only tool name.'), input: { type: 'object', description: 'JSON object passed to the named tool.' }, arguments: { type: 'object', description: 'Alias for input.' } } } },
+        max_workers: i('Maximum concurrent calls, clamped from 1 through 16.'),
+      }, ['calls'], async (inp, _ctx, sig) => {
+        if (!Array.isArray(inp.calls)) throw new ValidationError('calls', 'must be an array of call objects', inp.calls)
+        const r = await runParallelReadonlyCalls(inp.calls, optInt(inp, 'max_workers') ?? 4, this.parallelReadonlyToolPort, sig)
+        return Object.freeze({ max_workers: r.maxWorkers, results: r.results })
+      }),
+      entry('ask_user', `${ASK_USER_POLICY} Pauses the run until they answer.`, {
+        question: s('Question shown to the user.'), options: sa('Optional selectable choices.'), allow_freeform: b('Whether custom text answers are allowed.'), placeholder: s('Optional input placeholder.'),
+      }, ['question'], async (inp, _ctx, sig) => {
+        const options = optStrArr(inp, 'options'), placeholder = optStr(inp, 'placeholder')
+        const v = await this.userPromptManager.request({ question: reqStr(inp, 'question'), ...(options === undefined ? {} : { options }), allowFreeform: optBool(inp, 'allow_freeform') ?? true, ...(placeholder === undefined ? {} : { placeholder }) }, sig)
+        return Object.freeze({
+          request_id: v.requestId, question: v.question, answer: v.answer, raw_input: v.rawInput,
+          selected_option: v.selectedOption === undefined ? null : { label: v.selectedOption.label, value: v.selectedOption.value }, used_freeform: v.usedFreeform,
+        })
+      }),
+      entry('view_image', 'Inspect a local image through an explicitly configured image host.', {
+        path: s('Host-approved local image path.'), detail: s('Requested inspection detail: auto, low, high, or original.'),
+      }, ['path'], async (inp, _ctx, sig) => {
+        const detail = oneOf(optStr(inp, 'detail'), 'auto', ['auto', 'high', 'low', 'original'] as const, 'detail', 'must be auto, low, high, or original')
+        const v = await requireImageInspector(this.imageInspector).inspectImage({ path: reqStr(inp, 'path'), detail }, sig)
+        return Object.freeze({ path: v.path, detail: v.detail, width: v.width, height: v.height, mode: v.mode, ...(v.format === undefined ? {} : { format: v.format }) })
+      }),
+      entry('update_plan', 'Replace this session’s structured execution plan.', {
+        explanation: s('Optional plan preamble.'),
+        plan: { type: 'array', items: { type: 'object', properties: { step: s('Imperative plan step.'), status: s('Step status.') }, required: ['step'] } },
+      }, [], inp => planWire(this.planManager.update(optStr(inp, 'explanation'), planSteps(inp.plan)))),
+      entry('web.open', 'Open or revisit a browser page through the configured browser adapter.', {
+        url: s('Public http(s) URL.'), ref_id: s('Existing browser page id.'), wait_ms: i('Wait after navigation in milliseconds.'),
+      }, [], async inp => {
+        const url = optStr(inp, 'url'), refId = optStr(inp, 'ref_id'), waitMs = optInt(inp, 'wait_ms')
+        return browserOpenWire(await this.browserManager.open({ ...(url === undefined ? {} : { url }), ...(refId === undefined ? {} : { refId }), ...(waitMs === undefined ? {} : { waitMs }) }))
+      }),
+      entry('web.click', 'Click a discovered browser link, selector, or text target.', {
+        ref_id: s('Browser page id.'), link_id: i('Numeric link id from web.open.'), selector: s('CSS selector.'), text: s('Visible text target.'), wait_ms: i('Wait after interaction in milliseconds.'),
+      }, ['ref_id'], async inp => {
+        const linkId = optInt(inp, 'link_id'), selector = optStr(inp, 'selector'), text = optStr(inp, 'text'), waitMs = optInt(inp, 'wait_ms')
+        return browserOpenWire(await this.browserManager.click(reqStr(inp, 'ref_id'), { ...(linkId === undefined ? {} : { linkId }), ...(selector === undefined ? {} : { selector }), ...(text === undefined ? {} : { text }), ...(waitMs === undefined ? {} : { waitMs }) }))
+      }),
+      entry('web.find', 'Find a regex pattern in a browser page.', { ref_id: s('Browser page id.'), pattern: s('Case-insensitive regular expression.') }, ['ref_id', 'pattern'], async inp => {
+        const v = await this.browserManager.find(reqStr(inp, 'ref_id'), reqStr(inp, 'pattern'))
+        return Object.freeze({ ref_id: v.refId, pattern: v.pattern, match_count: v.matchCount, matches: [...v.matches] })
+      }),
+      entry('web.screenshot', 'Save a browser-page screenshot through the configured browser adapter.', {
+        ref_id: s('Browser page id.'), path: s('Optional output path.'), full_page: b('Capture the entire page.'),
+      }, ['ref_id'], async inp => {
+        const path = optStr(inp, 'path'), fullPage = optBool(inp, 'full_page')
+        const v = await this.browserManager.screenshot(reqStr(inp, 'ref_id'), { ...(path === undefined ? {} : { path }), ...(fullPage === undefined ? {} : { fullPage }) })
+        return Object.freeze({ ref_id: v.refId, path: v.path, full_page: v.fullPage })
+      }),
+      entry('web.search_query', 'Search the public web through an explicitly configured search host.', {
+        q: s('Public-web search query.'), search_type: s('Search mode: text or news.'), n_results: i('Maximum number of result records.'), domains: sa('Optional public-domain restrictions.'),
+      }, ['q'], async (inp, _ctx, sig) => {
+        const query = reqStr(inp, 'q')
+        const searchType = oneOf(optStr(inp, 'search_type'), 'text', ['text', 'news'] as const, 'search_type', 'must be text or news')
+        const r = await requireWebPort(this.webPort).search({ kind: 'text', query, maxResults: posInt('n_results', optInt(inp, 'n_results') ?? 5, 50), domains: normDomains(optStrArr(inp, 'domains')), recency: searchType === 'news' ? 'day' : undefined }, sig)
+        return Object.freeze({ query, search_type: searchType, results: r.results, engine: r.engine ?? 'host' })
+      }),
+      entry('web.image_query', 'Search public image references through an explicitly configured search host.', {
+        q: s('Public image-search query.'), n_results: i('Maximum number of result records.'), domains: sa('Optional public-domain restrictions.'),
+      }, ['q'], async (inp, _ctx, sig) => {
+        const query = reqStr(inp, 'q')
+        const r = await requireWebPort(this.webPort).search({ kind: 'image', query, maxResults: posInt('n_results', optInt(inp, 'n_results') ?? 5, 50), domains: normDomains(optStrArr(inp, 'domains')), recency: undefined }, sig)
+        return Object.freeze({ query, results: r.results, engine: r.engine ?? 'host' })
+      }),
+      entry('web.weather', 'Fetch a weather report through an explicitly configured public-data host.', { location: s('Location name or host-supported location identifier.') }, ['location'],
+        (inp, _ctx, sig) => requireWebPort(this.webPort).weather({ location: reqStr(inp, 'location') }, sig)),
+      entry('web.finance', 'Fetch a current market quote through an explicitly configured public-data host.', {
+        ticker: s('Ticker or symbol.'), market: s('Optional market suffix.'), kind: s('Asset kind, such as equity, fund, crypto, or index.'),
+      }, ['ticker'], (inp, _ctx, sig) => {
+        const market = optStr(inp, 'market')?.trim()
+        return requireWebPort(this.webPort).finance({ ticker: reqStr(inp, 'ticker'), kind: optStr(inp, 'kind')?.trim() || 'equity', ...(market ? { market } : {}) }, sig)
+      }),
+      entry('web.sports', 'Fetch a sports schedule or standings report through an explicitly configured public-data host.', {
+        league: s('League identifier accepted by the configured host.'), fn: s('Requested operation: schedule or standings.'), team: s('Optional team identifier.'),
+        opponent: s('Optional opponent identifier.'), date_from: s('Optional ISO date lower bound.'), date_to: s('Optional ISO date upper bound.'), num_games: i('Optional maximum number of games.'),
+      }, ['league'], (inp, _ctx, sig) => {
+        const team = optStr(inp, 'team')?.trim(), opponent = optStr(inp, 'opponent')?.trim(), dateFrom = optStr(inp, 'date_from')?.trim(), dateTo = optStr(inp, 'date_to')?.trim(), numGames = optInt(inp, 'num_games')
+        return requireWebPort(this.webPort).sports({
+          league: reqStr(inp, 'league'), fn: oneOf(optStr(inp, 'fn'), 'schedule', ['schedule', 'standings'] as const, 'fn', 'must be schedule or standings'),
+          ...(team ? { team } : {}), ...(opponent ? { opponent } : {}), ...(dateFrom ? { dateFrom } : {}), ...(dateTo ? { dateTo } : {}),
+          ...(numGames === undefined ? {} : { numGames: posInt('num_games', numGames) }),
+        }, sig)
+      }),
+      entry('web.time', 'Return the current wall time for a UTC offset without using the network.', { utc_offset: s('UTC offset in +HH:MM or -HH:MM form.') }, ['utc_offset'],
+        inp => offsetTime(reqStr(inp, 'utc_offset'), this.clock)),
     ]
-    if (this.subagentManager !== undefined) entries.push(...this.subagentEntries(this.subagentManager))
+    if (this.subagentManager) entries.push(...this.subagentEntries(this.subagentManager))
     return entries
   }
 
   private subagentEntries(manager: SpawnedAgentManager): OperatorToolEntry[] {
     return [
-      {
-        definition: definition('spawn_agent', 'Create a managed background subagent and optionally give it work.', {
-          message: stringSchema('Initial task for the subagent.'),
-          task_description: stringSchema('Legacy alias for message.'),
-          agent_id: stringSchema('Parent agent to clone.'),
-          prompt_profile: stringSchema('Prompt profile for the subagent.'),
-          nickname: stringSchema('Stable subagent handle.'),
-          permission_mode: stringSchema('Permission mode for the subagent.'),
-        }),
-        handler: async inputs => {
-          const message = optionalString(inputs, 'message')
-          const taskDescription = optionalString(inputs, 'task_description')
-          const agentId = optionalString(inputs, 'agent_id')
-          const agent = this.agentResolver(agentId)
-          const promptProfile = optionalString(inputs, 'prompt_profile')
-          const nickname = optionalString(inputs, 'nickname')
-          const permissionMode = optionalString(inputs, 'permission_mode')
-          return spawnedAgentWire(await manager.spawn({
-            ...(message === undefined ? {} : { message }),
-            ...(taskDescription === undefined ? {} : { taskDescription }),
-            ...(agentId === undefined ? {} : { agentId }),
-            ...(agent === undefined ? {} : { agent }),
-            ...(promptProfile === undefined ? {} : { promptProfile }),
-            ...(nickname === undefined ? {} : { nickname }),
-            ...(permissionMode === undefined ? {} : { permissionMode }),
-          }))
-        },
-      },
-      {
-        definition: definition('resume_agent', 'Reopen a closed spawned-agent handle.', {
-          agent_id: stringSchema('Spawned-agent handle id.'),
-        }, ['agent_id']),
-        handler: inputs => spawnedAgentWire(manager.resume(requiredString(inputs, 'agent_id'))),
-      },
-      {
-        definition: definition('send_input', 'Send queued or interrupting work to a spawned agent.', {
-          target: stringSchema('Target spawned-agent handle.'),
-          id: stringSchema('Alias for target.'),
-          agent_id: stringSchema('Alias for target.'),
-          handle_id: stringSchema('Alias for target.'),
-          message: stringSchema('Input sent to the subagent.'),
-          task_description: stringSchema('Legacy alias for message.'),
-          interrupt: booleanSchema('Interrupt active work before sending input.'),
-        }),
-        handler: async inputs => {
-          const message = optionalString(inputs, 'message')
-          const taskDescription = optionalString(inputs, 'task_description')
-          return spawnedAgentWire(await manager.sendInput(firstString(inputs, ['target', 'id', 'agent_id', 'handle_id']), {
-            ...(message === undefined ? {} : { message }),
-            ...(taskDescription === undefined ? {} : { taskDescription }),
-            interrupt: optionalBoolean(inputs, 'interrupt') ?? false,
-          }))
-        },
-      },
-      {
-        definition: definition('wait_agent', 'Wait for spawned agents to settle or a timeout to elapse.', {
-          targets: stringArraySchema('Spawned-agent handle ids.'),
-          timeout_ms: integerSchema('Maximum wait time in milliseconds.'),
-        }, ['targets']),
-        handler: async inputs => {
-          const result = await manager.wait(requiredStringArray(inputs, 'targets'), optionalInteger(inputs, 'timeout_ms') ?? 30_000)
-          return {
-            completed: result.completed.map(spawnedAgentWire),
-            pending: result.pending.map(spawnedAgentWire),
-          }
-        },
-      },
-      {
-        definition: definition('close_agent', 'Cancel and close a spawned-agent handle.', {
-          target: stringSchema('Spawned-agent handle id.'),
-        }, ['target']),
-        handler: inputs => spawnedAgentWire(manager.close(requiredString(inputs, 'target'))),
-      },
+      entry('spawn_agent', 'Create a managed background subagent and optionally give it work.', {
+        message: s('Initial task for the subagent.'), task_description: s('Legacy alias for message.'), agent_id: s('Parent agent to clone.'),
+        prompt_profile: s('Prompt profile for the subagent.'), nickname: s('Stable subagent handle.'), permission_mode: s('Permission mode for the subagent.'),
+      }, [], async inp => {
+        const message = optStr(inp, 'message'), taskDescription = optStr(inp, 'task_description'), agentId = optStr(inp, 'agent_id')
+        const agent = this.agentResolver(agentId), promptProfile = optStr(inp, 'prompt_profile'), nickname = optStr(inp, 'nickname'), permissionMode = optStr(inp, 'permission_mode')
+        return spawnedAgentWire(await manager.spawn({
+          ...(message === undefined ? {} : { message }), ...(taskDescription === undefined ? {} : { taskDescription }),
+          ...(agentId === undefined ? {} : { agentId }), ...(agent === undefined ? {} : { agent }),
+          ...(promptProfile === undefined ? {} : { promptProfile }), ...(nickname === undefined ? {} : { nickname }),
+          ...(permissionMode === undefined ? {} : { permissionMode }),
+        }))
+      }),
+      entry('resume_agent', 'Reopen a closed spawned-agent handle.', { agent_id: s('Spawned-agent handle id.') }, ['agent_id'], inp => spawnedAgentWire(manager.resume(reqStr(inp, 'agent_id')))),
+      entry('send_input', 'Send queued or interrupting work to a spawned agent.', {
+        target: s('Target spawned-agent handle.'), id: s('Alias for target.'), agent_id: s('Alias for target.'), handle_id: s('Alias for target.'),
+        message: s('Input sent to the subagent.'), task_description: s('Legacy alias for message.'), interrupt: b('Interrupt active work before sending input.'),
+      }, [], async inp => {
+        const message = optStr(inp, 'message'), taskDescription = optStr(inp, 'task_description')
+        const target = ['target', 'id', 'agent_id', 'handle_id'].map(f => optStr(inp, f)).find(v => Boolean(v?.trim()))
+        return spawnedAgentWire(await manager.sendInput(target, { ...(message === undefined ? {} : { message }), ...(taskDescription === undefined ? {} : { taskDescription }), interrupt: optBool(inp, 'interrupt') ?? false }))
+      }),
+      entry('wait_agent', 'Wait for spawned agents to settle or a timeout to elapse.', { targets: sa('Spawned-agent handle ids.'), timeout_ms: i('Maximum wait time in milliseconds.') }, ['targets'], async inp => {
+        const targets = optStrArr(inp, 'targets')
+        if (!targets?.length || targets.some(t => !t.trim())) throw new ValidationError('targets', 'must be a non-empty array of non-empty strings', inp.targets)
+        const r = await manager.wait(targets, optInt(inp, 'timeout_ms') ?? 30_000)
+        return { completed: r.completed.map(spawnedAgentWire), pending: r.pending.map(spawnedAgentWire) }
+      }),
+      entry('close_agent', 'Cancel and close a spawned-agent handle.', { target: s('Spawned-agent handle id.') }, ['target'], inp => spawnedAgentWire(manager.close(reqStr(inp, 'target')))),
     ]
   }
 
   private refreshRegistrations(): void {
     const entries = this.availableToolEntries()
-    for (const registration of this.registrations) {
-      this.synchronizeRegistration(registration.registry, registration.agentId, entries)
-    }
+    for (const reg of this.registrations) this.synchronizeRegistration(reg.registry, reg.agentId, entries)
   }
 
-  private synchronizeRegistration(
-    registry: ToolRegistry,
-    agentId: string,
-    entries: readonly OperatorToolEntry[],
-  ): void {
-    const registration = this.registrations.find(candidate => candidate.registry === registry && candidate.agentId === agentId)
-    const previousNames = registration?.names ?? new Set<string>()
-    const nextNames = new Set(entries.map(entry => entry.definition.function.name))
-    for (const name of previousNames) {
-      if (!nextNames.has(name)) registry.unregister(name, agentId)
-    }
-    for (const entry of entries) registry.replace(entry.definition, entry.handler, agentId)
-    if (registration === undefined) this.registrations.push({ registry, agentId, names: nextNames })
-    else registration.names = nextNames
+  private synchronizeRegistration(registry: ToolRegistry, agentId: string, entries: readonly OperatorToolEntry[]): void {
+    const reg = this.registrations.find(c => c.registry === registry && c.agentId === agentId)
+    const next = new Set(entries.map(e => e.definition.function.name))
+    for (const name of reg?.names ?? []) if (!next.has(name)) registry.unregister(name, agentId)
+    for (const e of entries) registry.replace(e.definition, e.handler, agentId)
+    if (reg) reg.names = next
+    else this.registrations.push({ registry, agentId, names: next })
   }
 }
 
-interface OperatorToolEntry {
-  readonly definition: ToolDefinition
-  readonly handler: ToolHandler
+const s = (description: string) => ({ type: 'string', description })
+const i = (description: string) => ({ type: 'integer', description })
+const b = (description: string) => ({ type: 'boolean', description })
+const sa = (description: string) => ({ type: 'array', description, items: { type: 'string' } })
+const entry = (name: string, description: string, properties: Record<string, unknown>, required: readonly string[], handler: ToolHandler): OperatorToolEntry => ({
+  definition: Object.freeze({ type: 'function', function: Object.freeze({ name, description, parameters: Object.freeze({ type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}) }) }) }),
+  handler,
+})
+
+function reqStr(inp: JsonObject, f: string): string {
+  const v = inp[f]; if (typeof v !== 'string' || !v.trim()) throw new ValidationError(f, 'must be a non-empty string', v); return v
+}
+function optStr(inp: JsonObject, f: string): string | undefined {
+  const v = inp[f]; if (v === undefined || v === null) return undefined
+  if (typeof v !== 'string') throw new ValidationError(f, 'must be a string', v); return v
+}
+function optInt(inp: JsonObject, f: string): number | undefined {
+  const v = inp[f]; if (v === undefined || v === null) return undefined
+  if (typeof v !== 'number' || !Number.isInteger(v)) throw new ValidationError(f, 'must be an integer', v); return v
+}
+function optBool(inp: JsonObject, f: string): boolean | undefined {
+  const v = inp[f]; if (v === undefined || v === null) return undefined
+  if (typeof v !== 'boolean') throw new ValidationError(f, 'must be a boolean', v); return v
+}
+function optStrArr(inp: JsonObject, f: string): string[] | undefined {
+  const v = inp[f]; if (v === undefined || v === null) return undefined
+  if (!Array.isArray(v) || v.some(item => typeof item !== 'string')) throw new ValidationError(f, 'must be an array of strings', v)
+  return v.map(String)
 }
 
-interface OperatorToolRegistration {
-  readonly agentId: string
-  readonly registry: ToolRegistry
-  names: Set<string>
+function oneOf<T extends string>(value: string | undefined, fallback: T, allowed: readonly T[], field: string, msg: string): T {
+  const norm = (value?.trim() || fallback) as T
+  if (allowed.includes(norm)) return norm
+  throw new ValidationError(field, msg, value)
 }
 
-function definition(
-  name: string,
-  description: string,
-  properties: Record<string, unknown>,
-  required: readonly string[] = [],
-): ToolDefinition {
-  return Object.freeze({
-    type: 'function',
-    function: Object.freeze({
-      name,
-      description,
-      parameters: Object.freeze({ type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}) }),
-    }),
-  })
-}
-
-function stringSchema(description: string): Record<string, unknown> {
-  return { type: 'string', description }
-}
-
-function integerSchema(description: string): Record<string, unknown> {
-  return { type: 'integer', description }
-}
-
-function booleanSchema(description: string): Record<string, unknown> {
-  return { type: 'boolean', description }
-}
-
-function stringArraySchema(description: string): Record<string, unknown> {
-  return { type: 'array', description, items: { type: 'string' } }
-}
-
-function requiredString(inputs: JsonObject, field: string): string {
-  const value = inputs[field]
-  if (typeof value !== 'string' || !value.trim()) throw new ValidationError(field, 'must be a non-empty string', value)
+function posInt(field: string, value: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isInteger(value) || value < 1 || value > max) throw new ValidationError(field, `must be an integer from 1 through ${max}`, value)
   return value
 }
 
-function optionalString(inputs: JsonObject, field: string): string | undefined {
-  const value = inputs[field]
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'string') throw new ValidationError(field, 'must be a string', value)
-  return value
-}
-
-function optionalInteger(inputs: JsonObject, field: string): number | undefined {
-  const value = inputs[field]
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'number' || !Number.isInteger(value)) throw new ValidationError(field, 'must be an integer', value)
-  return value
-}
-
-function optionalBoolean(inputs: JsonObject, field: string): boolean | undefined {
-  const value = inputs[field]
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'boolean') throw new ValidationError(field, 'must be a boolean', value)
-  return value
-}
-
-function optionalStringArray(inputs: JsonObject, field: string): string[] | undefined {
-  const value = inputs[field]
-  if (value === undefined || value === null) return undefined
-  if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
-    throw new ValidationError(field, 'must be an array of strings', value)
-  }
-  return value.map(item => String(item))
-}
-
-function requiredStringArray(inputs: JsonObject, field: string): string[] {
-  const value = optionalStringArray(inputs, field)
-  if (value === undefined || !value.length || value.some(item => !item.trim())) {
-    throw new ValidationError(field, 'must be a non-empty array of non-empty strings', inputs[field])
-  }
-  return value
-}
-
-function firstString(inputs: JsonObject, fields: readonly string[]): string | undefined {
-  for (const field of fields) {
-    const value = optionalString(inputs, field)
-    if (value?.trim()) return value
-  }
-  return undefined
+function normDomains(value: readonly string[] | undefined): readonly string[] {
+  if (value === undefined) return Object.freeze([])
+  const out = value.map(d => d.trim())
+  if (out.some(d => !d)) throw new ValidationError('domains', 'must not include empty values', value)
+  return Object.freeze(out)
 }
 
 function planSteps(value: JsonValue | undefined): Array<{ readonly status: string; readonly step: string }> {
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) throw new ValidationError('plan', 'must be an array', value)
-  return value.map((item, index) => {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new ValidationError(`plan[${index}]`, 'must be an object', item)
-    }
-    const record = item as Record<string, JsonValue>
-    const step = record.step
-    const status = record.status
-    if (typeof step !== 'string' || !step.trim()) throw new ValidationError(`plan[${index}].step`, 'must be a non-empty string', step)
-    if (status !== undefined && status !== null && typeof status !== 'string') {
-      throw new ValidationError(`plan[${index}].status`, 'must be a string', status)
-    }
-    return { step, status: typeof status === 'string' ? status : 'pending' }
+  return value.map((item, idx) => {
+    if (!isRecord(item)) throw new ValidationError(`plan[${idx}]`, 'must be an object', item)
+    if (typeof item.step !== 'string' || !item.step.trim()) throw new ValidationError(`plan[${idx}].step`, 'must be a non-empty string', item.step)
+    if (item.status !== undefined && item.status !== null && typeof item.status !== 'string') throw new ValidationError(`plan[${idx}].status`, 'must be a string', item.status)
+    return { step: item.step, status: typeof item.status === 'string' ? item.status : 'pending' }
   })
 }
 
-function ptyWire(value: { readonly command: string; readonly exitCode: number | null; readonly maxOutputChars?: number; readonly note?: string; readonly outputTruncated?: boolean; readonly running: boolean; readonly sessionId: string; readonly stdout?: string; readonly workdir: string; readonly yieldTimeMs?: number }): Record<string, unknown> {
-  return Object.freeze({
-    session_id: value.sessionId,
-    command: value.command,
-    workdir: value.workdir,
-    ...(value.stdout === undefined ? {} : { stdout: value.stdout }),
-    ...(value.outputTruncated === undefined ? {} : { output_truncated: value.outputTruncated }),
-    ...(value.yieldTimeMs === undefined ? {} : { yield_time_ms: value.yieldTimeMs }),
-    ...(value.maxOutputChars === undefined ? {} : { max_output_chars: value.maxOutputChars }),
-    ...(value.note === undefined ? {} : { note: value.note }),
-    running: value.running,
-    exit_code: value.exitCode,
-  })
-}
+const ptyWire = (v: { readonly command: string; readonly exitCode: number | null; readonly maxOutputChars?: number; readonly note?: string; readonly outputTruncated?: boolean; readonly running: boolean; readonly sessionId: string; readonly stdout?: string; readonly workdir: string; readonly yieldTimeMs?: number }): Record<string, unknown> => Object.freeze({
+  session_id: v.sessionId, command: v.command, workdir: v.workdir,
+  ...(v.stdout === undefined ? {} : { stdout: v.stdout }), ...(v.outputTruncated === undefined ? {} : { output_truncated: v.outputTruncated }),
+  ...(v.yieldTimeMs === undefined ? {} : { yield_time_ms: v.yieldTimeMs }), ...(v.maxOutputChars === undefined ? {} : { max_output_chars: v.maxOutputChars }),
+  ...(v.note === undefined ? {} : { note: v.note }), running: v.running, exit_code: v.exitCode,
+})
 
-function ptyClosedWire(value: { readonly closed: true; readonly exitCode: number | null; readonly sessionId: string }): Record<string, unknown> {
-  return Object.freeze({ session_id: value.sessionId, closed: value.closed, exit_code: value.exitCode })
-}
+const planWire = (v: { readonly explanation?: string; readonly revision: number; readonly steps: readonly { readonly status: string; readonly step: string }[]; readonly updatedAt: string }): Record<string, unknown> =>
+  Object.freeze({ explanation: v.explanation ?? null, revision: v.revision, updated_at: v.updatedAt, steps: v.steps.map(st => ({ step: st.step, status: st.status })) })
 
-function planWire(value: { readonly explanation?: string; readonly revision: number; readonly steps: readonly { readonly status: string; readonly step: string }[]; readonly updatedAt: string }): Record<string, unknown> {
-  return Object.freeze({
-    explanation: value.explanation ?? null,
-    revision: value.revision,
-    updated_at: value.updatedAt,
-    steps: value.steps.map(step => ({ step: step.step, status: step.status })),
-  })
-}
+const isImageInspection = (v: unknown): v is OperatorImageInspection =>
+  isRecord(v) && typeof v.path === 'string' && typeof v.width === 'number' && typeof v.height === 'number' && typeof v.mode === 'string'
+  && (v.detail === 'auto' || v.detail === 'high' || v.detail === 'low' || v.detail === 'original')
+  && (v.imageDataUrl === undefined || typeof v.imageDataUrl === 'string')
 
-function patchWire(value: OperatorPatchResult): Record<string, unknown> {
-  return Object.freeze({
-    applied: value.applied,
-    checked: value.checked,
-    ...(value.workdir === undefined ? {} : { workdir: value.workdir }),
-    ...(value.stdout === undefined ? {} : { stdout: value.stdout }),
-  })
-}
+const spawnedAgentWire = (v: SpawnedAgentSnapshot & { readonly previousStatus?: string }): Record<string, unknown> => Object.freeze({
+  id: v.id, name: v.name, agent_id: v.agentId, source_agent_id: v.sourceAgentId ?? null, status: v.status,
+  created_at: v.createdAt, updated_at: v.updatedAt, prompt_profile: v.promptProfile,
+  last_input: v.lastInput ?? null, last_output: v.lastOutput ?? null, error: v.error ?? null,
+  queue_size: v.queueSize, queued_preview: v.queuedPreview ?? null, closed: v.closed,
+  ...(v.previousStatus === undefined ? {} : { previous_status: v.previousStatus }),
+})
 
-function imageInspectionWire(value: OperatorImageInspection): Record<string, unknown> {
-  return Object.freeze({
-    path: value.path,
-    detail: value.detail,
-    width: value.width,
-    height: value.height,
-    mode: value.mode,
-    ...(value.format === undefined ? {} : { format: value.format }),
-  })
-}
-
-function isImageInspection(value: unknown): value is OperatorImageInspection {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const record = value as Record<string, unknown>
-  return typeof record.path === 'string'
-    && typeof record.width === 'number'
-    && typeof record.height === 'number'
-    && typeof record.mode === 'string'
-    && (record.detail === 'auto' || record.detail === 'high' || record.detail === 'low' || record.detail === 'original')
-    && (record.imageDataUrl === undefined || typeof record.imageDataUrl === 'string')
-}
-
-function imageSummary(value: OperatorImageInspection): string {
-  const format = value.format ? `${value.format} ` : ''
-  return `${format}${value.width}x${value.height} ${value.mode} image at ${value.path}`
-}
-
-function imageDetail(value: string | undefined): 'auto' | 'high' | 'low' | 'original' {
-  const detail = value?.trim() || 'auto'
-  if (detail === 'auto' || detail === 'high' || detail === 'low' || detail === 'original') return detail
-  throw new ValidationError('detail', 'must be auto, low, high, or original', value)
-}
-
-function webSearchType(value: string | undefined): 'news' | 'text' {
-  const type = value?.trim() || 'text'
-  if (type === 'text' || type === 'news') return type
-  throw new ValidationError('search_type', 'must be text or news', value)
-}
-
-function webResultCount(value: number | undefined): number {
-  return positiveInteger('n_results', value ?? 5, 50)
-}
-
-function normalizedDomains(value: readonly string[] | undefined): readonly string[] {
-  if (value === undefined) return Object.freeze([])
-  const domains = value.map(domain => domain.trim())
-  if (domains.some(domain => !domain)) throw new ValidationError('domains', 'must not include empty values', value)
-  return Object.freeze(domains)
-}
-
-function sportsFunction(value: string | undefined): 'schedule' | 'standings' {
-  const fn = value?.trim() || 'schedule'
-  if (fn === 'schedule' || fn === 'standings') return fn
-  throw new ValidationError('fn', 'must be schedule or standings', value)
-}
-
-function positiveInteger(field: string, value: number, maximum = Number.MAX_SAFE_INTEGER): number {
-  if (!Number.isInteger(value) || value < 1 || value > maximum) {
-    throw new ValidationError(field, `must be an integer from 1 through ${maximum}`, value)
-  }
-  return value
-}
-
-function pendingPromptWire(value: NonNullable<ReturnType<UserPromptManager['getPending']>>): Record<string, unknown> {
-  return Object.freeze({
-    request_id: value.requestId,
-    question: value.question,
-    options: value.options.map(option => ({ label: option.label, value: option.value })),
-    allow_freeform: value.allowFreeform,
-    placeholder: value.placeholder ?? null,
-    created_at: value.createdAt,
-  })
-}
-
-function userPromptAnswerWire(value: Awaited<ReturnType<UserPromptManager['request']>>): Record<string, unknown> {
-  return Object.freeze({
-    request_id: value.requestId,
-    question: value.question,
-    answer: value.answer,
-    raw_input: value.rawInput,
-    selected_option: value.selectedOption === undefined ? null : { label: value.selectedOption.label, value: value.selectedOption.value },
-    used_freeform: value.usedFreeform,
-  })
-}
-
-function spawnedAgentWire(value: SpawnedAgentSnapshot & { readonly previousStatus?: string }): Record<string, unknown> {
-  return Object.freeze({
-    id: value.id,
-    name: value.name,
-    agent_id: value.agentId,
-    source_agent_id: value.sourceAgentId ?? null,
-    status: value.status,
-    created_at: value.createdAt,
-    updated_at: value.updatedAt,
-    prompt_profile: value.promptProfile,
-    last_input: value.lastInput ?? null,
-    last_output: value.lastOutput ?? null,
-    error: value.error ?? null,
-    queue_size: value.queueSize,
-    queued_preview: value.queuedPreview ?? null,
-    closed: value.closed,
-    ...(value.previousStatus === undefined ? {} : { previous_status: value.previousStatus }),
-  })
-}
-
-function browserOpenWire(value: { readonly contentPreview?: string; readonly links: readonly { readonly id?: number; readonly url: string }[]; readonly refId: string; readonly title: string; readonly url: string }): Record<string, unknown> {
-  return Object.freeze({
-    ref_id: value.refId,
-    url: value.url,
-    title: value.title,
-    content_preview: value.contentPreview ?? '',
-    links: value.links.map(link => ({ id: link.id, url: link.url })),
-  })
-}
-
-function browserFindWire(value: { readonly matchCount: number; readonly matches: readonly string[]; readonly pattern: string; readonly refId: string }): Record<string, unknown> {
-  return Object.freeze({ ref_id: value.refId, pattern: value.pattern, match_count: value.matchCount, matches: [...value.matches] })
-}
-
-function browserScreenshotWire(value: { readonly fullPage: boolean; readonly path: string; readonly refId: string }): Record<string, unknown> {
-  return Object.freeze({ ref_id: value.refId, path: value.path, full_page: value.fullPage })
-}
+const browserOpenWire = (v: { readonly contentPreview?: string; readonly links: readonly { readonly id?: number; readonly url: string }[]; readonly refId: string; readonly title: string; readonly url: string }): Record<string, unknown> =>
+  Object.freeze({ ref_id: v.refId, url: v.url, title: v.title, content_preview: v.contentPreview ?? '', links: v.links.map(l => ({ id: l.id, url: l.url })) })

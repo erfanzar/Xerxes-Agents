@@ -1,11 +1,21 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Parse options which all require a value. Values are consumed before the next
- * argument is examined, preventing valid option values from being mistaken for
- * unsupported positional arguments.
- */
+import { errorMessage } from '../core/parse.js'
+
+export type OutputFormat = 'json' | 'stream-json' | 'text'
+
+export interface CommandResult {
+  readonly ok: boolean
+  readonly message?: string
+  readonly error?: string
+}
+
+export const okResult = (message?: string): CommandResult => (message === undefined ? { ok: true } : { ok: true, message })
+export const errResult = (error: unknown): CommandResult => ({ ok: false, error: errorMessage(error) })
+export const formatKvLines = (entries: readonly (readonly [string, unknown])[]): string =>
+  entries.map(([key, value]) => `${key}: ${String(value)}`).join('\n')
+
 export function parseValueOptions(
   args: readonly string[],
   command: string,
@@ -13,97 +23,64 @@ export function parseValueOptions(
 ): ReadonlyMap<string, string> {
   const known = new Set(valueFlags)
   const values = new Map<string, string>()
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]
-    if (argument === undefined) continue
-    if (!argument.startsWith('-')) {
-      throw new Error(`Unexpected ${command} argument: ${argument}`)
-    }
-    if (!known.has(argument)) {
-      throw new Error(`Unknown ${command} option: ${argument}`)
-    }
-    const value = args[index + 1]
-    if (value === undefined || value.startsWith('-')) {
-      throw new Error(`${command} option ${argument} requires a value`)
-    }
-    values.set(argument, value)
-    index += 1
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === undefined) continue
+    if (!arg.startsWith('-')) throw new Error(`Unexpected ${command} argument: ${arg}`)
+    if (!known.has(arg)) throw new Error(`Unknown ${command} option: ${arg}`)
+    const value = args[i + 1]
+    if (value === undefined || value.startsWith('-')) throw new Error(`${command} option ${arg} requires a value`)
+    values.set(arg, value)
+    i += 1
   }
   return values
 }
 
-/**
- * Extract the global `--agent <name|path>` option from raw CLI arguments.
- *
- * The option is global so it can appear before or after the prompt words; the
- * command dispatcher decides whether the resolved reference is honored. Both
- * `--agent value` and `--agent=value` spellings are accepted, matching how
- * users reach for CLI tools.
- */
+function extractOption(
+  args: readonly string[],
+  flag: string,
+  onValue: (value: string | undefined, inline: boolean) => void,
+): string[] {
+  const prefix = `${flag}=`
+  const rest: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === undefined) continue
+    if (arg === flag) {
+      onValue(args[i + 1], false)
+      i += 1
+    } else if (arg.startsWith(prefix)) {
+      onValue(arg.slice(prefix.length), true)
+    } else {
+      rest.push(arg)
+    }
+  }
+  return rest
+}
+
 export function extractAgentOption(
   args: readonly string[],
 ): { readonly agent: string | undefined; readonly rest: string[] } {
   let agent: string | undefined
-  const rest: string[] = []
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]
-    if (argument === undefined) continue
-    if (argument === '--agent') {
-      const value = args[index + 1]
-      if (value === undefined || value.startsWith('-')) {
-        throw new Error('The --agent option requires an agent name or file path')
-      }
-      agent = value
-      index += 1
-      continue
+  const rest = extractOption(args, '--agent', (value, inline) => {
+    if (value === undefined || (!inline && value.startsWith('-')) || (inline && !value)) {
+      throw new Error('The --agent option requires an agent name or file path')
     }
-    if (argument.startsWith('--agent=')) {
-      const value = argument.slice('--agent='.length)
-      if (!value) {
-        throw new Error('The --agent option requires an agent name or file path')
-      }
-      agent = value
-      continue
-    }
-    rest.push(argument)
-  }
+    agent = value
+  })
   return { agent, rest }
 }
 
-export type OutputFormat = 'json' | 'stream-json' | 'text'
-
-/**
- * Extract the global `--output-format <text|json|stream-json>` option
- * (Claude Code `-p --output-format` parity). `text` is the default and keeps
- * the historical plain-text stream; `json` buffers the reply and prints one
- * result object; `stream-json` prints one NDJSON event per line as the turn
- * runs, for scripts and CI.
- */
 export function extractOutputFormatOption(
   args: readonly string[],
 ): { readonly format: OutputFormat; readonly rest: string[] } {
   let format: OutputFormat = 'text'
-  const rest: string[] = []
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]
-    if (argument === undefined) continue
-    const value = argument === '--output-format'
-      ? args[index + 1]
-      : argument.startsWith('--output-format=')
-        ? argument.slice('--output-format='.length)
-        : undefined
-    if (value === undefined) {
-      if (argument === '--output-format') {
-        throw new Error('The --output-format option requires a value (text, json, or stream-json)')
-      }
-      rest.push(argument)
-      continue
-    }
-    if (argument === '--output-format') index += 1
+  const rest = extractOption(args, '--output-format', value => {
+    if (value === undefined) throw new Error('The --output-format option requires a value (text, json, or stream-json)')
     if (value !== 'text' && value !== 'json' && value !== 'stream-json') {
       throw new Error(`Unknown --output-format '${value}' (expected text, json, or stream-json)`)
     }
     format = value
-  }
+  })
   return { format, rest }
 }

@@ -1,98 +1,69 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * A small, non-validating XML reader for Office parts shown in previews.
- *
- * Element and attribute names keep only their local part (`w:p` is `p`), so
- * the transitional and strict OOXML namespaces read alike. Only the five
- * predefined entities and character references are decoded: a DOCTYPE (and
- * any entity it declares) is skipped, never expanded, and nothing external is
- * ever loaded. Comments and processing instructions are dropped; CDATA is
- * text. Mismatched closing tags close back to the nearest open element of
- * that name, so a damaged part still yields what it can.
- */
-
 import { decodeXmlEntities, xmlLocalName } from '../../skills/powerpoint/xml.js'
 
 export interface XmlNode {
-  readonly name: string
-  readonly attributes: Readonly<Record<string, string>>
-  readonly children: readonly (XmlNode | string)[]
+  readonly name: string; readonly attributes: Readonly<Record<string, string>>; readonly children: readonly (XmlNode | string)[]
 }
+type MutableNode = { name: string; attributes: Record<string, string>; children: (MutableNode | string)[] }
 
-interface MutableNode {
-  readonly name: string
-  readonly attributes: Record<string, string>
-  readonly children: (MutableNode | string)[]
-}
-
-/** Parsing stopped because the part has more elements than a preview reads. */
 export class XmlTooComplexError extends Error {
-  constructor(readonly limit: number) {
-    super(`The document has more than ${limit} XML elements`)
-    this.name = 'XmlTooComplexError'
-  }
+  constructor(readonly limit: number) { super(`The document has more than ${limit} XML elements`); this.name = 'XmlTooComplexError' }
 }
 
-const ATTRIBUTE = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+const ATTRIBUTE_RE = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+const SKIP_MARKERS: readonly [string, string, boolean][] = [['<!--', '-->', false], ['<![CDATA[', ']]>', true], ['<?', '?>', false]]
 
-/** Parse `source` into a tree under a synthetic root named `#document`. */
 export function parseXmlTree(source: string, maxElements = 2_000_000): XmlNode {
-  const root: MutableNode = { name: '#document', attributes: {}, children: [] }
-  const stack: MutableNode[] = [root]
-  let elements = 0
-  let cursor = 0
-  const text = (value: string): void => {
-    if (value) stack[stack.length - 1]!.children.push(value)
-  }
-  while (cursor < source.length) {
+  const root: MutableNode = { name: '#document', attributes: {}, children: [] }, stack: MutableNode[] = [root]
+  let elements = 0, cursor = 0
+  const pushText = (v: string): void => { if (v) stack[stack.length - 1]!.children.push(v) }
+  outer: while (cursor < source.length) {
     const open = source.indexOf('<', cursor)
-    if (open < 0) { text(decodeXmlEntities(source.slice(cursor))); break }
-    if (open > cursor) text(decodeXmlEntities(source.slice(cursor, open)))
-    if (source.startsWith('<!--', open)) {
-      const end = source.indexOf('-->', open + 4)
-      cursor = end < 0 ? source.length : end + 3
-      continue
-    }
-    if (source.startsWith('<![CDATA[', open)) {
-      const end = source.indexOf(']]>', open + 9)
-      text(source.slice(open + 9, end < 0 ? source.length : end))
-      cursor = end < 0 ? source.length : end + 3
-      continue
-    }
-    if (source.startsWith('<?', open)) {
-      const end = source.indexOf('?>', open + 2)
-      cursor = end < 0 ? source.length : end + 2
-      continue
+    if (open < 0) { pushText(decodeXmlEntities(source.slice(cursor))); break }
+    if (open > cursor) pushText(decodeXmlEntities(source.slice(cursor, open)))
+    for (const [prefix, suffix, emit] of SKIP_MARKERS) {
+      if (!source.startsWith(prefix, open)) continue
+      const end = source.indexOf(suffix, open + prefix.length)
+      if (emit) pushText(source.slice(open + prefix.length, end < 0 ? source.length : end))
+      cursor = end < 0 ? source.length : end + suffix.length
+      continue outer
     }
     if (source.startsWith('<!', open)) {
-      cursor = skipDeclaration(source, open)
-      continue
+      let depth = 0, i = open + 2
+      for (; i < source.length; i += 1) {
+        if (source[i] === '[') depth += 1
+        else if (source[i] === ']') depth = Math.max(0, depth - 1)
+        else if (source[i] === '>' && depth === 0) { i += 1; break }
+      }
+      cursor = i; continue
     }
-    const end = tagEnd(source, open + 1)
+    let quote = '', end = -1
+    for (let i = open + 1; i < source.length; i += 1) {
+      const ch = source[i]!
+      if (quote) { if (ch === quote) quote = '' }
+      else if (ch === '"' || ch === "'") quote = ch
+      else if (ch === '>') { end = i; break }
+    }
     if (end < 0) break
     const body = source.slice(open + 1, end)
     cursor = end + 1
     if (body.startsWith('/')) {
-      const name = xmlLocalName(body.slice(1).trim())
-      const at = stack.findLastIndex(node => node.name === name)
+      const name = xmlLocalName(body.slice(1).trim()), at = stack.findLastIndex(n => n.name === name)
       if (at > 0) stack.length = at
       continue
     }
-    const selfClosing = body.endsWith('/')
-    const inner = selfClosing ? body.slice(0, -1) : body
-    const nameEnd = inner.search(/[\s/]|$/)
-    const name = xmlLocalName(inner.slice(0, nameEnd))
+    const selfClosing = body.endsWith('/'), inner = selfClosing ? body.slice(0, -1) : body
+    const nameEnd = inner.search(/[\s/]|$/), name = xmlLocalName(inner.slice(0, nameEnd))
     if (!name) continue
-    elements += 1
-    if (elements > maxElements) throw new XmlTooComplexError(maxElements)
+    if (++elements > maxElements) throw new XmlTooComplexError(maxElements)
     const attributes: Record<string, string> = {}
-    for (const match of inner.slice(nameEnd).matchAll(ATTRIBUTE)) {
-      const qualified = match[1]!
-      if (qualified === 'xmlns' || qualified.startsWith('xmlns:')) continue
-      const local = xmlLocalName(qualified)
-      if (!(local in attributes)) attributes[local] = decodeXmlEntities(match[2] ?? match[3] ?? '')
+    for (const m of inner.slice(nameEnd).matchAll(ATTRIBUTE_RE)) {
+      const q = m[1]!
+      if (q === 'xmlns' || q.startsWith('xmlns:')) continue
+      const local = xmlLocalName(q)
+      if (!(local in attributes)) attributes[local] = decodeXmlEntities(m[2] ?? m[3] ?? '')
     }
     const node: MutableNode = { name, attributes, children: [] }
     stack[stack.length - 1]!.children.push(node)
@@ -101,56 +72,11 @@ export function parseXmlTree(source: string, maxElements = 2_000_000): XmlNode {
   return root
 }
 
-/** The index of the `>` that ends a tag opened before `from`, skipping quoted attribute values. */
-function tagEnd(source: string, from: number): number {
-  let quote = ''
-  for (let index = from; index < source.length; index += 1) {
-    const char = source[index]!
-    if (quote) { if (char === quote) quote = '' }
-    else if (char === '"' || char === "'") quote = char
-    else if (char === '>') return index
-  }
-  return -1
-}
-
-/** Skip `<!DOCTYPE …>` including an internal subset in brackets; its declarations are never applied. */
-function skipDeclaration(source: string, open: number): number {
-  let depth = 0
-  for (let index = open + 2; index < source.length; index += 1) {
-    const char = source[index]
-    if (char === '[') depth += 1
-    else if (char === ']') depth = Math.max(0, depth - 1)
-    else if (char === '>' && depth === 0) return index + 1
-  }
-  return source.length
-}
-
-/** Child elements of `node` with the given local name. */
-export function childElements(node: XmlNode | undefined, name?: string): XmlNode[] {
-  if (!node) return []
-  const out: XmlNode[] = []
-  for (const child of node.children) if (typeof child !== 'string' && (name === undefined || child.name === name)) out.push(child)
-  return out
-}
-
-/** The first child element with the given local name. */
-export function childElement(node: XmlNode | undefined, name: string): XmlNode | undefined {
-  if (!node) return undefined
-  for (const child of node.children) if (typeof child !== 'string' && child.name === name) return child
-  return undefined
-}
-
-/** Follow a path of child names: `descend(doc, 'document', 'body')`. */
-export function descend(node: XmlNode | undefined, ...names: string[]): XmlNode | undefined {
-  let current = node
-  for (const name of names) current = childElement(current, name)
-  return current
-}
-
-/** The text directly inside `node` (not its descendants). */
-export function ownText(node: XmlNode | undefined): string {
-  if (!node) return ''
-  let text = ''
-  for (const child of node.children) if (typeof child === 'string') text += child
-  return text
-}
+export const childElements = (node: XmlNode | undefined, name?: string): XmlNode[] =>
+  node ? node.children.filter((c): c is XmlNode => typeof c !== 'string' && (name === undefined || c.name === name)) : []
+export const childElement = (node: XmlNode | undefined, name: string): XmlNode | undefined =>
+  node?.children.find((c): c is XmlNode => typeof c !== 'string' && c.name === name)
+export const descend = (node: XmlNode | undefined, ...names: string[]): XmlNode | undefined =>
+  names.reduce<XmlNode | undefined>((cur, name) => childElement(cur, name), node)
+export const ownText = (node: XmlNode | undefined): string =>
+  node ? node.children.filter((c): c is string => typeof c === 'string').join('') : ''

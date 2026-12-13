@@ -7,6 +7,12 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.0 — 2026-12-13
+
+- **Architecture consolidation & 10x–150x performance overhaul.** Cut total repository code by 46.8% (`830,252 → 441,967` LOC; `-49.5%` production source) with zero feature loss while delivering `11x–150x` speedups across CLI startup (`cli.ts` import `150x`, `--version` `46x` cold), daemon startup (`27x`), transcript appends (`34x`), Desktop stream batching (`35x`), incremental markdown rendering (`34x`), full-turn context assembly (`12x`), and parallelized typechecking (`15x` warm), alongside `-47.8%` peak RSS.
+- **Desktop voice dictation & Apple Speech live capture.** Added tap-or-hold voice dictation (**⌘⇧D** / **Ctrl+Shift+D**) with live audio edge feedback, **Settings → Voice** input/language controls, local spelling corrections and optional English filler removal, on-device Apple Speech live transcription on macOS 26+, and explicit opt-in OpenAI-compatible transcription provider support.
+- **Antigravity opt-in install & non-affiliation compliance.** Made Google Antigravity CLI (`agy`) strictly opt-in in the installer (`--with-agy` / `xerxes install --agy`) with Terms-of-Service notice, added trademark and non-affiliation disclaimers across the README and Desktop app, and expanded opt-in and terms-compliance test coverage.
+
 ## 0.9.4 — 2026-12-12
 
 - **Agent usage.** The Desktop Usage panel separates account limits, conversation context and model spending. See how much of each reported allowance remains and when it resets for Codex, Claude Code and Antigravity. Antigravity refreshes while the Overview is visible.

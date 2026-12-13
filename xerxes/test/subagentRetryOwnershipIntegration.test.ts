@@ -13,8 +13,7 @@ import type { SpawnedAgentSnapshot } from '../src/operators/subagents.js'
 class DeterministicClient implements LlmClient {
   readonly requests: string[] = []
   async *stream(request: { messages?: readonly { content?: unknown }[] }): AsyncGenerator<{ content: string }> {
-    this.requests.push(String(request.messages?.at(-1)?.content ?? ''))
-    yield { content: 'retry complete' }
+    this.requests.push(String(request.messages?.at(-1)?.content ?? '')); yield { content: 'retry complete' }
   }
 }
 
@@ -31,33 +30,22 @@ function recovered(id: string, sourceAgentId: string): SpawnedAgentSnapshot {
 }
 
 test('restored same-name retries resolve within the requesting session and preserve stable ids', async () => {
-  const client = new DeterministicClient()
-  const native = host(client)
-  const taskA = recovered('task-a', 'source-a')
+  const client = new DeterministicClient(); const native = host(client); const taskA = recovered('task-a', 'source-a')
   const taskB = recovered('task-b', 'source-b')
   try {
-    native.turnCoordinator.restore?.('source-a', [taskA])
-    native.turnCoordinator.restore?.('source-b', [taskB])
-    native.managerPort.resume(taskA.id)
-    native.managerPort.resume(taskB.id)
-    const retryA = await native.retry('shared-review', { sourceAgentId: 'source-a', message: 'retry A' })
+    native.turnCoordinator.restore?.('source-a', [taskA]); native.turnCoordinator.restore?.('source-b', [taskB]); native.managerPort.resume(taskA.id)
+    native.managerPort.resume(taskB.id); const retryA = await native.retry('shared-review', { sourceAgentId: 'source-a', message: 'retry A' })
     const retryB = await native.retry('shared-review', { sourceAgentId: 'source-b', message: 'retry B' })
-    await native.managerPort.wait([retryA.id, retryB.id], 5_000)
-    expect(retryA.id).toBe(taskA.id)
-    expect(retryB.id).toBe(taskB.id)
+    await native.managerPort.wait([retryA.id, retryB.id], 5_000); expect(retryA.id).toBe(taskA.id); expect(retryB.id).toBe(taskB.id)
     expect(client.requests).toEqual(expect.arrayContaining(['retry A', 'retry B']))
   } finally { await native.manager.shutdown() }
 })
 
 test('foreign id and unknown owner fail before provider execution', async () => {
-  const client = new DeterministicClient()
-  const native = host(client)
-  const taskA = recovered('task-a', 'source-a')
+  const client = new DeterministicClient(); const native = host(client); const taskA = recovered('task-a', 'source-a')
   const taskB = recovered('task-b', 'source-b')
   try {
-    native.turnCoordinator.restore?.('source-a', [taskA])
-    native.turnCoordinator.restore?.('source-b', [taskB])
-    native.managerPort.resume(taskA.id)
+    native.turnCoordinator.restore?.('source-a', [taskA]); native.turnCoordinator.restore?.('source-b', [taskB]); native.managerPort.resume(taskA.id)
     native.managerPort.resume(taskB.id)
     await expect(native.retry(taskB.id, { sourceAgentId: 'source-a', message: 'foreign id' })).rejects.toThrow('another session')
     await expect(native.retry('shared-review', { sourceAgentId: 'unknown-source', message: 'unknown owner' })).rejects.toThrow('not found')
@@ -66,8 +54,7 @@ test('foreign id and unknown owner fail before provider execution', async () => 
 })
 
 test('live terminal task rejects a foreign owner before retry execution', async () => {
-  const client = new DeterministicClient()
-  const native = host(client)
+  const client = new DeterministicClient(); const native = host(client)
   try {
     const live = await native.managerPort.spawn({ message: 'live task', promptProfile: 'default', sourceAgentId: 'source-b', title: 'Live' })
     await native.managerPort.wait([live.id], 5_000)

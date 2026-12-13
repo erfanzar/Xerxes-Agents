@@ -19,7 +19,6 @@ export * from './mistral.js'
 export * from './qwen.js'
 export * from './types.js'
 
-/** Parsers keyed by raw-text model format. Every parser is pure and stateless. */
 export const TOOL_CALL_PARSER_REGISTRY: Readonly<Record<ToolCallParserName, ToolCallTextParser>> = Object.freeze({
   xml_tool_call: createToolCallParser('xml_tool_call', parseXmlToolCalls),
   llama: createToolCallParser('llama', parseLlamaToolCalls),
@@ -34,54 +33,32 @@ export const TOOL_CALL_PARSER_REGISTRY: Readonly<Record<ToolCallParserName, Tool
   longcat: createToolCallParser('longcat', parseLongCatToolCalls),
 })
 
-/** Return the parser registered under a known raw-text model format. */
+const FORMAT_RULES: ReadonlyArray<readonly [readonly string[], ToolCallParserName]> = [
+  [['hermes'], 'xml_tool_call'],
+  [['llama', 'llama-3'], 'llama'],
+  [['mistral', 'mixtral'], 'mistral'],
+  [['qwen3-coder', 'qwen-coder'], 'qwen3_coder'],
+  [['qwen'], 'qwen'],
+  [['deepseek-v3.1', 'deepseek-v3-1'], 'deepseek_v3_1'],
+  [['deepseek'], 'deepseek_v3'],
+  [['glm-4.7', 'glm47'], 'glm47'],
+  [['glm-4.5', 'glm45'], 'glm45'],
+  [['kimi-k2', 'kimi'], 'kimi_k2'],
+  [['longcat'], 'longcat'],
+]
+
 export function getToolCallParser(name: string): ToolCallTextParser | undefined {
-  if (!Object.hasOwn(TOOL_CALL_PARSER_REGISTRY, name)) {
-    return undefined
-  }
-  return TOOL_CALL_PARSER_REGISTRY[name as ToolCallParserName]
+  return Object.hasOwn(TOOL_CALL_PARSER_REGISTRY, name) ? TOOL_CALL_PARSER_REGISTRY[name as ToolCallParserName] : undefined
 }
 
-/** Infer a raw-text tool-call format from a model identifier. */
 export function detectToolCallFormat(model: string): ToolCallParserName | undefined {
-  const normalized = model.toLowerCase()
-  if (normalized.includes('hermes')) {
-    return 'xml_tool_call'
-  }
-  if (normalized.includes('llama') || normalized.includes('llama-3')) {
-    return 'llama'
-  }
-  if (normalized.includes('mistral') || normalized.includes('mixtral')) {
-    return 'mistral'
-  }
-  if (normalized.includes('qwen3-coder') || normalized.includes('qwen-coder')) {
-    return 'qwen3_coder'
-  }
-  if (normalized.includes('qwen')) {
-    return 'qwen'
-  }
-  if (normalized.includes('deepseek-v3.1') || normalized.includes('deepseek-v3-1')) {
-    return 'deepseek_v3_1'
-  }
-  if (normalized.includes('deepseek')) {
-    return 'deepseek_v3'
-  }
-  if (normalized.includes('glm-4.7') || normalized.includes('glm47')) {
-    return 'glm47'
-  }
-  if (normalized.includes('glm-4.5') || normalized.includes('glm45')) {
-    return 'glm45'
-  }
-  if (normalized.includes('kimi-k2') || normalized.includes('kimi')) {
-    return 'kimi_k2'
-  }
-  if (normalized.includes('longcat')) {
-    return 'longcat'
+  const norm = model.toLowerCase()
+  for (const [tokens, format] of FORMAT_RULES) {
+    if (tokens.some(t => norm.includes(t))) return format
   }
   return undefined
 }
 
-/** Detect and parse every completed raw-text tool call for a specific model. */
 export function parseToolCallsForModel(model: string, text: string): ParsedToolCall[] {
   const format = detectToolCallFormat(model)
   return format ? TOOL_CALL_PARSER_REGISTRY[format].parse(text) : []

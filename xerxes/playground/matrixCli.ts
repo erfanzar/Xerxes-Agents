@@ -3,6 +3,7 @@
 
 import { resolve } from 'node:path'
 
+import { cliWriters, errorMessage, requiredArgument } from './cliCommon.js'
 import { loadMatrixFile, runMatrix, type MatrixDependencies, type MatrixFile } from './matrix.js'
 import { renderMarkdown, type MatrixReport } from './matrixReport.js'
 
@@ -32,51 +33,31 @@ export interface MatrixCliDependencies {
   readonly writeError?: (text: string) => void | Promise<void>
 }
 
-function requiredArgument(value: string | undefined, name: string): string {
-  if (typeof value !== 'string' || !value.trim() || value.startsWith('-')) throw new TypeError(`${name} requires a non-empty value`)
-  return value.trim()
-}
-
 export function parseMatrixCliOptions(args: readonly string[]): MatrixCliOptions {
   let help = false
   let matrixFile: string | undefined
   let outputDir = resolve(process.cwd(), '.xerxes', 'evaluations', 'matrix-report')
   let runRoot = resolve(process.cwd(), '.xerxes', 'evaluations')
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]
-    if (argument === '--help' || argument === '-h') {
-      help = true
-    } else if (argument === '--matrix') {
-      matrixFile = resolve(requiredArgument(args[index + 1], argument))
-      index += 1
-    } else if (argument === '--out') {
-      outputDir = resolve(requiredArgument(args[index + 1], argument))
-      index += 1
-    } else if (argument === '--run-root') {
-      runRoot = resolve(requiredArgument(args[index + 1], argument))
-      index += 1
-    } else {
-      throw new TypeError(`unknown argument: ${String(argument)}`)
-    }
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--help' || arg === '-h') help = true
+    else if (arg === '--matrix') matrixFile = resolve(requiredArgument(args[++i], arg))
+    else if (arg === '--out') outputDir = resolve(requiredArgument(args[++i], arg))
+    else if (arg === '--run-root') runRoot = resolve(requiredArgument(args[++i], arg))
+    else throw new TypeError(`unknown argument: ${String(arg)}`)
   }
   return { help, matrixFile, outputDir, runRoot }
 }
 
 /** Run the comparison matrix. Exit 0 when every run completed, 1 when any run errored, 2 on bad usage. */
 export async function runMatrixCli(args: readonly string[], dependencies: MatrixCliDependencies = {}): Promise<number> {
-  const write = dependencies.write ?? (text => process.stdout.write(text))
-  const writeError = dependencies.writeError ?? (text => process.stderr.write(text))
+  const { write, writeError } = cliWriters(dependencies)
   let options: MatrixCliOptions
-  try {
-    options = parseMatrixCliOptions(args)
-  } catch (error) {
-    await writeError(`matrix: ${error instanceof Error ? error.message : String(error)}\n\n${MATRIX_CLI_USAGE}\n`)
+  try { options = parseMatrixCliOptions(args) } catch (error) {
+    await writeError(`matrix: ${errorMessage(error)}\n\n${MATRIX_CLI_USAGE}\n`)
     return 2
   }
-  if (options.help) {
-    await write(`${MATRIX_CLI_USAGE}\n`)
-    return 0
-  }
+  if (options.help) { await write(`${MATRIX_CLI_USAGE}\n`); return 0 }
   if (options.matrixFile === undefined) {
     await writeError(`matrix: --matrix <file> is required\n\n${MATRIX_CLI_USAGE}\n`)
     return 2
@@ -84,17 +65,15 @@ export async function runMatrixCli(args: readonly string[], dependencies: Matrix
   try {
     const matrix = await (dependencies.loadMatrix ?? loadMatrixFile)(options.matrixFile)
     const report = await (dependencies.run ?? runMatrix)(matrix, {
-      onProgress: line => {
-        void writeError(`${line}\n`)
-      },
+      onProgress: line => { void writeError(`${line}\n`) },
       outputDir: options.outputDir,
       runRoot: options.runRoot,
     })
     await write(renderMarkdown(report))
     await write(`Report files: ${options.outputDir}\n`)
-    return report.records.some(record => record.status === 'error') ? 1 : 0
+    return report.records.some(r => r.status === 'error') ? 1 : 0
   } catch (error) {
-    await writeError(`matrix: ${error instanceof Error ? error.message : String(error)}\n`)
+    await writeError(`matrix: ${errorMessage(error)}\n`)
     return 1
   }
 }

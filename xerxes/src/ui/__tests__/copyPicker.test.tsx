@@ -1,176 +1,66 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
-
-import { testRender } from '@opentui/react/test-utils'
-import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
-import type { CopyOutcome } from '../lib/copyText.js'
-import { copyableMessages } from '../lib/copyText.js'
+import { type CopyOutcome, copyableMessages } from '../lib/copyText.js'
 import { CopyPicker } from '../opentui/copyPicker.js'
 import { DEFAULT_THEME } from '../theme.js'
-import type { Msg } from '../types.js'
+import { expectFrame, pressEscape, pressKey, pressKeys, type RenderScreen, withScreen } from './support/overlayRenderHarness.js'
 
-const history: Msg[] = [
-  { role: 'user', text: 'first user message about copying' },
-  { role: 'assistant', text: 'first assistant reply' },
-  { role: 'user', text: 'second user message' },
-  { role: 'assistant', text: 'latest assistant reply' }
-]
-
-const items = copyableMessages(history)
-
-const openPicker = async ({
-  copyFn = vi.fn(async (text: string): Promise<CopyOutcome> => ({ backend: 'native', characters: text.length })),
-  height = 18,
-  width = 96
-}: {
-  copyFn?: (text: string) => Promise<CopyOutcome>
-  height?: number
-  width?: number
-} = {}) => {
-  const onCopied = vi.fn()
-  const onCancel = vi.fn()
-
+const items = copyableMessages([
+  { role: 'user', text: 'first user message about copying' }, { role: 'assistant', text: 'first assistant reply' },
+  { role: 'user', text: 'second user message' }, { role: 'assistant', text: 'latest assistant reply' },
+])
+const nativeCopy = () => vi.fn(async (text: string): Promise<CopyOutcome> => ({ backend: 'native', characters: text.length }))
+const withPicker = (
+  fn: (ctx: { screen: RenderScreen; copyFn: ReturnType<typeof vi.fn>; onCancel: ReturnType<typeof vi.fn>; onCopied: ReturnType<typeof vi.fn> }) => Promise<void>,
+  copyFn: ReturnType<typeof vi.fn> = nativeCopy(),
+) => {
+  const onCopied = vi.fn(), onCancel = vi.fn()
   patchOverlayState({ copyPicker: { items } })
-
-  const setup = await testRender(
-    <box flexDirection="column" height="100%" width="100%">
-      <text>transcript stays underneath</text>
-      <CopyPicker copyFn={copyFn} onCancel={onCancel} onCopied={onCopied} t={DEFAULT_THEME} />
-    </box>,
-    { height, width }
+  return withScreen(
+    <box flexDirection="column" height="100%" width="100%"><text>transcript stays underneath</text><CopyPicker copyFn={copyFn as never} onCancel={onCancel} onCopied={onCopied} t={DEFAULT_THEME} /></box>,
+    ({ screen }) => fn({ screen, copyFn, onCancel, onCopied }),
+    { height: 18, width: 96 },
   )
-
-  await act(async () => {
-    await Bun.sleep(0)
-  })
-  await setup.flush()
-
-  return { copyFn, onCancel, onCopied, setup }
 }
 
 describe('OpenTUI copy picker', () => {
   afterEach(() => resetOverlayState())
 
-  it('lists recent messages of all roles, newest last, selected by default', async () => {
-    const { setup } = await openPicker()
+  it('lists recent messages of all roles, newest last, selected by default', () =>
+    withPicker(async ({ screen }) => { expectFrame(screen, ['Copy message', 'you #1', 'xerxes #1', 'you #2', 'xerxes #2', 'latest assistant reply', 'Enter copy']) }))
 
-    try {
-      const frame = setup.captureCharFrame()
-
-      expect(frame).toContain('Copy message')
-      expect(frame).toContain('you #1')
-      expect(frame).toContain('xerxes #1')
-      expect(frame).toContain('you #2')
-      expect(frame).toContain('xerxes #2')
-      expect(frame).toContain('latest assistant reply')
-      expect(frame).toContain('Enter copy')
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('Enter copies the selected (newest) message and closes with a confirmation', async () => {
-    const copyFn = vi.fn(async (text: string): Promise<CopyOutcome> => ({ backend: 'native', characters: text.length }))
-    const { onCopied, setup } = await openPicker({ copyFn })
-
-    try {
-      act(() => setup.mockInput.pressEnter())
-      await act(async () => {
-        await Bun.sleep(0)
-      })
-      await setup.flush()
-
+  it('Enter copies the selected (newest) message and closes with a confirmation', () =>
+    withPicker(async ({ screen, copyFn, onCopied }) => {
+      await pressKey(screen, 'RETURN')
       expect(copyFn).toHaveBeenCalledWith('latest assistant reply')
       expect(onCopied).toHaveBeenCalledWith(`copied ${'latest assistant reply'.length} characters`)
       expect(getOverlayState().copyPicker).toBeNull()
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
+    }))
 
-  it('arrow keys move the selection to older messages before copying', async () => {
-    const copyFn = vi.fn(async (text: string): Promise<CopyOutcome> => ({ backend: 'native', characters: text.length }))
-    const { onCopied, setup } = await openPicker({ copyFn })
-
-    try {
-      act(() => setup.mockInput.pressArrow('up'))
-      act(() => setup.mockInput.pressArrow('up'))
-      act(() => setup.mockInput.pressArrow('up'))
-      await setup.flush()
-      act(() => setup.mockInput.pressEnter())
-      await act(async () => {
-        await Bun.sleep(0)
-      })
-      await setup.flush()
-
+  it('arrow keys move the selection to older messages before copying', () =>
+    withPicker(async ({ screen, copyFn, onCopied }) => {
+      await pressKeys(screen, [{ arrow: 'up', repeat: 3 }, 'RETURN'])
       expect(copyFn).toHaveBeenCalledWith('first user message about copying')
       expect(onCopied).toHaveBeenCalledWith(`copied ${'first user message about copying'.length} characters`)
       expect(getOverlayState().copyPicker).toBeNull()
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
+    }))
 
-  it('Esc cancels without copying and restores the prior screen', async () => {
-    const copyFn = vi.fn()
-    const { onCancel, setup } = await openPicker({ copyFn: copyFn as never })
+  it('Esc cancels without copying and restores the prior screen', () =>
+    withPicker(async ({ screen, copyFn, onCancel }) => {
+      expectFrame(screen, ['Copy message']); await pressEscape(screen)
+      expect(copyFn).not.toHaveBeenCalled(); expect(onCancel).toHaveBeenCalled(); expect(getOverlayState().copyPicker).toBeNull()
+      expectFrame(screen, ['transcript stays underneath'], ['Copy message'])
+    }, vi.fn()))
 
-    try {
-      expect(setup.captureCharFrame()).toContain('Copy message')
+  it('a failed copy still closes the picker and reports the failure', () =>
+    withPicker(async ({ screen, onCopied }) => {
+      await pressKey(screen, 'RETURN')
+      expect(onCopied).toHaveBeenCalledWith(expect.stringContaining('copy failed')); expect(getOverlayState().copyPicker).toBeNull()
+    }, vi.fn(async (): Promise<CopyOutcome> => ({ backend: null, characters: 5 }))))
 
-      act(() => setup.mockInput.pressEscape())
-      // The renderer holds a bare ESC briefly to disambiguate escape sequences.
-      await act(async () => {
-        await Bun.sleep(50)
-      })
-      await setup.flush()
-
-      expect(copyFn).not.toHaveBeenCalled()
-      expect(onCancel).toHaveBeenCalled()
-      expect(getOverlayState().copyPicker).toBeNull()
-
-      const frame = setup.captureCharFrame()
-      expect(frame).not.toContain('Copy message')
-      expect(frame).toContain('transcript stays underneath')
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('a failed copy still closes the picker and reports the failure', async () => {
-    const copyFn = vi.fn(async (): Promise<CopyOutcome> => ({ backend: null, characters: 5 }))
-    const { onCopied, setup } = await openPicker({ copyFn })
-
-    try {
-      act(() => setup.mockInput.pressEnter())
-      await act(async () => {
-        await Bun.sleep(0)
-      })
-      await setup.flush()
-
-      expect(onCopied).toHaveBeenCalledWith(expect.stringContaining('copy failed'))
-      expect(getOverlayState().copyPicker).toBeNull()
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
-
-  it('renders nothing when the overlay is closed', async () => {
-    const setup = await testRender(<CopyPicker t={DEFAULT_THEME} />, { height: 12, width: 60 })
-
-    await act(async () => {
-      await Bun.sleep(0)
-    })
-    await setup.flush()
-
-    try {
-      expect(setup.captureCharFrame()).not.toContain('Copy message')
-    } finally {
-      act(() => setup.renderer.destroy())
-    }
-  })
+  it('renders nothing when the overlay is closed', () =>
+    withScreen(<CopyPicker t={DEFAULT_THEME} />, async ({ screen }) => { expectFrame(screen, [], ['Copy message']) }, { height: 12, width: 60 }))
 })

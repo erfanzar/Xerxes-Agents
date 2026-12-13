@@ -2,17 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-
-import {
-  AsyncSessionContext,
-  getActiveSession,
-  runWithActiveSession,
-  withActiveSession,
-} from '../src/runtime/sessionContext.js'
+import { AsyncSessionContext, getActiveSession, runWithActiveSession, withActiveSession } from '../src/runtime/sessionContext.js'
 
 test('active sessions propagate through asynchronous work and nested scopes restore their parent', async () => {
-  const outer = { id: 'outer' }
-  const inner = { id: 'inner' }
+  const outer = { id: 'outer' }, inner = { id: 'inner' }
   await runWithActiveSession(outer, async () => {
     await Promise.resolve()
     expect(getActiveSession<typeof outer>()).toBe(outer)
@@ -26,8 +19,6 @@ test('active sessions propagate through asynchronous work and nested scopes rest
 })
 
 test('async iterator scopes remain isolated across interleaved live turns', async () => {
-  const first = { id: 'first' }
-  const second = { id: 'second' }
   const observed: string[] = []
   async function* source(expected: string): AsyncGenerator<string> {
     observed.push(getActiveSession<{ id: string }>()?.id ?? 'missing')
@@ -38,18 +29,14 @@ test('async iterator scopes remain isolated across interleaved live turns', asyn
     observed.push(getActiveSession<{ id: string }>()?.id ?? 'missing')
     yield expected + '-done'
   }
-
   const consume = async (session: { id: string }) => {
     const values: string[] = []
-    for await (const value of withActiveSession(session, source(session.id))) values.push(value)
+    for await (const v of withActiveSession(session, source(session.id))) values.push(v)
     return values
   }
-  await expect(Promise.all([consume(first), consume(second)])).resolves.toEqual([
-    ['first', 'first-done'],
-    ['second', 'second-done'],
-  ])
+  await expect(Promise.all([consume({ id: 'first' }), consume({ id: 'second' })])).resolves.toEqual([['first', 'first-done'], ['second', 'second-done']])
   expect(observed).toEqual(expect.arrayContaining(['first', 'second']))
-  expect(observed.filter(value => value === 'missing')).toEqual([])
+  expect(observed.filter(v => v === 'missing')).toEqual([])
 })
 
 test('caller-owned session contexts do not share the default carrier', () => {

@@ -9,8 +9,7 @@ import { validateCaptureImage } from '../src/hub/supervisor/abilities/captureIma
 import { png } from './support/captureImage.js'
 
 function fixture() {
-  const methods: string[] = []; let closed = 0; let url = 'about:blank'; let width = 390; let events: CdpConnectionOptions | undefined
-  let rootFrame = 'frame'; let live = true; let onCapture = (): void => {}; let sendLoad = true
+  const methods: string[] = []; let closed = 0; let url = 'about:blank'; let width = 390; let events: CdpConnectionOptions | undefined; let rootFrame = 'frame'; let live = true; let onCapture = (): void => {}; let sendLoad = true
   const factory: CdpConnectionFactory = { async connect(_endpoint, options) { events = options; return {
     close() { closed += 1 },
     async command(method, params) {
@@ -43,13 +42,8 @@ test('explicit selected dedicated target captures only the immutable root view a
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory,
     async admit(image, view) { expect(image.viewId).toBe(view.viewId); expect(view.root).toBe('/fixture/b'); expect(Object.keys(view).sort()).toEqual(['root', 'viewId']); admitted += 1 } })
-  const raw = await host(390)
-  const image = validateCaptureImage(raw)
-  expect(image.width).toBe(390); expect(image.height).toBe(900)
-  expect(admitted).toBe(1); expect(f.closed).toBe(1)
-  expect(f.methods).not.toContain('Target.createTarget')
-  expect(f.methods).not.toContain('Target.getTargets')
-  await expect(fetch(f.url)).rejects.toThrow()
+  const raw = await host(390); const image = validateCaptureImage(raw); expect(image.width).toBe(390); expect(image.height).toBe(900); expect(admitted).toBe(1); expect(f.closed).toBe(1); expect(f.methods).not.toContain('Target.createTarget')
+  expect(f.methods).not.toContain('Target.getTargets'); await expect(fetch(f.url)).rejects.toThrow()
 })
 
 test('missing explicit capture or dedicated-navigation consent never contacts CDP', async () => {
@@ -57,38 +51,27 @@ test('missing explicit capture or dedicated-navigation consent never contacts CD
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: false, allowViewNavigation: false, current: f.current, now: () => 1234, connectionFactory: f.factory,
     async admit() {} })
-  await expect(host(390)).rejects.toThrow()
-  expect(f.methods).toHaveLength(0)
+  await expect(host(390)).rejects.toThrow(); expect(f.methods).toHaveLength(0)
 })
 
 test('navigation or authority drift while screenshot bytes are pending cannot reach disclosure', async () => {
   for (const change of ['navigate', 'revoke']) {
-    const f = fixture(); let admitted = 0
-    f.duringCapture(() => change === 'navigate' ? f.navigate() : f.revoke())
+    const f = fixture(); let admitted = 0; f.duringCapture(() => change === 'navigate' ? f.navigate() : f.revoke())
     const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
       targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory,
       async admit() { admitted += 1 } })
-    await expect(host(390)).rejects.toThrow()
-    expect(admitted).toBe(0); expect(f.closed).toBe(1)
+    await expect(host(390)).rejects.toThrow(); expect(admitted).toBe(0); expect(f.closed).toBe(1)
   }
 })
 
 test('a connection that ignores cancellation keeps capacity until settlement and is then closed', async () => {
-  const f = fixture(); const abort = new AbortController()
-  let release = (): void => {}; let started = (): void => {}
-  const held = new Promise<void>(resolve => { release = resolve })
-  const connecting = new Promise<void>(resolve => { started = resolve })
+  const f = fixture(); const abort = new AbortController(); let release = (): void => {}; let started = (): void => {}
+  const held = new Promise<void>(resolve => { release = resolve }); const connecting = new Promise<void>(resolve => { started = resolve })
   const factory: CdpConnectionFactory = { async connect(endpoint, options) { started(); await held; return f.factory.connect(endpoint, options) } }
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: factory, async admit() {} })
-  const pending = host(390, abort.signal)
-  await connecting; abort.abort()
-  await expect(pending).rejects.toThrow()
-  await expect(host(390)).rejects.toThrow()
-  release(); await Bun.sleep(0)
-  expect(f.closed).toBe(1)
-  expect(f.methods).toHaveLength(0)
-  expect(validateCaptureImage(await host(390)).width).toBe(390)
+  const pending = host(390, abort.signal); await connecting; abort.abort(); await expect(pending).rejects.toThrow(); await expect(host(390)).rejects.toThrow()
+  release(); await Bun.sleep(0); expect(f.closed).toBe(1); expect(f.methods).toHaveLength(0); expect(validateCaptureImage(await host(390)).width).toBe(390)
 })
 
 test('invalid endpoint diagnostics never echo private connection configuration', async () => {
@@ -97,30 +80,21 @@ test('invalid endpoint diagnostics never echo private connection configuration',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory, async admit() {} })
   let message = ''
   try { await host(390) } catch (error) { message = error instanceof Error ? error.message : String(error) }
-  expect(message).not.toBe('')
-  expect(message).not.toContain('fixture-secret')
-  expect(f.methods).toHaveLength(0)
+  expect(message).not.toBe(''); expect(message).not.toContain('fixture-secret'); expect(f.methods).toHaveLength(0)
 })
 
 test('cancelling the internal load wait settles the operation instead of permanently occupying the selected target', async () => {
   const f = fixture(); f.suppressLoad(); const abort = new AbortController()
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory, async admit() {} })
-  const pending = host(390, abort.signal)
-  await Bun.sleep(0)
-  expect(f.methods).toContain('Page.navigate')
-  abort.abort(); await expect(pending).rejects.toThrow()
-  await Bun.sleep(0); f.resetBlank()
-  await expect(host(390)).resolves.toMatchObject({ width: 390 })
+  const pending = host(390, abort.signal); await Bun.sleep(0); expect(f.methods).toContain('Page.navigate'); abort.abort(); await expect(pending).rejects.toThrow(); await Bun.sleep(0); f.resetBlank(); await expect(host(390)).resolves.toMatchObject({ width: 390 })
 })
 
 test('an ordinary selected browser tab is never navigated or used to generate a workspace view', async () => {
   const f = fixture(); f.targetUrl('https://elsewhere.invalid/private-tab'); let projected = 0
   const host = createWorkspaceCaptureHost({ runtime: { listSessions() { projected += 1; return f.runtime.listSessions() } }, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory, async admit() {} })
-  await expect(host(390)).rejects.toThrow()
-  expect(projected).toBe(0)
-  expect(f.methods).not.toContain('Page.navigate')
+  await expect(host(390)).rejects.toThrow(); expect(projected).toBe(0); expect(f.methods).not.toContain('Page.navigate')
   expect(f.methods).not.toContain('Page.captureScreenshot')
 })
 
@@ -129,9 +103,7 @@ test('the selected dedicated target can produce each supported fixed viewport wi
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory, async admit() {} })
   for (const width of [390, 768, 1280, 1440]) expect(validateCaptureImage(await host(width)).width).toBe(width)
-  expect(f.closed).toBe(4)
-  expect(f.methods).not.toContain('Runtime.evaluate')
-  expect(f.methods).not.toContain('Target.getTargets')
+  expect(f.closed).toBe(4); expect(f.methods).not.toContain('Runtime.evaluate'); expect(f.methods).not.toContain('Target.getTargets')
 })
 
 test('failed admission leaves the actual owned target reusable without resetting its URL', async () => {
@@ -139,9 +111,7 @@ test('failed admission leaves the actual owned target reusable without resetting
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory,
     async admit() { if (++attempts === 1) throw new Error('declined') } })
-  await expect(host(390)).rejects.toThrow()
-  expect(f.url).not.toBe('about:blank')
-  await expect(host(390)).resolves.toMatchObject({ width: 390 })
+  await expect(host(390)).rejects.toThrow(); expect(f.url).not.toBe('about:blank'); await expect(host(390)).resolves.toMatchObject({ width: 390 })
 })
 
 test('authority expiring during target-info lookup prevents debugger attachment', async () => {
@@ -149,15 +119,12 @@ test('authority expiring during target-info lookup prevents debugger attachment'
   const factory: CdpConnectionFactory = { async connect(endpoint, options) {
     const connection = await f.factory.connect(endpoint, options)
     return { close: () => connection.close(), async command(method, params, session) {
-      const result = await connection.command(method, params, session)
-      if (method === 'Target.getTargetInfo') f.revoke()
-      return result
+      const result = await connection.command(method, params, session); if (method === 'Target.getTargetInfo') f.revoke(); return result
     } }
   } }
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: factory, async admit() {} })
-  await expect(host(390)).rejects.toThrow()
-  expect(f.methods).not.toContain('Target.attachToTarget')
+  await expect(host(390)).rejects.toThrow(); expect(f.methods).not.toContain('Target.attachToTarget')
 })
 
 test('service-worker interception is bypassed before navigating the owned capture page', async () => {
@@ -172,8 +139,7 @@ test('service-worker interception is bypassed before navigating the owned captur
   } }
   const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine: 'B', endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
     targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: factory, async admit() {} })
-  await expect(host(390)).resolves.toMatchObject({ width: 390 })
-  expect(bypassed).toBe(true); expect(intercepted).toBe(0)
+  await expect(host(390)).resolves.toMatchObject({ width: 390 }); expect(bypassed).toBe(true); expect(intercepted).toBe(0)
 })
 
 test('loopback CDP does not establish a local-browser machine binding', async () => {
@@ -181,7 +147,6 @@ test('loopback CDP does not establish a local-browser machine binding', async ()
     const f = fixture()
     const host = createWorkspaceCaptureHost({ runtime: f.runtime, root: '/fixture/b', sourceMachine: 'B', browserMachine, endpoint: 'ws://127.0.0.1:1/devtools/browser/fixture',
       targetId: 'selected', enabled: true, allowViewNavigation: true, current: f.current, now: () => 1234, connectionFactory: f.factory, async admit() {} })
-    await expect(host(390)).rejects.toThrow()
-    expect(f.methods).toHaveLength(0)
+    await expect(host(390)).rejects.toThrow(); expect(f.methods).toHaveLength(0)
   }
 })

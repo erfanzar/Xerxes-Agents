@@ -1,10 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import {
-  type ProviderProfile,
-  type SaveProfileInput,
-} from '../bridge/profiles.js'
+import type { ProviderProfile, SaveProfileInput } from '../bridge/profiles.js'
 import { PROVIDERS, type ProviderName } from '../llms/providerRegistry.js'
 import type { DaemonQuestion } from './interactions.js'
 
@@ -15,7 +12,6 @@ export const PROVIDER_FLOW_EDIT_LABEL = '✎ Edit existing profile…'
 export const PROVIDER_FLOW_REMOVE_LABEL = '✗ Remove existing profile…'
 
 const EDIT_FIELDS = ['base_url', 'api_key', 'model', 'name', 'provider_type'] as const
-
 type EditField = typeof EDIT_FIELDS[number]
 type ProviderKind = ProviderName | 'auto'
 type StoredProfile = ProviderProfile & { readonly active: boolean }
@@ -27,133 +23,32 @@ export interface ProviderProfileStore {
   save(input: SaveProfileInput): ProviderProfile
   setActive(name: string): boolean
 }
-
-/** Host-provided model catalogue lookup. The flow never performs network I/O itself. */
-export interface ProviderModelDiscoveryPort {
-  discover(input: ProviderModelDiscoveryRequest): Promise<readonly string[]>
-}
-
-export interface ProviderModelDiscoveryRequest {
-  readonly apiKey: string
-  readonly baseUrl: string
-  readonly provider: string
-}
-
-export interface ProviderProfileFlowOptions {
-  readonly modelDiscovery?: ProviderModelDiscoveryPort
-  readonly profileStore: ProviderProfileStore
-}
-
-export interface ProviderFlowNotice {
-  readonly body: string
-  readonly severity: 'error' | 'info' | 'warning'
-}
-
-export interface ProviderFlowPrompt {
-  readonly question: DaemonQuestion
-  readonly requestId: string
-}
-
-export interface ProviderFlowTransition {
-  readonly finished: boolean
-  readonly notice?: ProviderFlowNotice
-  readonly prompt?: ProviderFlowPrompt
-  /** The daemon should reload its active provider profile and refresh the client. */
-  readonly reload?: boolean
-}
+export interface ProviderModelDiscoveryRequest { readonly apiKey: string; readonly baseUrl: string; readonly provider: string }
+export interface ProviderModelDiscoveryPort { discover(input: ProviderModelDiscoveryRequest): Promise<readonly string[]> }
+export interface ProviderProfileFlowOptions { readonly modelDiscovery?: ProviderModelDiscoveryPort; readonly profileStore: ProviderProfileStore }
+export interface ProviderFlowNotice { readonly body: string; readonly severity: 'error' | 'info' | 'warning' }
+export interface ProviderFlowPrompt { readonly question: DaemonQuestion; readonly requestId: string }
+export interface ProviderFlowTransition { readonly finished: boolean; readonly notice?: ProviderFlowNotice; readonly prompt?: ProviderFlowPrompt; readonly reload?: boolean }
 
 interface AddDraft {
-  readonly apiKey: string
-  readonly baseUrl: string
-  readonly defaultApiKey: string
-  readonly defaultBaseUrl: string
-  readonly defaultModel: string
-  readonly name: string
-  readonly provider: ProviderKind
-}
-
-interface MainState {
-  readonly kind: 'main'
-  readonly profileChoices: ReadonlyMap<string, string>
-}
-
-interface AddNameState {
-  readonly kind: 'add_name'
-}
-
-interface AddProviderState {
-  readonly kind: 'add_provider'
-  readonly name: string
-}
-
-interface AddBaseUrlState {
-  readonly draft: AddDraft
-  readonly kind: 'add_base_url'
-}
-
-interface AddApiKeyState {
-  readonly draft: AddDraft
-  readonly kind: 'add_api_key'
-}
-
-interface AddModelState {
-  readonly draft: AddDraft
-  readonly kind: 'add_model'
-}
-
-interface AddCustomModelState {
-  readonly draft: AddDraft
-  readonly kind: 'add_custom_model'
-}
-
-interface EditProfileState {
-  readonly kind: 'edit_profile'
-}
-
-interface EditFieldState {
-  readonly kind: 'edit_field'
-  readonly profile: StoredProfile
-}
-
-interface EditValueState {
-  readonly field: EditField
-  readonly kind: 'edit_value'
-  readonly profile: StoredProfile
-}
-
-interface RemoveProfileState {
-  readonly kind: 'remove_profile'
-}
-
-interface RemoveConfirmState {
-  readonly kind: 'remove_confirm'
-  readonly name: string
+  readonly apiKey: string; readonly baseUrl: string; readonly defaultApiKey: string
+  readonly defaultBaseUrl: string; readonly defaultModel: string; readonly name: string; readonly provider: ProviderKind
 }
 
 type FlowState =
-  | MainState
-  | AddNameState
-  | AddProviderState
-  | AddBaseUrlState
-  | AddApiKeyState
-  | AddModelState
-  | AddCustomModelState
-  | EditProfileState
-  | EditFieldState
-  | EditValueState
-  | RemoveProfileState
-  | RemoveConfirmState
+  | { readonly kind: 'main'; readonly profileChoices: ReadonlyMap<string, string> }
+  | { readonly kind: 'add_name' | 'edit_profile' | 'remove_profile' }
+  | { readonly kind: 'add_provider'; readonly name: string }
+  | { readonly kind: 'add_base_url' | 'add_api_key' | 'add_model' | 'add_custom_model'; readonly draft: AddDraft }
+  | { readonly kind: 'edit_field'; readonly profile: StoredProfile }
+  | { readonly kind: 'edit_value'; readonly field: EditField; readonly profile: StoredProfile }
+  | { readonly kind: 'remove_confirm'; readonly name: string }
 
-/**
- * One connection-scoped `/provider` onboarding state machine.
- *
- * It deliberately has no transport or network dependency: the daemon owns
- * question delivery, runtime reloads, and any optional model-catalogue port.
- */
+/** Connection-scoped `/provider` onboarding state machine (no direct transport or network I/O). */
 export class ProviderProfileFlow {
   private readonly modelDiscovery: ProviderModelDiscoveryPort | undefined
-  private pending: ProviderFlowPrompt | undefined
   private readonly profileStore: ProviderProfileStore
+  private pending: ProviderFlowPrompt | undefined
   private state: FlowState | undefined
 
   constructor(options: ProviderProfileFlowOptions) {
@@ -161,478 +56,198 @@ export class ProviderProfileFlow {
     this.modelDiscovery = options.modelDiscovery
   }
 
-  get activeRequestId(): string | undefined {
-    return this.pending?.requestId
-  }
+  get activeRequestId(): string | undefined { return this.pending?.requestId }
 
-  /** Opens the top-level picker, replacing any unfinished local flow state. */
   async start(): Promise<ProviderFlowTransition> {
-    this.pending = undefined
-    this.state = undefined
+    this.pending = undefined; this.state = undefined
     return this.askMain()
   }
 
-  /** Stops an unfinished flow without persisting its draft. */
-  cancel(): ProviderFlowTransition | undefined {
-    if (!this.state) {
-      return undefined
-    }
-    return this.complete('Cancelled.')
-  }
+  cancel(): ProviderFlowTransition | undefined { return this.state ? this.complete('Cancelled.') : undefined }
 
-  /**
-   * Advance the current single-question step.
-   *
-   * Returns `undefined` for an unknown request or malformed response so the
-   * daemon can leave the owned question pending, like DaemonInteractionBoard.
-   */
   async answer(requestId: string, answers: Readonly<Record<string, string>>): Promise<ProviderFlowTransition | undefined> {
     const pending = this.pending
-    if (!pending || pending.requestId !== requestId) {
-      return undefined
-    }
-    const answer = answerFor(pending.question, answers)
-    if (answer === undefined) {
-      return undefined
-    }
-    if (pending.question.allowFreeform === false && !(pending.question.options ?? []).includes(answer)) {
-      return undefined
-    }
+    if (!pending || pending.requestId !== requestId) return undefined
+    const answer = answers[pending.question.questionId ?? 'answer'] ?? Object.values(answers).find(a => typeof a === 'string')
+    if (answer === undefined) return undefined
+    if (pending.question.allowFreeform === false && !(pending.question.options ?? []).includes(answer)) return undefined
 
     this.pending = undefined
-    if (isCancelled(answer)) {
-      return this.complete('Cancelled.')
-    }
+    if (answer.trim().toLowerCase() === PROVIDER_FLOW_CANCEL_LABEL.toLowerCase()) return this.complete('Cancelled.')
     const state = this.state
-    if (!state) {
-      return this.complete('Provider setup was reset.', 'warning')
-    }
+    if (!state) return this.complete('Provider setup was reset.', 'warning')
 
     switch (state.kind) {
-      case 'main':
-        return this.advanceMain(state, answer)
-      case 'add_name':
-        return this.advanceAddName(answer)
-      case 'add_provider':
-        return this.advanceAddProvider(state, answer)
-      case 'add_base_url':
-        return this.advanceAddBaseUrl(state, answer)
-      case 'add_api_key':
-        return this.advanceAddApiKey(state, answer)
-      case 'add_model':
-        return this.advanceAddModel(state, answer)
-      case 'add_custom_model':
-        return this.finalizeAdd(state.draft, answer.trim() || state.draft.defaultModel)
-      case 'edit_profile':
-        return this.advanceEditProfile(answer)
-      case 'edit_field':
-        return this.advanceEditField(state, answer)
-      case 'edit_value':
-        return this.advanceEditValue(state, answer)
-      case 'remove_profile':
-        return this.advanceRemoveProfile(answer)
-      case 'remove_confirm':
-        return this.advanceRemoveConfirm(state, answer)
-    }
-  }
-
-  private advanceMain(state: MainState, answer: string): ProviderFlowTransition {
-    if (answer === PROVIDER_FLOW_ADD_LABEL) {
-      return this.askAddName()
-    }
-    if (answer === PROVIDER_FLOW_EDIT_LABEL) {
-      return this.askEditProfile()
-    }
-    if (answer === PROVIDER_FLOW_REMOVE_LABEL) {
-      return this.askRemoveProfile()
-    }
-    const name = state.profileChoices.get(answer)
-    if (!name) {
-      return this.complete('No provider profile selected.', 'warning')
-    }
-    if (!this.profileStore.setActive(name)) {
-      return this.complete(`No provider profile named \`${name}\`.`, 'error')
-    }
-    const active = this.profileStore.active()
-    return this.complete(
-      `Switched to provider profile \`${name}\` (model: \`${active?.model || '(no model)'}\`).`,
-      'info',
-      true,
-    )
-  }
-
-  private advanceAddName(answer: string): ProviderFlowTransition {
-    const name = answer.trim()
-    if (!name) {
-      return this.complete('Add cancelled — profile name is required.', 'warning')
-    }
-    this.state = { kind: 'add_provider', name }
-    return this.ask({
-      allowFreeform: true,
-      options: providerTypeOptions(),
-      question: 'Inference provider type:',
-      questionId: 'provider_type',
-    })
-  }
-
-  private async advanceAddProvider(state: AddProviderState, answer: string): Promise<ProviderFlowTransition> {
-    const provider = canonicalProviderType(answer)
-    if (!provider) {
-      return this.complete(`Unknown provider type \`${answer.trim()}\`.`, 'warning')
-    }
-    const draft = defaultDraft(state.name, provider)
-    if (provider === 'claude-code') {
-      return this.askModel({ ...draft, baseUrl: 'claude-code://local', apiKey: '' })
-    }
-    this.state = { kind: 'add_base_url', draft }
-    const defaultUrl = draft.defaultBaseUrl
-    return this.ask({
-      allowFreeform: true,
-      options: [],
-      question: defaultUrl ? `Base URL (press Enter for \`${defaultUrl}\`):` : 'Base URL:',
-      questionId: 'base_url',
-      ...(defaultUrl ? { placeholder: defaultUrl } : {}),
-    })
-  }
-
-  private advanceAddBaseUrl(state: AddBaseUrlState, answer: string): ProviderFlowTransition {
-    const baseUrl = answer.trim() || state.draft.defaultBaseUrl
-    if (!baseUrl) {
-      return this.complete(
-        `Add cancelled — base_url is required for \`${state.draft.provider}\` because it has no registry default.`,
-        'warning',
-      )
-    }
-    const draft = { ...state.draft, baseUrl }
-    this.state = { kind: 'add_api_key', draft }
-    return this.ask({
-      allowFreeform: true,
-      options: [],
-      question: 'API key (blank uses the provider default or environment when available):',
-      questionId: 'api_key',
-    })
-  }
-
-  private async advanceAddApiKey(state: AddApiKeyState, answer: string): Promise<ProviderFlowTransition> {
-    return this.askModel({ ...state.draft, apiKey: answer.trim() || state.draft.defaultApiKey })
-  }
-
-  private advanceAddModel(state: AddModelState, answer: string): ProviderFlowTransition {
-    const model = answer.trim()
-    if (model === PROVIDER_FLOW_CUSTOM_MODEL_LABEL) {
-      this.state = { kind: 'add_custom_model', draft: state.draft }
-      return this.ask({
-        allowFreeform: true,
-        options: [],
-        question: state.draft.defaultModel
-          ? `Custom model id (press Enter for \`${state.draft.defaultModel}\`):`
-          : 'Custom model id:',
-        questionId: 'model',
-        ...(state.draft.defaultModel ? { placeholder: state.draft.defaultModel } : {}),
-      })
-    }
-    return this.finalizeAdd(state.draft, model || state.draft.defaultModel)
-  }
-
-  private advanceEditProfile(answer: string): ProviderFlowTransition {
-    const profile = this.findProfile(answer)
-    if (!profile) {
-      return this.complete(`No provider profile named \`${answer}\`.`, 'warning')
-    }
-    this.state = { kind: 'edit_field', profile }
-    return this.ask({
-      allowFreeform: false,
-      options: EDIT_FIELDS,
-      question: 'Which field should be updated?',
-      questionId: 'field',
-    })
-  }
-
-  private advanceEditField(state: EditFieldState, answer: string): ProviderFlowTransition {
-    if (!isEditField(answer)) {
-      return this.complete(`Unknown profile field \`${answer}\`.`, 'warning')
-    }
-    this.state = { kind: 'edit_value', field: answer, profile: state.profile }
-    return this.ask({
-      allowFreeform: true,
-      options: [],
-      question: answer === 'api_key' ? 'New API key:' : `New value for \`${answer}\`:`,
-      questionId: 'value',
-    })
-  }
-
-  private advanceEditValue(state: EditValueState, answer: string): ProviderFlowTransition {
-    const current = this.findProfile(state.profile.name)
-    if (!current) {
-      return this.complete(`No provider profile named \`${state.profile.name}\`.`, 'warning')
-    }
-    const value = answer.trim()
-    if (state.field === 'name' && !value) {
-      return this.complete('Edit cancelled — new profile name is required.', 'warning')
-    }
-
-    const provider = state.field === 'provider_type' ? canonicalProviderType(value) : current.provider
-    if (!provider) {
-      return this.complete(`Unknown provider type \`${value}\`.`, 'warning')
-    }
-    const name = state.field === 'name' ? value : current.name
-    const input: SaveProfileInput = {
-      apiKey: state.field === 'api_key' ? value : current.api_key,
-      baseUrl: state.field === 'base_url' ? value : current.base_url,
-      model: state.field === 'model' ? value : current.model,
-      name,
-      setActive: current.active,
-      ...(state.field === 'provider_type' && provider === 'auto' ? {} : { provider }),
-    }
-    try {
-      this.profileStore.save(input)
-      if (name !== current.name) {
-        this.profileStore.delete(current.name)
+      case 'main': return this.advanceMain(state.profileChoices, answer)
+      case 'add_name': {
+        const name = answer.trim()
+        if (!name) return this.complete('Add cancelled — profile name is required.', 'warning')
+        this.state = { kind: 'add_provider', name }
+        return this.ask('provider_type', 'Inference provider type:', providerTypeOptions())
       }
-    } catch {
-      return this.complete('Failed to update the provider profile.', 'error')
+      case 'add_provider': return this.advanceAddProvider(state.name, answer)
+      case 'add_base_url': {
+        const baseUrl = answer.trim() || state.draft.defaultBaseUrl
+        if (!baseUrl) return this.complete(`Add cancelled — base_url is required for \`${state.draft.provider}\` because it has no registry default.`, 'warning')
+        this.state = { kind: 'add_api_key', draft: { ...state.draft, baseUrl } }
+        return this.ask('api_key', 'API key (blank uses the provider default or environment when available):')
+      }
+      case 'add_api_key': return this.askModel({ ...state.draft, apiKey: answer.trim() || state.draft.defaultApiKey })
+      case 'add_model': {
+        const model = answer.trim()
+        if (model === PROVIDER_FLOW_CUSTOM_MODEL_LABEL) {
+          this.state = { kind: 'add_custom_model', draft: state.draft }
+          const def = state.draft.defaultModel
+          return this.ask('model', def ? `Custom model id (press Enter for \`${def}\`):` : 'Custom model id:', [], true, def || undefined)
+        }
+        return this.finalizeAdd(state.draft, model || state.draft.defaultModel)
+      }
+      case 'add_custom_model': return this.finalizeAdd(state.draft, answer.trim() || state.draft.defaultModel)
+      case 'edit_profile': {
+        const profile = this.findProfile(answer)
+        if (!profile) return this.complete(`No provider profile named \`${answer}\`.`, 'warning')
+        this.state = { kind: 'edit_field', profile }
+        return this.ask('field', 'Which field should be updated?', EDIT_FIELDS, false)
+      }
+      case 'edit_field': {
+        if (!(EDIT_FIELDS as readonly string[]).includes(answer)) return this.complete(`Unknown profile field \`${answer}\`.`, 'warning')
+        const field = answer as EditField
+        this.state = { kind: 'edit_value', field, profile: state.profile }
+        return this.ask('value', field === 'api_key' ? 'New API key:' : `New value for \`${field}\`:`)
+      }
+      case 'edit_value': return this.advanceEditValue(state.profile, state.field, answer)
+      case 'remove_profile': {
+        const profile = this.findProfile(answer)
+        if (!profile) return this.complete(`No provider profile named \`${answer}\`.`, 'warning')
+        this.state = { kind: 'remove_confirm', name: profile.name }
+        return this.ask('confirm', `Type \`yes\` to remove \`${profile.name}\`:`, ['yes', 'no'])
+      }
+      case 'remove_confirm': {
+        if (!['yes', 'y'].includes(answer.trim().toLowerCase())) return this.complete(`Remove cancelled — \`${state.name}\` was not deleted.`, 'info')
+        return this.profileStore.delete(state.name)
+          ? this.complete(`Removed provider profile \`${state.name}\`.`, 'info', true)
+          : this.complete(`Failed to remove \`${state.name}\`.`, 'error')
+      }
     }
-
-    const shown = state.field === 'api_key' ? '***redacted***' : value
-    return this.complete(`Updated \`${name}\`: \`${state.field}\` = \`${shown}\`.`, 'info', true)
   }
 
-  private advanceRemoveProfile(answer: string): ProviderFlowTransition {
-    const profile = this.findProfile(answer)
-    if (!profile) {
-      return this.complete(`No provider profile named \`${answer}\`.`, 'warning')
+  private advanceMain(choices: ReadonlyMap<string, string>, answer: string): ProviderFlowTransition {
+    if (answer === PROVIDER_FLOW_ADD_LABEL) {
+      this.state = { kind: 'add_name' }
+      return this.ask('name', 'New profile name (for example, `openai-prod`):')
     }
-    this.state = { kind: 'remove_confirm', name: profile.name }
-    return this.ask({
-      allowFreeform: true,
-      options: ['yes', 'no'],
-      question: `Type \`yes\` to remove \`${profile.name}\`:`,
-      questionId: 'confirm',
-    })
+    if (answer === PROVIDER_FLOW_EDIT_LABEL) return this.askProfilePick('edit_profile', 'edit', 'edited')
+    if (answer === PROVIDER_FLOW_REMOVE_LABEL) return this.askProfilePick('remove_profile', 'remove', 'removed')
+    const name = choices.get(answer)
+    if (!name) return this.complete('No provider profile selected.', 'warning')
+    if (!this.profileStore.setActive(name)) return this.complete(`No provider profile named \`${name}\`.`, 'error')
+    return this.complete(`Switched to provider profile \`${name}\` (model: \`${this.profileStore.active()?.model || '(no model)'}\`).`, 'info', true)
   }
 
-  private advanceRemoveConfirm(state: RemoveConfirmState, answer: string): ProviderFlowTransition {
-    if (!['yes', 'y'].includes(answer.trim().toLowerCase())) {
-      return this.complete(`Remove cancelled — \`${state.name}\` was not deleted.`, 'info')
+  private async advanceAddProvider(name: string, answer: string): Promise<ProviderFlowTransition> {
+    const provider = canonicalProviderType(answer)
+    if (!provider) return this.complete(`Unknown provider type \`${answer.trim()}\`.`, 'warning')
+    const cfg = provider === 'auto' ? undefined : PROVIDERS[provider]
+    const draft: AddDraft = { apiKey: '', baseUrl: '', defaultApiKey: cfg?.defaultApiKey ?? '', defaultBaseUrl: cfg?.baseUrl ?? '', defaultModel: '', name, provider }
+    if (provider === 'claude-code') return this.askModel({ ...draft, baseUrl: 'claude-code://local', apiKey: '' })
+    this.state = { kind: 'add_base_url', draft }
+    const url = draft.defaultBaseUrl
+    return this.ask('base_url', url ? `Base URL (press Enter for \`${url}\`):` : 'Base URL:', [], true, url || undefined)
+  }
+
+  private advanceEditValue(profile: StoredProfile, field: EditField, answer: string): ProviderFlowTransition {
+    const cur = this.findProfile(profile.name)
+    if (!cur) return this.complete(`No provider profile named \`${profile.name}\`.`, 'warning')
+    const value = answer.trim()
+    if (field === 'name' && !value) return this.complete('Edit cancelled — new profile name is required.', 'warning')
+    const provider = field === 'provider_type' ? canonicalProviderType(value) : cur.provider
+    if (!provider) return this.complete(`Unknown provider type \`${value}\`.`, 'warning')
+    const name = field === 'name' ? value : cur.name
+    const input: SaveProfileInput = {
+      apiKey: field === 'api_key' ? value : cur.api_key,
+      baseUrl: field === 'base_url' ? value : cur.base_url,
+      model: field === 'model' ? value : cur.model,
+      name, setActive: cur.active,
+      ...(field === 'provider_type' && provider === 'auto' ? {} : { provider }),
     }
-    if (!this.profileStore.delete(state.name)) {
-      return this.complete(`Failed to remove \`${state.name}\`.`, 'error')
-    }
-    return this.complete(`Removed provider profile \`${state.name}\`.`, 'info', true)
+    try { this.profileStore.save(input); if (name !== cur.name) this.profileStore.delete(cur.name) }
+    catch { return this.complete('Failed to update the provider profile.', 'error') }
+    return this.complete(`Updated \`${name}\`: \`${field}\` = \`${field === 'api_key' ? '***redacted***' : value}\`.`, 'info', true)
   }
 
   private async askMain(): Promise<ProviderFlowTransition> {
     const choices = new Map<string, string>()
-    for (const profile of this.profileStore.list()) {
-      const label = `${profile.name}  (${profile.model || '?'} @ ${profile.base_url})${profile.active ? '  ← active' : ''}`
-      choices.set(label, profile.name)
-    }
+    for (const p of this.profileStore.list()) choices.set(`${p.name}  (${p.model || '?'} @ ${p.base_url})${p.active ? '  ← active' : ''}`, p.name)
     this.state = { kind: 'main', profileChoices: choices }
-    const options = [...choices.keys(), PROVIDER_FLOW_ADD_LABEL]
-    if (choices.size) {
-      options.push(PROVIDER_FLOW_EDIT_LABEL, PROVIDER_FLOW_REMOVE_LABEL)
-    }
-    return this.ask({
-      allowFreeform: false,
-      options,
-      question: 'Provider profiles — pick a profile to switch, or choose an action:',
-      questionId: 'action',
-    })
+    const opts = [...choices.keys(), PROVIDER_FLOW_ADD_LABEL, ...(choices.size ? [PROVIDER_FLOW_EDIT_LABEL, PROVIDER_FLOW_REMOVE_LABEL] : [])]
+    return this.ask('action', 'Provider profiles — pick a profile to switch, or choose an action:', opts, false)
   }
 
-  private askAddName(): ProviderFlowTransition {
-    this.state = { kind: 'add_name' }
-    return this.ask({
-      allowFreeform: true,
-      options: [],
-      question: 'New profile name (for example, \`openai-prod\`):',
-      questionId: 'name',
-    })
-  }
-
-  private askEditProfile(): ProviderFlowTransition {
-    const names = this.profileStore.list().map(profile => profile.name)
-    if (!names.length) {
-      return this.complete('No provider profiles are available to edit.', 'warning')
-    }
-    this.state = { kind: 'edit_profile' }
-    return this.ask({
-      allowFreeform: false,
-      options: names,
-      question: 'Which profile should be edited?',
-      questionId: 'profile',
-    })
-  }
-
-  private askRemoveProfile(): ProviderFlowTransition {
-    const names = this.profileStore.list().map(profile => profile.name)
-    if (!names.length) {
-      return this.complete('No provider profiles are available to remove.', 'warning')
-    }
-    this.state = { kind: 'remove_profile' }
-    return this.ask({
-      allowFreeform: false,
-      options: names,
-      question: 'Which profile should be removed?',
-      questionId: 'profile',
-    })
+  private askProfilePick(kind: 'edit_profile' | 'remove_profile', verb: string, past: string): ProviderFlowTransition {
+    const names = this.profileStore.list().map(p => p.name)
+    if (!names.length) return this.complete(`No provider profiles are available to ${verb}.`, 'warning')
+    this.state = { kind }
+    return this.ask('profile', `Which profile should be ${past}?`, names, false)
   }
 
   private async askModel(draft: AddDraft): Promise<ProviderFlowTransition> {
     let discovered: readonly string[] = []
-    let discoveryUnavailable = false
+    let unavailable = false
     if (this.modelDiscovery) {
-      try {
-        discovered = await this.modelDiscovery.discover({
-          apiKey: draft.apiKey,
-          baseUrl: draft.baseUrl,
-          provider: draft.provider,
-        })
-      } catch {
-        // Do not surface a port error: provider SDKs sometimes include credentials in failures.
-        discoveryUnavailable = true
-      }
+      try { discovered = await this.modelDiscovery.discover({ apiKey: draft.apiKey, baseUrl: draft.baseUrl, provider: draft.provider }) }
+      catch { unavailable = true }
     }
-    const models = uniqueStrings([
-      draft.defaultModel,
-      ...discovered,
-    ])
-    const normalizedDraft = {
-      ...draft,
-      defaultModel: draft.defaultModel || models[0] || '',
-    }
-    this.state = { kind: 'add_model', draft: normalizedDraft }
-    const question = discoveryUnavailable
+    const models = uniqueStrings([draft.defaultModel, ...discovered])
+    this.state = { kind: 'add_model', draft: { ...draft, defaultModel: draft.defaultModel || models[0] || '' } }
+    const prompt = unavailable
       ? 'Pick a model (catalogue lookup was unavailable; you can type one manually):'
-      : models.length
-        ? 'Pick a model (or type a custom model id):'
-        : 'Pick a model (type a model id):'
-    return this.ask({
-      allowFreeform: true,
-      options: models.length ? [...models, PROVIDER_FLOW_CUSTOM_MODEL_LABEL] : [PROVIDER_FLOW_CUSTOM_MODEL_LABEL],
-      question,
-      questionId: 'model',
-    })
+      : models.length ? 'Pick a model (or type a custom model id):' : 'Pick a model (type a model id):'
+    return this.ask('model', prompt, [...models, PROVIDER_FLOW_CUSTOM_MODEL_LABEL])
   }
 
   private finalizeAdd(draft: AddDraft, selectedModel: string): ProviderFlowTransition {
-    let baseUrl = draft.baseUrl
-    let apiKey = draft.apiKey
+    let { baseUrl, apiKey } = draft
     let model = selectedModel.trim()
     if (draft.provider === 'claude-code') {
-      baseUrl = baseUrl || 'claude-code://local'
-      apiKey = ''
+      baseUrl = baseUrl || 'claude-code://local'; apiKey = ''
       if (model && !model.startsWith('claude-code/')) {
-        if (model.includes('/')) {
-          return this.complete(
-            'Add cancelled — Claude Code model ids must be bare aliases or start with \`claude-code/\`.',
-            'warning',
-          )
-        }
+        if (model.includes('/')) return this.complete('Add cancelled — Claude Code model ids must be bare aliases or start with `claude-code/`.', 'warning')
         model = `claude-code/${model}`
       }
     }
-    if (!model) {
-      return this.complete(`Add cancelled — no model was chosen for \`${draft.provider}\`.`, 'warning')
-    }
+    if (!model) return this.complete(`Add cancelled — no model was chosen for \`${draft.provider}\`.`, 'warning')
     try {
-      const profile = this.profileStore.save({
-        apiKey,
-        baseUrl,
-        model,
-        name: draft.name,
-        ...(draft.provider === 'auto' ? {} : { provider: draft.provider }),
-      })
-      return this.complete(
-        `Added profile \`${profile.name}\` (type \`${profile.provider}\`, model \`${profile.model}\` @ \`${profile.base_url}\`) and switched to it.`,
-        'info',
-        true,
-      )
-    } catch {
-      return this.complete('Failed to save the provider profile.', 'error')
-    }
+      const p = this.profileStore.save({ apiKey, baseUrl, model, name: draft.name, ...(draft.provider === 'auto' ? {} : { provider: draft.provider }) })
+      return this.complete(`Added profile \`${p.name}\` (type \`${p.provider}\`, model \`${p.model}\` @ \`${p.base_url}\`) and switched to it.`, 'info', true)
+    } catch { return this.complete('Failed to save the provider profile.', 'error') }
   }
 
-  private ask(question: DaemonQuestion): ProviderFlowTransition {
-    const normalizedQuestion: DaemonQuestion = {
-      ...question,
-      allowFreeform: question.allowFreeform ?? true,
-      options: uniqueStrings([...(question.options ?? []), PROVIDER_FLOW_CANCEL_LABEL]),
-    }
+  private ask(questionId: string, question: string, options: readonly string[] = [], allowFreeform = true, placeholder?: string): ProviderFlowTransition {
     const prompt: ProviderFlowPrompt = {
-      question: normalizedQuestion,
+      question: { allowFreeform, options: uniqueStrings([...options, PROVIDER_FLOW_CANCEL_LABEL]), question, questionId, ...(placeholder ? { placeholder } : {}) },
       requestId: crypto.randomUUID().replaceAll('-', ''),
     }
     this.pending = prompt
     return { finished: false, prompt }
   }
 
-  private complete(
-    body: string,
-    severity: ProviderFlowNotice['severity'] = 'info',
-    reload = false,
-  ): ProviderFlowTransition {
-    this.pending = undefined
-    this.state = undefined
-    return {
-      finished: true,
-      notice: { body, severity },
-      ...(reload ? { reload: true } : {}),
-    }
+  private complete(body: string, severity: ProviderFlowNotice['severity'] = 'info', reload = false): ProviderFlowTransition {
+    this.pending = undefined; this.state = undefined
+    return { finished: true, notice: { body, severity }, ...(reload ? { reload: true } : {}) }
   }
 
-  private findProfile(name: string): StoredProfile | undefined {
-    return this.profileStore.list().find(profile => profile.name === name)
-  }
+  private findProfile(name: string): StoredProfile | undefined { return this.profileStore.list().find(p => p.name === name) }
 }
 
-/** Normalize the Python-era `claude_code` alias and the empty/auto selection. */
 export function canonicalProviderType(value: string): ProviderKind | undefined {
   const clean = value.trim().toLowerCase().replace('claude_code', 'claude-code')
-  if (!clean || clean === 'auto') {
-    return 'auto'
-  }
-  return Object.hasOwn(PROVIDERS, clean) ? clean as ProviderName : undefined
+  return !clean || clean === 'auto' ? 'auto' : Object.hasOwn(PROVIDERS, clean) ? clean as ProviderName : undefined
 }
 
-export function providerTypeOptions(): readonly ProviderKind[] {
-  return ['auto', ...(Object.keys(PROVIDERS) as ProviderName[])]
-}
-
-function answerFor(question: DaemonQuestion, answers: Readonly<Record<string, string>>): string | undefined {
-  const id = question.questionId ?? 'answer'
-  return answers[id] ?? Object.values(answers).find(answer => typeof answer === 'string')
-}
-
-function defaultDraft(name: string, provider: ProviderKind): AddDraft {
-  const config = provider === 'auto' ? undefined : PROVIDERS[provider]
-  return {
-    apiKey: '',
-    baseUrl: '',
-    defaultApiKey: config?.defaultApiKey ?? '',
-    defaultBaseUrl: config?.baseUrl ?? '',
-    // Never a built-in model: the model step offers what the provider reports.
-    defaultModel: '',
-    name,
-    provider,
-  }
-}
-
-function isCancelled(value: string): boolean {
-  return value.trim().toLowerCase() === PROVIDER_FLOW_CANCEL_LABEL.toLowerCase()
-}
-
-function isEditField(value: string): value is EditField {
-  return (EDIT_FIELDS as readonly string[]).includes(value)
-}
+export const providerTypeOptions = (): readonly ProviderKind[] => ['auto', ...(Object.keys(PROVIDERS) as ProviderName[])]
 
 function uniqueStrings(values: readonly string[]): string[] {
   const seen = new Set<string>()
-  for (const value of values) {
-    const normalized = value.trim()
-    if (normalized) {
-      seen.add(normalized)
-    }
-  }
+  for (const v of values) { const n = v.trim(); if (n) seen.add(n) }
   return [...seen]
 }

@@ -2,65 +2,23 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { ValidationError } from '../../core/errors.js'
+import { isRecord } from '../../core/parse.js'
 import { ToolRegistry, type ToolExecutionContext } from '../../executors/toolRegistry.js'
-import type { JsonObject, ToolDefinition } from '../../types/toolCalls.js'
+import type { JsonObject } from '../../types/toolCalls.js'
 import { optionalBoolean, optionalInteger } from '../inputs.js'
-import {
-  ComputerUseSession,
-  ComputerUseUnavailableError,
-  type ActionResult,
-  type CaptureResult,
-} from './backend.js'
+import { ComputerUseSession, ComputerUseUnavailableError, type ActionResult, type CaptureResult } from './backend.js'
 import { COMPUTER_USE_DEFINITION } from './schema.js'
 
-const DEFAULT_CAPTURE_MODE = 'som'
-const DEFAULT_MAX_ELEMENTS = 100
-const DEFAULT_WAIT_MS = 1_000
-const MAX_COORDINATE = 100_000
-const MAX_ELEMENTS = 1_000
-const MAX_SCROLL_DELTA = 100_000
-const MAX_WAIT_MS = 300_000
+const DEFAULT_CAPTURE_MODE = 'som', DEFAULT_MAX_ELEMENTS = 100, DEFAULT_WAIT_MS = 1_000
+const MAX_COORDINATE = 100_000, MAX_ELEMENTS = 1_000, MAX_SCROLL_DELTA = 100_000, MAX_WAIT_MS = 300_000
 
-const ACTIONS = [
-  'capture',
-  'click',
-  'double_click',
-  'triple_click',
-  'right_click',
-  'middle_click',
-  'mouse_move',
-  'cursor_position',
-  'drag',
-  'scroll',
-  'type',
-  'key',
-  'set_value',
-  'wait',
-  'list_apps',
-  'focus_app',
-] as const
-
-type ComputerUseAction = (typeof ACTIONS)[number]
-
-const ACTION_FIELDS: Readonly<Record<ComputerUseAction, readonly string[]>> = {
+const CLICK_FIELDS = ['action', 'element', 'x', 'y', 'capture_after'] as const
+const ACTION_FIELDS = {
   capture: ['action', 'mode', 'app', 'max_elements'],
-  click: ['action', 'element', 'x', 'y', 'capture_after'],
-  double_click: ['action', 'element', 'x', 'y', 'capture_after'],
-  triple_click: ['action', 'element', 'x', 'y', 'capture_after'],
-  right_click: ['action', 'element', 'x', 'y', 'capture_after'],
-  middle_click: ['action', 'element', 'x', 'y', 'capture_after'],
+  click: CLICK_FIELDS, double_click: CLICK_FIELDS, triple_click: CLICK_FIELDS, right_click: CLICK_FIELDS, middle_click: CLICK_FIELDS,
   mouse_move: ['action', 'x', 'y', 'capture_after'],
   cursor_position: ['action'],
-  drag: [
-    'action',
-    'start_element',
-    'start_x',
-    'start_y',
-    'end_element',
-    'end_x',
-    'end_y',
-    'capture_after',
-  ],
+  drag: ['action', 'start_element', 'start_x', 'start_y', 'end_element', 'end_x', 'end_y', 'capture_after'],
   scroll: ['action', 'element', 'x', 'y', 'dx', 'dy', 'capture_after'],
   type: ['action', 'text', 'element', 'capture_after'],
   key: ['action', 'key', 'capture_after'],
@@ -68,35 +26,25 @@ const ACTION_FIELDS: Readonly<Record<ComputerUseAction, readonly string[]>> = {
   wait: ['action', 'ms'],
   list_apps: ['action'],
   focus_app: ['action', 'app'],
-}
+} as const
+
+type ComputerUseAction = keyof typeof ACTION_FIELDS
+const ACTIONS = Object.keys(ACTION_FIELDS) as ComputerUseAction[]
+const ACTION_FIELD_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  ACTIONS.map(action => [action, new Set<string>(ACTION_FIELDS[action])]),
+)
 
 export interface ComputerUseToolsOptions {
-  /** Static desktop session for a single-session host. */
   readonly session?: ComputerUseSession
-  /** Resolve the desktop session dynamically for per-agent or per-session ownership. */
-  readonly resolveSession?: (
-    context: ToolExecutionContext,
-  ) => ComputerUseSession | undefined | Promise<ComputerUseSession | undefined>
+  readonly resolveSession?: (context: ToolExecutionContext) => ComputerUseSession | undefined | Promise<ComputerUseSession | undefined>
 }
 
-export interface MultimodalComputerUseResult {
-  readonly _multimodal: true
-  readonly content: readonly [JsonObject, JsonObject]
-  readonly text_summary: string
-}
-
-export interface TextComputerUseResult {
-  readonly result: string
-}
-
+export interface MultimodalComputerUseResult { readonly _multimodal: true; readonly content: readonly [JsonObject, JsonObject]; readonly text_summary: string }
+export interface TextComputerUseResult { readonly result: string }
 export type ComputerUseResult = JsonObject | MultimodalComputerUseResult | TextComputerUseResult
 
 /** Register computer_use only against a deliberately injected session or resolver. */
-export function registerComputerUseTool(
-  registry: ToolRegistry,
-  options: ComputerUseToolsOptions = {},
-  agentId = 'default',
-): void {
+export function registerComputerUseTool(registry: ToolRegistry, options: ComputerUseToolsOptions = {}, agentId = 'default'): void {
   registry.register(COMPUTER_USE_DEFINITION, (inputs, context, signal) => computerUse(inputs, context, options, signal), agentId)
 }
 
@@ -107,105 +55,86 @@ export async function computerUse(
   options: ComputerUseToolsOptions,
   signal?: AbortSignal,
 ): Promise<ComputerUseResult> {
-  const action = actionFrom(inputs)
-  assertActionFields(inputs, action)
-  const session = await resolveSession(context, options)
+  const rawAction = inputs.action
+  const allowed = typeof rawAction === 'string' ? ACTION_FIELD_SETS.get(rawAction) : undefined
+  if (allowed === undefined) throw new ValidationError('action', `must be one of: ${ACTIONS.join(', ')}`, rawAction)
+  const action = rawAction as ComputerUseAction
+  for (const field of Object.keys(inputs)) {
+    if (!allowed.has(field)) throw new ValidationError(`computer_use.${field}`, `is not valid for action=${action}`, inputs[field])
+  }
+  const session = (options.resolveSession ? await options.resolveSession(context) : undefined) ?? options.session
+  if (session === undefined) throw new ComputerUseUnavailableError('computer_use is unavailable because no ComputerUseSession is configured for this session')
+  const after = optionalBoolean(inputs, 'capture_after', false)
 
   switch (action) {
     case 'capture': {
-      const maxElements = boundedInteger(inputs, 'max_elements', DEFAULT_MAX_ELEMENTS, 1, MAX_ELEMENTS)
-      const app = optionalNonBlankString(inputs, 'app')
-      const capture = await session.capture({
-        mode: captureMode(inputs),
-        ...(app === undefined ? {} : { app }),
-      }, signal)
-      return formatCaptureResult(capture, maxElements)
+      const maxElements = boundedInt(inputs, 'max_elements', DEFAULT_MAX_ELEMENTS, 1, MAX_ELEMENTS)
+      const app = inputs.app === undefined ? undefined : reqNonBlank(inputs, 'app')
+      const mode = inputs.mode ?? DEFAULT_CAPTURE_MODE
+      if (mode !== 'som' && mode !== 'vision' && mode !== 'ax') throw new ValidationError('mode', 'must be som, vision, or ax', mode)
+      return formatCaptureResult(await session.capture({ mode, ...(app === undefined ? {} : { app }) }, signal), maxElements)
     }
-    case 'click':
-      return formatActionResult(await session.click(clickRequest(inputs), signal), captureAfter(inputs))
-    case 'double_click':
-      return formatActionResult(await session.doubleClick(secondaryClickRequest(inputs), signal), captureAfter(inputs))
-    case 'triple_click':
-      return formatActionResult(await session.tripleClick(secondaryClickRequest(inputs), signal), captureAfter(inputs))
-    case 'right_click':
-      return formatActionResult(await session.rightClick(secondaryClickRequest(inputs), signal), captureAfter(inputs))
-    case 'middle_click':
-      return formatActionResult(await session.middleClick(secondaryClickRequest(inputs), signal), captureAfter(inputs))
-    case 'mouse_move':
-      return formatActionResult(await session.mouseMove(mouseMoveRequest(inputs), signal), captureAfter(inputs))
-    case 'cursor_position':
-      return formatActionResult(await session.cursorPosition(signal))
-    case 'drag':
-      return formatActionResult(await session.drag(dragRequest(inputs), signal), captureAfter(inputs))
-    case 'scroll':
-      return formatActionResult(await session.scroll(scrollRequest(inputs), signal), captureAfter(inputs))
-    case 'type':
-      return formatActionResult(
-        await session.type({ text: requiredStringValue(inputs, 'text'), captureAfter: captureAfter(inputs), ...optionalElement(inputs, 'element') }, signal),
-        captureAfter(inputs),
-      )
-    case 'key':
-      return formatActionResult(
-        await session.key({ key: requiredNonBlankString(inputs, 'key'), captureAfter: captureAfter(inputs) }, signal),
-        captureAfter(inputs),
-      )
-    case 'set_value':
-      return formatActionResult(
-        await session.setValue({
-          value: requiredStringValue(inputs, 'value'),
-          captureAfter: captureAfter(inputs),
-          ...optionalElement(inputs, 'element'),
-        }, signal),
-        captureAfter(inputs),
-      )
-    case 'wait':
-      return formatActionResult(await wakeableWait(session, boundedInteger(inputs, 'ms', DEFAULT_WAIT_MS, 0, MAX_WAIT_MS), signal, context.wakeSignal))
-    case 'list_apps':
-      return formatActionResult(await session.listApps(signal))
-    case 'focus_app':
-      return formatActionResult(await session.focusApp(requiredNonBlankString(inputs, 'app'), signal))
+    case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'double_click': return formatActionResult(await session.doubleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'triple_click': return formatActionResult(await session.tripleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'right_click': return formatActionResult(await session.rightClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'middle_click': return formatActionResult(await session.middleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'mouse_move': {
+      const t = targetReq(inputs, '', true)
+      if (t.x === undefined || t.y === undefined) throw new ValidationError('target', 'mouse_move requires x/y coordinates')
+      return formatActionResult(await session.mouseMove({ captureAfter: after, x: t.x, y: t.y }, signal), after)
+    }
+    case 'cursor_position': return formatActionResult(await session.cursorPosition(signal))
+    case 'drag': {
+      const s = targetReq(inputs, 'start_', true), e = targetReq(inputs, 'end_', true)
+      return formatActionResult(await session.drag({
+        captureAfter: after,
+        ...(s.element === undefined ? {} : { startElement: s.element }), ...(s.x === undefined ? {} : { startX: s.x }), ...(s.y === undefined ? {} : { startY: s.y }),
+        ...(e.element === undefined ? {} : { endElement: e.element }), ...(e.x === undefined ? {} : { endX: e.x }), ...(e.y === undefined ? {} : { endY: e.y }),
+      }, signal), after)
+    }
+    case 'scroll': return formatActionResult(await session.scroll({
+      captureAfter: after,
+      dx: boundedInt(inputs, 'dx', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
+      dy: boundedInt(inputs, 'dy', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
+      ...targetReq(inputs, '', false),
+    }, signal), after)
+    case 'type': return formatActionResult(await session.type({ text: reqStr(inputs, 'text'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
+    case 'key': return formatActionResult(await session.key({ key: reqNonBlank(inputs, 'key'), captureAfter: after }, signal), after)
+    case 'set_value': return formatActionResult(await session.setValue({ value: reqStr(inputs, 'value'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
+    case 'wait': return formatActionResult(await wakeableWait(session, boundedInt(inputs, 'ms', DEFAULT_WAIT_MS, 0, MAX_WAIT_MS), signal, context.wakeSignal))
+    case 'list_apps': return formatActionResult(await session.listApps(signal))
+    case 'focus_app': return formatActionResult(await session.focusApp(reqNonBlank(inputs, 'app'), signal))
   }
 }
 
-/** Serialize a capture as Python-compatible multimodal tool content when an image is available. */
+/** Serialize a capture as multimodal tool content when an image is available. */
 export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAULT_MAX_ELEMENTS): ComputerUseResult {
-  const boundedMaxElements = validateRange(maxElements, 'max_elements', 1, MAX_ELEMENTS)
-  const allElements = capture.elements ?? []
-  const elements = allElements.slice(0, boundedMaxElements)
-  const truncated = allElements.length > elements.length
-  const lines = [
-    'Screen capture: ' + capture.width + 'x' + capture.height,
-    'Mode: ' + capture.mode,
-  ]
-  if (capture.backend) lines.push('Backend: ' + capture.backend)
-  if (capture.app) lines.push('App: ' + capture.app)
-  if (capture.windowTitle) lines.push('Window: ' + capture.windowTitle)
-  if (elements.length) {
-    lines.push('')
-    lines.push('Elements (' + elements.length + ' shown' + (truncated ? '+' : '') + '):')
-    for (const element of elements) {
-      lines.push('  [' + element.index + '] ' + element.role + (element.label ? ' "' + element.label + '"' : ''))
-    }
-    if (truncated) {
-      lines.push('  ... (' + (allElements.length - elements.length) + ' more elements)')
-    }
+  const bounded = validateRange(maxElements, 'max_elements', 1, MAX_ELEMENTS)
+  const all = capture.elements ?? []
+  const shown = all.slice(0, bounded)
+  const truncated = all.length > shown.length
+  const lines = [`Screen capture: ${capture.width}x${capture.height}`, `Mode: ${capture.mode}`]
+  if (capture.backend) lines.push(`Backend: ${capture.backend}`)
+  if (capture.app) lines.push(`App: ${capture.app}`)
+  if (capture.windowTitle) lines.push(`Window: ${capture.windowTitle}`)
+  if (shown.length) {
+    lines.push('', `Elements (${shown.length} shown${truncated ? '+' : ''}):`)
+    for (const el of shown) lines.push(`  [${el.index}] ${el.role}${el.label ? ` "${el.label}"` : ''}`)
+    if (truncated) lines.push(`  ... (${all.length - shown.length} more elements)`)
   } else {
-    lines.push('')
-    lines.push('No interactable elements detected.')
+    lines.push('', 'No interactable elements detected.')
   }
-  if (capture.warning) {
-    lines.push('')
-    lines.push('Warning: ' + capture.warning)
-  }
-  const textSummary = lines.join('\n')
-  if (capture.pngB64 === undefined) return { result: textSummary }
+  if (capture.warning) lines.push('', `Warning: ${capture.warning}`)
+  const summary = lines.join('\n')
+  if (capture.pngB64 === undefined) return { result: summary }
   return {
     _multimodal: true,
     content: [
-      { type: 'text', text: textSummary },
-      { type: 'image_url', image_url: { url: 'data:' + (capture.mediaType ?? 'image/png') + ';base64,' + capture.pngB64 } },
+      { type: 'text', text: summary },
+      { type: 'image_url', image_url: { url: `data:${capture.mediaType ?? 'image/png'};base64,${capture.pngB64}` } },
     ],
-    text_summary: textSummary,
+    text_summary: summary,
   }
 }
 
@@ -213,251 +142,64 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
 export function formatActionResult(result: ActionResult, captureAfter = false): ComputerUseResult {
   if (captureAfter && result.capture !== undefined) {
     const capture = formatCaptureResult(result.capture)
-    if (isMultimodalCapture(capture)) {
-      return {
-        ...capture,
-        content: [
-          {
-            type: 'text',
-            text: 'Action: ' + result.action + '\n' + (result.message ?? '') + '\n\n' + capture.text_summary,
-          },
-          capture.content[1],
-        ],
-      }
+    if (isRecord(capture) && capture._multimodal === true) {
+      const mm = capture as unknown as MultimodalComputerUseResult
+      return { ...mm, content: [{ type: 'text', text: `Action: ${result.action}\n${result.message ?? ''}\n\n${mm.text_summary}` }, mm.content[1]] }
     }
   }
-  return {
-    ok: result.ok,
-    action: result.action,
-    message: result.message ?? '',
-    meta: result.meta ?? {},
-  }
+  return { ok: result.ok, action: result.action, message: result.message ?? '', meta: result.meta ?? {} }
 }
 
-/**
- * A plain wait that ends early when the user steers the turn. Only the wait
- * itself is stopped (nothing on the desktop is in flight), and the result
- * says how long it actually waited rather than claiming the full duration.
- */
-async function wakeableWait(
-  session: ComputerUseSession,
-  ms: number,
-  signal: AbortSignal | undefined,
-  wake: AbortSignal | undefined,
-): Promise<ActionResult> {
+async function wakeableWait(session: ComputerUseSession, ms: number, signal: AbortSignal | undefined, wake: AbortSignal | undefined): Promise<ActionResult> {
   if (!wake) return session.wait(ms, signal)
   const started = Date.now()
-  const early = (): ActionResult => ({
-    action: 'wait',
-    ok: true,
-    message: `wait ended after ${Date.now() - started}ms of ${ms}ms: the user sent a message`,
-  })
+  const early = (): ActionResult => ({ action: 'wait', ok: true, message: `wait ended after ${Date.now() - started}ms of ${ms}ms: the user sent a message` })
   if (wake.aborted) return early()
   const stopWait = new AbortController()
-  const onWake = () => stopWait.abort(new Error('Steer received'))
+  const onWake = (): void => stopWait.abort(new Error('Steer received'))
   wake.addEventListener('abort', onWake, { once: true })
   try {
-    const waited = session.wait(ms, signal ? AbortSignal.any([signal, stopWait.signal]) : stopWait.signal)
-    try {
-      const result = await waited
-      return wake.aborted && !signal?.aborted ? early() : result
-    } catch (error) {
-      // A backend that rejects an aborted wait: a steer is not a failure.
-      if (wake.aborted && !signal?.aborted) return early()
-      throw error
-    }
+    const res = await session.wait(ms, signal ? AbortSignal.any([signal, stopWait.signal]) : stopWait.signal)
+    return wake.aborted && !signal?.aborted ? early() : res
+  } catch (error) {
+    if (wake.aborted && !signal?.aborted) return early()
+    throw error
   } finally {
     wake.removeEventListener('abort', onWake)
   }
 }
 
-async function resolveSession(context: ToolExecutionContext, options: ComputerUseToolsOptions): Promise<ComputerUseSession> {
-  const resolved = options.resolveSession === undefined ? undefined : await options.resolveSession(context)
-  const session = resolved ?? options.session
-  if (session === undefined) {
-    throw new ComputerUseUnavailableError(
-      'computer_use is unavailable because no ComputerUseSession is configured for this session',
-    )
-  }
-  return session
+function targetReq(inputs: JsonObject, prefix: string, required: boolean): { readonly element?: number; readonly x?: number; readonly y?: number } {
+  const element = optEl(inputs, `${prefix}element`).element
+  const x = inputs[`${prefix}x`] === undefined ? undefined : boundedInt(inputs, `${prefix}x`, 0, 0, MAX_COORDINATE)
+  const y = inputs[`${prefix}y`] === undefined ? undefined : boundedInt(inputs, `${prefix}y`, 0, 0, MAX_COORDINATE)
+  const field = prefix || 'target'
+  if (element !== undefined && (x !== undefined || y !== undefined)) throw new ValidationError(field, 'must specify an element or x/y coordinates, not both')
+  if ((x === undefined) !== (y === undefined)) throw new ValidationError(field, 'must provide both x and y coordinates')
+  if (required && element === undefined && x === undefined) throw new ValidationError(field, 'requires an element or x/y coordinates')
+  return { ...(element === undefined ? {} : { element }), ...(x === undefined ? {} : { x }), ...(y === undefined ? {} : { y }) }
 }
 
-function actionFrom(inputs: JsonObject): ComputerUseAction {
-  const value = inputs.action
-  if (typeof value !== 'string' || !ACTIONS.includes(value as ComputerUseAction)) {
-    throw new ValidationError('action', 'must be one of: ' + ACTIONS.join(', '), value)
-  }
-  return value as ComputerUseAction
-}
+const optEl = (inputs: JsonObject, name: string): { readonly element?: number } =>
+  inputs[name] === undefined ? {} : { element: boundedInt(inputs, name, 0, 1, Number.MAX_SAFE_INTEGER) }
+const boundedInt = (inputs: JsonObject, name: string, fallback: number, min: number, max: number): number =>
+  validateRange(optionalInteger(inputs, name, fallback), name, min, max)
 
-function assertActionFields(inputs: JsonObject, action: ComputerUseAction): void {
-  const allowed = new Set(ACTION_FIELDS[action])
-  for (const field of Object.keys(inputs)) {
-    if (!allowed.has(field)) {
-      throw new ValidationError('computer_use.' + field, 'is not valid for action=' + action, inputs[field])
-    }
-  }
-}
-
-function captureMode(inputs: JsonObject): 'ax' | 'som' | 'vision' {
-  const value = inputs.mode ?? DEFAULT_CAPTURE_MODE
-  if (value === 'som' || value === 'vision' || value === 'ax') return value
-  throw new ValidationError('mode', 'must be som, vision, or ax', value)
-}
-
-function captureAfter(inputs: JsonObject): boolean {
-  return optionalBoolean(inputs, 'capture_after', false)
-}
-
-function clickRequest(inputs: JsonObject): {
-  readonly button: 'left'
-  readonly captureAfter: boolean
-  readonly clickCount: 1
-  readonly element?: number
-  readonly x?: number
-  readonly y?: number
-} {
-  return {
-    button: 'left',
-    clickCount: 1,
-    captureAfter: captureAfter(inputs),
-    ...pointRequest(inputs),
-  }
-}
-
-function secondaryClickRequest(inputs: JsonObject): {
-  readonly captureAfter: boolean
-  readonly element?: number
-  readonly x?: number
-  readonly y?: number
-} {
-  return {
-    captureAfter: captureAfter(inputs),
-    ...pointRequest(inputs),
-  }
-}
-
-function mouseMoveRequest(inputs: JsonObject): { readonly captureAfter: boolean; readonly x: number; readonly y: number } {
-  const target = pointRequest(inputs)
-  if (target.x === undefined || target.y === undefined) {
-    throw new ValidationError('target', 'mouse_move requires x/y coordinates')
-  }
-  return { captureAfter: captureAfter(inputs), x: target.x, y: target.y }
-}
-
-function pointRequest(inputs: JsonObject): { readonly element?: number; readonly x?: number; readonly y?: number } {
-  return targetRequest(inputs, '', true)
-}
-
-function dragRequest(inputs: JsonObject): {
-  readonly captureAfter: boolean
-  readonly endElement?: number
-  readonly endX?: number
-  readonly endY?: number
-  readonly startElement?: number
-  readonly startX?: number
-  readonly startY?: number
-} {
-  const start = targetRequest(inputs, 'start_', true)
-  const end = targetRequest(inputs, 'end_', true)
-  return {
-    captureAfter: captureAfter(inputs),
-    ...(start.element === undefined ? {} : { startElement: start.element }),
-    ...(start.x === undefined ? {} : { startX: start.x }),
-    ...(start.y === undefined ? {} : { startY: start.y }),
-    ...(end.element === undefined ? {} : { endElement: end.element }),
-    ...(end.x === undefined ? {} : { endX: end.x }),
-    ...(end.y === undefined ? {} : { endY: end.y }),
-  }
-}
-
-function scrollRequest(inputs: JsonObject): {
-  readonly captureAfter: boolean
-  readonly dx: number
-  readonly dy: number
-  readonly element?: number
-  readonly x?: number
-  readonly y?: number
-} {
-  return {
-    captureAfter: captureAfter(inputs),
-    dx: boundedInteger(inputs, 'dx', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
-    dy: boundedInteger(inputs, 'dy', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
-    ...targetRequest(inputs, '', false),
-  }
-}
-
-function targetRequest(
-  inputs: JsonObject,
-  prefix: string,
-  required: boolean,
-): { readonly element?: number; readonly x?: number; readonly y?: number } {
-  const elementName = prefix + 'element'
-  const xName = prefix + 'x'
-  const yName = prefix + 'y'
-  const element = optionalElement(inputs, elementName).element
-  const x = optionalCoordinate(inputs, xName)
-  const y = optionalCoordinate(inputs, yName)
-  if (element !== undefined && (x !== undefined || y !== undefined)) {
-    throw new ValidationError(prefix || 'target', 'must specify an element or x/y coordinates, not both')
-  }
-  if ((x === undefined) !== (y === undefined)) {
-    throw new ValidationError(prefix || 'target', 'must provide both x and y coordinates')
-  }
-  if (required && element === undefined && x === undefined) {
-    throw new ValidationError(prefix || 'target', 'requires an element or x/y coordinates')
-  }
-  return {
-    ...(element === undefined ? {} : { element }),
-    ...(x === undefined ? {} : { x }),
-    ...(y === undefined ? {} : { y }),
-  }
-}
-
-function optionalElement(inputs: JsonObject, name: string): { readonly element?: number } {
-  if (inputs[name] === undefined) return {}
-  return { element: boundedInteger(inputs, name, 0, 1, Number.MAX_SAFE_INTEGER) }
-}
-
-function optionalCoordinate(inputs: JsonObject, name: string): number | undefined {
-  if (inputs[name] === undefined) return undefined
-  return boundedInteger(inputs, name, 0, 0, MAX_COORDINATE)
-}
-
-function boundedInteger(inputs: JsonObject, name: string, defaultValue: number, minimum: number, maximum: number): number {
-  return validateRange(optionalInteger(inputs, name, defaultValue), name, minimum, maximum)
-}
-
-function validateRange(value: number, field: string, minimum: number, maximum: number): number {
-  if (!Number.isInteger(value) || value < minimum || value > maximum) {
-    throw new ValidationError(field, 'must be an integer between ' + minimum + ' and ' + maximum, value)
-  }
+function validateRange(value: number, field: string, min: number, max: number): number {
+  if (!Number.isInteger(value) || value < min || value > max) throw new ValidationError(field, `must be an integer between ${min} and ${max}`, value)
   return value
 }
 
-function requiredStringValue(inputs: JsonObject, name: string): string {
+function reqStr(inputs: JsonObject, name: string): string {
   const value = inputs[name]
-  if (typeof value !== 'string') {
-    throw new ValidationError(name, 'must be a string', value)
-  }
+  if (typeof value !== 'string') throw new ValidationError(name, 'must be a string', value)
   return value
 }
 
-function requiredNonBlankString(inputs: JsonObject, name: string): string {
-  const value = requiredStringValue(inputs, name).trim()
-  if (!value) {
-    throw new ValidationError(name, 'must not be blank', inputs[name])
-  }
+function reqNonBlank(inputs: JsonObject, name: string): string {
+  const value = reqStr(inputs, name).trim()
+  if (!value) throw new ValidationError(name, 'must not be blank', inputs[name])
   return value
-}
-
-function optionalNonBlankString(inputs: JsonObject, name: string): string | undefined {
-  if (inputs[name] === undefined) return undefined
-  return requiredNonBlankString(inputs, name)
-}
-
-function isMultimodalCapture(value: ComputerUseResult): value is MultimodalComputerUseResult {
-  return typeof value === 'object' && value !== null && '_multimodal' in value && value._multimodal === true
 }
 
 export { COMPUTER_USE_DEFINITION }

@@ -1,23 +1,11 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { describe, expect, it } from 'vitest'
-
+import { expect, it } from 'vitest'
 import { todoGlyph, todoTone } from './todo.js'
 
-describe('todoGlyph', () => {
-  it('uses fixed-width ASCII markers so the active row does not render wide or emoji-like', () => {
-    expect(todoGlyph('completed')).toBe('[x]')
-    expect(todoGlyph('in_progress')).toBe('[>]')
-    expect(todoGlyph('pending')).toBe('[ ]')
-    expect(todoGlyph('cancelled')).toBe('[-]')
-  })
+it('uses fixed-width ASCII markers so the active row does not render wide or emoji-like', () => {
+  for (const [s, g] of [['completed', '[x]'], ['in_progress', '[>]'], ['pending', '[ ]'], ['cancelled', '[-]']] as const) expect(todoGlyph(s)).toBe(g)
 })
-
-describe('todoTone', () => {
-  it('keeps todo status rows neutral instead of red/green', () => {
-    expect(todoTone('completed')).toBe('dim')
-    expect(todoTone('cancelled')).toBe('dim')
-    expect(todoTone('pending')).toBe('body')
-    expect(todoTone('in_progress')).toBe('active')
-  })
+it('keeps todo status rows neutral instead of red/green', () => {
+  for (const [s, t] of [['completed', 'dim'], ['cancelled', 'dim'], ['pending', 'body'], ['in_progress', 'active']] as const) expect(todoTone(s)).toBe(t)
 })

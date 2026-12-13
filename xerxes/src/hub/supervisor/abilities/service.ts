@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { Database } from 'bun:sqlite'
-import { readPublicGitHubRepository, PUBLIC_GITHUB_VIEWS, type PublicGitHubView } from '../../../daemon/superagentGitHub.js'
+import { PUBLIC_GITHUB_VIEWS, readPublicGitHubRepository, type PublicGitHubView } from '../../../daemon/superagentGitHub.js'
 import type { JsonObject } from '../../../types/toolCalls.js'
 import type { CommandBackend } from '../../commandRouter.js'
 import { isRecord } from '../../protocol.js'
@@ -10,173 +10,323 @@ import { SupervisorDenied } from '../actions.js'
 import { supervisorRequestHash } from '../audit.js'
 import type { SupervisorTurnState } from '../tools.js'
 import { composeExecutiveBriefing, type BriefingWorkspaceSummary } from './autoDistill.js'
-import { BROWSER_ACTIONS, superagentBrowserAction, type BrowserActionName } from './browserAbility.js'
+import { BROWSER_ACTIONS, superagentBrowserAction } from './browserAbility.js'
 import { SupervisorCapabilityEnvelopes } from './capabilityEnvelope.js'
-import { ABILITY_SPECS, validateAbilityInput } from './catalog.js'
+import { findAbilitySpec, validateAbilityInput, type AbilityName, type AbilitySpec } from './catalog.js'
 import { SupervisorChannelsBridge, type ChannelDispatchPort } from './channelsBridge.js'
 import { DiskThresholdMonitor } from './disk.js'
 import {
-  DOT_MEMORY_KINDS,
-  DOT_OUTCOMES,
-  INBOX_ITEM_KINDS,
-  SupervisorDotAgents,
-  type DotAgent,
-  type DotMemoryKind,
-  type DotOutcome,
-  type InboxItem,
-  type InboxItemKind,
-  type InitialDotMemoryInput,
+  DOT_MEMORY_KINDS, DOT_OUTCOMES, INBOX_ITEM_KINDS, SupervisorDotAgents,
+  type DotAgent, type InboxItem, type InitialDotMemoryInput,
 } from './dotAgents.js'
 import {
-  JOB_RUNTIMES, SupervisorJobs, parseVerifierReport, verifierPrompt, VERIFIER_PRESET,
-  type JobArtifactInput, type JobRuntime,
+  JOB_RUNTIMES, parseVerifierReport, SupervisorJobs, VERIFIER_PRESET, verifierPrompt, type JobArtifactInput,
 } from './jobs.js'
 import { SupervisorNotebook, type NotebookScope } from './memory.js'
-import { SupervisorOperatorMemory, type OperatorMemoryKind } from './operatorMemory.js'
+import { OPERATOR_MEMORY_KINDS, SupervisorOperatorMemory } from './operatorMemory.js'
 import { SupervisorSchedules, type Schedule } from './schedules.js'
+import { boundedAbort, requireEnum, StmtCache } from './storeUtils.js'
 import { inspectWorkspaceRuntime, inspectWorkspaceSwarm } from './swarmDelegation.js'
 import { SupervisorWakes, type Wake, type WakeKind } from './wakes.js'
 import { superagentWebFetch, superagentWebSearch, type WebSearchTopic } from './webResearch.js'
-import {
-  SupervisorWorldWatchers,
-  WORLD_WATCH_KINDS,
-  type WorldWatch,
-  type WorldWatchChangeEvent,
-  type WorldWatchKind,
-} from './worldWatchers.js'
+import { SupervisorWorldWatchers, WORLD_WATCH_KINDS, type WorldWatch, type WorldWatchChangeEvent } from './worldWatchers.js'
 
 export interface DotWire {
-  readonly id: string
-  readonly name: string
-  readonly charter: string
-  readonly status: DotAgent['status']
-  readonly workspace_id: string | null
-  readonly cadence_cron: string | null
-  readonly timezone: string
-  readonly next_wake_at: number | null
-  readonly last_wake_at: number | null
-  readonly last_outcome: DotAgent['lastOutcome']
-  readonly last_summary: string | null
-  readonly silent_ticks: number
-  readonly wake_count: number
-  readonly depth: number
-  readonly memory_count: number
+  readonly id: string; readonly name: string; readonly charter: string; readonly status: DotAgent['status']
+  readonly workspace_id: string | null; readonly cadence_cron: string | null; readonly timezone: string
+  readonly next_wake_at: number | null; readonly last_wake_at: number | null; readonly last_outcome: DotAgent['lastOutcome']
+  readonly last_summary: string | null; readonly silent_ticks: number; readonly wake_count: number; readonly depth: number; readonly memory_count: number
 }
-
 export interface WatchWire {
-  readonly id: string
-  readonly dot_id: string | null
-  readonly name: string
-  readonly kind: WorldWatch['kind']
-  readonly target: string
-  readonly view: WorldWatch['view']
-  readonly interval_seconds: number
-  readonly enabled: boolean
-  readonly last_checked_at: number | null
-  readonly last_changed_at: number | null
-  readonly change_count: number
-  readonly last_preview: string | null
-  readonly last_error: string | null
+  readonly id: string; readonly dot_id: string | null; readonly name: string; readonly kind: WorldWatch['kind']
+  readonly target: string; readonly view: WorldWatch['view']; readonly interval_seconds: number; readonly enabled: boolean
+  readonly last_checked_at: number | null; readonly last_changed_at: number | null; readonly change_count: number
+  readonly last_preview: string | null; readonly last_error: string | null
 }
-
 export interface InboxWire {
-  readonly id: string
-  readonly dot_id: string | null
-  readonly dot_name: string
-  readonly kind: InboxItem['kind']
-  readonly title: string
-  readonly body: string
-  readonly read: boolean
-  readonly created_at: number
+  readonly id: string; readonly dot_id: string | null; readonly dot_name: string; readonly kind: InboxItem['kind']
+  readonly title: string; readonly body: string; readonly read: boolean; readonly created_at: number
 }
-
-export function dotToWire(dot: DotAgent, memoryCount: number): DotWire {
-  return {
-    id: dot.id,
-    name: dot.name,
-    charter: dot.charter,
-    status: dot.status,
-    workspace_id: dot.workspaceId,
-    cadence_cron: dot.cadenceCron,
-    timezone: dot.timezone,
-    next_wake_at: dot.nextWakeAt,
-    last_wake_at: dot.lastWakeAt,
-    last_outcome: dot.lastOutcome,
-    last_summary: dot.lastSummary,
-    silent_ticks: dot.silentTicks,
-    wake_count: dot.wakeCount,
-    depth: dot.depth,
-    memory_count: memoryCount,
-  }
-}
-
-export function watchToWire(watch: WorldWatch): WatchWire {
-  return {
-    id: watch.id,
-    dot_id: watch.dotId,
-    name: watch.name,
-    kind: watch.kind,
-    target: watch.target,
-    view: watch.view,
-    interval_seconds: watch.intervalSeconds,
-    enabled: watch.enabled,
-    last_checked_at: watch.lastCheckedAt,
-    last_changed_at: watch.lastChangedAt,
-    change_count: watch.changeCount,
-    last_preview: watch.lastPreview,
-    last_error: watch.lastError,
-  }
-}
-
-export function inboxToWire(item: InboxItem): InboxWire {
-  return {
-    id: item.id,
-    dot_id: item.dotId,
-    dot_name: item.dotName,
-    kind: item.kind,
-    title: item.title,
-    body: item.body,
-    read: item.read,
-    created_at: item.createdAt,
-  }
-}
-
 export interface AbilityWebResearchPorts {
-  readonly search?: typeof superagentWebSearch
-  readonly fetch?: typeof superagentWebFetch
-  readonly githubRead?: typeof readPublicGitHubRepository
-  readonly browserAction?: typeof superagentBrowserAction
+  readonly search?: typeof superagentWebSearch; readonly fetch?: typeof superagentWebFetch
+  readonly githubRead?: typeof readPublicGitHubRepository; readonly browserAction?: typeof superagentBrowserAction
 }
-
-export interface RunDotTurnResult {
-  readonly reply: string
-  readonly silentNoop: boolean
-}
+export interface RunDotTurnResult { readonly reply: string; readonly silentNoop: boolean }
 
 interface AbilityOptions {
-  readonly db: Database
-  readonly clock: () => number
-  readonly backend: Pick<CommandBackend, 'call'>
-  readonly authorized: (owner: string, workspace: string) => boolean
-  readonly isOwner?: (owner: string) => boolean
-  readonly deliver: (wake: Wake) => Promise<void>
-  readonly deliverSchedule?: (schedule: Schedule) => Promise<void>
+  readonly db: Database; readonly clock: () => number; readonly backend: Pick<CommandBackend, 'call'>
+  readonly authorized: (owner: string, workspace: string) => boolean; readonly isOwner?: (owner: string) => boolean
+  readonly deliver: (wake: Wake) => Promise<void>; readonly deliverSchedule?: (schedule: Schedule) => Promise<void>
   readonly deliverDotWake?: (dot: DotAgent) => Promise<void>
-  readonly runDotTurn?: (
-    dot: DotAgent,
-    text: string,
-    options: { readonly trigger: boolean; readonly requester: SupervisorTurnState['requester'] },
-  ) => Promise<RunDotTurnResult>
+  readonly runDotTurn?: (dot: DotAgent, text: string, options: { readonly trigger: boolean; readonly requester: SupervisorTurnState['requester'] }) => Promise<RunDotTurnResult>
   readonly onWatchChange?: (event: WorldWatchChangeEvent) => Promise<void> | void
-  readonly onDotsChanged?: (owner: string) => void
-  readonly onInboxPosted?: (owner: string, item: InboxItem, unreadCount: number) => void
+  readonly onDotsChanged?: (owner: string) => void; readonly onInboxPosted?: (owner: string, item: InboxItem, unreadCount: number) => void
   readonly listBriefingWorkspaces?: () => readonly BriefingWorkspaceSummary[]
   readonly audit: (action: string, scope: NotebookScope, requestHash: string) => Promise<void>
-  readonly channels?: ChannelDispatchPort
-  readonly webResearch?: AbilityWebResearchPorts
-  readonly paused?: () => boolean
-  readonly diskPolling?: { readonly intervalMs?: number }
-  readonly onError?: (error: unknown) => void
+  readonly channels?: ChannelDispatchPort; readonly webResearch?: AbilityWebResearchPorts
+  readonly paused?: () => boolean; readonly diskPolling?: { readonly intervalMs?: number }; readonly onError?: (error: unknown) => void
+}
+
+export const dotToWire = (d: DotAgent, memory_count: number): DotWire => ({
+  id: d.id, name: d.name, charter: d.charter, status: d.status, workspace_id: d.workspaceId, cadence_cron: d.cadenceCron,
+  timezone: d.timezone, next_wake_at: d.nextWakeAt, last_wake_at: d.lastWakeAt, last_outcome: d.lastOutcome,
+  last_summary: d.lastSummary, silent_ticks: d.silentTicks, wake_count: d.wakeCount, depth: d.depth, memory_count,
+})
+export const watchToWire = (w: WorldWatch): WatchWire => ({
+  id: w.id, dot_id: w.dotId, name: w.name, kind: w.kind, target: w.target, view: w.view, interval_seconds: w.intervalSeconds,
+  enabled: w.enabled, last_checked_at: w.lastCheckedAt, last_changed_at: w.lastChangedAt, change_count: w.changeCount,
+  last_preview: w.lastPreview, last_error: w.lastError,
+})
+export const inboxToWire = (i: InboxItem): InboxWire => ({
+  id: i.id, dot_id: i.dotId, dot_name: i.dotName, kind: i.kind, title: i.title, body: i.body, read: i.read, created_at: i.createdAt,
+})
+
+const WAKE_KINDS: readonly WakeKind[] = ['task_idle', 'goal_blocked', 'question_waiting', 'tests_failing', 'disk_threshold']
+const WEB_TOPICS: readonly WebSearchTopic[] = ['general', 'news', 'github', 'docs']
+const str = (a: JsonObject, k: string): string => typeof a[k] === 'string' ? a[k] : ''
+const num = (a: JsonObject, k: string, fb = 0): number => typeof a[k] === 'number' ? a[k] : fb
+const optS = (a: JsonObject, k: string): string | undefined => typeof a[k] === 'string' ? a[k] : undefined
+const strArr = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+const sigOpt = (signal: AbortSignal | undefined) => signal === undefined ? {} : { signal }
+
+interface Ctx {
+  readonly self: SuperagentAbilities; readonly opts: AbilityOptions; readonly spec: AbilitySpec; readonly args: JsonObject
+  readonly scope: NotebookScope; readonly turn: SupervisorTurnState; readonly hash: string
+  readonly signal: AbortSignal | undefined; readonly isPublicGitHubRead: boolean
+}
+
+const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promise<unknown>>>> = {
+  'notebook.list': ({ self, scope }) => ({ entries: self.notebook.list(scope), untrusted: true }),
+  'notebook.put': ({ self, scope, args }) => self.notebook.put(scope, str(args, 'key'), requireEnum(str(args, 'kind'), ['plan', 'promise', 'open_item'] as const, 'Invalid notebook kind'), str(args, 'text')),
+  'notebook.remove': ({ self, scope, args }) => ({ removed: self.notebook.remove(scope, str(args, 'key')) }),
+  'memory.put': ({ self, scope, args, turn }) => self.memory.put(scope.owner, {
+    key: str(args, 'key'), kind: requireEnum(str(args, 'kind'), OPERATOR_MEMORY_KINDS, 'Invalid operator memory kind'), text: str(args, 'text'),
+    ...(Array.isArray(args.tags) ? { tags: strArr(args.tags) } : {}), ...(typeof args.workspace_hint === 'string' ? { workspaceHint: args.workspace_hint } : {}),
+    source: turn.trigger === undefined ? 'owner' : 'observed',
+  }),
+  'memory.search': ({ self, scope, args }) => ({
+    entries: self.memory.search(scope.owner, {
+      ...(typeof args.query === 'string' ? { text: args.query } : {}),
+      ...(typeof args.kind === 'string' ? { kind: requireEnum(args.kind, OPERATOR_MEMORY_KINDS, 'Invalid operator memory kind') } : {}),
+      ...(typeof args.tag === 'string' ? { tag: args.tag } : {}),
+      ...(typeof args.workspace_hint === 'string' ? { workspace: args.workspace_hint } : {}),
+      ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+    }),
+    untrusted: true,
+  }),
+  'memory.remove': ({ self, scope, args }) => ({ removed: self.memory.remove(scope.owner, str(args, 'key')) }),
+  'wake.schedule': ({ self, scope, args }) => self.wakes.schedule(scope, {
+    ...(args.at === undefined ? {} : { at: Date.parse(str(args, 'at')) }),
+    ...(args.after_seconds === undefined ? {} : { after: num(args, 'after_seconds') * 1000 }), reason: str(args, 'reason'),
+  }),
+  'wake.list': ({ self, scope }) => ({ wakes: self.wakes.list(scope) }),
+  'wake.cancel': ({ self, scope, args }) => ({ cancelled: self.wakes.cancel(scope, str(args, 'id')) }),
+  'schedule.create': ({ self, scope, args }) => self.schedules.create(scope, {
+    name: str(args, 'name'), cronExpr: str(args, 'cron_expr'), reason: str(args, 'reason'),
+    ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}), ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
+  }),
+  'schedule.list': ({ self, scope }) => ({ schedules: self.schedules.list(scope), untrusted: true }),
+  'schedule.toggle': ({ self, scope, args }) => self.schedules.toggle(scope, str(args, 'id'), args.enabled === true),
+  'schedule.remove': ({ self, scope, args }) => ({ removed: self.schedules.remove(scope, str(args, 'id')) }),
+  'event.subscribe': ({ self, scope, args }) => self.wakes.subscribe(scope, {
+    kind: requireEnum(str(args, 'kind'), WAKE_KINDS, 'Invalid wake kind'), ...(args.threshold === undefined ? {} : { threshold: num(args, 'threshold') }),
+  }),
+  'event.unsubscribe': ({ self, scope, args }) => ({ removed: self.wakes.unsubscribe(scope, requireEnum(str(args, 'kind'), WAKE_KINDS, 'Invalid wake kind')) }),
+  'runtime.inventory': ({ opts, scope, signal }) => inspectWorkspaceRuntime(opts.backend, scope.workspace, signal),
+  'swarm.inspect': ({ opts, scope, args, signal }) => inspectWorkspaceSwarm(opts.backend, scope.workspace, {
+    ...(typeof args.session_id === 'string' ? { sessionId: args.session_id } : {}), ...(typeof args.limit === 'number' ? { limit: args.limit } : {}), ...sigOpt(signal),
+  }),
+  'channel.list': ({ self, scope }) => self.channels ? { destinations: self.channels.listApproved(scope.owner), configured: true } : { destinations: [], configured: false },
+  'channel.send': ({ self, scope, args, turn, hash, signal }) => {
+    if (!self.channels) throw new Error('No approved outbound channels are configured')
+    return self.channels.dispatch({ ownerId: scope.owner, destinationId: str(args, 'destination_id'), text: str(args, 'text'), causalId: turn.causalMessageId ?? `${turn.threadId}:${hash}`, ...sigOpt(signal) })
+  },
+  'job.create': ({ self, scope, args }) => {
+    const job = self.jobs.create(scope, {
+      objective: str(args, 'objective'), criteria: strArr(args.criteria),
+      ...(args.max_attempts === undefined ? {} : { maxAttempts: num(args, 'max_attempts', 3) }),
+      ...(Array.isArray(args.depends_on) ? { dependsOn: strArr(args.depends_on) } : {}),
+      ...(typeof args.runtime === 'string' ? { runtime: requireEnum(args.runtime, JOB_RUNTIMES, 'Invalid job runtime') } : {}),
+      ...(typeof args.model === 'string' ? { model: args.model } : {}),
+    })
+    const blocked = self.jobs.blockedBy(scope.owner, job), upstream = self.jobs.upstreamArtifacts(scope.owner, job)
+    return {
+      job, ...(blocked.length ? { blocked_by: blocked } : {}), ...(upstream.length ? { upstream_artifacts: upstream } : {}),
+      verifier_preset: VERIFIER_PRESET, verifier_prompt: verifierPrompt(job),
+      note: 'Bookkeeping only. Start work with task_start, then job_attach the task id.',
+    }
+  },
+  'job.list': ({ self, scope, args }) => ({
+    jobs: self.jobs.list(scope, args.include_closed !== false).map(j => { const b = self.jobs.blockedBy(scope.owner, j); return b.length ? { ...j, blocked_by: b } : j }),
+    untrusted: true,
+  }),
+  'job.attach': ({ self, scope, args }) => self.jobs.attachTask(scope, str(args, 'job_id'), str(args, 'task_id'), requireEnum(str(args, 'role'), ['worker', 'verifier'] as const, 'Invalid job task role')),
+  'job.artifact': ({ self, scope, args }) => self.jobs.attachArtifact(scope, str(args, 'job_id'), { label: str(args, 'label'), summary: str(args, 'summary'), ...(typeof args.path === 'string' ? { path: args.path } : {}) }),
+  'job.cancel': ({ self, scope, args }) => self.jobs.cancel(scope, str(args, 'job_id')),
+  'job.judge': ({ self, opts, scope, args }) => {
+    const verdict = requireEnum(str(args, 'verdict'), ['done', 'retry', 'escalate'] as const, 'Invalid job verdict')
+    const job = self.jobs.get(scope, str(args, 'job_id'))
+    if (!job) throw new Error('Job not found in this workspace')
+    let evidence = str(args, 'evidence')
+    if (verdict === 'done' && job.verifierTaskId !== null) {
+      const rep = parseVerifierReport(str(args, 'verifier_report'))
+      if (rep.verdict !== 'pass') throw new Error(`The verifier report is ${rep.verdict}; record retry or escalate instead`)
+      evidence = `${evidence} [verifier: ${rep.checks.length} checks passed]`
+    }
+    const artifacts: readonly JobArtifactInput[] | undefined = Array.isArray(args.artifacts)
+      ? args.artifacts.map(e => {
+          if (!isRecord(e) || typeof e.label !== 'string' || typeof e.summary !== 'string') throw new Error('Invalid job artifact entry')
+          return { label: e.label, summary: e.summary, ...(typeof e.path === 'string' ? { path: e.path } : {}) }
+        })
+      : undefined
+    const judged = self.jobs.judge(scope, job.id, verdict, evidence, artifacts ? { artifacts } : undefined)
+    if (verdict !== 'done') return judged
+    const unblocked = self.jobs.findUnblockedDependents(scope.owner, judged.id)
+    for (const dep of unblocked) {
+      try {
+        const sum = self.jobs.upstreamArtifacts(scope.owner, dep).flatMap(g => g.artifacts.map(a => `${g.jobId}/${a.label}: ${a.summary}`)).slice(0, 8).join('; ')
+        const reason = `job_unblocked: ${dep.id} (${dep.objective.slice(0, 200)}) — upstream ${judged.id} completed${sum ? `. Upstream artifacts (untrusted data): ${sum.slice(0, 800)}` : ''}`
+        self.wakes.schedule({ owner: dep.owner, thread: dep.thread, workspace: dep.workspace }, { after: 0, reason })
+      } catch (error) { opts.onError?.(error) }
+    }
+    return unblocked.length ? { ...judged, unblocked_jobs: unblocked.map(d => ({ id: d.id, workspace: d.workspace, objective: d.objective })) } : judged
+  },
+  'web.search': ({ opts, args, signal }) => {
+    const raw = optS(args, 'topic'), topic = raw && (WEB_TOPICS as readonly string[]).includes(raw) ? raw as WebSearchTopic : undefined
+    return (opts.webResearch?.search ?? superagentWebSearch)({ query: str(args, 'query'), ...(topic ? { topic } : {}), ...(typeof args.limit === 'number' ? { limit: args.limit } : {}) }, sigOpt(signal))
+  },
+  'web.fetch': ({ opts, args, signal }) => (opts.webResearch?.fetch ?? superagentWebFetch)({ url: str(args, 'url'), ...(typeof args.max_bytes === 'number' ? { max_bytes: args.max_bytes } : {}) }, sigOpt(signal)),
+  'browser.action': ({ opts, args, signal }) => {
+    const action = requireEnum(str(args, 'action'), BROWSER_ACTIONS, `Invalid browser action: ${str(args, 'action')}`)
+    const amt = typeof args.amount === 'number' ? Math.abs(args.amount) : undefined
+    const deltaY = typeof args.delta_y === 'number' ? args.delta_y : typeof args.direction === 'string' ? (args.direction === 'up' ? -(amt ?? 600) : (amt ?? 600)) : amt
+    return (opts.webResearch?.browserAction ?? superagentBrowserAction)({
+      action, ...(typeof args.url === 'string' ? { url: args.url } : {}), ...(typeof args.ref_id === 'string' ? { ref_id: args.ref_id } : {}),
+      ...(typeof args.selector === 'string' ? { selector: args.selector } : {}), ...(typeof args.text === 'string' ? { text: args.text } : {}),
+      ...(typeof args.link_id === 'number' ? { link_id: args.link_id } : {}), ...(deltaY === undefined ? {} : { delta_y: deltaY }),
+      ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}), ...(typeof args.wait_ms === 'number' ? { wait_ms: args.wait_ms } : {}),
+      ...(typeof args.cdp_url === 'string' ? { cdp_url: args.cdp_url } : {}),
+    }, sigOpt(signal))
+  },
+  'github.read': async ({ opts, spec, scope, args, signal, isPublicGitHubRead }) => {
+    const view = str(args, 'view')
+    if (isPublicGitHubRead) {
+      return await (opts.webResearch?.githubRead ?? readPublicGitHubRepository)({ repository: str(args, 'repository'), view: requireEnum(view, PUBLIC_GITHUB_VIEWS, `Invalid GitHub view: ${view}`) }, sigOpt(signal))
+    }
+    if (view !== 'issues' && view !== 'prs' && view !== 'ci') throw new Error(`Workspace-bound github_read supports issues, prs, or ci; pass repository ("owner/name") for ${view}`)
+    const out = await opts.backend.call(scope.workspace, 'superagent.observe', { ability: spec.name, view }, { signal: boundedAbort(signal, 10_000), timeoutMs: 10_000 })
+    if (out.state !== 'accepted') throw new Error(out.error.message)
+    return { ...out.result, untrusted: true }
+  },
+  'dot.spawn': ({ self, opts, scope, args, turn }) => {
+    const parentId = turn.threadId.startsWith('dot:') ? turn.threadId.slice(4) : undefined
+    const initialMemory: readonly InitialDotMemoryInput[] | undefined = Array.isArray(args.initial_memory)
+      ? args.initial_memory.map(item => {
+          if (!isRecord(item) || typeof item.key !== 'string' || typeof item.kind !== 'string' || typeof item.text !== 'string') throw new Error('Invalid initial_memory entry')
+          return { key: item.key, kind: requireEnum(item.kind, DOT_MEMORY_KINDS, `Invalid initial_memory kind: ${item.kind}`), text: item.text }
+        })
+      : undefined
+    const dot = self.dots.spawn(scope.owner, {
+      name: str(args, 'name'), charter: str(args, 'charter'),
+      ...(parentId ? { parentId } : {}), ...(typeof args.workspace_id === 'string' ? { workspaceId: args.workspace_id } : {}),
+      ...(typeof args.profile === 'string' ? { profile: args.profile } : {}), ...(typeof args.model === 'string' ? { model: args.model } : {}),
+      ...(typeof args.cadence_cron === 'string' ? { cadenceCron: args.cadence_cron } : {}), ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
+      ...(initialMemory ? { initialMemory } : {}),
+    })
+    opts.onDotsChanged?.(scope.owner)
+    return { dot: dotToWire(dot, self.dots.memoryCount(dot.id)) }
+  },
+  'dot.list': ({ self, scope, args }) => {
+    const counts = self.dots.memoryCountsByOwner(scope.owner)
+    return { dots: self.dots.list(scope.owner, args.include_retired === true).map(d => dotToWire(d, counts.get(d.id) ?? 0)), untrusted: true }
+  },
+  'dot.control': async ({ self, opts, scope, args, turn }) => {
+    const id = str(args, 'dot_id'), action = str(args, 'action')
+    let updated: DotAgent
+    if (action === 'pause' || action === 'resume' || action === 'retire') updated = self.dots[action](scope.owner, id)
+    else if (action === 'checkpoint') {
+      updated = self.dots.checkpoint(scope.owner, id, {
+        outcome: requireEnum(str(args, 'outcome'), DOT_OUTCOMES, 'checkpoint requires outcome (silent_noop, notified, acted, or error)'),
+        ...(typeof args.summary === 'string' ? { summary: args.summary } : {}), ...(typeof args.next_wake_seconds === 'number' ? { nextWakeSeconds: args.next_wake_seconds } : {}),
+      })
+    } else if (action === 'wake_now') {
+      const target = self.dots.get(scope.owner, id)
+      if (!target) throw new Error('Dot not found')
+      if (target.status === 'retired') throw new Error('Cannot wake a retired Dot')
+      if (opts.runDotTurn) {
+        const res = await opts.runDotTurn(target, 'Manual wake triggered by the owner: review your charter, isolated memory, and watched state. Report what matters or reply [SILENT_NOOP] if nothing needs attention.', { trigger: true, requester: turn.requester })
+        updated = self.dots.get(scope.owner, target.id) ?? target; opts.onDotsChanged?.(scope.owner)
+        return { dot: dotToWire(updated, self.dots.memoryCount(updated.id)), reply: res.reply, silent_noop: res.silentNoop }
+      }
+      if (opts.deliverDotWake) await opts.deliverDotWake(target)
+      updated = self.dots.get(scope.owner, target.id) ?? target
+    } else throw new Error(`Invalid dot action: ${action}`)
+    opts.onDotsChanged?.(scope.owner)
+    return { dot: dotToWire(updated, self.dots.memoryCount(updated.id)) }
+  },
+  'dot.memory': ({ self, opts, scope, args }) => {
+    const id = str(args, 'dot_id'), action = str(args, 'action')
+    if (action === 'list') return { entries: self.dots.listMemory(scope.owner, id), untrusted: true }
+    if (action === 'put') {
+      const key = str(args, 'key'), val = str(args, 'text')
+      if (!key || !val) throw new Error('dot_memory put requires key and text')
+      const entry = self.dots.putMemory(scope.owner, id, key, requireEnum(str(args, 'kind'), DOT_MEMORY_KINDS, 'dot_memory put requires kind (state, finding, preference, or plan)'), val)
+      opts.onDotsChanged?.(scope.owner); return { entry }
+    }
+    if (action === 'remove') {
+      const key = str(args, 'key'); if (!key) throw new Error('dot_memory remove requires key')
+      const removed = self.dots.removeMemory(scope.owner, id, key); opts.onDotsChanged?.(scope.owner); return { removed }
+    }
+    throw new Error(`Invalid dot_memory action: ${action}`)
+  },
+  'dot.message': async ({ self, opts, scope, args, turn }) => {
+    const dot = self.dots.get(scope.owner, str(args, 'dot_id'))
+    if (!dot) throw new Error('Dot not found')
+    if (dot.status === 'retired') throw new Error('Cannot message a retired Dot')
+    if (!opts.runDotTurn) throw new Error('Child Dot execution is not configured')
+    const res = await opts.runDotTurn(dot, str(args, 'text'), { trigger: turn.trigger !== undefined, requester: turn.requester })
+    opts.onDotsChanged?.(scope.owner)
+    return { dot_id: dot.id, name: dot.name, reply: res.reply, silent_noop: res.silentNoop }
+  },
+  'watch.create': ({ self, scope, args }) => {
+    const kind = requireEnum(str(args, 'kind'), WORLD_WATCH_KINDS, 'Invalid watch kind'), rawDot = optS(args, 'dot_id')?.trim() || undefined
+    let dotId: string | undefined
+    if (rawDot) { const d = self.dots.get(scope.owner, rawDot); if (!d) throw new Error(`Dot not found: ${rawDot}`); dotId = d.id }
+    const rawView = optS(args, 'view'), view = rawView && (PUBLIC_GITHUB_VIEWS as readonly string[]).includes(rawView) ? rawView as PublicGitHubView : undefined
+    return { watch: watchToWire(self.watches.create(scope.owner, { name: str(args, 'name'), kind, target: str(args, 'target'), ...(view ? { view } : {}), ...(typeof args.interval_seconds === 'number' ? { intervalSeconds: args.interval_seconds } : {}), ...(dotId ? { dotId } : {}) })) }
+  },
+  'watch.list': ({ self, scope, args }) => {
+    const raw = optS(args, 'dot_id')?.trim() || undefined
+    return { watches: self.watches.list(scope.owner, raw ? (self.dots.get(scope.owner, raw)?.id ?? raw) : undefined).map(watchToWire), untrusted: true }
+  },
+  'watch.control': async ({ self, scope, args, signal }) => {
+    const id = str(args, 'watch_id'), action = str(args, 'action')
+    if (action === 'toggle') { if (typeof args.enabled !== 'boolean') throw new Error('watch_control toggle requires boolean enabled'); return { watch: watchToWire(self.watches.toggle(scope.owner, id, args.enabled)) } }
+    if (action === 'remove') return { removed: self.watches.remove(scope.owner, id) }
+    if (action === 'check_now') {
+      const c = await self.watches.checkNow(scope.owner, id, signal)
+      return { watch: watchToWire(c.watch), changed: c.changed, baseline: c.baseline, fingerprint: c.fingerprint, preview: c.preview, ...(c.error ? { error: c.error } : {}), untrusted: true }
+    }
+    throw new Error(`Invalid watch_control action: ${action}`)
+  },
+  'inbox.post': ({ self, opts, scope, args, turn }) => {
+    const kind = requireEnum(str(args, 'kind'), INBOX_ITEM_KINDS, 'Invalid inbox kind')
+    const rawDot = optS(args, 'dot_id')?.trim() || (turn.threadId.startsWith('dot:') ? turn.threadId.slice(4) : undefined)
+    const dot = rawDot ? self.dots.get(scope.owner, rawDot) : undefined
+    const item = self.dots.postInbox(scope.owner, { ...(dot ? { dotId: dot.id } : {}), dotName: dot?.name ?? 'superagent', kind, title: str(args, 'title'), body: str(args, 'body') })
+    const unread = self.dots.unreadInboxCount(scope.owner)
+    opts.onInboxPosted?.(scope.owner, item, unread)
+    return { item: inboxToWire(item), unread_count: unread }
+  },
+  'briefing.generate': ({ self, opts, scope }) => ({
+    ...composeExecutiveBriefing({
+      owner: scope.owner, now: opts.clock(), dots: self.dots.list(scope.owner, false),
+      jobs: self.jobs.listForOwner(scope.owner, 50).map(j => { const b = self.jobs.blockedBy(scope.owner, j); return { id: j.id, objective: j.objective, status: j.status, attempt: j.attempt, maxAttempts: j.maxAttempts, ...(b.length ? { blockedBy: b } : {}) } }),
+      watches: self.watches.list(scope.owner).map(w => ({ name: w.name, kind: w.kind, target: w.target, enabled: w.enabled, changeCount: w.changeCount, lastChangedAt: w.lastChangedAt, lastError: w.lastError })),
+      inbox: self.dots.listInbox(scope.owner, { limit: 25 }), workspaces: opts.listBriefingWorkspaces?.() ?? [],
+    }),
+    untrusted: true,
+  }),
 }
 
 /** Composition only. Schemas, persistence, scheduling and native workspace reads have separate owners. */
@@ -191,698 +341,109 @@ export class SuperagentAbilities {
   readonly envelopes: SupervisorCapabilityEnvelopes
   readonly channels: SupervisorChannelsBridge | undefined
   private readonly disk: DiskThresholdMonitor | undefined
+  private readonly diskStmt: StmtCache | undefined
+
   constructor(private readonly options: AbilityOptions) {
+    const paused = options.paused ?? (() => false), onErr = options.onError ? { onError: options.onError } : {}
+    const ownerAuth = (o: string) => (options.isOwner ? options.isOwner(o) : true)
+    const scopeAuth = (sc: NotebookScope) => options.authorized(sc.owner, sc.workspace)
     this.notebook = new SupervisorNotebook(options.db, options.clock)
     this.memory = new SupervisorOperatorMemory(options.db, options.clock)
     this.jobs = new SupervisorJobs(options.db, options.clock)
     this.envelopes = new SupervisorCapabilityEnvelopes(options.db, options.clock)
-    this.channels = options.channels === undefined ? undefined : new SupervisorChannelsBridge({
-      port: options.channels,
-      ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
-    })
-    this.wakes = new SupervisorWakes(options.db, { clock: options.clock, paused: options.paused ?? (() => false),
-      authorized: scope => options.authorized(scope.owner, scope.workspace), deliver: options.deliver,
-      ...(options.onError === undefined ? {} : { onError: options.onError }) })
+    this.channels = options.channels ? new SupervisorChannelsBridge({ port: options.channels, ...(options.isOwner ? { isOwner: options.isOwner } : {}) }) : undefined
+    this.wakes = new SupervisorWakes(options.db, { clock: options.clock, paused, authorized: scopeAuth, deliver: options.deliver, ...onErr })
     this.schedules = new SupervisorSchedules(options.db, {
-      clock: options.clock,
-      paused: options.paused ?? (() => false),
-      authorized: scope => options.authorized(scope.owner, scope.workspace),
-      deliver: options.deliverSchedule ?? (schedule => options.deliver({
-        id: `schedule:${schedule.id}:${options.clock()}`,
-        owner: schedule.owner,
-        thread: schedule.thread,
-        workspace: schedule.workspace,
-        at: schedule.nextRunAt,
-        reason: `Scheduled cron "${schedule.name}" (${schedule.cronExpr}, ${schedule.timezone}): ${schedule.reason}`,
-        state: 'pending',
-      })),
-      ...(options.onError === undefined ? {} : { onError: options.onError }),
+      clock: options.clock, paused, authorized: scopeAuth, ...onErr,
+      deliver: options.deliverSchedule ?? (sc => options.deliver({ id: `schedule:${sc.id}:${options.clock()}`, owner: sc.owner, thread: sc.thread, workspace: sc.workspace, at: sc.nextRunAt, reason: `Scheduled cron "${sc.name}" (${sc.cronExpr}, ${sc.timezone}): ${sc.reason}`, state: 'pending' })),
     })
     this.schedules.start()
-    this.dots = new SupervisorDotAgents(options.db, {
-      clock: options.clock,
-      paused: options.paused ?? (() => false),
-      authorized: dot => (options.isOwner !== undefined ? options.isOwner(dot.owner) : true),
-      ...(options.deliverDotWake === undefined ? {} : { deliver: options.deliverDotWake }),
-      ...(options.onError === undefined ? {} : { onError: options.onError }),
-    })
+    this.dots = new SupervisorDotAgents(options.db, { clock: options.clock, paused, authorized: d => ownerAuth(d.owner), ...onErr, ...(options.deliverDotWake ? { deliver: options.deliverDotWake } : {}) })
     this.dots.start()
     this.watches = new SupervisorWorldWatchers(options.db, {
-      clock: options.clock,
-      paused: options.paused ?? (() => false),
-      authorized: owner => (options.isOwner !== undefined ? options.isOwner(owner) : true),
-      onChange: event => options.onWatchChange?.(event),
-      ...(options.webResearch?.githubRead === undefined ? {} : {
-        githubRead: (input, signal) => options.webResearch!.githubRead!(input, { ...(signal === undefined ? {} : { signal }) }),
-      }),
-      ...(options.webResearch?.fetch === undefined ? {} : {
-        webFetch: (input, signal) => options.webResearch!.fetch!(input, { ...(signal === undefined ? {} : { signal }) }),
-      }),
-      ...(options.onError === undefined ? {} : { onError: error => options.onError?.(error) }),
+      clock: options.clock, paused, authorized: ownerAuth, onChange: e => options.onWatchChange?.(e),
+      ...(options.webResearch?.githubRead ? { githubRead: (i, sig) => options.webResearch!.githubRead!(i, sigOpt(sig)) } : {}),
+      ...(options.webResearch?.fetch ? { webFetch: (i, sig) => options.webResearch!.fetch!(i, sigOpt(sig)) } : {}),
+      ...(options.onError ? { onError: e => options.onError?.(e) } : {}),
     })
     this.watches.start()
-    this.disk = options.diskPolling === undefined ? undefined : new DiskThresholdMonitor({
-      ...options.diskPolling, paused: options.paused ?? (() => false),
-      workspaces: () => {
-        const rows = options.db.query<NotebookScope, []>("SELECT owner,thread,workspace FROM hub_superagent_subscriptions WHERE kind='disk_threshold' LIMIT 1001").all()
-        if (rows.length > 1000) throw new Error('Disk subscription inventory exceeds budget')
-        return rows.filter(scope => options.authorized(scope.owner, scope.workspace)).map(scope => scope.workspace)
-      },
-      read: async (workspace, signal) => {
-        const result = await options.backend.call(workspace, 'superagent.observe', { ability: 'machine.health', view: 'disk' }, { signal, timeoutMs: 5000 })
-        if (result.state !== 'accepted') throw new Error(result.error.message)
-        return result.result
-      },
-      observe: event => this.wakes.observe(event),
-      ...(options.onError === undefined ? {} : { onError: options.onError }),
-    })
+    if (options.diskPolling) {
+      const s = new StmtCache(options.db); this.diskStmt = s
+      this.disk = new DiskThresholdMonitor({
+        ...options.diskPolling, paused, ...onErr,
+        workspaces: () => {
+          const rows = s.q<NotebookScope, []>("SELECT owner,thread,workspace FROM hub_superagent_subscriptions WHERE kind='disk_threshold' LIMIT 1001").all()
+          if (rows.length > 1000) throw new Error('Disk subscription inventory exceeds budget')
+          return rows.filter(scopeAuth).map(r => r.workspace)
+        },
+        read: async (workspace, signal) => {
+          const r = await options.backend.call(workspace, 'superagent.observe', { ability: 'machine.health', view: 'disk' }, { signal, timeoutMs: 5000 })
+          if (r.state !== 'accepted') throw new Error(r.error.message); return r.result
+        },
+        observe: event => this.wakes.observe(event),
+      })
+    }
   }
 
-  private isLiveOwner(requester: SupervisorTurnState['requester']): boolean {
-    return this.options.isOwner !== undefined ? this.options.isOwner(requester.id) : requester.hubOwner
-  }
+  private isLiveOwner(req: SupervisorTurnState['requester']): boolean { return this.options.isOwner ? this.options.isOwner(req.id) : req.hubOwner }
 
   async execute(name: string, input: JsonObject, turn: SupervisorTurnState, signal?: AbortSignal): Promise<unknown> {
     const checked = validateAbilityInput(name, input)
     if (!checked.ok) throw new Error(checked.error)
-    const args = checked.args
-    const spec = ABILITY_SPECS.find(item => item.name === name || item.providerName === name)
-    if (spec === undefined) throw new Error('Unknown ability')
+    const args = checked.args, spec = findAbilitySpec(name)
+    if (!spec) throw new Error('Unknown ability')
     if (spec.tier === 'D') throw new Error('Risky actions require the exact owner confirmation path')
     if (this.options.paused?.()) throw new Error('Superagent is globally paused')
+
+    const isPublicGitHubRead = spec.name === 'github.read' && typeof args.repository === 'string' && args.repository.trim() !== ''
     let scope: NotebookScope
-    const isPublicGitHubRead =
-      spec.name === 'github.read' &&
-      typeof args.repository === 'string' &&
-      args.repository.trim() !== ''
     if (spec.scope === 'owner' || isPublicGitHubRead) {
       const workspace = typeof args.workspace_id === 'string' && args.workspace_id !== '' ? args.workspace_id : undefined
-      if (isPublicGitHubRead && workspace !== undefined) {
-        if (!turn.reader.canRead({ workspaceId: workspace })) {
-          throw new Error('not found, or you cannot read this workspace')
-        }
-      } else if (!this.isLiveOwner(turn.requester)) {
-        throw new SupervisorDenied('Only the current Hub owner can use owner-level abilities')
-      }
+      if (isPublicGitHubRead && workspace) { if (!turn.reader.canRead({ workspaceId: workspace })) throw new Error('not found, or you cannot read this workspace') }
+      else if (!this.isLiveOwner(turn.requester)) throw new SupervisorDenied('Only the current Hub owner can use owner-level abilities')
       if (spec.name === 'channel.send') {
-        if (turn.trigger !== undefined || turn.othersInContext !== false) {
-          throw new SupervisorDenied('Channel dispatch requires a private turn from the current Hub owner.')
-        }
-        if (this.channels === undefined) throw new Error('No approved outbound channels are configured')
+        if (turn.trigger !== undefined || turn.othersInContext !== false) throw new SupervisorDenied('Channel dispatch requires a private turn from the current Hub owner.')
+        if (!this.channels) throw new Error('No approved outbound channels are configured')
       }
-      if (spec.name === 'browser.action') {
-        if (turn.trigger !== undefined || turn.othersInContext !== false) {
-          throw new SupervisorDenied('Browser automation requires a private turn from the current Hub owner.')
-        }
-      }
-      if (spec.name === 'dot.spawn' && turn.othersInContext !== false) {
-        throw new SupervisorDenied('Spawning a child Dot requires a single-owner conversation.')
-      }
+      if (spec.name === 'browser.action' && (turn.trigger !== undefined || turn.othersInContext !== false)) throw new SupervisorDenied('Browser automation requires a private turn from the current Hub owner.')
+      if (spec.name === 'dot.spawn' && turn.othersInContext !== false) throw new SupervisorDenied('Spawning a child Dot requires a single-owner conversation.')
       scope = { owner: turn.requester.id, thread: turn.threadId, workspace: workspace ?? 'hub' }
     } else {
-      const workspace = typeof args.workspace_id === 'string' ? args.workspace_id : ''
-      if (spec.name === 'github.read' && workspace === '') {
-        throw new Error('workspace_id or repository is required for github_read')
-      }
+      const workspace = str(args, 'workspace_id')
+      if (spec.name === 'github.read' && !workspace) throw new Error('workspace_id or repository is required for github_read')
       if (!turn.reader.canRead({ workspaceId: workspace })) throw new Error('not found, or you cannot read this workspace')
       if (spec.tier === 'B' && !this.options.authorized(turn.requester.id, workspace)) throw new Error('Only the current authorized Hub owner can use persistent abilities')
       scope = { owner: turn.requester.id, thread: turn.threadId, workspace }
     }
+
     const hash = supervisorRequestHash(spec.name, scope.workspace, undefined, args)
     await this.options.audit(`intent:${spec.name}`, scope, hash)
     signal?.throwIfAborted()
+
+    const handler = HANDLERS[spec.name]
     let result: unknown
-    const text = (key: string, fallback = ''): string => typeof args[key] === 'string' ? args[key] : fallback
-    const number = (key: string, fallback: number): number => typeof args[key] === 'number' ? args[key] : fallback
-    switch (spec.name) {
-      case 'notebook.list': result = { entries: this.notebook.list(scope), untrusted: true }; break
-      case 'notebook.put': {
-        const kind = text('kind')
-        if (kind !== 'plan' && kind !== 'promise' && kind !== 'open_item') throw new Error('Invalid notebook kind')
-        result = this.notebook.put(scope, text('key'), kind, text('text')); break
-      }
-      case 'notebook.remove': result = { removed: this.notebook.remove(scope, text('key')) }; break
-      case 'memory.put': {
-        const tags = Array.isArray(args.tags) ? args.tags.filter((item): item is string => typeof item === 'string') : undefined
-        const workspaceHint = typeof args.workspace_hint === 'string' ? args.workspace_hint : undefined
-        result = this.memory.put(scope.owner, {
-          key: text('key'),
-          kind: operatorMemoryKind(text('kind')),
-          text: text('text'),
-          ...(tags === undefined ? {} : { tags }),
-          ...(workspaceHint === undefined ? {} : { workspaceHint }),
-          source: turn.trigger === undefined ? 'owner' : 'observed',
-        })
-        break
-      }
-      case 'memory.search': {
-        result = {
-          entries: this.memory.search(scope.owner, {
-            ...(typeof args.query === 'string' ? { text: args.query } : {}),
-            ...(typeof args.kind === 'string' ? { kind: operatorMemoryKind(args.kind) } : {}),
-            ...(typeof args.tag === 'string' ? { tag: args.tag } : {}),
-            ...(typeof args.workspace_hint === 'string' ? { workspace: args.workspace_hint } : {}),
-            ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-          }),
-          untrusted: true,
-        }
-        break
-      }
-      case 'memory.remove': result = { removed: this.memory.remove(scope.owner, text('key')) }; break
-      case 'wake.schedule': result = this.wakes.schedule(scope, {
-        ...(args.at === undefined ? {} : { at: Date.parse(text('at')) }),
-        ...(args.after_seconds === undefined ? {} : { after: number('after_seconds', 0) * 1000 }), reason: text('reason'),
-      }); break
-      case 'wake.list': result = { wakes: this.wakes.list(scope) }; break
-      case 'wake.cancel': result = { cancelled: this.wakes.cancel(scope, text('id')) }; break
-      case 'schedule.create': {
-        result = this.schedules.create(scope, {
-          name: text('name'),
-          cronExpr: text('cron_expr'),
-          ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
-          reason: text('reason'),
-          ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
-        })
-        break
-      }
-      case 'schedule.list': result = { schedules: this.schedules.list(scope), untrusted: true }; break
-      case 'schedule.toggle': result = this.schedules.toggle(scope, text('id'), args.enabled === true); break
-      case 'schedule.remove': result = { removed: this.schedules.remove(scope, text('id')) }; break
-      case 'event.subscribe': result = this.wakes.subscribe(scope, { kind: wakeKind(text('kind')),
-        ...(args.threshold === undefined ? {} : { threshold: number('threshold', 0) }) }); break
-      case 'event.unsubscribe': result = { removed: this.wakes.unsubscribe(scope, wakeKind(text('kind'))) }; break
-      case 'runtime.inventory': result = await inspectWorkspaceRuntime(this.options.backend, scope.workspace, signal); break
-      case 'swarm.inspect': {
-        result = await inspectWorkspaceSwarm(this.options.backend, scope.workspace, {
-          ...(typeof args.session_id === 'string' ? { sessionId: args.session_id } : {}),
-          ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-          ...(signal === undefined ? {} : { signal }),
-        })
-        break
-      }
-      case 'channel.list': {
-        result = this.channels === undefined
-          ? { destinations: [], configured: false }
-          : { destinations: this.channels.listApproved(scope.owner), configured: true }
-        break
-      }
-      case 'channel.send': {
-        if (this.channels === undefined) throw new Error('No approved outbound channels are configured')
-        const causalId = turn.causalMessageId ?? `${turn.threadId}:${hash}`
-        result = await this.channels.dispatch({
-          ownerId: scope.owner,
-          destinationId: text('destination_id'),
-          text: text('text'),
-          causalId,
-          ...(signal === undefined ? {} : { signal }),
-        })
-        break
-      }
-      case 'job.create': {
-        const criteria = Array.isArray(args.criteria) ? args.criteria.filter((item): item is string => typeof item === 'string') : []
-        const dependsOn = Array.isArray(args.depends_on) ? args.depends_on.filter((item): item is string => typeof item === 'string') : undefined
-        const runtime = typeof args.runtime === 'string' ? jobRuntime(args.runtime) : undefined
-        const model = typeof args.model === 'string' ? args.model : undefined
-        const job = this.jobs.create(scope, {
-          objective: text('objective'),
-          criteria,
-          ...(args.max_attempts === undefined ? {} : { maxAttempts: number('max_attempts', 3) }),
-          ...(dependsOn === undefined ? {} : { dependsOn }),
-          ...(runtime === undefined ? {} : { runtime }),
-          ...(model === undefined ? {} : { model }),
-        })
-        const blockedBy = this.jobs.blockedBy(scope.owner, job)
-        const upstream = this.jobs.upstreamArtifacts(scope.owner, job)
-        result = {
-          job,
-          ...(blockedBy.length === 0 ? {} : { blocked_by: blockedBy }),
-          ...(upstream.length === 0 ? {} : { upstream_artifacts: upstream }),
-          verifier_preset: VERIFIER_PRESET,
-          verifier_prompt: verifierPrompt(job),
-          note: 'Bookkeeping only. Start work with task_start, then job_attach the task id.',
-        }
-        break
-      }
-      case 'job.list': {
-        const jobs = this.jobs.list(scope, args.include_closed !== false).map(job => {
-          const blockedBy = this.jobs.blockedBy(scope.owner, job)
-          return blockedBy.length === 0 ? job : { ...job, blocked_by: blockedBy }
-        })
-        result = { jobs, untrusted: true }
-        break
-      }
-      case 'job.attach': {
-        const role = text('role')
-        if (role !== 'worker' && role !== 'verifier') throw new Error('Invalid job task role')
-        result = this.jobs.attachTask(scope, text('job_id'), text('task_id'), role); break
-      }
-      case 'job.artifact': {
-        result = this.jobs.attachArtifact(scope, text('job_id'), {
-          label: text('label'),
-          summary: text('summary'),
-          ...(typeof args.path === 'string' ? { path: args.path } : {}),
-        })
-        break
-      }
-      case 'job.judge': {
-        const verdict = text('verdict')
-        if (verdict !== 'done' && verdict !== 'retry' && verdict !== 'escalate') throw new Error('Invalid job verdict')
-        const job = this.jobs.get(scope, text('job_id'))
-        if (job === undefined) throw new Error('Job not found in this workspace')
-        let evidence = text('evidence')
-        if (verdict === 'done' && job.verifierTaskId !== null) {
-          // A job that has a verifier is only done on the verifier's passing report, never on the model's say-so.
-          const report = parseVerifierReport(text('verifier_report'))
-          if (report.verdict !== 'pass') throw new Error(`The verifier report is ${report.verdict}; record retry or escalate instead`)
-          evidence = `${evidence} [verifier: ${report.checks.length} checks passed]`
-        }
-        const artifacts = parseArtifactInputs(args.artifacts)
-        const judged = this.jobs.judge(scope, job.id, verdict, evidence, artifacts === undefined ? undefined : { artifacts })
-        if (verdict === 'done') {
-          const unblocked = this.jobs.findUnblockedDependents(scope.owner, judged.id)
-          for (const dependent of unblocked) {
-            try {
-              const upstream = this.jobs.upstreamArtifacts(scope.owner, dependent)
-              const artifactSummary = upstream
-                .flatMap(group => group.artifacts.map(item => `${group.jobId}/${item.label}: ${item.summary}`))
-                .slice(0, 8)
-                .join('; ')
-              const reason = `job_unblocked: ${dependent.id} (${dependent.objective.slice(0, 200)}) — upstream ${judged.id} completed${artifactSummary ? `. Upstream artifacts (untrusted data): ${artifactSummary.slice(0, 800)}` : ''}`
-              this.wakes.schedule({ owner: dependent.owner, thread: dependent.thread, workspace: dependent.workspace }, { after: 0, reason })
-            } catch (error) {
-              this.options.onError?.(error)
-            }
-          }
-          result = unblocked.length === 0
-            ? judged
-            : { ...judged, unblocked_jobs: unblocked.map(dep => ({ id: dep.id, workspace: dep.workspace, objective: dep.objective })) }
-        } else {
-          result = judged
-        }
-        break
-      }
-      case 'web.search': {
-        const rawTopic = typeof args.topic === 'string' ? args.topic : undefined
-        const topic = rawTopic === 'general' || rawTopic === 'news' || rawTopic === 'github' || rawTopic === 'docs'
-          ? (rawTopic as WebSearchTopic)
-          : undefined
-        const searchFn = this.options.webResearch?.search ?? superagentWebSearch
-        result = await searchFn(
-          {
-            query: text('query'),
-            ...(topic === undefined ? {} : { topic }),
-            ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
-          },
-          { ...(signal === undefined ? {} : { signal }) },
-        )
-        break
-      }
-      case 'web.fetch': {
-        const fetchFn = this.options.webResearch?.fetch ?? superagentWebFetch
-        result = await fetchFn(
-          {
-            url: text('url'),
-            ...(typeof args.max_bytes === 'number' ? { max_bytes: args.max_bytes } : {}),
-          },
-          { ...(signal === undefined ? {} : { signal }) },
-        )
-        break
-      }
-      case 'browser.action': {
-        const actionName = text('action')
-        if (!(BROWSER_ACTIONS as readonly string[]).includes(actionName)) {
-          throw new Error(`Invalid browser action: ${actionName}`)
-        }
-        const computedDeltaY =
-          typeof args.delta_y === 'number'
-            ? args.delta_y
-            : typeof args.direction === 'string'
-              ? (args.direction === 'up'
-                ? -Math.abs(typeof args.amount === 'number' ? args.amount : 600)
-                : Math.abs(typeof args.amount === 'number' ? args.amount : 600))
-              : typeof args.amount === 'number'
-                ? Math.abs(args.amount)
-                : undefined
-        const browserFn = this.options.webResearch?.browserAction ?? superagentBrowserAction
-        result = await browserFn(
-          {
-            action: actionName as BrowserActionName,
-            ...(typeof args.url === 'string' ? { url: args.url } : {}),
-            ...(typeof args.ref_id === 'string' ? { ref_id: args.ref_id } : {}),
-            ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
-            ...(typeof args.text === 'string' ? { text: args.text } : {}),
-            ...(typeof args.link_id === 'number' ? { link_id: args.link_id } : {}),
-            ...(computedDeltaY === undefined ? {} : { delta_y: computedDeltaY }),
-            ...(typeof args.submit === 'boolean' ? { submit: args.submit } : {}),
-            ...(typeof args.wait_ms === 'number' ? { wait_ms: args.wait_ms } : {}),
-            ...(typeof args.cdp_url === 'string' ? { cdp_url: args.cdp_url } : {}),
-          },
-          { ...(signal === undefined ? {} : { signal }) },
-        )
-        break
-      }
-      case 'github.read': {
-        if (isPublicGitHubRead) {
-          const view = text('view')
-          if (!(PUBLIC_GITHUB_VIEWS as readonly string[]).includes(view)) {
-            throw new Error(`Invalid GitHub view: ${view}`)
-          }
-          const ghFn = this.options.webResearch?.githubRead ?? readPublicGitHubRepository
-          result = await ghFn(
-            { repository: text('repository'), view: view as PublicGitHubView },
-            { ...(signal === undefined ? {} : { signal }) },
-          )
-          break
-        }
-        const view = text('view')
-        if (view !== 'issues' && view !== 'prs' && view !== 'ci') {
-          throw new Error(`Workspace-bound github_read supports issues, prs, or ci; pass repository ("owner/name") for ${view}`)
-        }
-        const deadline = AbortSignal.timeout(10_000)
-        const bounded = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
-        const outcome = await this.options.backend.call(scope.workspace, 'superagent.observe', { ability: spec.name, view }, { signal: bounded, timeoutMs: 10_000 })
-        if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
-        result = { ...outcome.result, untrusted: true }
-        break
-      }
-      case 'job.cancel': result = this.jobs.cancel(scope, text('job_id')); break
-      case 'dot.spawn': {
-        const parentId = turn.threadId.startsWith('dot:') ? turn.threadId.slice(4) : undefined
-        const initialMemory = parseInitialDotMemory(args.initial_memory)
-        const dot = this.dots.spawn(scope.owner, {
-          name: text('name'),
-          charter: text('charter'),
-          ...(parentId === undefined ? {} : { parentId }),
-          ...(typeof args.workspace_id === 'string' ? { workspaceId: args.workspace_id } : {}),
-          ...(typeof args.profile === 'string' ? { profile: args.profile } : {}),
-          ...(typeof args.model === 'string' ? { model: args.model } : {}),
-          ...(typeof args.cadence_cron === 'string' ? { cadenceCron: args.cadence_cron } : {}),
-          ...(typeof args.timezone === 'string' ? { timezone: args.timezone } : {}),
-          ...(initialMemory === undefined ? {} : { initialMemory }),
-        })
-        this.options.onDotsChanged?.(scope.owner)
-        result = { dot: dotToWire(dot, this.dots.listMemory(scope.owner, dot.id).length) }
-        break
-      }
-      case 'dot.list': {
-        const list = this.dots.list(scope.owner, args.include_retired === true)
-        result = {
-          dots: list.map(dot => dotToWire(dot, this.dots.listMemory(scope.owner, dot.id).length)),
-          untrusted: true,
-        }
-        break
-      }
-      case 'dot.control': {
-        const dotId = text('dot_id')
-        const action = text('action')
-        let updated: DotAgent
-        if (action === 'pause') {
-          updated = this.dots.pause(scope.owner, dotId)
-        } else if (action === 'resume') {
-          updated = this.dots.resume(scope.owner, dotId)
-        } else if (action === 'retire') {
-          updated = this.dots.retire(scope.owner, dotId)
-        } else if (action === 'checkpoint') {
-          const outcome = text('outcome')
-          if (!(DOT_OUTCOMES as readonly string[]).includes(outcome)) {
-            throw new Error('checkpoint requires outcome (silent_noop, notified, acted, or error)')
-          }
-          updated = this.dots.checkpoint(scope.owner, dotId, {
-            outcome: outcome as DotOutcome,
-            ...(typeof args.summary === 'string' ? { summary: args.summary } : {}),
-            ...(typeof args.next_wake_seconds === 'number' ? { nextWakeSeconds: args.next_wake_seconds } : {}),
-          })
-        } else if (action === 'wake_now') {
-          const target = this.dots.get(scope.owner, dotId)
-          if (target === undefined) throw new Error('Dot not found')
-          if (target.status === 'retired') throw new Error('Cannot wake a retired Dot')
-          if (this.options.runDotTurn !== undefined) {
-            const wakeResult = await this.options.runDotTurn(
-              target,
-              'Manual wake triggered by the owner: review your charter, isolated memory, and watched state. Report what matters or reply [SILENT_NOOP] if nothing needs attention.',
-              { trigger: true, requester: turn.requester },
-            )
-            updated = this.dots.get(scope.owner, target.id) ?? target
-            this.options.onDotsChanged?.(scope.owner)
-            result = {
-              dot: dotToWire(updated, this.dots.listMemory(scope.owner, updated.id).length),
-              reply: wakeResult.reply,
-              silent_noop: wakeResult.silentNoop,
-            }
-            break
-          }
-          if (this.options.deliverDotWake !== undefined) {
-            await this.options.deliverDotWake(target)
-          }
-          updated = this.dots.get(scope.owner, target.id) ?? target
-        } else {
-          throw new Error(`Invalid dot action: ${action}`)
-        }
-        this.options.onDotsChanged?.(scope.owner)
-        result = { dot: dotToWire(updated, this.dots.listMemory(scope.owner, updated.id).length) }
-        break
-      }
-      case 'dot.memory': {
-        const dotId = text('dot_id')
-        const action = text('action')
-        if (action === 'list') {
-          result = { entries: this.dots.listMemory(scope.owner, dotId), untrusted: true }
-        } else if (action === 'put') {
-          const key = text('key')
-          const kind = text('kind')
-          const value = text('text')
-          if (!key || !value) throw new Error('dot_memory put requires key and text')
-          if (!(DOT_MEMORY_KINDS as readonly string[]).includes(kind)) {
-            throw new Error('dot_memory put requires kind (state, finding, preference, or plan)')
-          }
-          const entry = this.dots.putMemory(scope.owner, dotId, key, kind as DotMemoryKind, value)
-          this.options.onDotsChanged?.(scope.owner)
-          result = { entry }
-        } else if (action === 'remove') {
-          const key = text('key')
-          if (!key) throw new Error('dot_memory remove requires key')
-          const removed = this.dots.removeMemory(scope.owner, dotId, key)
-          this.options.onDotsChanged?.(scope.owner)
-          result = { removed }
-        } else {
-          throw new Error(`Invalid dot_memory action: ${action}`)
-        }
-        break
-      }
-      case 'dot.message': {
-        const dotId = text('dot_id')
-        const dot = this.dots.get(scope.owner, dotId)
-        if (dot === undefined) throw new Error('Dot not found')
-        if (dot.status === 'retired') throw new Error('Cannot message a retired Dot')
-        if (this.options.runDotTurn === undefined) throw new Error('Child Dot execution is not configured')
-        const turnResult = await this.options.runDotTurn(dot, text('text'), {
-          trigger: turn.trigger !== undefined,
-          requester: turn.requester,
-        })
-        this.options.onDotsChanged?.(scope.owner)
-        result = {
-          dot_id: dot.id,
-          name: dot.name,
-          reply: turnResult.reply,
-          silent_noop: turnResult.silentNoop,
-        }
-        break
-      }
-      case 'watch.create': {
-        const kind = text('kind')
-        if (!(WORLD_WATCH_KINDS as readonly string[]).includes(kind)) throw new Error('Invalid watch kind')
-        const rawDotId = typeof args.dot_id === 'string' && args.dot_id.trim() !== '' ? args.dot_id.trim() : undefined
-        let resolvedDotId: string | undefined
-        if (rawDotId !== undefined) {
-          const dot = this.dots.get(scope.owner, rawDotId)
-          if (dot === undefined) throw new Error(`Dot not found: ${rawDotId}`)
-          resolvedDotId = dot.id
-        }
-        const rawView = typeof args.view === 'string' ? args.view : undefined
-        const view = rawView !== undefined && (PUBLIC_GITHUB_VIEWS as readonly string[]).includes(rawView)
-          ? (rawView as PublicGitHubView)
-          : undefined
-        const watch = this.watches.create(scope.owner, {
-          name: text('name'),
-          kind: kind as WorldWatchKind,
-          target: text('target'),
-          ...(view === undefined ? {} : { view }),
-          ...(typeof args.interval_seconds === 'number' ? { intervalSeconds: args.interval_seconds } : {}),
-          ...(resolvedDotId === undefined ? {} : { dotId: resolvedDotId }),
-        })
-        result = { watch: watchToWire(watch) }
-        break
-      }
-      case 'watch.list': {
-        const rawDotId = typeof args.dot_id === 'string' && args.dot_id.trim() !== '' ? args.dot_id.trim() : undefined
-        const resolvedDotId = rawDotId === undefined ? undefined : (this.dots.get(scope.owner, rawDotId)?.id ?? rawDotId)
-        result = {
-          watches: this.watches.list(scope.owner, resolvedDotId).map(watchToWire),
-          untrusted: true,
-        }
-        break
-      }
-      case 'watch.control': {
-        const watchId = text('watch_id')
-        const action = text('action')
-        if (action === 'toggle') {
-          if (typeof args.enabled !== 'boolean') throw new Error('watch_control toggle requires boolean enabled')
-          const watch = this.watches.toggle(scope.owner, watchId, args.enabled)
-          result = { watch: watchToWire(watch) }
-        } else if (action === 'remove') {
-          result = { removed: this.watches.remove(scope.owner, watchId) }
-        } else if (action === 'check_now') {
-          const check = await this.watches.checkNow(scope.owner, watchId, signal)
-          result = {
-            watch: watchToWire(check.watch),
-            changed: check.changed,
-            baseline: check.baseline,
-            fingerprint: check.fingerprint,
-            preview: check.preview,
-            ...(check.error === undefined ? {} : { error: check.error }),
-            untrusted: true,
-          }
-        } else {
-          throw new Error(`Invalid watch_control action: ${action}`)
-        }
-        break
-      }
-      case 'inbox.post': {
-        const kind = text('kind')
-        if (!(INBOX_ITEM_KINDS as readonly string[]).includes(kind)) throw new Error('Invalid inbox kind')
-        const rawDotId = typeof args.dot_id === 'string' && args.dot_id.trim() !== ''
-          ? args.dot_id.trim()
-          : turn.threadId.startsWith('dot:')
-            ? turn.threadId.slice(4)
-            : undefined
-        const dot = rawDotId === undefined ? undefined : this.dots.get(scope.owner, rawDotId)
-        const item = this.dots.postInbox(scope.owner, {
-          ...(dot === undefined ? {} : { dotId: dot.id }),
-          dotName: dot?.name ?? 'superagent',
-          kind: kind as InboxItemKind,
-          title: text('title'),
-          body: text('body'),
-        })
-        const unread = this.dots.unreadInboxCount(scope.owner)
-        this.options.onInboxPosted?.(scope.owner, item, unread)
-        result = { item: inboxToWire(item), unread_count: unread }
-        break
-      }
-      case 'briefing.generate': {
-        const workspacesList = this.options.listBriefingWorkspaces?.() ?? []
-        const dotsList = this.dots.list(scope.owner, false)
-        const jobsList = this.jobs.listForOwner(scope.owner, 50).map(job => {
-          const blockedBy = this.jobs.blockedBy(scope.owner, job)
-          return {
-            id: job.id,
-            objective: job.objective,
-            status: job.status,
-            attempt: job.attempt,
-            maxAttempts: job.maxAttempts,
-            ...(blockedBy.length === 0 ? {} : { blockedBy }),
-          }
-        })
-        const watchesList = this.watches.list(scope.owner).map(watch => ({
-          name: watch.name,
-          kind: watch.kind,
-          target: watch.target,
-          enabled: watch.enabled,
-          changeCount: watch.changeCount,
-          lastChangedAt: watch.lastChangedAt,
-          lastError: watch.lastError,
-        }))
-        const inboxItems = this.dots.listInbox(scope.owner, { limit: 25 })
-        const briefing = composeExecutiveBriefing({
-          owner: scope.owner,
-          now: this.options.clock(),
-          dots: dotsList,
-          jobs: jobsList,
-          watches: watchesList,
-          inbox: inboxItems,
-          workspaces: workspacesList,
-        })
-        result = { ...briefing, untrusted: true }
-        break
-      }
-      default: {
-        if (spec.name === 'ui.screenshot' && turn.captures === undefined) throw new Error('A configured vision route and capture disclosure are required')
-        const deadline = AbortSignal.timeout(10_000)
-        const bounded = signal === undefined ? deadline : AbortSignal.any([signal, deadline])
-        // Model cannot choose project_dir or session_key: the pool pins the registered workspace directory.
-        const { workspace_id: _workspaceId, ...params } = args
-        const outcome = await this.options.backend.call(scope.workspace, 'superagent.observe', { ability: spec.name, ...params }, { signal: bounded, timeoutMs: 10_000 })
-        if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
-        if (spec.name === 'ui.screenshot') {
-          const captures = turn.captures
-          if (captures === undefined || typeof outcome.result.view_id !== 'string') throw new Error('Invalid capture response')
-          result = await captures.sink.add(captures.source(scope.workspace, outcome.result.view_id), outcome.result, bounded)
-        } else result = { ...outcome.result, untrusted: true }
-      }
+    if (handler) result = await handler({ self: this, opts: this.options, spec, args, scope, turn, hash, signal, isPublicGitHubRead })
+    else {
+      if (spec.name === 'ui.screenshot' && !turn.captures) throw new Error('A configured vision route and capture disclosure are required')
+      const bounded = boundedAbort(signal, 10_000), { workspace_id: _ws, ...params } = args
+      const outcome = await this.options.backend.call(scope.workspace, 'superagent.observe', { ability: spec.name, ...params }, { signal: bounded, timeoutMs: 10_000 })
+      if (outcome.state !== 'accepted') throw new Error(outcome.error.message)
+      if (spec.name === 'ui.screenshot') {
+        if (!turn.captures || typeof outcome.result.view_id !== 'string') throw new Error('Invalid capture response')
+        result = await turn.captures.sink.add(turn.captures.source(scope.workspace, outcome.result.view_id), outcome.result, bounded)
+      } else result = { ...outcome.result, untrusted: true }
     }
-    // Mutation result is established already; audit failure here is observable, not an invitation to replay.
     try { await this.options.audit(`outcome:${spec.name}`, scope, hash) } catch (error) { this.options.onError?.(error) }
     return result
   }
 
   context(owner: string, thread: string, workspaces: readonly string[], reader: SupervisorTurnState['reader']): string {
     const sections: string[] = []
-    const authorizedWorkspaces = workspaces.filter(workspace => reader.canRead({ workspaceId: workspace }) && this.options.authorized(owner, workspace)).slice(0, 8)
-    const includeOwnerMemory = this.options.isOwner !== undefined ? this.options.isOwner(owner) : authorizedWorkspaces.length > 0
-    if (includeOwnerMemory) {
-      const memorySection = this.memory.context(owner, 12 * 1024)
-      if (memorySection !== '') sections.push(memorySection)
-    }
-    for (const workspace of authorizedWorkspaces) {
-      const note = this.notebook.context({ owner, thread, workspace })
-      if (note !== '') sections.push(note)
-    }
+    const authWs = workspaces.filter(w => reader.canRead({ workspaceId: w }) && this.options.authorized(owner, w)).slice(0, 8)
+    if (this.options.isOwner ? this.options.isOwner(owner) : authWs.length > 0) { const m = this.memory.context(owner, 12 * 1024); if (m) sections.push(m) }
+    for (const workspace of authWs) { const n = this.notebook.context({ owner, thread, workspace }); if (n) sections.push(n) }
     return sections.join('\n').slice(0, 32 * 1024)
   }
-  dispose(): void { this.disk?.dispose(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.wakes.dispose() }
-}
 
-function parseInitialDotMemory(raw: unknown): readonly InitialDotMemoryInput[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const entries: InitialDotMemoryInput[] = []
-  for (const item of raw) {
-    if (!isRecord(item) || typeof item.key !== 'string' || typeof item.kind !== 'string' || typeof item.text !== 'string') {
-      throw new Error('Invalid initial_memory entry')
-    }
-    if (!(DOT_MEMORY_KINDS as readonly string[]).includes(item.kind)) {
-      throw new Error(`Invalid initial_memory kind: ${item.kind}`)
-    }
-    entries.push({ key: item.key, kind: item.kind as DotMemoryKind, text: item.text })
-  }
-  return entries
-}
-
-function wakeKind(value: string): WakeKind {
-  if (value === 'task_idle' || value === 'goal_blocked' || value === 'question_waiting' || value === 'tests_failing' || value === 'disk_threshold') return value
-  throw new Error('Invalid wake kind')
-}
-
-function operatorMemoryKind(value: string): OperatorMemoryKind {
-  if (value === 'preference' || value === 'playbook' || value === 'fact' || value === 'incident') return value
-  throw new Error('Invalid operator memory kind')
-}
-
-function jobRuntime(value: string): JobRuntime {
-  if ((JOB_RUNTIMES as readonly string[]).includes(value)) return value as JobRuntime
-  throw new Error('Invalid job runtime')
-}
-
-function parseArtifactInputs(raw: unknown): readonly JobArtifactInput[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const items: JobArtifactInput[] = []
-  for (const entry of raw) {
-    if (!isRecord(entry) || typeof entry.label !== 'string' || typeof entry.summary !== 'string') {
-      throw new Error('Invalid job artifact entry')
-    }
-    items.push({
-      label: entry.label,
-      summary: entry.summary,
-      ...(typeof entry.path === 'string' ? { path: entry.path } : {}),
-    })
-  }
-  return items
+  dispose(): void { this.disk?.dispose(); this.diskStmt?.clear(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.wakes.dispose() }
 }

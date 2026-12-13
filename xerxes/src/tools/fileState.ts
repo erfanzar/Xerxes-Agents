@@ -1,99 +1,51 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFile, readFile, stat, writeFile } from 'node:fs/promises'
 
+import { atomicWriteText, atomicWriteTextSync, isAlreadyExistsError } from '../core/atomicFs.js'
 import { ValidationError } from '../core/errors.js'
+import { isRecord } from '../core/parse.js'
+import { isEnoent } from './pathSafety.js'
 
-/** The slice of ToolExecutionContext the file tools need; the full context satisfies it structurally. */
-export interface FileToolContext {
-  readonly sessionId?: string
+export interface FileToolContext { readonly sessionId?: string }
+export interface FileReadRecord { readonly digest: string; readonly mtimeMs: number; readonly partialView: boolean; readonly size: number; readonly snapshot: string | undefined }
+export interface PersistedFileRead { readonly digest: string; readonly mtime_ms: number; readonly partial: boolean; readonly path: string; readonly size: number }
+export interface FileStateTrackerOptions { readonly maxEntries?: number; readonly maxSnapshotBytes?: number; readonly maxTotalEntries?: number }
+export interface RecordFileReadOptions { readonly mtimeMs: number; readonly partialView: boolean; readonly size: number }
+export type FileWriteMode = 'overwrite' | 'targeted'
+export interface GuardedWriteRequest {
+  readonly absolutePath: string; readonly beforeCommit?: (previous: string, next: string) => Promise<void> | void
+  readonly displayPath: string; readonly mode: FileWriteMode; readonly sessionId: string | undefined
+  readonly toolName: string; readonly transform: (current: string) => string
+}
+export interface GuardedWriteResult { readonly changed: boolean; readonly next: string; readonly previous: string; readonly staleNotice: string | undefined }
+export interface GuardedCreateRequest { readonly absolutePath: string; readonly content: string; readonly displayPath: string; readonly sessionId: string | undefined }
+export interface RecordedAppendRequest { readonly absolutePath: string; readonly sessionId: string | undefined; readonly text: string }
+export interface TrackedFreshnessCheck {
+  readonly absolutePath: string; readonly currentContent: string; readonly displayPath: string
+  readonly mtimeMs: number; readonly sessionId: string | undefined; readonly size: number; readonly toolName: string
 }
 
-export interface FileReadRecord {
-  /** Digest of the whole file as it was when the read happened, not of the returned window. */
-  readonly digest: string
-  readonly mtimeMs: number
-  /** True when limit/max_chars/end_line bounded the window, which disables the change report. */
-  readonly partialView: boolean
-  readonly size: number
-  /** Whole text as read, kept only when a later change report would be cheap to produce. */
-  readonly snapshot: string | undefined
-}
-
-/**
- * One entry of the read-guard state saved into session metadata. Keys are
- * short on purpose: this rides inside the session blob on every persist.
- */
-export interface PersistedFileRead {
-  readonly digest: string
-  readonly mtime_ms: number
-  readonly partial: boolean
-  readonly path: string
-  readonly size: number
-}
-
-/** Metadata key under which the read-guard state is stored. */
 export const FILE_READS_METADATA_KEY = 'file_reads'
-
-/** Collect the current session's read records in their persisted form. */
-export function fileReadsForMetadata(
-  sessionId: string | undefined,
-  tracker: FileStateTracker = fileStateTracker,
-): PersistedFileRead[] {
-  if (sessionId === undefined || sessionId === '') return []
-  return tracker.serializeSession(sessionId).map(entry => ({ ...entry }))
-}
-
-/** Restore read records saved under {@link FILE_READS_METADATA_KEY}. */
-export function hydrateFileReadsFromMetadata(
-  sessionId: string,
-  metadata: Record<string, unknown> | undefined,
-  tracker: FileStateTracker = fileStateTracker,
-): number {
-  if (metadata === undefined) return 0
-  return tracker.hydrateSession(sessionId, metadata[FILE_READS_METADATA_KEY])
-}
-
-export interface FileStateTrackerOptions {
-  /** Records kept per session before that session's least recently touched one is dropped. */
-  readonly maxEntries?: number
-  /** Files larger than this are tracked but not snapshotted, so drift reports stay bounded. */
-  readonly maxSnapshotBytes?: number
-  /** Records kept across every session before the least recently active whole session is dropped. */
-  readonly maxTotalEntries?: number
-}
-
-export interface RecordFileReadOptions {
-  readonly mtimeMs: number
-  readonly partialView: boolean
-  readonly size: number
-}
-
 const DEFAULT_MAX_ENTRIES = 200
 const DEFAULT_MAX_TOTAL_ENTRIES = DEFAULT_MAX_ENTRIES * 20
 const DEFAULT_MAX_SNAPSHOT_BYTES = 64 * 1_024
 const MAX_REPORTED_LINES = 12
 const MAX_REPORTED_LINE_CHARS = 160
+const KILL_SWITCH = ' (set XERXES_FILE_FRESHNESS=off to disable this check)'
 
-/**
- * Bounded per-session record of which files were read and what they looked like.
- *
- * Keyed by session because freshness is a property of one conversation's beliefs:
- * a path another session read tells this one nothing about what it is editing.
- * Recency is maintained the same way as ToolOutputCache — delete-then-set on every
- * touch, evict from the head — so a long session cannot grow the heap without limit.
- *
- * The cap is per session rather than one LRU shared by the daemon: with a single
- * shared cap a workflow's subagents, or merely opening a saved session (which
- * hydrates up to a full cap of records), pushed a live session's reads out and
- * its next edit was refused as never-read. The process-wide ceiling is only a
- * memory backstop, and it drops whole idle sessions, never the active one.
- */
+export const fileReadsForMetadata = (sessionId: string | undefined, tracker: FileStateTracker = fileStateTracker): PersistedFileRead[] =>
+  sessionId ? tracker.serializeSession(sessionId).map(e => ({ ...e })) : []
+
+export const hydrateFileReadsFromMetadata = (
+  sessionId: string,
+  metadata: Record<string, unknown> | undefined,
+  tracker: FileStateTracker = fileStateTracker,
+): number => (metadata === undefined ? 0 : tracker.hydrateSession(sessionId, metadata[FILE_READS_METADATA_KEY]))
+
 export class FileStateTracker {
-  /** Session id to that session's records; both levels are kept in recency order. */
   private readonly sessions = new Map<string, Map<string, FileReadRecord>>()
   private readonly maxEntries: number
   private readonly maxSnapshotBytes: number
@@ -101,573 +53,249 @@ export class FileStateTracker {
   private total = 0
 
   constructor(options: FileStateTrackerOptions = {}) {
-    this.maxEntries = positiveInteger(options.maxEntries, DEFAULT_MAX_ENTRIES)
-    this.maxSnapshotBytes = positiveInteger(options.maxSnapshotBytes, DEFAULT_MAX_SNAPSHOT_BYTES)
-    this.maxTotalEntries = Math.max(this.maxEntries, positiveInteger(options.maxTotalEntries, DEFAULT_MAX_TOTAL_ENTRIES))
+    this.maxEntries = posInt(options.maxEntries, DEFAULT_MAX_ENTRIES)
+    this.maxSnapshotBytes = posInt(options.maxSnapshotBytes, DEFAULT_MAX_SNAPSHOT_BYTES)
+    this.maxTotalEntries = Math.max(this.maxEntries, posInt(options.maxTotalEntries, DEFAULT_MAX_TOTAL_ENTRIES))
   }
 
-  get size(): number {
-    return this.total
-  }
+  get size(): number { return this.total }
 
-  /** Latest record for one session's view of a path, refreshing its recency. */
   peek(sessionId: string, absolutePath: string): FileReadRecord | undefined {
-    const records = this.sessions.get(sessionId)
-    const record = records?.get(absolutePath)
-    if (records === undefined || record === undefined) {
-      return undefined
-    }
-    records.delete(absolutePath)
-    records.set(absolutePath, record)
+    const records = this.sessions.get(sessionId), record = records?.get(absolutePath)
+    if (!records || !record) return undefined
+    records.delete(absolutePath); records.set(absolutePath, record)
     this.touchSession(sessionId, records)
     return record
   }
 
   record(sessionId: string, absolutePath: string, content: string, options: RecordFileReadOptions): void {
-    this.store(sessionId, absolutePath, {
-      digest: digestOf(content),
-      mtimeMs: options.mtimeMs,
-      partialView: options.partialView,
-      size: options.size,
-      snapshot: this.snapshotOf(content, options.partialView),
-    })
+    const snapshot = options.partialView || content.length > this.maxSnapshotBytes || content.includes('\0') ? undefined : content
+    this.store(sessionId, absolutePath, { digest: digestOf(content), mtimeMs: options.mtimeMs, partialView: options.partialView, size: options.size, snapshot })
     this.enforceTotal(sessionId)
   }
 
   forget(sessionId: string, absolutePath: string): boolean {
     const records = this.sessions.get(sessionId)
-    if (records === undefined || !records.delete(absolutePath)) {
-      return false
-    }
+    if (!records?.delete(absolutePath)) return false
     this.total -= 1
-    if (records.size === 0) {
-      this.sessions.delete(sessionId)
-    }
+    if (records.size === 0) this.sessions.delete(sessionId)
     return true
   }
 
   clearSession(sessionId: string): number {
     const records = this.sessions.get(sessionId)
-    if (records === undefined) {
-      return 0
-    }
-    this.sessions.delete(sessionId)
-    this.total -= records.size
+    if (!records) return 0
+    this.sessions.delete(sessionId); this.total -= records.size
     return records.size
   }
 
-  clear(): void {
-    this.sessions.clear()
-    this.total = 0
-  }
+  clear(): void { this.sessions.clear(); this.total = 0 }
 
-  /**
-   * Persisted form of one read record — what session metadata stores.
-   *
-   * The snapshot text is deliberately excluded: metadata rides inside the
-   * session blob on every save, and pinning up to 200 file bodies there would
-   * bloat each write. A hydrated record still carries digest/mtime/size, so
-   * the freshness guard works across restarts; only the drift diff report is
-   * lost, and its fallback simply asks the model to re-read.
-   */
   serializeSession(sessionId: string): readonly PersistedFileRead[] {
-    const entries: PersistedFileRead[] = []
-    for (const [path, record] of this.sessions.get(sessionId) ?? []) {
-      entries.push({
-        path,
-        digest: record.digest,
-        mtime_ms: record.mtimeMs,
-        partial: record.partialView,
-        size: record.size,
-      })
-    }
-    return entries
+    return [...(this.sessions.get(sessionId) ?? [])].map(([path, r]) => ({ path, digest: r.digest, mtime_ms: r.mtimeMs, partial: r.partialView, size: r.size }))
   }
 
-  /**
-   * Restore records saved by serializeSession (tolerant of anything a future
-   * or corrupted metadata blob might hold). Returns the count restored.
-   */
   hydrateSession(sessionId: string, raw: unknown): number {
     if (!Array.isArray(raw)) return 0
     let restored = 0
     for (const entry of raw) {
-      if (typeof entry !== 'object' || entry === null) continue
-      const record = entry as Record<string, unknown>
-      const path = record.path
-      const digest = record.digest
-      const mtimeMs = record.mtime_ms
-      const size = record.size
-      if (typeof path !== 'string' || path === '' || typeof digest !== 'string' || digest === ''
+      if (!isRecord(entry)) continue
+      const { path, digest, mtime_ms: mtimeMs, size, partial } = entry
+      if (typeof path !== 'string' || !path || typeof digest !== 'string' || !digest
         || typeof mtimeMs !== 'number' || !Number.isFinite(mtimeMs)
-        || typeof size !== 'number' || !Number.isFinite(size)) {
-        continue
-      }
-      this.store(sessionId, path, {
-        digest,
-        mtimeMs,
-        partialView: record.partial !== false,
-        size,
-        // No snapshot across a restart: drift refusals fall back to
-        // "read it again" instead of a diff, which is the safe direction.
-        snapshot: undefined,
-      })
+        || typeof size !== 'number' || !Number.isFinite(size)) continue
+      this.store(sessionId, path, { digest, mtimeMs, partialView: partial !== false, size, snapshot: undefined })
       restored += 1
     }
     this.enforceTotal(sessionId)
     return restored
   }
 
-  /**
-   * Paths this session has read, least recently touched first.
-   *
-   * Exported for callers that need to know what the transcript has already shown —
-   * @-mention dedup and turn-boundary diffing both need exactly this list.
-   */
-  pathsForSession(sessionId: string): string[] {
-    return [...(this.sessions.get(sessionId)?.keys() ?? [])]
-  }
+  pathsForSession(sessionId: string): string[] { return [...(this.sessions.get(sessionId)?.keys() ?? [])] }
 
-  /** Insert or refresh one record, evicting only from the same session. */
   private store(sessionId: string, absolutePath: string, record: FileReadRecord): void {
     const records = this.sessions.get(sessionId) ?? new Map<string, FileReadRecord>()
     this.touchSession(sessionId, records)
-    if (records.delete(absolutePath)) {
-      this.total -= 1
-    }
-    records.set(absolutePath, record)
-    this.total += 1
+    if (records.delete(absolutePath)) this.total -= 1
+    records.set(absolutePath, record); this.total += 1
     while (records.size > this.maxEntries) {
       const oldest = records.keys().next().value
       if (oldest === undefined) break
-      records.delete(oldest)
-      this.total -= 1
+      records.delete(oldest); this.total -= 1
     }
   }
 
   private touchSession(sessionId: string, records: Map<string, FileReadRecord>): void {
-    this.sessions.delete(sessionId)
-    this.sessions.set(sessionId, records)
+    this.sessions.delete(sessionId); this.sessions.set(sessionId, records)
   }
 
-  /** Drop whole least-recently-active sessions, never `activeSessionId`, until under the ceiling. */
   private enforceTotal(activeSessionId: string): void {
     for (const sessionId of [...this.sessions.keys()]) {
       if (this.total <= this.maxTotalEntries) return
       if (sessionId !== activeSessionId) this.clearSession(sessionId)
     }
   }
-
-  /**
-   * A snapshot is only worth keeping when the later change report would be both
-   * cheap and meaningful: a partial view cannot be diffed against the whole file,
-   * a large file would pin megabytes per entry, and a binary renders as noise.
-   */
-  private snapshotOf(content: string, partialView: boolean): string | undefined {
-    if (partialView || content.length > this.maxSnapshotBytes || content.includes('\0')) {
-      return undefined
-    }
-    return content
-  }
 }
 
-/** Process-wide tracker used by the registered file tools. */
 export const fileStateTracker = new FileStateTracker()
-
 let configuredFreshnessEnforcement: boolean | undefined
 
-/**
- * Let a host turn the read-before-write requirement off at runtime.
- *
- * The default permission mode is accept-all, so this check is the only place the
- * file tools refuse work a user never asked to have gated; an operator who does
- * not want it must be able to say so without editing the source.
- */
-export function setFileFreshnessEnforcement(enabled: boolean | undefined): void {
-  configuredFreshnessEnforcement = enabled
-}
-
-/** Environment override first, then the runtime setting, then enforced by default. */
-export function isFileFreshnessEnforced(
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-): boolean {
+export function setFileFreshnessEnforcement(enabled: boolean | undefined): void { configuredFreshnessEnforcement = enabled }
+export function isFileFreshnessEnforced(environment: Readonly<Record<string, string | undefined>> = process.env): boolean {
   return booleanFlag(environment.XERXES_FILE_FRESHNESS) ?? configuredFreshnessEnforcement ?? true
 }
 
-export type FileWriteMode = 'overwrite' | 'targeted'
-
-export interface GuardedWriteRequest {
-  readonly absolutePath: string
-  /** Path as the caller named it, so refusals quote back what was asked for. */
-  readonly displayPath: string
-  readonly mode: FileWriteMode
-  readonly sessionId: string | undefined
-  readonly toolName: string
-  /** Computes the new text from the bytes read inside the guarded region; must not await. */
-  readonly transform: (current: string) => string
+const pathLocks = new Map<string, Promise<void>>()
+async function withPathLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const prev = pathLocks.get(path)
+  let release!: () => void
+  const next = new Promise<void>(r => { release = r })
+  pathLocks.set(path, next)
+  if (prev) await prev
+  try { return await fn() } finally { if (pathLocks.get(path) === next) pathLocks.delete(path); release() }
 }
 
-export interface GuardedWriteResult {
-  readonly changed: boolean
-  readonly next: string
-  readonly previous: string
-  /** Set when the file had drifted but a targeted edit was allowed through anyway. */
-  readonly staleNotice: string | undefined
+type StatBrief = { readonly mtimeMs: number; readonly size: number }
+
+function recordPostWrite(tracker: FileStateTracker, sessionId: string | undefined, path: string, content: string, st: StatBrief): void {
+  if (sessionId) tracker.record(sessionId, path, content, { mtimeMs: st.mtimeMs, partialView: false, size: st.size })
 }
 
-/**
- * Stat, freshness-check, transform and write one file with no await in between.
- *
- * The gap this closes is not theoretical: every edit path here used to read the
- * file, await something, and write back whatever it computed, so a file changed
- * between the two lost the other writer's work silently. Everything below runs in
- * one synchronous region, and the bytes the transform sees are the bytes that were
- * checked and the bytes that get overwritten.
- *
- * Blocking I/O is the price: there is no way to hold the check and the write together
- * across an await. The exposure is bounded because an edit needs a read first, and the
- * read tools open files only up to MAX_WINDOWED_READ_FILE_BYTES (32 MiB).
- */
-export function guardedWrite(
-  request: GuardedWriteRequest,
-  tracker: FileStateTracker = fileStateTracker,
-): GuardedWriteResult {
-  const stats = statSync(request.absolutePath)
-  const previous = readFileSync(request.absolutePath, 'utf8')
+function checkWriteFreshness(request: GuardedWriteRequest, tracker: FileStateTracker, stats: StatBrief, previous: string): string | undefined {
   const session = request.sessionId
-  let staleNotice: string | undefined
-  if (session !== undefined && session !== '' && isFileFreshnessEnforced()) {
-    const drift = assessDrift(tracker.peek(session, request.absolutePath), stats, previous)
-    if (drift !== undefined) {
-      // A targeted edit still has to locate old_string in these very bytes, so the match
-      // is a second net and the caller is better served by being told what moved than by
-      // a refusal costing another read. A whole-file overwrite has no such net: going
-      // ahead would drop the other writer's work with nothing left to recover it from.
-      if (request.mode === 'overwrite' || drift.report === undefined) {
-        throw new ValidationError('file_path', refusalMessage(drift, request), request.displayPath)
-      }
-      staleNotice = '[stale-read] ' + request.displayPath + ' changed on disk after you read it; the edit was '
-        + 'applied to the current contents. What changed since your read:\n' + drift.report
-    }
+  if (!session || !isFileFreshnessEnforced()) return undefined
+  const drift = assessDrift(tracker.peek(session, request.absolutePath), stats, previous)
+  if (!drift) return undefined
+  if (request.mode === 'overwrite' || drift.report === undefined) {
+    throw new ValidationError('file_path', refusalMessage(drift, request), request.displayPath)
   }
-  const next = request.transform(previous)
-  const changed = next !== previous
-  if (changed) {
-    atomicWriteSync(request.absolutePath, next, stats.mode)
-  }
-  if (session !== undefined && session !== '') {
-    // Record the post-write state, otherwise a second edit in the same turn would be
-    // refused for drift the caller itself caused.
-    const written = changed ? statSync(request.absolutePath) : stats
-    tracker.record(session, request.absolutePath, next, {
-      mtimeMs: written.mtimeMs,
-      partialView: false,
-      size: written.size,
-    })
-  }
+  return `[stale-read] ${request.displayPath} changed on disk after you read it; the edit was applied to the current contents. What changed since your read:\n${drift.report}`
+}
+
+function rethrowCreateError(error: unknown, displayPath: string): never {
+  if (isAlreadyExistsError(error)) throw new ValidationError('file_path', 'already exists; pass overwrite=true to replace it', displayPath)
+  throw error
+}
+
+export function guardedWrite(request: GuardedWriteRequest, tracker: FileStateTracker = fileStateTracker): GuardedWriteResult {
+  const stats = statSync(request.absolutePath), previous = readFileSync(request.absolutePath, 'utf8')
+  const staleNotice = checkWriteFreshness(request, tracker, stats, previous)
+  const next = request.transform(previous), changed = next !== previous
+  if (changed) atomicWriteSync(request.absolutePath, next, stats.mode)
+  if (request.sessionId) recordPostWrite(tracker, request.sessionId, request.absolutePath, next, changed ? statSync(request.absolutePath) : stats)
   return { changed, next, previous, staleNotice }
 }
 
-export interface GuardedCreateRequest {
-  readonly absolutePath: string
-  readonly content: string
-  readonly displayPath: string
-  readonly sessionId: string | undefined
-}
-
-/**
- * Create a file that must not already exist, atomically.
- *
- * The exclusive open is the point: an exists-check followed by a plain write is the
- * same lost-update race the freshness check exists to close, only with a file that
- * appeared between the two steps instead of one that changed.
- */
-export function guardedCreate(
-  request: GuardedCreateRequest,
-  tracker: FileStateTracker = fileStateTracker,
-): void {
-  try {
-    writeFileSync(request.absolutePath, request.content, { flag: 'wx' })
-  } catch (error) {
-    if (isAlreadyExists(error)) {
-      throw new ValidationError('file_path', 'already exists; pass overwrite=true to replace it', request.displayPath)
+export function guardedWriteAsync(request: GuardedWriteRequest, tracker: FileStateTracker = fileStateTracker): Promise<GuardedWriteResult> {
+  return withPathLock(request.absolutePath, async () => {
+    const stats = await stat(request.absolutePath), previous = await readFile(request.absolutePath, 'utf8')
+    const staleNotice = checkWriteFreshness(request, tracker, stats, previous)
+    const next = request.transform(previous), changed = next !== previous
+    if (changed) {
+      if (request.beforeCommit) await request.beforeCommit(previous, next)
+      await atomicWriteText(request.absolutePath, next, { mode: stats.mode })
     }
-    throw error
-  }
-  const session = request.sessionId
-  if (session === undefined || session === '') {
-    return
-  }
-  const written = statSync(request.absolutePath)
-  tracker.record(session, request.absolutePath, request.content, {
-    mtimeMs: written.mtimeMs,
-    partialView: false,
-    size: written.size,
+    if (request.sessionId) recordPostWrite(tracker, request.sessionId, request.absolutePath, next, changed ? await stat(request.absolutePath) : stats)
+    return { changed, next, previous, staleNotice }
   })
 }
 
-export interface RecordedAppendRequest {
-  readonly absolutePath: string
-  readonly sessionId: string | undefined
-  readonly text: string
+export function guardedCreate(request: GuardedCreateRequest, tracker: FileStateTracker = fileStateTracker): void {
+  try { writeFileSync(request.absolutePath, request.content, { flag: 'wx' }) } catch (error) { rethrowCreateError(error, request.displayPath) }
+  if (request.sessionId) recordPostWrite(tracker, request.sessionId, request.absolutePath, request.content, statSync(request.absolutePath))
 }
 
-/**
- * Append to a file and keep the session's read record in step with its own write.
- *
- * Appending stays blind — it needs no prior read — but without this the
- * session's next edit of the file saw the append as drift and refused it, or
- * blamed it on another writer. The record is refreshed only when it was
- * current before the append (or the append created the file), so an outside
- * change made since the read is still reported rather than laundered. Like
- * guardedWrite, the check, the append and the record share one synchronous
- * region so nothing can land between them.
- */
-export function recordedAppend(
-  request: RecordedAppendRequest,
-  tracker: FileStateTracker = fileStateTracker,
-): void {
+export function guardedCreateAsync(request: GuardedCreateRequest, tracker: FileStateTracker = fileStateTracker): Promise<void> {
+  return withPathLock(request.absolutePath, async () => {
+    try { await writeFile(request.absolutePath, request.content, { flag: 'wx' }) } catch (error) { rethrowCreateError(error, request.displayPath) }
+    if (request.sessionId) recordPostWrite(tracker, request.sessionId, request.absolutePath, request.content, await stat(request.absolutePath))
+  })
+}
+
+export function recordedAppend(request: RecordedAppendRequest, tracker: FileStateTracker = fileStateTracker): void {
   const session = request.sessionId
   let before: string | undefined
-  if (session !== undefined && session !== '') {
-    const stats = statOrUndefined(request.absolutePath)
-    if (stats === undefined) {
-      before = ''
-    } else {
+  if (session) {
+    let stats: StatBrief | undefined
+    try { stats = statSync(request.absolutePath) } catch (e) { if (!isEnoent(e)) throw e }
+    if (!stats) before = ''
+    else {
       const prior = tracker.peek(session, request.absolutePath)
-      if (prior !== undefined) {
-        const current = readFileSync(request.absolutePath, 'utf8')
-        if (assessDrift(prior, stats, current) === undefined) before = current
-      }
+      if (prior) { const cur = readFileSync(request.absolutePath, 'utf8'); if (!assessDrift(prior, stats, cur)) before = cur }
     }
   }
   appendFileSync(request.absolutePath, request.text, 'utf8')
-  if (session === undefined || session === '' || before === undefined) {
-    return
-  }
-  const written = statSync(request.absolutePath)
-  tracker.record(session, request.absolutePath, before + request.text, {
-    mtimeMs: written.mtimeMs,
-    partialView: false,
-    size: written.size,
+  if (session && before !== undefined) recordPostWrite(tracker, session, request.absolutePath, before + request.text, statSync(request.absolutePath))
+}
+
+export function recordedAppendAsync(request: RecordedAppendRequest, tracker: FileStateTracker = fileStateTracker): Promise<void> {
+  return withPathLock(request.absolutePath, async () => {
+    const session = request.sessionId
+    let before: string | undefined
+    if (session) {
+      let stats: StatBrief | undefined
+      try { stats = await stat(request.absolutePath) } catch (e) { if (!isEnoent(e)) throw e }
+      if (!stats) before = ''
+      else {
+        const prior = tracker.peek(session, request.absolutePath)
+        if (prior) { const cur = await readFile(request.absolutePath, 'utf8'); if (!assessDrift(prior, stats, cur)) before = cur }
+      }
+    }
+    await appendFile(request.absolutePath, request.text, 'utf8')
+    if (session && before !== undefined) recordPostWrite(tracker, session, request.absolutePath, before + request.text, await stat(request.absolutePath))
   })
 }
 
-function statOrUndefined(path: string): { readonly mtimeMs: number; readonly size: number } | undefined {
-  try {
-    return statSync(path)
-  } catch (error) {
-    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return undefined
-    throw error
-  }
-}
+export const withStaleNotice = (notice: string | undefined, message: string): string => notice === undefined ? message : `${notice}\n\n${message}`
+export function atomicWriteSync(targetPath: string, contents: string, mode: number): void { atomicWriteTextSync(targetPath, contents, { mode }) }
 
-/** Put the drift report ahead of the tool's own summary so the model reads it first. */
-export function withStaleNotice(notice: string | undefined, message: string): string {
-  return notice === undefined ? message : notice + '\n\n' + message
-}
-
-/**
- * Replace a file's contents atomically: write beside it, then rename over it.
- *
- * An in-place `writeFileSync` truncates the target before the new bytes land,
- * so a failure midway through destroyed the original — the one outcome this
- * guarded path must never cause. The temp file lives in the same directory as
- * the target (rename is only atomic within one filesystem) under a unique
- * dotted name, and is removed if anything fails so no stray `.tmp` files are
- * left in the workspace. The target's permission bits are carried onto the
- * temp file before the rename: rename-over otherwise resets an executable
- * script to the process umask, silently breaking it, and swaps a hardlinked
- * file's identity without its mode.
- */
-export function atomicWriteSync(targetPath: string, contents: string, mode: number): void {
-  const temporary = join(dirname(targetPath), `.${basename(targetPath)}.${crypto.randomUUID()}.tmp`)
-  try {
-    writeFileSync(temporary, contents)
-    chmodSync(temporary, mode)
-    renameSync(temporary, targetPath)
-  } catch (error) {
-    try {
-      rmSync(temporary, { force: true })
-    } catch {
-      // Best effort: the original write error is the one worth surfacing.
-    }
-    throw error
-  }
-}
-
-export interface TrackedFreshnessCheck {
-  readonly absolutePath: string
-  readonly currentContent: string
-  readonly displayPath: string
-  readonly mtimeMs: number
-  readonly sessionId: string | undefined
-  readonly size: number
-  readonly toolName: string
-}
-
-/**
- * Verify that an existing file tracked in `sessionId` has not drifted on disk
- * since the session last read or wrote it. Untracked files pass through so
- * context-anchored patch tools can validate hunks directly against disk.
- */
-export function assertTrackedFileFresh(
-  check: TrackedFreshnessCheck,
-  tracker: FileStateTracker = fileStateTracker,
-): void {
-  const session = check.sessionId
-  if (session === undefined || session === '' || !isFileFreshnessEnforced()) {
-    return
-  }
-  const record = tracker.peek(session, check.absolutePath)
-  if (record === undefined) {
-    return
-  }
+export function assertTrackedFileFresh(check: TrackedFreshnessCheck, tracker: FileStateTracker = fileStateTracker): void {
+  if (!check.sessionId || !isFileFreshnessEnforced()) return
+  const record = tracker.peek(check.sessionId, check.absolutePath)
+  if (!record) return
   const drift = assessDrift(record, { mtimeMs: check.mtimeMs, size: check.size }, check.currentContent)
-  if (drift === undefined) {
-    return
-  }
-  const killSwitch = ' (set XERXES_FILE_FRESHNESS=off to disable this check)'
-  const detail = drift.report === undefined
-    ? `read "${check.displayPath}" again before patching it${killSwitch}`
-    : `read "${check.displayPath}" again before patching it${killSwitch}. What changed since your read:\n${drift.report}`
-  throw new ValidationError(
-    'patch',
-    `${check.toolName} refused "${check.displayPath}" because it changed on disk after you read it; ${detail}`,
-    check.displayPath,
-  )
+  if (!drift) return
+  const tail = drift.report === undefined ? '' : `. What changed since your read:\n${drift.report}`
+  throw new ValidationError('patch', `${check.toolName} refused "${check.displayPath}" because it changed on disk after you read it; read "${check.displayPath}" again before patching it${KILL_SWITCH}${tail}`, check.displayPath)
 }
 
-/**
- * Record what a read tool just showed the model.
- *
- * A no-op without a session: a caller with no conversation has no prior beliefs
- * about the file for a later write to be stale against.
- */
 export function recordFileRead(
-  context: FileToolContext | undefined,
-  absolutePath: string,
-  content: string,
-  options: RecordFileReadOptions,
-  tracker: FileStateTracker = fileStateTracker,
+  context: FileToolContext | undefined, absolutePath: string, content: string, options: RecordFileReadOptions, tracker: FileStateTracker = fileStateTracker,
 ): void {
-  const session = context?.sessionId
-  if (session === undefined || session === '') {
-    return
-  }
-  tracker.record(session, absolutePath, content, options)
+  if (context?.sessionId) tracker.record(context.sessionId, absolutePath, content, options)
 }
 
-interface FileDrift {
-  readonly reason: 'modified' | 'never-read'
-  /** Rendered change summary, absent when the recorded read was too partial or too large to diff. */
-  readonly report: string | undefined
-}
+interface FileDrift { readonly reason: 'modified' | 'never-read'; readonly report: string | undefined }
 
-function assessDrift(
-  record: FileReadRecord | undefined,
-  stats: { readonly mtimeMs: number; readonly size: number },
-  current: string,
-): FileDrift | undefined {
-  if (record === undefined) {
-    return { reason: 'never-read', report: undefined }
-  }
-  if (record.mtimeMs >= stats.mtimeMs && record.size === stats.size) {
-    return undefined
-  }
-  // Escape hatch: a rewrite that landed the same bytes — a formatter no-op, a checkout
-  // of the revision already on disk, a save with no change — moves the mtime and means
-  // nothing. The model's picture of the file is still exactly right.
-  if (digestOf(current) === record.digest) {
-    return undefined
-  }
-  return {
-    reason: 'modified',
-    report: record.snapshot === undefined ? undefined : describeChange(record.snapshot, current),
-  }
+function assessDrift(record: FileReadRecord | undefined, stats: StatBrief, current: string): FileDrift | undefined {
+  if (!record) return { reason: 'never-read', report: undefined }
+  if ((record.mtimeMs >= stats.mtimeMs && record.size === stats.size) || digestOf(current) === record.digest) return undefined
+  return { reason: 'modified', report: record.snapshot === undefined ? undefined : describeChange(record.snapshot, current) }
 }
 
 function refusalMessage(drift: FileDrift, request: GuardedWriteRequest): string {
-  const killSwitch = ' (set XERXES_FILE_FRESHNESS=off to disable this check)'
-  if (drift.reason === 'never-read') {
-    // Lead with the instruction the model can act on directly: the sentence
-    // names the tool, the exact path, and the recovery step in that order.
-    return request.toolName + ' requires reading "' + request.displayPath + '" first — read the file, then retry'
-      + killSwitch
-  }
-  if (drift.report === undefined) {
-    return 'changed on disk after you read it, and your read covered only part of the file so the changes cannot be '
-      + 'summarised here; read it again before rewriting it' + killSwitch
-  }
-  return 'changed on disk after you read it, and a whole-file write would discard those changes; read it again '
-    + 'before rewriting it' + killSwitch + '. What changed since your read:\n' + drift.report
+  if (drift.reason === 'never-read') return `${request.toolName} requires reading "${request.displayPath}" first — read the file, then retry${KILL_SWITCH}`
+  if (drift.report === undefined) return `changed on disk after you read it, and your read covered only part of the file so the changes cannot be summarised here; read it again before rewriting it${KILL_SWITCH}`
+  return `changed on disk after you read it, and a whole-file write would discard those changes; read it again before rewriting it${KILL_SWITCH}. What changed since your read:\n${drift.report}`
 }
 
-/**
- * Line-level summary of two texts, trimming the common head and tail.
- *
- * Deliberately not a real diff: this runs on the failure path of an edit, where a
- * quadratic Myers trace would turn a mistake into a stall. Common-prefix/suffix
- * trimming is linear and pins the changed region accurately enough to retry.
- */
 export function describeChange(before: string, after: string): string {
-  const beforeLines = before.split('\n')
-  const afterLines = after.split('\n')
-  let head = 0
-  while (head < beforeLines.length && head < afterLines.length && beforeLines[head] === afterLines[head]) {
-    head += 1
-  }
-  let tail = 0
-  while (
-    tail < beforeLines.length - head
-    && tail < afterLines.length - head
-    && beforeLines[beforeLines.length - 1 - tail] === afterLines[afterLines.length - 1 - tail]
-  ) {
-    tail += 1
-  }
-  const removed = beforeLines.slice(head, beforeLines.length - tail)
-  const added = afterLines.slice(head, afterLines.length - tail)
-  return [
-    'at line ' + (head + 1) + ': -' + removed.length + ' +' + added.length,
-    ...renderSide('-', removed),
-    ...renderSide('+', added),
-  ].join('\n')
+  const a = before.split('\n'), b = after.split('\n')
+  let head = 0, tail = 0
+  while (head < a.length && head < b.length && a[head] === b[head]) head += 1
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1
+  const removed = a.slice(head, a.length - tail), added = b.slice(head, b.length - tail)
+  const render = (mark: string, lines: readonly string[]) => [
+    ...lines.slice(0, MAX_REPORTED_LINES).map(l => mark + (l.length <= MAX_REPORTED_LINE_CHARS ? l : `${l.slice(0, MAX_REPORTED_LINE_CHARS)}…`)),
+    ...(lines.length > MAX_REPORTED_LINES ? [`${mark}… (${lines.length - MAX_REPORTED_LINES} more lines)`] : []),
+  ]
+  return [`at line ${head + 1}: -${removed.length} +${added.length}`, ...render('-', removed), ...render('+', added)].join('\n')
 }
 
-function renderSide(marker: string, lines: readonly string[]): string[] {
-  const shown = lines.slice(0, MAX_REPORTED_LINES).map(line => marker + truncateLine(line))
-  if (lines.length > MAX_REPORTED_LINES) {
-    shown.push(marker + '… (' + (lines.length - MAX_REPORTED_LINES) + ' more lines)')
-  }
-  return shown
-}
-
-function truncateLine(line: string): string {
-  return line.length <= MAX_REPORTED_LINE_CHARS ? line : line.slice(0, MAX_REPORTED_LINE_CHARS) + '…'
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST'
-}
-
-function digestOf(content: string): string {
-  return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 32)
-}
-
+function digestOf(content: string): string { return new Bun.CryptoHasher('sha256').update(content).digest('hex').slice(0, 32) }
 function booleanFlag(raw: string | undefined): boolean | undefined {
-  if (raw === undefined) {
-    return undefined
-  }
-  const normalized = raw.trim().toLowerCase()
-  if (normalized === '0' || normalized === 'false' || normalized === 'off' || normalized === 'no') {
-    return false
-  }
-  if (normalized === '1' || normalized === 'true' || normalized === 'on' || normalized === 'yes') {
-    return true
-  }
-  return undefined
+  if (raw === undefined) return undefined
+  const n = raw.trim().toLowerCase()
+  return n === '0' || n === 'false' || n === 'off' || n === 'no' ? false : n === '1' || n === 'true' || n === 'on' || n === 'yes' ? true : undefined
 }
-
-function positiveInteger(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback
-}
+function posInt(value: number | undefined, fallback: number): number { return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback }

@@ -1,21 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { postJson, providerUrl, type ChannelFetch } from './http.js'
-import {
-  resolveAccessToken,
-  stringValue,
-  throwOnProviderErrorCode,
-  urlWithQuery,
-  type ChannelAccessTokenProvider,
-  type RelayChannelTransport,
-} from './relay.js'
-import { createChannelMessage, MessageDirection, type ChannelMessage } from './types.js'
-import { parseJsonBody, WebhookChannel, type WebhookHeaders } from './webhooks.js'
+import { providerUrl, type ChannelFetch } from './http.js'
+import { resolveAccessToken, stringValue, urlWithQuery, type ChannelAccessTokenProvider, type RelayChannelTransport } from './relay.js'
+import { fetchOpt, relayInboundMessage, WebhookRelayAdapter } from './webhookRelay.js'
 
-const WECOM_API_BASE = 'https://qyapi.weixin.qq.com/'
-
-/** WeCom JSON bridge relay plus enterprise HTTP API sender. */
 export const WECOM_TRANSPORT: RelayChannelTransport = {
   inbound: 'webhook-relay',
   outbound: 'http-api',
@@ -30,71 +19,36 @@ export interface WeComChannelOptions {
   readonly tokenProvider?: ChannelAccessTokenProvider
 }
 
-/**
- * WeCom JSON-webhook relay and enterprise message API adapter.
- *
- * Official encrypted XML callbacks must be decrypted by an upstream relay;
- * this class intentionally accepts only their normalized JSON equivalents.
- */
-export class WeComChannel extends WebhookChannel {
-  readonly name = 'wecom'
-  readonly transport = WECOM_TRANSPORT
-
-  private readonly agentId: string | number
-  private readonly apiBaseUrl: string
-  private readonly fetchImplementation: ChannelFetch | undefined
-  private readonly staticToken: string
-  private readonly tokenProvider: ChannelAccessTokenProvider | undefined
+/** WeCom JSON-webhook relay and enterprise message API adapter. */
+export class WeComChannel extends WebhookRelayAdapter {
+  override readonly transport = WECOM_TRANSPORT
 
   constructor(options: WeComChannelOptions) {
-    super()
-    if (`${options.agentId}`.trim() === '') {
-      throw new TypeError('WeCom agentId must not be empty')
-    }
-    this.agentId = options.agentId
-    this.apiBaseUrl = options.apiBaseUrl ?? WECOM_API_BASE
-    this.fetchImplementation = options.fetchImplementation
-    this.staticToken = options.accessToken ?? ''
-    this.tokenProvider = options.tokenProvider
-  }
-
-  protected parseInbound(
-    _headers: WebhookHeaders,
-    body: Uint8Array,
-  ): readonly ChannelMessage[] {
-    const payload = parseJsonBody(body)
-    const text = stringValue(payload.Content) || stringValue(payload.content)
-    if (!text) {
-      return []
-    }
-    const sender = stringValue(payload.FromUserName) || stringValue(payload.from_user)
-    return [createChannelMessage({
-      channel: this.name,
-      direction: MessageDirection.INBOUND,
-      text,
-      channelUserId: sender,
-      roomId: sender,
-      platformMessageId: stringValue(payload.MsgId) || stringValue(payload.msg_id),
-      metadata: { event: stringValue(payload.Event) || stringValue(payload.event) },
-    })]
-  }
-
-  protected async sendOutbound(message: ChannelMessage): Promise<void> {
-    const recipient = message.channelUserId ?? message.roomId
-    if (!recipient) {
-      throw new TypeError('WeCom outbound messages require channelUserId or roomId')
-    }
-    const token = await resolveAccessToken(this.staticToken, this.tokenProvider, 'WeCom')
-    const url = urlWithQuery(providerUrl(this.apiBaseUrl, 'cgi-bin/message/send'), 'access_token', token)
-    const response = await postJson(url, {
-      body: {
-        touser: recipient,
-        msgtype: 'text',
-        agentid: this.agentId,
-        text: { content: message.text },
+    if (`${options.agentId}`.trim() === '') throw new TypeError('WeCom agentId must not be empty')
+    const apiBaseUrl = options.apiBaseUrl ?? 'https://qyapi.weixin.qq.com/'
+    const staticToken = options.accessToken ?? ''
+    super({
+      name: 'wecom', transport: WECOM_TRANSPORT, ...fetchOpt(options.fetchImplementation),
+      parseJson: p => {
+        const text = stringValue(p.Content) || stringValue(p.content)
+        if (!text) return undefined
+        const sender = stringValue(p.FromUserName) || stringValue(p.from_user)
+        return relayInboundMessage('wecom', text, {
+          channelUserId: sender, roomId: sender,
+          platformMessageId: stringValue(p.MsgId) || stringValue(p.msg_id),
+          metadata: { event: stringValue(p.Event) || stringValue(p.event) },
+        })
       },
-      ...(this.fetchImplementation ? { fetchImplementation: this.fetchImplementation } : {}),
+      send: async message => {
+        const recipient = message.channelUserId ?? message.roomId
+        if (!recipient) throw new TypeError('WeCom outbound messages require channelUserId or roomId')
+        const token = await resolveAccessToken(staticToken, options.tokenProvider, 'WeCom')
+        return {
+          url: urlWithQuery(providerUrl(apiBaseUrl, 'cgi-bin/message/send'), 'access_token', token),
+          body: { touser: recipient, msgtype: 'text', agentid: options.agentId, text: { content: message.text } },
+          provider: 'WeCom', errorField: 'errcode',
+        }
+      },
     })
-    throwOnProviderErrorCode(response, 'WeCom', 'errcode')
   }
 }

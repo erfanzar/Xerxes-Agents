@@ -1,90 +1,30 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises'
+import { appendFileSync, closeSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
 import { ValidationError } from '../core/errors.js'
 import { foldGoalChanges, readGoalChanges } from '../runtime/goalDomain.js'
 import { readGoalWake } from '../runtime/goalWake.js'
 import {
-  joinMetadataSidecar,
-  METADATA_SIDECAR_FIELD,
-  MetadataSidecarStore,
-  recordWithSidecar,
-  sidecarPathFor,
-  splitMetadata,
+  joinMetadataSidecar, METADATA_SIDECAR_FIELD, MetadataSidecarStore, recordWithSidecar, sidecarPathFor, splitMetadata,
 } from './metadataSidecar.js'
 import { inspectTranscriptEventLog, type TranscriptEventInspection } from './transcriptEventInspection.js'
+import { RESUME_REPLAY_SENTINEL, repairResumedTranscript, type PendingResumeReplay } from './resumeRepair.js'
 import {
-  RESUME_REPLAY_SENTINEL,
-  repairResumedTranscript,
-  type PendingResumeReplay,
-} from './resumeRepair.js'
-import {
-  decodeTranscriptBuffer,
-  encodeZstdTranscript,
-  readZstdSkippableHeader,
-  type ZstdTranscriptHeader,
+  decodeTranscriptBuffer, encodeZstdTranscript, readZstdSkippableHeader, type ZstdTranscriptHeader,
 } from './zstdTranscriptCodec.js'
 import {
-  encodeTranscriptEvent,
-  readTranscriptEventRecords,
-  transcriptMessageAppendedEvent,
-  type TranscriptEvent,
-  type TranscriptEventIdentity,
+  encodeTranscriptEvent, readTranscriptEventRecords, transcriptMessageAppendedEvent,
+  type TranscriptEvent, type TranscriptEventIdentity,
 } from './transcriptEventLog.js'
 
 export const DAEMON_SESSION_FORMAT = 'xerxes-daemon-session'
 export const DAEMON_SESSION_SCHEMA_VERSION = 2
-/** Explicit replay sentinel retained in persisted messages until a host replays the interrupted call. */
 export const INTERRUPTED_TOOL_RESULT = RESUME_REPLAY_SENTINEL
-
 export type RawMessage = Record<string, unknown>
-
-/**
- * Bytes read from the front of a transcript when only its summary fields are
- * wanted. Everything a listing renders is serialized before `messages`, so a
- * bounded head read answers the question without paying for the history.
- */
-const TRANSCRIPT_HEAD_BYTES = 32 * 1024
-/**
- * Upper bound for progressive head reads when a session's `metadata` grows
- * past 32 KiB (for example long `file_reads` or `compaction_history` records).
- * Stops immediately once `MESSAGES_KEY_MARKER` or EOF is reached so large
- * sessions never fall back to full transcript + `.jsonl` replay during listing.
- */
-const TRANSCRIPT_HEAD_STEP_BYTES: readonly number[] = [
-  TRANSCRIPT_HEAD_BYTES,
-  256 * 1024,
-  1024 * 1024,
-  4 * 1024 * 1024,
-]
-const MAX_LISTING_HEADER_CACHE = 2_048
-const LISTING_METADATA_KEYS: readonly string[] = [
-  'title',
-  'title_derived',
-  'project_root',
-  'last_message_at',
-  'parent_session_id',
-  'root_session_id',
-  'subagent_id',
-  'session_kind',
-  'model',
-  'status',
-  'goal_changes',
-]
-
-/**
- * `JSON.stringify(record, null, 2)` writes every top-level key behind a newline
- * and exactly two spaces. A real newline can never appear inside a JSON string
- * literal, so this sequence identifies the top-level `messages` key and not a
- * nested field or a transcript that merely talks about messages.
- */
-const MESSAGES_KEY_MARKER = '\n  "messages": ['
-
-/** Journal mutations are serialized by canonical transcript path across store instances. */
-const transcriptWrites = new Map<string, Promise<void>>()
 
 export const MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES = 16 * 1024
 export const MAX_PERSISTED_EXEC_DIFFS = 8
@@ -96,80 +36,116 @@ export const MAX_PERSISTED_EXEC_INPUTS_BYTES = 32 * 1024
 const MAX_PERSISTED_EXEC_INPUT_STRING_BYTES = 8 * 1024
 const PERSISTED_DIFF_CONTEXT_LINES = 3
 
+const MAX_SYNC_ATOMIC_WRITE_BYTES = 512 * 1024
+const TRANSCRIPT_HEAD_STEP_BYTES: readonly number[] = [8 * 1024, 64 * 1024, 256 * 1024, 1024 * 1024, 4 * 1024 * 1024]
+const MAX_LISTING_HEADER_CACHE = 2_048
+const MAX_PERSISTED_STATE_CACHE = 512
+const MAX_ENSURED_DIRS = 512
+const MAX_JOURNAL_SEQ_CACHE = 1_024
+const MAX_JOURNAL_LEASES = 32
+const NEXT_SEQUENCE_TAIL_BYTES = 64 * 1024
+const MESSAGES_KEY_MARKER = '\n  "messages": ['
+const ENCODER = new TextEncoder()
+let atomicWriteSeq = 0
+
+const LISTING_METADATA_KEYS: readonly string[] = [
+  'title', 'title_derived', 'project_root', 'last_message_at', 'parent_session_id',
+  'root_session_id', 'subagent_id', 'session_kind', 'model', 'status', 'goal_changes',
+]
+const KNOWN_TRANSCRIPT_KEYS = new Set([
+  'format', 'schema_version', 'session_id', 'key', 'agent_id', 'cwd', 'project_dir', 'workspace', 'updated_at',
+  'messages', 'message_count', 'generation', 'event_log_offset', 'journal_base', 'turn_count', 'interaction_mode',
+  'mode', 'plan_mode', 'api_calls_complete', 'total_api_calls', 'total_input_tokens', 'total_output_tokens',
+  'usage_complete', 'metadata', 'thinking_content', 'tool_executions', METADATA_SIDECAR_FIELD,
+])
+const PRESENTATION_FIELDS = ['turn_outcome', 'text', 'displayText', 'origin', 'checkpoint_partial', 'xerxes_actor', 'xerxes_interaction'] as const
+
+const transcriptWrites = new Map<string, Promise<void>>()
+const ensuredDirs = new Set<string>()
+const journalSeqCache = new Map<string, { readonly seq: number; readonly size: number; readonly ino: number }>()
+
+interface JournalLease {
+  readonly key: string; readonly lockPath: string; readonly token: string; readonly journalPath: string
+  fd: number | undefined; ino: number; size: number; seq: number
+  readonly acquiredAt: number; readonly maxHoldMs: number; readonly idleMs: number
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+const journalLeases = new Map<string, JournalLease>()
+const leasesByLockPath = new Map<string, JournalLease>()
+let exitHookInstalled = false
+
+function rememberDir(dir: string): void {
+  if (ensuredDirs.has(dir)) return
+  if (ensuredDirs.size >= MAX_ENSURED_DIRS) {
+    const oldest = ensuredDirs.keys().next().value
+    if (oldest !== undefined) ensuredDirs.delete(oldest)
+  }
+  ensuredDirs.add(dir)
+}
+const ensureDirSyncCached = (dir: string): void => { if (!ensuredDirs.has(dir)) { mkdirSync(dir, { recursive: true }); rememberDir(dir) } }
+const ensureDirCached = async (dir: string): Promise<void> => { if (!ensuredDirs.has(dir)) { await mkdir(dir, { recursive: true }); rememberDir(dir) } }
+
+function rememberJournalSeq(path: string, entry: { readonly seq: number; readonly size: number; readonly ino: number }): void {
+  journalSeqCache.delete(path)
+  journalSeqCache.set(path, entry)
+  if (journalSeqCache.size > MAX_JOURNAL_SEQ_CACHE) {
+    const oldest = journalSeqCache.keys().next().value
+    if (oldest !== undefined) journalSeqCache.delete(oldest)
+  }
+}
+
+function closeLeaseSync(lease: JournalLease): void {
+  if (lease.timer !== undefined) { clearTimeout(lease.timer); lease.timer = undefined }
+  if (lease.fd !== undefined) { try { closeSync(lease.fd) } catch {} lease.fd = undefined }
+  journalLeases.delete(lease.key)
+  if (leasesByLockPath.get(lease.lockPath) === lease) leasesByLockPath.delete(lease.lockPath)
+  removeOwnedLockSync(lease.lockPath, lease.token)
+}
+const releaseJournalLease = (key: string): void => { const l = journalLeases.get(key); if (l) closeLeaseSync(l) }
+const releaseJournalLeaseByLockPath = (lockPath: string): void => { const l = leasesByLockPath.get(lockPath); if (l) closeLeaseSync(l) }
+function installExitCleanup(): void {
+  if (exitHookInstalled) return
+  exitHookInstalled = true
+  process.once('exit', () => { for (const l of [...journalLeases.values()]) closeLeaseSync(l) })
+}
+
 function truncateUtf8ForTranscript(text: string, maxBytes: number): string {
   const totalBytes = Buffer.byteLength(text, 'utf8')
   if (totalBytes <= maxBytes) return text
   const marker = `\n… [truncated ${Math.max(1, Math.round((totalBytes - maxBytes) / 1024))} KB]`
-  // Reserve 1 extra byte for the `\n` separator when a non-empty tail is appended.
   const budget = Math.max(64, maxBytes - Buffer.byteLength(marker, 'utf8') - 1)
-  const headBudget = Math.floor(budget * 0.7)
-  const tailBudget = Math.max(0, budget - headBudget)
+  const headBudget = Math.floor(budget * 0.7), tailBudget = Math.max(0, budget - headBudget)
   const buf = Buffer.from(text, 'utf8')
   const head = buf.subarray(0, headBudget).toString('utf8').replace(/\uFFFD+$/u, '')
-  const tail = tailBudget > 0
-    ? buf.subarray(Math.max(headBudget, buf.length - tailBudget)).toString('utf8').replace(/^\uFFFD+/u, '')
-    : ''
+  const tail = tailBudget > 0 ? buf.subarray(Math.max(headBudget, buf.length - tailBudget)).toString('utf8').replace(/^\uFFFD+/u, '') : ''
   return tail ? `${head}${marker}\n${tail}` : `${head}${marker}`
 }
 
-/**
- * When a diff carries full-file before/after text that exceeds the persistence
- * budget, strip identical leading and trailing lines (preserving a small
- * context window) so the actual edit survives without storing megabytes of
- * unchanged file content on every tool execution.
- */
-function trimUnchangedDiffPair(
-  before: string,
-  after: string,
-  maxPerSideBytes: number,
-): { readonly before: string; readonly after: string } {
-  const beforeBytes = Buffer.byteLength(before, 'utf8')
-  const afterBytes = Buffer.byteLength(after, 'utf8')
-  if (beforeBytes <= maxPerSideBytes && afterBytes <= maxPerSideBytes) {
-    return { before, after }
-  }
-  const beforeLines = before.split('\n')
-  const afterLines = after.split('\n')
-  const minLen = Math.min(beforeLines.length, afterLines.length)
-  let prefix = 0
-  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) {
-    prefix += 1
-  }
-  let suffix = 0
-  while (
-    suffix < minLen - prefix
-    && beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
+function trimUnchangedDiffPair(before: string, after: string, maxPerSideBytes: number) {
+  if (Buffer.byteLength(before, 'utf8') <= maxPerSideBytes && Buffer.byteLength(after, 'utf8') <= maxPerSideBytes) return { before, after }
+  const bLines = before.split('\n'), aLines = after.split('\n'), minLen = Math.min(bLines.length, aLines.length)
+  let prefix = 0, suffix = 0
+  while (prefix < minLen && bLines[prefix] === aLines[prefix]) prefix += 1
+  while (suffix < minLen - prefix && bLines[bLines.length - 1 - suffix] === aLines[aLines.length - 1 - suffix]) suffix += 1
   const start = Math.max(0, prefix - PERSISTED_DIFF_CONTEXT_LINES)
-  const endBefore = Math.min(beforeLines.length, beforeLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)
-  const endAfter = Math.min(afterLines.length, afterLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)
-  const trimmedBefore = beforeLines.slice(start, endBefore).join('\n')
-  const trimmedAfter = afterLines.slice(start, endAfter).join('\n')
   return {
-    before: truncateUtf8ForTranscript(trimmedBefore, maxPerSideBytes),
-    after: truncateUtf8ForTranscript(trimmedAfter, maxPerSideBytes),
+    before: truncateUtf8ForTranscript(bLines.slice(start, Math.min(bLines.length, bLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)).join('\n'), maxPerSideBytes),
+    after: truncateUtf8ForTranscript(aLines.slice(start, Math.min(aLines.length, aLines.length - suffix + PERSISTED_DIFF_CONTEXT_LINES)).join('\n'), maxPerSideBytes),
   }
 }
 
 function compactPersistedDiff(diff: unknown, maxFieldBytes = MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES): unknown {
   if (!isRecord(diff)) return diff
   const next: Record<string, unknown> = { ...diff }
-  if (typeof next.old_text === 'string' && typeof next.new_text === 'string') {
-    const trimmed = trimUnchangedDiffPair(next.old_text, next.new_text, maxFieldBytes)
-    next.old_text = trimmed.before
-    next.new_text = trimmed.after
+  for (const [b, a] of [['old_text', 'new_text'], ['before', 'after']] as const) {
+    if (typeof next[b] === 'string' && typeof next[a] === 'string') {
+      const t = trimUnchangedDiffPair(next[b] as string, next[a] as string, maxFieldBytes)
+      next[b] = t.before; next[a] = t.after
+    }
   }
-  if (typeof next.before === 'string' && typeof next.after === 'string') {
-    const trimmed = trimUnchangedDiffPair(next.before, next.after, maxFieldBytes)
-    next.before = trimmed.before
-    next.after = trimmed.after
-  }
-  for (const field of ['old_text', 'new_text', 'before', 'after', 'patch', 'unified'] as const) {
-    const raw = next[field]
-    if (typeof raw === 'string' && Buffer.byteLength(raw, 'utf8') > maxFieldBytes) {
-      next[field] = truncateUtf8ForTranscript(raw, maxFieldBytes)
+  for (const f of ['old_text', 'new_text', 'before', 'after', 'patch', 'unified'] as const) {
+    if (typeof next[f] === 'string' && Buffer.byteLength(next[f] as string, 'utf8') > maxFieldBytes) {
+      next[f] = truncateUtf8ForTranscript(next[f] as string, maxFieldBytes)
     }
   }
   return next
@@ -178,45 +154,28 @@ function compactPersistedDiff(diff: unknown, maxFieldBytes = MAX_PERSISTED_EXEC_
 function compactPersistedContentBlock(block: unknown): unknown {
   if (!isRecord(block)) return block
   const next: Record<string, unknown> = { ...block }
-  for (const field of ['text', 'content', 'uri', 'data'] as const) {
-    const raw = next[field]
-    if (typeof raw === 'string' && Buffer.byteLength(raw, 'utf8') > MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES) {
+  for (const f of ['text', 'content', 'uri', 'data'] as const) {
+    const raw = next[f]
+    if (typeof raw === 'string') {
       const bytes = Buffer.byteLength(raw, 'utf8')
-      next[field] = raw.startsWith('data:')
-        ? `[omitted inline data: ${Math.max(1, Math.round(bytes / 1024))} KB]`
-        : truncateUtf8ForTranscript(raw, MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES)
+      if (bytes > MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES) {
+        next[f] = raw.startsWith('data:') ? `[omitted inline data: ${Math.max(1, Math.round(bytes / 1024))} KB]` : truncateUtf8ForTranscript(raw, MAX_PERSISTED_EXEC_CONTENT_BLOCK_BYTES)
+      }
     }
   }
-  if (isRecord(next.resource)) {
-    next.resource = compactPersistedContentBlock(next.resource)
-  }
+  if (isRecord(next.resource)) next.resource = compactPersistedContentBlock(next.resource)
   return next
 }
 
-function compactPersistedValue(value: unknown, maxStringBytes: number, depth = 0): unknown {
-  if (typeof value === 'string') {
-    return Buffer.byteLength(value, 'utf8') > maxStringBytes
-      ? truncateUtf8ForTranscript(value, maxStringBytes)
-      : value
-  }
+function compactPersistedValue(value: unknown, maxBytes: number, depth = 0): unknown {
+  if (typeof value === 'string') return Buffer.byteLength(value, 'utf8') > maxBytes ? truncateUtf8ForTranscript(value, maxBytes) : value
   if (depth >= 4 || value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) {
-    return value.slice(0, 32).map(item => compactPersistedValue(item, maxStringBytes, depth + 1))
-  }
+  if (Array.isArray(value)) return value.slice(0, 32).map(item => compactPersistedValue(item, maxBytes, depth + 1))
   const out: Record<string, unknown> = {}
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = compactPersistedValue(entry, maxStringBytes, depth + 1)
-  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = compactPersistedValue(v, maxBytes, depth + 1)
   return out
 }
 
-/**
- * Bound and deduplicate one tool execution record before keeping it in memory
- * or writing it to a transcript snapshot.
- *
- * Prevents megabyte full-file edits from bloating `tool_executions` (and from
- * being duplicated twice under both `diff` and `diffs: [diff]`).
- */
 export function compactPersistedToolExecution(exec: unknown): unknown {
   if (!isRecord(exec)) return exec
   const next: Record<string, unknown> = { ...exec }
@@ -226,366 +185,161 @@ export function compactPersistedToolExecution(exec: unknown): unknown {
   if (next.inputs !== undefined) {
     const compacted = compactPersistedValue(next.inputs, MAX_PERSISTED_EXEC_INPUT_STRING_BYTES)
     const bytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
-    next.inputs = bytes > MAX_PERSISTED_EXEC_INPUTS_BYTES
-      ? { _truncated: `${Math.max(1, Math.round(bytes / 1024))} KB` }
-      : compacted
+    next.inputs = bytes > MAX_PERSISTED_EXEC_INPUTS_BYTES ? { _truncated: `${Math.max(1, Math.round(bytes / 1024))} KB` } : compacted
   }
   const rawDiff = exec.diff
   if (Array.isArray(next.diffs)) {
     const sliced = next.diffs.slice(0, MAX_PERSISTED_EXEC_DIFFS)
-    const perDiffFieldBytes = sliced.length > 1
-      ? Math.min(MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES, Math.max(2048, Math.floor(MAX_PERSISTED_EXEC_TOTAL_DIFFS_BYTES / (2 * sliced.length))))
-      : MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES
-    const compactedDiffs = sliced.map(entry => compactPersistedDiff(entry, perDiffFieldBytes))
-    if (compactedDiffs.length === 0) {
-      delete next.diffs
-      if (next.diff !== undefined) next.diff = compactPersistedDiff(next.diff)
-    } else if (compactedDiffs.length === 1) {
-      // Avoid 2x duplication: store a single diff under `diff` only.
-      const sameRaw = rawDiff === sliced[0] || (rawDiff !== undefined && JSON.stringify(rawDiff) === JSON.stringify(sliced[0]))
-      if (rawDiff === undefined || sameRaw) {
-        next.diff = compactedDiffs[0]
-        delete next.diffs
-      } else {
-        next.diff = compactPersistedDiff(rawDiff)
-        if (JSON.stringify(next.diff) === JSON.stringify(compactedDiffs[0])) {
-          delete next.diffs
-        } else {
-          next.diffs = compactedDiffs
-        }
-      }
+    const perDiff = sliced.length > 1 ? Math.min(MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES, Math.max(2048, Math.floor(MAX_PERSISTED_EXEC_TOTAL_DIFFS_BYTES / (2 * sliced.length)))) : MAX_PERSISTED_EXEC_DIFF_TEXT_BYTES
+    const compactedDiffs = sliced.map(e => compactPersistedDiff(e, perDiff))
+    const eq = (a: unknown, b: unknown): boolean => a === b || (a !== undefined && JSON.stringify(a) === JSON.stringify(b))
+    if (compactedDiffs.length === 0) { delete next.diffs; if (next.diff !== undefined) next.diff = compactPersistedDiff(next.diff) }
+    else if (compactedDiffs.length === 1) {
+      if (rawDiff === undefined || eq(rawDiff, sliced[0])) { next.diff = compactedDiffs[0]; delete next.diffs }
+      else { next.diff = compactPersistedDiff(rawDiff); if (eq(next.diff, compactedDiffs[0])) delete next.diffs; else next.diffs = compactedDiffs }
     } else {
       next.diffs = compactedDiffs
-      // Multi-file diff: drop redundant `diff` when it duplicates `diffs[0]`.
-      const sameFirst = rawDiff === sliced[0]
-        || (rawDiff !== undefined && JSON.stringify(rawDiff) === JSON.stringify(sliced[0]))
-        || (rawDiff !== undefined && JSON.stringify(compactPersistedDiff(rawDiff, perDiffFieldBytes)) === JSON.stringify(compactedDiffs[0]))
-      if (sameFirst) {
-        delete next.diff
-      } else if (rawDiff !== undefined) {
-        next.diff = compactPersistedDiff(rawDiff, perDiffFieldBytes)
-      }
+      if (eq(rawDiff, sliced[0]) || (rawDiff !== undefined && eq(compactPersistedDiff(rawDiff, perDiff), compactedDiffs[0]))) delete next.diff
+      else if (rawDiff !== undefined) next.diff = compactPersistedDiff(rawDiff, perDiff)
     }
-  } else if (next.diff !== undefined) {
-    next.diff = compactPersistedDiff(next.diff)
-  }
-  if (Array.isArray(next.content_blocks)) {
-    next.content_blocks = next.content_blocks
-      .slice(0, MAX_PERSISTED_EXEC_CONTENT_BLOCKS)
-      .map(compactPersistedContentBlock)
-  }
+  } else if (next.diff !== undefined) next.diff = compactPersistedDiff(next.diff)
+  if (Array.isArray(next.content_blocks)) next.content_blocks = next.content_blocks.slice(0, MAX_PERSISTED_EXEC_CONTENT_BLOCKS).map(compactPersistedContentBlock)
   return next
 }
 
 export interface DaemonTranscript {
-  readonly agentId: string
-  /** False when imported history predates exact cumulative API-call accounting. */
-  readonly apiCallsComplete?: boolean
-  readonly cwd: string
-  readonly extra: Readonly<Record<string, unknown>>
-  readonly format: 'bun-v2' | 'legacy-v1'
-  /** Monotonic persisted revision used to authorize transcript mutations. */
-  readonly generation?: number
-  /** Byte prefix of the append-only event log covered by this snapshot. */
-  readonly eventLogOffset?: number
-  readonly interactionMode: string
-  readonly key: string
-  readonly messages: readonly RawMessage[]
-  readonly metadata: Readonly<Record<string, unknown>>
-  /** Interrupted calls discovered while repairing the loaded transcript. */
-  readonly pendingResumeReplays: readonly PendingResumeReplay[]
-  readonly planMode: boolean
-  /**
-   * Length of the raw message list — including crash-journal replays — before
-   * resume repair shrank it. Journal indexes are absolute positions against
-   * that raw list, so journal retention is judged against this count rather
-   * than the repaired length.
-   */
-  readonly rawMessageCount?: number
-  readonly schemaVersion: number | undefined
-  readonly sessionId: string
-  readonly thinkingContent: readonly unknown[]
-  readonly toolExecutions: readonly unknown[]
-  /** Exact provider attempts, absent for transcripts written before this metric existed. */
-  readonly totalApiCalls?: number
-  readonly totalInputTokens: number
-  readonly totalOutputTokens: number
-  readonly turnCount: number
-  readonly updatedAt: string
-  /** False when token usage is partial; absent when an imported transcript cannot prove completeness. */
-  readonly usageComplete?: boolean
-  readonly workspace: string
+  readonly agentId: string; readonly apiCallsComplete?: boolean; readonly cwd: string
+  readonly extra: Readonly<Record<string, unknown>>; readonly format: 'bun-v2' | 'legacy-v1'
+  readonly generation?: number; readonly eventLogOffset?: number; readonly interactionMode: string
+  readonly key: string; readonly messages: readonly RawMessage[]; readonly metadata: Readonly<Record<string, unknown>>
+  readonly pendingResumeReplays: readonly PendingResumeReplay[]; readonly planMode: boolean
+  readonly rawMessageCount?: number; readonly schemaVersion: number | undefined; readonly sessionId: string
+  readonly thinkingContent: readonly unknown[]; readonly toolExecutions: readonly unknown[]
+  readonly totalApiCalls?: number; readonly totalInputTokens: number; readonly totalOutputTokens: number
+  readonly turnCount: number; readonly updatedAt: string; readonly usageComplete?: boolean; readonly workspace: string
 }
-
-export interface TranscriptLoadOptions {
-  readonly currentProjectDirectory: string
-  readonly requestedSessionKey: string
-  readonly workspaceRoot?: string
-}
-
+export interface TranscriptLoadOptions { readonly currentProjectDirectory: string; readonly requestedSessionKey: string; readonly workspaceRoot?: string }
 export interface DaemonTranscriptStoreOptions {
-  readonly currentProjectDirectory?: string
-  readonly directory: string
-  /** Write snapshots as Zstd-3 framed `.json.zst` with an RFC 8878 skippable header. */
-  readonly compressSnapshots?: boolean
-  /** Reclaim fully-covered `.jsonl` crash journals after an atomic snapshot commit. */
-  readonly reclaimCoveredJournal?: boolean
-  /** Maximum age before an unverifiable lock may be recovered. */
-  readonly lockStaleMs?: number
-  /** Maximum time a writer waits for an active cross-process owner. */
-  readonly lockWaitMs?: number
-  /** Optional diagnostic callback reporting whether save() used missing, header-only, or full read. */
-  readonly onSaveReadMode?: (mode: 'missing' | 'header' | 'full') => void
-  readonly workspaceRoot?: string
+  readonly currentProjectDirectory?: string; readonly directory: string; readonly compressSnapshots?: boolean
+  readonly reclaimCoveredJournal?: boolean; readonly lockStaleMs?: number; readonly lockWaitMs?: number
+  readonly onSaveReadMode?: (mode: 'missing' | 'header' | 'full') => void; readonly workspaceRoot?: string
 }
-
 export interface TranscriptSaveOptions {
-  /** Append preserves independently-added suffixes; rewrite replaces history exactly. */
-  readonly mode: 'append' | 'rewrite'
-  /** Generation observed when the caller loaded or last saved this transcript. */
-  readonly expectedGeneration: number
-  /** Message count at that generation; append treats everything after it as the caller's suffix. */
-  readonly expectedMessageCount?: number
-  /**
-   * Whether `messages` holds every message journalled so far, so the snapshot
-   * may claim the whole event log. Defaults to true for a rewrite and false
-   * for an append. A caller must pass false while a turn is in flight: its
-   * messages live only in the journal, and covering them makes a crash before
-   * the turn's own save unrecoverable.
-   */
-  readonly coversEventLog?: boolean
-  /** Receives the committed generation while the write is still serialized. */
-  readonly onSavedGeneration?: (generation: number) => void
+  readonly mode: 'append' | 'rewrite'; readonly expectedGeneration: number; readonly expectedMessageCount?: number
+  readonly coversEventLog?: boolean; readonly onSavedGeneration?: (generation: number) => void
 }
-
-
-/** Per-read overrides supplied by a daemon connection during initialization. */
-export interface DaemonTranscriptReadOptions {
-  readonly currentProjectDirectory?: string
-  readonly workspaceRoot?: string
-}
-
-/** Typed result that keeps absent history distinct from persisted bytes that cannot be resumed. */
+export interface DaemonTranscriptReadOptions { readonly currentProjectDirectory?: string; readonly workspaceRoot?: string }
 export type DaemonTranscriptLoadResult =
   | { readonly kind: 'loaded'; readonly transcript: DaemonTranscript }
   | { readonly kind: 'missing' }
   | { readonly kind: 'corrupt' }
-
-/** Only explicit resume IDs may load persisted state; slot keys always start fresh. */
-export function looksLikeSessionId(value: string): boolean {
-  return /^[0-9a-fA-F]{8,32}$/.test(value)
-}
-
-/** Normalize an unversioned Python transcript or a Bun v2 transcript without discarding unknown fields. */
-export function normalizeDaemonTranscript(raw: unknown, options: TranscriptLoadOptions): DaemonTranscript | undefined {
-  if (!isRecord(raw)) {
-    return undefined
-  }
-  const messages = raw.messages
-  if (!Array.isArray(messages)) {
-    return undefined
-  }
-  // Journal indexes are absolute positions into this raw list (load() has
-  // already spliced replayable entries onto it). Resume repair below may
-  // shrink it, so the pre-repair length is captured here for journal
-  // retention decisions; judging coverage by the repaired length would keep
-  // already-covered entries and re-splice them as duplicates on the next load.
-  const rawMessageCount = messages.length
-  // One malformed entry must not destroy the whole transcript: drop it and
-  // keep the rest, since load() returning undefined would let the next save
-  // atomically overwrite the persisted history.
-  const validMessages = messages.filter(isRecord)
-  const droppedMessages = messages.length - validMessages.length
-  if (droppedMessages > 0) {
-    console.warn(`Skipping ${droppedMessages} malformed message(s) in transcript ${stringValue(raw.session_id) || options.requestedSessionKey}`)
-  }
-  const rawSessionId = stringValue(raw.session_id) || options.requestedSessionKey
-  if (!rawSessionId) {
-    return undefined
-  }
-  const format = raw.format === DAEMON_SESSION_FORMAT ? 'bun-v2' : 'legacy-v1'
-  const knownKeys = new Set([
-    'format', 'schema_version', 'session_id', 'key', 'agent_id', 'cwd', 'project_dir', 'workspace', 'updated_at', 'messages',
-    'message_count', 'generation', 'event_log_offset', 'journal_base',
-    'turn_count', 'interaction_mode', 'mode', 'plan_mode', 'api_calls_complete', 'total_api_calls', 'total_input_tokens',
-    'total_output_tokens',
-    'usage_complete', 'metadata',
-    'thinking_content', 'tool_executions',
-    // Resolved by the store before normalization; never round-tripped as an
-    // unknown field, or a later save would carry stale references.
-    METADATA_SIDECAR_FIELD,
-  ])
-  const extra = Object.fromEntries(Object.entries(raw).filter(([key]) => !knownKeys.has(key)))
-  const cwd = normalizeProjectDirectory(
-    stringValue(raw.cwd) || stringValue(raw.project_dir) || options.currentProjectDirectory,
-    options.currentProjectDirectory,
-    options.workspaceRoot,
-  )
-  const repair = repairResumedTranscript(validMessages)
-  const totalApiCalls = optionalIntegerValue(raw.total_api_calls)
-  const eventLogOffset = optionalNonNegativeInteger(raw.event_log_offset)
-  const metadata = isRecord(raw.metadata) ? raw.metadata : {}
-  validateGoalMetadata(metadata)
-  readGoalWake(metadata, rawSessionId)
-  return {
-    format,
-    schemaVersion: numberValue(raw.schema_version),
-    generation: integerValue(raw.generation),
-    ...(eventLogOffset === undefined ? {} : { eventLogOffset }),
-    sessionId: rawSessionId,
-    // Resume always binds to the caller's requested ID, never stale slot keys stored on disk.
-    key: options.requestedSessionKey,
-    agentId: stringValue(raw.agent_id) || 'default',
-    ...(typeof raw.api_calls_complete === 'boolean' ? { apiCallsComplete: raw.api_calls_complete } : {}),
-    cwd,
-    workspace: stringValue(raw.workspace),
-    updatedAt: stringValue(raw.updated_at),
-    messages: repair.messages,
-    pendingResumeReplays: repair.pendingReplays,
-    rawMessageCount,
-    turnCount: integerValue(raw.turn_count),
-    interactionMode: stringValue(raw.interaction_mode) || stringValue(raw.mode) || 'code',
-    planMode: booleanValue(raw.plan_mode),
-    ...(totalApiCalls === undefined ? {} : { totalApiCalls }),
-    totalInputTokens: integerValue(raw.total_input_tokens),
-    totalOutputTokens: integerValue(raw.total_output_tokens),
-    ...(typeof raw.usage_complete === 'boolean' ? { usageComplete: raw.usage_complete } : {}),
-    metadata,
-    thinkingContent: Array.isArray(raw.thinking_content) ? raw.thinking_content.slice(-32) : [],
-    toolExecutions: Array.isArray(raw.tool_executions)
-      ? raw.tool_executions.slice(-200).map(compactPersistedToolExecution)
-      : [],
-    extra,
-  }
-}
-
-/** Return repaired messages only when a legacy caller does not need replay descriptors. */
-export function repairToolPairs(messages: readonly RawMessage[]): RawMessage[] {
-  return [...repairResumedTranscript(messages).messages]
-}
-
-/**
- * Serialize v2 as a Python-readable superset of the legacy transcript shape.
- *
- * Every field a session listing renders is emitted before `messages` so a
- * reader that only wants the summary can stop at the head of the file. The
- * order is the only thing that changed for existing readers: they look fields
- * up by key, and `message_count` is additive.
- */
-export function daemonTranscriptRecord(transcript: DaemonTranscript): Record<string, unknown> {
-  return {
-    ...transcript.extra,
-    format: DAEMON_SESSION_FORMAT,
-    schema_version: DAEMON_SESSION_SCHEMA_VERSION,
-    session_id: transcript.sessionId,
-    key: transcript.key,
-    agent_id: transcript.agentId,
-    ...(transcript.apiCallsComplete === undefined ? {} : { api_calls_complete: transcript.apiCallsComplete }),
-    cwd: transcript.cwd,
-    workspace: transcript.workspace,
-    updated_at: transcript.updatedAt || new Date().toISOString(),
-    generation: transcript.generation ?? 0,
-    ...(transcript.eventLogOffset === undefined ? {} : { event_log_offset: transcript.eventLogOffset }),
-    turn_count: transcript.turnCount,
-    message_count: transcript.messages.length,
-    // Journal coverage watermark: the number of raw-list positions this
-    // snapshot subsumes. Journal indexes are absolute against that raw list,
-    // so a save that shrinks history must publish the new base or later
-    // entries numbered from it would be misjudged as covered and deleted
-    // before their messages were ever persisted. Unknown to older readers,
-    // which look fields up by key.
-    journal_base: transcript.messages.length,
-    interaction_mode: transcript.interactionMode,
-    plan_mode: transcript.planMode,
-    ...(transcript.totalApiCalls === undefined ? {} : { total_api_calls: transcript.totalApiCalls }),
-    total_input_tokens: transcript.totalInputTokens,
-    total_output_tokens: transcript.totalOutputTokens,
-    ...(transcript.usageComplete === undefined ? {} : { usage_complete: transcript.usageComplete }),
-    metadata: transcript.metadata,
-    messages: transcript.messages,
-    thinking_content: transcript.thinkingContent.slice(-32),
-    tool_executions: transcript.toolExecutions.slice(-200).map(compactPersistedToolExecution),
-  }
-}
-
-/** Summary fields of one transcript, read without parsing its message history. */
 export interface DaemonTranscriptHeader {
-  readonly agentId: string
-  readonly cwd: string
-  readonly key: string
-  readonly messageCount: number
-  readonly metadata: Readonly<Record<string, unknown>>
-  readonly sessionId: string
-  readonly turnCount: number
-  readonly updatedAt: string
+  readonly agentId: string; readonly cwd: string; readonly key: string; readonly messageCount: number
+  readonly metadata: Readonly<Record<string, unknown>>; readonly sessionId: string; readonly turnCount: number; readonly updatedAt: string
 }
-
-/**
- * Outcome of a head read.
- *
- * `truncated` is not a failure: the record is well-formed but its summary
- * fields do not all fit in the head — a transcript written before the field
- * reorder, or one whose unknown-field prefix is unusually wide. The caller
- * falls back to a full load for those. `unreadable` means the bytes on disk
- * are not a transcript at all.
- */
 export type DaemonTranscriptHeaderResult =
   | { readonly header: DaemonTranscriptHeader; readonly kind: 'header' }
   | { readonly kind: 'truncated' }
   | { readonly kind: 'unreadable' }
-
-/** One transcript file as seen by `stat` alone. */
-export interface DaemonTranscriptEntry {
-  readonly modifiedAtMillis: number
-  readonly path: string
-  readonly sessionId: string
-  readonly sizeBytes: number
-}
-
-/** Record one persisted message in the crash journal. Never throws. */
+export interface DaemonTranscriptEntry { readonly modifiedAtMillis: number; readonly path: string; readonly sessionId: string; readonly sizeBytes: number }
 export type TranscriptMessageJournalAppend = (message: RawMessage, index: number) => void
-
-export function transcriptHasHistory(transcript: Pick<DaemonTranscript, 'messages' | 'turnCount'> & {
-  readonly metadata?: Readonly<Record<string, unknown>>
-}): boolean {
-  const hasGoalHistory = transcript.metadata === undefined
-    ? false
-    : validateGoalMetadata(transcript.metadata)
-  const hasImportedOrigin = Boolean(
-    transcript.metadata
-    && typeof transcript.metadata.imported_from === 'object'
-    && transcript.metadata.imported_from !== null,
-  )
-  if (transcript.turnCount > 0 || hasImportedOrigin) return true
-  // A completed exchange requires at least one assistant message. User-only
-  // transcripts are dead attempts — a prompt whose turn never produced a
-  // reply — and must neither persist nor list as sessions, or every failed
-  // launch litters the session list with phantom rows.
-  return transcript.messages.some(message => message.role === 'assistant') || hasGoalHistory
+export interface FileLockOptions { readonly label?: string; readonly staleMs: number; readonly waitMs: number }
+interface FileLockMetadata { readonly createdAt: number; readonly pid: number; readonly token: string }
+interface PersistedStateCacheEntry {
+  readonly format: 'json' | 'zst'; readonly ino: bigint; readonly size: bigint; readonly mtimeNs: bigint; readonly ctimeNs: bigint
+  readonly generation: number; readonly eventLogOffset: number; readonly contextControls?: unknown
 }
 
-/** Validate goal metadata and recognize even a cleared goal as durable history. */
+export const looksLikeSessionId = (value: string): boolean => /^[0-9a-fA-F]{8,32}$/.test(value)
+
+export function normalizeDaemonTranscript(raw: unknown, options: TranscriptLoadOptions): DaemonTranscript | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.messages)) return undefined
+  const rawMessageCount = raw.messages.length, validMessages = raw.messages.filter(isRecord), dropped = rawMessageCount - validMessages.length
+  const rawSessionId = strVal(raw.session_id) || options.requestedSessionKey
+  if (dropped > 0) console.warn(`Skipping ${dropped} malformed message(s) in transcript ${rawSessionId}`)
+  if (!rawSessionId) return undefined
+  const repair = repairResumedTranscript(validMessages)
+  const totalApiCalls = optInt(raw.total_api_calls), eventLogOffset = optNonNegInt(raw.event_log_offset)
+  const metadata = isRecord(raw.metadata) ? raw.metadata : {}
+  validateGoalMetadata(metadata)
+  readGoalWake(metadata, rawSessionId)
+  return {
+    format: raw.format === DAEMON_SESSION_FORMAT ? 'bun-v2' : 'legacy-v1',
+    schemaVersion: typeof raw.schema_version === 'number' && Number.isFinite(raw.schema_version) ? raw.schema_version : undefined,
+    generation: intVal(raw.generation),
+    ...(eventLogOffset === undefined ? {} : { eventLogOffset }),
+    sessionId: rawSessionId, key: options.requestedSessionKey, agentId: strVal(raw.agent_id) || 'default',
+    ...(typeof raw.api_calls_complete === 'boolean' ? { apiCallsComplete: raw.api_calls_complete } : {}),
+    cwd: normalizeProjectDirectory(strVal(raw.cwd) || strVal(raw.project_dir) || options.currentProjectDirectory, options.currentProjectDirectory, options.workspaceRoot),
+    workspace: strVal(raw.workspace), updatedAt: strVal(raw.updated_at),
+    messages: repair.messages, pendingResumeReplays: repair.pendingReplays, rawMessageCount,
+    turnCount: intVal(raw.turn_count), interactionMode: strVal(raw.interaction_mode) || strVal(raw.mode) || 'code',
+    planMode: raw.plan_mode === true, ...(totalApiCalls === undefined ? {} : { totalApiCalls }),
+    totalInputTokens: intVal(raw.total_input_tokens), totalOutputTokens: intVal(raw.total_output_tokens),
+    ...(typeof raw.usage_complete === 'boolean' ? { usageComplete: raw.usage_complete } : {}),
+    metadata,
+    thinkingContent: Array.isArray(raw.thinking_content) ? raw.thinking_content.slice(-32) : [],
+    toolExecutions: Array.isArray(raw.tool_executions) ? raw.tool_executions.slice(-200).map(compactPersistedToolExecution) : [],
+    extra: Object.fromEntries(Object.entries(raw).filter(([k]) => !KNOWN_TRANSCRIPT_KEYS.has(k))),
+  }
+}
+
+export const repairToolPairs = (messages: readonly RawMessage[]): RawMessage[] => [...repairResumedTranscript(messages).messages]
+
+export function daemonTranscriptRecord(t: DaemonTranscript): Record<string, unknown> {
+  return {
+    ...t.extra, format: DAEMON_SESSION_FORMAT, schema_version: DAEMON_SESSION_SCHEMA_VERSION,
+    session_id: t.sessionId, key: t.key, agent_id: t.agentId,
+    ...(t.apiCallsComplete === undefined ? {} : { api_calls_complete: t.apiCallsComplete }),
+    cwd: t.cwd, workspace: t.workspace, updated_at: t.updatedAt || new Date().toISOString(),
+    generation: t.generation ?? 0, ...(t.eventLogOffset === undefined ? {} : { event_log_offset: t.eventLogOffset }),
+    turn_count: t.turnCount, message_count: t.messages.length, journal_base: t.messages.length,
+    interaction_mode: t.interactionMode, plan_mode: t.planMode,
+    ...(t.totalApiCalls === undefined ? {} : { total_api_calls: t.totalApiCalls }),
+    total_input_tokens: t.totalInputTokens, total_output_tokens: t.totalOutputTokens,
+    ...(t.usageComplete === undefined ? {} : { usage_complete: t.usageComplete }),
+    metadata: t.metadata, messages: t.messages,
+    thinking_content: t.thinkingContent.slice(-32),
+    tool_executions: t.toolExecutions.slice(-200).map(compactPersistedToolExecution),
+  }
+}
+
+export function transcriptHasHistory(t: Pick<DaemonTranscript, 'messages' | 'turnCount'> & { readonly metadata?: Readonly<Record<string, unknown>> }): boolean {
+  const hasGoal = t.metadata !== undefined && validateGoalMetadata(t.metadata)
+  const hasImported = Boolean(t.metadata && typeof t.metadata.imported_from === 'object' && t.metadata.imported_from !== null)
+  return t.turnCount > 0 || hasImported || hasGoal || t.messages.some(m => m.role === 'assistant')
+}
+
 function validateGoalMetadata(metadata: Readonly<Record<string, unknown>>): boolean {
-  const raw = metadata.goal_changes
-  if (!Array.isArray(raw) || raw.length === 0) return false
+  if (!Array.isArray(metadata.goal_changes) || metadata.goal_changes.length === 0) return false
   const changes = readGoalChanges(metadata)
   if (changes.length === 0) return false
   foldGoalChanges(changes)
   return true
 }
 
-/** Filesystem store for legacy-compatible daemon transcripts. */
+function buildZstdHeader(params: {
+  sessionId: string; key: string; agentId: string; cwd: string; workspace: string; updatedAt: string
+  generation: number; eventLogOffset: number; turnCount: number; messageCount: number; metadata: Readonly<Record<string, unknown>>
+}): ZstdTranscriptHeader {
+  return {
+    v: 3, session_id: params.sessionId, key: params.key, agent_id: params.agentId, cwd: params.cwd,
+    workspace: params.workspace, updated_at: params.updatedAt, generation: params.generation,
+    event_log_offset: params.eventLogOffset, turn_count: params.turnCount, message_count: params.messageCount,
+    ...(params.metadata.context_controls !== undefined ? { context_controls: params.metadata.context_controls } : {}),
+    metadata: compactListingMetadata(params.metadata),
+  }
+}
+
 export class DaemonTranscriptStore {
   private readonly currentProjectDirectory: string
   private readonly directory: string
   private readonly compressSnapshots: boolean
   private readonly reclaimCoveredJournal: boolean
   private readonly sidecars = new MetadataSidecarStore()
-  private readonly listingHeaderCache = new Map<string, {
-    readonly modifiedAtMillis: number
-    readonly sizeBytes: number
-    readonly result: DaemonTranscriptHeaderResult
-  }>()
+  private readonly listingHeaderCache = new Map<string, { readonly modifiedAtMillis: number; readonly sizeBytes: number; readonly result: DaemonTranscriptHeaderResult }>()
+  private readonly persistedStateCache = new Map<string, PersistedStateCacheEntry>()
+  private readonly noSidecarSessions = new Set<string>()
   private readonly lockStaleMs: number
   private readonly lockWaitMs: number
   private readonly onSaveReadMode: ((mode: 'missing' | 'header' | 'full') => void) | undefined
@@ -603,253 +357,145 @@ export class DaemonTranscriptStore {
   }
 
   async load(sessionKey: string, options: DaemonTranscriptReadOptions = {}): Promise<DaemonTranscript | undefined> {
-    if (!looksLikeSessionId(sessionKey)) {
-      return undefined
-    }
+    if (!looksLikeSessionId(sessionKey)) return undefined
     const raw = await this.readReplayedRecord(sessionKey)
     if (raw === undefined) return undefined
-    const workspaceRoot = options.workspaceRoot ?? this.workspaceRoot
+    const wsRoot = options.workspaceRoot ?? this.workspaceRoot
     return normalizeDaemonTranscript(raw, {
       currentProjectDirectory: options.currentProjectDirectory ?? this.currentProjectDirectory,
-      requestedSessionKey: sessionKey,
-      ...(workspaceRoot ? { workspaceRoot } : {}),
+      requestedSessionKey: sessionKey, ...(wsRoot ? { workspaceRoot: wsRoot } : {}),
     })
   }
 
-  /** Load while preserving the security-relevant distinction between absent and corrupt history. */
-  async loadResult(
-    sessionKey: string,
-    options: DaemonTranscriptReadOptions = {},
-  ): Promise<DaemonTranscriptLoadResult> {
+  async loadResult(sessionKey: string, options: DaemonTranscriptReadOptions = {}): Promise<DaemonTranscriptLoadResult> {
     const transcript = await this.load(sessionKey, options)
     if (transcript) return { kind: 'loaded', transcript }
     if (!looksLikeSessionId(sessionKey)) return { kind: 'missing' }
-    const existingPath = await this.resolveSnapshotPath(sessionKey)
-    if (existingPath) return { kind: 'corrupt' }
-    return { kind: 'missing' }
+    return (await this.resolveSnapshotPath(sessionKey)) ? { kind: 'corrupt' } : { kind: 'missing' }
   }
 
-  /**
-   * Read only the fields a listing renders, without parsing the history.
-   *
-   * Reports why it could not answer rather than returning undefined: a caller
-   * that cannot tell "wide record" from "corrupt file" either drops real
-   * sessions or reloads every file to be safe.
-   */
   async readHeader(sessionId: string): Promise<DaemonTranscriptHeaderResult> {
     const zstPath = this.zstdPathFor(sessionId)
-    const zstHeader = await readZstdSkippableHeader(zstPath)
-    if (zstHeader) {
-      return this.headerFromZstd(zstHeader, sessionId)
+    if (statSync(zstPath, { throwIfNoEntry: false })?.isFile()) {
+      const zst = await readZstdSkippableHeader(zstPath)
+      if (zst) return this.headerResult(zst as unknown as Record<string, unknown>, sessionId)
     }
-    let head = ''
-    try {
-      const handle = await open(this.pathFor(sessionId), 'r')
-      try {
-        let totalRead = 0
-        const chunks: Buffer[] = []
-        for (const targetBytes of TRANSCRIPT_HEAD_STEP_BYTES) {
-          const toRead = targetBytes - totalRead
-          if (toRead <= 0) break
-          const chunk = Buffer.allocUnsafe(toRead)
-          let chunkRead = 0
-          while (chunkRead < toRead) {
-            const { bytesRead } = await handle.read(chunk, chunkRead, toRead - chunkRead, totalRead + chunkRead)
-            if (bytesRead === 0) break
-            chunkRead += bytesRead
-          }
-          if (chunkRead > 0) {
-            chunks.push(chunkRead === toRead ? chunk : chunk.subarray(0, chunkRead))
-            totalRead += chunkRead
-          }
-          head = chunks.length === 1 ? chunks[0]!.toString('utf8') : Buffer.concat(chunks, totalRead).toString('utf8')
-          if (!head.trimStart().startsWith('{')) {
-            return { kind: 'unreadable' }
-          }
-          if (head.includes(MESSAGES_KEY_MARKER) || chunkRead < toRead) {
-            break
-          }
-        }
-      } finally {
-        await handle.close()
-      }
-    } catch (error) {
-      // A session whose first turn never reached a snapshot exists only as its
-      // journal; the full load can still answer for it.
-      if (isMissing(error) && await this.hasEventLog(sessionId)) return { kind: 'truncated' }
-      return { kind: 'unreadable' }
-    }
-    return this.parseHeader(head, sessionId)
+    const head = await readTranscriptHead(this.pathFor(sessionId))
+    if (head.kind === 'missing') return this.hasEventLogSync(sessionId) ? { kind: 'truncated' } : { kind: 'unreadable' }
+    if (head.kind === 'unreadable') return { kind: 'unreadable' }
+    const parsed = parseHeadJson(head.text)
+    if (parsed.kind !== 'ok') return parsed
+    return typeof parsed.raw.message_count === 'number' ? this.headerResult(parsed.raw, sessionId) : { kind: 'truncated' }
   }
 
-  /**
-   * Read a compact, `mtime+size`-validated header for session listings.
-   * Strips bulky non-listing metadata keys (`file_reads`, `compaction_history`,
-   * subagent snapshots) before caching in a bounded LRU so listing thousands
-   * of sessions stays fast and never pins megabytes of metadata in RAM.
-   */
-  async readListingHeader(
-    sessionId: string,
-    hint?: Pick<DaemonTranscriptEntry, 'modifiedAtMillis' | 'sizeBytes'>,
-  ): Promise<DaemonTranscriptHeaderResult> {
+  private headerResult(raw: Record<string, unknown>, sessionId: string): DaemonTranscriptHeaderResult {
+    return {
+      kind: 'header',
+      header: {
+        agentId: strVal(raw.agent_id) || 'default',
+        cwd: normalizeProjectDirectory(strVal(raw.cwd) || strVal(raw.project_dir) || this.currentProjectDirectory, this.currentProjectDirectory, this.workspaceRoot),
+        key: strVal(raw.key) || sessionId, messageCount: intVal(raw.message_count),
+        metadata: isRecord(raw.metadata) ? raw.metadata : {},
+        sessionId: strVal(raw.session_id) || sessionId, turnCount: intVal(raw.turn_count), updatedAt: strVal(raw.updated_at),
+      },
+    }
+  }
+
+  async readListingHeader(sessionId: string, hint?: Pick<DaemonTranscriptEntry, 'modifiedAtMillis' | 'sizeBytes'>): Promise<DaemonTranscriptHeaderResult> {
     if (hint) {
       const cached = this.listingHeaderCache.get(sessionId)
       if (cached && cached.modifiedAtMillis === hint.modifiedAtMillis && cached.sizeBytes === hint.sizeBytes) {
-        this.listingHeaderCache.delete(sessionId)
-        this.listingHeaderCache.set(sessionId, cached)
+        this.listingHeaderCache.delete(sessionId); this.listingHeaderCache.set(sessionId, cached)
         return cached.result
       }
     }
-    const rawResult = await this.readHeader(sessionId)
-    const compactResult: DaemonTranscriptHeaderResult = rawResult.kind === 'header'
-      ? {
-          kind: 'header',
-          header: {
-            ...rawResult.header,
-            metadata: compactListingMetadata(rawResult.header.metadata),
-          },
-        }
-      : rawResult
+    const raw = await this.readHeader(sessionId)
+    const compact: DaemonTranscriptHeaderResult = raw.kind === 'header'
+      ? { kind: 'header', header: { ...raw.header, metadata: compactListingMetadata(raw.header.metadata) } }
+      : raw
     if (hint) {
       this.listingHeaderCache.delete(sessionId)
-      this.listingHeaderCache.set(sessionId, {
-        modifiedAtMillis: hint.modifiedAtMillis,
-        sizeBytes: hint.sizeBytes,
-        result: compactResult,
-      })
-      while (this.listingHeaderCache.size > MAX_LISTING_HEADER_CACHE) {
+      this.listingHeaderCache.set(sessionId, { modifiedAtMillis: hint.modifiedAtMillis, sizeBytes: hint.sizeBytes, result: compact })
+      if (this.listingHeaderCache.size > MAX_LISTING_HEADER_CACHE) {
         const oldest = this.listingHeaderCache.keys().next().value
-        if (oldest === undefined) break
-        this.listingHeaderCache.delete(oldest)
+        if (oldest !== undefined) this.listingHeaderCache.delete(oldest)
       }
     }
-    return compactResult
+    return compact
   }
 
-  /** Enumerate transcript files by `stat` alone, newest modification first. */
   async listEntries(): Promise<DaemonTranscriptEntry[]> {
     let entries: string[]
-    try {
-      entries = await readdir(this.directory)
-    } catch {
-      return []
-    }
-    const zstIds = new Set(entries.filter(entry => entry.endsWith('.json.zst')).map(entry => basename(entry, '.json.zst')))
-    const jsonIds = new Set(entries.filter(entry => entry.endsWith('.json')).map(entry => basename(entry, '.json')))
+    try { entries = await readdir(this.directory) } catch { return [] }
+    const zstIds = new Set(entries.filter(e => e.endsWith('.json.zst')).map(e => basename(e, '.json.zst')))
+    const jsonIds = new Set(entries.filter(e => e.endsWith('.json')).map(e => basename(e, '.json')))
     const snapshots = new Set([...zstIds, ...jsonIds])
-    // A journal with no snapshot beside it is a session whose first turn never
-    // finished saving; it lists through its journal until the first save.
-    const orphanedJournals = entries
-      .filter(entry => entry.endsWith('.jsonl') && !snapshots.has(basename(entry, '.jsonl')))
-      .map(entry => basename(entry, '.jsonl'))
-      .filter(looksLikeSessionId)
-    const stats = await Promise.all(
-      [...[...snapshots].filter(looksLikeSessionId).map(sessionId => ({ sessionId, orphaned: false, compressed: zstIds.has(sessionId) })),
-        ...orphanedJournals.map(sessionId => ({ sessionId, orphaned: true, compressed: false }))]
-        .map(async ({ sessionId, orphaned, compressed }): Promise<DaemonTranscriptEntry | undefined> => {
-          const path = orphaned
-            ? this.journalPathFor(sessionId)
-            : compressed
-              ? this.zstdPathFor(sessionId)
-              : this.pathFor(sessionId)
-          try {
-            const info = await stat(path)
-            return { modifiedAtMillis: info.mtimeMs, path, sessionId, sizeBytes: info.size }
-          } catch {
-            return undefined
-          }
-        }),
-    )
-    return stats
-      .filter((entry): entry is DaemonTranscriptEntry => entry !== undefined)
-      .sort((left, right) => right.modifiedAtMillis - left.modifiedAtMillis)
+    const targets = [
+      ...[...snapshots].filter(looksLikeSessionId).map(id => ({ sessionId: id, path: zstIds.has(id) ? this.zstdPathFor(id) : this.pathFor(id) })),
+      ...entries.filter(e => e.endsWith('.jsonl') && !snapshots.has(basename(e, '.jsonl'))).map(e => basename(e, '.jsonl')).filter(looksLikeSessionId).map(id => ({ sessionId: id, path: this.journalPathFor(id) })),
+    ]
+    const stats = await Promise.all(targets.map(async ({ sessionId, path }): Promise<DaemonTranscriptEntry | undefined> => {
+      try { const info = await stat(path); return { modifiedAtMillis: info.mtimeMs, path, sessionId, sizeBytes: info.size } } catch { return undefined }
+    }))
+    return stats.filter((e): e is DaemonTranscriptEntry => e !== undefined).sort((a, b) => b.modifiedAtMillis - a.modifiedAtMillis)
   }
 
-  /**
-   * Keep a live copy that lost a save conflict before the daemon drops it.
-   *
-   * The daemon evicts a session whose save conflicts with disk and reloads
-   * the disk copy. When the disk copy is the stale one, that eviction threw
-   * away every message since — a remote session lost an hour of work and
-   * reopened as it stood before its last compaction. The copy lands beside
-   * the transcripts, outside the listing, so it can be restored by hand.
-   */
   async preserveDivergent(sessionId: string, record: Record<string, unknown>, reason: string): Promise<string> {
-    const directory = join(this.directory, 'divergent')
-    await mkdir(directory, { recursive: true })
-    const path = join(directory, `${sessionId}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-    await atomicJsonWrite(path, { ...record, session_id: sessionId, divergent_reason: reason, preserved_at: new Date().toISOString() })
+    const dir = join(this.directory, 'divergent')
+    await ensureDirCached(dir)
+    const path = join(dir, `${sessionId}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+    await atomicWrite(path, `${JSON.stringify({ ...record, session_id: sessionId, divergent_reason: reason, preserved_at: new Date().toISOString() }, null, 2)}\n`)
     return path
   }
 
-  /** Sidecar holding messages persisted since the last full save. */
-  journalPathFor(sessionId: string): string {
-    return `${this.pathFor(sessionId)}l`
-  }
+  journalPathFor(sessionId: string): string { return `${this.pathFor(sessionId)}l` }
 
-  /**
-   * Append one message to the crash journal.
-   *
-   * A plain append with no fsync: the point is to survive a process crash for
-   * the price of a `write(2)`, not to survive power loss. A torn final line is
-   * expected and is discarded on replay.
-   */
   async appendMessage(sessionId: string, message: RawMessage, index: number, cwd?: string): Promise<void> {
     await this.appendEvent(sessionId, identity => transcriptMessageAppendedEvent(sessionId, index, message, identity, cwd))
   }
 
-  /** Append any typed session event with one lock-authorized identity. */
-  async appendEvent(
-    sessionId: string,
-    create: (identity: TranscriptEventIdentity) => TranscriptEvent,
-  ): Promise<TranscriptEvent> {
-    return this.serializeTranscriptWrite(sessionId, async () => {
-      const path = this.journalPathFor(sessionId)
-      await mkdir(dirname(path), { recursive: true })
-      const identity = { eventId: crypto.randomUUID(), sequence: await this.nextEventSequence(sessionId) }
-      const event = create(identity)
-      if (event.sessionId !== sessionId || event.eventId !== identity.eventId || event.sequence !== identity.sequence) {
-        throw new ValidationError('transcript_event', 'event factory must preserve its allocated session identity')
+  async appendEvent(sessionId: string, create: (identity: TranscriptEventIdentity) => TranscriptEvent): Promise<TranscriptEvent> {
+    const key = this.pathFor(sessionId)
+    return this.queueByKey(key, async () => {
+      const journalPath = `${key}l`, lockPath = `${key}.lock`
+      const lease = await this.acquireJournalLease(key, lockPath, journalPath, sessionId)
+      try {
+        const identity = { eventId: crypto.randomUUID(), sequence: lease.seq + 1 }
+        const event = create(identity)
+        if (event.sessionId !== sessionId || event.eventId !== identity.eventId || event.sequence !== identity.sequence) {
+          throw new ValidationError('transcript_event', 'event factory must preserve its allocated session identity')
+        }
+        const encoded = encodeTranscriptEvent(event)
+        if (lease.fd !== undefined) writeSync(lease.fd, encoded)
+        else appendFileSync(journalPath, encoded, 'utf8')
+        lease.seq = identity.sequence
+        lease.size += Buffer.byteLength(encoded, 'utf8')
+        rememberJournalSeq(journalPath, { seq: lease.seq, size: lease.size, ino: lease.ino })
+        if (process.platform === 'win32') closeLeaseSync(lease)
+        else this.armLeaseIdleTimer(lease)
+        return event
+      } catch (error) {
+        if (process.platform === 'win32') closeLeaseSync(lease)
+        else this.armLeaseIdleTimer(lease)
+        throw error
       }
-      await appendFile(path, encodeTranscriptEvent(event), 'utf8')
-      return event
     })
   }
 
-  /**
-   * A journal-append callback for a message-producing loop.
-   *
-   * Handed out as a plain function so the streaming library never imports
-   * daemon storage, and swallowing so a failing sidecar can never abort the
-   * turn whose durability it exists to improve.
-   */
   journalAppender(sessionId: string, cwd?: string): TranscriptMessageJournalAppend {
     return (message, index) => {
-      void this.appendMessage(sessionId, message, index, cwd).catch((error: unknown) => {
-        console.warn(`Could not journal message ${index} of session ${sessionId}: ${errorText(error)}`)
+      void this.appendMessage(sessionId, message, index, cwd).catch((e: unknown) => {
+        console.warn(`Could not journal message ${index} of session ${sessionId}: ${errorText(e)}`)
       })
     }
   }
 
   async save(
     transcript: DaemonTranscript,
-    options: TranscriptSaveOptions = {
-      mode: 'append',
-      expectedGeneration: transcript.generation ?? 0,
-      expectedMessageCount: transcript.messages.length,
-    },
+    options: TranscriptSaveOptions = { mode: 'append', expectedGeneration: transcript.generation ?? 0, expectedMessageCount: transcript.messages.length },
   ): Promise<void> {
     readGoalWake(transcript.metadata, transcript.sessionId)
-    if (!transcriptHasHistory(transcript)) {
-      // Never delete a persisted transcript as a side effect of saving an
-      // empty in-memory session. Several paths can briefly hold an empty
-      // session bound to a persisted id (a failed or skipped resume, a stale
-      // duplicate copy, an undo down to zero turns), and one routine save —
-      // after a turn, on `/save`, or during the shutdown flush — would
-      // otherwise erase the on-disk history silently. Deletion stays
-      // explicit through remove().
-      return
-    }
+    if (!transcriptHasHistory(transcript)) return
     return this.serializeTranscriptWrite(transcript.sessionId, async () => {
       const persisted = await this.readPersistedStateForSave(transcript.sessionId, options.expectedGeneration)
       if (persisted.generation !== options.expectedGeneration
@@ -859,1055 +505,649 @@ export class DaemonTranscriptStore {
       const messages = this.resolveMessages(transcript, options, persisted)
       const generation = persisted.generation + 1
       const inheritedOffset = Math.max(persisted.eventLogOffset, transcript.eventLogOffset ?? 0)
-      // Keep the journal until snapshot and journal reclamation can be committed
-      // together. Clearing it first loses recovered messages if this save fails.
-      //
-      // An append that merged another writer's history cannot vouch for that
-      // writer's journal rows, so only a save against the generation it read
-      // may cover the log. Leaving the watermark behind after an ordinary
-      // turn-end save forced every later crash recovery onto the anchor
-      // search, which fails whenever the snapshot's last message was never
-      // journalled (a steer saved for the next turn, a failed setup's prompt).
-      const coversEventLog = (options.coversEventLog ?? options.mode === 'rewrite')
-        && persisted.generation === options.expectedGeneration
-      const coveredOffset = coversEventLog
-        ? await this.eventLogSize(transcript.sessionId)
-        : inheritedOffset
-      const path = this.pathFor(transcript.sessionId)
-      const zstPath = this.zstdPathFor(transcript.sessionId)
-      const sidecarPath = sidecarPathFor(path)
-      // Growing metadata (agents, goal history, workflow runs) is stored once
-      // per element in the sidecar. Its new elements must be durable before a
-      // transcript that names them exists, so they are appended first.
+      const coversEventLog = (options.coversEventLog ?? options.mode === 'rewrite') && persisted.generation === options.expectedGeneration
+      const coveredOffset = coversEventLog ? this.eventLogSizeSync(transcript.sessionId) : inheritedOffset
+      const path = this.pathFor(transcript.sessionId), zstPath = this.zstdPathFor(transcript.sessionId), sidecarPath = sidecarPathFor(path)
       const split = splitMetadata(transcript.metadata)
-      await this.sidecars.append(sidecarPath, split.entries)
+      if (split.entries.size > 0) {
+        this.noSidecarSessions.delete(transcript.sessionId)
+        await this.sidecars.append(sidecarPath, split.entries)
+      }
       const updatedAt = transcript.updatedAt || new Date().toISOString()
-      const finalRecord = recordWithSidecar(
-        daemonTranscriptRecord({ ...transcript, updatedAt, generation, eventLogOffset: coveredOffset, messages }),
-        split,
-      )
+      const writtenPath = this.compressSnapshots ? zstPath : path
       if (this.compressSnapshots) {
-        const zstdHeader: ZstdTranscriptHeader = {
-          v: 3,
-          session_id: transcript.sessionId,
-          key: transcript.key,
-          agent_id: transcript.agentId,
-          cwd: transcript.cwd,
-          workspace: transcript.workspace,
-          updated_at: updatedAt,
-          generation,
-          event_log_offset: coveredOffset,
-          turn_count: transcript.turnCount,
-          message_count: messages.length,
-          ...(transcript.metadata.context_controls !== undefined ? { context_controls: transcript.metadata.context_controls } : {}),
-          metadata: compactListingMetadata(transcript.metadata),
-        }
-        await atomicBinaryWrite(zstPath, encodeZstdTranscript(finalRecord, zstdHeader))
-        await rm(path, { force: true })
+        const finalRecord = recordWithSidecar(daemonTranscriptRecord({ ...transcript, updatedAt, generation, eventLogOffset: coveredOffset, messages }), split)
+        const zstdHeader = buildZstdHeader({
+          sessionId: transcript.sessionId, key: transcript.key, agentId: transcript.agentId, cwd: transcript.cwd,
+          workspace: transcript.workspace, updatedAt, generation, eventLogOffset: coveredOffset,
+          turnCount: transcript.turnCount, messageCount: messages.length, metadata: transcript.metadata,
+        })
+        await atomicWrite(zstPath, encodeZstdTranscript(finalRecord, zstdHeader))
+        if (persisted.hasJson) await rm(path, { force: true })
       } else {
-        await atomicJsonWrite(path, finalRecord)
-        await rm(zstPath, { force: true })
+        await atomicWrite(path, serializeTranscriptForSave(transcript, updatedAt, generation, coveredOffset, messages, split))
+        if (persisted.hasZst) await rm(zstPath, { force: true })
       }
+      const writtenInfo = statSync(writtenPath, { bigint: true, throwIfNoEntry: false })
+      if (writtenInfo?.isFile()) {
+        this.rememberPersistedState(transcript.sessionId, {
+          format: this.compressSnapshots ? 'zst' : 'json', ino: writtenInfo.ino, size: writtenInfo.size, mtimeNs: writtenInfo.mtimeNs, ctimeNs: writtenInfo.ctimeNs,
+          generation, eventLogOffset: coveredOffset, ...(transcript.metadata.context_controls === undefined ? {} : { contextControls: transcript.metadata.context_controls }),
+        })
+      } else this.persistedStateCache.delete(transcript.sessionId)
       if (this.reclaimCoveredJournal && coversEventLog && coveredOffset > 0) {
-        // Snapshot is already durably fsynced and renamed; unlink the covered
-        // crash journal so multi-compaction sessions never leave 50-130 MiB
-        // `.jsonl` files behind. Any subsequent turn starts a fresh journal.
-        await rm(this.journalPathFor(transcript.sessionId), { force: true }).catch(() => undefined)
+        const jPath = this.journalPathFor(transcript.sessionId); journalSeqCache.delete(jPath)
+        await rm(jPath, { force: true }).catch(() => undefined)
       }
-      // Superseded versions (an agent's earlier progress) are reclaimed only
-      // once the transcript naming the live set is on disk.
-      await this.sidecars.compact(sidecarPath, new Set(split.entries.keys())).catch((error: unknown) => {
-        console.warn(`Could not compact the metadata of session ${transcript.sessionId}: ${errorText(error)}`)
+      const compactSidecar = (live: ReadonlySet<string>) => this.sidecars.compact(sidecarPath, live).catch((e: unknown) => {
+        console.warn(`Could not compact the metadata of session ${transcript.sessionId}: ${errorText(e)}`)
       })
-      // The snapshot above covers only events the caller actually loaded into
-      // `messages`. Events appended concurrently or after that load remain
-      // beyond its inherited byte watermark and replay on the next resume.
+      if (split.entries.size > 0) await compactSidecar(new Set(split.entries.keys()))
+      else if (persisted.generation !== options.expectedGeneration || !this.noSidecarSessions.has(transcript.sessionId)) {
+        const sidecarInfo = statSync(sidecarPath, { throwIfNoEntry: false })
+        if (sidecarInfo && sidecarInfo.size > 0) await compactSidecar(new Set())
+        else this.rememberNoSidecar(transcript.sessionId)
+      }
       this.listingHeaderCache.delete(transcript.sessionId)
       options.onSavedGeneration?.(generation)
     })
   }
 
-  /**
-   * Load one transcript the way a listing needs it: bound to the slot key
-   * stored on disk rather than to a caller's resume id.
-   *
-   * `load` deliberately does the opposite, because a resume must never adopt a
-   * stale slot key.
-   */
   async loadForListing(sessionId: string): Promise<DaemonTranscript | undefined> {
     const raw = await this.readReplayedRecord(sessionId)
     if (raw === undefined) return undefined
-    const workspaceRoot = this.workspaceRoot
     return normalizeDaemonTranscript(raw, {
       currentProjectDirectory: this.currentProjectDirectory,
-      requestedSessionKey: isRecord(raw) ? stringValue(raw.key) || sessionId : sessionId,
-      ...(workspaceRoot ? { workspaceRoot } : {}),
+      requestedSessionKey: isRecord(raw) ? strVal(raw.key) || sessionId : sessionId,
+      ...(this.workspaceRoot ? { workspaceRoot: this.workspaceRoot } : {}),
     })
   }
 
-  /**
-   * Fully parse every transcript in the directory.
-   *
-   * Costs one full read, parse and resume repair per file, so callers that
-   * only render a bounded number of rows should walk `listEntries` and
-   * `readHeader` instead.
-   */
   async list(): Promise<DaemonTranscript[]> {
     const entries = await this.listEntries()
-    const transcripts = await Promise.all(entries.map(entry => this.loadForListing(entry.sessionId)))
-    return transcripts
-      .filter((transcript): transcript is DaemonTranscript => transcript !== undefined && transcriptHasHistory(transcript))
-      .sort((left, right) => timestampMillis(right.updatedAt) - timestampMillis(left.updatedAt))
+    const transcripts = await Promise.all(entries.map(e => this.loadForListing(e.sessionId)))
+    return transcripts.filter((t): t is DaemonTranscript => t !== undefined && transcriptHasHistory(t)).sort((a, b) => timestampMillis(b.updatedAt) - timestampMillis(a.updatedAt))
   }
 
-  /** Inspect event-log integrity without mutating persisted history. */
   async inspectEventLog(sessionId: string): Promise<
     | { readonly kind: 'inspected'; readonly report: TranscriptEventInspection }
     | { readonly kind: 'missing'; readonly sessionId: string }
   > {
-    let bytes: Uint8Array
-    try {
-      bytes = await readFile(this.journalPathFor(sessionId))
-    } catch (error) {
-      if (isMissing(error)) return { kind: 'missing', sessionId }
-      throw error
-    }
-    return { kind: 'inspected', report: inspectTranscriptEventLog(bytes, sessionId) }
+    try { return { kind: 'inspected', report: inspectTranscriptEventLog(await readFile(this.journalPathFor(sessionId)), sessionId) } }
+    catch (e) { if (isMissing(e)) return { kind: 'missing', sessionId }; throw e }
   }
 
-  /** Remove one persisted transcript by its canonical resume id. */
   async remove(sessionId: string): Promise<boolean> {
     return this.serializeTranscriptWrite(sessionId, async () => {
       this.listingHeaderCache.delete(sessionId)
-      const path = this.pathFor(sessionId)
-      const zstPath = this.zstdPathFor(sessionId)
-      // An orphaned journal would resurrect the deleted history the next time
-      // this id is opened, so it goes with the snapshot. A journal alone is a
-      // session too (one whose first turn never saved), so removing it counts.
-      const hadJournal = await this.hasEventLog(sessionId)
-      await rm(this.journalPathFor(sessionId), { force: true })
+      this.persistedStateCache.delete(sessionId)
+      this.noSidecarSessions.delete(sessionId)
+      const path = this.pathFor(sessionId), zstPath = this.zstdPathFor(sessionId), jPath = this.journalPathFor(sessionId)
+      journalSeqCache.delete(jPath)
+      const hadJournal = this.hasEventLogSync(sessionId)
+      await rm(jPath, { force: true })
       await this.sidecars.remove(sidecarPathFor(path))
-      // Also clean up pre-compaction archives so deleted sessions leave zero orphans.
-      const precompactBase = `${path.replace(/\.json$/u, '')}.precompact.jsonl`
-      await rm(precompactBase, { force: true })
-      await rm(`${precompactBase}.zst`, { force: true })
-      let removedSnapshot = false
+      const pre = `${path.replace(/\.json$/u, '')}.precompact.jsonl`
+      await rm(pre, { force: true }); await rm(`${pre}.zst`, { force: true })
+      let removed = false
       for (const candidate of [zstPath, path]) {
-        try {
-          await rm(candidate)
-          removedSnapshot = true
-        } catch (error) {
-          if (!isMissing(error)) throw error
-        }
+        try { await rm(candidate); removed = true } catch (e) { if (!isMissing(e)) throw e }
       }
-      return removedSnapshot || hadJournal
+      return removed || hadJournal
     })
   }
 
-  pathFor(sessionId: string): string {
-    if (!looksLikeSessionId(sessionId)) {
-      throw new ValidationError('session_id', 'must be an 8-32 character hexadecimal resume ID', sessionId)
-    }
-    return resolve(this.directory, `${sessionId}.json`)
+  pathFor(sessionId: string): string { return this.validatedPath(sessionId, '.json') }
+  zstdPathFor(sessionId: string): string { return this.validatedPath(sessionId, '.json.zst') }
+
+  private validatedPath(sessionId: string, ext: string): string {
+    if (!looksLikeSessionId(sessionId)) throw new ValidationError('session_id', 'must be an 8-32 character hexadecimal resume ID', sessionId)
+    return resolve(this.directory, `${sessionId}${ext}`)
   }
 
-  zstdPathFor(sessionId: string): string {
-    if (!looksLikeSessionId(sessionId)) {
-      throw new ValidationError('session_id', 'must be an 8-32 character hexadecimal resume ID', sessionId)
-    }
-    return resolve(this.directory, `${sessionId}.json.zst`)
-  }
-
-  /**
-   * Safely compact an existing legacy `.json` transcript into Zstd-3 `.json.zst`
-   * and reclaim its fully-covered `.jsonl` crash journal, under the per-session lock.
-   */
   async compactTranscriptOnDisk(sessionId: string): Promise<{ readonly bytesBefore: number; readonly bytesAfter: number; readonly compacted: boolean }> {
     return this.serializeTranscriptWrite(sessionId, async () => {
-      const jsonPath = this.pathFor(sessionId)
-      const zstPath = this.zstdPathFor(sessionId)
-      const journalPath = this.journalPathFor(sessionId)
-      const jsonInfo = await stat(jsonPath).catch(() => undefined)
-      const zstInfo = await stat(zstPath).catch(() => undefined)
-      const journalInfo = await stat(journalPath).catch(() => undefined)
+      const jsonPath = this.pathFor(sessionId), zstPath = this.zstdPathFor(sessionId), journalPath = this.journalPathFor(sessionId)
+      const [jsonInfo, zstInfo, journalInfo] = await Promise.all([stat(jsonPath).catch(() => undefined), stat(zstPath).catch(() => undefined), stat(journalPath).catch(() => undefined)])
       const bytesBefore = (jsonInfo?.size ?? 0) + (zstInfo?.size ?? 0) + (journalInfo?.size ?? 0)
-
-      let raw: unknown
-      let converted = false
+      let raw: unknown, converted = false
       if (jsonInfo?.isFile()) {
-        try {
-          raw = decodeTranscriptBuffer(await readFile(jsonPath))
-        } catch {
-          return { bytesBefore, bytesAfter: bytesBefore, compacted: false }
-        }
+        try { raw = decodeTranscriptBuffer(await readFile(jsonPath)) } catch { return { bytesBefore, bytesAfter: bytesBefore, compacted: false } }
         if (!isRecord(raw)) return { bytesBefore, bytesAfter: bytesBefore, compacted: false }
-        const metadata = isRecord(raw.metadata) ? raw.metadata : {}
-        const zstdHeader: ZstdTranscriptHeader = {
-          v: 3,
-          session_id: stringValue(raw.session_id) || sessionId,
-          key: stringValue(raw.key) || sessionId,
-          agent_id: stringValue(raw.agent_id) || 'default',
-          cwd: stringValue(raw.cwd) || stringValue(raw.project_dir) || this.currentProjectDirectory,
-          workspace: stringValue(raw.workspace) || '',
-          updated_at: stringValue(raw.updated_at) || new Date(jsonInfo.mtimeMs).toISOString(),
-          generation: integerValue(raw.generation),
-          event_log_offset: optionalNonNegativeInteger(raw.event_log_offset) ?? 0,
-          turn_count: integerValue(raw.turn_count),
-          message_count: Array.isArray(raw.messages) ? raw.messages.length : integerValue(raw.message_count),
-          ...(metadata.context_controls !== undefined ? { context_controls: metadata.context_controls } : {}),
-          metadata: compactListingMetadata(metadata),
-        }
-        await atomicBinaryWrite(zstPath, encodeZstdTranscript(raw, zstdHeader))
+        const zstdHeader = buildZstdHeader({
+          sessionId: strVal(raw.session_id) || sessionId, key: strVal(raw.key) || sessionId,
+          agentId: strVal(raw.agent_id) || 'default', cwd: strVal(raw.cwd) || strVal(raw.project_dir) || this.currentProjectDirectory,
+          workspace: strVal(raw.workspace) || '', updatedAt: strVal(raw.updated_at) || new Date(jsonInfo.mtimeMs).toISOString(),
+          generation: intVal(raw.generation), eventLogOffset: optNonNegInt(raw.event_log_offset) ?? 0,
+          turnCount: intVal(raw.turn_count), messageCount: Array.isArray(raw.messages) ? raw.messages.length : intVal(raw.message_count),
+          metadata: isRecord(raw.metadata) ? raw.metadata : {},
+        })
+        await atomicWrite(zstPath, encodeZstdTranscript(raw, zstdHeader))
         await utimes(zstPath, new Date(jsonInfo.atimeMs), new Date(jsonInfo.mtimeMs)).catch(() => undefined)
         await rm(jsonPath, { force: true })
         this.listingHeaderCache.delete(sessionId)
+        this.persistedStateCache.delete(sessionId)
         converted = true
       }
-
-      // Reclaim covered `.jsonl` crash journal if snapshot offset >= journal size.
       let journalReclaimed = false
       if (journalInfo?.isFile() && journalInfo.size > 0) {
-        const header = await readZstdSkippableHeader(zstPath)
-        const coveredOffset = header?.event_log_offset
-          ?? (isRecord(raw) ? optionalNonNegativeInteger(raw.event_log_offset) ?? 0 : 0)
+        const coveredOffset = (await readZstdSkippableHeader(zstPath))?.event_log_offset ?? (isRecord(raw) ? optNonNegInt(raw.event_log_offset) ?? 0 : 0)
         if (coveredOffset >= journalInfo.size) {
+          journalSeqCache.delete(journalPath)
           await rm(journalPath, { force: true }).catch(() => undefined)
           journalReclaimed = true
         }
       }
-
-      const nextZst = await stat(zstPath).catch(() => undefined)
-      const nextJson = await stat(jsonPath).catch(() => undefined)
-      const nextJournal = await stat(journalPath).catch(() => undefined)
-      const bytesAfter = (nextZst?.size ?? 0) + (nextJson?.size ?? 0) + (nextJournal?.size ?? 0)
-      return { bytesBefore, bytesAfter, compacted: converted || journalReclaimed }
+      const [nZst, nJson, nJournal] = await Promise.all([stat(zstPath).catch(() => undefined), stat(jsonPath).catch(() => undefined), stat(journalPath).catch(() => undefined)])
+      return { bytesBefore, bytesAfter: (nZst?.size ?? 0) + (nJson?.size ?? 0) + (nJournal?.size ?? 0), compacted: converted || journalReclaimed }
     })
   }
 
-  private async resolveSnapshotPath(sessionId: string): Promise<string | undefined> {
-    for (const candidate of [this.zstdPathFor(sessionId), this.pathFor(sessionId)]) {
-      const info = await stat(candidate).catch(() => undefined)
-      if (info?.isFile()) return candidate
+  private rememberPersistedState(sessionId: string, entry: PersistedStateCacheEntry): void {
+    this.persistedStateCache.delete(sessionId); this.persistedStateCache.set(sessionId, entry)
+    if (this.persistedStateCache.size > MAX_PERSISTED_STATE_CACHE) {
+      const oldest = this.persistedStateCache.keys().next().value; if (oldest !== undefined) this.persistedStateCache.delete(oldest)
     }
+  }
+
+  private rememberNoSidecar(sessionId: string): void {
+    this.noSidecarSessions.delete(sessionId); this.noSidecarSessions.add(sessionId)
+    if (this.noSidecarSessions.size > MAX_PERSISTED_STATE_CACHE) {
+      const oldest = this.noSidecarSessions.keys().next().value; if (oldest !== undefined) this.noSidecarSessions.delete(oldest)
+    }
+  }
+
+  private async resolveSnapshotPath(sessionId: string): Promise<string | undefined> {
+    for (const c of [this.zstdPathFor(sessionId), this.pathFor(sessionId)]) if (statSync(c, { throwIfNoEntry: false })?.isFile()) return c
     return undefined
   }
 
-  private headerFromZstd(header: ZstdTranscriptHeader, sessionId: string): DaemonTranscriptHeaderResult {
-    const cwdRaw = header.cwd || this.currentProjectDirectory
-    return {
-      kind: 'header',
-      header: {
-        agentId: header.agent_id || 'default',
-        cwd: normalizeProjectDirectory(cwdRaw, this.currentProjectDirectory, this.workspaceRoot),
-        key: header.key || sessionId,
-        messageCount: integerValue(header.message_count),
-        metadata: isRecord(header.metadata) ? header.metadata : {},
-        sessionId: header.session_id || sessionId,
-        turnCount: integerValue(header.turn_count),
-        updatedAt: header.updated_at || '',
-      },
-    }
-  }
-
-  /**
-   * The persisted record with its uncovered journal spliced on, or undefined
-   * when there is neither a readable snapshot nor journalled history.
-   *
-   * A session's first snapshot is written only once its first turn ends: the
-   * store refuses to persist history without a reply, and a runner-managed
-   * turn leaves the session empty until then. A crash, quit or restart during
-   * that first turn — which a goal round can keep running for hours — left the
-   * prompt and all completed work in a journal nothing read, and the session
-   * vanished. With no snapshot, the journal alone is the record.
-   */
   private async readReplayedRecord(sessionId: string): Promise<unknown> {
     const sidecarPath = sidecarPathFor(this.pathFor(sessionId))
-    let raw: unknown
-    let orphaned = false
-    // Reads take no lock. A writer can compact the sidecar between our read
-    // of an older transcript and our read of the sidecar, so a transcript
-    // whose records are missing is read once more: the second read sees the
-    // transcript that matches the compacted sidecar.
+    let raw: unknown, orphaned = false
     for (let attempt = 0; ; attempt += 1) {
       orphaned = false
       try {
         const snapshotPath = await this.resolveSnapshotPath(sessionId)
-        if (!snapshotPath) {
-          if (!(await this.hasEventLog(sessionId))) return undefined
-          raw = { session_id: sessionId, messages: [] }
-          orphaned = true
-        } else {
-          raw = decodeTranscriptBuffer(await readFile(snapshotPath))
-        }
-      } catch (error) {
-        if (!isMissing(error) || !(await this.hasEventLog(sessionId))) return undefined
-        raw = { session_id: sessionId, messages: [] }
-        orphaned = true
+        if (!snapshotPath) { if (!this.hasEventLogSync(sessionId)) return undefined; raw = { session_id: sessionId, messages: [] }; orphaned = true }
+        else raw = decodeTranscriptBuffer(await readFile(snapshotPath))
+      } catch (e) {
+        if (!isMissing(e) || !this.hasEventLogSync(sessionId)) return undefined
+        raw = { session_id: sessionId, messages: [] }; orphaned = true
       }
       if (!isRecord(raw)) break
       const missing = await joinMetadataSidecar(raw, sidecarPath, this.sidecars)
       if (missing === 0) break
-      if (attempt >= 1) {
-        console.warn(`Session ${sessionId} references ${missing} metadata record(s) missing from ${sidecarPath}`)
-        break
-      }
+      if (attempt >= 1) { console.warn(`Session ${sessionId} references ${missing} metadata record(s) missing from ${sidecarPath}`); break }
     }
-    // Replay before normalization so journalled messages go through the same
-    // resume repair as persisted ones: a crash between two tool calls leaves
-    // an unanswered call in the journal exactly as it would in the snapshot.
     await this.replayMessageJournal(sessionId, raw)
-    if (orphaned && isRecord(raw) && Array.isArray(raw.messages) && raw.messages.length === 0) return undefined
-    return raw
+    return orphaned && isRecord(raw) && Array.isArray(raw.messages) && raw.messages.length === 0 ? undefined : raw
   }
 
-  private async hasEventLog(sessionId: string): Promise<boolean> {
-    try {
-      return (await stat(this.journalPathFor(sessionId))).isFile()
-    } catch (error) {
-      if (isMissing(error)) return false
-      throw error
-    }
-  }
+  private hasEventLogSync(sessionId: string): boolean { return Boolean(statSync(this.journalPathFor(sessionId), { throwIfNoEntry: false })?.isFile()) }
 
-  /**
-   * Read only the persisted header (generation, event_log_offset, metadata)
-   * without reading or parsing the `messages` array. Returns `fallback` when
-   * the file was written compactly, pre-hoist, or exceeds the head window.
-   */
-  private async readPersistedHeader(
-    sessionId: string,
-  ): Promise<
-    | { readonly kind: 'missing' }
-    | { readonly kind: 'header'; readonly eventLogOffset: number; readonly generation: number; readonly contextControls?: unknown }
-    | { readonly kind: 'fallback' }
+  private async readPersistedHeader(sessionId: string): Promise<
+    | { readonly kind: 'missing'; readonly hasZst: boolean; readonly hasJson: boolean }
+    | { readonly kind: 'header'; readonly eventLogOffset: number; readonly generation: number; readonly contextControls?: unknown; readonly hasZst: boolean; readonly hasJson: boolean }
+    | { readonly kind: 'fallback'; readonly hasZst: boolean; readonly hasJson: boolean }
   > {
-    const zstHeader = await readZstdSkippableHeader(this.zstdPathFor(sessionId))
-    if (zstHeader && typeof zstHeader.generation === 'number' && Number.isFinite(zstHeader.generation)) {
-      return {
-        kind: 'header',
-        eventLogOffset: optionalNonNegativeInteger(zstHeader.event_log_offset) ?? 0,
-        generation: integerValue(zstHeader.generation),
-        ...(zstHeader.context_controls !== undefined ? { contextControls: zstHeader.context_controls } : {}),
-      }
-    }
-    let head = ''
-    try {
-      const handle = await open(this.pathFor(sessionId), 'r')
-      try {
-        let totalRead = 0
-        const chunks: Buffer[] = []
-        for (const targetBytes of TRANSCRIPT_HEAD_STEP_BYTES) {
-          const toRead = targetBytes - totalRead
-          if (toRead <= 0) break
-          const chunk = Buffer.allocUnsafe(toRead)
-          let chunkRead = 0
-          while (chunkRead < toRead) {
-            const { bytesRead } = await handle.read(chunk, chunkRead, toRead - chunkRead, totalRead + chunkRead)
-            if (bytesRead === 0) break
-            chunkRead += bytesRead
-          }
-          if (chunkRead > 0) {
-            chunks.push(chunkRead === toRead ? chunk : chunk.subarray(0, chunkRead))
-            totalRead += chunkRead
-          }
-          head = chunks.length === 1 ? chunks[0]!.toString('utf8') : Buffer.concat(chunks, totalRead).toString('utf8')
-          if (!head.trimStart().startsWith('{')) {
-            return { kind: 'fallback' }
-          }
-          if (head.includes(MESSAGES_KEY_MARKER) || chunkRead < toRead) {
-            break
-          }
+    const zstPath = this.zstdPathFor(sessionId), jsonPath = this.pathFor(sessionId)
+    const zstInfo = statSync(zstPath, { bigint: true, throwIfNoEntry: false }), jsonInfo = statSync(jsonPath, { bigint: true, throwIfNoEntry: false })
+    const hasZst = Boolean(zstInfo?.isFile()), hasJson = Boolean(jsonInfo?.isFile())
+    if (!hasZst && !hasJson) { this.persistedStateCache.delete(sessionId); return { kind: 'missing', hasZst: false, hasJson: false } }
+    const cached = this.persistedStateCache.get(sessionId)
+    const hit = (fmt: 'json' | 'zst', st: NonNullable<typeof zstInfo>) =>
+      cached !== undefined && cached.format === fmt && cached.ino === st.ino && cached.size === st.size && cached.mtimeNs === st.mtimeNs && cached.ctimeNs === st.ctimeNs
+    const fromEntry = (e: PersistedStateCacheEntry, z: boolean, j: boolean) => ({
+      kind: 'header' as const, eventLogOffset: e.eventLogOffset, generation: e.generation,
+      ...(e.contextControls === undefined ? {} : { contextControls: e.contextControls }), hasZst: z, hasJson: j,
+    })
+    if (hasZst && zstInfo) {
+      if (hit('zst', zstInfo)) { this.rememberPersistedState(sessionId, cached!); return fromEntry(cached!, true, hasJson) }
+      const zst = await readZstdSkippableHeader(zstPath)
+      if (zst && typeof zst.generation === 'number' && Number.isFinite(zst.generation)) {
+        const entry: PersistedStateCacheEntry = {
+          format: 'zst', ino: zstInfo.ino, size: zstInfo.size, mtimeNs: zstInfo.mtimeNs, ctimeNs: zstInfo.ctimeNs,
+          eventLogOffset: optNonNegInt(zst.event_log_offset) ?? 0, generation: intVal(zst.generation),
+          ...(zst.context_controls === undefined ? {} : { contextControls: zst.context_controls }),
         }
-      } finally {
-        await handle.close()
+        this.rememberPersistedState(sessionId, entry); return fromEntry(entry, true, hasJson)
       }
-    } catch (error) {
-      if (isMissing(error)) return { kind: 'missing' }
-      return { kind: 'fallback' }
     }
-    const marker = head.indexOf(MESSAGES_KEY_MARKER)
-    if (marker < 0) return { kind: 'fallback' }
-    let raw: unknown
-    try {
-      raw = JSON.parse(`${head.slice(0, marker)}\n  "message_count_probe": 0\n}`) as unknown
-    } catch {
-      return { kind: 'fallback' }
+    if (!hasJson || !jsonInfo) return { kind: 'fallback', hasZst, hasJson }
+    if (!hasZst && hit('json', jsonInfo)) { this.rememberPersistedState(sessionId, cached!); return fromEntry(cached!, false, true) }
+    const head = await readTranscriptHead(jsonPath)
+    if (head.kind === 'missing') return { kind: 'missing', hasZst, hasJson: false }
+    if (head.kind === 'unreadable') return { kind: 'fallback', hasZst, hasJson }
+    const parsed = parseHeadJson(head.text)
+    if (parsed.kind !== 'ok' || typeof parsed.raw.generation !== 'number' || !Number.isFinite(parsed.raw.generation)) return { kind: 'fallback', hasZst, hasJson }
+    const contextControls = isRecord(parsed.raw.metadata) ? parsed.raw.metadata.context_controls : undefined
+    const entry: PersistedStateCacheEntry = {
+      format: 'json', ino: jsonInfo.ino, size: jsonInfo.size, mtimeNs: jsonInfo.mtimeNs, ctimeNs: jsonInfo.ctimeNs,
+      eventLogOffset: optNonNegInt(parsed.raw.event_log_offset) ?? 0, generation: intVal(parsed.raw.generation),
+      ...(contextControls === undefined ? {} : { contextControls }),
     }
-    if (!isRecord(raw) || typeof raw.generation !== 'number' || !Number.isFinite(raw.generation)) {
-      return { kind: 'fallback' }
-    }
-    return {
-      kind: 'header',
-      eventLogOffset: optionalNonNegativeInteger(raw.event_log_offset) ?? 0,
-      generation: integerValue(raw.generation),
-      ...(isRecord(raw.metadata) && raw.metadata.context_controls !== undefined
-        ? { contextControls: raw.metadata.context_controls }
-        : {}),
-    }
+    if (!hasZst) this.rememberPersistedState(sessionId, entry)
+    return fromEntry(entry, hasZst, true)
   }
 
-  /**
-   * Fast-path persistence check for save(): when the header's generation
-   * matches `expectedGeneration`, `resolveMessages()` returns `transcript.messages`
-   * untouched and never inspects `persisted.messages` — avoiding a full-file
-   * read and `JSON.parse()` of multi-megabyte session histories.
-   */
-  private async readPersistedStateForSave(
-    sessionId: string,
-    expectedGeneration: number,
-  ): Promise<{ readonly eventLogOffset: number; readonly generation: number; readonly messages: readonly RawMessage[]; readonly contextControls?: unknown }> {
+  private async readPersistedStateForSave(sessionId: string, expectedGeneration: number) {
     const fast = await this.readPersistedHeader(sessionId)
-    if (fast.kind === 'missing') {
-      this.onSaveReadMode?.('missing')
-      return { eventLogOffset: 0, generation: 0, messages: [] }
-    }
+    if (fast.kind === 'missing') { this.onSaveReadMode?.('missing'); return { eventLogOffset: 0, generation: 0, messages: [] as readonly RawMessage[], hasZst: fast.hasZst, hasJson: fast.hasJson } }
     if (fast.kind === 'header' && fast.generation === expectedGeneration) {
       this.onSaveReadMode?.('header')
-      return {
-        eventLogOffset: fast.eventLogOffset,
-        generation: fast.generation,
-        messages: [],
-        ...(fast.contextControls === undefined ? {} : { contextControls: fast.contextControls }),
-      }
+      return { eventLogOffset: fast.eventLogOffset, generation: fast.generation, messages: [] as readonly RawMessage[], ...(fast.contextControls === undefined ? {} : { contextControls: fast.contextControls }), hasZst: fast.hasZst, hasJson: fast.hasJson }
     }
     this.onSaveReadMode?.('full')
-    return this.readPersistedState(sessionId)
-  }
-
-  private async readPersistedState(
-    sessionId: string,
-  ): Promise<{ readonly eventLogOffset: number; readonly generation: number; readonly messages: readonly RawMessage[]; readonly contextControls?: unknown }> {
     try {
       const snapshotPath = await this.resolveSnapshotPath(sessionId)
-      if (!snapshotPath) return { eventLogOffset: 0, generation: 0, messages: [] }
+      if (!snapshotPath) return { eventLogOffset: 0, generation: 0, messages: [] as readonly RawMessage[], hasZst: false, hasJson: false }
       const raw = decodeTranscriptBuffer(await readFile(snapshotPath))
       return {
-        eventLogOffset: isRecord(raw) ? optionalNonNegativeInteger(raw.event_log_offset) ?? 0 : 0,
-        generation: isRecord(raw) ? integerValue(raw.generation) : 0,
+        eventLogOffset: isRecord(raw) ? optNonNegInt(raw.event_log_offset) ?? 0 : 0,
+        generation: isRecord(raw) ? intVal(raw.generation) : 0,
         messages: isRecord(raw) && Array.isArray(raw.messages) ? raw.messages.filter(isRecord) : [],
         contextControls: isRecord(raw) && isRecord(raw.metadata) ? raw.metadata.context_controls : undefined,
+        hasZst: fast.hasZst, hasJson: fast.hasJson,
       }
-    } catch (error) {
-      if (isMissing(error)) return { eventLogOffset: 0, generation: 0, messages: [] }
-      throw error
-    }
+    } catch (e) { if (isMissing(e)) return { eventLogOffset: 0, generation: 0, messages: [] as readonly RawMessage[], hasZst: false, hasJson: false }; throw e }
   }
 
-  private resolveMessages(
-    transcript: DaemonTranscript,
-    options: TranscriptSaveOptions,
-    persisted: { readonly generation: number; readonly messages: readonly RawMessage[] },
-  ): readonly RawMessage[] {
+  private resolveMessages(transcript: DaemonTranscript, options: TranscriptSaveOptions, persisted: { readonly generation: number; readonly messages: readonly RawMessage[] }): readonly RawMessage[] {
     if (persisted.generation === options.expectedGeneration) return transcript.messages
-    if (options.mode === 'rewrite') {
-      throw new ValidationError('transcript_generation', 'stale rewrite conflicts with persisted history', options.expectedGeneration)
-    }
+    if (options.mode === 'rewrite') throw new ValidationError('transcript_generation', 'stale rewrite conflicts with persisted history', options.expectedGeneration)
     const baseCount = options.expectedMessageCount ?? transcript.messages.length
-    // Both sides are compared after the same resume repair: a loaded
-    // transcript has provider markers stripped from assistant content, so a
-    // raw persisted prefix differs from it cosmetically while meaning the
-    // same history. Stringifying raw bytes here used to fabricate divergent
-    // append conflicts for legitimate marker-stripped resumes.
-    if (baseCount > transcript.messages.length || !messagesEqual(
-      normalizedPrefix(transcript.messages.slice(0, baseCount)),
-      normalizedPrefix(persisted.messages.slice(0, baseCount)),
-    )) {
+    if (baseCount > transcript.messages.length || !messagesEqual(normalizedPrefix(transcript.messages.slice(0, baseCount)), normalizedPrefix(persisted.messages.slice(0, baseCount)))) {
       throw new ValidationError('transcript_generation', 'divergent append conflicts with persisted history', options.expectedGeneration)
     }
     const suffix = transcript.messages.slice(baseCount)
-    if (suffix.length === 0) return persisted.messages
-    return [...persisted.messages, ...suffix]
+    return suffix.length === 0 ? persisted.messages : [...persisted.messages, ...suffix]
   }
 
-  /**
-   * Allocate the next journal sequence by reading the tail, not the whole log.
-   *
-   * This used to read and JSON-parse the entire journal on every append, so
-   * journalling a session was quadratic in its own length and a long chat
-   * re-parsed a growing sidecar on every single message. The log is append-only
-   * with monotonic sequences, so the highest one is in the last complete line;
-   * a bounded tail read answers the same question in constant time.
-   *
-   * Deliberately still reading from disk rather than caching in memory: the
-   * journal is a crash-recovery artifact and another writer on the same file
-   * must not be allocated a colliding sequence. The full-log fallback covers a
-   * final line torn by a crash mid-append, and a window too small to hold one
-   * complete record.
-   */
-  private async nextEventSequence(sessionId: string): Promise<number> {
-    const path = this.journalPathFor(sessionId)
-    let size: number
+  private async acquireJournalLease(key: string, lockPath: string, journalPath: string, sessionId: string): Promise<JournalLease> {
+    installExitCleanup()
+    const existing = journalLeases.get(key)
+    if (existing) {
+      if (existing.timer !== undefined) { clearTimeout(existing.timer); existing.timer = undefined }
+      if (performance.now() - existing.acquiredAt < existing.maxHoldMs) {
+        const info = statSync(journalPath, { throwIfNoEntry: false })
+        if (info && info.ino === existing.ino && info.size === existing.size) return existing
+        if (existing.fd !== undefined) { try { closeSync(existing.fd) } catch {} existing.fd = undefined }
+        const refreshed = await resolveJournalSeqAndFd(journalPath, sessionId)
+        existing.fd = refreshed.fd; existing.ino = refreshed.ino; existing.size = refreshed.size; existing.seq = refreshed.seq
+        return existing
+      }
+      closeLeaseSync(existing)
+    }
+    if (journalLeases.size >= MAX_JOURNAL_LEASES) { const oldest = journalLeases.values().next().value; if (oldest) closeLeaseSync(oldest) }
+    const token = await acquireLockFile(lockPath, { staleMs: this.lockStaleMs, waitMs: this.lockWaitMs })
     try {
-      size = (await stat(path)).size
-    } catch (error) {
-      if (isMissing(error)) return 1
-      throw error
-    }
-    if (size === 0) return 1
-
-    const window = Math.min(size, NEXT_SEQUENCE_TAIL_BYTES)
-    const handle = await open(path, 'r')
-    let tail: Buffer
-    try {
-      tail = Buffer.alloc(window)
-      await handle.read(tail, 0, window, size - window)
-    } finally {
-      await handle.close()
-    }
-    const highest = highestSequenceIn(tail, sessionId, window < size)
-    if (highest !== undefined) return highest + 1
-
-    // Nothing usable in the tail: fall back to the exhaustive read this
-    // replaced, so a damaged or unexpectedly shaped log still allocates safely.
-    const contents = await readFile(path)
-    const decoded = readTranscriptEventRecords(contents, sessionId)
-    let maximum = 0
-    for (const event of decoded.events) {
-      if (event.sequence !== undefined) maximum = Math.max(maximum, event.sequence)
-    }
-    return maximum + 1
+      const opened = await resolveJournalSeqAndFd(journalPath, sessionId)
+      const lease: JournalLease = {
+        key, lockPath, token, journalPath, fd: opened.fd, ino: opened.ino, size: opened.size, seq: opened.seq,
+        acquiredAt: performance.now(),
+        maxHoldMs: Math.min(50, Math.max(4, Math.floor(this.lockStaleMs / 3))),
+        idleMs: Math.min(4, Math.max(1, Math.floor(this.lockStaleMs / 4))),
+        timer: undefined,
+      }
+      journalLeases.set(key, lease); leasesByLockPath.set(lockPath, lease)
+      return lease
+    } catch (error) { removeOwnedLockSync(lockPath, token); throw error }
   }
 
-  private async eventLogSize(sessionId: string): Promise<number> {
-    try {
-      return (await stat(this.journalPathFor(sessionId))).size
-    } catch (error) {
-      if (isMissing(error)) return 0
-      throw error
-    }
+  private armLeaseIdleTimer(lease: JournalLease): void {
+    if (lease.timer !== undefined) clearTimeout(lease.timer)
+    lease.timer = setTimeout(() => { if (journalLeases.get(lease.key) === lease) closeLeaseSync(lease) }, lease.idleMs)
+    lease.timer.unref?.()
+  }
+
+  private eventLogSizeSync(sessionId: string): number {
+    return statSync(this.journalPathFor(sessionId), { throwIfNoEntry: false })?.size ?? 0
+  }
+
+  private async queueByKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = transcriptWrites.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>(r => { release = r })
+    transcriptWrites.set(key, current)
+    await previous.catch(() => undefined)
+    try { return await operation() } finally { release(); if (transcriptWrites.get(key) === current) transcriptWrites.delete(key) }
   }
 
   private async serializeTranscriptWrite<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
     const key = this.pathFor(sessionId)
-    const previous = transcriptWrites.get(key) ?? Promise.resolve()
-    let release!: () => void
-    const current = new Promise<void>(resolveOperation => { release = resolveOperation })
-    transcriptWrites.set(key, current)
-    await previous.catch(() => undefined)
-    try {
-      return await withFileLock(`${key}.lock`, operation, {
-        staleMs: this.lockStaleMs,
-        waitMs: this.lockWaitMs,
-      })
-    } finally {
-      release()
-      if (transcriptWrites.get(key) === current) transcriptWrites.delete(key)
-    }
+    return this.queueByKey(key, async () => {
+      releaseJournalLease(key)
+      return withFileLock(`${key}.lock`, operation, { staleMs: this.lockStaleMs, waitMs: this.lockWaitMs })
+    })
   }
 
-  private parseHeader(head: string, sessionId: string): DaemonTranscriptHeaderResult {
-    if (!head.trimStart().startsWith('{')) {
-      return { kind: 'unreadable' }
-    }
-    const marker = head.indexOf(MESSAGES_KEY_MARKER)
-    if (marker < 0) {
-      return { kind: 'truncated' }
-    }
-    // The cut always lands right after a `{` or a `,`, so one synthetic member
-    // closes the object into parseable JSON.
-    let raw: unknown
-    try {
-      raw = JSON.parse(`${head.slice(0, marker)}\n  "message_count_probe": 0\n}`) as unknown
-    } catch {
-      return { kind: 'unreadable' }
-    }
-    if (!isRecord(raw) || typeof raw.message_count !== 'number') {
-      // Written before the summary fields were hoisted above `messages`: the
-      // metadata and turn count are still behind the history.
-      return { kind: 'truncated' }
-    }
-    return {
-      kind: 'header',
-      header: {
-        agentId: stringValue(raw.agent_id) || 'default',
-        cwd: normalizeProjectDirectory(
-          stringValue(raw.cwd) || stringValue(raw.project_dir) || this.currentProjectDirectory,
-          this.currentProjectDirectory,
-          this.workspaceRoot,
-        ),
-        key: stringValue(raw.key) || sessionId,
-        messageCount: integerValue(raw.message_count),
-        metadata: isRecord(raw.metadata) ? raw.metadata : {},
-        sessionId: stringValue(raw.session_id) || sessionId,
-        turnCount: integerValue(raw.turn_count),
-        updatedAt: stringValue(raw.updated_at),
-      },
-    }
-  }
-
-  /** Splice uncovered append-only message events onto a freshly parsed snapshot. */
   private async replayMessageJournal(sessionId: string, raw: unknown): Promise<void> {
     if (!isRecord(raw) || !Array.isArray(raw.messages)) return
     const journalPath = this.journalPathFor(sessionId)
-    let fileSize: number
-    try {
-      fileSize = (await stat(journalPath)).size
-    } catch {
-      return
-    }
-    if (fileSize === 0) return
-    const offset = optionalNonNegativeInteger(raw.event_log_offset) ?? 0
+    const fileSize = statSync(journalPath, { throwIfNoEntry: false })?.size
+    if (fileSize === undefined) return
+    const offset = optNonNegInt(raw.event_log_offset) ?? 0
     const safeOffset = offset <= fileSize ? offset : 0
-    // Common case: snapshot already covers the entire event log. Skip reading
-    // what can be a 50-130 MiB `.jsonl` file into RAM just to slice 0 bytes.
-    if (safeOffset >= fileSize) return
-    const remaining = fileSize - safeOffset
-    let slice: Buffer
-    try {
-      const handle = await open(journalPath, 'r')
-      try {
-        const buffer = Buffer.allocUnsafe(remaining)
-        let totalRead = 0
-        while (totalRead < remaining) {
-          const { bytesRead } = await handle.read(buffer, totalRead, remaining - totalRead, safeOffset + totalRead)
-          if (bytesRead === 0) break
-          totalRead += bytesRead
-        }
-        slice = totalRead === remaining ? buffer : buffer.subarray(0, totalRead)
-      } finally {
-        await handle.close()
-      }
-    } catch {
-      return
-    }
-    if (slice.byteLength === 0) return
-    const decoded = readTranscriptEventRecords(slice, sessionId, safeOffset)
-
-    const appends = decoded.records.flatMap(record => record.event.type === 'message_appended'
-      ? [{ index: record.event.index, endOffset: record.endOffset, message: record.event.message, cwd: record.event.cwd }]
-      : [])
+    if (fileSize === 0 || safeOffset >= fileSize) return
+    const slice = await readFileSlice(journalPath, safeOffset, fileSize - safeOffset)
+    if (!slice || slice.byteLength === 0) return
+    const appends = readTranscriptEventRecords(slice, sessionId, safeOffset).records.flatMap(r => r.event.type === 'message_appended'
+      ? [{ index: r.event.index, endOffset: r.endOffset, message: r.event.message, cwd: r.event.cwd }] : [])
     const start = journalContinuation(appends, raw.messages as RawMessage[])
     if (start < 0) return
-
-    // Indexes are absolute positions in the message list. The watermark moves
-    // only through the contiguous records actually projected into messages;
-    // gaps, malformed lines, and torn tails stay uncovered for later repair.
     const base = raw.messages.length
-    let next = base
-    let replayed = 0
-    let coveredOffset = safeOffset
-    let cwd: string | undefined
-    for (const record of appends.slice(start)) {
-      if (record.index === next) {
-        raw.messages.push(storedMessage(record.message))
-        cwd = record.cwd ?? cwd
-        coveredOffset = record.endOffset
-        replayed += 1
-        next += 1
-        continue
-      }
-      // The first durable append for an index wins. A retry cannot rewrite
-      // logical history merely by appending another row with the same index.
-      if (record.index >= base && record.index < next) continue
-      // A gap, or indexes restarting lower: that is a later compaction
-      // generation, which this snapshot is not the base of.
-      break
+    let next = base, replayed = 0, coveredOffset = safeOffset, cwd: string | undefined
+    for (const r of appends.slice(start)) {
+      if (r.index === next) { raw.messages.push(storedMessage(r.message)); cwd = r.cwd ?? cwd; coveredOffset = r.endOffset; replayed += 1; next += 1 }
+      else if (r.index < base || r.index >= next) break
     }
-    // A record with no directory of its own (a journal with no snapshot) takes
-    // the one its messages were written in. Left blank, it fell back to the
-    // daemon's default project: listed under the wrong workspace and rebound
-    // to whichever directory opened it.
-    if (cwd && !stringValue(raw.cwd) && !stringValue(raw.project_dir)) raw.cwd = cwd
-    if (replayed > 0) {
-      raw.event_log_offset = coveredOffset
-      console.warn(`Recovered ${replayed} unsaved message(s) for session ${sessionId} from its event log`)
-    }
+    if (cwd && !strVal(raw.cwd) && !strVal(raw.project_dir)) raw.cwd = cwd
+    if (replayed > 0) { raw.event_log_offset = coveredOffset; console.warn(`Recovered ${replayed} unsaved message(s) for session ${sessionId} from its event log`) }
   }
 }
 
-/**
- * Where, in the journal's message appends, the snapshot's history continues;
- * -1 when nothing provably does.
- *
- * The journal is never truncated, and compaction restarts message indexes
- * lower, so one index names a different message in every compaction
- * generation. Taking the first append at each index past the snapshot's end
- * spliced messages from older generations onto the compacted session — a
- * restart turned a 200-message session into 384, burying the latest exchange
- * under stale turns. A continuation must instead start where the snapshot
- * provably ends: a run that begins exactly at its length when the whole
- * scanned tail lies past the covered watermark, or the newest append that
- * reproduces its last message.
- */
-export function journalContinuation(
-  appends: ReadonlyArray<{ readonly index: number; readonly message: RawMessage }>,
-  messages: readonly RawMessage[],
-): number {
+async function readFileSlice(path: string, offset: number, length: number): Promise<Buffer | undefined> {
+  try {
+    const handle = await open(path, 'r')
+    try {
+      const buf = Buffer.allocUnsafe(length)
+      let total = 0
+      while (total < length) { const { bytesRead } = await handle.read(buf, total, length - total, offset + total); if (bytesRead === 0) break; total += bytesRead }
+      return total === length ? buf : buf.subarray(0, total)
+    } finally { await handle.close() }
+  } catch { return undefined }
+}
+
+function parseHeadJson(head: string): { readonly kind: 'ok'; readonly raw: Record<string, unknown> } | { readonly kind: 'truncated' } | { readonly kind: 'unreadable' } {
+  if (!head.trimStart().startsWith('{')) return { kind: 'unreadable' }
+  const marker = head.indexOf(MESSAGES_KEY_MARKER)
+  if (marker < 0) return { kind: 'truncated' }
+  try {
+    const raw = JSON.parse(`${head.slice(0, marker)}\n  "message_count_probe": 0\n}`) as unknown
+    return isRecord(raw) ? { kind: 'ok', raw } : { kind: 'unreadable' }
+  } catch { return { kind: 'unreadable' } }
+}
+
+async function readTranscriptHead(path: string): Promise<{ readonly kind: 'ok'; readonly text: string } | { readonly kind: 'missing' } | { readonly kind: 'unreadable' }> {
+  const firstStep = TRANSCRIPT_HEAD_STEP_BYTES[0]!
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const chunk = Buffer.allocUnsafe(firstStep)
+    let totalRead = 0
+    while (totalRead < firstStep) {
+      const n = readSync(fd, chunk, totalRead, firstStep - totalRead, totalRead)
+      if (n === 0) break
+      totalRead += n
+    }
+    const firstText = (totalRead === firstStep ? chunk : chunk.subarray(0, totalRead)).toString('utf8')
+    if (!firstText.trimStart().startsWith('{')) return { kind: 'unreadable' }
+    if (firstText.includes(MESSAGES_KEY_MARKER) || totalRead < firstStep) return { kind: 'ok', text: firstText }
+    const chunks: Buffer[] = [chunk]
+    let head = firstText
+    for (let i = 1; i < TRANSCRIPT_HEAD_STEP_BYTES.length; i += 1) {
+      const toRead = TRANSCRIPT_HEAD_STEP_BYTES[i]! - totalRead
+      if (toRead <= 0) break
+      const next = Buffer.allocUnsafe(toRead)
+      let chunkRead = 0
+      while (chunkRead < toRead) {
+        const n = readSync(fd, next, chunkRead, toRead - chunkRead, totalRead + chunkRead)
+        if (n === 0) break
+        chunkRead += n
+      }
+      if (chunkRead > 0) { chunks.push(chunkRead === toRead ? next : next.subarray(0, chunkRead)); totalRead += chunkRead }
+      head = Buffer.concat(chunks, totalRead).toString('utf8')
+      if (head.includes(MESSAGES_KEY_MARKER) || chunkRead < toRead) break
+    }
+    return { kind: 'ok', text: head }
+  } catch (e) { return isMissing(e) ? { kind: 'missing' } : { kind: 'unreadable' } }
+  finally { if (fd !== undefined) { try { closeSync(fd) } catch {} } }
+}
+
+async function resolveJournalSeqAndFd(journalPath: string, sessionId: string): Promise<{ fd: number | undefined; ino: number; size: number; seq: number }> {
+  const dir = dirname(journalPath)
+  ensureDirSyncCached(dir)
+  const info = statSync(journalPath, { throwIfNoEntry: false })
+  let seq = 0
+  if (info && info.size > 0) {
+    const cached = journalSeqCache.get(journalPath)
+    seq = cached && cached.ino === info.ino && cached.size === info.size ? cached.seq : (await scanNextEventSequence(journalPath, sessionId, info.size)) - 1
+  }
+  if (process.platform === 'win32') return { fd: undefined, ino: info?.ino ?? 0, size: info?.size ?? 0, seq }
+  let fd: number
+  try { fd = openSync(journalPath, 'a') } catch (e) {
+    if (!isMissing(e)) throw e
+    ensuredDirs.delete(dir); ensureDirSyncCached(dir); fd = openSync(journalPath, 'a')
+  }
+  const fInfo = fstatSync(fd)
+  rememberJournalSeq(journalPath, { seq, size: fInfo.size, ino: fInfo.ino })
+  return { fd, ino: fInfo.ino, size: fInfo.size, seq }
+}
+
+async function scanNextEventSequence(path: string, sessionId: string, size: number): Promise<number> {
+  if (size === 0) return 1
+  const win = Math.min(size, NEXT_SEQUENCE_TAIL_BYTES)
+  const tail = await readFileSlice(path, size - win, win)
+  if (tail) {
+    const lines = tail.toString('utf8').split('\n').filter(l => l.trim())
+    for (let i = lines.length - 1; i >= (win < size ? 1 : 0); i -= 1) {
+      const seq = readTranscriptEventRecords(ENCODER.encode(`${lines[i]}\n`), sessionId).events[0]?.sequence
+      if (seq !== undefined) return seq + 1
+    }
+  }
+  let max = 0
+  for (const ev of readTranscriptEventRecords(await readFile(path), sessionId).events) if (ev.sequence !== undefined) max = Math.max(max, ev.sequence)
+  return max + 1
+}
+
+export function journalContinuation(appends: ReadonlyArray<{ readonly index: number; readonly message: RawMessage }>, messages: readonly RawMessage[]): number {
   const length = messages.length
   if (!appends.length) return -1
   if (appends[0]!.index === length) return 0
   const last = messages[length - 1]
   if (!last) return -1
-  for (let position = appends.length - 1; position >= 0; position -= 1) {
-    const append = appends[position]!
-    if (append.index === length - 1 && sameMessage(append.message, last)) return position + 1
+  for (let i = appends.length - 1; i >= 0; i -= 1) {
+    if (appends[i]!.index === length - 1 && sameMessage(appends[i]!.message, last)) return i + 1
   }
   return -1
 }
 
-/**
- * Fields the daemon adds to a stored message after the loop pushed it, and so
- * after the journal recorded it: the turn outcome, the typed text of a
- * rewritten prompt, its harness origin, a subagent checkpoint flag.
- */
-const PRESENTATION_FIELDS = ['turn_outcome', 'text', 'displayText', 'origin', 'checkpoint_partial', 'xerxes_actor', 'xerxes_interaction'] as const
-
-function withoutPresentation(message: RawMessage): RawMessage {
-  const stripped = { ...message }
-  for (const field of PRESENTATION_FIELDS) delete stripped[field]
-  return stripped
+function withoutPresentation(m: RawMessage): RawMessage {
+  const s = { ...m }
+  for (const f of PRESENTATION_FIELDS) delete s[f]
+  return s
 }
 
-/**
- * A journalled loop message in the shape a stored transcript holds it.
- *
- * The loop keeps a prompt's typed text as `displayText`; the transcript stores
- * it as `text`, and only `text` is read back when a session resumes.
- */
-function storedMessage(message: RawMessage): RawMessage {
-  if (message.role !== 'user' || typeof message.displayText !== 'string') return { ...message }
-  const { displayText, ...rest } = message
+function storedMessage(m: RawMessage): RawMessage {
+  if (m.role !== 'user' || typeof m.displayText !== 'string') return { ...m }
+  const { displayText, ...rest } = m
   return { ...rest, text: displayText }
 }
 
-/**
- * One logical message, allowing for the marker stripping a resume applies and
- * for the presentation fields only the stored copy carries. Comparing those
- * fields made every turn-end snapshot unmatchable — its last message carries a
- * turn outcome its journal row never had — so a crash lost the running turn.
- */
 function sameMessage(journalled: RawMessage, stored: RawMessage): boolean {
-  const left = withoutPresentation(journalled)
-  const right = withoutPresentation(stored)
+  const left = withoutPresentation(journalled), right = withoutPresentation(stored)
   if (JSON.stringify(left) === JSON.stringify(right)) return true
   if (left.role !== right.role) return false
-  // A tool call ID names exactly one invocation and its result.
   if (left.role === 'tool' && typeof left.tool_call_id === 'string') return left.tool_call_id === right.tool_call_id
-  const calls = (message: RawMessage): string => (Array.isArray(message.tool_calls) ? message.tool_calls : [])
-    .map(call => isRecord(call) ? String(call.id ?? '') : '').join('\n')
+  const calls = (m: RawMessage): string => (Array.isArray(m.tool_calls) ? m.tool_calls : []).map(c => isRecord(c) ? String(c.id ?? '') : '').join('\n')
   if (calls(left) || calls(right)) return calls(left) === calls(right)
   return messagesEqual(normalizedPrefix([left]), normalizedPrefix([right]))
 }
 
-function messagesEqual(left: readonly RawMessage[], right: readonly RawMessage[]): boolean {
-  return left.length === right.length
-    && left.every((message, index) => JSON.stringify(message) === JSON.stringify(right[index]))
-}
+const messagesEqual = (l: readonly RawMessage[], r: readonly RawMessage[]): boolean =>
+  l.length === r.length && l.every((m, i) => JSON.stringify(m) === JSON.stringify(r[i]))
+const normalizedPrefix = (messages: readonly RawMessage[]): readonly RawMessage[] => repairResumedTranscript(messages).messages
+const errorText = (e: unknown): string => e instanceof Error ? e.message : String(e)
+const hasCode = (e: unknown, code: string): boolean => typeof e === 'object' && e !== null && 'code' in e && (e as { readonly code?: unknown }).code === code
+const isMissing = (e: unknown): boolean => hasCode(e, 'ENOENT')
+const isAlreadyExists = (e: unknown): boolean => hasCode(e, 'EEXIST')
 
-/** Normalize a message slice through the same resume repair a load applies. */
-function normalizedPrefix(messages: readonly RawMessage[]): readonly RawMessage[] {
-  return repairResumedTranscript(messages).messages
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** Tail window for sequence allocation; comfortably larger than one record. */
-const NEXT_SEQUENCE_TAIL_BYTES = 64 * 1024
-
-/**
- * Highest sequence among the complete lines in a tail buffer.
- *
- * `partialLeadingLine` drops the first line when the window starts mid-record,
- * which would otherwise be parsed as garbage. Scans from the end and returns the
- * first line that yields a sequence, so a torn final line is skipped rather than
- * treated as the answer.
- */
-function highestSequenceIn(
-  tail: Buffer,
-  sessionId: string,
-  partialLeadingLine: boolean,
-): number | undefined {
-  const lines = tail.toString('utf8').split('\n').filter(line => line.trim())
-  const usable = partialLeadingLine ? lines.slice(1) : lines
-  for (let index = usable.length - 1; index >= 0; index -= 1) {
-    const decoded = readTranscriptEventRecords(new TextEncoder().encode(`${usable[index]}\n`), sessionId)
-    const sequence = decoded.events[0]?.sequence
-    if (sequence !== undefined) return sequence
-  }
-  return undefined
-}
-
-function isMissing(error: unknown): boolean {
-  return typeof error === 'object'
-    && error !== null
-    && 'code' in error
-    && (error as { readonly code?: unknown }).code === 'ENOENT'
-}
-
-export interface FileLockOptions {
-  /** Owner description used in wait-timeout errors; defaults to 'transcript'. */
-  readonly label?: string
-  readonly staleMs: number
-  readonly waitMs: number
-}
-
-interface FileLockMetadata {
-  readonly createdAt: number
-  readonly pid: number
-  readonly token: string
-}
-
-/**
- * Exclusive cross-process lock file protocol, shared by the transcript store,
- * the SQLite session store, and agent self-memory: an exclusive `'wx'`
- * creation loop with a bounded wait deadline, stale-owner takeover based on a
- * metadata heartbeat rather than PID liveness, and token-checked cleanup so a
- * deposed owner can never delete a replacement lock.
- */
-export async function withFileLock<T>(path: string, operation: () => Promise<T>, options: FileLockOptions): Promise<T> {
-  await mkdir(dirname(path), { recursive: true })
+async function acquireLockFile(path: string, options: FileLockOptions): Promise<string> {
+  const dir = dirname(path)
+  ensureDirSyncCached(dir)
   const deadline = performance.now() + options.waitMs
   for (;;) {
-    const token = crypto.randomUUID()
-    let handle
-    try {
-      handle = await open(path, 'wx')
-    } catch (error) {
+    const token = `${process.pid}-${Date.now().toString(36)}-${++atomicWriteSeq}`
+    let fd: number
+    try { fd = openSync(path, 'wx') } catch (error) {
+      if (isMissing(error)) { ensuredDirs.delete(dir); ensureDirSyncCached(dir); continue }
       if (!isAlreadyExists(error)) throw error
       await removeAbandonedLock(path, options.staleMs)
-      if (performance.now() >= deadline) {
-        throw new Error(`Timed out waiting for ${options.label ?? 'transcript'} lock ${path} after ${options.waitMs}ms`)
-      }
+      if (performance.now() >= deadline) throw new Error(`Timed out waiting for ${options.label ?? 'transcript'} lock ${path} after ${options.waitMs}ms`)
       await Bun.sleep(Math.min(5, Math.max(1, deadline - performance.now())))
       continue
     }
-    const metadata: FileLockMetadata = { createdAt: Date.now(), pid: process.pid, token }
-    try {
-      await handle.writeFile(`${JSON.stringify(metadata)}\n`, 'utf8')
-    } finally {
-      await handle.close()
-    }
-    // Age is based on a heartbeat rather than PID liveness. This handles PID
-    // reuse while ensuring a genuinely active long operation is never reaped.
-    const heartbeat = setInterval(() => {
-      void refreshOwnedLock(path, token)
-    }, Math.max(10, Math.floor(options.staleMs / 3)))
-    heartbeat.unref?.()
-    try {
-      return await operation()
-    } finally {
-      clearInterval(heartbeat)
-      await removeOwnedLock(path, token)
-    }
+    try { writeSync(fd, `${JSON.stringify({ createdAt: Date.now(), pid: process.pid, token } satisfies FileLockMetadata)}\n`) } finally { closeSync(fd) }
+    return token
   }
 }
 
-function isAlreadyExists(error: unknown): boolean {
-  return typeof error === 'object'
-    && error !== null
-    && 'code' in error
-    && (error as { readonly code?: unknown }).code === 'EEXIST'
+export async function withFileLock<T>(path: string, operation: () => Promise<T>, options: FileLockOptions): Promise<T> {
+  releaseJournalLeaseByLockPath(path)
+  const token = await acquireLockFile(path, options)
+  const heartbeat = setInterval(() => {
+    void readFile(path, 'utf8').then(c => lockMetadata(c)?.token === token ? utimes(path, new Date(), new Date()) : undefined).catch(() => {})
+  }, Math.max(10, Math.floor(options.staleMs / 3)))
+  heartbeat.unref?.()
+  try { return await operation() } finally { clearInterval(heartbeat); removeOwnedLockSync(path, token) }
 }
 
-async function refreshOwnedLock(path: string, token: string): Promise<void> {
-  try {
-    if (lockToken(await readFile(path, 'utf8')) !== token) return
-    const now = new Date()
-    await utimes(path, now, now)
-  } catch {
-    // A heartbeat is best effort. The token check in cleanup prevents this
-    // owner from deleting a replacement if its lock was externally removed.
-  }
-}
-
-async function removeOwnedLock(path: string, token: string): Promise<void> {
-  try {
-    if (lockToken(await readFile(path, 'utf8')) === token) await rm(path)
-  } catch (error) {
-    if (!isMissing(error)) throw error
-  }
+function removeOwnedLockSync(path: string, token: string): void {
+  try { if (lockMetadata(readFileSync(path, 'utf8'))?.token === token) unlinkSync(path) }
+  catch (e) { if (!isMissing(e)) throw e }
 }
 
 async function removeAbandonedLock(path: string, staleMs: number): Promise<void> {
-  let observed: string
-  let modifiedAt: number
-  try {
-    observed = await readFile(path, 'utf8')
-    modifiedAt = (await stat(path)).mtimeMs
-  } catch {
-    return
-  }
-  const metadata = lockMetadata(observed)
-  const lastEvidence = Math.max(modifiedAt, metadata?.createdAt ?? 0)
-  if (Date.now() - lastEvidence < staleMs) return
-
-  // Rename first so cleanup applies to the exact lock we inspected. If its
-  // contents changed during inspection, put it back rather than deleting a
-  // newly initialized or refreshed owner.
+  let observed: string, modifiedAt: number
+  try { observed = await readFile(path, 'utf8'); modifiedAt = (await stat(path)).mtimeMs } catch { return }
+  if (Date.now() - Math.max(modifiedAt, lockMetadata(observed)?.createdAt ?? 0) < staleMs) return
   const abandonedPath = `${path}.${crypto.randomUUID()}.abandoned`
-  try {
-    await rename(path, abandonedPath)
-  } catch {
-    return
-  }
+  try { await rename(path, abandonedPath) } catch { return }
   try {
     if (await readFile(abandonedPath, 'utf8') !== observed) {
-      try {
-        await rename(abandonedPath, path)
-      } catch {
-        // Another contender already established a lock; retain neither a
-        // misleading lock at the canonical path nor an unbounded side file.
-        await rm(abandonedPath, { force: true })
-      }
+      try { await rename(abandonedPath, path) } catch { await rm(abandonedPath, { force: true }) }
       return
     }
     await rm(abandonedPath, { force: true })
-  } catch (error) {
-    await rm(abandonedPath, { force: true })
-    if (!isMissing(error)) throw error
-  }
+  } catch (e) { await rm(abandonedPath, { force: true }); if (!isMissing(e)) throw e }
 }
 
 function lockMetadata(contents: string): FileLockMetadata | undefined {
   try {
-    const value = JSON.parse(contents) as unknown
-    if (!isRecord(value)
-      || !Number.isSafeInteger(value.pid) || (value.pid as number) <= 0
-      || typeof value.createdAt !== 'number' || !Number.isFinite(value.createdAt)
-      || typeof value.token !== 'string' || value.token.length === 0) return undefined
-    return { createdAt: value.createdAt, pid: value.pid as number, token: value.token }
-  } catch {
-    return undefined
+    const v = JSON.parse(contents) as unknown
+    if (!isRecord(v) || !Number.isSafeInteger(v.pid) || (v.pid as number) <= 0
+      || typeof v.createdAt !== 'number' || !Number.isFinite(v.createdAt)
+      || typeof v.token !== 'string' || !v.token) return undefined
+    return { createdAt: v.createdAt, pid: v.pid as number, token: v.token }
+  } catch { return undefined }
+}
+
+function serializeTranscriptForSave(
+  t: DaemonTranscript, updatedAt: string, generation: number, eventLogOffset: number,
+  messages: readonly RawMessage[], split: ReturnType<typeof splitMetadata>,
+): string {
+  const head: Record<string, unknown> = {
+    ...t.extra, format: DAEMON_SESSION_FORMAT, schema_version: DAEMON_SESSION_SCHEMA_VERSION,
+    session_id: t.sessionId, key: t.key, agent_id: t.agentId,
+    ...(t.apiCallsComplete === undefined ? {} : { api_calls_complete: t.apiCallsComplete }),
+    cwd: t.cwd, workspace: t.workspace, updated_at: updatedAt,
+    generation, event_log_offset: eventLogOffset,
+    turn_count: t.turnCount, message_count: messages.length, journal_base: messages.length,
+    interaction_mode: t.interactionMode, plan_mode: t.planMode,
+    ...(t.totalApiCalls === undefined ? {} : { total_api_calls: t.totalApiCalls }),
+    total_input_tokens: t.totalInputTokens, total_output_tokens: t.totalOutputTokens,
+    ...(t.usageComplete === undefined ? {} : { usage_complete: t.usageComplete }),
+    metadata: split.metadata,
   }
+  delete head[METADATA_SIDECAR_FIELD]
+  const thinkingJson = t.thinkingContent.length === 0 ? '[]' : JSON.stringify(t.thinkingContent.slice(-32))
+  const toolsJson = t.toolExecutions.length === 0 ? '[]' : JSON.stringify(t.toolExecutions.slice(-200).map(compactPersistedToolExecution))
+  let out = `${JSON.stringify(head).slice(0, -1)},\n  "messages": ${JSON.stringify(messages)},\n  "thinking_content": ${thinkingJson},\n  "tool_executions": ${toolsJson}`
+  if (Object.keys(split.refs).length > 0) out += `,\n  "${METADATA_SIDECAR_FIELD}": ${JSON.stringify(split.refs)}`
+  return `${out}\n}\n`
 }
 
-function lockToken(contents: string): string | undefined {
-  return lockMetadata(contents)?.token
-}
-
-async function atomicJsonWrite(path: string, value: Record<string, unknown>): Promise<void> {
-  await atomicTextWrite(path, `${JSON.stringify(value, null, 2)}\n`)
-}
-
-async function atomicBinaryWrite(path: string, bytes: Uint8Array): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const temporaryPath = resolve(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`)
+function atomicWriteSync(path: string, dir: string, tmp: string, bytes: Uint8Array): void {
+  ensureDirSyncCached(dir)
+  let fd: number
+  try { fd = openSync(tmp, 'w') } catch (e) {
+    if (!isMissing(e)) throw e
+    ensuredDirs.delete(dir); ensureDirSyncCached(dir); fd = openSync(tmp, 'w')
+  }
   try {
-    const handle = await open(temporaryPath, 'w')
     try {
-      await handle.writeFile(bytes)
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await rename(temporaryPath, path)
-    if (process.platform !== 'win32') {
-      const directoryHandle = await open(dirname(path), 'r')
-      try {
-        await directoryHandle.sync()
-      } finally {
-        await directoryHandle.close()
+      for (let offset = 0; offset < bytes.byteLength;) {
+        const n = writeSync(fd, bytes, offset, bytes.byteLength - offset)
+        if (n <= 0) throw new Error(`Short write to ${tmp}`)
+        offset += n
       }
+      fsyncSync(fd)
+    } finally { closeSync(fd) }
+    renameSync(tmp, path)
+    if (process.platform !== 'win32') {
+      const dfd = openSync(dir, 'r')
+      try { fsyncSync(dfd) } finally { closeSync(dfd) }
     }
-  } catch (error) {
-    await rm(temporaryPath, { force: true })
-    throw error
-  }
+  } catch (e) { try { unlinkSync(tmp) } catch {}; throw e }
 }
 
-async function atomicTextWrite(path: string, contents: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  const temporaryPath = resolve(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`)
+async function atomicWrite(path: string, content: string | Uint8Array): Promise<void> {
+  const dir = dirname(path)
+  const tmp = resolve(dir, `.${basename(path)}.${process.pid}.${Date.now().toString(36)}.${++atomicWriteSeq}.tmp`)
+  const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
+  if (bytes.byteLength <= MAX_SYNC_ATOMIC_WRITE_BYTES) { atomicWriteSync(path, dir, tmp, bytes); return }
+  await ensureDirCached(dir)
   try {
-    const handle = await open(temporaryPath, 'w')
+    let handle: Awaited<ReturnType<typeof open>>
+    try { handle = await open(tmp, 'w') } catch (e) {
+      if (!isMissing(e)) throw e
+      ensuredDirs.delete(dir); await ensureDirCached(dir); handle = await open(tmp, 'w')
+    }
     try {
-      await handle.writeFile(contents, 'utf8')
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await rename(temporaryPath, path)
-    // Directory fsync flushes the rename's directory entry on POSIX. Windows
-    // cannot fsync a directory handle (EPERM); the rename itself is already
-    // durable enough there, so the best-effort flush is POSIX-only.
-    if (process.platform !== 'win32') {
-      const directoryHandle = await open(dirname(path), 'r')
-      try {
-        await directoryHandle.sync()
-      } finally {
-        await directoryHandle.close()
+      for (let offset = 0; offset < bytes.byteLength;) {
+        const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset)
+        if (bytesWritten <= 0) throw new Error(`Short write to ${tmp}`)
+        offset += bytesWritten
       }
+      await handle.sync()
+    } finally { await handle.close() }
+    await rename(tmp, path)
+    if (process.platform !== 'win32') {
+      const dirHandle = await open(dir, 'r')
+      try { await dirHandle.sync() } finally { await dirHandle.close() }
     }
-  } catch (error) {
-    await rm(temporaryPath, { force: true })
-    throw error
-  }
+  } catch (e) { await rm(tmp, { force: true }); throw e }
 }
 
 function normalizeProjectDirectory(value: string, fallback: string, workspaceRoot: string | undefined): string {
   const resolved = resolve(value)
-  if (!workspaceRoot) {
-    return resolved
-  }
-  const resolvedWorkspace = resolve(workspaceRoot)
-  return resolved === resolvedWorkspace || resolved.startsWith(`${resolvedWorkspace}${sep}`) ? resolve(fallback) : resolved
+  if (!workspaceRoot) return resolved
+  const root = resolve(workspaceRoot)
+  return resolved === root || resolved.startsWith(`${root}${sep}`) ? resolve(fallback) : resolved
 }
 
-function functionName(value: unknown): string {
-  return isRecord(value) ? stringValue(value.name) : ''
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** Malformed timestamps sort as the epoch instead of producing NaN orderings. */
-function timestampMillis(value: string): number {
-  const parsed = Date.parse(value)
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
-function stringValue(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
-function integerValue(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0
-}
-
-function positiveDuration(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback
-}
-
-function optionalIntegerValue(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : undefined
-}
-
-function optionalNonNegativeInteger(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
-
-function numberValue(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const timestampMillis = (v: string): number => { const p = Date.parse(v); return Number.isFinite(p) ? p : 0 }
+const strVal = (v: unknown): string => typeof v === 'string' ? v : ''
+const intVal = (v: unknown): number => typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : 0
+const positiveDuration = (v: number | undefined, fb: number): number => typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.trunc(v) : fb
+const optInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : undefined
+const optNonNegInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
 
 function compactListingMetadata(metadata: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
   const compact: Record<string, unknown> = {}
-  for (const key of LISTING_METADATA_KEYS) {
-    if (Object.hasOwn(metadata, key)) {
-      compact[key] = metadata[key]
-    }
-  }
+  for (const k of LISTING_METADATA_KEYS) if (Object.hasOwn(metadata, k)) compact[k] = metadata[k]
   if (isRecord(metadata.acp_binding)) {
-    const binding = metadata.acp_binding
-    const agentId = typeof binding.agent_id === 'string' ? binding.agent_id.trim() : ''
-    const provider = typeof binding.provider === 'string' ? binding.provider.trim() : ''
-    const transport = typeof binding.transport === 'string' ? binding.transport.trim() : ''
-    const externalSessionId = typeof binding.external_session_id === 'string' ? binding.external_session_id.trim() : ''
+    const b = metadata.acp_binding
+    const trim = (v: unknown) => typeof v === 'string' ? v.trim() : ''
+    const agentId = trim(b.agent_id), provider = trim(b.provider), transport = trim(b.transport), extId = trim(b.external_session_id)
     if (agentId || provider) {
       compact.acp_binding = {
-        ...(agentId ? { agent_id: agentId } : {}),
-        ...(provider ? { provider } : {}),
-        ...(transport ? { transport } : {}),
-        ...(externalSessionId ? { external_session_id: externalSessionId } : {}),
+        ...(agentId ? { agent_id: agentId } : {}), ...(provider ? { provider } : {}),
+        ...(transport ? { transport } : {}), ...(extId ? { external_session_id: extId } : {}),
       }
     }
   }
   return compact
-}
-
-function booleanValue(value: unknown): boolean {
-  return value === true
 }

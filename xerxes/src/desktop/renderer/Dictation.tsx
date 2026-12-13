@@ -1,156 +1,125 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { desktopError } from './desktopRpc.js'
-import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { Icon } from './Icon.js'
+import { promptSpeech } from './promptSpeech.js'
+import { isMacPlatform } from './runModeView.js'
+import { VoiceEdge } from './VoiceEdge.js'
+import { cleanTranscript, dictate, holdThresholdMs, preferencesKey, readVoicePreferences, voiceChange, type Recording, type VoiceStep } from './voiceInput.js'
 
-/** Explicit push-to-talk. Tracks always stop on cancel, session switch, error, and unmount. */
-export function Dictation({
-  sessionKey,
-  onText,
-  compact = false,
-}: {
-  sessionKey: string
-  onText: (text: string) => void
-  /** A bare microphone button while idle (the composer toolbar). */
-  compact?: boolean
-}): ReactElement {
-  const [state, setState] = useState<'idle' | 'starting' | 'recording' | 'transcribing'>('idle'),
-    [error, setError] = useState('')
-  const generation = useRef(0),
-    recorder = useRef<MediaRecorder | null>(null),
-    media = useRef<MediaStream | null>(null),
-    timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const stopTracks = () => {
-    media.current?.getTracks().forEach((track) => track.stop())
-    media.current = null
-    if (timer.current) clearTimeout(timer.current)
+export type VoicePhase = 'idle' | 'starting' | 'recording' | 'live' | 'transcribing'
+export interface DictationControl { finishAndSend(submit: (previous: string) => void): boolean; edited(): void }
+interface Take { controller: AbortController; recording?: Recording; prompt?: ReturnType<typeof promptSpeech>; submit?: (previous: string) => void }
+
+const HINTS: Record<VoicePhase, string> = { starting: 'Preparing microphone…', recording: 'Listening… Text appears when you finish.', live: 'Listening…', transcribing: 'Finishing dictation…', idle: '' }
+export const voiceHint = (phase: VoicePhase): string => HINTS[phase]
+
+function message(err: unknown): string {
+  if (err instanceof DOMException) {
+    if (err.name === 'NotAllowedError') return 'Allow microphone access for Xerxes Agents in System Settings, then try again.'
+    if (err.name === 'NotFoundError' || err.name === 'OverconstrainedError') return 'Microphone unavailable. Choose a connected device in Settings → Voice.'
   }
+  const detail = desktopError(err)
+  return detail.includes('XERXES_DICTATION_') ? 'No transcription provider is configured. Choose a method in Voice settings.' : detail
+}
+
+export function Dictation({ control, input, onText, onPreview, onPhase, onSettings, compact = false }: {
+  control: Ref<DictationControl>; input?: RefObject<HTMLTextAreaElement | null>; onPreview?: (words: string) => void
+  onText: (text: string) => string; onPhase: (phase: VoicePhase) => void; onSettings?: () => void; compact?: boolean
+}): ReactElement | null {
+  const [step, setStep] = useState<VoiceStep | null>(null), [prefs, setPrefs] = useState(readVoicePreferences), [error, setError] = useState('')
+  const button = useRef<HTMLButtonElement>(null), current = useRef<Take | null>(null)
+  const held = useRef<{ kind: 'key' | 'pointer'; since: number } | null>(null), insert = useRef(onText)
+  useLayoutEffect(() => { insert.current = onText })
+
   const cancel = () => {
-    generation.current++
-    if (recorder.current?.state === 'recording') recorder.current.stop()
-    recorder.current = null
-    stopTracks()
-    setState('idle')
-    void window.xerxes.voice?.('cancel').catch((failure) => setError(desktopError(failure)))
+    held.current = null; const take = current.current; current.current = null
+    take?.controller.abort(); take?.prompt?.restore(); if (take) onPreview?.(''); onPhase('idle'); setStep(null)
   }
-  useEffect(
-    () => () => {
-      generation.current++
-      if (recorder.current?.state === 'recording') recorder.current.stop()
-      stopTracks()
-      void window.xerxes.voice?.('cancel').catch(() => {})
-    },
-    [sessionKey],
-  )
-  const start = async () => {
-    const id = ++generation.current
-    setError('')
-    setState('starting')
-    try {
+  const finish = (submit?: (previous: string) => void) => {
+    held.current = null; const take = current.current; if (!take?.recording) return
+    if (submit) take.submit = submit
+    take.recording.stop(); delete take.recording; onPhase('transcribing'); setStep('transcribing')
+  }
+  useImperativeHandle(control, () => ({
+    edited() { if (current.current?.prompt) { delete current.current.prompt; cancel() } },
+    finishAndSend(submit) { if (!current.current) return false; finish(submit); return true },
+  }))
+
+  const press = (kind: 'key' | 'pointer' | 'click') => {
+    if (current.current) { if (current.current.recording) finish(); else cancel(); return }
+    const take: Take = { controller: new AbortController() }
+    current.current = take; held.current = kind === 'click' ? null : { kind, since: performance.now() }
+    setError(''); onPreview?.(''); input?.current?.focus({ preventScroll: true })
+    const invoke = async (action: string, payload?: Record<string, unknown>) => {
       if (!window.xerxes.voice) throw new Error('Dictation requires the native desktop app.')
-      await window.xerxes.voice('check')
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      if (id !== generation.current) {
-        stream.getTracks().forEach((track) => track.stop())
-        return
-      }
-      media.current = stream
-      const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4'].find((type) =>
-        MediaRecorder.isTypeSupported(type),
-      )
-      if (!mime) throw new Error('This desktop cannot record a supported audio format')
-      const capture = new MediaRecorder(stream, { mimeType: mime })
-      recorder.current = capture
-      const chunks: Blob[] = []
-      let size = 0,
-        tooLarge = false
-      capture.ondataavailable = (event) => {
-        size += event.data.size
-        if (size > 8 * 1024 * 1024) {
-          tooLarge = true
-          if (capture.state === 'recording') capture.stop()
-        } else chunks.push(event.data)
-      }
-      capture.onerror = () => {
-        if (id === generation.current) {
-          setError('Microphone recording failed')
-          cancel()
-        }
-      }
-      capture.onstop = () => {
-        stopTracks()
-        if (id !== generation.current) return
-        if (tooLarge) {
-          setError('Recording exceeds 8 MiB. Try a shorter message.')
-          setState('idle')
-          return
-        }
-        setState('transcribing')
-        void new Blob(chunks, { type: mime })
-          .arrayBuffer()
-          .then((bytes) =>
-            window.xerxes.voice!('transcribe', { bytes: new Uint8Array(bytes), mediaType: mime }),
-          )
-          .then((result) => {
-            if (id === generation.current && typeof result === 'string') onText(result)
-          })
-          .catch((failure) => {
-            if (id === generation.current) setError(desktopError(failure))
-          })
-          .finally(() => {
-            if (id === generation.current) setState('idle')
-          })
-      }
-      capture.start(1000)
-      setState('recording')
-      timer.current = setTimeout(() => {
-        if (capture.state === 'recording') capture.stop()
-      }, 120000)
-    } catch (failure) {
-      stopTracks()
-      if (id === generation.current) {
-        setError(desktopError(failure))
-        setState('idle')
-      }
+      return window.xerxes.voice(action, payload)
     }
+    void dictate(prefs, take.controller.signal, state => {
+      if (take !== current.current) return
+      if (typeof state === 'object') take.recording = state; else delete take.recording
+      onPhase(typeof state === 'object' ? (state.live ? 'live' : 'recording') : state === 'transcribing' ? 'transcribing' : 'starting'); setStep(state)
+    }, invoke, part => {
+      if (take !== current.current || take.controller.signal.aborted) return
+      const words = cleanTranscript(part, prefs)
+      if (input?.current && words) take.prompt ??= promptSpeech(input.current)
+      if (take.prompt && !take.prompt.update(words)) { cancel(); return }
+      onPreview?.(words)
+    }).then(text => {
+      if (take !== current.current || (take.prompt && !take.prompt.restore())) return
+      current.current = null; take.submit?.(insert.current(text))
+    }).catch(failure => {
+      if (!take.controller.signal.aborted) { take.prompt?.restore(); onPreview?.(''); setError(message(failure)) }
+    }).finally(() => {
+      if (take.controller.signal.aborted || (current.current && current.current !== take)) return
+      current.current = null; held.current = null; onPhase('idle'); setStep(null)
+    })
   }
-  return (
-    <span className="dictation">
-      <button
-        className={compact ? 'cchip composer__icon' : 'cchip'}
-        title="Dictate into the draft"
-        aria-label={state === 'recording' ? 'Stop recording' : 'Dictate'}
-        disabled={state === 'starting' || state === 'transcribing'}
-        onClick={() => {
-          if (state === 'recording') recorder.current?.stop()
-          else void start()
-        }}
-      >
-        {state === 'recording'
-          ? <><Icon name="stop" size={12} /> Stop recording</>
-          : state === 'transcribing'
-            ? 'Transcribing…'
-            : state === 'starting'
-              ? 'Opening microphone…'
-              : compact ? <Icon name="mic" size={16} /> : 'Dictate'}
-      </button>
-      {state !== 'idle' && (
-        <button className="cchip" onClick={cancel}>
-          Cancel
-        </button>
-      )}
-      {error && (
-        <span className="dictation-error" role="alert">
-          <strong>Dictation unavailable</strong>
-          <span>{error.includes("XERXES_DICTATION_") ? "Connect a transcription provider to use voice input. You can keep typing." : "Voice input could not finish. Your draft is unchanged."}</span>
-          <details><summary>Technical details</summary><p>{error}</p></details>
-          <button className="cchip" onClick={() => setError('')}>
-            Dismiss
-          </button>
-        </span>
-      )}
-    </span>
-  )
+  const release = (kind: 'key' | 'pointer') => {
+    if (held.current?.kind !== kind) return
+    const dur = performance.now() - held.current.since; held.current = null
+    if (prefs.shortcut === 'hold' || (prefs.shortcut === 'auto' && dur >= holdThresholdMs)) { if (current.current?.recording) finish(); else cancel() }
+  }
+
+  useLayoutEffect(() => {
+    const hide = () => { if (document.hidden || button.current?.closest('[hidden]')) cancel() }
+    const refresh = (e: Event) => { if (e instanceof StorageEvent && e.key && e.key !== preferencesKey) return; cancel(); setError(''); setPrefs(readVoicePreferences()) }
+    const blur = () => { if (held.current) cancel() }
+    const observe = new MutationObserver(hide), host = button.current?.closest('.chat__composer-host')
+    if (host) observe.observe(host, { attributes: true, attributeFilter: ['hidden'] })
+    const winEv: [string, EventListener][] = [['blur', blur], ['pagehide', cancel], ['storage', refresh], [voiceChange, refresh]]
+    for (const [n, fn] of winEv) window.addEventListener(n, fn); document.addEventListener('visibilitychange', hide)
+    return () => { observe.disconnect(); for (const [n, fn] of winEv) window.removeEventListener(n, fn); document.removeEventListener('visibilitychange', hide); cancel() }
+  }, [prefs.engine === 'off'])
+
+  useEffect(() => {
+    if (prefs.engine === 'off') return
+    const down = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return
+      if (e.key === 'Escape' && current.current) { e.preventDefault(); e.stopImmediatePropagation(); cancel(); return }
+      if (!compact || !e.shiftKey || e.altKey || !(isMacPlatform() ? e.metaKey : e.ctrlKey) || e.key.toLowerCase() !== 'd' || !button.current?.getClientRects().length || document.querySelector('[aria-modal="true"], [role="menu"]')) return
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable="true"]') && !e.target.matches('.composer__input')) return
+      e.preventDefault(); e.stopImmediatePropagation(); if (!e.repeat) press('key')
+    }
+    const up = (e: KeyboardEvent) => { if (['d', 'shift', 'meta', 'control'].includes(e.key.toLowerCase())) release('key') }
+    window.addEventListener('keydown', down, true); window.addEventListener('keyup', up, true)
+    return () => { window.removeEventListener('keydown', down, true); window.removeEventListener('keyup', up, true) }
+  }, [prefs])
+
+  if (prefs.engine === 'off') return null
+  const recording = step && typeof step === 'object' ? step : null, host = button.current?.closest('.composer-wrap, .voice-test'), mac = isMacPlatform()
+  const label = recording ? 'Finish dictation' : step ? 'Cancel dictation' : 'Dictate'
+  const hint = recording ? 'Finish dictation · Esc to discard' : `${label} · ${mac ? '⌘⇧D' : 'Ctrl+Shift+D'} · ${prefs.engine === 'apple' ? 'On this Mac' : 'Configured provider'}`
+  return <span className="dictation">
+    <button ref={button} type="button" className={compact ? 'cchip composer__icon' : 'cchip'} aria-label={label} aria-pressed={Boolean(step)} title={hint} aria-keyshortcuts={mac ? 'Meta+Shift+D' : 'Control+Shift+D'}
+      onPointerDown={e => { if (e.button !== 0 || !e.isPrimary) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); press('pointer') }}
+      onPointerUp={() => release('pointer')} onPointerCancel={cancel} onClick={e => { if (!e.detail) press('click') }}>
+      <Icon name={recording ? 'check' : step ? 'spinner' : 'mic'} size={16} />{!compact && (step ? label : 'Test microphone')}
+    </button>
+    {compact && recording && host && createPortal(<VoiceEdge recording={recording} />, host)}
+    {host && error && createPortal(<div className="voice-error-host"><div className="dictation-error" role="alert"><strong>Couldn’t dictate</strong><span>{error}</span><div className="voice-actions">{onSettings && <button type="button" className="cchip" onClick={() => { setError(''); onSettings() }}>Voice settings</button>}<button type="button" className="cchip" onClick={() => setError('')}>Dismiss</button></div></div></div>, host)}
+  </span>
 }

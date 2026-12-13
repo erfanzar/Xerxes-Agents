@@ -7,9 +7,7 @@ import { ValidationError } from '../src/core/errors.js'
 import { filterProtectedTools, parseProtectedRunConfig } from '../src/runtime/protectedRun.js'
 import type { ToolDefinition } from '../src/types/toolCalls.js'
 
-function tool(name: string): ToolDefinition {
-  return { type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } }
-}
+const tool = (name: string): ToolDefinition => ({ type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } })
 
 test('parseProtectedRunConfig: flag, env, runtime, default false', () => {
   expect(parseProtectedRunConfig({}, {})).toBe(false)
@@ -28,10 +26,9 @@ test('parseProtectedRunConfig rejects unreadable values', () => {
 test('filterProtectedTools removes shell, terminal, MCP, plugin and computer tools in order', () => {
   const names = [
     'ReadFile', 'exec_command', 'ExecuteShell', 'Bash', 'shell', 'run_command', 'pty_open', 'pty_write', 'write_stdin',
-    'check_command', 'mcp__server__tool', 'mcp_other', 'plugin_demo', 'PluginManageTool', 'computer_use',
-    'WriteFile', 'XlsxWriter',
+    'check_command', 'mcp__server__tool', 'mcp_other', 'plugin_demo', 'PluginManageTool', 'computer_use', 'WriteFile', 'XlsxWriter',
   ]
   const { kept, removed } = filterProtectedTools(names.map(tool))
-  expect(kept.map(entry => entry.function.name)).toEqual(['ReadFile', 'WriteFile', 'XlsxWriter'])
-  expect(removed.map(entry => entry.function.name)).toEqual(names.filter(name => !['ReadFile', 'WriteFile', 'XlsxWriter'].includes(name)))
+  expect(kept.map(e => e.function.name)).toEqual(['ReadFile', 'WriteFile', 'XlsxWriter'])
+  expect(removed.map(e => e.function.name)).toEqual(names.filter(n => !['ReadFile', 'WriteFile', 'XlsxWriter'].includes(n)))
 })

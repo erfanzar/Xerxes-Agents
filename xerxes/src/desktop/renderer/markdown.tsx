@@ -1,19 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Minimal markdown renderer for agent responses, plan bodies, and questions.
- *
- * The renderer is sandboxed-renderer friendly: it produces React elements
- * only — no HTML parsing, no dangerouslySetInnerHTML — so agent-authored
- * markdown can never inject markup into the desktop shell. Links never
- * navigate the window: http, https and mailto open in the system browser
- * through the host, file paths open in the Files panel, anything else is
- * inert text (chatLinks.tsx). Images load as data URLs through the host's
- * validated read (ImageView.tsx). Fenced code renders as a bordered pre
- * block in the shell's flat mono style.
- */
-
 import type { ReactElement, ReactNode } from 'react'
 import { Fragment, memo, useContext, useEffect, useRef, useState } from 'react'
 
@@ -25,295 +12,56 @@ import { ChatImage } from './ImageView.js'
 import { MathView, MermaidBlock, highlightCode } from './richMarkdown.js'
 import { ArtifactWidgetEmbed, WidgetFrame } from './WidgetFrame.js'
 
-/** Run beside Copy: types the command into an idle shell of the Terminal tab, or a new one. */
-function RunButton({ code }: { code: string }): ReactElement | null {
-  const run = useContext(CodeRunContext)
-  const [state, setState] = useState<'idle' | 'running' | 'sent' | 'failed'>('idle')
-  const [message, setMessage] = useState('')
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  useEffect(() => () => clearTimeout(timer.current), [])
-  if (!run) return null
-  return (
-    <button
-      type="button"
-      className="copybtn runbtn"
-      disabled={state === 'running'}
-      aria-label={state === 'sent' ? 'Sent to the terminal' : 'Run in terminal'}
-      title={state === 'failed' ? message || 'Could not run it' : 'Run in an idle Terminal shell (a new one if none is idle)'}
-      onClick={event => {
-        event.stopPropagation()
-        event.preventDefault()
-        setState('running')
-        clearTimeout(timer.current)
-        run(commandOf(code)).then(
-          () => setState('sent'),
-          failure => { setMessage(failure instanceof Error ? failure.message : String(failure)); setState('failed') },
-        ).finally(() => { timer.current = setTimeout(() => setState('idle'), 1800) })
-      }}
-    >
-      {state === 'running' ? 'Running…' : state === 'sent' ? 'Sent' : state === 'failed' ? 'Failed' : 'Run'}
-    </button>
-  )
-}
-
 const CAROUSEL_SLIDE_RE = /^\s*<!--\s*slide\s*-->\s*$/i
+const FENCE_RE = /^\s*(```+|~~~+)\s*(\S*)(?:\s+(.*?))?\s*$/
+const FENCE_CLOSE_RE = /^\s*(```+|~~~+)\s*$/
+const MATH_OPEN_RE = /^\s*(\$\$|\\\[)(.*)$/
+const TABLE_DIVIDER_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
+const HR_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/
+const HEADING_RE = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/
+const CHECK_RE = /^(\s*)[-*+]\s+\[([ xX])]\s*(.*)$/
+const BULLET_RE = /^(\s*)[-*+]\s+(.*)$/
+const ORDERED_RE = /^(\s*)(\d+)[.)]\s+(.*)$/
+const QUOTE_RE = /^\s*>\s?(.*)$/
+const XERXES_EMBED_RE = /^<xerxes-embed\s+([^>]+?)(?:\s*\/>|>\s*<\/xerxes-embed>)$/i
+const AGENT_EMBED_RE = /^<agent-embed\s+([^>]+?)(?:\s*\/>|>\s*<\/agent-embed>)$/i
+const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{2,64}$/
+const AGY_HTML_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:html|htm)$/i
+const AGY_IMAGE_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:png|jpe?g|gif|webp|svg)$/i
+const AGY_BRAIN_PATH_RE = /\/brain\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/([^/]+)$/i
+const HTML_TAG_HINT_RE = /<\s*(?:!doctype|html|head|body|div|canvas|svg|script|style|section|main|header|article|p|span|button|input)\b/i
+const STRUCTURAL_RE = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b)/i
+const GFM_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
+const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/
+const LINK_RE = /^\[([^\]]+)\]\(([^)\s]*)(?:\s+"[^"]*")?\)$/
+const LINK_LABEL_FORMAT_RE = /[`*_~$\\]/
+const INLINE_FAST_RE = /[`*_~[$\\]/
+const hasSwarmWord = (s: string): boolean =>
+  s.includes('swarm') || s.includes('immortals') || s.includes('Swarm') || s.includes('Immortals') || s.includes('SWARM') || s.includes('IMMORTALS')
+let boardHintRe: RegExp | null = null
+let inlineSwarmRe: RegExp | null = null
+// Lookbehind-free so JSC Yarr JIT compiles the hot inline regex.
+const INLINE_CORE_BODY =
+  `(\`[^\`]+\`)|(!\\[[^\\]]*\\]\\([^)\\s]+(?:\\s+"[^"]*")?\\))|(\\*\\*\\*[^*\\n]+\\*\\*\\*)`
+  + `|(\\*\\*[^*]+\\*\\*|__[^_\\s](?:[^_\\n]*[^_\\s])?__)|(\\*[^*\\s][^*]*\\*|_[^_\\s](?:[^_\\n]*[^_\\s])?_)`
+  + `|(~~[^~\\s](?:[^~\\n]*[^~\\s])?~~)|(\\[[^\\]]+\\]\\([^)\\s]*(?:\\s+"[^"]*")?\\))|(\\$[^\\s$](?:[^$\\n]*[^\\s$])?\\$|\\\\\\([^\\n]+?\\\\\\))`
+const INLINE_CORE_RE = new RegExp(INLINE_CORE_BODY, 'g')
 
-/** Split a `carousel` fenced block into non-empty slides on `<!-- slide -->`, ignoring markers inside nested fences. */
-export function splitCarouselSlides(source: string): string[] {
-  const lines = source.replace(/\r\n?/g, '\n').split('\n')
-  const slides: string[] = []
-  let current: string[] = []
-  let nestedFence: { char: string; length: number } | null = null
-
-  const pushSlide = (): void => {
-    const trimmed = current.join('\n').trim()
-    if (trimmed) slides.push(trimmed)
-    current = []
-  }
-
-  for (const line of lines) {
-    if (nestedFence) {
-      current.push(line)
-      const closeMatch = FENCE_CLOSE_RE.exec(line)
-      if (closeMatch && closeMatch[1]![0] === nestedFence.char && closeMatch[1]!.length >= nestedFence.length) {
-        nestedFence = null
-      }
-      continue
-    }
-    const fence = FENCE_RE.exec(line)
-    if (fence) {
-      nestedFence = { char: fence[1]![0]!, length: fence[1]!.length }
-      current.push(line)
-      continue
-    }
-    if (CAROUSEL_SLIDE_RE.test(line)) {
-      pushSlide()
-      continue
-    }
-    current.push(line)
-  }
-  pushSlide()
-  return slides
+const ATTR_RES: Record<string, RegExp> = {
+  artifact: /(?:^|\s)artifact\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+  title: /(?:^|\s)title\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+  src: /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
 }
 
-function carouselSlideCaption(slide: string): string | undefined {
-  const lines = slide.split('\n').map(line => line.trim()).filter(Boolean)
-  if (lines.length !== 1) return undefined
-  const match = IMAGE_RE.exec(lines[0]!)
-  const alt = match?.[1]?.trim()
-  return alt || undefined
-}
+const isWordCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
 
-const CarouselBlock = memo(function CarouselBlock({
-  slides,
-  keyPrefix,
-  streaming,
-  depth,
-}: {
-  slides: readonly string[]
-  keyPrefix: string
-  streaming: boolean
-  depth: number
-}): ReactElement {
-  const [index, setIndex] = useState(0)
-  const total = slides.length
-  const safeIndex = Math.min(index, Math.max(0, total - 1))
-  const activeSlide = slides[safeIndex] ?? ''
-  const caption = carouselSlideCaption(activeSlide)
-  const canPrev = safeIndex > 0
-  const canNext = safeIndex < total - 1
-  const go = (next: number): void => {
-    setIndex(Math.max(0, Math.min(total - 1, next)))
-  }
-
-  return (
-    <section
-      className="md__carousel"
-      role="region"
-      aria-roledescription="carousel"
-      aria-label={caption ? `Slide ${safeIndex + 1} of ${total}: ${caption}` : `Slides (${safeIndex + 1} of ${total})`}
-      tabIndex={0}
-      onKeyDown={event => {
-        if (event.key === 'ArrowLeft' && canPrev) {
-          event.preventDefault()
-          go(safeIndex - 1)
-        } else if (event.key === 'ArrowRight' && canNext) {
-          event.preventDefault()
-          go(safeIndex + 1)
-        }
-      }}
-    >
-      <div className="md__carousel-bar">
-        <span className="md__carousel-title" title={caption}>{caption ?? 'Slides'}</span>
-        <span className="md__carousel-nav">
-          <span className="md__carousel-count" aria-live="polite">{safeIndex + 1} / {total}</span>
-          {total > 1 && (
-            <>
-              <button
-                type="button"
-                className="md__carousel-btn md__carousel-btn--prev"
-                disabled={!canPrev}
-                aria-label="Previous slide"
-                title="Previous slide (←)"
-                onClick={() => go(safeIndex - 1)}
-              >
-                <Icon name="chevron" size={12} />
-              </button>
-              <button
-                type="button"
-                className="md__carousel-btn"
-                disabled={!canNext}
-                aria-label="Next slide"
-                title="Next slide (→)"
-                onClick={() => go(safeIndex + 1)}
-              >
-                <Icon name="chevron" size={12} />
-              </button>
-            </>
-          )}
-        </span>
-      </div>
-      <div className="md__carousel-stage">
-        {depth < MAX_QUOTE_DEPTH
-          ? markdownBlocks(activeSlide, `${keyPrefix}-s${safeIndex}`, false, streaming, depth + 1)
-          : <p>{inlinePieces(activeSlide)}</p>}
-      </div>
-      {total > 1 && (
-        <div className="md__carousel-dots" role="tablist" aria-label="Choose slide">
-          {slides.map((slide, slideIdx) => {
-            const slideLabel = carouselSlideCaption(slide)
-            const active = slideIdx === safeIndex
-            return (
-              <button
-                key={slideIdx}
-                type="button"
-                role="tab"
-                className={`md__carousel-dot${active ? ' is-active' : ''}`}
-                aria-selected={active}
-                aria-label={slideLabel ? `Slide ${slideIdx + 1}: ${slideLabel}` : `Slide ${slideIdx + 1} of ${total}`}
-                title={slideLabel ?? `Slide ${slideIdx + 1}`}
-                onClick={() => go(slideIdx)}
-              />
-            )
-          })}
-        </div>
-      )}
-    </section>
-  )
-})
-
-const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language: string }): ReactElement {
-  return (
-    <figure className="md__codewrap">
-      <figcaption className="md__codebar">
-        <span className="md__lang">{language || 'text'}</span>
-        <span className="md__codeactions">
-          {isRunnableBlock(language, code) && <RunButton code={code} />}
-          <CopyButton text={code} label="Copy code" />
-        </span>
-      </figcaption>
-      <pre className="md__code" data-lang={language || undefined}>
-        <code>{highlightCode(code, language)}</code>
-      </pre>
-    </figure>
-  )
-})
-
-/** Extensions of files a task reads or writes; anything else in backticks stays plain code. */
 const FILE_EXTENSIONS = new Set([
   'csv', 'tsv', 'xlsx', 'xls', 'docx', 'doc', 'pptx', 'pdf', 'md', 'txt', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'xml', 'html', 'htm',
   'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'log', 'sql', 'ipynb', 'py', 'ts', 'tsx', 'js', 'mjs', 'jsx', 'css', 'sh', 'rb', 'go', 'rs',
   'java', 'c', 'h', 'cpp', 'zip',
 ])
 
-/** A relative or absolute file path with a known extension: `out/summary.csv`, `notes.md`. */
-export function looksLikeFilePath(text: string): boolean {
-  if (!text || text.length > 260 || /\s|:\/\//.test(text)) return false
-  if (!/^(?:\.{1,2}\/|\/|~\/)?[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(text)) return false
-  const dot = text.lastIndexOf('.')
-  return dot > 0 && dot > text.lastIndexOf('/') + 1 && FILE_EXTENSIONS.has(text.slice(dot + 1).toLowerCase())
-}
-
-// swarm-board hint | code | image | bold+italic | bold | italic | strikethrough | link | math
-// Inline math needs a non-space right after the opening `$` and right before
-// the closing one, and no word character after it, so prices ("$5 and $10")
-// and shell variables ("$HOME/$USER", "$PATH:$HOME") stay text.
-// Underscore emphasis requires non-word boundaries so snake_case identifiers stay literal.
-const INLINE_RE = new RegExp(
-  `(${SWARM_BOARD_SENTENCE_RE.source})`
-  + `|(\`[^\`]+\`)`
-  + `|(!\\[[^\\]]*\\]\\([^)\\s]+(?:\\s+"[^"]*")?\\))`
-  + `|(\\*\\*\\*[^*\\n]+\\*\\*\\*)`
-  + `|(\\*\\*[^*]+\\*\\*|(?<![\\w])__[^_\\s](?:[^_\\n]*[^_\\s])?__(?![\\w]))`
-  + `|(\\*[^*\\s][^*]*\\*|(?<![\\w])_[^_\\s](?:[^_\\n]*[^_\\s])?_(?![\\w]))`
-  + `|(~~[^~\\s](?:[^~\\n]*[^~\\s])?~~)`
-  + `|(\\[[^\\]]+\\]\\([^)\\s]*(?:\\s+"[^"]*")?\\))`
-  + `|(\\$[^\\s$](?:[^$\\n]*[^\\s$])?\\$(?!\\w)|\\\\\\([^\\n]+?\\\\\\))`,
-  'gi',
-)
-const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/
-const LINK_RE = /^\[([^\]]+)\]\(([^)\s]*)(?:\s+"[^"]*")?\)$/
-const LINK_LABEL_FORMAT_RE = /[`*_~$\\]/
-
-/**
- * Split one line into swarm hint / code / image / bold / italic / strikethrough / link / plain spans.
- * Links open through the host (chatLinks.tsx); bare URLs and `/swarm board` hints
- * in plain text become links too, never inside fenced code.
- */
-function inlinePieces(line: string, bareUrls = true): ReactElement[] {
-  const pieces: ReactElement[] = []
-  let last = 0
-  let key = 0
-  const nextKey = (): number => key++
-  const plain = (text: string): void => { pieces.push(<Fragment key={key++}>{bareUrls ? autolinked(text, nextKey) : text}</Fragment>) }
-  for (const match of line.matchAll(INLINE_RE)) {
-    const start = match.index ?? 0
-    if (start > last) plain(line.slice(last, start))
-    const [raw, swarmHint, code, image, boldItalic, bold, italic, strike, link, math] = match
-    if (swarmHint) {
-      pieces.push(<ChatLink key={key++} label="Open Immortals →" href="sidecar://immortals/board" />)
-    }
-    else if (math) {
-      const tex = math.startsWith('$') ? math.slice(1, -1) : math.slice(2, -2)
-      pieces.push(<MathView key={key++} tex={tex} display={false} />)
-    }
-    else if (code) {
-      const text = code.slice(1, -1)
-      // `/swarm board` opens the Immortals Board; `out/summary.csv` opens that file.
-      pieces.push(isSwarmBoardCommand(text)
-        ? <ChatLink key={key++} label="Open Immortals →" href="sidecar://immortals/board" className="md__link--code" />
-        : looksLikeFilePath(text)
-          ? <ChatLink key={key++} label={<code>{text}</code>} href={text} className="md__link--code" />
-          : <code key={key++}>{text}</code>)
-    }
-    else if (image) {
-      const parsed = IMAGE_RE.exec(image)
-      if (parsed) pieces.push(<ChatImage key={key++} alt={parsed[1] ?? ''} src={parsed[2] ?? ''} />)
-      else plain(raw)
-    }
-    // Emphasis holds code and markdown links too (**`out/summary.csv`** is
-    // bold code that opens the file); a bare URL in it stays text, as before.
-    else if (boldItalic) pieces.push(<strong key={key++}><em>{inlinePieces(boldItalic.slice(3, -3), false)}</em></strong>)
-    else if (bold) pieces.push(<strong key={key++}>{inlinePieces(bold.slice(2, -2), false)}</strong>)
-    else if (italic) pieces.push(<em key={key++}>{inlinePieces(italic.slice(1, -1), false)}</em>)
-    else if (strike) pieces.push(<del key={key++}>{inlinePieces(strike.slice(2, -2), false)}</del>)
-    else if (link) {
-      const parsed = LINK_RE.exec(link)
-      if (parsed) {
-        const rawLabel = parsed[1] ?? ''
-        const label: ReactNode = LINK_LABEL_FORMAT_RE.test(rawLabel) ? inlinePieces(rawLabel, false) : rawLabel
-        pieces.push(<ChatLink key={key++} label={label} href={parsed[2] ?? ''} />)
-      }
-      else plain(raw)
-    }
-    last = start + raw.length
-  }
-  if (last < line.length) plain(line.slice(last))
-  return pieces
-}
-
 type GfmAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
-const GFM_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
 const GFM_ALERTS: Readonly<Record<GfmAlertKind, { readonly label: string; readonly icon: 'info' | 'spark' | 'warning' | 'error' }>> = {
   note: { label: 'Note', icon: 'info' },
   tip: { label: 'Tip', icon: 'spark' },
@@ -323,41 +71,226 @@ const GFM_ALERTS: Readonly<Record<GfmAlertKind, { readonly label: string; readon
 }
 const MAX_QUOTE_DEPTH = 6
 
-function parseTableAlignments(divider: string): Array<'left' | 'center' | 'right' | undefined> {
-  return splitRow(divider).map(cell => {
-    const trimmed = cell.trim()
-    if (/^:-+:$/.test(trimmed)) return 'center'
-    if (/^-+:$/.test(trimmed)) return 'right'
-    if (/^:-+$/.test(trimmed)) return 'left'
-    return undefined
-  })
+function RunButton({ code }: { code: string }): ReactElement | null {
+  const run = useContext(CodeRunContext)
+  const [state, setState] = useState<'idle' | 'running' | 'sent' | 'failed'>('idle')
+  const [message, setMessage] = useState('')
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  if (!run) return null
+  return (
+    <button
+      type="button" className="copybtn runbtn" disabled={state === 'running'}
+      aria-label={state === 'sent' ? 'Sent to the terminal' : 'Run in terminal'}
+      title={state === 'failed' ? message || 'Could not run it' : 'Run in an idle Terminal shell (a new one if none is idle)'}
+      onClick={e => {
+        e.stopPropagation(); e.preventDefault(); setState('running'); clearTimeout(timer.current)
+        run(commandOf(code)).then(
+          () => setState('sent'),
+          f => { setMessage(f instanceof Error ? f.message : String(f)); setState('failed') },
+        ).finally(() => { timer.current = setTimeout(() => setState('idle'), 1800) })
+      }}
+    >{state === 'running' ? 'Running…' : state === 'sent' ? 'Sent' : state === 'failed' ? 'Failed' : 'Run'}</button>
+  )
 }
 
-function isTableHeaderPair(line: string, next: string | undefined): boolean {
-  if (!next || !line.includes('|') || !next.includes('|')) return false
-  return TABLE_DIVIDER_RE.test(next)
+export function splitCarouselSlides(source: string): string[] {
+  const lines = (source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source).split('\n')
+  const slides: string[] = []
+  let current: string[] = [], nested: { char: string; length: number } | null = null
+  const push = (): void => { const trimmed = current.join('\n').trim(); if (trimmed) slides.push(trimmed); current = [] }
+  for (const line of lines) {
+    if (nested) {
+      current.push(line)
+      const close = FENCE_CLOSE_RE.exec(line)
+      if (close && close[1]![0] === nested.char && close[1]!.length >= nested.length) nested = null
+      continue
+    }
+    const fence = FENCE_RE.exec(line)
+    if (fence) { nested = { char: fence[1]![0]!, length: fence[1]!.length }; current.push(line); continue }
+    if (CAROUSEL_SLIDE_RE.test(line)) { push(); continue }
+    current.push(line)
+  }
+  push()
+  return slides
 }
 
-interface DesktopListLine {
-  readonly indent: number
-  readonly ordered: boolean
-  readonly start: number
-  readonly checked: boolean | null
-  text: string
+function carouselSlideCaption(slide: string): string | undefined {
+  const lines = slide.split('\n').map(l => l.trim()).filter(Boolean)
+  return lines.length === 1 ? (IMAGE_RE.exec(lines[0]!)?.[1]?.trim() || undefined) : undefined
 }
 
-interface DesktopListNode {
-  readonly line: DesktopListLine
-  readonly children: DesktopListNode[]
+const CarouselBlock = memo(function CarouselBlock({
+  slides, keyPrefix, streaming, depth,
+}: { slides: readonly string[]; keyPrefix: string; streaming: boolean; depth: number }): ReactElement {
+  const [index, setIndex] = useState(0)
+  const total = slides.length, safeIndex = Math.min(index, Math.max(0, total - 1))
+  const activeSlide = slides[safeIndex] ?? '', caption = carouselSlideCaption(activeSlide)
+  const go = (next: number): void => setIndex(Math.max(0, Math.min(total - 1, next)))
+  return (
+    <section
+      className="md__carousel" role="region" aria-roledescription="carousel" tabIndex={0}
+      aria-label={caption ? `Slide ${safeIndex + 1} of ${total}: ${caption}` : `Slides (${safeIndex + 1} of ${total})`}
+      onKeyDown={e => {
+        if (e.key === 'ArrowLeft' && safeIndex > 0) { e.preventDefault(); go(safeIndex - 1) }
+        else if (e.key === 'ArrowRight' && safeIndex < total - 1) { e.preventDefault(); go(safeIndex + 1) }
+      }}
+    >
+      <div className="md__carousel-bar">
+        <span className="md__carousel-title" title={caption}>{caption ?? 'Slides'}</span>
+        <span className="md__carousel-nav">
+          <span className="md__carousel-count" aria-live="polite">{safeIndex + 1} / {total}</span>
+          {total > 1 && <>
+            <button type="button" className="md__carousel-btn md__carousel-btn--prev" disabled={safeIndex === 0} aria-label="Previous slide" title="Previous slide (←)" onClick={() => go(safeIndex - 1)}><Icon name="chevron" size={12} /></button>
+            <button type="button" className="md__carousel-btn" disabled={safeIndex >= total - 1} aria-label="Next slide" title="Next slide (→)" onClick={() => go(safeIndex + 1)}><Icon name="chevron" size={12} /></button>
+          </>}
+        </span>
+      </div>
+      <div className="md__carousel-stage">
+        {depth < MAX_QUOTE_DEPTH ? markdownBlocks(activeSlide, `${keyPrefix}-s${safeIndex}`, false, streaming, depth + 1) : <p>{inlinePieces(activeSlide)}</p>}
+      </div>
+      {total > 1 && (
+        <div className="md__carousel-dots" role="tablist" aria-label="Choose slide">
+          {slides.map((slide, idx) => {
+            const lbl = carouselSlideCaption(slide), active = idx === safeIndex
+            return <button key={idx} type="button" role="tab" className={`md__carousel-dot${active ? ' is-active' : ''}`}
+              aria-selected={active} aria-label={lbl ? `Slide ${idx + 1}: ${lbl}` : `Slide ${idx + 1} of ${total}`}
+              title={lbl ?? `Slide ${idx + 1}`} onClick={() => go(idx)} />
+          })}
+        </div>
+      )}
+    </section>
+  )
+})
+
+const CODE_BLOCK_CACHE_LIMIT = 192
+const codeBlockElementCache = new Map<string, ReactElement>()
+
+const CodeBlock = memo(function CodeBlock({ code, language, streaming }: { code: string; language: string; streaming?: boolean }): ReactElement {
+  if (!streaming) {
+    const cacheKey = `${language}\0${code}`
+    const cached = codeBlockElementCache.get(cacheKey)
+    if (cached !== undefined) {
+      codeBlockElementCache.delete(cacheKey)
+      codeBlockElementCache.set(cacheKey, cached)
+      return cached
+    }
+    const el = (
+      <figure className="md__codewrap">
+        <figcaption className="md__codebar">
+          <span className="md__lang">{language || 'text'}</span>
+          <span className="md__codeactions">
+            {isRunnableBlock(language, code) && <RunButton code={code} />}
+            <CopyButton text={code} label="Copy code" />
+          </span>
+        </figcaption>
+        <pre className="md__code" data-lang={language || undefined}><code>{highlightCode(code, language)}</code></pre>
+      </figure>
+    )
+    lruPut(codeBlockElementCache, cacheKey, el, CODE_BLOCK_CACHE_LIMIT)
+    return el
+  }
+  return (
+    <figure className="md__codewrap">
+      <figcaption className="md__codebar">
+        <span className="md__lang">{language || 'text'}</span>
+        <span className="md__codeactions">
+          {isRunnableBlock(language, code) && <RunButton code={code} />}
+          <CopyButton text={code} label="Copy code" />
+        </span>
+      </figcaption>
+      <pre className="md__code" data-lang={language || undefined}><code>{code}</code></pre>
+    </figure>
+  )
+})
+
+export function looksLikeFilePath(text: string): boolean {
+  if (!text || text.length > 260 || /\s|:\/\//.test(text)) return false
+  if (!/^(?:\.{1,2}\/|\/|~\/)?[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(text)) return false
+  const dot = text.lastIndexOf('.')
+  return dot > 0 && dot > text.lastIndexOf('/') + 1 && FILE_EXTENSIONS.has(text.slice(dot + 1).toLowerCase())
 }
+
+function standaloneBoardHint(raw: string): boolean {
+  if (!raw.includes('/')) return false
+  const text = raw.trim()
+  const cmd = text.startsWith('`') && text.endsWith('`') ? text.slice(1, -1) : text
+  return (boardHintRe ??= new RegExp(`^(?:${SWARM_BOARD_SENTENCE_RE.source})$`, 'i')).test(text) || isSwarmBoardCommand(cmd)
+    || /^\[Open (?:the )?Immortals(?: UI| Board)?(?: →)?\]\(sidecar:\/\/(?:swarm|immortals)\/board\/?(?:\?auto_open=false)?\)$/i.test(text)
+}
+
+function inlinePieces(line: string, bareUrls = true): ReactNode[] {
+  const hasSlash = line.includes('/')
+  const hasSwarm = hasSlash && hasSwarmWord(line)
+  const hasBareUrl = bareUrls && (line.includes('://') || line.includes('mailto:') || hasSwarm)
+  if (!INLINE_FAST_RE.test(line)) {
+    if (!hasBareUrl) return [line]
+    let k = 0
+    return autolinked(line, () => k++)
+  }
+  const pieces: ReactNode[] = []
+  let last = 0, key = 0
+  const nextKey = (): number => key++
+  const plain = (text: string): void => {
+    if (!hasBareUrl || (!text.includes('://') && !text.includes('mailto:') && !text.includes('/'))) { pieces.push(text); return }
+    const linked = autolinked(text, nextKey)
+    for (let i = 0; i < linked.length; i += 1) pieces.push(linked[i])
+  }
+  const re = hasSwarm ? (inlineSwarmRe ??= new RegExp(`(${SWARM_BOARD_SENTENCE_RE.source})|${INLINE_CORE_BODY}`, 'gi')) : INLINE_CORE_RE
+  const off = hasSwarm ? 1 : 0
+  re.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(line)) !== null) {
+    const start = m.index, raw = m[0]!, end = start + raw.length
+    const swarmHint = hasSwarm ? m[1] : undefined
+    const code = m[1 + off], image = m[2 + off], boldItalic = m[3 + off], bold = m[4 + off]
+    const italic = m[5 + off], strike = m[6 + off], link = m[7 + off], math = m[8 + off]
+    if (((bold && bold.charCodeAt(0) === 95) || (italic && italic.charCodeAt(0) === 95))
+      && ((start > 0 && isWordCode(line.charCodeAt(start - 1))) || (end < line.length && isWordCode(line.charCodeAt(end))))) {
+      re.lastIndex = start + 1; continue
+    }
+    if (math && math.charCodeAt(0) === 36 && end < line.length && isWordCode(line.charCodeAt(end))) { re.lastIndex = start + 1; continue }
+    const resumeAt = re.lastIndex
+    if (start > last) plain(line.slice(last, start))
+    if (swarmHint) pieces.push(<ChatLink key={key++} label="View board" href="sidecar://immortals/board" />)
+    else if (math) pieces.push(<MathView key={key++} tex={math.charCodeAt(0) === 36 ? math.slice(1, -1) : math.slice(2, -2)} display={false} />)
+    else if (code) {
+      const text = code.slice(1, -1)
+      pieces.push(isSwarmBoardCommand(text)
+        ? <ChatLink key={key++} label="View board" href="sidecar://immortals/board" className="md__link--code" />
+        : looksLikeFilePath(text) ? <ChatLink key={key++} label={<code>{text}</code>} href={text} className="md__link--code" /> : <code key={key++}>{text}</code>)
+    } else if (image) {
+      const p = IMAGE_RE.exec(image)
+      if (p) pieces.push(<ChatImage key={key++} alt={p[1] ?? ''} src={p[2] ?? ''} />)
+      else plain(raw)
+    } else if (boldItalic) { pieces.push(<strong key={key++}><em>{inlinePieces(boldItalic.slice(3, -3), false)}</em></strong>); re.lastIndex = resumeAt }
+    else if (bold) { pieces.push(<strong key={key++}>{inlinePieces(bold.slice(2, -2), false)}</strong>); re.lastIndex = resumeAt }
+    else if (italic) { pieces.push(<em key={key++}>{inlinePieces(italic.slice(1, -1), false)}</em>); re.lastIndex = resumeAt }
+    else if (strike) { pieces.push(<del key={key++}>{inlinePieces(strike.slice(2, -2), false)}</del>); re.lastIndex = resumeAt }
+    else if (link) {
+      const p = LINK_RE.exec(link)
+      if (p) {
+        const rawLabel = p[1] ?? ''
+        const label: ReactNode = LINK_LABEL_FORMAT_RE.test(rawLabel) ? inlinePieces(rawLabel, false) : rawLabel
+        re.lastIndex = resumeAt
+        pieces.push(<ChatLink key={key++} label={label} href={p[2] ?? ''} />)
+      } else plain(raw)
+    }
+    last = end
+  }
+  if (last < line.length) plain(line.slice(last))
+  return pieces
+}
+
+interface DesktopListLine { readonly indent: number; readonly ordered: boolean; readonly start: number; readonly checked: boolean | null; text: string }
+interface DesktopListNode { readonly line: DesktopListLine; readonly children: DesktopListNode[] }
 
 function nestDesktopList(lines: readonly DesktopListLine[]): DesktopListNode[] {
-  const roots: DesktopListNode[] = []
-  const stack: DesktopListNode[] = []
+  const roots: DesktopListNode[] = [], stack: DesktopListNode[] = []
   for (const line of lines) {
     const node: DesktopListNode = { line, children: [] }
-    while (stack.length > 0 && stack.at(-1)!.line.indent >= line.indent) stack.pop()
-    const parent = stack.at(-1)
+    while (stack.length > 0 && stack[stack.length - 1]!.line.indent >= line.indent) stack.pop()
+    const parent = stack[stack.length - 1]
     if (parent) parent.children.push(node)
     else roots.push(node)
     stack.push(node)
@@ -367,653 +300,450 @@ function nestDesktopList(lines: readonly DesktopListLine[]): DesktopListNode[] {
 
 function renderDesktopListNodes(nodes: readonly DesktopListNode[], keyPrefix: string): ReactElement {
   const first = nodes[0]
-  const items = nodes.map((node, index) => (
-    <li key={index} className={node.line.checked === null ? undefined : 'md__check'}>
-      {node.line.checked === null ? null : (
-        <span className={`md__box${node.line.checked ? ' is-done' : ''}`}>
-          {node.line.checked ? <Icon name="check" size={11} /> : null}
-        </span>
-      )}
+  const items = nodes.map((node, i) => (
+    <li key={i} className={node.line.checked === null ? undefined : 'md__check'}>
+      {node.line.checked === null ? null : <span className={`md__box${node.line.checked ? ' is-done' : ''}`}>{node.line.checked ? <Icon name="check" size={11} /> : null}</span>}
       <span className="md__item">
         {inlinePieces(node.line.text)}
-        {node.children.length > 0 ? renderDesktopListNodes(node.children, `${keyPrefix}-${index}`) : null}
+        {node.children.length > 0 ? renderDesktopListNodes(node.children, `${keyPrefix}-${i}`) : null}
       </span>
     </li>
   ))
-  if (first?.line.ordered) {
-    return (
-      <ol key={keyPrefix} start={first.line.start !== 1 ? first.line.start : undefined}>
-        {items}
-      </ol>
-    )
-  }
-  return <ul key={keyPrefix}>{items}</ul>
+  return first?.line.ordered ? <ol key={keyPrefix} start={first.line.start !== 1 ? first.line.start : undefined}>{items}</ol> : <ul key={keyPrefix}>{items}</ul>
 }
-
-const FENCE_RE = /^\s*(```+|~~~+)\s*(\S*)(?:\s+(.*?))?\s*$/
-const FENCE_CLOSE_RE = /^\s*(```+|~~~+)\s*$/
-const TABLE_DIVIDER_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
-const HR_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/
-const XERXES_EMBED_RE = /^<xerxes-embed\s+([^>]+?)(?:\s*\/>|>\s*<\/xerxes-embed>)$/i
-const AGENT_EMBED_RE = /^<agent-embed\s+([^>]+?)(?:\s*\/>|>\s*<\/agent-embed>)$/i
-const ARTIFACT_ID_RE = /^[A-Za-z0-9_-]{2,64}$/
-const AGY_HTML_ARTIFACT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:html|htm)$/i
-const AGY_IMAGE_ARTIFACT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.(?:png|jpe?g|gif|webp|svg)$/i
-const AGY_BRAIN_FILE_PATH_RE = /\/brain\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/([^/]+)$/i
-const HTML_TAG_HINT_RE = /<\s*(?:!doctype|html|head|body|div|canvas|svg|script|style|section|main|header|article|p|span|button|input)\b/i
 
 function extractAttr(attrs: string, name: string): string | undefined {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i')
-  const match = re.exec(attrs)
-  const value = match?.[1] ?? match?.[2]
-  return value !== undefined ? value.trim() : undefined
+  const re = ATTR_RES[name] ?? new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i')
+  const m = re.exec(attrs), v = m?.[1] ?? m?.[2]
+  return v !== undefined ? v.trim() : undefined
 }
 
-function isValidEmbedArtifactId(artifactId: string): boolean {
-  if (ARTIFACT_ID_RE.test(artifactId)) return true
-  if (artifactId.startsWith('agy:')) {
-    const filename = artifactId.slice('agy:'.length)
-    return !filename.includes('..') && AGY_HTML_ARTIFACT_FILE_RE.test(filename)
-  }
+function isValidEmbedArtifactId(id: string): boolean {
+  if (ARTIFACT_ID_RE.test(id)) return true
+  if (id.startsWith('agy:')) { const fn = id.slice(4); return !fn.includes('..') && AGY_HTML_FILE_RE.test(fn) }
   return false
 }
 
-/**
- * Resolve an Antigravity `file:///.../brain/<session>/<file>.html` embed URI to
- * its read-only `agy:<file>.html` artifact id. Containment inside the active
- * session's brain directory is enforced again on the daemon by `AgyBrainBridge`.
- */
-function resolveAgyFileEmbedArtifactId(src: string): string | null {
+function resolveAgyBrainFilename(src: string, fileRe: RegExp): string | null {
   if (!/^file:\/\//i.test(src)) return null
-  const withoutQuery = src.replace(/[?#].*$/, '')
-  const normalized = withoutQuery
-    .replace(/^file:\/\/(?:localhost)?/i, '')
-    .replaceAll('\\', '/')
-  const match = AGY_BRAIN_FILE_PATH_RE.exec(normalized)
-  if (!match?.[1]) return null
-  let filename: string
-  try {
-    filename = decodeURIComponent(match[1])
-  } catch {
-    return null
-  }
-  if (
-    filename.includes('/')
-    || filename.includes('\\')
-    || filename.includes('..')
-    || !AGY_HTML_ARTIFACT_FILE_RE.test(filename)
-  ) {
-    return null
-  }
-  return `agy:${filename}`
+  const m = AGY_BRAIN_PATH_RE.exec(src.replace(/[?#].*$/, '').replace(/^file:\/\/(?:localhost)?/i, '').replaceAll('\\', '/'))
+  if (!m?.[1]) return null
+  let fn: string
+  try { fn = decodeURIComponent(m[1]) } catch { return null }
+  return fn.includes('/') || fn.includes('\\') || fn.includes('..') || !fileRe.test(fn) ? null : fn
 }
 
-/** Parse a standalone `<agent-embed src="file:///.../brain/<session>/<file>.(png|jpg|...)" />` image embed. */
 function parseAgyImageEmbedLine(line: string): { readonly src: string; readonly alt: string } | null {
   const agent = AGENT_EMBED_RE.exec(line.trim())
   if (!agent) return null
-  const attrs = agent[1] ?? ''
-  const src = extractAttr(attrs, 'src')
-  if (!src || !/^file:\/\//i.test(src)) return null
-  const withoutQuery = src.replace(/[?#].*$/, '')
-  const normalized = withoutQuery.replace(/^file:\/\/(?:localhost)?/i, '').replaceAll('\\', '/')
-  const match = AGY_BRAIN_FILE_PATH_RE.exec(normalized)
-  if (!match?.[1]) return null
-  let filename: string
-  try {
-    filename = decodeURIComponent(match[1])
-  } catch {
-    return null
-  }
-  if (
-    filename.includes('/')
-    || filename.includes('\\')
-    || filename.includes('..')
-    || !AGY_IMAGE_ARTIFACT_FILE_RE.test(filename)
-  ) {
-    return null
-  }
-  const title = extractAttr(attrs, 'title')
-  return { src, alt: title || filename }
+  const attrs = agent[1] ?? '', src = extractAttr(attrs, 'src')
+  const fn = src ? resolveAgyBrainFilename(src, AGY_IMAGE_FILE_RE) : null
+  return src && fn ? { src, alt: extractAttr(attrs, 'title') || fn } : null
 }
 
-/** Parse a standalone `<xerxes-embed>` or `<agent-embed src="artifact://...|file:///.../brain/.../*.html">` line. */
 export function parseEmbedLine(line: string): { readonly artifactId: string; readonly title?: string } | null {
   const trimmed = line.trim()
   const xerxes = XERXES_EMBED_RE.exec(trimmed)
   if (xerxes) {
-    const attrs = xerxes[1] ?? ''
-    const artifactId = extractAttr(attrs, 'artifact')
+    const attrs = xerxes[1] ?? '', artifactId = extractAttr(attrs, 'artifact')
     if (!artifactId || !isValidEmbedArtifactId(artifactId)) return null
     const title = extractAttr(attrs, 'title')
     return title ? { artifactId, title } : { artifactId }
   }
   const agent = AGENT_EMBED_RE.exec(trimmed)
-  if (agent) {
-    const attrs = agent[1] ?? ''
-    const src = extractAttr(attrs, 'src')
-    if (!src) return null
-    const title = extractAttr(attrs, 'title')
-    if (/^artifact:\/\//i.test(src)) {
-      const artifactId = src.replace(/^artifact:\/\//i, '').trim()
-      if (!isValidEmbedArtifactId(artifactId)) return null
-      return title ? { artifactId, title } : { artifactId }
-    }
-    const agyArtifactId = resolveAgyFileEmbedArtifactId(src)
-    if (agyArtifactId) {
-      return title ? { artifactId: agyArtifactId, title } : { artifactId: agyArtifactId }
-    }
-    return null
+  if (!agent) return null
+  const attrs = agent[1] ?? '', src = extractAttr(attrs, 'src')
+  if (!src) return null
+  const title = extractAttr(attrs, 'title')
+  if (/^artifact:\/\//i.test(src)) {
+    const artifactId = src.slice(11).trim()
+    return isValidEmbedArtifactId(artifactId) ? (title ? { artifactId, title } : { artifactId }) : null
   }
-  return null
-}
-
-function parseFenceTitle(info: string): string | undefined {
-  const trimmed = info.trim()
-  if (!trimmed) return undefined
-  const quoted = extractAttr(` ${trimmed}`, 'title')
-  if (quoted) return quoted
-  return trimmed
+  const fn = resolveAgyBrainFilename(src, AGY_HTML_FILE_RE)
+  return fn ? (title ? { artifactId: `agy:${fn}`, title } : { artifactId: `agy:${fn}` }) : null
 }
 
 function resolveInlineWidgetHtml(code: string, lang: string): string {
   if (lang === '3d' && !HTML_TAG_HINT_RE.test(code)) {
-    return [
-      '<div class="x-canvas-wrap">',
-      '  <canvas id="scene" style="width:100%;height:320px;display:block"></canvas>',
-      '</div>',
-      '<script>',
-      '(function () {',
-      "  const canvas = document.getElementById('scene');",
-      code,
-      '})();',
-      '</script>',
-    ].join('\n')
+    return `<div class="x-canvas-wrap">\n  <canvas id="scene" style="width:100%;height:320px;display:block"></canvas>\n</div>\n<script>\n(function () {\n  const canvas = document.getElementById('scene');\n${code}\n})();\n</script>`
   }
   return code
 }
 
-interface TableRow {
-  readonly cells: readonly string[]
-  readonly header: boolean
-}
-
-/** Split a GFM table row without breaking on `|` inside backtick code spans or escaped `\|`. */
 export function splitTableRow(line: string): string[] {
-  let trimmed = line.trim()
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
-  if (trimmed.endsWith('|')) {
-    let backslashes = 0
-    for (let k = trimmed.length - 2; k >= 0 && trimmed[k] === '\\'; k -= 1) backslashes += 1
-    if (backslashes % 2 === 0) trimmed = trimmed.slice(0, -1)
+  let t = line.trim()
+  if (t.startsWith('|')) t = t.slice(1)
+  if (t.endsWith('|')) {
+    let bs = 0
+    for (let k = t.length - 2; k >= 0 && t.charCodeAt(k) === 92; k -= 1) bs += 1
+    if ((bs & 1) === 0) t = t.slice(0, -1)
+  }
+  if (!t.includes('`') && !t.includes('\\|')) {
+    const out: string[] = []
+    let start = 0, bar = t.indexOf('|')
+    while (bar !== -1) { out.push(t.slice(start, bar).trim()); start = bar + 1; bar = t.indexOf('|', start) }
+    out.push(t.slice(start).trim())
+    return out
   }
   const cells: string[] = []
-  let current = ''
-  let inCodeTicks = 0
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i]!
-    if (ch === '`') {
+  let cur = '', inCode = 0
+  for (let i = 0; i < t.length; i += 1) {
+    const ch = t.charCodeAt(i)
+    if (ch === 96) {
       let ticks = 1
-      while (i + ticks < trimmed.length && trimmed[i + ticks] === '`') ticks += 1
-      current += trimmed.slice(i, i + ticks)
-      if (inCodeTicks === 0) inCodeTicks = ticks
-      else if (inCodeTicks === ticks) inCodeTicks = 0
+      while (i + ticks < t.length && t.charCodeAt(i + ticks) === 96) ticks += 1
+      cur += t.slice(i, i + ticks)
+      inCode = inCode === 0 ? ticks : inCode === ticks ? 0 : inCode
       i += ticks - 1
-      continue
-    }
-    if (ch === '\\' && trimmed[i + 1] === '|') {
-      current += '|'
-      i += 1
-      continue
-    }
-    if (ch === '|' && inCodeTicks === 0) {
-      cells.push(current.trim())
-      current = ''
-      continue
-    }
-    current += ch
+    } else if (ch === 92 && t.charCodeAt(i + 1) === 124) { cur += '|'; i += 1 }
+    else if (ch === 124 && inCode === 0) { cells.push(cur.trim()); cur = '' }
+    else cur += t[i]!
   }
-  cells.push(current.trim())
+  cells.push(cur.trim())
   return cells
 }
 
-/**
- * Split streaming markdown into `[settledPrefix, liveTail]` at the last
- * top-level blank line outside any open fenced code block or display math
- * block (`$$` / `\[`). Because `markdownBlocks` flushes every paragraph, list,
- * blockquote, and table at a top-level blank line and never looks back across
- * it, `settledPrefix` can be parsed once and served from `markdownBlockCache`
- * in O(1) while only `liveTail` is re-parsed on subsequent streaming frames.
- */
-export function splitStableMarkdownPrefix(markdown: string): readonly [settled: string, tail: string] {
-  if (!markdown) return ['', '']
+function firstNonSpaceCode(text: string, start: number, end: number): number {
+  for (let i = start; i < end; i += 1) { const c = text.charCodeAt(i); if (c !== 32 && c !== 9 && c !== 13) return c }
+  return -1
+}
+
+function openMathDelimiter(line: string): '$$' | '\\]' | null {
+  const m = MATH_OPEN_RE.exec(line)
+  if (!m) return null
+  const close = m[1] === '$$' ? '$$' : '\\]', rest = m[2] ?? '', at = rest.lastIndexOf(close)
+  if (at >= 0 && rest.slice(at + close.length).trim() === '') return null
+  return m[1] === '\\[' || rest.trim() === '' || /^\s/.test(rest) ? close : null
+}
+
+interface SplitCache { readonly settled: string; readonly sep: string; readonly tailStart: number }
+let lastSplitCache: SplitCache | null = null
+
+function analyzeStreamingSplit(markdown: string): { readonly settled: string; readonly tail: string; readonly hasOpen: boolean; readonly normalized: string } {
+  if (!markdown) return { settled: '', tail: '', hasOpen: false, normalized: '' }
   const normalized = markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown
-  const lines = normalized.split('\n')
-  let openFence: { char: string; length: number } | null = null
-  let openMathClose: '$$' | '\\]' | null = null
-  let hasContent = false
-  let lastSafeBlank = -1
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? ''
-    if (openFence) {
-      const closeMatch = FENCE_CLOSE_RE.exec(line)
-      if (closeMatch && closeMatch[1]![0] === openFence.char && closeMatch[1]!.length >= openFence.length) {
-        openFence = null
-      }
-      continue
-    }
-    if (openMathClose) {
-      if (line.includes(openMathClose)) openMathClose = null
-      continue
-    }
-    if (!line.trim()) {
-      if (hasContent) lastSafeBlank = i
-      continue
-    }
-    hasContent = true
-    const fence = FENCE_RE.exec(line)
-    if (fence) {
-      openFence = { char: fence[1]![0]!, length: fence[1]!.length }
-      continue
-    }
-    const mathOpen = /^\s*(\$\$|\\\[)(.*)$/.exec(line)
-    if (mathOpen) {
-      const close = mathOpen[1] === '$$' ? '$$' : '\\]'
-      const rest = mathOpen[2] ?? ''
-      const closeAt = rest.lastIndexOf(close)
-      if (closeAt >= 0 && rest.slice(closeAt + close.length).trim() === '') continue
-      openMathClose = close
-    }
+  const len = normalized.length
+  let pos = 0, hasContent = false, lastBlankStart = -1, lastBlankEnd = -1
+  let cachedSettled: string | null = null, cachedTailStart = -1
+  const c = lastSplitCache
+  if (c && len >= c.tailStart && normalized.startsWith(c.settled) && normalized.slice(c.settled.length, c.tailStart) === c.sep) {
+    pos = c.tailStart; hasContent = true; lastBlankStart = c.settled.length + 1; lastBlankEnd = c.tailStart - 1
+    cachedSettled = c.settled; cachedTailStart = c.tailStart
   }
-  if (lastSafeBlank <= 0) return ['', normalized]
-  return [lines.slice(0, lastSafeBlank).join('\n'), lines.slice(lastSafeBlank + 1).join('\n')]
+  let openFenceChar = 0, openFenceLen = 0, openMathClose: '$$' | '\\]' | null = null
+  while (pos <= len) {
+    const nl = normalized.indexOf('\n', pos), end = nl < 0 ? len : nl
+    const first = firstNonSpaceCode(normalized, pos, end)
+    if (openFenceLen > 0) {
+      if (first === openFenceChar) {
+        const cm = FENCE_CLOSE_RE.exec(normalized.slice(pos, end))
+        if (cm && cm[1]!.length >= openFenceLen) openFenceLen = 0
+      }
+    } else if (openMathClose !== null) {
+      if (normalized.slice(pos, end).includes(openMathClose)) openMathClose = null
+    } else if (first === -1) {
+      if (hasContent) { lastBlankStart = pos; lastBlankEnd = end }
+    } else {
+      hasContent = true
+      if (first === 96 || first === 126) {
+        const f = FENCE_RE.exec(normalized.slice(pos, end))
+        if (f) { openFenceChar = f[1]!.charCodeAt(0); openFenceLen = f[1]!.length }
+      } else if (first === 36 || first === 92) {
+        openMathClose = openMathDelimiter(normalized.slice(pos, end))
+      }
+    }
+    if (nl < 0) break
+    pos = nl + 1
+  }
+  const hasOpen = openFenceLen > 0 || openMathClose !== null
+  if (lastBlankStart <= 0) return { settled: '', tail: normalized, hasOpen, normalized }
+  const tailStart = lastBlankEnd < len ? lastBlankEnd + 1 : len
+  const settled = cachedSettled !== null && tailStart === cachedTailStart ? cachedSettled : normalized.slice(0, lastBlankStart - 1)
+  if (lastBlankEnd < len && tailStart !== cachedTailStart) lastSplitCache = { settled, sep: normalized.slice(settled.length, tailStart), tailStart }
+  return { settled, tail: tailStart < len ? normalized.slice(tailStart) : '', hasOpen, normalized }
 }
 
-/** True when `lines` ends inside an unclosed fenced code block or display math block (`$$` / `\[`). */
+export function splitStableMarkdownPrefix(markdown: string): readonly [settled: string, tail: string] {
+  const res = analyzeStreamingSplit(markdown)
+  return [res.settled, res.tail]
+}
+
 export function hasOpenStreamingBlock(lines: readonly string[]): boolean {
-  let openFence: { char: string; length: number } | null = null
-  let openMathClose: '$$' | '\\]' | null = null
-  for (const line of lines) {
-    if (openFence) {
-      const closeMatch = FENCE_CLOSE_RE.exec(line)
-      if (closeMatch && closeMatch[1]![0] === openFence.char && closeMatch[1]!.length >= openFence.length) {
-        openFence = null
-      }
-      continue
-    }
-    if (openMathClose) {
+  let openFenceChar = 0, openFenceLen = 0, openMathClose: '$$' | '\\]' | null = null
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!, first = firstNonSpaceCode(line, 0, line.length)
+    if (openFenceLen > 0) {
+      if (first === openFenceChar) { const cm = FENCE_CLOSE_RE.exec(line); if (cm && cm[1]!.length >= openFenceLen) openFenceLen = 0 }
+    } else if (openMathClose !== null) {
       if (line.includes(openMathClose)) openMathClose = null
-      continue
-    }
-    const fence = FENCE_RE.exec(line)
-    if (fence) {
-      openFence = { char: fence[1]![0]!, length: fence[1]!.length }
-      continue
-    }
-    const mathOpen = /^\s*(\$\$|\\\[)(.*)$/.exec(line)
-    if (mathOpen) {
-      const close = mathOpen[1] === '$$' ? '$$' : '\\]'
-      const rest = mathOpen[2] ?? ''
-      const closeAt = rest.lastIndexOf(close)
-      if (closeAt >= 0 && rest.slice(closeAt + close.length).trim() === '') continue
-      if (mathOpen[1] === '\\[' || rest.trim() === '' || /^\s/.test(rest)) {
-        openMathClose = close
-      }
+    } else if (first === 96 || first === 126) {
+      const f = FENCE_RE.exec(line); if (f) { openFenceChar = f[1]!.charCodeAt(0); openFenceLen = f[1]!.length }
+    } else if (first === 36 || first === 92) {
+      openMathClose = openMathDelimiter(line)
     }
   }
-  return openFence !== null || openMathClose !== null
-}
-
-function splitRow(line: string): string[] {
-  return splitTableRow(line)
+  return openFenceLen > 0 || openMathClose !== null
 }
 
 export const MARKDOWN_CACHE_LIMIT = 256
-const MARKDOWN_CACHE_MAX_CHARS = 65_536
+const MARKDOWN_CACHE_MAX_CHARS = 262_144
 const markdownBlockCache = new Map<string, ReactElement[]>()
+interface StreamSettledEntry { readonly text: string; readonly nodes: ReactElement[]; readonly nextKey: number }
+const streamSettledCache = new Map<string, StreamSettledEntry>()
+const STREAM_SETTLED_LIMIT = 8
 
-/** Clear the bounded Markdown parse LRU cache (primarily for deterministic tests). */
-export function clearMarkdownCache(): void {
-  markdownBlockCache.clear()
+function lruPut<V>(cache: Map<string, V>, key: string, value: V, limit: number): void {
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= limit) { const first = cache.keys().next().value; if (first !== undefined) cache.delete(first) }
+  cache.set(key, value)
 }
 
-/** Current number of finalized entries retained in the Markdown parse LRU cache. */
-export function markdownCacheSize(): number {
-  return markdownBlockCache.size
+export function clearMarkdownCache(): void { markdownBlockCache.clear(); streamSettledCache.clear(); lastSplitCache = null }
+export function markdownCacheSize(): number { return markdownBlockCache.size }
+
+function parseMarkdownCore(markdown: string, prefix: string, streaming: boolean, depth: number, keyStart: number): { readonly nodes: ReactElement[]; readonly nextKey: number } {
+  return parseMarkdownLines((markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown).split('\n'), prefix, streaming, depth, keyStart)
 }
 
-/** Fold markdown text into display blocks (headings / lists / code / tables / quotes / alerts / paragraphs). */
-export function markdownBlocks(markdown: string, prefix = 'md', cacheable = true, streaming = false, depth = 0): ReactElement[] {
-  const canCache = cacheable && !streaming && depth === 0 && prefix === 'md' && markdown.length > 0 && markdown.length <= MARKDOWN_CACHE_MAX_CHARS
-  if (canCache) {
-    const cached = markdownBlockCache.get(markdown)
-    if (cached) {
-      // Refresh LRU recency.
-      markdownBlockCache.delete(markdown)
-      markdownBlockCache.set(markdown, cached)
-      return cached
-    }
-  }
-  const lines = (markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown).split('\n')
+function parseMarkdownLines(lines: readonly string[], prefix: string, streaming: boolean, depth: number, keyStart: number): { readonly nodes: ReactElement[]; readonly nextKey: number } {
   const out: ReactElement[] = []
-  let paragraph: Array<{ readonly text: string; readonly hardBreak: boolean }> = []
-  let list: DesktopListLine[] = []
-  let key = 0
+  let paragraph: Array<{ readonly text: string; readonly hardBreak: boolean }> = [], list: DesktopListLine[] = [], key = keyStart
 
   const flushParagraph = (): void => {
-    if (paragraph.length) {
-      const nodes: ReactNode[] = []
-      paragraph.forEach((entry, idx) => {
-        if (idx > 0) {
-          nodes.push(paragraph[idx - 1]!.hardBreak ? <br key={`br-${idx}`} /> : ' ')
-        }
-        nodes.push(<Fragment key={`seg-${idx}`}>{inlinePieces(entry.text)}</Fragment>)
-      })
-      out.push(<p key={`${prefix}-p${key++}`}>{nodes}</p>)
-      paragraph = []
+    if (!paragraph.length) return
+    const nodes: ReactNode[] = []
+    for (let idx = 0; idx < paragraph.length; idx += 1) {
+      if (idx > 0) nodes.push(paragraph[idx - 1]!.hardBreak ? <br key={`br-${idx}`} /> : ' ')
+      const pieces = inlinePieces(paragraph[idx]!.text)
+      nodes.push(pieces.length === 1 && typeof pieces[0] === 'string' ? pieces[0] : <Fragment key={`seg-${idx}`}>{pieces}</Fragment>)
     }
+    const hint = paragraph.length === 1 && standaloneBoardHint(paragraph[0]!.text)
+    out.push(<p key={`${prefix}-p${key++}`} data-board-hint={hint || undefined}>{nodes}</p>)
+    paragraph = []
   }
+
   const flushList = (): void => {
-    if (list.length) {
-      const groups: DesktopListNode[][] = []
-      for (const root of nestDesktopList(list)) {
-        const lastGroup = groups.at(-1)
-        if (lastGroup && lastGroup[0]!.line.ordered === root.line.ordered) lastGroup.push(root)
-        else groups.push([root])
-      }
-      for (const group of groups) {
-        out.push(renderDesktopListNodes(group, `${prefix}-l${key++}`))
-      }
-      list = []
+    if (!list.length) return
+    const groups: DesktopListNode[][] = []
+    for (const root of nestDesktopList(list)) {
+      const lastGroup = groups[groups.length - 1]
+      if (lastGroup && lastGroup[0]!.line.ordered === root.line.ordered) lastGroup.push(root)
+      else groups.push([root])
     }
-  }
-  const flushAll = (): void => {
-    flushParagraph()
-    flushList()
+    for (const group of groups) out.push(renderDesktopListNodes(group, `${prefix}-l${key++}`))
+    list = []
   }
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? ''
-    const embed = parseEmbedLine(line)
-    if (embed) {
-      flushAll()
-      out.push(
-        <ArtifactWidgetEmbed
-          key={`${prefix}-e${key++}`}
-          artifactId={embed.artifactId}
-          {...(embed.title ? { title: embed.title } : {})}
-        />,
-      )
-      continue
-    }
-    const imageEmbed = parseAgyImageEmbedLine(line)
-    if (imageEmbed) {
-      flushAll()
-      out.push(<p key={`${prefix}-ie${key++}`}><ChatImage src={imageEmbed.src} alt={imageEmbed.alt} /></p>)
-      continue
+  const flushAll = (): void => { flushParagraph(); flushList() }
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!, c0 = firstNonSpaceCode(line, 0, line.length)
+    if (c0 === -1) { flushAll(); continue }
+
+    if (c0 === 60) {
+      const embed = parseEmbedLine(line)
+      if (embed) { flushAll(); out.push(<ArtifactWidgetEmbed key={`${prefix}-e${key++}`} artifactId={embed.artifactId} {...(embed.title ? { title: embed.title } : {})} />); continue }
+      const img = parseAgyImageEmbedLine(line)
+      if (img) { flushAll(); out.push(<p key={`${prefix}-ie${key++}`}><ChatImage src={img.src} alt={img.alt} /></p>); continue }
     }
 
-    const fence = FENCE_RE.exec(line)
-    if (fence) {
-      flushAll()
-      // Unclosed fence at EOF (streaming cut) still renders as code.
-      const openMarker = fence[1] ?? '```'
-      const body: string[] = []
-      let j = i + 1
-      for (; j < lines.length; j++) {
-        const closeMatch = FENCE_CLOSE_RE.exec(lines[j] ?? '')
-        if (closeMatch && closeMatch[1]![0] === openMarker[0] && closeMatch[1]!.length >= openMarker.length) break
-        body.push(lines[j] ?? '')
+    if (c0 === 96 || c0 === 126) {
+      const fence = FENCE_RE.exec(line)
+      if (fence) {
+        flushAll()
+        const openChar = fence[1]!.charCodeAt(0), openLen = fence[1]!.length
+        let j = i + 1
+        for (; j < lines.length; j += 1) {
+          const next = lines[j]!
+          if (firstNonSpaceCode(next, 0, next.length) === openChar) {
+            const close = FENCE_CLOSE_RE.exec(next)
+            if (close && close[1]!.length >= openLen) break
+          }
+        }
+        const code = lines.slice(i + 1, j).join('\n'), language = fence[2] || '', fenceInfo = fence[3] || '', lang = language.toLowerCase(), closed = j < lines.length
+        if (lang === 'mermaid') out.push(<MermaidBlock key={`${prefix}-c${key++}`} source={code} />)
+        else if (lang === 'carousel') {
+          const slides = splitCarouselSlides(code)
+          if (slides.length > 0) { const cKey = `${prefix}-car${key++}`; out.push(<CarouselBlock key={cKey} slides={slides} keyPrefix={cKey} streaming={streaming} depth={depth} />) }
+          else out.push(<CodeBlock key={`${prefix}-c${key++}`} code={code} language={language} streaming={streaming && !closed} />)
+        } else if (lang === 'math' || lang === 'latex' || lang === 'tex') out.push(<MathView key={`${prefix}-c${key++}`} tex={code} display />)
+        else if (closed && (lang === 'widget' || lang === 'html-widget' || lang === '3d')) {
+          const trimmedInfo = fenceInfo.trim(), widgetTitle = trimmedInfo ? (extractAttr(` ${trimmedInfo}`, 'title') || trimmedInfo) : undefined
+          out.push(<WidgetFrame key={`${prefix}-w${key++}`} html={resolveInlineWidgetHtml(code, lang)} mode="inline" {...(widgetTitle ? { title: widgetTitle } : {})} />)
+        } else out.push(<CodeBlock key={`${prefix}-c${key++}`} code={code} language={language} streaming={streaming && !closed} />)
+        i = j; continue
       }
-      // The fence language was captured into data-lang and then rendered by
-      // nothing, and a code block in a coding tool had no way to be copied.
-      const code = body.join('\n')
-      const language = fence[2] || ''
-      const fenceInfo = fence[3] || ''
-      const lang = language.toLowerCase()
-      const closed = j < lines.length
-      if (lang === 'mermaid') out.push(<MermaidBlock key={`${prefix}-c${key++}`} source={code} />)
-      else if (lang === 'carousel') {
-        const slides = splitCarouselSlides(code)
-        if (slides.length > 0) {
-          const carouselKey = `${prefix}-car${key++}`
-          out.push(<CarouselBlock key={carouselKey} slides={slides} keyPrefix={carouselKey} streaming={streaming} depth={depth} />)
-        } else {
-          out.push(<CodeBlock key={`${prefix}-c${key++}`} code={code} language={language} />)
+    }
+
+    if (c0 === 36 || c0 === 92) {
+      const mathOpen = MATH_OPEN_RE.exec(line)
+      if (mathOpen) {
+        const close = mathOpen[1] === '$$' ? '$$' : '\\]', rest = mathOpen[2] ?? '', closeAt = rest.lastIndexOf(close)
+        if (closeAt >= 0 && rest.slice(closeAt + close.length).trim() === '') {
+          flushAll(); out.push(<MathView key={`${prefix}-m${key++}`} tex={rest.slice(0, closeAt).trim()} display />); continue
+        }
+        let j = i + 1
+        const body: string[] = rest.trim() ? [rest] : []
+        for (; j < lines.length; j += 1) {
+          const next = lines[j]!, at = next.indexOf(close)
+          if (at >= 0) { if (next.slice(0, at).trim()) body.push(next.slice(0, at)); break }
+          body.push(next)
+        }
+        if (j < lines.length || (streaming && (mathOpen[1] === '\\[' || rest.trim() === '' || /^\s/.test(rest)))) {
+          flushAll(); out.push(<MathView key={`${prefix}-m${key++}`} tex={body.join('\n').trim()} display />); i = j; continue
         }
       }
-      else if (lang === 'math' || lang === 'latex' || lang === 'tex') out.push(<MathView key={`${prefix}-c${key++}`} tex={code} display />)
-      else if (closed && (lang === 'widget' || lang === 'html-widget' || lang === '3d')) {
-        const widgetTitle = parseFenceTitle(fenceInfo)
-        out.push(
-          <WidgetFrame
-            key={`${prefix}-w${key++}`}
-            html={resolveInlineWidgetHtml(code, lang)}
-            mode="inline"
-            {...(widgetTitle ? { title: widgetTitle } : {})}
-          />,
-        )
-      }
-      else out.push(<CodeBlock key={`${prefix}-c${key++}`} code={code} language={language} />)
-      i = j
-      continue
     }
 
-    // Display math: `$$` on its own line (or `$$ … $$` on one line), and `\[ … \]`.
-    const mathOpen = /^\s*(\$\$|\\\[)(.*)$/.exec(line)
-    if (mathOpen) {
-      const close = mathOpen[1] === '$$' ? '$$' : '\\]'
-      const rest = mathOpen[2] ?? ''
-      const closeAt = rest.lastIndexOf(close)
-      if (closeAt >= 0 && rest.slice(closeAt + close.length).trim() === '') {
-        flushAll()
-        out.push(<MathView key={`${prefix}-m${key++}`} tex={rest.slice(0, closeAt).trim()} display />)
-        continue
-      }
-      let j = i + 1
-      const body: string[] = rest.trim() ? [rest] : []
-      for (; j < lines.length; j++) {
-        const next = lines[j] ?? ''
-        const at = next.indexOf(close)
-        if (at >= 0) { if (next.slice(0, at).trim()) body.push(next.slice(0, at)); break }
-        body.push(next)
-      }
-      // Without a closing marker, render as display math while streaming (so an
-      // in-progress `$$` block never collapses into a single-line paragraph);
-      // in finalized markdown, an unclosed `$$` stays prose.
-      if (j < lines.length || (streaming && (mathOpen[1] === '\\[' || rest.trim() === '' || /^\s/.test(rest)))) {
-        flushAll()
-        out.push(<MathView key={`${prefix}-m${key++}`} tex={body.join('\n').trim()} display />)
-        i = j
-        continue
-      }
-    }
-
-    // Table: a GFM pipe row followed by a divider row (with optional column alignment).
-    if (isTableHeaderPair(line, lines[i + 1])) {
+    const nextLine = lines[i + 1]
+    if (nextLine && c0 !== 35 && c0 !== 62 && line.includes('|') && nextLine.includes('|') && TABLE_DIVIDER_RE.test(nextLine)) {
       flushAll()
-      const alignments = parseTableAlignments(lines[i + 1] ?? '')
-      const rows: TableRow[] = [{ cells: splitRow(line), header: true }]
+      const alignStyles = splitTableRow(nextLine).map(c => {
+        const t = c.trim()
+        const a = /^:-+:$/.test(t) ? 'center' as const : /^-+:$/.test(t) ? 'right' as const : /^:-+$/.test(t) ? 'left' as const : undefined
+        return a ? { textAlign: a } : undefined
+      })
+      const head = splitTableRow(line), bodyRows: string[][] = []
       let j = i + 2
-      for (; j < lines.length; j++) {
-        const row = lines[j] ?? ''
-        if (!row.trim() || !row.includes('|')) break
-        rows.push({ cells: splitRow(row), header: false })
-      }
-      const head = rows[0]?.cells ?? []
-      const alignStyle = (col: number): { readonly textAlign: 'left' | 'center' | 'right' } | undefined => {
-        const align = alignments[col]
-        return align ? { textAlign: align } : undefined
+      for (; j < lines.length; j += 1) {
+        const row = lines[j]!
+        if (!row.includes('|') || firstNonSpaceCode(row, 0, row.length) === -1) break
+        bodyRows.push(splitTableRow(row))
       }
       out.push(
-        <div key={`${prefix}-t${key++}`} className="md__table-scroll" role="region" aria-label="Table contents" tabIndex={0}><table className="md__table">
-          <thead>
-            <tr>{head.map((cell, ci) => <th key={ci} style={alignStyle(ci)}>{inlinePieces(cell)}</th>)}</tr>
-          </thead>
-          <tbody>
-            {rows.slice(1).map((row, ri) => (
-              <tr key={ri}>{row.cells.map((cell, ci) => <td key={ci} style={alignStyle(ci)}>{inlinePieces(cell)}</td>)}</tr>
-            ))}
-          </tbody>
-        </table></div>,
+        <div key={`${prefix}-t${key++}`} className="md__table-scroll" role="region" aria-label="Table contents" tabIndex={0}>
+          <table className="md__table">
+            <thead><tr>{head.map((c, ci) => <th key={ci} style={alignStyles[ci]}>{inlinePieces(c)}</th>)}</tr></thead>
+            <tbody>{bodyRows.map((cs, ri) => <tr key={ri}>{cs.map((c, ci) => <td key={ci} style={alignStyles[ci]}>{inlinePieces(c)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>,
       )
-      i = j - 1
-      continue
+      i = j - 1; continue
     }
 
-    const heading = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line)
-    const check = /^(\s*)[-*+]\s+\[([ xX])]\s*(.*)$/.exec(line)
-    const bullet = /^(\s*)[-*+]\s+(.*)$/.exec(line)
-    const ordered = /^(\s*)(\d+)[.)]\s+(.*)$/.exec(line)
-    const quote = /^\s*>\s?(.*)$/.exec(line)
-    if (heading) {
-      flushAll()
-      const level = heading[1]!.length
-      const Tag = (level <= 1 ? 'h1' : level === 2 ? 'h2' : 'h3') as 'h1' | 'h2' | 'h3'
-      out.push(<Tag key={`${prefix}-h${key++}`}>{inlinePieces(heading[2]!.trim())}</Tag>)
-    } else if (HR_RE.test(line)) {
-      flushAll()
-      out.push(<hr key={`${prefix}-r${key++}`} />)
-    } else if (quote) {
-      flushAll()
-      const quoted: string[] = [quote[1] ?? '']
-      let j = i + 1
-      for (; j < lines.length; j++) {
-        const more = /^\s*>\s?(.*)$/.exec(lines[j] ?? '')
-        if (!more) break
-        quoted.push(more[1] ?? '')
+    if (c0 === 35) {
+      const h = HEADING_RE.exec(line)
+      if (h) { flushAll(); const Tag = (h[1]!.length <= 1 ? 'h1' : h[1]!.length === 2 ? 'h2' : 'h3') as 'h1' | 'h2' | 'h3'; out.push(<Tag key={`${prefix}-h${key++}`}>{inlinePieces(h[2]!.trim())}</Tag>); continue }
+    }
+
+    if (c0 === 62) {
+      const q = QUOTE_RE.exec(line)
+      if (q) {
+        flushAll()
+        const quoted: string[] = [q[1] ?? '']
+        let j = i + 1
+        for (; j < lines.length; j += 1) { const more = QUOTE_RE.exec(lines[j]!); if (!more) break; quoted.push(more[1] ?? '') }
+        const firstIdx = quoted.findIndex(e => e.trim() !== '')
+        const am = firstIdx >= 0 ? GFM_ALERT_RE.exec(quoted[firstIdx]!.trim()) : null
+        if (am) {
+          const kind = am[1]!.toLowerCase() as GfmAlertKind, meta = GFM_ALERTS[kind], trailing = (am[2] ?? '').trim()
+          const bodyMd = [...(trailing ? [trailing] : []), ...quoted.slice(firstIdx + 1)].join('\n').trim(), aKey = `${prefix}-a${key++}`
+          out.push(
+            <aside key={aKey} className={`md__alert md__alert--${kind}`} role="note" data-alert={kind}>
+              <p className="md__alert-title"><Icon name={meta.icon} size={14} /><span>{meta.label}</span></p>
+              {bodyMd ? <div className="md__alert-body">{depth < MAX_QUOTE_DEPTH ? markdownBlocks(bodyMd, `${aKey}-b`, false, streaming, depth + 1) : <p>{inlinePieces(bodyMd)}</p>}</div> : null}
+            </aside>,
+          )
+        } else {
+          const qKey = `${prefix}-q${key++}`
+          out.push(<blockquote key={qKey}>{depth < MAX_QUOTE_DEPTH ? parseMarkdownLines(quoted, `${qKey}-b`, streaming, depth + 1, 0).nodes : <p>{inlinePieces(quoted.join(' '))}</p>}</blockquote>)
+        }
+        i = j - 1; continue
       }
-      const firstNonEmptyIdx = quoted.findIndex(entry => entry.trim() !== '')
-      const alertMatch = firstNonEmptyIdx >= 0 ? GFM_ALERT_RE.exec(quoted[firstNonEmptyIdx]!.trim()) : null
-      if (alertMatch) {
-        const kind = alertMatch[1]!.toLowerCase() as GfmAlertKind
-        const meta = GFM_ALERTS[kind]
-        const trailing = (alertMatch[2] ?? '').trim()
-        const restLines = [
-          ...(trailing ? [trailing] : []),
-          ...quoted.slice(firstNonEmptyIdx + 1),
-        ]
-        const bodyMd = restLines.join('\n').trim()
-        const alertKey = `${prefix}-a${key++}`
-        out.push(
-          <aside key={alertKey} className={`md__alert md__alert--${kind}`} role="note" data-alert={kind}>
-            <p className="md__alert-title">
-              <Icon name={meta.icon} size={14} />
-              <span>{meta.label}</span>
-            </p>
-            {bodyMd ? (
-              <div className="md__alert-body">
-                {depth < MAX_QUOTE_DEPTH
-                  ? markdownBlocks(bodyMd, `${alertKey}-b`, false, streaming, depth + 1)
-                  : <p>{inlinePieces(bodyMd)}</p>}
-              </div>
-            ) : null}
-          </aside>,
-        )
-      } else {
-        const quoteKey = `${prefix}-q${key++}`
-        const quoteBody = quoted.join('\n')
-        out.push(
-          <blockquote key={quoteKey}>
-            {depth < MAX_QUOTE_DEPTH
-              ? markdownBlocks(quoteBody, `${quoteKey}-b`, false, streaming, depth + 1)
-              : <p>{inlinePieces(quoted.join(' '))}</p>}
-          </blockquote>,
-        )
-      }
-      i = j - 1
-      continue
-    } else if (check) {
-      flushParagraph()
-      list.push({
-        indent: check[1]!.replace(/\t/g, '    ').length,
-        ordered: false,
-        start: 1,
-        text: check[3]!,
-        checked: check[2]!.toLowerCase() === 'x',
-      })
-    } else if (bullet) {
-      flushParagraph()
-      list.push({
-        indent: bullet[1]!.replace(/\t/g, '    ').length,
-        ordered: false,
-        start: 1,
-        text: bullet[2]!,
-        checked: null,
-      })
-    } else if (ordered) {
-      flushParagraph()
-      list.push({
-        indent: ordered[1]!.replace(/\t/g, '    ').length,
-        ordered: true,
-        start: Number.parseInt(ordered[2]!, 10) || 1,
-        text: ordered[3]!,
-        checked: null,
-      })
-    } else if (!line.trim()) {
-      flushAll()
-    } else if (list.length > 0 && /^\s+\S/.test(line)) {
+    }
+
+    if (c0 === 45 || c0 === 42 || c0 === 43 || c0 === 95) {
+      if (HR_RE.test(line)) { flushAll(); out.push(<hr key={`${prefix}-r${key++}`} />); continue }
+      const check = CHECK_RE.exec(line)
+      if (check) { flushParagraph(); list.push({ indent: check[1]!.replace(/\t/g, '    ').length, ordered: false, start: 1, text: check[3]!, checked: check[2]!.toLowerCase() === 'x' }); continue }
+      const bullet = BULLET_RE.exec(line)
+      if (bullet) { flushParagraph(); list.push({ indent: bullet[1]!.replace(/\t/g, '    ').length, ordered: false, start: 1, text: bullet[2]!, checked: null }); continue }
+    }
+
+    if (c0 >= 48 && c0 <= 57) {
+      const ord = ORDERED_RE.exec(line)
+      if (ord) { flushParagraph(); list.push({ indent: ord[1]!.replace(/\t/g, '    ').length, ordered: true, start: Number.parseInt(ord[2]!, 10) || 1, text: ord[3]!, checked: null }); continue }
+    }
+
+    if (list.length > 0 && (line.charCodeAt(0) === 32 || line.charCodeAt(0) === 9)) {
       list[list.length - 1]!.text = `${list[list.length - 1]!.text} ${line.trim()}`
     } else {
       flushList()
-      const hardBreak = /  +$/.test(line) || /\\$/.test(line.trimEnd())
-      const cleaned = hardBreak ? line.trimEnd().replace(/\\$/, '').trim() : line.trim()
-      paragraph.push({ text: cleaned, hardBreak })
+      const hardBreak = line.endsWith('  ') || line.trimEnd().endsWith('\\')
+      paragraph.push({ text: hardBreak ? line.trimEnd().replace(/\\$/, '').trim() : line.trim(), hardBreak })
     }
   }
   flushAll()
-  if (canCache) {
-    if (markdownBlockCache.size >= MARKDOWN_CACHE_LIMIT) {
-      const oldest = markdownBlockCache.keys().next().value
-      if (oldest !== undefined) markdownBlockCache.delete(oldest)
-    }
-    markdownBlockCache.set(markdown, out)
-  }
-  return out
+  return { nodes: out, nextKey: key }
 }
 
-/** Render markdown inside a `.md` container. */
+function resolveStreamSettled(settled: string, prefix: string): StreamSettledEntry {
+  const prev = streamSettledCache.get(prefix)
+  if (prev) {
+    if (prev.text === settled) return prev
+    if (settled.length > prev.text.length && settled.charCodeAt(prev.text.length) === 10 && settled.startsWith(prev.text)) {
+      const blankEnd = settled.indexOf('\n', prev.text.length + 1)
+      if (blankEnd >= 0 && firstNonSpaceCode(settled, prev.text.length + 1, blankEnd) === -1) {
+        const delta = settled.slice(blankEnd + 1)
+        const parsed = delta ? parseMarkdownCore(delta, prefix, false, 0, prev.nextKey) : { nodes: [], nextKey: prev.nextKey }
+        const next: StreamSettledEntry = { text: settled, nodes: prev.nodes.concat(parsed.nodes), nextKey: parsed.nextKey }
+        lruPut(streamSettledCache, prefix, next, STREAM_SETTLED_LIMIT)
+        return next
+      }
+    }
+  }
+  const parsed = parseMarkdownCore(settled, prefix, false, 0, 0)
+  const entry: StreamSettledEntry = { text: settled, nodes: parsed.nodes, nextKey: parsed.nextKey }
+  lruPut(streamSettledCache, prefix, entry, STREAM_SETTLED_LIMIT)
+  return entry
+}
+
+export function markdownBlocks(markdown: string, prefix = 'md', cacheable = true, streaming = false, depth = 0): ReactElement[] {
+  if (streaming && depth === 0) {
+    const { settled, tail } = analyzeStreamingSplit(markdown)
+    if (settled) {
+      const entry = resolveStreamSettled(settled, prefix)
+      return tail ? entry.nodes.concat(parseMarkdownCore(tail, `${prefix}-t`, true, 0, 0).nodes) : entry.nodes
+    }
+    return parseMarkdownCore(markdown, prefix, true, 0, 0).nodes
+  }
+  const canCache = cacheable && !streaming && depth === 0 && prefix === 'md' && markdown.length > 0 && markdown.length <= MARKDOWN_CACHE_MAX_CHARS
+  if (canCache) {
+    const cached = markdownBlockCache.get(markdown)
+    if (cached) { markdownBlockCache.delete(markdown); markdownBlockCache.set(markdown, cached); return cached }
+    const streamed = streamSettledCache.get(prefix)
+    if (streamed && streamed.text === markdown) { lruPut(markdownBlockCache, markdown, streamed.nodes, MARKDOWN_CACHE_LIMIT); return streamed.nodes }
+  }
+  const { nodes } = parseMarkdownCore(markdown, prefix, streaming, depth, 0)
+  if (canCache) lruPut(markdownBlockCache, markdown, nodes, MARKDOWN_CACHE_LIMIT)
+  return nodes
+}
+
 export const Markdown = memo(function Markdown({ text, className, tail }: { text: string; className?: string; tail?: ReactNode }): ReactElement {
   const cls = className ? `md ${className}` : 'md'
   if (!tail) return <div className={cls}>{markdownBlocks(text, 'md', true)}</div>
-
-  // Glue the streaming caret to the end of the text: trailing PROSE lines
-  // fold into one paragraph that carries the tail inline. Structural endings
-  // (fences, tables, lists, headings, quotes, or an unclosed code/math block)
-  // can't — the tail follows them without collapsing code or math into `<p>`.
-  const renderStreamingSplit = (): ReactElement => {
-    const [settled, liveTail] = splitStableMarkdownPrefix(text)
-    if (!settled) {
-      return <div className={cls}>{markdownBlocks(text, 'md', false, true)}{tail}</div>
-    }
-    return (
-      <div className={cls}>
-        {markdownBlocks(settled, 'md', true, false)}
-        {liveTail ? markdownBlocks(liveTail, 'md-t', false, true) : null}
-        {tail}
-      </div>
-    )
+  const { settled, tail: liveTail, hasOpen, normalized } = analyzeStreamingSplit(text)
+  const renderSplit = (): ReactElement => !settled
+    ? <div className={cls}>{markdownBlocks(normalized, 'md', false, true)}{tail}</div>
+    : <div className={cls}>{markdownBlocks(settled, 'md', true, false)}{liveTail ? markdownBlocks(liveTail, 'md-t', false, true) : null}{tail}</div>
+  if (hasOpen) return renderSplit()
+  let pos = normalized.length, lastEnd = -1, lastStart = -1
+  while (pos > 0) {
+    const nl = normalized.lastIndexOf('\n', pos - 1), start = nl + 1
+    if (firstNonSpaceCode(normalized, start, pos) !== -1) { lastStart = start; lastEnd = pos; break }
+    pos = nl
   }
-
-  const lines = (text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text).split('\n')
-  if (hasOpenStreamingBlock(lines)) {
-    return renderStreamingSplit()
+  const isPlain = (s: number, e: number): boolean => firstNonSpaceCode(normalized, s, e) !== -1 && !STRUCTURAL_RE.test(normalized.slice(s, e))
+  if (lastStart < 0 || !isPlain(lastStart, lastEnd)) return renderSplit()
+  const trailingLines: string[] = [normalized.slice(lastStart, lastEnd).trim()]
+  let blockStart = lastStart
+  while (blockStart > 0) {
+    const prevEnd = blockStart - 1, prevStart = (prevEnd > 0 ? normalized.lastIndexOf('\n', prevEnd - 1) : -1) + 1
+    if (!isPlain(prevStart, prevEnd)) break
+    trailingLines.push(normalized.slice(prevStart, prevEnd).trim())
+    blockStart = prevStart
   }
-  let last = lines.length - 1
-  while (last >= 0 && !lines[last]!.trim()) last -= 1
-  const STRUCTURAL = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b)/i
-  const plain = (line: string): boolean => line.trim() !== '' && !STRUCTURAL.test(line)
-  if (last < 0 || !plain(lines[last]!)) {
-    return renderStreamingSplit()
-  }
-  let start = last
-  while (start > 0 && plain(lines[start - 1]!)) start -= 1
-  const head = lines.slice(0, start).join('\n')
-  const trailing = lines.slice(start).map(line => line.trim()).join(' ')
-  return (
-    <div className={cls}>
-      {markdownBlocks(head, 'md', true)}
-      <p>{inlinePieces(trailing)}{tail}</p>
-    </div>
-  )
+  trailingLines.reverse()
+  const head = blockStart > 0 ? normalized.slice(0, blockStart - 1) : '', trailing = trailingLines.join(' ')
+  return <div className={cls}>{head ? markdownBlocks(head, 'md', true) : null}<p data-board-hint={standaloneBoardHint(trailing) || undefined}>{inlinePieces(trailing)}{tail}</p></div>
 })

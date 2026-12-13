@@ -2,13 +2,20 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+
+import {
+  assertSessionPort,
+  cliWriters,
+  errorMessage,
+  loadSessionPortFactory,
+  requiredArgument,
+  type StandardSuiteCliDependencies,
+} from './cliCommon.js'
 import { createEvaluationIsolation, type EvaluationIsolation } from './isolation.js'
 import {
   createRecallScenario, formatRecallPlan, formatRecallReport, runRecallEvaluation,
   DEFAULT_RECALL_FACTS, DEFAULT_RECALL_FILLER_TOKENS, DEFAULT_RECALL_SEED,
 } from './recall.js'
-import type { EvaluationSessionPort, EvaluationSessionPortFactory } from './types.js'
 
 export const RECALL_CLI_USAGE = [
   'Usage: bun run --cwd xerxes playground:recall -- --transport <module> [options]',
@@ -37,48 +44,36 @@ export interface RecallCliOptions {
   readonly runRoot: string
 }
 
-export interface RecallCliDependencies {
+export interface RecallCliDependencies extends StandardSuiteCliDependencies {
   readonly cwd?: string
   readonly signal?: AbortSignal
-  readonly createIsolation?: (options: Parameters<typeof createEvaluationIsolation>[0]) => Promise<EvaluationIsolation>
-  readonly createSessionPort?: EvaluationSessionPortFactory
-  readonly write?: (text: string) => void | Promise<void>
-  readonly writeError?: (text: string) => void | Promise<void>
 }
 
 /** Parse and bound all spending sizes before loading a transport or creating private run files. */
 export function parseRecallCliOptions(args: readonly string[], cwd = process.cwd()): RecallCliOptions {
-  let help = false
-  let dryRun = false
+  let help = false, dryRun = false
   let transportModule: string | undefined
-  let facts = DEFAULT_RECALL_FACTS
-  let fillerTokens = DEFAULT_RECALL_FILLER_TOKENS
-  let seed = DEFAULT_RECALL_SEED
+  let facts = DEFAULT_RECALL_FACTS, fillerTokens = DEFAULT_RECALL_FILLER_TOKENS, seed = DEFAULT_RECALL_SEED
   let runRoot = resolve(cwd, '.xerxes', 'evaluations')
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]!
-    if (argument === '--') continue
-    if (argument === '--help' || argument === '-h') { help = true; continue }
-    if (argument === '--dry-run') { dryRun = true; continue }
-    if (!['--transport', '--facts', '--filler-tokens', '--seed', '--run-root'].includes(argument)) throw new TypeError(`unknown argument: ${argument}`)
-    const value = args[index + 1]
-    if (value === undefined || !value.trim() || value.startsWith('-')) throw new TypeError(`${argument} requires a non-empty value`)
-    switch (argument) {
-      case '--transport': transportModule = resolve(cwd, value); break
-      case '--run-root': runRoot = resolve(cwd, value); break
-      case '--facts': facts = integer(value, 'facts', 1, 1_000); break
-      case '--filler-tokens': fillerTokens = integer(value, 'fillerTokens', 0, 2_000_000); break
-      case '--seed': seed = integer(value, 'seed', 0, 0xffff_ffff); break
-    }
-    index += 1
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === '--') continue
+    if (arg === '--help' || arg === '-h') { help = true; continue }
+    if (arg === '--dry-run') { dryRun = true; continue }
+    if (!['--transport', '--facts', '--filler-tokens', '--seed', '--run-root'].includes(arg)) throw new TypeError(`unknown argument: ${arg}`)
+    const val = requiredArgument(args[++i], arg)
+    if (arg === '--transport') transportModule = resolve(cwd, val)
+    else if (arg === '--run-root') runRoot = resolve(cwd, val)
+    else if (arg === '--facts') facts = boundedInt(val, 'facts', 1, 1_000)
+    else if (arg === '--filler-tokens') fillerTokens = boundedInt(val, 'fillerTokens', 0, 2_000_000)
+    else seed = boundedInt(val, 'seed', 0, 0xffff_ffff)
   }
   return { help, dryRun, transportModule, facts, fillerTokens, seed, runRoot }
 }
 
 /** Process-style entry with injectable offline dependencies and an explicit transport factory. */
 export async function runRecallCli(args: readonly string[], dependencies: RecallCliDependencies = {}): Promise<number> {
-  const write = dependencies.write ?? ((text: string) => { process.stdout.write(text) })
-  const writeError = dependencies.writeError ?? ((text: string) => { process.stderr.write(text) })
+  const { write, writeError } = cliWriters(dependencies)
   let options: RecallCliOptions
   try { options = parseRecallCliOptions(args, dependencies.cwd ?? process.cwd()) } catch (error) {
     await writeError(`recall eval: ${errorMessage(error)}\n\n${RECALL_CLI_USAGE}\n`)
@@ -103,9 +98,7 @@ export async function runRecallCli(args: readonly string[], dependencies: Recall
     signal.throwIfAborted()
     const factory = dependencies.createSessionPort ?? await loadSessionPortFactory(options.transportModule!)
     signal.throwIfAborted()
-    const transport = await factory({
-      homeDirectory: isolation.homeDirectory, runDirectory: isolation.runDirectory, workspaceDirectory: isolation.workspaceDirectory,
-    })
+    const transport = await factory({ homeDirectory: isolation.homeDirectory, runDirectory: isolation.runDirectory, workspaceDirectory: isolation.workspaceDirectory })
     assertSessionPort(transport)
     const report = await runRecallEvaluation({
       scenario, transport, signal,
@@ -126,25 +119,10 @@ export async function recallMain(args: readonly string[] = process.argv.slice(2)
   return runRecallCli(args)
 }
 
-async function loadSessionPortFactory(modulePath: string): Promise<EvaluationSessionPortFactory> {
-  const loaded: unknown = await import(pathToFileURL(modulePath).href)
-  if (!isRecord(loaded) || typeof loaded.createEvaluationSessionPort !== 'function') throw new TypeError(`${modulePath} must export createEvaluationSessionPort(context)`)
-  return loaded.createEvaluationSessionPort as EvaluationSessionPortFactory
+function boundedInt(value: string, name: string, min: number, max: number): number {
+  const n = Number(value)
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < min || n > max) throw new TypeError(`${name} must be an integer from ${min} to ${max}`)
+  return n
 }
-
-function assertSessionPort(value: unknown): asserts value is EvaluationSessionPort {
-  if (!isRecord(value) || !['approve', 'close', 'reset', 'start', 'submit'].every(method => typeof value[method] === 'function')
-    || (value.getCompactionCount !== undefined && typeof value.getCompactionCount !== 'function')) {
-    throw new TypeError('createEvaluationSessionPort(context) must return an EvaluationSessionPort')
-  }
-}
-
-function integer(value: string, name: string, minimum: number, maximum: number): number {
-  const number = Number(value)
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < minimum || number > maximum) throw new TypeError(`${name} must be an integer from ${minimum} to ${maximum}`)
-  return number
-}
-function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
-function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 if (import.meta.main) process.exitCode = await recallMain()

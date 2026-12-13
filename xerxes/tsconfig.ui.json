@@ -14,7 +14,9 @@
     "forceConsistentCasingInFileNames": true,
     "declaration": false,
     "sourceMap": false,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsc-ui.tsbuildinfo"
   },
   "include": ["src/ui/**/*.d.ts", "src/ui/**/*.ts", "src/ui/**/*.tsx"],
   "exclude": ["src/ui/__tests__", "node_modules", "dist"]

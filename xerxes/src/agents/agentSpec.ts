@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,457 +10,230 @@ import { parseYaml, yamlMap, type YamlMap, type YamlValue } from './yaml.js'
 
 export const DEFAULT_AGENT_SPEC_VERSION = '1'
 export const SUPPORTED_AGENT_SPEC_VERSIONS = [DEFAULT_AGENT_SPEC_VERSION] as const
-
-/**
- * Isolation modes a resolved spec may declare.
- *
- * `''` follows the runtime default (children share the caller's filesystem),
- * `'shared'` explicitly opts into shared-filesystem writes, and `'worktree'`
- * gives each spawned child its own git worktree. Anything else used to slip
- * through parsing and silently downgrade children to shared-FS writes because
- * consumers treat every non-`worktree` value as "no isolation".
- */
 export const AGENT_SPEC_ISOLATION_MODES = ['', 'shared', 'worktree'] as const
 
 const INHERIT = Symbol('agent-spec-inherit')
 type Inherit = typeof INHERIT
 
-/**
- * Non-fatal notes collected while parsing the most recently loaded spec
- * (deprecated field spellings and similar "accepted but adjusted" cases).
- *
- * Every top-level load resets the sink, so drained notes always describe that
- * one load including its `extend:` bases. Definition loading drains the notes
- * into the shared load-error channel; direct callers read them via
- * {@link drainAgentSpecDiagnostics}.
- */
 let pendingDiagnostics: readonly string[] = []
-
-/** Drain and reset notes collected during the most recent spec load. */
 export function drainAgentSpecDiagnostics(): readonly string[] {
   const drained = pendingDiagnostics
   pendingDiagnostics = []
   return drained
 }
 
-function noteAgentSpecDiagnostic(message: string): void {
-  pendingDiagnostics = [...pendingDiagnostics, message]
-}
-
-/**
- * Return the spec-validation error for an isolation value, or undefined when
- * the value is one of {@link AGENT_SPEC_ISOLATION_MODES}. Shared by every spec
- * surface (YAML sections, Markdown frontmatter) so rejection stays identical.
- */
 export function agentSpecIsolationError(value: string, source: string): string | undefined {
-  if ((AGENT_SPEC_ISOLATION_MODES as readonly string[]).includes(value)) {
-    return undefined
-  }
-  return `${source} must be one of: ${AGENT_SPEC_ISOLATION_MODES
-    .filter(mode => mode !== '')
-    .join(', ')}, or an empty string for no isolation; got '${value}'`
+  if ((AGENT_SPEC_ISOLATION_MODES as readonly string[]).includes(value)) return undefined
+  return `${source} must be one of: ${AGENT_SPEC_ISOLATION_MODES.filter(Boolean).join(', ')}, or an empty string for no isolation; got '${value}'`
 }
 
-/** Recognized top-level keys of an agent-spec document. */
-const RECOGNIZED_AGENT_SPEC_KEYS: ReadonlySet<string> = new Set(['agent', 'version'])
-
-/**
- * Recognized fields inside an agent spec's `agent:` section.
- *
- * `description` is accepted as a deprecated alias of `when_to_use` so specs
- * written in the Markdown definition's spelling still resolve; when both are
- * present `when_to_use` wins and a note is emitted.
- */
-const RECOGNIZED_AGENT_SECTION_FIELDS: ReadonlySet<string> = new Set([
-  'allowed_tools',
-  'description',
-  'exclude_tools',
-  'extend',
-  'isolation',
-  'max_depth',
-  'model',
-  'name',
-  'subagents',
-  'system_prompt',
-  'system_prompt_args',
-  'system_prompt_path',
-  'tools',
-  'when_to_use',
+const TOP_KEYS: ReadonlySet<string> = new Set(['agent', 'version'])
+const AGENT_FIELDS: ReadonlySet<string> = new Set([
+  'allowed_tools', 'description', 'exclude_tools', 'extend', 'isolation', 'max_depth',
+  'model', 'name', 'subagents', 'system_prompt', 'system_prompt_args', 'system_prompt_path', 'tools', 'when_to_use',
 ])
+const SUBAGENT_FIELDS: ReadonlySet<string> = new Set(['description', 'path'])
 
-/** Recognized fields inside one named entry of a spec's `subagents:` mapping. */
-const RECOGNIZED_SUBAGENT_ENTRY_FIELDS: ReadonlySet<string> = new Set(['description', 'path'])
-
-export interface SubagentSpec {
-  readonly description: string
-  readonly path: string
-}
-
+export interface SubagentSpec { readonly description: string; readonly path: string }
 export interface ResolvedAgentSpec {
-  readonly allowedTools: readonly string[] | null
-  readonly excludeTools: readonly string[]
-  readonly isolation: string
-  readonly maxDepth: number
-  readonly model: string | null
-  readonly name: string
-  readonly source: 'yaml'
-  readonly subagents: Readonly<Record<string, SubagentSpec>>
-  readonly systemPrompt: string
-  readonly tools: readonly string[]
-  readonly whenToUse: string
+  readonly allowedTools: readonly string[] | null; readonly excludeTools: readonly string[]; readonly isolation: string
+  readonly maxDepth: number; readonly model: string | null; readonly name: string; readonly source: 'yaml'
+  readonly subagents: Readonly<Record<string, SubagentSpec>>; readonly systemPrompt: string; readonly tools: readonly string[]; readonly whenToUse: string
 }
-
-export interface AgentSpecLoadOptions {
-  /** Path used when a spec declares `extend: default`. */
-  readonly defaultAgentSpecPath?: string
-}
+export interface AgentSpecLoadOptions { readonly defaultAgentSpecPath?: string }
 
 interface RawAgentSpec {
-  readonly allowedTools: Inherit | readonly string[] | null
-  readonly excludeTools: Inherit | readonly string[] | null
-  readonly extend: string | undefined
-  readonly isolation: Inherit | string
-  readonly maxDepth: Inherit | number
-  readonly model: Inherit | null | string
-  readonly name: Inherit | string
-  readonly sourcePath: string
-  readonly subagents: Inherit | Readonly<Record<string, SubagentSpec>>
-  readonly systemPrompt: Inherit | string
-  readonly systemPromptArgs: Readonly<Record<string, string>>
-  readonly systemPromptPath: Inherit | string
-  readonly tools: Inherit | readonly string[] | null
-  readonly version: string
-  readonly whenToUse: Inherit | null | string
+  readonly allowedTools: Inherit | readonly string[] | null; readonly excludeTools: Inherit | readonly string[] | null
+  readonly extend: string | undefined; readonly isolation: Inherit | string; readonly maxDepth: Inherit | number
+  readonly model: Inherit | null | string; readonly name: Inherit | string; readonly sourcePath: string
+  readonly subagents: Inherit | Readonly<Record<string, SubagentSpec>>; readonly systemPrompt: Inherit | string
+  readonly systemPromptArgs: Readonly<Record<string, string>>; readonly systemPromptPath: Inherit | string
+  readonly tools: Inherit | readonly string[] | null; readonly version: string; readonly whenToUse: Inherit | null | string
 }
 
-/** Load, inherit, and resolve a YAML agent definition. */
+/** Nanosecond file/directory stat stamp for mtime-gated caches; empty string when absent. */
+export function statStamp(path: string): string {
+  const s = statSync(path, { bigint: true, throwIfNoEntry: false })
+  return s ? `${s.mtimeNs}:${s.ctimeNs}:${s.size}:${s.ino}` : ''
+}
+
+export function stampsMatch(watched: ReadonlyMap<string, string>): boolean {
+  for (const [path, stamp] of watched) if (statStamp(path) !== stamp) return false
+  return true
+}
+
+const MAX_SPEC_CACHE = 64
+const specCache = new Map<string, { readonly spec: ResolvedAgentSpec; readonly diagnostics: readonly string[]; readonly watched: ReadonlyMap<string, string> }>()
+const watchPath = (watched: Map<string, string> | undefined, path: string): void => { if (watched && !watched.has(path)) watched.set(path, statStamp(path)) }
+const defaultAgentSpecPath = (): string => resolve(dirname(fileURLToPath(import.meta.url)), 'default', 'agent.yaml')
+
+function readTextOrThrow(path: string, missingMessage: string): string {
+  try { return readFileSync(path, 'utf8') }
+  catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') throw new AgentSpecError(missingMessage)
+    throw error
+  }
+}
+
 export function loadAgentSpec(path: string, options: AgentSpecLoadOptions = {}): ResolvedAgentSpec {
+  return loadAgentSpecTracked(path, options)
+}
+
+export function loadAgentSpecTracked(path: string, options: AgentSpecLoadOptions = {}, outerWatch?: Map<string, string>): ResolvedAgentSpec {
   pendingDiagnostics = []
   const absolutePath = resolve(path)
-  const raw = loadAgentSpecRecursive(absolutePath, options, new Set())
-  if (raw.name === INHERIT) {
-    throw new AgentSpecError(`Agent name is required: ${absolutePath}`)
+  const defaultPath = resolve(options.defaultAgentSpecPath ?? defaultAgentSpecPath())
+  const cacheKey = `${absolutePath}\0${defaultPath}`
+  const cached = specCache.get(cacheKey)
+  if (cached && stampsMatch(cached.watched)) {
+    specCache.delete(cacheKey)
+    specCache.set(cacheKey, cached)
+    pendingDiagnostics = [...cached.diagnostics]
+    if (outerWatch) for (const [p, s] of cached.watched) outerWatch.set(p, s)
+    return cached.spec
   }
-  if (raw.systemPrompt === INHERIT && raw.systemPromptPath === INHERIT) {
-    throw new AgentSpecError(`system_prompt or system_prompt_path is required: ${absolutePath}`)
-  }
-
-  const systemPrompt = raw.systemPrompt === INHERIT
-    ? resolveSystemPrompt(raw.systemPromptPath === INHERIT ? undefined : raw.systemPromptPath, raw.systemPromptArgs)
-    : raw.systemPrompt
-  return Object.freeze({
-    name: raw.name,
-    systemPrompt,
-    model: raw.model === INHERIT ? null : raw.model,
-    whenToUse: raw.whenToUse === INHERIT || raw.whenToUse === null ? '' : raw.whenToUse,
-    tools: Object.freeze(raw.tools === INHERIT || raw.tools === null ? [] : [...raw.tools]),
-    allowedTools: raw.allowedTools === INHERIT || raw.allowedTools === null ? null : Object.freeze([...raw.allowedTools]),
-    excludeTools: Object.freeze(raw.excludeTools === INHERIT || raw.excludeTools === null ? [] : [...raw.excludeTools]),
-    subagents: Object.freeze({ ...(raw.subagents === INHERIT ? {} : raw.subagents) }),
-    // Infinity marks "unset": consumers must treat it as absent and fall back
-    // to (never widen) the manager-level depth ceiling.
-    maxDepth: raw.maxDepth === INHERIT ? Number.POSITIVE_INFINITY : raw.maxDepth,
-    isolation: raw.isolation === INHERIT ? '' : raw.isolation,
-    source: 'yaml' as const,
-  })
-}
-
-/** Resolve an in-memory YAML mapping using `path` as its file-system origin. */
-export function loadAgentSpecData(
-  path: string,
-  data: YamlValue,
-  options: AgentSpecLoadOptions = {},
-): ResolvedAgentSpec {
-  pendingDiagnostics = []
-  const absolutePath = resolve(path)
-  const raw = loadAgentSpecDataRecursive(absolutePath, data, options, new Set([absolutePath]))
-  if (raw.name === INHERIT) {
-    throw new AgentSpecError(`Agent name is required: ${absolutePath}`)
-  }
-  if (raw.systemPrompt === INHERIT && raw.systemPromptPath === INHERIT) {
-    throw new AgentSpecError(`system_prompt or system_prompt_path is required: ${absolutePath}`)
-  }
-  const systemPrompt = raw.systemPrompt === INHERIT
-    ? resolveSystemPrompt(raw.systemPromptPath === INHERIT ? undefined : raw.systemPromptPath, raw.systemPromptArgs)
-    : raw.systemPrompt
-  return Object.freeze({
-    name: raw.name,
-    systemPrompt,
-    model: raw.model === INHERIT ? null : raw.model,
-    whenToUse: raw.whenToUse === INHERIT || raw.whenToUse === null ? '' : raw.whenToUse,
-    tools: Object.freeze(raw.tools === INHERIT || raw.tools === null ? [] : [...raw.tools]),
-    allowedTools: raw.allowedTools === INHERIT || raw.allowedTools === null ? null : Object.freeze([...raw.allowedTools]),
-    excludeTools: Object.freeze(raw.excludeTools === INHERIT || raw.excludeTools === null ? [] : [...raw.excludeTools]),
-    subagents: Object.freeze({ ...(raw.subagents === INHERIT ? {} : raw.subagents) }),
-    maxDepth: raw.maxDepth === INHERIT ? Number.POSITIVE_INFINITY : raw.maxDepth,
-    isolation: raw.isolation === INHERIT ? '' : raw.isolation,
-    source: 'yaml' as const,
-  })
-}
-
-/** Resolve a prompt file and apply `${name}` and `${name:-fallback}` substitutions. */
-export function resolveSystemPrompt(path: string | undefined, args: Readonly<Record<string, string>>): string {
-  if (!path) {
-    return ''
-  }
-  if (!existsSync(path)) {
-    throw new AgentSpecError(`System prompt file not found: ${path}`)
-  }
-  return readFileSync(path, 'utf8').replace(/\$\{([^}]+)\}/g, (match, expression: string) => {
-    const fallbackIndex = expression.indexOf(':-')
-    if (fallbackIndex >= 0) {
-      const name = expression.slice(0, fallbackIndex)
-      const fallback = expression.slice(fallbackIndex + 2)
-      return args[name] ?? fallback
-    }
-    return args[expression] ?? match
-  })
-}
-
-function loadAgentSpecRecursive(
-  path: string,
-  options: AgentSpecLoadOptions,
-  ancestors: ReadonlySet<string>,
-): RawAgentSpec {
-  if (ancestors.has(path)) {
-    throw new AgentSpecError(`Circular agent spec inheritance: ${[...ancestors, path].join(' -> ')}`)
-  }
-  if (!existsSync(path)) {
-    throw new AgentSpecError(`Agent spec file not found: ${path}`)
-  }
-  let data: YamlValue
+  const watched = new Map<string, string>()
   try {
-    data = parseYaml(readFileSync(path, 'utf8'), path)
-  } catch (error) {
-    if (error instanceof AgentSpecError) {
-      throw error
-    }
-    throw new AgentSpecError(`Invalid YAML in agent spec file ${path}: ${errorMessage(error)}`)
+    const spec = finalizeSpec(absolutePath, loadRecursive(absolutePath, { defaultAgentSpecPath: defaultPath }, new Set(), watched), watched)
+    if (specCache.size >= MAX_SPEC_CACHE) { const oldest = specCache.keys().next().value; if (oldest !== undefined) specCache.delete(oldest) }
+    specCache.set(cacheKey, { spec, diagnostics: [...pendingDiagnostics], watched })
+    return spec
+  } finally {
+    if (outerWatch) for (const [p, s] of watched) outerWatch.set(p, s)
   }
-  return loadAgentSpecDataRecursive(path, data, options, new Set([...ancestors, path]))
 }
 
-function loadAgentSpecDataRecursive(
-  path: string,
-  data: YamlValue,
-  options: AgentSpecLoadOptions,
-  ancestors: ReadonlySet<string>,
-): RawAgentSpec {
-  const spec = parseRawAgentSpec(path, data)
-  if (!spec.extend) {
-    return spec
+export function loadAgentSpecData(path: string, data: YamlValue, options: AgentSpecLoadOptions = {}): ResolvedAgentSpec {
+  pendingDiagnostics = []
+  const absolutePath = resolve(path)
+  return finalizeSpec(absolutePath, loadDataRecursive(absolutePath, data, options, new Set([absolutePath])))
+}
+
+export function resolveSystemPrompt(path: string | undefined, args: Readonly<Record<string, string>>): string {
+  if (!path) return ''
+  return readTextOrThrow(path, `System prompt file not found: ${path}`).replace(/\$\{([^}]+)\}/g, (match, expr: string) => {
+    const idx = expr.indexOf(':-')
+    return idx >= 0 ? (args[expr.slice(0, idx)] ?? expr.slice(idx + 2)) : (args[expr] ?? match)
+  })
+}
+
+function finalizeSpec(absolutePath: string, raw: RawAgentSpec, watched?: Map<string, string>): ResolvedAgentSpec {
+  if (raw.name === INHERIT) throw new AgentSpecError(`Agent name is required: ${absolutePath}`)
+  if (raw.systemPrompt === INHERIT && raw.systemPromptPath === INHERIT) throw new AgentSpecError(`system_prompt or system_prompt_path is required: ${absolutePath}`)
+  const promptPath = raw.systemPromptPath === INHERIT ? undefined : raw.systemPromptPath
+  if (raw.systemPrompt === INHERIT && promptPath) watchPath(watched, promptPath)
+  const systemPrompt = raw.systemPrompt === INHERIT ? resolveSystemPrompt(promptPath, raw.systemPromptArgs) : raw.systemPrompt
+  return Object.freeze({
+    name: raw.name, systemPrompt, model: raw.model === INHERIT ? null : raw.model,
+    whenToUse: raw.whenToUse === INHERIT || raw.whenToUse === null ? '' : raw.whenToUse,
+    tools: Object.freeze(raw.tools === INHERIT || raw.tools === null ? [] : [...raw.tools]),
+    allowedTools: raw.allowedTools === INHERIT || raw.allowedTools === null ? null : Object.freeze([...raw.allowedTools]),
+    excludeTools: Object.freeze(raw.excludeTools === INHERIT || raw.excludeTools === null ? [] : [...raw.excludeTools]),
+    subagents: Object.freeze({ ...(raw.subagents === INHERIT ? {} : raw.subagents) }),
+    maxDepth: raw.maxDepth === INHERIT ? Number.POSITIVE_INFINITY : raw.maxDepth,
+    isolation: raw.isolation === INHERIT ? '' : raw.isolation, source: 'yaml' as const,
+  })
+}
+
+function loadRecursive(path: string, options: AgentSpecLoadOptions, ancestors: ReadonlySet<string>, watched?: Map<string, string>): RawAgentSpec {
+  if (ancestors.has(path)) throw new AgentSpecError(`Circular agent spec inheritance: ${[...ancestors, path].join(' -> ')}`)
+  watchPath(watched, path)
+  let data: YamlValue
+  try { data = parseYaml(readTextOrThrow(path, `Agent spec file not found: ${path}`), path) }
+  catch (error) {
+    if (error instanceof AgentSpecError) throw error
+    throw new AgentSpecError(`Invalid YAML in agent spec file ${path}: ${error instanceof Error ? error.message : String(error)}`)
   }
-  const basePath = spec.extend === 'default'
-    ? resolve(options.defaultAgentSpecPath ?? defaultAgentSpecPath())
-    : resolve(dirname(path), spec.extend)
-  const base = loadAgentSpecRecursive(basePath, options, ancestors)
-  return mergeRawAgentSpecs(base, spec)
+  return loadDataRecursive(path, data, options, new Set([...ancestors, path]), watched)
+}
+
+function loadDataRecursive(path: string, data: YamlValue, options: AgentSpecLoadOptions, ancestors: ReadonlySet<string>, watched?: Map<string, string>): RawAgentSpec {
+  const spec = parseRawAgentSpec(path, data)
+  if (!spec.extend) return spec
+  const basePath = spec.extend === 'default' ? resolve(options.defaultAgentSpecPath ?? defaultAgentSpecPath()) : resolve(dirname(path), spec.extend)
+  return mergeRawAgentSpecs(loadRecursive(basePath, options, ancestors, watched), spec)
 }
 
 function parseRawAgentSpec(path: string, input: YamlValue): RawAgentSpec {
   const data = yamlMap(input, path)
-  rejectUnknownKeys(data, path, RECOGNIZED_AGENT_SPEC_KEYS, 'section')
+  rejectUnknownKeys(data, path, TOP_KEYS, 'section')
   const version = String(data.version ?? DEFAULT_AGENT_SPEC_VERSION)
-  if (!SUPPORTED_AGENT_SPEC_VERSIONS.includes(version as typeof DEFAULT_AGENT_SPEC_VERSION)) {
-    throw new AgentSpecError(`Unsupported agent spec version: ${version}`)
-  }
-  const agentValue = data.agent ?? {}
-  const agent = yamlMap(agentValue, `${path}.agent`)
-  rejectUnknownKeys(agent, `${path}.agent`, RECOGNIZED_AGENT_SECTION_FIELDS, 'field')
+  if (!SUPPORTED_AGENT_SPEC_VERSIONS.includes(version as typeof DEFAULT_AGENT_SPEC_VERSION)) throw new AgentSpecError(`Unsupported agent spec version: ${version}`)
+  const agent = yamlMap(data.agent ?? {}, `${path}.agent`)
+  rejectUnknownKeys(agent, `${path}.agent`, AGENT_FIELDS, 'field')
   const scalar = (key: string): string | undefined => {
-    if (!Object.hasOwn(agent, key)) return undefined
-    const value = agent[key]
-    if (value === undefined || value === null) return undefined
-    if (typeof value === 'object') {
-      throw new AgentSpecError(`${path}.agent.${key} must be a scalar, not a mapping or list`)
-    }
-    return String(value)
+    if (!Object.hasOwn(agent, key) || agent[key] == null) return undefined
+    if (typeof agent[key] === 'object') throw new AgentSpecError(`${path}.agent.${key} must be a scalar, not a mapping or list`)
+    return String(agent[key])
   }
-  // `description` is the Markdown definition's spelling of `when_to_use`.
-  // Accepting it keeps the two formats interchangeable; when both are present
-  // `when_to_use` wins and a deprecation-style note rides the load-error channel.
-  const declaresWhenToUse = Object.hasOwn(agent, 'when_to_use')
-  const declaresDescription = Object.hasOwn(agent, 'description')
-  if (declaresWhenToUse && declaresDescription) {
-    noteAgentSpecDiagnostic(
-      `${path}.agent: 'description' is deprecated for YAML agent specs; using 'when_to_use' and ignoring 'description'`,
-    )
+  const hasWhen = Object.hasOwn(agent, 'when_to_use'), hasDesc = Object.hasOwn(agent, 'description')
+  if (hasWhen && hasDesc) {
+    pendingDiagnostics = [...pendingDiagnostics, `${path}.agent: 'description' is deprecated for YAML agent specs; using 'when_to_use' and ignoring 'description'`]
   }
-  const raw: RawAgentSpec = {
-    version,
-    sourcePath: path,
-    extend: scalar('extend'),
-    name: scalar('name') ?? INHERIT,
+  const rawIso = scalar('isolation')
+  if (rawIso !== undefined) { const err = agentSpecIsolationError(rawIso, `${path}.agent.isolation`); if (err !== undefined) throw new AgentSpecError(err) }
+  const argsMap = agent.system_prompt_args == null ? {} : Object.fromEntries(Object.entries(yamlMap(agent.system_prompt_args, `${path}.agent.system_prompt_args`)).map(([k, v]) => [k, String(v)]))
+  const maxDepth = Object.hasOwn(agent, 'max_depth')
+    ? (() => { const n = typeof agent.max_depth === 'number' ? agent.max_depth : Number(agent.max_depth); if (!Number.isSafeInteger(n) || n < 0) throw new AgentSpecError(`${path}.agent.max_depth must be a non-negative safe integer`); return n })()
+    : INHERIT
+  return {
+    version, sourcePath: path, extend: scalar('extend'), name: scalar('name') ?? INHERIT,
     systemPrompt: scalar('system_prompt') ?? INHERIT,
-    systemPromptPath: Object.hasOwn(agent, 'system_prompt_path')
-      ? resolve(dirname(path), String(agent.system_prompt_path))
-      : INHERIT,
-    systemPromptArgs: stringMap(agent.system_prompt_args, `${path}.agent.system_prompt_args`),
-    model: Object.hasOwn(agent, 'model') ? agent.model === null ? null : String(agent.model) : INHERIT,
-    whenToUse: declaresWhenToUse
-      ? agent.when_to_use === null ? null : String(agent.when_to_use)
-      : declaresDescription
-        ? agent.description === null ? null : String(agent.description)
-        : INHERIT,
-    tools: stringListField(agent, 'tools', path),
-    allowedTools: stringListField(agent, 'allowed_tools', path),
-    excludeTools: stringListField(agent, 'exclude_tools', path),
-    subagents: subagents(agent, path),
-    maxDepth: Object.hasOwn(agent, 'max_depth') ? integer(agent.max_depth, `${path}.agent.max_depth`) : INHERIT,
-    isolation: isolationMode(scalar('isolation'), path),
+    systemPromptPath: Object.hasOwn(agent, 'system_prompt_path') ? resolve(dirname(path), String(agent.system_prompt_path)) : INHERIT,
+    systemPromptArgs: argsMap,
+    model: Object.hasOwn(agent, 'model') ? (agent.model === null ? null : String(agent.model)) : INHERIT,
+    whenToUse: hasWhen ? (agent.when_to_use === null ? null : String(agent.when_to_use)) : hasDesc ? (agent.description === null ? null : String(agent.description)) : INHERIT,
+    tools: stringListField(agent, 'tools', path), allowedTools: stringListField(agent, 'allowed_tools', path),
+    excludeTools: stringListField(agent, 'exclude_tools', path), subagents: parseSubagents(agent, path),
+    maxDepth, isolation: rawIso ?? INHERIT,
   }
-  return raw
 }
 
-/**
- * Validate a declared `isolation` value, keeping the inherit sentinel for
- * absent/null fields so `extend:` chains keep inheriting the base mode.
- *
- * The loader throws the same AgentSpecError used for version and max_depth
- * violations: definition loading records the failure per file (the existing
- * lastLoadErrors channel in agents/definitions.ts) instead of silently
- * downgrading children to shared-filesystem writes at spawn time.
- */
-function isolationMode(value: string | undefined, sourcePath: string): Inherit | string {
-  if (value === undefined) {
-    return INHERIT
-  }
-  const error = agentSpecIsolationError(value, `${sourcePath}.agent.isolation`)
-  if (error !== undefined) {
-    throw new AgentSpecError(error)
-  }
-  return value
-}
-
-/**
- * Reject unrecognized keys so misspelled settings (for example `isolaton`
- * instead of `isolation`) surface as load errors naming the file and field,
- * mirroring core/config.ts's strictness about unknown settings.
- */
 function rejectUnknownKeys(map: YamlMap, source: string, recognized: ReadonlySet<string>, kind: 'field' | 'section'): void {
   for (const key of Object.keys(map)) {
-    if (recognized.has(key)) {
-      continue
-    }
-    throw new AgentSpecError(
-      `${source} contains unknown agent-spec ${kind} '${key}' (recognized: ${[...recognized].sort().join(', ')})`,
-    )
+    if (!recognized.has(key)) throw new AgentSpecError(`${source} contains unknown agent-spec ${kind} '${key}' (recognized: ${[...recognized].sort().join(', ')})`)
   }
 }
 
 function mergeRawAgentSpecs(base: RawAgentSpec, child: RawAgentSpec): RawAgentSpec {
+  const pick = <T>(b: T, c: T): T => (c === INHERIT ? b : c)
   return {
-    version: child.version,
-    sourcePath: child.sourcePath,
-    extend: undefined,
-    name: inherited(base.name, child.name),
-    systemPrompt: inherited(base.systemPrompt, child.systemPrompt),
-    systemPromptPath: inherited(base.systemPromptPath, child.systemPromptPath),
+    version: child.version, sourcePath: child.sourcePath, extend: undefined,
+    name: pick(base.name, child.name), systemPrompt: pick(base.systemPrompt, child.systemPrompt),
+    systemPromptPath: pick(base.systemPromptPath, child.systemPromptPath),
     systemPromptArgs: { ...base.systemPromptArgs, ...child.systemPromptArgs },
-    model: inherited(base.model, child.model),
-    whenToUse: inherited(base.whenToUse, child.whenToUse),
-    tools: inherited(base.tools, child.tools),
-    allowedTools: inherited(base.allowedTools, child.allowedTools),
-    excludeTools: inherited(base.excludeTools, child.excludeTools),
-    subagents: mergeSubagents(base.subagents, child.subagents),
-    maxDepth: inherited(base.maxDepth, child.maxDepth),
-    isolation: inherited(base.isolation, child.isolation),
+    model: pick(base.model, child.model), whenToUse: pick(base.whenToUse, child.whenToUse),
+    tools: pick(base.tools, child.tools), allowedTools: pick(base.allowedTools, child.allowedTools),
+    excludeTools: pick(base.excludeTools, child.excludeTools),
+    subagents: child.subagents === INHERIT ? base.subagents : { ...(base.subagents === INHERIT ? {} : base.subagents), ...child.subagents },
+    maxDepth: pick(base.maxDepth, child.maxDepth), isolation: pick(base.isolation, child.isolation),
   }
 }
 
-function inherited<T>(base: T, child: T): T {
-  return child === INHERIT ? base : child
+function stringListField(agent: YamlMap, field: string, source: string): Inherit | readonly string[] | null {
+  if (!Object.hasOwn(agent, field)) return INHERIT
+  const v = agent[field]
+  if (v === null) return null
+  if (Array.isArray(v)) return v.map(String)
+  if (typeof v === 'object') throw new AgentSpecError(`${source}.agent.${field} must be a list, scalar, or null`)
+  return [String(v)]
 }
 
-function mergeSubagents(
-  base: RawAgentSpec['subagents'],
-  child: RawAgentSpec['subagents'],
-): RawAgentSpec['subagents'] {
-  if (child === INHERIT) {
-    return base
-  }
-  return { ...(base === INHERIT ? {} : base), ...child }
-}
-
-function stringMap(value: YamlValue | undefined, source: string): Readonly<Record<string, string>> {
-  if (value === undefined || value === null) {
-    return {}
-  }
-  const map = yamlMap(value, source)
-  return Object.fromEntries(Object.entries(map).map(([key, item]) => [key, String(item)]))
-}
-
-function stringListField(
-  agent: YamlMap,
-  field: string,
-  source: string,
-): Inherit | readonly string[] | null {
-  if (!Object.hasOwn(agent, field)) {
-    return INHERIT
-  }
-  const value = agent[field]
-  if (value === null) {
-    return null
-  }
-  if (Array.isArray(value)) {
-    return value.map(item => String(item))
-  }
-  if (typeof value === 'object') {
-    throw new AgentSpecError(`${source}.agent.${field} must be a list, scalar, or null`)
-  }
-  return [String(value)]
-}
-
-function subagents(agent: YamlMap, path: string): Inherit | Readonly<Record<string, SubagentSpec>> {
-  const rawSubagents = agent.subagents
-  if (!Object.hasOwn(agent, 'subagents') || rawSubagents === undefined || rawSubagents === null) {
-    return INHERIT
-  }
-  const value = yamlMap(rawSubagents, `${path}.agent.subagents`)
+function parseSubagents(agent: YamlMap, path: string): Inherit | Readonly<Record<string, SubagentSpec>> {
+  const raw = agent.subagents
+  if (!Object.hasOwn(agent, 'subagents') || raw == null) return INHERIT
   const entries: Record<string, SubagentSpec> = {}
-  for (const [name, entry] of Object.entries(value)) {
-    const entrySource = `${path}.agent.subagents.${name}`
+  for (const [name, entry] of Object.entries(yamlMap(raw, `${path}.agent.subagents`))) {
+    const src = `${path}.agent.subagents.${name}`
     if (entry !== null && !Array.isArray(entry) && typeof entry === 'object') {
-      const entryMap = entry as YamlMap
-      rejectUnknownKeys(entryMap, entrySource, RECOGNIZED_SUBAGENT_ENTRY_FIELDS, 'field')
-      // A missing, empty, or mistyped path used to be silently dropped, so the
-      // parent only discovered the loss at spawn time; fail the spec instead.
-      const declaredPath = entryMap.path
-      if (!Object.hasOwn(entryMap, 'path') || typeof declaredPath !== 'string' || !declaredPath.trim()) {
-        throw new AgentSpecError(`${entrySource} must declare a non-empty string 'path'`)
-      }
-      entries[name] = Object.freeze({
-        path: resolve(dirname(path), declaredPath),
-        description: String(entryMap.description ?? ''),
-      })
-      continue
-    }
-    if (typeof entry === 'string') {
-      if (!entry.trim()) {
-        throw new AgentSpecError(`${entrySource} must declare a non-empty string 'path'`)
-      }
+      const map = entry as YamlMap
+      rejectUnknownKeys(map, src, SUBAGENT_FIELDS, 'field')
+      if (!Object.hasOwn(map, 'path') || typeof map.path !== 'string' || !map.path.trim()) throw new AgentSpecError(`${src} must declare a non-empty string 'path'`)
+      entries[name] = Object.freeze({ path: resolve(dirname(path), map.path), description: String(map.description ?? '') })
+    } else if (typeof entry === 'string') {
+      if (!entry.trim()) throw new AgentSpecError(`${src} must declare a non-empty string 'path'`)
       entries[name] = Object.freeze({ path: resolve(dirname(path), entry), description: '' })
-      continue
-    }
-    throw new AgentSpecError(
-      `${entrySource} must be a mapping with a 'path' field or a relative path string`,
-    )
+    } else throw new AgentSpecError(`${src} must be a mapping with a 'path' field or a relative path string`)
   }
   return entries
-}
-
-function integer(value: YamlValue | undefined, source: string): number {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isSafeInteger(numeric) || numeric < 0) {
-    throw new AgentSpecError(`${source} must be a non-negative safe integer`)
-  }
-  return numeric
-}
-
-function defaultAgentSpecPath(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), 'default', 'agent.yaml')
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

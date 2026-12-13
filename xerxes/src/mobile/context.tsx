@@ -15,21 +15,12 @@ import type { PushService } from './pwa/push.js'
 import { parseRoute, type Route, type Router } from './routes.js'
 import type { VoiceCallService } from './voice/call/service.js'
 
-/** Everything the pair page needs; the fragment was already read and cleared before render. */
 export interface PairEnv {
-  readonly read: PairingRead
-  readonly http: Pick<HubHttp, 'consumePairing' | 'refresh'>
-  readonly deviceLabel: string
-  /** Called once the Hub accepted this device (the session refresh succeeded). */
-  readonly onPaired: () => void
-  readonly pollMs?: number
-  readonly maxWaitMs?: number
+  readonly read: PairingRead; readonly http: Pick<HubHttp, 'consumePairing' | 'refresh'>
+  readonly deviceLabel: string; readonly onPaired: () => void; readonly pollMs?: number; readonly maxWaitMs?: number
 }
 
-export interface ScrollMemory {
-  get(key: string): number | undefined
-  set(key: string, top: number): void
-}
+export interface ScrollMemory { get(key: string): number | undefined; set(key: string, top: number): void }
 
 export function createScrollMemory(): ScrollMemory {
   const positions = new Map<string, number>()
@@ -37,22 +28,11 @@ export function createScrollMemory(): ScrollMemory {
 }
 
 export interface AppServices {
-  readonly store: HubStore
-  readonly controller: HubController
-  readonly router: Router
-  readonly drafts: DraftStore
-  readonly scroll: ScrollMemory
-  readonly now: () => number
-  /** Injected by the voice phase. When absent the talk button is not rendered. */
-  readonly voice?: VoiceControl | undefined
-  /** App-scoped phone call. MobileApp supplies it when the embedding host does not inject one. */
-  readonly call?: VoiceCallService
-  readonly push?: PushService | undefined
-  readonly pair?: PairEnv | undefined
-  /** Browser image engine; tests inject a fake. */
-  readonly imageEngine?: ImageEngine | undefined
-  /** Installed-app detection for the "Add to Home Screen" hint; read from the browser when absent. */
-  readonly install?: InstallEnvironment | undefined
+  readonly store: HubStore; readonly controller: HubController; readonly router: Router
+  readonly drafts: DraftStore; readonly scroll: ScrollMemory; readonly now: () => number
+  readonly voice?: VoiceControl | undefined; readonly call?: VoiceCallService
+  readonly push?: PushService | undefined; readonly pair?: PairEnv | undefined
+  readonly imageEngine?: ImageEngine | undefined; readonly install?: InstallEnvironment | undefined
 }
 
 const ServicesContext = createContext<AppServices | null>(null)
@@ -84,13 +64,9 @@ export function useRoute(): Route {
   return useMemo(() => parseRoute(path), [path])
 }
 
-/** A clock that re-renders on an interval so relative times stay fresh. */
 export function useNow(intervalMs = 30_000): number {
   const { now } = useServices()
   const [value, setValue] = useState(() => now())
-  useEffect(() => {
-    const id = setInterval(() => setValue(now()), intervalMs)
-    return () => clearInterval(id)
-  }, [now, intervalMs])
+  useEffect(() => { const id = setInterval(() => setValue(now()), intervalMs); return () => clearInterval(id) }, [now, intervalMs])
   return value
 }

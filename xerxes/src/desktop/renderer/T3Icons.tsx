@@ -34,6 +34,7 @@ export type T3IconName =
   | 'copy'
   | 'arrowLeft'
   | 'arrowRight'
+  | 'mic'
   | 'sliders'
   | 'filterLines'
   | 'inbox'
@@ -243,6 +244,8 @@ function glyphOf(name: T3IconName): ReactElement {
           <path d="m12 5 7 7-7 7" />
         </>
       )
+    case 'mic':
+      return <><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3" /></>
     case 'sliders':
       return (
         <>

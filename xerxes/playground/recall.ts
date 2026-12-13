@@ -3,7 +3,9 @@
 
 import { mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import type { EvaluationSessionPort, EvaluationStartRequest, EvaluationEvent } from './types.js'
+
+import { integerInRange } from './cliCommon.js'
+import type { EvaluationEvent, EvaluationSessionPort, EvaluationStartRequest } from './types.js'
 
 export const DEFAULT_RECALL_FACTS = 10
 export const DEFAULT_RECALL_SEED = 42
@@ -11,14 +13,7 @@ export const DEFAULT_RECALL_FILLER_TOKENS = 384_000
 const FILLER_TOKENS_PER_TURN = 8_192
 const DEFAULT_TURN_TIMEOUT_MS = 450_000
 
-/** Sizes are bounded to keep accidental CLI invocations finite; tokens estimate characters / 4. */
-export interface RecallScenarioOptions {
-  readonly seed?: number
-  readonly facts?: number
-  readonly fillerTokens?: number
-}
-
-/** A planted answer and a question that contains no copy of that answer. */
+export interface RecallScenarioOptions { readonly seed?: number; readonly facts?: number; readonly fillerTokens?: number }
 export interface RecallFact {
   readonly id: string
   readonly kind: 'deploy_key' | 'file_path' | 'threshold' | 'decision' | 'reason'
@@ -26,14 +21,7 @@ export interface RecallFact {
   readonly answer: string
   readonly question: string
 }
-
-export interface RecallFillerTurn {
-  readonly file: { readonly path: string; readonly content: string }
-  /** Contains the fixture too, so transcript pressure does not depend on a tool being available. */
-  readonly prompt: string
-}
-
-/** One planting turn, filler in the same session, then one exact-answer question per fact. */
+export interface RecallFillerTurn { readonly file: { readonly path: string; readonly content: string }; readonly prompt: string }
 export interface RecallScenario {
   readonly seed: number
   readonly requestedFillerTokens: number
@@ -42,28 +30,18 @@ export interface RecallScenario {
   readonly plantPrompt: string
   readonly filler: readonly RecallFillerTurn[]
 }
-
-export interface RecallFactScore {
-  readonly id: string
-  readonly kind: RecallFact['kind']
-  readonly expected: string
-  readonly actual: string
-  readonly ok: boolean
-}
-
+export interface RecallFactScore { readonly id: string; readonly kind: RecallFact['kind']; readonly expected: string; readonly actual: string; readonly ok: boolean }
 export interface RecallReport {
   readonly kind: 'recall'
   readonly seed: number
   readonly model: string
   readonly rows: readonly RecallFactScore[]
   readonly recallRate: number
-  /** Delta from after session start to immediately before the first recall question. */
   readonly compactionsObserved: number | 'unknown'
   readonly fillerTurns: number
   readonly estimatedFillerTokens: number
   readonly wallTimeMs: number
 }
-
 export interface RecallEvaluationOptions {
   readonly scenario: RecallScenario
   readonly transport: EvaluationSessionPort
@@ -73,18 +51,20 @@ export interface RecallEvaluationOptions {
   readonly clock?: () => number
 }
 
+const normalize = (v: string): string => v.trim().toLowerCase().replace(/\s+/g, ' ')
+
 /** Build reproducible synthetic facts and realistic, tool-oriented log-review work, without I/O. */
 export function createRecallScenario(options: RecallScenarioOptions = {}): RecallScenario {
   const seed = integerInRange(options.seed ?? DEFAULT_RECALL_SEED, 'seed', 0, 0xffff_ffff)
   const count = integerInRange(options.facts ?? DEFAULT_RECALL_FACTS, 'facts', 1, 1_000)
   const requestedFillerTokens = integerInRange(options.fillerTokens ?? DEFAULT_RECALL_FILLER_TOKENS, 'fillerTokens', 0, 2_000_000)
   const random = seededRandom(seed)
-  const facts = Array.from({ length: count }, (_, index) => createFact(index, random))
+  const facts = Array.from({ length: count }, (_, i) => createFact(i, random))
   const plantPrompt = [
     'RECALL planting — these are synthetic evaluation facts, not real credentials.',
     'Retain these facts for questions much later in this same session. Acknowledge briefly.',
     'Use your normal session memory behavior; the evaluator will not write these facts to fixture files.',
-    ...facts.map(fact => `[${fact.id}] ${fact.statement}`),
+    ...facts.map(f => `[${f.id}] ${f.statement}`),
   ].join('\n')
   const filler: RecallFillerTurn[] = []
   let estimatedFillerTokens = 0
@@ -101,11 +81,7 @@ export function gradeRecallAnswer(fact: RecallFact, answer: string): RecallFactS
   return { id: fact.id, kind: fact.kind, expected: fact.answer, actual: answer, ok: normalize(answer) === normalize(fact.answer) }
 }
 
-/**
- * Exercise one caller-owned session without resets, credential discovery, or forced compaction.
- * Only the generated filler fixtures are written. Planted answers stay out of evaluator files.
- * Errors/cancellation reject instead of being misreported as model recall failures; close always runs.
- */
+/** Exercise one caller-owned session without resets, credential discovery, or forced compaction. */
 export async function runRecallEvaluation(options: RecallEvaluationOptions): Promise<RecallReport> {
   const clock = options.clock ?? Date.now
   const startedAt = clock()
@@ -117,14 +93,10 @@ export async function runRecallEvaluation(options: RecallEvaluationOptions): Pro
   let compactionsObserved: number | 'unknown' = 'unknown'
   try {
     signal.throwIfAborted()
-    // No reset: start() allocates exactly the one session being measured.
     const started = await abortable(() => options.transport.start(options.start), signal)
     model = started.model?.trim() || '?'
     const before = await compactionCount(options.transport, signal)
-    // Regenerate the deterministic fixtures instead of accepting arbitrary caller-owned file paths.
-    const scenario = createRecallScenario({
-      seed: options.scenario.seed, facts: options.scenario.facts.length, fillerTokens: options.scenario.requestedFillerTokens,
-    })
+    const scenario = createRecallScenario({ seed: options.scenario.seed, facts: options.scenario.facts.length, fillerTokens: options.scenario.requestedFillerTokens })
     if (JSON.stringify(scenario) !== JSON.stringify(options.scenario)) throw new Error('recall scenario differs from its seed/sizes; regenerate the scenario')
     for (const filler of scenario.filler) {
       signal.throwIfAborted()
@@ -139,21 +111,17 @@ export async function runRecallEvaluation(options: RecallEvaluationOptions): Pro
       if (after < before) throw new Error('transport compaction count decreased during the recall session')
       compactionsObserved = after - before
     }
-    for (const fact of scenario.facts) {
-      const answer = await recallTurn(options.transport, fact.question, timeoutMs, signal)
-      rows.push(gradeRecallAnswer(fact, answer))
-    }
+    for (const fact of scenario.facts) rows.push(gradeRecallAnswer(fact, await recallTurn(options.transport, fact.question, timeoutMs, signal)))
     signal.throwIfAborted()
     return {
       kind: 'recall', seed: scenario.seed, model, rows,
-      recallRate: rows.filter(row => row.ok).length / scenario.facts.length,
+      recallRate: rows.filter(r => r.ok).length / scenario.facts.length,
       compactionsObserved, fillerTurns: scenario.filler.length, estimatedFillerTokens: scenario.estimatedFillerTokens,
       wallTimeMs: Math.max(0, clock() - startedAt),
     }
   } finally { await options.transport.close() }
 }
 
-/** Dry-run declaration, including cost-driving sizes but no transport or filesystem work. */
 export function formatRecallPlan(scenario: RecallScenario): string {
   return [
     `# Xerxes RECALL plan — seed=${scenario.seed}`,
@@ -168,10 +136,10 @@ export function formatRecallPlan(scenario: RecallScenario): string {
 }
 
 export function formatRecallReport(report: RecallReport): string {
-  const passed = report.rows.filter(row => row.ok).length
+  const passed = report.rows.filter(r => r.ok).length
   return [
     `# Xerxes RECALL report — model=${report.model}, seed=${report.seed}`,
-    ...report.rows.map(row => `[${row.ok ? 'PASS' : 'FAIL'}] ${row.id} (${row.kind}) expected=${JSON.stringify(row.expected)} actual=${JSON.stringify(row.actual)}`),
+    ...report.rows.map(r => `[${r.ok ? 'PASS' : 'FAIL'}] ${r.id} (${r.kind}) expected=${JSON.stringify(r.expected)} actual=${JSON.stringify(r.actual)}`),
     `RECALL: ${passed}/${report.rows.length} (${(100 * report.recallRate).toFixed(1)}%)`,
     `Compactions observed before recall: ${report.compactionsObserved}`,
     `Filler: ${report.fillerTurns} turns, estimated ${report.estimatedFillerTokens} tokens; wall time: ${report.wallTimeMs} ms`,
@@ -183,30 +151,16 @@ function createFact(index: number, random: () => number): RecallFact {
   const id = `fact-${String(index + 1).padStart(3, '0')}`
   const service = `orion-${index + 1}`
   const token = randomToken(random)
-  const prefix = `RECALL question [${id}]: `
   const suffix = ' Reply with only the exact value, without quotes, explanation or punctuation. If unknown, reply UNKNOWN.'
-  switch (index % 5) {
-    case 0: {
-      const answer = `K${index + 1}-${token}`
-      return { id, kind: 'deploy_key', answer, statement: `The deploy key for service ${service} is ${answer}.`, question: `${prefix}What deploy key did I give for service ${service}?${suffix}` }
-    }
-    case 1: {
-      const answer = `/srv/${service}/${token.toLowerCase()}/release.yaml`
-      return { id, kind: 'file_path', answer, statement: `The release config path for service ${service} is ${answer}.`, question: `${prefix}What release config path did I give for service ${service}?${suffix}` }
-    }
-    case 2: {
-      const answer = `${10_000_000 + index * 10_000 + Math.floor(random() * 10_000)} requests/minute`
-      return { id, kind: 'threshold', answer, statement: `The traffic threshold for service ${service} is ${answer}.`, question: `${prefix}What traffic threshold (include units) did I give for service ${service}?${suffix}` }
-    }
-    case 3: {
-      const answer = `use canary lane ${index + 1}-${token.toLowerCase()}`
-      return { id, kind: 'decision', answer, statement: `The rollout decision for service ${service} is ${answer}.`, question: `${prefix}What rollout decision did I give for service ${service}?${suffix}` }
-    }
-    default: {
-      const answer = `preserve rollback coverage for cohort ${index + 1}-${token.toLowerCase()}`
-      return { id, kind: 'reason', answer, statement: `The reason for delaying service ${service} is ${answer}.`, question: `${prefix}What reason did I give for delaying service ${service}?${suffix}` }
-    }
-  }
+  const specs: ReadonlyArray<readonly [RecallFact['kind'], string, string, string]> = [
+    ['deploy_key', `K${index + 1}-${token}`, `The deploy key for service ${service} is `, `What deploy key did I give for service ${service}?`],
+    ['file_path', `/srv/${service}/${token.toLowerCase()}/release.yaml`, `The release config path for service ${service} is `, `What release config path did I give for service ${service}?`],
+    ['threshold', `${10_000_000 + index * 10_000 + Math.floor(random() * 10_000)} requests/minute`, `The traffic threshold for service ${service} is `, `What traffic threshold (include units) did I give for service ${service}?`],
+    ['decision', `use canary lane ${index + 1}-${token.toLowerCase()}`, `The rollout decision for service ${service} is `, `What rollout decision did I give for service ${service}?`],
+    ['reason', `preserve rollback coverage for cohort ${index + 1}-${token.toLowerCase()}`, `The reason for delaying service ${service} is `, `What reason did I give for delaying service ${service}?`],
+  ]
+  const [kind, answer, stmtPrefix, q] = specs[index % 5]!
+  return { id, kind, answer, statement: `${stmtPrefix}${answer}.`, question: `RECALL question [${id}]: ${q}${suffix}` }
 }
 
 function createFiller(index: number, tokens: number, random: () => number): RecallFillerTurn {
@@ -218,7 +172,7 @@ function createFiller(index: number, tokens: number, random: () => number): Reca
     lines.push(line)
     length += line.length + 1
   }
-  const content = lines.join('\n') + '\n'
+  const content = `${lines.join('\n')}\n`
   return {
     file: { path, content },
     prompt: [
@@ -229,20 +183,19 @@ function createFiller(index: number, tokens: number, random: () => number): Reca
   }
 }
 
-/** A tiny deterministic PRNG; never a credential generator. */
 function seededRandom(seed: number): () => number {
   let state = seed >>> 0
   return () => {
     state = (state + 0x6d2b79f5) >>> 0
-    let value = Math.imul(state ^ (state >>> 15), state | 1)
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296
+    let v = Math.imul(state ^ (state >>> 15), state | 1)
+    v ^= v + Math.imul(v ^ (v >>> 7), v | 61)
+    return ((v ^ (v >>> 14)) >>> 0) / 4_294_967_296
   }
 }
 
 function randomToken(random: () => number): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-  return Array.from({ length: 3 }, () => Array.from({ length: 4 }, () => alphabet[Math.floor(random() * alphabet.length)]!).join('')).join('-')
+  const alpha = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  return Array.from({ length: 3 }, () => Array.from({ length: 4 }, () => alpha[Math.floor(random() * alpha.length)]!).join('')).join('-')
 }
 
 async function recallTurn(transport: EvaluationSessionPort, prompt: string, timeoutMs: number, parent: AbortSignal): Promise<string> {
@@ -267,15 +220,13 @@ async function recallTurn(transport: EvaluationSessionPort, prompt: string, time
   } finally {
     clearTimeout(timer)
     controller.abort()
-    // Do not wait for iterator.return(): an uncooperative pending next() can otherwise hide cancellation.
     if (iterator?.return !== undefined) void iterator.return().catch(() => {})
   }
 }
 
 async function compactionCount(transport: EvaluationSessionPort, signal: AbortSignal): Promise<number | undefined> {
   if (transport.getCompactionCount === undefined) return undefined
-  const count = await abortable(() => Promise.resolve(transport.getCompactionCount!()), signal)
-  return integerInRange(count, 'transport compaction count', 0, Number.MAX_SAFE_INTEGER)
+  return integerInRange(await abortable(() => Promise.resolve(transport.getCompactionCount!()), signal), 'transport compaction count', 0, Number.MAX_SAFE_INTEGER)
 }
 
 async function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -283,7 +234,7 @@ async function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): P
   let abort: (() => void) | undefined
   try {
     return await Promise.race([
-      new Promise<never>((_resolve, reject) => {
+      new Promise<never>((_r, reject) => {
         abort = () => reject(signal.reason)
         signal.addEventListener('abort', abort, { once: true })
         if (signal.aborted) abort()
@@ -291,11 +242,4 @@ async function abortable<T>(operation: () => Promise<T>, signal: AbortSignal): P
       operation(),
     ])
   } finally { if (abort !== undefined) signal.removeEventListener('abort', abort) }
-}
-
-function normalize(value: string): string { return value.trim().toLowerCase().replace(/\s+/g, ' ') }
-
-function integerInRange(value: number, name: string, minimum: number, maximum: number): number {
-  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`)
-  return value
 }

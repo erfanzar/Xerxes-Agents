@@ -6,13 +6,8 @@ import { join } from 'node:path'
 
 import type { OcrDocumentFilesystemPort } from './types.js'
 
-/** Bun-native filesystem implementation for callers that want local image output. */
 export const bunOcrDocumentFilesystem: OcrDocumentFilesystemPort = {
-  async ensureDirectory(path: string): Promise<void> {
-    await mkdir(path, { recursive: true })
-  },
+  ensureDirectory: async path => { await mkdir(path, { recursive: true }) },
   join,
-  async writeFile(path: string, bytes: Uint8Array): Promise<void> {
-    await Bun.write(path, bytes)
-  },
+  writeFile: async (path, bytes) => { await Bun.write(path, bytes) },
 }

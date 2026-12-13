@@ -1,94 +1,53 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import {
-  isJsonObject,
-  type JsonObject,
-  type JsonValue,
-} from '../../types/toolCalls.js'
+import { isJsonObject, type JsonObject, type JsonValue } from '../../types/toolCalls.js'
 import type { ParsedToolCall } from './types.js'
 
-const TAGGED_PARAMETER_PATTERN =
-  /<parameter=([A-Za-z0-9_.-]+)>\s*([\s\S]*?)\s*<\/parameter>/gi
+const TAGGED_PARAM_RE = /<parameter=([A-Za-z0-9_.-]+)>\s*([\s\S]*?)\s*<\/parameter>/gi
 
-/** Ensure runtime callers pass a decoded provider text fragment. */
 export function assertParserText(text: string): void {
-  if (typeof text !== 'string') {
-    throw new TypeError('tool-call parser text must be a string')
-  }
+  if (typeof text !== 'string') throw new TypeError('tool-call parser text must be a string')
 }
 
-/**
- * Extract complete JSON object tool-call blocks delimited by literal tags.
- *
- * Parsing the JSON payload before testing the closing tag keeps strings that
- * happen to contain the delimiter from truncating a completed tool call.
- */
-export function parseToolCallBlocks(
-  text: string,
-  openTag: string,
-  closeTag: string,
-): ParsedToolCall[] {
+export function parseToolCallBlocks(text: string, openTag: string, closeTag: string): ParsedToolCall[] {
   assertParserText(text)
-  if (!openTag || !closeTag) {
-    return []
-  }
-  return parseTaggedJsonObjects(
-    text,
-    openTag,
-    closeTag,
-    normalizeTaggedToolCall,
-  )
+  if (!openTag || !closeTag) return []
+  return parseTaggedJsonObjects(text, openTag, closeTag, p => {
+    const name = p.name || p.function || p.tool
+    if (!name) return undefined
+    const args = p.arguments || p.input || p.parameters || {}
+    return { name: String(name), arguments: isJsonObject(args) ? args : {}, rawId: '' }
+  })
 }
 
-/** Parse the XML-like raw text format used by Hermes-style models. */
-export function parseXmlToolCalls(text: string): ParsedToolCall[] {
-  return parseToolCallBlocks(text, '<tool_call>', '</tool_call>')
-}
+export const parseXmlToolCalls = (text: string): ParsedToolCall[] => parseToolCallBlocks(text, '<tool_call>', '</tool_call>')
 
-/** Parse both Llama python-tag and function-name tool-call forms. */
 export function parseLlamaToolCalls(text: string): ParsedToolCall[] {
   assertParserText(text)
   return [
-    ...parseTaggedJsonObjects(
-      text,
-      '<|python_tag|>',
-      '<|eom_id|>',
-      normalizeLlamaPythonCall,
-    ),
+    ...parseTaggedJsonObjects(text, '<|python_tag|>', '<|eom_id|>', p => {
+      if (!p.name) return undefined
+      const args = p.parameters || p.arguments || {}
+      return { name: String(p.name), arguments: isJsonObject(args) ? args : {}, rawId: '' }
+    }),
     ...parseLlamaFunctionCalls(text),
   ]
 }
 
-/** Decode one complete JSON object or array starting at an exact source position. */
-export function decodeJsonCompositeAt(
-  text: string,
-  start: number,
-): { readonly end: number; readonly value: JsonValue } | undefined {
+export function decodeJsonCompositeAt(text: string, start: number): { readonly end: number; readonly value: JsonValue } | undefined {
   const end = findJsonCompositeEnd(text, start)
-  if (end === undefined) {
-    return undefined
-  }
-  try {
-    return { end, value: JSON.parse(text.slice(start, end)) as JsonValue }
-  } catch {
-    return undefined
-  }
+  if (end === undefined) return undefined
+  try { return { end, value: JSON.parse(text.slice(start, end)) as JsonValue } } catch { return undefined }
 }
 
-/** Advance an index over Unicode whitespace. */
 export function skipWhitespace(text: string, start: number): number {
-  let position = start
-  while (position < text.length && isWhitespace(text[position] ?? '')) {
-    position += 1
-  }
-  return position
+  let pos = start
+  while (pos < text.length && (text[pos] ?? '').trim() === '') pos += 1
+  return pos
 }
 
-/** Mirror provider JSON IDs as strings, including numeric IDs. */
-export function stringFromJson(value: JsonValue | undefined): string {
-  return value === undefined ? '' : String(value)
-}
+export const stringFromJson = (value: JsonValue | undefined): string => (value === undefined ? '' : String(value))
 
 function parseTaggedJsonObjects(
   text: string,
@@ -97,201 +56,89 @@ function parseTaggedJsonObjects(
   normalize: (payload: JsonObject) => ParsedToolCall | undefined,
 ): ParsedToolCall[] {
   const calls: ParsedToolCall[] = []
-  let position = 0
-  while (position < text.length) {
-    const opening = text.indexOf(openTag, position)
-    if (opening < 0) {
-      break
-    }
+  for (let pos = 0; pos < text.length;) {
+    const opening = text.indexOf(openTag, pos)
+    if (opening < 0) break
     const payloadStart = skipWhitespace(text, opening + openTag.length)
-    if (text[payloadStart] !== '{') {
-      position = opening + openTag.length
-      continue
-    }
-
-    const decoded = decodeJsonCompositeAt(text, payloadStart)
-    if (!decoded || !isJsonObject(decoded.value)) {
-      position = opening + openTag.length
-      continue
-    }
+    const decoded = text[payloadStart] === '{' ? decodeJsonCompositeAt(text, payloadStart) : undefined
+    if (!decoded || !isJsonObject(decoded.value)) { pos = opening + openTag.length; continue }
     const closing = skipWhitespace(text, decoded.end)
-    if (!text.startsWith(closeTag, closing)) {
-      position = opening + openTag.length
-      continue
-    }
-
+    if (!text.startsWith(closeTag, closing)) { pos = opening + openTag.length; continue }
     const call = normalize(decoded.value)
-    if (call) {
-      calls.push(call)
-    }
-    position = closing + closeTag.length
+    if (call) calls.push(call)
+    pos = closing + closeTag.length
   }
   return calls
-}
-
-function normalizeTaggedToolCall(
-  payload: JsonObject,
-): ParsedToolCall | undefined {
-  const name = payload.name || payload.function || payload.tool
-  if (!name) {
-    return undefined
-  }
-  const argumentsValue =
-    payload.arguments || payload.input || payload.parameters || {}
-  return {
-    name: String(name),
-    arguments: isJsonObject(argumentsValue) ? argumentsValue : {},
-    rawId: '',
-  }
-}
-
-function normalizeLlamaPythonCall(
-  payload: JsonObject,
-): ParsedToolCall | undefined {
-  const name = payload.name
-  if (!name) {
-    return undefined
-  }
-  const argumentsValue = payload.parameters || payload.arguments || {}
-  return {
-    name: String(name),
-    arguments: isJsonObject(argumentsValue) ? argumentsValue : {},
-    rawId: '',
-  }
 }
 
 function parseLlamaFunctionCalls(text: string): ParsedToolCall[] {
   const calls: ParsedToolCall[] = []
   const openTag = '<function='
   const closeTag = '</function>'
-  let position = 0
-  while (position < text.length) {
-    const opening = text.indexOf(openTag, position)
-    if (opening < 0) {
-      break
-    }
+  for (let pos = 0; pos < text.length;) {
+    const opening = text.indexOf(openTag, pos)
+    if (opening < 0) break
     const nameStart = opening + openTag.length
     const nameEnd = text.indexOf('>', nameStart)
-    if (nameEnd < 0) {
-      position = nameStart
-      continue
-    }
+    if (nameEnd < 0) { pos = nameStart; continue }
     const payloadStart = skipWhitespace(text, nameEnd + 1)
     if (text[payloadStart] === '{') {
       const decoded = decodeJsonCompositeAt(text, payloadStart)
-      if (!decoded || !isJsonObject(decoded.value)) {
-        position = nameStart
-        continue
-      }
-      const closing = skipWhitespace(text, decoded.end)
-      if (!text.startsWith(closeTag, closing)) {
-        position = nameStart
-        continue
-      }
-
-      calls.push({
-        name: text.slice(nameStart, nameEnd).trim(),
-        arguments: decoded.value,
-        rawId: '',
-      })
-      position = closing + closeTag.length
+      const closing = decoded && isJsonObject(decoded.value) ? skipWhitespace(text, decoded.end) : -1
+      if (closing < 0 || !text.startsWith(closeTag, closing) || !decoded || !isJsonObject(decoded.value)) { pos = nameStart; continue }
+      calls.push({ name: text.slice(nameStart, nameEnd).trim(), arguments: decoded.value, rawId: '' })
+      pos = closing + closeTag.length
       continue
     }
-
     const closing = text.indexOf(closeTag, payloadStart)
-    if (closing < 0) {
-      position = nameEnd + 1
-      continue
-    }
-    const arguments_ = parseTaggedParameters(text.slice(payloadStart, closing))
-    if (!arguments_) {
-      position = nameEnd + 1
-      continue
-    }
-    calls.push({
-      name: text.slice(nameStart, nameEnd).trim(),
-      arguments: arguments_,
-      rawId: '',
-    })
-    position = closing + closeTag.length
+    if (closing < 0) { pos = nameEnd + 1; continue }
+    const args = parseTaggedParameters(text.slice(payloadStart, closing))
+    if (!args) { pos = nameEnd + 1; continue }
+    calls.push({ name: text.slice(nameStart, nameEnd).trim(), arguments: args, rawId: '' })
+    pos = closing + closeTag.length
   }
   return calls
 }
 
-/** Parse Claude-style parameter tags while retaining their JSON scalar values. */
 function parseTaggedParameters(body: string): JsonObject | undefined {
-  const arguments_: JsonObject = {}
+  const args: JsonObject = {}
   let found = false
-  for (const match of body.matchAll(TAGGED_PARAMETER_PATTERN)) {
-    const name = match[1]
-    const rawValue = match[2]?.trim() ?? ''
-    if (!name || !rawValue) continue
-    arguments_[name] = parseTaggedParameterValue(rawValue)
+  for (const m of body.matchAll(TAGGED_PARAM_RE)) {
+    const name = m[1]
+    const raw = m[2]?.trim() ?? ''
+    if (!name || !raw) continue
+    const shouldDecode = /^['"{\[-]|^(?:true|false|null|\d+)$/.test(raw)
+    if (shouldDecode) {
+      try { args[name] = JSON.parse(raw) as JsonValue } catch { args[name] = raw }
+    } else {
+      args[name] = raw
+    }
     found = true
   }
-  return found ? arguments_ : undefined
-}
-
-function parseTaggedParameterValue(value: string): JsonValue {
-  const shouldDecode =
-    value.startsWith("'") ||
-    value.startsWith('"') ||
-    value.startsWith('{') ||
-    value.startsWith('[') ||
-    value.startsWith('-') ||
-    value === 'true' ||
-    value === 'false' ||
-    value === 'null' ||
-    /^\d+$/.test(value)
-  if (!shouldDecode) return value
-  try {
-    return JSON.parse(value) as JsonValue
-  } catch {
-    return value
-  }
+  return found ? args : undefined
 }
 
 function findJsonCompositeEnd(text: string, start: number): number | undefined {
   const opening = text[start]
-  if (opening !== '{' && opening !== '[') {
-    return undefined
-  }
-
+  if (opening !== '{' && opening !== '[') return undefined
   const closers: string[] = [opening === '{' ? '}' : ']']
   let escaped = false
   let inString = false
-  for (let position = start + 1; position < text.length; position += 1) {
-    const character = text[position] ?? ''
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i] ?? ''
     if (inString) {
-      if (escaped) {
-        escaped = false
-      } else if (character === '\\') {
-        escaped = true
-      } else if (character === '"') {
-        inString = false
-      }
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
       continue
     }
-
-    if (character === '"') {
-      inString = true
-    } else if (character === '{') {
-      closers.push('}')
-    } else if (character === '[') {
-      closers.push(']')
-    } else if (character === '}' || character === ']') {
-      if (closers.at(-1) !== character) {
-        return undefined
-      }
-      closers.pop()
-      if (!closers.length) {
-        return position + 1
-      }
+    if (ch === '"') inString = true
+    else if (ch === '{') closers.push('}')
+    else if (ch === '[') closers.push(']')
+    else if (ch === '}' || ch === ']') {
+      if (closers.pop() !== ch) return undefined
+      if (!closers.length) return i + 1
     }
   }
   return undefined
-}
-
-function isWhitespace(value: string): boolean {
-  return value.trim() === ''
 }

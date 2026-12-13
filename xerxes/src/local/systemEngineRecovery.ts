@@ -6,34 +6,15 @@ import { engineRecoveryFor, type RecoverableEngine, type RecoverEngine } from '.
 import { createLmStudioEngine, systemLmStudioPorts } from './lmstudio.js'
 import { createLocalServer, systemServerPorts } from './server.js'
 
-/**
- * Recovery for the engines `xerxes local start` manages, with the same
- * binaries and state files. The local settings are read when a recovery runs,
- * so a mistake in them is reported in that turn, not at daemon start.
- */
 export function systemEngineRecoveryFor(
   runtime: Record<string, unknown>,
   env: Readonly<Record<string, string | undefined>>,
 ): (route: { readonly baseUrl: string | undefined; readonly model: string }) => RecoverEngine | undefined {
+  const cfg = () => parseLocalConfig(runtime, env)
   const engines: readonly RecoverableEngine[] = [
-    {
-      recover: async target => {
-        const { lmsPath } = parseLocalConfig(runtime, env)
-        return createLmStudioEngine(systemLmStudioPorts(), lmsPath === undefined ? {} : { lmsPath }).recover(target)
-      },
-    },
-    {
-      recover: async target => {
-        const { llamaServerPath } = parseLocalConfig(runtime, env)
-        return createLocalServer(systemServerPorts(), llamaServerPath === undefined ? {} : { binaryPath: llamaServerPath }).recover(target)
-      },
-    },
-    {
-      recover: async target => {
-        const { mlxServerPath } = parseLocalConfig(runtime, env)
-        return createLocalServer(systemServerPorts(), { engine: 'mlx', ...(mlxServerPath === undefined ? {} : { binaryPath: mlxServerPath }) }).recover(target)
-      },
-    },
+    { recover: t => { const { lmsPath } = cfg(); return createLmStudioEngine(systemLmStudioPorts(), lmsPath === undefined ? {} : { lmsPath }).recover(t) } },
+    { recover: t => { const { llamaServerPath } = cfg(); return createLocalServer(systemServerPorts(), llamaServerPath === undefined ? {} : { binaryPath: llamaServerPath }).recover(t) } },
+    { recover: t => { const { mlxServerPath } = cfg(); return createLocalServer(systemServerPorts(), { engine: 'mlx', ...(mlxServerPath === undefined ? {} : { binaryPath: mlxServerPath }) }).recover(t) } },
   ]
   return route => engineRecoveryFor(engines, route)
 }

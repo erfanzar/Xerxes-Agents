@@ -3,143 +3,65 @@
 
 import { claudeExecutable } from '../auth/claudeCodeLogin.js'
 import type { ProviderProfile } from '../bridge/profiles.js'
-import { nativeSamplingDefaults } from '../llms/samplingDefaults.js'
 import { isOpenAiOutputTokenProvider } from '../llms/outputTokens.js'
 import { resolveProvider } from '../llms/providerRegistry.js'
+import { nativeSamplingDefaults } from '../llms/samplingDefaults.js'
 import { DEFAULT_PERMISSION_MODE, type PermissionMode } from '../streaming/permissions.js'
 import type { DaemonConfig } from './config.js'
 
 export interface RuntimeConnection {
-  readonly apiKey?: string
-  readonly baseUrl?: string
-  readonly maxTokens?: number
-  readonly model: string
-  readonly permissionMode: PermissionMode
-  readonly provider?: string
-  /** Isolated OAuth account backing this profile. */
-  readonly oauthAccountId?: string
-  /** Dedicated API-key authentication must not fall back to ambient credentials. */
-  readonly isolatedAuth?: boolean
-  /**
-   * Session default effort hint for per-turn thinking resolution. This and
-   * the two thinking fields below were historically dropped from this
-   * interface because the connection was treated as display-only config for
-   * status surfaces; turns now consume them as session defaults, so they
-   * must survive resolution.
-   */
-  readonly reasoningEffort?: string
-  readonly responsesApi?: boolean
-  /** Requested OpenAI service tier (`auto`/`default`/`flex`/`priority`); Responses-family only. */
-  readonly serviceTier?: string
-  readonly temperature?: number
-  /**
-   * Session default extended-thinking toggle. Carried through (not dropped
-   * as display-only) so each turn can weigh it against ultra mode and
-   * escalation keywords in the prompt.
-   */
-  readonly thinking?: boolean
-  /** Session default thinking token budget, carried through for the same reason as `thinking`. */
-  readonly thinkingBudget?: number
-  readonly topK?: number
-  readonly topP?: number
+  readonly apiKey?: string; readonly baseUrl?: string; readonly maxTokens?: number; readonly model: string
+  readonly permissionMode: PermissionMode; readonly provider?: string; readonly oauthAccountId?: string
+  readonly isolatedAuth?: boolean; readonly reasoningEffort?: string; readonly responsesApi?: boolean
+  readonly serviceTier?: string; readonly temperature?: number; readonly thinking?: boolean
+  readonly thinkingBudget?: number; readonly topK?: number; readonly topP?: number
 }
 
-/**
- * Resolve daemon config over the active user profile. A Claude Code profile
- * is used only when someone chose it and the `claude` CLI is installed: the
- * built-in one is merely the fallback on a fresh install, which must reach
- * "configure a provider" rather than spend a Claude plan nobody picked (or
- * fail every turn without the CLI).
- */
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : v === 'true' || v === '1' ? true : v === 'false' || v === '0' ? false : undefined)
+
 export function runtimeConnection(
   config: DaemonConfig,
   profile: ProviderProfile | undefined,
   options: { readonly claudeCodeChosen?: boolean; readonly claudeCodeInstalled?: () => boolean } = {},
 ): RuntimeConnection | undefined {
-  const runtime = config.runtime
-  const claudeCodeInstalled = options.claudeCodeInstalled ?? (() => claudeExecutable(process.env) !== undefined)
-  const useProfile = profile && (profile.provider !== 'claude-code' || (options.claudeCodeChosen === true && claudeCodeInstalled())) ? profile : undefined
-  const model = stringSetting(runtime.model) || useProfile?.model || ''
-  if (!model) {
-    return undefined
-  }
-  const rawPermissionMode = stringSetting(runtime.permission_mode)
-  const permissionMode = runtimePermissionMode(rawPermissionMode) ?? DEFAULT_PERMISSION_MODE
-  const baseUrl = stringSetting(runtime.base_url) || useProfile?.base_url
-  const apiKey = stringSetting(runtime.api_key) || useProfile?.api_key
-  const provider = stringSetting(runtime.provider) || useProfile?.provider
+  const rt = config.runtime
+  const claudeInstalled = options.claudeCodeInstalled ?? (() => claudeExecutable(process.env) !== undefined)
+  const prof = profile && (profile.provider !== 'claude-code' || (options.claudeCodeChosen === true && claudeInstalled())) ? profile : undefined
+  const model = str(rt.model) || prof?.model || ''
+  if (!model) return undefined
+
+  const baseUrl = str(rt.base_url) || prof?.base_url
+  const apiKey = str(rt.api_key) || prof?.api_key
+  const provider = str(rt.provider) || prof?.provider
   const openAi = openAiOutputTokens(model, { ...(provider ? { provider } : {}), ...(baseUrl ? { base_url: baseUrl } : {}) })
-  const runtimeMaxTokens = numberSetting(runtime.max_tokens)
-  const profileMaxTokens = numberSetting(useProfile?.sampling.max_tokens)
-  // Leave defaults at the adapter boundary, rather than pinning an OpenAI
-  // default onto sessions using another provider. Never leak its -1 sentinel.
-  const maxTokens = (runtimeMaxTokens === -1 && !openAi ? undefined : runtimeMaxTokens)
-    ?? (profileMaxTokens === -1 && !openAi ? undefined : profileMaxTokens)
-  // Unset for a model whose maker publishes its sampling: the provider client
-  // applies that profile per request (see nativeSamplingDefaults).
-  const nativeDefaults = nativeSamplingDefaults(model)
-  const temperature = numberSetting(runtime.temperature)
-    ?? numberSetting(useProfile?.sampling.temperature)
-    ?? nativeDefaults.temperature
-  const topK = numberSetting(runtime.top_k)
-    ?? numberSetting(useProfile?.sampling.top_k)
-    ?? nativeDefaults.top_k
-  const topP = numberSetting(runtime.top_p)
-    ?? numberSetting(useProfile?.sampling.top_p)
-  const responsesApi = useProfile?.responses_api ?? booleanSetting(runtime.responses_api)
-  // Daemon config wins over profile sampling for all three thinking knobs so
-  // an explicit runtime setting is never shadowed by a stored profile. Both
-  // sources feed the turn runner only as defaults; ultra mode and prompt
-  // keywords can still override them per turn.
-  const thinking = booleanSetting(runtime.thinking) ?? booleanSetting(useProfile?.sampling.thinking)
-  const thinkingBudget = numberSetting(runtime.thinking_budget)
-    ?? numberSetting(useProfile?.sampling.thinking_budget)
-  const reasoningEffort = stringSetting(runtime.reasoning_effort)
-    || stringSetting(useProfile?.sampling.reasoning_effort)
-  const serviceTier = stringSetting(runtime.service_tier)
-    || stringSetting(useProfile?.sampling.service_tier)
+  const stripSentinel = (v: number | undefined) => (v === -1 && !openAi ? undefined : v)
+  const maxTokens = stripSentinel(num(rt.max_tokens)) ?? stripSentinel(num(prof?.sampling.max_tokens))
+  const defaults = nativeSamplingDefaults(model)
+  const temperature = num(rt.temperature) ?? num(prof?.sampling.temperature) ?? defaults.temperature
+  const topK = num(rt.top_k) ?? num(prof?.sampling.top_k) ?? defaults.top_k
+  const topP = num(rt.top_p) ?? num(prof?.sampling.top_p)
+  const responsesApi = prof?.responses_api ?? bool(rt.responses_api)
+  const thinking = bool(rt.thinking) ?? bool(prof?.sampling.thinking)
+  const thinkingBudget = num(rt.thinking_budget) ?? num(prof?.sampling.thinking_budget)
+  const reasoningEffort = str(rt.reasoning_effort) || str(prof?.sampling.reasoning_effort)
+  const serviceTier = str(rt.service_tier) || str(prof?.sampling.service_tier)
   return {
-    model,
-    permissionMode,
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(apiKey ? { apiKey } : {}),
-    ...(provider ? { provider } : {}),
-    ...(useProfile?.oauth_account_id ? { oauthAccountId: useProfile.oauth_account_id } : {}),
-    ...(useProfile?.isolated_auth ? { isolatedAuth: true } : {}),
-    ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(responsesApi === undefined ? {} : { responsesApi }),
-    ...(serviceTier ? { serviceTier } : {}),
-    ...(maxTokens !== undefined ? { maxTokens } : {}),
-    ...(temperature !== undefined ? { temperature } : {}),
-    ...(thinking === undefined ? {} : { thinking }),
-    ...(thinkingBudget !== undefined ? { thinkingBudget } : {}),
-    ...(topK !== undefined ? { topK } : {}),
-    ...(topP !== undefined ? { topP } : {}),
+    model, permissionMode: runtimePermissionMode(str(rt.permission_mode)) ?? DEFAULT_PERMISSION_MODE,
+    ...(baseUrl ? { baseUrl } : {}), ...(apiKey ? { apiKey } : {}), ...(provider ? { provider } : {}),
+    ...(prof?.oauth_account_id ? { oauthAccountId: prof.oauth_account_id } : {}),
+    ...(prof?.isolated_auth ? { isolatedAuth: true } : {}), ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(responsesApi === undefined ? {} : { responsesApi }), ...(serviceTier ? { serviceTier } : {}),
+    ...(maxTokens === undefined ? {} : { maxTokens }), ...(temperature === undefined ? {} : { temperature }),
+    ...(thinking === undefined ? {} : { thinking }), ...(thinkingBudget === undefined ? {} : { thinkingBudget }),
+    ...(topK === undefined ? {} : { topK }), ...(topP === undefined ? {} : { topP }),
   }
 }
 
-/** Whether this route uses the OpenAI token-limit settings, never the Codex subscription path. */
 export function openAiOutputTokens(model: string, overrides: Readonly<Record<string, unknown>>): boolean {
-  try { return isOpenAiOutputTokenProvider(resolveProvider(model, overrides)) }
-  catch { return false } // Unconfigured models still report their normal routing error at generation.
+  try { return isOpenAiOutputTokenProvider(resolveProvider(model, overrides)) } catch { return false }
 }
 
-export function runtimePermissionMode(value: unknown): RuntimeConnection['permissionMode'] | undefined {
-  return value === 'accept-all' || value === 'auto' || value === 'manual' || value === 'plan' ? value : undefined
-}
-
-function numberSetting(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
-
-function stringSetting(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
-function booleanSetting(value: unknown): boolean | undefined {
-  if (typeof value === 'boolean') return value
-  if (typeof value !== 'string') return undefined
-  if (value === 'true' || value === '1') return true
-  if (value === 'false' || value === '0') return false
-  return undefined
-}
+export const runtimePermissionMode = (v: unknown): RuntimeConnection['permissionMode'] | undefined =>
+  v === 'accept-all' || v === 'auto' || v === 'manual' || v === 'plan' ? v : undefined

@@ -4,14 +4,8 @@
 import { expect, test } from 'bun:test'
 
 import {
-  CATEGORIES,
-  COMMAND_REGISTRY,
-  commandAvailableOnSurface,
-  listCommands,
-  normalizeTelegramCommandName,
-  resolveCommand,
-  telegramBotCommands,
-  type CommandDefinition,
+  CATEGORIES, COMMAND_REGISTRY, commandAvailableOnSurface, listCommands, normalizeTelegramCommandName, resolveCommand, telegramBotCommands,
+  type CommandDefinition
 } from '../src/bridge/commands.js'
 
 test('bridge command registry preserves canonical metadata, aliases, categories, and registry order', () => {
@@ -27,119 +21,59 @@ test('bridge command registry preserves canonical metadata, aliases, categories,
   expect(resolveCommand('/mcp status')).toMatchObject({ name: 'mcp', category: 'tools' })
   expect(resolveCommand('/compress now')).toMatchObject({ name: 'compact', aliases: ['compress'] })
   expect(resolveCommand('/thinking high')).toMatchObject({ name: 'reasoning', argsHint: '[level]' })
-  expect(resolveCommand('/q')).toMatchObject({ name: 'exit' })
-  expect(resolveCommand('/help@XerxesBot')).toMatchObject({ name: 'help' })
-  expect(resolveCommand('unknown')).toBeUndefined()
-  expect(resolveCommand('/goal ship the release')).toMatchObject({ name: 'goal', category: 'activity' })
-  expect(listCommands('snapshots').map(commandDefinition => commandDefinition.name)).toEqual([
-    'rollback',
-    'snapshot',
-    'snapshots',
-  ])
+  expect(resolveCommand('/q')).toMatchObject({ name: 'exit' }); expect(resolveCommand('/help@XerxesBot')).toMatchObject({ name: 'help' })
+  expect(resolveCommand('unknown')).toBeUndefined(); expect(resolveCommand('/goal ship the release')).toMatchObject({ name: 'goal', category: 'activity' })
+  expect(listCommands('snapshots').map(commandDefinition => commandDefinition.name)).toEqual(['rollback', 'snapshot', 'snapshots'])
 })
 
 test('local-model is the displayed command and bonsai remains a legacy alias', () => {
-  const command = resolveCommand('/local-model')
-  expect(command).toMatchObject({ name: 'local-model', aliases: ['bonsai'], category: 'config' })
-  expect(resolveCommand('/bonsai')).toBe(command)
-  expect(listCommands().map(entry => entry.name)).toContain('local-model')
-  expect(listCommands().map(entry => entry.name)).not.toContain('bonsai')
-  expect(telegramBotCommands().map(entry => entry.command)).toContain('local_model')
+  const command = resolveCommand('/local-model'); expect(command).toMatchObject({ name: 'local-model', aliases: ['bonsai'], category: 'config' })
+  expect(resolveCommand('/bonsai')).toBe(command); expect(listCommands().map(entry => entry.name)).toContain('local-model')
+  expect(listCommands().map(entry => entry.name)).not.toContain('bonsai'); expect(telegramBotCommands().map(entry => entry.command)).toContain('local_model')
   expect(telegramBotCommands().map(entry => entry.command)).not.toContain('bonsai')
 })
 
 test('immortals is the displayed command and swarm remains a legacy alias', () => {
   const command = resolveCommand('/immortals')
-  expect(command).toMatchObject({
-    name: 'immortals',
-    aliases: ['swarm'],
-    category: 'activity',
-    argsHint: '[<task>|board|status|channels|kill <name|all>|stop]',
-  })
-  expect(resolveCommand('/swarm build auth')).toBe(command)
-  expect(listCommands().map(entry => entry.name)).toContain('immortals')
-  expect(listCommands().map(entry => entry.name)).not.toContain('swarm')
-  expect(telegramBotCommands().map(entry => entry.command)).toContain('immortals')
+  expect(command).toMatchObject({ name: 'immortals', aliases: ['swarm'], category: 'activity', argsHint: '[<task>|board|status|channels|kill <name|all>|stop]' })
+  expect(resolveCommand('/swarm build auth')).toBe(command); expect(listCommands().map(entry => entry.name)).toContain('immortals')
+  expect(listCommands().map(entry => entry.name)).not.toContain('swarm'); expect(telegramBotCommands().map(entry => entry.command)).toContain('immortals')
   expect(telegramBotCommands().map(entry => entry.command)).not.toContain('swarm')
 })
 
 test('surface filters keep CLI-only definitions out of gateways and honor gateway-only definitions', () => {
-  expect(resolveCommand('/queue', { surface: 'gateway' })).toBeUndefined()
-  expect(resolveCommand('/queue', { surface: 'cli' })?.name).toBe('queue')
+  expect(resolveCommand('/queue', { surface: 'gateway' })).toBeUndefined(); expect(resolveCommand('/queue', { surface: 'cli' })?.name).toBe('queue')
   expect(listCommands({ surface: 'gateway' }).map(commandDefinition => commandDefinition.name)).not.toContain('statusbar')
-
   const gatewayOnly: CommandDefinition = {
-    name: 'gateway-test',
-    description: 'Gateway-only test command',
-    category: 'messaging',
-    aliases: [],
-    argsHint: '',
-    cliOnly: false,
-    gatewayOnly: true,
-    deprecated: false,
-    examples: [],
+    name: 'gateway-test', description: 'Gateway-only test command', category: 'messaging', aliases: [], argsHint: '', cliOnly: false, gatewayOnly: true,
+    deprecated: false, examples: []
   }
-  expect(commandAvailableOnSurface(gatewayOnly, 'cli')).toBeFalse()
-  expect(commandAvailableOnSurface(gatewayOnly, 'gateway')).toBeTrue()
+  expect(commandAvailableOnSurface(gatewayOnly, 'cli')).toBeFalse(); expect(commandAvailableOnSurface(gatewayOnly, 'gateway')).toBeTrue()
 })
 
 test('Telegram rendering normalizes canonical names, filters CLI-only and invalid definitions, and deduplicates', () => {
   expect(normalizeTelegramCommandName('/retry-connection@XerxesBot')).toBe('retry_connection')
-  expect(normalizeTelegramCommandName('not valid!')).toBeUndefined()
-  expect(normalizeTelegramCommandName('a'.repeat(33))).toBeUndefined()
-
+  expect(normalizeTelegramCommandName('not valid!')).toBeUndefined(); expect(normalizeTelegramCommandName('a'.repeat(33))).toBeUndefined()
   const custom: CommandDefinition[] = [
     {
-      name: 'skill-create',
-      description: 'Create a skill',
-      category: 'skills',
-      aliases: [],
-      argsHint: '',
-      cliOnly: false,
-      gatewayOnly: false,
-      deprecated: false,
-      examples: [],
+      name: 'skill-create', description: 'Create a skill', category: 'skills', aliases: [], argsHint: '', cliOnly: false, gatewayOnly: false, deprecated: false,
+      examples: []
     },
     {
-      name: 'skill_create',
-      description: 'Duplicate after Telegram normalization',
-      category: 'skills',
-      aliases: [],
-      argsHint: '',
-      cliOnly: false,
-      gatewayOnly: false,
-      deprecated: false,
-      examples: [],
+      name: 'skill_create', description: 'Duplicate after Telegram normalization', category: 'skills', aliases: [], argsHint: '', cliOnly: false,
+      gatewayOnly: false, deprecated: false, examples: []
     },
     {
-      name: 'local-only',
-      description: 'Must not reach Telegram',
-      category: 'info',
-      aliases: [],
-      argsHint: '',
-      cliOnly: true,
-      gatewayOnly: false,
-      deprecated: false,
-      examples: [],
+      name: 'local-only', description: 'Must not reach Telegram', category: 'info', aliases: [], argsHint: '', cliOnly: true, gatewayOnly: false,
+      deprecated: false, examples: []
     },
     {
-      name: 'bad!',
-      description: 'Invalid Telegram name',
-      category: 'info',
-      aliases: [],
-      argsHint: '',
-      cliOnly: false,
-      gatewayOnly: false,
-      deprecated: false,
-      examples: [],
+      name: 'bad!', description: 'Invalid Telegram name', category: 'info', aliases: [], argsHint: '', cliOnly: false, gatewayOnly: false, deprecated: false,
+      examples: []
     },
   ]
-  expect(telegramBotCommands(custom)).toEqual([{
-    command: 'skill_create',
-    description: 'Create a skill',
-  }])
+  expect(telegramBotCommands(custom)).toEqual([{ command: 'skill_create', description: 'Create a skill' }])
   expect(telegramBotCommands().find(commandDefinition => commandDefinition.command === 'retry_connection')).toEqual({
-    command: 'retry_connection',
-    description: 'Retry the last failed provider connection',
+    command: 'retry_connection', description: 'Retry the last failed provider connection'
   })
 })

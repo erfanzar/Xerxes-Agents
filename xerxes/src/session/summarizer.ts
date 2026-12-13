@@ -14,7 +14,6 @@ export interface SessionSummaryOptions {
   readonly turnCount?: number
 }
 
-/** Cheap, factual session summary suitable for history listings. */
 export class SessionSummary {
   agentIds: string[]
   charCount: number
@@ -25,135 +24,70 @@ export class SessionSummary {
   title: string
   turnCount: number
 
-  constructor(options: SessionSummaryOptions) {
-    this.sessionId = options.sessionId
-    this.title = options.title ?? ''
-    this.synopsis = options.synopsis ?? ''
-    this.keyActions = [...options.keyActions ?? []]
-    this.outcome = options.outcome ?? 'unknown'
-    this.turnCount = options.turnCount ?? 0
-    this.agentIds = [...options.agentIds ?? []]
-    this.charCount = options.charCount ?? 0
+  constructor(o: SessionSummaryOptions) {
+    this.sessionId = o.sessionId
+    this.title = o.title ?? ''
+    this.synopsis = o.synopsis ?? ''
+    this.keyActions = [...(o.keyActions ?? [])]
+    this.outcome = o.outcome ?? 'unknown'
+    this.turnCount = o.turnCount ?? 0
+    this.agentIds = [...(o.agentIds ?? [])]
+    this.charCount = o.charCount ?? 0
   }
 
   toRecord(): Record<string, unknown> {
     return {
-      session_id: this.sessionId,
-      title: this.title,
-      synopsis: this.synopsis,
-      key_actions: [...this.keyActions],
-      outcome: this.outcome,
-      turn_count: this.turnCount,
-      agent_ids: [...this.agentIds],
-      char_count: this.charCount,
+      session_id: this.sessionId, title: this.title, synopsis: this.synopsis,
+      key_actions: [...this.keyActions], outcome: this.outcome, turn_count: this.turnCount,
+      agent_ids: [...this.agentIds], char_count: this.charCount,
     }
   }
 }
 
-export interface SessionSummarizerOptions {
-  readonly llmClient?: (prompt: string) => string
-}
+export interface SessionSummarizerOptions { readonly llmClient?: (prompt: string) => string }
 
-/** Produces a deterministic heuristic summary, optionally refined by a caller-owned LLM. */
 export class SessionSummarizer {
   private readonly llmClient: ((prompt: string) => string) | undefined
-
-  constructor(options: SessionSummarizerOptions = {}) {
-    this.llmClient = options.llmClient
-  }
+  constructor(options: SessionSummarizerOptions = {}) { this.llmClient = options.llmClient }
 
   summarize(session: SessionRecord): SessionSummary {
-    const draft = this.deriveSynopsis(session)
+    const turns = session.turns
+    const draft = deriveSynopsis(session)
     let synopsis = draft
-    if (this.llmClient && session.turns.length > 0) {
+    if (this.llmClient && turns.length > 0) {
       try {
-        synopsis = this.refine(session, draft) || draft
-      } catch {
-        synopsis = draft
-      }
+        const recent = turns.slice(-3).map(t => `- USER: ${t.prompt.slice(0, 120)} | AGENT: ${(t.responseContent ?? '').slice(0, 120)}`).join('\n')
+        synopsis = this.llmClient(
+          'Rewrite this session synopsis as 1-3 short, neutral sentences. Preserve all factual claims; do not invent details.\n\n'
+          + `Draft:\n${draft}\n\nRecent turns (newest last):\n${recent}`,
+        ).trim() || draft
+      } catch { synopsis = draft }
     }
-    return new SessionSummary({
-      sessionId: session.sessionId,
-      title: this.deriveTitle(session),
-      synopsis,
-      keyActions: this.collectTools(session),
-      outcome: this.deriveOutcome(session),
-      turnCount: session.turns.length,
-      agentIds: this.distinctAgents(session),
-      charCount: session.turns.reduce(
-        (count, turn) => count + turn.prompt.length + (turn.responseContent?.length ?? 0),
-        0,
-      ),
-    })
+    const prompt = turns[0]?.prompt.trim()
+    const words = prompt ? prompt.split(/\s+/) : []
+    const title = !prompt ? `Session ${session.sessionId.slice(0, 8)}` : words.length > 12 ? `${words.slice(0, 10).join(' ')}…` : prompt.slice(0, 80)
+    const outcome = turns.length === 0 ? 'unknown' : turns.every(t => t.status === 'success') ? 'success' : turns.every(t => t.status !== 'success') ? 'failure' : 'mixed'
+    const keyActions = [...new Set(turns.flatMap(t => t.toolCalls.map(c => c.toolName)).filter(Boolean))]
+    const agentIds = [...new Set(turns.map(t => t.agentId).filter((a): a is string => Boolean(a)))]
+    const charCount = turns.reduce((n, t) => n + t.prompt.length + (t.responseContent?.length ?? 0), 0)
+    return new SessionSummary({ sessionId: session.sessionId, title, synopsis, keyActions, outcome, turnCount: turns.length, agentIds, charCount })
   }
+}
 
-  private collectTools(session: SessionRecord): string[] {
-    const seen = new Set<string>()
-    const tools: string[] = []
-    for (const turn of session.turns) {
-      for (const call of turn.toolCalls) {
-        if (call.toolName && !seen.has(call.toolName)) {
-          seen.add(call.toolName)
-          tools.push(call.toolName)
-        }
-      }
-    }
-    return tools
+function deriveSynopsis(session: SessionRecord): string {
+  const turns = session.turns
+  if (turns.length === 0) return 'Empty session.'
+  const firstPrompt = turns[0]?.prompt.trim() ?? ''
+  let lastResponse = ''
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    if (turns[i]!.responseContent) { lastResponse = turns[i]!.responseContent!.trim(); break }
   }
-
-  private deriveOutcome(session: SessionRecord): 'failure' | 'mixed' | 'success' | 'unknown' {
-    if (session.turns.length === 0) return 'unknown'
-    if (session.turns.every(turn => turn.status === 'success')) return 'success'
-    if (session.turns.every(turn => turn.status !== 'success')) return 'failure'
-    return 'mixed'
-  }
-
-  private deriveSynopsis(session: SessionRecord): string {
-    if (session.turns.length === 0) return 'Empty session.'
-    const firstPrompt = session.turns[0]?.prompt.trim() ?? ''
-    const lastResponse = [...session.turns].reverse().find(turn => turn.responseContent)?.responseContent?.trim() ?? ''
-    const toolCount = session.turns.reduce((count, turn) => count + turn.toolCalls.length, 0)
-    const sentences: string[] = []
-    if (firstPrompt) sentences.push(`User asked: "${truncate(firstPrompt, 120)}".`)
-    sentences.push(
-      toolCount > 0
-        ? `Agent used ${toolCount} tool call(s) across ${session.turns.length} turn(s).`
-        : `Agent answered in ${session.turns.length} turn(s) without tools.`,
-    )
-    if (lastResponse) sentences.push(`Final answer: "${truncate(lastResponse, 200)}".`)
-    return sentences.join(' ')
-  }
-
-  private deriveTitle(session: SessionRecord): string {
-    const prompt = session.turns[0]?.prompt.trim()
-    if (!prompt) return `Session ${session.sessionId.slice(0, 8)}`
-    const words = prompt.split(/\s+/)
-    if (words.length > 12) return `${words.slice(0, 10).join(' ')}…`
-    return prompt.slice(0, 80)
-  }
-
-  private distinctAgents(session: SessionRecord): string[] {
-    const seen = new Set<string>()
-    const agents: string[] = []
-    for (const turn of session.turns) {
-      if (turn.agentId && !seen.has(turn.agentId)) {
-        seen.add(turn.agentId)
-        agents.push(turn.agentId)
-      }
-    }
-    return agents
-  }
-
-  private refine(session: SessionRecord, draft: string): string {
-    if (!this.llmClient) return ''
-    const recent = session.turns.slice(-3)
-      .map(turn => `- USER: ${turn.prompt.slice(0, 120)} | AGENT: ${(turn.responseContent ?? '').slice(0, 120)}`)
-      .join('\n')
-    return this.llmClient(
-      'Rewrite this session synopsis as 1-3 short, neutral sentences. Preserve all factual claims; do not invent details.\n\n'
-        + `Draft:\n${draft}\n\nRecent turns (newest last):\n${recent}`,
-    ).trim()
-  }
+  const toolCount = turns.reduce((n, t) => n + t.toolCalls.length, 0)
+  const parts: string[] = []
+  if (firstPrompt) parts.push(`User asked: "${truncate(firstPrompt, 120)}".`)
+  parts.push(toolCount > 0 ? `Agent used ${toolCount} tool call(s) across ${turns.length} turn(s).` : `Agent answered in ${turns.length} turn(s) without tools.`)
+  if (lastResponse) parts.push(`Final answer: "${truncate(lastResponse, 200)}".`)
+  return parts.join(' ')
 }
 
 function truncate(value: string, length: number): string {

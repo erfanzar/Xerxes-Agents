@@ -2,8 +2,12 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+
+import { isRecord, positiveInteger } from './webhookRelay.js'
+
+const MAX_LIVE_STATES = 64
 
 export interface StickerRecord {
   readonly fetchedAt: number
@@ -14,163 +18,173 @@ export interface StickerRecord {
 
 export interface StickerCacheOptions {
   readonly clock?: () => number
+  readonly flushDelayMs?: number
   readonly lruSize?: number
 }
 
-/**
- * Bounded persistent LRU index for downloaded platform stickers and custom emoji.
- *
- * Cache entries refer to host-managed files; evicting an index entry never
- * deletes that file. Index writes are atomic so a failed write keeps the
- * previous on-disk view intact.
- */
+interface SharedState {
+  readonly baseDirectory: string
+  dirty: boolean
+  entries: Map<string, StickerRecord>
+  gen: number
+  hydrated: boolean
+  hydratePromise: Promise<void> | undefined
+  readonly indexPath: string
+  persisted: boolean
+  timer: ReturnType<typeof setTimeout> | undefined
+  writeChain: Promise<void>
+}
+
+const liveStates = new Map<string, SharedState>()
+
+/** Bounded persistent LRU index for downloaded platform stickers with debounced async write-behind. */
 export class StickerCache {
   readonly baseDirectory: string
   readonly indexPath: string
 
   private readonly clock: () => number
   private entries = new Map<string, StickerRecord>()
+  private readonly flushDelayMs: number
   private readonly lruSize: number
+  private readonly state: SharedState
 
   constructor(baseDirectory: string, options: StickerCacheOptions = {}) {
-    this.baseDirectory = resolve(requiredValue(baseDirectory, 'baseDirectory'))
+    this.baseDirectory = resolve(reqBlank(baseDirectory, 'baseDirectory'))
     this.indexPath = join(this.baseDirectory, '_index.json')
     this.clock = options.clock ?? (() => Date.now() / 1_000)
     this.lruSize = positiveInteger(options.lruSize ?? 256, 'lruSize')
-    mkdirSync(this.baseDirectory, { recursive: true })
-    this.loadIndex()
+    this.flushDelayMs = options.flushDelayMs ?? 25
+    this.state = acquireState(this.baseDirectory, this.indexPath)
+    for (const [k, v] of this.state.entries) this.entries.set(k, v)
+    trimLru(this.entries, this.lruSize)
+    if (!this.state.hydrated && !this.state.hydratePromise) {
+      this.state.hydratePromise = hydrateFromDisk(this.state, this.entries, this.lruSize)
+    }
   }
 
-  /** Drop entries and rewrite the index without deleting downloaded media files. */
   clear(): void {
-    const next = new Map<string, StickerRecord>()
-    this.saveIndex(next)
-    this.entries = next
+    this.entries = new Map()
+    this.state.entries = new Map()
+    this.state.gen += 1
+    if (this.state.timer !== undefined) { clearTimeout(this.state.timer); this.state.timer = undefined }
+    if (this.state.persisted) { this.state.dirty = true; this.scheduleFlush() } else this.state.dirty = false
   }
 
-  /** Look up an entry and promote it to most-recently-used. */
   get(platform: string, stickerId: string): StickerRecord | undefined {
     const key = stickerKey(platform, stickerId)
-    const record = this.entries.get(key)
-    if (record === undefined) return undefined
-    this.entries.delete(key)
-    this.entries.set(key, record)
-    return copyRecord(record)
+    const rec = this.entries.get(key)
+    if (!rec) return undefined
+    this.entries.delete(key); this.entries.set(key, rec)
+    if (this.state.entries.has(key)) { this.state.entries.delete(key); this.state.entries.set(key, rec) }
+    return { ...rec }
   }
 
-  /** Insert an entry, evicting the least-recently-used records over the cap. */
   put(platform: string, stickerId: string, localPath: string): StickerRecord {
-    const record: StickerRecord = {
-      platform: requiredValue(platform, 'platform'),
-      stickerId: requiredValue(stickerId, 'stickerId'),
-      localPath: requiredValue(localPath, 'localPath'),
-      fetchedAt: timestamp(this.clock()),
+    const fetchedAt = this.clock()
+    if (!Number.isFinite(fetchedAt)) throw new TypeError('clock must return a finite Unix timestamp')
+    const rec: StickerRecord = {
+      platform: reqBlank(platform, 'platform'),
+      stickerId: reqBlank(stickerId, 'stickerId'),
+      localPath: reqBlank(localPath, 'localPath'),
+      fetchedAt,
     }
-    const key = stickerKey(record.platform, record.stickerId)
-    const next = new Map(this.entries)
-    next.delete(key)
-    next.set(key, record)
-    while (next.size > this.lruSize) {
-      const oldest = next.keys().next().value
-      if (oldest === undefined) break
-      next.delete(oldest)
-    }
-    this.saveIndex(next)
-    this.entries = next
-    return copyRecord(record)
+    const key = stickerKey(rec.platform, rec.stickerId)
+    this.entries.delete(key); this.entries.set(key, rec); trimLru(this.entries, this.lruSize)
+    this.state.entries = new Map(this.entries)
+    this.state.gen += 1
+    this.state.dirty = true
+    this.scheduleFlush()
+    return { ...rec }
   }
 
-  /** Return the number of indexed records. */
-  size(): number {
-    return this.entries.size
+  size(): number { return this.entries.size }
+
+  async flush(): Promise<void> {
+    if (this.state.timer !== undefined) { clearTimeout(this.state.timer); this.state.timer = undefined }
+    if (this.state.hydratePromise) await this.state.hydratePromise
+    if (!this.state.dirty) { await this.state.writeChain; return }
+    await enqueuePersist(this.state, true)
   }
 
-  private loadIndex(): void {
-    if (!existsSync(this.indexPath)) return
-    let parsed: unknown
+  async close(): Promise<void> { await this.flush() }
+
+  private scheduleFlush(): void {
+    if (this.state.timer !== undefined) return
+    const timer = setTimeout(() => {
+      this.state.timer = undefined
+      if (this.state.dirty) void enqueuePersist(this.state, false)
+    }, this.flushDelayMs)
+    timer.unref?.()
+    this.state.timer = timer
+  }
+}
+
+function acquireState(baseDirectory: string, indexPath: string): SharedState {
+  const existing = liveStates.get(indexPath)
+  if (existing) { liveStates.delete(indexPath); liveStates.set(indexPath, existing); return existing }
+  const state: SharedState = {
+    baseDirectory, indexPath, entries: new Map(), dirty: false, persisted: false,
+    gen: 0, hydrated: false, hydratePromise: undefined, timer: undefined, writeChain: Promise.resolve(),
+  }
+  liveStates.set(indexPath, state)
+  if (liveStates.size > MAX_LIVE_STATES) {
+    for (const [k, s] of liveStates) {
+      if (k !== indexPath && !s.dirty && s.timer === undefined) { liveStates.delete(k); if (liveStates.size <= MAX_LIVE_STATES) break }
+    }
+  }
+  return state
+}
+
+async function hydrateFromDisk(state: SharedState, target: Map<string, StickerRecord>, lruSize: number): Promise<void> {
+  const startGen = state.gen
+  try {
+    const file = Bun.file(state.indexPath)
+    if (!(await file.exists())) return
+    const parsed: unknown = JSON.parse(await file.text())
+    state.persisted = true
+    if (!Array.isArray(parsed) || state.gen !== startGen) return
+    for (const v of parsed) {
+      if (!isRecord(v)) continue
+      const fetchedAt = v.fetched_at ?? v.fetchedAt, localPath = v.local_path ?? v.localPath
+      const stickerId = typeof v.sticker_id === 'string' ? v.sticker_id : v.stickerId
+      if (typeof v.platform !== 'string' || typeof stickerId !== 'string' || typeof localPath !== 'string' || typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt)) continue
+      const rec: StickerRecord = { platform: v.platform, stickerId, localPath, fetchedAt }
+      const key = stickerKey(rec.platform, rec.stickerId)
+      state.entries.delete(key); state.entries.set(key, rec); trimLru(state.entries, lruSize)
+      target.delete(key); target.set(key, rec); trimLru(target, lruSize)
+    }
+  } catch { /* corrupt disk index falls back to empty cache */ } finally {
+    state.hydrated = true; state.hydratePromise = undefined
+  }
+}
+
+function enqueuePersist(state: SharedState, propagate: boolean): Promise<void> {
+  const snapshot = [...state.entries.values()], snapGen = state.gen
+  const write = state.writeChain.then(async () => {
+    const tmp = `${state.indexPath}.${randomUUID()}.tmp`
     try {
-      parsed = JSON.parse(readFileSync(this.indexPath, 'utf8')) as unknown
-    } catch {
-      return
-    }
-    if (!Array.isArray(parsed)) return
-    for (const value of parsed) {
-      const record = parseRecord(value)
-      if (record === undefined) continue
-      const key = stickerKey(record.platform, record.stickerId)
-      this.entries.delete(key)
-      this.entries.set(key, record)
-      while (this.entries.size > this.lruSize) {
-        const oldest = this.entries.keys().next().value
-        if (oldest === undefined) break
-        this.entries.delete(oldest)
-      }
-    }
-  }
-
-  private saveIndex(entries: ReadonlyMap<string, StickerRecord>): void {
-    const body = JSON.stringify([...entries.values()], null, 2) + '\n'
-    const temporary = this.indexPath + '.' + randomUUID() + '.tmp'
-    try {
-      writeFileSync(temporary, body, 'utf8')
-      renameSync(temporary, this.indexPath)
+      await mkdir(state.baseDirectory, { recursive: true })
+      await Bun.write(tmp, JSON.stringify(snapshot, null, 2) + '\n')
+      await rename(tmp, state.indexPath)
+      state.persisted = true
+      if (state.gen === snapGen) state.dirty = false
     } catch (error) {
-      rmSync(temporary, { force: true })
-      throw error
+      await rm(tmp, { force: true }).catch(() => undefined)
+      if (propagate) throw error
     }
-  }
+  })
+  state.writeChain = write.catch(() => undefined)
+  return write
 }
 
-function copyRecord(record: StickerRecord): StickerRecord {
-  return { ...record }
+function trimLru(map: Map<string, StickerRecord>, limit: number): void {
+  while (map.size > limit) { const oldest = map.keys().next().value; if (oldest === undefined) break; map.delete(oldest) }
 }
 
-function parseRecord(value: unknown): StickerRecord | undefined {
-  if (!isRecord(value)) return undefined
-  const fetchedAt = value.fetched_at ?? value.fetchedAt
-  const localPath = value.local_path ?? value.localPath
-  const snakeCaseStickerId = value.sticker_id
-  const camelCaseStickerId = value.stickerId
-  const stickerId = typeof snakeCaseStickerId === 'string' ? snakeCaseStickerId : camelCaseStickerId
-  if (
-    typeof value.platform !== 'string'
-    || typeof stickerId !== 'string'
-    || typeof localPath !== 'string'
-    || typeof fetchedAt !== 'number'
-    || !Number.isFinite(fetchedAt)
-  ) {
-    return undefined
-  }
-  return {
-    platform: value.platform,
-    stickerId,
-    localPath,
-    fetchedAt,
-  }
+function reqBlank(value: string, name: string): string {
+  const n = value.trim()
+  if (!n) throw new TypeError(`${name} must not be blank`)
+  return n
 }
 
-function positiveInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new RangeError(name + ' must be a positive safe integer')
-  }
-  return value
-}
-
-function requiredValue(value: string, name: string): string {
-  const normalized = value.trim()
-  if (!normalized) throw new TypeError(name + ' must not be blank')
-  return normalized
-}
-
-function stickerKey(platform: string, stickerId: string): string {
-  return requiredValue(platform, 'platform') + '\u0000' + requiredValue(stickerId, 'stickerId')
-}
-
-function timestamp(value: number): number {
-  if (!Number.isFinite(value)) throw new TypeError('clock must return a finite Unix timestamp')
-  return value
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const stickerKey = (p: string, id: string): string => `${reqBlank(p, 'platform')}\u0000${reqBlank(id, 'stickerId')}`

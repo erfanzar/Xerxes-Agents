@@ -2,210 +2,120 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { AmbiguousTrackedChangeAuthorError, OfficePackagePartNotFoundError } from './errors.js'
-import { type OfficePackagePort } from './package.js'
-import { readOfficeZip } from './zip.js'
-import {
-  directOoxmlElements,
-  directOoxmlText,
-  findOoxmlElements,
-  getOoxmlAttribute,
-  nextOoxmlElementIndex,
-  onlyIgnorableOoxmlNodesBetween,
-  parseOoxmlTree,
-  removeOoxmlAttributes,
-  removeOoxmlElements,
-  replaceDirectOoxmlText,
-  serializeOoxmlNode,
-  serializeOoxmlTree,
-  setOoxmlAttribute,
-  visitOoxmlElements,
-  type OoxmlTreeElement,
-} from './xmlTree.js'
+import type { OfficePackagePort } from './package.js'
 import { xmlLocalName } from './xml.js'
+import {
+  directOoxmlElements, directOoxmlText, getOoxmlAttribute, nextOoxmlElementIndex,
+  onlyIgnorableOoxmlNodesBetween, parseOoxmlTree, removeOoxmlAttributes, removeOoxmlElements,
+  replaceDirectOoxmlText, serializeOoxmlNode, serializeOoxmlTree, setOoxmlAttribute,
+  visitOoxmlElements, type OoxmlTreeElement,
+} from './xmlTree.js'
+import { openOfficeZip } from './zip.js'
 
-const WORD_DOCUMENT_PART = 'word/document.xml'
+const WORD_PART = 'word/document.xml', DEC = new TextDecoder()
 
-/** Result shared by native run and tracked-change reduction operations. */
-export interface RedlineSimplificationResult {
-  readonly count: number
-  readonly message: string
-}
+export interface RedlineSimplificationResult { readonly count: number; readonly message: string }
+export interface RedlineXmlResult extends RedlineSimplificationResult { readonly xml: string }
 
-/** Result from an XML-only redline transform. */
-export interface RedlineXmlResult extends RedlineSimplificationResult {
-  readonly xml: string
-}
-
-/** Coalesce adjacent same-style Word runs in an XML string. */
 export function mergeDocumentRunsXml(xml: string): RedlineXmlResult {
-  const document = parseOoxmlTree(xml)
-  removeOoxmlElements(document, 'proofErr')
-  visitOoxmlElements(document, element => {
-    if (xmlLocalName(element.name) === 'r') removeOoxmlAttributes(element, name => name.toLowerCase().includes('rsid'))
-  })
+  const doc = parseOoxmlTree(xml)
+  removeOoxmlElements(doc, 'proofErr')
   let count = 0
-  visitOoxmlElements(document, element => {
-    if (element.children.some(child => child.kind === 'element' && xmlLocalName(child.name) === 'r')) {
-      count += mergeRunsInContainer(element)
-    }
-  })
-  return { count, message: `Merged ${count} runs`, xml: serializeOoxmlTree(document) }
+  visitOoxmlElements(doc, el => { if (xmlLocalName(el.name) === 'r') removeOoxmlAttributes(el, n => n.toLowerCase().includes('rsid')) })
+  visitOoxmlElements(doc, el => { if (el.children.some(c => c.kind === 'element' && xmlLocalName(c.name) === 'r')) count += mergeRunsInContainer(el) })
+  return { count, message: `Merged ${count} runs`, xml: serializeOoxmlTree(doc) }
 }
 
-/** Apply `mergeDocumentRunsXml` to an unpacked DOCX package. */
-export async function mergeDocumentRuns(packageDirectory: OfficePackagePort): Promise<RedlineSimplificationResult> {
-  if (!await packageDirectory.hasPart(WORD_DOCUMENT_PART)) throw new OfficePackagePartNotFoundError(WORD_DOCUMENT_PART)
-  const result = mergeDocumentRunsXml(await packageDirectory.readText(WORD_DOCUMENT_PART))
-  await packageDirectory.writeText(WORD_DOCUMENT_PART, result.xml)
-  return { count: result.count, message: result.message }
-}
+export const mergeDocumentRuns = (pkg: OfficePackagePort): Promise<RedlineSimplificationResult> => transformWord(pkg, mergeDocumentRunsXml)
 
-/** Merge adjacent same-author `w:ins` and `w:del` ranges in an XML string. */
 export function simplifyDocumentRedlinesXml(xml: string): RedlineXmlResult {
-  const document = parseOoxmlTree(xml)
+  const doc = parseOoxmlTree(xml)
   let count = 0
-  for (const container of [...findOoxmlElements(document, 'p'), ...findOoxmlElements(document, 'tc')]) {
-    count += mergeTrackedChangesInContainer(container, 'ins')
-    count += mergeTrackedChangesInContainer(container, 'del')
-  }
-  return { count, message: `Simplified ${count} tracked changes`, xml: serializeOoxmlTree(document) }
+  visitOoxmlElements(doc, el => {
+    const local = xmlLocalName(el.name)
+    if (local === 'p' || local === 'tc') count += mergeTrackedChanges(el, 'ins') + mergeTrackedChanges(el, 'del')
+  })
+  return { count, message: `Simplified ${count} tracked changes`, xml: serializeOoxmlTree(doc) }
 }
 
-/** Apply `simplifyDocumentRedlinesXml` to an unpacked DOCX package. */
-export async function simplifyDocumentRedlines(packageDirectory: OfficePackagePort): Promise<RedlineSimplificationResult> {
-  if (!await packageDirectory.hasPart(WORD_DOCUMENT_PART)) throw new OfficePackagePartNotFoundError(WORD_DOCUMENT_PART)
-  const result = simplifyDocumentRedlinesXml(await packageDirectory.readText(WORD_DOCUMENT_PART))
-  await packageDirectory.writeText(WORD_DOCUMENT_PART, result.xml)
-  return { count: result.count, message: result.message }
-}
+export const simplifyDocumentRedlines = (pkg: OfficePackagePort): Promise<RedlineSimplificationResult> => transformWord(pkg, simplifyDocumentRedlinesXml)
 
-/** Count inserted and deleted revision ranges grouped by `w:author`. */
 export function getTrackedChangeAuthorsXml(xml: string): ReadonlyMap<string, number> {
-  const document = parseOoxmlTree(xml)
   const authors = new Map<string, number>()
-  for (const element of [...findOoxmlElements(document, 'ins'), ...findOoxmlElements(document, 'del')]) {
-    const author = getOoxmlAttribute(element, 'w:author')
+  visitOoxmlElements(parseOoxmlTree(xml), el => {
+    const local = xmlLocalName(el.name)
+    if (local !== 'ins' && local !== 'del') return
+    const author = getOoxmlAttribute(el, 'w:author')
     if (author) authors.set(author, (authors.get(author) ?? 0) + 1)
-  }
+  })
   return authors
 }
 
-/** Count tracked-change authors from `word/document.xml` in an unpacked package. */
-export async function getTrackedChangeAuthors(packageDirectory: OfficePackagePort): Promise<ReadonlyMap<string, number>> {
-  if (!await packageDirectory.hasPart(WORD_DOCUMENT_PART)) return new Map()
-  return getTrackedChangeAuthorsXml(await packageDirectory.readText(WORD_DOCUMENT_PART))
+export const getTrackedChangeAuthors = async (pkg: OfficePackagePort): Promise<ReadonlyMap<string, number>> =>
+  await pkg.hasPart(WORD_PART) ? getTrackedChangeAuthorsXml(await pkg.readText(WORD_PART)) : new Map()
+
+export async function inferTrackedChangeAuthor(pkg: OfficePackagePort, originalDocx: Uint8Array, defaultAuthor = 'Claude'): Promise<string> {
+  if (typeof defaultAuthor !== 'string' || !defaultAuthor.trim()) throw new TypeError('defaultAuthor must be non-empty')
+  const modified = await getTrackedChangeAuthors(pkg)
+  if (!modified.size) return defaultAuthor
+  const originalXml = openOfficeZip(originalDocx).read(WORD_PART)
+  const original = originalXml === undefined ? new Map<string, number>() : getTrackedChangeAuthorsXml(DEC.decode(originalXml))
+  const added = [...modified.entries()].filter(([a, n]) => n > (original.get(a) ?? 0)).map(([a]) => a)
+  if (added.length <= 1) return added[0] ?? defaultAuthor
+  throw new AmbiguousTrackedChangeAuthorError(`Multiple authors added new changes: ${added.join(', ')}. Cannot infer which author to validate.`)
 }
 
-/**
- * Infer the sole author that added new tracked changes relative to a packed
- * DOCX baseline. A baseline with no new changes returns `defaultAuthor`;
- * multiple authors fail rather than silently choosing one.
- */
-export async function inferTrackedChangeAuthor(
-  packageDirectory: OfficePackagePort,
-  originalDocx: Uint8Array,
-  defaultAuthor = 'Claude',
-): Promise<string> {
-  if (typeof defaultAuthor !== 'string' || !defaultAuthor.trim()) throw new TypeError('defaultAuthor must be non-empty')
-  const modifiedAuthors = await getTrackedChangeAuthors(packageDirectory)
-  if (!modifiedAuthors.size) return defaultAuthor
-  const originalXml = readOfficeZip(originalDocx).get(WORD_DOCUMENT_PART)
-  const originalAuthors = originalXml === undefined
-    ? new Map<string, number>()
-    : getTrackedChangeAuthorsXml(new TextDecoder().decode(originalXml))
-  const newAuthors = [...modifiedAuthors.entries()]
-    .filter(([author, count]) => count > (originalAuthors.get(author) ?? 0))
-    .map(([author]) => author)
-  if (!newAuthors.length) return defaultAuthor
-  if (newAuthors.length === 1) return newAuthors[0] ?? defaultAuthor
-  throw new AmbiguousTrackedChangeAuthorError(
-    `Multiple authors added new changes: ${newAuthors.join(', ')}. Cannot infer which author to validate.`,
-  )
+async function transformWord(pkg: OfficePackagePort, fn: (xml: string) => RedlineXmlResult): Promise<RedlineSimplificationResult> {
+  if (!await pkg.hasPart(WORD_PART)) throw new OfficePackagePartNotFoundError(WORD_PART)
+  const result = fn(await pkg.readText(WORD_PART))
+  await pkg.writeText(WORD_PART, result.xml)
+  return { count: result.count, message: result.message }
 }
 
 function mergeRunsInContainer(container: OoxmlTreeElement): number {
   let count = 0
-  for (let index = 0; index < container.children.length; index += 1) {
-    const run = container.children[index]
+  for (let i = 0; i < container.children.length; i += 1) {
+    const run = container.children[i]
     if (run?.kind !== 'element' || xmlLocalName(run.name) !== 'r') continue
-    while (true) {
-      const nextIndex = nextOoxmlElementIndex(container.children, index)
-      const next = nextIndex === undefined ? undefined : container.children[nextIndex]
-      if (nextIndex === undefined || next?.kind !== 'element' || xmlLocalName(next.name) !== 'r' || !canMergeRuns(run, next)) {
-        break
-      }
-      moveRunContent(run, next)
-      container.children.splice(nextIndex, 1)
-      count += 1
+    const leftPr = directOoxmlElements(run, 'rPr')[0], leftPrXml = leftPr === undefined ? undefined : serializeOoxmlNode(leftPr)
+    for (;;) {
+      const nextIdx = nextOoxmlElementIndex(container.children, i), next = nextIdx === undefined ? undefined : container.children[nextIdx]
+      if (nextIdx === undefined || next?.kind !== 'element' || xmlLocalName(next.name) !== 'r') break
+      const rightPr = directOoxmlElements(next, 'rPr')[0]
+      if ((leftPrXml === undefined) !== (rightPr === undefined) || (rightPr !== undefined && serializeOoxmlNode(rightPr) !== leftPrXml)) break
+      for (const c of next.children) if (c.kind === 'element' && xmlLocalName(c.name) !== 'rPr') run.children.push(c)
+      run.selfClosing = false; container.children.splice(nextIdx, 1); count += 1
     }
     consolidateRunText(run)
   }
   return count
 }
 
-function canMergeRuns(left: OoxmlTreeElement, right: OoxmlTreeElement): boolean {
-  const leftProperties = directOoxmlElements(left, 'rPr')[0]
-  const rightProperties = directOoxmlElements(right, 'rPr')[0]
-  if ((leftProperties === undefined) !== (rightProperties === undefined)) return false
-  if (leftProperties === undefined || rightProperties === undefined) return true
-  return serializeOoxmlNode(leftProperties) === serializeOoxmlNode(rightProperties)
-}
-
-function moveRunContent(target: OoxmlTreeElement, source: OoxmlTreeElement): void {
-  target.children.push(...source.children.filter(child => child.kind === 'element' && xmlLocalName(child.name) !== 'rPr'))
-  target.selfClosing = false
-}
-
 function consolidateRunText(run: OoxmlTreeElement): void {
-  const textIndices = run.children
-    .map((node, index) => node.kind === 'element' && xmlLocalName(node.name) === 't' ? index : undefined)
-    .filter((index): index is number => index !== undefined)
-  for (let offset = textIndices.length - 1; offset > 0; offset -= 1) {
-    const currentIndex = textIndices[offset]
-    const previousIndex = textIndices[offset - 1]
-    if (currentIndex === undefined || previousIndex === undefined) continue
-    const current = run.children[currentIndex]
-    const previous = run.children[previousIndex]
-    if (current?.kind !== 'element' || previous?.kind !== 'element') continue
-    if (!onlyIgnorableOoxmlNodesBetween(run.children, previousIndex, currentIndex)) continue
-    const merged = directOoxmlText(previous) + directOoxmlText(current)
-    replaceDirectOoxmlText(previous, merged)
-    if (merged.startsWith(' ') || merged.endsWith(' ')) {
-      setOoxmlAttribute(previous, 'xml:space', 'preserve')
-    } else {
-      removeOoxmlAttributes(previous, name => name === 'xml:space')
-    }
-    run.children.splice(currentIndex, 1)
+  const tIdx: number[] = []
+  for (let i = 0; i < run.children.length; i += 1) if (run.children[i]?.kind === 'element' && xmlLocalName((run.children[i] as OoxmlTreeElement).name) === 't') tIdx.push(i)
+  for (let k = tIdx.length - 1; k > 0; k -= 1) {
+    const curIdx = tIdx[k]!, prevIdx = tIdx[k - 1]!, cur = run.children[curIdx], prev = run.children[prevIdx]
+    if (cur?.kind !== 'element' || prev?.kind !== 'element' || !onlyIgnorableOoxmlNodesBetween(run.children, prevIdx, curIdx)) continue
+    const merged = directOoxmlText(prev) + directOoxmlText(cur)
+    replaceDirectOoxmlText(prev, merged)
+    if (merged.startsWith(' ') || merged.endsWith(' ')) setOoxmlAttribute(prev, 'xml:space', 'preserve')
+    else removeOoxmlAttributes(prev, n => n === 'xml:space')
+    run.children.splice(curIdx, 1)
   }
 }
 
-function mergeTrackedChangesInContainer(container: OoxmlTreeElement, kind: 'del' | 'ins'): number {
+function mergeTrackedChanges(container: OoxmlTreeElement, kind: 'del' | 'ins'): number {
   let count = 0
-  let trackedIndex = 0
-  while (true) {
-    const tracked = container.children
-      .map((node, index) => node.kind === 'element' && xmlLocalName(node.name) === kind ? index : undefined)
-      .filter((index): index is number => index !== undefined)
-    const currentIndex = tracked[trackedIndex]
-    const nextIndex = tracked[trackedIndex + 1]
-    if (currentIndex === undefined || nextIndex === undefined) return count
-    const current = container.children[currentIndex]
-    const next = container.children[nextIndex]
-    if (current?.kind !== 'element' || next?.kind !== 'element' || !canMergeTrackedChanges(container, currentIndex, nextIndex)) {
-      trackedIndex += 1
-      continue
+  for (let i = 0; i < container.children.length; i += 1) {
+    const cur = container.children[i]
+    if (cur?.kind !== 'element' || xmlLocalName(cur.name) !== kind) continue
+    const author = getOoxmlAttribute(cur, 'w:author')
+    for (;;) {
+      const nextIdx = nextOoxmlElementIndex(container.children, i), next = nextIdx === undefined ? undefined : container.children[nextIdx]
+      if (nextIdx === undefined || next?.kind !== 'element' || xmlLocalName(next.name) !== kind || getOoxmlAttribute(next, 'w:author') !== author) break
+      cur.children.push(...next.children); cur.selfClosing = false; container.children.splice(nextIdx, 1); count += 1
     }
-    current.children.push(...next.children)
-    current.selfClosing = false
-    container.children.splice(nextIndex, 1)
-    count += 1
   }
-}
-
-function canMergeTrackedChanges(container: OoxmlTreeElement, currentIndex: number, nextIndex: number): boolean {
-  const current = container.children[currentIndex]
-  const next = container.children[nextIndex]
-  if (current?.kind !== 'element' || next?.kind !== 'element') return false
-  if (getOoxmlAttribute(current, 'w:author') !== getOoxmlAttribute(next, 'w:author')) return false
-  return onlyIgnorableOoxmlNodesBetween(container.children, currentIndex, nextIndex)
+  return count
 }

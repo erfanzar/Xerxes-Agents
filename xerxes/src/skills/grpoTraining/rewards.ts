@@ -3,99 +3,60 @@
 
 import type { GrpoCompletion, GrpoCompletionMessage, GrpoRewardInput, GrpoRewardProgram } from './types.js'
 
-/** Return the first XML tag body from a model completion, or an empty string when absent. */
+const TAG_RE = /^[A-Za-z][A-Za-z0-9_-]*$/
+const ANSWER_RE = /<answer>([\s\S]*?)<\/answer>/
+const FORMAT_RE = /<reasoning>.*?<\/reasoning>\s*<answer>.*?<\/answer>/s
+const TAGS = ['<reasoning>', '</reasoning>', '<answer>', '</answer>'] as const
+
 export function extractXmlTag(text: string, tag: string): string {
-  const content = requireText(text, 'text')
-  const normalizedTag = requireTag(tag)
-  const expression = new RegExp(`<${normalizedTag}>([\\s\\S]*?)<\\/${normalizedTag}>`)
-  return expression.exec(content)?.[1]?.trim() ?? ''
+  if (typeof text !== 'string') throw new TypeError('text must be text')
+  if (!TAG_RE.test(tag)) throw new TypeError('tag must be an XML-style tag name')
+  return (tag === 'answer' ? ANSWER_RE : new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`)).exec(text)?.[1]?.trim() ?? ''
 }
 
-/** Return the first `<answer>` value from a completion. */
-export function extractAnswer(text: string): string {
-  return extractXmlTag(text, 'answer')
+export const extractAnswer = (text: string): string => {
+  if (typeof text !== 'string') throw new TypeError('text must be text')
+  return ANSWER_RE.exec(text)?.[1]?.trim() ?? ''
 }
 
-/** Recover text from the string, message, or message-list completion forms accepted by GRPO. */
 export function completionContent(completion: GrpoCompletion): string {
   if (typeof completion === 'string') return completion
-  if (isCompletionMessageArray(completion)) {
-    const first = completion[0]
-    if (first === undefined || typeof first.content !== 'string') {
-      throw new TypeError('completion message arrays must contain a first text content item')
-    }
+  if (Array.isArray(completion)) {
+    const first = (completion as readonly GrpoCompletionMessage[])[0]
+    if (first === undefined || typeof first.content !== 'string') throw new TypeError('completion message arrays must contain a first text content item')
     return first.content
   }
-  if (typeof completion.content !== 'string') throw new TypeError('completion messages must contain text content')
-  return completion.content
+  const msg = completion as GrpoCompletionMessage
+  if (typeof msg.content !== 'string') throw new TypeError('completion messages must contain text content')
+  return msg.content
 }
 
-/** Return 2.0 for an extracted answer that exactly matches the corresponding GSM8K target. */
-export function correctnessReward(
-  completions: readonly GrpoCompletion[],
-  answers: readonly (string | null | undefined)[],
-): readonly number[] {
-  return completions.slice(0, answers.length).map((completion, index) => {
-    const target = answers[index]
-    return typeof target === 'string' && extractAnswer(completionContent(completion)) === target ? 2 : 0
-  })
+export function correctnessReward(completions: readonly GrpoCompletion[], answers: readonly (string | null | undefined)[]): readonly number[] {
+  const n = Math.min(completions.length, answers.length), out = new Array<number>(n)
+  for (let i = 0; i < n; i += 1) {
+    const target = answers[i]
+    out[i] = typeof target === 'string' && extractAnswer(completionContent(completions[i]!)) === target ? 2 : 0
+  }
+  return out
 }
 
-/** Return 0.5 when a response uses the complete reasoning/answer structure. */
-export function formatReward(completions: readonly GrpoCompletion[]): readonly number[] {
-  const expression = /<reasoning>.*?<\/reasoning>\s*<answer>.*?<\/answer>/s
-  return completions.map(completion => expression.test(completionContent(completion)) ? 0.5 : 0)
-}
+export const formatReward = (completions: readonly GrpoCompletion[]): readonly number[] =>
+  completions.map(c => (FORMAT_RE.test(completionContent(c)) ? 0.5 : 0))
 
-/** Reward each required tag and penalize non-whitespace after the final answer close tag. */
-export function incrementalFormatReward(completions: readonly GrpoCompletion[]): readonly number[] {
-  return completions.map(completion => {
-    const text = completionContent(completion)
+export const incrementalFormatReward = (completions: readonly GrpoCompletion[]): readonly number[] =>
+  completions.map(c => {
+    const text = completionContent(c)
     let score = 0
-    if (text.includes('<reasoning>')) score += 0.125
-    if (text.includes('</reasoning>')) score += 0.125
-    if (text.includes('<answer>')) score += 0.125
-    if (text.includes('</answer>')) score += 0.125
+    for (const tag of TAGS) if (text.includes(tag)) score += 0.125
     const closing = text.lastIndexOf('</answer>')
-    if (closing !== -1) score -= text.slice(closing + '</answer>'.length).trim().length * 0.001
-    return score
+    return closing === -1 ? score : score - text.slice(closing + 9).trim().length * 0.001
   })
-}
 
-/** The three reward programs configured by the bundled GRPO training template. */
 export const BASIC_GRPO_REWARD_PROGRAMS: readonly GrpoRewardProgram[] = [
-  {
-    id: 'incremental-format',
-    description: 'Rewards each reasoning/answer tag and penalizes trailing text after </answer>.',
-    evaluate: input => incrementalFormatReward(input.completions),
-  },
-  {
-    id: 'format',
-    description: 'Rewards complete <reasoning> followed by <answer> structure.',
-    evaluate: input => formatReward(input.completions),
-  },
-  {
-    id: 'correctness',
-    description: 'Rewards an extracted <answer> that exactly equals the GSM8K target.',
-    evaluate: input => correctnessReward(input.completions, input.answers ?? []),
-  },
+  { id: 'incremental-format', description: 'Rewards each reasoning/answer tag and penalizes trailing text after </answer>.', evaluate: i => incrementalFormatReward(i.completions) },
+  { id: 'format', description: 'Rewards complete <reasoning> followed by <answer> structure.', evaluate: i => formatReward(i.completions) },
+  { id: 'correctness', description: 'Rewards an extracted <answer> that exactly equals the GSM8K target.', evaluate: i => correctnessReward(i.completions, i.answers ?? []) },
 ]
 
-/** Evaluate every bundled reward program and retain the program identifier beside its scores. */
-export function evaluateBasicGrpoRewards(input: GrpoRewardInput): Readonly<Record<string, readonly number[]>> {
-  return Object.fromEntries(BASIC_GRPO_REWARD_PROGRAMS.map(program => [program.id, program.evaluate(input)]))
-}
-
-function requireText(value: string, name: string): string {
-  if (typeof value !== 'string') throw new TypeError(`${name} must be text`)
-  return value
-}
-
-function requireTag(value: string): string {
-  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(value)) throw new TypeError('tag must be an XML-style tag name')
-  return value
-}
-
-function isCompletionMessageArray(value: GrpoCompletion): value is readonly GrpoCompletionMessage[] {
-  return Array.isArray(value)
-}
+export const evaluateBasicGrpoRewards = (input: GrpoRewardInput): Readonly<Record<string, readonly number[]>> =>
+  Object.fromEntries(BASIC_GRPO_REWARD_PROGRAMS.map(p => [p.id, p.evaluate(input)]))

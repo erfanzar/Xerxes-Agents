@@ -1,327 +1,132 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { errorMessage, requiredText } from '../../core/parse.js'
 import { mapGsm8kExamples } from './dataset.js'
 import { parseGrpoMetric, validateGrpoCheckpoint, validateGrpoModelArtifact } from './metrics.js'
 import { BASIC_GRPO_REWARD_PROGRAMS } from './rewards.js'
 import type {
-  GrpoDatasetExample,
-  GrpoHostRunHandle,
-  GrpoLoraConfig,
-  GrpoTrainingConfig,
-  GrpoTrainingDependencies,
-  GrpoTrainingExecution,
-  GrpoTrainingMetric,
-  GrpoTrainingReportEvent,
-  GrpoTrainingRequest,
-  Gsm8kSourceExample,
+  GrpoDatasetExample, GrpoLoraConfig, GrpoTrainingConfig, GrpoTrainingDependencies,
+  GrpoTrainingExecution, GrpoTrainingReportEvent, GrpoTrainingRequest, Gsm8kSourceExample,
 } from './types.js'
 
-/** Default model used by the original reference template. */
 export const BASIC_GRPO_MODEL = 'Qwen/Qwen2.5-1.5B-Instruct'
-
-/** Default output reference owned by the configured training host. */
 export const BASIC_GRPO_OUTPUT_DIRECTORY = 'outputs/grpo-model'
 
-/** Build a fresh copy of the reference GRPO configuration. */
-export function defaultBasicGrpoTrainingConfig(): GrpoTrainingConfig {
-  return {
-    modelName: BASIC_GRPO_MODEL,
-    outputDirectory: BASIC_GRPO_OUTPUT_DIRECTORY,
-    runName: 'grpo-training',
-    learningRate: 5e-6,
-    adamBeta1: 0.9,
-    adamBeta2: 0.99,
-    weightDecay: 0.1,
-    warmupRatio: 0.1,
-    scheduler: 'cosine',
-    perDeviceTrainBatchSize: 1,
-    gradientAccumulationSteps: 4,
-    numGenerations: 8,
-    maxPromptLength: 256,
-    maxCompletionLength: 512,
-    numTrainEpochs: 1,
-    maxGradNorm: 0.1,
-    loggingSteps: 1,
-    saveSteps: 100,
-    reportTo: 'wandb',
-    accelerator: {
-      precision: 'bf16',
-      attentionImplementation: 'flash_attention_2',
-      devicePlacement: 'host-owned',
-      modelLoading: 'host-owned',
-      optimizerExecution: 'host-owned',
-    },
-  }
-}
+export const defaultBasicGrpoTrainingConfig = (): GrpoTrainingConfig => ({
+  modelName: BASIC_GRPO_MODEL, outputDirectory: BASIC_GRPO_OUTPUT_DIRECTORY, runName: 'grpo-training',
+  learningRate: 5e-6, adamBeta1: 0.9, adamBeta2: 0.99, weightDecay: 0.1, warmupRatio: 0.1, scheduler: 'cosine',
+  perDeviceTrainBatchSize: 1, gradientAccumulationSteps: 4, numGenerations: 8, maxPromptLength: 256,
+  maxCompletionLength: 512, numTrainEpochs: 1, maxGradNorm: 0.1, loggingSteps: 1, saveSteps: 100, reportTo: 'wandb',
+  accelerator: { precision: 'bf16', attentionImplementation: 'flash_attention_2', devicePlacement: 'host-owned', modelLoading: 'host-owned', optimizerExecution: 'host-owned' },
+})
 
-/** Build a fresh copy of the LoRA adapter configuration from the reference template. */
-export function defaultBasicGrpoLoraConfig(): GrpoLoraConfig {
-  return {
-    rank: 16,
-    alpha: 32,
-    targetModules: ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'],
-    taskType: 'CAUSAL_LM',
-    dropout: 0.05,
-  }
-}
+export const defaultBasicGrpoLoraConfig = (): GrpoLoraConfig => ({
+  rank: 16, alpha: 32, targetModules: ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj'], taskType: 'CAUSAL_LM', dropout: 0.05,
+})
 
-/** Override surface for a native GRPO request while preserving explicit accelerator ownership. */
 export interface BasicGrpoTrainingOptions {
-  readonly config?: Partial<Omit<GrpoTrainingConfig, 'accelerator'>> & {
-    readonly accelerator?: Partial<GrpoTrainingConfig['accelerator']>
-  }
+  readonly config?: Partial<Omit<GrpoTrainingConfig, 'accelerator'>> & { readonly accelerator?: Partial<GrpoTrainingConfig['accelerator']> }
   readonly lora?: Partial<GrpoLoraConfig>
 }
 
-/** Create a validated request that a host accelerator/provider can execute. */
-export function createBasicGrpoTrainingRequest(
-  dataset: readonly GrpoDatasetExample[],
-  options: BasicGrpoTrainingOptions = {},
-): GrpoTrainingRequest {
+export class GrpoTrainingRunError extends Error {
+  constructor(message: string, options: { readonly cause?: unknown } = {}) { super(message, options); this.name = 'GrpoTrainingRunError' }
+}
+
+export function createBasicGrpoTrainingRequest(dataset: readonly GrpoDatasetExample[], options: BasicGrpoTrainingOptions = {}): GrpoTrainingRequest {
   if (!Array.isArray(dataset)) throw new TypeError('dataset must be an array')
-  const baseConfig = defaultBasicGrpoTrainingConfig()
-  const config: GrpoTrainingConfig = {
-    ...baseConfig,
-    ...options.config,
-    accelerator: { ...baseConfig.accelerator, ...options.config?.accelerator },
-  }
-  const lora = { ...defaultBasicGrpoLoraConfig(), ...options.lora }
-  validateGrpoTrainingConfig(config)
-  validateGrpoLoraConfig(lora)
-  validateGrpoDataset(dataset)
+  const base = defaultBasicGrpoTrainingConfig()
+  const config: GrpoTrainingConfig = { ...base, ...options.config, accelerator: { ...base.accelerator, ...options.config?.accelerator } }
+  const lora: GrpoLoraConfig = { ...defaultBasicGrpoLoraConfig(), ...options.lora }
+  validateRequest(config, lora, dataset)
   return {
     config,
-    dataset: dataset.map(example => ({
-      answer: example.answer,
-      prompt: example.prompt.map((message: GrpoDatasetExample['prompt'][number]) => ({
-        role: message.role,
-        content: message.content,
-      })),
-    })),
+    dataset: dataset.map((e: GrpoDatasetExample) => ({ answer: e.answer, prompt: e.prompt.map(m => ({ role: m.role, content: m.content })) })),
     lora: { ...lora, targetModules: [...lora.targetModules] },
     rewardPrograms: BASIC_GRPO_REWARD_PROGRAMS,
   }
 }
 
-/** Build a request directly from a caller-provided GSM8K source slice. */
-export function createBasicGrpoTrainingRequestFromGsm8k(
-  examples: readonly Gsm8kSourceExample[],
-  options: BasicGrpoTrainingOptions = {},
-): GrpoTrainingRequest {
-  return createBasicGrpoTrainingRequest(mapGsm8kExamples(examples), options)
-}
+export const createBasicGrpoTrainingRequestFromGsm8k = (examples: readonly Gsm8kSourceExample[], options: BasicGrpoTrainingOptions = {}): GrpoTrainingRequest =>
+  createBasicGrpoTrainingRequest(mapGsm8kExamples(examples), options)
 
-/** Run the checkpoint/report lifecycle through explicit host accelerator and storage ports. */
 export async function runBasicGrpoTraining(
   request: GrpoTrainingRequest,
   dependencies: GrpoTrainingDependencies,
   options: { readonly clock?: () => Date; readonly signal?: AbortSignal } = {},
 ): Promise<GrpoTrainingExecution> {
-  validateGrpoTrainingConfig(request.config)
-  validateGrpoLoraConfig(request.lora)
-  validateGrpoDataset(request.dataset)
-  if (!dependencies?.accelerator || !dependencies.storage) {
-    throw new TypeError('runBasicGrpoTraining requires explicit accelerator and storage ports')
-  }
-
+  validateRequest(request.config, request.lora, request.dataset)
+  if (!dependencies?.accelerator || !dependencies.storage) throw new TypeError('runBasicGrpoTraining requires explicit accelerator and storage ports')
   const clock = options.clock ?? (() => new Date())
+  const emit = async (event: GrpoTrainingReportEvent) => { if (dependencies.reporter !== undefined) await dependencies.reporter.report(event) }
   const handle = await dependencies.accelerator.start(request, options.signal)
-  const runId = requireText(handle?.id, 'host run id')
-  const startedAt = clock().toISOString()
+  const runId = requiredText(handle?.id, 'host run id'), startedAt = clock().toISOString()
   await dependencies.storage.writeRun({ runId, request, startedAt, status: 'running' })
-  await report(dependencies, { kind: 'started', runId, startedAt })
-
+  await emit({ kind: 'started', runId, startedAt })
   try {
-    const result = await waitForHostRun(handle, dependencies, options.signal)
-    const finalModel = validateGrpoModelArtifact(result.finalModel)
+    const result = await handle.wait({
+      onMetric: async raw => { const metric = parseGrpoMetric(raw); await dependencies.storage.writeMetric(handle.id, metric); await emit({ kind: 'metric', runId: handle.id, metric }) },
+      onCheckpoint: async raw => { const checkpoint = validateGrpoCheckpoint(raw); await dependencies.storage.writeCheckpoint(handle.id, checkpoint); await emit({ kind: 'checkpoint', runId: handle.id, checkpoint }) },
+    }, options.signal)
+    const finalModel = validateGrpoModelArtifact(result.finalModel), completedAt = clock().toISOString()
     await dependencies.storage.writeFinalModel(runId, finalModel)
-    const completedAt = clock().toISOString()
-    await dependencies.storage.writeRun({
-      runId,
-      request,
-      startedAt,
-      completedAt,
-      status: 'succeeded',
-    })
-    await report(dependencies, {
-      kind: 'succeeded',
-      runId,
-      completedAt,
-      ...(result.summary === undefined ? {} : { summary: result.summary }),
-    })
-    return {
-      runId,
-      startedAt,
-      completedAt,
-      finalModel,
-      ...(result.summary === undefined ? {} : { summary: result.summary }),
-    }
+    await dependencies.storage.writeRun({ runId, request, startedAt, completedAt, status: 'succeeded' })
+    const summary = result.summary === undefined ? {} : { summary: result.summary }
+    await emit({ kind: 'succeeded', runId, completedAt, ...summary })
+    return { runId, startedAt, completedAt, finalModel, ...summary }
   } catch (error) {
-    const completedAt = clock().toISOString()
-    const message = errorMessage(error)
+    const completedAt = clock().toISOString(), message = errorMessage(error)
     await dependencies.storage.writeRun({ runId, request, startedAt, completedAt, status: 'failed', error: message })
-    await report(dependencies, { kind: 'failed', runId, completedAt, error: message })
+    await emit({ kind: 'failed', runId, completedAt, error: message })
     throw new GrpoTrainingRunError(`host GRPO run ${runId} failed: ${message}`, { cause: error })
   }
 }
 
-/** Error with the host run identifier and original accelerator/storage cause retained. */
-export class GrpoTrainingRunError extends Error {
-  constructor(message: string, options: { readonly cause?: unknown } = {}) {
-    super(message, options)
-    this.name = 'GrpoTrainingRunError'
-  }
-}
+export const describeBasicGrpoTrainingRequest = (request: GrpoTrainingRequest): Readonly<Record<string, unknown>> => ({
+  kind: 'xerxes.grpo-training-request.v1', datasetExamples: request.dataset.length, config: request.config, lora: request.lora,
+  rewards: request.rewardPrograms.map(p => ({ id: p.id, description: p.description })),
+  hostBoundary: {
+    accelerator: 'A caller-owned Bun/TypeScript provider must load the model and execute optimization.',
+    storage: 'A caller-owned storage port must persist checkpoint and final-model references.',
+  },
+})
 
-/** Produce a JSON-safe description for the safe CLI without serializing reward functions. */
-export function describeBasicGrpoTrainingRequest(request: GrpoTrainingRequest): Readonly<Record<string, unknown>> {
-  return {
-    kind: 'xerxes.grpo-training-request.v1',
-    datasetExamples: request.dataset.length,
-    config: request.config,
-    lora: request.lora,
-    rewards: request.rewardPrograms.map(program => ({ id: program.id, description: program.description })),
-    hostBoundary: {
-      accelerator: 'A caller-owned Bun/TypeScript provider must load the model and execute optimization.',
-      storage: 'A caller-owned storage port must persist checkpoint and final-model references.',
-    },
-  }
-}
-
-async function waitForHostRun(
-  handle: GrpoHostRunHandle,
-  dependencies: GrpoTrainingDependencies,
-  signal: AbortSignal | undefined,
-): Promise<Awaited<ReturnType<GrpoHostRunHandle['wait']>>> {
-  return handle.wait({
-    onMetric: async rawMetric => {
-      const metric = parseGrpoMetric(rawMetric)
-      await persistMetric(handle.id, metric, dependencies)
-    },
-    onCheckpoint: async rawCheckpoint => {
-      const checkpoint = validateGrpoCheckpoint(rawCheckpoint)
-      await dependencies.storage.writeCheckpoint(handle.id, checkpoint)
-      await report(dependencies, { kind: 'checkpoint', runId: handle.id, checkpoint })
-    },
-  }, signal)
-}
-
-async function persistMetric(
-  runId: string,
-  metric: GrpoTrainingMetric,
-  dependencies: GrpoTrainingDependencies,
-): Promise<void> {
-  await dependencies.storage.writeMetric(runId, metric)
-  await report(dependencies, { kind: 'metric', runId, metric })
-}
-
-async function report(
-  dependencies: GrpoTrainingDependencies,
-  event: GrpoTrainingReportEvent,
-): Promise<void> {
-  if (dependencies.reporter !== undefined) await dependencies.reporter.report(event)
-}
-
-function validateGrpoTrainingConfig(config: GrpoTrainingConfig): void {
-  requireText(config.modelName, 'modelName')
-  requireText(config.outputDirectory, 'outputDirectory')
-  requireText(config.runName, 'runName')
-  requirePositive(config.learningRate, 'learningRate')
-  requireUnitInterval(config.adamBeta1, 'adamBeta1')
-  requireUnitInterval(config.adamBeta2, 'adamBeta2')
-  requireNonNegative(config.weightDecay, 'weightDecay')
-  requireUnitInterval(config.warmupRatio, 'warmupRatio')
-  requirePositiveInteger(config.perDeviceTrainBatchSize, 'perDeviceTrainBatchSize')
-  requirePositiveInteger(config.gradientAccumulationSteps, 'gradientAccumulationSteps')
-  requirePositiveInteger(config.numGenerations, 'numGenerations')
-  requirePositiveInteger(config.maxPromptLength, 'maxPromptLength')
-  requirePositiveInteger(config.maxCompletionLength, 'maxCompletionLength')
-  requirePositive(config.numTrainEpochs, 'numTrainEpochs')
-  requireNonNegative(config.maxGradNorm, 'maxGradNorm')
-  requirePositiveInteger(config.loggingSteps, 'loggingSteps')
-  requirePositiveInteger(config.saveSteps, 'saveSteps')
-  if (config.reportTo !== 'none' && config.reportTo !== 'wandb') {
-    throw new TypeError('reportTo must be "none" or "wandb"')
-  }
-  if (config.scheduler !== 'cosine' && config.scheduler !== 'linear' && config.scheduler !== 'constant') {
-    throw new TypeError('scheduler must be "cosine", "linear", or "constant"')
-  }
-  if (
-    config.accelerator.devicePlacement !== 'host-owned'
-    || config.accelerator.modelLoading !== 'host-owned'
-    || config.accelerator.optimizerExecution !== 'host-owned'
-  ) {
+function validateRequest(c: GrpoTrainingConfig, l: GrpoLoraConfig, dataset: readonly GrpoDatasetExample[]): void {
+  for (const k of ['modelName', 'outputDirectory', 'runName'] as const) requiredText(c[k], k)
+  for (const k of ['learningRate', 'numTrainEpochs'] as const) checkFinite(c[k], k, 1)
+  for (const k of ['weightDecay', 'maxGradNorm'] as const) checkFinite(c[k], k, 0)
+  for (const k of ['adamBeta1', 'adamBeta2', 'warmupRatio'] as const) checkFinite(c[k], k, 2)
+  for (const k of ['perDeviceTrainBatchSize', 'gradientAccumulationSteps', 'numGenerations', 'maxPromptLength', 'maxCompletionLength', 'loggingSteps', 'saveSteps'] as const) checkPosInt(c[k], k)
+  if (c.reportTo !== 'none' && c.reportTo !== 'wandb') throw new TypeError('reportTo must be "none" or "wandb"')
+  if (c.scheduler !== 'cosine' && c.scheduler !== 'linear' && c.scheduler !== 'constant') throw new TypeError('scheduler must be "cosine", "linear", or "constant"')
+  const a = c.accelerator
+  if (a.devicePlacement !== 'host-owned' || a.modelLoading !== 'host-owned' || a.optimizerExecution !== 'host-owned') {
     throw new TypeError('accelerator model loading, device placement, and optimizer execution must remain host-owned')
   }
-  if (!['bf16', 'fp16', 'fp32'].includes(config.accelerator.precision)) {
-    throw new TypeError('accelerator precision must be bf16, fp16, or fp32')
-  }
-  requireText(config.accelerator.attentionImplementation, 'accelerator attentionImplementation')
-}
-
-function validateGrpoLoraConfig(lora: GrpoLoraConfig): void {
-  requirePositiveInteger(lora.rank, 'lora rank')
-  requirePositive(lora.alpha, 'lora alpha')
-  requireUnitInterval(lora.dropout, 'lora dropout')
-  if (lora.taskType !== 'CAUSAL_LM') throw new TypeError('lora taskType must be CAUSAL_LM')
-  if (!Array.isArray(lora.targetModules) || lora.targetModules.length === 0) {
-    throw new TypeError('lora targetModules must contain at least one module')
-  }
-  for (const target of lora.targetModules) requireText(target, 'lora target module')
-}
-
-function validateGrpoDataset(dataset: readonly GrpoDatasetExample[]): void {
-  for (const [index, example] of dataset.entries()) {
-    if (!example || typeof example !== 'object') throw new TypeError(`dataset example ${index} must be an object`)
-    if (example.answer !== null && typeof example.answer !== 'string') {
-      throw new TypeError(`dataset example ${index} answer must be text or null`)
-    }
-    if (!Array.isArray(example.prompt) || example.prompt.length === 0) {
-      throw new TypeError(`dataset example ${index} prompt must contain messages`)
-    }
-    for (const message of example.prompt) {
-      if (message.role !== 'system' && message.role !== 'user') {
-        throw new TypeError(`dataset example ${index} has an unsupported role`)
-      }
-      requireText(message.content, `dataset example ${index} message content`)
+  if (a.precision !== 'bf16' && a.precision !== 'fp16' && a.precision !== 'fp32') throw new TypeError('accelerator precision must be bf16, fp16, or fp32')
+  requiredText(a.attentionImplementation, 'accelerator attentionImplementation')
+  checkPosInt(l.rank, 'lora rank'); checkFinite(l.alpha, 'lora alpha', 1); checkFinite(l.dropout, 'lora dropout', 2)
+  if (l.taskType !== 'CAUSAL_LM') throw new TypeError('lora taskType must be CAUSAL_LM')
+  if (!Array.isArray(l.targetModules) || l.targetModules.length === 0) throw new TypeError('lora targetModules must contain at least one module')
+  for (const t of l.targetModules) requiredText(t, 'lora target module')
+  for (let i = 0; i < dataset.length; i += 1) {
+    const ex = dataset[i]
+    if (!ex || typeof ex !== 'object') throw new TypeError(`dataset example ${i} must be an object`)
+    if (ex.answer !== null && typeof ex.answer !== 'string') throw new TypeError(`dataset example ${i} answer must be text or null`)
+    if (!Array.isArray(ex.prompt) || ex.prompt.length === 0) throw new TypeError(`dataset example ${i} prompt must contain messages`)
+    for (const m of ex.prompt) {
+      if (m.role !== 'system' && m.role !== 'user') throw new TypeError(`dataset example ${i} has an unsupported role`)
+      requiredText(m.content, `dataset example ${i} message content`)
     }
   }
 }
 
-function requireText(value: unknown, name: string): string {
-  if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a non-empty string`)
-  return value.trim()
+function checkFinite(v: unknown, name: string, mode: 0 | 1 | 2): void {
+  const ok = typeof v === 'number' && Number.isFinite(v) && (mode === 1 ? v > 0 : mode === 0 ? v >= 0 : v >= 0 && v <= 1)
+  if (!ok) throw new TypeError(`${name} must be ${mode === 1 ? 'a positive finite number' : mode === 0 ? 'a non-negative finite number' : 'a number from 0 through 1'}`)
 }
 
-function requirePositive(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new TypeError(`${name} must be a positive finite number`)
-  }
-  return value
-}
-
-function requireNonNegative(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new TypeError(`${name} must be a non-negative finite number`)
-  }
-  return value
-}
-
-function requirePositiveInteger(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError(`${name} must be a positive safe integer`)
-  }
-  return value
-}
-
-function requireUnitInterval(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new TypeError(`${name} must be a number from 0 through 1`)
-  }
-  return value
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function checkPosInt(v: unknown, name: string): void {
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new TypeError(`${name} must be a positive safe integer`)
 }

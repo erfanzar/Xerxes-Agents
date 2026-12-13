@@ -3,37 +3,18 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 const PACKAGE_ROOT = resolve(import.meta.dirname, '../../..')
 
-describe('production TUI build', () => {
-  it('writes the entry-point artifact instead of validating a stale bundle', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'xerxes-ui-build-'))
-    const output = join(directory, 'entry.js')
-    try {
-      const child = Bun.spawn([process.execPath, 'scripts/buildTui.ts'], {
-        cwd: PACKAGE_ROOT,
-        env: { ...process.env, XERXES_TUI_BUILD_OUT: output },
-        stderr: 'pipe',
-        stdout: 'pipe'
-      })
-      const [exitCode, stdout, stderr] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text()
-      ])
-
-      expect(exitCode, `${stdout}\n${stderr}`).toBe(0)
-      const bundle = await readFile(output, 'utf8')
-      expect(bundle).toContain('Many agents, one terminal.')
-      expect(bundle).toContain('Ask anything, or / for commands')
-      expect(bundle).toContain('createRequire as __cr')
-      expect(bundle).toContain('@opentui/core')
-      expect(bundle.startsWith('#!')).toBe(false)
-      expect(await Bun.file(join(directory, 'entry-opentui.js')).exists()).toBe(false)
-    } finally {
-      await rm(directory, { force: true, recursive: true })
-    }
-  }, 20_000)
-})
+it('writes the entry-point artifact instead of validating a stale bundle', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xerxes-ui-build-')), output = join(dir, 'entry.js')
+  try {
+    const child = Bun.spawn([process.execPath, 'scripts/buildTui.ts'], { cwd: PACKAGE_ROOT, env: { ...process.env, XERXES_TUI_BUILD_OUT: output }, stderr: 'pipe', stdout: 'pipe' })
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    expect(exitCode, `${stdout}\n${stderr}`).toBe(0)
+    const bundle = await readFile(output, 'utf8')
+    for (const tok of ['Many agents, one terminal.', 'Ask anything, or / for commands', 'createRequire as __cr', '@opentui/core']) expect(bundle).toContain(tok)
+    expect(bundle.startsWith('#!')).toBe(false); expect(await Bun.file(join(dir, 'entry-opentui.js')).exists()).toBe(false)
+  } finally { await rm(dir, { force: true, recursive: true }) }
+}, 20_000)

@@ -2,17 +2,13 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-
 import { WorkspaceProviderRegistry, createLocalWorkspaceProvider } from '../src/runtime/workspaceProvider.js'
+
+const noopSpawn = async () => ({ exitCode: 0, stdout: '', stderr: '' })
 
 test('workspace registry returns registered providers and rejects unknown kinds', () => {
   const registry = new WorkspaceProviderRegistry()
-  const local = createLocalWorkspaceProvider({
-    spawn: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
-    readFile: async path => `read ${path}`,
-    writeFile: async () => {},
-    mkdir: async () => {},
-  })
+  const local = createLocalWorkspaceProvider({ spawn: noopSpawn, readFile: async p => `read ${p}`, writeFile: async () => {}, mkdir: async () => {} })
   registry.register(local)
   expect(registry.has('local')).toBeTrue()
   expect(registry.get('local')).toBe(local)
@@ -20,56 +16,35 @@ test('workspace registry returns registered providers and rejects unknown kinds'
 })
 
 test('local workspace provider prepares, runs, and files through the host port', async () => {
-  const spawns: Array<{ command: readonly string[]; cwd: string }> = []
-  const files: Record<string, string> = {}
+  const spawns: Array<{ command: readonly string[]; cwd: string }> = [], files: Record<string, string> = {}
   const provider = createLocalWorkspaceProvider({
-    spawn: async (command, options) => {
-      spawns.push({ command, cwd: options.cwd })
-      return { exitCode: 0, stdout: 'ok', stderr: '' }
-    },
-    readFile: async path => files[path] ?? '',
-    writeFile: async (path, content) => { files[path] = content },
-    mkdir: async () => {},
+    spawn: async (command, options) => { spawns.push({ command, cwd: options.cwd }); return { exitCode: 0, stdout: 'ok', stderr: '' } },
+    readFile: async p => files[p] ?? '', writeFile: async (p, c) => { files[p] = c }, mkdir: async () => {},
   })
-
-  const connection = await provider.prepare({ id: 'ws-1', kind: 'local' })
-  expect(connection.workingDir).toContain('ws-1')
-
-  const result = await provider.exec(connection, ['echo', 'hello'])
+  const conn = await provider.prepare({ id: 'ws-1', kind: 'local' })
+  expect(conn.workingDir).toContain('ws-1')
+  const result = await provider.exec(conn, ['echo', 'hello'])
   expect(result.exitCode).toBe(0)
   expect(result.stdout).toBe('ok')
-  expect(spawns).toEqual([{ command: ['echo', 'hello'], cwd: connection.workingDir }])
-
-  await provider.writeFile(connection, 'notes.md', '# hello')
-  const content = await provider.readFile(connection, 'notes.md')
-  expect(content).toBe('# hello')
+  expect(spawns).toEqual([{ command: ['echo', 'hello'], cwd: conn.workingDir }])
+  await provider.writeFile(conn, 'notes.md', '# hello')
+  expect(await provider.readFile(conn, 'notes.md')).toBe('# hello')
 })
 
 test('workspace paths cannot escape the workspace', async () => {
-  const reads: string[] = []
-  const writes: string[] = []
-  const made: string[] = []
+  const reads: string[] = [], writes: string[] = [], made: string[] = []
   const provider = createLocalWorkspaceProvider({
-    mkdir: async path => { made.push(path) },
-    readFile: async path => { reads.push(path); return 'content' },
-    writeFile: async path => { writes.push(path) },
-    spawn: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
+    mkdir: async p => { made.push(p) }, readFile: async p => { reads.push(p); return 'content' },
+    writeFile: async p => { writes.push(p) }, spawn: noopSpawn,
   })
-  const connection = await provider.prepare({ id: 'ws', kind: 'local', workingDir: '/tmp/ws-root' })
-
-  // The abstraction whose stated purpose is isolation joined the path raw, so
-  // these read and wrote straight through it.
-  await expect(provider.readFile(connection, '../../../../etc/passwd')).rejects.toThrow('escapes workspace')
-  await expect(provider.writeFile(connection, '../../.ssh/authorized_keys', 'k')).rejects.toThrow('escapes workspace')
-  // Only revealed as an escape after normalization.
-  await expect(provider.readFile(connection, 'a/../../outside.txt')).rejects.toThrow('escapes workspace')
+  const conn = await provider.prepare({ id: 'ws', kind: 'local', workingDir: '/tmp/ws-root' })
+  await expect(provider.readFile(conn, '../../../../etc/passwd')).rejects.toThrow('escapes workspace')
+  await expect(provider.writeFile(conn, '../../.ssh/authorized_keys', 'k')).rejects.toThrow('escapes workspace')
+  await expect(provider.readFile(conn, 'a/../../outside.txt')).rejects.toThrow('escapes workspace')
   expect(reads).toEqual([])
   expect(writes).toEqual([])
-
-  // Ordinary paths still work, and a nested write creates its parents rather
-  // than failing with ENOENT.
-  await provider.readFile(connection, 'notes.md')
-  await provider.writeFile(connection, 'deep/nested/out.txt', 'x')
+  await provider.readFile(conn, 'notes.md')
+  await provider.writeFile(conn, 'deep/nested/out.txt', 'x')
   expect(reads).toEqual(['/tmp/ws-root/notes.md'])
   expect(writes).toEqual(['/tmp/ws-root/deep/nested/out.txt'])
   expect(made).toContain('/tmp/ws-root/deep/nested')

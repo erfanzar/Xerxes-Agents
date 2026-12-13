@@ -2,39 +2,22 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path'
 
 import { ValidationError } from '../core/errors.js'
+import { isRecord } from '../core/parse.js'
 
-/** Direction of a host-to-sandbox file transfer. */
 export type FileSyncDirection = 'pull' | 'push'
-
-/** Side of the transfer on which a path is resolved or inspected. */
 export type FileSyncLocation = 'local' | 'remote'
 
-/** A file requested for transfer between a local root and a sandbox root. */
 export interface FileSyncSpec {
-  /** Path relative to, or already contained by, the configured local root. */
   readonly localPath: string
-  /** POSIX path relative to, or already contained by, the configured remote root. */
   readonly remotePath: string
-  /** Caller-owned contextual data returned with the transfer report. */
   readonly metadata?: Readonly<Record<string, unknown>>
 }
 
-/** Size information returned by an injected stat operation. */
-export interface FileSyncStat {
-  readonly size: number
-}
-
-/** Input supplied to an injected stat operation. */
-export interface FileSyncStatRequest {
-  readonly direction: FileSyncDirection
-  readonly location: FileSyncLocation
-  readonly path: string
-}
-
-/** Input supplied to an injected copy operation. */
+export interface FileSyncStat { readonly size: number }
+export interface FileSyncStatRequest { readonly direction: FileSyncDirection; readonly location: FileSyncLocation; readonly path: string }
 export interface FileSyncCopyRequest {
   readonly destination: string
   readonly destinationLocation: FileSyncLocation
@@ -43,300 +26,156 @@ export interface FileSyncCopyRequest {
   readonly sourceLocation: FileSyncLocation
 }
 
-/** Transport-specific file operations; this module does not assume Docker or a cloud SDK. */
 export interface FileSyncPorts {
   readonly copy: (request: FileSyncCopyRequest) => Promise<void> | void
-  /** Resolve a remote path through sandbox symlinks before it is used. */
   readonly resolveRemotePath?: (path: string) => Promise<string> | string
   readonly stat: (request: FileSyncStatRequest) => Promise<FileSyncStat | undefined> | FileSyncStat | undefined
 }
 
-/** Explicit containment and transfer-size policy for a sync batch. */
 export interface FileSyncOptions {
-  /** Absolute host path that contains all local paths. */
   readonly localRoot: string
-  /** Absolute POSIX sandbox path that contains all remote paths. */
   readonly remoteRoot: string
-  /** Maximum permitted source-file size in bytes. Omit for no size cap. */
   readonly maxBytes?: number
 }
 
-/** Reasons for a transfer that was intentionally not attempted. */
 export type FileSyncSkipReason = 'max_bytes_exceeded' | 'missing'
 
-/** A successfully copied file. */
-export interface FileSyncCopiedResult {
-  readonly bytes: number
+interface ResultBase {
   readonly direction: FileSyncDirection
   readonly localPath: string
   readonly metadata: Readonly<Record<string, unknown>>
   readonly remotePath: string
-  readonly status: 'copied'
 }
 
-/** A file omitted without invoking the copy port. */
-export interface FileSyncSkippedResult {
-  readonly bytes: number
-  readonly direction: FileSyncDirection
-  readonly localPath: string
-  readonly metadata: Readonly<Record<string, unknown>>
-  readonly reason: FileSyncSkipReason
-  readonly remotePath: string
-  readonly status: 'skipped'
-}
-
-/** A per-file failure that leaves the rest of the batch eligible to continue. */
-export interface FileSyncFailedResult {
-  readonly direction: FileSyncDirection
-  readonly error: string
-  readonly localPath: string
-  readonly metadata: Readonly<Record<string, unknown>>
-  readonly remotePath: string
-  readonly status: 'failed'
-}
-
-/** Outcome of one requested file transfer. */
+export interface FileSyncCopiedResult extends ResultBase { readonly bytes: number; readonly status: 'copied' }
+export interface FileSyncSkippedResult extends ResultBase { readonly bytes: number; readonly reason: FileSyncSkipReason; readonly status: 'skipped' }
+export interface FileSyncFailedResult extends ResultBase { readonly error: string; readonly status: 'failed' }
 export type FileSyncResult = FileSyncCopiedResult | FileSyncFailedResult | FileSyncSkippedResult
 
-/** Raised when a configured root or requested file path escapes its allowed location. */
 export class FileSyncPathError extends ValidationError {
-  constructor(field: string, value: string, root: string, reason: string) {
-    super(field, reason, value, { root })
-  }
+  constructor(field: string, value: string, root: string, reason: string) { super(field, reason, value, { root }) }
 }
 
-/** Copy local files into the remote sandbox root, reporting every input spec. */
-export async function syncPush(
-  specs: readonly FileSyncSpec[],
-  ports: FileSyncPorts,
-  options: FileSyncOptions,
-): Promise<FileSyncResult[]> {
-  return sync('push', specs, ports, options)
-}
+export const syncPush = (specs: readonly FileSyncSpec[], ports: FileSyncPorts, options: FileSyncOptions): Promise<FileSyncResult[]> =>
+  sync('push', specs, ports, options)
 
-/** Copy remote sandbox files into the local root, reporting every input spec. */
-export async function syncPull(
-  specs: readonly FileSyncSpec[],
-  ports: FileSyncPorts,
-  options: FileSyncOptions,
-): Promise<FileSyncResult[]> {
-  return sync('pull', specs, ports, options)
-}
+export const syncPull = (specs: readonly FileSyncSpec[], ports: FileSyncPorts, options: FileSyncOptions): Promise<FileSyncResult[]> =>
+  sync('pull', specs, ports, options)
 
-interface PreparedFileSyncSpec {
-  readonly localPath: string
-  readonly metadata: Readonly<Record<string, unknown>>
-  readonly remotePath: string
-}
-
-interface NormalizedFileSyncOptions {
-  readonly localRoot: string
-  readonly maxBytes: number | undefined
-  readonly remoteRoot: string
-}
+interface PreparedSpec { readonly localPath: string; readonly metadata: Readonly<Record<string, unknown>>; readonly remotePath: string }
+interface NormalizedOptions { readonly localRoot: string; readonly maxBytes: number | undefined; readonly remoteRoot: string }
 
 const EMPTY_METADATA: Readonly<Record<string, unknown>> = Object.freeze({})
 
-async function sync(
-  direction: FileSyncDirection,
-  specs: readonly FileSyncSpec[],
-  ports: FileSyncPorts,
-  options: FileSyncOptions,
-): Promise<FileSyncResult[]> {
-  if (!Array.isArray(specs)) {
-    throw new ValidationError('fileSyncSpecs', 'must be an array of file specifications', specs)
+async function sync(direction: FileSyncDirection, specs: readonly FileSyncSpec[], ports: FileSyncPorts, options: FileSyncOptions): Promise<FileSyncResult[]> {
+  if (!Array.isArray(specs)) throw new ValidationError('fileSyncSpecs', 'must be an array of file specifications', specs)
+  if (!ports || typeof ports !== 'object' || typeof ports.copy !== 'function' || typeof ports.stat !== 'function') {
+    throw new ValidationError('fileSyncPorts', 'must provide asynchronous or synchronous copy and stat functions', ports)
   }
-  validatePorts(ports)
-  const normalizedOptions = await normalizeOptions(options)
+  const normalized = await normalizeOptions(options)
   const results: FileSyncResult[] = []
-  for (const spec of specs) {
-    results.push(await syncOne(direction, spec, ports, normalizedOptions))
-  }
+  for (const spec of specs) results.push(await syncOne(direction, spec, ports, normalized))
   return results
 }
 
-async function syncOne(
-  direction: FileSyncDirection,
-  spec: FileSyncSpec,
-  ports: FileSyncPorts,
-  options: NormalizedFileSyncOptions,
-): Promise<FileSyncResult> {
-  let prepared: PreparedFileSyncSpec
+async function syncOne(direction: FileSyncDirection, spec: FileSyncSpec, ports: FileSyncPorts, options: NormalizedOptions): Promise<FileSyncResult> {
+  let prepared: PreparedSpec
+  try { prepared = await prepareSpec(spec, ports, options) } catch (error) {
+    return {
+      direction, status: 'failed', metadata: EMPTY_METADATA, error: `path validation failed: ${syncError(error)}`,
+      localPath: typeof spec?.localPath === 'string' ? spec.localPath : '<invalid local path>',
+      remotePath: typeof spec?.remotePath === 'string' ? spec.remotePath : '<invalid remote path>',
+    }
+  }
+  const base: ResultBase = { direction, localPath: prepared.localPath, remotePath: prepared.remotePath, metadata: prepared.metadata }
+  const isPush = direction === 'push'
+  let st: FileSyncStat | undefined
   try {
-    prepared = await prepareSpec(spec, ports, options)
-  } catch (error) {
-    return failedResult(
-      displayPaths(spec),
-      EMPTY_METADATA,
-      `path validation failed: ${errorMessage(error)}`,
-      direction,
-    )
+    st = await ports.stat({ direction, location: isPush ? 'local' : 'remote', path: isPush ? prepared.localPath : prepared.remotePath })
+  } catch (error) { return { ...base, status: 'failed', error: `stat failed: ${syncError(error)}` } }
+  if (st === undefined) return { ...base, status: 'skipped', bytes: 0, reason: 'missing' }
+  if (st === null || typeof st !== 'object' || !Number.isSafeInteger(st.size) || st.size < 0) {
+    return { ...base, status: 'failed', error: `invalid stat result: ${new ValidationError('fileSyncStat', 'size must be a non-negative safe integer', st).message}` }
   }
-
-  const sourceLocation: FileSyncLocation = direction === 'push' ? 'local' : 'remote'
-  const sourcePath = direction === 'push' ? prepared.localPath : prepared.remotePath
-  let stat: FileSyncStat | undefined
+  if (options.maxBytes !== undefined && st.size > options.maxBytes) {
+    return { ...base, status: 'skipped', bytes: st.size, reason: 'max_bytes_exceeded' }
+  }
   try {
-    stat = await ports.stat({ direction, location: sourceLocation, path: sourcePath })
-  } catch (error) {
-    return failedResult(prepared, prepared.metadata, `stat failed: ${errorMessage(error)}`, direction)
-  }
-  if (stat === undefined) {
-    return skippedResult(prepared, prepared.metadata, 0, 'missing', direction)
-  }
-
-  let bytes: number
-  try {
-    bytes = validatedSize(stat)
-  } catch (error) {
-    return failedResult(prepared, prepared.metadata, `invalid stat result: ${errorMessage(error)}`, direction)
-  }
-  if (options.maxBytes !== undefined && bytes > options.maxBytes) {
-    return skippedResult(prepared, prepared.metadata, bytes, 'max_bytes_exceeded', direction)
-  }
-
-  const copyRequest = copyRequestFor(direction, prepared)
-  try {
-    await ports.copy(copyRequest)
-  } catch (error) {
-    return failedResult(prepared, prepared.metadata, `copy failed: ${errorMessage(error)}`, direction)
-  }
-  return copiedResult(prepared, prepared.metadata, bytes, direction)
+    await ports.copy(isPush
+      ? { direction, source: prepared.localPath, sourceLocation: 'local', destination: prepared.remotePath, destinationLocation: 'remote' }
+      : { direction, source: prepared.remotePath, sourceLocation: 'remote', destination: prepared.localPath, destinationLocation: 'local' })
+  } catch (error) { return { ...base, status: 'failed', error: `copy failed: ${syncError(error)}` } }
+  return { ...base, status: 'copied', bytes: st.size }
 }
 
-async function prepareSpec(
-  spec: FileSyncSpec,
-  ports: FileSyncPorts,
-  options: NormalizedFileSyncOptions,
-): Promise<PreparedFileSyncSpec> {
-  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
-    throw new ValidationError('fileSyncSpec', 'must be an object containing localPath and remotePath', spec)
-  }
-  const resolvedLocalPath = resolveLocalPath(options.localRoot, spec.localPath)
-  const remotePath = resolveRemotePath(options.remoteRoot, spec.remotePath)
-  const localPath = await containedLocalPath(options.localRoot, resolvedLocalPath)
+async function prepareSpec(spec: FileSyncSpec, ports: FileSyncPorts, options: NormalizedOptions): Promise<PreparedSpec> {
+  if (!isRecord(spec)) throw new ValidationError('fileSyncSpec', 'must be an object containing localPath and remotePath', spec)
+  const localResolved = resolveUnder(options.localRoot, spec.localPath, 'localPath', false)
+  const remotePath = resolveUnder(options.remoteRoot, spec.remotePath, 'remotePath', true)
+  const localPath = await containedLocalPath(options.localRoot, localResolved)
   await assertRemotePathContained(options.remoteRoot, remotePath, ports)
-  return {
-    localPath,
-    metadata: normalizeMetadata(spec.metadata),
-    remotePath,
+  if (spec.metadata !== undefined && !isRecord(spec.metadata)) {
+    throw new ValidationError('fileSyncMetadata', 'must be a record when provided', spec.metadata)
   }
+  return { localPath, remotePath, metadata: spec.metadata === undefined ? EMPTY_METADATA : Object.freeze({ ...spec.metadata }) }
 }
 
-async function normalizeOptions(options: FileSyncOptions): Promise<NormalizedFileSyncOptions> {
+async function normalizeOptions(options: FileSyncOptions): Promise<NormalizedOptions> {
   if (options === null || typeof options !== 'object') {
     throw new ValidationError('fileSyncOptions', 'must explicitly define localRoot and remoteRoot', options)
   }
-  const localRoot = await normalizeLocalRoot(options.localRoot)
-  const remoteRoot = normalizeRemoteRoot(options.remoteRoot)
-  const maxBytes = options.maxBytes
-  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
-    throw new ValidationError('maxBytes', 'must be a non-negative safe integer when provided', maxBytes)
+  validatePathValue(options.localRoot, 'localRoot')
+  if (!isAbsolute(options.localRoot)) throw new FileSyncPathError('localRoot', options.localRoot, options.localRoot, 'localRoot must be an absolute host path')
+  const resolvedLocal = resolve(options.localRoot)
+  let localRoot = resolvedLocal
+  try { localRoot = await realpath(resolvedLocal) } catch { /* non-existent root allowed until sync */ }
+  validatePathValue(options.remoteRoot, 'remoteRoot')
+  if (!posix.isAbsolute(options.remoteRoot)) throw new FileSyncPathError('remoteRoot', options.remoteRoot, options.remoteRoot, 'remoteRoot must be an absolute POSIX sandbox path')
+  if (options.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0)) {
+    throw new ValidationError('maxBytes', 'must be a non-negative safe integer when provided', options.maxBytes)
   }
-  return { localRoot, maxBytes, remoteRoot }
+  return { localRoot, maxBytes: options.maxBytes, remoteRoot: posix.resolve(options.remoteRoot) }
 }
 
-function validatePorts(ports: FileSyncPorts): void {
-  const hasCopyPort = ports !== null && typeof ports === 'object' && typeof ports.copy === 'function'
-  const hasStatPort = ports !== null && typeof ports === 'object' && typeof ports.stat === 'function'
-  if (!hasCopyPort || !hasStatPort) {
-    throw new ValidationError('fileSyncPorts', 'must provide asynchronous or synchronous copy and stat functions', ports)
-  }
-}
-
-async function normalizeLocalRoot(root: string): Promise<string> {
-  validatePathValue(root, 'localRoot')
-  if (!isAbsolute(root)) {
-    throw new FileSyncPathError('localRoot', root, root, 'localRoot must be an absolute host path')
-  }
-  const resolvedRoot = resolve(root)
-  try {
-    return await realpath(resolvedRoot)
-  } catch {
-    return resolvedRoot
-  }
-}
-
-function normalizeRemoteRoot(root: string): string {
-  validatePathValue(root, 'remoteRoot')
-  if (!posix.isAbsolute(root)) {
-    throw new FileSyncPathError('remoteRoot', root, root, 'remoteRoot must be an absolute POSIX sandbox path')
-  }
-  return posix.resolve(root)
-}
-
-function resolveLocalPath(root: string, candidate: string): string {
-  validatePathValue(candidate, 'localPath')
-  const resolvedPath = isAbsolute(candidate) ? resolve(candidate) : resolve(root, candidate)
-  assertContained(root, resolvedPath, 'localPath', candidate, relative)
-  return resolvedPath
-}
-
-function resolveRemotePath(root: string, candidate: string): string {
-  validatePathValue(candidate, 'remotePath')
-  const resolvedPath = posix.isAbsolute(candidate) ? posix.resolve(candidate) : posix.resolve(root, candidate)
-  assertContained(root, resolvedPath, 'remotePath', candidate, posix.relative)
+function resolveUnder(root: string, candidate: string, field: string, usePosix: boolean): string {
+  validatePathValue(candidate, field)
+  const isAbs = usePosix ? posix.isAbsolute : isAbsolute
+  const res = usePosix ? posix.resolve : resolve
+  const rel = usePosix ? posix.relative : relative
+  const resolvedPath = isAbs(candidate) ? res(candidate) : res(root, candidate)
+  assertContained(root, resolvedPath, field, candidate, rel)
   return resolvedPath
 }
 
 async function containedLocalPath(root: string, candidate: string): Promise<string> {
+  try { await realpath(root) } catch (error) { if (isEnoent(error)) return candidate; throw error }
   try {
-    await realpath(root)
-  } catch (error) {
-    if (isMissingPathError(error)) {
-      return candidate
-    }
-    throw error
-  }
-
-  try {
-    const canonicalPath = await realpath(candidate)
-    assertContained(root, canonicalPath, 'localPath', candidate, relative)
-    return canonicalPath
-  } catch (error) {
-    if (!isMissingPathError(error)) {
-      throw error
-    }
-  }
-
-  let existingAncestor = dirname(candidate)
-  const missingSegments = [basename(candidate)]
+    const canonical = await realpath(candidate)
+    assertContained(root, canonical, 'localPath', candidate, relative)
+    return canonical
+  } catch (error) { if (!isEnoent(error)) throw error }
+  let ancestor = dirname(candidate)
+  const missing = [basename(candidate)]
   while (true) {
     try {
-      const canonicalAncestor = await realpath(existingAncestor)
-      assertContained(root, canonicalAncestor, 'localPath', candidate, relative)
-      return resolve(canonicalAncestor, ...missingSegments.reverse())
+      const canonical = await realpath(ancestor)
+      assertContained(root, canonical, 'localPath', candidate, relative)
+      return resolve(canonical, ...missing.reverse())
     } catch (error) {
-      if (!isMissingPathError(error)) {
-        throw error
-      }
-      const parent = dirname(existingAncestor)
-      if (parent === existingAncestor) {
-        return candidate
-      }
-      missingSegments.push(basename(existingAncestor))
-      existingAncestor = parent
+      if (!isEnoent(error)) throw error
+      const parent = dirname(ancestor)
+      if (parent === ancestor) return candidate
+      missing.push(basename(ancestor))
+      ancestor = parent
     }
   }
 }
 
-async function assertRemotePathContained(
-  root: string,
-  candidate: string,
-  ports: FileSyncPorts,
-): Promise<void> {
+async function assertRemotePathContained(root: string, candidate: string, ports: FileSyncPorts): Promise<void> {
   if (ports.resolveRemotePath === undefined) {
-    throw new FileSyncPathError(
-      'remotePath',
-      candidate,
-      root,
-      'remote containment requires a resolveRemotePath port that resolves sandbox symlinks',
-    )
+    throw new FileSyncPathError('remotePath', candidate, root, 'remote containment requires a resolveRemotePath port that resolves sandbox symlinks')
   }
-  const [canonicalRoot, canonicalPath] = await Promise.all([
-    ports.resolveRemotePath(root),
-    ports.resolveRemotePath(candidate),
-  ])
+  const [canonicalRoot, canonicalPath] = await Promise.all([ports.resolveRemotePath(root), ports.resolveRemotePath(candidate)])
   validatePathValue(canonicalRoot, 'remoteRoot')
   validatePathValue(canonicalPath, 'remotePath')
   if (!posix.isAbsolute(canonicalRoot) || !posix.isAbsolute(canonicalPath)) {
@@ -345,28 +184,12 @@ async function assertRemotePathContained(
   assertContained(posix.resolve(canonicalRoot), posix.resolve(canonicalPath), 'remotePath', candidate, posix.relative)
 }
 
-function isMissingPathError(error: unknown): boolean {
-  return error !== null
-    && typeof error === 'object'
-    && 'code' in error
-    && error.code === 'ENOENT'
-}
+const isEnoent = (error: unknown): boolean =>
+  error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
 
-function assertContained(
-  root: string,
-  candidate: string,
-  field: string,
-  value: string,
-  relativePath: (from: string, to: string) => string,
-): void {
-  const pathFromRoot = relativePath(root, candidate)
-  if (
-    pathFromRoot === '..'
-    || pathFromRoot.startsWith(`..${sep}`)
-    || pathFromRoot.startsWith('../')
-    || isAbsolute(pathFromRoot)
-    || posix.isAbsolute(pathFromRoot)
-  ) {
+function assertContained(root: string, candidate: string, field: string, value: string, relFn: (from: string, to: string) => string): void {
+  const rel = relFn(root, candidate)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../') || isAbsolute(rel) || posix.isAbsolute(rel)) {
     throw new FileSyncPathError(field, value, root, `${field} must remain inside its configured root`)
   }
 }
@@ -377,102 +200,4 @@ function validatePathValue(value: string, field: string): void {
   }
 }
 
-function normalizeMetadata(metadata: FileSyncSpec['metadata']): Readonly<Record<string, unknown>> {
-  if (metadata === undefined) {
-    return EMPTY_METADATA
-  }
-  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    throw new ValidationError('fileSyncMetadata', 'must be a record when provided', metadata)
-  }
-  return Object.freeze({ ...metadata })
-}
-
-function validatedSize(stat: FileSyncStat): number {
-  if (stat === null || typeof stat !== 'object' || !Number.isSafeInteger(stat.size) || stat.size < 0) {
-    throw new ValidationError('fileSyncStat', 'size must be a non-negative safe integer', stat)
-  }
-  return stat.size
-}
-
-function copyRequestFor(direction: FileSyncDirection, spec: PreparedFileSyncSpec): FileSyncCopyRequest {
-  if (direction === 'push') {
-    return {
-      destination: spec.remotePath,
-      destinationLocation: 'remote',
-      direction,
-      source: spec.localPath,
-      sourceLocation: 'local',
-    }
-  }
-  return {
-    destination: spec.localPath,
-    destinationLocation: 'local',
-    direction,
-    source: spec.remotePath,
-    sourceLocation: 'remote',
-  }
-}
-
-function copiedResult(
-  spec: PreparedFileSyncSpec,
-  metadata: Readonly<Record<string, unknown>>,
-  bytes: number,
-  direction: FileSyncDirection,
-): FileSyncCopiedResult {
-  return {
-    bytes,
-    direction,
-    localPath: spec.localPath,
-    metadata,
-    remotePath: spec.remotePath,
-    status: 'copied',
-  }
-}
-
-function skippedResult(
-  spec: PreparedFileSyncSpec,
-  metadata: Readonly<Record<string, unknown>>,
-  bytes: number,
-  reason: FileSyncSkipReason,
-  direction: FileSyncDirection,
-): FileSyncSkippedResult {
-  return {
-    bytes,
-    direction,
-    localPath: spec.localPath,
-    metadata,
-    reason,
-    remotePath: spec.remotePath,
-    status: 'skipped',
-  }
-}
-
-function failedResult(
-  spec: Pick<PreparedFileSyncSpec, 'localPath' | 'remotePath'>,
-  metadata: Readonly<Record<string, unknown>>,
-  error: string,
-  direction: FileSyncDirection,
-): FileSyncFailedResult {
-  return {
-    direction,
-    error,
-    localPath: spec.localPath,
-    metadata,
-    remotePath: spec.remotePath,
-    status: 'failed',
-  }
-}
-
-function displayPaths(spec: FileSyncSpec): Pick<PreparedFileSyncSpec, 'localPath' | 'remotePath'> {
-  return {
-    localPath: typeof spec?.localPath === 'string' ? spec.localPath : '<invalid local path>',
-    remotePath: typeof spec?.remotePath === 'string' ? spec.remotePath : '<invalid remote path>',
-  }
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message !== '') {
-    return error.message
-  }
-  return 'unknown error'
-}
+const syncError = (error: unknown): string => (error instanceof Error && error.message !== '' ? error.message : 'unknown error')

@@ -1,238 +1,105 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { ConfigurationError } from '../../../core/errors.js'
 import type { RealtimeSessionOptions, RealtimeVoicePort, RealtimeVoiceSession } from '../ports.js'
-import { VoiceError } from '../protocol.js'
 import {
-  bunRealtimeSocketFactory,
-  decodeBase64Audio,
-  encodeBase64Audio,
-  openRealtimeSocket,
-  parseJsonObject,
-  type RealtimeEmitter,
-  type RealtimeSocketFactory,
+  SAY_PROMPT, asRecord, createRealtimeSession, decodeBase64Audio, emitProviderError, emitUsage,
+  openRealtimeSocket, parseJsonObject, parseRealtimeConfig, sendJson, waitForReady,
+  type RealtimeBaseConfig, type RealtimeBaseOptions, type RealtimeEmitter,
 } from './realtimeSocket.js'
 
-/**
- * Gemini Live adapter behind the same `RealtimeVoicePort` contract as the
- * OpenAI one. The key travels in the `x-goog-api-key` header of the Hub-side
- * socket (never in the URL, so it cannot land in a log line) and nowhere else.
- *
- * Differences the relay has to live with, stated honestly:
- * - Gemini has no response id or item id, so ids are synthesized per turn.
- * - There is no truncate call (`supportsTruncate` is false).
- * - There is no explicit response cancel: `cancelResponse` stops relaying the
- *   current turn's audio, the provider generation may continue until its own
- *   `turnComplete`, and sending new user audio interrupts it provider-side.
- */
-export interface GeminiLiveOptions {
-  readonly apiKey: string
-  readonly model?: string
-  readonly baseUrl?: string
-  readonly voice?: string
-  readonly vadSilenceMs?: number
-  readonly socketFactory?: RealtimeSocketFactory
-  readonly connectTimeoutMs?: number
-  readonly maxBufferedBytes?: number
-}
+export type GeminiLiveOptions = RealtimeBaseOptions
 
 const DEFAULT_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent'
-const DEFAULT_MODEL = 'gemini-2.0-flash-live-001'
-const INPUT_RATE = 16_000
-const OUTPUT_RATE = 24_000
+const INPUT_RATE = 16_000, OUTPUT_RATE = 24_000
+interface TurnState { responseSeq: number; inputSeq: number; inputText: string; inputFinalized: boolean; suppress: boolean; callNames: Map<string, string> }
 
-interface TurnState {
-  responseSeq: number
-  inputSeq: number
-  inputText: string
-  inputFinalized: boolean
-  suppress: boolean
-  callNames: Map<string, string>
-}
-
+/** Gemini Live adapter (API key in `x-goog-api-key` header only; synthesizes ids, no truncate). */
 export class GeminiLivePort implements RealtimeVoicePort {
-  readonly providerName = 'gemini-live'
-  readonly sampleRate = INPUT_RATE
-  readonly outputSampleRate = OUTPUT_RATE
-  private readonly apiKey: string
-  private readonly model: string
-  private readonly baseUrl: string
-  private readonly voice: string | undefined
-  private readonly vadSilenceMs: number
-  private readonly factory: RealtimeSocketFactory
-  private readonly connectTimeoutMs: number
-  private readonly maxBufferedBytes: number
+  readonly providerName = 'gemini-live'; readonly sampleRate = INPUT_RATE; readonly outputSampleRate = OUTPUT_RATE
+  private readonly cfg: RealtimeBaseConfig; private readonly model: string
 
   constructor(options: GeminiLiveOptions) {
-    this.apiKey = options.apiKey.trim()
-    if (this.apiKey === '') throw new ConfigurationError('hub.voice.realtime', 'the Gemini Live provider requires an API key')
-    this.model = (options.model?.trim() || DEFAULT_MODEL).replace(/^models\//, '')
-    const base = options.baseUrl ?? DEFAULT_URL
-    let parsed: URL
-    try { parsed = new URL(base) } catch (error) {
-      throw new ConfigurationError('hub.voice.realtime.base_url', 'must be an absolute ws(s) URL', {}, { cause: error })
-    }
-    if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') throw new ConfigurationError('hub.voice.realtime.base_url', 'must use ws or wss')
-    if (parsed.search !== '') throw new ConfigurationError('hub.voice.realtime.base_url', 'must not carry a query string; credentials go in headers')
-    this.baseUrl = parsed.toString()
-    this.voice = options.voice?.trim() || undefined
-    const silence = options.vadSilenceMs ?? 500
-    if (!Number.isInteger(silence) || silence < 100 || silence > 3000) {
-      throw new ConfigurationError('hub.voice.realtime.vad_silence_ms', 'must be an integer from 100 to 3000')
-    }
-    this.vadSilenceMs = silence
-    this.factory = options.socketFactory ?? bunRealtimeSocketFactory
-    this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000
-    this.maxBufferedBytes = options.maxBufferedBytes ?? 512 * 1024
+    this.cfg = parseRealtimeConfig(options, { label: 'Gemini Live', url: DEFAULT_URL, model: 'gemini-2.0-flash-live-001', forbidQuery: true })
+    this.model = this.cfg.model.replace(/^models\//, '')
   }
 
   async connect(options: RealtimeSessionOptions, signal: AbortSignal): Promise<RealtimeVoiceSession> {
-    const state: TurnState = { responseSeq: 1, inputSeq: 1, inputText: '', inputFinalized: false, suppress: false, callNames: new Map() }
-    let markReady: () => void = () => undefined
+    const st: TurnState = { responseSeq: 1, inputSeq: 1, inputText: '', inputFinalized: false, suppress: false, callNames: new Map() }
+    let markReady = (): void => undefined
     const ready = new Promise<void>(resolve => { markReady = resolve })
-    const connected = openRealtimeSocket(
-      this.factory,
-      { url: this.baseUrl, headers: { 'x-goog-api-key': this.apiKey } },
-      signal,
-      this.connectTimeoutMs,
-      (data, emitter) => mapEvent(data, emitter, state, markReady),
+    const { socket, emitter, opened } = openRealtimeSocket(
+      this.cfg.factory, { url: this.cfg.baseUrl.toString(), headers: { 'x-goog-api-key': this.cfg.apiKey } },
+      signal, this.cfg.connectTimeoutMs, (data, em) => mapEvent(data, em, st, markReady),
     )
-    await connected.opened
-    const { socket, emitter } = connected
-    const send = (message: Readonly<Record<string, unknown>>): boolean => socket.send(JSON.stringify(message))
-    send({
+    await opened
+    sendJson(socket, {
       setup: {
         model: `models/${this.model}`,
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          ...(this.voice === undefined ? {} : { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.voice } } } }),
-        },
+        generationConfig: { responseModalities: ['AUDIO'], ...(this.cfg.voice === undefined ? {} : { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: this.cfg.voice } } } }) },
         systemInstruction: { parts: [{ text: options.instructions }] },
-        tools: options.tools.length === 0
-          ? []
-          : [{ functionDeclarations: options.tools.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }],
+        tools: options.tools.length === 0 ? [] : [{ functionDeclarations: options.tools.map(t => ({ name: t.name, description: t.description, parameters: t.parameters })) }],
         inputAudioTranscription: {},
-        realtimeInputConfig: { automaticActivityDetection: { silenceDurationMs: this.vadSilenceMs, prefixPaddingMs: 300 } },
+        realtimeInputConfig: { automaticActivityDetection: { silenceDurationMs: this.cfg.vadSilenceMs, prefixPaddingMs: 300 } },
       },
     })
-    await waitForReady(ready, signal, this.connectTimeoutMs, () => { try { socket.close(1000, 'setup failed') } catch { /* closed */ } })
-    const maxBuffered = this.maxBufferedBytes
-    return {
-      supportsTruncate: false,
-      onEvent: listener => emitter.on(listener),
-      sendAudio(pcm) {
-        if (socket.bufferedAmount() > maxBuffered) return false
-        return send({ realtimeInput: { audio: { data: encodeBase64Audio(pcm), mimeType: `audio/pcm;rate=${INPUT_RATE}` } } })
-      },
-      cancelResponse() {
-        state.suppress = true
-      },
-      truncate() {
-        // Gemini cannot trim a stored response; the relay reports supportsTruncate=false.
-      },
-      sendToolResult(callId, output) {
-        send({ toolResponse: { functionResponses: [{ id: callId, name: state.callNames.get(callId) ?? 'unknown', response: { output } }] } })
-        state.callNames.delete(callId)
-      },
-      say(text) {
-        state.suppress = false
-        send({
-          clientContent: {
-            turns: [{ role: 'user', parts: [{ text: `Read the following message to the user aloud, word for word, and add nothing:\n${text}` }] }],
-            turnComplete: true,
-          },
-        })
-      },
-      close() {
-        try { socket.close(1000, 'session ended') } catch { /* already closed */ }
-      },
-    }
+    await waitForReady(ready, signal, this.cfg.connectTimeoutMs, () => { try { socket.close(1000, 'setup failed') } catch { /* closed */ } })
+    return createRealtimeSession(socket, emitter, this.cfg.maxBufferedBytes, false, {
+      audio: data => ({ realtimeInput: { audio: { data, mimeType: `audio/pcm;rate=${INPUT_RATE}` } } }),
+      cancel: () => { st.suppress = true },
+      truncate: () => { /* unsupported */ },
+      toolResult: (id, output) => { sendJson(socket, { toolResponse: { functionResponses: [{ id, name: st.callNames.get(id) ?? 'unknown', response: { output } }] } }); st.callNames.delete(id) },
+      say: text => { st.suppress = false; sendJson(socket, { clientContent: { turns: [{ role: 'user', parts: [{ text: SAY_PROMPT(text) }] }], turnComplete: true } }) },
+    })
   }
 }
 
-function waitForReady(ready: Promise<void>, signal: AbortSignal, timeoutMs: number, abort: () => void): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { abort(); reject(new VoiceError('VOICE_PROVIDER', 'the realtime provider did not finish setup in time')) }, timeoutMs)
-    const onAbort = (): void => { clearTimeout(timer); abort(); reject(new VoiceError('VOICE_CANCELLED', 'the realtime connection was cancelled')) }
-    if (signal.aborted) { onAbort(); return }
-    signal.addEventListener('abort', onAbort, { once: true })
-    void ready.then(() => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); resolve() })
-  })
+function finalizeInput(emitter: RealtimeEmitter, st: TurnState): void {
+  if (st.inputFinalized || !st.inputText.trim()) return
+  st.inputFinalized = true; emitter.emit({ type: 'transcript', itemId: `in-${st.inputSeq}`, text: st.inputText.trim(), final: true })
 }
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
-}
-
-function finalizeInput(emitter: RealtimeEmitter, state: TurnState): void {
-  if (state.inputFinalized || state.inputText.trim() === '') return
-  state.inputFinalized = true
-  emitter.emit({ type: 'transcript', itemId: `in-${state.inputSeq}`, text: state.inputText.trim(), final: true })
-}
-
-function mapEvent(data: string, emitter: RealtimeEmitter, state: TurnState, markReady: () => void): void {
-  const message = parseJsonObject(data)
-  if (message === undefined) return
-  if (message.setupComplete !== undefined) {
-    markReady()
-    emitter.emit({ type: 'ready' })
-    return
-  }
-  const content = record(message.serverContent)
+function mapEvent(data: string, emitter: RealtimeEmitter, st: TurnState, markReady: () => void): void {
+  const msg = parseJsonObject(data)
+  if (msg === undefined) return
+  if (msg.setupComplete !== undefined) { markReady(); emitter.emit({ type: 'ready' }); return }
+  const content = asRecord(msg.serverContent)
   if (content !== undefined) {
-    const input = record(content.inputTranscription)
+    const input = asRecord(content.inputTranscription)
     if (input !== undefined && typeof input.text === 'string' && input.text !== '') {
-      if (state.inputFinalized) {
-        state.inputSeq += 1
-        state.inputText = ''
-        state.inputFinalized = false
+      if (st.inputFinalized) { st.inputSeq += 1; st.inputText = ''; st.inputFinalized = false }
+      if (st.inputText === '') emitter.emit({ type: 'speech_started' })
+      st.inputText += input.text
+      emitter.emit({ type: 'transcript', itemId: `in-${st.inputSeq}`, text: st.inputText.trim(), final: false })
+    }
+    if (content.interrupted === true) { st.suppress = false; st.responseSeq += 1; emitter.emit({ type: 'speech_started' }) }
+    const parts = asRecord(content.modelTurn)?.parts
+    if (Array.isArray(parts)) {
+      for (const part of parts) {
+        const inline = asRecord(asRecord(part)?.inlineData)
+        if (inline === undefined) continue
+        finalizeInput(emitter, st)
+        const audio = decodeBase64Audio(inline.data)
+        if (audio !== undefined && !st.suppress) emitter.emit({ type: 'audio', responseId: `resp-${st.responseSeq}`, audio })
       }
-      if (state.inputText === '') emitter.emit({ type: 'speech_started' })
-      state.inputText += input.text
-      emitter.emit({ type: 'transcript', itemId: `in-${state.inputSeq}`, text: state.inputText.trim(), final: false })
-    }
-    if (content.interrupted === true) {
-      state.suppress = false
-      state.responseSeq += 1
-      emitter.emit({ type: 'speech_started' })
-    }
-    const turn = record(content.modelTurn)
-    const parts = turn !== undefined && Array.isArray(turn.parts) ? turn.parts : []
-    for (const part of parts) {
-      const inline = record(record(part)?.inlineData)
-      if (inline === undefined) continue
-      finalizeInput(emitter, state)
-      const audio = decodeBase64Audio(inline.data)
-      if (audio === undefined || state.suppress) continue
-      emitter.emit({ type: 'audio', responseId: `resp-${state.responseSeq}`, audio })
     }
     if (content.turnComplete === true || content.generationComplete === true) {
-      finalizeInput(emitter, state)
-      if (!state.suppress) emitter.emit({ type: 'audio_done', responseId: `resp-${state.responseSeq}` })
-      state.suppress = false
-      state.responseSeq += 1
+      finalizeInput(emitter, st)
+      if (!st.suppress) emitter.emit({ type: 'audio_done', responseId: `resp-${st.responseSeq}` })
+      st.suppress = false; st.responseSeq += 1
     }
   }
-  const toolCall = record(message.toolCall)
-  if (toolCall !== undefined && Array.isArray(toolCall.functionCalls)) {
-    finalizeInput(emitter, state)
-    for (const call of toolCall.functionCalls) {
-      const entry = record(call)
-      if (entry === undefined || typeof entry.id !== 'string' || typeof entry.name !== 'string') continue
-      state.callNames.set(entry.id, entry.name)
-      emitter.emit({ type: 'tool_call', callId: entry.id, name: entry.name, arguments: JSON.stringify(record(entry.args) ?? {}) })
+  const calls = asRecord(msg.toolCall)?.functionCalls
+  if (Array.isArray(calls)) {
+    finalizeInput(emitter, st)
+    for (const c of calls) {
+      const e = asRecord(c)
+      if (e !== undefined && typeof e.id === 'string' && typeof e.name === 'string') {
+        st.callNames.set(e.id, e.name); emitter.emit({ type: 'tool_call', callId: e.id, name: e.name, arguments: JSON.stringify(asRecord(e.args) ?? {}) })
+      }
     }
   }
-  const usage = record(message.usageMetadata)
-  if (usage !== undefined) {
-    const out: { type: 'usage'; inputTokens?: number; outputTokens?: number } = { type: 'usage' }
-    if (typeof usage.promptTokenCount === 'number') out.inputTokens = usage.promptTokenCount
-    if (typeof usage.responseTokenCount === 'number') out.outputTokens = usage.responseTokenCount
-    emitter.emit(out)
-  }
-  if (message.error !== undefined) {
-    // Provider error text can echo request content; only a fixed message leaves this module.
-    emitter.emit({ type: 'error', error: new VoiceError('VOICE_PROVIDER', 'the realtime provider reported an error') })
-  }
+  const usage = asRecord(msg.usageMetadata)
+  if (usage !== undefined) emitUsage(emitter, usage.promptTokenCount, usage.responseTokenCount)
+  if (msg.error !== undefined) emitProviderError(emitter)
 }

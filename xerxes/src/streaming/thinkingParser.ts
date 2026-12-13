@@ -3,50 +3,47 @@
 
 export type ThinkingPart = { readonly text: string; readonly type: 'text' | 'thinking' }
 
-/** Minimal incremental parser contract shared by production and diagnostic loops. */
 export interface ThinkingStreamParser {
   process(chunk: string): readonly ThinkingPart[]
 }
 
-/**
- * Incrementally split `<think>` and `<thinking>` tags across arbitrary stream chunks.
- *
- * Every provider's text runs through this, so a reply that merely mentions
- * the tag must stay text: one in inline code (next to a backtick) is never a
- * boundary, and a block left unclosed at the end of the stream is reasoning
- * only when its tag opened a line. Otherwise "wraps its reasoning in <think>
- * tags…" moved the rest of the answer, summary included, into thinking.
- */
+const OPEN_TAGS = ['<think>', '<thinking>'] as const
+const CLOSE_TAGS = ['</think>', '</thinking>'] as const
+const MAX_OPEN_TAIL = 9
+const MAX_CLOSE_TAIL = 10
+
+/** Incrementally split `<think>` / `<thinking>` tags across arbitrary stream chunks. */
 export class ThinkingParser implements ThinkingStreamParser {
   private buffer = ''
   private inThinking = false
   private thinkingBuffer = ''
   private openTag = ''
   private openedAtLineStart = false
-  /** The text emitted so far on the current line is only whitespace. */
   private lineBlank = true
   private lastChar = ''
 
-  private static readonly closeTags = ['</think>', '</thinking>'] as const
-  private static readonly openTags = ['<think>', '<thinking>'] as const
-
   process(chunk: string): ThinkingPart[] {
+    if (!this.inThinking && !this.buffer && chunk && !chunk.includes('<')) {
+      const nl = chunk.lastIndexOf('\n')
+      this.lineBlank = (nl >= 0 || this.lineBlank) && !(nl < 0 ? chunk : chunk.slice(nl + 1)).trim()
+      this.lastChar = chunk[chunk.length - 1]!
+      return [{ type: 'text', text: chunk }]
+    }
     const events: ThinkingPart[] = []
     this.buffer += chunk
     const finalFlush = !chunk
 
     while (this.buffer) {
       if (!this.inThinking) {
-        const [index, tag] = findAny(this.buffer, ThinkingParser.openTags)
+        const [index, tag] = findAny(this.buffer, OPEN_TAGS)
         if (index < 0) {
-          const hold = finalFlush ? 0 : partialTail(this.buffer, ThinkingParser.openTags)
+          const hold = finalFlush ? 0 : partialTail(this.buffer, OPEN_TAGS, MAX_OPEN_TAIL)
           this.text(events, hold ? this.buffer.slice(0, -hold) : this.buffer)
           this.buffer = hold ? this.buffer.slice(-hold) : ''
           break
         }
         const after = this.buffer[index + tag.length]
         if (after === undefined && !finalFlush) {
-          // The next character decides whether the tag is inline code.
           this.text(events, this.buffer.slice(0, index))
           this.buffer = this.buffer.slice(index)
           break
@@ -66,16 +63,15 @@ export class ThinkingParser implements ThinkingStreamParser {
         continue
       }
 
-      const [index, tag] = findAny(this.buffer, ThinkingParser.closeTags)
+      const [index, tag] = findAny(this.buffer, CLOSE_TAGS)
       if (index < 0) {
-        const hold = finalFlush ? 0 : partialTail(this.buffer, ThinkingParser.closeTags)
+        const hold = finalFlush ? 0 : partialTail(this.buffer, CLOSE_TAGS, MAX_CLOSE_TAIL)
         this.thinkingBuffer += hold ? this.buffer.slice(0, -hold) : this.buffer
         this.buffer = hold ? this.buffer.slice(-hold) : ''
         break
       }
       const after = this.buffer[index + tag.length]
       if (after === undefined && !finalFlush) {
-        // The next character decides whether the closing tag is inline code.
         if (index > 0) this.thinkingBuffer += this.buffer.slice(0, index)
         this.buffer = this.buffer.slice(index)
         break
@@ -86,9 +82,7 @@ export class ThinkingParser implements ThinkingStreamParser {
         this.buffer = this.buffer.slice(index + tag.length)
         continue
       }
-      if (index > 0) {
-        this.thinkingBuffer += this.buffer.slice(0, index)
-      }
+      if (index > 0) this.thinkingBuffer += this.buffer.slice(0, index)
       this.buffer = this.buffer.slice(index + tag.length)
       this.inThinking = false
       if (this.thinkingBuffer) {
@@ -98,8 +92,6 @@ export class ThinkingParser implements ThinkingStreamParser {
     }
 
     if (finalFlush && this.inThinking) {
-      // Unclosed at the end: reasoning cut short when its tag opened a line,
-      // otherwise a mention whose text is handed back unchanged.
       if (this.openedAtLineStart) {
         if (this.thinkingBuffer) events.push({ type: 'thinking', text: this.thinkingBuffer })
       } else {
@@ -114,44 +106,41 @@ export class ThinkingParser implements ThinkingStreamParser {
   private text(events: ThinkingPart[], text: string): void {
     if (!text) return
     events.push({ type: 'text', text })
-    const newline = text.lastIndexOf('\n')
-    const line = newline < 0 ? text : text.slice(newline + 1)
-    this.lineBlank = (newline >= 0 || this.lineBlank) && !line.trim()
-    this.lastChar = text.at(-1)!
+    const nl = text.lastIndexOf('\n')
+    this.lineBlank = (nl >= 0 || this.lineBlank) && !(nl < 0 ? text : text.slice(nl + 1)).trim()
+    this.lastChar = text[text.length - 1]!
   }
 }
 
 function findAny(value: string, tags: readonly string[]): readonly [number, string] {
   let earliest = -1
   let matched = ''
-  for (const tag of tags) {
+  for (let i = 0; i < tags.length; i += 1) {
+    const tag = tags[i]!
     const index = value.indexOf(tag)
-    if (index >= 0 && (earliest < 0 || index < earliest)) {
-      earliest = index
-      matched = tag
-    }
+    if (index >= 0 && (earliest < 0 || index < earliest)) { earliest = index; matched = tag }
   }
   return [earliest, matched]
 }
 
-function partialTail(value: string, tags: readonly string[]): number {
-  let longest = 0
-  for (const tag of tags) {
-    for (let size = Math.min(value.length, tag.length - 1); size > 0; size -= 1) {
-      if (value.endsWith(tag.slice(0, size))) {
-        longest = Math.max(longest, size)
-        break
-      }
-    }
+function partialTail(value: string, tags: readonly string[], maxTail: number): number {
+  const lt = value.lastIndexOf('<')
+  if (lt < 0 || value.length - lt > maxTail) return 0
+  const suffix = value.slice(lt)
+  for (let i = 0; i < tags.length; i += 1) {
+    if (tags[i]!.startsWith(suffix)) return suffix.length
   }
-  return longest
+  return 0
 }
 
 export function splitThinkingTags(value: string): { readonly thinking: string; readonly visible: string } {
   const parser = new ThinkingParser()
   const parts = [...parser.process(value), ...parser.process('')]
-  return {
-    visible: parts.filter(part => part.type === 'text').map(part => part.text).join(''),
-    thinking: parts.filter(part => part.type === 'thinking').map(part => part.text).join('').trim(),
+  let visible = ''
+  let thinking = ''
+  for (const part of parts) {
+    if (part.type === 'text') visible += part.text
+    else thinking += part.text
   }
+  return { visible, thinking: thinking.trim() }
 }

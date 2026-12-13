@@ -1,15 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Links in the chat. An http, https or mailto link opens in the person's
- * default browser or mail app through the host (Electron main's
- * shell.openExternal, VS Code's env.openExternal), which checks the scheme
- * again. A link to a file path opens that file in the Files panel. Anything
- * else (javascript:, in-page anchors, unknown schemes) stays plain text with
- * its target as the tooltip, so a click can never navigate the app window.
- */
-
 import { useState, type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode } from 'react'
 
 import { externalUrlOf, fileUrlPath } from '../chatMediaShared.js'
@@ -35,99 +26,61 @@ export type ConversationResolution =
 const INERT: LinkTarget = { kind: 'inert' }
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i
 const WINDOWS_DRIVE = /^[a-z]:[\\/]/i
+const CTRL_RE = /[\x00-\x1f\x7f]/
 const CONVERSATION_HREF_RE = /^conversation:\/\/([a-zA-Z0-9][a-zA-Z0-9_:-]{1,127})(?:\/?(?:[?#].*)?)?$/i
+const AUTOLINK_RE = /(\b(?:https?:\/\/|mailto:|conversation:\/\/)[^\s<>"'`]+)|((?:^|[\s([{"'])\/(?:swarm|immortals)\s+(?:board|ui)\b)/gi
 
-/** Matches Antigravity's `"Run /swarm board (default shortcut alt+s) to open the live board."` hint. */
 export const SWARM_BOARD_SENTENCE_RE =
   /\bRun\s+`?\/(?:swarm|immortals)\s+(?:board|ui)`?(?:\s*\([^)\n]*(?:alt\+s|⌥s)[^)\n]*\))?\s+to\s+open\s+the\s+(?:live\s+)?board\.?/gi
 
-/** True for inline slash hints like `/swarm board`, `/swarm ui`, `/immortals board`, `/immortals ui`. */
 export function isSwarmBoardCommand(raw: string): boolean {
   return /^\/(?:swarm|immortals)\s+(?:board|ui)$/i.test(raw.trim())
 }
 
-/** Resolve a `conversation://<id>` target against live Immortals members first, then subagents. */
-export function resolveConversationTarget(
-  conversationId: string,
-  snap: Pick<Snapshot, 'swarm' | 'fleet' | 'blocks'>,
-): ConversationResolution {
+export function resolveConversationTarget(conversationId: string, snap: Pick<Snapshot, 'swarm' | 'fleet' | 'blocks'>): ConversationResolution {
   const needle = conversationId.trim().toLowerCase()
   if (needle) {
-    const matchedMember = snap.swarm?.members.find(
-      member =>
-        member.conversation_id?.trim().toLowerCase() === needle
-        || member.name.trim().toLowerCase() === needle,
-    )
-    if (matchedMember) {
-      return { kind: 'swarm_member', memberName: matchedMember.name }
-    }
-    const matchedFleet = snap.fleet.find(
-      row =>
-        row.id.trim().toLowerCase() === needle
-        || row.key.trim().toLowerCase() === needle
-        || row.agentDetails?.requestKey?.trim().toLowerCase() === needle,
-    )
-    if (matchedFleet) {
-      return { kind: 'subagent', agentId: matchedFleet.id }
-    }
+    const member = snap.swarm?.members.find(m => m.conversation_id?.trim().toLowerCase() === needle || m.name.trim().toLowerCase() === needle)
+    if (member) return { kind: 'swarm_member', memberName: member.name }
+    const fleet = snap.fleet.find(r => r.id.trim().toLowerCase() === needle || r.key.trim().toLowerCase() === needle || r.agentDetails?.requestKey?.trim().toLowerCase() === needle)
+    if (fleet) return { kind: 'subagent', agentId: fleet.id }
     for (const block of snap.blocks) {
       if (block.kind !== 'agents') continue
-      const matchedAgent = block.members.find(
-        member =>
-          member.runtimeId?.trim().toLowerCase() === needle
-          || member.key.trim().toLowerCase() === needle,
-      )
-      if (matchedAgent) {
-        return { kind: 'subagent', agentId: matchedAgent.runtimeId || matchedAgent.key }
-      }
+      const agent = block.members.find(m => m.runtimeId?.trim().toLowerCase() === needle || m.key.trim().toLowerCase() === needle)
+      if (agent) return { kind: 'subagent', agentId: agent.runtimeId || agent.key }
     }
   }
   return { kind: 'swarm_board' }
 }
 
 function fileTarget(raw: string): LinkTarget {
-  // `src/a.ts:42`, `src/a.ts:42:7` and `src/a.ts#L42` all open the file.
   let path = raw.replace(/#L\d+(?:-L?\d+)?$/, '').replace(/:\d+(?::\d+)?$/, '')
-  try { path = decodeURIComponent(path) } catch { /* a literal % stays as written */ }
-  return path && !/[\x00-\x1f\x7f]/.test(path) ? { kind: 'file', path } : INERT
+  try { path = decodeURIComponent(path) } catch { /* literal % stays */ }
+  return path && !CTRL_RE.test(path) ? { kind: 'file', path } : INERT
 }
 
-/** What a markdown link points at, decided from its text alone. */
 export function linkTargetOf(href: string): LinkTarget {
-  const value = href.trim()
-  if (!value || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) return INERT
-  if (value.startsWith('#') || value.startsWith('?') || value.startsWith('//')) return INERT
-  if (/^(?:https?|mailto):/i.test(value)) {
-    const url = externalUrlOf(value)
-    return url ? { kind: 'external', url } : INERT
-  }
-  if (/^file:/i.test(value)) {
-    const path = fileUrlPath(value)
-    return path ? fileTarget(path) : INERT
-  }
-  if (isSwarmSidecarHref(value)) return { kind: 'swarm' }
-  const conversation = CONVERSATION_HREF_RE.exec(value)
-  if (conversation?.[1]) return { kind: 'conversation', conversationId: conversation[1] }
-  if (SCHEME.test(value) && !WINDOWS_DRIVE.test(value)) return INERT
-  return fileTarget(value)
+  const v = href.trim()
+  if (!v || v.length > 4096 || CTRL_RE.test(v) || v[0] === '#' || v[0] === '?' || v.startsWith('//')) return INERT
+  if (/^(?:https?|mailto):/i.test(v)) { const url = externalUrlOf(v); return url ? { kind: 'external', url } : INERT }
+  if (/^file:/i.test(v)) { const path = fileUrlPath(v); return path ? fileTarget(path) : INERT }
+  if (isSwarmSidecarHref(v)) return { kind: 'swarm' }
+  const conv = CONVERSATION_HREF_RE.exec(v)
+  if (conv?.[1]) return { kind: 'conversation', conversationId: conv[1] }
+  return SCHEME.test(v) && !WINDOWS_DRIVE.test(v) ? INERT : fileTarget(v)
 }
 
-/**
- * Open a web or mail link outside the app. The host re-validates; an older
- * bridge without the call falls back to window.open, which Electron's window
- * open handler also routes to the system browser.
- */
-export async function openExternalLink(url: string, bridge: Pick<XerxesBridge, 'openExternal'> | undefined = typeof window === 'undefined' ? undefined : window.xerxes): Promise<void> {
+export async function openExternalLink(
+  url: string,
+  bridge: Pick<XerxesBridge, 'openExternal'> | undefined = typeof window === 'undefined' ? undefined : window.xerxes,
+): Promise<void> {
   const clean = externalUrlOf(url)
   if (!clean) throw new Error('Only http, https and mailto links open outside the app')
   if (bridge?.openExternal) {
     if (await bridge.openExternal(clean) === false) throw new Error('The system could not open the link')
     return
   }
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(clean, '_blank', 'noopener,noreferrer')
-    return
-  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') { window.open(clean, '_blank', 'noopener,noreferrer'); return }
   throw new Error('This app cannot open links')
 }
 
@@ -140,192 +93,122 @@ export interface SwarmChatLinkDomProps {
   readonly onKeyDown: (event: KeyboardEvent) => void
 }
 
+function actionLinkHandlers(open: () => void, allowSpace = true) {
+  return {
+    onClick: (e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open() },
+    onKeyDown: (e: KeyboardEvent) => { if (e.key === 'Enter' || (allowSpace && e.key === ' ')) { e.preventDefault(); e.stopPropagation(); open() } },
+  }
+}
+
 export function SwarmChatLink({
-  label,
-  cta = 'Open →',
-  className,
-  navigate,
-  onOpenBoard = () => store.openSwarmBoard(),
+  label, cta = null, className, navigate, onOpenBoard = () => store.openSwarmBoard(),
 }: {
-  readonly label?: ReactNode
-  readonly cta?: string | null
-  readonly className?: string
-  readonly navigate: (panel: 'swarm') => void
-  readonly onOpenBoard?: () => void
+  readonly label?: ReactNode; readonly cta?: string | null; readonly className?: string
+  readonly navigate: (panel: 'swarm') => void; readonly onOpenBoard?: () => void
 }): ReactElement<SwarmChatLinkDomProps> {
   const cls = className ? `md__link ${className}` : 'md__link'
-  const displayLabel: ReactNode =
-    label === undefined ||
-    label === null ||
-    label === '' ||
-    (typeof label === 'string' && (!label.trim() || isSwarmSidecarHref(label)))
-      ? 'Open the Immortals UI'
-      : label
-  const labelText = typeof displayLabel === 'string' ? displayLabel.trim() : ''
-  const showCta = cta !== null && cta !== '' && !labelText.endsWith('→')
-  const open = (): void => {
-    onOpenBoard()
-    navigate('swarm')
-  }
-  return <a
-    className={`${cls} md__link--swarm`}
-    role="button"
-    tabIndex={0}
-    title="Open the Immortals Board"
-    onClick={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); open() }}
-    onKeyDown={(event: KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        event.stopPropagation()
-        open()
-      }
-    }}
-  ><Icon name="tree" size={13} /><span className="md__link-swarm-label">{displayLabel}</span>{showCta && <span className="md__link-swarm-cta" aria-hidden="true">{cta}</span>}</a>
+  const displayLabel: ReactNode = label === undefined || label === null || label === ''
+    || (typeof label === 'string' && (!label.trim() || isSwarmSidecarHref(label))) ? 'View board' : label
+  const showCta = cta !== null && cta !== '' && !(typeof displayLabel === 'string' && displayLabel.trim().endsWith('→'))
+  return (
+    <a className={`${cls} md__link--swarm`} role="button" tabIndex={0} title="Open the Immortals Board" {...actionLinkHandlers(() => { onOpenBoard(); navigate('swarm') })}>
+      <Icon name="tree" size={13} />
+      <span className="md__link-swarm-label">{displayLabel}</span>
+      {showCta && <span className="md__link-swarm-cta" aria-hidden="true">{cta}</span>}
+    </a>
+  )
 }
 
 export function ConversationChatLink({
-  conversationId,
-  label,
-  className,
-  navigate,
+  conversationId, label, className, navigate,
   getSnapshot = () => store.getSnapshot(),
   onOpenSwarmMember = (name: string) => store.openSwarmBoard(name),
   onOpenConversation = (id: string) => { void store.openSwarmConversation(id) },
 }: {
-  readonly conversationId: string
-  readonly label?: ReactNode
-  readonly className?: string
+  readonly conversationId: string; readonly label?: ReactNode; readonly className?: string
   readonly navigate: (panel: 'swarm' | 'activity', filePath?: string) => void
   readonly getSnapshot?: () => Pick<Snapshot, 'swarm' | 'fleet' | 'blocks'>
   readonly onOpenSwarmMember?: (memberName: string) => void
   readonly onOpenConversation?: (conversationId: string) => void
 }): ReactElement<SwarmChatLinkDomProps> {
   const cls = className ? `md__link ${className}` : 'md__link'
-  const displayLabel: ReactNode =
-    label === undefined ||
-    label === null ||
-    label === '' ||
-    (typeof label === 'string' && (!label.trim() || CONVERSATION_HREF_RE.test(label.trim())))
-      ? `Conversation ${conversationId.slice(0, 8)}`
-      : label
+  const displayLabel: ReactNode = label === undefined || label === null || label === ''
+    || (typeof label === 'string' && (!label.trim() || CONVERSATION_HREF_RE.test(label.trim())))
+    ? `Conversation ${conversationId.slice(0, 8)}` : label
   const open = (): void => {
-    const resolved = resolveConversationTarget(conversationId, getSnapshot())
-    if (resolved.kind === 'swarm_member') {
-      onOpenSwarmMember(resolved.memberName)
-      navigate('swarm')
-      return
-    }
-    if (resolved.kind === 'subagent') {
-      navigate('activity', resolved.agentId)
-      return
-    }
-    onOpenConversation(conversationId)
-    navigate('swarm')
+    const res = resolveConversationTarget(conversationId, getSnapshot())
+    if (res.kind === 'swarm_member') { onOpenSwarmMember(res.memberName); navigate('swarm'); return }
+    if (res.kind === 'subagent') { navigate('activity', res.agentId); return }
+    onOpenConversation(conversationId); navigate('swarm')
   }
-  return <a
-    className={`${cls} md__link--swarm md__link--conversation`}
-    role="button"
-    tabIndex={0}
-    title={`Inspect conversation ${conversationId}`}
-    onClick={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); open() }}
-    onKeyDown={(event: KeyboardEvent) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        event.stopPropagation()
-        open()
-      }
-    }}
-  ><Icon name="agents" size={13} /><span className="md__link-swarm-label">{displayLabel}</span><span className="md__link-swarm-cta" aria-hidden="true">Inspect →</span></a>
+  return (
+    <a className={`${cls} md__link--swarm md__link--conversation`} role="button" tabIndex={0} title={`Inspect conversation ${conversationId}`} {...actionLinkHandlers(open)}>
+      <Icon name="agents" size={13} />
+      <span className="md__link-swarm-label">{displayLabel}</span>
+      <span className="md__link-swarm-cta" aria-hidden="true">Inspect →</span>
+    </a>
+  )
 }
 
-/** One chat link: external, a workspace file, an Immortals Board sidecar link, a conversation link, or inert text. */
 export function ChatLink({ label, href, className }: { label: ReactNode; href: string; className?: string }): ReactElement {
   const navigate = useDesktopNavigation()
   const [failure, setFailure] = useState('')
   const target = linkTargetOf(href)
   const cls = className ? `md__link ${className}` : 'md__link'
   if (target.kind === 'external') {
-    const open = (): void => {
-      setFailure('')
-      openExternalLink(target.url).catch(error => setFailure(desktopError(error) || 'could not open the link'))
-    }
+    const open = (): void => { setFailure(''); openExternalLink(target.url).catch(err => setFailure(desktopError(err) || 'could not open the link')) }
     return <>
-      <a
-        className={cls}
-        href={href}
-        title={href}
-        rel="noreferrer noopener"
-        data-failed={failure ? '' : undefined}
-        onClick={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); open() }}
-        // A middle click would otherwise reach the window-open handler unchecked.
-        onAuxClick={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); if (event.button === 1) open() }}
+      <a className={cls} href={href} title={href} rel="noreferrer noopener" data-failed={failure ? '' : undefined}
+        onClick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); open() }}
+        onAuxClick={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); if (e.button === 1) open() }}
       >{label}</a>
       {failure && <span className="md__link-error" role="status"> (could not open: {failure})</span>}
     </>
   }
-  if (target.kind === 'file') {
-    const open = (): void => navigate('files', target.path)
-    // No href: a file link must never become a file:// navigation or window.open.
-    return <a
-      className={`${cls} md__link--file`}
-      role="link"
-      tabIndex={0}
-      title={href}
-      onClick={(event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); open() }}
-      onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); open() } }}
-    >{label}</a>
-  }
-  if (target.kind === 'swarm') {
-    return <SwarmChatLink label={label} {...(className ? { className } : {})} navigate={navigate} />
-  }
-  if (target.kind === 'conversation') {
-    return <ConversationChatLink conversationId={target.conversationId} label={label} {...(className ? { className } : {})} navigate={navigate} />
-  }
+  if (target.kind === 'file') return <a className={`${cls} md__link--file`} role="link" tabIndex={0} title={href} {...actionLinkHandlers(() => navigate('files', target.path), false)}>{label}</a>
+  if (target.kind === 'swarm') return <SwarmChatLink label={label} {...(className ? { className } : {})} navigate={navigate} />
+  if (target.kind === 'conversation') return <ConversationChatLink conversationId={target.conversationId} label={label} {...(className ? { className } : {})} navigate={navigate} />
   return <span className="md__link md__link--inert" title={href}>{label}</span>
 }
 
-const AUTOLINK_RE =
-  /(\b(?:https?:\/\/|mailto:|conversation:\/\/)[^\s<>"'`]+)|((?:^|[\s([{"'])\/(?:swarm|immortals)\s+(?:board|ui)\b)/gi
-
-/** Trim prose punctuation and an unbalanced closing bracket off a bare URL. */
-function trimBareUrl(raw: string): string {
-  let url = raw
-  for (;;) {
-    const last = url.at(-1)
-    if (last && '.,;:!?\'"*_'.includes(last)) { url = url.slice(0, -1); continue }
-    if (last === ')' && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)) { url = url.slice(0, -1); continue }
-    if (last === ']' && (url.match(/\[/g)?.length ?? 0) < (url.match(/]/g)?.length ?? 0)) { url = url.slice(0, -1); continue }
-    return url
-  }
+function countChar(text: string, code: number): number {
+  let n = 0
+  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) === code) n += 1
+  return n
 }
 
-/** Prose with bare http(s), mailto, conversation:// URLs, and `/swarm board` hints turned into links. */
+function trimBareUrl(raw: string): string {
+  let end = raw.length
+  while (end > 0) {
+    const ch = raw[end - 1]!
+    if ('.,;:!?\'"*_'.includes(ch)) { end -= 1; continue }
+    if (ch === ')' && countChar(raw.slice(0, end), 40) < countChar(raw.slice(0, end), 41)) { end -= 1; continue }
+    if (ch === ']' && countChar(raw.slice(0, end), 91) < countChar(raw.slice(0, end), 93)) { end -= 1; continue }
+    break
+  }
+  return end === raw.length ? raw : raw.slice(0, end)
+}
+
 export function autolinked(text: string, nextKey: () => number): ReactNode[] {
+  if (!text.includes(':') && !text.includes('/')) return [text]
   const out: ReactNode[] = []
-  let last = 0
-  for (const match of text.matchAll(AUTOLINK_RE)) {
-    const start = match.index ?? 0
-    const [raw, bareUrl, swarmSlash] = match
+  let last = 0, m: RegExpExecArray | null
+  AUTOLINK_RE.lastIndex = 0
+  while ((m = AUTOLINK_RE.exec(text)) !== null) {
+    const start = m.index, [raw, bareUrl, swarmSlash] = m
     if (swarmSlash) {
-      const slashOffset = swarmSlash.indexOf('/')
-      const tokenStart = start + slashOffset
+      const tokenStart = start + swarmSlash.indexOf('/')
       if (tokenStart > last) out.push(text.slice(last, tokenStart))
-      out.push(<ChatLink key={`s${nextKey()}`} label="Open Immortals →" href="sidecar://immortals/board" />)
+      out.push(<ChatLink key={`s${nextKey()}`} label="View board" href="sidecar://immortals/board" />)
       last = start + raw.length
       continue
     }
     if (!bareUrl) continue
     const url = trimBareUrl(bareUrl)
-    if (/^conversation:/i.test(url)) {
-      if (linkTargetOf(url).kind !== 'conversation') continue
-      if (start > last) out.push(text.slice(last, start))
-      out.push(<ChatLink key={`c${nextKey()}`} label={url} href={url} />)
-      last = start + url.length
-      continue
-    }
-    if (!externalUrlOf(url)) continue
+    const isConv = /^conversation:/i.test(url)
+    if (isConv ? linkTargetOf(url).kind !== 'conversation' : !externalUrlOf(url)) continue
     if (start > last) out.push(text.slice(last, start))
-    out.push(<ChatLink key={`u${nextKey()}`} label={url} href={url} />)
+    out.push(<ChatLink key={`${isConv ? 'c' : 'u'}${nextKey()}`} label={url} href={url} />)
     last = start + url.length
   }
   if (!out.length) return [text]

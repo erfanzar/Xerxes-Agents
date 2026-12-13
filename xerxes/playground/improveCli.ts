@@ -3,16 +3,24 @@
 
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { NativeEvaluationAgent } from './harness.js'
-import { createNativeHardTasks } from './hardTasks.js'
+
+import {
+  cliWriters,
+  createAgentForContext,
+  errorMessage,
+  isRecord,
+  loadSessionPortFactory,
+  positiveInteger,
+  requiredArgument,
+  type StandardSuiteCliDependencies,
+} from './cliCommon.js'
 import type { NativeHardTask } from './hard.js'
-import { createEvaluationIsolation, type EvaluationIsolation } from './isolation.js'
+import { createNativeHardTasks } from './hardTasks.js'
 import {
   formatImprovementPlan, formatImprovementReport, planImprovement, runImprovement,
   type CandidateWorkspacePort, type HarnessCandidate, type HarnessEdit, type ImproveBudget,
 } from './improve.js'
-import type { EvaluationSessionPort, EvaluationSessionPortFactory } from './types.js'
+import { createEvaluationIsolation, type EvaluationIsolation } from './isolation.js'
 
 export const IMPROVE_CLI_USAGE = [
   'Usage: bun run --cwd xerxes playground:improve -- --transport <module> --proposals <json> --max-candidates N --max-task-runs N [options]',
@@ -31,7 +39,7 @@ export const IMPROVE_CLI_USAGE = [
   '  description, apply: { path: "relative/harness/file", content: "full replacement" } }',
   'Harness paths resolve against the current directory. Only referenced files are copied.',
   'The explicit transport receives a separate candidate workspace and home; it must load',
-  'that workspace\'s harness files and honor cancellation/close. No credentials are discovered.',
+  "that workspace's harness files and honor cancellation/close. No credentials are discovered.",
   'This command never applies recommendations to the source repository.',
 ].join('\n')
 
@@ -48,53 +56,41 @@ export interface ImproveCliOptions {
   readonly runRoot: string
 }
 
-export interface ImproveCliDependencies {
+export interface ImproveCliDependencies extends StandardSuiteCliDependencies {
   readonly cwd?: string
-  readonly createIsolation?: (options: Parameters<typeof createEvaluationIsolation>[0]) => Promise<EvaluationIsolation>
-  readonly createSessionPort?: EvaluationSessionPortFactory
   readonly tasks?: readonly NativeHardTask[]
   readonly signal?: AbortSignal
-  readonly write?: (text: string) => void | Promise<void>
-  readonly writeError?: (text: string) => void | Promise<void>
 }
 
 export function parseImproveCliOptions(args: readonly string[], cwd = process.cwd()): ImproveCliOptions {
-  let help = false
-  let dryRun = false
-  let transportModule: string | undefined
-  let proposalsFile: string | undefined
-  let maxCandidates: number | undefined
-  let maxTaskRuns: number | undefined
-  let maxTokens: number | undefined
-  let maxWallMs: number | undefined
-  let keyword: string | undefined
+  let help = false, dryRun = false
+  let transportModule: string | undefined, proposalsFile: string | undefined, keyword: string | undefined
+  let maxCandidates: number | undefined, maxTaskRuns: number | undefined, maxTokens: number | undefined, maxWallMs: number | undefined
   let runRoot = resolve(cwd, '.xerxes', 'evaluations')
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]!
-    if (argument === '--') continue
-    if (argument === '--help' || argument === '-h') { help = true; continue }
-    if (argument === '--dry-run') { dryRun = true; continue }
-    const value = requiredArgument(args[index + 1], argument)
-    switch (argument) {
-      case '--transport': transportModule = resolve(cwd, value); break
-      case '--proposals': proposalsFile = resolve(cwd, value); break
-      case '--max-candidates': maxCandidates = positiveNumber(value, argument); break
-      case '--max-task-runs': maxTaskRuns = positiveNumber(value, argument); break
-      case '--max-tokens': maxTokens = positiveNumber(value, argument); break
-      case '--max-wall-ms': maxWallMs = positiveNumber(value, argument); break
-      case '--keyword': case '-k': keyword = value; break
-      case '--run-root': runRoot = resolve(cwd, value); break
-      default: throw new TypeError(`unknown argument: ${argument}`)
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === '--') continue
+    if (arg === '--help' || arg === '-h') { help = true; continue }
+    if (arg === '--dry-run') { dryRun = true; continue }
+    const val = requiredArgument(args[++i], arg)
+    switch (arg) {
+      case '--transport': transportModule = resolve(cwd, val); break
+      case '--proposals': proposalsFile = resolve(cwd, val); break
+      case '--max-candidates': maxCandidates = positiveInteger(Number(val), arg); break
+      case '--max-task-runs': maxTaskRuns = positiveInteger(Number(val), arg); break
+      case '--max-tokens': maxTokens = positiveInteger(Number(val), arg); break
+      case '--max-wall-ms': maxWallMs = positiveInteger(Number(val), arg); break
+      case '--keyword': case '-k': keyword = val; break
+      case '--run-root': runRoot = resolve(cwd, val); break
+      default: throw new TypeError(`unknown argument: ${arg}`)
     }
-    index += 1
   }
   return { help, dryRun, transportModule, proposalsFile, maxCandidates, maxTaskRuns, maxTokens, maxWallMs, keyword, runRoot }
 }
 
 /** Exported process-style CLI entry for offline tests and embedding, with no credential discovery. */
 export async function runImproveCli(args: readonly string[], dependencies: ImproveCliDependencies = {}): Promise<number> {
-  const write = dependencies.write ?? ((text: string) => { process.stdout.write(text) })
-  const writeError = dependencies.writeError ?? ((text: string) => { process.stderr.write(text) })
+  const { write, writeError } = cliWriters(dependencies)
   const cwd = resolve(dependencies.cwd ?? process.cwd())
   let options: ImproveCliOptions
   try { options = parseImproveCliOptions(args, cwd) } catch (error) {
@@ -113,7 +109,7 @@ export async function runImproveCli(args: readonly string[], dependencies: Impro
   let isolation: EvaluationIsolation | undefined
   try {
     const proposals = parseProposals(JSON.parse(await readFile(options.proposalsFile, 'utf8')))
-    const tasks = (dependencies.tasks ?? createNativeHardTasks()).filter(task => options.keyword === undefined || task.name.includes(options.keyword))
+    const tasks = (dependencies.tasks ?? createNativeHardTasks()).filter(t => options.keyword === undefined || t.name.includes(options.keyword))
     const budget: ImproveBudget = {
       maxCandidates: options.maxCandidates, maxTaskRuns: options.maxTaskRuns,
       ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
@@ -122,27 +118,22 @@ export async function runImproveCli(args: readonly string[], dependencies: Impro
     const plan = planImprovement({ baseline: { id: 'baseline', edits: [] }, proposals, tasks, budget })
     await write(`${formatImprovementPlan(plan)}\n`)
     if (options.dryRun) return 0
-    // Snapshot and validate all harness files before importing any provider transport.
-    const snapshot = await snapshotHarness(cwd, plan.candidates.flatMap(candidate => candidate.edits))
+    const snapshot = await snapshotHarness(cwd, plan.candidates.flatMap(c => c.edits))
     isolation = await (dependencies.createIsolation ?? createEvaluationIsolation)({ rootDirectory: options.runRoot })
     await chmod(isolation.runDirectory, 0o700)
     const factory = dependencies.createSessionPort ?? await loadSessionPortFactory(options.transportModule!)
-    const workspaces = copyWorkspaces(isolation.workspaceDirectory, snapshot)
     const controller = new AbortController()
     const cancel = () => controller.abort()
     process.once('SIGINT', cancel)
     try {
       const result = await runImprovement(plan, {
-        workspaces, tasks,
+        workspaces: copyWorkspaces(isolation.workspaceDirectory, snapshot),
+        tasks,
         signal: dependencies.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, dependencies.signal]),
         agentFor: async directory => {
           const homeDirectory = join(directory, '.improve-home')
           await mkdir(homeDirectory, { mode: 0o700 })
-          const transport = await factory({ homeDirectory, runDirectory: directory, workspaceDirectory: directory })
-          assertSessionPort(transport)
-          return new NativeEvaluationAgent({
-            start: { homeDirectory, permissionMode: 'accept-all', workspaceDirectory: directory }, transport,
-          })
+          return (await createAgentForContext({ homeDirectory, runDirectory: directory, workspaceDirectory: directory }, factory)).agent
         },
       })
       await write(`${formatImprovementReport(result)}\n`)
@@ -160,7 +151,7 @@ export async function improveMain(args: readonly string[] = process.argv.slice(2
 
 function copyWorkspaces(root: string, snapshot: ReadonlyMap<string, string>): CandidateWorkspacePort {
   return {
-    create: async (_candidateId, edits) => {
+    create: async (_id, edits) => {
       const directory = await mkdtemp(join(root, 'candidate-'))
       try {
         for (const [path, content] of snapshot) await writeCandidateFile(directory, path, content)
@@ -177,21 +168,18 @@ function copyWorkspaces(root: string, snapshot: ReadonlyMap<string, string>): Ca
 async function snapshotHarness(sourceDirectory: string, edits: readonly HarnessEdit[]): Promise<ReadonlyMap<string, string>> {
   const root = await realpath(sourceDirectory)
   const snapshot = new Map<string, string>()
-  for (const path of new Set(edits.map(edit => edit.apply.path))) {
+  for (const path of new Set(edits.map(e => e.apply.path))) {
     const source = childPath(root, path)
-    let current = root
-    let missing = false
+    let current = root, missing = false
     for (const part of relative(root, source).split(sep)) {
       current = join(current, part)
       try {
-        const info = await lstat(current)
-        if (info.isSymbolicLink()) throw new Error(`harness file symlink is not allowed: ${path}`)
+        if ((await lstat(current)).isSymbolicLink()) throw new Error(`harness file symlink is not allowed: ${path}`)
       } catch (error) {
-        if (isMissing(error)) { missing = true; break }
+        if (isRecord(error) && error.code === 'ENOENT') { missing = true; break }
         throw error
       }
     }
-    // A missing target is a new file, absent from baseline and created by its edit.
     if (missing) continue
     const canonical = await realpath(source)
     childPath(root, relative(root, canonical))
@@ -209,7 +197,9 @@ async function writeCandidateFile(directory: string, path: string, content: stri
 function childPath(root: string, path: string): string {
   const target = resolve(root, path)
   const child = relative(root, target)
-  if (!child || child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child) || isAbsolute(path)) throw new Error(`harness path must remain inside its candidate directory: ${path}`)
+  if (!child || child === '..' || child.startsWith(`..${sep}`) || isAbsolute(child) || isAbsolute(path)) {
+    throw new Error(`harness path must remain inside its candidate directory: ${path}`)
+  }
   return target
 }
 
@@ -225,40 +215,13 @@ function parseProposals(value: unknown): HarnessCandidate[] | HarnessEdit[] {
 }
 
 function parseEdit(value: unknown): HarnessEdit {
-  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.description !== 'string' || (value.scope !== 'INV' && value.scope !== 'DOM') || (value.target !== 'agent_yaml' && value.target !== 'skill' && value.target !== 'prompt_addendum') || !isRecord(value.apply) || typeof value.apply.path !== 'string' || typeof value.apply.content !== 'string') {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.description !== 'string'
+    || (value.scope !== 'INV' && value.scope !== 'DOM')
+    || (value.target !== 'agent_yaml' && value.target !== 'skill' && value.target !== 'prompt_addendum')
+    || !isRecord(value.apply) || typeof value.apply.path !== 'string' || typeof value.apply.content !== 'string') {
     throw new Error('each edit requires id, scope INV|DOM, target agent_yaml|skill|prompt_addendum, description, and apply: { path, content }')
   }
   return { id: value.id, scope: value.scope, target: value.target, description: value.description, apply: { path: value.apply.path, content: value.apply.content } }
 }
-
-async function loadSessionPortFactory(modulePath: string): Promise<EvaluationSessionPortFactory> {
-  const loaded: unknown = await import(pathToFileURL(modulePath).href)
-  if (!isRecord(loaded) || typeof loaded.createEvaluationSessionPort !== 'function') throw new TypeError(`${modulePath} must export createEvaluationSessionPort(context)`)
-  return loaded.createEvaluationSessionPort as EvaluationSessionPortFactory
-}
-
-function assertSessionPort(value: unknown): asserts value is EvaluationSessionPort {
-  if (!isRecord(value) || !['approve', 'close', 'reset', 'start', 'submit'].every(method => typeof value[method] === 'function')) {
-    throw new TypeError('createEvaluationSessionPort(context) must return an EvaluationSessionPort')
-  }
-}
-
-function positiveNumber(value: string, name: string): number {
-  const number = Number(value)
-  if (!Number.isSafeInteger(number) || number <= 0) throw new Error(`${name} must be a positive integer`)
-  return number
-}
-
-function requiredArgument(value: string | undefined, name: string): string {
-  if (value === undefined || !value.trim() || value.startsWith('-')) throw new Error(`${name} requires a non-empty value`)
-  return value.trim()
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isMissing(error: unknown): boolean { return isRecord(error) && error.code === 'ENOENT' }
-function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
 if (import.meta.main) process.exitCode = await improveMain()

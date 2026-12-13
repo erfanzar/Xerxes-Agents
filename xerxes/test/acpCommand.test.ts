@@ -6,24 +6,9 @@ import { expect, test } from 'bun:test'
 import { ACP_HELP, parseAcpCommandOptions } from '../src/acp/command.js'
 
 test('ACP command parser retains the native ACP launch contract', () => {
-  expect(parseAcpCommandOptions([])).toEqual({
-    help: false,
-    permissionMode: undefined,
-    projectDirectory: undefined,
-    writeRegistry: false,
-  })
-  expect(parseAcpCommandOptions([
-    '--project-dir',
-    '/workspace',
-    '--permission-mode',
-    'manual',
-    '--write-registry',
-  ])).toEqual({
-    help: false,
-    permissionMode: 'manual',
-    projectDirectory: '/workspace',
-    writeRegistry: true,
-  })
+  expect(parseAcpCommandOptions([])).toEqual({ help: false, permissionMode: undefined, projectDirectory: undefined, writeRegistry: false })
+  expect(parseAcpCommandOptions(['--project-dir', '/workspace', '--permission-mode', 'manual', '--write-registry']))
+    .toEqual({ help: false, permissionMode: 'manual', projectDirectory: '/workspace', writeRegistry: true })
   expect(parseAcpCommandOptions(['--help'])).toMatchObject({ help: true })
   expect(ACP_HELP).toContain('xerxes-acp')
 })

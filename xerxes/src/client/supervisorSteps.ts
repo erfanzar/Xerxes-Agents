@@ -3,35 +3,26 @@
 
 import type { SupervisorMessage, SupervisorStep } from './hubParsers.js'
 
-/**
- * Live steps of a XERXES turn, shared by the desktop and the phone. The Hub
- * streams steps without storing them; a turn's steps are finished once a
- * XERXES reply (or the Hub's "XERXES stopped" notice) lands at or after the
- * last step. Notices posted mid-turn ("XERXES did: …") do not finish it.
- */
+/** Live steps of a XERXES turn, shared by Desktop and Mobile. Browser-safe. */
 
-/** A message that ends a turn: XERXES's reply or the Hub's stop notice. */
-export function endsTurn(message: Pick<SupervisorMessage, 'role' | 'text'>): boolean {
-  return message.role === 'xerxes' || (message.role === 'system' && message.text.startsWith('XERXES stopped'))
-}
+export const endsTurn = (m: Pick<SupervisorMessage, 'role' | 'text'>): boolean =>
+  m.role === 'xerxes' || (m.role === 'system' && m.text.startsWith('XERXES stopped'))
 
 export function stepsFinished(steps: readonly SupervisorStep[], messages: readonly SupervisorMessage[]): boolean {
   const last = steps.at(-1)
-  if (last === undefined) return true
+  if (!last) return true
   const at = Date.parse(last.at)
-  return messages.some(message => endsTurn(message) && Date.parse(message.at) >= at)
+  return messages.some(m => endsTurn(m) && Date.parse(m.at) >= at)
 }
 
-/** The steps of the turn still running, or none once it has finished. */
-export function liveSteps(steps: readonly SupervisorStep[] | undefined, messages: readonly SupervisorMessage[]): readonly SupervisorStep[] {
-  return steps !== undefined && steps.length > 0 && !stepsFinished(steps, messages) ? steps : []
-}
+export const liveSteps = (steps: readonly SupervisorStep[] | undefined, messages: readonly SupervisorMessage[]): readonly SupervisorStep[] =>
+  steps && steps.length > 0 && !stepsFinished(steps, messages) ? steps : []
 
-/** What XERXES is doing right now, for the live status line; undefined before the first step. */
 export function stepPhrase(steps: readonly SupervisorStep[]): string | undefined {
-  const running = [...steps].reverse().find(step => step.kind === 'tool' && step.state === 'running')
-  if (running !== undefined) return `${running.text}…`
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const s = steps[i]!
+    if (s.kind === 'tool' && s.state === 'running') return `${s.text}…`
+  }
   const last = steps.at(-1)
-  if (last === undefined) return undefined
-  return last.kind === 'say' ? last.text : 'Working…'
+  return !last ? undefined : last.kind === 'say' ? last.text : 'Working…'
 }

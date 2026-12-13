@@ -2,12 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 export const ACP_PERMISSION_MODES = ['accept-all', 'auto', 'manual'] as const
-
 export type AcpPermissionMode = (typeof ACP_PERMISSION_MODES)[number]
 
 export interface AcpCommandOptions {
   readonly help: boolean
-  /** Undefined when the flag is absent: the runtime.permission_mode setting applies. */
   readonly permissionMode: AcpPermissionMode | undefined
   readonly projectDirectory: string | undefined
   readonly writeRegistry: boolean
@@ -30,49 +28,22 @@ Options:
 
 /** Parse the public ACP launcher flags without starting a provider-backed runtime. */
 export function parseAcpCommandOptions(args: readonly string[]): AcpCommandOptions {
-  let help = false
-  let permissionMode: AcpPermissionMode | undefined
-  let projectDirectory: string | undefined
-  let writeRegistry = false
-
-  for (let index = 0; index < args.length; index += 1) {
-    const argument = args[index]
-    if (argument === '--help' || argument === '-h') {
-      help = true
-      continue
-    }
-    if (argument === '--write-registry') {
-      writeRegistry = true
-      continue
-    }
-    if (argument === '--permission-mode') {
-      const value = requiredOptionValue(args, index, argument)
-      if (!isAcpPermissionMode(value)) {
-        throw new Error(`--permission-mode must be one of: ${ACP_PERMISSION_MODES.join(', ')}`)
-      }
-      permissionMode = value
-      index += 1
-      continue
-    }
-    if (argument === '--project-dir') {
-      projectDirectory = requiredOptionValue(args, index, argument)
-      index += 1
-      continue
-    }
-    throw new Error(`Unknown ACP option: ${argument}`)
+  let help = false, writeRegistry = false, permissionMode: AcpPermissionMode | undefined, projectDirectory: string | undefined
+  const reqVal = (index: number, option: string): string => {
+    const value = args[index + 1]
+    if (!value || value.startsWith('-')) throw new Error(`${option} requires a value`)
+    return value
   }
-
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === '--help' || arg === '-h') help = true
+    else if (arg === '--write-registry') writeRegistry = true
+    else if (arg === '--permission-mode') {
+      const val = reqVal(i++, arg)
+      if (!(ACP_PERMISSION_MODES as readonly string[]).includes(val)) throw new Error(`--permission-mode must be one of: ${ACP_PERMISSION_MODES.join(', ')}`)
+      permissionMode = val as AcpPermissionMode
+    } else if (arg === '--project-dir') projectDirectory = reqVal(i++, arg)
+    else throw new Error(`Unknown ACP option: ${arg}`)
+  }
   return Object.freeze({ help, permissionMode, projectDirectory, writeRegistry })
-}
-
-function isAcpPermissionMode(value: string): value is AcpPermissionMode {
-  return (ACP_PERMISSION_MODES as readonly string[]).includes(value)
-}
-
-function requiredOptionValue(args: readonly string[], index: number, option: string): string {
-  const value = args[index + 1]
-  if (!value || value.startsWith('-')) {
-    throw new Error(`${option} requires a value`)
-  }
-  return value
 }

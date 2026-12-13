@@ -4,7 +4,7 @@
 // Run with: SMOKE_PROJECT_DIR=.. bun scripts/smokeTuiComplete.ts
 import { GatewayClient } from '../src/ui/gatewayClient.js'
 
-const client = new GatewayClient({ projectDir: process.env.SMOKE_PROJECT_DIR })
+const client = new GatewayClient(process.env.SMOKE_PROJECT_DIR === undefined ? {} : { projectDir: process.env.SMOKE_PROJECT_DIR })
 
 try {
   await client.start()

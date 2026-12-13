@@ -1,63 +1,40 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
-import { testRender } from '@opentui/react/test-utils'
-import { act } from 'react'
-import { expect, it, vi } from 'vitest'
-import { GatewayProvider } from '../app/gatewayContext.js'
-import type { GatewayServices } from '../app/interfaces.js'
+import { afterEach, expect, it, vi } from 'vitest'
+import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { LspSettingsOverlay } from '../opentui/lspSettingsOverlay.js'
 import { DARK_THEME } from '../theme.js'
-import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { pressEscape, pressKey, pressKeys, type RenderScreen, type RpcFn, waitForCond, waitForFrame, withGateway } from './support/overlayRenderHarness.js'
+
 const row = { name: 'typescript', enabled: true, languageId: 'typescript', extensions: ['.ts'], timeoutMs: 30000, configuredFields: ['command', 'env'] }
 const settings = { ok: true, revision: 'a'.repeat(64), servers: [row] }
+const withLsp = (rpc: RpcFn, fn: (screen: RenderScreen, spy: ReturnType<typeof vi.fn>) => Promise<void>, width = 120, height = 36) =>
+  withGateway(<LspSettingsOverlay t={DARK_THEME} />, ({ screen, rpc: spy }) => fn(screen, spy), { width, height, rpc })
+afterEach(() => resetOverlayState())
 
-it.each([[220, 65], [40, 18]])('keeps failed drafts and closes without losing the transcript at %ix%i', async (width, height) => {
-  const rpc = vi.fn(async (method: string) => method === 'lsp.settings.get' ? settings : { ok: false, error: 'Settings changed' })
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><LspSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width, height })
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('typescript') })
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'update', changes: { enabled: false } }))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('false'); expect(screen.captureCharFrame()).not.toContain('Saving/loading') })
-    patchOverlayState({ lspSettings: true }); await act(async () => screen.mockInput.pressKey('ESCAPE'))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') }); await act(async () => screen.mockInput.pressKey('y'))
-    await vi.waitFor(() => expect(getOverlayState().lspSettings).toBe(false))
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
+it.each([[220, 65], [40, 18]])('keeps failed drafts and closes without losing the transcript at %ix%i', (width, height) =>
+  withLsp(async m => m === 'lsp.settings.get' ? settings : { ok: false, error: 'Settings changed' }, async (screen, rpc) => {
+    await waitForFrame(screen, 'typescript'); await pressKeys(screen, ['RETURN', 'CTRL+s'])
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'update', changes: { enabled: false } }))
+    await waitForFrame(screen, f => f.includes('false') && !f.includes('Saving/loading'))
+    patchOverlayState({ lspSettings: true }); await pressEscape(screen); await waitForFrame(screen, 'Discard changes?')
+    await pressKey(screen, 'y'); await waitForCond(() => expect(getOverlayState().lspSettings).toBe(false))
+  }, width, height))
 
-it('confirms removal and uses the saved revision for later edits', async () => {
-  const rpc = vi.fn(async (method: string, params: unknown) => method === 'lsp.settings.get' ? settings : { ...settings, revision: 'b'.repeat(64), servers: (params as { action: string }).action === 'remove' ? [] : [{ ...row, enabled: false }] })
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><LspSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 36 })
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('typescript') })
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Saved.') })
-    await act(async () => screen.mockInput.pressKey('F4'))
-    await act(async () => screen.mockInput.pressKey('n'))
-    expect(rpc.mock.calls.filter(([method]) => method === 'lsp.settings.save')).toHaveLength(1)
-    await act(async () => screen.mockInput.pressKey('F4'))
-    await act(async () => screen.mockInput.pressKey('y'))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: 'b'.repeat(64), action: 'remove' }))
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
+it('confirms removal and uses the saved revision for later edits', () =>
+  withLsp(async (m, p) => m === 'lsp.settings.get' ? settings : { ...settings, revision: 'b'.repeat(64), servers: p?.action === 'remove' ? [] : [{ ...row, enabled: false }] }, async (screen, rpc) => {
+    await waitForFrame(screen, 'typescript'); await pressKeys(screen, ['RETURN', 'CTRL+s']); await waitForFrame(screen, 'Saved.')
+    await pressKeys(screen, ['F4', 'n']); expect(rpc.mock.calls.filter(([m]) => m === 'lsp.settings.save')).toHaveLength(1)
+    await pressKeys(screen, ['F4', 'y'])
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: 'b'.repeat(64), action: 'remove' }))
+  }))
 
-it('creates a server by entering language, suffixes and command', async () => {
-  const rpc = vi.fn(async (method: string) => method === 'lsp.settings.get' ? { ...settings, servers: [] } : settings)
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><LspSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 36 })
-  const press = async (key: string) => { await act(async () => screen.mockInput.pressKey(key)); await screen.flush() }
-  const enter = async (text: string) => { await act(async () => screen.mockInput.typeText(text)); await press('RETURN') }
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('F2  Add server') })
-    await press('F2'); await enter('typescript')
-    await press('RETURN'); await enter('typescript')
-    await press('TAB'); await press('RETURN'); await act(async () => screen.mockInput.typeText('[".ts"]')); await act(async () => screen.mockInput.pressKey('s', { ctrl: true })); await screen.flush()
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true })); await screen.flush()
+it('creates a server by entering language, suffixes and command', () =>
+  withLsp(async m => m === 'lsp.settings.get' ? { ...settings, servers: [] } : settings, async (screen, rpc) => {
+    await waitForFrame(screen, 'F2  Add server')
+    await pressKeys(screen, ['F2', { type: 'typescript' }, 'RETURN', 'RETURN', { type: 'typescript' }, 'RETURN', 'TAB', 'RETURN', { type: '[".ts"]' }, 'CTRL+s', 'CTRL+s'])
     expect(rpc).not.toHaveBeenCalledWith('lsp.settings.save', expect.anything())
-    await press('TAB'); await press('RETURN'); await enter('language-server')
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'create', changes: { languageId: 'typescript', extensions: ['.ts'], command: 'language-server' } }))
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
+    await pressKeys(screen, ['TAB', 'RETURN', { type: 'language-server' }, 'RETURN', 'CTRL+s'])
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('lsp.settings.save', { name: 'typescript', revision: settings.revision, action: 'create', changes: { languageId: 'typescript', extensions: ['.ts'], command: 'language-server' } }))
+  }))

@@ -1,99 +1,39 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Policy router (M2.1): pick a local or cloud route per call.
- *
- * Privacy decides which routes are ALLOWED; the router only optimizes among
- * them. When nothing allowed fits it says so (`no_allowed_route`) and lists
- * every exclusion; it never falls back to a disallowed route. With mode `off`
- * it never reorders or substitutes anything.
- */
-
 import { ValidationError } from '../core/errors.js'
 import type { ConfiguredRoute } from './config.js'
-import type {
-  BudgetState,
-  DataBoundaryMode,
-  DataTrust,
-  RouteCandidate,
-  RouteDecision,
-  RouteExclusion,
-  RoutingMode,
-  StepKind,
-  TaskRequirements,
-} from './types.js'
+import type { BudgetState, DataBoundaryMode, DataTrust, RouteCandidate, RouteDecision, RouteExclusion, RoutingMode, StepKind, TaskRequirements } from './types.js'
 
 const LOCAL_FIRST_KINDS: ReadonlySet<StepKind> = new Set<StepKind>(['tool_use', 'summarize', 'analysis'])
 const STRONG_FIRST_KINDS: ReadonlySet<StepKind> = new Set<StepKind>(['reasoning', 'review', 'plan'])
 
 export interface PolicyRouterOptions {
-  readonly mode: RoutingMode
-  /** Routes in declared order. A missing `trust` is resolved through `trustOf`, then fails closed to `cloud`. */
-  readonly routes: readonly ConfiguredRoute[]
-  readonly boundaryMode: DataBoundaryMode
-  readonly trustOf?: (profile: string) => DataTrust | undefined
-  readonly now?: () => number
+  readonly mode: RoutingMode; readonly routes: readonly ConfiguredRoute[]; readonly boundaryMode: DataBoundaryMode
+  readonly trustOf?: (profile: string) => DataTrust | undefined; readonly now?: () => number
 }
 
-/**
- * Estimated USD for one call. Undefined unless BOTH prices are known: an
- * unknown price is never invented.
- */
-export function estimateCostUsd(
-  route: Pick<RouteCandidate, 'inputUsdPerMTok' | 'outputUsdPerMTok'>,
-  inputTokens: number,
-  outputTokens: number,
-): number | undefined {
-  if (
-    route.inputUsdPerMTok === undefined
-    || route.outputUsdPerMTok === undefined
-    || !Number.isFinite(route.inputUsdPerMTok)
-    || route.inputUsdPerMTok < 0
-    || !Number.isFinite(route.outputUsdPerMTok)
-    || route.outputUsdPerMTok < 0
-    || !Number.isFinite(inputTokens)
-    || inputTokens < 0
-    || !Number.isFinite(outputTokens)
-    || outputTokens < 0
-  ) {
-    return undefined
-  }
-  const total = (inputTokens * route.inputUsdPerMTok + outputTokens * route.outputUsdPerMTok) / 1_000_000
+export function estimateCostUsd(route: Pick<RouteCandidate, 'inputUsdPerMTok' | 'outputUsdPerMTok'>, inputTokens: number, outputTokens: number): number | undefined {
+  const { inputUsdPerMTok: inP, outputUsdPerMTok: outP } = route
+  if (inP === undefined || outP === undefined || !Number.isFinite(inP) || inP < 0 || !Number.isFinite(outP) || outP < 0
+    || !Number.isFinite(inputTokens) || inputTokens < 0 || !Number.isFinite(outputTokens) || outputTokens < 0) return undefined
+  const total = (inputTokens * inP + outputTokens * outP) / 1_000_000
   return Number.isFinite(total) && total >= 0 ? total : undefined
 }
 
-/** One short line plus the excluded routes, for `/route explain`. */
 export function renderRouteDecision(decision: RouteDecision): string {
-  const lines: string[] = []
-  if (decision.ok) {
-    const { route } = decision
-    const cost = decision.estimatedCostUsd === undefined ? '' : `, est. $${decision.estimatedCostUsd.toFixed(4)}`
-    lines.push(`route ${route.id} (${route.profile}/${route.model}, ${route.trust}) via ${decision.source}: ${decision.reason}${cost}`)
-  } else {
-    lines.push(`no allowed route: ${decision.reason}`)
-  }
+  const lines = [decision.ok
+    ? `route ${decision.route.id} (${decision.route.profile}/${decision.route.model}, ${decision.route.trust}) via ${decision.source}: ${decision.reason}${decision.estimatedCostUsd === undefined ? '' : `, est. $${decision.estimatedCostUsd.toFixed(4)}`}`
+    : `no allowed route: ${decision.reason}`]
   for (const item of decision.excluded) lines.push(`  excluded ${item.id}: ${item.reason}`)
   return lines.join('\n')
 }
 
-function compareCost(a: number | undefined, b: number | undefined): number {
-  if (a !== undefined && b !== undefined) return a - b
-  if (a !== undefined) return -1
-  if (b !== undefined) return 1
-  return 0
-}
+const compareCost = (a: number | undefined, b: number | undefined): number =>
+  a !== undefined && b !== undefined ? a - b : a !== undefined ? -1 : b !== undefined ? 1 : 0
 
-interface Scored {
-  readonly route: RouteCandidate
-  readonly order: number
-  readonly cost: number | undefined
-}
-
-interface Choice {
-  readonly route: RouteCandidate
-  readonly reason: string
-}
+interface Scored { readonly route: RouteCandidate; readonly order: number; readonly cost: number | undefined }
+interface Choice { readonly route: RouteCandidate; readonly reason: string }
 
 export class PolicyRouter {
   private readonly mode: RoutingMode
@@ -102,53 +42,32 @@ export class PolicyRouter {
   private readonly now: () => number
 
   constructor(options: PolicyRouterOptions) {
-    this.mode = options.mode
-    this.boundaryMode = options.boundaryMode
-    this.now = options.now ?? (() => performance.now())
+    this.mode = options.mode; this.boundaryMode = options.boundaryMode; this.now = options.now ?? (() => performance.now())
     const seen = new Set<string>()
     this.routes = options.routes.map((route): RouteCandidate => {
       if (seen.has(route.id)) throw new ValidationError('routes', `duplicate route id "${route.id}"`, route.id)
       seen.add(route.id)
-      const trust: DataTrust = route.trust ?? options.trustOf?.(route.profile) ?? 'cloud'
-      return { ...route, trust }
+      return { ...route, trust: route.trust ?? options.trustOf?.(route.profile) ?? 'cloud' }
     })
   }
 
   decide(req: TaskRequirements, budget?: BudgetState, fixed?: RouteCandidate): RouteDecision {
-    const start = this.now()
-    const elapsed = (): number => Math.max(0, this.now() - start)
-    if (this.mode === 'off') return this.decideOff(req, fixed, elapsed)
-
-    const excluded: RouteExclusion[] = []
-    const allowed: RouteCandidate[] = []
+    const start = this.now(), elapsed = () => Math.max(0, this.now() - start)
+    if (this.mode === 'off') {
+      const route = fixed ?? this.routes[0]
+      if (!route) return this.noRoute([], elapsed(), 'routing is off and no route is configured')
+      const refusal = this.boundaryReason(route, req)
+      if (refusal !== undefined) return this.noRoute([{ id: route.id, reason: refusal }], elapsed())
+      return this.chosen({ route, reason: fixed ? 'routing is off: using the configured model' : 'routing is off: using the first configured route' }, 'fixed', req, undefined, [], elapsed())
+    }
+    const excluded: RouteExclusion[] = [], allowed: RouteCandidate[] = []
     for (const route of this.routes) {
       const reason = this.exclusionReason(route, req, budget)
       if (reason === undefined) allowed.push(route)
       else excluded.push({ id: route.id, reason })
     }
-    if (allowed.length === 0) return this.noRoute(excluded, elapsed(), this.routes.length === 0 ? 'no routes are configured' : undefined)
-
+    if (!allowed.length) return this.noRoute(excluded, elapsed(), this.routes.length === 0 ? 'no routes are configured' : undefined)
     return this.chosen(this.chooseByRules(allowed, req), 'rules', req, budget, excluded, elapsed())
-  }
-
-  /**
-   * Routing off: keep today's selection. Only the data boundary may still
-   * refuse it (privacy is not an optimization); budget, context and tier are
-   * not applied because they would change behavior that is meant to be fixed.
-   */
-  private decideOff(req: TaskRequirements, fixed: RouteCandidate | undefined, elapsed: () => number): RouteDecision {
-    const route = fixed ?? this.routes[0]
-    if (route === undefined) return this.noRoute([], elapsed(), 'routing is off and no route is configured')
-    const refusal = this.boundaryReason(route, req)
-    if (refusal !== undefined) return this.noRoute([{ id: route.id, reason: refusal }], elapsed())
-    return this.chosen(
-      { route, reason: fixed ? 'routing is off: using the configured model' : 'routing is off: using the first configured route' },
-      'fixed',
-      req,
-      undefined,
-      [],
-      elapsed(),
-    )
   }
 
   private boundaryReason(route: RouteCandidate, req: TaskRequirements): string | undefined {
@@ -163,12 +82,10 @@ export class PolicyRouter {
     if (boundary !== undefined) return boundary
     if (req.placement === 'local' && route.trust !== 'local') return 'placement requires a local route'
     if (req.placement === 'cloud' && route.trust === 'local') return 'placement requires a cloud route'
-    const outputTokens = req.estimatedOutputTokens ?? 0
-    if (!Number.isFinite(req.estimatedInputTokens) || req.estimatedInputTokens < 0 || !Number.isFinite(outputTokens) || outputTokens < 0) {
-      return 'estimated token count is invalid'
-    }
-    if (route.contextLimit !== undefined && route.contextLimit < req.estimatedInputTokens + outputTokens) {
-      return `context limit ${route.contextLimit} is below the estimated ${req.estimatedInputTokens + outputTokens} tokens`
+    const out = req.estimatedOutputTokens ?? 0
+    if (!Number.isFinite(req.estimatedInputTokens) || req.estimatedInputTokens < 0 || !Number.isFinite(out) || out < 0) return 'estimated token count is invalid'
+    if (route.contextLimit !== undefined && route.contextLimit < req.estimatedInputTokens + out) {
+      return `context limit ${route.contextLimit} is below the estimated ${req.estimatedInputTokens + out} tokens`
     }
     if (req.minTier !== undefined) {
       if (route.tier === undefined) return `tier is unknown but the step needs tier ${req.minTier}`
@@ -176,10 +93,8 @@ export class PolicyRouter {
     }
     if (budget?.remainingUsd !== undefined) {
       if (!Number.isFinite(budget.remainingUsd)) return 'remaining USD budget is invalid'
-      const cost = estimateCostUsd(route, req.estimatedInputTokens, outputTokens)
-      if (cost !== undefined && cost > budget.remainingUsd) {
-        return `estimated $${cost.toFixed(4)} exceeds the remaining budget $${budget.remainingUsd.toFixed(4)}`
-      }
+      const cost = estimateCostUsd(route, req.estimatedInputTokens, out)
+      if (cost !== undefined && cost > budget.remainingUsd) return `estimated $${cost.toFixed(4)} exceeds the remaining budget $${budget.remainingUsd.toFixed(4)}`
     }
     if (budget?.remainingCalls !== undefined && (!Number.isFinite(budget.remainingCalls) || budget.remainingCalls <= 0) && route.trust !== 'local') {
       return 'no cloud calls remain in the budget'
@@ -188,56 +103,31 @@ export class PolicyRouter {
   }
 
   private chooseByRules(allowed: readonly RouteCandidate[], req: TaskRequirements): Choice {
-    const outputTokens = req.estimatedOutputTokens ?? 0
-    const scored: Scored[] = allowed.map((route, order) => ({
-      route,
-      order,
-      cost: estimateCostUsd(route, req.estimatedInputTokens, outputTokens),
-    }))
-    const byCost = (a: Scored, b: Scored): number => compareCost(a.cost, b.cost) || a.order - b.order
-    const first = (list: readonly Scored[]): Scored => {
-      const head = list[0]
-      if (head === undefined) throw new Error('chooseByRules requires at least one allowed route')
-      return head
-    }
-
+    const out = req.estimatedOutputTokens ?? 0
+    const scored: Scored[] = allowed.map((route, order) => ({ route, order, cost: estimateCostUsd(route, req.estimatedInputTokens, out) }))
+    const byCost = (a: Scored, b: Scored) => compareCost(a.cost, b.cost) || a.order - b.order
     if (LOCAL_FIRST_KINDS.has(req.kind)) {
-      const locals = scored.filter((item) => item.route.trust === 'local').sort(byCost)
-      if (locals.length > 0) {
-        const pick = first(locals)
-        return { route: pick.route, reason: `${req.kind} work prefers a local route; ${pick.route.id} is the best allowed local route` }
-      }
-      const pick = first([...scored].sort(byCost))
+      const locals = scored.filter(i => i.route.trust === 'local').sort(byCost)
+      if (locals.length) return { route: locals[0]!.route, reason: `${req.kind} work prefers a local route; ${locals[0]!.route.id} is the best allowed local route` }
+      const pick = [...scored].sort(byCost)[0]!
       return { route: pick.route, reason: `${req.kind} work prefers a local route but none is allowed; ${pick.route.id} is the cheapest allowed route` }
     }
     if (STRONG_FIRST_KINDS.has(req.kind)) {
-      const ranked = [...scored].sort((a, b) => (b.route.tier ?? 0) - (a.route.tier ?? 0) || byCost(a, b))
-      const pick = first(ranked)
+      const pick = [...scored].sort((a, b) => (b.route.tier ?? 0) - (a.route.tier ?? 0) || byCost(a, b))[0]!
       const tier = pick.route.tier === undefined ? 'with no declared tier' : `at tier ${pick.route.tier}`
       return { route: pick.route, reason: `${req.kind} work prefers the highest tier; ${pick.route.id} is the strongest allowed route, ${tier}` }
     }
-    const pick = first([...scored].sort(byCost))
+    const pick = [...scored].sort(byCost)[0]!
     return { route: pick.route, reason: `no placement preference for ${req.kind} work; ${pick.route.id} is the cheapest allowed route in declared order` }
   }
 
-  private chosen(
-    choice: Choice,
-    source: 'fixed' | 'rules',
-    req: TaskRequirements,
-    budget: BudgetState | undefined,
-    excluded: readonly RouteExclusion[],
-    decisionMs: number,
-  ): RouteDecision {
+  private chosen(choice: Choice, source: 'fixed' | 'rules', req: TaskRequirements, budget: BudgetState | undefined, excluded: readonly RouteExclusion[], decisionMs: number): RouteDecision {
     const cost = estimateCostUsd(choice.route, req.estimatedInputTokens, req.estimatedOutputTokens ?? 0)
-    const note = budget?.remainingUsd !== undefined && cost === undefined
-      ? ` (price unknown, so the USD budget was not checked for ${choice.route.id})`
-      : ''
-    const base = { ok: true, route: choice.route, source, reason: `${choice.reason}${note}`, excluded, decisionMs } as const
-    return cost === undefined ? base : { ...base, estimatedCostUsd: cost }
+    const note = budget?.remainingUsd !== undefined && cost === undefined ? ` (price unknown, so the USD budget was not checked for ${choice.route.id})` : ''
+    return { ok: true, route: choice.route, source, reason: `${choice.reason}${note}`, excluded, decisionMs, ...(cost === undefined ? {} : { estimatedCostUsd: cost }) }
   }
 
   private noRoute(excluded: readonly RouteExclusion[], decisionMs: number, detail?: string): RouteDecision {
-    const reason = detail ?? `all ${excluded.length} configured route${excluded.length === 1 ? ' is' : 's are'} excluded`
-    return { ok: false, code: 'no_allowed_route', reason, excluded, decisionMs }
+    return { ok: false, code: 'no_allowed_route', reason: detail ?? `all ${excluded.length} configured route${excluded.length === 1 ? ' is' : 's are'} excluded`, excluded, decisionMs }
   }
 }

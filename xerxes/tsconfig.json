@@ -25,6 +25,8 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsc-runtime.tsbuildinfo",
     "types": ["bun"]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],

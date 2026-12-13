@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { LlmDelta } from '../llms/client.js'
-import { LocalProviderRelay, LocalProviderRelayError, type RelayPeer, type RelayFailureCode } from './localProviderRelay.js'
+import { LocalProviderRelay, LocalProviderRelayError, type RelayFailureCode, type RelayPeer } from './localProviderRelay.js'
 import { decodeRelayDelta, decodeRelayRequest, MAX_RELAY_DELTA_BYTES, type ProviderRelayReply } from './providerRelayProtocol.js'
 
 interface Call {
@@ -14,23 +14,26 @@ interface Call {
   failure?: RelayFailureCode
 }
 
-/** One endpoint belongs to one consented grant and authenticated transport peer.
- * Pull replies contain bounded batches. The remote side never receives the
- * local grant token, provider endpoint, credentials or client object. */
 export class LocalProviderEndpoint {
   private readonly calls = new Map<string, Call>()
   private closed = false
   private closedReason: RelayFailureCode | undefined
-  constructor(private readonly relay: LocalProviderRelay, private readonly peer: RelayPeer, private readonly token: string,
-    private readonly idleTimeoutMs = 60_000, private readonly batchSize = 32) {
-    if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0 || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 256) throw new LocalProviderRelayError('invalid_request')
+
+  constructor(
+    private readonly relay: LocalProviderRelay,
+    private readonly peer: RelayPeer,
+    private readonly token: string,
+    private readonly idleTimeoutMs = 60_000,
+    private readonly batchSize = 32,
+  ) {
+    if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0 || !Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > 256) {
+      throw new LocalProviderRelayError('invalid_request')
+    }
   }
 
   async handle(value: unknown): Promise<ProviderRelayReply> {
     if (this.closed) return { error: this.closedReason ?? 'grant_unavailable' }
-    let id: string | undefined
-    let call: Call | undefined
-    let ownsPull = false
+    let id: string | undefined, call: Call | undefined, ownsPull = false
     const deltas: LlmDelta[] = []
     try {
       const frame = decodeRelayRequest(value)
@@ -53,8 +56,6 @@ export class LocalProviderEndpoint {
       call.pending = true
       ownsPull = true
       let bytes = 0, deadline = 0
-      // Wait for the first delta, then collect available output for at most
-      // four milliseconds. At most one prefetch survives a response boundary.
       while (deltas.length < this.batchSize) {
         if (deltas.length && (bytes >= 64 * 1024 || Date.now() >= deadline)) break
         call.prefetched ??= call.iterator.next()
@@ -74,8 +75,6 @@ export class LocalProviderEndpoint {
       return { done: false, deltas }
     } catch (error) {
       const code = this.closedReason ?? (error instanceof LocalProviderRelayError ? error.code : 'provider_failed')
-      // Preserve already received text when a later provider chunk fails.
-      // Revocation/expiry/cancellation must still stop delivery immediately.
       if (ownsPull && call && deltas.length && code === 'provider_failed' && !call.controller.signal.aborted) {
         call.failure = code
         return { done: false, deltas }
@@ -97,9 +96,6 @@ export class LocalProviderEndpoint {
     this.calls.delete(id)
     clearTimeout(call.timer)
     call.controller.abort()
-    // A noncooperative provider may never settle next(). Do not let its queued
-    // return block disconnect; the grant keeps counting that active backend
-    // request until it settles, preventing extra concurrency from being granted.
     void call.iterator.return(undefined).catch(() => {})
   }
 }
@@ -109,15 +105,14 @@ function abortableNext(pending: Promise<IteratorResult<LlmDelta>>, signal: Abort
     const cancel = () => { signal.removeEventListener('abort', cancel); reject(new LocalProviderRelayError('cancelled')) }
     if (signal.aborted) { cancel(); return }
     signal.addEventListener('abort', cancel, { once: true })
-    pending.then(value => { signal.removeEventListener('abort', cancel); resolve(value) }, error => {
-      signal.removeEventListener('abort', cancel); reject(error)
-    })
+    pending.then(v => { signal.removeEventListener('abort', cancel); resolve(v) }, e => { signal.removeEventListener('abort', cancel); reject(e) })
   })
 }
 
 function within<T>(pending: Promise<T>, ms: number): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => resolve(undefined), ms)
-    pending.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
+    timer.unref?.()
+    pending.then(v => { clearTimeout(timer); resolve(v) }, e => { clearTimeout(timer); reject(e) })
   })
 }

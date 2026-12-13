@@ -3,11 +3,16 @@
 
 import { expect, test } from 'bun:test'
 
+import { claudeCodeLogin } from '../src/auth/claudeCodeLogin.js'
+import { discoverUsageWindows, fetchKimiUsage, fetchZaiUsage, windowNameForSeconds, type ProviderUsageReport } from '../src/auth/usage.js'
 import { buildUsageReport, resetIn, UsageReportCache, usageSourceFor } from '../src/auth/usageReport.js'
-import type { ProviderUsageReport } from '../src/auth/usage.js'
+import { windowLabel, windowNote } from '../src/auth/usageView.js'
+import { ConfigurationError } from '../src/core/errors.js'
 
 const profile = (name: string, provider: string, extra: { api_key?: string; active?: boolean; base_url?: string } = {}) =>
   ({ name, provider, api_key: extra.api_key ?? '', base_url: extra.base_url ?? '', model: `${provider}-model`, active: extra.active ?? false })
+const ccJson = (accessToken: string, expiresAt: number, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ claudeAiOauth: { accessToken, expiresAt, ...extra } })
 
 test('every imported profile gets an answer: windows, unsupported, or the reason', async () => {
   const calls: string[] = []
@@ -22,7 +27,7 @@ test('every imported profile gets an answer: windows, unsupported, or the reason
       return { provider: source, planType: 'pro', fetchedAt: 1_000, windows: [{ label: '5-hour', usedPercent: 12, resetAfterSeconds: 3_600 }, { label: 'weekly', usedPercent: 7 }] } satisfies ProviderUsageReport
     },
   })
-  expect(report.map(entry => [entry.profile, entry.status])).toEqual([['codex', 'ok'], ['zai', 'error'], ['openai', 'unsupported']])
+  expect(report.map(e => [e.profile, e.status])).toEqual([['codex', 'ok'], ['zai', 'error'], ['openai', 'unsupported']])
   expect(report[0]).toMatchObject({ active: true, plan: 'pro', source: 'codex', windows: [{ label: '5-hour', usedPercent: 12 }, { label: 'weekly', usedPercent: 7 }] })
   expect(report[1]!.message).toContain('401')
   expect(report[2]!.message).toContain('does not publish usage limits')
@@ -31,8 +36,7 @@ test('every imported profile gets an answer: windows, unsupported, or the reason
 
 test('profiles sharing one login are fetched once; separate keys are fetched separately; failures are not cached', async () => {
   const cache = new UsageReportCache(60_000)
-  let fetches = 0
-  let fail = true
+  let fetches = 0, fail = true
   const fetchUsage = async (source: 'claude' | 'codex' | 'kimi' | 'zai') => {
     fetches += 1
     if (source === 'zai' && fail) throw new Error('offline')
@@ -40,10 +44,10 @@ test('profiles sharing one login are fetched once; separate keys are fetched sep
   }
   const profiles = [profile('codex-a', 'openai-codex'), profile('codex-b', 'codex'), profile('zai-1', 'zai', { api_key: 'k1' }), profile('zai-2', 'zai', { api_key: 'k2' })]
   await buildUsageReport(profiles, { cache, fetchUsage })
-  expect(fetches).toBe(3) // one Codex login, two Z.ai keys
+  expect(fetches).toBe(3)
   fail = false
   await buildUsageReport(profiles, { cache, fetchUsage })
-  expect(fetches).toBe(5) // the failed Z.ai fetches retried; Codex came from cache
+  expect(fetches).toBe(5)
   await buildUsageReport(profiles, { cache, fetchUsage, refresh: true })
   expect(fetches).toBe(8)
 })
@@ -66,20 +70,21 @@ test('the host decides the source: a kimi profile on api.moonshot.cn is a Moonsh
 
 test('pay-as-you-go keys report their balance or spend limit from the provider', async () => {
   const seen: string[] = []
-  const fetchImplementation = async (url: string, init?: RequestInit) => {
-    seen.push(`${url} ${(init?.headers as Record<string, string>).Authorization}`)
-    const body = url.includes('openrouter') ? { data: { usage: 2.5, limit: 10, is_free_tier: false } }
-      : url.includes('deepseek') ? { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '4.20' }] }
-      : { code: 0, data: { available_balance: 88.5 } }
-    return new Response(JSON.stringify(body), { status: 200 })
-  }
   const report = await buildUsageReport([
     profile('or', 'openrouter', { api_key: 'or-key' }),
     profile('ds', 'deepseek', { api_key: 'ds-key' }),
     profile('ms', 'kimi', { api_key: 'ms-key', base_url: 'https://api.moonshot.cn/v1' }),
     profile('nokey', 'deepseek'),
-  ], { fetchImplementation })
-  const byName = Object.fromEntries(report.map(entry => [entry.profile, entry]))
+  ], {
+    fetchImplementation: async (url, init) => {
+      seen.push(`${url} ${(init?.headers as Record<string, string>).Authorization}`)
+      const body = url.includes('openrouter') ? { data: { usage: 2.5, limit: 10, is_free_tier: false } }
+        : url.includes('deepseek') ? { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '4.20' }] }
+        : { code: 0, data: { available_balance: 88.5 } }
+      return Response.json(body)
+    },
+  })
+  const byName = Object.fromEntries(report.map(e => [e.profile, e]))
   expect(byName.or).toMatchObject({ status: 'ok', balance: '$7.50 left', windows: [{ label: 'Key limit', usedPercent: 25, detail: '$2.50 of $10.00' }] })
   expect(byName.ds).toMatchObject({ status: 'ok', balance: '$4.20 left', windows: [] })
   expect(byName.ms).toMatchObject({ status: 'ok', source: 'moonshot', balance: '¥88.50 left' })
@@ -93,10 +98,11 @@ test('pay-as-you-go keys report their balance or spend limit from the provider',
 })
 
 test('OpenRouter reports credit left and spend today, this week, this month and all time', async () => {
-  const fetchImplementation = async (url: string) => new Response(JSON.stringify(url.endsWith('/credits')
-    ? { data: { total_credits: 115, total_usage: 86.97 } }
-    : { data: { usage: 86.97, usage_daily: 0.0155, usage_weekly: 0.42, usage_monthly: 64.1, limit: null, is_free_tier: false } }), { status: 200 })
-  const [entry] = await buildUsageReport([profile('or', 'openrouter', { api_key: 'or-key' })], { fetchImplementation })
+  const [entry] = await buildUsageReport([profile('or', 'openrouter', { api_key: 'or-key' })], {
+    fetchImplementation: async url => Response.json(url.endsWith('/credits')
+      ? { data: { total_credits: 115, total_usage: 86.97 } }
+      : { data: { usage: 86.97, usage_daily: 0.0155, usage_weekly: 0.42, usage_monthly: 64.1, limit: null, is_free_tier: false } }),
+  })
   expect(entry).toMatchObject({ status: 'ok', balance: '$28.03 left', windows: [] })
   expect(entry!.facts).toEqual([
     { label: 'Credit left', value: '$28.03 of $115.00' },
@@ -106,45 +112,38 @@ test('OpenRouter reports credit left and spend today, this week, this month and 
     { label: 'All time (this key)', value: '$86.97' },
   ])
 
-  // A key that cannot read account credits still reports its own spend.
-  const keyOnly = async (url: string) => url.endsWith('/credits')
-    ? new Response('{}', { status: 403 })
-    : new Response(JSON.stringify({ data: { usage: 3.5, usage_daily: 1 } }), { status: 200 })
-  const [limited] = await buildUsageReport([profile('or', 'openrouter', { api_key: 'other-key' })], { fetchImplementation: keyOnly })
+  const [limited] = await buildUsageReport([profile('or', 'openrouter', { api_key: 'other-key' })], {
+    fetchImplementation: async url => url.endsWith('/credits') ? new Response('{}', { status: 403 }) : Response.json({ data: { usage: 3.5, usage_daily: 1 } }),
+  })
   expect(limited).toMatchObject({ status: 'ok', balance: '$3.50 spent' })
   expect(limited!.facts).toEqual([{ label: 'Spent today', value: '$1.00' }, { label: 'All time (this key)', value: '$3.50' }])
 })
 
 test('built-in profiles the user never signed into are left out unless active', async () => {
-  const { ConfigurationError } = await import('../src/core/errors.js')
   const signedOut = async () => { throw new ConfigurationError('codex_auth', 'No ChatGPT session found.') }
   const profiles = [profile('cc', 'claude-code'), profile('codex', 'openai-codex')]
-  const hidden = await buildUsageReport(profiles, { fetchUsage: signedOut, hideWhenSignedOut: new Set(['cc', 'codex']) })
-  expect(hidden).toEqual([])
-  const active = await buildUsageReport([{ ...profiles[1]!, active: true }], { fetchUsage: signedOut, hideWhenSignedOut: new Set(['codex']) })
-  expect(active).toMatchObject([{ profile: 'codex', status: 'error', message: 'No ChatGPT session found.' }])
-  // A network failure is not "never signed in": it stays visible.
-  const offline = await buildUsageReport([profiles[0]!], { fetchUsage: async () => { throw new Error('fetch failed') }, hideWhenSignedOut: new Set(['cc']) })
-  expect(offline).toMatchObject([{ profile: 'cc', source: 'claude', status: 'error' }])
+  expect(await buildUsageReport(profiles, { fetchUsage: signedOut, hideWhenSignedOut: new Set(['cc', 'codex']) })).toEqual([])
+  expect(await buildUsageReport([{ ...profiles[1]!, active: true }], { fetchUsage: signedOut, hideWhenSignedOut: new Set(['codex']) }))
+    .toMatchObject([{ profile: 'codex', status: 'error', message: 'No ChatGPT session found.' }])
+  expect(await buildUsageReport([profiles[0]!], { fetchUsage: async () => { throw new Error('fetch failed') }, hideWhenSignedOut: new Set(['cc']) }))
+    .toMatchObject([{ profile: 'cc', source: 'claude', status: 'error' }])
 })
 
-test('window labels keep the model a window covers and move quantities to the note', async () => {
-  const { windowLabel, windowNote } = await import('../src/auth/usageView.js')
-  expect([windowLabel({ label: 'weekly', usedPercent: 1, detail: 'opus' }), windowNote({ label: 'weekly', usedPercent: 1, detail: 'opus' })]).toEqual(['Weekly · opus', undefined])
-  expect([windowLabel({ label: 'weekly', usedPercent: 1, detail: 'tokens_limit' }), windowNote({ label: 'weekly', usedPercent: 1, detail: 'tokens_limit' })]).toEqual(['Weekly', undefined])
-  expect([windowLabel({ label: '5-hour', usedPercent: 1, detail: '1250000 remaining' }), windowNote({ label: '5-hour', usedPercent: 1, detail: '1250000 remaining' })]).toEqual(['5-hour', '1.3M left'])
-  expect([windowLabel({ label: 'Key limit', usedPercent: 1, detail: '$2.50 of $10.00' }), windowNote({ label: 'Key limit', usedPercent: 1, detail: '$2.50 of $10.00' })]).toEqual(['Key limit', '$2.50 of $10.00'])
+test('window labels keep the model a window covers and move quantities to the note', () => {
+  const pair = (label: string, detail: string) => [windowLabel({ label, usedPercent: 1, detail }), windowNote({ label, usedPercent: 1, detail })]
+  expect(pair('weekly', 'opus')).toEqual(['Weekly · opus', undefined])
+  expect(pair('weekly', 'tokens_limit')).toEqual(['Weekly', undefined])
+  expect(pair('5-hour', '1250000 remaining')).toEqual(['5-hour', '1.3M left'])
+  expect(pair('Key limit', '$2.50 of $10.00')).toEqual(['Key limit', '$2.50 of $10.00'])
 })
 
-// Shapes captured from the live endpoints on 2026-09-24 (identifiers removed).
 test('Kimi Code: the weekly total and 5-hour window are read the way Kimi’s own CLI reads them', async () => {
-  const { fetchKimiUsage } = await import('../src/auth/usage.js')
   const body = {
     usage: { limit: '100', used: '86', remaining: '14', resetTime: '2026-09-26T19:46:33.714067Z' },
     limits: [{ window: { duration: 300, timeUnit: 'TIME_UNIT_MINUTE' }, detail: { limit: '100', remaining: '100', resetTime: '2026-09-24T13:46:33.714067Z' } }],
     usages: { limit_5h: { used_ratio: 0, reset_time: '2026-09-24T13:46:32Z' }, limit_7d: { used_ratio: 0, reset_time: '2026-09-26T19:46:32Z' } },
   }
-  const report = await fetchKimiUsage('token', { fetchImplementation: async () => new Response(JSON.stringify(body)) })
+  const report = await fetchKimiUsage('token', { fetchImplementation: async () => Response.json(body) })
   expect(report.windows).toEqual([
     { label: 'weekly', usedPercent: 86, resetsAt: Date.parse('2026-09-26T19:46:33.714Z'), detail: '14 remaining' },
     { label: '5-hour', usedPercent: 0, resetsAt: Date.parse('2026-09-24T13:46:33.714Z'), detail: '100 remaining' },
@@ -152,24 +151,27 @@ test('Kimi Code: the weekly total and 5-hour window are read the way Kimi’s ow
 })
 
 test('Z.ai: CREDIT_LIMIT windows are named by unit × number, not by the type', async () => {
-  const { fetchZaiUsage } = await import('../src/auth/usage.js')
-  const body = { code: 200, data: { level: 'max', limits: [
-    { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 28000, currentValue: 0, remaining: 28000, percentage: 0 },
-    { type: 'CREDIT_LIMIT', unit: 6, number: 1, usage: 140000, currentValue: 0, remaining: 140000, percentage: 0, nextResetTime: 1790820130999 },
-  ] } }
-  const report = await fetchZaiUsage('key', { fetchImplementation: async () => new Response(JSON.stringify(body)) })
-  expect(report.windows.map(window => [window.label, window.detail, window.resetsAt])).toEqual([
-    ['5-hour', '28000 remaining', undefined],
-    ['weekly', '140000 remaining', 1790820130999],
-  ])
+  const body = {
+    code: 200,
+    data: {
+      level: 'max',
+      limits: [
+        { type: 'CREDIT_LIMIT', unit: 3, number: 5, usage: 28000, currentValue: 0, remaining: 28000, percentage: 0 },
+        { type: 'CREDIT_LIMIT', unit: 6, number: 1, usage: 140000, currentValue: 0, remaining: 140000, percentage: 0, nextResetTime: 1790820130999 },
+      ],
+    },
+  }
+  const report = await fetchZaiUsage('key', { fetchImplementation: async () => Response.json(body) })
+  expect(report.windows.map(w => [w.label, w.detail, w.resetsAt])).toEqual([['5-hour', '28000 remaining', undefined], ['weekly', '140000 remaining', 1790820130999]])
 })
 
-test('the fallback reads any quota payload: percentages, ratios, counts, durations, keyed windows', async () => {
-  const { discoverUsageWindows, windowNameForSeconds } = await import('../src/auth/usage.js')
-  expect(discoverUsageWindows({ data: { quotas: [
-    { name: 'Requests', limit: 200, used: 50, reset_in: 600 },
-    { window_seconds: 86_400, used_percent: 12 },
-  ], five_hour: { utilization: 40, resets_at: '2026-09-24T12:00:00Z' }, balance: '0' } })).toEqual([
+test('the fallback reads any quota payload: percentages, ratios, counts, durations, keyed windows', () => {
+  expect(discoverUsageWindows({
+    data: {
+      quotas: [{ name: 'Requests', limit: 200, used: 50, reset_in: 600 }, { window_seconds: 86_400, used_percent: 12 }],
+      five_hour: { utilization: 40, resets_at: '2026-09-24T12:00:00Z' }, balance: '0',
+    },
+  })).toEqual([
     { label: 'Requests', usedPercent: 25, resetAfterSeconds: 600, detail: '150 remaining' },
     { label: 'daily', usedPercent: 12 },
     { label: '5-hour', usedPercent: 40, resetsAt: Date.parse('2026-09-24T12:00:00Z') },
@@ -179,18 +181,23 @@ test('the fallback reads any quota payload: percentages, ratios, counts, duratio
 })
 
 test('Claude Code sign-in: keychain first, then ~/.claude/.credentials.json; expired stays visible', async () => {
-  const { claudeCodeLogin } = await import('../src/auth/claudeCodeLogin.js')
-  const stored = (token: string, expiresAt: number) => JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: 'r', expiresAt, subscriptionType: 'max' } })
   const now = () => 1_000
-  expect(await claudeCodeLogin({ platform: 'darwin', now, readKeychain: async () => stored('from-keychain', 2_000), readFileText: async () => stored('from-file', 2_000) }))
-    .toEqual({ accessToken: 'from-keychain', expiresAt: 2_000, subscriptionType: 'max' })
+  const enoent = async () => { throw new Error('ENOENT') }
+  expect(await claudeCodeLogin({
+    platform: 'darwin', now,
+    readKeychain: async () => ccJson('from-keychain', 2_000, { refreshToken: 'r', subscriptionType: 'max' }),
+    readFileText: async () => ccJson('from-file', 2_000, { refreshToken: 'r', subscriptionType: 'max' }),
+  })).toEqual({ accessToken: 'from-keychain', expiresAt: 2_000, subscriptionType: 'max' })
+
   const paths: string[] = []
-  expect((await claudeCodeLogin({ platform: 'linux', now, environment: { CLAUDE_CONFIG_DIR: '/cfg' }, readFileText: async path => { paths.push(path); return stored('from-file', 2_000) } })).accessToken).toBe('from-file')
+  expect((await claudeCodeLogin({
+    platform: 'linux', now, environment: { CLAUDE_CONFIG_DIR: '/cfg' },
+    readFileText: async p => { paths.push(p); return ccJson('from-file', 2_000, { refreshToken: 'r', subscriptionType: 'max' }) },
+  })).accessToken).toBe('from-file')
   expect(paths).toEqual(['/cfg/.credentials.json'])
-  const { ConfigurationError } = await import('../src/core/errors.js')
-  const missing = await claudeCodeLogin({ platform: 'darwin', now, readKeychain: async () => undefined, readFileText: async () => { throw new Error('ENOENT') } }).catch(error => error)
-  expect(missing).toBeInstanceOf(ConfigurationError)
-  const expired = await claudeCodeLogin({ platform: 'darwin', now, readKeychain: async () => stored('old', 500), readFileText: async () => { throw new Error('ENOENT') } }).catch(error => error)
+
+  expect(await claudeCodeLogin({ platform: 'darwin', now, readKeychain: async () => undefined, readFileText: enoent }).catch(e => e)).toBeInstanceOf(ConfigurationError)
+  const expired = await claudeCodeLogin({ platform: 'darwin', now, readKeychain: async () => ccJson('old', 500, { refreshToken: 'r', subscriptionType: 'max' }), readFileText: enoent }).catch(e => e)
   expect(expired).not.toBeInstanceOf(ConfigurationError)
   expect(String(expired.message)).toContain('lapsed')
 })
@@ -200,9 +207,9 @@ test('the cc profile reads its plan windows through Claude Code’s own sign-in 
   const report = await buildUsageReport([profile('cc', 'claude-code', { base_url: 'claude-code://local' } as never)], {
     hideWhenSignedOut: new Set(['cc']),
     claudeCodeLogin: async () => ({ accessToken: 'cc-token', subscriptionType: 'max' }),
-    fetchImplementation: async (url: string, init?: RequestInit) => {
+    fetchImplementation: async (url, init) => {
       seen.push(`${url} ${(init?.headers as Record<string, string>).Authorization}`)
-      return new Response(JSON.stringify({ five_hour: { utilization: 22, resets_at: '2026-09-24T18:00:00Z' }, seven_day: { utilization: 41 } }))
+      return Response.json({ five_hour: { utilization: 22, resets_at: '2026-09-24T18:00:00Z' }, seven_day: { utilization: 41 } })
     },
   })
   expect(report).toMatchObject([{ profile: 'cc', label: 'Claude Code', source: 'claude', status: 'ok', plan: 'max', windows: [{ label: '5-hour', usedPercent: 22 }, { label: 'weekly', usedPercent: 41 }] }])
@@ -210,23 +217,29 @@ test('the cc profile reads its plan windows through Claude Code’s own sign-in 
 })
 
 test('Claude Code sign-in: the freshest token wins across keychain and file, and an expiry says when', async () => {
-  const { claudeCodeLogin } = await import('../src/auth/claudeCodeLogin.js')
-  const stored = (token: string, expiresAt: number) => JSON.stringify({ claudeAiOauth: { accessToken: token, expiresAt } })
-  const fresh = await claudeCodeLogin({ platform: 'darwin', now: () => 1_000, readKeychain: async () => stored('stale-keychain', 500), readFileText: async () => stored('fresh-file', 9_000) })
-  expect(fresh.accessToken).toBe('fresh-file')
-  const expired = await claudeCodeLogin({ platform: 'darwin', now: () => Date.parse('2026-09-24T12:00:00Z'), readKeychain: async () => stored('a', Date.parse('2026-09-23T19:25:00Z')), readFileText: async () => stored('b', Date.parse('2026-09-12T07:44:00Z')) }).then(() => new Error('resolved'), (error: Error) => error)
-  // Never "sign-in expired": the person is signed in, only the access token lapsed.
+  expect((await claudeCodeLogin({
+    platform: 'darwin', now: () => 1_000,
+    readKeychain: async () => ccJson('stale-keychain', 500),
+    readFileText: async () => ccJson('fresh-file', 9_000),
+  })).accessToken).toBe('fresh-file')
+  const expired = await claudeCodeLogin({
+    platform: 'darwin', now: () => Date.parse('2026-09-24T12:00:00Z'),
+    readKeychain: async () => ccJson('a', Date.parse('2026-09-23T19:25:00Z')),
+    readFileText: async () => ccJson('b', Date.parse('2026-09-12T07:44:00Z')),
+  }).then(() => new Error('resolved'), (e: Error) => e)
   expect(expired.message).toMatch(/^You're signed in, but Claude Code's saved access token lapsed Sep 2[34]/)
   expect(expired.message).toContain('renews it on its next request')
 })
 
 test('a lapsed Claude Code token is read, never refreshed by Xerxes', async () => {
-  const { claudeCodeLogin } = await import('../src/auth/claudeCodeLogin.js')
-  const stored = (token: string, expiresAt: number) => JSON.stringify({ claudeAiOauth: { accessToken: token, expiresAt, refreshToken: 'rt' } })
   let reads = 0
-  const lapsed = await claudeCodeLogin({ platform: 'darwin', now: () => 1_000, readKeychain: async () => { reads += 1; return stored('stale', 500) }, readFileText: async () => { throw new Error('ENOENT') } }).catch((error: Error) => error)
+  const enoent = async () => { throw new Error('ENOENT') }
+  const lapsed = await claudeCodeLogin({
+    platform: 'darwin', now: () => 1_000,
+    readKeychain: async () => { reads += 1; return ccJson('stale', 500, { refreshToken: 'rt' }) },
+    readFileText: enoent,
+  }).catch((e: Error) => e)
   expect(lapsed).toBeInstanceOf(Error)
   expect(reads).toBe(1)
-  // Once Claude Code renews it on its own, the next read returns it.
-  expect((await claudeCodeLogin({ platform: 'darwin', now: () => 1_000, readKeychain: async () => stored('renewed', 9_000), readFileText: async () => { throw new Error('ENOENT') } })).accessToken).toBe('renewed')
+  expect((await claudeCodeLogin({ platform: 'darwin', now: () => 1_000, readKeychain: async () => ccJson('renewed', 9_000, { refreshToken: 'rt' }), readFileText: enoent })).accessToken).toBe('renewed')
 })

@@ -1,66 +1,32 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Shared validation and wire contract for VS Code extension appearance
- * settings. Pure TypeScript with zero DOM or VS Code imports so the extension
- * host, bridge, and renderer all enforce the exact same allow-lists.
- */
+/** Shared validation and wire contract for VS Code extension appearance settings. */
 
 export const SET_APPEARANCE_CHANNEL = 'host:set-appearance'
 export const APPEARANCE_PUSH_CHANNEL = 'desktop:appearance'
 
 export const VSCODE_STYLES = ['vibes', 'neo'] as const
 export type VscodeStyleChoice = typeof VSCODE_STYLES[number]
-
 export const VSCODE_THEMES = ['system', 'dark', 'light'] as const
 export type VscodeThemeChoice = typeof VSCODE_THEMES[number]
-
 export const VSCODE_FONT_SIZES = ['11', '12', '13', '15', '17'] as const
 export type VscodeFontSize = typeof VSCODE_FONT_SIZES[number]
-
 export const VSCODE_SIDEBAR_LAYOUTS = ['folders', 'inbox'] as const
 export type VscodeSidebarLayout = typeof VSCODE_SIDEBAR_LAYOUTS[number]
-
 export const VSCODE_UI_SCALES = [90, 100, 110, 125, 150, 175] as const
 export type VscodeUiScale = typeof VSCODE_UI_SCALES[number]
-
 export const VSCODE_SESSION_DENSITIES = ['compact', 'comfortable', 'detailed'] as const
 export type VscodeSessionDensity = typeof VSCODE_SESSION_DENSITIES[number]
-
 export const VSCODE_PALETTE_NAMES = [
-  'xerxes',
-  'obsidian',
-  'paseo',
-  'zinc',
-  'rose',
-  'grove',
-  'ocean',
-  'copper',
-  'iris',
-  'claude',
-  'nous',
-  'github',
-  'catppuccin',
-  'everforest',
-  'solarized',
-  'nous-alt',
-  'midnight',
-  'ember',
-  'mono',
-  'slate',
-  'cyberpunk',
-  'toxic-forest',
-  'electric-night',
-  'afterglow',
-  'mahogany',
+  'xerxes', 'obsidian', 'paseo', 'zinc', 'rose', 'grove', 'ocean', 'copper', 'iris', 'claude',
+  'nous', 'github', 'catppuccin', 'everforest', 'solarized', 'nous-alt', 'midnight', 'ember',
+  'mono', 'slate', 'cyberpunk', 'toxic-forest', 'electric-night', 'afterglow', 'mahogany',
 ] as const
 export type VscodePaletteName = typeof VSCODE_PALETTE_NAMES[number]
 
 const LEGACY_PALETTE_ALIASES: Readonly<Record<string, VscodePaletteName>> = {
-  't3-code': 'xerxes',
-  't3-chat': 'rose',
-  't3-ember': 'copper',
+  't3-code': 'xerxes', 't3-chat': 'rose', 't3-ember': 'copper',
 }
 
 export interface VscodeAppearance {
@@ -86,51 +52,32 @@ export interface VscodeAppearancePatch {
 }
 
 export const VSCODE_APPEARANCE_DEFAULTS: VscodeAppearance = {
-  style: 'vibes',
-  theme: 'system',
-  font: '12',
-  sidebarLayout: 'inbox',
-  uiScale: 100,
-  sessionDensity: 'comfortable',
-  terminalFont: '',
-  palette: 'xerxes',
+  style: 'vibes', theme: 'system', font: '12', sidebarLayout: 'inbox',
+  uiScale: 100, sessionDensity: 'comfortable', terminalFont: '', palette: 'xerxes',
 }
 
-export function normalizeVscodeStyle(value: unknown): VscodeStyleChoice | undefined {
-  if (value === 'vibes' || value === 'neo') return value
-  if (value === 'classic' || value === 'shading') return 'vibes'
-  return undefined
-}
+export const normalizeVscodeStyle = (v: unknown): VscodeStyleChoice | undefined =>
+  v === 'vibes' || v === 'neo' ? v : (v === 'classic' || v === 'shading' ? 'vibes' : undefined)
 
-export function normalizeVscodeTheme(value: unknown): VscodeThemeChoice | undefined {
-  return value === 'system' || value === 'dark' || value === 'light' ? value : undefined
-}
+export const normalizeVscodeTheme = (v: unknown): VscodeThemeChoice | undefined =>
+  v === 'system' || v === 'dark' || v === 'light' ? v : undefined
 
-export function normalizeVscodeFontSize(value: unknown): VscodeFontSize | undefined {
-  const str = typeof value === 'number' && Number.isFinite(value) ? String(value) : value
-  return VSCODE_FONT_SIZES.find(size => size === str)
-}
+export const normalizeVscodeFontSize = (v: unknown): VscodeFontSize | undefined =>
+  VSCODE_FONT_SIZES.find(s => s === (typeof v === 'number' && Number.isFinite(v) ? String(v) : v))
 
-export function normalizeVscodeSidebarLayout(value: unknown): VscodeSidebarLayout | undefined {
-  return value === 'folders' || value === 'inbox' ? value : undefined
-}
+export const normalizeVscodeSidebarLayout = (v: unknown): VscodeSidebarLayout | undefined =>
+  v === 'folders' || v === 'inbox' ? v : undefined
 
-export function normalizeVscodeUiScale(value: unknown): VscodeUiScale | undefined {
-  const num = typeof value === 'string' && value.trim() ? Number(value) : value
-  return VSCODE_UI_SCALES.find(scale => scale === num)
-}
+export const normalizeVscodeUiScale = (v: unknown): VscodeUiScale | undefined =>
+  VSCODE_UI_SCALES.find(s => s === (typeof v === 'string' && v.trim() ? Number(v) : v))
 
-export function normalizeVscodeSessionDensity(value: unknown): VscodeSessionDensity | undefined {
-  return value === 'compact' || value === 'comfortable' || value === 'detailed' ? value : undefined
-}
+export const normalizeVscodeSessionDensity = (v: unknown): VscodeSessionDensity | undefined =>
+  v === 'compact' || v === 'comfortable' || v === 'detailed' ? v : undefined
 
 export function normalizeVscodeTerminalFont(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
-  if (!trimmed) return ''
-  if (trimmed.length > 200 || /[;{}<>\\\n\r]/.test(trimmed)) return undefined
-  return trimmed
+  return !trimmed ? '' : (trimmed.length > 200 || /[;{}<>\\\n\r]/.test(trimmed) ? undefined : trimmed)
 }
 
 export function normalizeVscodePalette(value: unknown): VscodePaletteName | undefined {
@@ -138,13 +85,11 @@ export function normalizeVscodePalette(value: unknown): VscodePaletteName | unde
   const trimmed = value.trim().toLowerCase()
   if (!trimmed || trimmed === 'xerxes') return 'xerxes'
   const resolved = LEGACY_PALETTE_ALIASES[trimmed] ?? trimmed
-  return VSCODE_PALETTE_NAMES.find(name => name === resolved)
+  return VSCODE_PALETTE_NAMES.find(n => n === resolved)
 }
 
 export function normalizeVscodeAppearance(value: unknown): VscodeAppearance {
-  const raw = value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : {}
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
   return {
     style: normalizeVscodeStyle(raw.style) ?? VSCODE_APPEARANCE_DEFAULTS.style,
     theme: normalizeVscodeTheme(raw.theme) ?? VSCODE_APPEARANCE_DEFAULTS.theme,
@@ -157,79 +102,28 @@ export function normalizeVscodeAppearance(value: unknown): VscodeAppearance {
   }
 }
 
-/**
- * Strictly validates a partial appearance update crossing the webview bridge.
- * Rejects unknown keys or invalid field values rather than silently coercing.
- */
+const PATCH_VALIDATORS: Readonly<Record<keyof VscodeAppearance, readonly [(v: unknown) => unknown, string]>> = {
+  style: [normalizeVscodeStyle, 'invalid style'],
+  theme: [normalizeVscodeTheme, 'invalid theme'],
+  font: [normalizeVscodeFontSize, 'invalid font size'],
+  sidebarLayout: [normalizeVscodeSidebarLayout, 'invalid sidebar layout'],
+  uiScale: [normalizeVscodeUiScale, 'invalid UI scale'],
+  sessionDensity: [normalizeVscodeSessionDensity, 'invalid session density'],
+  terminalFont: [normalizeVscodeTerminalFont, 'invalid terminal font'],
+  palette: [normalizeVscodePalette, 'invalid colour theme'],
+}
+
+/** Strictly validates a partial appearance update crossing the webview bridge. */
 export function validateVscodeAppearancePatch(value: unknown): VscodeAppearancePatch {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('invalid appearance patch')
-  }
-  const raw = value as Record<string, unknown>
-  const patch: {
-    style?: VscodeStyleChoice
-    theme?: VscodeThemeChoice
-    font?: VscodeFontSize
-    sidebarLayout?: VscodeSidebarLayout
-    uiScale?: VscodeUiScale
-    sessionDensity?: VscodeSessionDensity
-    terminalFont?: string
-    palette?: VscodePaletteName
-  } = {}
-  for (const [key, entry] of Object.entries(raw)) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('invalid appearance patch')
+  const patch: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
     if (entry === undefined) continue
-    switch (key) {
-      case 'style': {
-        const style = normalizeVscodeStyle(entry)
-        if (!style) throw new TypeError('invalid style')
-        patch.style = style
-        break
-      }
-      case 'theme': {
-        const theme = normalizeVscodeTheme(entry)
-        if (!theme) throw new TypeError('invalid theme')
-        patch.theme = theme
-        break
-      }
-      case 'font': {
-        const font = normalizeVscodeFontSize(entry)
-        if (!font) throw new TypeError('invalid font size')
-        patch.font = font
-        break
-      }
-      case 'sidebarLayout': {
-        const sidebarLayout = normalizeVscodeSidebarLayout(entry)
-        if (!sidebarLayout) throw new TypeError('invalid sidebar layout')
-        patch.sidebarLayout = sidebarLayout
-        break
-      }
-      case 'uiScale': {
-        const uiScale = normalizeVscodeUiScale(entry)
-        if (uiScale === undefined) throw new TypeError('invalid UI scale')
-        patch.uiScale = uiScale
-        break
-      }
-      case 'sessionDensity': {
-        const sessionDensity = normalizeVscodeSessionDensity(entry)
-        if (!sessionDensity) throw new TypeError('invalid session density')
-        patch.sessionDensity = sessionDensity
-        break
-      }
-      case 'terminalFont': {
-        const terminalFont = normalizeVscodeTerminalFont(entry)
-        if (terminalFont === undefined) throw new TypeError('invalid terminal font')
-        patch.terminalFont = terminalFont
-        break
-      }
-      case 'palette': {
-        const palette = normalizeVscodePalette(entry)
-        if (!palette) throw new TypeError('invalid colour theme')
-        patch.palette = palette
-        break
-      }
-      default:
-        throw new TypeError(`unknown appearance setting: ${key}`)
-    }
+    const rule = Object.prototype.hasOwnProperty.call(PATCH_VALIDATORS, key) ? PATCH_VALIDATORS[key as keyof VscodeAppearance] : undefined
+    if (!rule) throw new TypeError(`unknown appearance setting: ${key}`)
+    const normalized = rule[0](entry)
+    if (normalized === undefined) throw new TypeError(rule[1])
+    patch[key] = normalized
   }
-  return patch
+  return patch as VscodeAppearancePatch
 }

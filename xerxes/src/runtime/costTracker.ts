@@ -4,202 +4,78 @@
 import type { QuerySource } from '../llms/client.js'
 import { calcCost, type CostSource } from '../llms/providerRegistry.js'
 
-
-/** Bucket used by aggregate views for events without an explicit scope. */
 export const UNSCOPED_COST_SCOPE = '(unscoped)'
-
-/**
- * The one source that is not housekeeping.
- *
- * Compared as a literal instead of importing the llms helper so the ledger
- * keeps a type-only dependency on the provider layer; the constant is typed as
- * {@link QuerySource}, so a typo or a renamed union member fails to compile.
- */
 const MAIN_COST_SOURCE: QuerySource = 'main'
 
-/** USD for a turn from published prices; undefined when nobody publishes one (recorded as 0, flagged unpriced). */
 export type CostCalculator = (model: string, inputTokens: number, outputTokens: number, source?: CostSource) => number | undefined
 
 export interface CostEventOptions {
-  readonly agentId?: string
-  readonly cacheCreationTokens?: number
-  readonly cacheReadTokens?: number
-  readonly costUsd: number
-  readonly inputTokens: number
-  readonly label?: string
-  readonly model: string
-  readonly outputTokens: number
-  readonly sessionId?: string
-  /** Why the call was made; absent on legacy events recorded before the dimension existed. */
-  readonly source?: QuerySource
-  readonly timestamp?: string
+  readonly agentId?: string; readonly cacheCreationTokens?: number; readonly cacheReadTokens?: number
+  readonly costUsd: number; readonly inputTokens: number; readonly label?: string; readonly model: string
+  readonly outputTokens: number; readonly sessionId?: string; readonly source?: QuerySource; readonly timestamp?: string
 }
-
 export interface CostEventRecord {
-  readonly agent_id: string | null
-  readonly cache_creation_tokens: number
-  readonly cache_read_tokens: number
-  readonly cost_usd: number
-  readonly in_tokens: number
-  readonly label: string
-  readonly model: string
-  readonly out_tokens: number
-  readonly session_id: string | null
-  readonly source: string | null
-  readonly timestamp: string
+  readonly agent_id: string | null; readonly cache_creation_tokens: number; readonly cache_read_tokens: number
+  readonly cost_usd: number; readonly in_tokens: number; readonly label: string; readonly model: string
+  readonly out_tokens: number; readonly session_id: string | null; readonly source: string | null; readonly timestamp: string
 }
-
 export interface LegacyCostEventRecord {
-  readonly cost_usd: number
-  readonly in_tokens: number
-  readonly label: string
-  readonly model: string
-  readonly out_tokens: number
-  readonly timestamp: string
+  readonly cost_usd: number; readonly in_tokens: number; readonly label: string
+  readonly model: string; readonly out_tokens: number; readonly timestamp: string
 }
-
 export interface RecordTurnOptions {
-  readonly agentId?: string
-  readonly cacheCreationTokens?: number
-  readonly cacheReadTokens?: number
-  /**
-   * Provider-served OpenAI service tier. `flex` prices at 0.5× and
-   * `priority` at 2× (2.5× for gpt-5.5), matching pi-ai's multipliers;
-   * unknown/absent tiers leave pricing untouched.
-   */
-  readonly serviceTier?: string
-  readonly sessionId?: string
-  readonly source?: QuerySource
-  readonly timestamp?: string
+  readonly agentId?: string; readonly cacheCreationTokens?: number; readonly cacheReadTokens?: number
+  readonly serviceTier?: string; readonly sessionId?: string; readonly source?: QuerySource; readonly timestamp?: string
 }
-
-
-export interface RecordRawOptions {
-  readonly agentId?: string
-  readonly sessionId?: string
-  readonly source?: QuerySource
-  readonly timestamp?: string
-}
-
+export interface RecordRawOptions { readonly agentId?: string; readonly sessionId?: string; readonly source?: QuerySource; readonly timestamp?: string }
 export interface CostTrackerOptions {
-  /** Default identity applied to events that omit an agent ID. */
-  readonly agentId?: string
-  /** Provider/model cost function; defaults to the shared pricing registry. */
-  readonly costCalculator?: CostCalculator
-  /** Injectable wall-clock for deterministic timestamps. */
-  readonly now?: () => Date
-  /** Default identity applied to events that omit a session ID. */
-  readonly sessionId?: string
-  /** Default source applied to events that omit one, e.g. a compaction-owned tracker. */
-  readonly source?: QuerySource
+  readonly agentId?: string; readonly costCalculator?: CostCalculator; readonly now?: () => Date
+  readonly sessionId?: string; readonly source?: QuerySource
 }
-
-/** Filters narrowing a source breakdown to one session and/or agent. */
-export interface CostSourceBreakdownOptions {
-  readonly agentId?: string
-  readonly sessionId?: string
-}
-
-/**
- * Answer to "how much of this spend was housekeeping".
- *
- * `untagged` is kept separate from both halves rather than folded into
- * housekeeping: events recorded before a call site was taught to pass a source
- * are unknown, not proven housekeeping, and merging them would overstate the
- * saving an auxiliary route appears to deliver.
- */
+export interface CostSourceBreakdownOptions { readonly agentId?: string; readonly sessionId?: string }
 export interface CostSourceBreakdown {
-  readonly bySource: Readonly<Record<string, CostAggregate>>
-  readonly housekeeping: CostAggregate
-  /** Housekeeping share of priced spend in [0, 1]; zero when nothing cost anything. */
-  readonly housekeepingCostShare: number
-  readonly main: CostAggregate
-  readonly total: CostAggregate
-  readonly untagged: CostAggregate
+  readonly bySource: Readonly<Record<string, CostAggregate>>; readonly housekeeping: CostAggregate
+  readonly housekeepingCostShare: number; readonly main: CostAggregate; readonly total: CostAggregate; readonly untagged: CostAggregate
 }
-
 export interface CostAggregate {
-  readonly cacheCreationTokens: number
-  readonly cacheHitRate: number
-  readonly cacheReadTokens: number
-  readonly costUsd: number
-  readonly inputTokens: number
-  readonly outputTokens: number
-  readonly tokens: number
-  readonly turns: number
+  readonly cacheCreationTokens: number; readonly cacheHitRate: number; readonly cacheReadTokens: number
+  readonly costUsd: number; readonly inputTokens: number; readonly outputTokens: number; readonly tokens: number; readonly turns: number
 }
 
-/**
- * Immutable record for one priced LLM or externally-priced operation.
- *
- * Token counts deliberately exclude cache reads from inputTokens, matching
- * the Python ledger. Cache reads and writes are retained separately so
- * pricing can be recalculated without losing raw provider usage.
- */
 export class CostEvent {
-  readonly agentId: string | undefined
-  readonly cacheCreationTokens: number
-  readonly cacheReadTokens: number
-  readonly costUsd: number
-  readonly inputTokens: number
-  readonly label: string
-  readonly model: string
-  readonly outputTokens: number
-  readonly sessionId: string | undefined
-  readonly source: QuerySource | undefined
-  readonly timestamp: string
+  readonly agentId: string | undefined; readonly cacheCreationTokens: number; readonly cacheReadTokens: number
+  readonly costUsd: number; readonly inputTokens: number; readonly label: string; readonly model: string
+  readonly outputTokens: number; readonly sessionId: string | undefined; readonly source: QuerySource | undefined; readonly timestamp: string
 
   constructor(options: CostEventOptions) {
-    this.model = stringValue(options.model, 'model')
+    this.model = strVal(options.model, 'model')
     this.inputTokens = tokenCount(options.inputTokens, 'inputTokens')
     this.outputTokens = tokenCount(options.outputTokens, 'outputTokens')
-    this.costUsd = finiteNumber(options.costUsd, 'costUsd')
-    this.label = stringValue(options.label ?? '', 'label')
-    this.timestamp = timestampValue(options.timestamp ?? new Date().toISOString())
+    this.costUsd = finiteNum(options.costUsd, 'costUsd')
+    this.label = strVal(options.label ?? '', 'label')
+    this.timestamp = timestampVal(options.timestamp ?? new Date().toISOString())
     this.cacheReadTokens = tokenCount(options.cacheReadTokens ?? 0, 'cacheReadTokens')
     this.cacheCreationTokens = tokenCount(options.cacheCreationTokens ?? 0, 'cacheCreationTokens')
-    this.sessionId = scopeValue(options.sessionId, 'sessionId')
-    this.agentId = scopeValue(options.agentId, 'agentId')
-    this.source = sourceValue(options.source)
+    this.sessionId = scopeVal(options.sessionId, 'sessionId')
+    this.agentId = scopeVal(options.agentId, 'agentId')
+    this.source = sourceVal(options.source)
     Object.freeze(this)
   }
 
-  /** Full persistence form including cache usage and session/agent attribution. */
   toRecord(): CostEventRecord {
     return {
-      model: this.model,
-      in_tokens: this.inputTokens,
-      out_tokens: this.outputTokens,
-      cost_usd: this.costUsd,
-      label: this.label,
-      timestamp: this.timestamp,
-      cache_read_tokens: this.cacheReadTokens,
-      cache_creation_tokens: this.cacheCreationTokens,
-      session_id: this.sessionId ?? null,
-      agent_id: this.agentId ?? null,
-      source: this.source ?? null,
+      model: this.model, in_tokens: this.inputTokens, out_tokens: this.outputTokens, cost_usd: this.costUsd,
+      label: this.label, timestamp: this.timestamp, cache_read_tokens: this.cacheReadTokens,
+      cache_creation_tokens: this.cacheCreationTokens, session_id: this.sessionId ?? null,
+      agent_id: this.agentId ?? null, source: this.source ?? null,
     }
   }
 
-  /** Python cost_tracker.py serialization shape, retained for old ledgers. */
   toLegacyRecord(): LegacyCostEventRecord {
-    return {
-      model: this.model,
-      in_tokens: this.inputTokens,
-      out_tokens: this.outputTokens,
-      cost_usd: this.costUsd,
-      label: this.label,
-      timestamp: this.timestamp,
-    }
+    return { model: this.model, in_tokens: this.inputTokens, out_tokens: this.outputTokens, cost_usd: this.costUsd, label: this.label, timestamp: this.timestamp }
   }
 }
 
-/**
- * Append-only LLM cost ledger with cache-aware pricing and scope aggregates.
- *
- * A tracker can serve one session by supplying sessionId at construction, or
- * a host-wide ledger by attaching sessionId and agentId to individual events.
- */
 export class CostTracker {
   private readonly calculator: CostCalculator
   private readonly clock: () => Date
@@ -207,372 +83,162 @@ export class CostTracker {
   private readonly defaultSessionId: string | undefined
   private readonly defaultSource: QuerySource | undefined
   private readonly ledger: CostEvent[] = []
+  private cachedTotals: CostAggregate | undefined
 
   constructor(options: CostTrackerOptions = {}) {
     this.calculator = options.costCalculator ?? calcCost
     this.clock = options.now ?? (() => new Date())
-    this.defaultSessionId = scopeValue(options.sessionId, 'sessionId')
-    this.defaultAgentId = scopeValue(options.agentId, 'agentId')
-    this.defaultSource = sourceValue(options.source)
+    this.defaultSessionId = scopeVal(options.sessionId, 'sessionId')
+    this.defaultAgentId = scopeVal(options.agentId, 'agentId')
+    this.defaultSource = sourceVal(options.source)
   }
 
-  /** Snapshot event list; callers cannot mutate the underlying ledger array. */
-  get events(): readonly CostEvent[] {
-    return [...this.ledger]
-  }
+  private totals(): CostAggregate { return (this.cachedTotals ??= aggregate(this.ledger)) }
+  get events(): readonly CostEvent[] { return [...this.ledger] }
+  get eventCount(): number { return this.ledger.length }
+  get totalCostUsd(): number { return this.totals().costUsd }
+  get totalCost(): number { return this.totals().costUsd }
+  get totalInputTokens(): number { return this.totals().inputTokens }
+  get totalOutputTokens(): number { return this.totals().outputTokens }
+  get totalTokens(): number { return this.totals().tokens }
+  get totalCacheReadTokens(): number { return this.totals().cacheReadTokens }
+  get totalCacheCreationTokens(): number { return this.totals().cacheCreationTokens }
 
-  get eventCount(): number {
-    return this.ledger.length
-  }
-
-  get totalCostUsd(): number {
-    return aggregate(this.ledger).costUsd
-  }
-
-  get totalInputTokens(): number {
-    return aggregate(this.ledger).inputTokens
-  }
-
-  get totalOutputTokens(): number {
-    return aggregate(this.ledger).outputTokens
-  }
-
-  get totalTokens(): number {
-    return this.totalInputTokens + this.totalOutputTokens
-  }
-
-  get totalCacheReadTokens(): number {
-    return aggregate(this.ledger).cacheReadTokens
-  }
-
-  get totalCacheCreationTokens(): number {
-    return aggregate(this.ledger).cacheCreationTokens
-  }
-
-  /** Convenience alias for callers that only need total spend. */
-  get totalCost(): number {
-    return this.totalCostUsd
-  }
-
-  /**
-   * Price and append one LLM completion event.
-   *
-   * Cache reads cost 10% of normal input-token price and cache creation costs
-   * 125%, matching the Python implementation. The shared calcCost registry
-   * keeps provider-prefixed model names and unknown-model zero-pricing intact.
-   */
-  recordTurn(
-    model: string,
-    inputTokens: number,
-    outputTokens: number,
-    label = '',
-    options: RecordTurnOptions = {},
-  ): CostEvent {
-    const validatedModel = stringValue(model, 'model')
-    const validatedInput = tokenCount(inputTokens, 'inputTokens')
-    const validatedOutput = tokenCount(outputTokens, 'outputTokens')
+  recordTurn(model: string, inputTokens: number, outputTokens: number, label = '', options: RecordTurnOptions = {}): CostEvent {
+    const m = strVal(model, 'model')
+    const inTok = tokenCount(inputTokens, 'inputTokens')
+    const outTok = tokenCount(outputTokens, 'outputTokens')
     const cacheReadTokens = tokenCount(options.cacheReadTokens ?? 0, 'cacheReadTokens')
     const cacheCreationTokens = tokenCount(options.cacheCreationTokens ?? 0, 'cacheCreationTokens')
-    // Published prices only (cache reads and writes at their own published
-    // rates); no invented multipliers for cache or service tier.
-    const priced = this.calculator(validatedModel, validatedInput, validatedOutput, { cacheReadTokens, cacheWriteTokens: cacheCreationTokens })
-    const cost = priced === undefined ? 0 : finiteNumber(priced, 'calculated cost')
+    const priced = this.calculator(m, inTok, outTok, { cacheReadTokens, cacheWriteTokens: cacheCreationTokens })
     return this.append(new CostEvent({
-      model: validatedModel,
-      inputTokens: validatedInput,
-      outputTokens: validatedOutput,
-      costUsd: cost,
-      label: stringValue(label, 'label'),
-      timestamp: options.timestamp ?? this.nowTimestamp(),
-      cacheReadTokens,
-      cacheCreationTokens,
-      ...(this.scopeOptions(options)),
+      model: m, inputTokens: inTok, outputTokens: outTok, costUsd: priced === undefined ? 0 : finiteNum(priced, 'calculated cost'),
+      label: strVal(label, 'label'), timestamp: options.timestamp ?? this.nowTimestamp(), cacheReadTokens, cacheCreationTokens,
+      ...this.scopeOptions(options),
     }))
   }
 
-  /** Append a separately-priced operation such as embeddings or image generation. */
   recordRaw(label: string, costUsd: number, model = '', options: RecordRawOptions = {}): CostEvent {
     return this.append(new CostEvent({
-      model: stringValue(model, 'model'),
-      inputTokens: 0,
-      outputTokens: 0,
-      costUsd: finiteNumber(costUsd, 'costUsd'),
-      label: stringValue(label, 'label'),
-      timestamp: options.timestamp ?? this.nowTimestamp(),
-      ...(this.scopeOptions(options)),
+      model: strVal(model, 'model'), inputTokens: 0, outputTokens: 0, costUsd: finiteNum(costUsd, 'costUsd'),
+      label: strVal(label, 'label'), timestamp: options.timestamp ?? this.nowTimestamp(), ...this.scopeOptions(options),
     }))
   }
 
-  /** Append a pre-built immutable event, preserving its original timestamp and scopes. */
   record(event: CostEvent): CostEvent {
     if (!(event instanceof CostEvent)) throw new TypeError('event must be a CostEvent')
     return this.append(event)
   }
 
-  /** Fraction of all served input tokens supplied by a prompt-cache hit. */
-  cacheHitRate(): number {
-    return cacheHitRate(this.ledger)
-  }
+  cacheHitRate(): number { return this.totals().cacheHitRate }
+  byModel(): Readonly<Record<string, CostAggregate>> { return groupBy(this.ledger, e => e.model) }
+  bySession(): Readonly<Record<string, CostAggregate>> { return groupBy(this.ledger, e => e.sessionId ?? UNSCOPED_COST_SCOPE) }
+  byAgent(): Readonly<Record<string, CostAggregate>> { return groupBy(this.ledger, e => e.agentId ?? UNSCOPED_COST_SCOPE) }
+  bySource(): Readonly<Record<string, CostAggregate>> { return groupBy(this.ledger, e => e.source ?? UNSCOPED_COST_SCOPE) }
+  forSource(source: QuerySource): CostAggregate { return aggregate(this.ledger.filter(e => e.source === source)) }
+  forSession(sessionId: string): CostAggregate { const id = scopeVal(sessionId, 'sessionId'); return aggregate(this.ledger.filter(e => e.sessionId === id)) }
+  forAgent(agentId: string): CostAggregate { const id = scopeVal(agentId, 'agentId'); return aggregate(this.ledger.filter(e => e.agentId === id)) }
 
-  /** Aggregate events by billed model in insertion order. */
-  byModel(): Readonly<Record<string, CostAggregate>> {
-    return groupBy(this.ledger, event => event.model)
-  }
-
-  /** Aggregate events by session; events without a session use the exported unscoped bucket. */
-  bySession(): Readonly<Record<string, CostAggregate>> {
-    return groupBy(this.ledger, event => event.sessionId ?? UNSCOPED_COST_SCOPE)
-  }
-
-  /** Aggregate events by agent; events without an agent use the exported unscoped bucket. */
-  byAgent(): Readonly<Record<string, CostAggregate>> {
-    return groupBy(this.ledger, event => event.agentId ?? UNSCOPED_COST_SCOPE)
-  }
-
-  /** Aggregate events by call source; events recorded without one use the unscoped bucket. */
-  bySource(): Readonly<Record<string, CostAggregate>> {
-    return groupBy(this.ledger, event => event.source ?? UNSCOPED_COST_SCOPE)
-  }
-
-  /** Aggregate exactly one call source, returning zeroes when it has no events. */
-  forSource(source: QuerySource): CostAggregate {
-    return aggregate(this.ledger.filter(event => event.source === source))
-  }
-
-  /**
-   * Split spend into main-loop, housekeeping, and untagged buckets.
-   *
-   * This is the accessor that makes an auxiliary route observable: without it
-   * there is no way to tell whether compaction, titling, and memory extraction
-   * moved off the main model or are still billing at main-model rates.
-   * Housekeeping is defined as "tagged with any source other than main", so a
-   * newly added source counts immediately instead of silently landing in the
-   * main bucket until this file is updated.
-   */
   sourceBreakdown(options: CostSourceBreakdownOptions = {}): CostSourceBreakdown {
-    const sessionId = scopeValue(options.sessionId, 'sessionId')
-    const agentId = scopeValue(options.agentId, 'agentId')
-    const scoped = this.ledger.filter(event =>
-      (sessionId === undefined || event.sessionId === sessionId)
-      && (agentId === undefined || event.agentId === agentId))
-    const total = aggregate(scoped)
-    const housekeeping = aggregate(scoped.filter(event =>
-      event.source !== undefined && event.source !== MAIN_COST_SOURCE))
+    const sessionId = scopeVal(options.sessionId, 'sessionId')
+    const agentId = scopeVal(options.agentId, 'agentId')
+    const totalAcc = newAcc(), mainAcc = newAcc(), hkAcc = newAcc(), untaggedAcc = newAcc()
+    const byKey = new Map<string, Acc>()
+    for (const e of this.ledger) {
+      if ((sessionId !== undefined && e.sessionId !== sessionId) || (agentId !== undefined && e.agentId !== agentId)) continue
+      addAcc(totalAcc, e)
+      addAcc(e.source === undefined ? untaggedAcc : e.source === MAIN_COST_SOURCE ? mainAcc : hkAcc, e)
+      const k = e.source ?? UNSCOPED_COST_SCOPE
+      let bucket = byKey.get(k)
+      if (!bucket) { bucket = newAcc(); byKey.set(k, bucket) }
+      addAcc(bucket, e)
+    }
+    const bySource: Record<string, CostAggregate> = {}
+    for (const [k, acc] of byKey) bySource[k] = finishAcc(acc)
+    const total = finishAcc(totalAcc), housekeeping = finishAcc(hkAcc)
     return Object.freeze({
-      total,
-      main: aggregate(scoped.filter(event => event.source === MAIN_COST_SOURCE)),
-      housekeeping,
-      untagged: aggregate(scoped.filter(event => event.source === undefined)),
-      bySource: groupBy(scoped, event => event.source ?? UNSCOPED_COST_SCOPE),
-      housekeepingCostShare: total.costUsd > 0 ? housekeeping.costUsd / total.costUsd : 0,
+      total, main: finishAcc(mainAcc), housekeeping, untagged: finishAcc(untaggedAcc),
+      bySource: Object.freeze(bySource), housekeepingCostShare: total.costUsd > 0 ? housekeeping.costUsd / total.costUsd : 0,
     })
   }
 
-  /** Aggregate exactly one scoped session, returning zeroes when it has no events. */
-  forSession(sessionId: string): CostAggregate {
-    const expected = scopeValue(sessionId, 'sessionId')
-    return aggregate(this.ledger.filter(event => event.sessionId === expected))
-  }
+  clear(): void { this.ledger.length = 0; this.cachedTotals = undefined }
 
-  /** Aggregate exactly one scoped agent, returning zeroes when it has no events. */
-  forAgent(agentId: string): CostAggregate {
-    const expected = scopeValue(agentId, 'agentId')
-    return aggregate(this.ledger.filter(event => event.agentId === expected))
-  }
-
-  /** Drop all ledger records. */
-  clear(): void {
-    this.ledger.length = 0
-  }
-
-  /** Markdown view matching the Python total and model-breakdown summary. */
   summary(): string {
-    const totals = aggregate(this.ledger)
+    const totals = this.totals()
+    const fmt = (n: number) => n.toLocaleString('en-US')
+    const fmtSection = (heading: string, map: Readonly<Record<string, CostAggregate>>) => [
+      heading,
+      ...Object.entries(map).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => `- **${k}**: $${s.costUsd.toFixed(4)} (${s.turns} turns, ${fmt(s.tokens)} tokens)`),
+    ]
     const lines = [
-      '# Cost Summary',
-      '',
-      'Total cost: $' + totals.costUsd.toFixed(4),
-      'Total tokens: ' + formatInteger(totals.tokens)
-        + ' (in: ' + formatInteger(totals.inputTokens)
-        + ', out: ' + formatInteger(totals.outputTokens) + ')',
-      'Events: ' + totals.turns,
-      '',
+      '# Cost Summary', '', `Total cost: $${totals.costUsd.toFixed(4)}`,
+      `Total tokens: ${fmt(totals.tokens)} (in: ${fmt(totals.inputTokens)}, out: ${fmt(totals.outputTokens)})`,
+      `Events: ${totals.turns}`, '',
     ]
     const models = this.byModel()
-    if (Object.keys(models).length) {
-      lines.push('## By Model')
-      for (const [model, stats] of Object.entries(models).sort(([left], [right]) => left.localeCompare(right))) {
-        lines.push('- **' + model + '**: $' + stats.costUsd.toFixed(4)
-          + ' (' + stats.turns + ' turns, ' + formatInteger(stats.tokens) + ' tokens)')
-      }
-    }
-    // Only ledgers that actually carry sources gain the section, so summaries
-    // from callers that have not adopted the dimension stay byte-identical.
+    if (Object.keys(models).length) lines.push(...fmtSection('## By Model', models))
     const breakdown = this.sourceBreakdown()
     if (breakdown.housekeeping.turns || breakdown.main.turns) {
-      lines.push('', '## By Source')
-      for (const [source, stats] of Object.entries(breakdown.bySource)
-        .sort(([left], [right]) => left.localeCompare(right))) {
-        lines.push('- **' + source + '**: $' + stats.costUsd.toFixed(4)
-          + ' (' + stats.turns + ' turns, ' + formatInteger(stats.tokens) + ' tokens)')
-      }
-      lines.push('Housekeeping share: ' + (breakdown.housekeepingCostShare * 100).toFixed(1) + '%')
+      lines.push('', ...fmtSection('## By Source', breakdown.bySource), `Housekeeping share: ${(breakdown.housekeepingCostShare * 100).toFixed(1)}%`)
     }
     return lines.join('\n')
   }
 
-  /** Full JSON-safe ledger records, including cache and scope fields. */
-  asRecords(): readonly CostEventRecord[] {
-    return this.ledger.map(event => event.toRecord())
-  }
+  asRecords(): readonly CostEventRecord[] { return this.ledger.map(e => e.toRecord()) }
+  asDicts(): readonly LegacyCostEventRecord[] { return this.ledger.map(e => e.toLegacyRecord()) }
 
-  /** Python cost_tracker.py persistence records, omitting cache and scope extensions. */
-  asDicts(): readonly LegacyCostEventRecord[] {
-    return this.ledger.map(event => event.toLegacyRecord())
-  }
-
-  private append(event: CostEvent): CostEvent {
-    this.ledger.push(event)
-    return event
-  }
+  private append(event: CostEvent): CostEvent { this.ledger.push(event); this.cachedTotals = undefined; return event }
 
   private nowTimestamp(): string {
     const now = this.clock()
-    if (!(now instanceof Date) || Number.isNaN(now.valueOf())) {
-      throw new RangeError('now must return a valid Date')
-    }
+    if (!(now instanceof Date) || Number.isNaN(now.valueOf())) throw new RangeError('now must return a valid Date')
     return now.toISOString()
   }
 
-  private scopeOptions(options: RecordTurnOptions | RecordRawOptions): {
-    readonly agentId?: string
-    readonly sessionId?: string
-    readonly source?: QuerySource
-  } {
-    const sessionId = scopeValue(options.sessionId, 'sessionId') ?? this.defaultSessionId
-    const agentId = scopeValue(options.agentId, 'agentId') ?? this.defaultAgentId
-    const source = sourceValue(options.source) ?? this.defaultSource
-    return {
-      ...(sessionId !== undefined ? { sessionId } : {}),
-      ...(agentId !== undefined ? { agentId } : {}),
-      ...(source !== undefined ? { source } : {}),
-    }
+  private scopeOptions(options: RecordTurnOptions | RecordRawOptions): { readonly agentId?: string; readonly sessionId?: string; readonly source?: QuerySource } {
+    const sessionId = scopeVal(options.sessionId, 'sessionId') ?? this.defaultSessionId
+    const agentId = scopeVal(options.agentId, 'agentId') ?? this.defaultAgentId
+    const source = sourceVal(options.source) ?? this.defaultSource
+    return { ...(sessionId !== undefined ? { sessionId } : {}), ...(agentId !== undefined ? { agentId } : {}), ...(source !== undefined ? { source } : {}) }
   }
 }
 
-function aggregate(events: readonly CostEvent[]): CostAggregate {
-  let inputTokens = 0
-  let outputTokens = 0
-  let cacheReadTokens = 0
-  let cacheCreationTokens = 0
-  let costUsd = 0
-  for (const event of events) {
-    inputTokens += event.inputTokens
-    outputTokens += event.outputTokens
-    cacheReadTokens += event.cacheReadTokens
-    cacheCreationTokens += event.cacheCreationTokens
-    costUsd += event.costUsd
-  }
+interface Acc { turns: number; inTok: number; outTok: number; read: number; create: number; usd: number }
+const newAcc = (): Acc => ({ turns: 0, inTok: 0, outTok: 0, read: 0, create: 0, usd: 0 })
+function addAcc(a: Acc, e: CostEvent): void { a.turns += 1; a.inTok += e.inputTokens; a.outTok += e.outputTokens; a.read += e.cacheReadTokens; a.create += e.cacheCreationTokens; a.usd += e.costUsd }
+function finishAcc(a: Acc): CostAggregate {
+  const served = a.inTok + a.read + a.create
   return Object.freeze({
-    turns: events.length,
-    inputTokens,
-    outputTokens,
-    tokens: inputTokens + outputTokens,
-    cacheReadTokens,
-    cacheCreationTokens,
-    cacheHitRate: cacheHitRateValues(inputTokens, cacheReadTokens, cacheCreationTokens),
-    costUsd,
+    turns: a.turns, inputTokens: a.inTok, outputTokens: a.outTok, tokens: a.inTok + a.outTok,
+    cacheReadTokens: a.read, cacheCreationTokens: a.create, cacheHitRate: served > 0 ? a.read / served : 0, costUsd: a.usd,
   })
 }
-
-function groupBy(
-  events: readonly CostEvent[],
-  keyFor: (event: CostEvent) => string,
-): Readonly<Record<string, CostAggregate>> {
-  const groups = new Map<string, CostEvent[]>()
-  for (const event of events) {
-    const key = keyFor(event)
-    const values = groups.get(key) ?? []
-    values.push(event)
-    groups.set(key, values)
+function aggregate(events: readonly CostEvent[]): CostAggregate { const a = newAcc(); for (const e of events) addAcc(a, e); return finishAcc(a) }
+function groupBy(events: readonly CostEvent[], keyFor: (e: CostEvent) => string): Readonly<Record<string, CostAggregate>> {
+  const groups = new Map<string, Acc>()
+  for (const e of events) {
+    const k = keyFor(e)
+    let a = groups.get(k)
+    if (!a) { a = newAcc(); groups.set(k, a) }
+    addAcc(a, e)
   }
-  const result: Record<string, CostAggregate> = {}
-  for (const [key, values] of groups) result[key] = aggregate(values)
-  return Object.freeze(result)
+  const out: Record<string, CostAggregate> = {}
+  for (const [k, a] of groups) out[k] = finishAcc(a)
+  return Object.freeze(out)
 }
 
-function cacheHitRate(events: readonly CostEvent[]): number {
-  const totals = aggregateTokenCounts(events)
-  return cacheHitRateValues(totals.inputTokens, totals.cacheReadTokens, totals.cacheCreationTokens)
+const finiteNum = (v: unknown, name: string): number => { if (typeof v !== 'number' || !Number.isFinite(v)) throw new RangeError(`${name} must be a finite number`); return v }
+const tokenCount = (v: unknown, name: string): number => { if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new RangeError(`${name} must be a non-negative safe integer`); return v }
+const strVal = (v: unknown, name: string): string => { if (typeof v !== 'string') throw new TypeError(`${name} must be a string`); return v }
+const scopeVal = (v: unknown, name: string): string | undefined => {
+  if (v === undefined) return undefined
+  if (typeof v !== 'string' || !v.trim()) throw new TypeError(`${name} must be a non-empty string`)
+  return v
 }
-
-function aggregateTokenCounts(events: readonly CostEvent[]): {
-  readonly cacheReadTokens: number
-  readonly cacheCreationTokens: number
-  readonly inputTokens: number
-} {
-  let inputTokens = 0
-  let cacheReadTokens = 0
-  let cacheCreationTokens = 0
-  for (const event of events) {
-    inputTokens += event.inputTokens
-    cacheReadTokens += event.cacheReadTokens
-    cacheCreationTokens += event.cacheCreationTokens
-  }
-  return { inputTokens, cacheReadTokens, cacheCreationTokens }
+const sourceVal = (v: QuerySource | undefined): QuerySource | undefined => {
+  if (v === undefined) return undefined
+  if (typeof v !== 'string' || !v.trim()) throw new TypeError('source must be a non-empty string')
+  return v
 }
-
-/** Cache reads over the whole prompt (fresh + read + written), the same denominator the daemon and Desktop use. */
-function cacheHitRateValues(inputTokens: number, cacheReadTokens: number, cacheCreationTokens = 0): number {
-  const served = inputTokens + cacheReadTokens + cacheCreationTokens
-  return served > 0 ? cacheReadTokens / served : 0
-}
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new RangeError(name + ' must be a finite number')
-  }
-  return value
-}
-
-function tokenCount(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(name + ' must be a non-negative safe integer')
-  }
-  return value
-}
-
-function stringValue(value: unknown, name: string): string {
-  if (typeof value !== 'string') throw new TypeError(name + ' must be a string')
-  return value
-}
-
-/**
- * Accept a source or its absence.
- *
- * The union is enforced by the compiler at every typed call site, so this only
- * has to reject the shapes a plain `string` cast could smuggle in — an empty
- * bucket key would silently merge tagged spend into a nameless group.
- */
-function sourceValue(value: QuerySource | undefined): QuerySource | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== 'string' || !value.trim()) throw new TypeError('source must be a non-empty string')
-  return value
-}
-
-function scopeValue(value: unknown, name: string): string | undefined {
-  if (value === undefined) return undefined
-  if (typeof value !== 'string' || !value.trim()) throw new TypeError(name + ' must be a non-empty string')
-  return value
-}
-
-function timestampValue(value: unknown): string {
-  if (typeof value !== 'string' || Number.isNaN(new Date(value).valueOf())) {
-    throw new RangeError('timestamp must be a valid ISO timestamp')
-  }
-  return value
-}
-
-function formatInteger(value: number): string {
-  return value.toLocaleString('en-US')
-}
+const timestampVal = (v: unknown): string => { if (typeof v !== 'string' || Number.isNaN(new Date(v).valueOf())) throw new RangeError('timestamp must be a valid ISO timestamp'); return v }

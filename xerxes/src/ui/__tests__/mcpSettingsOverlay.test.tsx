@@ -1,72 +1,42 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 /** @jsxImportSource @opentui/react */
-import { testRender } from '@opentui/react/test-utils'
-import { act } from 'react'
-import { expect, it, vi } from 'vitest'
-import { GatewayProvider } from '../app/gatewayContext.js'
-import type { GatewayServices } from '../app/interfaces.js'
+import { afterEach, expect, it, vi } from 'vitest'
+import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { McpSettingsOverlay } from '../opentui/mcpSettingsOverlay.js'
 import { DARK_THEME } from '../theme.js'
-import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
-const settings = { ok: true, revision: 'a'.repeat(64), servers: [{ name: 'fixture', enabled: true, transport: 'stdio', timeout_ms: null, configured_fields: ['command', 'env'] }] }
-it.each([[220, 65], [40, 18]])('preserves failed drafts and closes cleanly at %ix%i', async (width, height) => {
-  const rpc = vi.fn(async (method: string) => method === 'mcp.settings.get' ? settings : { ok: false, error: 'Settings changed' })
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><McpSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width, height })
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('fixture') })
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'fixture', revision: settings.revision, changes: { enabled: false } }))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('false') })
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).not.toContain('Saving/loading') })
-    patchOverlayState({ mcpSettings: true })
-    await act(async () => screen.mockInput.pressKey('ESCAPE'))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Discard changes?') })
-    expect(getOverlayState().mcpSettings).toBe(true)
-    for (const modifiers of [{ ctrl: true }, { meta: true }]) { await act(async () => screen.mockInput.pressKey('y', modifiers)); await screen.flush(); expect(getOverlayState().mcpSettings).toBe(true) }
-    await act(async () => screen.mockInput.pressKey('y'))
-    await vi.waitFor(() => expect(getOverlayState().mcpSettings).toBe(false))
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
-it('commits entered command without echoing the saved launch fields and reuses the new revision', async () => {
-  const rpc = vi.fn(async (method: string) => method === 'mcp.settings.get' ? settings : { ok: true, revision: 'b'.repeat(64) })
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><McpSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 36 })
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('fixture') })
-    await act(async () => { screen.mockInput.pressKey('TAB'); screen.mockInput.pressKey('TAB') })
-    await screen.flush()
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await screen.flush()
-    await act(async () => screen.mockInput.typeText('bun'))
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await screen.flush()
-    expect(screen.captureCharFrame()).toContain('(replacement entered)')
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    expect(rpc).not.toHaveBeenCalledWith('mcp.settings.save', expect.anything())
-    await act(async () => screen.mockInput.pressKey('F6'))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'fixture', revision: settings.revision, changes: { command: 'bun' } }))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('Saved.') })
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
+import { expectFrame, pressEscape, pressKey, pressKeys, type RenderScreen, type RpcFn, waitForCond, waitForFrame, withGateway } from './support/overlayRenderHarness.js'
 
-it('creates a server from an empty configuration using the keyboard', async () => {
-  const rpc = vi.fn(async (method: string) => method === 'mcp.settings.get' ? { ...settings, servers: [] } : { ok: true, revision: 'c'.repeat(64) })
-  const screen = await testRender(<GatewayProvider value={{ rpc } as unknown as GatewayServices}><McpSettingsOverlay t={DARK_THEME} /></GatewayProvider>, { width: 120, height: 36 })
-  try {
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('F2  Add server') })
-    await act(async () => screen.mockInput.pressKey('F2'))
-    await screen.flush()
-    await act(async () => screen.mockInput.typeText('new-server'))
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await screen.flush()
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await screen.flush()
-    await act(async () => screen.mockInput.typeText('bun'))
-    await act(async () => screen.mockInput.pressKey('RETURN'))
-    await screen.flush()
-    await act(async () => screen.mockInput.pressKey('s', { ctrl: true }))
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'new-server', revision: settings.revision, create: true, changes: { command: 'bun' } }))
-    await vi.waitFor(async () => { await screen.flush(); expect(screen.captureCharFrame()).toContain('1/1 · new-server') })
-  } finally { act(() => screen.renderer.destroy()); resetOverlayState() }
-})
+const settings = { ok: true, revision: 'a'.repeat(64), servers: [{ name: 'fixture', enabled: true, transport: 'stdio', timeout_ms: null, configured_fields: ['command', 'env'] }] }
+const withMcp = (rpc: RpcFn, fn: (screen: RenderScreen, spy: ReturnType<typeof vi.fn>) => Promise<void>, width = 120, height = 36) =>
+  withGateway(<McpSettingsOverlay t={DARK_THEME} />, ({ screen, rpc: spy }) => fn(screen, spy), { width, height, rpc })
+afterEach(() => resetOverlayState())
+
+it.each([[220, 65], [40, 18]])('preserves failed drafts and closes cleanly at %ix%i', (width, height) =>
+  withMcp(async m => m === 'mcp.settings.get' ? settings : { ok: false, error: 'Settings changed' }, async (screen, rpc) => {
+    await waitForFrame(screen, 'fixture'); await pressKeys(screen, ['RETURN', 'CTRL+s'])
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'fixture', revision: settings.revision, changes: { enabled: false } }))
+    await waitForFrame(screen, f => f.includes('false') && !f.includes('Saving/loading'))
+    patchOverlayState({ mcpSettings: true }); await pressEscape(screen); await waitForFrame(screen, 'Discard changes?')
+    expect(getOverlayState().mcpSettings).toBe(true)
+    for (const k of ['CTRL+y', 'META+y']) { await pressKeys(screen, [k]); expect(getOverlayState().mcpSettings).toBe(true) }
+    await pressKey(screen, 'y'); await waitForCond(() => expect(getOverlayState().mcpSettings).toBe(false))
+  }, width, height))
+
+it('commits entered command without echoing the saved launch fields and reuses the new revision', () =>
+  withMcp(async m => m === 'mcp.settings.get' ? settings : { ok: true, revision: 'b'.repeat(64) }, async (screen, rpc) => {
+    await waitForFrame(screen, 'fixture'); await pressKeys(screen, ['TAB:2', 'RETURN', { type: 'bun' }, 'CTRL+s'])
+    expectFrame(screen, ['(replacement entered)']); await pressKey(screen, 's', { ctrl: true })
+    expect(rpc).not.toHaveBeenCalledWith('mcp.settings.save', expect.anything())
+    await pressKey(screen, 'F6')
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'fixture', revision: settings.revision, changes: { command: 'bun' } }))
+    await waitForFrame(screen, 'Saved.')
+  }))
+
+it('creates a server from an empty configuration using the keyboard', () =>
+  withMcp(async m => m === 'mcp.settings.get' ? { ...settings, servers: [] } : { ok: true, revision: 'c'.repeat(64) }, async (screen, rpc) => {
+    await waitForFrame(screen, 'F2  Add server')
+    await pressKeys(screen, ['F2', { type: 'new-server' }, 'RETURN', 'RETURN', { type: 'bun' }, 'RETURN', 'CTRL+s'])
+    await waitForCond(() => expect(rpc).toHaveBeenCalledWith('mcp.settings.save', { name: 'new-server', revision: settings.revision, create: true, changes: { command: 'bun' } }))
+    await waitForFrame(screen, '1/1 · new-server')
+  }))

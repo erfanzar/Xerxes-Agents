@@ -2,14 +2,18 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { DaemonConfig, DaemonEnvironment } from './config.js'
+import { isRecord } from '../hub/protocol.js'
 import { WebhookMonitorHub } from '../runtime/webhookMonitorSource.js'
+
+const NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/
+const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 /** Secrets are resolved only in the host, never supplied by model calls or RPC. */
 export function daemonMonitorWebhookHub(config: DaemonConfig, environment: DaemonEnvironment): WebhookMonitorHub | undefined {
   const value = config.runtime.monitor_webhooks
   if (value === undefined) return undefined
   if (!isRecord(value)) throw new TypeError('runtime.monitor_webhooks must be an object')
-  if (Object.keys(value).some(key => !['host', 'port', 'sources'].includes(key))) throw new TypeError('Unknown runtime.monitor_webhooks setting')
+  if (Object.keys(value).some(key => key !== 'host' && key !== 'port' && key !== 'sources')) throw new TypeError('Unknown runtime.monitor_webhooks setting')
   const host = value.host ?? '127.0.0.1'
   const port = value.port ?? 11998
   if (typeof host !== 'string' || !host.trim() || /[\s\0]/.test(host)) throw new TypeError('monitor_webhooks.host must be a hostname or IP address')
@@ -17,8 +21,8 @@ export function daemonMonitorWebhookHub(config: DaemonConfig, environment: Daemo
   if (!Array.isArray(value.sources) || !value.sources.length || value.sources.length > 64) throw new TypeError('monitor_webhooks.sources must contain 1–64 configured sources')
   const seenNames = new Set<string>()
   const sources = value.sources.map((entry: unknown) => {
-    if (!isRecord(entry) || Object.keys(entry).some(key => !['name', 'secret_env'].includes(key)) || typeof entry.name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(entry.name)
-      || typeof entry.secret_env !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry.secret_env)) throw new TypeError('Each webhook source requires a valid name and secret_env')
+    if (!isRecord(entry) || Object.keys(entry).some(k => k !== 'name' && k !== 'secret_env') || typeof entry.name !== 'string' || !NAME_RE.test(entry.name)
+      || typeof entry.secret_env !== 'string' || !ENV_RE.test(entry.secret_env)) throw new TypeError('Each webhook source requires a valid name and secret_env')
     if (seenNames.has(entry.name)) throw new TypeError(`Duplicate webhook source name: ${entry.name}`)
     seenNames.add(entry.name)
     const secret = environment[entry.secret_env]
@@ -26,8 +30,4 @@ export function daemonMonitorWebhookHub(config: DaemonConfig, environment: Daemo
     return { name: entry.name, secret }
   })
   return new WebhookMonitorHub({ host, port, sources })
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }

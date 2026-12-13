@@ -2,30 +2,18 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-
-import {
-  HashEmbedder,
-  cosineSimilarity,
-  getDefaultEmbedder,
-  resetDefaultEmbedder,
-} from '../src/memory/index.js'
+import { HashEmbedder, cosineSimilarity, getDefaultEmbedder, resetDefaultEmbedder } from '../src/memory/index.js'
 
 test('hash-embedder parity provides deterministic normalized vectors at the requested dimensions', () => {
-  const defaultEmbedder = new HashEmbedder()
-  const customEmbedder = new HashEmbedder(64)
-  const empty = defaultEmbedder.embed('')
-  const sentence = 'the quick brown fox jumps over the lazy dog'
-  const vector = defaultEmbedder.embed(sentence)
-
-  expect(defaultEmbedder.embed('hello world')).toHaveLength(256)
-  expect(customEmbedder.embed('hello')).toHaveLength(64)
-  expect(empty).toEqual(Array<number>(256).fill(0))
-  expect(Math.sqrt(vector.reduce((total, value) => total + value * value, 0))).toBeCloseTo(1, 10)
-  expect(defaultEmbedder.embed('hello world')).toEqual(defaultEmbedder.embed('hello world'))
-  expect(defaultEmbedder.embed('the cat sat on the mat')).not.toEqual(defaultEmbedder.embed('a completely unrelated sentence'))
-  expect(defaultEmbedder.embedBatch(['hello', 'world', 'foo bar']))
-    .toEqual(['hello', 'world', 'foo bar'].map(text => defaultEmbedder.embed(text)))
-  expect(defaultEmbedder.embedBatch([])).toEqual([])
+  const def = new HashEmbedder(), vector = def.embed('the quick brown fox jumps over the lazy dog')
+  expect(def.embed('hello world')).toHaveLength(256)
+  expect(new HashEmbedder(64).embed('hello')).toHaveLength(64)
+  expect(def.embed('')).toEqual(Array<number>(256).fill(0))
+  expect(Math.sqrt(vector.reduce((t, v) => t + v * v, 0))).toBeCloseTo(1, 10)
+  expect(def.embed('hello world')).toEqual(def.embed('hello world'))
+  expect(def.embed('the cat sat on the mat')).not.toEqual(def.embed('a completely unrelated sentence'))
+  expect(def.embedBatch(['hello', 'world', 'foo bar'])).toEqual(['hello', 'world', 'foo bar'].map(t => def.embed(t)))
+  expect(def.embedBatch([])).toEqual([])
 })
 
 test('cosine-similarity parity handles aligned, orthogonal, opposite, empty, and mismatched vectors', () => {
@@ -40,12 +28,9 @@ test('default embedder parity caches the dependency-free fallback until explicit
   resetDefaultEmbedder()
   try {
     const first = getDefaultEmbedder()
-    const second = getDefaultEmbedder()
     expect(first).toBeInstanceOf(HashEmbedder)
-    expect(second).toBe(first)
+    expect(getDefaultEmbedder()).toBe(first)
     resetDefaultEmbedder()
     expect(getDefaultEmbedder()).not.toBe(first)
-  } finally {
-    resetDefaultEmbedder()
-  }
+  } finally { resetDefaultEmbedder() }
 })

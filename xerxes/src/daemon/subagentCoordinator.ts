@@ -1,74 +1,24 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import type { PersistedSubagentDelivery } from '../agents/subagentPersistence.js'
 import { isAbsolute } from 'node:path'
 import { subagentGroupOf, type SubAgentManager } from '../agents/subagentManager.js'
+import type { PersistedSubagentDelivery } from '../agents/subagentPersistence.js'
 import type { ModelCallBinding } from '../llms/callBudget.js'
-import type {
-  SpawnedAgentSnapshot,
-  SpawnedAgentStatus,
-} from '../operators/subagents.js'
+import type { SpawnedAgentSnapshot, SpawnedAgentStatus } from '../operators/subagents.js'
 
-const TERMINAL_STATUSES = new Set<SpawnedAgentStatus>([
-  'cancelled',
-  'closed',
-  'completed',
-  'error',
-  'interrupted',
-])
+const TERMINAL_STATUSES = new Set<SpawnedAgentStatus>(['cancelled', 'closed', 'completed', 'error', 'interrupted'])
+const VALID_STATUSES = new Set<string>([...TERMINAL_STATUSES, 'idle', 'running'])
+const AGENT_TOOLS = new Set(['AgentTool', 'AwaitAgents', 'PeekAgent', 'ResetAgent', 'SpawnAgents', 'TaskCreateTool', 'TaskGetTool', 'TaskListTool', 'TaskOutputTool', 'TaskStopTool', 'TaskUpdateTool'])
+const MAX_OUTPUT = 16_000, MAX_DELIVERED = 2_000, MAX_BINDINGS = 64, MAX_IDENTITY = 256, ROUTE_RE = /^[a-f0-9]{64}$/
 
-const MAX_RECOVERED_OUTPUT_CHARS = 16_000
-const MAX_DELIVERED_GENERATIONS = 2_000
-const MAX_MODEL_CALL_BINDINGS = 64
-const MAX_MODEL_CALL_IDENTITY_CHARS = 256
-const PROVIDER_ROUTE_PATTERN = /^[a-f0-9]{64}$/
-
-const AGENT_TOOL_NAMES = new Set([
-  'AgentTool',
-  'AwaitAgents',
-  'PeekAgent',
-  'ResetAgent',
-  'SpawnAgents',
-  'TaskCreateTool',
-  'TaskGetTool',
-  'TaskListTool',
-  'TaskOutputTool',
-  'TaskStopTool',
-  'TaskUpdateTool',
-])
-
-interface ActiveCohort {
-  readonly deadline: number | undefined
-  readonly ids: Set<string>
-  readonly sourceId: string
-  closed: boolean
-}
-
-export interface SubagentTurnCohort {
-  /** Stop associating subsequently completed work with this parent turn. */
-  close(): void
-  /** Wait for the background work explicitly detached during this turn. */
-  waitForResults(signal?: AbortSignal): Promise<readonly SpawnedAgentSnapshot[]>
-}
-
-/**
- * Coordinates explicitly backgrounded subagents with the parent turn that
- * created them. The tool adapter records detached handles; the daemon runner
- * waits for that exact cohort before it lets the parent turn finish.
- */
+interface ActiveCohort { readonly deadline: number | undefined; readonly ids: Set<string>; readonly sourceId: string; closed: boolean }
+export interface SubagentTurnCohort { close(): void; waitForResults(signal?: AbortSignal): Promise<readonly SpawnedAgentSnapshot[]> }
 export interface SubagentTurnCoordinator {
-  begin(sourceId: string): SubagentTurnCohort
-  consume(snapshots: readonly SpawnedAgentSnapshot[]): void
-  /** Rehydrate delivery markers retained in resumed session metadata. */
-  hydrateDelivered?(deliveries: readonly PersistedSubagentDelivery[]): void
-  /** Export bounded delivery markers for session metadata persistence. */
-  deliveredState?(): readonly PersistedSubagentDelivery[]
-  /** Rehydrate snapshots retained in a resumed parent transcript. */
+  begin(sourceId: string): SubagentTurnCohort; consume(snapshots: readonly SpawnedAgentSnapshot[]): void
+  hydrateDelivered?(deliveries: readonly PersistedSubagentDelivery[]): void; deliveredState?(): readonly PersistedSubagentDelivery[]
   restore?(sourceId: string, snapshots: readonly SpawnedAgentSnapshot[]): number
-  track(snapshots: readonly SpawnedAgentSnapshot[]): void
-  /** Return the exact detached handles still owned by the active parent turn. */
-  trackedIds(sourceId: string): readonly string[]
+  track(snapshots: readonly SpawnedAgentSnapshot[]): void; trackedIds(sourceId: string): readonly string[]
 }
 
 export class NativeSubagentTurnCoordinator implements SubagentTurnCoordinator {
@@ -84,504 +34,208 @@ export class NativeSubagentTurnCoordinator implements SubagentTurnCoordinator {
   ) {}
 
   restore(sourceId: string, snapshots: readonly SpawnedAgentSnapshot[]): number {
-    const normalized = sourceId.trim()
-    if (!normalized || !snapshots.length) return 0
-    return this.restoreSnapshots(snapshots.filter(snapshot => snapshot.sourceAgentId === normalized))
+    const id = sourceId.trim()
+    return id && snapshots.length ? this.restoreSnapshots(snapshots.filter(s => s.sourceAgentId === id)) : 0
   }
 
   hydrateDelivered(deliveries: readonly PersistedSubagentDelivery[]): void {
-    for (const delivery of deliveries.slice(-MAX_DELIVERED_GENERATIONS)) {
-      const id = delivery.id.trim()
-      const generation = delivery.generation.trim()
-      if (!id || !generation) continue
-      this.rememberDelivered({ id, generation })
+    for (const d of deliveries.slice(-MAX_DELIVERED)) {
+      const id = d.id.trim(), generation = d.generation.trim()
+      if (id && generation) this.rememberDelivered({ id, generation })
     }
   }
 
-  deliveredState(): readonly PersistedSubagentDelivery[] {
-    return Object.freeze([...this.delivered.values()])
-  }
+  deliveredState(): readonly PersistedSubagentDelivery[] { return Object.freeze([...this.delivered.values()]) }
 
   begin(sourceId: string): SubagentTurnCohort {
-    const normalized = sourceId.trim()
-    if (!normalized) return inertCohort()
-
-    const previous = this.active.get(normalized)
-    if (previous) previous.closed = true
-    const snapshots = this.listSnapshots()
-    const visibleGenerations = new Set(snapshots.map(snapshot => deliveryKey(snapshot)))
-    for (const key of this.delivered.keys()) {
-      if (!visibleGenerations.has(key)) this.delivered.delete(key)
-    }
+    const id = sourceId.trim()
+    if (!id) return { close: () => undefined, waitForResults: async () => [] }
+    const prev = this.active.get(id); if (prev) prev.closed = true
+    const snapshots = this.listSnapshots(), visible = new Set(snapshots.map(deliveryKey))
+    for (const k of this.delivered.keys()) if (!visible.has(k)) this.delivered.delete(k)
     const cohort: ActiveCohort = {
-      deadline: this.waitTimeoutMs === undefined
-        ? undefined
-        : this.now() + Math.max(0, this.waitTimeoutMs),
-      // A parent can be interrupted or its daemon can restart while children
-      // continue or leave recovered terminal snapshots behind. Reattach every
-      // undelivered handle owned by the session so the next turn receives the
-      // results automatically instead of requiring TaskList/Peek prompting.
-      ids: new Set(snapshots
-        .filter(snapshot => (
-          snapshot.sourceAgentId?.trim() === normalized
-          && !this.delivered.has(deliveryKey(snapshot))
-        ))
-        .map(snapshot => snapshot.id)),
-      sourceId: normalized,
-      closed: false,
+      deadline: this.waitTimeoutMs === undefined ? undefined : this.now() + Math.max(0, this.waitTimeoutMs),
+      ids: new Set(snapshots.filter(s => s.sourceAgentId?.trim() === id && !this.delivered.has(deliveryKey(s))).map(s => s.id)),
+      sourceId: id, closed: false,
     }
-    this.active.set(normalized, cohort)
+    this.active.set(id, cohort)
     return {
-      close: () => this.close(cohort),
+      close: () => { cohort.closed = true; if (this.active.get(cohort.sourceId) === cohort) this.active.delete(cohort.sourceId) },
       waitForResults: signal => this.waitForResults(cohort, signal),
     }
   }
 
   track(snapshots: readonly SpawnedAgentSnapshot[]): void {
-    for (const snapshot of snapshots) {
-      const sourceId = snapshot.sourceAgentId?.trim()
-      if (!sourceId) continue
-      const cohort = this.active.get(sourceId)
-      if (!cohort || cohort.closed) continue
-      if (this.delivered.has(deliveryKey(snapshot))) continue
-      cohort.ids.add(snapshot.id)
+    for (const s of snapshots) {
+      const cohort = s.sourceAgentId?.trim() ? this.active.get(s.sourceAgentId.trim()) : undefined
+      if (cohort && !cohort.closed && !this.delivered.has(deliveryKey(s))) cohort.ids.add(s.id)
     }
   }
 
   consume(snapshots: readonly SpawnedAgentSnapshot[]): void {
-    for (const snapshot of snapshots) {
-      if (!TERMINAL_STATUSES.has(snapshot.status)) continue
-      this.rememberDelivered(deliveryMarker(snapshot))
-      const sourceId = snapshot.sourceAgentId?.trim()
-      if (!sourceId) continue
-      this.active.get(sourceId)?.ids.delete(snapshot.id)
+    for (const s of snapshots) {
+      if (!TERMINAL_STATUSES.has(s.status)) continue
+      this.rememberDelivered(deliveryMarker(s))
+      const src = s.sourceAgentId?.trim(); if (src) this.active.get(src)?.ids.delete(s.id)
     }
   }
 
-  trackedIds(sourceId: string): readonly string[] {
-    const cohort = this.active.get(sourceId.trim())
-    if (!cohort || cohort.closed) return []
-    return Object.freeze([...cohort.ids])
-  }
+  trackedIds(sourceId: string): readonly string[] { const c = this.active.get(sourceId.trim()); return !c || c.closed ? [] : Object.freeze([...c.ids]) }
+  holds(taskId: string): boolean { for (const c of this.active.values()) if (!c.closed && c.ids.has(taskId)) return true; return false }
+  private snapshotMap(): Map<string, SpawnedAgentSnapshot> { return new Map(this.listSnapshots().map(s => [s.id, s])) }
 
-  /**
-   * Whether an open parent turn still waits to receive this task. The host
-   * keeps such tasks out of terminal-task eviction: a cohort member missing
-   * from the listing reads as settled, and its result was silently dropped.
-   */
-  holds(taskId: string): boolean {
-    for (const cohort of this.active.values()) {
-      if (!cohort.closed && cohort.ids.has(taskId)) return true
-    }
-    return false
-  }
-
-  private close(cohort: ActiveCohort): void {
-    cohort.closed = true
-    if (this.active.get(cohort.sourceId) === cohort) {
-      this.active.delete(cohort.sourceId)
-    }
-  }
-
-  private async waitForResults(
-    cohort: ActiveCohort,
-    signal?: AbortSignal,
-  ): Promise<readonly SpawnedAgentSnapshot[]> {
+  private async waitForResults(cohort: ActiveCohort, signal?: AbortSignal): Promise<readonly SpawnedAgentSnapshot[]> {
     if (cohort.closed || !cohort.ids.size || signal?.aborted) return []
-
-    await this.manager.waitFor(
-      () => this.cohortSettled(cohort),
-      {
-        extraWake: () => cohort.closed || signal?.aborted === true,
-        ...(cohort.deadline === undefined
-          ? {}
-          : { timeoutMs: Math.max(0, cohort.deadline - this.now()) }),
-      },
-    )
+    await this.manager.waitFor(() => {
+      const byId = this.snapshotMap()
+      return [...cohort.ids].every(id => { const s = byId.get(id); return s === undefined || TERMINAL_STATUSES.has(s.status) })
+    }, { extraWake: () => cohort.closed || signal?.aborted === true, ...(cohort.deadline === undefined ? {} : { timeoutMs: Math.max(0, cohort.deadline - this.now()) }) })
     if (cohort.closed || signal?.aborted) return []
-
-    const byId = new Map(this.listSnapshots().map(snapshot => [snapshot.id, snapshot]))
-    const results = [...cohort.ids].flatMap(id => {
-      const snapshot = byId.get(id)
-      return snapshot === undefined ? [] : [snapshot]
-    })
-    // Do not consume here. The caller must call `consume` only after these
-    // snapshots have been injected successfully into the parent transcript.
-    // This keeps a failed formatter/provider continuation retryable.
+    const byId = this.snapshotMap()
+    const results = [...cohort.ids].flatMap(id => { const s = byId.get(id); return s ? [s] : [] })
     cohort.ids.clear()
-    // An explicitly bounded wait includes unfinished snapshots so callers
-    // opting into a deadline can explain partial progress.
     return Object.freeze(results)
-  }
-
-  private cohortSettled(cohort: ActiveCohort): boolean {
-    const byId = new Map(this.listSnapshots().map(snapshot => [snapshot.id, snapshot]))
-    return [...cohort.ids].every(id => {
-      const snapshot = byId.get(id)
-      return snapshot === undefined || TERMINAL_STATUSES.has(snapshot.status)
-    })
   }
 
   private rememberDelivered(delivery: PersistedSubagentDelivery): void {
     const key = `${delivery.id}\u0000${delivery.generation}`
-    this.delivered.delete(key)
-    this.delivered.set(key, delivery)
-    while (this.delivered.size > MAX_DELIVERED_GENERATIONS) {
-      const oldest = this.delivered.keys().next().value
-      if (oldest === undefined) break
-      this.delivered.delete(oldest)
-    }
+    this.delivered.delete(key); this.delivered.set(key, delivery)
+    while (this.delivered.size > MAX_DELIVERED) { const oldest = this.delivered.keys().next().value; if (oldest === undefined) break; this.delivered.delete(oldest) }
   }
 }
 
-function deliveryGeneration(snapshot: SpawnedAgentSnapshot): string {
-  const candidate = snapshot as SpawnedAgentSnapshot & {
-    readonly attempt?: unknown
-    readonly generation?: unknown
-  }
-  if (typeof candidate.generation === 'number' && Number.isSafeInteger(candidate.generation)) {
-    return `generation:${candidate.generation}`
-  }
-  if (typeof candidate.generation === 'string' && candidate.generation.trim()) {
-    return `generation:${candidate.generation.trim()}`
-  }
-  if (typeof candidate.attempt === 'number' && Number.isSafeInteger(candidate.attempt)) {
-    return `attempt:${candidate.attempt}`
-  }
-  // Status and updatedAt change during recovery (live work becomes an
-  // interrupted tombstone), so creation time is the only restart-stable
-  // fallback for ports that do not expose an attempt/generation token.
-  return `snapshot:${snapshot.createdAt}`
+function deliveryMarker(s: SpawnedAgentSnapshot): PersistedSubagentDelivery {
+  const c = s as SpawnedAgentSnapshot & { readonly attempt?: unknown; readonly generation?: unknown }
+  const generation = typeof c.generation === 'number' && Number.isSafeInteger(c.generation) ? `generation:${c.generation}`
+    : typeof c.generation === 'string' && c.generation.trim() ? `generation:${c.generation.trim()}`
+      : typeof c.attempt === 'number' && Number.isSafeInteger(c.attempt) ? `attempt:${c.attempt}` : `snapshot:${s.createdAt}`
+  return Object.freeze({ id: s.id, generation })
 }
+const deliveryKey = (s: SpawnedAgentSnapshot): string => { const d = deliveryMarker(s); return `${d.id}\u0000${d.generation}` }
 
-function deliveryMarker(snapshot: SpawnedAgentSnapshot): PersistedSubagentDelivery {
-  return Object.freeze({ id: snapshot.id, generation: deliveryGeneration(snapshot) })
-}
-
-function deliveryKey(snapshot: SpawnedAgentSnapshot): string {
-  const delivery = deliveryMarker(snapshot)
-  return `${delivery.id}\u0000${delivery.generation}`
-}
-
-/**
- * Recover the latest visible state of subagents from the persisted parent
- * transcript plus its complete session-metadata manifest. Native child turns
- * are process-local, so these archives are the honest state after a restart.
- */
 export function recoverSubagentSnapshots(
-  messages: readonly unknown[],
-  sourceId: string,
-  persistedSnapshots: readonly Readonly<Record<string, unknown>>[] = [],
+  messages: readonly unknown[], sourceId: string, persistedSnapshots: readonly Readonly<Record<string, unknown>>[] = [],
 ): readonly SpawnedAgentSnapshot[] {
-  const normalizedSource = sourceId.trim()
-  if (!normalizedSource) return []
+  const src = sourceId.trim()
+  if (!src) return []
   const recovered = new Map<string, SpawnedAgentSnapshot>()
-  for (const candidate of messages) {
-    if (!isRecord(candidate) || candidate.role !== 'tool') continue
-    const name = stringValue(candidate.name)
-    if (!AGENT_TOOL_NAMES.has(name)) continue
-    const content = decodedToolContent(candidate.content)
+  for (const m of messages) {
+    if (!isRec(m) || m.role !== 'tool') continue
+    const name = str(m.name)
+    if (!AGENT_TOOLS.has(name)) continue
+    const content = decodedToolContent(m.content)
     if (content === undefined) continue
-    if (name === 'ResetAgent' && isRecord(content)) {
-      removeResetTarget(content.reset_target, recovered)
+    if (name === 'ResetAgent' && isRec(content)) {
+      const target = str(content.reset_target)
+      if (target) { recovered.delete(target); for (const [id, s] of recovered) if (s.name === target) recovered.delete(id) }
     }
-    collectSnapshots(content, normalizedSource, recovered)
+    collectSnapshots(content, src, recovered)
   }
-  // The session manifest is updated outside the provider transcript and is
-  // the authoritative complete view for bounded large-batch receipts.
-  collectSnapshots(persistedSnapshots, normalizedSource, recovered)
-  return Object.freeze(newestSnapshotsByStableName(recovered.values()).sort((left, right) => (
-    left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)
-  )))
-}
-
-/**
- * A stable name may be reused after its earlier handle reaches a terminal
- * state. Resumed transcripts can therefore contain several historical ids for
- * one logical task name. Keep exact-id updates above, then restore only the
- * newest generation so name-based lookups cannot select an older tombstone.
- *
- * Only a name the caller chose is a stable identity. An unnamed task is
- * named from its id prefix, and every daemon id starts `subagent_`, so all
- * unnamed tasks share the name "subagent": collapsing on it kept one agent
- * of a whole workflow and the next manifest write erased the rest.
- */
-function newestSnapshotsByStableName(
-  snapshots: Iterable<SpawnedAgentSnapshot>,
-): SpawnedAgentSnapshot[] {
+  collectSnapshots(persistedSnapshots, src, recovered)
   const newest = new Map<string, SpawnedAgentSnapshot>()
-  for (const snapshot of snapshots) {
-    const key = hasChosenName(snapshot) ? `name\u0000${snapshot.name}` : `id\u0000${snapshot.id}`
-    const previous = newest.get(key)
-    if (previous === undefined || snapshotIsNewer(snapshot, previous)) {
-      newest.set(key, snapshot)
-    }
+  for (const s of recovered.values()) {
+    const key = s.name !== s.id && s.name !== s.id.slice(0, 8) ? `name\u0000${s.name}` : `id\u0000${s.id}`
+    const prev = newest.get(key)
+    if (!prev || (s.createdAt.localeCompare(prev.createdAt) || s.updatedAt.localeCompare(prev.updatedAt)) >= 0) newest.set(key, s)
   }
-  return [...newest.values()]
+  return Object.freeze([...newest.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)))
 }
 
-/** Mirrors SubAgentTask's default name (the id's first eight characters). */
-function hasChosenName(snapshot: SpawnedAgentSnapshot): boolean {
-  return snapshot.name !== snapshot.id && snapshot.name !== snapshot.id.slice(0, 8)
+function collectSnapshots(value: unknown, sourceId: string, recovered: Map<string, SpawnedAgentSnapshot>): void {
+  if (Array.isArray(value)) { for (const item of value) collectSnapshots(item, sourceId, recovered); return }
+  if (!isRec(value)) return
+  const rawId = str(value.id)
+  const snap = recoveredSnapshot(value, sourceId, rawId ? recovered.get(rawId) : undefined)
+  if (snap) recovered.set(snap.id, snap)
+  for (const nested of ['agents', 'new_task', 'task']) if (nested in value) collectSnapshots(value[nested], sourceId, recovered)
 }
 
-function snapshotIsNewer(
-  candidate: SpawnedAgentSnapshot,
-  previous: SpawnedAgentSnapshot,
-): boolean {
-  const created = candidate.createdAt.localeCompare(previous.createdAt)
-  if (created !== 0) return created > 0
-  const updated = candidate.updatedAt.localeCompare(previous.updatedAt)
-  if (updated !== 0) return updated > 0
-  // Transcript traversal is chronological. Prefer the later observation when
-  // two generations have indistinguishable persisted timestamps.
-  return true
-}
-
-function removeResetTarget(
-  value: unknown,
-  recovered: Map<string, SpawnedAgentSnapshot>,
-): void {
-  const target = stringValue(value)
-  if (!target) return
-  recovered.delete(target)
-  for (const [id, snapshot] of recovered) {
-    if (snapshot.name === target) recovered.delete(id)
-  }
-}
-
-function collectSnapshots(
-  value: unknown,
-  sourceId: string,
-  recovered: Map<string, SpawnedAgentSnapshot>,
-): void {
-  if (Array.isArray(value)) {
-    for (const item of value) collectSnapshots(item, sourceId, recovered)
-    return
-  }
-  if (!isRecord(value)) return
-  const rawId = stringValue(value.id)
-  const snapshot = recoveredSnapshot(value, sourceId, rawId ? recovered.get(rawId) : undefined)
-  if (snapshot) recovered.set(snapshot.id, snapshot)
-  for (const nested of ['agents', 'new_task', 'task']) {
-    if (nested in value) collectSnapshots(value[nested], sourceId, recovered)
-  }
-}
-
-function recoveredSnapshot(
-  value: Readonly<Record<string, unknown>>,
-  sourceId: string,
-  previous?: SpawnedAgentSnapshot,
-): SpawnedAgentSnapshot | undefined {
-  const id = stringValue(value.id)
-  const name = stringValue(value.name)
-  const status = spawnedAgentStatus(value.status)
+function recoveredSnapshot(v: Readonly<Record<string, unknown>>, sourceId: string, prev?: SpawnedAgentSnapshot): SpawnedAgentSnapshot | undefined {
+  const id = str(v.id), name = str(v.name)
+  const status = typeof v.status === 'string' && VALID_STATUSES.has(v.status) ? v.status as SpawnedAgentStatus : undefined
   if (!id || !name || !status) return undefined
-  const recordedSource = stringValue(value.source_agent_id)
-    || stringValue(value.sourceAgentId)
-    || previous?.sourceAgentId
-    || sourceId
+  const recordedSource = str(v.source_agent_id) || str(v.sourceAgentId) || prev?.sourceAgentId || sourceId
   if (recordedSource !== sourceId) return undefined
-  const lastOutput = boundedText(value.last_output ?? value.lastOutput, MAX_RECOVERED_OUTPUT_CHARS)
-    ?? previous?.lastOutput
-  const completionSummary = boundedText(
-    value.summary ?? value.completion_summary ?? value.completionSummary,
-    500,
-  ) || previous?.completionSummary || (status === 'completed' ? lastOutput?.slice(0, 500) : undefined)
-  const error = boundedText(value.error, 2_000) ?? previous?.error
-  const lastInput = boundedText(value.last_input ?? value.lastInput, MAX_RECOVERED_OUTPUT_CHARS)
-    ?? previous?.lastInput
-  const creatorAgentId = stringValue(value.creator_id)
-    || stringValue(value.creatorAgentId)
-    || previous?.creatorAgentId
-  const parentAgentId = stringValue(value.parent_id)
-    || stringValue(value.parentAgentId)
-    || previous?.parentAgentId
-  const historySessionId = stringValue(value.history_session_id)
-    || stringValue(value.historySessionId)
-    || previous?.historySessionId
-  const model = stringValue(value.model) || previous?.model
-  const modelCallBindings = recoveredModelCallBindings(value, previous?.modelCallBindings)
-  const workspace = recoveredWorkspace(value, previous?.workspace)
-  const providerRoute = recoveredProviderRoute(value, previous?.providerRoute)
-  const rules = stringArray(value.rules)
-  const toolsets = stringArray(value.toolsets)
-  const apiCalls = nonNegativeInteger(value.api_calls ?? value.apiCalls) ?? previous?.apiCalls
-  const toolCalls = nonNegativeInteger(value.tool_count ?? value.toolCalls) ?? previous?.toolCalls
-  const inputTokens = nonNegativeInteger(value.input_tokens ?? value.inputTokens) ?? previous?.inputTokens
-  const outputTokens = nonNegativeInteger(value.output_tokens ?? value.outputTokens) ?? previous?.outputTokens
-  const reasoningTokens = nonNegativeInteger(value.reasoning_tokens ?? value.reasoningTokens) ?? previous?.reasoningTokens
-  const filesRead = stringArray(value.files_read ?? value.filesRead)
-  const filesWritten = stringArray(value.files_written ?? value.filesWritten)
-  const attempt = nonNegativeInteger(value.attempt)
-  const generation = typeof value.generation === 'string' || typeof value.generation === 'number'
-    ? value.generation
-    : undefined
-  return Object.freeze({
-    agentId: stringValue(value.agent_id) || stringValue(value.agentId) || previous?.agentId || 'coder',
-    ...(attempt === undefined ? {} : { attempt }),
-    ...(generation === undefined ? {} : { generation }),
-    closed: value.closed === true || status === 'closed',
-    createdAt: timestampValue(value.created_at ?? value.createdAt, previous?.createdAt),
-    ...(error ? { error } : {}),
-    id,
-    ...(lastInput ? { lastInput } : {}),
-    ...(lastOutput ? { lastOutput } : {}),
-    ...(historySessionId ? { historySessionId } : {}),
-    name,
-    title: stringValue(value.title) || previous?.title || name,
-    ...(subagentGroupOf(value.group) ?? previous?.group ? { group: (subagentGroupOf(value.group) ?? previous?.group)! } : {}),
-    ...(creatorAgentId ? { creatorAgentId } : {}),
-    ...(parentAgentId ? { parentAgentId } : {}),
-    ...(model ? { model } : {}),
-    ...(modelCallBindings === undefined ? {} : { modelCallBindings }),
-    ...(workspace === undefined ? {} : { workspace }),
-    ...(providerRoute === undefined ? {} : { providerRoute }),
-    ...(stringValue(value.provider_profile) || previous?.providerProfile ? { providerProfile: stringValue(value.provider_profile) || previous!.providerProfile! } : {}),
-    ...(stringValue(value.reasoning_effort) || previous?.reasoningEffort ? { reasoningEffort: stringValue(value.reasoning_effort) || previous!.reasoningEffort! } : {}),
-    ...(rules.length ? { rules } : previous?.rules === undefined ? {} : { rules: previous.rules }),
-    ...(toolsets.length ? { toolsets } : previous?.toolsets === undefined ? {} : { toolsets: previous.toolsets }),
-    ...(apiCalls === undefined ? {} : { apiCalls }),
-    ...(toolCalls === undefined ? {} : { toolCalls }),
-    ...(inputTokens === undefined ? {} : { inputTokens }),
-    ...(outputTokens === undefined ? {} : { outputTokens }),
-    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
-    ...(filesRead.length ? { filesRead } : previous?.filesRead === undefined ? {} : { filesRead: previous.filesRead }),
-    ...(filesWritten.length ? { filesWritten } : previous?.filesWritten === undefined ? {} : { filesWritten: previous.filesWritten }),
-    ...(completionSummary ? { completionSummary } : {}),
-    promptProfile: stringValue(value.prompt_profile)
-      || stringValue(value.promptProfile)
-      || previous?.promptProfile
-      || 'coder',
-    queueSize: nonNegativeInteger(value.queue_size ?? value.queueSize) ?? previous?.queueSize ?? 0,
-    sourceAgentId: recordedSource,
-    status,
-    updatedAt: timestampValue(value.updated_at ?? value.updatedAt, previous?.updatedAt),
-  })
+  const lastOutput = boundedText(v.last_output ?? v.lastOutput, MAX_OUTPUT) ?? prev?.lastOutput
+  const out: Record<string, unknown> = {
+    agentId: str(v.agent_id) || str(v.agentId) || prev?.agentId || 'coder',
+    closed: v.closed === true || status === 'closed',
+    createdAt: timestampValue(v.created_at ?? v.createdAt, prev?.createdAt),
+    id, name, title: str(v.title) || prev?.title || name,
+    promptProfile: str(v.prompt_profile) || str(v.promptProfile) || prev?.promptProfile || 'coder',
+    queueSize: nonNegInt(v.queue_size ?? v.queueSize) ?? prev?.queueSize ?? 0,
+    sourceAgentId: recordedSource, status,
+    updatedAt: timestampValue(v.updated_at ?? v.updatedAt, prev?.updatedAt),
+  }
+  const set = (k: string, val: unknown, keepEmpty = false) => { if (val !== undefined && (keepEmpty || val !== '')) out[k] = val }
+  set('error', boundedText(v.error, 2_000) ?? prev?.error)
+  set('lastInput', boundedText(v.last_input ?? v.lastInput, MAX_OUTPUT) ?? prev?.lastInput)
+  set('lastOutput', lastOutput)
+  set('completionSummary', boundedText(v.summary ?? v.completion_summary ?? v.completionSummary, 500) || prev?.completionSummary || (status === 'completed' ? lastOutput?.slice(0, 500) : undefined))
+  set('group', subagentGroupOf(v.group) ?? prev?.group, true)
+  set('attempt', nonNegInt(v.attempt), true)
+  set('generation', typeof v.generation === 'string' || typeof v.generation === 'number' ? v.generation : undefined, true)
+  set('modelCallBindings', recoveredBindings(v, prev?.modelCallBindings), true)
+  set('workspace', 'workspace' in v ? (typeof v.workspace === 'string' && isAbsolute(v.workspace) && v.workspace.trim() === v.workspace ? v.workspace : '') : prev?.workspace, true)
+  set('providerRoute', 'provider_route' in v || 'providerRoute' in v
+    ? (() => { const c = 'provider_route' in v ? v.provider_route : v.providerRoute; return typeof c === 'string' && ROUTE_RE.test(c) ? c : '' })()
+    : prev?.providerRoute, true)
+  for (const [k, a, b, fb] of [
+    ['creatorAgentId', v.creator_id, v.creatorAgentId, prev?.creatorAgentId],
+    ['parentAgentId', v.parent_id, v.parentAgentId, prev?.parentAgentId],
+    ['historySessionId', v.history_session_id, v.historySessionId, prev?.historySessionId],
+    ['model', v.model, undefined, prev?.model], ['providerProfile', v.provider_profile, undefined, prev?.providerProfile],
+    ['reasoningEffort', v.reasoning_effort, undefined, prev?.reasoningEffort],
+  ] as const) set(k, str(a) || str(b) || fb)
+  for (const [k, raw, fb] of [
+    ['apiCalls', v.api_calls ?? v.apiCalls, prev?.apiCalls], ['toolCalls', v.tool_count ?? v.toolCalls, prev?.toolCalls],
+    ['inputTokens', v.input_tokens ?? v.inputTokens, prev?.inputTokens], ['outputTokens', v.output_tokens ?? v.outputTokens],
+    ['reasoningTokens', v.reasoning_tokens ?? v.reasoningTokens, prev?.reasoningTokens],
+  ] as const) set(k, nonNegInt(raw) ?? fb, true)
+  for (const [k, raw, fb] of [
+    ['rules', v.rules, prev?.rules], ['toolsets', v.toolsets, prev?.toolsets],
+    ['filesRead', v.files_read ?? v.filesRead, prev?.filesRead], ['filesWritten', v.files_written ?? v.filesWritten, prev?.filesWritten],
+  ] as const) {
+    const arr = Array.isArray(raw) ? Object.freeze(raw.filter((x): x is string => typeof x === 'string')) : []
+    set(k, arr.length ? arr : fb, true)
+  }
+  return Object.freeze(out as unknown as SpawnedAgentSnapshot)
 }
 
-function recoveredProviderRoute(
-  value: Readonly<Record<string, unknown>>,
-  previous: string | undefined,
-): string | undefined {
-  if (!('provider_route' in value) && !('providerRoute' in value)) return previous
-  const candidate = 'provider_route' in value ? value.provider_route : value.providerRoute
-  return typeof candidate === 'string' && PROVIDER_ROUTE_PATTERN.test(candidate) ? candidate : ''
-}
-
-function recoveredWorkspace(
-  value: Readonly<Record<string, unknown>>,
-  previous: string | undefined,
-): string | undefined {
-  if (!('workspace' in value)) return previous
-  const candidate = value.workspace
-  return typeof candidate === 'string' && isAbsolute(candidate) && candidate.trim() === candidate
-    ? candidate
-    : ''
-}
-
-function recoveredModelCallBindings(
-  value: Readonly<Record<string, unknown>>,
-  previous: readonly ModelCallBinding[] | undefined,
-): readonly ModelCallBinding[] | undefined {
-  if (!('model_call_bindings' in value) && !('modelCallBindings' in value)) return previous
-  const raw = 'model_call_bindings' in value ? value.model_call_bindings : value.modelCallBindings
-  if (!Array.isArray(raw) || raw.length > MAX_MODEL_CALL_BINDINGS) return Object.freeze([{ kind: 'unrecoverable' }])
+function recoveredBindings(v: Readonly<Record<string, unknown>>, prev: readonly ModelCallBinding[] | undefined): readonly ModelCallBinding[] | undefined {
+  if (!('model_call_bindings' in v) && !('modelCallBindings' in v)) return prev
+  const bad: readonly ModelCallBinding[] = Object.freeze([{ kind: 'unrecoverable' }])
+  const raw = 'model_call_bindings' in v ? v.model_call_bindings : v.modelCallBindings
+  if (!Array.isArray(raw) || raw.length > MAX_BINDINGS) return bad
   const parsed: ModelCallBinding[] = []
-  let bindingKind: ModelCallBinding['kind'] | undefined
-  for (const candidate of raw) {
-    if (!isRecord(candidate) || typeof candidate.kind !== 'string') {
-      return Object.freeze([{ kind: 'unrecoverable' }])
-    }
-    if (bindingKind !== undefined && candidate.kind !== bindingKind) {
-      return Object.freeze([{ kind: 'unrecoverable' }])
-    }
-    bindingKind = candidate.kind as ModelCallBinding['kind']
-    if (candidate.kind === 'unrecoverable') {
-      parsed.push({ kind: 'unrecoverable' })
-      continue
-    }
-    if (candidate.kind !== 'goal') return Object.freeze([{ kind: 'unrecoverable' }])
-    const sessionId = bindingIdentity(candidate, 'session_id', 'sessionId')
-    const goalId = bindingIdentity(candidate, 'goal_id', 'goalId')
-    if (sessionId === undefined || goalId === undefined) return Object.freeze([{ kind: 'unrecoverable' }])
+  let kind: ModelCallBinding['kind'] | undefined
+  for (const c of raw) {
+    if (!isRec(c) || typeof c.kind !== 'string' || (kind !== undefined && c.kind !== kind)) return bad
+    kind = c.kind as ModelCallBinding['kind']
+    if (c.kind === 'unrecoverable') { parsed.push({ kind: 'unrecoverable' }); continue }
+    if (c.kind !== 'goal') return bad
+    const sessionId = bindingId(c, 'session_id', 'sessionId'), goalId = bindingId(c, 'goal_id', 'goalId')
+    if (sessionId === undefined || goalId === undefined) return bad
     parsed.push({ kind: 'goal', sessionId, goalId })
   }
   return Object.freeze(parsed)
 }
 
-function bindingIdentity(
-  value: Readonly<Record<string, unknown>>,
-  snakeKey: string,
-  camelKey: string,
-): string | undefined {
-  const snake = value[snakeKey]
-  const camel = value[camelKey]
-  if (snake !== undefined && camel !== undefined && snake !== camel) return undefined
-  const candidate = snake ?? camel
-  if (typeof candidate !== 'string' || candidate.trim() !== candidate || candidate.length === 0 || candidate.length > MAX_MODEL_CALL_IDENTITY_CHARS) return undefined
-  return candidate
+function bindingId(v: Readonly<Record<string, unknown>>, snake: string, camel: string): string | undefined {
+  if (v[snake] !== undefined && v[camel] !== undefined && v[snake] !== v[camel]) return undefined
+  const c = v[snake] ?? v[camel]
+  return typeof c === 'string' && c.trim() === c && c.length > 0 && c.length <= MAX_IDENTITY ? c : undefined
 }
 
-function decodedToolContent(value: unknown): unknown {
-  if (typeof value !== 'string') return value
-  const trimmed = value.trim()
-  if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) return undefined
-  try {
-    return JSON.parse(trimmed) as unknown
-  } catch {
-    return undefined
-  }
+function decodedToolContent(v: unknown): unknown {
+  if (typeof v !== 'string') return v
+  const t = v.trim()
+  if (!t || (t[0] !== '{' && t[0] !== '[')) return undefined
+  try { return JSON.parse(t) as unknown } catch { return undefined }
 }
 
-function spawnedAgentStatus(value: unknown): SpawnedAgentStatus | undefined {
-  switch (value) {
-    case 'cancelled':
-    case 'closed':
-    case 'completed':
-    case 'error':
-    case 'idle':
-    case 'interrupted':
-    case 'running':
-      return value
-    default:
-      return undefined
-  }
-}
-
-function boundedText(value: unknown, limit: number): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const normalized = value.trim()
-  if (!normalized) return undefined
-  return normalized.length <= limit ? normalized : `${normalized.slice(0, limit - 1)}…`
-}
-
-function stringArray(value: unknown): readonly string[] {
-  return Array.isArray(value)
-    ? Object.freeze(value.filter((item): item is string => typeof item === 'string'))
-    : Object.freeze([])
-}
-
-function stringValue(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
-}
-
-function nonNegativeInteger(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
-
-function timestampValue(value: unknown, fallback = new Date(0).toISOString()): string {
-  const candidate = stringValue(value)
-  return candidate && Number.isFinite(Date.parse(candidate)) ? candidate : fallback
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function inertCohort(): SubagentTurnCohort {
-  return {
-    close: () => undefined,
-    waitForResults: async () => [],
-  }
-}
+const boundedText = (v: unknown, limit: number): string | undefined => { if (typeof v !== 'string') return undefined; const n = v.trim(); return !n ? undefined : n.length <= limit ? n : `${n.slice(0, limit - 1)}…` }
+const str = (v: unknown): string => typeof v === 'string' ? v.trim() : ''
+const nonNegInt = (v: unknown): number | undefined => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+const timestampValue = (v: unknown, fb = new Date(0).toISOString()): string => { const c = str(v); return c && Number.isFinite(Date.parse(c)) ? c : fb }
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)

@@ -5,17 +5,14 @@
 export function relativeTime(iso: string, now: number): string {
   const then = Date.parse(iso)
   if (!Number.isFinite(then)) return 'unknown'
-  const seconds = Math.max(0, Math.round((now - then) / 1000))
-  if (seconds < 45) return 'just now'
-  const minutes = Math.round(seconds / 60)
-  if (minutes < 60) return `${minutes}m ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.round(hours / 24)
-  if (days < 7) return `${days}d ago`
-  return new Date(then).toISOString().slice(0, 10)
+  const s = Math.max(0, Math.round((now - then) / 1000))
+  if (s < 45) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m}m ago`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h}h ago`
+  const d = Math.round(h / 24)
+  return d < 7 ? `${d}d ago` : new Date(then).toISOString().slice(0, 10)
 }
 
-export function plural(count: number, one: string, many: string = `${one}s`): string {
-  return `${count} ${count === 1 ? one : many}`
-}
+export const plural = (count: number, one: string, many: string = `${one}s`): string => `${count} ${count === 1 ? one : many}`

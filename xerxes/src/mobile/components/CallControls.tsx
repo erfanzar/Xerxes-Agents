@@ -8,7 +8,6 @@ import { voiceStateLine } from '../voice/call/presentation.js'
 import { isCallActive } from '../voice/call/service.js'
 import { CallView } from './CallView.js'
 
-/** Mounted beside the app shell, never inside a routed tab. */
 export function AppCallHost(): ReactElement | null {
   const call = useCallService()
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot, call.getSnapshot)
@@ -16,15 +15,11 @@ export function AppCallHost(): ReactElement | null {
   useEffect(() => { call.setConnected(hub.connection.state === 'live') }, [call, hub.connection.state])
   useEffect(() => {
     const visibility = (): void => call.visibility(document.hidden)
-    // pageshow: iOS can restore the page from its back-forward cache without a visibilitychange.
     const shown = (): void => call.visibility(false)
     document.addEventListener('visibilitychange', visibility)
     window.addEventListener('pageshow', shown)
     visibility()
-    return () => {
-      document.removeEventListener('visibilitychange', visibility)
-      window.removeEventListener('pageshow', shown)
-    }
+    return () => { document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pageshow', shown) }
   }, [call])
   return state.view === 'voice' ? <CallView /> : null
 }
@@ -42,7 +37,6 @@ export function ComposerVoiceButton(): ReactElement {
   )
 }
 
-/** One persistent session, represented in chat; clicking either button never changes the chat transcript. */
 export function CallPill(): ReactElement | null {
   const call = useCallService()
   const state = useSyncExternalStore(call.subscribe, call.getSnapshot, call.getSnapshot)

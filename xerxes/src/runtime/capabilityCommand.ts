@@ -1,13 +1,17 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
+import { atomicWriteJson, readJson } from '../core/atomicFs.js'
+import { isRecord } from '../core/parse.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { CapabilityRegistry, type CapabilityManifest } from './capabilityRegistry.js'
+import { errResult, okResult, type CommandResult } from './commandOptions.js'
 
 export type CapabilityCommandAction = 'register' | 'unregister' | 'list' | 'diff'
+export type CapabilityCommandResult = CommandResult
 
 export interface CapabilityCommandOptions {
   readonly action: CapabilityCommandAction
@@ -19,10 +23,12 @@ export interface CapabilityCommandOptions {
   readonly directory?: string | undefined
 }
 
-export interface CapabilityCommandResult {
-  readonly ok: boolean
-  readonly message?: string
-  readonly error?: string
+const isManifest = (v: unknown): v is CapabilityManifest => isRecord(v) && typeof v.id === 'string' && Array.isArray(v.capabilities)
+const isManifests = (v: unknown): v is CapabilityManifest[] => Array.isArray(v) && v.every(isManifest)
+
+async function saveManifests(path: string, registry: CapabilityRegistry): Promise<void> {
+  const manifests: CapabilityManifest[] = [...registry.snapshot().entries].map(([id, capabilities]) => ({ id, capabilities }))
+  await atomicWriteJson(path, manifests)
 }
 
 export async function runCapabilityCommand(options: CapabilityCommandOptions): Promise<CapabilityCommandResult> {
@@ -30,82 +36,46 @@ export async function runCapabilityCommand(options: CapabilityCommandOptions): P
   await mkdir(directory, { recursive: true })
   const snapshotPath = join(directory, 'manifests.json')
   const registry = new CapabilityRegistry()
-  const existing = await loadManifests(snapshotPath)
-  for (const manifest of existing) registry.register(manifest)
+  const existing = await readJson(snapshotPath)
+  if (isManifests(existing)) for (const m of existing) registry.register(m)
 
   switch (options.action) {
     case 'register': {
-      if (!options.id) return { ok: false, error: 'register requires --id' }
-      let manifestJson = options.manifestJson
-      if (options.file) {
-        manifestJson = await readFile(options.file, 'utf8')
-      }
-      if (!manifestJson) return { ok: false, error: 'register requires --file or inline JSON via --manifest-json' }
+      if (!options.id) return errResult('register requires --id')
+      const manifestJson = options.file ? await readFile(options.file, 'utf8') : options.manifestJson
+      if (!manifestJson) return errResult('register requires --file or inline JSON via --manifest-json')
       const parsed = JSON.parse(manifestJson) as unknown
-      if (!isManifest(parsed)) return { ok: false, error: 'manifest must be { id, capabilities: [...] }' }
-      if (parsed.id !== options.id) return { ok: false, error: 'manifest id does not match --id' }
+      if (!isManifest(parsed)) return errResult('manifest must be { id, capabilities: [...] }')
+      if (parsed.id !== options.id) return errResult('manifest id does not match --id')
       registry.register(parsed)
       await saveManifests(snapshotPath, registry)
-      return { ok: true, message: `registered capabilities for ${parsed.id}` }
+      return okResult(`registered capabilities for ${parsed.id}`)
     }
     case 'unregister': {
-      if (!options.id) return { ok: false, error: 'unregister requires --id' }
+      if (!options.id) return errResult('unregister requires --id')
       registry.unregister(options.id)
       await saveManifests(snapshotPath, registry)
-      return { ok: true, message: `unregistered capabilities for ${options.id}` }
+      return okResult(`unregistered capabilities for ${options.id}`)
     }
     case 'list': {
-      const state = registry.snapshot()
       const lines: string[] = []
-      for (const [id, grants] of state.entries) {
-        lines.push(id)
-        for (const grant of grants) {
-          const resources = grant.resources?.join(',') ?? '*'
-          const hosts = grant.hosts?.join(',') ?? '*'
-          lines.push(`  ${grant.scope}:${grant.action} resources=[${resources}] hosts=[${hosts}]`)
-        }
+      for (const [id, grants] of registry.snapshot().entries) {
+        lines.push(id, ...grants.map(g => `  ${g.scope}:${g.action} resources=[${g.resources?.join(',') ?? '*'}] hosts=[${g.hosts?.join(',') ?? '*'}]`))
       }
-      return { ok: true, message: lines.join('\n') || 'no capability manifests registered' }
+      return okResult(lines.join('\n') || 'no capability manifests registered')
     }
     case 'diff': {
-      if (!options.fromSnapshot || !options.toSnapshot) return { ok: false, error: 'diff requires --from-snapshot and --to-snapshot' }
-      const fromJson = JSON.parse(await readFile(options.fromSnapshot, 'utf8')) as unknown
-      const toJson = JSON.parse(await readFile(options.toSnapshot, 'utf8')) as unknown
-      const fromManifests = isManifests(fromJson) ? fromJson : []
-      const toManifests = isManifests(toJson) ? toJson : []
-      for (const manifest of fromManifests) registry.register(manifest)
-      const diff = registry.diff(toManifests)
-      const lines: string[] = []
-      for (const { pluginId, capability } of diff.added) lines.push(`+ ${pluginId}: ${capability.scope}:${capability.action}`)
-      for (const { pluginId, capability } of diff.removed) lines.push(`- ${pluginId}: ${capability.scope}:${capability.action}`)
-      return { ok: true, message: lines.join('\n') || 'no changes' }
+      if (!options.fromSnapshot || !options.toSnapshot) return errResult('diff requires --from-snapshot and --to-snapshot')
+      const [fromRaw, toRaw] = await Promise.all([readFile(options.fromSnapshot, 'utf8'), readFile(options.toSnapshot, 'utf8')])
+      const fromJson = JSON.parse(fromRaw) as unknown
+      const toJson = JSON.parse(toRaw) as unknown
+      if (isManifests(fromJson)) for (const m of fromJson) registry.register(m)
+      const diff = registry.diff(isManifests(toJson) ? toJson : [])
+      const lines = [
+        ...diff.added.map(({ pluginId, capability }) => `+ ${pluginId}: ${capability.scope}:${capability.action}`),
+        ...diff.removed.map(({ pluginId, capability }) => `- ${pluginId}: ${capability.scope}:${capability.action}`),
+      ]
+      return okResult(lines.join('\n') || 'no changes')
     }
   }
-}
-
-async function loadManifests(path: string): Promise<CapabilityManifest[]> {
-  try {
-    const contents = await readFile(path, 'utf8')
-    const parsed = JSON.parse(contents) as unknown
-    return isManifests(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-async function saveManifests(path: string, registry: CapabilityRegistry): Promise<void> {
-  const state = registry.snapshot()
-  const manifests: CapabilityManifest[] = []
-  for (const [id, grants] of state.entries) manifests.push({ id, capabilities: grants })
-  await writeFile(path, JSON.stringify(manifests, null, 2), 'utf8')
-}
-
-function isManifest(value: unknown): value is CapabilityManifest {
-  if (typeof value !== 'object' || value === null) return false
-  const manifest = value as Partial<CapabilityManifest>
-  return typeof manifest.id === 'string' && Array.isArray(manifest.capabilities)
-}
-
-function isManifests(value: unknown): value is CapabilityManifest[] {
-  return Array.isArray(value) && value.every(isManifest)
 }

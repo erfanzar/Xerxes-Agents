@@ -4,12 +4,10 @@
 import { expect, test } from 'bun:test'
 import { compressToolResult } from '../src/context/headroom.js'
 
-const previewType = (name: string, lines: string[]) =>
-  compressToolResult(name, lines.join('\n'), { maxChars: 512 }).contentType
+const previewType = (name: string, lines: string[]) => compressToolResult(name, lines.join('\n'), { maxChars: 512 }).contentType
 
 test('analyze_code_structure symbol names are source, not log warnings', () => {
-  const symbols = Array.from({ length: 45 }, (_, i) => `  • Class${i}`)
-  expect(previewType('analyze_code_structure', ['Code Structure Analysis: example.ts', 'Classes (46):', ...symbols, '  • Timeout'])).toBe('text')
+  expect(previewType('analyze_code_structure', ['Code Structure Analysis: example.ts', 'Classes (46):', ...Array.from({ length: 45 }, (_, i) => `  • Class${i}`), '  • Timeout'])).toBe('text')
 })
 
 test('apply_diff returns the patched text, not diagnostics from running it', () => {

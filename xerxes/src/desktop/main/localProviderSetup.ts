@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process'
 import { access, constants, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+import { errorMessage } from '../../core/parse.js'
 import { mkdtempSafe } from './safeTmp.js'
 import { bunBinaryOf } from './spawn.js'
 
@@ -13,163 +15,113 @@ export type LocalCliName = 'claude' | 'codex' | 'agy'
 export const LOCAL_CLI_PACKAGES = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' } as const
 export const AGY_INSTALL_SCRIPT_URL = 'https://antigravity.google/cli/install.sh'
 export const AGY_WINDOWS_INSTALL_SCRIPT_URL = 'https://antigravity.google/cli/install.ps1'
+export const AGY_TERMS_URL = 'https://antigravity.google/terms/'
+
 const LOCAL_CLI_LABELS: Readonly<Record<LocalCliName, string>> = {
-  claude: LOCAL_CLI_PACKAGES.claude,
-  codex: LOCAL_CLI_PACKAGES.codex,
-  agy: 'Antigravity CLI (agy)',
+  claude: LOCAL_CLI_PACKAGES.claude, codex: LOCAL_CLI_PACKAGES.codex, agy: 'Antigravity CLI (agy)',
 }
 
-/** Directories a Bun-installed or native CLI lands in, searched even when this process's PATH omits them. */
-export function cliSearchDirectories(home = homedir()): readonly string[] {
-  return [
-    join(home, '.bun', 'bin'),
-    join(home, '.local', 'bin'),
-    join(home, '.claude', 'local'),
-    join(home, '.gemini', 'antigravity', 'bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-  ]
-}
+export const cliSearchDirectories = (home = homedir()): readonly string[] => [
+  join(home, '.bun', 'bin'), join(home, '.local', 'bin'), join(home, '.claude', 'local'),
+  join(home, '.gemini', 'antigravity', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
+]
 
-async function executable(path: string): Promise<boolean> {
-  try {
-    await access(path, constants.X_OK)
-    return true
-  } catch {
-    return false
-  }
-}
+const executable = (path: string): Promise<boolean> => access(path, constants.X_OK).then(() => true, () => false)
 
 async function resolveBunBinary(env: NodeJS.ProcessEnv, home = homedir()): Promise<string> {
   const configured = bunBinaryOf(env)
   if (configured !== 'bun' && await executable(configured)) return configured
-  const dirs = [...(env.PATH ?? '').split(':').filter(Boolean), ...cliSearchDirectories(home)]
-  for (const dir of dirs) {
+  for (const dir of [...(env.PATH ?? '').split(':').filter(Boolean), ...cliSearchDirectories(home)]) {
     const candidate = join(dir, 'bun')
     if (await executable(candidate)) return candidate
   }
   return configured
 }
 
-function runSubprocess(
-  binary: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  timeoutMs = 300_000,
-): Promise<{ readonly code: number; readonly stderr: string }> {
+function runSubprocess(binary: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs = 300_000): Promise<{ readonly code: number; readonly stderr: string }> {
   return new Promise(resolve => {
-    let stderr = ''
-    let settled = false
+    let stderr = '', settled = false
     const child = spawn(binary, [...args], { env, stdio: ['ignore', 'ignore', 'pipe'] })
-    const finish = (code: number, fallbackError?: string) => {
+    const finish = (code: number, fallback?: string) => {
       if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve({ code, stderr: (stderr.trim() || fallbackError || '').slice(0, 300) })
+      settled = true; clearTimeout(timer)
+      resolve({ code, stderr: (stderr.trim() || fallback || '').slice(0, 300) })
     }
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      finish(-1, 'timed out')
-    }, timeoutMs)
-    child.stderr?.on('data', chunk => {
-      if (stderr.length < 4096) stderr += String(chunk)
-    })
-    child.once('error', error => finish(-1, error.message))
+    const timer = setTimeout(() => { child.kill('SIGKILL'); finish(-1, 'timed out') }, timeoutMs)
+    timer.unref?.()
+    child.stderr?.on('data', chunk => { if (stderr.length < 4096) stderr += String(chunk) })
+    child.once('error', err => finish(-1, err.message))
     child.once('close', code => finish(code ?? -1))
   })
 }
 
-/**
- * Where `claude`, `codex`, and `agy` actually are on this computer. PATH alone
- * is not enough: the desktop process rarely inherits ~/.bun/bin or ~/.local/bin,
- * so a CLI installed for the person would otherwise read as missing forever.
- */
 export async function probeLocalProviderClis(environment: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<LocalProviderCliStatus> {
-  const directories = [...(environment.PATH ?? '').split(':').filter(Boolean), ...cliSearchDirectories(home)]
+  const dirs = [...(environment.PATH ?? '').split(':').filter(Boolean), ...cliSearchDirectories(home)]
   const found = async (name: LocalCliName): Promise<boolean> => {
-    for (const directory of directories) if (await executable(join(directory, name))) return true
+    for (const dir of dirs) if (await executable(join(dir, name))) return true
     return false
   }
-  return { claude: await found('claude'), codex: await found('codex'), agy: await found('agy') }
+  const [claude, codex, agy] = await Promise.all([found('claude'), found('codex'), found('agy')])
+  return { claude, codex, agy }
 }
 
 export interface LocalProviderSetupOptions {
   readonly probe?: () => Promise<LocalProviderCliStatus>
-  /** Runs one install and resolves when it finished; rejects on a non-zero exit. */
   readonly install?: (name: LocalCliName) => Promise<void>
   readonly onProgress?: (message: string) => void
+  readonly includeAgy?: boolean
 }
 
-/**
- * Install only the provider CLIs this computer is missing, then verify them.
- * A missing CLI means the profile or ACP runtime cannot run here at all, so
- * this is done without asking; each install is reported individually and a
- * failure never blocks the others.
- */
+/** Install missing automatic companions (`claude`, `codex`); `agy` is strictly opt-in (`includeAgy === true`). */
 export async function ensureLocalProviderClis(options: LocalProviderSetupOptions = {}): Promise<LocalProviderCliStatus> {
-  const probe = options.probe ?? (() => probeLocalProviderClis())
-  const install = options.install ?? defaultInstall
-  const before = await probe()
-  const failures: string[] = []
-  for (const name of ['claude', 'codex', 'agy'] as const) {
+  const probe = options.probe ?? (() => probeLocalProviderClis()), install = options.install ?? defaultInstall
+  const before = await probe(), failures: string[] = []
+  const targets: readonly LocalCliName[] = options.includeAgy === true ? ['claude', 'codex', 'agy'] : ['claude', 'codex']
+  for (const name of targets) {
     if (before[name]) continue
     options.onProgress?.(`Installing ${LOCAL_CLI_LABELS[name]}…`)
-    try {
-      await install(name)
-    } catch (error) {
-      failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    try { await install(name) } catch (e) { failures.push(`${name}: ${errorMessage(e)}`) }
   }
   const after = await probe()
-  if (failures.length) {
-    throw new Error(`Provider CLI setup did not finish (${failures.join('; ')}). Install ${failures.length > 1 ? 'them' : 'it'} manually or check the network.`)
+  if (failures.length) throw new Error(`Provider CLI setup did not finish (${failures.join('; ')}). Install ${failures.length > 1 ? 'them' : 'it'} manually or check the network.`)
+  return after
+}
+
+/** Explicitly install Google Antigravity CLI (`agy`) after user opt-in. */
+export async function installLocalAgyCli(options: Omit<LocalProviderSetupOptions, 'includeAgy'> = {}): Promise<LocalProviderCliStatus> {
+  const probe = options.probe ?? (() => probeLocalProviderClis()), install = options.install ?? defaultInstall
+  if (!(await probe()).agy) {
+    options.onProgress?.(`Installing ${LOCAL_CLI_LABELS.agy} (subject to ${AGY_TERMS_URL})…`)
+    await install('agy')
   }
+  const after = await probe()
+  if (!after.agy) throw new Error(`Antigravity CLI (agy) installation did not make agy executable on PATH. Install it explicitly with \`xerxes install --agy\` (subject to ${AGY_TERMS_URL}).`)
   return after
 }
 
 async function defaultInstall(name: LocalCliName): Promise<void> {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: [...cliSearchDirectories(), process.env.PATH ?? ''].join(':') }
-  if (name === 'agy') {
-    await defaultInstallAgy(env)
-    return
-  }
-  const bun = await resolveBunBinary(env)
-  const result = await runSubprocess(bun, ['add', '--global', LOCAL_CLI_PACKAGES[name]], env)
-  if (result.code !== 0) {
-    throw new Error(result.stderr || `install exited ${result.code}`)
-  }
+  if (name === 'agy') { await defaultInstallAgy(env); return }
+  const res = await runSubprocess(await resolveBunBinary(env), ['add', '--global', LOCAL_CLI_PACKAGES[name]], env)
+  if (res.code !== 0) throw new Error(res.stderr || `install exited ${res.code}`)
 }
 
-/**
- * Install Google Antigravity CLI (`agy`) via its official installer script.
- * Downloads to a temporary file before invoking bash (never piping curl to sh).
- */
+/** Install `agy` via official script downloaded to a temp file (never `curl | sh`). */
 export async function defaultInstallAgy(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = await mkdtempSafe('xerxes-agy-install-')
   try {
     if (process.platform === 'win32') {
-      const script = join(dir, 'install.ps1')
-      const response = await fetch(AGY_WINDOWS_INSTALL_SCRIPT_URL)
+      const script = join(dir, 'install.ps1'), response = await fetch(AGY_WINDOWS_INSTALL_SCRIPT_URL)
       if (!response.ok) throw new Error(`download failed (${response.status})`)
       await writeFile(script, await response.text(), 'utf8')
-      const result = await runSubprocess('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], env)
-      if (result.code !== 0) {
-        throw new Error(result.stderr || `agy installer exited ${result.code}`)
-      }
+      const res = await runSubprocess('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], env)
+      if (res.code !== 0) throw new Error(res.stderr || `agy installer exited ${res.code}`)
       return
     }
     const script = join(dir, 'install.sh')
-    const fetchResult = await runSubprocess('curl', ['-fsSL', AGY_INSTALL_SCRIPT_URL, '-o', script], env, 60_000)
-    if (fetchResult.code !== 0) {
-      throw new Error(fetchResult.stderr || `could not download agy installer (exit ${fetchResult.code})`)
-    }
-    const runResult = await runSubprocess('bash', [script], env)
-    if (runResult.code !== 0) {
-      throw new Error(runResult.stderr || `agy installer exited ${runResult.code}`)
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-  }
+    const dl = await runSubprocess('curl', ['-fsSL', AGY_INSTALL_SCRIPT_URL, '-o', script], env, 60_000)
+    if (dl.code !== 0) throw new Error(dl.stderr || `could not download agy installer (exit ${dl.code})`)
+    const run = await runSubprocess('bash', [script], env)
+    if (run.code !== 0) throw new Error(run.stderr || `agy installer exited ${run.code}`)
+  } finally { await rm(dir, { recursive: true, force: true }).catch(() => undefined) }
 }

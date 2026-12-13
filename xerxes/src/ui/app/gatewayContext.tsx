@@ -12,19 +12,8 @@ export function GatewayProvider({ children, value }: GatewayProviderProps) {
 
 export function useGateway() {
   const value = useContext(GatewayContext)
-
-  if (!value) {
-    throw new Error('GatewayContext missing')
-  }
-
+  if (!value) throw new Error('GatewayContext missing')
   return value
 }
 
-/**
- * Gateway access for components that must also render outside a provider
- * (tests, embedded previews). Returns null instead of throwing; callers
- * degrade honestly by hiding gateway-dependent actions.
- */
-export function useOptionalGateway(): GatewayServices | null {
-  return useContext(GatewayContext)
-}
+export const useOptionalGateway = (): GatewayServices | null => useContext(GatewayContext)

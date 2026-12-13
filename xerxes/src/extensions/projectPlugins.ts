@@ -1,299 +1,167 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { join, relative, resolve, sep } from 'node:path'
 
+import { isMissingFileError } from '../core/atomicFs.js'
+import { errorMessage, isRecord } from '../core/parse.js'
 import type { ToolRegistry } from '../executors/toolRegistry.js'
-import {
-  loadPluginModule,
-  moduleInventory,
-  publishPluginTool,
-  type ManagedPluginInventoryEntry,
-  type PluginModuleLoadOptions,
-  type PluginModuleRuntime,
-  type PluginToolServices,
-} from './pluginRuntime.js'
-import { normalizePluginPermissions, PluginRegistry } from './plugins.js'
+import { loadPluginModule, moduleInventory, publishPluginTool, publishWeakRegistries, statSig, type ManagedPluginInventoryEntry, type PluginModuleLoadOptions, type PluginModuleRuntime, type PluginToolServices } from './pluginRuntime.js'
+import { writePrivateFile } from './pluginSecrets.js'
+import { PluginRegistry } from './plugins.js'
 
-const PROJECT_PLUGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
-const ENTRY_NAMES = ['index.ts', 'index.js', 'index.mjs']
-const HASH_SKIP = new Set(['.git', 'node_modules'])
-const MAX_HASHED_FILES = 2_000
+const PROJECT_PLUGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/, ENTRY_NAMES = ['index.ts', 'index.js', 'index.mjs']
+const HASH_SKIP = new Set(['.git', 'node_modules']), MAX_HASHED_FILES = 2_000, HASH_CONCURRENCY = 32
 
-/** One `<workspace>/.xerxes/plugins/<name>/` folder and what became of it. */
-interface ProjectPlugin {
-  readonly name: string
-  readonly folder: string
-  readonly entry: string
-  readonly hash: string
-  readonly trusted: boolean
-  registry: PluginRegistry
-  runtime?: PluginModuleRuntime
-  error?: string
-}
+interface ProjectPlugin { readonly name: string; readonly folder: string; readonly entry: string; readonly hash: string; readonly trusted: boolean; registry: PluginRegistry; runtime?: PluginModuleRuntime; error?: string }
+interface WorkspaceState { readonly root: string; readonly plugins: ProjectPlugin[] }
+export interface ProjectPluginsOptions { readonly trustFile: string; readonly services: PluginToolServices; readonly load?: PluginModuleLoadOptions; readonly reservedTools?: () => ReadonlySet<string> }
 
-interface WorkspaceState {
-  readonly root: string
-  readonly plugins: ProjectPlugin[]
-}
-
-export interface ProjectPluginsOptions {
-  /** Trusted content hashes, keyed by absolute plugin folder. Mode 0600. */
-  readonly trustFile: string
-  readonly services: PluginToolServices
-  readonly load?: PluginModuleLoadOptions
-  /** Tool names already owned by installed plugins; a project plugin may not shadow them. */
-  readonly reservedTools?: () => ReadonlySet<string>
-}
-
-/**
- * Plugins that live inside a workspace. They load only for sessions in that
- * workspace and only when the folder's exact content hash was trusted with
- * `/plugins trust <name>` — the same rule as workspace skills. Editing any file
- * in the folder withdraws trust until it is trusted again.
- */
+/** Workspace-scoped plugins under `<workspace>/.xerxes/plugins/<name>/`, gated on exact folder-hash trust. */
 export class ProjectPlugins {
   private readonly workspaces = new Map<string, WorkspaceState>()
   private readonly loading = new Map<string, Promise<WorkspaceState>>()
   private readonly registries = new Map<string, WeakRef<ToolRegistry>[]>()
   private readonly published = new WeakMap<ToolRegistry, readonly string[]>()
+  private trustCache: { readonly sig: string; readonly trust: Record<string, string> } | undefined
 
   constructor(private readonly options: ProjectPluginsOptions) {}
+  static directory(workspace: string): string { return join(resolve(workspace), '.xerxes', 'plugins') }
 
-  /** The folder project plugins are discovered in. */
-  static directory(workspace: string): string {
-    return join(resolve(workspace), '.xerxes', 'plugins')
-  }
-
-  /**
-   * Discover the workspace's plugin folders, load the trusted ones in their own
-   * processes and republish their tools. Folders whose content is unchanged
-   * keep their running process.
-   */
   refresh(workspace: string): Promise<WorkspaceState> {
     const root = resolve(workspace)
-    const pending = this.loading.get(root)
-    const next = (pending ?? Promise.resolve()).then(() => this.scan(root))
-    const tracked = next.finally(() => { if (this.loading.get(root) === tracked) this.loading.delete(root) })
+    const tracked = (this.loading.get(root) ?? Promise.resolve()).then(() => this.scan(root)).finally(() => { if (this.loading.get(root) === tracked) this.loading.delete(root) })
     this.loading.set(root, tracked)
     return tracked
   }
 
-  /**
-   * Resolve once this workspace has been scanned at least once, waiting at
-   * most `timeoutMs` (a slow scan must not stall a turn). Starts the scan when
-   * none is running. Never throws: a failed scan is logged by its starter.
-   */
   async whenReady(workspace: string, timeoutMs = 5_000): Promise<void> {
     const root = resolve(workspace)
     if (this.workspaces.has(root) && !this.loading.has(root)) return
     const pending = this.loading.get(root) ?? this.refresh(root)
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([
-      pending.then(() => undefined, () => undefined),
-      new Promise<void>(done => { timer = setTimeout(done, timeoutMs) }),
-    ])
+    await Promise.race([pending.then(() => undefined, () => undefined), new Promise<void>(done => { timer = setTimeout(done, timeoutMs); timer.unref?.() })])
     if (timer) clearTimeout(timer)
   }
 
   private async scan(root: string): Promise<WorkspaceState> {
-    const previous = this.workspaces.get(root)
-    const trust = await this.readTrust()
-    const plugins: ProjectPlugin[] = []
-    const directory = ProjectPlugins.directory(root)
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+    const previous = this.workspaces.get(root), trust = await this.readTrust(), plugins: ProjectPlugin[] = []
+    const directory = ProjectPlugins.directory(root), entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (!entry.isDirectory() || !PROJECT_PLUGIN_NAME.test(entry.name)) continue
-      const folder = join(directory, entry.name)
-      const file = await entryFile(folder)
+      const folder = join(directory, entry.name), file = await entryFile(folder)
       if (!file) continue
       let hash: string
-      try { hash = await hashFolder(folder) } catch (error) {
-        plugins.push({ name: entry.name, folder, entry: file, hash: '', trusted: false, registry: new PluginRegistry(), error: message(error) })
-        continue
-      }
-      const trusted = trust[folder] === hash
-      const old = previous?.plugins.find(plugin => plugin.folder === folder)
+      try { hash = await hashFolder(folder) } catch (e) { plugins.push({ name: entry.name, folder, entry: file, hash: '', trusted: false, registry: new PluginRegistry(), error: errorMessage(e) }); continue }
+      const trusted = trust[folder] === hash, old = previous?.plugins.find(p => p.folder === folder)
       if (old && old.hash === hash && old.trusted === trusted && !old.error) { plugins.push(old); continue }
       const plugin: ProjectPlugin = { name: entry.name, folder, entry: file, hash, trusted, registry: new PluginRegistry() }
       if (trusted) {
         try {
           const loaded = await loadPluginModule(file, this.options.load ?? {})
-          plugin.registry = loaded.registry
-          plugin.runtime = loaded.runtime
-          const reserved = this.options.reservedTools?.() ?? new Set<string>()
-          const taken = [...plugins.flatMap(other => Object.keys(other.registry.getAllTools())), ...reserved]
-          const clash = Object.keys(loaded.registry.getAllTools()).find(name => taken.includes(name))
+          plugin.registry = loaded.registry; plugin.runtime = loaded.runtime
+          const taken = new Set([...plugins.flatMap(o => Object.keys(o.registry.getAllTools())), ...(this.options.reservedTools?.() ?? [])])
+          const clash = Object.keys(loaded.registry.getAllTools()).find(n => taken.has(n))
           if (clash) throw new Error(`tool ${clash} is already provided by another plugin`)
-          if (Object.keys(loaded.registry.getAllCommands()).length) {
-            // Slash commands are daemon-wide; a workspace must not add them.
-            throw new Error('project plugins may register tools only; slash commands need an installed plugin')
-          }
-        } catch (error) {
-          plugin.runtime?.terminate()
-          delete plugin.runtime
-          plugin.registry = new PluginRegistry()
-          plugin.error = message(error)
-        }
+          if (Object.keys(loaded.registry.getAllCommands()).length) throw new Error('project plugins may register tools only; slash commands need an installed plugin')
+        } catch (e) { plugin.runtime?.terminate(); delete plugin.runtime; plugin.registry = new PluginRegistry(); plugin.error = errorMessage(e) }
       }
       plugins.push(plugin)
     }
-    const kept = new Set(plugins.flatMap(plugin => plugin.runtime ? [plugin.runtime] : []))
+    const kept = new Set(plugins.flatMap(p => (p.runtime ? [p.runtime] : [])))
     for (const old of previous?.plugins ?? []) if (old.runtime && !kept.has(old.runtime)) old.runtime.terminate()
     const state = { root, plugins }
-    this.workspaces.set(root, state)
-    this.publish(root)
+    this.workspaces.set(root, state); publishWeakRegistries(this.registries.get(root) ?? [], t => this.populate(t, root))
     return state
   }
 
-  /** Trust the current content of one project plugin, then load it. */
   async trust(workspace: string, name: string): Promise<string> {
     const root = resolve(workspace)
     if (!PROJECT_PLUGIN_NAME.test(name)) throw new Error('Project plugin names are folder names under .xerxes/plugins')
     const folder = join(ProjectPlugins.directory(root), name)
-    const info = await lstat(folder).catch(() => undefined)
-    if (!info?.isDirectory()) throw new Error(`No project plugin folder ${folder}`)
+    if (!(await lstat(folder).catch(() => undefined))?.isDirectory()) throw new Error(`No project plugin folder ${folder}`)
     if (!(await entryFile(folder))) throw new Error(`${folder} has no index.ts, index.js or index.mjs`)
-    const hash = await hashFolder(folder)
-    const trust = await this.readTrust()
-    trust[folder] = hash
-    await writePrivate(this.options.trustFile, `${JSON.stringify(trust, null, 2)}\n`)
-    const state = await this.refresh(root)
-    const plugin = state.plugins.find(entry => entry.folder === folder)
+    const hash = await hashFolder(folder), trust = { ...(await this.readTrust()), [folder]: hash }
+    await writePrivateFile(this.options.trustFile, `${JSON.stringify(trust, null, 2)}\n`)
+    try { this.trustCache = { sig: statSig(await stat(this.options.trustFile)), trust } } catch { this.trustCache = undefined }
+    const plugin = (await this.refresh(root)).plugins.find(e => e.folder === folder)
     if (plugin?.error) return `Trusted ${name} (content ${hash.slice(0, 12)}), but it failed to load: ${plugin.error}`
-    const tools = Object.keys(plugin?.registry.getAllTools() ?? {}).map(tool => `plugin_${tool}`)
+    const tools = Object.keys(plugin?.registry.getAllTools() ?? {}).map(t => `plugin_${t}`)
     return `Trusted ${name} (content ${hash.slice(0, 12)}) for ${root}. ${tools.length ? `Tools: ${tools.join(', ')}.` : 'It registered no tools.'} Editing any file in ${folder} withdraws trust until you run /plugins trust ${name} again.`
   }
 
-  /** Last known state of a workspace (empty until refresh() has run). */
   inventory(workspace: string): ManagedPluginInventoryEntry[] {
-    const state = this.workspaces.get(resolve(workspace))
-    if (!state) return []
-    return state.plugins.flatMap(plugin => {
-      if (!plugin.trusted || plugin.error) {
-        return [{
-          name: plugin.name, version: '',
-          description: plugin.error ? `Failed to load: ${plugin.error}` : `Untrusted project plugin; run /plugins trust ${plugin.name} after reviewing ${plugin.folder}`,
-          source: { kind: 'module' as const, path: plugin.entry },
-          tools: [], hooks: [], channels: [], providers: [], dependencies: [], commands: [], toolDescriptions: {},
-          permissions: normalizePluginPermissions(undefined, plugin.name), enabled: false, module: plugin.entry,
-          usage: {}, running: false, scope: 'project' as const, trusted: plugin.trusted,
-          ...(plugin.error ? { loadError: plugin.error } : {}),
-        }]
-      }
-      return moduleInventory({
-        path: plugin.entry, enabled: true, names: plugin.registry.pluginNames, registry: plugin.registry,
-        ...(plugin.runtime ? { runtime: plugin.runtime } : {}),
-      }, 'project', this.options.services.usage, true)
-    })
+    return (this.workspaces.get(resolve(workspace))?.plugins ?? []).flatMap(p => moduleInventory(
+      !p.trusted || p.error
+        ? { path: p.entry, enabled: false, names: [p.name], registry: new PluginRegistry(), ...(p.error ? { error: p.error } : {}) }
+        : { path: p.entry, enabled: true, names: p.registry.pluginNames, registry: p.registry, ...(p.runtime ? { runtime: p.runtime } : {}) },
+      'project', this.options.services.usage, p.trusted, `Untrusted project plugin; run /plugins trust ${p.name} after reviewing ${p.folder}`,
+    ))
   }
 
-  /** Register this workspace's trusted plugin tools into a registry; kept current on later refreshes. */
   registerTools(tools: ToolRegistry, workspace: string): void {
-    const root = resolve(workspace)
-    const references = this.registries.get(root) ?? []
-    if (!references.some(reference => reference.deref() === tools)) references.push(new WeakRef(tools))
-    this.registries.set(root, references)
-    this.populate(tools, root)
+    const root = resolve(workspace), refs = this.registries.get(root) ?? []
+    if (!refs.some(r => r.deref() === tools)) refs.push(new WeakRef(tools))
+    this.registries.set(root, refs); this.populate(tools, root)
   }
 
-  /** Stop every project plugin process. Calls start them again on demand. */
-  close(): void {
-    for (const state of this.workspaces.values()) for (const plugin of state.plugins) plugin.runtime?.terminate()
-  }
-
-  private publish(root: string): void {
-    const references = this.registries.get(root) ?? []
-    for (let index = references.length - 1; index >= 0; index -= 1) {
-      const tools = references[index]!.deref()
-      if (tools) this.populate(tools, root)
-      else references.splice(index, 1)
-    }
-  }
+  close(): void { for (const state of this.workspaces.values()) for (const p of state.plugins) p.runtime?.terminate() }
 
   private populate(tools: ToolRegistry, root: string): void {
     for (const name of this.published.get(tools) ?? []) tools.unregister(name)
-    const names: string[] = []
-    this.published.set(tools, names)
-    for (const plugin of this.workspaces.get(root)?.plugins ?? []) {
-      if (!plugin.trusted || plugin.error) continue
-      const registry = plugin.registry
-      for (const [name, callback] of Object.entries(registry.getAllTools())) {
+    const names: string[] = []; this.published.set(tools, names)
+    for (const p of this.workspaces.get(root)?.plugins ?? []) {
+      if (!p.trusted || p.error) continue
+      const reg = p.registry
+      for (const [name, cb] of Object.entries(reg.getAllTools())) {
         if (tools.get(name === '' ? '' : `plugin_${name}`)) continue
-        names.push(publishPluginTool(tools, registry, name, callback, async () => {
-          const current = this.workspaces.get(root)?.plugins.find(entry => entry.folder === plugin.folder)
-          if (!current || !current.trusted || current.error) throw new Error('Project plugin is no longer trusted or loaded')
-          const tool = current.registry.getTool(name)
-          if (!tool) throw new Error(`Project plugin no longer provides tool ${name}`)
-          return { tool, registry: current.registry }
+        names.push(publishPluginTool(tools, reg, name, cb, async () => {
+          const cur = this.workspaces.get(root)?.plugins.find(e => e.folder === p.folder)
+          if (!cur || !cur.trusted || cur.error) throw new Error('Project plugin is no longer trusted or loaded')
+          const tool = cur.registry.getTool(name); if (!tool) throw new Error(`Project plugin no longer provides tool ${name}`)
+          return { tool, registry: cur.registry }
         }, this.options.services, 'project plugin'))
       }
     }
   }
 
   private async readTrust(): Promise<Record<string, string>> {
-    let raw: string
-    try { raw = await readFile(this.options.trustFile, 'utf8') } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
-      throw error
-    }
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Project plugin trust file is malformed')
-    return Object.fromEntries(Object.entries(parsed as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+    let sig: string
+    try { sig = statSig(await stat(this.options.trustFile)) } catch (e) { if (isMissingFileError(e)) { this.trustCache = undefined; return {} } throw e }
+    if (this.trustCache?.sig === sig) return { ...this.trustCache.trust }
+    const parsed: unknown = JSON.parse(await readFile(this.options.trustFile, 'utf8'))
+    if (!isRecord(parsed)) throw new Error('Project plugin trust file is malformed')
+    const trust = Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    this.trustCache = { sig, trust }; return { ...trust }
   }
 }
 
 async function entryFile(folder: string): Promise<string | undefined> {
-  for (const name of ENTRY_NAMES) {
-    const path = join(folder, name)
-    const info = await lstat(path).catch(() => undefined)
-    if (info?.isFile()) return path
-  }
+  for (const name of ENTRY_NAMES) { const p = join(folder, name); if ((await lstat(p).catch(() => undefined))?.isFile()) return p }
   return undefined
 }
 
-/**
- * SHA-256 over every regular file below a plugin folder (relative path and
- * bytes, lexical order), skipping `.git` and `node_modules`. A symlink makes the
- * folder unhashable, so it can never be trusted.
- */
+/** Deterministic SHA-256 over every regular file below a folder (rejects symlinks and >2000 files). */
 export async function hashFolder(folder: string): Promise<string> {
-  const root = await realpath(folder)
-  const hash = createHash('sha256')
-  let count = 0
-  const walk = async (directory: string): Promise<void> => {
-    const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-    for (const entry of entries) {
+  const root = await realpath(folder), files: string[] = []
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       if (HASH_SKIP.has(entry.name)) continue
-      const path = join(directory, entry.name)
+      const path = join(dir, entry.name)
       if (entry.isSymbolicLink()) throw new Error(`${path} is a symlink; project plugins must not contain symlinks`)
       if (entry.isDirectory()) { await walk(path); continue }
       if (!entry.isFile()) continue
-      if (++count > MAX_HASHED_FILES) throw new Error(`more than ${MAX_HASHED_FILES} files under ${folder}`)
-      hash.update(relative(root, path).split(sep).join('/')).update('\0').update(await readFile(path)).update('\0')
+      if (files.length >= MAX_HASHED_FILES) throw new Error(`more than ${MAX_HASHED_FILES} files under ${folder}`)
+      files.push(path)
     }
   }
   await walk(root)
-  return hash.digest('hex')
-}
-
-async function writePrivate(path: string, data: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-  const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`)
-  const handle = await open(temporary, 'wx', 0o600)
-  try {
-    await handle.writeFile(data, 'utf8')
-    await handle.close()
-    await rename(temporary, path)
-  } catch (error) {
-    await handle.close().catch(() => undefined)
-    await unlink(temporary).catch(() => undefined)
-    throw error
+  const hash = createHash('sha256')
+  for (let i = 0; i < files.length; i += HASH_CONCURRENCY) {
+    const slice = files.slice(i, i + HASH_CONCURRENCY), bufs = await Promise.all(slice.map(p => readFile(p)))
+    for (let j = 0; j < slice.length; j += 1) hash.update(relative(root, slice[j]!).split(sep).join('/')).update('\0').update(bufs[j]!).update('\0')
   }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return hash.digest('hex')
 }

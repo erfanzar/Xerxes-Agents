@@ -48,13 +48,10 @@ test('missing vision opt-in, consent gate, source policy or current owner author
 })
 
 test('explicit same-machine private/local vision admission checks the exact image bytes with the existing gate', async () => {
-  const local = { ...destination, machine: 'B-machine' }; const observed: string[] = []
-  const policy = gate('private')
+  const local = { ...destination, machine: 'B-machine' }; const observed: string[] = []; const policy = gate('private')
   const disclose = captureDisclosure({ owner: 'owner', thread: 'thread', source, destination: local, hubMachine: 'B-machine',
     enabled: true, vision: true, providerTrust: 'local', gate: { async check(summary, signal) { observed.push(summary.text); return policy.check(summary, signal) } }, current: () => true })
-  const input = { ...request(), destination: local }
-  await disclose(input)
-  expect(observed).toHaveLength(1)
+  const input = { ...request(), destination: local }; await disclose(input); expect(observed).toHaveLength(1)
   expect(observed[0]).toContain(input.image.imageUrl)
 })
 
@@ -64,8 +61,7 @@ test('source, owner, destination revision or post-await authority drift refuses 
     enabled: true, vision: true, providerTrust: 'cloud', gate: gate('cloud'), current: () => live })
   for (const input of [{ ...request(), owner: 'other' }, { ...request(), source: { ...source, policyRevision: 'p2' } },
     { ...request(), destination: { ...destination, revision: 'r2' } }]) await expect(disclose(input)).rejects.toThrow()
-  live = false; await expect(disclose(request())).rejects.toThrow()
-  live = true
+  live = false; await expect(disclose(request())).rejects.toThrow(); live = true
   const drift = captureDisclosure({ owner: 'owner', thread: 'thread', source, destination, hubMachine: 'B-machine',
     enabled: true, vision: true, providerTrust: 'cloud', gate: { async check() { live = false; return { allow: true, decision: 'sent' } } }, current: () => live })
   await expect(drift(request())).rejects.toThrow()

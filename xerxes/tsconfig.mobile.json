@@ -12,6 +12,8 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsc-mobile.tsbuildinfo",
     "types": []
   },
   "include": [

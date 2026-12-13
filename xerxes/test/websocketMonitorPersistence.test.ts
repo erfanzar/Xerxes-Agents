@@ -12,8 +12,7 @@ const input = (ownerSessionId: string) => ({ ownerSessionId, workspace: '/worksp
 test('persists and reloads a websocket monitor source', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-websocket-monitor-'))
   try {
-    const history = new RunHistory(join(directory, 'runs.sqlite'))
-    let runId: string
+    const history = new RunHistory(join(directory, 'runs.sqlite')); let runId: string
     try {
       const run = history.startMonitor(input('session-a'), { trigger: 'output', match: 'error', expiresAt: Date.now() + 10_000, source: { kind: 'websocket', url: 'wss://example.test/events' } })
       runId = run.id

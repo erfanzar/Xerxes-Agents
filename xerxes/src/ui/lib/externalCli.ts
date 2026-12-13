@@ -2,17 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 import { spawn } from 'node:child_process'
 
-export interface LaunchResult {
-  code: null | number
-  error?: string
-}
-
-const resolveXerxesBin = () => process.env.XERXES_BIN?.trim() || 'xerxes'
+export interface LaunchResult { code: null | number; error?: string }
 
 export const launchXerxesCommand = (args: string[]): Promise<LaunchResult> =>
   new Promise(resolve => {
-    const child = spawn(resolveXerxesBin(), args, { stdio: 'inherit' })
-
+    const child = spawn(process.env.XERXES_BIN?.trim() || 'xerxes', args, { stdio: 'inherit' })
     child.on('error', err => resolve({ code: null, error: err.message }))
     child.on('exit', code => resolve({ code }))
   })

@@ -15,8 +15,7 @@ import { HubDaemonClient } from '../src/hub/daemonClient.js'
 import type { ObservationHosts } from '../src/hub/supervisor/abilities/observations.js'
 
 test('daemon composition selects a host only from the verified workspace, never model repository/credentials', async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observation-host-')))
-  const selected: string[] = []; const requests: string[] = []
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observation-host-'))); const selected: string[] = []; const requests: string[] = []
   const github = createGitHubObservationHost({ repository: 'acme/project', dnsLookup: async () => ['93.184.216.34'],
     fetcher: async url => { requests.push(url); return Response.json([]) } })
   const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions') })
@@ -35,10 +34,8 @@ test('daemon composition selects a host only from the verified workspace, never 
 })
 
 test('signed root-B reads cannot select the daemon-default root-A host or credential', async () => {
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observe-roots-')))
-  const rootA = join(scratch, 'a'); const rootB = join(scratch, 'b')
-  await mkdir(rootA); await mkdir(rootB)
-  const pair = generateKeyPairSync('ed25519'); const enrollment = join(scratch, 'enrollment.json')
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observe-roots-'))); const rootA = join(scratch, 'a'); const rootB = join(scratch, 'b')
+  await mkdir(rootA); await mkdir(rootB); const pair = generateKeyPairSync('ed25519'); const enrollment = join(scratch, 'enrollment.json')
   enrollHub(enrollment, { hub_id: 'fixture-observer', public_key_pem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(), project_dirs: [rootB] })
   const selected: string[] = []
   const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: rootA, sessionDirectory: join(scratch, 'sessions') })
@@ -62,10 +59,8 @@ test('signed root-B reads cannot select the daemon-default root-A host or creden
 })
 
 test('closing the test client aborts its observation host and suppresses a late result', async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observation-cancel-')))
-  let signal: AbortSignal | undefined; let ready = (): void => {}; let finish = (): void => {}
-  const started = new Promise<void>(resolve => { ready = resolve })
-  const pending = new Promise<void>(resolve => { finish = resolve })
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-observation-cancel-'))); let signal: AbortSignal | undefined; let ready = (): void => {}; let finish = (): void => {}
+  const started = new Promise<void>(resolve => { ready = resolve }); const pending = new Promise<void>(resolve => { finish = resolve })
   const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions') })
   const server = new DaemonServer({ runtime, socketPath: join(root, 'daemon.sock'), projectDirectory: root,
     eventJournal: { directory: join(root, 'events') }, autoTitle: false, autoSnapshotTurns: false,
@@ -75,10 +70,8 @@ test('closing the test client aborts its observation host and suppresses a late 
   try {
     await server.start(); await client.connect()
     const work = client.call('superagent.observe', { ability: 'github.read', view: 'issues' }).then(() => 'returned', () => 'closed')
-    expect(await Promise.race([started.then(() => true), Bun.sleep(300).then(() => false)])).toBe(true)
-    client.close()
+    expect(await Promise.race([started.then(() => true), Bun.sleep(300).then(() => false)])).toBe(true); client.close()
     for (let i = 0; i < 100 && !signal?.aborted; i += 1) await Bun.sleep(2)
-    expect(signal?.aborted).toBe(true)
-    finish(); expect(await work).toBe('closed')
+    expect(signal?.aborted).toBe(true); finish(); expect(await work).toBe('closed')
   } finally { finish(); client.close(); await server.stop(); await rm(root, { recursive: true, force: true }) }
 })

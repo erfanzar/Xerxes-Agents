@@ -7,37 +7,22 @@ export function remoteResumeProgram(socketPath: string): string {
 const { connect } = await import('node:net');
 const socket = connect(${JSON.stringify(socketPath)});
 let buffer = '', finished = false;
-const finish = (message, failure = false) => {
-  if (finished) return;
-  finished = true;
-  clearTimeout(timer);
-  socket.destroy();
-  if (failure) { console.error(message); process.exitCode = 1; }
-  else console.log(message);
-};
+const finish = (msg, fail = false) => { if (finished) return; finished = true; clearTimeout(timer); socket.destroy(); if (fail) { console.error(msg); process.exitCode = 1; } else console.log(msg); };
 const timer = setTimeout(() => finish('Remote runtime did not answer its reconnect probe.', true), 5000);
-socket.on('connect', () => socket.write(JSON.stringify({jsonrpc:'2.0', id:1, method:'runtime.status', params:{}}) + '\\n'));
-socket.on('error', error => {
-  if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') finish('XERXES_REMOTE_MISSING');
-  else finish('Remote runtime probe failed: ' + error.message, true);
-});
+socket.on('connect', () => socket.write(JSON.stringify({ jsonrpc:'2.0', id:1, method:'runtime.status', params:{} }) + '\\n'));
+socket.on('error', e => finish(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? 'XERXES_REMOTE_MISSING' : 'Remote runtime probe failed: ' + e.message, !(e.code === 'ENOENT' || e.code === 'ECONNREFUSED')));
 socket.on('end', () => finish('Remote runtime closed its reconnect probe before replying.', true));
 socket.on('data', chunk => {
   buffer += chunk.toString();
   if (buffer.length > 65536) return finish('Remote runtime probe response is too large.', true);
-  for (;;) {
-    const newline = buffer.indexOf('\\n');
-    if (newline < 0) break;
-    const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-    let frame;
-    try { frame = JSON.parse(line); } catch { return finish('Invalid remote runtime probe response.', true); }
-    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) return finish('Invalid remote runtime probe response.', true);
-    if (frame.id !== 1) continue;
-    if (frame.error) return finish('Remote runtime rejected reconnect probe: ' + (frame.error.message || 'RPC error'), true);
-    if (!frame.result || typeof frame.result !== 'object' || Array.isArray(frame.result) || frame.result.ok === false)
-      return finish('Remote runtime returned an unsuccessful reconnect probe.', true);
+  for (let nl; (nl = buffer.indexOf('\\n')) >= 0;) {
+    const line = buffer.slice(0, nl); buffer = buffer.slice(nl + 1);
+    let f; try { f = JSON.parse(line); } catch { return finish('Invalid remote runtime probe response.', true); }
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return finish('Invalid remote runtime probe response.', true);
+    if (f.id !== 1) continue;
+    if (f.error) return finish('Remote runtime rejected reconnect probe: ' + (f.error.message || 'RPC error'), true);
+    if (!f.result || typeof f.result !== 'object' || Array.isArray(f.result) || f.result.ok === false) return finish('Remote runtime returned an unsuccessful reconnect probe.', true);
     return finish('XERXES_REMOTE_ALIVE');
   }
-});
-`
+});`
 }

@@ -1,44 +1,31 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import {
-  COORDINATOR_NAME,
-  MAIN_CHANNEL,
-  SWARM_OPEN_BOARD_MARKDOWN,
-  WILDCARD_CHANNEL,
-  type SwarmMemberSnapshot,
-} from './types.js'
+import { COORDINATOR_NAME, MAIN_CHANNEL, SWARM_OPEN_BOARD_MARKDOWN, WILDCARD_CHANNEL, type SwarmMemberSnapshot } from './types.js'
+
+const WORKSPACE_NOTES = {
+  inherit: (p: string) => `Shared repository workspace (${p}) — coordinate file ownership carefully so you never overwrite another member's edits.`,
+  share: (p: string) => `Isolated Git worktree (${p}, mode: share) — edit and build freely here, and ensure your changes are ready to land before your parent kills this workspace.`,
+  branch: (p: string) => `Isolated repository clone (${p}, mode: branch) — edit and test in isolation, and report how to integrate your changes before cleanup.`,
+} as const
+
+const ROLE_NOTES: Partial<Record<SwarmMemberSnapshot['role'], string>> = {
+  narrator: '- Role: Live Overview Curator (`narrator`). Read board progress across all channels and maintain a clear, up-to-date Markdown synthesis with `swarm_overview`. Do not post conversational chatter with `post_message`; incorporate any `@narrator user feedback: ...` notes into the next overview update, then park with `swarm_wait` (`mentions_only: false`).',
+  monitor: '- Role: Stall Monitor (`monitor`). Observe roster and board activity with `read_board{status: true}` and `read_board{since}`. Stay silent while work is progressing; post a concise `@<member> [stall] ...` nudge citing `#<seq>` only when every worker is idle with unfinished work, and stop once `[done]` is posted.',
+}
 
 export function buildSwarmWorkerPromptOverlay(member: SwarmMemberSnapshot): string {
   const parentName = member.added_by ?? COORDINATOR_NAME
-  const channelSummary = member.channels.includes(WILDCARD_CHANNEL)
-    ? 'all channels (*)'
-    : member.channels.map(ch => `#${ch}`).join(', ')
-  const workspaceNote = member.workspace === 'inherit'
-    ? `Shared repository workspace (${member.workspace_path ?? '.'}) — coordinate file ownership carefully so you never overwrite another member's edits.`
-    : member.workspace === 'share'
-      ? `Isolated Git worktree (${member.workspace_path ?? '.'}, mode: share) — edit and build freely here, and ensure your changes are ready to land before your parent kills this workspace.`
-      : `Isolated repository clone (${member.workspace_path ?? '.'}, mode: branch) — edit and test in isolation, and report how to integrate your changes before cleanup.`
-
-  const roleSpecificLines: string[] = []
-  if (member.role === 'narrator') {
-    roleSpecificLines.push(
-      '- Role: Live Overview Curator (`narrator`). Read board progress across all channels and maintain a clear, up-to-date Markdown synthesis with `swarm_overview`. Do not post conversational chatter with `post_message`; incorporate any `@narrator user feedback: ...` notes into the next overview update, then park with `swarm_wait` (`mentions_only: false`).',
-    )
-  } else if (member.role === 'monitor') {
-    roleSpecificLines.push(
-      '- Role: Stall Monitor (`monitor`). Observe roster and board activity with `read_board{status: true}` and `read_board{since}`. Stay silent while work is progressing; post a concise `@<member> [stall] ...` nudge citing `#<seq>` only when every worker is idle with unfinished work, and stop once `[done]` is posted.',
-    )
-  }
-
+  const channelSummary = member.channels.includes(WILDCARD_CHANNEL) ? 'all channels (*)' : member.channels.map(ch => `#${ch}`).join(', ')
+  const roleLine = ROLE_NOTES[member.role]
   return [
     '<swarm_worker>',
     `You are "${member.name}", a member of a Xerxes Immortals multi-agent force collaborating over a shared durable message board.`,
     ...(member.group ? [`Group: "${member.group}" (messages naming @${member.group} wake every living member of your group).`] : []),
     `Added by: @${parentName} (report final deliverables or blockers to @${parentName}).`,
     `Subscribed channels: ${channelSummary} (default channel: #${MAIN_CHANNEL}).`,
-    `Workspace: ${workspaceNote}`,
-    ...roleSpecificLines,
+    `Workspace: ${WORKSPACE_NOTES[member.workspace](member.workspace_path ?? '.')}`,
+    ...(roleLine ? [roleLine] : []),
     '',
     'Board protocol:',
     `- Read before acting on wakeups: call \`read_board\` with \`since\` set to your highest read sequence number (currently #${member.last_read_seq}). Reference earlier posts by \`#<seq>\` instead of repeating long text.`,
@@ -51,17 +38,12 @@ export function buildSwarmWorkerPromptOverlay(member: SwarmMemberSnapshot): stri
 }
 
 export function buildSwarmCoordinatorPromptOverlay(params: {
-  readonly sessionId: string
-  readonly title?: string
-  readonly active: boolean
-  readonly head: number
-  readonly lastReadSeq: number
+  readonly sessionId: string; readonly title?: string; readonly active: boolean; readonly head: number; readonly lastReadSeq: number
 }): string {
   const titleLine = params.title ? `Immortals title: "${params.title}".` : 'Set a short descriptive title with `swarm{action:"title", title:"..."}` when starting.'
   const boardToolsNote = params.active
     ? `Board head is #${params.head} (your last read is #${params.lastReadSeq}). Use \`read_board\`, \`post_message\`, and \`swarm_wait\` to coordinate without polling.`
     : 'Board tools (`post_message`, `read_board`, `swarm_wait`) are ready — after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` to sleep until a worker posts instead of polling `swarm{action:"status"}`.'
-
   return [
     '<swarm_coordinator>',
     `You are "${COORDINATOR_NAME}" for Xerxes Immortals session "${params.sessionId}". ${titleLine}`,
@@ -76,11 +58,7 @@ export function buildSwarmCoordinatorPromptOverlay(params: {
   ].join('\n')
 }
 
-export function buildSwarmCoordinatorActivationNotice(params: {
-  readonly active: boolean
-  readonly head: number
-  readonly explicitInvocation?: boolean
-}): string {
+export function buildSwarmCoordinatorActivationNotice(params: { readonly active: boolean; readonly head: number; readonly explicitInvocation?: boolean }): string {
   if (!params.active) {
     return [
       '[Immortals Coordinator ACTIVE]',
@@ -90,49 +68,18 @@ export function buildSwarmCoordinatorActivationNotice(params: {
       'Board tools (`post_message`, `read_board`, `swarm_wait`) are already available in this turn: after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` (never poll `swarm{action:"status"}` in a loop) and read replies with `read_board{since: <seq>}`.',
     ].join('\n')
   }
-  if (params.explicitInvocation) {
-    return [
-      '[Immortals Coordinator directive]',
-      `The user invoked \`/immortals\` while the Immortals Board is active (head #${params.head}).`,
-      'Coordinate this work through the Immortals tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) rather than plain `AgentTool` or `SpawnAgentsTool` subagents.',
-    ].join('\n')
-  }
-  return ''
+  return params.explicitInvocation ? [
+    '[Immortals Coordinator directive]',
+    `The user invoked \`/immortals\` while the Immortals Board is active (head #${params.head}).`,
+    'Coordinate this work through the Immortals tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) rather than plain `AgentTool` or `SpawnAgentsTool` subagents.',
+  ].join('\n') : ''
 }
 
-export function buildWorkerStartupPrompt(params: {
-  readonly memberName: string
-  readonly briefSeq: number
-  readonly channel: string
-  readonly effectiveBrief: string
-}): string {
-  return [
-    `You have just started. Your assignment (recorded on the board as #${params.briefSeq} in #${params.channel} for @${params.memberName}):`,
-    '',
-    params.effectiveBrief,
-  ].join('\n')
-}
+export const buildWorkerStartupPrompt = (p: { readonly memberName: string; readonly briefSeq: number; readonly channel: string; readonly effectiveBrief: string }): string =>
+  `You have just started. Your assignment (recorded on the board as #${p.briefSeq} in #${p.channel} for @${p.memberName}):\n\n${p.effectiveBrief}`
 
-export function buildWorkerWakePrompt(params: {
-  readonly head: number
-  readonly wakeSeq: number
-  readonly wakeAuthor: string
-  readonly wakeChannel: string
-  readonly lastReadSeq: number
-  readonly revived?: boolean
-}): string {
-  const prefix = params.revived
-    ? '[swarm] Revived from stopped state by new board activity'
-    : '[swarm] New board activity'
-  return `${prefix} (#${params.wakeSeq} from @${params.wakeAuthor} in #${params.wakeChannel}; board head is #${params.head}, your last read is #${params.lastReadSeq}). Call read_board with since:${params.lastReadSeq} to read what arrived.`
-}
+export const buildWorkerWakePrompt = (p: { readonly head: number; readonly wakeSeq: number; readonly wakeAuthor: string; readonly wakeChannel: string; readonly lastReadSeq: number; readonly revived?: boolean }): string =>
+  `${p.revived ? '[swarm] Revived from stopped state by new board activity' : '[swarm] New board activity'} (#${p.wakeSeq} from @${p.wakeAuthor} in #${p.wakeChannel}; board head is #${p.head}, your last read is #${p.lastReadSeq}). Call read_board with since:${p.lastReadSeq} to read what arrived.`
 
-export function buildWorkerModelSwitchPrompt(params: {
-  readonly previousModel: string
-  readonly nextModel: string
-  readonly lastReadSeq: number
-  readonly reason?: string
-}): string {
-  const suffix = params.reason ? ` (${params.reason})` : ''
-  return `[swarm] Your active model was switched from "${params.previousModel}" to "${params.nextModel}"${suffix}. Your conversation history is intact; resume any unfinished work, or call swarm_wait with since:${params.lastReadSeq} if you have nothing left to do.`
-}
+export const buildWorkerModelSwitchPrompt = (p: { readonly previousModel: string; readonly nextModel: string; readonly lastReadSeq: number; readonly reason?: string }): string =>
+  `[swarm] Your active model was switched from "${p.previousModel}" to "${p.nextModel}"${p.reason ? ` (${p.reason})` : ''}. Your conversation history is intact; resume any unfinished work, or call swarm_wait with since:${p.lastReadSeq} if you have nothing left to do.`

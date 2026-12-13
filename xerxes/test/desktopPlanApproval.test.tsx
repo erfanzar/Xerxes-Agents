@@ -4,7 +4,6 @@
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-
 import { PlanApprovalCard, isPlanExitApproval } from '../src/desktop/renderer/App.js'
 
 test('only an ExitPlanMode request is a plan decision', () => {
@@ -15,22 +14,8 @@ test('only an ExitPlanMode request is a plan decision', () => {
 })
 
 test('the plan card shows a single review heading and three numbered choices', () => {
-  const html = renderToStaticMarkup(createElement(PlanApprovalCard, {
-    approval: { id: 'r1', action: '', description: '', toolName: 'ExitPlanModeTool' },
-  }))
-  expect(html).toContain('<h2 class="plancard__title">Review plan</h2>')
-  expect(html).not.toContain('Plan ready')
-  expect(html).not.toContain('Would you like to proceed?')
-  expect(html).toContain('Yes, and auto-accept edits')
-  expect(html).toContain('Yes, manually approve edits')
-  expect(html).toContain('No, keep planning')
-  // The first answer is preselected, so ⌘↵ continues at once.
+  const html = renderToStaticMarkup(createElement(PlanApprovalCard, { approval: { id: 'r1', action: '', description: '', toolName: 'ExitPlanModeTool' } }))
+  for (const s of ['<h2 class="plancard__title">Review plan</h2>', 'Yes, and auto-accept edits', 'Yes, manually approve edits', 'No, keep planning', 'Continue with the plan', 'Open the plan']) expect(html).toContain(s)
+  for (const gone of ['Plan ready', 'Would you like to proceed?', 'aria-label="Refine the plan"', 'Allow once', 'Deny']) expect(html).not.toContain(gone)
   expect(html).toMatch(/role="radio" aria-checked="true"[^>]*><kbd>1<\/kbd>/)
-  expect(html).toContain('Continue with the plan')
-  // Before the plan text loads, the card still opens the plan itself.
-  expect(html).toContain('Open the plan')
-  // The feedback box appears only once "keep planning" is picked.
-  expect(html).not.toContain('aria-label="Refine the plan"')
-  expect(html).not.toContain('Allow once')
-  expect(html).not.toContain('Deny')
 })

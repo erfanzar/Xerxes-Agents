@@ -1,391 +1,142 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-
 import type { BrowserManageResponse } from '../../../gatewayTypes.js'
-import { getSpawnHistory, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
+import type { OverlayState } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
+import { getSpawnHistory, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
 import { runNativeSlash } from '../nativeSlash.js'
-import type { SlashCommand, SlashRunCtx } from '../types.js'
+import type { SlashCommand } from '../types.js'
+import { type CommandMeta, nativeCmd, nativeUnavailable, overlayCmd, panelOrNative, rpcCall, words } from './helpers.js'
 
-const nativeUnavailable = (ctx: SlashRunCtx, detail: string) =>
-  ctx.transcript.sys(`unavailable in the native Bun daemon: ${detail}`)
+const CONFIG_OVERLAYS: Record<string, Partial<OverlayState>> = {
+  '': { agentSettings: true }, agents: { agentSettings: true }, lsp: { lspSettings: true }, mcp: { mcpSettings: true }
+}
+const SKILL_SUB_TITLES: Record<string, string> = {
+  inspect: 'Skill inspection', trust: 'Trust skill', diagnostics: 'Skill diagnostics',
+  search: 'Skills', install: 'Skills', browse: 'Skills', lint: 'Skills'
+}
+const openAgents = (idx = 0) => patchOverlayState({ agents: true, agentsInitialHistoryIndex: idx, agentsInspectId: null })
+const PANEL_OR_NATIVE_SPECS: [string, string, Partial<OverlayState>, string, CommandMeta][] = [
+  ['loop', 'manage bounded follow-ups for this conversation', { loops: true, schedules: false }, 'Follow-ups', { group: 'activity' }],
+  ['workspaces', 'review retained agent workspaces [list|after <cursor>|inspect <id>]', { workspaces: true }, 'Agent workspaces', { group: 'activity' }],
+  ['schedules', 'manage workspace schedules [list|add|pause|resume|run|remove|legacy|migrate]', { schedules: true, loops: false }, 'Schedules', { group: 'activity' }],
+  ['monitors', 'create and inspect terminal, file, WebSocket and webhook watches', { monitors: true }, 'Monitors', { group: 'activity' }],
+  ['runs', 'inspect durable runs and unread results [list|unread|inspect|ack]', { runs: true }, 'Runs', { group: 'activity' }],
+  ['xerxes', 'open the review overlay; /xerxes help lists typed subcommands', { learning: true }, 'Xerxes review', { group: 'skills' }]
+]
+const NATIVE_SPECS: [string, string, string, (CommandMeta & { cmd?: string; fixed?: boolean })?][] = [
+  ['mcp', 'inspect MCP health [status|reconnect <name>]', 'MCP connections'],
+  ['lsp', 'inspect workspace language servers [status|release <name>]', 'Language servers'],
+  ['hooks', 'inspect hooks [list|preview <event> [tool-name]|failures [event]]', 'Hooks'],
+  ['stop', 'cancel the active native turn', 'Stop', { fixed: true }],
+  ['reload-mcp', 'reconnect native MCP servers', 'Reload MCP', { aliases: ['reload_mcp'] }],
+  ['reload', 'reload native runtime configuration and rediscover skills', 'Reload', { fixed: true }],
+  ['reload-skills', 'rediscover native skills by reloading the runtime', 'Reload', { aliases: ['reload_skills'], cmd: 'reload', fixed: true }],
+  ['xerxes-sync', 'sync lessons, project memory and skills through the project .xerxes/ folder [lessons|memory|skills] [skill <name>] [--dry-run]', 'Project sync', { group: 'skills' }],
+  ['boundary', 'data boundary: show, switch off|private|hybrid|cloud, or `log` what left the machine', 'Data boundary'],
+  ['sources', 'list or clear the research sources this session recorded', 'Sources'],
+  ['route', 'routing status, or `explain [kind] [--private]` which route a step would take', 'Routing'],
+  ['plans', 'list, show or remove saved hybrid plans', 'Plans'],
+  ['calibration', 'measured outcomes per strategy for a workload on this hardware', 'Calibration']
+]
 
 export const opsCommands: SlashCommand[] = [
+  { name: 'artifacts', aliases: ['artifact'], group: 'session', help: 'browse and read session and goal artifacts [id-or-name]', run: arg => patchOverlayState({ artifacts: arg.trim() || true }) },
+  overlayCmd('context', 'inspect context, pin memory and exclude stale recall', { contextInspector: true }, { group: 'info', rejectArgs: 'trim' }),
+  overlayCmd('activity', 'inspect background shells, watches and schedules; stop or pause work', { activity: true }, { group: 'activity' }),
+  ...PANEL_OR_NATIVE_SPECS.map(s => panelOrNative(...s)),
+  ...NATIVE_SPECS.map(s => nativeCmd(...s)),
   {
-    name: 'artifacts',
-    aliases: ['artifact'],
-    group: 'session',
-    help: 'browse and read session and goal artifacts [id-or-name]',
-    run: arg => {
-      const query = arg.trim()
-      patchOverlayState({ artifacts: query || true })
-    }
-  },
-  { name: 'loop', group: 'activity', help: 'manage bounded follow-ups for this conversation', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ loops: true, schedules: false }); else return runNativeSlash(ctx, `loop ${arg.trim()}`, 'Follow-ups') } },
-  { name: 'context', group: 'info', help: 'inspect context, pin memory and exclude stale recall', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ contextInspector: true }); else ctx.transcript.sys('usage: /context') } },
-  { name: 'mcp', help: 'inspect MCP health [status|reconnect <name>]', run: (arg, ctx) => runNativeSlash(ctx, `mcp ${arg.trim()}`, 'MCP connections') },
-  { name: 'snapshots', group: 'session', help: 'browse snapshot timeline [list]', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ snapshots: true }); else if (arg.trim() === 'list') runNativeSlash(ctx, 'snapshots', 'Snapshots'); else ctx.transcript.sys('usage: /snapshots [list]') } },
-  { name: 'workspaces', group: 'activity', help: 'review retained agent workspaces [list|after <cursor>|inspect <id>]', run: (arg, ctx) => { if (!arg.trim()) patchOverlayState({ workspaces: true }); else runNativeSlash(ctx, `workspaces ${arg.trim()}`, 'Agent workspaces') } },
-  { name: 'config', group: 'config', help: 'configure agents, MCP or LSP servers [agents|mcp|lsp]', run: (arg, ctx) => {
-    if (!arg.trim() || arg.trim() === 'agents') patchOverlayState({ agentSettings: true })
-    else if (arg.trim() === 'lsp') patchOverlayState({ lspSettings: true })
-    else if (arg.trim() === 'mcp') patchOverlayState({ mcpSettings: true })
-    else runNativeSlash(ctx, 'config', 'Runtime configuration')
-  } },
-  {
-    name: 'lsp',
-    help: 'inspect workspace language servers [status|release <name>]',
-    run: (arg, ctx) => runNativeSlash(ctx, `lsp ${arg.trim()}`, 'Language servers')
+    name: 'snapshots', group: 'session', help: 'browse snapshot timeline [list]',
+    run: (arg, ctx) => { const s = arg.trim(); !s ? patchOverlayState({ snapshots: true }) : s === 'list' ? runNativeSlash(ctx, 'snapshots', 'Snapshots') : ctx.transcript.sys('usage: /snapshots [list]') }
   },
   {
-    name: 'hooks',
-    help: 'inspect hooks [list|preview <event> [tool-name]|failures [event]]',
-    run: (arg, ctx) => runNativeSlash(ctx, `hooks ${arg.trim()}`, 'Hooks')
+    name: 'config', group: 'config', help: 'configure agents, MCP or LSP servers [agents|mcp|lsp]',
+    run: (arg, ctx) => { const p = CONFIG_OVERLAYS[arg.trim()]; p ? patchOverlayState(p) : runNativeSlash(ctx, 'config', 'Runtime configuration') }
   },
   {
-    name: 'schedules',
-    group: 'activity',
-    help: 'manage workspace schedules [list|add|pause|resume|run|remove|legacy|migrate]',
+    name: 'browser', help: 'manage a live Chromium CDP connection [connect|disconnect|status]',
     run: (arg, ctx) => {
-      if (!arg.trim()) { patchOverlayState({ schedules: true, loops: false }); return }
-      return runNativeSlash(ctx, `schedules ${arg.trim()}`, 'Schedules')
-    }
-  },
-  {
-    name: 'activity',
-    group: 'activity',
-    help: 'inspect background shells, watches and schedules; stop or pause work',
-    run: () => { patchOverlayState({ activity: true }) }
-  },
-  {
-    name: 'monitors',
-    group: 'activity',
-    help: 'create and inspect terminal, file, WebSocket and webhook watches',
-    run: (arg, ctx) => {
-      if (!arg.trim()) { patchOverlayState({ monitors: true }); return }
-      return runNativeSlash(ctx, `monitors ${arg.trim()}`, 'Monitors')
-    }
-  },
-  {
-    help: 'inspect durable runs and unread results [list|unread|inspect|ack]',
-    name: 'runs',
-    group: 'activity',
-    run: (arg, ctx) => {
-      if (!arg.trim()) { patchOverlayState({ runs: true }); return }
-      runNativeSlash(ctx, `runs ${arg.trim()}`, 'Runs')
-    }
-  },
-  {
-    help: 'cancel the active native turn',
-    name: 'stop',
-    run: (_arg, ctx) => runNativeSlash(ctx, 'stop', 'Stop')
-  },
-
-  {
-    aliases: ['reload_mcp'],
-    help: 'reconnect native MCP servers',
-    name: 'reload-mcp',
-    run: (arg, ctx) => runNativeSlash(ctx, `reload-mcp${arg.trim() ? ` ${arg.trim()}` : ''}`, 'Reload MCP')
-  },
-
-  {
-    help: 'reload native runtime configuration and rediscover skills',
-    name: 'reload',
-    run: (_arg, ctx) => runNativeSlash(ctx, 'reload', 'Reload')
-  },
-
-  {
-    help: 'manage a live Chromium CDP connection [connect|disconnect|status]',
-    name: 'browser',
-    run: (arg, ctx) => {
-      const [rawAction = 'status', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
-      const action = rawAction.toLowerCase()
-
-      if (!['connect', 'disconnect', 'status'].includes(action)) {
-        return ctx.transcript.sys('usage: /browser [connect <http(s)://host:port|ws(s)://…>|disconnect|status]')
-      }
-
+      const [rawAction = 'status', ...rest] = words(arg), action = rawAction.toLowerCase()
+      if (!['connect', 'disconnect', 'status'].includes(action)) return ctx.transcript.sys('usage: /browser [connect <http(s)://host:port|ws(s)://…>|disconnect|status]')
       const url = action === 'connect' ? rest.join(' ').trim() : undefined
-
-      if (action === 'connect' && !url) {
-        return ctx.transcript.sys('usage: /browser connect <http(s)://host:port|ws(s)://browser-endpoint>')
-      }
-
-      if (url) {
-        ctx.transcript.sys(`checking Chromium-family browser remote debugging at ${url}...`)
-      }
-
-      ctx.gateway
-        .rpc<BrowserManageResponse>('browser.manage', { action, ...(url && { url }) })
-        .then(
-          ctx.guarded<BrowserManageResponse>(r => {
-            if (action === 'status') {
-              return ctx.transcript.sys(
-                r.connected
-                  ? `browser connected: ${r.url || '(url unavailable)'}`
-                  : 'browser not connected (run /browser connect <CDP endpoint>)'
-              )
-            }
-
-            if (action === 'disconnect') {
-              return ctx.transcript.sys('browser disconnected')
-            }
-
-            if (r.connected) {
-              ctx.transcript.sys('Browser connected to live Chromium-family browser via CDP')
-              ctx.transcript.sys(`Endpoint: ${r.url || '(url unavailable)'}`)
-              ctx.transcript.sys(`Pages: ${(r.pages ?? []).length}`)
-              ctx.transcript.sys('next browser tool call will use this CDP endpoint')
-            }
-          })
-        )
-        .catch(ctx.guardedErr)
+      if (action === 'connect' && !url) return ctx.transcript.sys('usage: /browser connect <http(s)://host:port|ws(s)://browser-endpoint>')
+      if (url) ctx.transcript.sys(`checking Chromium-family browser remote debugging at ${url}...`)
+      rpcCall<BrowserManageResponse>(ctx, 'browser.manage', { action, ...(url ? { url } : {}) }, r => {
+        if (action === 'status') return ctx.transcript.sys(r.connected ? `browser connected: ${r.url || '(url unavailable)'}` : 'browser not connected (run /browser connect <CDP endpoint>)')
+        if (action === 'disconnect') return ctx.transcript.sys('browser disconnected')
+        if (r.connected) for (const line of ['Browser connected to live Chromium-family browser via CDP', `Endpoint: ${r.url || '(url unavailable)'}`, `Pages: ${(r.pages ?? []).length}`, 'next browser tool call will use this CDP endpoint']) ctx.transcript.sys(line)
+      })
     }
   },
-
   {
-    help: 'list snapshots, preview with diff <id>, or restore one',
-    name: 'rollback',
+    name: 'rollback', help: 'list snapshots, preview with diff <id>, or restore one',
     run: (arg, ctx) => {
-      const parts = arg.trim().split(/\s+/).filter(Boolean)
-      const [command = '', ...rest] = parts
-      const lower = command.toLowerCase()
-
-      if (!command || lower === 'list' || lower === 'ls') {
-        return runNativeSlash(ctx, 'snapshots', 'Snapshots')
-      }
-
-      if (lower === 'diff') {
-        if (rest.length !== 1) return ctx.transcript.sys('usage: /rollback diff <snapshot-id>')
-        return runNativeSlash(ctx, `rollback diff ${rest[0]}`, 'Snapshot restore preview')
-      }
-
-      if (lower === 'apply') {
-        if (rest.length !== 2 || !/^[a-f0-9]{64}$/.test(rest[1]!)) return ctx.transcript.sys('usage: /rollback apply <snapshot-id> <preview-revision>')
-        return runNativeSlash(ctx, `rollback apply ${rest[0]} ${rest[1]}`, 'Restore reviewed snapshot')
-      }
-
-      const snapshotId = lower === 'restore' ? rest[0] : command
-
-      if (!snapshotId || (lower !== 'restore' && rest.length > 0) || (lower === 'restore' && rest.length > 1)) {
-        return ctx.transcript.sys('usage: /rollback <snapshot-id>  (list with /snapshots)')
-      }
-
-      runNativeSlash(ctx, `rollback ${snapshotId}`, 'Rollback')
+      const [command = '', ...rest] = words(arg), lower = command.toLowerCase()
+      if (!command || lower === 'list' || lower === 'ls') return runNativeSlash(ctx, 'snapshots', 'Snapshots')
+      if (lower === 'diff') return rest.length === 1 ? runNativeSlash(ctx, `rollback diff ${rest[0]}`, 'Snapshot restore preview') : ctx.transcript.sys('usage: /rollback diff <snapshot-id>')
+      if (lower === 'apply') return rest.length === 2 && /^[a-f0-9]{64}$/.test(rest[1]!) ? runNativeSlash(ctx, `rollback apply ${rest[0]} ${rest[1]}`, 'Restore reviewed snapshot') : ctx.transcript.sys('usage: /rollback apply <snapshot-id> <preview-revision>')
+      const id = lower === 'restore' ? rest[0] : command
+      if (!id || (lower !== 'restore' && rest.length > 0) || (lower === 'restore' && rest.length > 1)) return ctx.transcript.sys('usage: /rollback <snapshot-id>  (list with /snapshots)')
+      runNativeSlash(ctx, `rollback ${id}`, 'Rollback')
     }
   },
-
   {
-    aliases: ['tasks'],
-    help: 'open the live spawn-tree dashboard',
-    name: 'agents',
+    name: 'agents', aliases: ['tasks'], help: 'open the live spawn-tree dashboard',
     run: (arg, ctx) => {
       const sub = arg.trim().toLowerCase()
-
-      if (sub === 'pause' || sub === 'resume' || sub === 'unpause') {
-        return nativeUnavailable(
-          ctx,
-          'per-subagent pause and resume are not exposed. Use /stop to cancel the active turn.'
-        )
-      }
-
-      if (sub === 'status' || sub === 'list') {
-        return runNativeSlash(ctx, 'agents', 'Agents')
-      }
-
-      if (sub) {
-        return ctx.transcript.sys('usage: /agents [status]  (open /agents with no argument for the live dashboard)')
-      }
-
-      patchOverlayState({ agents: true, agentsInitialHistoryIndex: 0, agentsInspectId: null })
+      if (sub === 'pause' || sub === 'resume' || sub === 'unpause') return nativeUnavailable(ctx, 'per-subagent pause and resume are not exposed. Use /stop to cancel the active turn.')
+      if (sub === 'status' || sub === 'list') return runNativeSlash(ctx, 'agents', 'Agents')
+      if (sub) return ctx.transcript.sys('usage: /agents [status]  (open /agents with no argument for the live dashboard)')
+      openAgents()
     }
   },
-
   {
-    help: 'replay a completed spawn tree from this TUI session',
-    name: 'replay',
+    name: 'replay', help: 'replay a completed spawn tree from this TUI session',
     run: (arg, ctx) => {
+      const history = getSpawnHistory(), raw = arg.trim(), lower = raw.toLowerCase()
+      if (lower === 'list' || lower === 'ls' || lower.startsWith('load ')) return nativeUnavailable(ctx, 'saved spawn-tree replay is not exposed. Only completed trees from this TUI session can be replayed.')
+      if (!history.length) return ctx.transcript.sys('no completed spawn trees in this TUI session')
+      const idx = !raw || lower === 'last' ? 1 : Number.parseInt(raw, 10)
+      if (Number.isNaN(idx) || idx < 1 || idx > history.length) return ctx.transcript.sys(`replay: index out of range 1..${history.length}`)
+      openAgents(idx)
+    }
+  },
+  {
+    name: 'replay-diff', help: 'diff two completed spawn trees from this TUI session',
+    run: (arg, ctx) => {
+      const parts = words(arg)
+      if (parts.length !== 2) return ctx.transcript.sys('usage: /replay-diff <a> <b>  (e.g. /replay-diff 1 2 for last two)')
       const history = getSpawnHistory()
-      const raw = arg.trim()
-      const lower = raw.toLowerCase()
-
-      if (lower === 'list' || lower === 'ls' || lower.startsWith('load ')) {
-        return nativeUnavailable(
-          ctx,
-          'saved spawn-tree replay is not exposed. Only completed trees from this TUI session can be replayed.'
-        )
-      }
-
-      if (!history.length) {
-        return ctx.transcript.sys('no completed spawn trees in this TUI session')
-      }
-
-      let index = 1
-
-      if (raw && lower !== 'last') {
-        const parsed = Number.parseInt(raw, 10)
-
-        if (Number.isNaN(parsed) || parsed < 1 || parsed > history.length) {
-          return ctx.transcript.sys(`replay: index out of range 1..${history.length}`)
-        }
-
-        index = parsed
-      }
-
-      patchOverlayState({ agents: true, agentsInitialHistoryIndex: index, agentsInspectId: null })
+      const at = (tok: string): null | SpawnSnapshot => { const n = Number.parseInt(tok, 10); return Number.isFinite(n) && n >= 1 && n <= history.length ? (history[n - 1] ?? null) : null }
+      const baseline = at(parts[0]!), candidate = at(parts[1]!)
+      if (!baseline || !candidate) return ctx.transcript.sys(`replay-diff: could not resolve indices · history has ${history.length} entries`)
+      setDiffPair({ baseline, candidate }); openAgents()
     }
   },
-
   {
-    help: 'diff two completed spawn trees from this TUI session',
-    name: 'replay-diff',
+    name: 'skills', help: 'list, search, install local skills, inspect, lint or trust skills and commands',
     run: (arg, ctx) => {
-      const parts = arg.trim().split(/\s+/).filter(Boolean)
-
-      if (parts.length !== 2) {
-        return ctx.transcript.sys('usage: /replay-diff <a> <b>  (e.g. /replay-diff 1 2 for last two)')
-      }
-
-      const [a, b] = parts
-      const history = getSpawnHistory()
-
-      const resolve = (token: string): null | SpawnSnapshot => {
-        const n = Number.parseInt(token, 10)
-
-        return Number.isFinite(n) && n >= 1 && n <= history.length ? (history[n - 1] ?? null) : null
-      }
-
-      const baseline = resolve(a!)
-      const candidate = resolve(b!)
-
-      if (!baseline || !candidate) {
-        return ctx.transcript.sys(`replay-diff: could not resolve indices · history has ${history.length} entries`)
-      }
-
-      setDiffPair({ baseline, candidate })
-      patchOverlayState({ agents: true, agentsInitialHistoryIndex: 0, agentsInspectId: null })
+      const [sub = '', ...rest] = words(arg), lower = sub.toLowerCase()
+      if (!sub || lower === 'list') return runNativeSlash(ctx, 'skills', 'Skills')
+      const title = SKILL_SUB_TITLES[lower]
+      if (!title) return ctx.transcript.sys('usage: /skills [list|inspect <name>|diagnostics|lint|trust <name>]  (activate with /skill <name>)')
+      runNativeSlash(ctx, lower === 'inspect' || lower === 'trust' || lower === 'diagnostics' ? `skills ${lower} ${rest.join(' ')}`.trim() : `skills ${arg.trim()}`, title)
     }
   },
-
   {
-    aliases: ['reload_skills'],
-    help: 'rediscover native skills by reloading the runtime',
-    name: 'reload-skills',
-    run: (_arg, ctx) => runNativeSlash(ctx, 'reload', 'Reload')
-  },
-
-  {
-    group: 'skills',
-    help: 'open the review overlay; /xerxes help lists typed subcommands',
-    name: 'xerxes',
-    run: (arg, ctx) => {
-      if (!arg.trim()) { patchOverlayState({ learning: true }); return }
-      return runNativeSlash(ctx, `xerxes ${arg.trim()}`, 'Xerxes review')
-    }
-  },
-
-  {
-    group: 'skills',
-    help: 'sync lessons, project memory and skills through the project .xerxes/ folder [lessons|memory|skills] [skill <name>] [--dry-run]',
-    name: 'xerxes-sync',
-    run: (arg, ctx) => runNativeSlash(ctx, `xerxes-sync ${arg.trim()}`.trim(), 'Project sync')
-  },
-
-  {
-    help: 'list, search, install local skills, inspect, lint or trust skills and commands',
-    name: 'skills',
-    run: (arg, ctx) => {
-      const [sub = '', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
-      const lower = sub.toLowerCase()
-
-      if (!sub || lower === 'list') {
-        return runNativeSlash(ctx, 'skills', 'Skills')
-      }
-
-      if (lower === 'inspect') {
-        return runNativeSlash(ctx, `skills inspect ${rest.join(' ')}`, 'Skill inspection')
-      }
-      if (lower === 'trust') {
-        return runNativeSlash(ctx, `skills trust ${rest.join(' ')}`, 'Trust skill')
-      }
-      if (lower === 'diagnostics') {
-        return runNativeSlash(ctx, `skills diagnostics ${rest.join(' ')}`.trim(), 'Skill diagnostics')
-      }
-
-      if (lower === 'search' || lower === 'install' || lower === 'browse' || lower === 'lint') {
-        return runNativeSlash(ctx, `skills ${arg.trim()}`, 'Skills')
-      }
-
-      if (rest.length) {
-        return ctx.transcript.sys('usage: /skills [list|inspect <name>|diagnostics|lint|trust <name>]  (activate with /skill <name>)')
-      }
-
-      ctx.transcript.sys('usage: /skills [list|inspect <name>|diagnostics|lint|trust <name>]  (activate with /skill <name>)')
-    }
-  },
-
-  {
-    help: 'list, inspect, install local tool modules; enable, disable, reload or uninstall plugins',
-    name: 'plugins',
+    name: 'plugins', help: 'list, inspect, install local tool modules; enable, disable, reload or uninstall plugins',
     run: (arg, ctx) => {
       const sub = arg.trim().split(/\s+/, 1)[0]?.toLowerCase()
-
-      if (!sub || sub === 'list') {
-        return runNativeSlash(ctx, 'plugins', 'Plugins')
-      }
-      if (sub === 'inspect') return runNativeSlash(ctx, `plugins ${arg.trim()}`, 'Plugin inspection')
-
-      return runNativeSlash(ctx, `plugins ${arg.trim()}`, 'Plugins')
+      runNativeSlash(ctx, !sub || sub === 'list' ? 'plugins' : `plugins ${arg.trim()}`, sub === 'inspect' ? 'Plugin inspection' : 'Plugins')
     }
   },
-
   {
-    help: 'data boundary: show, switch off|private|hybrid|cloud, or `log` what left the machine',
-    name: 'boundary',
-    run: (arg, ctx) => runNativeSlash(ctx, `boundary ${arg.trim()}`.trim(), 'Data boundary')
-  },
-
-  {
-    help: 'list or clear the research sources this session recorded',
-    name: 'sources',
-    run: (arg, ctx) => runNativeSlash(ctx, `sources ${arg.trim()}`.trim(), 'Sources')
-  },
-
-  {
-    help: 'routing status, or `explain [kind] [--private]` which route a step would take',
-    name: 'route',
-    run: (arg, ctx) => runNativeSlash(ctx, `route ${arg.trim()}`.trim(), 'Routing')
-  },
-
-  {
-    help: 'list, show or remove saved hybrid plans',
-    name: 'plans',
-    run: (arg, ctx) => runNativeSlash(ctx, `plans ${arg.trim()}`.trim(), 'Plans')
-  },
-
-  {
-    help: 'measured outcomes per strategy for a workload on this hardware',
-    name: 'calibration',
-    run: (arg, ctx) => runNativeSlash(ctx, `calibration ${arg.trim()}`.trim(), 'Calibration')
-  },
-
-  {
-    help: 'inspect loaded, deferred and filtered native tools',
-    name: 'tools',
+    name: 'tools', help: 'inspect loaded, deferred and filtered native tools',
     run: (arg, ctx) => {
       const sub = arg.trim().split(/\s+/, 1)[0]?.toLowerCase()
-
-      if (!sub || sub === 'list') {
-        return runNativeSlash(ctx, 'tools', 'Tools')
-      }
-
-      if (sub === 'enable' || sub === 'disable') {
-        return nativeUnavailable(
-          ctx,
-          'tool enable/disable configuration is not exposed. Use /tools to inspect the active native tool catalogue.'
-        )
-      }
-
+      if (!sub || sub === 'list') return runNativeSlash(ctx, 'tools', 'Tools')
+      if (sub === 'enable' || sub === 'disable') return nativeUnavailable(ctx, 'tool enable/disable configuration is not exposed. Use /tools to inspect the active native tool catalogue.')
       ctx.transcript.sys('usage: /tools [list]')
     }
   }

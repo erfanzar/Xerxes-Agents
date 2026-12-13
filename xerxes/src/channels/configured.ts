@@ -19,71 +19,38 @@ import { SlackChannel } from './slack.js'
 import { TelegramChannel } from './telegram.js'
 import { TelegramPollingLoop, type TelegramPollingChannel } from './telegramPolling.js'
 import { TwilioSmsChannel } from './twilioSms.js'
+import type { ChannelMessage } from './types.js'
+import { errMsg, isRecord } from './webhookRelay.js'
 import { WeComChannel } from './wecom.js'
 import { WhatsAppChannel } from './whatsApp.js'
-import type { ChannelMessage } from './types.js'
 
 export type ChannelSettings = Readonly<Record<string, unknown>>
-
-export interface ConfiguredChannelSpec {
-  readonly enabled?: boolean
-  readonly settings?: ChannelSettings
-  readonly type?: string
-}
-
+export interface ConfiguredChannelSpec { readonly enabled?: boolean; readonly settings?: ChannelSettings; readonly type?: string }
 export type ConfiguredChannelSpecs = Readonly<Record<string, ConfiguredChannelSpec | ChannelSettings>>
-
-export interface ConfiguredChannelManagerOptions {
-  readonly channels: ConfiguredChannelSpecs
-  /** Explicit REST port for Discord command registration and interaction acknowledgement. */
+export type ConfiguredChannelFactory = (type: string, name: string, settings: ChannelSettings) => Channel
+export interface ConfiguredChannelTransportPorts {
   readonly discordApplicationRest?: DiscordApplicationRestPort
-  /** Explicit network ports for Discord's live Gateway transport. */
   readonly discordGatewayPorts?: DiscordGatewayPorts
-  /** Host override for adapters that need non-serializable transport ports. */
+}
+export interface ConfiguredChannelManagerOptions extends ConfiguredChannelTransportPorts {
+  readonly channels: ConfiguredChannelSpecs
   readonly factory?: ConfiguredChannelFactory
   readonly onInbound?: InboundHandler
 }
 
-export type ConfiguredChannelFactory = (
-  type: string,
-  name: string,
-  settings: ChannelSettings,
-) => Channel
-
-export interface ConfiguredChannelTransportPorts {
-  /** Host-owned Discord application-command REST port. */
-  readonly discordApplicationRest?: DiscordApplicationRestPort
-  /** Host-owned Discord Gateway endpoint discovery and WebSocket ports. */
-  readonly discordGatewayPorts?: DiscordGatewayPorts
-}
-
 interface LoadedChannel {
-  channel: Channel | undefined
-  enabled: boolean
-  error: string | undefined
-  readonly name: string
-  readonly settings: ChannelSettings
-  readonly type: string
+  channel: Channel | undefined; enabled: boolean; error: string | undefined
+  readonly name: string; readonly settings: ChannelSettings; readonly type: string
 }
 
-/** Raised when a saved channel declaration cannot be constructed safely. */
 export class ChannelConfigurationError extends Error {
   readonly channel: string
-
   constructor(channel: string, message: string) {
-    super('channel ' + JSON.stringify(channel) + ' is misconfigured: ' + message)
-    this.name = new.target.name
-    this.channel = channel
+    super(`channel ${JSON.stringify(channel)} is misconfigured: ${message}`); this.name = new.target.name; this.channel = channel
   }
 }
 
-/**
- * Channel manager constructed from resolved daemon configuration.
- *
- * It records disabled and invalid declarations instead of dropping them, so
- * channel.list is an operational diagnostic and a later enable command can
- * retry construction after an in-memory configuration update.
- */
+/** Channel manager constructed from resolved daemon configuration. */
 export class ConfiguredChannelManager extends ChannelManager {
   private readonly factory: ConfiguredChannelFactory
   private readonly loaded = new Map<string, LoadedChannel>()
@@ -91,51 +58,37 @@ export class ConfiguredChannelManager extends ChannelManager {
 
   constructor(options: ConfiguredChannelManagerOptions) {
     super({ ...(options.onInbound === undefined ? {} : { onInbound: options.onInbound }) })
-    this.factory = options.factory ?? ((type, name, settings) => createConfiguredChannel(type, name, settings, {
-      ...(options.discordApplicationRest === undefined
-        ? {}
-        : { discordApplicationRest: options.discordApplicationRest }),
+    const ports: ConfiguredChannelTransportPorts = {
+      ...(options.discordApplicationRest === undefined ? {} : { discordApplicationRest: options.discordApplicationRest }),
       ...(options.discordGatewayPorts === undefined ? {} : { discordGatewayPorts: options.discordGatewayPorts }),
-    }))
+    }
+    this.factory = options.factory ?? ((type, name, settings) => createConfiguredChannel(type, name, settings, ports))
     for (const [configuredName, raw] of Object.entries(options.channels)) {
       const name = configuredName.trim()
       if (!name) continue
-      const spec = normalizedSpec(raw)
+      const rec = raw as Record<string, unknown>
       const loaded: LoadedChannel = {
-        name,
-        type: normalizedType(spec.type, name),
-        enabled: spec.enabled === true,
-        settings: spec.settings ?? {},
-        channel: undefined,
-        error: undefined,
+        name, type: (typeof rec.type === 'string' ? rec.type : name).trim().toLowerCase(),
+        enabled: rec.enabled === true, settings: isRecord(rec.settings) ? rec.settings : {},
+        channel: undefined, error: undefined,
       }
       this.loaded.set(name, loaded)
       this.materialize(loaded)
     }
   }
 
-  override get hasConfiguredChannels(): boolean {
-    return this.loaded.size > 0
-  }
-
+  override get hasConfiguredChannels(): boolean { return this.loaded.size > 0 }
   override list(): readonly ManagedChannelStatus[] {
-    return [...this.loaded.values()]
-      .sort((left, right) => left.name.localeCompare(right.name))
-      .map(loaded => this.loadedStatus(loaded))
+    return [...this.loaded.values()].sort((a, b) => a.name.localeCompare(b.name)).map(l => this.loadedStatus(l))
   }
-
   override status(name: string): ManagedChannelStatus | undefined {
-    const loaded = this.loaded.get(name.trim())
-    return loaded ? this.loadedStatus(loaded) : undefined
+    const l = this.loaded.get(name.trim()); return l ? this.loadedStatus(l) : undefined
   }
 
   override async enable(name: string): Promise<ManagedChannelStatus> {
     const loaded = this.requireLoaded(name)
-    loaded.enabled = true
-    this.materialize(loaded)
-    if (!loaded.channel) {
-      throw new ChannelConfigurationError(loaded.name, loaded.error ?? 'no channel adapter was constructed')
-    }
+    loaded.enabled = true; this.materialize(loaded)
+    if (!loaded.channel) throw new ChannelConfigurationError(loaded.name, loaded.error ?? 'no channel adapter was constructed')
     await super.enable(loaded.name)
     await this.startPolling(loaded)
     return this.loadedStatus(loaded)
@@ -145,31 +98,22 @@ export class ConfiguredChannelManager extends ChannelManager {
     const loaded = this.requireLoaded(name)
     loaded.enabled = false
     await this.stopPolling(loaded.name)
-    if (loaded.channel) {
-      await super.disable(loaded.name)
-    }
+    if (loaded.channel) await super.disable(loaded.name)
     return this.loadedStatus(loaded)
   }
 
-  /** Start only declarations explicitly enabled in persisted daemon configuration. */
   async startConfigured(): Promise<readonly ManagedChannelStatus[]> {
     for (const loaded of this.loaded.values()) {
       if (!loaded.enabled) continue
       this.materialize(loaded)
       if (!loaded.channel) continue
-      try {
-        await super.enable(loaded.name)
-        await this.startPolling(loaded)
-      } catch {
-        // Lifecycle errors are retained by ChannelRegistry and surfaced in list().
-      }
+      try { await super.enable(loaded.name); await this.startPolling(loaded) } catch { /* retained by registry */ }
     }
     return this.list()
   }
 
-  /** True when a configured adapter can receive the daemon webhook endpoint. */
   hasWebhookChannels(): boolean {
-    return [...this.loaded.values()].some(loaded => loaded.channel !== undefined && hasWebhookHandler(loaded.channel))
+    return [...this.loaded.values()].some(l => l.channel !== undefined && 'handleWebhook' in l.channel && typeof l.channel.handleWebhook === 'function')
   }
 
   override async stopAll(): Promise<void> {
@@ -177,58 +121,48 @@ export class ConfiguredChannelManager extends ChannelManager {
     await super.stopAll()
   }
 
-  private loadedStatus(loaded: LoadedChannel): ManagedChannelStatus {
-    const current = loaded.channel ? super.status(loaded.name) : undefined
+  private loadedStatus(l: LoadedChannel): ManagedChannelStatus {
+    const cur = l.channel ? super.status(l.name) : undefined
+    const lastError = l.error ?? cur?.lastError
     return {
-      name: loaded.name,
-      adapterName: loaded.type,
-      enabled: current?.enabled ?? false,
-      ...(current?.lastOperation === undefined ? {} : { lastOperation: current.lastOperation }),
-      ...(loaded.error === undefined
-        ? current?.lastError === undefined ? {} : { lastError: current.lastError }
-        : { lastError: loaded.error }),
+      name: l.name, adapterName: l.type, enabled: cur?.enabled ?? false,
+      ...(cur?.lastOperation === undefined ? {} : { lastOperation: cur.lastOperation }),
+      ...(lastError === undefined ? {} : { lastError }),
     }
   }
 
   private materialize(loaded: LoadedChannel): void {
     if (loaded.channel) return
     try {
-      const channel = configuredChannelName(loaded.name, this.factory(loaded.type, loaded.name, loaded.settings))
-      this.register(loaded.name, channel)
-      loaded.channel = channel
-      loaded.error = undefined
-    } catch (error) {
-      loaded.error = errorMessage(error)
-    }
+      const ch = wrapChannelName(loaded.name, this.factory(loaded.type, loaded.name, loaded.settings))
+      this.register(loaded.name, ch)
+      loaded.channel = ch; loaded.error = undefined
+    } catch (error) { loaded.error = errMsg(error) }
   }
 
   private requireLoaded(name: string): LoadedChannel {
-    const normalized = name.trim()
-    const loaded = this.loaded.get(normalized)
-    if (!loaded) throw new ChannelNotConfiguredError(normalized || name)
+    const norm = name.trim(), loaded = this.loaded.get(norm)
+    if (!loaded) throw new ChannelNotConfiguredError(norm || name)
     return loaded
   }
 
   private async startPolling(loaded: LoadedChannel): Promise<void> {
-    if (loaded.type !== 'telegram' || !telegramUsesPolling(loaded) || this.polling.has(loaded.name)) return
-    if (!isTelegramPollingChannel(loaded.channel)) {
-      loaded.error = 'Telegram adapter does not support Bot API polling'
-      return
+    if (loaded.type !== 'telegram' || this.polling.has(loaded.name)) return
+    const transport = optStr(loaded.settings, 'transport')?.toLowerCase() ?? 'auto'
+    if (transport !== 'polling' && !(transport === 'auto' && !optStr(loaded.settings, 'webhook_url', 'webhookUrl'))) return
+    const ch = loaded.channel
+    if (!ch || !('getUpdates' in ch) || typeof ch.getUpdates !== 'function' || !('handleWebhook' in ch) || typeof ch.handleWebhook !== 'function') {
+      loaded.error = 'Telegram adapter does not support Bot API polling'; return
     }
     try {
-      if (isTelegramWebhookManager(loaded.channel)) {
-        await loaded.channel.deleteWebhook()
-      }
-      const loop = new TelegramPollingLoop({
-        channel: loaded.channel,
-        timeout: pollingInteger(loaded.settings, 'polling_timeout', 30),
-        retryDelay: pollingInteger(loaded.settings, 'polling_retry_delay', 2_000),
-        onError: error => { loaded.error = 'Telegram polling: ' + errorMessage(error) },
-      })
-      this.polling.set(loaded.name, loop)
-    } catch (error) {
-      loaded.error = 'Telegram polling: ' + errorMessage(error)
-    }
+      if ('deleteWebhook' in ch && typeof ch.deleteWebhook === 'function') await (ch as { deleteWebhook(): Promise<unknown> }).deleteWebhook()
+      this.polling.set(loaded.name, new TelegramPollingLoop({
+        channel: ch as Channel & TelegramPollingChannel,
+        timeout: parseIntSetting(loaded.settings.polling_timeout, 30, true),
+        retryDelay: parseIntSetting(loaded.settings.polling_retry_delay, 2_000, true),
+        onError: err => { loaded.error = `Telegram polling: ${errMsg(err)}` },
+      }))
+    } catch (error) { loaded.error = `Telegram polling: ${errMsg(error)}` }
   }
 
   private async stopPolling(name: string): Promise<void> {
@@ -239,319 +173,108 @@ export class ConfiguredChannelManager extends ChannelManager {
   }
 }
 
+type BuildCtx = { readonly name: string; readonly ports: ConfiguredChannelTransportPorts }
+type FieldKind = 'bool' | 'list' | 'opt' | 'port' | 'raw' | 'req' | 'reqNumOrStr' | 'strRec'
+interface ChannelSpec {
+  readonly build: (opts: Record<string, unknown>, ctx: BuildCtx) => Channel
+  readonly fields: readonly (readonly [FieldKind, ...(readonly string[])])[]
+}
+
+const ctor = <T>(C: new (opts: T) => Channel) => (opts: Record<string, unknown>): Channel => new C(opts as T)
+
+const CHANNEL_SPECS: Readonly<Record<string, ChannelSpec>> = {
+  telegram: {
+    build: ctor(TelegramChannel),
+    fields: [
+      ['req', 'token'], ['list', 'allowed_user_ids', 'allowed_usernames'],
+      ['raw', 'bot_username', 'max_payload_bytes', 'webhook_secret_token', 'webhook_url'],
+      ['bool', 'accept_edited_messages', 'require_allowed_sender'],
+    ],
+  },
+  discord: {
+    build: (opts, { ports }) => new DiscordChannel({
+      ...opts,
+      ...(ports.discordApplicationRest === undefined ? {} : { applicationRest: ports.discordApplicationRest }),
+      ...(ports.discordGatewayPorts === undefined ? {} : { gatewayPorts: ports.discordGatewayPorts }),
+    } as ConstructorParameters<typeof DiscordChannel>[0]),
+    fields: [
+      ['req', 'bot_token|botToken|token'],
+      ['raw', 'application_id', 'bot_user_id', 'device_name', 'instance_name', 'max_message_chars', 'public_key', 'transport'],
+      ['list', 'address_names', 'allowed_channel_ids', 'allowed_channel_names', 'allowed_guild_ids'],
+      ['bool', 'always_reply_in_channels', 'ignore_bots', 'message_content_intent', 'register_commands', 'require_mention', 'suppress_mentions'],
+    ],
+  },
+  slack: { build: ctor(SlackChannel), fields: [['opt', 'bot_token', 'signing_secret', 'install_id'], ['bool', 'require_signature']] },
+  whatsapp: { build: ctor(WhatsAppChannel), fields: [['req', 'access_token', 'phone_number_id'], ['opt', 'app_secret', 'api_base_url', 'api_version']] },
+  matrix: { build: ctor(MatrixChannel), fields: [['req', 'access_token', 'homeserver_url']] },
+  signal: { build: ctor(SignalChannel), fields: [['req', 'rest_base_url', 'sender_number']] },
+  dingtalk: { build: ctor(DingTalkChannel), fields: [['req', 'webhook_url']] },
+  feishu: { build: ctor(FeishuChannel), fields: [['opt', 'tenant_access_token', 'api_base_url']] },
+  wecom: { build: ctor(WeComChannel), fields: [['reqNumOrStr', 'agent_id'], ['opt', 'access_token', 'api_base_url']] },
+  mattermost: { build: ctor(MattermostChannel), fields: [['req', 'base_url', 'bot_token']] },
+  sms: { build: ctor(TwilioSmsChannel), fields: [['req', 'account_sid', 'auth_token', 'from_number'], ['opt', 'api_base_url', 'webhook_url']] },
+  bluebubbles: { build: ctor(BlueBubblesChannel), fields: [['req', 'password', 'server_url']] },
+  home_assistant: { build: ctor(HomeAssistantChannel), fields: [['req', 'access_token', 'base_url'], ['opt', 'notification_title']] },
+  email: { build: ctor(EmailChannel), fields: [['opt', 'from_address', 'smtp_host', 'smtp_password', 'smtp_user'], ['port', 'smtp_port'], ['bool', 'require_imap_transport']] },
+  generic_webhook: {
+    build: (opts, { name }) => new GenericWebhookChannel({ name, ...opts } as ConstructorParameters<typeof GenericWebhookChannel>[0]),
+    fields: [['opt', 'outbound_url'], ['strRec', 'outbound_headers']],
+  },
+}
+
+const ALIASES: Readonly<Record<string, string>> = { twilio_sms: 'sms', email_imap: 'email', webhook: 'generic_webhook' }
+
 /** Build a concrete adapter from a resolved channel settings object. */
-export function createConfiguredChannel(
-  type: string,
-  name: string,
-  settings: ChannelSettings,
-  ports: ConfiguredChannelTransportPorts = {},
-): Channel {
-  switch (type) {
-    case 'telegram':
-      return new TelegramChannel({
-        token: requiredString(type, settings, 'token'),
-        ...telegramOptions(settings),
-      })
-    case 'discord':
-      return new DiscordChannel({
-        botToken: requiredString(type, settings, 'bot_token', 'botToken', 'token'),
-        ...discordOptions(settings),
-        ...(ports.discordApplicationRest === undefined
-          ? {}
-          : { applicationRest: ports.discordApplicationRest }),
-        ...(ports.discordGatewayPorts === undefined ? {} : { gatewayPorts: ports.discordGatewayPorts }),
-      })
-    case 'slack':
-      return new SlackChannel({
-        ...optionalField('botToken', optionalString(settings, 'bot_token', 'botToken')),
-        ...optionalField('signingSecret', optionalString(settings, 'signing_secret', 'signingSecret')),
-        ...optionalField('installId', optionalString(settings, 'install_id', 'installId')),
-        ...optionalField('requireSignature', booleanSetting(settings, 'require_signature', 'requireSignature')),
-      })
-    case 'whatsapp':
-      return new WhatsAppChannel({
-        accessToken: requiredString(type, settings, 'access_token', 'accessToken'),
-        phoneNumberId: requiredString(type, settings, 'phone_number_id', 'phoneNumberId'),
-        ...optionalField('appSecret', optionalString(settings, 'app_secret', 'appSecret')),
-        ...optionalField('apiBaseUrl', optionalString(settings, 'api_base_url', 'apiBaseUrl')),
-        ...optionalField('apiVersion', optionalString(settings, 'api_version', 'apiVersion')),
-      })
-    case 'matrix':
-      return new MatrixChannel({
-        accessToken: requiredString(type, settings, 'access_token', 'accessToken'),
-        homeserverUrl: requiredString(type, settings, 'homeserver_url', 'homeserverUrl'),
-      })
-    case 'signal':
-      return new SignalChannel({
-        restBaseUrl: requiredString(type, settings, 'rest_base_url', 'restBaseUrl'),
-        senderNumber: requiredString(type, settings, 'sender_number', 'senderNumber'),
-      })
-    case 'dingtalk':
-      return new DingTalkChannel({
-        webhookUrl: requiredString(type, settings, 'webhook_url', 'webhookUrl'),
-      })
-    case 'feishu':
-      return new FeishuChannel({
-        ...optionalField('tenantAccessToken', optionalString(settings, 'tenant_access_token', 'tenantAccessToken')),
-        ...optionalField('apiBaseUrl', optionalString(settings, 'api_base_url', 'apiBaseUrl')),
-      })
-    case 'wecom':
-      return new WeComChannel({
-        agentId: requiredNumberOrString(type, settings, 'agent_id', 'agentId'),
-        ...optionalField('accessToken', optionalString(settings, 'access_token', 'accessToken')),
-        ...optionalField('apiBaseUrl', optionalString(settings, 'api_base_url', 'apiBaseUrl')),
-      })
-    case 'mattermost':
-      return new MattermostChannel({
-        baseUrl: requiredString(type, settings, 'base_url', 'baseUrl'),
-        botToken: requiredString(type, settings, 'bot_token', 'botToken'),
-      })
-    case 'sms':
-    case 'twilio_sms':
-      return new TwilioSmsChannel({
-        accountSid: requiredString(type, settings, 'account_sid', 'accountSid'),
-        authToken: requiredString(type, settings, 'auth_token', 'authToken'),
-        fromNumber: requiredString(type, settings, 'from_number', 'fromNumber'),
-        ...optionalField('apiBaseUrl', optionalString(settings, 'api_base_url', 'apiBaseUrl')),
-        ...optionalField('webhookUrl', optionalString(settings, 'webhook_url', 'webhookUrl')),
-      })
-    case 'bluebubbles':
-      return new BlueBubblesChannel({
-        password: requiredString(type, settings, 'password'),
-        serverUrl: requiredString(type, settings, 'server_url', 'serverUrl'),
-      })
-    case 'home_assistant':
-      return new HomeAssistantChannel({
-        accessToken: requiredString(type, settings, 'access_token', 'accessToken'),
-        baseUrl: requiredString(type, settings, 'base_url', 'baseUrl'),
-        ...optionalField('notificationTitle', optionalString(settings, 'notification_title', 'notificationTitle')),
-      })
-    case 'email':
-    case 'email_imap':
-      return new EmailChannel({
-        ...optionalField('fromAddress', optionalString(settings, 'from_address', 'fromAddress')),
-        ...optionalField('smtpHost', optionalString(settings, 'smtp_host', 'smtpHost')),
-        ...optionalField('smtpPassword', optionalString(settings, 'smtp_password', 'smtpPassword')),
-        ...optionalField('smtpPort', optionalPort(settings, 'smtp_port', 'smtpPort')),
-        ...optionalField('smtpUser', optionalString(settings, 'smtp_user', 'smtpUser')),
-        ...optionalField(
-          'requireImapTransport',
-          booleanSetting(settings, 'require_imap_transport', 'requireImapTransport'),
-        ),
-      })
-    case 'generic_webhook':
-    case 'webhook':
-      return new GenericWebhookChannel({
-        name,
-        ...optionalField('outboundUrl', optionalString(settings, 'outbound_url', 'outboundUrl')),
-        ...optionalField('outboundHeaders', stringRecord(settings, 'outbound_headers', 'outboundHeaders')),
-      })
-    default:
-      throw new Error('unsupported Bun channel type ' + JSON.stringify(type))
+export function createConfiguredChannel(type: string, name: string, settings: ChannelSettings, ports: ConfiguredChannelTransportPorts = {}): Channel {
+  const spec = CHANNEL_SPECS[ALIASES[type] ?? type]
+  if (!spec) throw new Error(`unsupported Bun channel type ${JSON.stringify(type)}`)
+  const opts: Record<string, unknown> = {}
+  for (const [kind, ...entries] of spec.fields) {
+    for (const entry of entries) {
+      const aliases = entry.includes('|') ? entry.split('|') : keyPair(entry)
+      const primary = aliases[0]!, out = toCamel(primary), val = firstVal(settings, aliases)
+      if (kind === 'req') {
+        const s = typeof val === 'string' && val.trim() ? val.trim() : undefined
+        if (!s) throw new Error(`missing required setting ${primary} for ${type}`)
+        opts[out] = s
+      } else if (kind === 'reqNumOrStr') {
+        if (typeof val === 'number' && Number.isFinite(val)) opts[out] = val
+        else if (typeof val === 'string' && val.trim()) opts[out] = val.trim()
+        else throw new Error(`missing required setting ${primary} for ${type}`)
+      } else if (kind === 'opt') { if (typeof val === 'string' && val.trim()) opts[out] = val.trim() }
+      else if (kind === 'raw') { if (val !== undefined) opts[out] = val }
+      else if (kind === 'bool') {
+        const b = typeof val === 'boolean' ? val : typeof val === 'string' ? (val.toLowerCase() === 'true' ? true : val.toLowerCase() === 'false' ? false : undefined) : undefined
+        if (b !== undefined) opts[out] = b
+      } else if (kind === 'list') {
+        if (typeof val === 'string' || (Array.isArray(val) && val.every(v => typeof v === 'string'))) opts[out] = val
+      } else if (kind === 'port') {
+        const p = parseIntSetting(val, Number.NaN, false)
+        if (Number.isSafeInteger(p)) opts[out] = p
+      } else if (kind === 'strRec' && isRecord(val)) {
+        opts[out] = Object.fromEntries(Object.entries(val).filter((e): e is [string, string] => typeof e[1] === 'string'))
+      }
+    }
   }
+  return spec.build(opts, { name, ports })
 }
 
-function discordOptions(settings: ChannelSettings): Omit<ConstructorParameters<typeof DiscordChannel>[0], 'botToken'> {
-  const options: Record<string, unknown> = {}
-  copySetting(options, settings, 'applicationId', 'application_id', 'applicationId')
-  copySetting(options, settings, 'botUserId', 'bot_user_id', 'botUserId')
-  copySetting(options, settings, 'deviceName', 'device_name', 'deviceName')
-  copySetting(options, settings, 'instanceName', 'instance_name', 'instanceName')
-  copySetting(options, settings, 'maxMessageChars', 'max_message_chars', 'maxMessageChars')
-  copySetting(options, settings, 'publicKey', 'public_key', 'publicKey')
-  copySetting(options, settings, 'transport', 'transport')
-  copyStringList(options, settings, 'addressNames', 'address_names', 'addressNames')
-  copyStringList(options, settings, 'allowedChannelIds', 'allowed_channel_ids', 'allowedChannelIds')
-  copyStringList(options, settings, 'allowedChannelNames', 'allowed_channel_names', 'allowedChannelNames')
-  copyStringList(options, settings, 'allowedGuildIds', 'allowed_guild_ids', 'allowedGuildIds')
-  copyBoolean(options, settings, 'alwaysReplyInChannels', 'always_reply_in_channels', 'alwaysReplyInChannels')
-  copyBoolean(options, settings, 'ignoreBots', 'ignore_bots', 'ignoreBots')
-  copyBoolean(options, settings, 'messageContentIntent', 'message_content_intent', 'messageContentIntent')
-  copyBoolean(options, settings, 'registerCommands', 'register_commands', 'registerCommands')
-  copyBoolean(options, settings, 'requireMention', 'require_mention', 'requireMention')
-  copyBoolean(options, settings, 'suppressMentions', 'suppress_mentions', 'suppressMentions')
-  return options as Omit<ConstructorParameters<typeof DiscordChannel>[0], 'botToken'>
+const toCamel = (s: string): string => s.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase())
+const keyPair = (s: string): readonly string[] => { const c = toCamel(s); return c === s ? [s] : [s, c] }
+const firstVal = (s: ChannelSettings, keys: readonly string[]): unknown => { for (const k of keys) if (k in s) return s[k]; return undefined }
+const optStr = (s: ChannelSettings, ...keys: readonly string[]): string | undefined => { const v = firstVal(s, keys); return typeof v === 'string' && v.trim() ? v.trim() : undefined }
+function parseIntSetting(v: unknown, fallback: number, nonNeg: boolean): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number.parseInt(v, 10) : Number.NaN
+  return Number.isSafeInteger(n) && (!nonNeg || n >= 0) ? n : fallback
 }
-
-function telegramOptions(settings: ChannelSettings): Omit<ConstructorParameters<typeof TelegramChannel>[0], 'token'> {
-  const options: Record<string, unknown> = {}
-  copyStringList(options, settings, 'allowedUserIds', 'allowed_user_ids', 'allowedUserIds')
-  copyStringList(options, settings, 'allowedUsernames', 'allowed_usernames', 'allowedUsernames')
-  copySetting(options, settings, 'botUsername', 'bot_username', 'botUsername')
-  copySetting(options, settings, 'maxPayloadBytes', 'max_payload_bytes', 'maxPayloadBytes')
-  copyBoolean(options, settings, 'acceptEditedMessages', 'accept_edited_messages', 'acceptEditedMessages')
-  copyBoolean(options, settings, 'requireAllowedSender', 'require_allowed_sender', 'requireAllowedSender')
-  copySetting(options, settings, 'webhookSecretToken', 'webhook_secret_token', 'webhookSecretToken')
-  copySetting(options, settings, 'webhookUrl', 'webhook_url', 'webhookUrl')
-  return options as Omit<ConstructorParameters<typeof TelegramChannel>[0], 'token'>
-}
-
-function normalizedSpec(raw: ConfiguredChannelSpec | ChannelSettings): ConfiguredChannelSpec {
-  const record = raw as Record<string, unknown>
-  const settings = isRecord(record.settings) ? record.settings : {}
-  return {
-    ...(typeof record.type === 'string' ? { type: record.type } : {}),
-    ...(typeof record.enabled === 'boolean' ? { enabled: record.enabled } : {}),
-    settings,
-  }
-}
-
-function normalizedType(value: string | undefined, fallback: string): string {
-  return (value ?? fallback).trim().toLowerCase()
-}
-
-function telegramUsesPolling(loaded: LoadedChannel): boolean {
-  const transport = optionalString(loaded.settings, 'transport')?.toLowerCase() ?? 'auto'
-  const webhookUrl = optionalString(loaded.settings, 'webhook_url', 'webhookUrl')
-  return transport === 'polling' || (transport === 'auto' && !webhookUrl)
-}
-
-function pollingInteger(settings: ChannelSettings, key: string, fallback: number): number {
-  const value = firstSetting(settings, [key])
-  const parsed = typeof value === 'number'
-    ? value
-    : typeof value === 'string' && /^\d+$/.test(value) ? Number.parseInt(value, 10) : Number.NaN
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback
-}
-
-function requiredString(type: string, settings: ChannelSettings, ...keys: readonly string[]): string {
-  const value = optionalString(settings, ...keys)
-  if (value) return value
-  throw new Error('missing required setting ' + keys[0] + ' for ' + type)
-}
-
-function requiredNumberOrString(type: string, settings: ChannelSettings, ...keys: readonly string[]): string | number {
-  const value = firstSetting(settings, keys)
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) return value.trim()
-  throw new Error('missing required setting ' + keys[0] + ' for ' + type)
-}
-
-function optionalString(settings: ChannelSettings, ...keys: readonly string[]): string | undefined {
-  const value = firstSetting(settings, keys)
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined
-}
-
-function optionalPort(settings: ChannelSettings, ...keys: readonly string[]): number | undefined {
-  const value = firstSetting(settings, keys)
-  const parsed = typeof value === 'number'
-    ? value
-    : typeof value === 'string' && /^\d+$/.test(value) ? Number.parseInt(value, 10) : Number.NaN
-  return Number.isSafeInteger(parsed) ? parsed : undefined
-}
-
-function optionalField<Key extends string, Value>(
-  key: Key,
-  value: Value | undefined,
-): { readonly [Property in Key]?: Value } {
-  return value === undefined ? {} : { [key]: value } as { readonly [Property in Key]?: Value }
-}
-
-function booleanSetting(settings: ChannelSettings, ...keys: readonly string[]): boolean | undefined {
-  const value = firstSetting(settings, keys)
-  if (typeof value === 'boolean') return value
-  if (typeof value === 'string') {
-    if (value.toLowerCase() === 'true') return true
-    if (value.toLowerCase() === 'false') return false
-  }
-  return undefined
-}
-
-function stringRecord(
-  settings: ChannelSettings,
-  ...keys: readonly string[]
-): Readonly<Record<string, string>> | undefined {
-  const value = firstSetting(settings, keys)
-  if (!isRecord(value)) return undefined
-  const entries = Object.entries(value).flatMap(([key, item]) => typeof item === 'string' ? [[key, item] as const] : [])
-  return Object.fromEntries(entries)
-}
-
-function firstSetting(settings: ChannelSettings, keys: readonly string[]): unknown {
-  for (const key of keys) {
-    if (key in settings) return settings[key]
-  }
-  return undefined
-}
-
-function copySetting(
-  target: Record<string, unknown>,
-  settings: ChannelSettings,
-  output: string,
-  ...keys: readonly string[]
-): void {
-  const value = firstSetting(settings, keys)
-  if (value !== undefined) target[output] = value
-}
-
-function copyStringList(
-  target: Record<string, unknown>,
-  settings: ChannelSettings,
-  output: string,
-  ...keys: readonly string[]
-): void {
-  const value = firstSetting(settings, keys)
-  if (typeof value === 'string') {
-    target[output] = value
-    return
-  }
-  if (Array.isArray(value) && value.every(item => typeof item === 'string')) {
-    target[output] = value
-  }
-}
-
-function copyBoolean(
-  target: Record<string, unknown>,
-  settings: ChannelSettings,
-  output: string,
-  ...keys: readonly string[]
-): void {
-  const value = booleanSetting(settings, ...keys)
-  if (value !== undefined) target[output] = value
-}
-
-function hasWebhookHandler(channel: Channel): boolean {
-  return 'handleWebhook' in channel && typeof channel.handleWebhook === 'function'
-}
-
-function isTelegramPollingChannel(channel: Channel | undefined): channel is Channel & TelegramPollingChannel {
-  return channel !== undefined
-    && 'getUpdates' in channel
-    && typeof channel.getUpdates === 'function'
-    && 'handleWebhook' in channel
-    && typeof channel.handleWebhook === 'function'
-}
-
-function isTelegramWebhookManager(channel: Channel): channel is Channel & { deleteWebhook(): Promise<unknown> } {
-  return 'deleteWebhook' in channel && typeof channel.deleteWebhook === 'function'
-}
-
-function configuredChannelName(name: string, target: Channel): Channel {
+function wrapChannelName(name: string, target: Channel): Channel {
   return new Proxy(target, {
-    get(channel, property, receiver) {
-      if (property === 'name') return name
-      if (property === 'start') {
-        return async (onInbound: InboundHandler) => channel.start(message => onInbound({
-          ...message,
-          channel: name,
-        }))
-      }
-      if (property === 'send') {
-        return async (message: ChannelMessage) => channel.send({
-          ...message,
-          channel: channel.name,
-        })
-      }
-      const value = Reflect.get(channel, property, receiver)
-      return typeof value === 'function' ? value.bind(channel) : value
+    get(ch, prop, receiver) {
+      if (prop === 'name') return name
+      if (prop === 'start') return async (onInbound: InboundHandler) => ch.start(m => onInbound({ ...m, channel: name }))
+      if (prop === 'send') return async (m: ChannelMessage) => ch.send({ ...m, channel: ch.name })
+      const val = Reflect.get(ch, prop, receiver)
+      return typeof val === 'function' ? val.bind(ch) : val
     },
   })
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

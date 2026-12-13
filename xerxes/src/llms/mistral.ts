@@ -1,46 +1,49 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * Mistral native chat-completions transport (pi-ai `mistral-conversations`).
- *
- * Distinct from the generic OpenAI-compatible client: Mistral's wire dialect
- * carries `thinking` content chunks, `tool_calls` with stream indexes,
- * `prompt_mode`/`reasoning_effort` reasoning controls, `prompt_cache_key`
- * routing plus the `x-affinity` affinity header, and tool-call ids restricted
- * to nine alphanumeric characters.
- */
-
 import { ConfigurationError, ProviderError } from '../core/errors.js'
-import type { ChatMessage } from '../types/messages.js'
+import { asRecord, finiteNumber } from '../core/parse.js'
 import { messageText } from '../types/messages.js'
-import { parseToolArguments, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
-import type { CompletionRequest, FetchImplementation, LlmClient, LlmCompletion, LlmDelta, TokenUsage } from './client.js'
-import { internalSseData } from './client.js'
+import { parseToolArguments, type ToolCall } from '../types/toolCalls.js'
+import { internalSseData, type CompletionRequest, type FetchImplementation, type LlmClient, type LlmCompletion, type LlmDelta, type TokenUsage } from './client.js'
+import { credentialFingerprint } from './credentialFingerprint.js'
 import { wireCapability } from './modelsDev.js'
 import { bareModel } from './providerRegistry.js'
-import { credentialFingerprint } from './credentialFingerprint.js'
 
-const MISTRAL_TOOL_CALL_ID_LENGTH = 9
-const MAX_ERROR_BODY_CHARS = 4_000
+const MISTRAL_ID_LEN = 9
+const MAX_ERROR_CHARS = 4_000
 
-export interface MistralClientOptions {
-  readonly apiKey?: string
-  readonly baseUrl?: string
-  /**
-   * Enable Mistral's prompt-cache affinity: `x-affinity: <sessionId>` header
-   * plus `prompt_cache_key` in the payload (pi-ai when cacheRetention allows).
-   */
-  readonly promptCaching?: boolean
-  readonly fetchImplementation?: FetchImplementation
+export interface MistralClientOptions { readonly apiKey?: string; readonly baseUrl?: string; readonly promptCaching?: boolean; readonly fetchImplementation?: FetchImplementation }
+
+type MistralWireChunk = { thinking: { text: string; type: 'text' }[]; type: 'thinking' } | { text: string; type: 'text' } | { imageUrl: string; type: 'image_url' }
+interface MistralWireMessage {
+  content: MistralWireChunk[] | string
+  name?: string
+  prefix?: boolean
+  role: 'assistant' | 'system' | 'tool' | 'user'
+  tool_call_id?: string
+  tool_calls?: { function: { arguments: string; name: string }; id: string; index: number; type: 'function' }[]
+}
+interface MistralUsageShape {
+  completion_tokens?: number | undefined
+  prompt_tokens?: number | undefined
+  prompt_tokens_details?: { cached_tokens?: number | undefined } | undefined
+  total_tokens?: number | undefined
+}
+interface MistralStreamEvent {
+  choices?: {
+    delta?: { content?: string | Record<string, unknown>[]; tool_calls?: { function?: { arguments?: string | Record<string, unknown>; name?: string }; id?: string; index?: number }[] }
+    finish_reason?: string | null
+  }[]
+  usage?: MistralUsageShape
 }
 
-/** pi-ai shortHash: fast deterministic 36-base pair hash used to shorten ids. */
+const sanitizeSurrogates = (v: string): string => v.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+
 function shortHash(value: string): string {
-  let h1 = 0xdeadbeef
-  let h2 = 0x41c6ce57
-  for (let index = 0; index < value.length; index++) {
-    const ch = value.charCodeAt(index)
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57
+  for (let i = 0; i < value.length; i++) {
+    const ch = value.charCodeAt(i)
     h1 = Math.imul(h1 ^ ch, 2654435761)
     h2 = Math.imul(h2 ^ ch, 1597334677)
   }
@@ -50,295 +53,107 @@ function shortHash(value: string): string {
 }
 
 function deriveMistralToolCallId(id: string, attempt: number): string {
-  const normalized = id.replace(/[^a-zA-Z0-9]/g, '')
-  if (attempt === 0 && normalized.length === MISTRAL_TOOL_CALL_ID_LENGTH) return normalized
-  const seedBase = normalized || id
-  const seed = attempt === 0 ? seedBase : `${seedBase}:${attempt}`
-  return shortHash(seed).replace(/[^a-zA-Z0-9]/g, '').slice(0, MISTRAL_TOOL_CALL_ID_LENGTH)
+  const norm = id.replace(/[^a-zA-Z0-9]/g, '')
+  if (attempt === 0 && norm.length === MISTRAL_ID_LEN) return norm
+  const seed = attempt === 0 ? (norm || id) : `${norm || id}:${attempt}`
+  return shortHash(seed).replace(/[^a-zA-Z0-9]/g, '').slice(0, MISTRAL_ID_LEN)
 }
 
-/**
- * Collision-safe nine-character id normalizer for replayed tool calls
- * (pi-ai createMistralToolCallIdNormalizer): distinct source ids always map
- * to distinct wire ids within one request.
- */
 export function createMistralToolCallIdNormalizer(): (id: string) => string {
-  const idMap = new Map<string, string>()
-  const reverseMap = new Map<string, string>()
+  const idMap = new Map<string, string>(), reverseMap = new Map<string, string>()
   return (id: string) => {
     const existing = idMap.get(id)
     if (existing) return existing
-    let attempt = 0
-    for (;;) {
-      const candidate = deriveMistralToolCallId(id, attempt)
-      const owner = reverseMap.get(candidate)
-      if (owner === undefined || owner === id) {
-        idMap.set(id, candidate)
-        reverseMap.set(candidate, id)
-        return candidate
-      }
-      attempt += 1
+    for (let attempt = 0; ; attempt += 1) {
+      const candidate = deriveMistralToolCallId(id, attempt), owner = reverseMap.get(candidate)
+      if (owner === undefined || owner === id) { idMap.set(id, candidate); reverseMap.set(candidate, id); return candidate }
     }
   }
 }
 
-function sanitizeSurrogates(value: string): string {
-  return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
-}
-
-type MistralWireChunk =
-  | { thinking: { text: string; type: "text" }[]; type: "thinking" }
-  | { text: string; type: "text" }
-  | { imageUrl: string; type: "image_url" }
-
-interface MistralWireMessage {
-  content: MistralWireChunk[] | string
-  name?: string
-  prefix?: boolean
-  role: 'assistant' | 'system' | 'tool' | 'user'
-  tool_call_id?: string
-  tool_calls?: {
-    function: { arguments: string; name: string }
-    id: string
-    index: number
-    type: 'function'
-  }[]
-}
-
-function toolResultText(text: string, isError: boolean): string {
-  const trimmed = text.trim()
-  return `${isError ? '[tool error] ' : ''}${trimmed || '(no tool output)'}`
-}
-
-/**
- * pi-ai toChatMessages: Mistral dialect replay including thinking chunks and
- * tool calls with the nine-character id normalization.
- */
-export function mistralMessages(
-  request: CompletionRequest,
-  normalizeToolCallId: (id: string) => string,
-): MistralWireMessage[] {
+export function mistralMessages(request: CompletionRequest, normalizeToolCallId: (id: string) => string): MistralWireMessage[] {
   const result: MistralWireMessage[] = []
-  const systemParts = request.messages
-    .filter(message => message.role === 'system')
-    .map(message => sanitizeSurrogates(messageText(message)))
-    .filter(Boolean)
-  if (systemParts.length) {
-    result.push({ content: systemParts.join('\n\n'), role: 'system' })
-  }
+  const sys = request.messages.filter(m => m.role === 'system').map(m => sanitizeSurrogates(messageText(m))).filter(Boolean)
+  if (sys.length) result.push({ content: sys.join('\n\n'), role: 'system' })
 
-  for (const message of request.messages) {
-    if (message.role === 'system') continue
-    if (message.role === 'user') {
-      if (typeof message.content === 'string') {
-        result.push({ content: sanitizeSurrogates(message.content), role: 'user' })
-        continue
-      }
+  for (const m of request.messages) {
+    if (m.role === 'system') continue
+    if (m.role === 'user') {
+      if (typeof m.content === 'string') { result.push({ content: sanitizeSurrogates(m.content), role: 'user' }); continue }
       const chunks: MistralWireChunk[] = []
-      for (const part of message.content) {
-        if (part.type === 'text') {
-          const text = sanitizeSurrogates(part.text)
-          if (text) chunks.push({ text, type: 'text' })
-          continue
-        }
-        const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(part.image_url.url)
-        if (match?.[1] && match?.[2]) {
-          chunks.push({ imageUrl: `data:${match[1]};base64,${match[2].replaceAll(/\s/g, '')}`, type: 'image_url' })
-        }
+      for (const p of m.content) {
+        if (p.type === 'text') { const text = sanitizeSurrogates(p.text); if (text) chunks.push({ text, type: 'text' }); continue }
+        const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(p.image_url.url)
+        if (match?.[1] && match?.[2]) chunks.push({ imageUrl: `data:${match[1]};base64,${match[2].replaceAll(/\s/g, '')}`, type: 'image_url' })
       }
       if (chunks.length) result.push({ content: chunks, role: 'user' })
       continue
     }
-    if (message.role === 'assistant') {
-      const content: (
-        | { text: string; type: 'text' }
-        | { thinking: { text: string; type: 'text' }[]; type: 'thinking' }
-      )[] = []
-      const text = sanitizeSurrogates(messageText(message))
+    if (m.role === 'assistant') {
+      const content: ({ text: string; type: 'text' } | { thinking: { text: string; type: 'text' }[]; type: 'thinking' })[] = []
+      const text = sanitizeSurrogates(messageText(m))
       if (text.trim()) content.push({ text, type: 'text' })
-      if (message.thinking?.trim()) {
-        content.push({ thinking: [{ text: sanitizeSurrogates(message.thinking), type: 'text' }], type: 'thinking' })
-      }
-      const toolCalls = (message.tool_calls ?? []).map(call => ({
-        function: { arguments: JSON.stringify(call.function.arguments), name: call.function.name },
-        id: normalizeToolCallId(call.id),
-        index: 0,
-        type: 'function' as const,
+      if (m.thinking?.trim()) content.push({ thinking: [{ text: sanitizeSurrogates(m.thinking), type: 'text' }], type: 'thinking' })
+      const toolCalls = (m.tool_calls ?? []).map(c => ({
+        function: { arguments: JSON.stringify(c.function.arguments), name: c.function.name },
+        id: normalizeToolCallId(c.id), index: 0, type: 'function' as const,
       }))
-      if (content.length === 0 && toolCalls.length === 0) continue
-      result.push({
-        content,
-        prefix: false,
-        role: 'assistant',
-        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-      })
+      if (content.length || toolCalls.length) result.push({ content, prefix: false, role: 'assistant', ...(toolCalls.length ? { tool_calls: toolCalls } : {}) })
       continue
     }
-
-    // Tool result: text joined with error prefix (Mistral takes text chunks).
-    const text = toolResultText(sanitizeSurrogates(message.content), message.is_error === true)
+    const trimmed = sanitizeSurrogates(m.content).trim()
     result.push({
-      content: [{ text, type: 'text' }],
-      ...(message.name ? { name: message.name } : {}),
-      role: 'tool',
-      tool_call_id: normalizeToolCallId(message.tool_call_id),
+      content: [{ text: `${m.is_error === true ? '[tool error] ' : ''}${trimmed || '(no tool output)'}`, type: 'text' }],
+      ...(m.name ? { name: m.name } : {}), role: 'tool', tool_call_id: normalizeToolCallId(m.tool_call_id),
     })
   }
   return result
 }
 
-function mistralTools(tools: readonly ToolDefinition[]): Record<string, unknown>[] {
-  return tools.map(tool => ({
-    type: 'function',
-    function: {
-      name: tool.function.name,
-      description: tool.function.description,
-      parameters: tool.function.parameters,
-      strict: false,
-    },
-  }))
-}
-
-function mapToolChoice(choice: CompletionRequest['toolChoice']): string | undefined {
-  switch (choice) {
-    case 'any':
-    case 'auto':
-    case 'none':
-      return choice
-    default:
-      return undefined
-  }
-}
-
-/** pi-ai buildChatPayload + toMistralWirePayload. */
-export function mistralPayload(
-  request: CompletionRequest,
-  options: { promptCaching: boolean },
-): Record<string, unknown> {
-  const modelId = bareModel(request.model)
-  // How this model reasons, as models.dev (or a provider report) states it.
-  const reasoningCapability = wireCapability({ provider: 'mistral', model: modelId }).reasoning
-  const normalizeToolCallId = createMistralToolCallIdNormalizer()
-  const payload: Record<string, unknown> = {
-    model: modelId,
-    stream: true,
-    messages: mistralMessages(request, normalizeToolCallId),
-  }
+export function mistralPayload(request: CompletionRequest, options: { promptCaching: boolean }): Record<string, unknown> {
+  const modelId = bareModel(request.model), cap = wireCapability({ provider: 'mistral', model: modelId }).reasoning
+  const payload: Record<string, unknown> = { model: modelId, stream: true, messages: mistralMessages(request, createMistralToolCallIdNormalizer()) }
   if (request.tools?.length) {
-    payload.tools = mistralTools(request.tools)
-    const choice = mapToolChoice(request.toolChoice)
-    if (choice) payload.tool_choice = choice
+    payload.tools = request.tools.map(t => ({
+      type: 'function', function: { name: t.function.name, description: t.function.description, parameters: t.function.parameters, strict: false },
+    }))
+    if (request.toolChoice === 'any' || request.toolChoice === 'auto' || request.toolChoice === 'none') payload.tool_choice = request.toolChoice
   }
   if (request.temperature !== undefined) payload.temperature = request.temperature
   if (request.maxTokens !== undefined) payload.max_tokens = request.maxTokens
   if (request.topP !== undefined) payload.top_p = request.topP
-  const reasoning = request.thinking?.effort !== undefined && request.thinking.effort !== 'off'
-    ? request.thinking.effort
-    : undefined
-  if (reasoning && reasoningCapability?.supported !== false) {
-    // A model with reported effort levels takes `reasoning_effort` (the
-    // chosen level is its own word); other reasoning models, `prompt_mode`.
-    if (reasoningCapability && reasoningCapability.efforts.length > 0) {
-      payload.reasoning_effort = reasoningCapability.efforts.includes(reasoning) ? reasoning : reasoningCapability.efforts.at(-1)!
-    } else {
-      payload.prompt_mode = 'reasoning'
-    }
+  const reasoning = request.thinking?.effort !== undefined && request.thinking.effort !== 'off' ? request.thinking.effort : undefined
+  if (reasoning && cap?.supported !== false) {
+    if (cap && cap.efforts.length > 0) payload.reasoning_effort = cap.efforts.includes(reasoning) ? reasoning : cap.efforts.at(-1)!
+    else payload.prompt_mode = 'reasoning'
   }
-  if (options.promptCaching && request.sessionId) {
-    payload.prompt_cache_key = request.sessionId
-  }
+  if (options.promptCaching && request.sessionId) payload.prompt_cache_key = request.sessionId
   return payload
 }
 
-interface MistralStreamEvent {
-  choices?: {
-    delta?: {
-      content?: string | Record<string, unknown>[]
-      tool_calls?: {
-        function?: { arguments?: string | Record<string, unknown>; name?: string }
-        id?: string
-        index?: number
-      }[]
-    }
-    finish_reason?: string | null
-  }[]
-  id?: string
-  usage?: {
-    completion_tokens?: number
-    prompt_tokens?: number
-    prompt_tokens_details?: { cached_tokens?: number }
-    total_tokens?: number
-  }
-}
-
-function mistralCachedTokens(usage: {
-  completion_tokens?: number | undefined
-  prompt_tokens?: number | undefined
-  prompt_tokens_details?: { cached_tokens?: number | undefined } | undefined
-}): number {
-  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0
-  const promptTokens = usage.prompt_tokens ?? 0
-  return Math.min(promptTokens, Math.max(0, typeof cached === 'number' && Number.isFinite(cached) ? cached : 0))
-}
-
-function mistralUsage(usage: {
-  completion_tokens?: number | undefined
-  prompt_tokens?: number | undefined
-  prompt_tokens_details?: { cached_tokens?: number | undefined } | undefined
-  total_tokens?: number | undefined
-}): TokenUsage {
-  const cached = mistralCachedTokens(usage)
-  const input = Math.max(0, (usage.prompt_tokens ?? 0) - cached)
-  const output = usage.completion_tokens ?? 0
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    ...(cached ? { cacheReadTokens: cached } : {}),
-  }
+function mistralUsage(usage: MistralUsageShape): TokenUsage {
+  const prompt = usage.prompt_tokens ?? 0, cached = Math.min(prompt, Math.max(0, finiteNumber(usage.prompt_tokens_details?.cached_tokens) ?? 0))
+  return { inputTokens: Math.max(0, prompt - cached), outputTokens: usage.completion_tokens ?? 0, ...(cached ? { cacheReadTokens: cached } : {}) }
 }
 
 function mapFinishReason(reason: string | null | undefined): string | undefined {
   if (reason === null || reason === undefined) return undefined
-  switch (reason) {
-    case 'stop':
-      return 'stop'
-    case 'length':
-    case 'model_length':
-      return 'length'
-    case 'tool_calls':
-      return 'tool_calls'
-    case 'error':
-      throw new ProviderError('mistral', 'Provider stopped with: error')
-    default:
-      throw new ProviderError('mistral', `Provider stopped with: ${reason}`)
-  }
+  if (reason === 'stop' || reason === 'tool_calls') return reason
+  if (reason === 'length' || reason === 'model_length') return 'length'
+  throw new ProviderError('mistral', `Provider stopped with: ${reason}`)
 }
 
 function contentDeltaText(item: unknown): { thinking?: string; text?: string } {
   if (typeof item === 'string') return { text: item }
-  if (typeof item !== 'object' || item === null) return {}
-  const record = item as Record<string, unknown>
-  if (record.type === 'thinking') {
-    const thinking = record.thinking
-    if (!Array.isArray(thinking)) return {}
-    const joined = thinking
-      .map(part => (typeof part === 'object' && part !== null && typeof (part as Record<string, unknown>).text === 'string'
-        ? (part as Record<string, unknown>).text as string
-        : ''))
-      .filter(text => text.length > 0)
-      .join('')
-    return { thinking: joined }
+  const rec = asRecord(item)
+  if (!rec) return {}
+  if (rec.type === 'thinking') {
+    return Array.isArray(rec.thinking) ? { thinking: rec.thinking.map(p => (typeof asRecord(p)?.text === 'string' ? asRecord(p)!.text as string : '')).join('') } : {}
   }
-  const text = typeof record.text === 'string' ? record.text : ''
-  return text ? { text } : {}
+  return typeof rec.text === 'string' && rec.text ? { text: rec.text } : {}
 }
 
 export class MistralClient implements LlmClient {
-  /** Identity of the configured key (see credentialFingerprint). */
-  async authFingerprint(): Promise<string | undefined> {
-    return this.apiKey ? credentialFingerprint({ authorization: `Bearer ${this.apiKey}` }) : undefined
-  }
-
   private readonly apiKey: string
   private readonly baseUrl: string
   private readonly fetchImplementation: FetchImplementation
@@ -346,175 +161,82 @@ export class MistralClient implements LlmClient {
 
   constructor(options: MistralClientOptions = {}) {
     this.apiKey = options.apiKey ?? process.env.MISTRAL_API_KEY ?? ''
-    this.baseUrl = trimSlash(options.baseUrl ?? 'https://api.mistral.ai')
+    this.baseUrl = (options.baseUrl ?? 'https://api.mistral.ai').replace(/\/+$/, '')
     this.fetchImplementation = options.fetchImplementation ?? fetch
     this.promptCaching = options.promptCaching ?? true
-    if (!this.apiKey) {
-      throw new ConfigurationError('MISTRAL_API_KEY', 'Mistral API key not provided')
-    }
-    if (!this.baseUrl) {
-      throw new ConfigurationError('base_url', 'No base URL is configured for mistral')
-    }
+    if (!this.apiKey) throw new ConfigurationError('MISTRAL_API_KEY', 'Mistral API key not provided')
+    if (!this.baseUrl) throw new ConfigurationError('base_url', 'No base URL is configured for mistral')
   }
 
-  private headers(accept: string, request: CompletionRequest): Record<string, string> {
+  async authFingerprint(): Promise<string | undefined> {
+    return this.apiKey ? credentialFingerprint({ authorization: `Bearer ${this.apiKey}` }) : undefined
+  }
+
+  private async post(request: CompletionRequest, stream: boolean, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = {
-      Accept: accept,
+      Accept: stream ? 'text/event-stream' : 'application/json',
       Authorization: `Bearer ${this.apiKey}`,
       'Content-Type': 'application/json',
-      'User-Agent': 'xerxes-agents/0.9.4',
+      'User-Agent': 'xerxes-agents/0.10.0',
+      ...(this.promptCaching && request.sessionId ? { 'x-affinity': request.sessionId } : {}),
     }
-    if (this.promptCaching && request.sessionId) {
-      headers['x-affinity'] = request.sessionId
+    const response = await this.fetchImplementation(`${this.baseUrl}/v1/chat/completions`, {
+      method: 'POST', headers, body: JSON.stringify({ ...mistralPayload(request, { promptCaching: this.promptCaching }), stream }), ...(signal ? { signal } : {}),
+    })
+    if (!response.ok) {
+      const body = (await response.text()).trim()
+      const detail = body ? `${body.slice(0, MAX_ERROR_CHARS)}${body.length > MAX_ERROR_CHARS ? `... [truncated ${body.length - MAX_ERROR_CHARS} chars]` : ''}` : response.statusText
+      throw new ProviderError('mistral', `Mistral API error (${response.status}): ${detail}`)
     }
-    return headers
-  }
-
-  private endpoint(): string {
-    return `${this.baseUrl}/v1/chat/completions`
+    return response
   }
 
   async complete(request: CompletionRequest, signal?: AbortSignal): Promise<LlmCompletion> {
-    const payload = { ...mistralPayload(request, { promptCaching: this.promptCaching }), stream: false }
-    const response = await this.fetchImplementation(this.endpoint(), {
-      method: 'POST',
-      headers: this.headers('application/json', request),
-      body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
-    })
-    if (!response.ok) {
-      throw await mistralHttpError(response)
-    }
-    const body = await response.json() as {
-      choices?: {
-        finish_reason?: string | null
-        message?: {
-          content?: string
-          tool_calls?: { function?: { arguments?: string; name?: string }; id?: string; name?: string }[]
-        }
-      }[]
-      usage?: { completion_tokens?: number; prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } }
+    const body = await (await this.post(request, false, signal)).json() as {
+      choices?: { finish_reason?: string | null; message?: { content?: string; tool_calls?: { function?: { arguments?: string; name?: string }; id?: string; name?: string }[] } }[]
+      usage?: MistralUsageShape
     }
     const choice = body.choices?.[0]
-    if (!choice?.message) {
-      throw new ProviderError('mistral', 'completion response did not include a choice')
-    }
-    const normalizeToolCallId = createMistralToolCallIdNormalizer()
-    const content = typeof choice.message.content === 'string' ? choice.message.content : ''
-    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(call => ({
-      id: normalizeToolCallId(call.id ?? ""),
-      type: "function" as const,
-      function: {
-        name: call.function?.name ?? call.name ?? "",
-        arguments: parseToolArguments(
-          typeof call.function?.arguments === "string" ? call.function.arguments : "{}",
-        ),
-      },
+    if (!choice?.message) throw new ProviderError('mistral', 'completion response did not include a choice')
+    const norm = createMistralToolCallIdNormalizer()
+    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(c => ({
+      id: norm(c.id ?? ''), type: 'function',
+      function: { name: c.function?.name ?? c.name ?? '', arguments: parseToolArguments(typeof c.function?.arguments === 'string' ? c.function.arguments : '{}') },
     }))
-    const finishReason = mapFinishReason(choice.finish_reason)
-    const usage = body.usage
-      ? mistralUsage({
-        completion_tokens: body.usage.completion_tokens,
-        prompt_tokens: body.usage.prompt_tokens,
-        prompt_tokens_details: body.usage.prompt_tokens_details,
-      })
-      : undefined
-    return {
-      content,
-      toolCalls,
-      ...(finishReason ? { finishReason } : {}),
-      ...(usage ? { usage } : {}),
-    }
+    const finishReason = mapFinishReason(choice.finish_reason), usage = body.usage ? mistralUsage(body.usage) : undefined
+    return { content: typeof choice.message.content === 'string' ? choice.message.content : '', toolCalls, ...(finishReason ? { finishReason } : {}), ...(usage ? { usage } : {}) }
   }
 
   async *stream(request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
-    const response = await this.fetchImplementation(this.endpoint(), {
-      method: 'POST',
-      headers: this.headers('text/event-stream', request),
-      body: JSON.stringify(mistralPayload(request, { promptCaching: this.promptCaching })),
-      ...(signal ? { signal } : {}),
-    })
-    if (!response.ok) {
-      throw await mistralHttpError(response)
-    }
-    if (!response.body) {
-      throw new ProviderError('mistral', 'stream response returned no body')
-    }
-
-    const pendingToolCalls = new Map<number, { arguments: string; id: string; name: string }>()
-    let usage: TokenUsage | undefined
-    let finishReason: string | undefined
+    const response = await this.post(request, true, signal)
+    if (!response.body) throw new ProviderError('mistral', 'stream response returned no body')
+    const pending = new Map<number, { arguments: string; id: string; name: string }>()
+    let usage: TokenUsage | undefined, finishReason: string | undefined
     for await (const data of internalSseData(response.body)) {
       if (data === '[DONE]') break
       let event: MistralStreamEvent
-      try {
-        event = JSON.parse(data) as MistralStreamEvent
-      } catch {
-        throw new ProviderError('mistral', 'stream produced a malformed SSE event')
-      }
-      if (!Array.isArray(event.choices)) {
-        throw new ProviderError('mistral', 'Invalid Mistral streaming event')
-      }
+      try { event = JSON.parse(data) as MistralStreamEvent } catch { throw new ProviderError('mistral', 'stream produced a malformed SSE event') }
+      if (!Array.isArray(event.choices)) throw new ProviderError('mistral', 'Invalid Mistral streaming event')
       if (event.usage) usage = mistralUsage(event.usage)
       const choice = event.choices[0]
       if (!choice) continue
-      if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
-        finishReason = mapFinishReason(choice.finish_reason)
-      }
+      if (choice.finish_reason !== undefined && choice.finish_reason !== null) finishReason = mapFinishReason(choice.finish_reason)
       const delta = choice.delta
       if (!delta) continue
-
-      const contentItems = delta.content === undefined || delta.content === null
-        ? []
-        : typeof delta.content === 'string'
-          ? [delta.content]
-          : delta.content
-      for (const item of contentItems) {
+      for (const item of delta.content == null ? [] : typeof delta.content === 'string' ? [delta.content] : delta.content) {
         const { text, thinking } = contentDeltaText(item)
         if (thinking) yield { thinking }
         if (text) yield { content: text }
       }
-
-      for (const [position, call] of (delta.tool_calls ?? []).entries()) {
-        const index = call.index ?? position
-        const existing = pendingToolCalls.get(index)
-        const argumentsDelta = typeof call.function?.arguments === 'string'
-          ? call.function.arguments
-          : JSON.stringify(call.function?.arguments ?? {})
-        if (existing) {
-          existing.arguments += argumentsDelta
-        } else {
-          pendingToolCalls.set(index, {
-            id: call.id && call.id !== 'null' ? call.id : deriveMistralToolCallId(`toolcall:${index}`, 0),
-            name: call.function?.name ?? '',
-            arguments: argumentsDelta,
-          })
-        }
+      for (const [pos, c] of (delta.tool_calls ?? []).entries()) {
+        const idx = c.index ?? pos, existing = pending.get(idx)
+        const argDelta = typeof c.function?.arguments === 'string' ? c.function.arguments : JSON.stringify(c.function?.arguments ?? {})
+        if (existing) existing.arguments += argDelta
+        else pending.set(idx, { id: c.id && c.id !== 'null' ? c.id : deriveMistralToolCallId(`toolcall:${idx}`, 0), name: c.function?.name ?? '', arguments: argDelta })
       }
     }
-
-    if (pendingToolCalls.size) {
-      yield {
-        toolCalls: [...pendingToolCalls.values()].map(call => ({
-          id: call.id,
-          type: "function" as const,
-          function: { name: call.name, arguments: parseToolArguments(call.arguments) },
-        })),
-      }
-    }
+    if (pending.size) yield { toolCalls: [...pending.values()].map(c => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: parseToolArguments(c.arguments) } })) }
     if (usage) yield { usage }
     if (finishReason) yield { finishReason }
   }
-}
-
-async function mistralHttpError(response: Response): Promise<ProviderError> {
-  const body = (await response.text()).trim()
-  const detail = body
-    ? `${body.slice(0, MAX_ERROR_BODY_CHARS)}${body.length > MAX_ERROR_BODY_CHARS ? `... [truncated ${body.length - MAX_ERROR_BODY_CHARS} chars]` : ''}`
-    : response.statusText
-  return new ProviderError('mistral', `Mistral API error (${response.status}): ${detail}`)
-}
-
-function trimSlash(value: string): string {
-  return value.replace(/\/+$/, '')
 }

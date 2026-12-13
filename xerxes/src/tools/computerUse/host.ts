@@ -36,12 +36,10 @@ export class MacOSComputerUseHost {
     settings: Readonly<Record<string, unknown>>,
     environment: Readonly<Record<string, string | undefined>> = process.env,
   ): ComputerUseToolsOptions | undefined {
-    const flag = environment['XERXES_COMPUTER_USE']?.trim().toLowerCase()
-    // Opt-out takes precedence even over malformed backend/path/bounding settings.
-    if (settings['computer_use_enabled'] === false || ['0', 'false', 'no', 'off'].includes(flag ?? '')) return undefined
+    const flag = environment['XERXES_COMPUTER_USE']?.trim().toLowerCase() ?? ''
+    if (settings['computer_use_enabled'] === false || ['0', 'false', 'no', 'off'].includes(flag)) return undefined
     if (this.disposed) throw new ConfigurationError('computer_use', 'runtime computer-use host is disposed')
     const backend = settings['computer_use_backend'] ?? 'auto'
-    // Other host-injected integrations retain ownership of their own surface.
     if (backend !== 'auto' && backend !== 'cua' && backend !== 'macos') return undefined
     const bounds = resolveComputerUseCaptureBounds(settings, environment)
     const rawPath = environment['XERXES_CUA_DRIVER'] ?? settings['computer_use_cua_driver'] ?? DEFAULT_CUA_DRIVER
@@ -51,28 +49,24 @@ export class MacOSComputerUseHost {
     const exists = this.options.fileExists ?? existsSync
     const platform = this.options.platform ?? process.platform
     const available = this.options.hostAvailable?.() ?? (platform === 'darwin' && (
-      (backend !== 'macos' && exists(rawPath))
-      || (backend !== 'cua' && new MacOSComputerUsePort({ platform, fileExists: exists }).isAvailable())
+      (backend !== 'macos' && exists(rawPath)) || (backend !== 'cua' && new MacOSComputerUsePort({ platform, fileExists: exists }).isAvailable())
     ))
-    const forced = settings['computer_use_enabled'] === true || ['1', 'true', 'yes', 'on'].includes(flag ?? '') || backend === 'cua'
+    const forced = settings['computer_use_enabled'] === true || ['1', 'true', 'yes', 'on'].includes(flag) || backend === 'cua'
     if (!forced && !available) return undefined
     const selected = backend === 'auto' ? (platform === 'darwin' && exists(rawPath) ? 'cua' : 'macos') : backend
     if (selected === 'cua' && !this.driver) {
       const port = this.options.createDriver?.(rawPath) ?? new MCPClientCuaDriverPort(new MCPClient({
-        // A capture reply is one JSON line carrying a base64 screenshot plus the AX tree; large or
-        // high-DPI windows exceed the generic 1 MiB MCP line cap. Match the backend's image bound.
-        name: 'xerxes-cua-driver', transport: 'stdio', command: rawPath, args: ['mcp'], timeoutMs: 30_000,
-        maxLineChars: CUA_DRIVER_MAX_LINE_CHARS,
+        name: 'xerxes-cua-driver', transport: 'stdio', command: rawPath, args: ['mcp'], timeoutMs: 30_000, maxLineChars: CUA_DRIVER_MAX_LINE_CHARS,
       }), { isProvisioned: () => platform === 'darwin' && exists(rawPath), timeoutMs: 30_000 })
       this.driver = { path: rawPath, port }
     }
     if (selected === 'cua' && this.driver?.path !== rawPath) {
       throw new ConfigurationError('computer_use_cua_driver', 'cannot change the driver path within a runtime; it owns one stdio connection')
     }
-    const configuration = JSON.stringify([selected, rawPath, bounds])
+    const cfg = JSON.stringify([selected, rawPath, bounds])
     const resolve = (owner: string): ComputerUseSession => {
       if (this.disposed) throw new ConfigurationError('computer_use', 'runtime computer-use host is disposed')
-      const key = JSON.stringify([configuration, owner])
+      const key = JSON.stringify([cfg, owner])
       let session = this.sessions.get(key)
       if (!session) {
         const port = selected === 'cua' && this.driver
@@ -83,8 +77,6 @@ export class MacOSComputerUseHost {
       }
       return session
     }
-    // A stable session survives registry rebuilds; separate callers do not inherit
-    // one another's element indices. Driver tokens fail closed if superseded.
     return {
       session: resolve(JSON.stringify(['default', 'default'])),
       resolveSession: context => resolve(JSON.stringify([context.sessionId ?? 'default', context.agentId ?? 'default'])),
@@ -93,11 +85,9 @@ export class MacOSComputerUseHost {
 
   async dispose(): Promise<void> {
     this.disposed = true
-    // Close transport first so an in-flight request cannot delay shutdown until
-    // its timeout. Only this runtime's owned MCP child is closed, never the daemon.
     try { await this.driver?.port.stop?.() }
     finally {
-      try { await Promise.all([...this.sessions.values()].map(session => session.stop())) }
+      try { await Promise.all([...this.sessions.values()].map(s => s.stop())) }
       finally { this.sessions.clear() }
     }
   }

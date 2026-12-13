@@ -5,14 +5,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 
 import type { SupervisorChoice, SupervisorConfigStatus } from '../../client/hubTypes.js'
 import { useHubState, useServices } from '../context.js'
-import { Sheet } from './Sheet.js'
-
-/**
- * XERXES's model, chosen from the phone: machine, then provider profile, then
- * model, then thinking effort. Every list comes from the Hub
- * (`supervisor.config.options`); nothing is typed in and no credential is shown.
- * Only the Hub owner can save; everyone else sees the current choice.
- */
+import { ErrorBanner, SelectField, Sheet } from './Sheet.js'
 
 export const READ_ONLY_NOTE = "Only the Hub owner can change XERXES's model."
 export const NO_MACHINE_NOTE = "No linked machine can run XERXES's model yet. In the Xerxes desktop app, open Settings → Hub & phone and link a machine."
@@ -23,9 +16,7 @@ const STATUS_NOTE: Readonly<Partial<Record<SupervisorConfigStatus, string>>> = {
 }
 
 function ReadOnlyChoice({ config, status, message }: { config: SupervisorChoice | undefined; status: string; message: string | undefined }): ReactElement {
-  if (config === undefined) {
-    return <p>XERXES has no model yet. The Hub owner chooses one from this screen.</p>
-  }
+  if (config === undefined) return <p>XERXES has no model yet. The Hub owner chooses one from this screen.</p>
   const note = message ?? STATUS_NOTE[status as SupervisorConfigStatus]
   return (
     <>
@@ -42,153 +33,88 @@ function ReadOnlyChoice({ config, status, message }: { config: SupervisorChoice 
 }
 
 function ModelEditor({ onSaved }: { onSaved: (() => void) | undefined }): ReactElement {
-  const state = useHubState()
+  const { machines, supervisorConfig: sc, connection } = useHubState()
   const { controller } = useServices()
-  const { machines, supervisorConfig: sc } = state
-  const live = state.connection.state === 'live'
-  const candidates = machines.list.filter(machine => machine.modelsSupported)
-  const current = sc.config
-  const loaded = sc.options.options
-
+  const live = connection.state === 'live', candidates = machines.list.filter(m => m.modelsSupported)
+  const { config: current, options: { options: loaded } } = sc
   const [machineId, setMachineId] = useState(() => current?.machineId ?? loaded?.machineId ?? '')
   const [profile, setProfile] = useState(() => current?.profile ?? loaded?.profile ?? '')
   const [model, setModel] = useState(() => current?.model ?? loaded?.model ?? '')
   const [effort, setEffort] = useState(() => current?.effort ?? '')
 
-  useEffect(() => {
-    if (live && machines.phase === 'idle') void controller.machinesList()
-  }, [controller, live, machines.phase])
-
-  // Preselect a machine once the list is known: the first one that is online.
+  useEffect(() => { if (live && machines.phase === 'idle') void controller.machinesList() }, [controller, live, machines.phase])
   useEffect(() => {
     if (machineId !== '') return
-    const pick = candidates.find(machine => machine.health === 'online') ?? candidates[0]
-    if (pick !== undefined) setMachineId(pick.id)
+    const first = candidates.find(m => m.health === 'online') ?? candidates[0]
+    if (first !== undefined) setMachineId(first.id)
   }, [machineId, candidates])
 
-  // Ask the Hub what this machine offers when we do not have it yet.
-  const offered = loaded !== undefined && loaded.machineId === machineId ? loaded : undefined
+  const offered = loaded?.machineId === machineId ? loaded : undefined
   useEffect(() => {
     if (!live || machineId === '' || offered !== undefined || sc.options.phase === 'loading' || sc.options.phase === 'error') return
     void controller.supervisorConfigOptions({ machineId, ...(profile === '' ? {} : { profile }), ...(model === '' ? {} : { model }) })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- profile/model only seed the first question
   }, [controller, live, machineId, offered, sc.options.phase])
 
-  const profiles = offered?.profiles ?? []
-  const profileValue = profiles.some(item => item.name === profile) ? profile : offered?.profile ?? ''
-  const modelIds = offered?.models.map(item => item.id) ?? []
-  const modelValue = modelIds.includes(model) ? model : offered?.model ?? ''
-  const efforts = offered?.efforts ?? []
-  const effortValue = efforts.some(item => item.effort === effort) ? effort : ''
-  const effortInfo = efforts.find(item => item.effort === effortValue)
-  const loading = sc.options.phase === 'loading'
+  const profiles = offered?.profiles ?? [], efforts = offered?.efforts ?? [], loading = sc.options.phase === 'loading'
+  const profileValue = profiles.some(i => i.name === profile) ? profile : offered?.profile ?? ''
+  const modelValue = (offered?.models.some(i => i.id === model) ?? false) ? model : offered?.model ?? ''
+  const effortValue = efforts.some(i => i.effort === effort) ? effort : ''
 
   const pick = (next: { machine?: string; profile?: string; model?: string }): void => {
-    const nextMachine = next.machine ?? machineId
-    const nextProfile = next.profile ?? profileValue
+    const nextMachine = next.machine ?? machineId, nextProfile = next.profile ?? profileValue
     setEffort('')
     if (next.machine !== undefined) { setMachineId(next.machine); setProfile(''); setModel('') }
     else if (next.profile !== undefined) { setProfile(next.profile); setModel('') }
     else if (next.model !== undefined) setModel(next.model)
-    if (nextMachine === '') return
-    void controller.supervisorConfigOptions({
-      machineId: nextMachine,
-      ...(next.machine !== undefined || nextProfile === '' ? {} : { profile: nextProfile }),
-      ...(next.model === undefined ? {} : { model: next.model }),
-    })
+    if (nextMachine !== '') void controller.supervisorConfigOptions({ machineId: nextMachine, ...(next.machine !== undefined || nextProfile === '' ? {} : { profile: nextProfile }), ...(next.model === undefined ? {} : { model: next.model }) })
   }
 
   const canSave = live && !sc.saving && !loading && machineId !== '' && profileValue !== '' && modelValue !== ''
   const save = async (): Promise<void> => {
-    if (!canSave) return
-    const ok = await controller.supervisorConfigSet({ machineId, profile: profileValue, model: modelValue, effort: effortValue === '' ? null : effortValue })
-    if (ok) onSaved?.()
+    if (canSave && await controller.supervisorConfigSet({ machineId, profile: profileValue, model: modelValue, effort: effortValue === '' ? null : effortValue })) onSaved?.()
   }
 
-  if (machines.phase === 'error' && candidates.length === 0) {
-    return (
-      <div role="alert" className="notice is-error">
-        <p>Could not load the machines: {machines.error ?? 'unknown error'}</p>
-        <button type="button" className="btn" disabled={!live} onClick={() => { void controller.machinesList() }}>Try again</button>
-      </div>
-    )
-  }
-
-  if (machines.phase === 'ready' && candidates.length === 0 && current === undefined) {
-    return <p>{NO_MACHINE_NOTE}</p>
-  }
+  if (machines.phase === 'error' && candidates.length === 0) return <ErrorBanner message={`Could not load the machines: ${machines.error ?? 'unknown error'}`} disabled={!live} onRetry={() => { void controller.machinesList() }} />
+  if (machines.phase === 'ready' && candidates.length === 0 && current === undefined) return <p>{NO_MACHINE_NOTE}</p>
 
   const note = sc.message ?? STATUS_NOTE[sc.status as SupervisorConfigStatus]
   return (
-    <form className="model-form" aria-label="XERXES model" aria-busy={loading} onSubmit={event => { event.preventDefault(); void save() }}>
+    <form className="model-form" aria-label="XERXES model" aria-busy={loading} onSubmit={e => { e.preventDefault(); void save() }}>
       {note === undefined || sc.status === 'unconfigured' ? null : <p role="status" className="block-meta">{note}</p>}
-      <label className="field">
-        <span>Machine</span>
-        <select value={machineId} onChange={event => pick({ machine: event.target.value })}>
-          {machineId === '' ? <option value="">Choose a machine</option> : null}
-          {machineId !== '' && !candidates.some(machine => machine.id === machineId) ? <option value={machineId}>{current?.machineLabel ?? machineId}</option> : null}
-          {candidates.map(machine => <option key={machine.id} value={machine.id}>{machine.label}{machine.health === 'online' ? '' : ` (${machine.health})`}</option>)}
-        </select>
-      </label>
-      <label className="field">
-        <span>Provider profile</span>
-        <select value={profileValue} disabled={offered === undefined} onChange={event => pick({ profile: event.target.value })}>
-          {profileValue === '' ? <option value="">{loading ? 'Loading…' : 'Choose a provider profile'}</option> : null}
-          {profiles.map(item => <option key={item.name} value={item.name}>{item.label}{item.provider !== '' && item.provider !== item.label ? ` · ${item.provider}` : ''}</option>)}
-        </select>
-      </label>
-      <label className="field">
-        <span>Model</span>
-        <select value={modelValue} disabled={offered === undefined || profileValue === ''} onChange={event => pick({ model: event.target.value })}>
-          {modelValue === '' ? <option value="">{loading ? 'Loading…' : 'Choose a model'}</option> : null}
-          {offered?.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
-      </label>
-      <label className="field">
-        <span>Thinking effort</span>
-        <select value={effortValue} disabled={offered === undefined || modelValue === ''} onChange={event => setEffort(event.target.value)}>
-          <option value="">{offered?.defaultEffort ? `Default (${offered.defaultEffort})` : 'Default'}</option>
-          {efforts.map(item => <option key={item.effort} value={item.effort}>{item.effort}</option>)}
-        </select>
-        {effortInfo?.description === undefined ? null : <span className="block-meta">{effortInfo.description}</span>}
-      </label>
-      {sc.options.phase === 'error' ? (
-        <div role="alert" className="notice is-error">
-          <p>Could not load the choices: {sc.options.error ?? 'unknown error'}</p>
-          <button type="button" className="btn" onClick={() => { if (machineId !== '') void controller.supervisorConfigOptions({ machineId }) }}>Try again</button>
-        </div>
-      ) : null}
+      <SelectField label="Machine" value={machineId} onChange={v => pick({ machine: v })}>
+        {machineId === '' ? <option value="">Choose a machine</option> : null}
+        {machineId !== '' && !candidates.some(m => m.id === machineId) ? <option value={machineId}>{current?.machineLabel ?? machineId}</option> : null}
+        {candidates.map(m => <option key={m.id} value={m.id}>{m.label}{m.health === 'online' ? '' : ` (${m.health})`}</option>)}
+      </SelectField>
+      <SelectField label="Provider profile" value={profileValue} disabled={offered === undefined} onChange={v => pick({ profile: v })}>
+        {profileValue === '' ? <option value="">{loading ? 'Loading…' : 'Choose a provider profile'}</option> : null}
+        {profiles.map(i => <option key={i.name} value={i.name}>{i.label}{i.provider !== '' && i.provider !== i.label ? ` · ${i.provider}` : ''}</option>)}
+      </SelectField>
+      <SelectField label="Model" value={modelValue} disabled={offered === undefined || profileValue === ''} onChange={v => pick({ model: v })}>
+        {modelValue === '' ? <option value="">{loading ? 'Loading…' : 'Choose a model'}</option> : null}
+        {offered?.models.map(i => <option key={i.id} value={i.id}>{i.label}</option>)}
+      </SelectField>
+      <SelectField label="Thinking effort" value={effortValue} disabled={offered === undefined || modelValue === ''} onChange={setEffort} note={efforts.find(i => i.effort === effortValue)?.description}>
+        <option value="">{offered?.defaultEffort ? `Default (${offered.defaultEffort})` : 'Default'}</option>
+        {efforts.map(i => <option key={i.effort} value={i.effort}>{i.effort}</option>)}
+      </SelectField>
+      {sc.options.phase === 'error' ? <ErrorBanner message={`Could not load the choices: ${sc.options.error ?? 'unknown error'}`} onRetry={() => { if (machineId !== '') void controller.supervisorConfigOptions({ machineId }) }} /> : null}
       {sc.saveError === undefined ? null : <p role="alert" className="field-error">{sc.saveError}</p>}
       {live ? null : <p className="block-meta">Saving needs a live connection.</p>}
-      <div className="composer-row">
-        <button type="submit" className="btn btn-primary" disabled={!canSave}>{sc.saving ? 'Saving…' : 'Save'}</button>
-      </div>
+      <div className="composer-row"><button type="submit" className="btn btn-primary" disabled={!canSave}>{sc.saving ? 'Saving…' : 'Save'}</button></div>
     </form>
   )
 }
 
-/** The chooser in a modal sheet, opened from the Xerxes tab's Model button. */
 export function ModelSheet({ onClose }: { onClose: () => void }): ReactElement {
-  return (
-    <Sheet title="XERXES model" onClose={onClose}>
-      <ModelChooser onSaved={onClose} />
-    </Sheet>
-  )
+  return <Sheet title="XERXES model" onClose={onClose}><ModelChooser onSaved={onClose} /></Sheet>
 }
 
-/** The chooser for owners, the current choice for everyone else. */
 export function ModelChooser({ onSaved }: { onSaved?: () => void }): ReactElement {
   const { controller } = useServices()
   const { supervisorConfig: sc } = useHubState()
-  if (sc.phase === 'error' && sc.status === 'unknown') {
-    return (
-      <div role="alert" className="notice is-error">
-        <p>Could not read XERXES's model: {sc.error ?? 'unknown error'}</p>
-        <button type="button" className="btn" onClick={() => { void controller.supervisorConfigGet() }}>Try again</button>
-      </div>
-    )
-  }
+  if (sc.phase === 'error' && sc.status === 'unknown') return <ErrorBanner message={`Could not read XERXES's model: ${sc.error ?? 'unknown error'}`} onRetry={() => { void controller.supervisorConfigGet() }} />
   if (sc.status === 'unknown' && sc.phase !== 'ready') return <p role="status" aria-busy="true">Loading…</p>
-  if (!sc.canEdit) return <ReadOnlyChoice config={sc.config} status={sc.status} message={sc.message} />
-  return <ModelEditor onSaved={onSaved} />
+  return sc.canEdit ? <ModelEditor onSaved={onSaved} /> : <ReadOnlyChoice config={sc.config} status={sc.status} message={sc.message} />
 }

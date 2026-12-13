@@ -1,876 +1,330 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+import {
+  isSwarmSidecarHref, parseSwarmActivity, parseSwarmChannel, parseSwarmEvent, parseSwarmMember,
+  parseSwarmMessage, parseSwarmOverview as parseWireOverview, parseSwarmStatus, summarizeSwarmMembers,
+} from '../../client/swarmCore.js'
+import { compactObj, isPlainObject, mapFiltered, nonNegNum, str, trimStr } from '../../client/wireSchema.js'
 import type { CompletionItem } from '../app/interfaces.js'
 import type {
-  SwarmActivityPhase,
-  SwarmBoardMessage,
-  SwarmBoardResponse,
-  SwarmChannelSnapshot,
-  SwarmEventPayload,
-  SwarmInspectMessage,
-  SwarmInspectToolCall,
-  SwarmMemberActivitySnapshot,
-  SwarmMemberInspectResponse,
-  SwarmMemberRole,
-  SwarmMemberSnapshot,
-  SwarmMemberState,
-  SwarmOverviewSnapshot,
-  SwarmStatusSnapshot,
-  SwarmWorkerToolActivity,
-  SwarmWorkspaceMode
+  SwarmBoardMessage, SwarmBoardResponse, SwarmChannelSnapshot, SwarmEventPayload, SwarmInspectMessage,
+  SwarmInspectToolCall, SwarmMemberActivitySnapshot, SwarmMemberInspectResponse, SwarmMemberRole,
+  SwarmMemberSnapshot, SwarmOverviewSnapshot, SwarmStatusSnapshot, SwarmWorkerToolActivity,
 } from '../gatewayTypes.js'
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value && typeof value === 'object' && !Array.isArray(value))
+const optInt = (v: unknown): number | undefined => { const n = nonNegNum(v); return n === undefined ? undefined : Math.trunc(n) }
+const nonNegInt = (v: unknown, fb = 0): number => optInt(v) ?? fb
+const strArr = (v: unknown): string[] => Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : []
+const doneSetOf = (msgs: readonly SwarmBoardMessage[]): Set<string> => new Set(msgs.filter(m => /\[done\]|✓\s*done/i.test(m.text)).map(m => m.agent.toLowerCase()))
+const inferRole = (name: string): SwarmMemberRole =>
+  name === 'coordinator' ? 'coordinator' : /^narrator(?:-\d+)?$/.test(name) ? 'narrator' : /^monitor(?:-\d+)?$/.test(name) ? 'monitor' : 'worker'
 
-const str = (value: unknown, fallback = ''): string => (typeof value === 'string' ? value : fallback)
-
-const optionalStr = (value: unknown): string | undefined => {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed ? trimmed : undefined
-}
-
-const nonNegInt = (value: unknown, fallback = 0): number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : fallback
-
-const optionalNonNegInt = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : undefined
-
-const stringArray = (value: unknown): string[] =>
-  Array.isArray(value) ? value.map(item => String(item).trim()).filter(Boolean) : []
-
-const normalizeRole = (value: unknown, name: string): SwarmMemberRole => {
-  if (value === 'coordinator' || value === 'worker' || value === 'narrator' || value === 'monitor') {
-    return value
-  }
-  if (name === 'coordinator') return 'coordinator'
-  if (name === 'narrator' || /^narrator-\d+$/.test(name)) return 'narrator'
-  if (name === 'monitor' || /^monitor-\d+$/.test(name)) return 'monitor'
-  return 'worker'
-}
-
-const normalizeWorkspace = (value: unknown): SwarmWorkspaceMode =>
-  value === 'share' || value === 'branch' || value === 'inherit' ? value : 'inherit'
-
-const normalizeMemberState = (value: unknown, killed: boolean): SwarmMemberState => {
-  if (killed || value === 'killed') return 'killed'
-  if (value === 'working' || value === 'stopped' || value === 'waiting') return value
-  return 'waiting'
-}
+export const DEFAULT_OPEN_BOARD_LINK = '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)'
+export const SWARM_BOARD_TUI_HINT = 'Immortals Board active — run /immortals to open'
 
 export function normalizeSwarmOverview(raw: unknown): SwarmOverviewSnapshot | null {
-  if (!isRecord(raw)) return null
-  const markdown = str(raw.markdown)
-  const summary = optionalStr(raw.summary)
-  const updatedAt = optionalStr(raw.updated_at)
-  const author = optionalStr(raw.author)
+  if (!isPlainObject(raw)) return null
+  const markdown = str(raw.markdown) ?? '', summary = trimStr(raw.summary)
   if (!markdown.trim() && !summary) return null
-  return {
-    markdown,
-    ...(summary ? { summary } : {}),
-    ...(updatedAt ? { updated_at: updatedAt } : {}),
-    ...(author ? { author } : {})
-  }
+  return parseWireOverview(raw) ?? { markdown, ...compactObj({ summary, updated_at: trimStr(raw.updated_at), author: trimStr(raw.author) }) }
 }
 
 export function normalizeSwarmChannel(raw: unknown): SwarmChannelSnapshot | null {
-  if (!isRecord(raw)) return null
-  const name = optionalStr(raw.name)
-  if (!name) return null
-  return {
-    name,
-    topic: str(raw.topic),
-    created_by: str(raw.created_by, 'coordinator'),
-    archived: raw.archived === true,
-    subscriber_count: nonNegInt(raw.subscriber_count)
-  }
+  const p = parseSwarmChannel(raw)
+  return p ? { ...p, created_by: p.created_by || 'coordinator', subscriber_count: Math.trunc(Math.max(0, p.subscriber_count)) } : null
 }
 
 export function normalizeSwarmMember(raw: unknown): SwarmMemberSnapshot | null {
-  if (!isRecord(raw)) return null
-  const name = optionalStr(raw.name)
-  if (!name) return null
-  const killed = raw.killed === true || raw.state === 'killed'
-  const state = normalizeMemberState(raw.state, killed)
-  const model = str(raw.model)
-  const modelDisplayName = optionalStr(raw.model_display_name) ?? model
-  const group = optionalStr(raw.group)
-  const addedBy = optionalStr(raw.added_by)
-  const conversationId = optionalStr(raw.conversation_id)
-  const workspacePath = optionalStr(raw.workspace_path)
-  const currentActivity = state === 'working' ? optionalStr(raw.current_activity) : undefined
-  const parkedSince = optionalNonNegInt(raw.parked_since)
-  const lastPostSeq = optionalNonNegInt(raw.last_post_seq)
-  const lastPostTime = optionalStr(raw.last_post_time)
-  const error = optionalStr(raw.error)
+  const p = parseSwarmMember(raw)
+  if (!p || !isPlainObject(raw)) return null
+  const { current_activity, parked_since, last_post_seq, channels, ...rest } = p
   return {
-    name,
-    ...(group ? { group } : {}),
-    role: normalizeRole(raw.role, name),
-    ...(addedBy ? { added_by: addedBy } : {}),
-    ...(conversationId ? { conversation_id: conversationId } : {}),
-    model,
-    model_display_name: modelDisplayName,
-    workspace: normalizeWorkspace(raw.workspace),
-    ...(workspacePath ? { workspace_path: workspacePath } : {}),
-    channels: stringArray(raw.channels),
-    state,
-    killed: state === 'killed',
-    ...(currentActivity ? { current_activity: currentActivity } : {}),
-    ...(parkedSince !== undefined ? { parked_since: parkedSince } : {}),
-    ...(typeof raw.mentions_only === 'boolean' ? { mentions_only: raw.mentions_only } : {}),
-    last_read_seq: nonNegInt(raw.last_read_seq),
-    ...(lastPostSeq !== undefined ? { last_post_seq: lastPostSeq } : {}),
-    ...(lastPostTime ? { last_post_time: lastPostTime } : {}),
-    ...(error ? { error } : {})
+    ...rest, channels: Array.isArray(raw.channels) ? strArr(raw.channels) : [...channels],
+    killed: p.state === 'killed', last_read_seq: nonNegInt(raw.last_read_seq),
+    ...compactObj({
+      current_activity: p.state === 'working' ? current_activity : undefined,
+      parked_since: parked_since !== undefined ? Math.trunc(Math.max(0, parked_since)) : undefined,
+      last_post_seq: last_post_seq !== undefined ? Math.trunc(Math.max(0, last_post_seq)) : undefined,
+    }),
   }
 }
 
-export const DEFAULT_OPEN_BOARD_LINK = '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)'
-
 export function normalizeSwarmStatus(raw: unknown, fallbackSessionId = ''): SwarmStatusSnapshot {
-  const record = isRecord(raw) ? raw : {}
-  const channels = Array.isArray(record.channels)
-    ? record.channels.map(normalizeSwarmChannel).filter((row): row is SwarmChannelSnapshot => row !== null)
-    : []
-  const members = Array.isArray(record.members)
-    ? record.members.map(normalizeSwarmMember).filter((row): row is SwarmMemberSnapshot => row !== null)
-    : []
-  const head = nonNegInt(record.head)
-  const tailFromSeq = optionalNonNegInt(record.tail_from_seq)
-  const active =
-    typeof record.active === 'boolean'
-      ? record.active
-      : members.some(member => member.role !== 'coordinator') || head > 0
+  const rec = isPlainObject(raw) ? raw : {}, base = parseSwarmStatus(rec)
+  const channels = mapFiltered(rec.channels, i => normalizeSwarmChannel(i) ?? undefined)
+  const members = mapFiltered(rec.members, i => normalizeSwarmMember(i) ?? undefined)
+  const head = nonNegInt(rec.head), active = typeof rec.active === 'boolean' ? rec.active : members.some(m => m.role !== 'coordinator') || head > 0
   return {
-    active,
-    session_id: optionalStr(record.session_id) ?? fallbackSessionId,
-    title: str(record.title),
-    board: 'local',
-    open_board: optionalStr(record.open_board) ?? DEFAULT_OPEN_BOARD_LINK,
-    head,
-    ...(tailFromSeq !== undefined ? { tail_from_seq: tailFromSeq } : {}),
-    overview: normalizeSwarmOverview(record.overview),
-    channels,
-    members
+    active, session_id: trimStr(rec.session_id) ?? fallbackSessionId, title: base?.title ?? '', board: 'local',
+    open_board: trimStr(rec.open_board) ?? DEFAULT_OPEN_BOARD_LINK, head,
+    ...compactObj({ tail_from_seq: optInt(rec.tail_from_seq) }),
+    overview: normalizeSwarmOverview(rec.overview), channels, members,
   }
 }
 
 export function normalizeSwarmBoardMessage(raw: unknown): SwarmBoardMessage | null {
-  if (!isRecord(raw)) return null
-  const seq = optionalNonNegInt(raw.seq)
+  if (!isPlainObject(raw)) return null
+  const seq = optInt(raw.seq)
   if (seq === undefined || seq <= 0) return null
-  return {
-    seq,
-    agent: optionalStr(raw.agent) ?? 'coordinator',
-    channel: optionalStr(raw.channel) ?? 'main',
-    text: str(raw.text),
-    mentions: stringArray(raw.mentions),
-    channel_mentions: stringArray(raw.channel_mentions),
-    broadcast: raw.broadcast === true,
-    time: str(raw.time)
-  }
+  const p = parseSwarmMessage({ ...raw, seq, agent: trimStr(raw.agent) ?? 'coordinator' })
+  return p ? { ...p, mentions: strArr(raw.mentions), channel_mentions: strArr(raw.channel_mentions) } : null
 }
 
 export function normalizeSwarmBoardResponse(raw: unknown): SwarmBoardResponse {
-  const record = isRecord(raw) ? raw : {}
-  const messages = Array.isArray(record.messages)
-    ? record.messages
-        .map(normalizeSwarmBoardMessage)
-        .filter((msg): msg is SwarmBoardMessage => msg !== null)
-        .sort((a, b) => a.seq - b.seq)
-    : []
-  const maxSeq = messages.reduce((max, msg) => Math.max(max, msg.seq), 0)
-  return {
-    head: Math.max(nonNegInt(record.head), maxSeq),
-    messages
-  }
+  const rec = isPlainObject(raw) ? raw : {}
+  const messages = mapFiltered(rec.messages, i => normalizeSwarmBoardMessage(i) ?? undefined).sort((a, b) => a.seq - b.seq)
+  return { head: Math.max(nonNegInt(rec.head), messages.reduce((mx, m) => Math.max(mx, m.seq), 0)), messages }
 }
 
 export function normalizeSwarmToolActivity(raw: unknown): SwarmWorkerToolActivity | null {
-  if (!isRecord(raw)) return null
-  const name = optionalStr(raw.name)
+  if (!isPlainObject(raw)) return null
+  const name = trimStr(raw.name)
   if (!name) return null
-  const rawStatus = str(raw.status)
-  const status: SwarmWorkerToolActivity['status'] =
-    rawStatus === 'running' || rawStatus === 'done' || rawStatus === 'error' ? rawStatus : 'done'
-  const summary = optionalStr(raw.summary)
-  const finishedAt = optionalStr(raw.finished_at)
-  const resultPreview = optionalStr(raw.result_preview)
-  return {
-    id: optionalStr(raw.id) ?? name,
-    name,
-    ...(summary ? { summary } : {}),
-    status,
-    started_at: str(raw.started_at),
-    ...(finishedAt ? { finished_at: finishedAt } : {}),
-    ...(resultPreview ? { result_preview: resultPreview } : {})
-  }
+  const status: SwarmWorkerToolActivity['status'] = raw.status === 'running' || raw.status === 'done' || raw.status === 'error' ? raw.status : 'done'
+  return { id: trimStr(raw.id) ?? name, name, status, started_at: str(raw.started_at) ?? '', ...compactObj({ summary: trimStr(raw.summary), finished_at: trimStr(raw.finished_at), result_preview: trimStr(raw.result_preview) }) }
 }
 
 export function normalizeSwarmActivitySnapshot(raw: unknown): SwarmMemberActivitySnapshot {
-  const record = isRecord(raw) ? raw : {}
-  const rawPhase = str(record.phase)
-  const phase: SwarmActivityPhase =
-    rawPhase === 'thinking' || rawPhase === 'responding' || rawPhase === 'tool' || rawPhase === 'idle'
-      ? rawPhase
-      : 'idle'
-  const summary = optionalStr(record.summary)
-  const liveTextPreview = typeof record.live_text_preview === 'string' && record.live_text_preview.trim()
-    ? record.live_text_preview
-    : undefined
-  const updatedAt = optionalStr(record.updated_at)
-  const activeTools = Array.isArray(record.active_tools)
-    ? record.active_tools
-        .map(normalizeSwarmToolActivity)
-        .filter((item): item is SwarmWorkerToolActivity => item !== null)
-    : []
-  const recentTools = Array.isArray(record.recent_tools)
-    ? record.recent_tools
-        .map(normalizeSwarmToolActivity)
-        .filter((item): item is SwarmWorkerToolActivity => item !== null)
-    : []
+  const rec = isPlainObject(raw) ? raw : {}, p = parseSwarmActivity(rec)
+  const live_text_preview = typeof rec.live_text_preview === 'string' && rec.live_text_preview.trim() ? rec.live_text_preview : undefined
   return {
-    phase,
-    ...(summary ? { summary } : {}),
-    active_tools: activeTools,
-    recent_tools: recentTools,
-    ...(liveTextPreview ? { live_text_preview: liveTextPreview } : {}),
-    ...(updatedAt ? { updated_at: updatedAt } : {})
+    phase: p?.phase ?? 'idle',
+    active_tools: mapFiltered(rec.active_tools, i => normalizeSwarmToolActivity(i) ?? undefined),
+    recent_tools: mapFiltered(rec.recent_tools, i => normalizeSwarmToolActivity(i) ?? undefined),
+    ...compactObj({ summary: p?.summary, live_text_preview, updated_at: p?.updated_at }),
   }
 }
 
 function normalizeSwarmInspectMessage(raw: unknown, fallbackIdx: number): SwarmInspectMessage | null {
-  if (!isRecord(raw)) return null
-  const rawRole = str(raw.role)
-  const role: SwarmInspectMessage['role'] =
-    rawRole === 'user' || rawRole === 'assistant' || rawRole === 'tool' ? rawRole : 'assistant'
-  const toolName = optionalStr(raw.tool_name)
-  const toolCalls: SwarmInspectToolCall[] | undefined = Array.isArray(raw.tool_calls)
-    ? raw.tool_calls.flatMap(entry => {
-        if (!isRecord(entry)) return []
-        const callName = optionalStr(entry.name)
-        if (!callName) return []
-        return [{
-          id: optionalStr(entry.id) ?? callName,
-          name: callName,
-          args_preview: str(entry.args_preview)
-        }]
-      })
-    : undefined
-  return {
-    index: nonNegInt(raw.index, fallbackIdx),
-    role,
-    text: str(raw.text),
-    ...(toolName ? { tool_name: toolName } : {}),
-    ...(toolCalls && toolCalls.length > 0 ? { tool_calls: toolCalls } : {})
-  }
+  if (!isPlainObject(raw)) return null
+  const role: SwarmInspectMessage['role'] = raw.role === 'user' || raw.role === 'assistant' || raw.role === 'tool' ? raw.role : 'assistant'
+  const tool_calls: SwarmInspectToolCall[] = mapFiltered(raw.tool_calls, e => {
+    if (!isPlainObject(e)) return undefined
+    const name = trimStr(e.name)
+    return name ? { id: trimStr(e.id) ?? name, name, args_preview: str(e.args_preview) ?? '' } : undefined
+  })
+  return { index: nonNegInt(raw.index, fallbackIdx), role, text: str(raw.text) ?? '', ...compactObj({ tool_name: trimStr(raw.tool_name), tool_calls: tool_calls.length ? tool_calls : undefined }) }
 }
 
-export function normalizeSwarmInspectResponse(
-  raw: unknown,
-  fallbackSessionId = '',
-  fallbackMemberName = 'worker'
-): SwarmMemberInspectResponse {
-  const record = isRecord(raw) ? raw : {}
-  const sessionId = optionalStr(record.session_id) ?? fallbackSessionId
-  const member =
-    normalizeSwarmMember(record.member) ?? {
-      name: fallbackMemberName,
-      role: normalizeRole(undefined, fallbackMemberName),
-      model: '',
-      model_display_name: '',
-      workspace: 'inherit',
-      channels: ['main'],
-      state: 'waiting',
-      killed: false,
-      last_read_seq: 0
-    }
-  const messages = Array.isArray(record.messages)
-    ? record.messages
-        .map((item, idx) => normalizeSwarmInspectMessage(item, idx))
-        .filter((item): item is SwarmInspectMessage => item !== null)
-    : []
-  const error = optionalStr(record.error)
+export function normalizeSwarmInspectResponse(raw: unknown, fallbackSessionId = '', fallbackMemberName = 'worker'): SwarmMemberInspectResponse {
+  const rec = isPlainObject(raw) ? raw : {}, session_id = trimStr(rec.session_id) ?? fallbackSessionId
+  const member: SwarmMemberSnapshot = normalizeSwarmMember(rec.member) ?? {
+    name: fallbackMemberName, role: inferRole(fallbackMemberName), model: '', model_display_name: '',
+    workspace: 'inherit', channels: ['main'], state: 'waiting', killed: false, last_read_seq: 0,
+  }
+  const messages = mapFiltered(rec.messages, (item, idx) => normalizeSwarmInspectMessage(item, idx) ?? undefined)
   return {
-    ...(typeof record.ok === 'boolean' ? { ok: record.ok } : {}),
-    session_id: sessionId,
-    member,
-    conversation_id: optionalStr(record.conversation_id) ?? member.conversation_id ?? `${sessionId}:swarm:${member.name}`,
-    activity: normalizeSwarmActivitySnapshot(record.activity),
-    messages,
-    total_messages: nonNegInt(record.total_messages, messages.length),
-    ...(error ? { error } : {})
+    ...compactObj({ ok: typeof rec.ok === 'boolean' ? rec.ok : undefined, error: trimStr(rec.error) }),
+    session_id, member, conversation_id: trimStr(rec.conversation_id) ?? member.conversation_id ?? `${session_id}:swarm:${member.name}`,
+    activity: normalizeSwarmActivitySnapshot(rec.activity), messages, total_messages: nonNegInt(rec.total_messages, messages.length),
   }
 }
 
 export function normalizeSwarmEventPayload(raw: unknown): SwarmEventPayload {
-  const record = isRecord(raw) ? raw : {}
-  const sessionId = str(record.session_id)
-  const status = isRecord(record.status) ? normalizeSwarmStatus(record.status, sessionId) : undefined
-  const message = normalizeSwarmBoardMessage(record.message) ?? undefined
-  const memberObj = isRecord(record.member) ? normalizeSwarmMember(record.member) ?? undefined : undefined
-  const memberName =
-    optionalStr(record.member_name) ??
-    (typeof record.member === 'string' ? optionalStr(record.member) : undefined) ??
-    memberObj?.name
-  const activity = isRecord(record.activity) ? normalizeSwarmActivitySnapshot(record.activity) : undefined
-  const head = Math.max(nonNegInt(record.head), status?.head ?? 0, message?.seq ?? 0)
+  const rec = isPlainObject(raw) ? raw : {}, p = parseSwarmEvent(rec), sid = str(rec.session_id) ?? ''
+  const status = isPlainObject(rec.status) ? normalizeSwarmStatus(rec.status, sid) : undefined
+  const message = normalizeSwarmBoardMessage(rec.message) ?? undefined
+  const member = isPlainObject(rec.member) ? normalizeSwarmMember(rec.member) ?? undefined : undefined
+  const member_name = trimStr(rec.member_name) ?? (typeof rec.member === 'string' ? trimStr(rec.member) : undefined) ?? member?.name ?? p?.member_name
+  const activity = isPlainObject(rec.activity) ? normalizeSwarmActivitySnapshot(rec.activity) : undefined
   return {
-    session_id: sessionId || status?.session_id || '',
-    kind: str(record.kind, message ? 'message_posted' : 'status'),
-    head,
-    ...(status ? { status } : {}),
-    ...(message ? { message } : {}),
-    ...(memberName ? { member_name: memberName } : {}),
-    ...(memberObj ? { member: memberObj } : {}),
-    ...(activity ? { activity } : {})
+    session_id: sid || status?.session_id || '', kind: str(rec.kind) ?? (message ? 'message_posted' : 'status'),
+    head: Math.max(nonNegInt(rec.head), status?.head ?? 0, message?.seq ?? 0),
+    ...compactObj({ status, message, member_name, member, activity }),
   }
 }
 
-// ── Counts & formatting ──────────────────────────────────────────────
-
-export interface SwarmCounts {
-  total: number
-  working: number
-  waiting: number
-  stopped: number
-  killed: number
-  living: number
-}
+export interface SwarmCounts { total: number; working: number; waiting: number; stopped: number; killed: number; living: number }
 
 export function summarizeSwarmCounts(status: SwarmStatusSnapshot | null | undefined): SwarmCounts {
-  const members = status?.members ?? []
-  let working = 0
-  let waiting = 0
-  let stopped = 0
-  let killed = 0
-  for (const member of members) {
-    if (member.killed || member.state === 'killed') killed += 1
-    else if (member.state === 'working') working += 1
-    else if (member.state === 'stopped') stopped += 1
-    else waiting += 1
-  }
-  return {
-    total: members.length,
-    working,
-    waiting,
-    stopped,
-    killed,
-    living: working + waiting + stopped
-  }
+  const { total, working, waiting, stopped, killed } = summarizeSwarmMembers(status?.members ?? [])
+  return { total, working, waiting, stopped, killed, living: working + waiting + stopped }
 }
 
-/** Matches `[Open the Immortals UI](sidecar://immortals/board...)`, legacy `sidecar://swarm/swarm_board...`, and raw URIs. */
-const MD_SWARM_SIDECAR_RE = /\[([^\]]+)\]\(\s*sidecar:\/\/(?:immortals\/board|swarm\/swarm_board)[^)\s]*\s*\)/gi
+const MD_SWARM_SIDECAR_RE = /\[([^\]]+)\]\(\s*(sidecar:\/\/(?:immortals\/board|swarm\/swarm_board)[^)\s]*)\s*\)/gi
 const RAW_SWARM_SIDECAR_RE = /\bsidecar:\/\/(?:immortals\/board|swarm\/swarm_board)[^\s)]*/gi
 
-export const SWARM_BOARD_TUI_HINT = 'Immortals Board active — run /immortals to open'
-
-/**
- * Rewrite desktop/webview `sidecar://immortals/board` (and legacy `sidecar://swarm/swarm_board`)
- * Markdown links into a clean terminal-native hint so TUI transcripts never dump raw sidecar URIs.
- */
 export function formatSwarmMarkdownHint(content: string): { content: string; hasSwarmBoardLink: boolean } {
-  const lower = content.toLowerCase()
-  if (!lower.includes('sidecar://immortals/board') && !lower.includes('sidecar://swarm/swarm_board')) {
-    return { content, hasSwarmBoardLink: false }
-  }
-  let next = content.replace(MD_SWARM_SIDECAR_RE, '').replace(RAW_SWARM_SIDECAR_RE, '')
-  // Collapse surplus trailing blank lines left behind when `open_board` was its own final paragraph.
-  next = next.replace(/\n{3,}/g, '\n\n').trimEnd()
-  return { content: next, hasSwarmBoardLink: true }
+  let has = false
+  const next = content
+    .replace(MD_SWARM_SIDECAR_RE, (m, _l, href: string) => (isSwarmSidecarHref(href) ? ((has = true), '') : m))
+    .replace(RAW_SWARM_SIDECAR_RE, href => (isSwarmSidecarHref(href) ? ((has = true), '') : href))
+  return has ? { content: next.replace(/\n{3,}/g, '\n\n').trimEnd(), hasSwarmBoardLink: true } : { content, hasSwarmBoardLink: false }
 }
 
 export type SwarmMessageTokenKind = 'done' | 'stall' | 'broadcast' | 'channel_mention' | 'mention' | 'seq_ref' | 'text'
+export interface SwarmMessageToken { kind: SwarmMessageTokenKind; value: string }
 
-export interface SwarmMessageToken {
-  kind: SwarmMessageTokenKind
-  value: string
-}
+const MESSAGE_TOKEN_RE = /(\[done\]|✓\s*done|\[stall\]|\[quota\]|@#[a-z0-9][a-z0-9_-]*|@all\b|@[a-z0-9][a-z0-9_-]*|#[1-9]\d*\b)/gi
 
-const MESSAGE_TOKEN_RE =
-  /(\[done\]|✓\s*done|\[stall\]|\[quota\]|@#[a-z0-9][a-z0-9_-]*|@all\b|@[a-z0-9][a-z0-9_-]*|#[1-9]\d*\b)/gi
-
-/** Split a board message body into styled semantic spans without dropping any whitespace or text. */
 export function tokenizeSwarmMessageText(text: string): SwarmMessageToken[] {
   if (!text) return []
   const tokens: SwarmMessageToken[] = []
-  let lastIndex = 0
-  for (const match of text.matchAll(MESSAGE_TOKEN_RE)) {
-    const start = match.index ?? 0
-    const raw = match[0]
-    if (start > lastIndex) {
-      tokens.push({ kind: 'text', value: text.slice(lastIndex, start) })
-    }
-    const lower = raw.toLowerCase()
-    let kind: SwarmMessageTokenKind = 'text'
-    if (lower === '[done]' || /^✓\s*done$/.test(lower)) kind = 'done'
-    else if (lower === '[stall]' || lower === '[quota]') kind = 'stall'
-    else if (lower === '@all') kind = 'broadcast'
-    else if (lower.startsWith('@#')) kind = 'channel_mention'
-    else if (lower.startsWith('@')) kind = 'mention'
-    else if (lower.startsWith('#')) kind = 'seq_ref'
+  let last = 0
+  for (const m of text.matchAll(MESSAGE_TOKEN_RE)) {
+    const start = m.index ?? 0, raw = m[0], low = raw.toLowerCase()
+    if (start > last) tokens.push({ kind: 'text', value: text.slice(last, start) })
+    const kind: SwarmMessageTokenKind =
+      low === '[done]' || /^✓\s*done$/.test(low) ? 'done'
+      : low === '[stall]' || low === '[quota]' ? 'stall'
+      : low === '@all' ? 'broadcast'
+      : low.startsWith('@#') ? 'channel_mention'
+      : low.startsWith('@') ? 'mention' : low.startsWith('#') ? 'seq_ref' : 'text'
     tokens.push({ kind, value: raw })
-    lastIndex = start + raw.length
+    last = start + raw.length
   }
-  if (lastIndex < text.length) {
-    tokens.push({ kind: 'text', value: text.slice(lastIndex) })
-  }
+  if (last < text.length) tokens.push({ kind: 'text', value: text.slice(last) })
   return tokens
 }
 
-/** Compact an ISO or `YYYY-MM-DD HH:MM:SS` timestamp to `HH:MM:SS` when unambiguous. */
-export function formatSwarmTime(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  const match = trimmed.match(/(?:T|\s)(\d{2}:\d{2}:\d{2})/)
-  return match?.[1] ?? trimmed
-}
+export const formatSwarmTime = (raw: string): string => { const t = raw.trim(); return t ? (t.match(/(?:T|\s)(\d{2}:\d{2}:\d{2})/)?.[1] ?? t) : '' }
+export const formatSwarmTimeShort = (raw: string): string => { const t = raw.trim(); return t ? (t.match(/(?:^|T|\s)(\d{2}:\d{2})(?::\d{2})?/)?.[1] ?? formatSwarmTime(t)) : '' }
 
-/** Compact an ISO, SQL, or `HH:MM:SS` timestamp to `HH:MM` for dense post rows. */
-export function formatSwarmTimeShort(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  const match = trimmed.match(/(?:^|T|\s)(\d{2}:\d{2})(?::\d{2})?/)
-  return match?.[1] ?? formatSwarmTime(trimmed)
-}
-
-/** Format a timestamp as a concise relative duration (`just now`, `2m ago`, `1h ago`, `3d ago`). */
 export function formatSwarmRelativeTime(raw: string | undefined, nowMs = Date.now()): string {
-  const trimmed = raw?.trim() ?? ''
-  if (!trimmed) return ''
-  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
-    ? trimmed.replace(/\s+/, 'T')
-    : trimmed
-  const parsed = Date.parse(normalized)
-  if (!Number.isFinite(parsed)) return formatSwarmTimeShort(trimmed)
-  const deltaSec = Math.floor((nowMs - parsed) / 1000)
-  if (deltaSec < -60) return formatSwarmTimeShort(trimmed)
-  if (deltaSec < 5) return 'just now'
-  if (deltaSec < 60) return `${deltaSec}s ago`
-  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`
-  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`
-  return `${Math.floor(deltaSec / 86400)}d ago`
+  const t = raw?.trim() ?? ''
+  if (!t) return ''
+  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(t) ? t.replace(/\s+/, 'T') : t)
+  if (!Number.isFinite(parsed)) return formatSwarmTimeShort(t)
+  const sec = Math.floor((nowMs - parsed) / 1000)
+  if (sec < -60) return formatSwarmTimeShort(t)
+  if (sec < 5) return 'just now'
+  if (sec < 60) return `${sec}s ago`
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`
+  return sec < 86400 ? `${Math.floor(sec / 3600)}h ago` : `${Math.floor(sec / 86400)}d ago`
 }
 
-/** Summarize the model(s) active across the swarm roster (e.g. `all on Claude Sonnet 4.5` or `2 models`). */
 export function summarizeSwarmModels(members: readonly SwarmMemberSnapshot[]): string {
   const living = members.filter(m => !m.killed && m.state !== 'killed')
-  const pool = living.length > 0 ? living : members
-  const models: string[] = []
-  for (const member of pool) {
-    const label = (member.model_display_name || member.model || '').trim()
-    if (label && !models.includes(label)) models.push(label)
-  }
-  if (models.length === 0) return ''
+  const models = [...new Set((living.length ? living : members).map(m => (m.model_display_name || m.model || '').trim()).filter(Boolean))]
+  if (!models.length) return ''
   if (models.length === 1) return `all on ${models[0]}`
-  if (models.length === 2) {
-    const joined = `${models[0]} · ${models[1]}`
-    if (joined.length <= 36) return joined
-  }
+  if (models.length === 2 && `${models[0]} · ${models[1]}`.length <= 36) return `${models[0]} · ${models[1]}`
   return `${models.length} models`
 }
 
-export interface SwarmOverviewThread {
-  title: string
-  done: number
-  total: number
-  state: 'done' | 'working' | 'waiting'
-  membersLabel: string
-}
+export interface SwarmOverviewThread { title: string; done: number; total: number; state: 'done' | 'working' | 'waiting'; membersLabel: string }
+export interface ParsedSwarmOverview { goalTitle: string; subtitle: string; threads: SwarmOverviewThread[]; doneTasks: number; totalTasks: number; author?: string; markdownLines: string[] }
 
-export interface ParsedSwarmOverview {
-  goalTitle: string
-  subtitle: string
-  threads: SwarmOverviewThread[]
-  doneTasks: number
-  totalTasks: number
-  author?: string
-  markdownLines: string[]
-}
+const stripInlineMd = (v: string) => v.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/\s+/g, ' ').trim()
+const sumThreads = (threads: readonly SwarmOverviewThread[]) => ({
+  doneTasks: threads.reduce((a, t) => a + Math.min(t.done, t.total), 0),
+  totalTasks: threads.reduce((a, t) => a + t.total, 0),
+})
 
-const stripInlineMarkdown = (value: string): string =>
-  value
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-/** Parse narrator overview markdown + summary into Screenshot #4's structured goal/subtitle/thread progress rows. */
-export function parseSwarmOverview(
-  status: SwarmStatusSnapshot | null | undefined,
-  messages: readonly SwarmBoardMessage[] = []
-): ParsedSwarmOverview | null {
+export function parseSwarmOverview(status: SwarmStatusSnapshot | null | undefined, messages: readonly SwarmBoardMessage[] = []): ParsedSwarmOverview | null {
   const overview = status?.overview
   if (!overview) return null
-  const rawMd = overview.markdown.trim()
-  const rawSummary = overview.summary?.trim() ?? ''
+  const rawMd = overview.markdown.trim(), rawSummary = overview.summary?.trim() ?? ''
   if (!rawMd && !rawSummary) return null
-
   const markdownLines = (rawMd || rawSummary).split('\n')
-  const memberByName = new Map<string, SwarmMemberSnapshot>()
-  for (const member of status?.members ?? []) {
-    memberByName.set(member.name.toLowerCase(), member)
-  }
-
-  const doneAgents = new Set<string>()
-  for (const msg of messages) {
-    if (/\[done\]|✓\s*done/i.test(msg.text)) {
-      doneAgents.add(msg.agent.toLowerCase())
-    }
-  }
-
-  let goalTitle = ''
-  let fallbackSubtitle = ''
+  const byName = new Map((status?.members ?? []).map(m => [m.name.toLowerCase(), m])), doneAgents = doneSetOf(messages)
+  let goalTitle = '', fallbackSubtitle = ''
   const threads: SwarmOverviewThread[] = []
-
   for (const rawLine of markdownLines) {
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-    const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/)
-    if (headingMatch?.[1]) {
-      if (!goalTitle) goalTitle = stripInlineMarkdown(headingMatch[1])
-      continue
-    }
-    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/)
-    if (bulletMatch?.[1]) {
-      let body = bulletMatch[1].trim()
-      let checkboxDone: boolean | null = null
-      const cbMatch = body.match(/^\[([ xX])\]\s+(.+)$/)
-      if (cbMatch?.[2]) {
-        checkboxDone = cbMatch[1]?.toLowerCase() === 'x'
-        body = cbMatch[2].trim()
-      }
-
-      const ratioMatch = body.match(/\b(\d+)\s*\/\s*(\d+)\b/)
-      const cleanedBody = stripInlineMarkdown(body)
-      const mentionedNames: string[] = []
-      for (const m of cleanedBody.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)) {
-        const name = m[1]?.toLowerCase()
-        if (name && memberByName.has(name) && !mentionedNames.includes(name)) {
-          mentionedNames.push(name)
-        }
-      }
-      const matchedMembers = mentionedNames
-        .map(n => memberByName.get(n))
-        .filter((m): m is SwarmMemberSnapshot => Boolean(m))
-      const workingMembers = matchedMembers.filter(m => m.state === 'working')
-
-      let done = 0
-      let total = 1
-      if (ratioMatch?.[1] && ratioMatch?.[2]) {
-        done = Math.max(0, Number.parseInt(ratioMatch[1], 10))
-        total = Math.max(1, Number.parseInt(ratioMatch[2], 10))
-      } else if (checkboxDone !== null) {
-        done = checkboxDone ? 1 : 0
-        total = 1
-      } else if (/\[done\]|✓\s*done|\bdone\b|\bcomplete(?:d)?\b/i.test(cleanedBody)) {
-        done = 1
-        total = 1
-      } else if (
-        matchedMembers.length > 0 &&
-        workingMembers.length === 0 &&
-        matchedMembers.every(m => doneAgents.has(m.name.toLowerCase()))
-      ) {
-        done = 1
-        total = 1
-      }
-
-      const isDone = total > 0 && done >= total
-      const state: SwarmOverviewThread['state'] = isDone
-        ? 'done'
-        : workingMembers.length > 0
-          ? 'working'
-          : 'waiting'
-
-      const membersLabel = isDone
-        ? 'done'
-        : workingMembers.length > 0
-          ? `${workingMembers.map(m => m.name).join(', ')} working`
-          : matchedMembers.length > 0
-            ? `${matchedMembers.map(m => m.name).join(', ')} ${matchedMembers[0]?.state ?? 'waiting'}`
-            : ''
-
-      threads.push({
-        title: cleanedBody,
-        done,
-        total,
-        state,
-        membersLabel
-      })
-      continue
-    }
-
-    if (!fallbackSubtitle) {
-      fallbackSubtitle = stripInlineMarkdown(trimmed)
-    }
+    const t = rawLine.trim()
+    if (!t) continue
+    const heading = t.match(/^#{1,6}\s+(.+)$/)?.[1]
+    if (heading) { if (!goalTitle) goalTitle = stripInlineMd(heading); continue }
+    const bullet = t.match(/^[-*•]\s+(.+)$/)?.[1]
+    if (!bullet) { if (!fallbackSubtitle) fallbackSubtitle = stripInlineMd(t); continue }
+    const cb = bullet.trim().match(/^\[([ xX])\]\s+(.+)$/), cbDone = cb ? cb[1]!.toLowerCase() === 'x' : null
+    const body = cb ? cb[2]!.trim() : bullet.trim(), ratio = body.match(/\b(\d+)\s*\/\s*(\d+)\b/), cleaned = stripInlineMd(body)
+    const matched = [...new Set([...cleaned.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)].map(m => m[1]!.toLowerCase()))].map(n => byName.get(n)).filter((m): m is SwarmMemberSnapshot => Boolean(m))
+    const working = matched.filter(m => m.state === 'working')
+    let done = 0, total = 1
+    if (ratio?.[1] && ratio[2]) { done = Math.max(0, Number.parseInt(ratio[1], 10)); total = Math.max(1, Number.parseInt(ratio[2], 10)) }
+    else if (cbDone !== null) done = cbDone ? 1 : 0
+    else if (/\[done\]|✓\s*done|\bdone\b|\bcomplete(?:d)?\b/i.test(cleaned) || (matched.length && !working.length && matched.every(m => doneAgents.has(m.name.toLowerCase())))) done = 1
+    const isDone = total > 0 && done >= total, state: SwarmOverviewThread['state'] = isDone ? 'done' : working.length ? 'working' : 'waiting'
+    const membersLabel = isDone ? 'done' : working.length ? `${working.map(m => m.name).join(', ')} working` : matched.length ? `${matched.map(m => m.name).join(', ')} ${matched[0]!.state}` : ''
+    threads.push({ title: cleaned, done, total, state, membersLabel })
   }
-
-  const doneTasks = threads.reduce((acc, item) => acc + Math.min(item.done, item.total), 0)
-  const totalTasks = threads.reduce((acc, item) => acc + item.total, 0)
-
-  return {
-    goalTitle: goalTitle || status?.title.trim() || 'Overview',
-    subtitle: rawSummary || fallbackSubtitle,
-    threads,
-    doneTasks,
-    totalTasks,
-    ...(overview.author ? { author: overview.author } : {}),
-    markdownLines
-  }
+  return { goalTitle: goalTitle || status?.title.trim() || 'Overview', subtitle: rawSummary || fallbackSubtitle, threads, ...sumThreads(threads), ...compactObj({ author: overview.author }), markdownLines }
 }
 
-/**
- * Always return a crisp Overview model for the full-screen Immortals Board:
- * uses narrator overview when present, otherwise synthesizes live progress
- * from active/waiting members or a clean standby brief when idle.
- */
-export function resolveSwarmOverview(
-  status: SwarmStatusSnapshot | null | undefined,
-  messages: readonly SwarmBoardMessage[] = []
-): ParsedSwarmOverview {
+const ROLE_TITLES: Readonly<Record<string, string>> = { worker: 'Workers', narrator: 'Narrator', monitor: 'Monitor' }
+
+export function resolveSwarmOverview(status: SwarmStatusSnapshot | null | undefined, messages: readonly SwarmBoardMessage[] = []): ParsedSwarmOverview {
   const parsed = parseSwarmOverview(status, messages)
   if (parsed) return parsed
-
-  const members = status?.members ?? []
-  const counts = summarizeSwarmCounts(status)
-  const title = status?.title.trim() || 'Immortals'
-
+  const members = status?.members ?? [], counts = summarizeSwarmCounts(status), title = status?.title.trim() || 'Immortals'
   const workers = members.filter(m => m.role !== 'coordinator' && !m.killed && m.state !== 'killed')
-  const doneAgents = new Set<string>()
-  for (const msg of messages) {
-    if (/\[done\]|✓\s*done/i.test(msg.text)) {
-      doneAgents.add(msg.agent.toLowerCase())
-    }
+  if (!workers.length) {
+    return { goalTitle: title, subtitle: members.length ? 'Waiting for coordinator brief · press i to post' : 'Run /immortals <task> in chat or press i to post to #main.', threads: [], doneTasks: 0, totalTasks: 0, markdownLines: [] }
   }
-
-  if (workers.length > 0) {
-    const groups = new Map<string, SwarmMemberSnapshot[]>()
-    for (const worker of workers) {
-      const key = worker.group?.trim() || worker.role || 'workers'
-      const list = groups.get(key) ?? []
-      list.push(worker)
-      groups.set(key, list)
-    }
-
-    const threads: SwarmOverviewThread[] = []
-    for (const [groupName, groupMembers] of groups.entries()) {
-      const done = groupMembers.filter(
-        m => m.state === 'stopped' || (m.state === 'waiting' && doneAgents.has(m.name.toLowerCase()))
-      ).length
-      const total = groupMembers.length
-      const working = groupMembers.filter(m => m.state === 'working')
-      const state: SwarmOverviewThread['state'] =
-        done >= total ? 'done' : working.length > 0 ? 'working' : 'waiting'
-      const labelTitle =
-        groupName === 'worker'
-          ? 'Workers'
-          : groupName === 'narrator'
-            ? 'Narrator'
-            : groupName === 'monitor'
-              ? 'Monitor'
-              : groupName
-      const membersLabel =
-        state === 'done'
-          ? 'done'
-          : working.length > 0
-            ? `${working.map(m => m.name).join(', ')} working`
-            : `${groupMembers.map(m => m.name).join(', ')} waiting`
-      threads.push({
-        title: labelTitle,
-        done,
-        total,
-        state,
-        membersLabel
-      })
-    }
-
-    const doneTasks = threads.reduce((acc, item) => acc + Math.min(item.done, item.total), 0)
-    const totalTasks = threads.reduce((acc, item) => acc + item.total, 0)
-    return {
-      goalTitle: title,
-      subtitle: `${counts.working > 0 ? `${counts.working} working` : 'All standing by'} · ${members.length} member${members.length === 1 ? '' : 's'} on board`,
-      threads,
-      doneTasks,
-      totalTasks,
-      markdownLines: []
-    }
-  }
-
-  return {
-    goalTitle: title,
-    subtitle:
-      members.length > 0
-        ? 'Waiting for coordinator brief · press i to post'
-        : 'Run /immortals <task> in chat or press i to post to #main.',
-    threads: [],
-    doneTasks: 0,
-    totalTasks: 0,
-    markdownLines: []
-  }
+  const doneAgents = doneSetOf(messages), groups = new Map<string, SwarmMemberSnapshot[]>()
+  for (const w of workers) { const k = w.group?.trim() || w.role || 'workers'; (groups.get(k) ?? (groups.set(k, []), groups.get(k)!)).push(w) }
+  const threads: SwarmOverviewThread[] = [...groups.entries()].map(([g, ms]) => {
+    const done = ms.filter(m => m.state === 'stopped' || (m.state === 'waiting' && doneAgents.has(m.name.toLowerCase()))).length
+    const working = ms.filter(m => m.state === 'working'), state: SwarmOverviewThread['state'] = done >= ms.length ? 'done' : working.length ? 'working' : 'waiting'
+    return { title: ROLE_TITLES[g] ?? g, done, total: ms.length, state, membersLabel: state === 'done' ? 'done' : working.length ? `${working.map(m => m.name).join(', ')} working` : `${ms.map(m => m.name).join(', ')} waiting` }
+  })
+  return { goalTitle: title, subtitle: `${counts.working > 0 ? `${counts.working} working` : 'All standing by'} · ${members.length} member${members.length === 1 ? '' : 's'} on board`, threads, ...sumThreads(threads), markdownLines: [] }
 }
 
-/** Filter board messages by selected channel (`*` = all) and optional case-insensitive search query. */
-export function filterSwarmMessages(
-  messages: readonly SwarmBoardMessage[],
-  selectedChannel: string,
-  query = ''
-): SwarmBoardMessage[] {
-  const byChannel = selectedChannel === '*'
-    ? [...messages]
-    : messages.filter(m => m.channel === selectedChannel)
+export function filterSwarmMessages(messages: readonly SwarmBoardMessage[], selectedChannel: string, query = ''): SwarmBoardMessage[] {
+  const byCh = selectedChannel === '*' ? [...messages] : messages.filter(m => m.channel === selectedChannel)
   const needle = query.trim().toLowerCase()
-  if (!needle) return byChannel
-  const bareNeedle = needle.startsWith('@') || needle.startsWith('#') ? needle.slice(1) : needle
-  return byChannel.filter(msg => {
-    if (msg.text.toLowerCase().includes(needle)) return true
-    if (msg.agent.toLowerCase().includes(bareNeedle)) return true
-    if (`#${msg.seq}`.includes(needle)) return true
-    if (msg.channel.toLowerCase().includes(bareNeedle)) return true
-    return false
-  })
+  if (!needle) return byCh
+  const bare = needle.startsWith('@') || needle.startsWith('#') ? needle.slice(1) : needle
+  return byCh.filter(m => m.text.toLowerCase().includes(needle) || m.agent.toLowerCase().includes(bare) || `#${m.seq}`.includes(needle) || m.channel.toLowerCase().includes(bare))
 }
 
-/** All selectable channel filters in canonical order (`*`, `main`, then custom channels). */
-export function collectSwarmChannelTabs(
-  status: SwarmStatusSnapshot | null | undefined,
-  messages: readonly SwarmBoardMessage[] = []
-): SwarmChannelSnapshot[] {
-  const byName = new Map<string, SwarmChannelSnapshot>()
-  byName.set('main', {
-    name: 'main',
-    topic: 'Shared Immortals board',
-    created_by: 'coordinator',
-    archived: false,
-    subscriber_count: status?.members.filter(m => !m.killed).length ?? 0
-  })
-  for (const ch of status?.channels ?? []) {
-    byName.set(ch.name, ch)
-  }
-  for (const msg of messages) {
-    if (msg.channel && !byName.has(msg.channel)) {
-      byName.set(msg.channel, {
-        name: msg.channel,
-        topic: '',
-        created_by: msg.agent,
-        archived: false,
-        subscriber_count: 0
-      })
-    }
-  }
-  const main = byName.get('main')!
-  const rest = [...byName.values()]
-    .filter(ch => ch.name !== 'main')
-    .sort((a, b) => a.name.localeCompare(b.name))
-  return [main, ...rest]
+export function collectSwarmChannelTabs(status: SwarmStatusSnapshot | null | undefined, messages: readonly SwarmBoardMessage[] = []): SwarmChannelSnapshot[] {
+  const byName = new Map<string, SwarmChannelSnapshot>([['main', { name: 'main', topic: 'Shared Immortals board', created_by: 'coordinator', archived: false, subscriber_count: status?.members.filter(m => !m.killed).length ?? 0 }]])
+  for (const ch of status?.channels ?? []) byName.set(ch.name, ch)
+  for (const msg of messages) if (msg.channel && !byName.has(msg.channel)) byName.set(msg.channel, { name: msg.channel, topic: '', created_by: msg.agent, archived: false, subscriber_count: 0 })
+  return [byName.get('main')!, ...[...byName.values()].filter(ch => ch.name !== 'main').sort((a, b) => a.name.localeCompare(b.name))]
 }
 
-export function formatSwarmStatusPage(
-  status: SwarmStatusSnapshot,
-  messages: readonly SwarmBoardMessage[] = []
-): string {
-  const counts = summarizeSwarmCounts(status)
-  const title = status.title.trim() || 'Untitled Immortals'
-  const lines: string[] = [
-    `Immortals · ${title}`,
-    `State: ${status.active ? 'active' : 'inactive'} · ${counts.working} working · ${counts.waiting} waiting${counts.stopped ? ` · ${counts.stopped} stopped` : ''}${counts.killed ? ` · ${counts.killed} killed` : ''} · head #${status.head}`
+const fmtChanLine = (ch: SwarmChannelSnapshot, withCreator: boolean) =>
+  `  #${ch.name}${ch.archived ? ' [archived]' : ''} · ${ch.subscriber_count} subscriber${ch.subscriber_count === 1 ? '' : 's'}${withCreator ? ` · created by @${ch.created_by}` : ''}${ch.topic ? ` — ${ch.topic}` : ''}`
+
+export function formatSwarmStatusPage(status: SwarmStatusSnapshot, messages: readonly SwarmBoardMessage[] = []): string {
+  const c = summarizeSwarmCounts(status)
+  const lines = [
+    `Immortals · ${status.title.trim() || 'Untitled Immortals'}`,
+    `State: ${status.active ? 'active' : 'inactive'} · ${c.working} working · ${c.waiting} waiting${c.stopped ? ` · ${c.stopped} stopped` : ''}${c.killed ? ` · ${c.killed} killed` : ''} · head #${status.head}`,
   ]
-
-  if (status.overview?.markdown.trim()) {
-    lines.push('', 'OVERVIEW')
-    if (status.overview.summary) lines.push(`Summary: ${status.overview.summary}`)
-    lines.push(status.overview.markdown.trim())
-  }
-
+  if (status.overview?.markdown.trim()) lines.push('', 'OVERVIEW', ...(status.overview.summary ? [`Summary: ${status.overview.summary}`] : []), status.overview.markdown.trim())
   lines.push('', 'ROSTER')
-  if (!status.members.length) {
-    lines.push('  (no Immortals members)')
-  } else {
-    for (const m of status.members) {
-      const lineage = m.added_by ? ` · by @${m.added_by}` : ''
-      const post = m.last_post_seq !== undefined ? ` · post #${m.last_post_seq}` : ''
-      const model = m.model_display_name || m.model || 'default'
-      lines.push(
-        `  @${m.name} [${m.state}] (${m.role}${lineage}) · ${model} · ws:${m.workspace} · read #${m.last_read_seq}${post}`
-      )
-      if (m.error) lines.push(`    error: ${m.error}`)
-    }
+  if (!status.members.length) lines.push('  (no Immortals members)')
+  else for (const m of status.members) {
+    lines.push(`  @${m.name} [${m.state}] (${m.role}${m.added_by ? ` · by @${m.added_by}` : ''}) · ${m.model_display_name || m.model || 'default'} · ws:${m.workspace} · read #${m.last_read_seq}${m.last_post_seq !== undefined ? ` · post #${m.last_post_seq}` : ''}`)
+    if (m.error) lines.push(`    error: ${m.error}`)
   }
-
   const channels = collectSwarmChannelTabs(status, messages)
-  if (channels.length > 0) {
-    lines.push('', 'CHANNELS')
-    for (const ch of channels) {
-      lines.push(
-        `  #${ch.name}${ch.archived ? ' [archived]' : ''} · ${ch.subscriber_count} subscriber${ch.subscriber_count === 1 ? '' : 's'}${ch.topic ? ` — ${ch.topic}` : ''}`
-      )
-    }
+  if (channels.length) lines.push('', 'CHANNELS', ...channels.map(ch => fmtChanLine(ch, false)))
+  if (messages.length) {
+    lines.push('', 'RECENT BOARD', ...messages.slice(-10).map(msg => {
+      const t = formatSwarmTime(msg.time), one = msg.text.replace(/\s+/g, ' ').trim()
+      return `  #${msg.seq}${t ? ` ${t}` : ''} @${msg.agent} [#${msg.channel}]: ${one.length > 120 ? `${one.slice(0, 119)}…` : one}`
+    }))
   }
-
-  if (messages.length > 0) {
-    lines.push('', 'RECENT BOARD')
-    for (const msg of messages.slice(-10)) {
-      const time = formatSwarmTime(msg.time)
-      const oneLine = msg.text.replace(/\s+/g, ' ').trim()
-      const preview = oneLine.length > 120 ? `${oneLine.slice(0, 119)}…` : oneLine
-      lines.push(`  #${msg.seq}${time ? ` ${time}` : ''} @${msg.agent} [#${msg.channel}]: ${preview}`)
-    }
-  }
-
   lines.push('', 'Tip: run /immortals or /immortals board to open the interactive Immortals Board.')
   return lines.join('\n')
 }
 
-export function formatSwarmChannelsPage(status: SwarmStatusSnapshot): string {
-  const channels = collectSwarmChannelTabs(status)
-  const lines = [`Immortals Channels · ${status.title.trim() || 'Immortals'}`]
-  for (const ch of channels) {
-    lines.push(
-      `  #${ch.name}${ch.archived ? ' [archived]' : ''} · ${ch.subscriber_count} subscriber${ch.subscriber_count === 1 ? '' : 's'} · created by @${ch.created_by}${ch.topic ? ` — ${ch.topic}` : ''}`
-    )
-  }
-  return lines.join('\n')
-}
+export const formatSwarmChannelsPage = (status: SwarmStatusSnapshot): string =>
+  [`Immortals Channels · ${status.title.trim() || 'Immortals'}`, ...collectSwarmChannelTabs(status).map(ch => fmtChanLine(ch, true))].join('\n')
 
 const SWARM_SUBCOMMANDS: readonly { arg: string; meta: string }[] = [
   { arg: 'board', meta: 'open the interactive Immortals Board overlay' },
   { arg: 'status', meta: 'inspect live Immortals roster, overview and recent messages' },
   { arg: 'channels', meta: 'list #main and custom Immortals channels' },
   { arg: 'stop', meta: 'stop all living Immortals workers' },
-  { arg: 'kill all', meta: 'kill all living Immortals workers' }
+  { arg: 'kill all', meta: 'kill all living Immortals workers' },
 ]
 
-/** Local `/immortals <subcommand>` (and legacy `/swarm <subcommand>`) completions. */
-export function swarmSubcommandCompletions(
-  input: string,
-  status: SwarmStatusSnapshot | null | undefined
-): CompletionItem[] {
+export function swarmSubcommandCompletions(input: string, status: SwarmStatusSnapshot | null | undefined): CompletionItem[] {
   const match = input.match(/^\/(immortals|swarm)\s+((?:kill\s+\S*|\S*))$/i)
   if (!match) return []
-  const cmd = (match[1] ?? 'immortals').toLowerCase()
-  const lowerArg = (match[2] ?? '').replace(/\s+/g, ' ').toLowerCase()
-
-  const livingKillable = (status?.members ?? []).filter(
-    m => m.role !== 'coordinator' && !m.killed && m.state !== 'killed'
-  )
-
+  const cmd = (match[1] ?? 'immortals').toLowerCase(), lowerArg = (match[2] ?? '').replace(/\s+/g, ' ').toLowerCase()
   const candidates: CompletionItem[] = [
-    ...SWARM_SUBCOMMANDS.map(sub => ({
-      display: `${cmd} ${sub.arg}`,
-      group: 'activity',
-      meta: sub.meta,
-      text: `/${cmd} ${sub.arg}`
-    })),
-    ...livingKillable.map(m => ({
-      display: `${cmd} kill ${m.name}`,
-      group: 'activity',
-      meta: `kill ${m.role} @${m.name} (${m.state})`,
-      text: `/${cmd} kill ${m.name}`
-    }))
+    ...SWARM_SUBCOMMANDS.map(s => ({ display: `${cmd} ${s.arg}`, group: 'activity', meta: s.meta, text: `/${cmd} ${s.arg}` })),
+    ...(status?.members ?? [])
+      .filter(m => m.role !== 'coordinator' && !m.killed && m.state !== 'killed')
+      .map(m => ({ display: `${cmd} kill ${m.name}`, group: 'activity', meta: `kill ${m.role} @${m.name} (${m.state})`, text: `/${cmd} kill ${m.name}` })),
   ]
-
-  if (!lowerArg) return candidates
-  return candidates.filter(item => item.display.toLowerCase().startsWith(`${cmd} ${lowerArg}`))
+  return lowerArg ? candidates.filter(c => c.display.toLowerCase().startsWith(`${cmd} ${lowerArg}`)) : candidates
 }

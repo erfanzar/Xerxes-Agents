@@ -1,19 +1,19 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+
 import { ProfileStore } from '../src/bridge/profiles.js'
+import { withTempDir } from './support/tempWorkspace.js'
 
 for (const [configured, expected] of [[undefined, 32_768], [-1, 65_536], [2_000, 2_000]] as const) {
-  test(`one-shot OpenAI budget ${configured ?? 'default'} is not replaced by the model ceiling`, async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'xerxes-cli-output-'))
-    const home = join(directory, 'home'), project = join(directory, 'project')
-    const payloads: Record<string, unknown>[] = []
-    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
-      if (request.method === 'GET') return Response.json({ data: [{ id: 'offline-budget-fixture' }] })
-      payloads.push(await request.json() as Record<string, unknown>)
+  test(`one-shot OpenAI budget ${configured ?? 'default'} is not replaced by the model ceiling`, () => withTempDir(async dir => {
+    const home = join(dir, 'home'), project = join(dir, 'project'), payloads: Record<string, unknown>[] = []
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
+      if (req.method === 'GET') return Response.json({ data: [{ id: 'offline-budget-fixture' }] })
+      payloads.push(await req.json() as Record<string, unknown>)
       return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: 'done' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
     } })
     try {
@@ -26,6 +26,6 @@ for (const [configured, expected] of [[undefined, 32_768], [-1, 65_536], [2_000,
       const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
       expect({ exit, stderr, stdout }).toEqual({ exit: 0, stderr: '', stdout: 'done\n' })
       expect(payloads[0]?.max_tokens).toBe(expected)
-    } finally { server.stop(true); await rm(directory, { recursive: true, force: true }) }
-  }, 30_000)
+    } finally { server.stop(true) }
+  }, 'xerxes-cli-output-'), 30_000)
 }

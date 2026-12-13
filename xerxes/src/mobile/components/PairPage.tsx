@@ -5,8 +5,8 @@ import { useEffect, useReducer, useRef, useState, type ReactElement } from 'reac
 
 import type { PairEnv } from '../context.js'
 import { browserPairStorage, initialPairState, reducePair, startPairingSession, type PairState } from '../pairing.js'
+import { ErrorBanner } from './Sheet.js'
 
-/** Presentation of one pairing state; the page below drives it. */
 export function PairView({ state, onRetry }: { state: PairState; onRetry: () => void }): ReactElement {
   const comparison = 'comparison' in state ? state.comparison : undefined
   return (
@@ -20,12 +20,7 @@ export function PairView({ state, onRetry }: { state: PairState; onRetry: () => 
       ) : null}
       {state.phase === 'invalid' ? <p role="alert" className="field-error">That pairing link is incomplete. Create a new pairing code on the desktop and scan it again.</p> : null}
       {state.phase === 'rejected' ? <p role="alert" className="field-error">{state.message}</p> : null}
-      {state.phase === 'unavailable' ? (
-        <div role="alert" className="notice is-error">
-          <p>{state.message}</p>
-          <button type="button" className="btn" onClick={onRetry}>Try again</button>
-        </div>
-      ) : null}
+      {state.phase === 'unavailable' ? <ErrorBanner message={state.message} onRetry={onRetry} /> : null}
       {state.phase === 'submitting' ? <p role="status" aria-busy="true">Contacting the Hub…</p> : null}
       {state.phase === 'waiting' ? <p role="status">Waiting for confirmation on the desktop. Check that the desktop shows the same code, then confirm it there.</p> : null}
       {state.phase === 'timeout' ? <p role="alert" className="field-error">The desktop did not confirm in time. Create a new pairing code and scan it again.</p> : null}
@@ -40,30 +35,16 @@ export function PairView({ state, onRetry }: { state: PairState; onRetry: () => 
   )
 }
 
-/**
- * Pair page. The URL fragment was read and removed before the first render
- * (see takePairingFragment); this page only ever holds the secret in memory
- * and sends it once, in the POST body. It then waits until the desktop owner
- * confirms, which is when the session refresh starts succeeding.
- */
 export function PairPage({ env }: { env: PairEnv }): ReactElement {
   const [state, dispatch] = useReducer(reducePair, env.read, initialPairState)
   const [attempt, setAttempt] = useState(0)
   const consumed = useRef(env.read.kind === 'resume')
 
   useEffect(() => startPairingSession({
-    read: env.read,
-    consumed,
-    http: env.http,
-    deviceLabel: env.deviceLabel,
-    storage: browserPairStorage(),
-    dispatch,
-    onPaired: env.onPaired,
-    pollMs: env.pollMs,
-    maxWaitMs: env.maxWaitMs,
-  // One consume per attempt; env is fixed for the page's lifetime.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    read: env.read, consumed, http: env.http, deviceLabel: env.deviceLabel, storage: browserPairStorage(),
+    dispatch, onPaired: env.onPaired, pollMs: env.pollMs, maxWaitMs: env.maxWaitMs,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one consume per attempt; env is fixed
   }), [attempt])
 
-  return <PairView state={state} onRetry={() => { dispatch({ type: 'retry' }); setAttempt(count => count + 1) }} />
+  return <PairView state={state} onRetry={() => { dispatch({ type: 'retry' }); setAttempt(c => c + 1) }} />
 }

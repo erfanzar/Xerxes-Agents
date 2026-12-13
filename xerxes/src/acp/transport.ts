@@ -1,17 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { errorMessage } from '../executors/toolRegistry.js'
+import { asRecord, errorMessage, stringValue } from '../core/parse.js'
 import { AcpServer } from './server.js'
-import {
-  ACP_JSON_RPC_ERRORS,
-  acpJsonRpcFailure,
-  acpJsonRpcSuccess,
-  isAcpJsonRpcId,
-  isAcpRecord,
-  type AcpJsonRpcId,
-  type AcpWireEvent,
-} from './types.js'
+import { readStreamLines } from './shared.js'
+import { ACP_JSON_RPC_ERRORS, acpJsonRpcFailure, acpJsonRpcSuccess, isAcpJsonRpcId, isAcpRecord, type AcpJsonRpcId } from './types.js'
 
 export type AcpStdioWriter = (line: string) => void | Promise<void>
 
@@ -29,43 +22,21 @@ export class AcpFrameByteCounter {
   append(chunk: Uint8Array): void {
     for (const byte of chunk) {
       this.scannedBytes += 1
-      if (byte === 0x0a) {
-        this.currentBytes = 0
-      } else {
-        this.currentBytes += 1
-        if (this.currentBytes > this.maxBytes) {
-          this.stickyExceeded = true
-        }
-      }
+      if (byte === 0x0a) this.currentBytes = 0
+      else if ((this.currentBytes += 1) > this.maxBytes) this.stickyExceeded = true
     }
   }
 
-  get exceedsLimit(): boolean {
-    return this.stickyExceeded || this.currentBytes > this.maxBytes
-  }
-
-  /** Exposed so fragmented-input tests can assert accounting remains linear. */
-  get bytesScanned(): number {
-    return this.scannedBytes
-  }
+  get exceedsLimit(): boolean { return this.stickyExceeded || this.currentBytes > this.maxBytes }
+  get bytesScanned(): number { return this.scannedBytes }
 }
 
-interface ParsedRequest {
-  readonly canReply: boolean
-  readonly id: AcpJsonRpcId
-  readonly method: string
-  readonly params: Record<string, unknown>
-}
-
+interface ParsedRequest { readonly canReply: boolean; readonly id: AcpJsonRpcId; readonly method: string; readonly params: Record<string, unknown> }
 type Sender = (frame: unknown) => Promise<void>
 
-/**
- * Newline-delimited JSON-RPC 2.0 transport for an ACP server.
- *
- * A `prompt` is intentionally dispatched on an independent async worker so
- * `cancel`, `respond_permission`, and `respond_question` frames remain
- * processable while the prompt emits incremental `session/update` events.
- */
+const OVERSIZE_MSG = `frame exceeds maximum size of ${MAX_ACP_FRAME_BYTES} bytes`
+
+/** Newline-delimited JSON-RPC 2.0 transport for an ACP server. */
 export class StdioJsonRpcServer {
   private readonly promptShutdown = new AbortController()
   private readonly workers = new Set<Promise<void>>()
@@ -75,360 +46,145 @@ export class StdioJsonRpcServer {
   constructor(private readonly server: AcpServer) {}
 
   async serve(input: ReadableStream<Uint8Array>, write: AcpStdioWriter): Promise<void> {
-    const reader = input.getReader()
-    const decoder = new TextDecoder()
-    const send = this.serializedSender(write)
+    const send: Sender = frame => {
+      const sent = this.writeQueue.then(() => write(`${JSON.stringify(frame)}\n`)).then(() => undefined)
+      this.writeQueue = sent.catch(() => undefined)
+      return sent
+    }
     const frameBytes = new AcpFrameByteCounter()
-    let buffer = ''
+    const failOversize = async (): Promise<boolean> => {
+      await send(acpJsonRpcFailure(null, ACP_JSON_RPC_ERRORS.invalidRequest, OVERSIZE_MSG))
+      this.running = false
+      return true
+    }
     try {
-      while (this.running) {
-        const { done, value } = await reader.read()
-        if (done) {
-          break
-        }
-        frameBytes.append(value)
-        buffer += decoder.decode(value, { stream: true })
-        buffer = await this.handleCompleteLines(buffer, send)
-        if (!this.running) {
-          await reader.cancel().catch(() => undefined)
-          break
-        }
-        if (frameBytes.exceedsLimit) {
-          await send(acpJsonRpcFailure(
-            null,
-            ACP_JSON_RPC_ERRORS.invalidRequest,
-            `frame exceeds maximum size of ${MAX_ACP_FRAME_BYTES} bytes`,
-          ))
-          this.running = false
-          await reader.cancel().catch(() => undefined)
-          break
-        }
-      }
-      buffer += decoder.decode()
-      if (this.running && buffer.trim()) {
-        await this.handleLine(buffer.trim(), send)
-      }
+      await readStreamLines(input, line => this.handleLine(line, send), {
+        maxLineBytes: MAX_ACP_FRAME_BYTES,
+        onChunk: chunk => frameBytes.append(chunk),
+        onOversize: failOversize,
+        onAfterChunk: () => (frameBytes.exceedsLimit ? failOversize() : false),
+        shouldStop: () => !this.running,
+      })
     } finally {
-      reader.releaseLock()
       this.stopPrompts()
       await Promise.allSettled([...this.workers])
       await this.writeQueue
     }
   }
 
-  private serializedSender(write: AcpStdioWriter): Sender {
-    return frame => {
-      const line = `${JSON.stringify(frame)}\n`
-      const sent = this.writeQueue.then(() => write(line)).then(() => undefined)
-      this.writeQueue = sent.catch(() => undefined)
-      return sent
-    }
-  }
-
-  private async handleCompleteLines(buffer: string, send: Sender): Promise<string> {
-    let newline = buffer.indexOf('\n')
-    while (newline >= 0) {
-      const rawLine = buffer.slice(0, newline)
-      buffer = buffer.slice(newline + 1)
-      if (utf8ByteLength(rawLine) > MAX_ACP_FRAME_BYTES) {
-        await send(acpJsonRpcFailure(
-          null,
-          ACP_JSON_RPC_ERRORS.invalidRequest,
-          `frame exceeds maximum size of ${MAX_ACP_FRAME_BYTES} bytes`,
-        ))
-        this.running = false
-        return buffer
-      }
-      const line = rawLine.trim()
-      if (line) {
-        await this.handleLine(line, send)
-      }
-      if (!this.running) {
-        return buffer
-      }
-      newline = buffer.indexOf('\n')
-    }
-    return buffer
-  }
-
   private async handleLine(line: string, send: Sender): Promise<void> {
     let value: unknown
-    try {
-      value = JSON.parse(line) as unknown
-    } catch (error) {
-      await send(acpJsonRpcFailure(null, ACP_JSON_RPC_ERRORS.parseError, `parse error: ${errorMessage(error)}`))
-      return
-    }
+    try { value = JSON.parse(line) as unknown }
+    catch (err) { await send(acpJsonRpcFailure(null, ACP_JSON_RPC_ERRORS.parseError, `parse error: ${errorMessage(err)}`)); return }
     if (!isAcpRecord(value) || value.jsonrpc !== '2.0' || typeof value.method !== 'string') {
-      const id = isAcpRecord(value) && isAcpJsonRpcId(value.id) ? value.id : null
-      await send(acpJsonRpcFailure(id, ACP_JSON_RPC_ERRORS.invalidRequest, 'invalid request'))
+      await send(acpJsonRpcFailure(isAcpRecord(value) && isAcpJsonRpcId(value.id) ? value.id : null, ACP_JSON_RPC_ERRORS.invalidRequest, 'invalid request'))
       return
     }
-
     const hasId = Object.hasOwn(value, 'id')
     if (hasId && !isAcpJsonRpcId(value.id)) {
       await send(acpJsonRpcFailure(null, ACP_JSON_RPC_ERRORS.invalidRequest, 'JSON-RPC request id must be a string, number, or null'))
       return
     }
     const id = hasId ? value.id as AcpJsonRpcId : null
-    // JSON-RPC notifications are identified by an omitted id. Although null
-    // ids are discouraged by the spec, they are still requests and receive a
-    // null-id response for compatibility with clients that use them.
-    const canReply = hasId
     if (value.params !== undefined && !isAcpRecord(value.params)) {
-      if (canReply) {
-        await send(acpJsonRpcFailure(id, ACP_JSON_RPC_ERRORS.invalidParams, 'params must be an object'))
-      }
+      if (hasId) await send(acpJsonRpcFailure(id, ACP_JSON_RPC_ERRORS.invalidParams, 'params must be an object'))
       return
     }
-    const request: ParsedRequest = {
-      id,
-      canReply,
-      method: value.method,
-      params: value.params ?? {},
-    }
-    try {
-      await this.dispatch(request, send)
-    } catch (error) {
-      if (request.canReply) {
-        await send(acpJsonRpcFailure(request.id, ACP_JSON_RPC_ERRORS.internalError, `${errorMessage(error)}`))
-      }
-    }
+    const req: ParsedRequest = { id, canReply: hasId, method: value.method, params: value.params ?? {} }
+    try { await this.dispatch(req, send) }
+    catch (err) { if (req.canReply) await send(acpJsonRpcFailure(req.id, ACP_JSON_RPC_ERRORS.internalError, errorMessage(err))) }
   }
 
-  private async dispatch(request: ParsedRequest, send: Sender): Promise<void> {
-    const method = request.method.replaceAll('/', '_').toLowerCase()
-    switch (method) {
-      case 'initialize':
-        await this.result(request, this.server.initialize(recordParameter(request.params.client_info)), send)
-        return
-      case 'list_tools':
-      case 'tools_list':
-        await this.result(request, this.server.listTools(), send)
-        return
-      case 'list_models':
-      case 'models_list':
-        await this.result(request, this.server.listModels(), send)
-        return
-      case 'open_session':
-      case 'session_new':
-      case 'session_open':
-        {
-          const model = modelParameter(request.params.model)
-        await this.result(request, this.server.openSession(stringParameter(request.params.cwd), {
+  private async dispatch(req: ParsedRequest, send: Sender): Promise<void> {
+    const p = req.params
+    const reply = (res: unknown) => (req.canReply ? send(acpJsonRpcSuccess(req.id, res)) : Promise.resolve())
+    const fail = (code: number, msg: string) => (req.canReply ? send(acpJsonRpcFailure(req.id, code, msg)) : Promise.resolve())
+    const sid = () => stringValue(p.sessionId) || stringValue(p.session_id)
+    const modelParam = (v: unknown): string | null | undefined => (v === null || typeof v === 'string' ? v : undefined)
+
+    switch (req.method.replaceAll('/', '_').toLowerCase()) {
+      case 'initialize': return reply(this.server.initialize(asRecord(p.client_info)))
+      case 'list_tools': case 'tools_list': return reply(this.server.listTools())
+      case 'list_models': case 'models_list': return reply(this.server.listModels())
+      case 'open_session': case 'session_new': case 'session_open': {
+        const model = modelParam(p.model)
+        return reply(this.server.openSession(stringValue(p.cwd), {
           ...(model !== undefined ? { model } : {}),
-          ...(typeof request.params.title === 'string' ? { title: request.params.title } : {}),
-        }), send)
+          ...(typeof p.title === 'string' ? { title: p.title } : {}),
+        }))
+      }
+      case 'list_sessions': case 'session_list': return reply(this.server.listSessions())
+      case 'set_model': case 'session_set_model': return reply(this.server.setModel(sid(), modelParam(p.modelId ?? p.model) ?? null))
+      case 'cancel': case 'session_cancel': return reply(this.server.cancel(sid()))
+      case 'close_session': case 'session_close': return reply(this.server.closeSession(sid()))
+      case 'respond_permission': case 'permission_respond':
+        if (typeof p.allow !== 'boolean') return fail(ACP_JSON_RPC_ERRORS.invalidParams, 'respond_permission requires a boolean allow parameter')
+        return reply(this.server.respondPermission(stringValue(p.permission_id), p.allow))
+      case 'pending_permissions': case 'permission_pending': return reply(this.server.pendingPermissions())
+      case 'respond_question': case 'question_respond': case 'respond_input': case 'input_respond':
+        return reply(this.server.respondQuestion(stringValue(p.input_id), stringValue(p.answer)))
+      case 'pending_questions': case 'question_pending': case 'pending_inputs': return reply(this.server.pendingQuestions())
+      case 'prompt': case 'session_prompt': {
+        const sessionId = sid()
+        if (!this.server.sessions.get(sessionId)) return fail(ACP_JSON_RPC_ERRORS.invalidRequest, `unknown session: ${sessionId}`)
+        const worker = this.runPromptWorker(req, sessionId, extractPromptText(p), send)
+        this.workers.add(worker)
+        void worker.then(() => this.workers.delete(worker), () => this.workers.delete(worker))
         return
-        }
-      case 'list_sessions':
-      case 'session_list':
-        await this.result(request, this.server.listSessions(), send)
-        return
-      case 'set_model':
-      case 'session_set_model':
-        await this.result(
-          request,
-          this.server.setModel(
-            sessionIdParameter(request.params),
-            modelParameter(request.params.modelId ?? request.params.model) ?? null,
-          ),
-          send,
-        )
-        return
-      case 'cancel':
-      case 'session_cancel':
-        await this.result(request, this.server.cancel(sessionIdParameter(request.params)), send)
-        return
-      case 'close_session':
-      case 'session_close':
-        await this.result(request, this.server.closeSession(sessionIdParameter(request.params)), send)
-        return
-      case 'respond_permission':
-      case 'permission_respond':
-        if (typeof request.params.allow !== 'boolean') {
-          if (request.canReply) {
-            await send(acpJsonRpcFailure(
-              request.id,
-              ACP_JSON_RPC_ERRORS.invalidParams,
-              'respond_permission requires a boolean allow parameter',
-            ))
-          }
-          return
-        }
-        await this.result(request, this.server.respondPermission(
-          stringParameter(request.params.permission_id),
-          request.params.allow,
-        ), send)
-        return
-      case 'pending_permissions':
-      case 'permission_pending':
-        await this.result(request, this.server.pendingPermissions(), send)
-        return
-      case 'respond_question':
-      case 'question_respond':
-      case 'respond_input':
-      case 'input_respond':
-        await this.result(request, this.server.respondQuestion(
-          stringParameter(request.params.input_id),
-          stringParameter(request.params.answer),
-        ), send)
-        return
-      case 'pending_questions':
-      case 'question_pending':
-      case 'pending_inputs':
-        await this.result(request, this.server.pendingQuestions(), send)
-        return
-      case 'prompt':
-      case 'session_prompt':
-        await this.startPrompt(request, send)
-        return
-      case 'shutdown':
-      case 'exit':
+      }
+      case 'shutdown': case 'exit':
         this.running = false
-        await this.result(request, { ok: true }, send)
+        await reply({ ok: true })
         this.stopPrompts()
         return
-      default:
-        if (request.canReply) {
-          await send(acpJsonRpcFailure(request.id, ACP_JSON_RPC_ERRORS.methodNotFound, `unknown method: ${request.method}`))
-        }
+      default: return fail(ACP_JSON_RPC_ERRORS.methodNotFound, `unknown method: ${req.method}`)
     }
   }
 
-  private async result(request: ParsedRequest, result: unknown, send: Sender): Promise<void> {
-    if (!request.canReply) {
-      return
-    }
-    await send(acpJsonRpcSuccess(request.id, result))
-  }
-
-  private async startPrompt(request: ParsedRequest, send: Sender): Promise<void> {
-    const sessionId = sessionIdParameter(request.params)
-    const session = this.server.sessions.get(sessionId)
-    if (!session) {
-      if (request.canReply) {
-        await send(acpJsonRpcFailure(request.id, ACP_JSON_RPC_ERRORS.invalidRequest, `unknown session: ${sessionId}`))
-      }
-      return
-    }
-    const text = extractPromptParameterText(request.params)
-    const worker = this.runPromptWorker(request, sessionId, text, send)
-    this.workers.add(worker)
-    void worker.then(
-      () => this.workers.delete(worker),
-      () => this.workers.delete(worker),
-    )
-  }
-
-  private async runPromptWorker(request: ParsedRequest, sessionId: string, text: string, send: Sender): Promise<void> {
+  private async runPromptWorker(req: ParsedRequest, sessionId: string, text: string, send: Sender): Promise<void> {
     let acceptsUpdates = true
     const prompt = this.server.prompt(sessionId, text, async event => {
-      if (!acceptsUpdates) {
-        return
-      }
-      await send(sessionUpdate(sessionId, request.canReply ? request.id : null, event))
+      if (!acceptsUpdates) return
+      await send({ jsonrpc: '2.0', method: 'session/update', params: { session_id: sessionId, request_id: req.canReply ? req.id : null, event } })
     })
     const outcome = await Promise.race([
-      prompt.then(
-        result => ({ kind: 'result' as const, result }),
-        error => ({ kind: 'error' as const, error }),
-      ),
+      prompt.then(result => ({ kind: 'result' as const, result }), error => ({ kind: 'error' as const, error })),
       aborted(this.promptShutdown.signal).then(async () => {
-        // Let an already-settling handler publish its contractual response;
-        // only detach workers that remain pending after shutdown cancellation.
-        await new Promise(resolve => setTimeout(resolve, 0))
+        await new Promise<void>(resolve => { const t = setTimeout(resolve, 0); t.unref?.() })
         return { kind: 'shutdown' as const }
       }),
     ])
     acceptsUpdates = false
-    if (outcome.kind === 'shutdown' || !request.canReply) {
-      return
-    }
-    if (outcome.kind === 'result') {
-      await send(acpJsonRpcSuccess(request.id, outcome.result))
-      return
-    }
-    await send(acpJsonRpcFailure(request.id, ACP_JSON_RPC_ERRORS.internalError, errorMessage(outcome.error)))
+    if (outcome.kind === 'shutdown' || !req.canReply) return
+    await send(outcome.kind === 'result'
+      ? acpJsonRpcSuccess(req.id, outcome.result)
+      : acpJsonRpcFailure(req.id, ACP_JSON_RPC_ERRORS.internalError, errorMessage(outcome.error)))
   }
 
   private stopPrompts(): void {
     this.server.shutdown()
-    if (!this.promptShutdown.signal.aborted) {
-      this.promptShutdown.abort()
-    }
+    if (!this.promptShutdown.signal.aborted) this.promptShutdown.abort()
   }
 }
 
 /** Serve an ACP JSON-RPC endpoint from injected Bun/WHATWG stdio streams. */
-export async function serveACPStdio(
-  server: AcpServer,
-  input: ReadableStream<Uint8Array>,
-  write: AcpStdioWriter,
-): Promise<void> {
-  await new StdioJsonRpcServer(server).serve(input, write)
-}
+export const serveACPStdio = (server: AcpServer, input: ReadableStream<Uint8Array>, write: AcpStdioWriter): Promise<void> =>
+  new StdioJsonRpcServer(server).serve(input, write)
 
-function aborted(signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    return Promise.resolve()
-  }
-  return new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
-}
+const aborted = (signal: AbortSignal): Promise<void> =>
+  signal.aborted ? Promise.resolve() : new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength
-}
-
-function recordParameter(value: unknown): Record<string, unknown> | undefined {
-  return isAcpRecord(value) ? value : undefined
-}
-
-function stringParameter(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
-function sessionIdParameter(params: Readonly<Record<string, unknown>>): string {
-  return stringParameter(params.sessionId) || stringParameter(params.session_id)
-}
-
-function extractPromptParameterText(params: Readonly<Record<string, unknown>>): string {
+function extractPromptText(params: Readonly<Record<string, unknown>>): string {
   if (Array.isArray(params.prompt)) {
     const parts: string[] = []
     for (const block of params.prompt) {
-      if (typeof block === 'string') {
-        parts.push(block)
-      } else if (isAcpRecord(block)) {
-        if (typeof block.text === 'string') {
-          parts.push(block.text)
-        } else if (block.type === 'resource' && isAcpRecord(block.resource) && typeof block.resource.text === 'string') {
-          parts.push(block.resource.text)
-        }
+      if (typeof block === 'string') parts.push(block)
+      else if (isAcpRecord(block)) {
+        if (typeof block.text === 'string') parts.push(block.text)
+        else if (block.type === 'resource' && isAcpRecord(block.resource) && typeof block.resource.text === 'string') parts.push(block.resource.text)
       }
     }
     return parts.join('\n')
   }
-  if (typeof params.text === 'string') {
-    return params.text
-  }
-  return stringParameter(params.prompt)
-}
-
-function modelParameter(value: unknown): string | null | undefined {
-  if (value === null || typeof value === 'string') {
-    return value
-  }
-  return undefined
-}
-
-function sessionUpdate(sessionId: string, requestId: AcpJsonRpcId, event: AcpWireEvent): Record<string, unknown> {
-  return {
-    jsonrpc: '2.0',
-    method: 'session/update',
-    params: {
-      session_id: sessionId,
-      request_id: requestId,
-      event,
-    },
-  }
+  return typeof params.text === 'string' ? params.text : stringValue(params.prompt)
 }

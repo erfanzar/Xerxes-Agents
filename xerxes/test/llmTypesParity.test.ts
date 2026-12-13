@@ -6,23 +6,19 @@ import { expect, test } from 'bun:test'
 import { LLMConfig } from '../src/core/config.js'
 import { ProviderError } from '../src/core/errors.js'
 import {
-  OpenAiCompatibleClient,
   closeLlmClient,
   completeLlm,
   formatLlmMessages,
   getLlmModelInfo,
+  OpenAiCompatibleClient,
   processLlmStream,
-  type CompletionRequest,
+  withLlmClient,
+  type FetchImplementation,
   type LlmClient,
   type LlmDelta,
-  withLlmClient,
 } from '../src/llms/client.js'
-import {
-  PROVIDERS,
-  detectProvider,
-  providerModel,
-  resolveProvider,
-} from '../src/llms/providerRegistry.js'
+import { clearReportedCapabilities, reportModelCapability } from '../src/llms/modelsDev.js'
+import { detectProvider, providerModel, PROVIDERS, resolveProvider, type ProviderName } from '../src/llms/providerRegistry.js'
 import { messagesFromOpenAi } from '../src/streaming/messages.js'
 import { messageText } from '../src/types/messages.js'
 import {
@@ -31,44 +27,29 @@ import {
   toolDefinitionFromOpenAi,
   toolDefinitionToOpenAi,
 } from '../src/types/oaiProtocols.js'
+import { sseResponse } from './support/mockProvider.js'
 
-const EMPTY_LLM: LlmClient = {
-  async *stream(_request: CompletionRequest): AsyncGenerator<LlmDelta> {},
+const sseEvents = (events: readonly Record<string, unknown>[]) =>
+  sseResponse([...events.map(e => `data: ${JSON.stringify(e)}\n\n`), 'data: [DONE]\n\n'])
+
+const oaiClient = (providerName: ProviderName, baseUrl: string, fetchImplementation: FetchImplementation) =>
+  new OpenAiCompatibleClient({ providerName, apiKey: 'test-key', baseUrl, fetchImplementation })
+
+async function collect(stream: AsyncIterable<LlmDelta>): Promise<LlmDelta[]> {
+  const events: LlmDelta[] = []
+  for await (const e of stream) events.push(e)
+  return events
 }
 
 test('native LLM configuration keeps validated defaults and explicit sampling controls', () => {
-  const defaults = new LLMConfig({}, {})
-  expect(defaults).toMatchObject({
-    model: 'gpt-4',
-    temperature: 0.6,
-    topK: 64,
-    maxTokens: 32_768,
-    enableStreaming: true,
+  expect(new LLMConfig({}, {})).toMatchObject({ model: 'gpt-4', temperature: 0.6, topK: 64, maxTokens: 32_768, enableStreaming: true })
+  expect(new LLMConfig({
+    model: 'claude-3', temperature: 0.5, max_tokens: 4_096, top_p: 0.8, top_k: 20,
+    frequency_penalty: 0.4, presence_penalty: 0.3, repetition_penalty: 1.15, enable_streaming: false,
+  }, {})).toMatchObject({
+    model: 'claude-3', temperature: 0.5, maxTokens: 4_096, topP: 0.8, topK: 20,
+    frequencyPenalty: 0.4, presencePenalty: 0.3, repetitionPenalty: 1.15, enableStreaming: false,
   })
-
-  const configured = new LLMConfig({
-    model: 'claude-3',
-    temperature: 0.5,
-    max_tokens: 4_096,
-    top_p: 0.8,
-    top_k: 20,
-    frequency_penalty: 0.4,
-    presence_penalty: 0.3,
-    repetition_penalty: 1.15,
-    enable_streaming: false,
-  }, {})
-  expect(configured).toMatchObject({
-    model: 'claude-3',
-    temperature: 0.5,
-    maxTokens: 4_096,
-    topP: 0.8,
-    topK: 20,
-    frequencyPenalty: 0.4,
-    presencePenalty: 0.3,
-    repetitionPenalty: 1.15,
-    enableStreaming: false,
-  })
-
   expect(() => new LLMConfig({ model: '' }, {})).toThrow('llm.model')
   expect(new LLMConfig({ max_tokens: -1 }, {}).maxTokens).toBe(-1)
   expect(() => new LLMConfig({ max_tokens: -2 }, {})).toThrow('llm.maxTokens')
@@ -83,100 +64,47 @@ test('native completions collect stream-only clients, honor cleanup, and expose 
   const client: LlmClient = {
     async *stream(): AsyncGenerator<LlmDelta> {
       yield { content: 'Hello ', usage: { inputTokens: 9, outputTokens: 0 } }
-      yield {
-        content: 'world.',
-        thinking: 'Keep it concise.',
-        usage: { inputTokens: 0, outputTokens: 4 },
-        toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }],
-      }
+      yield { content: 'world.', thinking: 'Keep it concise.', usage: { inputTokens: 0, outputTokens: 4 }, toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }] }
       yield { finishReason: 'stop', usage: { inputTokens: 9, outputTokens: 4 } }
     },
     close: () => { closed += 1 },
   }
-
-  const completion = await completeLlm(client, {
-    model: 'anthropic/claude-sonnet-4-6',
-    messages: [{ role: 'user', content: 'Say hello.' }],
-  })
-  expect(completion).toEqual({
-    content: 'Hello world.',
-    thinking: 'Keep it concise.',
-    finishReason: 'stop',
+  const req = { model: 'anthropic/claude-sonnet-4-6', messages: [{ role: 'user' as const, content: 'Say hello.' }] }
+  expect(await completeLlm(client, req)).toEqual({
+    content: 'Hello world.', thinking: 'Keep it concise.', finishReason: 'stop',
     usage: { inputTokens: 9, outputTokens: 4 },
     toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }],
   })
 
   const streamedText: string[] = []
-  await expect(processLlmStream(client.stream({
-    model: 'anthropic/claude-sonnet-4-6',
-    messages: [{ role: 'user', content: 'Say hello.' }],
-  }), content => { streamedText.push(content) })).resolves.toBe('Hello world.')
+  await expect(processLlmStream(client.stream(req), c => { streamedText.push(c) })).resolves.toBe('Hello world.')
   expect(streamedText).toEqual(['Hello ', 'world.'])
 
   await withLlmClient(client, async () => 'done')
   await closeLlmClient({ async *stream(): AsyncGenerator<LlmDelta> {} })
   expect(closed).toBe(1)
-  expect(getLlmModelInfo('anthropic/claude-sonnet-4-6', {
-    temperature: 0.25,
-    maxTokens: 750_000,
-    contextLimit: 262_144,
-    stream: true,
-  })).toEqual({
-    provider: 'anthropic',
-    model: 'anthropic/claude-sonnet-4-6',
-    temperature: 0.25,
-    maxTokens: 750_000,
-    maxModelLen: 262_144,
-    stream: true,
+  expect(getLlmModelInfo('anthropic/claude-sonnet-4-6', { temperature: 0.25, maxTokens: 750_000, contextLimit: 262_144, stream: true })).toEqual({
+    provider: 'anthropic', model: 'anthropic/claude-sonnet-4-6', temperature: 0.25, maxTokens: 750_000, maxModelLen: 262_144, stream: true,
   })
   expect(getLlmModelInfo('unprefixed-model', {}, { provider: 'custom' })).not.toHaveProperty('maxModelLen')
   expect(formatLlmMessages([{ role: 'user', content: 'Hello' }], 'Be concise.')).toEqual([
-    { role: 'system', content: 'Be concise.' },
-    { role: 'user', content: 'Hello' },
+    { role: 'system', content: 'Be concise.' }, { role: 'user', content: 'Hello' },
   ])
 })
 
 test('OpenAI-compatible native completion requests do not require SSE and normalize tool and usage data', async () => {
   let payload: Record<string, unknown> | undefined
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.openai.com/v1',
-    fetchImplementation: async (_input, init) => {
-      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
-      return Response.json({
-        choices: [{
-          finish_reason: 'tool_calls',
-          message: {
-            content: 'I will read it.',
-            reasoning_content: 'Inspect the repository.',
-            tool_calls: [{ id: 'call-1', function: { name: 'ReadFile', arguments: '{"path":"README.md"}' } }],
-          },
-        }],
-        usage: {
-          prompt_tokens: 12,
-          completion_tokens: 5,
-          completion_tokens_details: { reasoning_tokens: 2 },
-        },
-      })
-    },
+  const client = oaiClient('openai', 'https://api.openai.com/v1', async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+    return Response.json({
+      choices: [{ finish_reason: 'tool_calls', message: { content: 'I will read it.', reasoning_content: 'Inspect the repository.', tool_calls: [{ id: 'call-1', function: { name: 'ReadFile', arguments: '{"path":"README.md"}' } }] } }],
+      usage: { prompt_tokens: 12, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 2 } },
+    })
   })
-
-  const completion = await completeLlm(client, {
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'Read the README.' }],
-  })
-
-  expect(payload).toEqual({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'Read the README.' }],
-    stream: false,
-    max_tokens: 32_768,
-  })
+  const completion = await completeLlm(client, { model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Read the README.' }] })
+  expect(payload).toEqual({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Read the README.' }], stream: false, max_tokens: 32_768 })
   expect(completion).toEqual({
-    content: 'I will read it.',
-    thinking: 'Inspect the repository.',
-    finishReason: 'tool_calls',
+    content: 'I will read it.', thinking: 'Inspect the repository.', finishReason: 'tool_calls',
     usage: { inputTokens: 12, outputTokens: 5, reasoningTokens: 2 },
     toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }],
   })
@@ -184,106 +112,47 @@ test('OpenAI-compatible native completion requests do not require SSE and normal
 
 test('OpenAI-compatible streams retain reasoning without guessing custom-gateway sampling extensions', async () => {
   let payload: Record<string, unknown> | undefined
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'http://localhost:11556/v1/',
-    fetchImplementation: async (_input, init) => {
-      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
-      return sseResponse([
-        { choices: [{ delta: { reasoning_content: 'Inspect the request first.' } }] },
-        { choices: [{ delta: { content: 'Final answer.' }, finish_reason: 'stop' }] },
-      ])
-    },
+  const client = oaiClient('openai', 'http://localhost:11556/v1/', async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+    return sseEvents([
+      { choices: [{ delta: { reasoning_content: 'Inspect the request first.' } }] },
+      { choices: [{ delta: { content: 'Final answer.' }, finish_reason: 'stop' }] },
+    ])
   })
-
   const events = await collect(client.stream({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'Hello' }],
-    temperature: 0.5,
-    maxTokens: 4_096,
-    topP: 0.8,
-    topK: 20,
-    minP: 0.05,
-    repetitionPenalty: 1.15,
-    presencePenalty: 0.3,
-    frequencyPenalty: 0.4,
-    stop: ['END'],
-    extraBody: { chat_template_kwargs: { enable_thinking: true } },
+    model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }],
+    temperature: 0.5, maxTokens: 4_096, topP: 0.8, topK: 20, minP: 0.05, repetitionPenalty: 1.15,
+    presencePenalty: 0.3, frequencyPenalty: 0.4, stop: ['END'], extraBody: { chat_template_kwargs: { enable_thinking: true } },
   }))
-
   expect(payload).toEqual({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'Hello' }],
-    stream: true,
-    temperature: 0.5,
-    max_tokens: 4_096,
-    top_p: 0.8,
-    frequency_penalty: 0.4,
-    presence_penalty: 0.3,
-    stop: ['END'],
-    chat_template_kwargs: { enable_thinking: true },
-    stream_options: { include_usage: true },
+    model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }], stream: true,
+    temperature: 0.5, max_tokens: 4_096, top_p: 0.8, frequency_penalty: 0.4, presence_penalty: 0.3,
+    stop: ['END'], chat_template_kwargs: { enable_thinking: true }, stream_options: { include_usage: true },
   })
   expect(payload).not.toHaveProperty('top_k')
   expect(payload).not.toHaveProperty('min_p')
   expect(payload).not.toHaveProperty('repetition_penalty')
-  expect(events).toEqual([
-    { thinking: 'Inspect the request first.' },
-    { content: 'Final answer.', finishReason: 'stop' },
-  ])
+  expect(events).toEqual([{ thinking: 'Inspect the request first.' }, { content: 'Final answer.', finishReason: 'stop' }])
 })
 
 test('OpenRouter receives its documented extended sampling fields', async () => {
   let payload: Record<string, unknown> | undefined
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openrouter',
-    apiKey: 'test-key',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    fetchImplementation: async (_input, init) => {
-      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
-      return sseResponse([])
-    },
+  const client = oaiClient('openrouter', 'https://openrouter.ai/api/v1', async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+    return sseEvents([])
   })
-
-  await collect(client.stream({
-    model: 'anthropic/claude-sonnet-4.6',
-    messages: [{ role: 'user', content: 'Hello' }],
-    topK: 20,
-    minP: 0.05,
-    repetitionPenalty: 1.15,
-  }))
-
-  expect(payload).toMatchObject({
-    top_k: 20,
-    min_p: 0.05,
-    repetition_penalty: 1.15,
-  })
+  await collect(client.stream({ model: 'anthropic/claude-sonnet-4.6', messages: [{ role: 'user', content: 'Hello' }], topK: 20, minP: 0.05, repetitionPenalty: 1.15 }))
+  expect(payload).toMatchObject({ top_k: 20, min_p: 0.05, repetition_penalty: 1.15 })
 })
 
 test('vendor and custom OpenAI-compatible endpoints omit non-standard sampling fields', async () => {
-  const providers = ['custom', 'deepseek', 'qwen', 'zhipu', 'minimax'] as const
-
-  for (const providerName of providers) {
+  for (const providerName of ['custom', 'deepseek', 'qwen', 'zhipu', 'minimax'] as const) {
     let payload: Record<string, unknown> | undefined
-    const client = new OpenAiCompatibleClient({
-      providerName,
-      apiKey: 'test-key',
-      baseUrl: `https://${providerName}.example.test/v1`,
-      fetchImplementation: async (_input, init) => {
-        payload = JSON.parse(String(init?.body)) as Record<string, unknown>
-        return sseResponse([])
-      },
+    const client = oaiClient(providerName, `https://${providerName}.example.test/v1`, async (_input, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+      return sseEvents([])
     })
-
-    await collect(client.stream({
-      model: 'test-model',
-      messages: [{ role: 'user', content: 'Hello' }],
-      topK: 64,
-      minP: 0.05,
-      repetitionPenalty: 1.15,
-    }))
-
+    await collect(client.stream({ model: 'test-model', messages: [{ role: 'user', content: 'Hello' }], topK: 64, minP: 0.05, repetitionPenalty: 1.15 }))
     expect(payload).not.toHaveProperty('top_k')
     expect(payload).not.toHaveProperty('min_p')
     expect(payload).not.toHaveProperty('repetition_penalty')
@@ -292,30 +161,15 @@ test('vendor and custom OpenAI-compatible endpoints omit non-standard sampling f
 
 test('official OpenAI endpoints retain standard penalties while omitting incompatible sampling fields', async () => {
   let payload: Record<string, unknown> | undefined
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.openai.com/v1',
-    fetchImplementation: async (_input, init) => {
-      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
-      return sseResponse([])
-    },
+  const client = oaiClient('openai', 'https://api.openai.com/v1', async (_input, init) => {
+    payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+    return sseEvents([])
   })
-
   await collect(client.stream({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'Hello' }],
-    topK: 20,
-    minP: 0.05,
-    repetitionPenalty: 1.15,
-    presencePenalty: 0.3,
-    frequencyPenalty: 0.4,
+    model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello' }],
+    topK: 20, minP: 0.05, repetitionPenalty: 1.15, presencePenalty: 0.3, frequencyPenalty: 0.4,
   }))
-
-  expect(payload).toMatchObject({
-    presence_penalty: 0.3,
-    frequency_penalty: 0.4,
-  })
+  expect(payload).toMatchObject({ presence_penalty: 0.3, frequency_penalty: 0.4 })
   expect(payload).not.toHaveProperty('top_k')
   expect(payload).not.toHaveProperty('min_p')
   expect(payload).not.toHaveProperty('repetition_penalty')
@@ -323,24 +177,13 @@ test('official OpenAI endpoints retain standard penalties while omitting incompa
 
 test('Kimi Code keeps its fixed temperature and omits unsupported extended sampling fields', async () => {
   const payloads: Record<string, unknown>[] = []
-  const client = new OpenAiCompatibleClient({
-    providerName: 'kimi-code',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.kimi.com/coding/v1',
-    fetchImplementation: async (_input, init) => {
-      payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
-      return sseResponse([])
-    },
+  const client = oaiClient('kimi-code', 'https://api.kimi.com/coding/v1', async (_input, init) => {
+    payloads.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+    return sseEvents([])
   })
-
-  const request = {
-    model: 'kimi-for-coding',
-    messages: [{ role: 'user' as const, content: 'Hello' }],
-    topK: 64,
-  }
+  const request = { model: 'kimi-for-coding', messages: [{ role: 'user' as const, content: 'Hello' }], topK: 64 }
   await collect(client.stream({ ...request, temperature: 0.6 }))
   await collect(client.stream({ ...request, temperature: 1 }))
-
   expect(payloads[0]).not.toHaveProperty('temperature')
   expect(payloads[0]).not.toHaveProperty('top_k')
   expect(payloads[1]).toMatchObject({ temperature: 1 })
@@ -354,11 +197,7 @@ test('provider registry retains routing without static context-window capabiliti
   expect(resolveProvider('sonnet', { provider: 'claude-code' })).toBe('claude-code')
   expect(resolveProvider('sonnet', { base_url: 'claude-code://local' })).toBe('claude-code')
   expect(providerModel('claude-code/opus', 'claude-code')).toBe('opus')
-  expect(PROVIDERS.openrouter).toMatchObject({
-    transport: 'openai',
-    apiKeyEnv: 'OPENROUTER_API_KEY',
-    baseUrl: 'https://openrouter.ai/api/v1',
-  })
+  expect(PROVIDERS.openrouter).toMatchObject({ transport: 'openai', apiKeyEnv: 'OPENROUTER_API_KEY', baseUrl: 'https://openrouter.ai/api/v1' })
   expect(providerModel('anthropic/claude-sonnet-4.5', 'openrouter')).toBe('anthropic/claude-sonnet-4.5')
   for (const provider of Object.values(PROVIDERS)) {
     expect(provider).not.toHaveProperty('contextLimit')
@@ -378,93 +217,38 @@ test('native OpenAI message and tool conversion covers every supported role with
     { role: 'assistant', content: 'Hi there', thinking: 'Be concise.' },
     { role: 'tool', content: 'result', tool_call_id: 'tc_1', name: 'Search' },
   ])
-
-  const openAiTool = {
-    type: 'function' as const,
-    function: {
-      name: 'search',
-      description: 'Search the web',
-      parameters: { type: 'object', properties: { query: { type: 'string' } } },
-    },
-  }
+  const openAiTool = { type: 'function' as const, function: { name: 'search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } } } } }
   expect(toolDefinitionToOpenAi(toolDefinitionFromOpenAi(openAiTool))).toEqual(openAiTool)
-  expect(messageText({
-    role: 'user',
-    content: [
-      { type: 'text', text: 'Inspect ' },
-      { type: 'image_url', image_url: { url: 'https://example.test/image.png' } },
-      { type: 'text', text: 'this.' },
-    ],
-  })).toBe('Inspect this.')
+  expect(messageText({ role: 'user', content: [{ type: 'text', text: 'Inspect ' }, { type: 'image_url', image_url: { url: 'https://example.test/image.png' } }, { type: 'text', text: 'this.' }] })).toBe('Inspect this.')
   expect(() => parseOpenAiProtocolMessage({ role: 'unknown', content: 'test' })).toThrow(OpenAiProtocolValidationError)
 })
 
 test('OpenAI-compatible streams throw on in-stream error payloads instead of skipping them', async () => {
-  const structured = new OpenAiCompatibleClient({
-    providerName: 'openrouter',
-    apiKey: 'test-key',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    fetchImplementation: async () => sseResponse([
-      { choices: [{ delta: { content: 'partial' } }] },
-      { error: { code: 502, message: 'Provider returned error' } },
-    ]),
-  })
-  await expect(collect(structured.stream({
-    model: 'anthropic/claude-sonnet-4.5',
-    messages: [{ role: 'user', content: 'hi' }],
-  }))).rejects.toThrow('stream returned API error (502): Provider returned error')
-
-  const plain = new OpenAiCompatibleClient({
-    providerName: 'openrouter',
-    apiKey: 'test-key',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    fetchImplementation: async () => sseResponse([{ error: 'stream broke' }]),
-  })
-  await expect(collect(plain.stream({
-    model: 'anthropic/claude-sonnet-4.5',
-    messages: [{ role: 'user', content: 'hi' }],
-  }))).rejects.toThrow('stream returned API error: stream broke')
+  const req = { model: 'anthropic/claude-sonnet-4.5', messages: [{ role: 'user' as const, content: 'hi' }] }
+  const structured = oaiClient('openrouter', 'https://openrouter.ai/api/v1', async () => sseEvents([
+    { choices: [{ delta: { content: 'partial' } }] },
+    { error: { code: 502, message: 'Provider returned error' } },
+  ]))
+  await expect(collect(structured.stream(req))).rejects.toThrow('stream returned API error (502): Provider returned error')
+  const plain = oaiClient('openrouter', 'https://openrouter.ai/api/v1', async () => sseEvents([{ error: 'stream broke' }]))
+  await expect(collect(plain.stream(req))).rejects.toThrow('stream returned API error: stream broke')
 })
 
 test('OpenAI-compatible streams append tool-call continuations that omit the chunk index', async () => {
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.openai.com/v1',
-    fetchImplementation: async () => sseResponse([
-      {
-        choices: [{
-          delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'ReadFile', arguments: '{"path":' } }] },
-        }],
-      },
-      { choices: [{ delta: { tool_calls: [{ function: { arguments: '"README.md"}' } }] } }] },
-      { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
-    ]),
-  })
-
-  const events = await collect(client.stream({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'read the file' }],
-  }))
-
-  expect(events).toContainEqual({
+  const client = oaiClient('openai', 'https://api.openai.com/v1', async () => sseEvents([
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'ReadFile', arguments: '{"path":' } }] } }] },
+    { choices: [{ delta: { tool_calls: [{ function: { arguments: '"README.md"}' } }] } }] },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
+  ]))
+  expect(await collect(client.stream({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'read the file' }] }))).toContainEqual({
     finishReason: 'tool_calls',
     toolCalls: [{ id: 'call-1', type: 'function', function: { name: 'ReadFile', arguments: { path: 'README.md' } } }],
   })
 })
 
 test('OpenAI-compatible HTTP failures cap quoted provider error bodies', async () => {
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.openai.com/v1',
-    fetchImplementation: async () => new Response('x'.repeat(8_192), { status: 500 }),
-  })
-
-  const failure = await collect(client.stream({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'hi' }],
-  })).catch(error => error)
+  const client = oaiClient('openai', 'https://api.openai.com/v1', async () => new Response('x'.repeat(8_192), { status: 500 }))
+  const failure = await collect(client.stream({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] })).catch(e => e)
   expect(failure).toBeInstanceOf(ProviderError)
   expect(failure.message).toBe(`Client openai: stream request failed (500): ${'x'.repeat(4_096)}`)
 })
@@ -472,84 +256,48 @@ test('OpenAI-compatible HTTP failures cap quoted provider error bodies', async (
 test('OpenAI-compatible streams cancel the response body when the consumer exits early', async () => {
   let cancelled = false
   const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'))
-    },
-    cancel() {
-      cancelled = true
-    },
+    start(c) { c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n')) },
+    cancel() { cancelled = true },
   })
-  const client = new OpenAiCompatibleClient({
-    providerName: 'openai',
-    apiKey: 'test-key',
-    baseUrl: 'https://api.openai.com/v1',
-    fetchImplementation: async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }),
-  })
-
-  for await (const event of client.stream({
-    model: 'gpt-4o-mini',
-    messages: [{ role: 'user', content: 'hi' }],
-  })) {
-    void event
-    break
-  }
-
+  const client = oaiClient('openai', 'https://api.openai.com/v1', async () => new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))
+  for await (const event of client.stream({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] })) { void event; break }
   expect(cancelled).toBe(true)
 })
 
-async function collect(stream: AsyncIterable<LlmDelta>): Promise<LlmDelta[]> {
-  const events: LlmDelta[] = []
-  for await (const event of stream) {
-    events.push(event)
-  }
-  return events
-}
-
-function sseResponse(events: readonly Record<string, unknown>[]): Response {
-  const body = `${events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')}data: [DONE]\n\n`
-  return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
-}
-
 test('OpenRouter marks cache breakpoints only for models billed with a cache-write price', async () => {
-  const { reportModelCapability, clearReportedCapabilities } = await import('../src/llms/modelsDev.js')
   const send = async (model: string) => {
     let payload: Record<string, unknown> | undefined
-    const client = new OpenAiCompatibleClient({
-      providerName: 'openrouter', apiKey: 'test-key', baseUrl: 'https://openrouter.ai/api/v1',
-      fetchImplementation: async (_input, init) => { payload = JSON.parse(String(init?.body)) as Record<string, unknown>; return sseResponse([]) },
+    const client = oaiClient('openrouter', 'https://openrouter.ai/api/v1', async (_input, init) => {
+      payload = JSON.parse(String(init?.body)) as Record<string, unknown>
+      return sseEvents([])
     })
-    await collect(client.stream({ model, messages: [
-      { role: 'system', content: 'You are Xerxes.' },
-      { role: 'user', content: 'Read a.ts' },
-      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: { path: 'a.ts' } } }] },
-      { role: 'tool', tool_call_id: 'c1', name: 'read', content: 'export {}' },
-    ] }))
+    await collect(client.stream({
+      model,
+      messages: [
+        { role: 'system', content: 'You are Xerxes.' },
+        { role: 'user', content: 'Read a.ts' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: { path: 'a.ts' } } }] },
+        { role: 'tool', tool_call_id: 'c1', name: 'read', content: 'export {}' },
+      ],
+    }))
     return payload!.messages as Record<string, unknown>[]
   }
   try {
-    // What OpenRouter's /models said: an explicit cache-write price.
     reportModelCapability('openrouter', 'anthropic/claude-sonnet-5', { cost: { input: 3, cacheWrite: 3.75, cacheRead: 0.3 } })
     const marked = await send('anthropic/claude-sonnet-5')
     expect(marked[0]).toEqual({ role: 'system', content: [{ type: 'text', text: 'You are Xerxes.', cache_control: { type: 'ephemeral' } }] })
     expect(marked.at(-1)).toMatchObject({ role: 'tool', content: [{ type: 'text', text: 'export {}', cache_control: { type: 'ephemeral' } }] })
-    // Messages in between are untouched, so the next step's prefix matches.
     expect(marked[1]).toEqual({ role: 'user', content: 'Read a.ts' })
-    // Automatic-caching upstreams (no cache-write price) get the plain request.
     reportModelCapability('openrouter', 'deepseek/deepseek-v4', { cost: { input: 0.3, cacheRead: 0.03 } })
-    const plain = await send('deepseek/deepseek-v4')
-    expect(JSON.stringify(plain)).not.toContain('cache_control')
+    expect(JSON.stringify(await send('deepseek/deepseek-v4'))).not.toContain('cache_control')
   } finally { clearReportedCapabilities() }
 })
 
 test('a zero in one cached-token field cannot hide a real cache read in another', async () => {
-  const client = new OpenAiCompatibleClient({
-    providerName: 'deepseek', apiKey: 'test-key', baseUrl: 'https://api.deepseek.com',
-    fetchImplementation: async () => sseResponse([
-      { choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] },
-      { choices: [], usage: { prompt_tokens: 600, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 500 } },
-    ]),
-  })
+  const client = oaiClient('deepseek', 'https://api.deepseek.com', async () => sseEvents([
+    { choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 600, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 0 }, prompt_cache_hit_tokens: 500 } },
+  ]))
   const events = await collect(client.stream({ model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] }))
-  const usage = events.find(event => 'usage' in event && event.usage)?.usage
-  expect(usage?.cacheReadTokens).toBe(500)
+  expect(events.find(e => 'usage' in e && e.usage)?.usage?.cacheReadTokens).toBe(500)
 })

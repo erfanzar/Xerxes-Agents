@@ -1,13 +1,14 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
+
 import { expect, test } from 'bun:test'
-import { ReactionChildUsage, ReactionExecutionError } from '../src/runtime/reactionUsage.js'
-import { ReactionMailbox } from '../src/runtime/reactionMailbox.js'
+
 import { ReactionDispatcher } from '../src/runtime/reactionDispatcher.js'
+import { ReactionMailbox } from '../src/runtime/reactionMailbox.js'
+import { ReactionChildUsage, ReactionExecutionError } from '../src/runtime/reactionUsage.js'
 
 test('reaction child usage counts new children once and excludes preexisting agents', () => {
-  const meter = new ReactionChildUsage()
-  const parent = { inputTokens: 100, outputTokens: 20, complete: true }
+  const meter = new ReactionChildUsage(), parent = { inputTokens: 100, outputTokens: 20, complete: true }
   expect(meter.addTo(parent)).toEqual(parent)
   meter.observe({ agent_id: 'old', input_tokens: 900, output_tokens: 50 })
   meter.observe({ agent_id: 'new', task_index: 1, event: { type: 'turn_begin' } })
@@ -23,7 +24,7 @@ for (const cancelled of [false, true]) test(`reaction ${cancelled ? 'cancellatio
   mailbox.configure({ owner: 'owner', runId: 'watch', expiresAt: Date.now() + 60_000, maxReactions: 2, maxDurationMs: 5000 })
   mailbox.offer('owner', 'watch', 1)
   const dispatcher = new ReactionDispatcher(mailbox, {
-    admit: async (_owner, work) => work(),
+    admit: async (_o, w) => w(),
     run: async () => {
       if (cancelled) mailbox.cancel('owner')
       throw new ReactionExecutionError(new Error('provider stopped'), { inputTokens: 120, outputTokens: 30, complete: false })

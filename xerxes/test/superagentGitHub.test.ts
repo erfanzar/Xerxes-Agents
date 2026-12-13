@@ -15,8 +15,7 @@ test('GitHub observations use fixed GET endpoints, explicit credentials and proj
     requests.push({ url, init })
     return Response.json([{ ...issue, title: 'fixture-token title', arbitrary: 'never project', pull_request: undefined }, { ...issue, number: 8, pull_request: {} }])
   } })
-  const result = await host('issues')
-  expect(requests).toHaveLength(1)
+  const result = await host('issues'); expect(requests).toHaveLength(1)
   expect(requests[0]?.url).toBe('https://api.github.com/repos/acme/project/issues?state=all&per_page=30')
   expect(requests[0]?.init).toMatchObject({ method: 'GET', redirect: 'manual', credentials: 'omit' })
   expect(new Headers(requests[0]?.init.headers).get('authorization')).toBe('Bearer fixture-token')
@@ -28,8 +27,7 @@ test('GitHub observations use fixed GET endpoints, explicit credentials and proj
 test('redaction stays bound to the credential actually sent if caller settings mutate later', async () => {
   const settings = { repository: 'acme/project', token: 'fixture-token', dnsLookup,
     fetcher: async () => Response.json([{ ...issue, body: 'echo fixture-token' }]) }
-  const host = createGitHubObservationHost(settings)
-  settings.token = 'rotated-fixture-value'
+  const host = createGitHubObservationHost(settings); settings.token = 'rotated-fixture-value'
   expect(JSON.stringify(await host('issues'))).not.toContain('fixture-token')
 })
 
@@ -63,35 +61,28 @@ test('redirects, malformed/oversized JSON and credential-bearing errors never le
 })
 
 test('an HTTP refusal does not wait forever for uncooperative body cleanup', async () => {
-  let finish = (): void => {}
-  const pending = new Promise<void>(resolve => { finish = resolve })
+  let finish = (): void => {}; const pending = new Promise<void>(resolve => { finish = resolve })
   const body = new ReadableStream<Uint8Array>({ cancel: () => pending })
   const host = createGitHubObservationHost({ repository: 'acme/project', dnsLookup, fetcher: async () => new Response(body, { status: 403 }) })
   const work = host('issues').then(() => 'resolved', () => 'refused')
-  try { expect(await Promise.race([work, Bun.sleep(50).then(() => 'hung')])).toBe('refused') }
-  finally { finish(); await work }
+  try { expect(await Promise.race([work, Bun.sleep(50).then(() => 'hung')])).toBe('refused') } finally { finish(); await work }
 })
 
 test('refusing a redirect cancels its unread body and never follows it', async () => {
-  let cancelled = false
-  const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true } })
+  let cancelled = false; const body = new ReadableStream<Uint8Array>({ cancel() { cancelled = true } })
   const host = createGitHubObservationHost({ repository: 'acme/project', dnsLookup,
     fetcher: async () => new Response(body, { status: 302, headers: { location: 'https://elsewhere.example/' } }) })
-  await expect(host('issues')).rejects.toThrow()
-  expect(cancelled).toBe(true)
+  await expect(host('issues')).rejects.toThrow(); expect(cancelled).toBe(true)
 })
 
 test('the bounded native client includes DNS in deadline and cancellation', async () => {
   for (const cancel of [false, true]) {
-    let finish = (_addresses: readonly string[]): void => {}; let calls = 0
-    const pending = new Promise<readonly string[]>(resolve => { finish = resolve })
-    const client = new PublicWebClient({ timeoutMs: 10, urlSafety: { dnsLookup: () => pending },
-      fetcher: async () => { calls += 1; return Response.json([]) } })
+    let finish = (_addresses: readonly string[]): void => {}; let calls = 0; const pending = new Promise<readonly string[]>(resolve => { finish = resolve })
+    const client = new PublicWebClient({ timeoutMs: 10, urlSafety: { dnsLookup: () => pending }, fetcher: async () => { calls += 1; return Response.json([]) } })
     const controller = new AbortController()
     const work = client.fetch('https://api.github.com/', {}, { signal: controller.signal }).then(() => 'resolved', () => 'refused')
     if (cancel) controller.abort()
-    try { expect(await Promise.race([work, Bun.sleep(100).then(() => 'hung')])).toBe('refused') }
-    finally { finish(['93.184.216.34']); await work }
+    try { expect(await Promise.race([work, Bun.sleep(100).then(() => 'hung')])).toBe('refused') } finally { finish(['93.184.216.34']); await work }
     expect(calls).toBe(0)
   }
 })
@@ -99,10 +90,8 @@ test('the bounded native client includes DNS in deadline and cancellation', asyn
 test('pre-abort and private DNS targets refuse without a request', async () => {
   let calls = 0
   const fetcher: WebFetch = async () => { calls += 1; return Response.json([]) }
-  const host = createGitHubObservationHost({ repository: 'acme/project', fetcher, dnsLookup })
-  const controller = new AbortController(); controller.abort()
+  const host = createGitHubObservationHost({ repository: 'acme/project', fetcher, dnsLookup }); const controller = new AbortController(); controller.abort()
   await expect(host('issues', controller.signal)).rejects.toThrow()
   const privateHost = createGitHubObservationHost({ repository: 'acme/project', fetcher, dnsLookup: async () => ['127.0.0.1'] })
-  await expect(privateHost('issues')).rejects.toThrow('GitHub observation unavailable')
-  expect(calls).toBe(0)
+  await expect(privateHost('issues')).rejects.toThrow('GitHub observation unavailable'); expect(calls).toBe(0)
 })

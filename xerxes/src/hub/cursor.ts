@@ -5,16 +5,6 @@ import { createHash } from 'node:crypto'
 
 import { HubProtocolError } from './protocol.js'
 
-/**
- * Server-side cursor codec. Clients treat cursors as opaque strings.
- *
- * A cursor names one position in one Hub stream and is bound to the scope it
- * was issued for: a cursor from a subscription over workspaces A,B cannot be
- * replayed against a subscription over C. Scope binding is about correctness
- * (no silently empty or foreign replay), not authorization; every event is
- * still checked against the reader's grants when it is read.
- */
-
 export interface HubCursor {
   readonly streamId: string
   readonly sequence: number
@@ -22,6 +12,9 @@ export interface HubCursor {
 }
 
 const PREFIX = 'hc1.'
+const SCOPE_KEY_CACHE_MAX = 256
+const SAFE_CURSOR_FIELD = /^[A-Za-z0-9_.:-]+$/u
+const scopeKeyCache = new Map<string, string>()
 
 export interface CursorScope {
   readonly workspaceIds: readonly string[]
@@ -29,23 +22,31 @@ export interface CursorScope {
 }
 
 export function cursorScopeKey(scope: CursorScope): string {
+  if (scope.workspaceIds.length === 1 && scope.sessionIds === undefined) {
+    const only = scope.workspaceIds[0]!
+    const cached = scopeKeyCache.get(only)
+    if (cached !== undefined) return cached
+    const key = createHash('sha256').update(JSON.stringify([[only], []])).digest('hex').slice(0, 16)
+    if (scopeKeyCache.size >= SCOPE_KEY_CACHE_MAX) scopeKeyCache.delete(scopeKeyCache.keys().next().value!)
+    scopeKeyCache.set(only, key)
+    return key
+  }
   const workspaces = [...new Set(scope.workspaceIds)].sort()
   const sessions = scope.sessionIds === undefined
     ? []
     : scope.sessionIds.length === 0
       ? 'empty'
       : [...new Set(scope.sessionIds)].sort()
-  return createHash('sha256')
-    .update(JSON.stringify([workspaces, sessions]))
-    .digest('hex')
-    .slice(0, 16)
+  return createHash('sha256').update(JSON.stringify([workspaces, sessions])).digest('hex').slice(0, 16)
 }
 
 export function encodeCursor(cursor: HubCursor): string {
   if (!Number.isSafeInteger(cursor.sequence) || cursor.sequence < 0) {
     throw new RangeError(`cursor sequence must be a non-negative safe integer, got ${cursor.sequence}`)
   }
-  const body = JSON.stringify({ s: cursor.streamId, n: cursor.sequence, k: cursor.scopeKey })
+  const body = SAFE_CURSOR_FIELD.test(cursor.streamId) && SAFE_CURSOR_FIELD.test(cursor.scopeKey)
+    ? `{"s":"${cursor.streamId}","n":${cursor.sequence},"k":"${cursor.scopeKey}"}`
+    : JSON.stringify({ s: cursor.streamId, n: cursor.sequence, k: cursor.scopeKey })
   return PREFIX + Buffer.from(body, 'utf8').toString('base64url')
 }
 
@@ -64,14 +65,10 @@ export function decodeCursor(text: string): HubCursor {
     throw new HubProtocolError('invalid_request', 'malformed cursor')
   }
   if (
-    typeof value !== 'object' ||
-    value === null ||
-    typeof (value as { s?: unknown }).s !== 'string' ||
-    (value as { s: string }).s.length === 0 ||
-    typeof (value as { k?: unknown }).k !== 'string' ||
-    (value as { k: string }).k.length === 0 ||
-    !Number.isSafeInteger((value as { n?: unknown }).n) ||
-    ((value as { n: number }).n) < 0
+    typeof value !== 'object' || value === null
+    || typeof (value as { s?: unknown }).s !== 'string' || (value as { s: string }).s.length === 0
+    || typeof (value as { k?: unknown }).k !== 'string' || (value as { k: string }).k.length === 0
+    || !Number.isSafeInteger((value as { n?: unknown }).n) || (value as { n: number }).n < 0
   ) {
     throw new HubProtocolError('invalid_request', 'malformed cursor')
   }
@@ -79,12 +76,6 @@ export function decodeCursor(text: string): HubCursor {
   return { streamId: record.s, sequence: record.n, scopeKey: record.k }
 }
 
-/**
- * Decode a cursor a client sent for a given stream and scope. A cursor from a
- * different stream (the Hub's store was replaced) reports `stream_replaced`;
- * one from a different scope is refused so a client cannot accidentally resume
- * a narrower or foreign subscription.
- */
 export function resolveClientCursor(
   text: string | undefined,
   expected: { readonly streamId: string; readonly scopeKey: string },

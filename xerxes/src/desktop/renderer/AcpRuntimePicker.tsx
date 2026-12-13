@@ -1,1981 +1,537 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * External Agent Runtime Switcher for Xerxes Desktop & VS Code.
- *
- * Lives right beside the model picker in the composer toolbar so users can
- * switch any thread seamlessly between native Xerxes, Claude Code (ACP /
- * stream-json), Google Antigravity (ACP), or any custom stdio ACP agent.
- */
-
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type ReactElement,
-  type RefObject,
-} from 'react'
-
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type RefObject } from 'react'
 import { ActionDialog } from './ActionDialog.js'
+import { RuntimeBrandIcon } from './BrandMark.js'
 import { CopyButton } from './CopyButton.js'
 import { Icon } from './Icon.js'
 import { PickerLayer } from './Overlays.js'
+import { useFixedPlacement } from './pickerPrimitives.js'
 import {
-  isCompanionAgent,
-  store,
-  type AcpAuthMethodInfo,
-  type AcpConfigOption,
-  type AcpConfigSelectOption,
-  type AcpExternalAgentInfo,
-  type AcpExternalModeOption,
-  type AcpExternalModelOption,
-  type AcpExternalThoughtLevelOption,
-  type AcpLoginStatus,
-  type AcpSessionBinding,
-  type Snapshot,
+  isCompanionAgent, store,
+  type AcpAuthMethodInfo, type AcpConfigOption, type AcpConfigSelectOption, type AcpExternalAgentInfo,
+  type AcpExternalModelOption, type AcpLoginStatus, type AcpSessionBinding, type Snapshot,
 } from './store.js'
-import { RuntimeBrandIcon } from './BrandMark.js'
 import type { AgentBrandProvider } from './XerxesSprites.js'
 
 export const DEFAULT_ACP_AGENTS: readonly AcpExternalAgentInfo[] = [
-  {
-    id: 'xerxes',
-    name: 'Xerxes',
-    provider: 'xerxes',
-    transport: 'native',
-    available: true,
-    description: 'Native multi-agent runtime & Immortals',
-  },
-  {
-    id: 'claude-code',
-    name: 'Claude Code',
-    provider: 'claude-code',
-    transport: 'claude-stream-json',
-    available: false,
-    installHint: 'Install Claude Code (`claude`) or `@zed-industries/claude-agent-acp`',
-    description: 'Anthropic Claude Code via ACP / stream-json',
-  },
-  {
-    id: 'antigravity',
-    name: 'Antigravity',
-    provider: 'antigravity',
-    transport: 'acp',
-    available: false,
-    installHint: 'Install Antigravity CLI (`agy`) so `agy acp` is on PATH, or set XERXES_ANTIGRAVITY_ACP_CMD',
-    description: 'Google Antigravity via ACP stdio',
-  },
-  {
-    id: 'codex',
-    name: 'Codex',
-    provider: 'codex',
-    transport: 'acp',
-    available: false,
-    installHint: 'Install `@agentclientprotocol/codex-acp` (`codex-acp`) or `@openai/codex` (`codex`), or set XERXES_CODEX_ACP_CMD',
-    description: 'OpenAI Codex via ACP / exec JSON',
-  },
+  { id: 'xerxes', name: 'Xerxes', provider: 'xerxes', transport: 'native', available: true, description: 'Native multi-agent runtime & Immortals' },
+  { id: 'claude-code', name: 'Claude Code', provider: 'claude-code', transport: 'claude-stream-json', available: false, installHint: 'Install Claude Code (`claude`) or `@zed-industries/claude-agent-acp`', description: 'Anthropic Claude Code via ACP / stream-json' },
+  { id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp', available: false, installHint: 'Install Antigravity CLI (`agy`) so `agy acp` is on PATH, or set XERXES_ANTIGRAVITY_ACP_CMD', description: 'Google Antigravity via ACP stdio' },
+  { id: 'codex', name: 'Codex', provider: 'codex', transport: 'acp', available: false, installHint: 'Install `@agentclientprotocol/codex-acp` (`codex-acp`) or `@openai/codex` (`codex`), or set XERXES_CODEX_ACP_CMD', description: 'OpenAI Codex via ACP / exec JSON' },
 ]
 
-/** Merge discovered agents from `acp.agents` with the core Xerxes / Claude Code / Antigravity catalog. */
-export function resolveRuntimeList(
-  discovered: readonly AcpExternalAgentInfo[] | undefined,
-): readonly AcpExternalAgentInfo[] {
-  if (!discovered || discovered.length === 0) return DEFAULT_ACP_AGENTS
-  const byId = new Map<string, AcpExternalAgentInfo>()
-  for (const agent of discovered) {
-    byId.set(agent.id, agent)
-  }
-  const ordered: AcpExternalAgentInfo[] = []
-  for (const core of DEFAULT_ACP_AGENTS) {
-    ordered.push(byId.get(core.id) ?? core)
-    byId.delete(core.id)
-  }
-  for (const extra of byId.values()) {
-    ordered.push(extra)
-  }
-  return ordered
+export function resolveRuntimeList(discovered: readonly AcpExternalAgentInfo[] | undefined): readonly AcpExternalAgentInfo[] {
+  if (!discovered?.length) return DEFAULT_ACP_AGENTS
+  const byId = new Map(discovered.map(a => [a.id, a]))
+  return [...DEFAULT_ACP_AGENTS.map(c => { const h = byId.get(c.id); byId.delete(c.id); return h ?? c }), ...byId.values()]
 }
-
-export function transportBadgeLabel(transport: AcpExternalAgentInfo['transport']): string {
-  if (transport === 'native') return 'Native'
-  if (transport === 'claude-stream-json') return 'stream-json'
-  if (transport === 'codex-exec-json') return 'exec-json'
-  return 'ACP'
+export const transportBadgeLabel = (t: AcpExternalAgentInfo['transport']): string =>
+  t === 'native' ? 'Native' : t === 'claude-stream-json' ? 'stream-json' : t === 'codex-exec-json' ? 'exec-json' : 'ACP'
+export function runtimeSubtitle(a: AcpExternalAgentInfo): string {
+  if (a.id === 'xerxes') return 'Built-in runtime'
+  if (!a.available) return 'Not installed'
+  if (a.id === 'claude-code') return 'Claude Code CLI'
+  if (a.id === 'antigravity') return 'Antigravity CLI'
+  if (a.id === 'codex') return a.transport === 'acp' ? 'Codex ACP' : 'Codex CLI'
+  const cmd = a.command?.trim()
+  return cmd ? `${cmd.split(/[\\/]/).pop() || cmd} CLI` : 'ACP runtime'
 }
-
-/** Calm 1-line subtitle for each runtime row (zero raw backticks or transport jargon). */
-export function runtimeSubtitle(agent: AcpExternalAgentInfo): string {
-  if (agent.id === 'xerxes') return 'Built-in runtime'
-  if (!agent.available) return 'Not installed'
-  if (agent.id === 'claude-code') return 'Claude Code CLI'
-  if (agent.id === 'antigravity') return 'Antigravity CLI'
-  if (agent.id === 'codex') return agent.transport === 'acp' ? 'Codex ACP' : 'Codex CLI'
-  const cmd = agent.command?.trim()
-  if (cmd) {
-    const base = cmd.split(/[\\/]/).pop() || cmd
-    return `${base} CLI`
-  }
-  return 'ACP runtime'
+export function runtimeTooltip(a: AcpExternalAgentInfo): string {
+  if (a.id === 'xerxes') return 'Xerxes · Built-in runtime'
+  if (a.available) return [a.name, a.version ? `v${a.version}` : '', a.binaryPath || a.command || ''].filter(Boolean).join(' · ')
+  const hint = a.installHint?.replace(/`/g, '').trim()
+  return hint ? `${a.name} · Not installed (${hint})` : `${a.name} · Not installed`
 }
-
-/** Hover tooltip carrying binary path, version, or install hint without cluttering the menu. */
-export function runtimeTooltip(agent: AcpExternalAgentInfo): string {
-  if (agent.id === 'xerxes') return 'Xerxes · Built-in runtime'
-  if (agent.available) {
-    const pathText = agent.binaryPath || agent.command || ''
-    return [agent.name, agent.version ? `v${agent.version}` : '', pathText].filter(Boolean).join(' · ')
-  }
-  const cleanHint = agent.installHint?.replace(/`/g, '').trim()
-  return cleanHint ? `${agent.name} · Not installed (${cleanHint})` : `${agent.name} · Not installed`
-}
-
-/** Split an optional space-separated argument string, preserving simple single/double quoted tokens. */
 export function parseCustomArgs(raw: string): string[] {
-  const trimmed = raw.trim()
-  if (!trimmed) return []
-  const args: string[] = []
-  let current = ''
-  let quote: '"' | "'" | null = null
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i]!
-    if (quote) {
-      if (ch === quote) quote = null
-      else current += ch
-      continue
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch
-      continue
-    }
-    if (/\s/.test(ch)) {
-      if (current) {
-        args.push(current)
-        current = ''
-      }
-      continue
-    }
-    current += ch
+  const s = raw.trim()
+  if (!s) return []
+  const out: string[] = []; let cur = '', q: '"' | "'" | null = null
+  for (const ch of s) {
+    if (q) { if (ch === q) q = null; else cur += ch }
+    else if (ch === '"' || ch === "'") q = ch
+    else if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = '' } }
+    else cur += ch
   }
-  if (current) args.push(current)
-  return args
+  if (cur) out.push(cur)
+  return out
 }
 
-export function isExternalAcpBinding(
-  binding: AcpSessionBinding | null | undefined,
-): binding is AcpSessionBinding {
-  return Boolean(binding?.connected && binding.transport !== 'native')
+export const isExternalAcpBinding = (b: AcpSessionBinding | null | undefined): b is AcpSessionBinding => Boolean(b?.connected && b.transport !== 'native')
+export const activeAcpModelKnown = (b: AcpSessionBinding): string | null =>
+  (b.current_model_name || (b.current_model ? b.models?.find(o => o.id === b.current_model)?.name : undefined) || b.current_model || '').trim() || null
+export const activeAcpModelLabel = (b: AcpSessionBinding): string => activeAcpModelKnown(b) ?? `${b.name} default`
+export const activeAcpModeLabel = (b: AcpSessionBinding): string =>
+  (b.current_mode_name || (b.current_mode ? b.modes?.find(o => o.id === b.current_mode)?.name : undefined) || b.current_mode || b.modes?.[0]?.name || 'Mode').trim()
+export function activeAcpThoughtLevelLabel(b: AcpSessionBinding): string | null {
+  const lvls = b.thought_levels ?? []
+  return lvls.length ? ((b.thought_level ? lvls.find(o => o.id === b.thought_level)?.name : undefined) || b.thought_level || lvls[0]?.name || '').trim() || null : null
 }
+export const isAcpConfigOptionEnabled = (o: Pick<AcpConfigOption, 'current_value'>): boolean =>
+  typeof o.current_value === 'boolean' ? o.current_value : String(o.current_value).trim().toLowerCase() === 'true'
 
-export function activeAcpModelKnown(binding: AcpSessionBinding): string | null {
-  const fromList = binding.current_model
-    ? binding.models?.find(option => option.id === binding.current_model)?.name
-    : undefined
-  const label = (binding.current_model_name || fromList || binding.current_model || '').trim()
-  return label || null
-}
-
-export function activeAcpModelLabel(binding: AcpSessionBinding): string {
-  return activeAcpModelKnown(binding) ?? `${binding.name} default`
-}
-
-export function activeAcpModeLabel(binding: AcpSessionBinding): string {
-  const fromList = binding.current_mode
-    ? binding.modes?.find(option => option.id === binding.current_mode)?.name
-    : undefined
-  return (binding.current_mode_name || fromList || binding.current_mode || binding.modes?.[0]?.name || 'Mode').trim()
-}
-
-export function activeAcpThoughtLevelLabel(binding: AcpSessionBinding): string | null {
-  const levels = binding.thought_levels ?? []
-  if (levels.length === 0) return null
-  const activeId = binding.thought_level
-  const fromList = activeId ? levels.find(option => option.id === activeId)?.name : undefined
-  const label = (fromList || activeId || levels[0]?.name || '').trim()
-  return label || null
-}
-
-export function isAcpConfigOptionEnabled(option: Pick<AcpConfigOption, 'current_value'>): boolean {
-  if (typeof option.current_value === 'boolean') return option.current_value
-  return String(option.current_value).trim().toLowerCase() === 'true'
-}
-
-export interface AcpConfigOptionGroup {
-  readonly group: string | null
-  readonly options: readonly AcpConfigSelectOption[]
-}
-
-/** Partition select options into ordered visual groups while preserving agent-supplied order. */
-export function groupAcpConfigSelectOptions(
-  options: readonly AcpConfigSelectOption[],
-): readonly AcpConfigOptionGroup[] {
-  const groups: Array<{ group: string | null; options: AcpConfigSelectOption[] }> = []
-  const byKey = new Map<string, { group: string | null; options: AcpConfigSelectOption[] }>()
-  for (const opt of options) {
-    const label = opt.group?.trim() || null
-    const key = label === null ? '__ungrouped__' : `g:${label}`
-    let bucket = byKey.get(key)
-    if (!bucket) {
-      bucket = { group: label, options: [] }
-      byKey.set(key, bucket)
-      groups.push(bucket)
-    }
-    bucket.options.push(opt)
+export interface AcpConfigOptionGroup { readonly group: string | null; readonly options: readonly AcpConfigSelectOption[] }
+export function groupAcpConfigSelectOptions(options: readonly AcpConfigSelectOption[]): readonly AcpConfigOptionGroup[] {
+  const groups: Array<{ group: string | null; options: AcpConfigSelectOption[] }> = [], byKey = new Map<string, { group: string | null; options: AcpConfigSelectOption[] }>()
+  for (const o of options) {
+    const label = o.group?.trim() || null, key = label === null ? '__ungrouped__' : `g:${label}`
+    let g = byKey.get(key)
+    if (!g) { g = { group: label, options: [] }; byKey.set(key, g); groups.push(g) }
+    g.options.push(o)
   }
   return groups
 }
-
-/** Extra select/boolean configOptions advertised by an ACP agent beyond Model, Thinking Level, and Mode. */
-export function extraAcpConfigOptions(binding: AcpSessionBinding): readonly AcpConfigOption[] {
-  const options = binding.config_options ?? []
-  if (options.length === 0) return []
-  const modelId = binding.model_config_id ?? 'model'
-  const thoughtId = binding.thought_level_config_id ?? 'thought_level'
-  const modeId = binding.mode_config_id ?? 'mode'
-  const extras: AcpConfigOption[] = []
-  for (const opt of options) {
-    const id = opt.id.trim().toLowerCase()
-    const category = opt.category?.trim().toLowerCase() ?? ''
-    if (id === modelId.toLowerCase() || id === 'model' || category === 'model') continue
-    if (id === thoughtId.toLowerCase() || id === 'thought_level' || category === 'thought_level') continue
-    if (id === modeId.toLowerCase() || id === 'mode' || category === 'mode') continue
-    if (opt.type === 'select' && opt.options.length > 0) {
-      extras.push(opt)
-    } else if (opt.type === 'boolean') {
-      extras.push(
-        opt.options.length > 0
-          ? opt
-          : {
-              ...opt,
-              options: [
-                { value: 'true', name: 'On' },
-                { value: 'false', name: 'Off' },
-              ],
-            },
-      )
-    }
-  }
-  return extras
+export function extraAcpConfigOptions(b: AcpSessionBinding): readonly AcpConfigOption[] {
+  const opts = b.config_options ?? []
+  if (!opts.length) return []
+  const reserved = new Set(['model', 'thought_level', 'mode', (b.model_config_id ?? 'model').toLowerCase(), (b.thought_level_config_id ?? 'thought_level').toLowerCase(), (b.mode_config_id ?? 'mode').toLowerCase()])
+  return opts.flatMap(o => {
+    if (reserved.has(o.id.trim().toLowerCase()) || reserved.has(o.category?.trim().toLowerCase() ?? '')) return []
+    if (o.type === 'select' && o.options.length) return [o]
+    if (o.type === 'boolean') return [o.options.length ? o : { ...o, options: [{ value: 'true', name: 'On' }, { value: 'false', name: 'Off' }] }]
+    return []
+  })
 }
-
-export function activeAcpConfigOptionLabel(option: AcpConfigOption): string {
-  if (option.type === 'boolean' || typeof option.current_value === 'boolean') {
-    const enabled = isAcpConfigOptionEnabled(option)
-    const key = enabled ? 'true' : 'false'
-    const matched = option.options.find(item => item.value.trim().toLowerCase() === key)?.name
-    return (matched || (enabled ? 'On' : 'Off')).trim()
+export function activeAcpConfigOptionLabel(o: AcpConfigOption): string {
+  if (o.type === 'boolean' || typeof o.current_value === 'boolean') {
+    const on = isAcpConfigOptionEnabled(o)
+    return (o.options.find(i => i.value.trim().toLowerCase() === String(on))?.name || (on ? 'On' : 'Off')).trim()
   }
-  const current = String(option.current_value ?? '')
-  const matched = current
-    ? option.options.find(item => item.value === current)?.name
-    : undefined
-  return (matched || current || option.options[0]?.name || option.name).trim()
+  const cur = String(o.current_value ?? '')
+  return ((cur ? o.options.find(i => i.value === cur)?.name : undefined) || cur || o.options[0]?.name || o.name).trim()
 }
+export const activeAcpSummaryParts = (b: AcpSessionBinding): readonly string[] =>
+  [activeAcpModelKnown(b), activeAcpThoughtLevelLabel(b), b.modes?.length ? activeAcpModeLabel(b) : null, ...extraAcpConfigOptions(b).map(activeAcpConfigOptionLabel)].filter((p): p is string => Boolean(p))
 
-/** Ordered active ACP metadata parts (`model`, `thinking`, `mode`, extra config options) for tooltips and VS Code pills. */
-export function activeAcpSummaryParts(binding: AcpSessionBinding): readonly string[] {
-  const parts: string[] = []
-  const model = activeAcpModelKnown(binding)
-  const thinking = activeAcpThoughtLevelLabel(binding)
-  const mode = binding.modes?.length ? activeAcpModeLabel(binding) : null
-  if (model) parts.push(model)
-  if (thinking) parts.push(thinking)
-  if (mode) parts.push(mode)
-  for (const extra of extraAcpConfigOptions(binding)) {
-    const label = activeAcpConfigOptionLabel(extra)
-    if (label) parts.push(label)
-  }
-  return parts
-}
-
-/** Only show a secondary raw ID when it conveys information beyond a slugified form of the label. */
-function shouldShowSecondaryId(name: string, id: string): boolean {
-  const cleanName = name.trim()
-  const cleanId = id.trim()
-  if (!cleanId || cleanId === cleanName) return false
-  const norm = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]+/g, '')
-  return norm(cleanName) !== norm(cleanId)
+const showSecId = (name: string, id: string): boolean => {
+  const a = name.trim(), b = id.trim()
+  return Boolean(b && b !== a && a.toLowerCase().replace(/[^a-z0-9]+/g, '') !== b.toLowerCase().replace(/[^a-z0-9]+/g, ''))
 }
 
 export interface EscapeKeyTarget {
   addEventListener(type: 'keydown', listener: (event: globalThis.KeyboardEvent) => void, capture?: boolean): void
   removeEventListener(type: 'keydown', listener: (event: globalThis.KeyboardEvent) => void, capture?: boolean): void
 }
-
-/**
- * Attach a capture-phase Escape listener so open ACP popovers close reliably
- * even when focus moved outside the popup (and without arming global Escape stop).
- */
-export function attachEscapeCloseListener(
-  target: EscapeKeyTarget,
-  onClose: () => void,
-): () => void {
-  const onKeyDown = (event: globalThis.KeyboardEvent): void => {
-    if (event.key !== 'Escape') return
-    event.preventDefault()
-    event.stopPropagation()
-    event.stopImmediatePropagation?.()
-    onClose()
-  }
-  target.addEventListener('keydown', onKeyDown, true)
-  return () => target.removeEventListener('keydown', onKeyDown, true)
+export function attachEscapeCloseListener(target: EscapeKeyTarget, onClose: () => void): () => void {
+  const onKey = (e: globalThis.KeyboardEvent): void => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); onClose() } }
+  target.addEventListener('keydown', onKey, true)
+  return () => target.removeEventListener('keydown', onKey, true)
 }
-
 function useEscapeClose(open: boolean, onClose: () => void): void {
-  const latestClose = useRef(onClose)
-  latestClose.current = onClose
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return
-    return attachEscapeCloseListener(window, () => latestClose.current())
-  }, [open])
+  const ref = useRef(onClose); ref.current = onClose
+  useEffect(() => (open && typeof window !== 'undefined' ? attachEscapeCloseListener(window, () => ref.current()) : undefined), [open])
+}
+function useAnchoredPopup(open: boolean, triggerRef: RefObject<HTMLButtonElement | null>, popupRef: RefObject<HTMLDivElement | null>, align: 'left' | 'right' = 'left'): void {
+  useFixedPlacement(open, triggerRef, popupRef, (t, p) => {
+    const r = t.getBoundingClientRect()
+    p.style.position = 'fixed'; p.style.bottom = 'auto'; p.style.right = 'auto'
+    p.style.maxWidth = 'calc(100vw - 24px)'; p.style.maxHeight = `${Math.max(120, window.innerHeight - 24)}px`
+    const { width: w, height: h } = p.getBoundingClientRect()
+    const above = r.top - h - 8
+    p.style.left = `${Math.max(12, Math.min(align === 'right' ? r.right - w : r.left, window.innerWidth - w - 12))}px`
+    p.style.top = `${above >= 12 ? above : Math.max(12, Math.min(r.bottom + 8, window.innerHeight - h - 12))}px`
+  }, { observeAnchor: true }, [align])
 }
 
-function useAnchoredRuntimePopup(
-  open: boolean,
-  triggerRef: RefObject<HTMLButtonElement | null>,
-  popupRef: RefObject<HTMLDivElement | null>,
-  align: 'left' | 'right' = 'left',
-): void {
-  useLayoutEffect(() => {
-    if (!open || typeof window === 'undefined') return
-    const popup = popupRef.current
-    const trigger = triggerRef.current
-    if (!popup || !trigger) return
-    const place = (): void => {
-      const rect = trigger.getBoundingClientRect()
-      popup.style.position = 'fixed'
-      popup.style.bottom = 'auto'
-      popup.style.right = 'auto'
-      popup.style.maxWidth = 'calc(100vw - 24px)'
-      popup.style.maxHeight = `${Math.max(120, window.innerHeight - 24)}px`
-      const width = popup.getBoundingClientRect().width
-      const height = popup.getBoundingClientRect().height
-      const preferredLeft = align === 'right' ? rect.right - width : rect.left
-      const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - width - 12))
-      const aboveTop = rect.top - height - 8
-      const top =
-        aboveTop >= 12
-          ? aboveTop
-          : Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - height - 12))
-      popup.style.left = `${left}px`
-      popup.style.top = `${top}px`
-    }
-    place()
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
-    observer?.observe(popup)
-    observer?.observe(trigger)
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', place, true)
-    }
-  }, [open, triggerRef, popupRef, align])
-}
+const AcpErrorAlert = ({ error }: { readonly error: string | null | undefined }): ReactElement | null => error ? (
+  <div className="acp-pop__error" role="alert">
+    <span>{error}</span>
+    <button type="button" aria-label="Dismiss runtime error" onClick={() => store.clearAcpError()}><Icon name="close" size={11} /></button>
+  </div>
+) : null
 
-export interface AcpRuntimePickerProps {
-  readonly snap: Snapshot
-  readonly compact?: boolean
-  readonly defaultOpen?: boolean
-  readonly onConnect?: (
-    agentId: string,
-    custom?: { readonly command: string; readonly args?: readonly string[] },
-  ) => Promise<boolean> | boolean
-  readonly onDisconnect?: () => Promise<boolean> | boolean
-  readonly onRefresh?: () => Promise<void> | void
-}
+interface AcpChoiceItem { readonly id: string; readonly name: string; readonly description?: string; readonly group?: string }
 
-export function AcpRuntimePicker({
-  snap,
-  compact = false,
-  defaultOpen = false,
-  onConnect,
-  onDisconnect,
-  onRefresh,
-}: AcpRuntimePickerProps): ReactElement {
-  const [open, setOpen] = useState(defaultOpen)
-  const [customOpen, setCustomOpen] = useState(false)
-  const [customAgentId, setCustomAgentId] = useState('custom-acp')
-  const [customCommand, setCustomCommand] = useState('')
-  const [customArgs, setCustomArgs] = useState('')
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
-  const commandInputRef = useRef<HTMLInputElement>(null)
+function AcpChoicePicker(p: {
+  readonly snap: Snapshot; readonly binding: AcpSessionBinding; readonly defaultOpen?: boolean; readonly items: readonly AcpChoiceItem[]
+  readonly activeId: string; readonly allowFilter?: boolean; readonly showSecondaryId?: boolean; readonly showOptionTitle?: boolean
+  readonly grouped?: boolean; readonly caption?: string; readonly wrapperClass: string; readonly dataConfigId?: string
+  readonly chipClass: string; readonly dataMode?: string; readonly chipAriaLabel: string; readonly chipTitle: string
+  readonly chipLabelClass: string; readonly label: string; readonly popupClass: string; readonly dialogAriaLabel: string
+  readonly filterAriaLabel?: string; readonly filterPlaceholder?: string; readonly listAriaLabel: string; readonly emptyText?: string
+  readonly onPick: (id: string) => Promise<boolean> | boolean
+}): ReactElement {
+  const [open, setOpen] = useState(p.defaultOpen ?? false), [query, setQuery] = useState(''), [pending, setPending] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null), popupRef = useRef<HTMLDivElement>(null), filterRef = useRef<HTMLInputElement>(null)
+  const hasItems = p.items.length > 0, showFilter = Boolean(p.allowFilter) && p.items.length > 6
+  const online = p.snap.connection === 'online', busy = pending || Boolean(p.snap.acpConnecting)
 
-  const binding: AcpSessionBinding | null = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const displayBinding: AcpSessionBinding | null =
-    binding ?? (snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null)
-  const activeProvider: AgentBrandProvider = displayBinding ? displayBinding.provider : 'xerxes'
-  const activeId = displayBinding ? displayBinding.agent_id : 'xerxes'
-  const activeLabel = displayBinding ? displayBinding.name : 'Xerxes'
-  const connecting = Boolean(snap.acpConnecting)
-  const online = snap.connection === 'online'
-  const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents])
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return !p.allowFilter || !q ? p.items : p.items.filter(i => `${i.name}\0${i.id}\0${i.description ?? ''}\0${i.group ?? ''}`.toLowerCase().includes(q))
+  }, [p.items, query, p.allowFilter])
+  const buckets = useMemo(() => p.grouped ? groupAcpConfigSelectOptions(filtered.map(i => ({ value: i.id, name: i.name, ...(i.description ? { description: i.description } : {}), ...(i.group ? { group: i.group } : {}) }))) : [], [filtered, p.grouped])
+  const hasGroups = Boolean(p.grouped) && buckets.some(b => b.group !== null)
 
-  useAnchoredRuntimePopup(open, triggerRef, popupRef)
+  useAnchoredPopup(open && hasItems, triggerRef, popupRef, 'right')
+  useEffect(() => { if (open && hasItems) (showFilter ? filterRef.current : popupRef.current)?.focus() }, [open, hasItems, showFilter])
+  useEffect(() => { if (!hasItems && open) setOpen(false) }, [hasItems, open])
+  const close = (): void => { setOpen(false); setQuery(''); triggerRef.current?.focus() }
+  useEscapeClose(open && hasItems, close)
 
-  useEffect(() => {
-    if (!open) return
-    if (customOpen) commandInputRef.current?.focus()
-    else popupRef.current?.focus()
-  }, [open, customOpen])
-
-  const close = (): void => {
-    setOpen(false)
-    setCustomOpen(false)
-    triggerRef.current?.focus()
+  const pick = async (id: string): Promise<void> => {
+    if (busy || !online) return
+    if (id === p.activeId) { close(); return }
+    setPending(true)
+    try { if (await p.onPick(id)) close() } finally { setPending(false) }
   }
-
-  useEscapeClose(open, () => {
-    if (customOpen) setCustomOpen(false)
-    else close()
-  })
-
-  const toggle = (): void => {
-    if (open) {
-      close()
-      return
-    }
-    setOpen(true)
-    if (online) {
-      void Promise.resolve(onRefresh ? onRefresh() : store.refreshAcpAgents({ silent: true }))
-    }
-  }
-
-  const selectAgent = async (agent: AcpExternalAgentInfo): Promise<void> => {
-    if (connecting) return
-    if (agent.id === 'xerxes') {
-      if (!binding) {
-        close()
-        return
-      }
-      const ok = await (onDisconnect ? onDisconnect() : store.disconnectAcpAgent())
-      if (ok) close()
-      return
-    }
-    if (!agent.available && !isCompanionAgent(agent.id)) {
-      openCustomFor(agent)
-      return
-    }
-    if (binding?.agent_id === agent.id) {
-      close()
-      return
-    }
-    const ok = await (onConnect ? onConnect(agent.id) : store.connectAcpAgent(agent.id))
-    if (ok) close()
-  }
-
-  const openCustomFor = (agent?: AcpExternalAgentInfo): void => {
-    if (agent && agent.id !== 'xerxes') {
-      setCustomAgentId(agent.id)
-      setCustomCommand(agent.command ?? (agent.id === 'antigravity' ? 'agy' : agent.id === 'claude-code' ? 'claude-agent-acp' : ''))
-      setCustomArgs(agent.args?.join(' ') ?? (agent.id === 'antigravity' ? 'acp' : ''))
-    } else {
-      setCustomAgentId('custom-acp')
-      setCustomCommand('')
-      setCustomArgs('')
-    }
-    setCustomOpen(true)
-  }
-
-  const submitCustom = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    const rawCommand = customCommand.trim()
-    if (!rawCommand || connecting) return
-    const tokens = parseCustomArgs(rawCommand)
-    const command = tokens[0] ?? rawCommand
-    const inlineArgs = tokens.slice(1)
-    const extraArgs = parseCustomArgs(customArgs)
-    const args = [...inlineArgs, ...extraArgs]
-    const targetId = customAgentId.trim() || 'custom-acp'
-    const payload = args.length > 0 ? { command, args } : { command }
-    const ok = await (onConnect ? onConnect(targetId, payload) : store.connectAcpAgent(targetId, payload))
-    if (ok) close()
-  }
-
-  const onPopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (customOpen) setCustomOpen(false)
-      else close()
-    }
+  const renderItem = (item: AcpChoiceItem): ReactElement => {
+    const active = item.id === p.activeId, sec = p.showSecondaryId && !item.description && showSecId(item.name, item.id) ? item.id : undefined
+    return (
+      <button key={item.id} type="button" role="option" aria-selected={active} {...(p.showOptionTitle ? { title: item.id } : {})}
+        disabled={busy || !online} className={`acp-opt-row${active ? ' is-active' : ''}`} onClick={() => void pick(item.id)}>
+        <span className="acp-opt-row__body">
+          <span className="acp-opt-row__name">{item.name}</span>
+          {item.description ? <span className="acp-opt-row__desc">{item.description}</span> : sec ? <span className="acp-opt-row__id">{sec}</span> : null}
+        </span>
+        <span className="acp-opt-row__check" aria-hidden="true">{active ? <Icon name="check" size={13} /> : null}</span>
+      </button>
+    )
   }
 
   return (
-    <div className={`chipanchor composer__runtime${compact ? ' composer__runtime--compact' : ''}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`cchip composer__text acp-chip${binding ? ' is-external' : ''}${connecting ? ' is-connecting' : ''}${open ? ' is-open' : ''}`}
-        data-provider={activeProvider}
-        data-connected={binding ? 'true' : undefined}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`Agent runtime: ${activeLabel}${binding ? ` (${transportBadgeLabel(binding.transport)})` : ' (Native)'}`}
-        title={
-          binding
-            ? `Running via ${binding.name} (${transportBadgeLabel(binding.transport)}). Click to switch runtime.`
-            : 'Agent runtime: Xerxes (Native). Click to switch to Claude Code, Antigravity, or custom ACP.'
-        }
-        onClick={toggle}
-      >
-        <RuntimeBrandIcon
-          provider={activeProvider}
-          size={14}
-          className="acp-chip__glyph"
-        />
-        <span className="acp-chip__label">{connecting ? 'Connecting…' : activeLabel}</span>
-        {binding && <span className="acp-chip__live" aria-hidden="true" />}
+    <div className={p.wrapperClass} {...(p.dataConfigId ? { 'data-config-id': p.dataConfigId } : {})}>
+      <button ref={triggerRef} type="button" className={`${p.chipClass}${open ? ' is-open' : ''}`} data-provider={p.binding.provider}
+        {...(p.dataMode !== undefined ? { 'data-mode': p.dataMode || undefined } : {})} aria-haspopup="dialog" aria-expanded={open}
+        aria-label={p.chipAriaLabel} title={p.chipTitle} disabled={busy} onClick={() => (open ? close() : setOpen(true))}>
+        <span className={p.chipLabelClass}>{pending ? 'Switching…' : p.label}</span>
         <Icon name="caretDown" size={10} />
       </button>
-
-      <PickerLayer>
-        {open && (
-          <>
-            <div className="backdrop backdrop--clear" onClick={close} />
-            <div
-              ref={popupRef}
-              className={`acp-pop${customOpen ? ' is-custom-open' : ''}`}
-              role="dialog"
-              aria-label="Agent runtime"
-              tabIndex={-1}
-              onKeyDown={onPopupKeyDown}
-            >
-              {snap.acpError && (
-                <div className="acp-pop__error" role="alert">
-                  <span>{snap.acpError}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss runtime error"
-                    onClick={() => store.clearAcpError()}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
+      <PickerLayer>{open && <>
+        <div className="backdrop backdrop--clear" onClick={close} />
+        <div ref={popupRef} className={p.popupClass} role="dialog" aria-label={p.dialogAriaLabel} tabIndex={-1}
+          onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() } }}>
+          <AcpErrorAlert error={p.snap.acpError} />
+          {showFilter ? (
+            <label className="acp-optpop__search">
+              <Icon name="search" size={13} />
+              <input ref={filterRef} type="text" className="acp-optpop__filter" aria-label={p.filterAriaLabel} placeholder={p.filterPlaceholder} spellCheck={false} value={query} onChange={e => setQuery(e.target.value)} />
+            </label>
+          ) : p.caption ? <div className="acp-optpop__caption">{p.caption}</div> : null}
+          <div className="acp-optpop__list" role="listbox" aria-label={p.listAriaLabel}>
+            {!filtered.length ? <div className="acp-optpop__empty">{p.emptyText ?? 'No matching options'}</div>
+              : p.grouped ? buckets.map(b => (
+                <div key={b.group ?? '__default__'} className="acp-optpop__section" role={hasGroups && b.group ? 'group' : undefined} aria-label={hasGroups && b.group ? b.group : undefined}>
+                  {hasGroups && b.group && <div className="acp-optpop__group" role="presentation">{b.group}</div>}
+                  {b.options.map(c => renderItem({ id: c.value, name: c.name, ...(c.description ? { description: c.description } : {}), ...(c.group ? { group: c.group } : {}) }))}
                 </div>
-              )}
-
-              <div className="acp-pop__list" role="listbox" aria-label="Available agent runtimes">
-                {agents.map(agent => {
-                  const isActive = activeId === agent.id
-                  return (
-                    <div
-                      key={agent.id}
-                      className={`acp-row${isActive ? ' is-active' : ''}${!agent.available ? ' is-missing' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        title={runtimeTooltip(agent)}
-                        disabled={connecting || (!online && agent.id !== 'xerxes')}
-                        className="acp-row__btn"
-                        onClick={() => void selectAgent(agent)}
-                      >
-                        <span className="acp-row__glyph" data-provider={agent.provider}>
-                          <RuntimeBrandIcon provider={agent.provider} size={16} />
-                        </span>
-                        <span className="acp-row__body">
-                          <span className="acp-row__name">{agent.name}</span>
-                          <span className="acp-row__sub">{runtimeSubtitle(agent)}</span>
-                        </span>
-                        <span className="acp-row__check" aria-hidden="true">
-                          {isActive ? <Icon name="check" size={13} /> : null}
-                        </span>
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-
-              <div className="acp-pop__custom">
-                {!customOpen ? (
-                  <button
-                    type="button"
-                    className="acp-custom__toggle"
-                    disabled={!online || connecting}
-                    onClick={() => openCustomFor()}
-                  >
-                    <span className="acp-row__glyph" data-provider="acp">
-                      <RuntimeBrandIcon provider="acp" size={16} />
-                    </span>
-                    <span>Custom ACP…</span>
-                  </button>
-                ) : (
-                  <form className="acp-custom__form" onSubmit={event => void submitCustom(event)}>
-                    <div className="acp-custom__head">
-                      <RuntimeBrandIcon provider="acp" size={14} />
-                      <strong>Connect custom ACP</strong>
-                    </div>
-                    <label>
-                      Command
-                      <input
-                        ref={commandInputRef}
-                        type="text"
-                        className="acp-custom__input"
-                        placeholder="e.g. agy"
-                        spellCheck={false}
-                        value={customCommand}
-                        onChange={event => setCustomCommand(event.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Arguments (optional)
-                      <input
-                        type="text"
-                        className="acp-custom__input"
-                        placeholder="e.g. acp --stdio"
-                        spellCheck={false}
-                        value={customArgs}
-                        onChange={event => setCustomArgs(event.target.value)}
-                      />
-                    </label>
-                    <div className="acp-custom__actions">
-                      <button
-                        type="button"
-                        className="acp-custom__cancel"
-                        onClick={() => setCustomOpen(false)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        className="acp-custom__submit"
-                        disabled={!online || connecting || !customCommand.trim()}
-                      >
-                        {connecting ? 'Connecting…' : 'Connect'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </PickerLayer>
+              )) : filtered.map(renderItem)}
+          </div>
+        </div>
+      </>}</PickerLayer>
     </div>
   )
 }
 
-export interface AcpModelPickerProps {
-  readonly snap: Snapshot
-  readonly compact?: boolean
-  readonly defaultOpen?: boolean
-  readonly onSelectModel?: (modelId: string) => Promise<boolean> | boolean
+export interface AcpRuntimePickerProps {
+  readonly snap: Snapshot; readonly compact?: boolean; readonly defaultOpen?: boolean
+  readonly onConnect?: (agentId: string, custom?: { readonly command: string; readonly args?: readonly string[] }) => Promise<boolean> | boolean
+  readonly onDisconnect?: () => Promise<boolean> | boolean; readonly onRefresh?: () => Promise<void> | void
 }
 
-export function AcpModelPicker({
-  snap,
-  compact = false,
-  defaultOpen = false,
-  onSelectModel,
-}: AcpModelPickerProps): ReactElement | null {
+export function AcpRuntimePicker({ snap, compact = false, defaultOpen = false, onConnect, onDisconnect, onRefresh }: AcpRuntimePickerProps): ReactElement {
+  const [open, setOpen] = useState(defaultOpen), [customOpen, setCustomOpen] = useState(false)
+  const [customAgentId, setCustomAgentId] = useState('custom-acp'), [customCommand, setCustomCommand] = useState(''), [customArgs, setCustomArgs] = useState('')
+  const triggerRef = useRef<HTMLButtonElement>(null), popupRef = useRef<HTMLDivElement>(null), commandInputRef = useRef<HTMLInputElement>(null)
   const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const [open, setOpen] = useState(defaultOpen)
-  const [query, setQuery] = useState('')
-  const [pending, setPending] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
-  const filterRef = useRef<HTMLInputElement>(null)
+  const shown = binding ?? (snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null)
+  const activeProvider: AgentBrandProvider = shown ? shown.provider : 'xerxes', activeId = shown ? shown.agent_id : 'xerxes', activeLabel = shown ? shown.name : 'Xerxes'
+  const connecting = Boolean(snap.acpConnecting), online = snap.connection === 'online'
+  const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents])
 
-  const models: readonly AcpExternalModelOption[] = binding?.models ?? []
-  const hasModels = models.length > 0
-  const showFilter = models.length > 6
-  const online = snap.connection === 'online'
-  const busy = pending || Boolean(snap.acpConnecting)
+  useAnchoredPopup(open, triggerRef, popupRef)
+  useEffect(() => { if (open) (customOpen ? commandInputRef.current : popupRef.current)?.focus() }, [open, customOpen])
+  const close = (): void => { setOpen(false); setCustomOpen(false); triggerRef.current?.focus() }
+  useEscapeClose(open, () => { if (customOpen) setCustomOpen(false); else close() })
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return models
-    return models.filter(
-      option =>
-        option.name.toLowerCase().includes(needle) ||
-        option.id.toLowerCase().includes(needle) ||
-        (option.description?.toLowerCase().includes(needle) ?? false),
-    )
-  }, [models, query])
-
-  useAnchoredRuntimePopup(open && hasModels, triggerRef, popupRef, 'right')
-
-  useEffect(() => {
-    if (!open || !hasModels) return
-    if (showFilter) filterRef.current?.focus()
-    else popupRef.current?.focus()
-  }, [open, hasModels, showFilter])
-
-  useEffect(() => {
-    if (!hasModels && open) setOpen(false)
-  }, [hasModels, open])
-
-  const close = (): void => {
-    setOpen(false)
-    setQuery('')
-    triggerRef.current?.focus()
+  const openCustomFor = (a?: AcpExternalAgentInfo): void => {
+    if (a && a.id !== 'xerxes') {
+      setCustomAgentId(a.id); setCustomCommand(a.command ?? (a.id === 'antigravity' ? 'agy' : a.id === 'claude-code' ? 'claude-agent-acp' : '')); setCustomArgs(a.args?.join(' ') ?? (a.id === 'antigravity' ? 'acp' : ''))
+    } else { setCustomAgentId('custom-acp'); setCustomCommand(''); setCustomArgs('') }
+    setCustomOpen(true)
+  }
+  const selectAgent = async (a: AcpExternalAgentInfo): Promise<void> => {
+    if (connecting) return
+    if (a.id === 'xerxes') { if (!binding || await (onDisconnect ? onDisconnect() : store.disconnectAcpAgent())) close(); return }
+    if (!a.available && !isCompanionAgent(a.id)) { openCustomFor(a); return }
+    if (binding?.agent_id === a.id || await (onConnect ? onConnect(a.id) : store.connectAcpAgent(a.id))) close()
+  }
+  const submitCustom = async (e: FormEvent): Promise<void> => {
+    e.preventDefault()
+    const raw = customCommand.trim()
+    if (!raw || connecting) return
+    const tok = parseCustomArgs(raw), command = tok[0] ?? raw, args = [...tok.slice(1), ...parseCustomArgs(customArgs)]
+    const id = customAgentId.trim() || 'custom-acp', payload = args.length ? { command, args } : { command }
+    if (await (onConnect ? onConnect(id, payload) : store.connectAcpAgent(id, payload))) close()
   }
 
-  useEscapeClose(open && hasModels, close)
+  return (
+    <div className={`chipanchor composer__runtime${compact ? ' composer__runtime--compact' : ''}`}>
+      <button ref={triggerRef} type="button" className={`cchip composer__text acp-chip${binding ? ' is-external' : ''}${connecting ? ' is-connecting' : ''}${open ? ' is-open' : ''}`}
+        data-provider={activeProvider} data-connected={binding ? 'true' : undefined} aria-haspopup="dialog" aria-expanded={open}
+        aria-label={`Agent runtime: ${activeLabel}${binding ? ` (${transportBadgeLabel(binding.transport)})` : ' (Native)'}`}
+        title={binding ? `Running via ${binding.name} (${transportBadgeLabel(binding.transport)}). Click to switch runtime.` : 'Agent runtime: Xerxes (Native). Click to switch to Claude Code, Antigravity, or custom ACP.'}
+        onClick={() => { if (open) { close(); return } setOpen(true); if (online) void Promise.resolve(onRefresh ? onRefresh() : store.refreshAcpAgents({ silent: true })) }}>
+        <RuntimeBrandIcon provider={activeProvider} size={14} className="acp-chip__glyph" />
+        <span className="acp-chip__label">{connecting ? 'Connecting…' : activeLabel}</span>
+        {binding && <span className="acp-chip__live" aria-hidden="true" />}
+        <Icon name="caretDown" size={10} />
+      </button>
+      <PickerLayer>{open && <>
+        <div className="backdrop backdrop--clear" onClick={close} />
+        <div ref={popupRef} className={`acp-pop${customOpen ? ' is-custom-open' : ''}`} role="dialog" aria-label="Agent runtime" tabIndex={-1}
+          onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (customOpen) setCustomOpen(false); else close() } }}>
+          <AcpErrorAlert error={snap.acpError} />
+          <div className="acp-pop__list" role="listbox" aria-label="Available agent runtimes">
+            {agents.map(a => {
+              const active = activeId === a.id
+              return (
+                <div key={a.id} className={`acp-row${active ? ' is-active' : ''}${!a.available ? ' is-missing' : ''}`}>
+                  <button type="button" role="option" aria-selected={active} title={runtimeTooltip(a)} disabled={connecting || (!online && a.id !== 'xerxes')} className="acp-row__btn" onClick={() => void selectAgent(a)}>
+                    <span className="acp-row__glyph" data-provider={a.provider}><RuntimeBrandIcon provider={a.provider} size={16} /></span>
+                    <span className="acp-row__body"><span className="acp-row__name">{a.name}</span><span className="acp-row__sub">{runtimeSubtitle(a)}</span></span>
+                    <span className="acp-row__check" aria-hidden="true">{active ? <Icon name="check" size={13} /> : null}</span>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+          <div className="acp-pop__custom">
+            {!customOpen ? (
+              <button type="button" className="acp-custom__toggle" disabled={!online || connecting} onClick={() => openCustomFor()}>
+                <span className="acp-row__glyph" data-provider="acp"><RuntimeBrandIcon provider="acp" size={16} /></span><span>Custom ACP…</span>
+              </button>
+            ) : (
+              <form className="acp-custom__form" onSubmit={e => void submitCustom(e)}>
+                <div className="acp-custom__head"><RuntimeBrandIcon provider="acp" size={14} /><strong>Connect custom ACP</strong></div>
+                <label>Command<input ref={commandInputRef} type="text" className="acp-custom__input" placeholder="e.g. agy" spellCheck={false} value={customCommand} onChange={e => setCustomCommand(e.target.value)} /></label>
+                <label>Arguments (optional)<input type="text" className="acp-custom__input" placeholder="e.g. acp --stdio" spellCheck={false} value={customArgs} onChange={e => setCustomArgs(e.target.value)} /></label>
+                <div className="acp-custom__actions">
+                  <button type="button" className="acp-custom__cancel" onClick={() => setCustomOpen(false)}>Cancel</button>
+                  <button type="submit" className="acp-custom__submit" disabled={!online || connecting || !customCommand.trim()}>{connecting ? 'Connecting…' : 'Connect'}</button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      </>}</PickerLayer>
+    </div>
+  )
+}
 
-  if (!binding) return null
-
-  const label = activeAcpModelLabel(binding)
-  const activeId = binding.current_model ?? ''
-
-  if (!hasModels) {
+export interface AcpModelPickerProps { readonly snap: Snapshot; readonly compact?: boolean; readonly defaultOpen?: boolean; readonly onSelectModel?: (modelId: string) => Promise<boolean> | boolean }
+export function AcpModelPicker({ snap, compact = false, defaultOpen = false, onSelectModel }: AcpModelPickerProps): ReactElement | null {
+  const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
+  if (!b) return null
+  const models: readonly AcpExternalModelOption[] = b.models ?? [], label = activeAcpModelLabel(b)
+  const wrapperClass = `chipanchor composer__model composer__acp-model${compact ? ' composer__acp-model--compact' : ''}`
+  if (!models.length) {
     return (
-      <div className={`chipanchor composer__model composer__acp-model${compact ? ' composer__acp-model--compact' : ''}`}>
-        <span
-          className="cchip composer__text acp-model-chip acp-model-chip--static"
-          data-provider={binding.provider}
-          title={`${binding.name} manages model selection for this ACP session`}
-          aria-label={`${binding.name} model: ${label}`}
-        >
+      <div className={wrapperClass}>
+        <span className="cchip composer__text acp-model-chip acp-model-chip--static" data-provider={b.provider} title={`${b.name} manages model selection for this ACP session`} aria-label={`${b.name} model: ${label}`}>
           <span className="acp-model-chip__label">{label}</span>
         </span>
       </div>
     )
   }
-
-  const toggle = (): void => {
-    if (open) close()
-    else setOpen(true)
-  }
-
-  const pickModel = async (option: AcpExternalModelOption): Promise<void> => {
-    if (busy || !online) return
-    if (option.id === activeId) {
-      close()
-      return
-    }
-    setPending(true)
-    try {
-      const ok = await (onSelectModel ? onSelectModel(option.id) : store.setAcpModel(option.id))
-      if (ok) close()
-    } finally {
-      setPending(false)
-    }
-  }
-
-  const onPopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    }
-  }
-
-  return (
-    <div className={`chipanchor composer__model composer__acp-model${compact ? ' composer__acp-model--compact' : ''}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`cchip composer__text acp-model-chip${open ? ' is-open' : ''}`}
-        data-provider={binding.provider}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${binding.name} model: ${label}`}
-        title={`${binding.name} model: ${label} (click to switch)`}
-        disabled={busy}
-        onClick={toggle}
-      >
-        <span className="acp-model-chip__label">{pending ? 'Switching…' : label}</span>
-        <Icon name="caretDown" size={10} />
-      </button>
-
-      <PickerLayer>
-        {open && (
-          <>
-            <div className="backdrop backdrop--clear" onClick={close} />
-            <div
-              ref={popupRef}
-              className="acp-optpop acp-modelpop"
-              role="dialog"
-              aria-label={`${binding.name} models`}
-              tabIndex={-1}
-              onKeyDown={onPopupKeyDown}
-            >
-              {snap.acpError && (
-                <div className="acp-pop__error" role="alert">
-                  <span>{snap.acpError}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss runtime error"
-                    onClick={() => store.clearAcpError()}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </div>
-              )}
-
-              {showFilter && (
-                <label className="acp-optpop__search">
-                  <Icon name="search" size={13} />
-                  <input
-                    ref={filterRef}
-                    type="text"
-                    className="acp-optpop__filter"
-                    aria-label={`Filter ${binding.name} models`}
-                    placeholder="Filter models…"
-                    spellCheck={false}
-                    value={query}
-                    onChange={event => setQuery(event.target.value)}
-                  />
-                </label>
-              )}
-
-              <div className="acp-optpop__list" role="listbox" aria-label={`${binding.name} models`}>
-                {filtered.length === 0 ? (
-                  <div className="acp-optpop__empty">No matching models</div>
-                ) : (
-                  filtered.map(option => {
-                    const isActive = option.id === activeId
-                    const showId = !option.description && shouldShowSecondaryId(option.name, option.id)
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        title={option.id}
-                        disabled={busy || !online}
-                        className={`acp-opt-row${isActive ? ' is-active' : ''}`}
-                        onClick={() => void pickModel(option)}
-                      >
-                        <span className="acp-opt-row__body">
-                          <span className="acp-opt-row__name">{option.name}</span>
-                          {option.description ? (
-                            <span className="acp-opt-row__desc">{option.description}</span>
-                          ) : showId ? (
-                            <span className="acp-opt-row__id">{option.id}</span>
-                          ) : null}
-                        </span>
-                        <span className="acp-opt-row__check" aria-hidden="true">
-                          {isActive ? <Icon name="check" size={13} /> : null}
-                        </span>
-                      </button>
-                    )
-                  })
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </PickerLayer>
-    </div>
-  )
+  return <AcpChoicePicker snap={snap} binding={b} defaultOpen={defaultOpen} items={models} activeId={b.current_model ?? ''} allowFilter showSecondaryId showOptionTitle wrapperClass={wrapperClass} chipClass="cchip composer__text acp-model-chip" chipAriaLabel={`${b.name} model: ${label}`} chipTitle={`${b.name} model: ${label} (click to switch)`} chipLabelClass="acp-model-chip__label" label={label} popupClass="acp-optpop acp-modelpop" dialogAriaLabel={`${b.name} models`} filterAriaLabel={`Filter ${b.name} models`} filterPlaceholder="Filter models…" listAriaLabel={`${b.name} models`} emptyText="No matching models" onPick={id => (onSelectModel ? onSelectModel(id) : store.setAcpModel(id))} />
 }
 
-export interface AcpThinkingPickerProps {
-  readonly snap: Snapshot
-  readonly compact?: boolean
-  readonly defaultOpen?: boolean
-  readonly onSelectLevel?: (levelId: string, configId: string) => Promise<boolean> | boolean
+export interface AcpThinkingPickerProps { readonly snap: Snapshot; readonly compact?: boolean; readonly defaultOpen?: boolean; readonly onSelectLevel?: (levelId: string, configId: string) => Promise<boolean> | boolean }
+export function AcpThinkingPicker({ snap, compact = false, defaultOpen = false, onSelectLevel }: AcpThinkingPickerProps): ReactElement | null {
+  const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null, lvls = b?.thought_levels ?? []
+  if (!b || !lvls.length) return null
+  const cid = b.thought_level_config_id ?? 'thought_level', label = activeAcpThoughtLevelLabel(b) ?? lvls[0]?.name ?? 'Thinking'
+  return <AcpChoicePicker snap={snap} binding={b} defaultOpen={defaultOpen} items={lvls} activeId={b.thought_level ?? ''} wrapperClass={`chipanchor composer__acp-thinking${compact ? ' composer__acp-thinking--compact' : ''}`} chipClass="cchip composer__text acp-thinking-chip" chipAriaLabel={`${b.name} thinking level: ${label}`} chipTitle={`${b.name} thinking level: ${label} (click to switch)`} chipLabelClass="acp-thinking-chip__label" label={label} popupClass="acp-optpop acp-thinkingpop" dialogAriaLabel={`${b.name} thinking level`} listAriaLabel={`${b.name} thinking levels`} onPick={id => (onSelectLevel ? onSelectLevel(id, cid) : store.setAcpConfigOption(cid, id))} />
 }
 
-export function AcpThinkingPicker({
-  snap,
-  compact = false,
-  defaultOpen = false,
-  onSelectLevel,
-}: AcpThinkingPickerProps): ReactElement | null {
-  const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const [open, setOpen] = useState(defaultOpen)
-  const [pending, setPending] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
-
-  const levels: readonly AcpExternalThoughtLevelOption[] = binding?.thought_levels ?? []
-  const hasLevels = levels.length > 0
-  const configId = binding?.thought_level_config_id ?? 'thought_level'
-  const online = snap.connection === 'online'
-  const busy = pending || Boolean(snap.acpConnecting)
-
-  useAnchoredRuntimePopup(open && hasLevels, triggerRef, popupRef, 'right')
-
-  useEffect(() => {
-    if (!open || !hasLevels) return
-    popupRef.current?.focus()
-  }, [open, hasLevels])
-
-  useEffect(() => {
-    if (!hasLevels && open) setOpen(false)
-  }, [hasLevels, open])
-
-  const close = (): void => {
-    setOpen(false)
-    triggerRef.current?.focus()
-  }
-
-  useEscapeClose(open && hasLevels, close)
-
-  if (!binding || !hasLevels) return null
-
-  const label = activeAcpThoughtLevelLabel(binding) ?? levels[0]?.name ?? 'Thinking'
-  const activeId = binding.thought_level ?? ''
-
-  const toggle = (): void => {
-    if (open) close()
-    else setOpen(true)
-  }
-
-  const pickLevel = async (option: AcpExternalThoughtLevelOption): Promise<void> => {
-    if (busy || !online) return
-    if (option.id === activeId) {
-      close()
-      return
-    }
-    setPending(true)
-    try {
-      const ok = await (
-        onSelectLevel
-          ? onSelectLevel(option.id, configId)
-          : store.setAcpConfigOption(configId, option.id)
-      )
-      if (ok) close()
-    } finally {
-      setPending(false)
-    }
-  }
-
-  const onPopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    }
-  }
-
-  return (
-    <div className={`chipanchor composer__acp-thinking${compact ? ' composer__acp-thinking--compact' : ''}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`cchip composer__text acp-thinking-chip${open ? ' is-open' : ''}`}
-        data-provider={binding.provider}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${binding.name} thinking level: ${label}`}
-        title={`${binding.name} thinking level: ${label} (click to switch)`}
-        disabled={busy}
-        onClick={toggle}
-      >
-        <span className="acp-thinking-chip__label">{pending ? 'Switching…' : label}</span>
-        <Icon name="caretDown" size={10} />
-      </button>
-
-      <PickerLayer>
-        {open && (
-          <>
-            <div className="backdrop backdrop--clear" onClick={close} />
-            <div
-              ref={popupRef}
-              className="acp-optpop acp-thinkingpop"
-              role="dialog"
-              aria-label={`${binding.name} thinking level`}
-              tabIndex={-1}
-              onKeyDown={onPopupKeyDown}
-            >
-              {snap.acpError && (
-                <div className="acp-pop__error" role="alert">
-                  <span>{snap.acpError}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss runtime error"
-                    onClick={() => store.clearAcpError()}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </div>
-              )}
-
-              <div className="acp-optpop__list" role="listbox" aria-label={`${binding.name} thinking levels`}>
-                {levels.map(option => {
-                  const isActive = option.id === activeId
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isActive}
-                      disabled={busy || !online}
-                      className={`acp-opt-row${isActive ? ' is-active' : ''}`}
-                      onClick={() => void pickLevel(option)}
-                    >
-                      <span className="acp-opt-row__body">
-                        <span className="acp-opt-row__name">{option.name}</span>
-                        {option.description ? (
-                          <span className="acp-opt-row__desc">{option.description}</span>
-                        ) : null}
-                      </span>
-                      <span className="acp-opt-row__check" aria-hidden="true">
-                        {isActive ? <Icon name="check" size={13} /> : null}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </>
-        )}
-      </PickerLayer>
-    </div>
-  )
+export interface AcpModePickerProps { readonly snap: Snapshot; readonly compact?: boolean; readonly defaultOpen?: boolean; readonly onSelectMode?: (modeId: string) => Promise<boolean> | boolean }
+export function AcpModePicker({ snap, compact = false, defaultOpen = false, onSelectMode }: AcpModePickerProps): ReactElement | null {
+  const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null, modes = b?.modes ?? []
+  if (!b || !modes.length) return null
+  const label = activeAcpModeLabel(b), activeId = b.current_mode ?? ''
+  return <AcpChoicePicker snap={snap} binding={b} defaultOpen={defaultOpen} items={modes} activeId={activeId} allowFilter wrapperClass={`chipanchor composer__acp-mode${compact ? ' composer__acp-mode--compact' : ''}`} chipClass="cchip composer__text acp-mode-chip" dataMode={activeId} chipAriaLabel={`${b.name} mode: ${label}`} chipTitle={`${b.name} mode: ${label} (click to switch)`} chipLabelClass="acp-mode-chip__label" label={label} popupClass="acp-optpop acp-modepop" dialogAriaLabel={`${b.name} modes`} filterAriaLabel={`Filter ${b.name} modes`} filterPlaceholder="Filter modes…" listAriaLabel={`${b.name} modes`} emptyText="No matching modes" onPick={id => (onSelectMode ? onSelectMode(id) : store.setAcpMode(id))} />
 }
 
-export interface AcpModePickerProps {
-  readonly snap: Snapshot
-  readonly compact?: boolean
-  readonly defaultOpen?: boolean
-  readonly onSelectMode?: (modeId: string) => Promise<boolean> | boolean
-}
-
-export function AcpModePicker({
-  snap,
-  compact = false,
-  defaultOpen = false,
-  onSelectMode,
-}: AcpModePickerProps): ReactElement | null {
-  const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const [open, setOpen] = useState(defaultOpen)
-  const [query, setQuery] = useState('')
-  const [pending, setPending] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
-  const filterRef = useRef<HTMLInputElement>(null)
-
-  const modes: readonly AcpExternalModeOption[] = binding?.modes ?? []
-  const hasModes = modes.length > 0
-  const showFilter = modes.length > 6
-  const online = snap.connection === 'online'
-  const busy = pending || Boolean(snap.acpConnecting)
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return modes
-    return modes.filter(
-      option =>
-        option.name.toLowerCase().includes(needle) ||
-        option.id.toLowerCase().includes(needle) ||
-        (option.description?.toLowerCase().includes(needle) ?? false),
-    )
-  }, [modes, query])
-
-  useAnchoredRuntimePopup(open && hasModes, triggerRef, popupRef, 'right')
-
-  useEffect(() => {
-    if (!open || !hasModes) return
-    if (showFilter) filterRef.current?.focus()
-    else popupRef.current?.focus()
-  }, [open, hasModes, showFilter])
-
-  useEffect(() => {
-    if (!hasModes && open) setOpen(false)
-  }, [hasModes, open])
-
-  const close = (): void => {
-    setOpen(false)
-    setQuery('')
-    triggerRef.current?.focus()
-  }
-
-  useEscapeClose(open && hasModes, close)
-
-  if (!binding || !hasModes) return null
-
-  const label = activeAcpModeLabel(binding)
-  const activeId = binding.current_mode ?? ''
-
-  const toggle = (): void => {
-    if (open) close()
-    else setOpen(true)
-  }
-
-  const pickMode = async (option: AcpExternalModeOption): Promise<void> => {
-    if (busy || !online) return
-    if (option.id === activeId) {
-      close()
-      return
-    }
-    setPending(true)
-    try {
-      const ok = await (onSelectMode ? onSelectMode(option.id) : store.setAcpMode(option.id))
-      if (ok) close()
-    } finally {
-      setPending(false)
-    }
-  }
-
-  const onPopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    }
-  }
-
-  return (
-    <div className={`chipanchor composer__acp-mode${compact ? ' composer__acp-mode--compact' : ''}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`cchip composer__text acp-mode-chip${open ? ' is-open' : ''}`}
-        data-provider={binding.provider}
-        data-mode={activeId || undefined}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${binding.name} mode: ${label}`}
-        title={`${binding.name} mode: ${label} (click to switch)`}
-        disabled={busy}
-        onClick={toggle}
-      >
-        <span className="acp-mode-chip__label">{pending ? 'Switching…' : label}</span>
-        <Icon name="caretDown" size={10} />
-      </button>
-
-      <PickerLayer>
-        {open && (
-          <>
-            <div className="backdrop backdrop--clear" onClick={close} />
-            <div
-              ref={popupRef}
-              className="acp-optpop acp-modepop"
-              role="dialog"
-              aria-label={`${binding.name} modes`}
-              tabIndex={-1}
-              onKeyDown={onPopupKeyDown}
-            >
-              {snap.acpError && (
-                <div className="acp-pop__error" role="alert">
-                  <span>{snap.acpError}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss runtime error"
-                    onClick={() => store.clearAcpError()}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </div>
-              )}
-
-              {showFilter && (
-                <label className="acp-optpop__search">
-                  <Icon name="search" size={13} />
-                  <input
-                    ref={filterRef}
-                    type="text"
-                    className="acp-optpop__filter"
-                    aria-label={`Filter ${binding.name} modes`}
-                    placeholder="Filter modes…"
-                    spellCheck={false}
-                    value={query}
-                    onChange={event => setQuery(event.target.value)}
-                  />
-                </label>
-              )}
-
-              <div className="acp-optpop__list" role="listbox" aria-label={`${binding.name} modes`}>
-                {filtered.length === 0 ? (
-                  <div className="acp-optpop__empty">No matching modes</div>
-                ) : (
-                  filtered.map(option => {
-                    const isActive = option.id === activeId
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="option"
-                        aria-selected={isActive}
-                        disabled={busy || !online}
-                        className={`acp-opt-row${isActive ? ' is-active' : ''}`}
-                        onClick={() => void pickMode(option)}
-                      >
-                        <span className="acp-opt-row__body">
-                          <span className="acp-opt-row__name">{option.name}</span>
-                          {option.description ? (
-                            <span className="acp-opt-row__desc">{option.description}</span>
-                          ) : null}
-                        </span>
-                        <span className="acp-opt-row__check" aria-hidden="true">
-                          {isActive ? <Icon name="check" size={13} /> : null}
-                        </span>
-                      </button>
-                    )
-                  })
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </PickerLayer>
-    </div>
-  )
-}
-
-export interface AcpConfigOptionPickerProps {
-  readonly snap: Snapshot
-  readonly option: AcpConfigOption
-  readonly compact?: boolean
-  readonly defaultOpen?: boolean
-  readonly onSelectValue?: (configId: string, value: string | boolean) => Promise<boolean> | boolean
-}
-
-/** Generic Claude Code-style footer picker for any additional select/boolean `configOptions` an ACP agent advertises. */
-export function AcpConfigOptionPicker({
-  snap,
-  option,
-  compact = false,
-  defaultOpen = false,
-  onSelectValue,
-}: AcpConfigOptionPickerProps): ReactElement | null {
-  const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const [open, setOpen] = useState(defaultOpen)
-  const [query, setQuery] = useState('')
-  const [pending, setPending] = useState(false)
-  const triggerRef = useRef<HTMLButtonElement>(null)
-  const popupRef = useRef<HTMLDivElement>(null)
-  const filterRef = useRef<HTMLInputElement>(null)
-
-  const isBoolean = option.type === 'boolean'
-  const choices = option.options
-  const hasChoices = !isBoolean && choices.length > 0
-  const showFilter = hasChoices && choices.length > 6
-  const online = snap.connection === 'online'
-  const busy = pending || Boolean(snap.acpConnecting)
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return choices
-    return choices.filter(
-      item =>
-        item.name.toLowerCase().includes(needle)
-        || item.value.toLowerCase().includes(needle)
-        || (item.description?.toLowerCase().includes(needle) ?? false)
-        || (item.group?.toLowerCase().includes(needle) ?? false),
-    )
-  }, [choices, query])
-  const grouped = useMemo(() => groupAcpConfigSelectOptions(filtered), [filtered])
-  const hasNamedGroups = grouped.some(entry => entry.group !== null)
-
-  useAnchoredRuntimePopup(open && hasChoices, triggerRef, popupRef, 'right')
-
-  useEffect(() => {
-    if (!open || !hasChoices) return
-    if (showFilter) filterRef.current?.focus()
-    else popupRef.current?.focus()
-  }, [open, hasChoices, showFilter])
-
-  useEffect(() => {
-    if (!hasChoices && open) setOpen(false)
-  }, [hasChoices, open])
-
-  const close = (): void => {
-    setOpen(false)
-    setQuery('')
-    triggerRef.current?.focus()
-  }
-
-  useEscapeClose(open && hasChoices, close)
-
-  if (!binding) return null
-
-  const label = activeAcpConfigOptionLabel(option)
-
-  if (isBoolean) {
-    const enabled = isAcpConfigOptionEnabled(option)
-    const toggleBool = async (): Promise<void> => {
-      if (busy || !online) return
-      setPending(true)
-      try {
-        await (onSelectValue ? onSelectValue(option.id, !enabled) : store.setAcpConfigOption(option.id, !enabled))
-      } finally {
-        setPending(false)
-      }
-    }
+export interface AcpConfigOptionPickerProps { readonly snap: Snapshot; readonly option: AcpConfigOption; readonly compact?: boolean; readonly defaultOpen?: boolean; readonly onSelectValue?: (configId: string, value: string | boolean) => Promise<boolean> | boolean }
+export function AcpConfigOptionPicker({ snap, option, compact = false, defaultOpen = false, onSelectValue }: AcpConfigOptionPickerProps): ReactElement | null {
+  const [pending, setPending] = useState(false), b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
+  if (!b) return null
+  const label = activeAcpConfigOptionLabel(option), online = snap.connection === 'online', busy = pending || Boolean(snap.acpConnecting)
+  if (option.type === 'boolean') {
+    const on = isAcpConfigOptionEnabled(option)
     return (
-      <div
-        className={`chipanchor composer__acp-config composer__acp-config--bool${compact ? ' composer__acp-config--compact' : ''}`}
-        data-config-id={option.id}
-      >
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-label={`${option.name}: ${label}`}
-          className={`cchip composer__text acp-config-chip acp-config-chip--toggle${enabled ? ' is-on' : ''}`}
-          data-provider={binding.provider}
-          title={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to toggle`}
-          disabled={busy || !online}
-          onClick={() => void toggleBool()}
-        >
+      <div className={`chipanchor composer__acp-config composer__acp-config--bool${compact ? ' composer__acp-config--compact' : ''}`} data-config-id={option.id}>
+        <button type="button" role="switch" aria-checked={on} aria-label={`${option.name}: ${label}`} className={`cchip composer__text acp-config-chip acp-config-chip--toggle${on ? ' is-on' : ''}`}
+          data-provider={b.provider} title={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to toggle`} disabled={busy || !online}
+          onClick={() => { if (!busy && online) { setPending(true); void Promise.resolve(onSelectValue ? onSelectValue(option.id, !on) : store.setAcpConfigOption(option.id, !on)).finally(() => setPending(false)) } }}>
           <span className="acp-config-chip__label">{pending ? 'Updating…' : `${option.name}: ${label}`}</span>
         </button>
       </div>
     )
   }
-
-  if (!hasChoices) return null
-
-  const activeValue = String(option.current_value ?? '')
-
-  const toggle = (): void => {
-    if (open) close()
-    else setOpen(true)
-  }
-
-  const pickValue = async (value: string): Promise<void> => {
-    if (busy || !online) return
-    if (value === activeValue) {
-      close()
-      return
-    }
-    setPending(true)
-    try {
-      const ok = await (
-        onSelectValue
-          ? onSelectValue(option.id, value)
-          : store.setAcpConfigOption(option.id, value)
-      )
-      if (ok) close()
-    } finally {
-      setPending(false)
-    }
-  }
-
-  const onPopupKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close()
-    }
-  }
-
-  return (
-    <div
-      className={`chipanchor composer__acp-config${compact ? ' composer__acp-config--compact' : ''}`}
-      data-config-id={option.id}
-    >
-      <button
-        ref={triggerRef}
-        type="button"
-        className={`cchip composer__text acp-config-chip${open ? ' is-open' : ''}`}
-        data-provider={binding.provider}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${option.name}: ${label}`}
-        title={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to switch`}
-        disabled={busy}
-        onClick={toggle}
-      >
-        <span className="acp-config-chip__label">{pending ? 'Switching…' : label}</span>
-        <Icon name="caretDown" size={10} />
-      </button>
-
-      <PickerLayer>
-        {open && (
-          <>
-            <div className="backdrop backdrop--clear" onClick={close} />
-            <div
-              ref={popupRef}
-              className="acp-optpop acp-configpop"
-              role="dialog"
-              aria-label={`${binding.name} ${option.name}`}
-              tabIndex={-1}
-              onKeyDown={onPopupKeyDown}
-            >
-              {snap.acpError && (
-                <div className="acp-pop__error" role="alert">
-                  <span>{snap.acpError}</span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss runtime error"
-                    onClick={() => store.clearAcpError()}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </div>
-              )}
-
-              {showFilter ? (
-                <label className="acp-optpop__search">
-                  <Icon name="search" size={13} />
-                  <input
-                    ref={filterRef}
-                    type="text"
-                    className="acp-optpop__filter"
-                    aria-label={`Filter ${option.name}`}
-                    placeholder={`Filter ${option.name.toLowerCase()}…`}
-                    spellCheck={false}
-                    value={query}
-                    onChange={event => setQuery(event.target.value)}
-                  />
-                </label>
-              ) : (
-                <div className="acp-optpop__caption">{option.name}</div>
-              )}
-
-              <div className="acp-optpop__list" role="listbox" aria-label={option.name}>
-                {filtered.length === 0 ? (
-                  <div className="acp-optpop__empty">No matching options</div>
-                ) : (
-                  grouped.map(groupBucket => (
-                    <div
-                      key={groupBucket.group ?? '__default__'}
-                      className="acp-optpop__section"
-                      role={hasNamedGroups && groupBucket.group ? 'group' : undefined}
-                      aria-label={hasNamedGroups && groupBucket.group ? groupBucket.group : undefined}
-                    >
-                      {hasNamedGroups && groupBucket.group && (
-                        <div className="acp-optpop__group" role="presentation">{groupBucket.group}</div>
-                      )}
-                      {groupBucket.options.map(choice => {
-                        const isActive = choice.value === activeValue
-                        const showId = !choice.description && shouldShowSecondaryId(choice.name, choice.value)
-                        return (
-                          <button
-                            key={choice.value}
-                            type="button"
-                            role="option"
-                            aria-selected={isActive}
-                            title={choice.value}
-                            disabled={busy || !online}
-                            className={`acp-opt-row${isActive ? ' is-active' : ''}`}
-                            onClick={() => void pickValue(choice.value)}
-                          >
-                            <span className="acp-opt-row__body">
-                              <span className="acp-opt-row__name">{choice.name}</span>
-                              {choice.description ? (
-                                <span className="acp-opt-row__desc">{choice.description}</span>
-                              ) : showId ? (
-                                <span className="acp-opt-row__id">{choice.value}</span>
-                              ) : null}
-                            </span>
-                            <span className="acp-opt-row__check" aria-hidden="true">
-                              {isActive ? <Icon name="check" size={13} /> : null}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </PickerLayer>
-    </div>
-  )
+  if (!option.options.length) return null
+  const items: AcpChoiceItem[] = option.options.map(c => ({ id: c.value, name: c.name, ...(c.description ? { description: c.description } : {}), ...(c.group ? { group: c.group } : {}) }))
+  return <AcpChoicePicker snap={snap} binding={b} defaultOpen={defaultOpen} items={items} activeId={String(option.current_value ?? '')} allowFilter showSecondaryId showOptionTitle grouped caption={option.name} wrapperClass={`chipanchor composer__acp-config${compact ? ' composer__acp-config--compact' : ''}`} dataConfigId={option.id} chipClass="cchip composer__text acp-config-chip" chipAriaLabel={`${option.name}: ${label}`} chipTitle={`${option.name}: ${label}${option.description ? ` (${option.description})` : ''} · click to switch`} chipLabelClass="acp-config-chip__label" label={label} popupClass="acp-optpop acp-configpop" dialogAriaLabel={`${b.name} ${option.name}`} filterAriaLabel={`Filter ${option.name}`} filterPlaceholder={`Filter ${option.name.toLowerCase()}…`} listAriaLabel={option.name} emptyText="No matching options" onPick={v => (onSelectValue ? onSelectValue(option.id, v) : store.setAcpConfigOption(option.id, v))} />
 }
 
-export function AcpExtraConfigPickers({
-  snap,
-  compact = false,
-}: {
-  readonly snap: Snapshot
-  readonly compact?: boolean
-}): ReactElement | null {
-  const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  if (!binding) return null
-  const extras = extraAcpConfigOptions(binding)
-  if (extras.length === 0) return null
-  return (
-    <>
-      {extras.map(option => (
-        <AcpConfigOptionPicker key={option.id} snap={snap} option={option} compact={compact} />
-      ))}
-    </>
-  )
+export function AcpExtraConfigPickers({ snap, compact = false }: { readonly snap: Snapshot; readonly compact?: boolean }): ReactElement | null {
+  const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null, extras = b ? extraAcpConfigOptions(b) : []
+  return extras.length ? <>{extras.map(o => <AcpConfigOptionPicker key={o.id} snap={snap} option={o} compact={compact} />)}</> : null
 }
 
 export interface AcpActiveBannerProps {
-  readonly snap: Snapshot
-  readonly onDisconnect?: () => Promise<boolean> | boolean
-  readonly onRetry?: () => Promise<boolean> | boolean
-  readonly onReconnect?: (binding: AcpSessionBinding) => Promise<boolean> | boolean
-  readonly onDismissError?: () => void
+  readonly snap: Snapshot; readonly onDisconnect?: () => Promise<boolean> | boolean; readonly onRetry?: () => Promise<boolean> | boolean
+  readonly onReconnect?: (binding: AcpSessionBinding) => Promise<boolean> | boolean; readonly onDismissError?: () => void
+}
+export const isAcpAuthError = (msg: string): boolean => /\b(auth(?:entication|orization)?\s+required|unauthenticated|not signed in|sign\s*in|login\s+required|-32000)\b/i.test(msg)
+const isTerminalAuth = (m: AcpAuthMethodInfo): boolean => m.type?.trim().toLowerCase() === 'terminal' || Boolean(m.meta && 'terminal-auth' in m.meta)
+function formatTerminalAuthCommand(m: AcpAuthMethodInfo, res?: { readonly command?: string; readonly args?: readonly string[] }): string {
+  const q = (t: string): string => (/^[a-zA-Z0-9_./:=,+-]+$/.test(t) ? t : JSON.stringify(t)), raw = m.meta?.['terminal-auth']
+  const meta = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Readonly<Record<string, unknown>>) : null
+  const cmd = res?.command?.trim() || (typeof meta?.command === 'string' ? meta.command.trim() : '')
+  const args = res?.args?.length ? res.args : m.args?.length ? m.args : Array.isArray(meta?.args) ? meta.args.filter((s): s is string => typeof s === 'string') : []
+  return cmd ? [q(cmd), ...args.map(q)].join(' ') : args.length ? args.map(q).join(' ') : ''
 }
 
-/** Detect auth errors on Antigravity ACP so the inline banner can surface the exact login command. */
-export function isAcpAuthError(message: string): boolean {
-  return /\b(auth(?:entication|orization)?\s+required|unauthenticated|not signed in|sign\s*in|login\s+required|-32000)\b/i.test(message)
-}
-
-function formatTerminalAuthCommand(
-  method: AcpAuthMethodInfo,
-  result?: { readonly command?: string; readonly args?: readonly string[] },
-): string {
-  const quote = (token: string): string => (/^[a-zA-Z0-9_./:=,+-]+$/.test(token) ? token : JSON.stringify(token))
-  const metaTerm =
-    method.meta?.['terminal-auth'] && typeof method.meta['terminal-auth'] === 'object' && !Array.isArray(method.meta['terminal-auth'])
-      ? (method.meta['terminal-auth'] as Readonly<Record<string, unknown>>)
-      : null
-  const command =
-    result?.command?.trim()
-    || (typeof metaTerm?.command === 'string' && metaTerm.command.trim() ? metaTerm.command.trim() : '')
-  const args =
-    result?.args && result.args.length > 0
-      ? result.args
-      : method.args && method.args.length > 0
-        ? method.args
-        : Array.isArray(metaTerm?.args)
-          ? metaTerm.args.filter((entry): entry is string => typeof entry === 'string')
-          : []
-  if (command) return [quote(command), ...args.map(quote)].join(' ')
-  if (args.length > 0) return args.map(quote).join(' ')
-  return ''
-}
-
-function isTerminalAuthMethod(method: AcpAuthMethodInfo): boolean {
-  if (method.type?.trim().toLowerCase() === 'terminal') return true
-  return Boolean(method.meta && 'terminal-auth' in method.meta)
-}
-
-export interface AntigravityLoginDialogProps {
-  readonly open: boolean
-  readonly onClose: () => void
-  readonly onSuccess: () => Promise<unknown> | unknown
-}
-
-/**
- * Interactive native `agy acp --login` dialog for both local and remote SSH hosts.
- * Runs `agy acp --login` on the active daemon host (never copying or scraping tokens),
- * displays the official Google OAuth URL, accepts the pasted authorization code when
- * running headless/SSH, and connects Antigravity as soon as `agy` exits cleanly.
- */
-export function AntigravityLoginDialog({
-  open,
-  onClose,
-  onSuccess,
-}: AntigravityLoginDialogProps): ReactElement | null {
-  const [status, setStatus] = useState<AcpLoginStatus | null>(null)
-  const [code, setCode] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const activeLoginIdRef = useRef('')
-  const completedRef = useRef(false)
+export interface AntigravityLoginDialogProps { readonly open: boolean; readonly onClose: () => void; readonly onSuccess: () => Promise<unknown> | unknown }
+export function AntigravityLoginDialog({ open, onClose, onSuccess }: AntigravityLoginDialogProps): ReactElement | null {
+  const [status, setStatus] = useState<AcpLoginStatus | null>(null), [code, setCode] = useState(''), [submitting, setSubmitting] = useState(false), [error, setError] = useState(''), [attempt, setAttempt] = useState(0)
+  const loginRef = useRef(''), doneRef = useRef(false)
+  const cancelActive = (): void => { if (loginRef.current) { void store.cancelAcpLogin(loginRef.current); loginRef.current = '' } }
 
   useEffect(() => {
-    if (!open) {
-      if (activeLoginIdRef.current) {
-        void store.cancelAcpLogin(activeLoginIdRef.current)
-        activeLoginIdRef.current = ''
-      }
-      setStatus(null)
-      setCode('')
-      setSubmitting(false)
-      setError('')
-      completedRef.current = false
-      return
-    }
-
-    let live = true
-    completedRef.current = false
-    setStatus({ ok: true, login_id: '', phase: 'starting', needs_code: false })
-    setCode('')
-    setSubmitting(false)
-    setError('')
-
-    let pollTimer: ReturnType<typeof setInterval> | undefined
-    const stopPoll = () => {
-      if (pollTimer !== undefined) {
-        clearInterval(pollTimer)
-        pollTimer = undefined
-      }
-    }
-
-    const handleComplete = () => {
-      if (completedRef.current || !live) return
-      completedRef.current = true
-      stopPoll()
-      activeLoginIdRef.current = ''
-      onClose()
-      void onSuccess()
-    }
-
-    void store.startAcpLogin('antigravity').then(initial => {
-      if (!live) {
-        if (initial.login_id) void store.cancelAcpLogin(initial.login_id)
-        return
-      }
-      activeLoginIdRef.current = initial.login_id
-      setStatus(initial)
-      if (initial.phase === 'done') {
-        handleComplete()
-        return
-      }
-      if (initial.phase === 'error' || !initial.ok) {
-        setError(initial.error || 'Could not start Antigravity sign-in.')
-        return
-      }
-      if (initial.login_id) {
-        pollTimer = setInterval(() => {
-          const currentId = activeLoginIdRef.current
-          if (!live || !currentId) return
-          void store.pollAcpLogin(currentId).then(next => {
-            if (!live) return
-            setStatus(next)
-            if (next.phase === 'done') {
-              handleComplete()
-            } else if (next.phase === 'error' || !next.ok) {
-              stopPoll()
-              setError(next.error || 'Antigravity sign-in failed.')
-            }
-          })
-        }, 800)
-      }
+    if (!open) { cancelActive(); setStatus(null); setCode(''); setSubmitting(false); setError(''); doneRef.current = false; return }
+    let live = true, timer: ReturnType<typeof setInterval> | undefined
+    doneRef.current = false; setStatus({ ok: true, login_id: '', phase: 'starting', needs_code: false }); setCode(''); setSubmitting(false); setError('')
+    const stop = (): void => { if (timer !== undefined) { clearInterval(timer); timer = undefined } }
+    const finish = (): void => { if (!doneRef.current && live) { doneRef.current = true; stop(); loginRef.current = ''; onClose(); void onSuccess() } }
+    void store.startAcpLogin('antigravity').then(init => {
+      if (!live) { if (init.login_id) void store.cancelAcpLogin(init.login_id); return }
+      loginRef.current = init.login_id; setStatus(init)
+      if (init.phase === 'done') { finish(); return }
+      if (init.phase === 'error' || !init.ok) { setError(init.error || 'Could not start Antigravity sign-in.'); return }
+      if (init.login_id) timer = setInterval(() => {
+        if (!live || !loginRef.current) return
+        void store.pollAcpLogin(loginRef.current).then(next => {
+          if (!live) return
+          setStatus(next)
+          if (next.phase === 'done') finish()
+          else if (next.phase === 'error' || !next.ok) { stop(); setError(next.error || 'Antigravity sign-in failed.') }
+        })
+      }, 800)
     })
-
-    return () => {
-      live = false
-      stopPoll()
-      if (activeLoginIdRef.current && !completedRef.current) {
-        void store.cancelAcpLogin(activeLoginIdRef.current)
-        activeLoginIdRef.current = ''
-      }
-    }
+    return () => { live = false; stop(); if (!doneRef.current) cancelActive() }
   }, [open, attempt])
 
   if (!open) return null
-
-  const authUrl = status?.authorization_url ?? ''
-  const isError = status?.phase === 'error' || Boolean(error)
-  const isStarting = !status || status.phase === 'starting'
-  const showCodeField = Boolean(authUrl) && !isError
-
-  const openSignInUrl = (): void => {
-    if (!authUrl) return
-    if (typeof window !== 'undefined' && window.xerxes?.openExternal) {
-      void window.xerxes.openExternal(authUrl).catch(() => undefined)
-      return
-    }
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      window.open(authUrl, '_blank', 'noopener,noreferrer')
-    }
+  const authUrl = status?.authorization_url ?? '', isError = status?.phase === 'error' || Boolean(error), isStarting = !status || status.phase === 'starting'
+  const openUrl = (): void => {
+    if (!authUrl || typeof window === 'undefined') return
+    if (window.xerxes?.openExternal) void window.xerxes.openExternal(authUrl).catch(() => undefined)
+    else if (typeof window.open === 'function') window.open(authUrl, '_blank', 'noopener,noreferrer')
   }
-
-  const handleConfirm = async (): Promise<void> => {
-    if (isError) {
-      setAttempt(value => value + 1)
-      return
-    }
-    const loginId = activeLoginIdRef.current || status?.login_id || ''
-    if (!loginId) return
-    const trimmed = code.trim()
-    if (!trimmed) {
-      setError('Paste the authorization code or callback URL from Google.')
-      return
-    }
-    setSubmitting(true)
-    setError('')
+  const confirm = async (): Promise<void> => {
+    if (isError) { setAttempt(v => v + 1); return }
+    const id = loginRef.current || status?.login_id || '', trimmed = code.trim()
+    if (!id) return
+    if (!trimmed) { setError('Paste the authorization code or callback URL from Google.'); return }
+    setSubmitting(true); setError('')
     try {
-      const next = await store.submitAcpLoginCode(loginId, trimmed)
-      setStatus(next)
-      if (next.phase === 'done') {
-        completedRef.current = true
-        activeLoginIdRef.current = ''
-        onClose()
-        void onSuccess()
-      } else if (next.phase === 'error' || !next.ok) {
-        setError(next.error || 'Antigravity could not verify the authorization code.')
-      }
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
-  const handleCancel = (): void => {
-    if (activeLoginIdRef.current) {
-      void store.cancelAcpLogin(activeLoginIdRef.current)
-      activeLoginIdRef.current = ''
-    }
-    onClose()
+      const next = await store.submitAcpLoginCode(id, trimmed); setStatus(next)
+      if (next.phase === 'done') { doneRef.current = true; loginRef.current = ''; onClose(); void onSuccess() }
+      else if (next.phase === 'error' || !next.ok) setError(next.error || 'Antigravity could not verify the authorization code.')
+    } finally { setSubmitting(false) }
   }
 
   return (
-    <ActionDialog
-      title="Login with Antigravity"
-      confirmLabel={isError ? 'Try again' : 'Verify & connect'}
-      busyLabel="Verifying sign-in…"
-      busy={submitting || status?.phase === 'verifying'}
-      disabled={!isError && (isStarting || !code.trim())}
-      error={error}
-      onConfirm={() => void handleConfirm()}
-      onCancel={handleCancel}
-    >
-      {isStarting && !authUrl && !isError ? (
-        <p role="status">Starting Antigravity sign-in (<code>agy acp --login</code>)…</p>
-      ) : authUrl ? (
-        <div className="acp-login-flow">
-          <p>
-            Open the Google sign-in link below in your browser
-            {status?.needs_code
-              ? ', then paste the authorization code (or landing URL) here.'
-              : '. If Google shows an authorization code instead of redirecting automatically, paste it below.'}
-          </p>
-          <div className="acp-login-flow__linkrow">
-            <button type="button" className="btn btn--solid" onClick={openSignInUrl}>
-              Open Google sign-in
-            </button>
-            <CopyButton text={authUrl} label="Copy link" />
+    <ActionDialog title="Login with Antigravity" confirmLabel={isError ? 'Try again' : 'Verify & connect'} busyLabel="Verifying sign-in…"
+      busy={submitting || status?.phase === 'verifying'} disabled={!isError && (isStarting || !code.trim())} error={error}
+      onConfirm={() => void confirm()} onCancel={() => { cancelActive(); onClose() }}>
+      {isStarting && !authUrl && !isError ? <p role="status">Starting Antigravity sign-in (<code>agy acp --login</code>)…</p>
+        : authUrl ? (
+          <div className="acp-login-flow">
+            <p>Open the Google sign-in link below in your browser{status?.needs_code ? ', then paste the authorization code (or landing URL) here.' : '. If Google shows an authorization code instead of redirecting automatically, paste it below.'}</p>
+            <div className="acp-login-flow__linkrow"><button type="button" className="btn btn--solid" onClick={openUrl}>Open Google sign-in</button><CopyButton text={authUrl} label="Copy link" /></div>
+            <label className="acp-login-flow__field"><span>Google sign-in URL</span><input type="text" className="acp-login-flow__url" readOnly aria-label="Google sign-in URL" value={authUrl} onFocus={e => e.currentTarget.select()} /></label>
+            {!isError && <label className="acp-login-flow__field"><span>Authorization code or callback URL</span><input type="text" className="acp-login-flow__code" aria-label="Authorization code" placeholder="Paste the code or full callback URL from Google" spellCheck={false} autoComplete="off" value={code} disabled={submitting} onChange={e => { setCode(e.target.value); if (error) setError('') }} onKeyDown={e => { if (e.key === 'Enter' && code.trim() && !submitting) { e.preventDefault(); void confirm() } }} /></label>}
           </div>
-          <label className="acp-login-flow__field">
-            <span>Google sign-in URL</span>
-            <input
-              type="text"
-              className="acp-login-flow__url"
-              readOnly
-              aria-label="Google sign-in URL"
-              value={authUrl}
-              onFocus={event => event.currentTarget.select()}
-            />
-          </label>
-          {showCodeField && (
-            <label className="acp-login-flow__field">
-              <span>Authorization code or callback URL</span>
-              <input
-                type="text"
-                className="acp-login-flow__code"
-                aria-label="Authorization code"
-                placeholder="Paste the code or full callback URL from Google"
-                spellCheck={false}
-                autoComplete="off"
-                value={code}
-                disabled={submitting}
-                onChange={event => {
-                  setCode(event.target.value)
-                  if (error) setError('')
-                }}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && code.trim() && !submitting) {
-                    event.preventDefault()
-                    void handleConfirm()
-                  }
-                }}
-              />
-            </label>
-          )}
-        </div>
-      ) : (
-        <p className="studio-muted">
-          Signs in directly through Antigravity on this host using <code>agy acp --login</code>.
-        </p>
-      )}
+        ) : <p className="studio-muted">Signs in directly through Antigravity on this host using <code>agy acp --login</code>.</p>}
     </ActionDialog>
   )
 }
 
-/**
- * Quiet Claude Code-style composer notice bar for ACP errors/auth recovery
- * and saved-session reconnects. Returns null during normal connected operation
- * so the borderless runtime selector and Environment rail stay calm and uncluttered.
- */
-export function AcpActiveBanner({
-  snap,
-  onDisconnect,
-  onRetry,
-  onReconnect,
-  onDismissError,
-}: AcpActiveBannerProps): ReactElement | null {
-  const binding = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
-  const savedBinding = !binding && snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native'
-    ? snap.savedAcpBinding
-    : null
-  const acpError = snap.acpError?.trim() || ''
-  const authMethods: readonly AcpAuthMethodInfo[] = snap.acpAuthMethods?.length
-    ? snap.acpAuthMethods
-    : snap.acpAuthRequired && binding?.capabilities?.auth_methods?.length
-      ? binding.capabilities.auth_methods
-      : []
-  const isAntigravityAuthError =
-    Boolean(acpError)
-    && isAcpAuthError(acpError)
-    && (/\b(antigravity|agy)\b/i.test(acpError)
-      || binding?.provider === 'antigravity'
-      || (!binding && savedBinding?.provider === 'antigravity'))
-  const [agyLoginOpen, setAgyLoginOpen] = useState(false)
-  const [authBusyId, setAuthBusyId] = useState<string | null>(null)
-  const [terminalCommand, setTerminalCommand] = useState<{ readonly label: string; readonly command: string } | null>(null)
+export function AcpActiveBanner({ snap, onDisconnect, onRetry, onReconnect, onDismissError }: AcpActiveBannerProps): ReactElement | null {
+  const b = isExternalAcpBinding(snap.acpBinding) ? snap.acpBinding : null
+  const saved = !b && snap.savedAcpBinding && snap.savedAcpBinding.transport !== 'native' ? snap.savedAcpBinding : null
+  const err = snap.acpError?.trim() || ''
+  const authMethods: readonly AcpAuthMethodInfo[] = snap.acpAuthMethods?.length ? snap.acpAuthMethods : snap.acpAuthRequired && b?.capabilities?.auth_methods?.length ? b.capabilities.auth_methods : []
+  const isAgyAuth = Boolean(err) && isAcpAuthError(err) && (/\b(antigravity|agy)\b/i.test(err) || b?.provider === 'antigravity' || (!b && saved?.provider === 'antigravity'))
+  const [agyOpen, setAgyOpen] = useState(false), [authBusyId, setAuthBusyId] = useState<string | null>(null)
+  const [termCmd, setTermCmd] = useState<{ readonly label: string; readonly command: string } | null>(null)
 
-  useEffect(() => {
-    setTerminalCommand(null)
-    setAuthBusyId(null)
-  }, [acpError, authMethods.length])
+  useEffect(() => { setTermCmd(null); setAuthBusyId(null) }, [err, authMethods.length])
+  if (!err && !saved) return null
 
-  if (!acpError && !savedBinding) return null
+  const connecting = Boolean(snap.acpConnecting), online = snap.connection === 'online'
+  const showHint = isAgyAuth && !/agy acp --login/i.test(err) && !authMethods.length
+  const canRetry = Boolean(onRetry || b || saved || store.hasRetryableAcpTarget() || isAcpAuthError(err) || /\b(antigravity|agy|claude)\b/i.test(err))
 
-  const connecting = Boolean(snap.acpConnecting)
-  const online = snap.connection === 'online'
-  const showAuthHint =
-    isAntigravityAuthError
-    && !/agy acp --login/i.test(acpError)
-    && authMethods.length === 0
-  const canRetry = Boolean(
-    onRetry
-    || binding
-    || savedBinding
-    || store.hasRetryableAcpTarget()
-    || isAcpAuthError(acpError)
-    || /\b(antigravity|agy|claude)\b/i.test(acpError),
-  )
-
-  const runAuthMethod = async (method: AcpAuthMethodInfo): Promise<void> => {
+  const runAuth = async (m: AcpAuthMethodInfo): Promise<void> => {
     if (authBusyId || connecting || !online) return
-    if (isAntigravityAuthError && isTerminalAuthMethod(method)) {
-      setAgyLoginOpen(true)
-      return
-    }
-    setAuthBusyId(method.id)
+    if (isAgyAuth && isTerminalAuth(m)) { setAgyOpen(true); return }
+    setAuthBusyId(m.id)
     try {
-      const result = await store.authenticateAcp(method.id)
-      if (!result.ok) return
-      if (result.mode === 'terminal' || isTerminalAuthMethod(method)) {
-        const cmd = formatTerminalAuthCommand(method, result)
-        setTerminalCommand({
-          label: result.label || method.name,
-          command: cmd || `${method.id}`,
-        })
-        return
-      }
+      const r = await store.authenticateAcp(m.id)
+      if (!r.ok) return
+      if (r.mode === 'terminal' || isTerminalAuth(m)) { setTermCmd({ label: r.label || m.name, command: formatTerminalAuthCommand(m, r) || m.id }); return }
       await (onRetry ? onRetry() : store.retryAcpConnect())
-    } finally {
-      setAuthBusyId(null)
-    }
+    } finally { setAuthBusyId(null) }
   }
 
-  if (acpError) {
-    // Antigravity's native terminal auth method opens the exact same interactive
-    // `AntigravityLoginDialog` as "Login with Antigravity"; deduplicate it so the
-    // banner never stacks duplicate login buttons.
-    const visibleAuthMethods = isAntigravityAuthError
-      ? authMethods.filter(method => !isTerminalAuthMethod(method))
-      : authMethods
+  if (err) {
+    const visible = isAgyAuth ? authMethods.filter(m => !isTerminalAuth(m)) : authMethods
     return (
       <>
         <div className="acp-banner acp-banner--error" role="alert">
           <div className="acp-banner__head">
-            <span className="acp-banner__icon" aria-hidden="true">
-              <Icon name="warning" size={14} />
-            </span>
+            <span className="acp-banner__icon" aria-hidden="true"><Icon name="warning" size={14} /></span>
             <span className="acp-banner__text acp-banner__text--wrap">
-              <span>{acpError}</span>
-              {showAuthHint && (
-                <span className="acp-banner__hint">
-                  {' '}Use Login with Antigravity or run <code>agy acp --login</code> in your terminal, then select Retry.
-                </span>
-              )}
-              {terminalCommand && (
-                <span className="acp-banner__termcmd">
-                  {' '}Run <code>{terminalCommand.command}</code> in your terminal, then select Retry.{' '}
-                  <CopyButton text={terminalCommand.command} label="Copy command" />
-                </span>
-              )}
+              <span>{err}</span>
+              {showHint && <span className="acp-banner__hint">{' '}Use Login with Antigravity or run <code>agy acp --login</code> in your terminal, then select Retry.</span>}
+              {termCmd && <span className="acp-banner__termcmd">{' '}Run <code>{termCmd.command}</code> in your terminal, then select Retry.{' '}<CopyButton text={termCmd.command} label="Copy command" /></span>}
             </span>
-            <button
-              type="button"
-              className="acp-banner__dismiss"
-              aria-label="Dismiss runtime error"
-              title="Dismiss error"
-              onClick={() => (onDismissError ? onDismissError() : store.clearAcpError())}
-            >
-              <Icon name="close" size={12} />
-            </button>
+            <button type="button" className="acp-banner__dismiss" aria-label="Dismiss runtime error" title="Dismiss error" onClick={() => (onDismissError ? onDismissError() : store.clearAcpError())}><Icon name="close" size={12} /></button>
           </div>
           <div className="acp-banner__actions">
-            {isAntigravityAuthError && (
-              <button
-                type="button"
-                className="acp-banner__switch acp-banner__switch--primary"
-                disabled={connecting || !online}
-                onClick={() => setAgyLoginOpen(true)}
-              >
-                Login with Antigravity
-              </button>
-            )}
-            {visibleAuthMethods.map((method, index) => {
-              const isTerm = isTerminalAuthMethod(method)
-              const termPreview = isTerm ? formatTerminalAuthCommand(method) : ''
+            {isAgyAuth && <button type="button" className="acp-banner__switch acp-banner__switch--primary" disabled={connecting || !online} onClick={() => setAgyOpen(true)}>Login with Antigravity</button>}
+            {visible.map((m, idx) => {
+              const isTerm = isTerminalAuth(m), preview = isTerm ? formatTerminalAuthCommand(m) : ''
               return (
-                <button
-                  key={method.id}
-                  type="button"
-                  className={`acp-banner__switch${index === 0 && !isAntigravityAuthError ? ' acp-banner__switch--primary' : ''}`}
-                  data-auth-method-id={method.id}
-                  data-auth-method-type={isTerm ? 'terminal' : (method.type || 'agent')}
-                  title={method.description || (termPreview ? `Run ${termPreview}` : `Authenticate with ${method.name}`)}
-                  disabled={connecting || !online || authBusyId !== null}
-                  onClick={() => void runAuthMethod(method)}
-                >
-                  {authBusyId === method.id ? 'Authenticating…' : method.name}
-                </button>
+                <button key={m.id} type="button" className={`acp-banner__switch${idx === 0 && !isAgyAuth ? ' acp-banner__switch--primary' : ''}`}
+                  data-auth-method-id={m.id} data-auth-method-type={isTerm ? 'terminal' : (m.type || 'agent')}
+                  title={m.description || (preview ? `Run ${preview}` : `Authenticate with ${m.name}`)} disabled={connecting || !online || authBusyId !== null}
+                  onClick={() => void runAuth(m)}>{authBusyId === m.id ? 'Authenticating…' : m.name}</button>
               )
             })}
-            {canRetry && (
-              <button
-                type="button"
-                className={`acp-banner__switch${isAntigravityAuthError || visibleAuthMethods.length > 0 ? '' : ' acp-banner__switch--primary'}`}
-                disabled={connecting || !online}
-                onClick={() => void (onRetry ? onRetry() : store.retryAcpConnect())}
-              >
-                {connecting ? 'Retrying…' : 'Retry'}
-              </button>
-            )}
-            {binding && (
-              <button
-                type="button"
-                className="acp-banner__switch"
-                disabled={connecting}
-                onClick={() => void (onDisconnect ? onDisconnect() : store.disconnectAcpAgent())}
-              >
-                Switch to Xerxes
-              </button>
-            )}
+            {canRetry && <button type="button" className={`acp-banner__switch${isAgyAuth || visible.length ? '' : ' acp-banner__switch--primary'}`} disabled={connecting || !online} onClick={() => void (onRetry ? onRetry() : store.retryAcpConnect())}>{connecting ? 'Retrying…' : 'Retry'}</button>}
+            {b && <button type="button" className="acp-banner__switch" disabled={connecting} onClick={() => void (onDisconnect ? onDisconnect() : store.disconnectAcpAgent())}>Switch to Xerxes</button>}
           </div>
         </div>
-        <AntigravityLoginDialog
-          open={agyLoginOpen}
-          onClose={() => setAgyLoginOpen(false)}
-          onSuccess={() => (onRetry ? onRetry() : store.retryAcpConnect())}
-        />
+        <AntigravityLoginDialog open={agyOpen} onClose={() => setAgyOpen(false)} onSuccess={() => (onRetry ? onRetry() : store.retryAcpConnect())} />
       </>
     )
   }
 
-  if (savedBinding) {
-    return (
-      <div className="acp-banner acp-banner--reconnect" role="status" data-provider={savedBinding.provider}>
-        <RuntimeBrandIcon provider={savedBinding.provider} size={14} className="acp-banner__glyph" />
-        <span className="acp-banner__text">
-          Previous runtime: <strong>{savedBinding.name}</strong>
-          {savedBinding.external_session_id ? (
-            <span className="acp-banner__sid"> · {savedBinding.external_session_id.slice(0, 8)}</span>
-          ) : null}
-        </span>
-        <div className="acp-banner__actions">
-          <button
-            type="button"
-            className="acp-banner__switch acp-banner__switch--primary"
-            disabled={connecting || !online}
-            onClick={() => void (onReconnect ? onReconnect(savedBinding) : store.reconnectSavedAcp())}
-          >
-            {connecting ? 'Reconnecting…' : `Reconnect ${savedBinding.name}`}
-          </button>
-          <button
-            type="button"
-            className="acp-banner__dismiss"
-            aria-label="Dismiss reconnect banner"
-            title="Keep using Xerxes"
-            onClick={() => store.dismissSavedAcpBinding()}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </div>
+  return saved ? (
+    <div className="acp-banner acp-banner--reconnect" role="status" data-provider={saved.provider}>
+      <RuntimeBrandIcon provider={saved.provider} size={14} className="acp-banner__glyph" />
+      <span className="acp-banner__text">Previous runtime: <strong>{saved.name}</strong>{saved.external_session_id ? <span className="acp-banner__sid"> · {saved.external_session_id.slice(0, 8)}</span> : null}</span>
+      <div className="acp-banner__actions">
+        <button type="button" className="acp-banner__switch acp-banner__switch--primary" disabled={connecting || !online} onClick={() => void (onReconnect ? onReconnect(saved) : store.reconnectSavedAcp())}>{connecting ? 'Reconnecting…' : `Reconnect ${saved.name}`}</button>
+        <button type="button" className="acp-banner__dismiss" aria-label="Dismiss reconnect banner" title="Keep using Xerxes" onClick={() => store.dismissSavedAcpBinding()}><Icon name="close" size={12} /></button>
       </div>
-    )
-  }
-
-  return null
+    </div>
+  ) : null
 }

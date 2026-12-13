@@ -4,42 +4,26 @@
 import { expect, test } from 'bun:test'
 
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
-import { registerInteractionModeTool } from '../src/runtime/interactionModeTool.js'
+import { registerInteractionModeTool, type InteractionModeToolHost } from '../src/runtime/interactionModeTool.js'
+import type { JsonObject } from '../src/types/toolCalls.js'
+
+const setup = (setMode?: InteractionModeToolHost['setMode']) => {
+  const reg = new ToolRegistry(), requests: Array<Record<string, unknown>> = []
+  registerInteractionModeTool(reg, {
+    setMode: setMode ?? (req => { requests.push(req); return { mode: req.mode, planMode: req.mode === 'plan' } }),
+  })
+  return { reg, requests }
+}
+
+const run = (reg: ToolRegistry, name: string, args: JsonObject, ctx: { agentId?: string; metadata: Record<string, unknown>; sessionId?: string }, id = 'mode') =>
+  reg.execute({ id, type: 'function', function: { name, arguments: args } }, ctx)
 
 test('interaction mode tool delegates the canonical mode to its live-session host', async () => {
-  const registry = new ToolRegistry()
-  const requests: Array<Record<string, unknown>> = []
-  const metadata: Record<string, unknown> = {}
-  registerInteractionModeTool(registry, {
-    setMode(request) {
-      requests.push(request)
-      return { mode: request.mode, planMode: request.mode === 'plan' }
-    },
-  })
-
-  const result = JSON.parse(await registry.execute({
-    id: 'mode-1',
-    type: 'function',
-    function: { name: 'SetInteractionModeTool', arguments: { mode: 'plan', reason: 'design first' } },
-  }, {
-    agentId: 'default',
-    metadata,
-    sessionId: 'session-1',
-  }))
-
-  expect(requests).toEqual([{
-    context: { agentId: 'default', metadata, sessionId: 'session-1' },
-    mode: 'plan',
-    reason: 'design first',
-  }])
-  // The host commits the change immediately, so the result says so. It used to
-  // claim the transition was "scheduled for the next turn" while the session had
-  // already moved — and the enforced tool policy really does lag by a turn, so
-  // the two facts are stated separately rather than collapsed into a wrong one.
-  expect(result).toEqual({
-    mode: 'plan',
-    plan_mode: true,
-    reason: 'design first',
+  const { reg, requests } = setup(), metadata: Record<string, unknown> = {}
+  const res = JSON.parse(await run(reg, 'SetInteractionModeTool', { mode: 'plan', reason: 'design first' }, { agentId: 'default', metadata, sessionId: 'session-1' }, 'mode-1'))
+  expect(requests).toEqual([{ context: { agentId: 'default', metadata, sessionId: 'session-1' }, mode: 'plan', reason: 'design first' }])
+  expect(res).toEqual({
+    mode: 'plan', plan_mode: true, reason: 'design first',
     message: 'Interaction mode is now plan. Reason: design first',
     guidance: expect.stringContaining('tool policy applies from the next turn'),
   })
@@ -47,157 +31,61 @@ test('interaction mode tool delegates the canonical mode to its live-session hos
     context_deltas: [expect.objectContaining({ layer: 'interaction-mode', value: 'plan' })],
     pending_interaction_mode: 'plan',
   })
-  expect(registry.capabilities('SetInteractionModeTool')).toMatchObject({
-    defer: false,
-    destructive: false,
-    openWorld: false,
-    readOnly: false,
-  })
+  expect(reg.capabilities('SetInteractionModeTool')).toMatchObject({ defer: false, destructive: false, openWorld: false, readOnly: false })
 })
 
 test('interaction mode tool does not duplicate a context delta already recorded by its host', async () => {
-  const registry = new ToolRegistry()
-  const metadata: Record<string, unknown> = {
-    interaction_mode: 'code',
-    context_deltas: [{ at: 1, layer: 'interaction-mode', value: 'plan' }],
-  }
-  registerInteractionModeTool(registry, {
-    setMode(request) {
-      return {
-        mode: request.mode,
-        planMode: request.mode === 'plan',
-        contextDeltaRecorded: true,
-      }
-    },
-  })
-
-  await registry.execute({
-    id: 'mode-host-delta',
-    type: 'function',
-    function: { name: 'SetInteractionModeTool', arguments: { mode: 'plan' } },
-  }, { agentId: 'default', metadata, sessionId: 'session-1' })
-
+  const { reg } = setup(req => ({ mode: req.mode, planMode: req.mode === 'plan', contextDeltaRecorded: true }))
+  const metadata: Record<string, unknown> = { interaction_mode: 'code', context_deltas: [{ at: 1, layer: 'interaction-mode', value: 'plan' }] }
+  await run(reg, 'SetInteractionModeTool', { mode: 'plan' }, { agentId: 'default', metadata, sessionId: 'session-1' }, 'mode-host-delta')
   expect(metadata.context_deltas).toEqual([{ at: 1, layer: 'interaction-mode', value: 'plan' }])
   expect(metadata.pending_interaction_mode).toBe('plan')
 })
 
 test('interaction mode tool rejects unknown modes before invoking the host', async () => {
-  const registry = new ToolRegistry()
   let called = false
-  registerInteractionModeTool(registry, {
-    setMode() {
-      called = true
-      return { mode: 'code', planMode: false }
-    },
-  })
-
-  await expect(registry.execute({
-    id: 'mode-2',
-    type: 'function',
-    function: { name: 'SetInteractionModeTool', arguments: { mode: 'turbo' } },
-  }, { metadata: {} })).rejects.toThrow('must be code, researcher, plan, or objective')
+  const { reg } = setup(() => { called = true; return { mode: 'code', planMode: false } })
+  await expect(run(reg, 'SetInteractionModeTool', { mode: 'turbo' }, { metadata: {} }, 'mode-2')).rejects.toThrow('must be code, researcher, plan, or objective')
   expect(called).toBeFalse()
 })
 
 test('authorized main agent can schedule transitions from every guarded mode', async () => {
-  for (const [currentMode, nextMode] of [
-    ['plan', 'researcher'],
-    ['researcher', 'objective'],
-    ['objective', 'code'],
-  ] as const) {
-    const registry = new ToolRegistry()
-    const requests: Array<Record<string, unknown>> = []
-    const metadata: Record<string, unknown> = { interaction_mode: currentMode, session_kind: 'main' }
-    registerInteractionModeTool(registry, {
-      setMode(request) {
-        requests.push(request)
-        return { mode: request.mode, planMode: request.mode === 'plan' }
-      },
-    })
-
-    const result = JSON.parse(await registry.execute({
-      id: `mode-${currentMode}-to-${nextMode}`,
-      type: 'function',
-      function: { name: 'SetInteractionModeTool', arguments: { mode: nextMode, reason: 'next policy' } },
-    }, { agentId: 'main-agent', metadata, sessionId: 'session-main' }))
-
-    expect(requests).toEqual([{
-      context: { agentId: 'main-agent', metadata, sessionId: 'session-main' },
-      mode: nextMode,
-      reason: 'next policy',
-    }])
-    expect(result.mode).toBe(nextMode)
-    expect(result.guidance).toContain('tool policy applies from the next turn')
-    expect(metadata.pending_interaction_mode).toBe(nextMode)
+  for (const [cur, next] of [['plan', 'researcher'], ['researcher', 'objective'], ['objective', 'code']] as const) {
+    const { reg, requests } = setup()
+    const metadata: Record<string, unknown> = { interaction_mode: cur, session_kind: 'main' }
+    const res = JSON.parse(await run(reg, 'SetInteractionModeTool', { mode: next, reason: 'next policy' }, { agentId: 'main-agent', metadata, sessionId: 'session-main' }, `mode-${cur}-to-${next}`))
+    expect(requests).toEqual([{ context: { agentId: 'main-agent', metadata, sessionId: 'session-main' }, mode: next, reason: 'next policy' }])
+    expect(res.mode).toBe(next)
+    expect(res.guidance).toContain('tool policy applies from the next turn')
+    expect(metadata.pending_interaction_mode).toBe(next)
   }
 })
 
 test('plan mode is entered and left through the same live session as the mode tool', async () => {
-  const registry = new ToolRegistry()
   const applied: Array<{ mode: string }> = []
+  const { reg } = setup(req => { applied.push({ mode: req.mode }); return { mode: req.mode, planMode: req.mode === 'plan' } })
   const metadata: Record<string, unknown> = { interaction_mode: 'code', session_kind: 'main' }
-  registerInteractionModeTool(registry, {
-    setMode(request) {
-      applied.push({ mode: request.mode })
-      return { mode: request.mode, planMode: request.mode === 'plan' }
-    },
-  })
-
-  const enter = JSON.parse(await registry.execute({
-    id: 'enter', type: 'function', function: { name: 'EnterPlanModeTool', arguments: {} },
-  }, { agentId: 'main-agent', metadata, sessionId: 'session-plan' }))
-  expect(enter).toMatchObject({ mode: 'plan', plan_mode: true })
+  const ctx = { agentId: 'main-agent', metadata, sessionId: 'session-plan' }
+  expect(JSON.parse(await run(reg, 'EnterPlanModeTool', {}, ctx, 'enter'))).toMatchObject({ mode: 'plan', plan_mode: true })
   expect(metadata).toMatchObject({ pending_interaction_mode: 'plan' })
-
-  const exit = JSON.parse(await registry.execute({
-    id: 'exit', type: 'function', function: { name: 'ExitPlanModeTool', arguments: {} },
-  }, { agentId: 'main-agent', metadata, sessionId: 'session-plan' }))
-  expect(exit).toMatchObject({ mode: 'code', plan_mode: false })
+  expect(JSON.parse(await run(reg, 'ExitPlanModeTool', {}, ctx, 'exit'))).toMatchObject({ mode: 'code', plan_mode: false })
   expect(metadata).toMatchObject({ pending_interaction_mode: 'code' })
-
-  // The whole point: the exit reached the SESSION. The inert WorkflowState copy
-  // of this tool reported the same success while changing nothing, which is why
-  // plan mode kept refusing to write after the model said it had left.
   expect(applied).toEqual([{ mode: 'plan' }, { mode: 'code' }])
 })
 
 test('plan mode tools refuse subagents, exactly like the mode tool', async () => {
-  const registry = new ToolRegistry()
   let called = false
-  registerInteractionModeTool(registry, {
-    setMode() {
-      called = true
-      return { mode: 'code', planMode: false }
-    },
-  })
-
-  await expect(registry.execute({
-    id: 'child-exit', type: 'function', function: { name: 'ExitPlanModeTool', arguments: {} },
-  }, { metadata: { session_kind: 'subagent' } })).rejects.toThrow('only the main agent')
+  const { reg } = setup(() => { called = true; return { mode: 'code', planMode: false } })
+  await expect(run(reg, 'ExitPlanModeTool', {}, { metadata: { session_kind: 'subagent' } }, 'child-exit')).rejects.toThrow('only the main agent')
   expect(called).toBeFalse()
 })
 
 test('interaction mode tool rejects subagent scheduling even if exposed by a host', async () => {
-  for (const metadata of [
-    { session_kind: 'subagent' },
-    { subagent_id: 'child-1' },
-  ]) {
-    const registry = new ToolRegistry()
+  for (const metadata of [{ session_kind: 'subagent' }, { subagent_id: 'child-1' }] as Record<string, unknown>[]) {
     let called = false
-    registerInteractionModeTool(registry, {
-      setMode() {
-        called = true
-        return { mode: 'plan', planMode: true }
-      },
-    })
-
-    await expect(registry.execute({
-      id: 'mode-subagent',
-      type: 'function',
-      function: { name: 'SetInteractionModeTool', arguments: { mode: 'plan' } },
-    }, { agentId: 'child-1', metadata, sessionId: 'session-child' })).rejects.toThrow(
-      'only the main agent may schedule interaction-mode transitions',
-    )
+    const { reg } = setup(() => { called = true; return { mode: 'plan', planMode: true } })
+    await expect(run(reg, 'SetInteractionModeTool', { mode: 'plan' }, { agentId: 'child-1', metadata, sessionId: 'session-child' }, 'mode-subagent'))
+      .rejects.toThrow('only the main agent may schedule interaction-mode transitions')
     expect(called).toBeFalse()
     expect(metadata).not.toHaveProperty('pending_interaction_mode')
   }

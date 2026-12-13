@@ -7,13 +7,11 @@ import { withFileLock } from '../session/daemonTranscript.js'
 import { machineDiscovery, type MachineDiscovery } from './machineDiscovery.js'
 import { isSshTarget } from './sshTarget.js'
 
-export interface MachineWorkspace {
-  readonly alias: string
-  readonly target: string
-  readonly workspacePath: string
-}
+export interface MachineWorkspace { readonly alias: string; readonly target: string; readonly workspacePath: string }
+export interface MachineRegistryPort { write(path: string, content: string): Promise<void> }
 
 const USAGE = '/machine add <name> <ssh-target> <absolute-path> · /machine remove <name> · /machine connect <name>'
+const machineRegistry: MachineRegistryPort = { async write(path, content) { await Bun.write(path, content, { mode: 0o600 }) } }
 
 function validateMachine(value: unknown): MachineWorkspace {
   if (!value || typeof value !== 'object') throw new Error('Invalid machine entry')
@@ -24,15 +22,14 @@ function validateMachine(value: unknown): MachineWorkspace {
   return { alias: row.alias, target: row.target, workspacePath: row.workspacePath }
 }
 
-/** A small quoted-argument grammar. No interpolation or shell execution occurs here. */
 export function machineArguments(input: string): string[] {
   const parts: string[] = []
   let value = '', quote = '', started = false
-  for (const char of input.trim()) {
-    if (quote) { if (char === quote) quote = ''; else value += char; started = true }
-    else if (char === '"' || char === "'") { quote = char; started = true }
-    else if (/\s/.test(char)) { if (started) { parts.push(value); value = ''; started = false } }
-    else { value += char; started = true }
+  for (const ch of input.trim()) {
+    if (quote) { if (ch === quote) quote = ''; else value += ch; started = true }
+    else if (ch === '"' || ch === "'") { quote = ch; started = true }
+    else if (/\s/.test(ch)) { if (started) { parts.push(value); value = ''; started = false } }
+    else { value += ch; started = true }
   }
   if (quote) throw new Error('Unclosed quote in machine command')
   if (started) parts.push(value)
@@ -41,8 +38,7 @@ export function machineArguments(input: string): string[] {
 
 async function readMachines(path: string): Promise<MachineWorkspace[]> {
   let raw: string
-  try { raw = await readFile(path, 'utf8') }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error }
+  try { raw = await readFile(path, 'utf8') } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []; throw e }
   const data: unknown = JSON.parse(raw)
   if (!data || typeof data !== 'object' || !('machines' in data) || !Array.isArray(data.machines) || data.machines.length > 100) throw new Error('Invalid machine configuration; expected a machines array (up to 100 entries)')
   const machines = data.machines.map(validateMachine)
@@ -50,24 +46,14 @@ async function readMachines(path: string): Promise<MachineWorkspace[]> {
   return machines.sort((a, b) => a.alias.localeCompare(b.alias))
 }
 
-/** Persistent registry shared by daemons; returning a target does not claim a connection succeeded. */
-export interface MachineRegistryPort {
-  write(path: string, content: string): Promise<void>
-}
-const machineRegistry: MachineRegistryPort = {
-  async write(path, content) { await Bun.write(path, content, { mode: 0o600 }) },
-}
 export async function runMachineCommand(path: string, input: string, discovery: MachineDiscovery = machineDiscovery, registry: MachineRegistryPort = machineRegistry): Promise<Record<string, unknown>> {
   try {
     const [action = 'list', ...args] = machineArguments(input)
     if (action === 'hosts' && !args.length) return { ok: true, hosts: await discovery.hosts() }
-    if (action === 'browse' && (args.length === 1 || args.length === 2)) {
-      const folder = args[1] ? Buffer.from(args[1], 'base64url').toString('utf8') : ''
-      return { ok: true, ...await discovery.browse(args[0]!, folder) }
-    }
+    if (action === 'browse' && (args.length === 1 || args.length === 2)) return { ok: true, ...await discovery.browse(args[0]!, args[1] ? Buffer.from(args[1], 'base64url').toString('utf8') : '') }
     if (action === 'list' && !args.length) {
       const machines = await readMachines(path)
-      return { ok: true, machines, output: ['REMOTE WORKSPACES', ...machines.map(m => `${m.alias} · ${m.target} · ${m.workspacePath}`), ...(machines.length ? [] : ['No remote workspaces saved yet.']), '', USAGE, 'Connect opens Xerxes over SSH in this terminal. Exit the remote TUI to return to your local chat.', 'Connect installs/updates a managed Xerxes build automatically. Configure provider authentication on the remote host. SSH uses your existing config.'].join('\n') }
+      return { ok: true, machines, output: ['REMOTE WORKSPACES', ...(machines.length ? machines.map(m => `${m.alias} · ${m.target} · ${m.workspacePath}`) : ['No remote workspaces saved yet.']), '', USAGE, 'Connect opens Xerxes over SSH in this terminal. Exit the remote TUI to return to your local chat.', 'Connect installs/updates a managed Xerxes build automatically. Configure provider authentication on the remote host. SSH uses your existing config.'].join('\n') }
     }
     if (action === 'connect' && args.length === 1) {
       const machine = (await readMachines(path)).find(m => m.alias === args[0])
@@ -78,22 +64,15 @@ export async function runMachineCommand(path: string, input: string, discovery: 
     const machine = action === 'add' ? validateMachine({ alias: args[0], target: args[1], workspacePath: args[2] }) : undefined
     await mkdir(dirname(path), { recursive: true })
     return await withFileLock(`${path}.lock`, async () => {
-      const machines = await readMachines(path)
-      const index = machines.findIndex(m => m.alias === args[0])
+      const machines = await readMachines(path), idx = machines.findIndex(m => m.alias === args[0])
       if (action === 'add') {
-        if (index >= 0) throw new Error('Machine name already exists; remove it before replacing its target')
+        if (idx >= 0) throw new Error('Machine name already exists; remove it before replacing its target')
         if (machines.length >= 100) throw new Error('Machine registry is full (100 entries)')
         machines.push(machine!)
-      } else {
-        if (index < 0) throw new Error('Unknown machine')
-        machines.splice(index, 1)
-      }
-      const temporary = `${path}.${crypto.randomUUID()}.tmp`
-      try { await registry.write(temporary, JSON.stringify({ machines }, null, 2)); await rename(temporary, path) }
-      finally { await rm(temporary, { force: true }) }
+      } else { if (idx < 0) throw new Error('Unknown machine'); machines.splice(idx, 1) }
+      const tmp = `${path}.${crypto.randomUUID()}.tmp`
+      try { await registry.write(tmp, JSON.stringify({ machines }, null, 2)); await rename(tmp, path) } finally { await rm(tmp, { force: true }) }
       return { ok: true, machines, output: action === 'add' ? `Saved ${machine!.alias}. Open /machine to connect.` : `Removed ${args[0]}.` }
     }, { label: 'machine settings', staleMs: 30000, waitMs: 5000 })
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
-  }
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) } }
 }

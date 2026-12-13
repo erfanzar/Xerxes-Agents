@@ -5,26 +5,18 @@ import { useState, type ReactElement } from 'react'
 
 import type { DecisionKind, DecisionState } from '../../client/hubStore.js'
 import type { PendingInteraction } from '../../client/sessionFold.js'
-import { DecisionStatus, HIDDEN_DETAILS_NOTE, QuestionForm, decisionLocked } from './Interactions.js'
+import { InteractionMeta, QuestionForm, decisionLocked } from './Interactions.js'
 import { Sheet } from './Sheet.js'
 
 export type ApprovalStep = 'choose' | 'confirm-session'
 export type ApprovalIntent = 'once' | 'deny' | 'session' | 'confirm-session' | 'back'
 
-/**
- * The approval flow as a pure step function. Allow once and Deny decide at
- * once; the session-wide choice only moves to a confirmation step and decides
- * nothing until it is confirmed there.
- */
 export function approvalStep(step: ApprovalStep, intent: ApprovalIntent): { readonly step: ApprovalStep; readonly decide?: DecisionKind } {
   if (intent === 'back') return { step: 'choose' }
   if (step === 'choose') {
-    if (intent === 'once') return { step: 'choose', decide: 'once' }
-    if (intent === 'deny') return { step: 'choose', decide: 'deny' }
+    if (intent === 'once' || intent === 'deny') return { step: 'choose', decide: intent }
     if (intent === 'session') return { step: 'confirm-session' }
-    return { step }
-  }
-  if (intent === 'confirm-session') return { step: 'choose', decide: 'session' }
+  } else if (intent === 'confirm-session') return { step: 'choose', decide: 'session' }
   return { step }
 }
 
@@ -38,7 +30,6 @@ export interface ApprovalPanelProps {
   readonly initialStep?: ApprovalStep
 }
 
-/** The decision surface: real command, inputs, workspace and scope, with the safe choices first. */
 export function ApprovalPanel({ item, decision, canRespond, disabledReason, onDecide, onAnswer, initialStep = 'choose' }: ApprovalPanelProps): ReactElement {
   const [step, setStep] = useState<ApprovalStep>(initialStep)
   const locked = decisionLocked(canRespond, decision)
@@ -50,30 +41,11 @@ export function ApprovalPanel({ item, decision, canRespond, disabledReason, onDe
 
   return (
     <div className="approval">
-      <p className="approval-tool">
-        <strong>{item.toolName}</strong>
-        {item.requestedBy === undefined ? '' : ` · requested by ${item.requestedBy}`}
-      </p>
-      {item.workspace === undefined ? null : <p>Workspace: <code>{item.workspace}</code></p>}
-      {item.command === undefined ? null : <pre className="block-code approval-command" aria-label="Command">{item.command}</pre>}
-      {item.inputs.length === 0 ? null : (
-        <dl className="approval-inputs">
-          {item.inputs.map(([key, value]) => (
-            <div key={key}><dt>{key}</dt><dd><code>{value}</code></dd></div>
-          ))}
-        </dl>
-      )}
-      {item.description === '' ? null : <p>{item.description}</p>}
-      {item.detailsHidden ? <p className="notice">{HIDDEN_DETAILS_NOTE}</p> : null}
-
-      <DecisionStatus decision={decision} />
-      {!canRespond && disabledReason !== undefined ? <p className="notice">{disabledReason}</p> : null}
-
+      <InteractionMeta item={item} decision={decision} canRespond={canRespond} disabledReason={disabledReason} showWorkspace />
       {item.kind === 'question' ? (
         <QuestionForm item={item} locked={locked} onAnswer={onAnswer} />
       ) : step === 'choose' ? (
         <div className="approval-actions">
-          {/* Nothing is approved blind: without the command and inputs only Deny is offered. */}
           <p className="approval-scope">{item.detailsHidden ? 'Deny refuses this request.' : 'Allow once approves only this request. Deny refuses it.'}</p>
           {item.detailsHidden ? null : <button type="button" className="btn btn-primary" disabled={locked} onClick={() => act('once')}>Allow once</button>}
           <button type="button" className="btn btn-danger" disabled={locked} onClick={() => act('deny')}>Deny</button>
@@ -81,9 +53,7 @@ export function ApprovalPanel({ item, decision, canRespond, disabledReason, onDe
         </div>
       ) : (
         <div className="approval-actions" role="group" aria-label="Confirm session-wide approval">
-          <p className="notice">
-            This allows {item.toolName} for the rest of this session without asking again. Anyone watching this task can still stop it. Only choose this if you trust everything the task may do with it.
-          </p>
+          <p className="notice">This allows {item.toolName} for the rest of this session without asking again. Anyone watching this task can still stop it. Only choose this if you trust everything the task may do with it.</p>
           <button type="button" className="btn btn-danger" disabled={locked} onClick={() => act('confirm-session')}>Yes, allow for this session</button>
           <button type="button" className="btn btn-primary" onClick={() => act('back')}>Go back</button>
         </div>
@@ -92,11 +62,6 @@ export function ApprovalPanel({ item, decision, canRespond, disabledReason, onDe
   )
 }
 
-export function ApprovalSheet(props: ApprovalPanelProps & { onClose: () => void }): ReactElement {
-  const { onClose, ...panel } = props
-  return (
-    <Sheet title={panel.item.title} onClose={onClose} tall>
-      <ApprovalPanel {...panel} />
-    </Sheet>
-  )
+export function ApprovalSheet({ onClose, ...panel }: ApprovalPanelProps & { onClose: () => void }): ReactElement {
+  return <Sheet title={panel.item.title} onClose={onClose} tall><ApprovalPanel {...panel} /></Sheet>
 }

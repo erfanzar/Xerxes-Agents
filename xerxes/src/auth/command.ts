@@ -1,23 +1,13 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/** `xerxes auth` — manage subscription-backed provider sessions. */
-
 import { CliWriter } from '../runtime/cliStyle.js'
-import {
-  AnthropicOAuthSession,
-  isAnthropicOAuthToken,
-} from './anthropicOAuth.js'
-import {
-  CODEX_PROVIDER,
-  CodexSession,
-  codexClaims,
-  codexCliHome,
-  importCodexCliTokens,
-} from './codexAuth.js'
+import { AnthropicOAuthSession, isAnthropicOAuthToken } from './anthropicOAuth.js'
+import { CodexSession, codexClaims, codexCliHome, importCodexCliTokens } from './codexAuth.js'
 import { codexRedirectUri, loginWithChatGpt } from './codexLogin.js'
 import { COPILOT_PROVIDER, CopilotSession } from './copilotAuth.js'
 import { KimiCodingOAuthSession } from './kimiCodingOAuth.js'
+import { envFirst } from './oauthFlows.js'
 import { OpenRouterOAuthSession } from './openrouterOAuth.js'
 import { RadiusOAuthSession } from './radiusOAuth.js'
 import { XaiOAuthSession } from './xaiOAuth.js'
@@ -51,462 +41,184 @@ Routing is explicit on purpose: a bare '-codex' model name still goes to the
 metered OpenAI API, so switching who pays for a turn is always a deliberate
 act.`
 
-/** Raised for a usage mistake so the caller can print help instead of a stack. */
 export class AuthCommandError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'AuthCommandError'
-  }
+  constructor(message: string) { super(message); this.name = 'AuthCommandError' }
 }
-
-const CODEX_ALIASES = new Set(['codex', 'chatgpt', 'openai-codex', 'openai_codex'])
-const COPILOT_ALIASES = new Set(['copilot', 'github-copilot', 'github_copilot', 'gh-copilot'])
-const ANTHROPIC_ALIASES = new Set(['anthropic', 'claude'])
-const KIMI_ALIASES = new Set(['kimi', 'kimi-code', 'kimi_code', 'kimi-coding'])
-const OPENROUTER_ALIASES = new Set(['openrouter'])
-const XAI_ALIASES = new Set(['xai', 'grok'])
-const RADIUS_ALIASES = new Set(['radius'])
 
 type AuthProviderKind = 'anthropic' | 'codex' | 'copilot' | 'kimi' | 'openrouter' | 'radius' | 'xai'
 
+const ALIAS_MAP: Readonly<Record<string, AuthProviderKind>> = {
+  codex: 'codex', chatgpt: 'codex', 'openai-codex': 'codex', openai_codex: 'codex',
+  copilot: 'copilot', 'github-copilot': 'copilot', github_copilot: 'copilot', 'gh-copilot': 'copilot',
+  anthropic: 'anthropic', claude: 'anthropic', kimi: 'kimi', 'kimi-code': 'kimi', kimi_code: 'kimi', 'kimi-coding': 'kimi',
+  openrouter: 'openrouter', xai: 'xai', grok: 'xai', radius: 'radius',
+}
+
 export interface AuthCommandOptions {
-  readonly session?: CodexSession
-  readonly copilotSession?: CopilotSession
-  readonly anthropicOAuthSession?: AnthropicOAuthSession
-  readonly kimiOAuthSession?: KimiCodingOAuthSession
-  readonly openrouterOAuthSession?: OpenRouterOAuthSession
-  readonly xaiOAuthSession?: XaiOAuthSession
-  readonly radiusOAuthSession?: RadiusOAuthSession
-  readonly writer?: CliWriter
+  readonly session?: CodexSession; readonly copilotSession?: CopilotSession
+  readonly anthropicOAuthSession?: AnthropicOAuthSession; readonly kimiOAuthSession?: KimiCodingOAuthSession
+  readonly openrouterOAuthSession?: OpenRouterOAuthSession; readonly xaiOAuthSession?: XaiOAuthSession
+  readonly radiusOAuthSession?: RadiusOAuthSession; readonly writer?: CliWriter
 }
 
-interface AuthArguments {
-  readonly provider: string | undefined
-  readonly positional: readonly string[]
-  readonly flags: ReadonlyMap<string, string>
-  readonly flagsPresent: ReadonlySet<string>
-}
+interface AuthArgs { readonly provider: string | undefined; readonly positional: readonly string[]; readonly flags: ReadonlyMap<string, string>; readonly flagsPresent: ReadonlySet<string> }
 
-function parseAuthArguments(rest: readonly string[]): AuthArguments {
-  const positional: string[] = []
-  const flags = new Map<string, string>()
-  const flagsPresent = new Set<string>()
-  for (let index = 0; index < rest.length; index++) {
-    const value = rest[index]
+function parseAuthArguments(rest: readonly string[]): AuthArgs {
+  const positional: string[] = [], flags = new Map<string, string>(), flagsPresent = new Set<string>()
+  for (let i = 0; i < rest.length; i++) {
+    const value = rest[i]
     if (value === undefined) break
     if (value.startsWith('--')) {
-      const name = value.slice(2)
-      const next = rest[index + 1]
-      if (next !== undefined && !next.startsWith('--')) {
-        flags.set(name, next)
-        index += 1
-      } else {
-        flagsPresent.add(name)
-      }
-      continue
-    }
-    positional.push(value)
+      const name = value.slice(2), next = rest[i + 1]
+      if (next !== undefined && !next.startsWith('--')) { flags.set(name, next); i += 1 }
+      else flagsPresent.add(name)
+    } else positional.push(value)
   }
   return { provider: positional[0], positional, flags, flagsPresent }
 }
 
-/** Run `xerxes auth ...`. Returns the intended process exit code. */
-export async function runAuthCommand(
-  argumentsAfterCommand: readonly string[],
-  options: AuthCommandOptions = {},
-): Promise<number> {
-  const writer = options.writer ?? new CliWriter()
-  const [subcommand, ...rest] = argumentsAfterCommand
-
-  if (!subcommand || subcommand === '--help' || subcommand === '-h') {
-    writer.line(AUTH_HELP)
-    return 0
-  }
-
-  switch (subcommand) {
-    case 'login': {
-      const args = parseAuthArguments(rest)
-      const provider = requireProvider(args.provider, 'login')
-      switch (provider) {
-        case 'codex':
-          return runLogin(provider, options.session ?? new CodexSession(), writer)
-        case 'copilot':
-          return runCopilotLogin(options.copilotSession ?? new CopilotSession(), writer)
-        case 'anthropic':
-          return runAnthropicLogin(
-            options.anthropicOAuthSession ?? new AnthropicOAuthSession(),
-            writer,
-            args.flags.get('code'),
-          )
-        case 'kimi':
-          return runKimiLogin(options.kimiOAuthSession ?? new KimiCodingOAuthSession(), writer)
-        case 'openrouter':
-          return runOpenRouterLogin(
-            options.openrouterOAuthSession ?? new OpenRouterOAuthSession(),
-            writer,
-            args.flags.get('code'),
-          )
-        case 'xai':
-          return runXaiLogin(options.xaiOAuthSession ?? new XaiOAuthSession(), writer)
-        case 'radius':
-          return runRadiusLogin(options.radiusOAuthSession ?? new RadiusOAuthSession(), writer, args)
-      }
-      return 0
-    }
-    case 'status': {
-      const args = parseAuthArguments(rest)
-      if (args.provider === undefined) {
-        return runStatus('codex', options.session ?? new CodexSession(), writer)
-      }
-      const provider = requireProvider(args.provider, 'status')
-      switch (provider) {
-        case 'codex':
-          return runStatus(provider, options.session ?? new CodexSession(), writer)
-        case 'copilot':
-          return runCopilotStatus(options.copilotSession ?? new CopilotSession(), writer)
-        case 'anthropic':
-          return runAnthropicStatus(options.anthropicOAuthSession ?? new AnthropicOAuthSession(), writer)
-        case 'kimi':
-          return runFlowStatus('Kimi Code session', options.kimiOAuthSession ?? new KimiCodingOAuthSession(), writer, 'xerxes auth login kimi')
-        case 'openrouter':
-          return runFlowStatus('OpenRouter session', options.openrouterOAuthSession ?? new OpenRouterOAuthSession(), writer, 'xerxes auth login openrouter')
-        case 'xai':
-          return runFlowStatus('xAI session', options.xaiOAuthSession ?? new XaiOAuthSession(), writer, 'xerxes auth login xai')
-        case 'radius':
-          return runRadiusStatus(options.radiusOAuthSession ?? new RadiusOAuthSession(), writer)
-      }
-      return 0
-    }
-    case 'logout': {
-      const args = parseAuthArguments(rest)
-      const provider = requireProvider(args.provider, 'logout')
-      switch (provider) {
-        case 'codex':
-          return runLogout(provider, options.session ?? new CodexSession(), writer)
-        case 'copilot':
-          return runCopilotLogout(options.copilotSession ?? new CopilotSession(), writer)
-        case 'anthropic':
-          return runFlowLogout('anthropic', options.anthropicOAuthSession ?? new AnthropicOAuthSession(), writer)
-        case 'kimi':
-          return runFlowLogout('kimi-code', options.kimiOAuthSession ?? new KimiCodingOAuthSession(), writer)
-        case 'openrouter':
-          return runFlowLogout('openrouter', options.openrouterOAuthSession ?? new OpenRouterOAuthSession(), writer)
-        case 'xai':
-          return runFlowLogout('xai', options.xaiOAuthSession ?? new XaiOAuthSession(), writer)
-        case 'radius':
-          return runFlowLogout('radius', options.radiusOAuthSession ?? new RadiusOAuthSession(), writer)
-      }
-      return 0
-    }
-    default:
-      throw new AuthCommandError(`Unknown auth command '${subcommand}'`)
-  }
-}
-
-/**
- * Only wired providers are accepted, so an unknown provider is a usage error
- * rather than a silent no-op that looks like it worked.
- */
 function requireProvider(provider: string | undefined, subcommand: string): AuthProviderKind {
-  if (provider === undefined) {
-    throw new AuthCommandError(`auth ${subcommand} requires a provider, for example 'xerxes auth ${subcommand} codex'`)
-  }
-  const normalized = provider.toLowerCase()
-  if (CODEX_ALIASES.has(normalized)) return 'codex'
-  if (COPILOT_ALIASES.has(normalized)) return 'copilot'
-  if (ANTHROPIC_ALIASES.has(normalized)) return 'anthropic'
-  if (KIMI_ALIASES.has(normalized)) return 'kimi'
-  if (OPENROUTER_ALIASES.has(normalized)) return 'openrouter'
-  if (XAI_ALIASES.has(normalized)) return 'xai'
-  if (RADIUS_ALIASES.has(normalized)) return 'radius'
-  throw new AuthCommandError(
-    `Unknown auth provider '${provider}'; supported: codex, copilot, anthropic, kimi, openrouter, xai, radius`,
-  )
+  if (provider === undefined) throw new AuthCommandError(`auth ${subcommand} requires a provider, for example 'xerxes auth ${subcommand} codex'`)
+  const kind = ALIAS_MAP[provider.toLowerCase()]
+  if (!kind) throw new AuthCommandError(`Unknown auth provider '${provider}'; supported: codex, copilot, anthropic, kimi, openrouter, xai, radius`)
+  return kind
 }
 
-async function runCopilotLogin(session: CopilotSession, writer: CliWriter): Promise<number> {
-  writer.heading('Sign in to GitHub Copilot')
-  const credential = await session.login((userCode, verificationUri) => {
-    writer.line()
-    writer.field('code', userCode)
-    writer.field('open', verificationUri)
-    writer.line()
-    writer.hint('Enter the code at the URL above; this waits for GitHub to confirm.')
-  })
-  writer.status('ok', '', `Signed in and stored the ${COPILOT_PROVIDER} session.`)
-  writer.field('expires', expiryText(credential.expires))
-  if (credential.enterpriseUrl) writer.field('api', credential.enterpriseUrl)
-  return 0
-}
-
-async function runCopilotStatus(session: CopilotSession, writer: CliWriter): Promise<number> {
-  writer.heading('GitHub Copilot session')
-  const stored = await session.stored()
-  if (stored) {
-    writer.status('ok', '', `Signed in (${COPILOT_PROVIDER}).`)
-    writer.field('expires', expiryText(stored.expires))
-    if (stored.enterpriseUrl) writer.field('api', stored.enterpriseUrl)
-    if (stored.availableModelIds?.length) writer.field('models', String(stored.availableModelIds.length))
-    return 0
-  }
-  const envToken = process.env.COPILOT_GITHUB_TOKEN?.trim()
-    ?? process.env.GH_TOKEN?.trim()
-    ?? process.env.GITHUB_TOKEN?.trim()
-  if (envToken) {
-    writer.status('ok', '', 'Not signed in to Xerxes, but a GitHub token from the environment will be used.')
-    return 0
-  }
-  writer.status('warn', '', 'Not signed in.')
-  writer.hint(`run '${writer.command('xerxes auth login copilot')}' to authorize GitHub Copilot.`)
-  return 1
-}
-
-async function runCopilotLogout(session: CopilotSession, writer: CliWriter): Promise<number> {
-  const removed = await session.logout()
-  if (removed) {
-    writer.status('ok', '', `Removed the stored ${COPILOT_PROVIDER} session.`)
-    writer.hint('COPILOT_GITHUB_TOKEN, GH_TOKEN, and GITHUB_TOKEN in the environment are untouched.')
-    return 0
-  }
-  writer.status('warn', '', 'No stored session to remove.')
-  return 0
-}
-
-async function runLogin(provider: string, session: CodexSession, writer: CliWriter): Promise<number> {
-  writer.heading('Sign in to ChatGPT')
-  writer.hint(`A browser window will open. Callback: ${codexRedirectUri()}`)
-  writer.line()
-
-  const { token } = await loginWithChatGpt()
-  await session.store(token)
-
-  const claims = codexClaims(token.accessToken)
-  writer.status('ok', '', `Signed in and stored the ${provider} session.`)
-  reportClaims(writer, claims)
-  return 0
-}
-
-async function runStatus(provider: string, session: CodexSession, writer: CliWriter): Promise<number> {
-  writer.heading('ChatGPT session')
-  const stored = await session.stored()
-  if (stored) {
-    writer.status('ok', '', `Signed in (${provider}).`)
-    reportClaims(writer, codexClaims(stored.accessToken))
-    writer.field('expires', expiryText(stored.expiresAt))
-    return 0
-  }
-
-  // An adoptable CLI session is not "signed out" — reporting it that way would
-  // send the user through a browser flow they do not need.
-  const imported = await importCodexCliTokens()
-  if (imported) {
-    writer.status('ok', '', 'Not signed in to Xerxes, but the Codex CLI session on this machine will be used.')
-    reportClaims(writer, codexClaims(imported.accessToken))
-    writer.field('source', codexCliHome())
-    return 0
-  }
-
-  writer.status('warn', '', 'Not signed in.')
-  writer.hint(`run '${writer.command('xerxes auth login codex')}' to authorize a ChatGPT plan.`)
-  return 1
-}
-
-async function runLogout(provider: string, session: CodexSession, writer: CliWriter): Promise<number> {
-  const removed = await session.logout()
-  if (removed) {
-    writer.status('ok', '', `Removed the stored ${provider} session.`)
-    // The CLI's own credentials are not Xerxes' to delete; say so rather than
-    // let the user believe the machine is fully signed out.
-    writer.hint(`the Codex CLI session in ${codexCliHome()} is untouched and may still be adopted.`)
-    return 0
-  }
-  writer.status('warn', '', 'No stored session to remove.')
-  return 0
-}
-
-function reportClaims(
-  writer: CliWriter,
-  claims: { accountId: string | undefined; email: string | undefined; planType: string | undefined },
-): void {
-  if (claims.email) writer.field('account', claims.email)
-  if (claims.planType) writer.field('plan', claims.planType)
-  if (claims.accountId) writer.field('workspace', claims.accountId)
+const showDeviceCode = (w: CliWriter, target: string) => (code: string, uri: string) => {
+  w.line(); w.field('code', code); w.field('open', uri); w.line()
+  w.hint(`Enter the code at the URL above; this waits for ${target} to confirm.`)
 }
 
 function expiryText(expiresAt: number | undefined): string {
   if (expiresAt === undefined) return 'unknown'
-  const remainingSeconds = expiresAt - Date.now() / 1_000
-  if (remainingSeconds <= 0) return 'expired (refreshes on next use)'
-  const hours = Math.floor(remainingSeconds / 3_600)
+  const remaining = expiresAt - Date.now() / 1_000
+  if (remaining <= 0) return 'expired (refreshes on next use)'
+  const hours = Math.floor(remaining / 3_600)
   return hours >= 24 ? `${Math.floor(hours / 24)}d` : hours >= 1 ? `${hours}h` : '<1h'
 }
 
-async function runAnthropicLogin(
-  session: AnthropicOAuthSession,
-  writer: CliWriter,
-  manualCode: string | undefined,
-): Promise<number> {
-  writer.heading('Sign in with Claude (Pro/Max)')
-  writer.line()
-  const credential = await session.login({
-    ...(manualCode !== undefined
-      ? { manualInput: async () => manualCode }
-      : {}),
-    openUrl: url => {
-      writer.field('open', url)
-      writer.hint('Complete login in the opened browser. If it runs on another machine,')
-      writer.hint(`re-run with --code and paste the final redirect URL (callback port ${callbackPortHint(url)}).`)
-    },
-  })
-  writer.status('ok', '', 'Signed in and stored the anthropic session.')
-  writer.field('expires', expiryText(credential.expires))
-  return 0
+function reportClaims(w: CliWriter, claims: { accountId: string | undefined; email: string | undefined; planType: string | undefined }): void {
+  if (claims.email) w.field('account', claims.email)
+  if (claims.planType) w.field('plan', claims.planType)
+  if (claims.accountId) w.field('workspace', claims.accountId)
 }
 
-function callbackPortHint(url: string): string {
-  try {
-    return new URL(url).searchParams.get('redirect_uri')?.split(':').at(-1) ?? '53692'
-  } catch {
-    return '53692'
+export async function runAuthCommand(argumentsAfterCommand: readonly string[], options: AuthCommandOptions = {}): Promise<number> {
+  const w = options.writer ?? new CliWriter()
+  const [subcommand, ...rest] = argumentsAfterCommand
+  if (!subcommand || subcommand === '--help' || subcommand === '-h') { w.line(AUTH_HELP); return 0 }
+  const args = parseAuthArguments(rest)
+  const sessions = {
+    codex: () => options.session ?? new CodexSession(),
+    copilot: () => options.copilotSession ?? new CopilotSession(),
+    anthropic: () => options.anthropicOAuthSession ?? new AnthropicOAuthSession(),
+    kimi: () => options.kimiOAuthSession ?? new KimiCodingOAuthSession(),
+    openrouter: () => options.openrouterOAuthSession ?? new OpenRouterOAuthSession(),
+    xai: () => options.xaiOAuthSession ?? new XaiOAuthSession(),
+    radius: () => options.radiusOAuthSession ?? new RadiusOAuthSession(),
   }
-}
 
-async function runAnthropicStatus(session: AnthropicOAuthSession, writer: CliWriter): Promise<number> {
-  writer.heading('Anthropic subscription session')
-  const stored = await session.stored()
-  if (stored) {
-    writer.status('ok', '', 'Signed in (anthropic).')
-    writer.field('kind', isAnthropicOAuthToken(stored.access) ? 'Claude subscription OAuth' : 'bearer token')
-    writer.field('expires', expiryText(stored.expires))
+  if (subcommand === 'login') {
+    const provider = requireProvider(args.provider, 'login')
+    const code = args.flags.get('code')
+    const deviceLogin = async <T extends { readonly expires: number }>(heading: string, name: string, target: string, run: (cb: (u: string, v: string) => void) => Promise<T>, extra?: (c: T) => void) => {
+      w.heading(heading)
+      const cred = await run(showDeviceCode(w, target))
+      w.status('ok', '', `Signed in and stored the ${name} session.`); w.field('expires', expiryText(cred.expires)); extra?.(cred)
+      return 0
+    }
+    if (provider === 'codex') {
+      w.heading('Sign in to ChatGPT'); w.hint(`A browser window will open. Callback: ${codexRedirectUri()}`); w.line()
+      const { token } = await loginWithChatGpt()
+      await sessions.codex().store(token)
+      w.status('ok', '', `Signed in and stored the ${provider} session.`); reportClaims(w, codexClaims(token.accessToken)); return 0
+    }
+    if (provider === 'copilot') return deviceLogin('Sign in to GitHub Copilot', COPILOT_PROVIDER, 'GitHub', cb => sessions.copilot().login(cb), c => { if (c.enterpriseUrl) w.field('api', c.enterpriseUrl) })
+    if (provider === 'kimi') return deviceLogin('Sign in with Kimi Code', 'kimi-code', 'Kimi', cb => sessions.kimi().login(cb))
+    if (provider === 'xai') return deviceLogin('Sign in with SuperGrok / X Premium', 'xai', 'xAI', cb => sessions.xai().login(cb))
+    if (provider === 'anthropic') {
+      w.heading('Sign in with Claude (Pro/Max)'); w.line()
+      const cred = await sessions.anthropic().login({
+        ...(code !== undefined ? { manualInput: async () => code } : {}),
+        openUrl: url => {
+          let port = '53692'; try { port = new URL(url).searchParams.get('redirect_uri')?.split(':').at(-1) ?? '53692' } catch { /* default */ }
+          w.field('open', url); w.hint('Complete login in the opened browser. If it runs on another machine,')
+          w.hint(`re-run with --code and paste the final redirect URL (callback port ${port}).`)
+        },
+      })
+      w.status('ok', '', 'Signed in and stored the anthropic session.'); w.field('expires', expiryText(cred.expires)); return 0
+    }
+    if (provider === 'openrouter') {
+      w.heading('Sign in to OpenRouter'); w.line()
+      await sessions.openrouter().login({
+        ...(code !== undefined ? { manualInput: async () => code } : {}),
+        openUrl: url => { w.field('open', url); w.hint('Complete sign-in in the opened browser. If it runs on another machine,'); w.hint('re-run with --code and paste the redirect URL or authorization code.') },
+      })
+      w.status('ok', '', 'Signed in and stored the openrouter session.'); w.hint('OpenRouter issued a permanent API key; it never expires and is refreshed as-is.'); return 0
+    }
+    const radius = sessions.radius(), gateway = radius.resolveGateway(args.positional[1])
+    w.heading('Sign in to a Radius gateway'); w.field('gateway', gateway)
+    const cred = args.flagsPresent.has('device')
+      ? await radius.login({ gateway, method: 'device', onUserCode: showDeviceCode(w, 'the gateway') })
+      : await radius.login({ gateway })
+    w.status('ok', '', 'Signed in and stored the radius session.'); w.field('expires', expiryText(cred.expires)); return 0
+  }
+
+  if (subcommand === 'status') {
+    const provider = args.provider === undefined ? 'codex' : requireProvider(args.provider, 'status')
+    const signedOut = (cmd: string, suffix = '.') => { w.status('warn', '', 'Not signed in.'); w.hint(`run '${w.command(cmd)}' to authorize${suffix}`); return 1 }
+    if (provider === 'codex') {
+      w.heading('ChatGPT session')
+      const stored = await sessions.codex().stored()
+      if (stored) { w.status('ok', '', `Signed in (${provider}).`); reportClaims(w, codexClaims(stored.accessToken)); w.field('expires', expiryText(stored.expiresAt)); return 0 }
+      const imported = await importCodexCliTokens()
+      if (imported) { w.status('ok', '', 'Not signed in to Xerxes, but the Codex CLI session on this machine will be used.'); reportClaims(w, codexClaims(imported.accessToken)); w.field('source', codexCliHome()); return 0 }
+      return signedOut('xerxes auth login codex', ' a ChatGPT plan.')
+    }
+    if (provider === 'copilot') {
+      w.heading('GitHub Copilot session')
+      const stored = await sessions.copilot().stored()
+      if (stored) {
+        w.status('ok', '', `Signed in (${COPILOT_PROVIDER}).`); w.field('expires', expiryText(stored.expires))
+        if (stored.enterpriseUrl) w.field('api', stored.enterpriseUrl)
+        if (stored.availableModelIds?.length) w.field('models', String(stored.availableModelIds.length))
+        return 0
+      }
+      if (envFirst(process.env, ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'])) { w.status('ok', '', 'Not signed in to Xerxes, but a GitHub token from the environment will be used.'); return 0 }
+      return signedOut('xerxes auth login copilot', ' GitHub Copilot.')
+    }
+    if (provider === 'anthropic') {
+      w.heading('Anthropic subscription session')
+      const stored = await sessions.anthropic().stored()
+      if (stored) { w.status('ok', '', 'Signed in (anthropic).'); w.field('kind', isAnthropicOAuthToken(stored.access) ? 'Claude subscription OAuth' : 'bearer token'); w.field('expires', expiryText(stored.expires)); return 0 }
+      if (envFirst(process.env, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_TOKEN'])) { w.status('ok', '', 'Not signed in to Xerxes, but ANTHROPIC_AUTH_TOKEN from the environment will be used.'); return 0 }
+      return signedOut('xerxes auth login anthropic', ' a Claude plan.')
+    }
+    if (provider === 'radius') {
+      w.heading('Radius session')
+      const stored = await sessions.radius().stored()
+      if (stored) { w.status('ok', '', 'Signed in (radius).'); w.field('gateway', stored.gateway); w.field('expires', expiryText(stored.expires)); return 0 }
+      return signedOut('xerxes auth login radius <gateway>', ' a gateway.')
+    }
+    const meta = { kimi: ['Kimi Code session', 'xerxes auth login kimi'], openrouter: ['OpenRouter session', 'xerxes auth login openrouter'], xai: ['xAI session', 'xerxes auth login xai'] }[provider]
+    w.heading(meta[0]!)
+    const stored = await sessions[provider]().stored()
+    if (stored) { w.status('ok', '', 'Signed in.'); w.field('expires', expiryText(stored.expires)); return 0 }
+    return signedOut(meta[1]!)
+  }
+
+  if (subcommand === 'logout') {
+    const provider = requireProvider(args.provider, 'logout')
+    const meta: Record<AuthProviderKind, readonly [string, string?]> = {
+      codex: ['codex', `the Codex CLI session in ${codexCliHome()} is untouched and may still be adopted.`],
+      copilot: [COPILOT_PROVIDER, 'COPILOT_GITHUB_TOKEN, GH_TOKEN, and GITHUB_TOKEN in the environment are untouched.'],
+      anthropic: ['anthropic'], kimi: ['kimi-code'], openrouter: ['openrouter'], xai: ['xai'], radius: ['radius'],
+    }
+    const [label, hint] = meta[provider]
+    if (await sessions[provider]().logout()) { w.status('ok', '', `Removed the stored ${label} session.`); if (hint) w.hint(hint) }
+    else w.status('warn', '', 'No stored session to remove.')
     return 0
   }
-  const ambient = process.env.ANTHROPIC_AUTH_TOKEN?.trim() ?? process.env.ANTHROPIC_OAUTH_TOKEN?.trim()
-  if (ambient) {
-    writer.status('ok', '', 'Not signed in to Xerxes, but ANTHROPIC_AUTH_TOKEN from the environment will be used.')
-    return 0
-  }
-  writer.status('warn', '', 'Not signed in.')
-  writer.hint(`run '${writer.command('xerxes auth login anthropic')}' to authorize a Claude plan.`)
-  return 1
-}
 
-async function runKimiLogin(session: KimiCodingOAuthSession, writer: CliWriter): Promise<number> {
-  writer.heading('Sign in with Kimi Code')
-  const credential = await session.login((userCode, verificationUri) => {
-    writer.line()
-    writer.field('code', userCode)
-    writer.field('open', verificationUri)
-    writer.line()
-    writer.hint('Enter the code at the URL above; this waits for Kimi to confirm.')
-  })
-  writer.status('ok', '', 'Signed in and stored the kimi-code session.')
-  writer.field('expires', expiryText(credential.expires))
-  return 0
-}
-
-async function runOpenRouterLogin(
-  session: OpenRouterOAuthSession,
-  writer: CliWriter,
-  manualCode: string | undefined,
-): Promise<number> {
-  writer.heading('Sign in to OpenRouter')
-  writer.line()
-  const credential = await session.login({
-    ...(manualCode !== undefined ? { manualInput: async () => manualCode } : {}),
-    openUrl: url => {
-      writer.field('open', url)
-      writer.hint('Complete sign-in in the opened browser. If it runs on another machine,')
-      writer.hint('re-run with --code and paste the redirect URL or authorization code.')
-    },
-  })
-  writer.status('ok', '', 'Signed in and stored the openrouter session.')
-  writer.hint('OpenRouter issued a permanent API key; it never expires and is refreshed as-is.')
-  return 0
-}
-
-async function runXaiLogin(session: XaiOAuthSession, writer: CliWriter): Promise<number> {
-  writer.heading('Sign in with SuperGrok / X Premium')
-  const credential = await session.login((userCode, verificationUri) => {
-    writer.line()
-    writer.field('code', userCode)
-    writer.field('open', verificationUri)
-    writer.line()
-    writer.hint('Enter the code at the URL above; this waits for xAI to confirm.')
-  })
-  writer.status('ok', '', 'Signed in and stored the xai session.')
-  writer.field('expires', expiryText(credential.expires))
-  return 0
-}
-
-async function runRadiusLogin(
-  session: RadiusOAuthSession,
-  writer: CliWriter,
-  args: AuthArguments,
-): Promise<number> {
-  const gateway = session.resolveGateway(args.positional[1])
-  writer.heading('Sign in to a Radius gateway')
-  writer.field('gateway', gateway)
-  const credential = args.flagsPresent.has('device')
-    ? await session.login({
-      gateway,
-      method: 'device',
-      onUserCode: (userCode, verificationUri) => {
-        writer.line()
-        writer.field('code', userCode)
-        writer.field('open', verificationUri)
-        writer.line()
-        writer.hint('Enter the code at the URL above; this waits for the gateway to confirm.')
-      },
-    })
-    : await session.login({ gateway })
-  writer.status('ok', '', 'Signed in and stored the radius session.')
-  writer.field('expires', expiryText(credential.expires))
-  return 0
-}
-
-async function runRadiusStatus(session: RadiusOAuthSession, writer: CliWriter): Promise<number> {
-  writer.heading('Radius session')
-  const stored = await session.stored()
-  if (stored) {
-    writer.status('ok', '', 'Signed in (radius).')
-    writer.field('gateway', stored.gateway)
-    writer.field('expires', expiryText(stored.expires))
-    return 0
-  }
-  writer.status('warn', '', 'Not signed in.')
-  writer.hint(`run '${writer.command('xerxes auth login radius <gateway>')}' to authorize a gateway.`)
-  return 1
-}
-
-/** Status for a plain credential file: stored → signed in, otherwise hint at login. */
-async function runFlowStatus(
-  heading: string,
-  session: { stored(): Promise<{ access: string; expires: number } | undefined> },
-  writer: CliWriter,
-  loginCommand: string,
-): Promise<number> {
-  writer.heading(heading)
-  const stored = await session.stored()
-  if (stored) {
-    writer.status('ok', '', 'Signed in.')
-    writer.field('expires', expiryText(stored.expires))
-    return 0
-  }
-  writer.status('warn', '', 'Not signed in.')
-  writer.hint(`run '${writer.command(loginCommand)}' to authorize.`)
-  return 1
-}
-
-async function runFlowLogout(
-  provider: string,
-  session: { logout(): Promise<boolean> },
-  writer: CliWriter,
-): Promise<number> {
-  const removed = await session.logout()
-  if (removed) {
-    writer.status('ok', '', `Removed the stored ${provider} session.`)
-    return 0
-  }
-  writer.status('warn', '', 'No stored session to remove.')
-  return 0
+  throw new AuthCommandError(`Unknown auth command '${subcommand}'`)
 }

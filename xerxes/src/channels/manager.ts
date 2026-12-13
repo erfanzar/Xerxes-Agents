@@ -2,57 +2,30 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { Channel, InboundHandler } from './base.js'
+import { ChannelRegistry, UnknownChannelError, type ChannelLifecycleOperation } from './registry.js'
 import type { ChannelMessage } from './types.js'
-import {
-  ChannelRegistry,
-  UnknownChannelError,
-  type ChannelLifecycleFailure,
-  type ChannelLifecycleOperation,
-} from './registry.js'
+import { errMsg } from './webhookRelay.js'
 
 export interface ManagedChannelStatus {
-  readonly adapterName: string
-  readonly enabled: boolean
-  readonly lastError?: string
-  readonly lastOperation?: ChannelLifecycleOperation
-  readonly name: string
+  readonly adapterName: string; readonly enabled: boolean; readonly lastError?: string
+  readonly lastOperation?: ChannelLifecycleOperation; readonly name: string
 }
-
 export interface ChannelManagerOptions {
-  /** Named adapters owned and configured by the embedding host. */
   readonly channels?: Iterable<readonly [string, Channel]>
-  /** The host decides how inbound platform messages enter agent sessions. */
   readonly onInbound?: InboundHandler
-  /** Reuse an existing registry when the host owns broader channel wiring. */
   readonly registry?: ChannelRegistry
 }
 
-/** Raised when a daemon operation names an adapter absent from host configuration. */
 export class ChannelNotConfiguredError extends Error {
   readonly channel: string
-
-  constructor(channel: string) {
-    super("channel '" + channel + "' is not configured")
-    this.name = new.target.name
-    this.channel = channel
-  }
+  constructor(channel: string) { super(`channel '${channel}' is not configured`); this.name = new.target.name; this.channel = channel }
 }
 
-/** Raised when adapters exist but their host has not supplied an inbound route. */
 export class ChannelInboundHandlerUnavailableError extends Error {
-  constructor() {
-    super('channel inbound handler is not configured by the host')
-    this.name = new.target.name
-  }
+  constructor() { super('channel inbound handler is not configured by the host'); this.name = new.target.name }
 }
 
-/**
- * Host-owned channel lifecycle boundary for the Bun daemon.
- *
- * It intentionally owns no credentials, transports, or fallback adapters.
- * A channel becomes usable only after its embedding host registers a concrete
- * adapter and supplies a real inbound route.
- */
+/** Host-owned channel lifecycle boundary for the Bun daemon. */
 export class ChannelManager {
   readonly registry: ChannelRegistry
   private inboundConfigured: boolean
@@ -60,132 +33,60 @@ export class ChannelManager {
   constructor(options: ChannelManagerOptions = {}) {
     this.registry = options.registry ?? new ChannelRegistry()
     this.inboundConfigured = options.onInbound !== undefined || this.registry.hasHandler()
-    if (options.onInbound !== undefined) {
-      this.registry.setHandler(options.onInbound)
-    }
-    for (const [name, channel] of options.channels ?? []) {
-      this.register(name, channel)
-    }
+    if (options.onInbound !== undefined) this.registry.setHandler(options.onInbound)
+    for (const [name, channel] of options.channels ?? []) this.register(name, channel)
   }
 
-  get hasConfiguredChannels(): boolean {
-    return this.registry.names().length > 0
-  }
+  get hasConfiguredChannels(): boolean { return this.registry.names().length > 0 }
+  setInboundHandler(handler: InboundHandler): void { this.registry.setHandler(handler); this.inboundConfigured = true }
 
-  /** Install or replace the host callback used by subsequently enabled adapters. */
-  setInboundHandler(handler: InboundHandler): void {
-    this.registry.setHandler(handler)
-    this.inboundConfigured = true
-  }
-
-  /** Register an adapter without starting it, stopping a running predecessor before replacement. */
   register(name: string, channel: Channel): Promise<void> {
-    const normalized = normalizeName(name)
-    return this.registry.register(normalized, channel)
+    const norm = name.trim()
+    if (!norm) throw new TypeError('channel name must not be empty')
+    return this.registry.register(norm, channel)
   }
 
-  /** Return JSON-safe lifecycle facts without exposing adapter credentials. */
   list(): readonly ManagedChannelStatus[] {
-    return this.registry.names()
-      .sort((left, right) => left.localeCompare(right))
-      .flatMap(name => {
-        const status = this.status(name)
-        return status === undefined ? [] : [status]
-      })
+    return this.registry.names().sort((a, b) => a.localeCompare(b)).flatMap(n => { const s = this.status(n); return s ? [s] : [] })
   }
 
   status(name: string): ManagedChannelStatus | undefined {
-    const normalized = name.trim()
-    const channel = this.registry.get(normalized)
-    if (!channel) {
-      return undefined
-    }
-    const failure = latestFailure(this.registry.lifecycleFailures(), normalized)
+    const norm = name.trim(), channel = this.registry.get(norm)
+    if (!channel) return undefined
+    const f = this.registry.lifecycleFailures().findLast(x => x.channel === norm)
     return {
-      name: normalized,
-      adapterName: channel.name,
-      enabled: this.registry.isStarted(normalized),
-      ...(failure === undefined
-        ? {}
-        : {
-            lastOperation: failure.operation,
-            lastError: errorMessage(failure.error),
-          }),
+      name: norm, adapterName: channel.name, enabled: this.registry.isStarted(norm),
+      ...(f ? { lastOperation: f.operation, lastError: errMsg(f.error) } : {}),
     }
   }
 
-  /** Enable exactly one configured adapter. It never synthesizes a fallback transport. */
   async enable(name: string): Promise<ManagedChannelStatus> {
-    const normalized = this.requireConfigured(name)
-    if (!this.inboundConfigured) {
-      throw new ChannelInboundHandlerUnavailableError()
-    }
-    const wasStarted = this.registry.isStarted(normalized)
-    await this.registry.start(normalized)
-    if (!wasStarted) {
-      this.registry.clearLifecycleFailures(normalized)
-    }
-    return this.requireStatus(normalized)
+    const norm = this.requireConfigured(name)
+    if (!this.inboundConfigured) throw new ChannelInboundHandlerUnavailableError()
+    const wasStarted = this.registry.isStarted(norm)
+    await this.registry.start(norm)
+    if (!wasStarted) this.registry.clearLifecycleFailures(norm)
+    return this.requireStatus(norm)
   }
 
-  /** Disable exactly one configured adapter. Disabled adapters remain configured and listable. */
   async disable(name: string): Promise<ManagedChannelStatus> {
-    const normalized = this.requireConfigured(name)
-    if (this.registry.isStarted(normalized)) {
-      await this.registry.stop(normalized)
-      this.registry.clearLifecycleFailures(normalized)
-    }
-    return this.requireStatus(normalized)
+    const norm = this.requireConfigured(name)
+    if (this.registry.isStarted(norm)) { await this.registry.stop(norm); this.registry.clearLifecycleFailures(norm) }
+    return this.requireStatus(norm)
   }
 
-  /** Stop all active adapters while retaining host configuration for a later daemon start. */
-  async stopAll(): Promise<void> {
-    await this.registry.stopAll()
-  }
-
-  /** Deliver one concrete outbound message through a host-configured adapter. */
-  async send(message: ChannelMessage): Promise<void> {
-    await this.registry.send(message)
-  }
+  async stopAll(): Promise<void> { await this.registry.stopAll() }
+  async send(message: ChannelMessage): Promise<void> { await this.registry.send(message) }
 
   private requireConfigured(name: string): string {
-    const normalized = name.trim()
-    if (!normalized || !this.registry.get(normalized)) {
-      throw new ChannelNotConfiguredError(normalized || name)
-    }
-    return normalized
+    const norm = name.trim()
+    if (!norm || !this.registry.get(norm)) throw new ChannelNotConfiguredError(norm || name)
+    return norm
   }
 
   private requireStatus(name: string): ManagedChannelStatus {
     const status = this.status(name)
-    if (status === undefined) {
-      throw new UnknownChannelError(name)
-    }
+    if (!status) throw new UnknownChannelError(name)
     return status
   }
-}
-
-function latestFailure(
-  failures: readonly ChannelLifecycleFailure[],
-  name: string,
-): ChannelLifecycleFailure | undefined {
-  for (let index = failures.length - 1; index >= 0; index -= 1) {
-    const failure = failures[index]
-    if (failure?.channel === name) {
-      return failure
-    }
-  }
-  return undefined
-}
-
-function normalizeName(name: string): string {
-  const normalized = name.trim()
-  if (!normalized) {
-    throw new TypeError('channel name must not be empty')
-  }
-  return normalized
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

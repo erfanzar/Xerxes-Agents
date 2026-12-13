@@ -5,11 +5,7 @@ import { ValidationError } from '../core/errors.js'
 
 export const AGENT_INTELLIGENCE_LEVELS = ['light', 'balanced', 'smart'] as const
 export type AgentIntelligence = typeof AGENT_INTELLIGENCE_LEVELS[number]
-export interface AgentTierSettings {
-  readonly model: string
-  readonly provider_profile?: string
-  readonly reasoning_effort?: string
-}
+export interface AgentTierSettings { readonly model: string; readonly provider_profile?: string; readonly reasoning_effort?: string }
 export interface AgentIntelligenceConfig {
   readonly default?: AgentIntelligence | 'inherit'
   readonly light?: string | AgentTierSettings
@@ -17,13 +13,14 @@ export interface AgentIntelligenceConfig {
   readonly smart?: string | AgentTierSettings
 }
 
+const TIER_KEYS = new Set(['model', 'provider_profile', 'reasoning_effort'])
+
 export function parseAgentIntelligence(value: unknown): AgentIntelligence | undefined {
   if (value === undefined) return undefined
-  if (AGENT_INTELLIGENCE_LEVELS.some(level => level === value)) return value as AgentIntelligence
+  if ((AGENT_INTELLIGENCE_LEVELS as readonly unknown[]).includes(value)) return value as AgentIntelligence
   throw new ValidationError('intelligence', 'must be light, balanced, or smart', value)
 }
 
-/** Validate user-owned mappings without guessing provider availability or model quality. */
 export function parseAgentIntelligenceConfig(value: unknown): AgentIntelligenceConfig {
   if (value === undefined) return Object.freeze({})
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -35,20 +32,25 @@ export function parseAgentIntelligenceConfig(value: unknown): AgentIntelligenceC
       const level = entry === 'inherit' ? 'inherit' : parseAgentIntelligence(entry)
       if (level === undefined) throw new ValidationError('agent_intelligence.default', 'must be inherit, light, balanced, or smart', entry)
       config.default = level
-    } else if (AGENT_INTELLIGENCE_LEVELS.some(level => level === key)) {
+    } else if ((AGENT_INTELLIGENCE_LEVELS as readonly string[]).includes(key)) {
       if (typeof entry === 'string' && entry.trim()) config[key as AgentIntelligence] = entry.trim()
       else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const fields = entry as Record<string, unknown>
-        if (Object.keys(fields).some(key => !['model', 'provider_profile', 'reasoning_effort'].includes(key)) || typeof fields.model !== 'string' || !fields.model.trim()) throw new ValidationError(`agent_intelligence.${key}`, 'requires model and optional provider_profile/reasoning_effort', entry)
-        for (const field of ['provider_profile', 'reasoning_effort']) if (fields[field] !== undefined && (typeof fields[field] !== 'string' || !(fields[field] as string).trim())) throw new ValidationError(`agent_intelligence.${key}.${field}`, 'must be a non-empty string', fields[field])
-        config[key as AgentIntelligence] = Object.freeze({ model: fields.model.trim(),
-          ...(typeof fields.provider_profile === 'string' ? { provider_profile: fields.provider_profile.trim() } : {}),
-          ...(typeof fields.reasoning_effort === 'string' ? { reasoning_effort: fields.reasoning_effort.trim() } : {}),
+        const f = entry as Record<string, unknown>
+        if (Object.keys(f).some(k => !TIER_KEYS.has(k)) || typeof f.model !== 'string' || !f.model.trim()) {
+          throw new ValidationError(`agent_intelligence.${key}`, 'requires model and optional provider_profile/reasoning_effort', entry)
+        }
+        for (const field of ['provider_profile', 'reasoning_effort'] as const) {
+          if (f[field] !== undefined && (typeof f[field] !== 'string' || !f[field].trim())) {
+            throw new ValidationError(`agent_intelligence.${key}.${field}`, 'must be a non-empty string', f[field])
+          }
+        }
+        config[key as AgentIntelligence] = Object.freeze({
+          model: f.model.trim(),
+          ...(typeof f.provider_profile === 'string' ? { provider_profile: f.provider_profile.trim() } : {}),
+          ...(typeof f.reasoning_effort === 'string' ? { reasoning_effort: f.reasoning_effort.trim() } : {}),
         })
       } else throw new ValidationError(`agent_intelligence.${key}`, 'must be a model name or tier settings', entry)
-    } else {
-      throw new ValidationError(`agent_intelligence.${key}`, 'unknown setting', entry)
-    }
+    } else throw new ValidationError(`agent_intelligence.${key}`, 'unknown setting', entry)
   }
   if (config.default && config.default !== 'inherit' && !config[config.default]) {
     throw new ValidationError('agent_intelligence.default', 'requires a model mapping for its tier', config.default)
@@ -60,18 +62,11 @@ export function resolveAgentIntelligenceModel(config: AgentIntelligenceConfig, i
   return resolveAgentIntelligenceSettings(config, intelligence, model)?.model
 }
 
-/**
- * The tier a request falls under, ignoring any explicit model: the named tier,
- * else the configured default. Undefined for `inherit` or an unmapped tier.
- * The data boundary uses it to stop an explicit cloud model from overriding a
- * local tier; routing itself still lets an explicit model win.
- */
 export function resolveAgentIntelligenceTier(config: AgentIntelligenceConfig, intelligence?: AgentIntelligence): AgentTierSettings | undefined {
   const level = intelligence ?? config.default
   if (!level || level === 'inherit') return undefined
   const selected = config[level]
-  if (!selected) return undefined
-  return typeof selected === 'string' ? { model: selected } : selected
+  return !selected ? undefined : typeof selected === 'string' ? { model: selected } : selected
 }
 
 export function resolveAgentIntelligenceSettings(config: AgentIntelligenceConfig, intelligence?: AgentIntelligence, model?: string): AgentTierSettings | undefined {

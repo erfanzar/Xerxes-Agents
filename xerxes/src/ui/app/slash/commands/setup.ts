@@ -3,26 +3,13 @@
 import { launchXerxesCommand } from '../../../lib/externalCli.js'
 import { withTerminalSuspended } from '../../../lib/terminalRuntime.opentui.js'
 import { runExternalSetup } from '../../setupHandoff.js'
-import { runNativeSlash } from '../nativeSlash.js'
 import type { SlashCommand } from '../types.js'
+import { nativeCmd, words } from './helpers.js'
 
 export const setupCommands: SlashCommand[] = [
+  nativeCmd('init', 'inspect the repo and create project instructions, specialists, skills and commands', 'Repository setup', { group: 'tools' }),
   {
-    help: 'inspect the repo and create project instructions, specialists, skills and commands',
-    name: 'init',
-    group: 'tools',
-    run: (arg, ctx) => runNativeSlash(ctx, `init ${arg}`.trim(), 'Repository setup')
-  },
-  {
-    help: 'run full setup wizard (launches `xerxes setup`)',
-    name: 'setup',
-    run: (arg, ctx) =>
-      void runExternalSetup({
-        args: ['setup', ...arg.split(/\s+/).filter(Boolean)],
-        ctx,
-        done: 'setup complete — starting session…',
-        launcher: launchXerxesCommand,
-        suspend: withTerminalSuspended
-      })
+    name: 'setup', help: 'run full setup wizard (launches `xerxes setup`)',
+    run: (arg, ctx) => void runExternalSetup({ args: ['setup', ...words(arg)], ctx, done: 'setup complete — starting session…', launcher: launchXerxesCommand, suspend: withTerminalSuspended })
   }
 ]

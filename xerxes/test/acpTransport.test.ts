@@ -3,15 +3,23 @@
 
 import { expect, test } from 'bun:test'
 
-import { AcpServer } from '../src/acp/server.js'
 import { AcpAgentRunner } from '../src/acp/runner.js'
-import {
-  AcpFrameByteCounter,
-  MAX_ACP_FRAME_BYTES,
-  StdioJsonRpcServer,
-  serveACPStdio,
-} from '../src/acp/transport.js'
+import { AcpServer } from '../src/acp/server.js'
+import { AcpFrameByteCounter, MAX_ACP_FRAME_BYTES, StdioJsonRpcServer, serveACPStdio } from '../src/acp/transport.js'
 import type { CompletionRequest, LlmClient, LlmDelta } from '../src/llms/client.js'
+
+const enc = new TextEncoder()
+const readableByteChunks = (chunks: readonly Uint8Array[]) => new ReadableStream<Uint8Array>({
+  start(c) { for (const ch of chunks) c.enqueue(ch); c.close() },
+})
+const readableChunks = (chunks: readonly string[]) => readableByteChunks(chunks.map(c => enc.encode(c)))
+const rpcLine = (body: Record<string, unknown>) => `${JSON.stringify({ jsonrpc: '2.0', ...body })}\n`
+const noopServer = () => new AcpServer({ promptHandler: () => ({ ok: true }) })
+async function runStdio(server: AcpServer, chunks: readonly string[]) {
+  const output: string[] = []
+  await serveACPStdio(server, readableChunks(chunks), l => { output.push(l) })
+  return { output, frames: output.map(l => JSON.parse(l) as Record<string, unknown>) }
+}
 
 test('ACP stdio transport preserves NDJSON framing, aliases, streamed updates, and final result', async () => {
   const server = new AcpServer({
@@ -23,59 +31,36 @@ test('ACP stdio transport preserves NDJSON framing, aliases, streamed updates, a
       }
       return { ok: true, echo: text, output_tokens: 2 }
     },
-    toolListProvider: () => [{
-      type: 'function',
-      function: { name: 'echo', description: 'Echo text.', parameters: { type: 'object' } },
-    }],
+    toolListProvider: () => [{ type: 'function', function: { name: 'echo', description: 'Echo text.', parameters: { type: 'object' } } }],
     modelListProvider: () => [{ id: 'gpt-4o', name: 'GPT-4o' }],
   })
   const sessionId = String(server.openSession('/tmp').session_id)
-  const input = readableChunks([
+  const { frames } = await runStdio(server, [
     '{"jsonrpc":"2.0","id":1,"method":"initial',
     'ize","params":{"client_info":{"name":"editor"}}}\n',
-    '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n',
-    `${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { session_id: sessionId, text: 'world' } })}\n`,
+    rpcLine({ id: 2, method: 'tools/list', params: {} }),
+    rpcLine({ id: 3, method: 'session/prompt', params: { session_id: sessionId, text: 'world' } }),
   ])
-  const output: string[] = []
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-
-  const frames = output.map(line => JSON.parse(line) as Record<string, unknown>)
-  const byId = new Map(frames.filter(frame => typeof frame.id === 'number').map(frame => [frame.id, frame]))
+  const byId = new Map(frames.filter(f => typeof f.id === 'number').map(f => [f.id, f]))
   expect(byId.get(1)?.result).toMatchObject({ server_name: 'xerxes', capabilities: { protocol_version: '0.9' } })
-  expect(byId.get(2)?.result).toEqual([{
-    type: 'function',
-    function: { name: 'echo', description: 'Echo text.', parameters: { type: 'object' } },
-  }])
+  expect(byId.get(2)?.result).toEqual([{ type: 'function', function: { name: 'echo', description: 'Echo text.', parameters: { type: 'object' } } }])
   expect(byId.get(3)?.result).toEqual({ ok: true, echo: 'world', output_tokens: 2 })
 
-  const updates = frames.filter(frame => frame.method === 'session/update')
-  expect(updates.map(frame => (frame.params as { event: { kind: string; text?: string } }).event.kind)).toEqual([
-    'text_delta', 'text_delta', 'turn_end',
-  ])
-  expect(updates.map(frame => (frame.params as { event: { text?: string } }).event.text).filter(Boolean)).toEqual(['hello ', 'world'])
-  expect(updates.every(frame => (frame.params as { session_id: string; request_id: number }).session_id === sessionId)).toBe(true)
-  expect(updates.every(frame => (frame.params as { request_id: number }).request_id === 3)).toBe(true)
+  const updates = frames.filter(f => f.method === 'session/update')
+  expect(updates.map(f => (f.params as { event: { kind: string } }).event.kind)).toEqual(['text_delta', 'text_delta', 'turn_end'])
+  expect(updates.map(f => (f.params as { event: { text?: string } }).event.text).filter(Boolean)).toEqual(['hello ', 'world'])
+  expect(updates.every(f => (f.params as { session_id: string }).session_id === sessionId)).toBe(true)
+  expect(updates.every(f => (f.params as { request_id: number }).request_id === 3)).toBe(true)
 })
 
 test('ACP respond_permission requires a strictly boolean allow parameter', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
-  const output: string[] = []
-  const input = readableChunks([
-    '{"jsonrpc":"2.0","id":1,"method":"respond_permission","params":{"permission_id":"p1","allow":"false"}}\n',
-    '{"jsonrpc":"2.0","id":2,"method":"respond_permission","params":{"permission_id":"p1","allow":1}}\n',
-    '{"jsonrpc":"2.0","id":3,"method":"respond_permission","params":{"permission_id":"p1","allow":false}}\n',
-    '{"jsonrpc":"2.0","id":4,"method":"permission/respond","params":{"permission_id":"p1","allow":true}}\n',
+  const { frames } = await runStdio(noopServer(), [
+    rpcLine({ id: 1, method: 'respond_permission', params: { permission_id: 'p1', allow: 'false' } }),
+    rpcLine({ id: 2, method: 'respond_permission', params: { permission_id: 'p1', allow: 1 } }),
+    rpcLine({ id: 3, method: 'respond_permission', params: { permission_id: 'p1', allow: false } }),
+    rpcLine({ id: 4, method: 'permission/respond', params: { permission_id: 'p1', allow: true } }),
   ])
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-
-  const frames = output.map(line => JSON.parse(line) as Record<string, unknown>)
-  const byId = new Map(frames.map(frame => [frame.id, frame]))
+  const byId = new Map(frames.map(f => [f.id, f]))
   expect((byId.get(1)?.error as { code: number } | undefined)?.code).toBe(-32602)
   expect((byId.get(2)?.error as { code: number } | undefined)?.code).toBe(-32602)
   expect(byId.get(3)?.result).toEqual({ ok: false })
@@ -83,205 +68,109 @@ test('ACP respond_permission requires a strictly boolean allow parameter', async
 })
 
 test('ACP notifications with invalid params receive no response', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
-  const output: string[] = []
-  const input = readableChunks([
-    '{"jsonrpc":"2.0","method":"initialize","params":[]}\n',
-    '{"jsonrpc":"2.0","method":"respond_permission","params":{"permission_id":"p1","allow":"false"}}\n',
+  const { output } = await runStdio(noopServer(), [
+    rpcLine({ method: 'initialize', params: [] }),
+    rpcLine({ method: 'respond_permission', params: { permission_id: 'p1', allow: 'false' } }),
   ])
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-
   expect(output).toEqual([])
 })
 
 test('ACP treats an explicit null id as a request and omitted ids as notifications', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
-  const output: string[] = []
-  const input = readableChunks([
-    '{"jsonrpc":"2.0","id":null,"method":"initialize","params":{}}\n',
-    '{"jsonrpc":"2.0","method":"initialize","params":{}}\n',
-    '{"jsonrpc":"2.0","id":null,"method":"does_not_exist","params":{}}\n',
-    '{"jsonrpc":"2.0","method":"does_not_exist","params":{}}\n',
+  const { frames } = await runStdio(noopServer(), [
+    rpcLine({ id: null, method: 'initialize', params: {} }),
+    rpcLine({ method: 'initialize', params: {} }),
+    rpcLine({ id: null, method: 'does_not_exist', params: {} }),
+    rpcLine({ method: 'does_not_exist', params: {} }),
   ])
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-  const frames = output.map(line => JSON.parse(line) as Record<string, unknown>)
   expect(frames).toHaveLength(2)
   expect(frames[0]).toMatchObject({ jsonrpc: '2.0', id: null, result: { server_name: 'xerxes' } })
   expect(frames[1]).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32601 } })
 })
 
 test('ACP frame cap measures UTF-8 bytes rather than UTF-16 code units', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
-  const output: string[] = []
-  const prefix = '{"jsonrpc":"2.0","id":1,"method":"initialize","padding":"'
-  const input = readableChunks([`${prefix}${'😀'.repeat(Math.ceil(MAX_ACP_FRAME_BYTES / 4))}`])
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-  const frames = output.map(line => JSON.parse(line) as { error?: { code: number; message: string } })
+  const { frames } = await runStdio(noopServer(), [`{"jsonrpc":"2.0","id":1,"method":"initialize","padding":"${'😀'.repeat(Math.ceil(MAX_ACP_FRAME_BYTES / 4))}`])
   expect(frames).toHaveLength(1)
-  expect(frames[0]?.error?.code).toBe(-32600)
-  expect(frames[0]?.error?.message).toContain('maximum size')
+  expect((frames[0] as { error?: { code: number } }).error?.code).toBe(-32600)
+  expect((frames[0] as { error?: { message: string } }).error?.message).toContain('maximum size')
 }, 10_000)
 
 test('ACP frame accounting scans fragmented multibyte input exactly once', async () => {
-  const request = `${JSON.stringify({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: { client_info: { name: '编😀辑器' } },
-  })}\n`
-  const encoded = new TextEncoder().encode(request)
+  const encoded = enc.encode(rpcLine({ id: 1, method: 'initialize', params: { client_info: { name: '编😀辑器' } } }))
   const counter = new AcpFrameByteCounter(encoded.byteLength)
-  const fragments = [...encoded].map(byte => Uint8Array.of(byte))
-
-  for (const fragment of fragments) {
-    counter.append(fragment)
-  }
-
+  const fragments = [...encoded].map(b => Uint8Array.of(b))
+  for (const f of fragments) counter.append(f)
   expect(counter.bytesScanned).toBe(encoded.byteLength)
   expect(counter.exceedsLimit).toBe(false)
 
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
   const output: string[] = []
-  await serveACPStdio(server, readableByteChunks(fragments), line => {
-    output.push(line)
-  })
-
+  await serveACPStdio(noopServer(), readableByteChunks(fragments), l => { output.push(l) })
   expect(output).toHaveLength(1)
-  expect(JSON.parse(output[0] ?? '{}')).toMatchObject({
-    jsonrpc: '2.0',
-    id: 1,
-    result: { server_name: 'xerxes' },
-  })
+  expect(JSON.parse(output[0] ?? '{}')).toMatchObject({ jsonrpc: '2.0', id: 1, result: { server_name: 'xerxes' } })
 })
 
 test('ACP stdio transport reports parse and method errors but does not answer notifications', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
   const output: string[] = []
-  const input = readableChunks([
+  await new StdioJsonRpcServer(noopServer()).serve(readableChunks([
     '{not json}\n',
-    '{"jsonrpc":"2.0","id":1,"method":"does_not_exist","params":{}}\n',
-    '{"jsonrpc":"2.0","method":"does_not_exist","params":{}}\n',
-    '{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}\n',
-  ])
-
-  await new StdioJsonRpcServer(server).serve(input, line => {
-    output.push(line)
-  })
-
-  const frames = output.map(line => JSON.parse(line) as Record<string, unknown>)
-  expect(frames.filter(frame => frame.error).map(frame => (frame.error as { code: number }).code)).toEqual([-32700, -32601])
-  expect(frames.some(frame => frame.id === 2 && frame.result)).toBe(true)
-  expect(frames.filter(frame => frame.id === undefined)).toHaveLength(0)
+    rpcLine({ id: 1, method: 'does_not_exist', params: {} }),
+    rpcLine({ method: 'does_not_exist', params: {} }),
+    rpcLine({ id: 2, method: 'initialize', params: {} }),
+  ]), l => { output.push(l) })
+  const frames = output.map(l => JSON.parse(l) as Record<string, unknown>)
+  expect(frames.filter(f => f.error).map(f => (f.error as { code: number }).code)).toEqual([-32700, -32601])
+  expect(frames.some(f => f.id === 2 && f.result)).toBe(true)
+  expect(frames.filter(f => f.id === undefined)).toHaveLength(0)
 })
 
 test('ACP EOF aborts active runner prompts before awaiting transport workers', async () => {
   const started = Promise.withResolvers<void>()
   const llm: LlmClient = {
-    async *stream(_request: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
+    async *stream(_req: CompletionRequest, signal?: AbortSignal): AsyncGenerator<LlmDelta> {
       started.resolve()
-      await new Promise<void>((resolve) => {
-        if (signal?.aborted) return resolve()
-        signal?.addEventListener('abort', () => resolve(), { once: true })
-      })
+      await new Promise<void>(r => { if (signal?.aborted) return r(); signal?.addEventListener('abort', () => r(), { once: true }) })
       throw signal?.reason ?? new Error('expected ACP shutdown cancellation')
     },
   }
-  const runner = new AcpAgentRunner({ llm, model: 'test-model' })
-  const server = new AcpServer({ runner })
+  const server = new AcpServer({ runner: new AcpAgentRunner({ llm, model: 'test-model' }) })
   const sessionId = String(server.openSession('/tmp').session_id)
   const output: string[] = []
-  const serving = serveACPStdio(server, readableChunks([
-    `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'session/prompt', params: { session_id: sessionId, text: 'wait' } })}\n`,
-  ]), line => {
-    output.push(line)
-  })
-
+  const serving = serveACPStdio(server, readableChunks([rpcLine({ id: 1, method: 'session/prompt', params: { session_id: sessionId, text: 'wait' } })]), l => { output.push(l) })
   await started.promise
-  await expect(Promise.race([
-    serving.then(() => 'done'),
-    Bun.sleep(500).then(() => 'timeout'),
-  ])).resolves.toBe('done')
-  expect(output.some(line => line.includes('ACP prompt cancelled'))).toBe(true)
+  await expect(Promise.race([serving.then(() => 'done'), Bun.sleep(500).then(() => 'timeout')])).resolves.toBe('done')
+  expect(output.some(l => l.includes('ACP prompt cancelled'))).toBe(true)
 })
 
 test('ACP shutdown does not await a non-settling prompt handler', async () => {
   const started = Promise.withResolvers<void>()
   const neverSettles = Promise.withResolvers<unknown>()
-  const server = new AcpServer({
-    promptHandler: () => {
-      started.resolve()
-      return neverSettles.promise
-    },
-  })
+  const server = new AcpServer({ promptHandler: () => { started.resolve(); return neverSettles.promise } })
   const sessionId = String(server.openSession('/tmp').session_id)
-  const encoder = new TextEncoder()
-  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
+  let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined
   const input = new ReadableStream<Uint8Array>({
-    start(streamController) {
-      controller = streamController
-      streamController.enqueue(encoder.encode(`${JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'session/prompt',
-        params: { session_id: sessionId, text: 'wait forever' },
-      })}\n`))
-    },
+    start(c) { ctrl = c; c.enqueue(enc.encode(rpcLine({ id: 1, method: 'session/prompt', params: { session_id: sessionId, text: 'wait forever' } }))) },
   })
   const output: string[] = []
-  const serving = serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-
+  const serving = serveACPStdio(server, input, l => { output.push(l) })
   await started.promise
-  controller?.enqueue(encoder.encode('{"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}\n'))
-  controller?.close()
+  ctrl?.enqueue(enc.encode(rpcLine({ id: 2, method: 'shutdown', params: {} })))
+  ctrl?.close()
 
-  await expect(Promise.race([
-    serving.then(() => 'done'),
-    Bun.sleep(500).then(() => 'timeout'),
-  ])).resolves.toBe('done')
-
-  const frames = output.map(line => JSON.parse(line) as Record<string, unknown>)
-  expect(frames.find(frame => frame.id === 2)?.result).toEqual({ ok: true })
-  expect(frames.some(frame => frame.id === 1)).toBe(false)
+  await expect(Promise.race([serving.then(() => 'done'), Bun.sleep(500).then(() => 'timeout')])).resolves.toBe('done')
+  const frames = output.map(l => JSON.parse(l) as Record<string, unknown>)
+  expect(frames.find(f => f.id === 2)?.result).toEqual({ ok: true })
+  expect(frames.some(f => f.id === 1)).toBe(false)
   expect(server.sessions.get(sessionId)?.cancelled).toBe(true)
 })
 
 test('ACP prompt worker cleanup observes writer rejection', async () => {
   const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+  const onUnhandled = (r: unknown) => { unhandled.push(r) }
   process.on('unhandledRejection', onUnhandled)
   try {
-    const server = new AcpServer({
-      promptHandler: async ({ emit }) => {
-        await emit?.({ kind: 'text_delta', text: 'update' })
-        return { ok: true }
-      },
-    })
+    const server = new AcpServer({ promptHandler: async ({ emit }) => { await emit?.({ kind: 'text_delta', text: 'update' }); return { ok: true } } })
     const sessionId = String(server.openSession('/tmp').session_id)
-    const input = readableChunks([
-      `${JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'session/prompt',
-        params: { session_id: sessionId, text: 'write' },
-      })}\n`,
-    ])
-
-    await serveACPStdio(server, input, async () => {
-      throw new Error('writer rejected')
-    })
+    await serveACPStdio(server, readableChunks([rpcLine({ id: 1, method: 'session/prompt', params: { session_id: sessionId, text: 'write' } })]), async () => { throw new Error('writer rejected') })
     await Bun.sleep(20)
-
     expect(unhandled).toEqual([])
   } finally {
     process.removeListener('unhandledRejection', onUnhandled)
@@ -289,24 +178,12 @@ test('ACP prompt worker cleanup observes writer rejection', async () => {
 })
 
 test('ACP stdio transport rejects an unterminated oversized frame and stops reading', async () => {
-  const server = new AcpServer({ promptHandler: () => ({ ok: true }) })
   const output: string[] = []
-  // A peer that never sends `\n` must not grow the read buffer without bound.
   const input = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(`{"jsonrpc":"2.0","id":1,"padding":"${'x'.repeat(MAX_ACP_FRAME_BYTES)}`))
-      // The stream never closes and never terminates the frame.
-    },
+    start(c) { c.enqueue(enc.encode(`{"jsonrpc":"2.0","id":1,"padding":"${'x'.repeat(MAX_ACP_FRAME_BYTES)}`)) },
   })
-
-  await expect(Promise.race([
-    serveACPStdio(server, input, line => {
-      output.push(line)
-    }).then(() => 'done'),
-    Bun.sleep(2_000).then(() => 'timeout'),
-  ])).resolves.toBe('done')
-
-  const frames = output.map(line => JSON.parse(line) as { error?: { code: number; message: string } })
+  await expect(Promise.race([serveACPStdio(noopServer(), input, l => { output.push(l) }).then(() => 'done'), Bun.sleep(2_000).then(() => 'timeout')])).resolves.toBe('done')
+  const frames = output.map(l => JSON.parse(l) as { error?: { code: number; message: string } })
   expect(frames).toHaveLength(1)
   expect(frames[0]?.error?.code).toBe(-32600)
   expect(frames[0]?.error?.message).toContain('maximum size')
@@ -322,51 +199,15 @@ test('ACP stdio transport accepts spec sessionId + prompt ContentBlock[] and ses
     },
   })
   const sessionId = String(server.openSession('/tmp').session_id)
-  const output: string[] = []
-  const input = readableChunks([
-    `${JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'session/prompt',
-      params: {
-        sessionId,
-        prompt: [
-          { type: 'text', text: 'line one' },
-          { type: 'resource', resource: { uri: 'file:///tmp/a.ts', text: 'const x = 1' } },
-        ],
-      },
-    })}\n`,
-    `${JSON.stringify({
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'session/cancel',
-      params: { sessionId },
-    })}\n`,
+  const { frames } = await runStdio(server, [
+    rpcLine({
+      id: 1, method: 'session/prompt',
+      params: { sessionId, prompt: [{ type: 'text', text: 'line one' }, { type: 'resource', resource: { uri: 'file:///tmp/a.ts', text: 'const x = 1' } }] },
+    }),
+    rpcLine({ id: 2, method: 'session/cancel', params: { sessionId } }),
   ])
-
-  await serveACPStdio(server, input, line => {
-    output.push(line)
-  })
-
   expect(receivedPrompts).toEqual([{ sessionId, text: 'line one\nconst x = 1' }])
-  const frames = output.map(line => JSON.parse(line) as { id?: number; method?: string; result?: unknown; params?: Record<string, unknown> })
   expect(frames.find(f => f.id === 1)?.result).toEqual({ ok: true, stopReason: 'end_turn' })
   expect(frames.find(f => f.id === 2)?.result).toEqual({ ok: true })
   expect(server.sessions.get(sessionId)?.cancelled).toBe(true)
 })
-
-function readableChunks(chunks: readonly string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder()
-  return readableByteChunks(chunks.map(chunk => encoder.encode(chunk)))
-}
-
-function readableByteChunks(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(chunk)
-      }
-      controller.close()
-    },
-  })
-}

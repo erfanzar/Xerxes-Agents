@@ -1,137 +1,108 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { SmartTokenCounter } from './tokenCounter.js'
+import { lruGet, lruSet, stableLocaleJson } from './shared.js'
+import { computeTextStats, messageTokenStats, pooledTokenCounter, SmartTokenCounter, tokensFromStats, type TokenTextStats } from './tokenCounter.js'
 
 export interface WindowUsageOptions {
-  readonly model: string
-  readonly systemPrompt?: string
-  readonly tokenCounter?: SmartTokenCounter
+  readonly model: string; readonly systemPrompt?: string; readonly tokenCounter?: SmartTokenCounter
   readonly toolSchemas?: readonly Readonly<Record<string, unknown>>[]
 }
+export interface PromptCalibration { readonly ratio: number; project(estimate: number, observedPromptTokens?: number): number }
+export const CONTEXT_CALIBRATION_METADATA_KEY = 'context_calibration'
 
-const toolSchemasJsonCache = new WeakMap<readonly Readonly<Record<string, unknown>>[], string>()
+interface ToolSchemasEntry { readonly refs: readonly Readonly<Record<string, unknown>>[]; readonly json: string; stats?: TokenTextStats }
+const toolSchemasCache = new WeakMap<readonly Readonly<Record<string, unknown>>[], ToolSchemasEntry>()
+const systemPromptStatsCache = new Map<string, TokenTextStats>()
+const MAX_SYS_CACHE = 32
+const MAX_CACHED_SYS_CHARS = 524_288
 
-function cachedToolSchemasJson(toolSchemas: readonly Readonly<Record<string, unknown>>[]): string {
-  const cached = toolSchemasJsonCache.get(toolSchemas)
-  if (cached !== undefined) return cached
-  const serialized = '[available tool schemas]\n' + stableJson(toolSchemas)
-  toolSchemasJsonCache.set(toolSchemas, serialized)
-  return serialized
+function cachedToolSchemas(toolSchemas: readonly Readonly<Record<string, unknown>>[]): ToolSchemasEntry {
+  const hit = toolSchemasCache.get(toolSchemas)
+  if (hit && hit.refs.length === toolSchemas.length) {
+    let same = true
+    for (let i = 0; i < hit.refs.length; i += 1) if (hit.refs[i] !== toolSchemas[i]) { same = false; break }
+    if (same) return hit
+  }
+  const entry: ToolSchemasEntry = { refs: toolSchemas.slice(), json: '[available tool schemas]\n' + stableLocaleJson(toolSchemas) }
+  toolSchemasCache.set(toolSchemas, entry)
+  return entry
 }
 
-/** Return provider-request messages that sit outside the persisted chat transcript. */
-export function requestScaffoldingMessages(
-  options: Pick<WindowUsageOptions, 'systemPrompt' | 'toolSchemas'> = {},
-): Array<Record<string, unknown>> {
+function cachedSysStats(systemPrompt: string): TokenTextStats {
+  const hit = lruGet(systemPromptStatsCache, systemPrompt, MAX_SYS_CACHE)
+  if (hit) return hit
+  const stats = computeTextStats(`system: ${systemPrompt}`, 0)
+  if (systemPrompt.length <= MAX_CACHED_SYS_CHARS) lruSet(systemPromptStatsCache, systemPrompt, stats, MAX_SYS_CACHE)
+  return stats
+}
+
+export function requestScaffoldingMessages(options: Pick<WindowUsageOptions, 'systemPrompt' | 'toolSchemas'> = {}): Array<Record<string, unknown>> {
   const messages: Array<Record<string, unknown>> = []
   if (options.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt })
-  if (options.toolSchemas?.length) {
-    messages.push({
-      role: 'system',
-      content: cachedToolSchemasJson(options.toolSchemas),
-    })
-  }
+  if (options.toolSchemas?.length) messages.push({ role: 'system', content: cachedToolSchemas(options.toolSchemas).json })
   return messages
 }
 
-/** Estimate prompt tokens attributable to system instructions and tool schemas alone. */
-export function estimateRequestOverheadTokens(options: WindowUsageOptions): number {
-  const scaffolding = requestScaffoldingMessages(options)
-  return scaffolding.length ? countMessages(scaffolding, options) : 0
+export const estimateRequestOverheadTokens = (options: WindowUsageOptions): number => estimateContextTokens([], options)
+
+export function estimateContextTokens(messages: readonly Readonly<Record<string, unknown>>[], options: WindowUsageOptions): number {
+  const hasSys = Boolean(options.systemPrompt)
+  const hasTools = Boolean(options.toolSchemas?.length)
+  const total = (hasSys ? 1 : 0) + (hasTools ? 1 : 0) + messages.length
+  if (!total) return 0
+
+  const custom = options.tokenCounter
+  if (custom && custom.countTokens !== SmartTokenCounter.prototype.countTokens) {
+    const req = [...requestScaffoldingMessages(options), ...messages]
+    try { return Math.max(0, custom.countTokens(req)) } catch { return fallbackCount(req) }
+  }
+
+  try {
+    const provider = (custom ?? pooledTokenCounter(options.model)).provider
+    let len = total - 1; let lex = 0; let cjk = 0; let ncLen = len; let ncLex = 0; let images = 0
+    if (hasSys) {
+      const s = cachedSysStats(options.systemPrompt!)
+      len += s.len; lex += s.lex; cjk += s.cjk; ncLen += s.ncLen; ncLex += s.ncLex; images += s.images
+    }
+    if (hasTools) {
+      const e = cachedToolSchemas(options.toolSchemas!)
+      const s = (e.stats ??= computeTextStats(`system: ${e.json}`, 0))
+      len += s.len; lex += s.lex; cjk += s.cjk; ncLen += s.ncLen; ncLex += s.ncLex; images += s.images
+    }
+    for (let i = 0; i < messages.length; i += 1) {
+      const s = messageTokenStats(messages[i]!)
+      len += s.len; lex += s.lex; cjk += s.cjk; ncLen += s.ncLen; ncLex += s.ncLex; images += s.images
+    }
+    return Math.max(0, tokensFromStats(len, lex, cjk, ncLen, ncLex, images, provider))
+  } catch {
+    return fallbackCount([...requestScaffoldingMessages(options), ...messages])
+  }
 }
 
-/** Estimate the live provider request window, including non-transcript request scaffolding. */
-export function estimateContextTokens(
-  messages: readonly Readonly<Record<string, unknown>>[],
-  options: WindowUsageOptions,
-): number {
-  const requestMessages = [...requestScaffoldingMessages(options), ...messages]
-  return requestMessages.length ? countMessages(requestMessages, options) : 0
-}
-
-/** Session metadata key holding the latest provider-measured calibration. */
-export const CONTEXT_CALIBRATION_METADATA_KEY = 'context_calibration'
-
-const MIN_CALIBRATION_RATIO = 0.5
-const MAX_CALIBRATION_RATIO = 4
-
-/**
- * A heuristic count is not what the provider bills. On code-heavy Claude
- * transcripts it ran ~1.8x low: a 1M window the meter put at 54% was
- * rejected as full, and compaction — gated on the same estimate — never ran.
- * The provider's own count of the previous request is the correction.
- */
-export interface PromptCalibration {
-  /** Provider tokens per estimated token, from the latest measured request. */
-  readonly ratio: number
-  /**
-   * Scale the estimate of the request about to be sent. `observedPromptTokens`
-   * is the provider's count of the request estimated by the previous call;
-   * omit it when that pairing no longer holds (the history was replaced).
-   */
-  project(estimate: number, observedPromptTokens?: number): number
-}
+const clampRatio = (r: number): number => !Number.isFinite(r) || r <= 0 ? 1 : Math.min(4, Math.max(0.5, r))
 
 export function promptCalibration(initialRatio = 1): PromptCalibration {
-  let ratio = clampCalibrationRatio(initialRatio)
-  let sentEstimate: number | undefined
+  let ratio = clampRatio(initialRatio)
+  let sent: number | undefined
   return {
     get ratio() { return ratio },
-    project(estimate, observedPromptTokens) {
-      if (observedPromptTokens !== undefined && observedPromptTokens > 0 && sentEstimate !== undefined && sentEstimate > 0) {
-        ratio = clampCalibrationRatio(observedPromptTokens / sentEstimate)
-      }
-      sentEstimate = estimate
+    project(estimate, observed) {
+      if (observed !== undefined && observed > 0 && sent !== undefined && sent > 0) ratio = clampRatio(observed / sent)
+      sent = estimate
       return Math.ceil(estimate * ratio)
     },
   }
 }
 
-/** The persisted ratio for `model`, or 1 when absent, malformed, or measured on another model. */
 export function contextCalibrationRatio(metadata: Readonly<Record<string, unknown>>, model: string): number {
-  const value = metadata[CONTEXT_CALIBRATION_METADATA_KEY]
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return 1
-  const { model: measured, ratio } = value as Record<string, unknown>
-  if (measured !== model || typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) return 1
-  return clampCalibrationRatio(ratio)
+  const v = metadata[CONTEXT_CALIBRATION_METADATA_KEY]
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return 1
+  const { model: measured, ratio } = v as Record<string, unknown>
+  return measured === model && typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0 ? clampRatio(ratio) : 1
 }
 
-function clampCalibrationRatio(ratio: number): number {
-  if (!Number.isFinite(ratio) || ratio <= 0) return 1
-  return Math.min(MAX_CALIBRATION_RATIO, Math.max(MIN_CALIBRATION_RATIO, ratio))
-}
-
-function countMessages(messages: readonly Readonly<Record<string, unknown>>[], options: WindowUsageOptions): number {
-  try {
-    const counter = options.tokenCounter ?? new SmartTokenCounter({ model: options.model })
-    return Math.max(0, counter.countTokens(messages))
-  } catch {
-    const text = messages.map(message => String(message.role ?? '') + ': ' + contentText(message.content)).join('\n')
-    return Math.max(0, Math.floor(text.length / 4))
-  }
-}
-
-function contentText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (value === undefined || value === null) return ''
-  return stableJson(value)
-}
-
-function stableJson(value: unknown): string {
-  try {
-    return JSON.stringify(sortValue(value)) ?? String(value)
-  } catch {
-    return String(value)
-  }
-}
-
-function sortValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortValue)
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => [key, sortValue(item)]))
-  }
-  return value
+function fallbackCount(messages: readonly Readonly<Record<string, unknown>>[]): number {
+  const text = messages.map(m => `${String(m.role ?? '')}: ${typeof m.content === 'string' ? m.content : m.content == null ? '' : stableLocaleJson(m.content)}`).join('\n')
+  return Math.max(0, Math.floor(text.length / 4))
 }

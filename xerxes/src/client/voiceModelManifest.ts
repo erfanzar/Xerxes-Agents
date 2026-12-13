@@ -1,39 +1,13 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-/**
- * The on-phone voice models for XERXES call mode, pinned to exact revisions
- * with the size and sha256 of every file. Pure and browser-safe.
- *
- * The Hub downloads these files once from Hugging Face, verifies each against
- * this manifest, and serves them same-origin under `/voice-models/` in the
- * Hugging Face layout (`<repo>/resolve/<revision>/<path>`). The phone never
- * contacts a third party. A file not listed here is never served.
- */
+/** Pinned on-phone voice model manifest (sizes + sha256) served same-origin under `/voice-models/`. Browser-safe. */
 
-export interface VoiceModelFile {
-  readonly path: string
-  readonly size: number
-  readonly sha256: string
-}
-
-export interface VoiceModel {
-  readonly repo: string
-  /** Full commit sha on Hugging Face. */
-  readonly revision: string
-  /**
-   * transformers.js `dtype` that selects the listed ONNX files. Never `int8`: ONNX Runtime Web
-   * has no ConvInteger kernel, so int8-quantized conv layers fail to create a session in the browser.
-   */
-  readonly dtype: 'fp32' | 'q8'
-  readonly license: string
-  readonly files: readonly VoiceModelFile[]
-}
-
+export interface VoiceModelFile { readonly path: string; readonly size: number; readonly sha256: string }
+export interface VoiceModel { readonly repo: string; readonly revision: string; readonly dtype: 'fp32' | 'q8'; readonly license: string; readonly files: readonly VoiceModelFile[] }
 export type VoiceModelId = 'vad' | 'stt_base' | 'stt_tiny' | 'tts'
-
-/** `standard`: Moonshine base + Kokoro. `light`: Moonshine tiny, and the phone's built-in voice for speech output. */
 export type VoiceModelTier = 'standard' | 'light'
+export interface ResolvedVoiceModelFile { readonly id: VoiceModelId; readonly model: VoiceModel; readonly file: VoiceModelFile }
 
 const MOONSHINE_SHARED = [
   { path: 'generation_config.json', size: 147, sha256: 'f9b3f711b57be7def2e50a8942f64f36ee0a55fad5b84ff93a687b6c5bcc1d44' },
@@ -44,23 +18,12 @@ const MOONSHINE_SHARED = [
 ] as const
 
 export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.freeze({
-  // Silero VAD v5. The repo has no config.json: load it with `config: { model_type: 'custom' }`.
   vad: {
-    repo: 'onnx-community/silero-vad',
-    revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec',
-    dtype: 'fp32',
-    license: 'MIT',
-    files: [
-      { path: 'onnx/model.onnx', size: 2243022, sha256: 'a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808' },
-    ],
+    repo: 'onnx-community/silero-vad', revision: 'e71cae966052b992a7eca6b17738916ce0eca4ec', dtype: 'fp32', license: 'MIT',
+    files: [{ path: 'onnx/model.onnx', size: 2243022, sha256: 'a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808' }],
   },
-  // Moonshine Streaming small (community ONNX export, MIT). Measured in Chrome/WASM on 13 real-speech clips:
-  // 5.5% WER vs 6.8% for Moonshine base; loads with transformers.js 3.8.1.
   stt_base: {
-    repo: 'Workmind/moonshine-streaming-small-ONNX',
-    revision: 'bfd8beba2893ce694f67ce7c7424843ba3ae91eb',
-    dtype: 'q8',
-    license: 'MIT',
+    repo: 'Workmind/moonshine-streaming-small-ONNX', revision: 'bfd8beba2893ce694f67ce7c7424843ba3ae91eb', dtype: 'q8', license: 'MIT',
     files: [
       { path: 'config.json', size: 1745, sha256: '849ca79b5af5603b1e7b8eeebf67265f931c70117434446fca6f35a26fc03df1' },
       { path: 'generation_config.json', size: 163, sha256: 'fd54ad15ad0a14f68db3c58a8d8e5e8f3791ef95e1ea92ee46cd71b4a5d7528c' },
@@ -74,10 +37,7 @@ export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.f
     ],
   },
   stt_tiny: {
-    repo: 'onnx-community/moonshine-tiny-ONNX',
-    revision: 'a6da1241cd305dcd64eab1edbd615f2bb9aabb95',
-    dtype: 'q8',
-    license: 'MIT',
+    repo: 'onnx-community/moonshine-tiny-ONNX', revision: 'a6da1241cd305dcd64eab1edbd615f2bb9aabb95', dtype: 'q8', license: 'MIT',
     files: [
       { path: 'config.json', size: 921, sha256: '558e1e02069137c796ace1e50c48d8fe451f04a295929138e6bea885517f0edb' },
       ...MOONSHINE_SHARED,
@@ -85,12 +45,8 @@ export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.f
       { path: 'onnx/decoder_model_merged_quantized.onnx', size: 20243286, sha256: 'eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367' },
     ],
   },
-  // Kokoro-82M; transformers.js dtype `q8` selects onnx/model_quantized.onnx.
   tts: {
-    repo: 'onnx-community/Kokoro-82M-v1.0-ONNX',
-    revision: '1939ad2a8e416c0acfeecc08a694d14ef25f2231',
-    dtype: 'q8',
-    license: 'Apache-2.0',
+    repo: 'onnx-community/Kokoro-82M-v1.0-ONNX', revision: '1939ad2a8e416c0acfeecc08a694d14ef25f2231', dtype: 'q8', license: 'Apache-2.0',
     files: [
       { path: 'config.json', size: 44, sha256: 'df34b4f930b23447cd4dc410fabfb42eb3f24e803e6c3f97d618fb359380a36f' },
       { path: 'tokenizer.json', size: 3497, sha256: '77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34' },
@@ -101,38 +57,13 @@ export const VOICE_MODELS: Readonly<Record<VoiceModelId, VoiceModel>> = Object.f
   },
 } satisfies Record<VoiceModelId, VoiceModel>)
 
-/** The only Kokoro voice shipped. */
 export const VOICE_CALL_TTS_VOICE = 'af_heart'
-
-export const VOICE_MODEL_TIERS: Readonly<Record<VoiceModelTier, readonly VoiceModelId[]>> = Object.freeze({
-  standard: ['vad', 'stt_base', 'tts'],
-  light: ['vad', 'stt_tiny'],
-})
-
-/** Same-origin URL prefix the Hub serves models under. */
+export const VOICE_MODEL_TIERS: Readonly<Record<VoiceModelTier, readonly VoiceModelId[]>> = Object.freeze({ standard: ['vad', 'stt_base', 'tts'], light: ['vad', 'stt_tiny'] })
 export const VOICE_MODELS_PATH_PREFIX = '/voice-models/'
 
-/** `/voice-models/<repo>/resolve/<revision>/<path>` for one pinned file. */
-export function voiceModelFileUrlPath(model: VoiceModel, path: string): string {
-  return `${VOICE_MODELS_PATH_PREFIX}${model.repo}/resolve/${model.revision}/${path}`
-}
+export const voiceModelFileUrlPath = (model: VoiceModel, path: string): string => `${VOICE_MODELS_PATH_PREFIX}${model.repo}/resolve/${model.revision}/${path}`
+export const tierDownloadBytes = (tier: VoiceModelTier): number => VOICE_MODEL_TIERS[tier].reduce((sum, id) => sum + VOICE_MODELS[id].files.reduce((s, f) => s + f.size, 0), 0)
 
-export function tierDownloadBytes(tier: VoiceModelTier): number {
-  return VOICE_MODEL_TIERS[tier].reduce((sum, id) => sum + VOICE_MODELS[id].files.reduce((s, f) => s + f.size, 0), 0)
-}
-
-export interface ResolvedVoiceModelFile {
-  readonly id: VoiceModelId
-  readonly model: VoiceModel
-  readonly file: VoiceModelFile
-}
-
-/**
- * Look up a requested `<repo>/resolve/<revision>/<path>` (the part after the
- * prefix, already URL-decoded). `main` is accepted as an alias for the pinned
- * revision, because some loaders hard-code it; the pinned bytes are served
- * either way. Anything else, including any path not listed exactly, is undefined.
- */
 export function resolveVoiceModelFile(relative: string): ResolvedVoiceModelFile | undefined {
   if (relative.length > 300 || /[\0\\]|(^|\/)\.\.?(\/|$)/u.test(relative)) return undefined
   const match = /^([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/resolve\/([0-9a-f]{40}|main)\/(.+)$/u.exec(relative)
@@ -141,7 +72,7 @@ export function resolveVoiceModelFile(relative: string): ResolvedVoiceModelFile 
   for (const id of Object.keys(VOICE_MODELS) as VoiceModelId[]) {
     const model = VOICE_MODELS[id]
     if (model.repo !== repo || (revision !== 'main' && revision !== model.revision)) continue
-    const file = model.files.find(candidate => candidate.path === path)
+    const file = model.files.find(c => c.path === path)
     if (file) return { id, model, file }
   }
   return undefined

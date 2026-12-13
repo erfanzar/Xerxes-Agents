@@ -9,50 +9,34 @@ import { formatBytes, previewOptionsOf, previewWorkspaceFile, previewWorkspaceFi
 import { documentFixture, workbookFixture } from './fixtures/officePreview.js'
 
 test('file previews preserve whitespace, bound reads and reject non-text or escaping paths', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'file-preview-'))
-  const workspace = join(root, 'workspace')
+  const root = await mkdtemp(join(tmpdir(), 'file-preview-')); const workspace = join(root, 'workspace')
   try {
-    await mkdir(workspace)
-    await Bun.write(join(workspace, 'source.ts'), 'first\n  second\n')
+    await mkdir(workspace); await Bun.write(join(workspace, 'source.ts'), 'first\n  second\n')
     expect(await previewWorkspaceFile(workspace, './source.ts')).toMatchObject({ ok: true, path: 'source.ts', content: 'first\n  second\n', truncated: false })
-    await Bun.write(join(workspace, 'large.txt'), 'x'.repeat(150_000))
-    const large = await previewWorkspaceFile(workspace, 'large.txt')
+    await Bun.write(join(workspace, 'large.txt'), 'x'.repeat(150_000)); const large = await previewWorkspaceFile(workspace, 'large.txt')
     expect(large.truncated).toBe(true)
-    // A partial view has no version: it cannot be edited.
-    expect('version' in large).toBe(false)
-    expect(large.content.length).toBe(128 * 1024)
-    await Bun.write(join(root, 'outside.txt'), 'private')
+    expect('version' in large).toBe(false); expect(large.content.length).toBe(128 * 1024); await Bun.write(join(root, 'outside.txt'), 'private')
     await symlink(join(root, 'outside.txt'), join(workspace, 'escape'))
     for (const path of ['../outside.txt', 'escape', join(root, 'outside.txt')]) {
       await expect(previewWorkspaceFile(workspace, path)).rejects.toThrow('selected workspace')
     }
-    await Bun.write(join(workspace, 'binary'), new Uint8Array([0, 1, 2]))
-    await expect(previewWorkspaceFile(workspace, 'binary')).rejects.toThrow('binary')
-    await Bun.write(join(workspace, 'invalid'), new Uint8Array([255, 255]))
-    await expect(previewWorkspaceFile(workspace, 'invalid')).rejects.toThrow('UTF-8')
+    await Bun.write(join(workspace, 'binary'), new Uint8Array([0, 1, 2])); await expect(previewWorkspaceFile(workspace, 'binary')).rejects.toThrow('binary')
+    await Bun.write(join(workspace, 'invalid'), new Uint8Array([255, 255])); await expect(previewWorkspaceFile(workspace, 'invalid')).rejects.toThrow('UTF-8')
     await expect(previewWorkspaceFile(workspace, 'missing')).rejects.toThrow()
     await expect(previewWorkspaceFile(workspace, null)).rejects.toThrow('valid workspace')
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('an edit saves only over the version it opened, inside the workspace, as text', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'file-write-'))
-  const workspace = join(root, 'workspace')
+  const root = await mkdtemp(join(tmpdir(), 'file-write-')); const workspace = join(root, 'workspace')
   try {
-    await mkdir(workspace)
-    await Bun.write(join(workspace, 'a.ts'), 'one\n')
-    const opened = await previewWorkspaceFile(workspace, 'a.ts')
-    expect(opened.version).toMatch(/^[0-9a-f]{64}$/)
-    const saved = await writeWorkspaceFile(workspace, 'a.ts', 'one\ntwo\n', opened.version)
-    expect(saved).toMatchObject({ ok: true, path: 'a.ts' })
-    expect(await Bun.file(join(workspace, 'a.ts')).text()).toBe('one\ntwo\n')
-    // Saving again over the old version is a conflict, and writes nothing.
+    await mkdir(workspace); await Bun.write(join(workspace, 'a.ts'), 'one\n'); const opened = await previewWorkspaceFile(workspace, 'a.ts')
+    expect(opened.version).toMatch(/^[0-9a-f]{64}$/); const saved = await writeWorkspaceFile(workspace, 'a.ts', 'one\ntwo\n', opened.version)
+    expect(saved).toMatchObject({ ok: true, path: 'a.ts' }); expect(await Bun.file(join(workspace, 'a.ts')).text()).toBe('one\ntwo\n')
     expect(await writeWorkspaceFile(workspace, 'a.ts', 'stale', opened.version)).toMatchObject({ ok: false, conflict: true })
     expect(await Bun.file(join(workspace, 'a.ts')).text()).toBe('one\ntwo\n')
-    // The version a save returns is the one the next save builds on.
     expect(await writeWorkspaceFile(workspace, 'a.ts', 'three\n', (saved as { version: string }).version)).toMatchObject({ ok: true })
-    await Bun.write(join(root, 'outside.txt'), 'private')
-    await symlink(join(root, 'outside.txt'), join(workspace, 'escape'))
+    await Bun.write(join(root, 'outside.txt'), 'private'); await symlink(join(root, 'outside.txt'), join(workspace, 'escape'))
     const version = (await previewWorkspaceFile(root, 'outside.txt')).version!
     await expect(writeWorkspaceFile(workspace, 'escape', 'x', version)).rejects.toThrow('selected workspace')
     expect(await Bun.file(join(root, 'outside.txt')).text()).toBe('private')
@@ -89,7 +73,6 @@ test('rich previews parse each kind the client renders and say why others cannot
     const page = await previewWorkspaceFileRich(workspace, 'page.html', ALL_KINDS)
     expect(page).toMatchObject({ ok: true, kind: 'html', content: '<h1>Hi</h1><script>alert(1)</script>', truncated: false })
     expect('version' in page && page.version).toMatch(/^[0-9a-f]{64}$/)
-    // Plain text still comes back as text, now with its kind and size.
     await Bun.write(join(workspace, 'notes.md'), '# Notes\n')
     expect(await previewWorkspaceFileRich(workspace, 'notes.md', ALL_KINDS)).toMatchObject({ ok: true, kind: 'text', content: '# Notes\n', size: 8 })
   } finally { await rm(workspace, { recursive: true, force: true }) }
@@ -108,29 +91,24 @@ test('a kind the client leaves out comes back as text (the Source view), and the
 })
 
 test('too large, unsupported and unreadable files are typed replies; paths outside the workspace still throw', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'file-preview-limits-'))
-  const workspace = join(root, 'workspace')
+  const root = await mkdtemp(join(tmpdir(), 'file-preview-limits-')); const workspace = join(root, 'workspace')
   try {
-    await mkdir(workspace)
-    await Bun.write(join(workspace, 'scan.pdf'), new Uint8Array(10 * 1024 * 1024 + 1))
-    expect(await previewWorkspaceFileRich(workspace, 'scan.pdf', ALL_KINDS)).toEqual({
+    await mkdir(workspace); await Bun.write(join(workspace, 'scan.pdf'), new Uint8Array(10 * 1024 * 1024 + 1))
+    expect(await previewWorkspaceFileRich(workspace, 'scan.pdf', ALL_KINDS) as unknown).toEqual({
       ok: false, path: 'scan.pdf', reason: 'too_large', size: 10 * 1024 * 1024 + 1, limit: 10 * 1024 * 1024,
       error: 'This file is 10 MB. Previews of PDFs are limited to 10 MB.',
     })
     await Bun.write(join(workspace, 'archive.zip'), new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0xff, 0xfe]))
     expect(await previewWorkspaceFileRich(workspace, 'archive.zip', ALL_KINDS)).toMatchObject({ ok: false, reason: 'unsupported' })
-    // The bytes decide: a .png holding HTML is not shown as an image.
     await Bun.write(join(workspace, 'fake.png'), '<html><script>alert(1)</script></html>')
     expect(await previewWorkspaceFileRich(workspace, 'fake.png', ALL_KINDS)).toMatchObject({ ok: false, reason: 'unreadable', error: expect.stringContaining('not a PNG') })
     await Bun.write(join(workspace, 'fake.pdf'), 'hello')
     expect(await previewWorkspaceFileRich(workspace, 'fake.pdf', ALL_KINDS)).toMatchObject({ ok: false, reason: 'unreadable' })
     await Bun.write(join(workspace, 'broken.xlsx'), 'not a zip at all')
     expect(await previewWorkspaceFileRich(workspace, 'broken.xlsx', ALL_KINDS)).toMatchObject({ ok: false, reason: 'unreadable', error: expect.stringContaining('workbook could not be read') })
-    // Encrypted OOXML and legacy .doc/.xls are OLE compound files.
     await Bun.write(join(workspace, 'locked.docx'), new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
     expect(await previewWorkspaceFileRich(workspace, 'locked.docx', ALL_KINDS)).toMatchObject({ ok: false, reason: 'unreadable', error: expect.stringContaining('password-protected') })
-    await Bun.write(join(root, 'outside.csv'), 'secret\n')
-    await symlink(join(root, 'outside.csv'), join(workspace, 'link.csv'))
+    await Bun.write(join(root, 'outside.csv'), 'secret\n'); await symlink(join(root, 'outside.csv'), join(workspace, 'link.csv'))
     await expect(previewWorkspaceFileRich(workspace, 'link.csv', ALL_KINDS)).rejects.toThrow('selected workspace')
     await expect(previewWorkspaceFileRich(workspace, '../outside.csv', ALL_KINDS)).rejects.toThrow('selected workspace')
   } finally { await rm(root, { recursive: true, force: true }) }
@@ -139,52 +117,26 @@ test('too large, unsupported and unreadable files are typed replies; paths outsi
 test('preview options are validated at the boundary; unknown kind names from newer clients are ignored', () => {
   expect(previewOptionsOf({ path: 'a' })).toBeUndefined()
   expect(previewOptionsOf({ kinds: ['table', 'hologram'], sheet: 2 })).toEqual({ kinds: new Set(['table']), sheet: 2 })
-  expect(() => previewOptionsOf({ kinds: 'table' })).toThrow('kinds')
-  expect(() => previewOptionsOf({ kinds: Array(17).fill('table') })).toThrow('kinds')
-  expect(() => previewOptionsOf({ kinds: [1] })).toThrow('kinds')
-  expect(() => previewOptionsOf({ kinds: [], sheet: -1 })).toThrow('sheet')
-  expect(() => previewOptionsOf({ kinds: [], sheet: 1.5 })).toThrow('sheet')
-  expect(formatBytes(512)).toBe('512 B')
-  expect(formatBytes(48.2 * 1024 * 1024)).toBe('48 MB')
-  expect(formatBytes(1.5 * 1024)).toBe('1.5 KB')
+  expect(() => previewOptionsOf({ kinds: 'table' })).toThrow('kinds'); expect(() => previewOptionsOf({ kinds: Array(17).fill('table') })).toThrow('kinds')
+  expect(() => previewOptionsOf({ kinds: [1] })).toThrow('kinds'); expect(() => previewOptionsOf({ kinds: [], sheet: -1 })).toThrow('sheet')
+  expect(() => previewOptionsOf({ kinds: [], sheet: 1.5 })).toThrow('sheet'); expect(formatBytes(512)).toBe('512 B')
+  expect(formatBytes(48.2 * 1024 * 1024)).toBe('48 MB'); expect(formatBytes(1.5 * 1024)).toBe('1.5 KB')
 })
 
 test('global read-only preview allows non-sensitive absolute files while blocking traversal, secrets, and protected brain roots', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'file-preview-global-'))
-  const workspace = join(root, 'workspace')
-  const configDir = join(root, '.gemini', 'config')
-  const brainRoot = join(root, '.gemini', 'antigravity-cli', 'brain')
-  const otherBrain = join(brainRoot, 'other-session')
-  const sshDir = join(root, '.ssh')
+  const root = await mkdtemp(join(tmpdir(), 'file-preview-global-')); const workspace = join(root, 'workspace')
+  const configDir = join(root, '.gemini', 'config'); const brainRoot = join(root, '.gemini', 'antigravity-cli', 'brain')
+  const otherBrain = join(brainRoot, 'other-session'); const sshDir = join(root, '.ssh')
   try {
-    await mkdir(workspace, { recursive: true })
-    await mkdir(configDir, { recursive: true })
-    await mkdir(otherBrain, { recursive: true })
-    await mkdir(sshDir, { recursive: true })
-    const geminiRule = join(configDir, 'GEMINI.md')
-    await Bun.write(geminiRule, '# Global Rules\nNo leaks.\n')
-    const brainNote = join(otherBrain, 'plan.md')
-    await Bun.write(brainNote, 'private brain note')
-    const sshKey = join(sshDir, 'id_rsa')
-    await Bun.write(sshKey, 'PRIVATE KEY')
-    const envFile = join(root, '.env')
-    await Bun.write(envFile, 'API_KEY=secret')
-
-    const policy = { allowGlobalRead: true, blockedExternalRoots: [brainRoot] }
-    const preview = await previewWorkspaceFile(workspace, geminiRule, [], policy)
+    await mkdir(workspace, { recursive: true }); await mkdir(configDir, { recursive: true }); await mkdir(otherBrain, { recursive: true })
+    await mkdir(sshDir, { recursive: true }); const geminiRule = join(configDir, 'GEMINI.md'); await Bun.write(geminiRule, '# Global Rules\nNo leaks.\n')
+    const brainNote = join(otherBrain, 'plan.md'); await Bun.write(brainNote, 'private brain note'); const sshKey = join(sshDir, 'id_rsa')
+    await Bun.write(sshKey, 'PRIVATE KEY'); const envFile = join(root, '.env'); await Bun.write(envFile, 'API_KEY=secret')
+    const policy = { allowGlobalRead: true, blockedExternalRoots: [brainRoot] }; const preview = await previewWorkspaceFile(workspace, geminiRule, [], policy)
     expect(preview).toMatchObject({ ok: true, read_only: true, content: '# Global Rules\nNo leaks.\n', truncated: false })
-    expect('version' in preview).toBe(false)
-
-    const rich = await previewWorkspaceFileRich(workspace, geminiRule, ALL_KINDS, [], policy)
+    expect('version' in preview).toBe(false); const rich = await previewWorkspaceFileRich(workspace, geminiRule, ALL_KINDS, [], policy)
     expect(rich).toMatchObject({ ok: true, kind: 'text', read_only: true, content: '# Global Rules\nNo leaks.\n' })
-
-    for (const blocked of [
-      brainNote,
-      sshKey,
-      envFile,
-      '../.gemini/config/GEMINI.md',
-      join(configDir, '..', 'config', 'GEMINI.md').replace('..', '..'),
-    ]) {
+    for (const blocked of [brainNote, sshKey, envFile, '../.gemini/config/GEMINI.md', join(configDir, '..', 'config', 'GEMINI.md').replace('..', '..')]) {
       if (blocked.includes('..') || blocked === brainNote || blocked === sshKey || blocked === envFile) {
         await expect(previewWorkspaceFile(workspace, blocked, [], policy)).rejects.toThrow('selected workspace')
       }

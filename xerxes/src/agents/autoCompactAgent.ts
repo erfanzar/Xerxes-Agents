@@ -52,109 +52,62 @@ export class AutoCompactAgent {
   constructor(options: AutoCompactAgentOptions = {}) {
     this.model = options.model ?? ''
     this.autoCompact = options.autoCompact ?? true
-    this.compactThreshold = fraction(options.compactThreshold ?? 0.8, 'compactThreshold')
-    this.compactTarget = fraction(options.compactTarget ?? 0.5, 'compactTarget')
-    this.maxContextTokens = options.maxContextTokens === undefined
-      ? undefined
-      : positiveInteger(options.maxContextTokens, 'maxContextTokens')
+    this.compactThreshold = checkRange(options.compactThreshold ?? 0.8, 'compactThreshold', 'fraction')
+    this.compactTarget = checkRange(options.compactTarget ?? 0.5, 'compactTarget', 'fraction')
+    this.maxContextTokens = options.maxContextTokens === undefined ? undefined : checkRange(options.maxContextTokens, 'maxContextTokens', 'pos')
     this.compactionStrategy = options.compactionStrategy?.trim() || 'summarize'
     this.preserveSystemPrompt = options.preserveSystemPrompt ?? true
-    this.liveTailHint = nonNegativeInteger(options.liveTailHint ?? 5, 'liveTailHint')
+    this.liveTailHint = checkRange(options.liveTailHint ?? 5, 'liveTailHint', 'nonneg')
     this.compactor = options.compactor
     this.tokenCounter = options.tokenCounter ?? new SmartTokenCounter({ model: this.model })
-    this.thresholdTokens = this.maxContextTokens === undefined
-      ? 0
-      : Math.floor(this.maxContextTokens * this.compactThreshold)
-    this.targetTokens = this.maxContextTokens === undefined
-      ? 0
-      : Math.floor(this.maxContextTokens * this.compactTarget)
+    this.thresholdTokens = this.maxContextTokens === undefined ? 0 : Math.floor(this.maxContextTokens * this.compactThreshold)
+    this.targetTokens = this.maxContextTokens === undefined ? 0 : Math.floor(this.maxContextTokens * this.compactTarget)
   }
 
-  /** Return cumulative compaction savings and resolved thresholds. */
   getStatistics(): Readonly<Record<string, number | string>> {
     return Object.freeze({
-      compactionCount: this.compactionCount,
-      tokensSaved: this.tokensSaved,
+      compactionCount: this.compactionCount, tokensSaved: this.tokensSaved,
       ...(this.maxContextTokens === undefined ? {} : { maxContextTokens: this.maxContextTokens }),
-      thresholdTokens: this.thresholdTokens,
-      targetTokens: this.targetTokens,
-      strategy: this.compactionStrategy,
+      thresholdTokens: this.thresholdTokens, targetTokens: this.targetTokens, strategy: this.compactionStrategy,
     })
   }
 
-  /** Return the configured automatic-compaction threshold and target. */
   checkUsage(): Readonly<Record<string, number>> {
     return Object.freeze({
       ...(this.maxContextTokens === undefined ? {} : { maxContextTokens: this.maxContextTokens }),
-      thresholdTokens: this.thresholdTokens,
-      compactThreshold: this.compactThreshold,
-      compactTarget: this.compactTarget,
+      thresholdTokens: this.thresholdTokens, compactThreshold: this.compactThreshold, compactTarget: this.compactTarget,
     })
   }
 
-  /** Record one externally completed compaction pass. */
   recordCompaction(tokensBefore: number, tokensAfter: number): void {
     this.compactionCount += 1
     this.tokensSaved += tokensBefore - tokensAfter
   }
 
-  /** Return whether this message sequence meets the configured threshold. */
   shouldCompact(messages: readonly ContextMessage[]): boolean {
-    return this.autoCompact
-      && this.maxContextTokens !== undefined
-      && this.tokenCounter.countTokens(messages) >= this.thresholdTokens
+    return this.autoCompact && this.maxContextTokens !== undefined && this.tokenCounter.countTokens(messages) >= this.thresholdTokens
   }
 
-  /**
-   * Compact only when the threshold is reached and a concrete compactor was
-   * supplied. No deterministic excerpt is substituted for an unavailable LLM.
-   */
   async compact(messages: readonly ContextMessage[]): Promise<AutoCompactionResult> {
     const original = [...messages]
     const tokensBefore = this.tokenCounter.countTokens(original)
-    if (!this.autoCompact) return unchanged(original, tokensBefore, 'disabled')
-    if (this.maxContextTokens === undefined) return unchanged(original, tokensBefore, 'unknown_context')
-    if (tokensBefore < this.thresholdTokens) return unchanged(original, tokensBefore, 'below_threshold')
-    if (this.compactor === undefined) return unchanged(original, tokensBefore, 'no_summary_agent')
-
+    const skip = (reason: NonNullable<AutoCompactionMetadata['reason']>): AutoCompactionResult =>
+      Object.freeze({ messages: original, metadata: Object.freeze({ summaryCreated: false, reason, tokensBefore, tokensAfter: tokensBefore }) })
+    if (!this.autoCompact) return skip('disabled')
+    if (this.maxContextTokens === undefined) return skip('unknown_context')
+    if (tokensBefore < this.thresholdTokens) return skip('below_threshold')
+    if (this.compactor === undefined) return skip('no_summary_agent')
     const compacted = await this.compactor.summarizeMessages(original)
     const tokensAfter = this.tokenCounter.countTokens(compacted)
-    const summaryCreated = !sameMessages(original, compacted)
+    const summaryCreated = original.length !== compacted.length || original.some((m, i) => JSON.stringify(m) !== JSON.stringify(compacted[i]))
     if (summaryCreated) this.recordCompaction(tokensBefore, tokensAfter)
-    return Object.freeze({
-      messages: [...compacted],
-      metadata: Object.freeze({ summaryCreated, tokensBefore, tokensAfter }),
-    })
+    return Object.freeze({ messages: [...compacted], metadata: Object.freeze({ summaryCreated, tokensBefore, tokensAfter }) })
   }
 }
 
-function unchanged(
-  messages: ContextMessage[],
-  tokens: number,
-  reason: NonNullable<AutoCompactionMetadata['reason']>,
-): AutoCompactionResult {
-  return Object.freeze({
-    messages,
-    metadata: Object.freeze({ summaryCreated: false, reason, tokensBefore: tokens, tokensAfter: tokens }),
-  })
-}
-
-function sameMessages(left: readonly ContextMessage[], right: readonly ContextMessage[]): boolean {
-  if (left.length !== right.length) return false
-  return left.every((message, index) => JSON.stringify(message) === JSON.stringify(right[index]))
-}
-
-function fraction(value: number, name: string): number {
-  if (!Number.isFinite(value) || value < 0 || value > 1) throw new TypeError(`${name} must be between 0 and 1`)
-  return value
-}
-
-function positiveInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`${name} must be a positive safe integer`)
-  return value
-}
-
-function nonNegativeInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value < 0) throw new TypeError(`${name} must be a non-negative safe integer`)
+function checkRange(value: number, name: string, mode: 'fraction' | 'nonneg' | 'pos'): number {
+  if (mode === 'fraction' && (!Number.isFinite(value) || value < 0 || value > 1)) throw new TypeError(`${name} must be between 0 and 1`)
+  if (mode === 'pos' && (!Number.isSafeInteger(value) || value <= 0)) throw new TypeError(`${name} must be a positive safe integer`)
+  if (mode === 'nonneg' && (!Number.isSafeInteger(value) || value < 0)) throw new TypeError(`${name} must be a non-negative safe integer`)
   return value
 }

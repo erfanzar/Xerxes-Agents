@@ -4,25 +4,17 @@
 import type { VoiceLink } from '../../client/voiceLink.js'
 import type { VoiceCapabilities } from '../../hub/voice/protocol.js'
 
-/**
- * Ask the Hub what voice can do. Resolves undefined when the endpoint is
- * unreachable, refuses the session, or does not answer in time: the talk
- * button is then not shown. It never guesses that voice is available.
- */
 export async function probeVoiceCapabilities(createLink: () => VoiceLink, timeoutMs = 4000): Promise<VoiceCapabilities | undefined> {
   const link = createLink()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await new Promise<VoiceCapabilities | undefined>(resolve => {
-      const off = link.onEvent(event => {
-        if (event.kind === 'control' && event.message.type === 'capabilities') resolve(event.message.capabilities)
-        else if (event.kind === 'closed') resolve(undefined)
+      const off = link.onEvent(e => {
+        if (e.kind === 'control' && e.message.type === 'capabilities') resolve(e.message.capabilities)
+        else if (e.kind === 'closed') resolve(undefined)
       })
       timer = setTimeout(() => resolve(undefined), timeoutMs)
-      link.connect().then(
-        () => { if (!link.sendControl({ type: 'capabilities' })) resolve(undefined) },
-        () => resolve(undefined),
-      ).finally(() => { void off })
+      link.connect().then(() => { if (!link.sendControl({ type: 'capabilities' })) resolve(undefined) }, () => resolve(undefined)).finally(() => { void off })
     })
   } finally {
     if (timer !== undefined) clearTimeout(timer)
@@ -30,11 +22,8 @@ export async function probeVoiceCapabilities(createLink: () => VoiceLink, timeou
   }
 }
 
-/** Whether this capability reply allows the push-to-talk button. */
-export function supportsPushToTalk(capabilities: VoiceCapabilities | undefined): capabilities is VoiceCapabilities {
-  return capabilities !== undefined && capabilities.enabled && capabilities.modes.includes('push_to_talk') && capabilities.stt.available
-}
+export const supportsPushToTalk = (c: VoiceCapabilities | undefined): c is VoiceCapabilities =>
+  c !== undefined && c.enabled && c.modes.includes('push_to_talk') && c.stt.available
 
-export function supportsLive(capabilities: VoiceCapabilities | undefined): capabilities is VoiceCapabilities {
-  return capabilities !== undefined && capabilities.enabled && capabilities.modes.includes('live') && capabilities.realtime.available
-}
+export const supportsLive = (c: VoiceCapabilities | undefined): c is VoiceCapabilities =>
+  c !== undefined && c.enabled && c.modes.includes('live') && c.realtime.available
