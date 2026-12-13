@@ -20,7 +20,7 @@ import {
   isNearScrollBottom, nextUnseenCount, resolveSwarmModelChoices, type SwarmBoardViewProps,
 } from '../src/desktop/renderer/SwarmBoard.js'
 import {
-  applySwarmMentionCandidate, filterSwarmMembers, formatSwarmShortTime, isSwarmSidecarHref, mergeSwarmMessages,
+  applySwarmMentionCandidate, applySwarmStatusDelta, filterSwarmMembers, formatSwarmShortTime, isSwarmSidecarHref, mergeSwarmMessages,
   parseSwarmMemberInspect, parseSwarmMessageBlocks, parseSwarmSlashCommand, parseSwarmStatus, previewSwarmMessage,
   sortSwarmMembers, swarmChannelsOf, swarmMemberCounts, swarmMentionCandidates, tokenizeSwarmMessage,
   type SwarmBoardMessage, type SwarmMemberInspectResult, type SwarmMemberSnapshot, type SwarmStatusSnapshot,
@@ -216,6 +216,44 @@ describe('SwarmBoard rendering: calm segmented Vibes layout, channels, roster st
     expectNoChromeHex(html)
   })
 
+  test('a legacy worker error is visible while waiting and cleared when the worker restarts', () => {
+    const member = { name: 'reviewer', error: 'DNS lookup failed' }
+    const waiting = parseSwarmStatus({ ...sampleStatus, members: [{ ...member, state: 'waiting' }] })!
+    expect(waiting.members[0]?.error).toBe(member.error)
+    const working = parseSwarmStatus({ ...sampleStatus, members: [{ ...member, state: 'working' }] })!
+    expect(working.members[0]?.error).toBeUndefined()
+    const delta = applySwarmStatusDelta(waiting, {
+      kind: 'member_updated', session_id: waiting.session_id, head: waiting.head, member_name: 'reviewer', member_state: 'working',
+    })
+    expect(delta.members[0]?.error).toBeUndefined()
+  })
+
+  test('a model picker cannot leak from the roster into a different tab', () => {
+    const props = { status: sampleStatus, messages: sampleMessages, initialModelSwitchMember: 'api-helper' }
+    const picker = 'aria-label="Switch model for @api-helper"'
+    expect(render(createElement(SwarmBoard, { ...props, initialTab: 'members' }))).toContain(picker)
+    expect(render(createElement(SwarmBoard, { ...props, initialTab: 'graph' }))).not.toContain(picker)
+  })
+
+  test('only the selected Immortals panes are visible, with the inspector replacing all of them', () => {
+    for (const initialSplitView of [false, true]) {
+      for (const initialTab of ['overview', 'board', 'members', 'graph'] as const) {
+        for (const inspecting of [false, true]) {
+          const html = render(createElement(SwarmBoard, {
+            status: sampleStatus, messages: sampleMessages, initialTab, initialSplitView,
+            ...(inspecting ? { initialInspectMember: 'worker-api', inspect: sampleInspect } : {}),
+          }))
+          const split = initialSplitView && (initialTab === 'members' || initialTab === 'board')
+          const visible = [...html.matchAll(/<section [^>]*data-pane="([^"]+)"[^>]*>/g)]
+            .filter(([tag]) => !tag.includes(' hidden')).map(([, pane]) => pane)
+          expect(visible).toEqual(inspecting ? [] : split ? ['members', 'board'] : [initialTab])
+          expect(html.includes('aria-label="Worker inspector for @worker-api"')).toBe(inspecting)
+          expect(html.includes('class="swarm-board__main" hidden')).toBe(inspecting || initialTab === 'overview' || initialTab === 'graph')
+        }
+      }
+    }
+  })
+
   test('renders Swarm Graph tab in Battlefield (with legacy hive alias) and Mentions modes and wires member inspection from Graph', () => {
     const bf = render(createElement(SwarmBoard, { status: sampleStatus, messages: sampleMessages, initialTab: 'graph', initialGraphMode: 'battlefield' }))
     expectMarkupContainsAll(bf, ['data-tab="graph"', 'aria-label="Immortals graph"', 'data-mode="battlefield"', '>Map<', 'Export GIF', 'Completed', 'Dispatch sent', 'Awaiting handoff'])
@@ -257,6 +295,7 @@ describe('SwarmBoardView interactive callbacks & Store Daemon v35 RPC actions', 
     await store.refreshSwarm(); bridge.calls.length = 0
     let jumpedSeq = 0, mentioned = '', pickedChannel = ''
     const view = SwarmBoardView(buildViewProps({
+      activeTab: 'board', isSplitView: true,
       onRefresh: () => void store.refreshSwarm(),
       onStopAll: () => void store.killSwarmMember('all'),
       onSubmitFeedback: e => { e?.preventDefault(); void store.postToSwarm({ text: 'Focus on auth token findings', channel: 'main', asFeedback: true }) },
@@ -304,7 +343,7 @@ describe('SwarmBoardView interactive callbacks & Store Daemon v35 RPC actions', 
     expect(resolved.activeId).toBe('claude-sonnet-4-6'); expect(resolved.choices[0]?.id).toBe('claude-sonnet-4-6')
 
     let customSwitched = ''
-    const customView = SwarmBoardView(buildViewProps({ switchingMember: 'api-helper', modelDrafts: { 'api-helper': 'custom/my-model-v2' }, onSubmitModelSwitch: (m, e) => { e?.preventDefault(); customSwitched = `${m.name}:custom/my-model-v2` } }))
+    const customView = SwarmBoardView(buildViewProps({ activeTab: "members", switchingMember: 'api-helper', modelDrafts: { 'api-helper': 'custom/my-model-v2' }, onSubmitModelSwitch: (m, e) => { e?.preventDefault(); customSwitched = `${m.name}:custom/my-model-v2` } }))
     ;(walkElements(customView).find(el => el.type === SwarmModelPicker)!.props as unknown as { readonly onSubmitCustom: (e?: FormEvent) => void }).onSubmitCustom(prevent())
     expect(customSwitched).toBe('api-helper:custom/my-model-v2')
 

@@ -477,6 +477,37 @@ describe('Native Swarm Core — 1:1 Antigravity Parity Upgrades', () => {
     })
   })
 
+  test('a failed turn is cleared as soon as the worker wakes by mention or schedule', async () => {
+    await withTempDirs(async ({ workspace, storage }) => {
+      const starts: (string | undefined)[] = []
+      const events: SwarmLifecycleEvent[] = []
+      const swarm = await SwarmManager.open({
+        sessionId: 'retry-status', workspaceDir: workspace, storageDir: storage,
+        onEvent: event => events.push(event),
+        workerRunner: async ({ member }) => {
+          starts.push(member.error)
+          if (starts.length === 1) throw new Error('First failure')
+          if (starts.length === 2) throw new Error('Second failure')
+        },
+      })
+      try {
+        await swarm.add({ name: 'reviewer', brief: 'Check the patch' })
+        await swarm.waitForIdle()
+        expect(swarm.getMember('reviewer')?.error).toBe('First failure')
+        await swarm.postMessage({ caller: 'coordinator', text: '@reviewer try again' })
+        await swarm.waitForIdle()
+        expect(swarm.getMember('reviewer')?.error).toBe('Second failure')
+        await swarm.wakeMember('reviewer', 'Finish the check')
+        await swarm.waitForIdle()
+        expect(starts).toEqual([undefined, undefined, undefined])
+        expect(swarm.getMember('reviewer')?.error).toBeUndefined()
+        const running = events.filter(event => event.kind === 'member_updated' && event.member?.state === 'working')
+        expect(running.length).toBeGreaterThanOrEqual(2)
+        for (const event of running) expect(event.member?.error).toBeUndefined()
+      } finally { await swarm.dispose() }
+    })
+  })
+
   test('detects quota/capacity errors and wakes coordinator immediately on worker error (both idle and blocked in swarm_wait)', async () => {
     expect(isQuotaOrCapacityError('HTTP 429 Too Many Requests')).toBe(true); expect(isQuotaOrCapacityError('insufficient_quota for model')).toBe(true)
     expect(isQuotaOrCapacityError('Rate limit reached')).toBe(true); expect(isQuotaOrCapacityError('RESOURCE_EXHAUSTED: quota exceeded')).toBe(true)

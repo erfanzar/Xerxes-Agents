@@ -1226,6 +1226,9 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
   const mentionCandidates = !postChannelArchived && !mentionsDismissed ? swarmMentionCandidates(postDraft, members) : []
   const activeMentionIndex = mentionCandidates.length > 0 ? ((mentionIndex % mentionCandidates.length) + mentionCandidates.length) % mentionCandidates.length : 0
   const openMemberForInspect = inspectedMember ? (members.find(m => m.name === inspectedMember) ?? inspectResult?.member) : undefined
+  // Keep the feed, drafts and scroll positions mounted across tab changes.
+  const showBoard = !openMemberForInspect && boardSelected
+  const showMembers = !openMemberForInspect && (activeTab === 'members' || (isSplitView && activeTab === 'board'))
 
   const memberByName = new Map<string, SwarmMemberSnapshot>()
   for (const m of members) memberByName.set(m.name, m)
@@ -1273,7 +1276,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
     const insight = memberInsights.get(member.name)
     const rowProps: SwarmMemberRowProps = {
       member, ...(insight ? { insight } : {}), online, busy,
-      modelFormOpen: canSwitchMemberModel(member) && switchingMember === member.name,
+      modelFormOpen: showMembers && canSwitchMemberModel(member) && switchingMember === member.name,
       killArmed: armedKillTarget === member.name,
       models, modelsLoading, customDraft: modelDrafts[member.name] ?? '',
       ...(modelAnchorRef ? { modelAnchorRef } : {}),
@@ -1339,7 +1342,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
               {messages.length > 0 && <span className="swarm-tab__count">{messages.length}</span>}
             </button>
             {!isSplitView && (
-              <button type="button" role="tab" aria-selected={activeTab === 'members'} tabIndex={activeTab === 'members' ? 0 : -1} className={`swarm-tab${activeTab === 'members' ? ' is-selected' : ''}`} onClick={() => onSelectTab?.('members')}>
+              <button type="button" role="tab" aria-selected={activeTab === 'members'} tabIndex={activeTab === 'members' ? 0 : -1} className={`swarm-tab${activeTab === 'members' ? ' is-selected' : ''}`} onClick={() => { onCloseInspect?.(); onSelectTab?.('members') }}>
                 <span>Members</span>
                 {members.length > 0 && <span className="swarm-tab__count">{members.length}</span>}
               </button>
@@ -1377,7 +1380,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
         </section>
       )}
 
-      <section className="swarm-board__overview" data-pane="overview" aria-label="Narrator overview">
+      <section className="swarm-board__overview" data-pane="overview" aria-label="Narrator overview" hidden={!!openMemberForInspect || activeTab !== 'overview'}>
         <div className="swarm-board__overview-scroll">
           {members.length === 0 && !overview?.markdown.trim() ? (
             <div className="swarm-ov-card swarm-ov-card--empty">
@@ -1563,8 +1566,8 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
         )}
       </section>
 
-      <div className="swarm-board__main">
-        <section className="swarm-board__roster" data-pane="members" aria-label="Member roster">
+      <div className="swarm-board__main" hidden={!showBoard && !showMembers}>
+        <section className="swarm-board__roster" data-pane="members" aria-label="Member roster" hidden={!showMembers}>
           <header className="swarm-board__section-head">
             <span>Members</span>
             <span className="swarm-muted">{filteredMembers.length !== members.length ? `${filteredMembers.length} / ${members.length}` : members.length}</span>
@@ -1620,7 +1623,7 @@ export function SwarmBoardView(props: SwarmBoardViewProps): ReactElement {
           )}
         </section>
 
-        <section className="swarm-board__feed-col" data-pane="board" aria-label="Message board">
+        <section className="swarm-board__feed-col" data-pane="board" aria-label="Message board" hidden={!showBoard}>
           <div className="swarm-board__searchrow">
             <label className="swarm-searchbar">
               <Icon name="search" size={13} />

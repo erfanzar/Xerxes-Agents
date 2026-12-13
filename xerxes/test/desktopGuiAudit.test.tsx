@@ -44,7 +44,9 @@ describe('Desktop GUI visual and CSS regression audit', () => {
   test('SwarmBoard stays single-column in the side rail (<780px) and splits to 2 columns when expanded (>=780px)', () => {
     expect(PANEL_SIZES.swarm.width).toBeLessThan(780)
     expect(PANEL_SIZES.btw).toEqual({ width: 420, min: 320 })
-    expectMarkupContainsAll(atelierCss, ['@container (min-width:780px){', '.desktop-rail>.studio-sheet-content>.swarm-board', '.desktop-rail>.studio-sheet-content>.side-question'])
+    expectMarkupContainsAll(atelierCss, ['.swarm-board[data-split]>.swarm-board__main{display:grid', '.desktop-rail>.studio-sheet-content>.swarm-board', '.desktop-rail>.studio-sheet-content>.side-question'])
+    expect(atelierCss).toContain('[hidden]{display:none !important}')
+    expect(atelierCss).not.toMatch(/:is\([^{}]*:\):(?:placeholder|-webkit-details-marker)/)
   })
 
   test('SupervisorSlack uses valid flex layout for token fields and preserves 100% of setup UX', () => {

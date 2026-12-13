@@ -86,8 +86,10 @@ export function parseSwarmMember(value: unknown): SwarmMemberSnapshot | null {
   const m = parseClientSwarmMember(value)
   if (!m) return null
   const v = value as Record<string, unknown>
+  // Older runtimes resend the previous turn's failure until a retry finishes.
+  const { error, ...member } = m
   return {
-    ...m,
+    ...member,
     model_display_name: str(v.model_display_name) || m.model,
     channels: m.channels.length > 0 ? m.channels : ['main'],
     killed: m.state === 'killed',
@@ -97,7 +99,7 @@ export function parseSwarmMember(value: unknown): SwarmMemberSnapshot | null {
       last_post_seq: num(v.last_post_seq) !== undefined ? intNonNeg(v.last_post_seq) : undefined,
       current_activity: str(v.current_activity) || undefined,
       last_post_time: str(v.last_post_time) || undefined,
-      error: str(v.error) || undefined,
+      error: m.state === 'working' ? undefined : error,
     }),
   }
 }
@@ -201,7 +203,10 @@ export function applySwarmStatusDelta(current: SwarmStatusSnapshot, event: Swarm
       const p = current.members[idx]!, nextActivity = event.current_activity ?? p.current_activity, nextState = event.member_state ?? p.state
       if (p.current_activity !== nextActivity || p.state !== nextState) {
         const copy = current.members.slice()
-        copy[idx] = { ...p, state: nextState, killed: nextState === 'killed', ...(nextActivity ? { current_activity: nextActivity } : {}) }
+        const { error, ...member } = p
+        copy[idx] = { ...member, state: nextState, killed: nextState === 'killed',
+          ...(nextState !== 'working' && error ? { error } : {}),
+          ...(nextActivity ? { current_activity: nextActivity } : {}) }
         members = copy; changed = true
       }
     }

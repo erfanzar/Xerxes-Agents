@@ -92,6 +92,12 @@ const STATIC_TOOL_LABELS: Readonly<Record<string, string>> = {
   swarm_wait: 'Parking on board…', swarm_overview: 'Updating swarm overview…',
 }
 
+function markWorkerActive(member: SwarmMemberRecord): void {
+  // A parked turn's failure no longer describes the worker once it resumes.
+  delete member.error
+  member.state = 'working'
+}
+
 export class SwarmManager {
   readonly sessionId: string
   readonly workspaceDir: string
@@ -820,7 +826,7 @@ export class SwarmManager {
     if (!cleanPrompt) throw new ValidationError('prompt', 'wake prompt must not be empty')
     if (this.workerRunner) {
       if (member.state !== 'working') {
-        member.state = 'working'
+        markWorkerActive(member)
         await this.boardStore.saveState(this.snapshotStateForPersistence())
         this.emitLifecycleEvent('member_updated', { member: this.buildMemberSnapshot(member) })
       }
@@ -1044,7 +1050,7 @@ export class SwarmManager {
       }
       if (!this.workerRunner) break
       if (member.state !== 'working') {
-        member.state = 'working'
+        markWorkerActive(member)
         await this.boardStore.saveState(this.snapshotStateForPersistence())
         this.emitLifecycleEvent('member_updated', { member: this.buildMemberSnapshot(member) })
       }
@@ -1129,7 +1135,7 @@ export class SwarmManager {
       if (!shouldWake) continue
       woken.push(m.name)
       if (this.workerRunner) {
-        m.state = 'working'
+        markWorkerActive(m)
         this.emitLifecycleEvent('member_updated', { member: this.buildMemberSnapshot(m) })
         this.scheduleWorkerJob(m, {
           reason: isStopped ? 'revive' : 'wake',

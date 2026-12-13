@@ -7,6 +7,12 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.1 — 2026-12-13
+
+- **Immortals tabs.** Overview, Board, Members and Graph now show only the selected view in the side panel. Expanding the panel still lets you see the board and members side by side.
+- **Worker inspection.** Opening a worker gives the inspector the full panel. Switching tabs hides inactive controls and preserves drafts and scroll positions.
+- **Worker status.** Resuming a worker clears its previous error immediately. A new failure still appears on the board.
+
 ## 0.10.0 — 2026-12-13
 
 - **Architecture consolidation & 10x–150x performance overhaul.** Cut total repository code by 46.8% (`830,252 → 441,967` LOC; `-49.5%` production source) with zero feature loss while delivering `11x–150x` speedups across CLI startup (`cli.ts` import `150x`, `--version` `46x` cold), daemon startup (`27x`), transcript appends (`34x`), Desktop stream batching (`35x`), incremental markdown rendering (`34x`), full-turn context assembly (`12x`), and parallelized typechecking (`15x` warm), alongside `-47.8%` peak RSS.

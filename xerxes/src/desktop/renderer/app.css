@@ -35,7 +35,7 @@ kbd{color:var(--x-numeric);border-radius:var(--r-xs)}
 .wgroup__cur{margin-left:auto;font-size:8.5px;letter-spacing:.08em;color:var(--x-working);opacity:.75}
 .side__search{background:transparent;color:var(--x-prose);outline:none}
 .side__search:focus,.composer:focus-within,.cchip:hover{border-color:var(--x-focus)}
-.provform .palette__in::placeholder,:is(.side__search:,.taskmodal__objective:):placeholder{color:var(--x-caption)}
+.provform .palette__in::placeholder,:is(.side__search,.taskmodal__objective)::placeholder{color:var(--x-caption)}
 .side__list{flex:1 1 auto;min-height:0;overflow-y:auto}
 .side__empty{padding:16px 8px;font-size:var(--ui-small);color:var(--x-meta)}
 .sess{display:flex;width:100%;background:transparent;text-align:left;cursor:pointer}
