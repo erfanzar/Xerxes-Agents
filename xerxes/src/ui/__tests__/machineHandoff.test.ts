@@ -298,7 +298,7 @@ async function droppedTunnelSession(
       drop(tunnels[0]!, 0)
       return local
     })
-    const run = connectRemoteMachine(machine, { spawnProcess: launch as unknown as typeof spawn, suspend: action => action() })
+    const run = connectRemoteMachine(machine, { spawnProcess: launch as unknown as typeof spawn, suspend: action => action() }).catch(() => {})
     // Let real async FS/setup (`mkdtemp`, initial socket poll) start `local` before advancing fake timers.
     for (let wait = 0; wait < 200 && !statusFile; wait += 1) {
       await new Promise<void>(resolve => realSetTimeout(resolve, 5))
@@ -314,7 +314,7 @@ async function droppedTunnelSession(
     const started = tunnels.length
     local.emit('close', 0)
     await vi.advanceTimersByTimeAsync(250)
-    await run.catch(() => {})
+    await run
     return { started, statuses }
   } finally { vi.useRealTimers() }
 }
