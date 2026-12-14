@@ -160,6 +160,9 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
   })
 
   test('Fix 8: Command Palette displays accurate New task wizard shortcut hint (not New window)', () => {
+    const busy = render(createElement(CommandPalette, { snap: makeSnapshot({ paletteOpen: true, turnActive: true }) }))
+    expect(busy).toContain('New blank task')
+    expect(busy).not.toContain('New task…')
     const html = render(createElement(CommandPalette, { snap: makeSnapshot({ paletteOpen: true }) }))
     const mac = process.platform === 'darwin'
     expectMarkupContainsAll(html, [`<span class="command-palette__label">New task…</span><span class="prow__kbd">${mac ? '⌥⌘N' : 'Ctrl+Alt+N'}</span>`, `<span class="command-palette__label">New blank task</span><span class="prow__kbd">${mac ? '⌘N' : 'Ctrl+N'}</span>`, `<span class="command-palette__label">Settings…</span><span class="prow__kbd">${mac ? '⌘,' : 'Ctrl+,'}</span>`])

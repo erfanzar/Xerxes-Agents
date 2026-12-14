@@ -1329,7 +1329,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.2", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.3", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))
@@ -1719,6 +1719,34 @@ class SteppedRunner implements TurnRunner {
     }
   }
 }
+
+test('enabling reconnect mid-turn delivers each streamed part once to the initiating window', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'xerxes-lease-stream-'))
+  const runner = new SteppedRunner()
+  const runtime = new InMemoryDaemonRuntime(runner, { currentProjectDirectory: directory, model: 'stepped-model', sessionDirectory: join(directory, 'sessions') })
+  const server = new DaemonServer({ skillDirectories: [], socketPath: join(directory, 'daemon.sock'), runtime })
+  const client = SocketTestClient.inMemory(server)
+  let id = 0
+  const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+    const requestId = ++id
+    client.send({ jsonrpc: '2.0', id: requestId, method, params })
+    return client.next(frame => frame.id === requestId)
+  }
+  try {
+    await rpc('initialize', { session_key: 'watch', project_dir: directory, session_owned_turns: true })
+    await rpc('turn.submit', { text: 'stream' })
+    await client.next(eventFrame('text_part'))
+    expect((await rpc('connection.lease')).result?.token).toBeString()
+    for (const step of [0, 1, 2]) runner.release(step)
+    await client.next(eventFrame('turn_end'))
+    expect(client.received.filter(eventFrame('text_part')).map(f => f.params?.payload?.text)).toEqual(['before', 'missed', 'live', 'after'])
+  } finally {
+    for (const step of [0, 1, 2]) runner.release(step)
+    client.close()
+    await server.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('a lease reconnect gets its initialize reply and missed events before frames streamed during the history read', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-lease-order-')); const socketPath = join(directory, 'daemon.sock'); const runner = new SteppedRunner()

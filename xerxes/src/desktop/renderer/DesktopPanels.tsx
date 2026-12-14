@@ -1108,17 +1108,22 @@ export function keepUnsavedFile(cwd: string, file: OpenFile, draft: string): voi
 export function unsavedFile(cwd: string, path: string): { readonly file: OpenFile; readonly draft: string } | undefined { return unsavedFiles.get(unsavedKey(cwd, path)) }
 function lastUnsavedPath(cwd: string): string { let p = ''; for (const [k, { file }] of unsavedFiles) if (k === unsavedKey(cwd, file.path)) p = file.path; return p }
 
-export function FilesPanel({ snap, close, target, changes = [], onOpen }: {
+export function FilesPanel(props: {
   snap: Pick<Snapshot, 'cwd' | 'sessionKey'> & Partial<Pick<Snapshot, 'storageScope'>>; close: () => void
   target?: { readonly path: string; readonly count: number }; changes?: Snapshot['changes']; onOpen?: (path: string) => void
 }): ReactElement {
+  const workspace = (props.snap.storageScope ?? '') + props.snap.cwd
+  return <WorkspaceFiles key={workspace} {...props} workspace={workspace} />
+}
+
+function WorkspaceFiles({ snap, close, target, changes = [], onOpen, workspace }: Parameters<typeof FilesPanel>[0] & { workspace: string }): ReactElement {
   const [menuOpen, setMenuOpen] = useState(false), moreRef = useRef<HTMLSpanElement>(null), [actionError, setActionError] = useState('')
   const [pendingSwitchPath, setPendingSwitchPath] = useState<string | null>(null), [changedOpen, setChangedOpen] = useState(false), [treeToggled, setTreeToggled] = useState(false)
   const changedMap = new Map(changes.map(c => [workspaceFilePath(c.path, snap.cwd).replace(/^\.\//, ''), c.isNew ? 'A' as const : 'M' as const]))
-  const [selected, setSelectedPath] = useState(() => target?.path ? workspaceFilePath(target.path, snap.cwd) : lastUnsavedPath(snap.cwd))
+  const [selected, setSelectedPath] = useState(() => target?.path ? workspaceFilePath(target.path, snap.cwd) : lastUnsavedPath(workspace))
   const [sourceOf, setSourceOf] = useState(''), [sheetOf, setSheetOf] = useState({ path: '', index: 0 }), [rich, setRich] = useState<RichPreview | null>(null)
-  const [file, setFile] = useState<OpenFile | null>(() => unsavedFile(snap.cwd, selected)?.file ?? null)
-  const [draft, setDraft] = useState(() => unsavedFile(snap.cwd, selected)?.draft ?? '')
+  const [file, setFile] = useState<OpenFile | null>(() => unsavedFile(workspace, selected)?.file ?? null)
+  const [draft, setDraft] = useState(() => unsavedFile(workspace, selected)?.draft ?? '')
   const [previewError, setPreviewError] = useState(''), [reload, setReload] = useState(0), [formatting, setFormatting] = useState(false)
   const [save, setSave] = useState<{ state: 'idle' | 'saving' | 'saved' } | { state: 'error'; message: string; conflict: boolean }>({ state: 'idle' })
   const [needle, setNeedle] = useState(''), [debouncedNeedle, setDebouncedNeedle] = useState('')
@@ -1135,17 +1140,17 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: {
     return () => { document.removeEventListener('mousedown', onOutside); window.removeEventListener('keydown', onEscape, true) }
   }, [menuOpen])
   const dirty = file !== null && draft !== file.content, view = renderedViewOf(selected), serverRendered = view !== undefined && view !== 'markdown'
-  const source = Boolean(selected) && (sourceOf === selected || (serverRendered && unsavedFile(snap.cwd, selected) !== undefined))
+  const source = Boolean(selected) && (sourceOf === selected || (serverRendered && unsavedFile(workspace, selected) !== undefined))
   const serverSource = source && serverRendered, sheet = sheetOf.path === selected ? sheetOf.index : 0
-  const commitSelected = (path: string): void => { if (file) keepUnsavedFile(snap.cwd, file, file.content); setPendingSwitchPath(null); setSelectedPath(path) }
+  const commitSelected = (path: string): void => { if (file) keepUnsavedFile(workspace, file, file.content); setPendingSwitchPath(null); setSelectedPath(path) }
   const setSelected = (path: string): void => { if (path === selected) return; if (dirty) { setPendingSwitchPath(path); return } commitSelected(path) }
   const pick = (path: string): void => { setTreeToggled(false); if (path && onOpen && path !== selected) onOpen(path); else setSelected(path) }
   useEffect(() => { if (target?.path) setSelected(workspaceFilePath(target.path, snap.cwd)) }, [target?.count])
   useEffect(() => { setSave({ state: 'idle' }); setActionError(''); setPendingSwitchPath(null); setMenuOpen(false) }, [selected])
-  useEffect(() => { if (file) keepUnsavedFile(snap.cwd, file, draft) }, [file, draft, snap.cwd])
+  useEffect(() => { if (file) keepUnsavedFile(workspace, file, draft) }, [file, draft, workspace])
   useEffect(() => {
     let current = true; setPreviewError('')
-    const kept = selected ? unsavedFile(snap.cwd, selected) : undefined
+    const kept = selected ? unsavedFile(workspace, selected) : undefined
     if (kept) { setRich(null); setFile(kept.file); setDraft(kept.draft); return }
     setRich(prev => prev?.kind === 'sheet' && prev.path === selected ? prev : null); setFile(null)
     if (selected) void requestPreview(window.xerxes, snap.sessionKey, selected, { source: serverSource, sheet })
@@ -1234,16 +1239,20 @@ export function FilesPanel({ snap, close, target, changes = [], onOpen }: {
               <button type="button" className="btn btn--ghost" onClick={() => setPendingSwitchPath(null)}>Keep editing</button>
               <button type="button" className="btn btn--danger" disabled={save.state === 'saving'} onClick={() => {
                 if (pendingSwitchPath !== selected) return commitSelected(pendingSwitchPath)
-                if (file) setDraft(file.content); setSave({ state: 'idle' }); setPendingSwitchPath(null)
+                if (file) { keepUnsavedFile(workspace, file, file.content); setDraft(file.content) }
+                if (save.state === 'error' && save.conflict) setReload(v => v + 1)
+                setSave({ state: 'idle' }); setPendingSwitchPath(null)
               }}>Discard</button>
             </div>
           )}
           {actionError && <div className="file-browser__notice" role="alert"><span>{actionError}</span><button type="button" className="btn btn--ghost" aria-label="Dismiss error" onClick={() => setActionError('')}>Dismiss</button></div>}
-          {save.state === 'error' && <div className="file-browser__notice" role="alert"><span>{save.message}</span>{save.conflict && <button type="button" onClick={() => { if (file) keepUnsavedFile(snap.cwd, file, file.content); setSave({ state: 'idle' }); setReload(v => v + 1) }}>Reload file</button>}</div>}
+          {save.state === 'error' && pendingSwitchPath === null && <div className="file-browser__notice" role="alert"><span>{save.message}</span>{save.conflict && <button type="button" onClick={() => setPendingSwitchPath(selected)}>Reload file</button>}</div>}
           {readOnlyReason && <p className="file-browser__notice file-browser__notice--quiet">{readOnlyReason}</p>}
           <section key={`${selected}:${source}:${reload}`} className="file-browser__preview" aria-label="File">
-            <Feedback busy={!file && !rich && !previewError} error={previewError} />
-            {rich ? <RichFilePreview preview={rich} requestedSheet={sheet} chooseSheet={index => setSheetOf({ path: selected, index })} actions={<FileActions path={selected} cwd={snap.cwd} remote={isRemote} />} />
+            {previewError ? <div className="file-browser__notice" role="alert"><span>{previewError}</span>
+              <button type="button" className="btn" onClick={() => setReload(value => value + 1)}>Retry preview</button>
+            </div> : <Feedback busy={!file && !rich} error="" />}
+            {rich ? <RichFilePreview preview={rich} localRoot={isRemote ? '' : snap.cwd} requestedSheet={sheet} chooseSheet={index => setSheetOf({ path: selected, index })} actions={<FileActions path={selected} cwd={snap.cwd} remote={isRemote} />} />
               : file && (isDocument && !source ? <FileDocument source={draft} path={selected} />
                 : <CodeEditor path={selected} value={draft} readOnly={!editable} onChange={v => { setDraft(v); if (save.state !== 'saving') setSave({ state: 'idle' }) }} onSave={() => void saveFile()} {...(/\.pyi?$/.test(selected) ? { complete: pythonCompleter(snap.sessionKey, selected), onFormat: () => void formatFile() } : {})} />)}
           </section>

@@ -72,6 +72,7 @@ export interface SupervisorState {
   readonly confirmations: readonly SupervisorConfirmation[]
   readonly busy: boolean
   readonly working?: boolean
+  readonly workingSince?: number | null
   readonly steps?: readonly SupervisorStep[]
   readonly error?: string
 }
@@ -193,7 +194,7 @@ export type HubAction =
   | { readonly type: 'supervisorMessages'; readonly messages: readonly SupervisorMessage[] }
   | { readonly type: 'supervisorConfirmations'; readonly confirmations: readonly SupervisorConfirmation[] }
   | { readonly type: 'supervisorConfirmation'; readonly id: string; readonly patch: Partial<SupervisorConfirmation> }
-  | { readonly type: 'threadRefreshed'; readonly thread: 'shared' | 'autopilot'; readonly threadId?: string; readonly messages: readonly SupervisorMessage[]; readonly confirmations: readonly SupervisorConfirmation[]; readonly working: boolean }
+  | { readonly type: 'threadRefreshed'; readonly thread: 'shared' | 'autopilot'; readonly threadId?: string; readonly messages: readonly SupervisorMessage[]; readonly confirmations: readonly SupervisorConfirmation[]; readonly working: boolean; readonly workingSince?: number | null }
   | { readonly type: 'machines'; readonly state: MachinesState }
   | { readonly type: 'devices'; readonly state: DevicesState }
   | { readonly type: 'supervisorConfigView'; readonly view: SupervisorConfigView }
@@ -561,7 +562,7 @@ export function reduceHub(state: HubState, action: HubAction): HubState {
       const messages = bounded([...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)), SUPERVISOR_MESSAGE_LIMIT)
       const confirmations = mergeConfirmations(target.confirmations, action.confirmations)
       const patch = { phase: 'ready' as const, messages, confirmations, working: action.working, ...compactObj({ threadId: action.threadId }) }
-      if (action.thread === 'shared') { const { error: _e, ...rest } = state.supervisor; return { ...state, supervisor: { ...rest, ...patch } } }
+      if (action.thread === 'shared') { const { error: _e, ...rest } = state.supervisor; return { ...state, supervisor: { ...rest, ...patch, workingSince: action.workingSince ?? null } } }
       const { error: _e, ...rest } = state.autopilotThread
       return { ...state, autopilotThread: { ...rest, ...patch } }
     }

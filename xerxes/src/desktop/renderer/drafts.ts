@@ -1,10 +1,31 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import type { ComposerImage, FreshDraft } from '../freshTask.js'
+
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 const MAX_CACHED_DRAFTS = 256
 const memory = new Map<string, string>()
 const pending = new Map<string, ReturnType<typeof setTimeout>>()
+// Attachments stay in this renderer, keyed like text. Never put base64 data in web storage.
+const attachments = new Map<string, ComposerImage[]>()
+
+export function readDraftImages(key: string): ComposerImage[] {
+  return attachments.get(key) ?? []
+}
+
+export function updateDraftImages(key: string, update: (images: ComposerImage[]) => ComposerImage[]): ComposerImage[] {
+  const next = update(readDraftImages(key))
+  attachments.delete(key)
+  if (next.length) attachments.set(key, next)
+  if (attachments.size > 8) attachments.delete(attachments.keys().next().value!)
+  return next
+}
+
+export function composerDraft(key: string): FreshDraft | undefined {
+  const text = readDraft(key), images = readDraftImages(key)
+  return text || images.length ? { kind: 'composer', text, images } : undefined
+}
 
 export function draftKey(workspace: string, session: string): string {
   return `xerxes.desktop.draft.v1:${JSON.stringify([workspace, session])}`

@@ -38,6 +38,11 @@ Normal XERXES replies persist and emit `causal_message_id` in
 turn (also when another person speaks in the shared thread). Hub-started wake
 replies do not claim to answer an earlier user message.
 
+`supervisor.thread.open` and activity updates on `supervisor.thread_event`
+include `working_since`, the current turn's start in Unix milliseconds or
+`null` when idle. Each thread keeps its own start across reconnects. Queueing
+another message does not change it. Older hosts may omit this field.
+
 - `GET|HEAD /voice-models/<repo>/resolve/<revision|main>/<path>` serves only files
   in `src/client/voiceModelManifest.ts`. URL-decoded paths are checked against
   that exact allowlist; traversal, backslashes, unknown revisions and unknown

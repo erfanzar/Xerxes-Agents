@@ -181,6 +181,7 @@ export class AcpTurnTranscriptRecorder { private readonly messages: Array<Daemon
       if (patch.kind) existingExec.kind = patch.kind; if (patch.diff) existingExec.diff = patch.diff; if (patch.diffs?.length) existingExec.diffs = patch.diffs;
       if (patch.contentBlocks?.length) existingExec.content_blocks = patch.contentBlocks; if (patch.locations?.length) existingExec.locations = patch.locations;
       if (patch.artifactId) existingExec.artifact_id = patch.artifactId; } }
+  findImage(ref: string): string | undefined { return findTranscriptImage(this.messages, ref); }
   snapshot(maxMessages = 80): { readonly messages: Array<DaemonSession['messages'][number]>; readonly toolExecutions: Array<Record<string, unknown>> } {
     const messages: Array<DaemonSession['messages'][number]> = [...this.messages], step = this.buildAssistantStep();
     if (step) messages.push(step);
@@ -253,6 +254,26 @@ export const sessionKey = (connection: DaemonTransportConnection, params: JsonRp
 interface InlineImagePart { readonly image_url: { readonly url: string }; readonly type: 'image_url' }
 const isInlineImagePart = (p: unknown): p is InlineImagePart & Record<string, unknown> => isRecord(p) && p.type === 'image_url' && isRecord(p.image_url) && typeof p.image_url.url === 'string';
 const transcriptImagePlaceholder = (bytes: number): string => `[image omitted: ${Math.max(1, Math.round(bytes / 1024))} KB]`;
+// Content references survive paging and compaction. The length lets a lookup
+// skip hashing unrelated images. Only original, bounded user data URLs qualify.
+function transcriptImageRef(url: string): string | undefined {
+  if (url.length > Math.ceil(lazyImages().MAX_TURN_IMAGE_BYTES / 3) * 4 + 32 ||
+      !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) return undefined;
+  return `${url.length}-${Bun.SHA256.hash(url, 'hex')}`;
+}
+export function findTranscriptImage(messages: readonly DaemonTranscriptMessage[], ref: string): string | undefined {
+  const length = Number(ref.split('-', 1)[0]);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== 'user' || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (!isInlineImagePart(part)) continue;
+      const url = part.image_url.url;
+      if (url.length === length && transcriptImageRef(url) === ref) return url;
+    }
+  }
+  return undefined;
+}
 interface TranscriptImageSlot { readonly part: InlineImagePart & Record<string, unknown>; readonly urlBytes: number; inline: boolean }
 type TranscriptSlot = { readonly kind: 'part'; readonly part: Record<string, unknown> } | { readonly kind: 'image'; readonly image: TranscriptImageSlot };
 export function projectTranscriptForPayload(messages: readonly DaemonTranscriptMessage[]): { readonly imagesOmitted: number; readonly messages: DaemonTranscriptMessage[] } {
@@ -266,7 +287,11 @@ export function projectTranscriptForPayload(messages: readonly DaemonTranscriptM
     if (totalInline + img.urlBytes > MAX_TRANSCRIPT_TOTAL_INLINE_IMAGE_BYTES) img.inline = false; else totalInline += img.urlBytes; }
   const projected = messages.map((message, idx) => { const slots = messageSlots[idx]; if (!slots) return projectUserMessageForClient(structuredClone(message));
     const { content: _c, ...rest } = message; const parts = slots.map(slot => { if (slot.kind === 'image') {
-        if (!slot.image.inline) { imagesOmitted++; return { type: 'text' as const, text: transcriptImagePlaceholder(slot.image.urlBytes) }; }
+        if (!slot.image.inline) {
+          imagesOmitted++;
+          const ref = message.role === 'user' ? transcriptImageRef(slot.image.part.image_url.url) : undefined;
+          return { type: 'text' as const, text: transcriptImagePlaceholder(slot.image.urlBytes), ...(ref ? { xerxes_image_ref: ref } : {}) };
+        }
         return structuredClone(slot.image.part); } return structuredClone(slot.part); }); return projectUserMessageForClient({ ...structuredClone(rest), content: parts }); });
   return { imagesOmitted, messages: projected }; }
 function projectUserMessageForClient(message: DaemonTranscriptMessage): DaemonTranscriptMessage { if (message.role.toLowerCase() !== 'user') return message;

@@ -893,6 +893,48 @@ describe('Antigravity ACP (agy acp) Native UI Rendering, Approvals, Thinking & C
     expectMarkupContainsAll(await cssText('vibes.css'), ['.app__body:is([data-context-full],[data-review])>.chat{display:none}', '.app__body[data-context-full]>.desktop-rail{flex:1 1 auto;width:auto;max-width:none;min-width:0}', '.app__body[data-context-full]>.panel-divider:last-of-type{display:none}'])
   })
 
+  test('a rejected interruption keeps the follow-ups recoverable, including attachments, with no phantom queue', async () => {
+    let accept = false
+    const { store, bridge } = await setupConnectedStore({
+      'turn.steer': () => ({ ok: true, disposition: 'queued_steer' }),
+      'turn.cancel': () => { bridge.emit('turn_end', { session_id: 'sess-acp-1', stop_reason: 'cancelled' }); return { ok: true } },
+      'turn.submit': () => accept ? { ok: true } : { ok: false, error: 'Offline' },
+    })
+    bridge.emit('turn_begin', { session_id: 'sess-acp-1', user_input: 'Review' })
+    await store.steer('First', [{ id: 'i1', mediaType: 'image/png', data: 'YWJj', name: 'file.png' }])
+    await store.steer('Next')
+    const id = store.getSnapshot().queue[0]!.id
+    expect(await store.promoteQueued(id)).toBe(false)
+    expect(store.getSnapshot().queue).toEqual([])
+    const unsent = () => store.getSnapshot().blocks.filter(b => b.kind === 'user' && b.unsent)
+    expect(unsent()).toHaveLength(2)
+    expect(unsent()[0]).toMatchObject({ text: 'First', images: ['data:image/png;base64,YWJj'] })
+    accept = true
+    const block = unsent()[0]!
+    await Promise.all([store.retryFollowUp(block.id), store.retryFollowUp(block.id)])
+    expect(unsent()).toHaveLength(1)
+    expect(unsent()[0]).toMatchObject({ text: 'Next' })
+    expect(bridge.calls.filter(c => c.method === 'turn.submit')).toHaveLength(2)
+  })
+
+  test('a receipt arriving while Stop is in flight prevents double delivery', async () => {
+    const { store, bridge } = await setupConnectedStore({
+      'turn.steer': () => ({ ok: true, disposition: 'queued_steer' }),
+      'turn.cancel': () => {
+        bridge.emit('steer_applied', { contents: ['Review'], count: 1 })
+        bridge.emit('turn_end', { session_id: 'sess-acp-1', stop_reason: 'cancelled' })
+        return { ok: true }
+      },
+    })
+    bridge.emit('turn_begin', { session_id: 'sess-acp-1', user_input: 'Start' })
+    await store.steer('Review')
+    bridge.emit('steer_applied', { contents: ['Review other files'], count: 1 })
+    expect(store.getSnapshot().queue).toHaveLength(1)
+    expect(await store.promoteQueued(store.getSnapshot().queue[0]!.id)).toBe(true)
+    expect(bridge.calls.some(c => c.method === 'turn.submit')).toBe(false)
+    expect(store.getSnapshot().blocks.filter(b => b.kind === 'user' && b.text === 'Review')).toHaveLength(1)
+  })
+
   test('store.promoteQueued interrupts active turn to steer immediately and turn_begin dedupes legacy "user: " steer continuations', async () => {
     const submittedTexts: string[] = []
     let steerCalls = 0
@@ -912,7 +954,10 @@ describe('Antigravity ACP (agy acp) Native UI Rendering, Approvals, Thinking & C
     expect(store.getSnapshot().queue).toHaveLength(2)
 
     ;(globalThis as Record<string, unknown>).window = { xerxes: bridge.xerxes }
-    expectMarkupContainsAll(render(createElement(Shell, { snap: store.getSnapshot() })), ['composer-queue__steer', 'Steer now'])
+    const queued = render(createElement(Shell, { snap: store.getSnapshot() }))
+    expect(queued.match(/Queued for next step/g)).toHaveLength(2)
+    expect(queued.match(/Optimize GDN inference/g)).toHaveLength(1)
+    expect(queued).not.toContain('Steer now')
 
     expect(await store.promoteQueued(store.getSnapshot().queue[0]!.id)).toBe(true)
     expect(submittedTexts).toEqual(['Optimize GDN inference'])

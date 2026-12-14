@@ -17,15 +17,23 @@ export function isLegacyHarnessPrompt(text: string): boolean {
 const shownUserText = (t: string): string => { const c = withoutTurnContext(t); return LEGACY_RETRY.test(c) ? 'Continue' : c }
 const cleanUser = (t: string): string => shownUserText(t).replace(STEER_PREFIX, '')
 
+// A literal "[image omitted: …]" in a user's prompt is still ordinary text.
+export function deferredImageRef(part: unknown): string | undefined {
+  if (!part || typeof part !== 'object') return undefined
+  const { type, xerxes_image_ref: ref } = part as Record<string, unknown>
+  return type === 'text' && typeof ref === 'string' && /^[1-9]\d{0,7}-[a-f0-9]{64}$/.test(ref) ? ref : undefined
+}
+
 export function transcriptContent(message: Record<string, unknown>): unknown {
   if (message.role !== 'user') return message.content
   let override: string | undefined
   for (const s of [message.text, message.displayText]) { if (typeof s === 'string' && s.trim()) { override = shownUserText(s); break } }
   if (Array.isArray(message.content)) {
-    const hasMedia = message.content.some(p => p && typeof p === 'object' && (p as { type?: unknown }).type !== 'text')
+    const hasMedia = message.content.some(p => p && typeof p === 'object' && ((p as { type?: unknown }).type !== 'text' || deferredImageRef(p)))
     if (hasMedia) {
       let replaced = false
       const mapped = message.content.map(p => {
+        if (deferredImageRef(p)) return p
         if (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string') {
           if (override !== undefined && !replaced) { replaced = true; return { ...p, text: override } }
           return { ...p, text: cleanUser((p as { text: string }).text) }

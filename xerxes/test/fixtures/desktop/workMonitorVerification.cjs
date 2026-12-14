@@ -10,7 +10,9 @@ const capture=async(name)=>{await delay(350);fs.writeFileSync(out+'/'+name+'.png
 (async()=>{require(out+'/main.cjs');await app.whenReady();await delay(1500);win=BrowserWindow.getAllWindows()[0];wc=win.webContents;
 wc.send('fixture','Work monitor');await delay(700);
 if(!(await run('Boolean(document.querySelector(".activity-panel"))'))){
-  await run(`(document.querySelector('.floatrail button[aria-label="Activity"]') || Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Activity'))?.click()`);
+  await run('document.querySelector(\'button[aria-label="Views"]\').click()');
+  await until('Boolean(document.querySelector(\'[data-surface="activity"]\'))');
+  await run('document.querySelector(\'[data-surface="activity"]\').click()');
 }
 await until('document.querySelectorAll("[aria-label=\\"Agents\\"] .railrow[data-state=\\"working\\"]").length===3');
 await until('Boolean(document.querySelector(".command-activity"))');
@@ -25,7 +27,7 @@ await until('document.querySelector(".command-activity .output-viewer__text")?.t
 await run('document.querySelector(".command-activity").scrollIntoView({block:"center"})');
 await capture('monitor-expanded');
 wc.send('fixture','Command disconnect');
-await until('document.querySelector(".command-activity__state")?.textContent.trim()==="disconnected"');
+await until('document.querySelector(".command-activity__state")?.textContent.trim()==="Disconnected"');
 assert.ok(await run('document.querySelector(".command-activity__foot")?.textContent.includes("Disconnected")'));
 assert.ok(await run('Array.from(document.querySelectorAll(".command-activity__foot button")).every(b=>b.disabled)'));
 assert.ok(await run('document.querySelector(".command-activity .output-viewer__text").textContent.includes("Ready for input")'));

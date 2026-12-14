@@ -21,6 +21,15 @@ test('a data-URL markdown image renders as a bounded, lazy, enlargeable image wi
   expectMarkupContainsAll(render(`Here is the chart:\n\n![Weekly chart](${PNG} "title")`), [`<img class="chatimg__img" src="${PNG}" alt="Weekly chart" loading="lazy"`, 'aria-label="Enlarge image: Weekly chart"', '<button type="button" class="chatimg__open"'])
 })
 
+test('padded and angled image paths use the same grammar as links, including titles and spaces', () => {
+  for (const target of [' ./shots/main.png ', ' <./shots/Main view (1).png> "Title" ']) {
+    const html = render('![Screen](' + target + ')')
+    expect(html).toContain('Loading image: Screen')
+    expect(html).not.toContain('md__link--file')
+  }
+  expect(render('![External]( <https://example.com/image.png> )')).toContain('Web image (not loaded)')
+})
+
 test('a file-path image is never referenced by path: it waits for the host read', () => {
   for (const src of ['./out/shot.png', 'out/shot.png', '/tmp/shot.png', 'file:///tmp/shot.png']) {
     const html = render(`![shot](${src})`)

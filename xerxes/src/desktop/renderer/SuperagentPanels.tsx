@@ -7,12 +7,27 @@ import { cronInEnglish } from './desktopRpc.js'
 import { elapsedOf } from './duration.js'
 import type { DesktopDotEntry, DesktopInboxEntry, DesktopJobEntry, DesktopMemoryEntry, DesktopScheduleEntry, DesktopWatchEntry } from './localSuperagentClient.js'
 import { Markdown } from './markdown.js'
+import { usePanelDraft } from './panelDrafts.js'
 import { SelectField } from './SelectField.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
 import { WorkspaceGlyph, WorkspaceMessage, WorkspaceReader, WorkspaceStarters } from './WorkspaceLibrary.js'
 
-type Draft = (prompt: string) => void
-type Panel = { loading: boolean; now: number; onRefresh(): void }
+type Draft = (prompt: string, accepted?: () => void) => void
+
+// The local setup panels unmount on tab changes. Keep both the instructions and
+// cadence until the user actually transfers them into the main chat draft.
+function useSetupDraft(panel: 'satrap' | 'watch' | 'job') {
+  const draft = usePanelDraft('local-setup:' + panel)
+  const frequency = usePanelDraft('local-frequency:' + panel)
+  const [editing, setEditing] = useState(Boolean(draft.text))
+  const clear = (): void => {
+    if (draft.read() !== draft.text || frequency.read() !== frequency.text) return
+    draft.write('')
+    frequency.write('')
+  }
+  return { editing, setEditing, text: draft.text, setText: draft.write, schedule: frequency.text || (panel === 'watch' ? 'hourly' : 'daily'), setSchedule: frequency.write, clear }
+}
+type Panel = { error?: string | null; loading: boolean; now: number; onRefresh(): void }
 
 const PanelHeader = ({ title, description, loading, onRefresh, children }: { title: string; description: string; children?: ReactNode } & Pick<Panel, 'loading' | 'onRefresh'>): ReactElement => (
   <header className="super-page__header">
@@ -24,6 +39,9 @@ const PanelHeader = ({ title, description, loading, onRefresh, children }: { tit
   </header>
 )
 const Section = ({ title, count, children }: { title: string; count: number; children: ReactNode }): ReactElement => <section className="super-section" aria-label={title}><h3>{title}<span>{count}</span></h3>{children}</section>
+const PanelError = ({ message, onRefresh }: { message: string; onRefresh(): void }): ReactElement => (
+  <div role="alert" className="notice is-error"><p>{message}</p><button type="button" className="btn" onClick={onRefresh}>Refresh</button></div>
+)
 const Loading = ({ label }: { label: string }): ReactElement => <p className="studio-progress" role="status">Loading {label}…</p>
 const Search = ({ label, value, change }: { label: string; value: string; change(v: string): void }): ReactElement => <label className="super-search"><T3Icon name="search" /><input type="search" aria-label={label} placeholder={label + '…'} value={value} onChange={e => change(e.currentTarget.value)} /></label>
 const Status = ({ label, tone }: { label: string; tone: 'on' | 'warn' | 'off' | 'working' | 'error' }): ReactElement => <span className="super-status" data-tone={tone}>{label}</span>
@@ -54,17 +72,19 @@ const CheckEditor = ({ children, schedule, setSchedule, onReview, disabled }: { 
   </form>
 )
 
-export function SuperagentAgentsPanel({ dots, activeDotId, loading, now, onSelectDot, onControlDot, onRefresh, onAskSpawn }: Panel & {
+export function SuperagentAgentsPanel({ error, dots, activeDotId, loading, now, onSelectDot, onControlDot, onRefresh, onAskSpawn }: Panel & {
   dots: readonly DesktopDotEntry[]; activeDotId: string | null; onSelectDot(dotId: string | null): void; onControlDot(dotId: string, action: 'pause' | 'resume' | 'retire' | 'wake_now'): void; onAskSpawn: Draft
 }): ReactElement {
-  const [editing, setEditing] = useState(false), [task, setTask] = useState(''), [schedule, setSchedule] = useState('daily'), field = useRef<HTMLTextAreaElement>(null)
+  const { editing, setEditing, text: task, setText: setTask, schedule, setSchedule, clear } = useSetupDraft('satrap')
+  const field = useRef<HTMLTextAreaElement>(null)
   return (
     <div className="super-page" aria-label="Superagent satraps">
       <PanelHeader title="Satraps" description="Give an agent a recurring task. It remembers previous checks and reports changes to your inbox." loading={loading} onRefresh={onRefresh}>
         {dots.length > 0 && <ToggleEditorBtn open={editing} label="New Satrap" onToggle={() => { setEditing(!editing); if (!editing) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
+      {error && <PanelError message={error} onRefresh={onRefresh} />}
       {(editing || !dots.length) && <>
-        <CheckEditor schedule={schedule} setSchedule={setSchedule} disabled={!task.trim()} onReview={() => onAskSpawn('Create a persistent Satrap. ' + task.trim() + '\nSchedule: ' + cadence(schedule) + '. Confirm the source and time zone with me before starting.')}>
+        <CheckEditor schedule={schedule} setSchedule={setSchedule} disabled={!task.trim()} onReview={() => onAskSpawn('Create a persistent Satrap. ' + task.trim() + '\nSchedule: ' + cadence(schedule) + '. Confirm the source and time zone with me before starting.', clear)}>
           <textarea ref={field} rows={3} value={task} aria-label="Satrap instructions" placeholder="What should this Satrap check for you?" onChange={e => setTask(e.target.value)} />
         </CheckEditor>
         <WorkspaceStarters items={satrapStarters} busy={false} caption={i => cadence(i.frequency)} onPick={i => { setSchedule(i.frequency); setTask(i.prompt); field.current?.focus() }} />
@@ -88,7 +108,7 @@ export function SuperagentAgentsPanel({ dots, activeDotId, loading, now, onSelec
             </div>
             <div className="workspace-buttons">
               <button type="button" className="btn" onClick={() => onSelectDot(d.id)}>{activeDotId === d.id ? 'Open chat' : 'Chat'}</button>
-              {d.status !== 'retired' && <><button type="button" className="btn" onClick={() => onControlDot(d.id, 'wake_now')}>Wake</button><button type="button" className="btn" onClick={() => onControlDot(d.id, d.status === 'paused' ? 'resume' : 'pause')}>{d.status === 'paused' ? 'Resume' : 'Pause'}</button></>}
+              {d.status !== 'retired' && <><button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, 'wake_now')}>Wake</button><button type="button" className="btn" disabled={loading} onClick={() => onControlDot(d.id, d.status === 'paused' ? 'resume' : 'pause')}>{d.status === 'paused' ? 'Resume' : 'Pause'}</button></>}
             </div>
           </article>
         ))}
@@ -103,18 +123,19 @@ const inboxIcon = (i: DesktopInboxEntry): T3IconName => inboxGroup(i) === 'Needs
 const excerpt = (v: string): string => v.slice(0, 500).replace(/!?(?:\[([^\]]+)\]\([^)]+\))/g, '$1').replace(/^[\s#>*-]+/gm, '').replace(/[*`]/g, '').replace(/\s+/g, ' ').trim()
 const MessageMeta = ({ item, now }: { item: DesktopInboxEntry; now: number }): ReactElement => <Meta><span>{item.kind}</span><span>{item.sourceName === 'superagent' ? 'Xerxes' : item.sourceName}</span><DateLabel value={item.createdAt} now={now} /></Meta>
 
-export function SuperagentInboxPanel({ items, unreadCount, loading, now, onMarkRead, onGenerateBriefing, onRefresh }: Panel & { items: readonly DesktopInboxEntry[]; unreadCount: number; onMarkRead(target: string): void; onGenerateBriefing(): void }): ReactElement {
+export function SuperagentInboxPanel({ error, items, unreadCount, loading, now, onMarkRead, onGenerateBriefing, onRefresh }: Panel & { items: readonly DesktopInboxEntry[]; unreadCount: number; onMarkRead(target: string): void; onGenerateBriefing(): void }): ReactElement {
   const [filter, setFilter] = useState<typeof inboxFilters[number]>('All'), [query, setQuery] = useState(''), [opened, setOpened] = useState<string | null>(null)
   const current = items.find(i => i.id === opened), q = query.trim().toLowerCase()
   const matching = items.filter(i => (filter !== 'Unread' || !i.read) && (filter !== 'Needs review' || inboxGroup(i) === 'Needs review') && (!q || [i.title, i.sourceName, i.kind, i.body].some(v => v.toLowerCase().includes(q))))
-  const markRead = (id: string): ReactElement => <button type="button" className="btn" onClick={() => { if (opened === id) setOpened(null); onMarkRead(id) }}><T3Icon name="check" />Mark read</button>
+  const markRead = (id: string): ReactElement => <button type="button" className="btn" disabled={loading} onClick={() => { if (opened === id) setOpened(null); onMarkRead(id) }}><T3Icon name="check" />Mark read</button>
   return (
     <div className="super-page" aria-label="Superagent inbox">
       <PanelHeader title="Inbox" description={unreadCount ? unreadCount + ' unread' : 'Briefings, findings and requests from your agents.'} loading={loading} onRefresh={onRefresh}>
-        {unreadCount > 0 && <button type="button" className="btn" onClick={() => onMarkRead('all')}>Mark all read</button>}
+        {unreadCount > 0 && <button type="button" className="btn" disabled={loading} onClick={() => onMarkRead('all')}>Mark all read</button>}
         <button type="button" className="btn btn--solid" onClick={onGenerateBriefing}><T3Icon name="sparkles" />Generate briefing in chat</button>
       </PanelHeader>
-      {!items.length ? (loading ? <Loading label="inbox" /> : <WorkspaceMessage icon="inbox" title="Your inbox is clear">New reports and decisions will appear here. Generate a briefing to catch up on current work.</WorkspaceMessage>) : <>
+      {error && <PanelError message={error} onRefresh={onRefresh} />}
+      {!items.length ? (error ? null : loading ? <Loading label="inbox" /> : <WorkspaceMessage icon="inbox" title="Your inbox is clear">New reports and decisions will appear here. Generate a briefing to catch up on current work.</WorkspaceMessage>) : <>
         <Filters<typeof inboxFilters[number]> choices={inboxFilters} label="Filter inbox" value={filter} onChange={setFilter}><Search label="Search inbox" value={query} change={setQuery} /></Filters>
         {!matching.length && <NoResults clear={() => { setQuery(''); setFilter('All') }} />}
         {inboxGroups.map(title => {
@@ -138,11 +159,12 @@ export function SuperagentInboxPanel({ items, unreadCount, loading, now, onMarkR
   )
 }
 
-export function SuperagentWatchesPanel({ watches, memory, schedules, loading, now, onControlWatch, onRefresh, onDraft }: Panel & {
+export function SuperagentWatchesPanel({ error, watches, memory, schedules, loading, now, onControlWatch, onRefresh, onDraft }: Panel & {
   watches: readonly DesktopWatchEntry[]; memory: readonly DesktopMemoryEntry[]; schedules: readonly DesktopScheduleEntry[]
   onControlWatch(watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean): void; onDraft?: Draft
 }): ReactElement {
-  const [target, setTarget] = useState(''), [freq, setFreq] = useState('hourly'), [editing, setEditing] = useState(false), [query, setQuery] = useState('')
+  const { editing, setEditing, text: target, setText: setTarget, schedule: freq, setSchedule: setFreq, clear } = useSetupDraft('watch')
+  const [query, setQuery] = useState('')
   const id = useId(), field = useRef<HTMLInputElement>(null)
   const matching = memory.filter(i => [i.key, i.value, i.kind, i.scope].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   return (
@@ -150,8 +172,9 @@ export function SuperagentWatchesPanel({ watches, memory, schedules, loading, no
       <PanelHeader title="Watches & memory" description="Follow changes to a repository or web page and review what Xerxes remembers." loading={loading} onRefresh={onRefresh}>
         {onDraft && !!watches.length && <ToggleEditorBtn open={editing} label="New watch" onToggle={() => { setEditing(!editing); if (!editing) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
+      {error && <PanelError message={error} onRefresh={onRefresh} />}
       {onDraft && (editing || !watches.length) && (
-        <CheckEditor schedule={freq} setSchedule={setFreq} disabled={!target.trim()} onReview={() => onDraft('Set up a watch for ' + target.trim() + '. Check frequency: ' + cadence(freq) + '. Report meaningful changes to my inbox. Confirm the source and timing before starting.')}>
+        <CheckEditor schedule={freq} setSchedule={setFreq} disabled={!target.trim()} onReview={() => onDraft('Set up a watch for ' + target.trim() + '. Check frequency: ' + cadence(freq) + '. Report meaningful changes to my inbox. Confirm the source and timing before starting.', clear)}>
           <div className="super-source"><WorkspaceGlyph icon="globe" /><div><label htmlFor={id}>Watch a source</label><input id={id} ref={field} type="text" spellCheck={false} autoComplete="off" placeholder="GitHub owner/repository or a public web address" value={target} onChange={e => setTarget(e.target.value)} /></div></div>
         </CheckEditor>
       )}
@@ -164,11 +187,11 @@ export function SuperagentWatchesPanel({ watches, memory, schedules, loading, no
               <Meta><Status label={w.enabled ? 'Watching' : 'Paused'} tone={w.enabled ? 'on' : 'off'} /><span>{w.kind === 'github' ? 'GitHub' : w.kind}</span>{w.kind !== 'webhook' && <span>Every {elapsedOf(w.cadenceSeconds)}</span>}{w.checkCount !== undefined && <span>{w.checkCount} checks</span>}<span>{w.changeCount} {w.changeCount === 1 ? 'change' : 'changes'}</span>{w.lastCheckAt && <span>Last check <DateLabel value={w.lastCheckAt} now={now} /></span>}</Meta>
               <p>{w.target}</p>{w.lastError && <p className="studio-error">{w.lastError}</p>}{w.lastPreview && <details><summary>Latest change</summary><p>{w.lastPreview}</p></details>}
             </div>
-            <div className="workspace-buttons"><button type="button" className="btn" onClick={() => onControlWatch(w.id, 'check_now')}>Check now</button><button type="button" className="btn" onClick={() => onControlWatch(w.id, 'toggle', !w.enabled)}>{w.enabled ? 'Pause' : 'Resume'}</button></div>
+            <div className="workspace-buttons"><button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'check_now')}>Check now</button><button type="button" className="btn" disabled={loading} onClick={() => onControlWatch(w.id, 'toggle', !w.enabled)}>{w.enabled ? 'Pause' : 'Resume'}</button></div>
           </article>
         ))}</Section>}
         <Section title="Saved memory" count={memory.length}>
-          {!memory.length && <WorkspaceMessage icon="layers" title="No saved memories">Ask Xerxes to remember a project preference or a way of working.</WorkspaceMessage>}
+          {!error && !memory.length && <WorkspaceMessage icon="layers" title="No saved memories">Ask Xerxes to remember a project preference or a way of working.</WorkspaceMessage>}
           {(memory.length > 4 || query) && <Search label="Search memory" value={query} change={setQuery} />}
           {!matching.length && !!query && <NoResults clear={() => setQuery('')} />}
           {matching.map(e => (
@@ -199,9 +222,10 @@ const JobInfo = ({ job, now }: { job: DesktopJobEntry; now: number }): ReactElem
   <Meta><Status label={job.status} tone={jobGroup(job) === 'Needs review' ? 'warn' : job.status === 'cancelled' ? 'off' : jobGroup(job) === 'Finished' ? 'on' : 'working'} />{job.workspaceLabel && <span>{job.workspaceLabel === 'local' ? 'This Mac' : job.workspaceLabel}</span>}{job.attempts && <span>Attempt {job.attempts}</span>}{job.updatedAt && <DateLabel value={job.updatedAt} now={now} />}</Meta>
 )
 
-export function SuperagentJobsPanel({ jobs, loading, now, onRefresh, onDraft }: Panel & { jobs: readonly DesktopJobEntry[]; onDraft?: Draft }): ReactElement {
+export function SuperagentJobsPanel({ error, jobs, loading, now, onRefresh, onDraft }: Panel & { jobs: readonly DesktopJobEntry[]; onDraft?: Draft }): ReactElement {
   const [filter, setFilter] = useState<typeof jobFilters[number]>('All'), [query, setQuery] = useState(''), [opened, setOpened] = useState<string | null>(null)
-  const [creating, setCreating] = useState(false), [task, setTask] = useState(''), field = useRef<HTMLTextAreaElement>(null)
+  const { editing: creating, setEditing: setCreating, text: task, setText: setTask, clear } = useSetupDraft('job')
+  const field = useRef<HTMLTextAreaElement>(null)
   const current = jobs.find(j => j.id === opened), q = query.trim().toLowerCase()
   const shown = jobs.filter(j => (filter === 'All' || jobGroup(j) === filter) && (!q || [j.title, j.status, j.summary, j.workspaceLabel, ...(j.criteria ?? [])].join(' ').toLowerCase().includes(q)))
   const summary = (j: DesktopJobEntry): string | undefined => j.summary?.trim().replace(/\s+/g, ' ') === j.title.trim().replace(/\s+/g, ' ') ? '' : j.summary
@@ -210,14 +234,15 @@ export function SuperagentJobsPanel({ jobs, loading, now, onRefresh, onDraft }: 
       <PanelHeader title="Jobs" description="Track delegated work and review the evidence for each result." loading={loading} onRefresh={onRefresh}>
         {onDraft && !!jobs.length && <ToggleEditorBtn open={creating} label="New job" onToggle={() => { setCreating(!creating); if (!creating) requestAnimationFrame(() => field.current?.focus()) }} />}
       </PanelHeader>
+      {error && <PanelError message={error} onRefresh={onRefresh} />}
       {onDraft && (creating || !jobs.length) && (
-        <form className="super-editor" onSubmit={e => { e.preventDefault(); if (task.trim()) onDraft('Create a supervised job for this objective: ' + task.trim() + '\nConfirm the workspace and success criteria with me before starting.') }}>
+        <form className="super-editor" onSubmit={e => { e.preventDefault(); if (task.trim()) onDraft('Create a supervised job for this objective: ' + task.trim() + '\nConfirm the workspace and success criteria with me before starting.', clear) }}>
           <textarea ref={field} rows={3} value={task} aria-label="Job objective" placeholder="Describe the job and how you’ll know it’s done…" onChange={e => setTask(e.target.value)} />
           <div className="super-editor__bar"><span>Review the request before sending.</span><button type="submit" className="btn btn--solid" disabled={!task.trim()}>Review in chat <T3Icon name="arrowRight" /></button></div>
         </form>
       )}
       {!jobs.length && loading && <Loading label="jobs" />}
-      {!jobs.length && !loading && !onDraft && <WorkspaceMessage icon="workflow" title="No jobs yet">Ask Xerxes to supervise a task in your workspace.</WorkspaceMessage>}
+      {!jobs.length && !loading && !error && !onDraft && <WorkspaceMessage icon="workflow" title="No jobs yet">Ask Xerxes to supervise a task in your workspace.</WorkspaceMessage>}
       {jobs.length > 0 && <>
         <Filters<typeof jobFilters[number]> choices={jobFilters} value={filter} onChange={setFilter} label="Filter jobs"><Search label="Search jobs" value={query} change={setQuery} /></Filters>
         {!shown.length && <NoResults clear={() => { setQuery(''); setFilter('All') }} />}

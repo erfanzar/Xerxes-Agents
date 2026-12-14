@@ -668,7 +668,7 @@ export function SwarmOverlay({ sessionId, t }: { sessionId?: string | null; t: T
         ) : zoomed && selectedPost ? (
           <Box flexDirection="column" flexGrow={1} minHeight={0}>
             <SectionRuleHeader label="Message" meta={messageHeaderMeta} t={t} width={innerWidth} />
-            <scrollbox contentOptions={{ flexDirection: 'column' }} ref={messageScroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}>
+            <scrollbox key={selectedPost.seq} contentOptions={{ flexDirection: 'column' }} ref={messageScroll} style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}>
               <StyledMarkdownDoc content={selectedPost.text} marginTop={0} t={t} />
             </scrollbox>
           </Box>
@@ -753,7 +753,7 @@ export function SwarmOverlay({ sessionId, t }: { sessionId?: string | null; t: T
               <Box flexDirection="column" flexShrink={0} height={messageSectionRows} minHeight={3} width="100%">
                 <SectionRuleHeader label="Message" meta={messageHeaderMeta} t={t} width={innerWidth} />
                 {selectedPost ? (
-                  <scrollbox contentOptions={{ flexDirection: 'column' }} ref={messageScroll} style={{ flexGrow: 1, flexShrink: 1, height: messageBodyHeight, minHeight: 2 }}>
+                  <scrollbox key={selectedPost.seq} contentOptions={{ flexDirection: 'column' }} ref={messageScroll} style={{ flexGrow: 1, flexShrink: 1, height: messageBodyHeight, minHeight: 2 }}>
                     <StyledMarkdownDoc content={selectedPost.text} marginTop={0} t={t} />
                   </scrollbox>
                 ) : (

@@ -69,12 +69,20 @@ test('a settled card is placed in the timeline at its own time, never piled unde
   expect(merged.map(m => m.id)).toEqual(['u1', 'card:c1', 'x1', 'u2', 'card:c2', 'x2'])
   expect(merged[1]!.text).toBe('XERXES did: task.steer: Steer it')
   expect(merged[4]!.text).toBe('XERXES failed: task.steer: Steer it (not found)')
-  expect(withRecords(messages, [card('c3', { createdAt: undefined } as Partial<SupervisorConfirmation>)]).at(-1)!.id).toBe('card:c3')
+  const { createdAt: _missing, ...undated } = card('c3')
+  for (const list of [messages, [...messages, user('u3', 'new question', 8)]]) {
+    expect(withRecords(list, [undated]).map(m => m.id)).toEqual(['card:c3', ...list.map(m => m.id)])
+  }
+  const linked = { ...system('notice', 'Autopilot did: Steer it', 2), causalMessageId: 'c3' }
+  expect(withRecords([messages[0]!, linked, ...messages.slice(1)], [undated]).map(m => m.id)).toEqual(['u1', 'card:c3', 'x1', 'u2', 'x2'])
 })
 
 test('action rows keep distinct targets and details even for identical clipped summaries', () => {
   const records = ['repo one', 'repo two'].map((target, i) => card(String(i), { auto: false, state: 'confirmed', tool: 'workspace.run', summary: 'Run workspace script: git status', targets: [target], createdAt: at(i + 1) }))
   const html = render([], records)
+  expect(html).toContain('<details class="xevents__history"><summary>')
+  expect(html.slice(0, html.indexOf('</summary>'))).toContain('2 scripts approved')
+  expect(html.slice(0, html.indexOf('</summary>'))).not.toContain('git status')
   expectMarkupContainsAll(html, ['Script approved', 'repo one', 'repo two', '<code>git status</code>', 'dateTime='])
   expect(html.match(/class="xevent__record"/g)).toHaveLength(2)
   expect(html).not.toContain('workspace.run:')
@@ -84,6 +92,7 @@ test('rendered: records are quiet event lines, and a failed one is marked as an 
   const html = render([user('u1', 'kill it', 1), xerxes('x1', 'Done.', 4)], [card('c1', { createdAt: at(2) }), card('c2', { createdAt: at(3), state: 'failed' })])
   expectMarkupContainsAll(html, ['class="xevent" data-tone="autopilot"', 'class="xevent" data-tone="error"'])
   expect(html).not.toContain('action-card')
+  expect(html.indexOf('data-tone="error"')).toBeGreaterThan(html.indexOf('</details>'))
   expect(html).toContain('Task update sent automatically')
   expect(html.indexOf('Task update sent automatically')).toBeLessThan(html.indexOf('Done.'))
 })

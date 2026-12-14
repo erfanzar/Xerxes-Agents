@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { chatImageDataUrl, checkChatImagePath, externalUrlOf, fileUrlPath, type ChatImageResult } from '../chatMediaShared.js'
 import { ChatLink } from './chatLinks.js'
@@ -57,7 +57,7 @@ function ImageLightbox({ url, alt, close }: { url: string; alt: string; close: (
   return typeof document === 'undefined' ? layer : createPortal(layer, document.body)
 }
 
-function Shown({ url, alt }: { url: string; alt: string }): ReactElement {
+export function ImageThumbnail({ url, alt }: { url: string; alt: string }): ReactElement {
   const [open, setOpen] = useState(false), [broken, setBroken] = useState(false)
   useEffect(() => { setBroken(false) }, [url])
   return broken ? <Unavailable reason="the image data could not be decoded" /> : <span className="chatimg">
@@ -69,7 +69,15 @@ function Shown({ url, alt }: { url: string; alt: string }): ReactElement {
 }
 
 function FileImage({ path, alt }: { path: string; alt: string }): ReactElement {
-  const given = useContext(ChatMediaScope), cachedHit = cache.get(cacheKey(path, given ?? scopeFromStore())), anchor = useRef<HTMLSpanElement>(null)
+  const given = useContext(ChatMediaScope)
+  const identify = () => cacheKey(path, given ?? scopeFromStore())
+  const key = useSyncExternalStore(store.subscribe, identify, identify)
+  return <ScopedFileImage key={key} path={path} alt={alt} scope={given ?? scopeFromStore()} />
+}
+
+function ScopedFileImage({ path, alt, scope }: { path: string; alt: string; scope: ChatMediaScopeValue }): ReactElement {
+  const cachedHit = cache.get(cacheKey(path, scope)), anchor = useRef<HTMLSpanElement>(null)
+  const [attempt, setAttempt] = useState(0)
   const [visible, setVisible] = useState(Boolean(cachedHit)), [loaded, setLoaded] = useState<{ readonly path: string; readonly result: ChatImageResult } | null>(cachedHit ? { path, result: cachedHit } : null)
   useEffect(() => {
     if (cachedHit) { setVisible(true); setLoaded({ path, result: cachedHit }); return }
@@ -82,16 +90,23 @@ function FileImage({ path, alt }: { path: string; alt: string }): ReactElement {
   useEffect(() => {
     if (!visible || cachedHit) return
     let live = true
-    void loadChatImage(path, given ?? scopeFromStore()).then(result => { if (live) setLoaded({ path, result }) })
+    void loadChatImage(path, scope).then(result => { if (live) setLoaded({ path, result }) })
     return () => { live = false }
-  }, [visible, path, cachedHit, given?.cwd, given?.sessionKey])
+  }, [visible, path, cachedHit, scope.cwd, scope.sessionKey, attempt])
   const resolved = loaded?.path === path ? loaded.result : cachedHit
-  return !resolved ? <span ref={anchor} className="chatimg__loading" title={path}>Loading image{alt ? `: ${alt}` : ''}…</span> : resolved.ok ? <Shown url={resolved.url} alt={alt} /> : <Unavailable reason={resolved.error} />
+  if (!resolved) return <span ref={anchor} className="chatimg__loading" title={path}>Loading image{alt ? `: ${alt}` : ''}…</span>
+  if (resolved.ok) return <ImageThumbnail url={resolved.url} alt={alt} />
+  return <span className="chatimg__fallback" title={path}>
+    <span role="status">{alt || path.split(/[\\/]/).at(-1)} · {resolved.error}</span>
+    <button type="button" className="rsec__text" aria-label={`Retry loading ${alt || path}`} onClick={e => {
+      e.stopPropagation(); setLoaded(null); setAttempt(n => n + 1)
+    }}>Retry</button>
+  </span>
 }
 
 export const ChatImage = memo(function ChatImage({ src, alt }: { src: string; alt: string }): ReactElement {
   const source = useMemo(() => imageSourceOf(src), [src])
-  if (source.kind === 'data') return <Shown url={source.url} alt={alt} />
+  if (source.kind === 'data') return <ImageThumbnail url={source.url} alt={alt} />
   if (source.kind === 'file') return <FileImage path={source.path} alt={alt} />
   return source.kind === 'web' ? <span className="chatimg__web">Web image (not loaded): <ChatLink label={alt || source.url} href={source.url} /></span> : <Unavailable reason={source.error} />
 })

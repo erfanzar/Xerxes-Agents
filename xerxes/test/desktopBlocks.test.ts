@@ -302,6 +302,19 @@ test("a stored message with an attached image replays the image in the person's 
   expect(users[2]).toMatchObject({ text: 'look\n[image omitted: 2400 KB]' }); expect(users[2]).not.toHaveProperty('images')
 })
 
+test('restored attachments keep their positions even if every image exceeded the inline budget', () => {
+  const ref = `706690-${'b'.repeat(64)}`, image = { type: 'text', text: '[image omitted: 690 KB]', xerxes_image_ref: ref }
+  const png = 'data:image/png;base64,AAAA'
+  const users = blocksFromStoredMessages([
+    { role: 'user', content: [{ type: 'text', text: 'compare' }, { type: 'image_url', image_url: { url: png } }, image] },
+    { role: 'user', text: 'caption', content: [image, image] },
+    { role: 'user', content: [image] },
+  ])
+  expect(users[0]).toMatchObject({ text: 'compare', images: [png, { ref }] })
+  expect(users[1]).toMatchObject({ text: 'caption', images: [{ ref }, { ref }] })
+  expect(users[2]).toMatchObject({ text: '', images: [{ ref }] })
+})
+
 test('blocksFromStoredMessages preserves tool diffs, locations, title, kind, and per-message inline thinking on reload', () => {
   const blocks = blocksFromStoredMessages([
     { role: 'user', content: 'update app' },

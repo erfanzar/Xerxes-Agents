@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { menuDestination } from '../../client/menuNavigation.js'
+import { DEFAULT_CLAUDE_CODE_MODELS, DEFAULT_CODEX_MODELS } from '../../acp/companionModels.js'
 import { memo, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
 import {
   AntigravityLoginDialog, activeAcpConfigOptionLabel, activeAcpModeLabel, activeAcpModelLabel, activeAcpThoughtLevelLabel,
@@ -14,7 +15,7 @@ import { PickerLayer, bareModelName, DELEGATION_CHOICES } from './Overlays.js'
 import { loadStoredStrings, saveStoredStrings, useFixedPlacement } from './pickerPrimitives.js'
 import { T3Icon } from './T3Icons.js'
 import type { AgentBrandProvider } from './XerxesSprites.js'
-import { isCompanionAgent, store, type AcpExternalAgentInfo, type Snapshot } from './store.js'
+import { isCompanionAgent, store, type AcpExternalAgentInfo, type AcpExternalModelOption, type PickerProfile, type Snapshot } from './store.js'
 import type { PermissionMode } from './types.js'
 
 export { RuntimeBrandIcon }
@@ -29,6 +30,15 @@ const PERMISSION_OPTIONS: ReadonlyArray<{ readonly id: PermissionMode; readonly 
 const REASONING_LABELS: Readonly<Record<string, string>> = { xhigh: 'Extra high', off: 'Off', on: 'On', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', max: 'Max', ultra: 'Ultra' }
 const PERM_LABELS: Readonly<Record<string, string>> = { 'accept-all': 'Full access', auto: 'Auto', manual: 'Ask', plan: 'Plan only' }
 const cap = (w: string): string => (w ? w[0]!.toUpperCase() + w.slice(1) : w)
+const providerNames: Readonly<Record<string, string>> = {
+  openai: 'OpenAI', 'openai-codex': 'OpenAI Codex', openrouter: 'OpenRouter', 'claude-code': 'Claude Code',
+}
+function profileHeading(profile: PickerProfile): string {
+  const provider = providerNames[profile.provider] ?? profile.provider.split('-').map(cap).join(' ')
+  const label = profile.label === profile.provider ? provider : profile.label
+  if (!provider || label.toLowerCase().includes(provider.toLowerCase())) return `Xerxes · ${label}`
+  return `${label} · ${provider}`
+}
 
 export const favoriteEffortKey = (r: string, m: string, e: string): string => `${r.trim()}:${m.trim()}:${e.trim()}`
 export const loadFavoriteThinkingEfforts = (): string[] => loadStoredStrings(FAVORITE_EFFORTS_KEY)
@@ -47,10 +57,22 @@ const permLabel = (m: string): string => PERM_LABELS[m] ?? (m ? cap(m.replace(/[
 
 interface UnifiedModelEntry {
   readonly key: string; readonly id: string; readonly name: string; readonly runtimeId: string
-  readonly provider: AgentBrandProvider; readonly group?: string; readonly active: boolean; readonly unavailable?: boolean
+  readonly provider: AgentBrandProvider; readonly group: string; readonly profile?: PickerProfile; readonly connectOnly?: boolean
+  readonly active: boolean; readonly unavailable?: boolean
 }
+function groupModels(rows: readonly UnifiedModelEntry[]) {
+  const groups: { key: string; label: string; start: number; entries: UnifiedModelEntry[] }[] = []
+  for (const [index, row] of rows.entries()) {
+    const key = row.connectOnly ? 'connect' : JSON.stringify([row.runtimeId, row.profile?.name, row.group])
+    const last = groups.at(-1)
+    if (last?.key === key) last.entries.push(row)
+    else groups.push({ key, label: row.connectOnly ? 'Connect to load models' : row.group, start: index, entries: [row] })
+  }
+  return groups
+}
+
 const pickerFields = [
-  'acpAgents', 'acpBinding', 'acpConnecting', 'acpError', 'connection', 'currentId', 'daemonWarning', 'delegationMode',
+  'sessionKey', 'cwd', 'storageScope', 'acpAgents', 'acpBinding', 'acpConnecting', 'acpError', 'connection', 'currentId', 'daemonWarning', 'delegationMode',
   'model', 'models', 'modelsError', 'modelsLoading', 'permissionMode', 'pickerOpen', 'planMode', 'reasoningDefault',
   'reasoningEffort', 'reasoningLevels', 'reasoningLoading', 'reasoningNote', 'runtimeUpdate', 'savedAcpBinding', 'turnActive',
 ] as const satisfies readonly (keyof Snapshot)[]
@@ -58,8 +80,8 @@ const pickerFields = [
 export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = false, defaultOpenExtraConfigId = null }: {
   readonly snap: Pick<Snapshot, typeof pickerFields[number]>; readonly defaultOpen?: boolean; readonly defaultOpenExtraConfigId?: string | null
 }): ReactElement {
-  const [open, setOpen] = useState(defaultOpen || Boolean(snap.pickerOpen)), [search, setSearch] = useState(''), [cursor, setCursor] = useState(0)
-  const [selectedRail, setSelectedRail] = useState('active'), [favorites, setFavorites] = useState<readonly string[]>(() => loadStoredStrings(FAVORITES_KEY))
+  const [open, setOpen] = useState(defaultOpen || Boolean(snap.pickerOpen)), [search, setSearch] = useState(''), [cursorKey, setCursorKey] = useState('')
+  const [effectiveRail, setSelectedRail] = useState('all'), [favorites, setFavorites] = useState<readonly string[]>(() => loadStoredStrings(FAVORITES_KEY))
   const [favoriteEfforts, setFavoriteEfforts] = useState<readonly string[]>(loadFavoriteThinkingEfforts), [permsOpen, setPermsOpen] = useState(false)
   const [openExtraId, setOpenExtraId] = useState<string | null>(defaultOpenExtraConfigId), [customOpen, setCustomOpen] = useState(false)
   const [customCmd, setCustomCmd] = useState(''), [customArgs, setCustomArgs] = useState(''), [agyOpen, setAgyOpen] = useState(false)
@@ -71,24 +93,58 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   const needsReconnect = Boolean(displayExt && !ext), activeRuntimeId = displayExt ? displayExt.agent_id : 'xerxes'
   const activeProvider: AgentBrandProvider = displayExt ? displayExt.provider : 'xerxes'
   const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents]), online = snap.connection === 'online', connecting = Boolean(snap.acpConnecting)
-  const effectiveRail = selectedRail === 'active' ? activeRuntimeId : selectedRail
-  const codexMismatch = effectiveRail === 'codex' && snap.daemonWarning && !snap.daemonWarning.startsWith('The app is older')
+  const all = effectiveRail === 'all'
+  const codexMismatch = (effectiveRail === 'codex' || (all && activeRuntimeId === 'codex')) && snap.daemonWarning && !snap.daemonWarning.startsWith('The app is older')
+  const [catalog, setCatalog] = useState<readonly PickerProfile[]>([])
+  const [selectedProfile, setSelectedProfile] = useState('')
+  // A slow discovery response must not undo a choice made while it was loading.
+  const profiles = useMemo(() => selectedProfile
+    ? catalog.map(p => ({ ...p, active: p.name === selectedProfile })) : catalog, [catalog, selectedProfile])
+  const [catalogError, setCatalogError] = useState(''), [loading, setLoading] = useState(false)
+  const [selectionError, setSelectionError] = useState(''), [selecting, setSelecting] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const recent = useRef(new Map<string, readonly AcpExternalModelOption[]>())
+  const workspace = JSON.stringify([snap.storageScope, snap.cwd])
+  const refreshing = useRef(false)
+  useEffect(() => {
+    if (!open || !online) return
+    const request = new AbortController(), refresh = refreshing.current
+    refreshing.current = false
+    setLoading(true); setCatalogError(''); setSelectionError('')
+    void store.loadPickerProfiles(request.signal, setCatalog, refresh).catch(error => {
+      if (!request.signal.aborted) setCatalogError(error instanceof Error ? error.message : String(error))
+    }).finally(() => { if (!request.signal.aborted) setLoading(false) })
+    return () => request.abort()
+  }, [open, online, snap.sessionKey, snap.currentId, workspace, revision])
+  useEffect(() => { setCatalog([]); setSelectedProfile(''); setCursorKey('') }, [open, snap.sessionKey, snap.currentId, workspace])
+  const retry = (): void => { refreshing.current = true; setRevision(r => r + 1) }
+
+  // ACP agents advertise models after a connection. Remember only names and IDs
+  // from a live built-in on this host. Browsing must never start an agent.
+  useEffect(() => { recent.current.clear() }, [workspace])
+  useEffect(() => {
+    if (ext?.transport === 'acp' && ext.models?.length && isCompanionAgent(ext.agent_id)) {
+      recent.current.set(workspace + ext.agent_id, ext.models.map(({ id, name }) => ({ id, name })))
+    }
+  }, [ext, workspace])
 
   useEffect(() => { if (online && !displayExt) store.loadReasoningLevels({ silent: true }) }, [online, Boolean(displayExt), snap.currentId, snap.model])
-  const openWith = (rail: string, isOn: boolean, hasExt: boolean, modelsEmpty: boolean, hasReas: boolean): void => {
-    setSelectedRail(rail); setSearch(''); setPermsOpen(false); setCustomOpen(false); setOpen(true)
-    if (isOn) { void store.refreshAcpAgents({ silent: true }); if (!hasExt) { if (modelsEmpty) void store.loadModels(); store.loadReasoningLevels({ silent: hasReas }) } }
+  const openPicker = (): void => {
+    setSelectedRail('all'); setSearch(''); setPermsOpen(false); setCustomOpen(false); setOpen(true)
+    if (online) {
+      void store.refreshAcpAgents({ silent: true, includeModels: true })
+      if (!displayExt) store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
+    }
   }
   useEffect(() => {
     const was = prevOpenRef.current, now = Boolean(snap.pickerOpen); prevOpenRef.current = now
     if (now && !was) {
-      const live = store.getSnapshot(), le = isExternalAcpBinding(live.acpBinding) ? live.acpBinding : live.savedAcpBinding && live.savedAcpBinding.transport !== 'native' ? live.savedAcpBinding : null
-      openWith(le ? le.agent_id : 'xerxes', live.connection === 'online', Boolean(le), !live.models.length, live.reasoningLevels.length > 0)
+      openPicker()
     } else if (!now && was) { setOpen(false); setPermsOpen(false); setCustomOpen(false) }
   }, [snap.pickerOpen])
 
   const close = (): void => { setOpen(false); setPermsOpen(false); setCustomOpen(false); if (snap.pickerOpen || store.getSnapshot().pickerOpen) store.closePicker(); triggerRef.current?.focus() }
-  const toggle = (): void => { if (open) close(); else openWith(activeRuntimeId, online, Boolean(displayExt), !snap.models.length, snap.reasoningLevels.length > 0) }
+  const toggle = (): void => { if (open) close(); else openPicker() }
 
   useFixedPlacement(open, triggerRef, popupRef, (t, p) => {
     const r = t.getBoundingClientRect(); p.style.position = 'fixed'; p.style.bottom = 'auto'; p.style.right = 'auto'
@@ -109,63 +165,126 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   }, [open, openExtraId, customOpen, permsOpen])
 
   const nativeEntries = useMemo<UnifiedModelEntry[]>(() => {
-    const seen = new Set<string>(), list: UnifiedModelEntry[] = []
-    const push = (id: string, lbl: string | undefined, prov: string | undefined, active: boolean): void => {
-      if (!seen.has(id)) { seen.add(id); list.push({ key: `xerxes:${id}`, id, name: lbl?.trim() || bareModelName(id), runtimeId: 'xerxes', provider: 'xerxes', group: prov || 'Xerxes', active }) }
-    }
-    if (snap.model) { const m = snap.models.find(i => i.id === snap.model); push(snap.model, m?.label, m?.provider, !ext) }
-    for (const c of snap.models) push(c.id, c.label, c.provider, !ext && c.id === snap.model)
-    return list
-  }, [snap.model, snap.models, ext])
+    if (!open) return []
+    if (profiles.length) return profiles.flatMap(profile => {
+      const current = !displayExt && profile.active ? snap.model : ''
+      const models = profile.models.slice()
+      const index = models.findIndex(m => m.id === current)
+      if (index > 0) models.unshift(...models.splice(index, 1))
+      const group = profileHeading(profile)
+      return models.map(m => ({
+        key: JSON.stringify(['xerxes', profile.name, m.id]), id: m.id, name: m.label || bareModelName(m.id),
+        runtimeId: 'xerxes', provider: 'xerxes' as const, group, profile, active: m.id === current,
+      }))
+    })
+    // Older runtimes can still supply an unscoped native list.
+    if (loading) return []
+    const models = new Map(snap.models.map(m => [m.id, m]))
+    if (!displayExt && snap.model && !models.has(snap.model)) models.set(snap.model, { id: snap.model, provider: 'Xerxes' })
+    return [...models.values()].map(m => ({
+      key: `xerxes:${m.id}`, id: m.id, name: m.label || bareModelName(m.id), runtimeId: 'xerxes',
+      provider: 'xerxes', group: m.provider || 'Xerxes', active: !displayExt && m.id === snap.model,
+    }))
+  }, [open, profiles, snap.model, snap.models, displayExt, loading])
 
   const acpEntries = useMemo<UnifiedModelEntry[]>(() => {
-    if (!ext) return []
-    const models = ext.models ?? [], curId = ext.current_model ?? ''
-    if (!models.length) {
-      const fb = activeAcpModelLabel(ext)
-      return [{ key: `${ext.agent_id}:${curId || fb}`, id: curId || fb, name: fb, runtimeId: ext.agent_id, provider: ext.provider, active: true, unavailable: Boolean(ext.current_model_unavailable) }]
+    if (!open) return []
+    const entries: UnifiedModelEntry[] = []
+    if (displayExt) {
+      const { agent_id: runtimeId, provider, name: group } = displayExt
+      const cur = displayExt.current_model || activeAcpModelLabel(displayExt)
+      const models = displayExt.models?.length ? displayExt.models : [{ id: cur, name: activeAcpModelLabel(displayExt) }]
+      for (const o of models) entries.push({
+        key: `${runtimeId}:${o.id}`, id: o.id, name: o.name || o.id, runtimeId, provider, group,
+        active: o.id === cur, unavailable: o.id === cur && Boolean(displayExt.current_model_unavailable),
+      })
     }
-    return models.map(o => ({ key: `${ext.agent_id}:${o.id}`, id: o.id, name: o.name || o.id, runtimeId: ext.agent_id, provider: ext.provider, active: o.id === curId, unavailable: o.id === curId && Boolean(ext.current_model_unavailable) }))
-  }, [ext])
+    for (const a of agents) {
+      if (!a.available || a.transport === 'native' || a.id === displayExt?.agent_id) continue
+      const models = a.transport === 'claude-stream-json' ? DEFAULT_CLAUDE_CODE_MODELS
+        : a.transport === 'codex-exec-json' ? DEFAULT_CODEX_MODELS : a.models ?? recent.current.get(workspace + a.id)
+      if (!models?.length) {
+        entries.push({ key: `connect:${a.id}`, id: '', name: `Connect to ${a.name}`, runtimeId: a.id, provider: a.provider, group: a.name, active: false, connectOnly: true })
+      } else {
+        for (const o of models) entries.push({ key: `${a.id}:${o.id}`, id: o.id, name: o.name, runtimeId: a.id, provider: a.provider, group: a.name, active: false })
+      }
+    }
+    return entries
+  }, [open, agents, displayExt, workspace])
 
   const railAgent: AcpExternalAgentInfo | undefined = agents.find(a => a.id === effectiveRail)
-  const discoveryErr = effectiveRail === 'xerxes' && !ext && !snap.modelsLoading && !snap.models.length ? snap.modelsError : null
-  const browsingDisconnected = effectiveRail !== 'favorites' && effectiveRail !== 'xerxes' && effectiveRail !== activeRuntimeId
-
-  const visibleModels = useMemo<UnifiedModelEntry[]>(() => {
-    const q = search.trim().toLowerCase()
-    const ok = (e: UnifiedModelEntry): boolean => !q || e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q) || (e.group?.toLowerCase().includes(q) ?? false)
-    if (effectiveRail === 'favorites') { const pool = [...acpEntries, ...nativeEntries], favSet = new Set(favorites), pinned = pool.filter(e => favSet.has(e.key) || e.active); return (pinned.length ? pinned : pool.slice(0, 8)).filter(ok) }
-    if (effectiveRail === 'xerxes') return nativeEntries.filter(ok)
-    return ext && effectiveRail === ext.agent_id ? acpEntries.filter(ok) : []
-  }, [effectiveRail, acpEntries, nativeEntries, favorites, search, ext])
+  const showNative = all || effectiveRail === 'xerxes'
+  const discoveryErr = showNative && !loading && (catalogError || (!profiles.length && !ext && !snap.modelsLoading && !snap.models.length && snap.modelsError))
+  const warnings = profiles.filter(p => p.warning)
+  const browsingDisconnected = !all && effectiveRail !== 'favorites' && effectiveRail !== 'xerxes' && effectiveRail !== activeRuntimeId
+    && !acpEntries.some(e => e.runtimeId === effectiveRail && !e.connectOnly)
+  const isFavorite = (e: UnifiedModelEntry): boolean => favorites.includes(e.key) || Boolean(e.profile?.active && favorites.includes(`xerxes:${e.id}`))
+  const visibleModels = useMemo(() => {
+    if (browsingDisconnected || (needsReconnect && effectiveRail === activeRuntimeId) || connecting) return []
+    const terms = search.trim().toLowerCase().split(/\s+/)
+    const pool = displayExt ? [...acpEntries, ...nativeEntries] : [
+      ...nativeEntries.filter(e => !e.profile || e.profile.active), ...acpEntries, ...nativeEntries.filter(e => e.profile && !e.profile.active),
+    ]
+    return pool.filter(e => {
+      if (effectiveRail === 'favorites' ? !isFavorite(e) : !all && effectiveRail !== e.runtimeId) return false
+      if (!terms[0]) return true
+      const fields = [e.name, e.id, e.runtimeId, e.group, e.profile?.provider, e.profile?.name].join(' ').toLowerCase()
+      return terms.every(term => fields.includes(term))
+    })
+  }, [effectiveRail, acpEntries, nativeEntries, favorites, search, displayExt, browsingDisconnected, needsReconnect, activeRuntimeId, connecting])
+  const groups = useMemo(() => groupModels(visibleModels), [visibleModels])
 
   const pickModelEntry = async (e: UnifiedModelEntry): Promise<void> => {
-    if (e.unavailable || snap.turnActive || connecting) return
-    if (e.runtimeId === 'xerxes') {
-      if (ext && !(await store.disconnectAcpAgent())) return
-      store.pickModel(e.id)
-      const fav = preferredFavoriteEffort(favoriteEfforts, 'xerxes', e.id, store.getSnapshot().reasoningLevels.map(r => r.effort)) ?? preferredFavoriteEffort(favoriteEfforts, 'xerxes', e.id)
-      if (fav) store.pickReasoning(fav)
-    } else if (ext && e.runtimeId === ext.agent_id && await store.setAcpModel(e.id)) {
+    if (!online || e.unavailable || snap.turnActive || connecting || selecting) return
+    const current = (): boolean => store.getSnapshot().sessionKey === snap.sessionKey && store.getSnapshot().currentId === snap.currentId
+    setSelecting(true); setSelectionError('')
+    try {
+      if (e.runtimeId === 'xerxes') {
+        if (e.profile) {
+          if (!await store.pickProfileModel(e.profile, e.id) || !current()) return
+          setSelectedProfile(e.profile.name)
+        } else {
+          if ((displayExt && !await store.disconnectAcpAgent()) || !current()) return
+          store.pickModel(e.id)
+        }
+        const fav = preferredFavoriteEffort(favoriteEfforts, 'xerxes', e.id)
+        if (fav) store.pickReasoning(fav)
+        return
+      }
+      if (ext?.agent_id !== e.runtimeId) {
+        const ok = needsReconnect && activeRuntimeId === e.runtimeId ? await store.reconnectSavedAcp() : await store.connectAcpAgent(e.runtimeId)
+        if (!ok || !current()) return
+        const binding = store.getSnapshot().acpBinding
+        if (binding?.agent_id !== e.runtimeId) return
+        if (e.connectOnly) { selectRailProvider(e.runtimeId); return }
+        if (!binding.models?.some(m => m.id === e.id) && binding.current_model !== e.id) {
+          selectRailProvider(e.runtimeId)
+          setSelectionError(`${e.name} is no longer available. Choose a model from the updated list.`)
+          return
+        }
+      }
+      if (!await store.setAcpModel(e.id) || !current()) return
       const live = store.getSnapshot().acpBinding, fav = preferredFavoriteEffort(favoriteEfforts, e.runtimeId, e.id, (live?.thought_levels ?? []).map(o => o.id))
       if (fav && live?.thought_level !== fav) await store.setAcpThoughtLevel(fav)
-    }
+    } catch (error) {
+      if (current()) setSelectionError(error instanceof Error ? error.message : String(error))
+    } finally { setSelecting(false) }
   }
 
   const selectRailProvider = (railId: string): void => {
-    setCustomOpen(false); setSelectedRail(railId); setSearch('')
-    if (railId === 'xerxes' && online) {
-      if (snap.models.length === 0) void store.loadModels()
-      if (!ext) store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
-    }
+    setCustomOpen(false); setSelectedRail(railId); setSearch(''); setCursorKey(''); setSelectionError('')
+    searchRef.current?.focus()
   }
 
-  const activeCursor = visibleModels.length > 0 ? Math.max(0, Math.min(cursor, visibleModels.length - 1)) : -1
-  useEffect(() => { const i = visibleModels.findIndex(e => e.active && !e.unavailable); setCursor(i >= 0 ? i : Math.max(0, visibleModels.findIndex(e => !e.unavailable))) }, [search, effectiveRail, open])
-  useEffect(() => { if (open && activeCursor >= 0) popupRef.current?.querySelector<HTMLElement>(`[data-option-index="${activeCursor}"]`)?.scrollIntoView?.({ block: 'nearest' }) }, [open, activeCursor])
+  const cursorIndex = cursorKey ? visibleModels.findIndex(e => e.key === cursorKey) : -1
+  const activeCursor = cursorIndex >= 0 ? cursorIndex : visibleModels.findIndex(e => !e.unavailable)
+  const moveCursor = (i: number): void => setCursorKey(visibleModels[i]?.key ?? '')
+  useEffect(() => {
+    if (open && cursorKey && activeCursor >= 0) popupRef.current?.querySelector<HTMLElement>(`[data-option-index="${activeCursor}"]`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [open, activeCursor, cursorKey])
+  useEffect(() => { popupRef.current?.querySelector('.t3-mpop__list')?.scrollTo?.(0, 0) }, [search, effectiveRail])
 
-  const toggleFav = (k: string): void => setFavorites(c => { const n = c.includes(k) ? c.filter(i => i !== k) : [k, ...c]; saveStoredStrings(FAVORITES_KEY, n, 32); return n })
+  const toggleFav = (e: UnifiedModelEntry): void => setFavorites(c => { const n = isFavorite(e) ? c.filter(i => i !== e.key && i !== `xerxes:${e.id}`) : [e.key, ...c]; saveStoredStrings(FAVORITES_KEY, n, 32); return n })
   const activeEffortModelId = displayExt ? (displayExt.current_model?.trim() || activeAcpModelLabel(displayExt)) : snap.model
   const toggleFavEffort = (id: string): void => { if (activeEffortModelId) setFavoriteEfforts(c => { const n = toggleFavoriteThinkingEffort(c, activeRuntimeId, activeEffortModelId, id); saveFavoriteThinkingEfforts(n); return n }) }
 
@@ -177,7 +296,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     if (await store.connectAcpAgent('custom-acp', args.length ? { command, args } : { command })) { setCustomOpen(false); setSelectedRail('custom-acp') }
   }
 
-  const matchedNative = !displayExt && snap.model ? snap.models.find(m => m.id === snap.model) : undefined
+  const matchedNative = !displayExt && snap.model ? (profiles.find(p => p.active)?.models ?? snap.models).find(m => m.id === snap.model) : undefined
   const fullModelLabel = displayExt ? activeAcpModelLabel(displayExt) : matchedNative?.label?.trim() || (snap.model ? bareModelName(snap.model) : 'Choose model')
   const shortModelLabel = compactModelTriggerName(fullModelLabel), activeEffort = snap.reasoningEffort || snap.reasoningDefault
   const activeThoughtLabel = displayExt ? (displayExt.current_model_unavailable ? 'Unavailable' : activeAcpThoughtLevelLabel(displayExt)) : snap.reasoningLevels.length > 0 && activeEffort ? reasoningLevelLabel(activeEffort) : null
@@ -197,8 +316,8 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     }
     if ((event.metaKey || event.ctrlKey) && /^[1-8]$/.test(event.key)) { const e = visibleModels[Number.parseInt(event.key, 10) - 1]; if (e) { event.preventDefault(); void pickModelEntry(e) } return }
     if (t !== searchRef.current || !visibleModels.length) return
-    if (event.key === 'ArrowDown') { event.preventDefault(); setCursor(c => (c + 1) % visibleModels.length); return }
-    if (event.key === 'ArrowUp') { event.preventDefault(); setCursor(c => (c - 1 + visibleModels.length) % visibleModels.length); return }
+    if (event.key === 'ArrowDown') { event.preventDefault(); moveCursor((activeCursor + 1) % visibleModels.length); return }
+    if (event.key === 'ArrowUp') { event.preventDefault(); moveCursor((activeCursor - 1 + visibleModels.length) % visibleModels.length); return }
     if (event.key === 'Enter') { const e = visibleModels[activeCursor]; if (e) { event.preventDefault(); void pickModelEntry(e) } }
   }
 
@@ -216,6 +335,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
         <div className="backdrop backdrop--clear" onClick={close} />
         <div ref={popupRef} className="t3-mpop" data-t3-model-picker="true" data-codex-picker={ext?.provider === 'codex' || undefined} role="dialog" aria-label="Model and reasoning picker" onKeyDown={handlePopupKeyDown}>
           <div className="t3-mpop__rail" role="toolbar" aria-orientation="vertical" aria-label="Providers">
+            <button type="button" className={`t3-mpop__rail-btn${all && !customOpen ? ' is-selected' : ''}`} aria-pressed={all && !customOpen} title="All models" aria-label="All models" onClick={() => selectRailProvider('all')}><T3Icon name="layers" size={16} /></button>
             <button type="button" className={`t3-mpop__rail-btn${effectiveRail === 'favorites' ? ' is-selected' : ''}`} aria-pressed={effectiveRail === 'favorites'} title="Favorites" aria-label="Favorites" onClick={() => selectRailProvider('favorites')}><T3Icon name="star" size={16} /></button>
             <div className="t3-mpop__rail-sep" aria-hidden="true" />
             {agents.map(a => {
@@ -239,16 +359,23 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
               <div className="t3-mpop__cols">
                 <div className="t3-mpop__models">
                   <div className="t3-mpop__scope">
-                    <span>{effectiveRail === 'favorites' ? 'Favorites' : railAgent?.name ?? 'Xerxes'}</span>
-                    {ext && effectiveRail === 'xerxes' && <small>Native runtime</small>}
+                    <span>{all ? 'All models' : effectiveRail === 'favorites' ? 'Favorites' : railAgent?.name ?? 'Xerxes'}</span>
+                    {showNative && !codexMismatch && (loading
+                      ? <small role="status">Loading…</small>
+                      : warnings.length > 0
+                        ? <button type="button" className="t3-mpop__link" title={warnings.map(p => `${p.label}: ${p.warning}`).join('\n')} onClick={retry}>Retry {warnings.length} {warnings.length === 1 ? 'provider' : 'providers'}</button>
+                        : all && <small>{visibleModels.filter(e => !e.connectOnly).length} models</small>)}
+                    {ext && effectiveRail === 'xerxes' && !loading && !warnings.length && <small>Native runtime</small>}
                     {codexMismatch && (snap.runtimeUpdate === 'waiting' ? <small role="status">Update queued</small> : snap.runtimeUpdate === 'checking' || snap.runtimeUpdate === 'restarting' ? <small role="status">Updating runtime…</small> : <button type="button" className="t3-mpop__link" title="Codex models may be missing. Restart the workspace runtime when idle to load the app’s version." disabled={!online || connecting || snap.turnActive} onClick={() => void store.restartDaemon(false)}>Update runtime</button>)}
                   </div>
                   <label className="t3-mpop__search">
                     <T3Icon name="search" size={13} className="t3-mpop__search-ico" />
-                    <input ref={searchRef} className="t3-mpop__search-in" type="search" role="combobox" aria-expanded={open} aria-controls={`${listId}-list`} aria-autocomplete="list" aria-activedescendant={activeCursor >= 0 ? `${listId}-opt-${activeCursor}` : undefined} spellCheck={false} placeholder="Search models…" aria-label="Search models" value={search} onChange={e => setSearch(e.target.value)} />
-                    {search && <button type="button" className="t3-mpop__search-clear" aria-label="Clear model search" onClick={() => { setSearch(''); searchRef.current?.focus() }}><T3Icon name="close" size={11} /></button>}
+                    <input ref={searchRef} className="t3-mpop__search-in" type="search" role="combobox" aria-expanded={open} aria-controls={`${listId}-list`} aria-autocomplete="list" aria-activedescendant={activeCursor >= 0 ? `${listId}-opt-${activeCursor}` : undefined} spellCheck={false} placeholder="Search models…" aria-label="Search models" value={search} onChange={e => { setCursorKey(''); setSearch(e.target.value) }} />
+                    {search && <button type="button" className="t3-mpop__search-clear" aria-label="Clear model search" onClick={() => { setSearch(''); setCursorKey(''); searchRef.current?.focus() }}><T3Icon name="close" size={11} /></button>}
                   </label>
-                  {discoveryErr && <div className="t3-mpop__discovery"><span className="t3-mpop__empty-title">Could not load models</span><button type="button" className="t3-mpop__link" onClick={() => void store.loadModels(true)}>Try again</button><p className="t3-mpop__error" role="alert">{discoveryErr}</p></div>}
+                  {discoveryErr && <div className="t3-mpop__discovery"><span className="t3-mpop__empty-title">Could not load models</span><button type="button" className="t3-mpop__link" onClick={retry}>Try again</button><p className="t3-mpop__error" role="alert">{discoveryErr}</p></div>}
+                  {(selectionError || snap.acpError) && <div className="t3-mpop__issue" role="alert">{selectionError || snap.acpError}</div>}
+                  {all && needsReconnect && displayExt && <button type="button" className="t3-mpop__link" disabled={!online || snap.turnActive || connecting} onClick={() => void store.reconnectSavedAcp()}>Reconnect {displayExt.name}</button>}
                   <div className="t3-mpop__list" id={`${listId}-list`} role="listbox" aria-label="Models">
                     {connecting ? <div className="t3-mpop__empty">{railAgent && !railAgent.available ? `Installing & connecting to ${railAgent.name}…` : `Connecting to ${railAgent?.name ?? 'runtime'}…`}</div>
                       : needsReconnect && effectiveRail === activeRuntimeId && displayExt ? (
@@ -266,28 +393,33 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
                         </div>
                       ) : !visibleModels.length && !discoveryErr ? (
                         <div className="t3-mpop__empty">
-                          <span className="t3-mpop__empty-title" role="status">{snap.modelsLoading && effectiveRail === 'xerxes' ? 'Loading models…' : search ? 'No matching models' : effectiveRail === 'favorites' ? 'No favorite models yet' : 'No models discovered'}</span>
+                          <span className="t3-mpop__empty-title" role="status">{showNative && (snap.modelsLoading || loading) ? 'Loading models…' : search ? 'No matching models' : effectiveRail === 'favorites' ? 'No favorite models yet' : 'No models discovered'}</span>
                           {effectiveRail === 'favorites' && !search && <span>Star a model in its runtime list to find it here</span>}
                           {effectiveRail === 'xerxes' && Boolean(ext) && !search && <button type="button" className="t3-mpop__primary" disabled={snap.turnActive || connecting} onClick={() => void store.disconnectAcpAgent()}>Switch to Xerxes</button>}
-                          {effectiveRail === 'xerxes' && !ext && !search && <button type="button" className="t3-mpop__link" disabled={snap.modelsLoading} onClick={() => void store.loadModels(true)}>Refresh</button>}
+                          {effectiveRail === 'xerxes' && !ext && !search && <button type="button" className="t3-mpop__link" disabled={loading} onClick={retry}>Refresh</button>}
                         </div>
-                      ) : visibleModels.map((e, idx) => {
-                        const starred = favorites.includes(e.key), favEff = preferredFavoriteEffort(favoriteEfforts, e.runtimeId, e.id), focused = idx === activeCursor
-                        return (
-                          <div key={e.key} className="t3-mpop__row-wrap" role="none">
-                            <button id={`${listId}-opt-${idx}`} type="button" role="option" aria-selected={e.active} data-option-index={idx} data-focused={focused ? 'true' : undefined}
-                              disabled={e.unavailable || snap.turnActive || connecting} className={`t3-mpop__row${e.active ? ' is-active' : ''}${focused ? ' is-focused' : ''}`}
-                              title={favEff ? `${e.id} · Favorite effort: ${reasoningLevelLabel(favEff)}` : e.id} onMouseEnter={() => setCursor(idx)} onClick={() => void pickModelEntry(e)}>
-                              <RuntimeBrandIcon provider={e.provider} size={14} className="t3-mpop__row-ico" /><span className="t3-mpop__row-name">{e.name}</span>
-                              {e.unavailable && <span className="t3-mpop__row-effort">Unavailable</span>}
-                              {!e.unavailable && effectiveRail === 'favorites' && favEff && <span className="t3-mpop__row-effort" title="Favorite thinking effort">{reasoningLevelLabel(favEff)}</span>}
-                              {e.active && !e.unavailable && <T3Icon name="check" size={13} className="t3-mpop__row-check" />}
-                              {!e.unavailable && idx < 8 && <kbd className="t3-mpop__kbd">⌘{idx + 1}</kbd>}
-                            </button>
-                            <button type="button" className={`t3-mpop__star${starred ? ' is-starred' : ''}`} title={starred ? 'Remove from favorites' : 'Pin to favorites'} aria-label={starred ? `Unfavorite ${e.name}` : `Favorite ${e.name}`} onClick={ev => { ev.stopPropagation(); toggleFav(e.key) }}><T3Icon name="star" size={11} /></button>
-                          </div>
-                        )
-                      })}
+                      ) : groups.map(group => (
+                        <div className="t3-mpop__section" role="group" aria-label={group.label} key={group.key}>
+                          {(all || effectiveRail === 'favorites' || groups.length > 1) &&
+                            <div className="t3-mpop__group" role="presentation" title={group.label}>{group.label}</div>}
+                          {group.entries.map((e, offset) => {
+                            const idx = group.start + offset, focused = idx === activeCursor
+                            const starred = isFavorite(e), favEff = preferredFavoriteEffort(favoriteEfforts, e.runtimeId, e.id)
+                            return <div key={e.key} className="t3-mpop__row-wrap" role="none">
+                              <button id={`${listId}-opt-${idx}`} type="button" role="option" aria-selected={e.active} data-option-index={idx} data-focused={focused ? 'true' : undefined}
+                                aria-label={e.connectOnly ? e.name : `${e.name}, ${e.group}`} disabled={!online || e.unavailable || snap.turnActive || connecting || selecting} className={`t3-mpop__row${e.active ? ' is-active' : ''}${focused ? ' is-focused' : ''}`}
+                                title={e.connectOnly ? `Connect to ${e.group} to load its models` : favEff ? `${e.id} · Favorite effort: ${reasoningLevelLabel(favEff)}` : e.id} onMouseMove={() => setCursorKey(e.key)} onClick={() => void pickModelEntry(e)}>
+                                <RuntimeBrandIcon provider={e.provider} size={14} className="t3-mpop__row-ico" /><span className="t3-mpop__row-name">{e.name}</span>
+                                {e.unavailable && <span className="t3-mpop__row-effort">Unavailable</span>}
+                                {!e.unavailable && effectiveRail === 'favorites' && favEff && <span className="t3-mpop__row-effort" title="Favorite thinking effort">{reasoningLevelLabel(favEff)}</span>}
+                                {e.active && !e.unavailable && <T3Icon name="check" size={13} className="t3-mpop__row-check" />}
+                                {!e.unavailable && idx < 8 && <kbd className="t3-mpop__kbd">⌘{idx + 1}</kbd>}
+                              </button>
+                              {!e.connectOnly && <button type="button" className={`t3-mpop__star${starred ? ' is-starred' : ''}`} title={starred ? 'Remove from favorites' : 'Pin to favorites'} aria-label={starred ? `Unfavorite ${e.name}` : `Favorite ${e.name}`} onClick={ev => { ev.stopPropagation(); toggleFav(e) }}><T3Icon name="star" size={11} /></button>}
+                            </div>
+                          })}
+                        </div>
+                      ))}
                   </div>
                 </div>
 

@@ -10,7 +10,7 @@ import { MAX_MESSAGE_CHARS, autopilotThreadId, messageToWire, stepToWire, type M
 export type SupervisorHandlers = Readonly<Partial<Record<HubMethod, HubMethodHandler>>>
 
 export interface SupervisorHandlerCore {
-  readonly threads: Pick<SupervisorThreads, 'ensureShared' | 'privateFor' | 'access' | 'messagesFor' | 'stepsFor' | 'participants' | 'isWorking'>
+  readonly threads: Pick<SupervisorThreads, 'ensureShared' | 'privateFor' | 'access' | 'messagesFor' | 'stepsFor' | 'participants' | 'isWorking' | 'workingSince'>
     & Partial<Pick<SupervisorThreads, 'autopilotFor'>>
   readonly actions: Pick<ActionService, 'cardsFor' | 'respond' | 'status'>
   readonly modelId: string | (() => string)
@@ -36,6 +36,7 @@ function snapshot(core: SupervisorHandlerCore, thread: ThreadRecord, principal: 
     model: typeof core.modelId === 'function' ? core.modelId() : core.modelId,
     config_status: core.configStatus?.().status ?? 'configured',
     busy: core.threads.isWorking(thread.id),
+    working_since: core.threads.workingSince(thread.id),
     usage: core.usage(),
   }
   const build = (): Record<string, unknown> => ({ ...base, messages, steps })

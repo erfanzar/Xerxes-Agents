@@ -45,6 +45,7 @@ const startFixtureAgentLive=()=>{
 
 const patch = (value: Partial<Snapshot>) => { const port = store as unknown as { patch(value: Partial<Snapshot>): void; builder: { reset(blocks: Snapshot['blocks']): void }; turnCount: number }; if(value.blocks) port.builder.reset(value.blocks); if(value.turnCount !== undefined) port.turnCount=value.turnCount; port.patch(value) }
 let fixtureFolderAttempts=0
+let fixtureImageAttempts=0
 let fixtureWorkMonitor=false
 let fixtureCommandError=false
 let fixtureAgentError=false
@@ -55,7 +56,9 @@ const skills=Array.from({length:167},(_,i)=>({name:`workspace-review-${String(i+
 let schedules=Array.from({length:12},(_,i)=>({id:`schedule-${i}`,prompt:`Review workspace ${i+1}: ${long}`,schedule:'0 8 * * 1-5',timezone:'UTC',paused:i%3===0,execution_state:'idle',next_run_at:'2026-09-14T08:00:00Z',revision:1}))
 const scheduledRuns=Array.from({length:8},(_,i)=>({id:`run-${i}`,ownerSessionId:'session-0',sourceId:'schedule-0',workspace:cwd,kind:i%2===0?'schedule':'terminal',revision:1,unread:true,title:'Review workspace '+(i+1),state:i===0?'running':i%3===0?'failed':'succeeded',startedAt:Date.UTC(2026,8,12-i,8),error:i%3===0?'Provider configuration is missing a model.':null,output:Array.from({length:120},(_,line)=>`  Step ${line+1}: checked workspace state`).join('\n'),outputTruncated:false,exitCode:i%3===0?1:0}))
 const base: Partial<Snapshot>={connection:'online',cwd,model:'fixture/model-long-context',currentId:'session-0',sessionKey:'session-0',currentTitle:'Review the desktop workspace',sessions:Array.from({length:40},(_,i)=>session(i)),models:Array.from({length:60},(_,i)=>({id:`fixture/model-${String(i).padStart(2,'0')}-long-context`,provider:'Fixture'})),reasoningEffort:'high',reasoningLevels:['low','medium','high','xhigh'].map(effort=>({effort,label:effort})),permissionMode:'ask',goal:`Objective: ${long.repeat(5)}\nStatus: active\nRounds: 4`,fleet:Array.from({length:8},(_,i)=>({...session(i),id:`agent-${i}`,title:['Inspect transport cancellation and reconnect behavior','Review session persistence across workspace changes','Audit file navigation and deeply nested project paths','Verify model selection and effort menu keyboard access','Check the composer with a long multiline draft','Inspect streaming and recoverable provider errors','Review settings and onboarding affordances','Check the large diff and code review gutters'][i]!,kind:'subagent',turns:0,status:i<3?'working':'done',age:''})),commands:[{name:'help',description:'Show available commands'},{name:'goal',description:'Manage the task objective'},{name:'skill',description:'Run a workspace skill'}],turnCount:4,contextTokens:62100,contextMax:262144,llmSteps:24,toolSteps:48,llmDurationMs:465000,toolDurationMs:170000,ttftMs:5900,tokensPerSecond:99.6,cacheHitRate:0.5,inputTokens:123000,daemonWarning:null,noWorkspace:false,changes:[{path:'src/runtime/transport/connections/recovery/session-reconnect-controller.ts',adds:24,dels:8,isNew:false,hunks:[],turn:4},{path:'src/desktop/layout.ts',adds:1,dels:0,isNew:true,hunks:[],turn:4}]}
-const blocks: Snapshot['blocks']=[{kind:'user',id:1,text:long+'\n\n'+long+'\n\nConfirm the result with populated states.'},{kind:'agent',id:2,text:'The layout keeps navigation independent of the conversation.\n\nI am checking the following behaviors:\n\n- Persistent sidebar widths\n- Full-width multiline composer\n- File selection and code review\n\n```ts\nconst retry = await transport.reconnect({ signal });\nif (retry.ready) resumeSession(session.id);\n```\n\nAuthentication and certificate errors remain visible.\n\n```mermaid\ngraph LR; A[Plan] --> B[Build]; B --> C{Tests pass?}; C -- yes --> D[Ship]; C -- no --> B\n```\n\nThe cost grows as $O(n^2)$ in the worst case:\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\n> Quoted note: reconnect must keep the saved session.',streaming:false},{kind:'agent',id:3,text:'Chat media check (synthetic): the capture below opens larger when clicked.\n\n![Gradient capture](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAAMElEQVR42mOQU9E2tLBz9Q6KiE/NLqqob+2ZNHP+0jWbdu4/dubyzQfPGEYVjCQFAOTZBBBEiOEqAAAAAElFTkSuQmCC)\n\nRead [the Bun docs](https://bun.sh/docs) or https://example.com/guide, and open [the runner](src/streaming/loop.ts:42) in Files.\n\n![Missing file](out/missing.png)',streaming:false}]
+const fixtureImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAAMElEQVR42mOQU9E2tLBz9Q6KiE/NLqqob+2ZNHP+0jWbdu4/dubyzQfPGEYVjCQFAOTZBBBEiOEqAAAAAElFTkSuQmCC'
+let imageAttempts = 0
+const blocks: Snapshot['blocks']=[{kind:'user',id:1,text:long+'\n\n'+long+'\n\nConfirm the result with populated states.'},{kind:'agent',id:2,text:'The layout keeps navigation independent of the conversation.\n\nI am checking the following behaviors:\n\n- Persistent sidebar widths\n- Full-width multiline composer\n- File selection and code review\n\n```ts\nconst retry = await transport.reconnect({ signal });\nif (retry.ready) resumeSession(session.id);\n```\n\nAuthentication and certificate errors remain visible.\n\n```mermaid\ngraph LR; A[Plan] --> B[Build]; B --> C{Tests pass?}; C -- yes --> D[Ship]; C -- no --> B\n```\n\nThe cost grows as $O(n^2)$ in the worst case:\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n\n> Quoted note: reconnect must keep the saved session.',streaming:false},{kind:'agent',id:3,text:'Chat media check (synthetic): the capture below opens larger when clicked.\n\n![Gradient capture]('+fixtureImage+')\n\nRead [the Bun docs](https://bun.sh/docs) or https://example.com/guide, and open [the runner](src/streaming/loop.ts:42) in Files.\n\n![Missing file](out/missing.png)',streaming:false}]
 blocks.push(
   {kind:'thinking',id:11,text:'Inspecting deeply nested transport code before changing reconnect behavior.',streaming:false},
   {kind:'tools',id:4,running:false,items:[{id:'fixture-exec',verb:'exec_command',name:'exec_command',arg:'sed -n 10,30p src/runtime/transport/connections/recovery/session-reconnect-controller.ts',state:'done',dur:'0.0s',input:JSON.stringify({cmd:'sed',args:['-n','10,30p','src/runtime/transport/connections/recovery/session-reconnect-controller.ts']}),output:JSON.stringify({command:['sed','-n','10,30p','src/runtime/transport/connections/recovery/session-reconnect-controller.ts'],stdout:'export async function reconnect(signal: AbortSignal) {\n  const connection = await connect({ signal });\n  return connection;\n}\n',stderr:'',exitCode:0,cwd})}]},
@@ -84,14 +87,20 @@ const inboxFixture = [
   { id: 'build-change', kind: 'alert', priority: 'normal', source_kind: 'watch', source_name: 'Build watch', title: 'The desktop build recovered', body: 'The packaging check passed on retry.', read: true },
 ].map((item, index) => ({ ...item, created_at: new Date(Date.now() - index * 3_600_000).toISOString() }))
 let lspServers=[{name:'typescript',enabled:true,languageId:'typescript',extensions:['.ts','.tsx'],timeoutMs:30000,configuredFields:['command','args']}]
-const bridge: XerxesBridge={onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
+const bridge: XerxesBridge={
+  async imageData({ path }) {
+    return path.endsWith('missing.png') && ++imageAttempts > 1
+      ? { ok: true, url: fixtureImage }
+      : { ok: false, error: 'File not found' }
+  },
+  onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
   else if (method === 'superagent.open') result = { ok: true, hostname: 'Fixture Mac', messages: [] }
   else if (method === 'superagent.list') {
     result = params.kind === 'inbox'
       ? { ok: true, items: inboxFixture, unread_count: inboxFixture.filter(item => !item.read).length }
-      : { ok: true, items: [] }
+      : { ok: true, [params.kind === 'memory' ? 'entries' : String(params.kind)]: [] }
   }
   else if (method === 'superagent.control' && typeof params.inbox_read === 'string') {
     for (const item of inboxFixture) if (params.inbox_read === 'all' || params.inbox_read === item.id) item.read = true
@@ -141,6 +150,26 @@ const bridge: XerxesBridge={onEvent:handler=>{fixtureListeners.add(handler);retu
     }
   }
   else if(method==='reasoning_levels')result={levels:['low','medium','high','xhigh'].map(effort=>({effort,description:effort+' reasoning'})),current:store.getSnapshot().reasoningEffort}
+  else if(method==='provider_list' && params.for_model_selection)result={ok:true,profiles:[
+    {name:'local',label:'Local',provider:'openai',model:'fixture/model-long-context',active:true},
+    {name:'review',label:'Code review',provider:'openrouter',model:'fixture/review-model',active:false},
+  ]}
+  else if(method==='fetch_models' && params.profile_name)result={ok:true,
+    models:[params.profile_name==='local'?'fixture/model-long-context':'fixture/review-model','shared'],
+    catalog:[{id:'shared',display_name:'Shared model'},{id:'fixture/model-long-context',display_name:'Long context'}]}
+  else if(method==='set_model')result=params.provider_profile==='review' && params.session_only===true && params.model==='shared'
+    ?{ok:true,model:'shared'}:{ok:false,error:'Wrong profile or model'}
+  else if(method==='acp.agents')result={ok:true,agents:[
+    {id:'claude-code',name:'Claude Code',provider:'claude-code',transport:'claude-stream-json',available:true},
+    {id:'codex',name:'Codex',provider:'codex',transport:'acp',available:true},
+    {id:'antigravity',name:'Antigravity',provider:'antigravity',transport:'acp',available:true,...(params.include_models ? {models:[{id:'fast',name:'Fast model'}]} : {})},
+  ],active:null}
+  else if(method==='acp.connect' && params.agent_id==='antigravity')result={ok:true,binding:{
+    session_id:'session-0',agent_id:'antigravity',name:'Antigravity',provider:'antigravity',transport:'acp',connected:true,cwd,
+    current_model:'standard',models:[{id:'standard',name:'Standard model'},{id:'fast',name:'Fast model'}],
+  }}
+  else if(method==='acp.set_model' && params.model_id==='fast')result={ok:true}
+  else if(method==='acp.disconnect')result={ok:true,disconnected:true}
   else if(method==='provider_list')result={ok:true,profiles:[{name:'Workspace review provider with a long descriptive name',provider:'openai',model:'fixture/model-long-context',active:true},{name:'Secondary development provider',provider:'openai',model:'fixture/review-model',active:false}]}
   else if(method==='provider_types')result={ok:true,types:[{name:'openai',base_url:'https://api.openai.com/v1',api_key_env:'OPENAI_API_KEY'}]}
   else if(method==='capabilities.list') result={skills,tools:[],plugins:[]}
@@ -205,6 +234,9 @@ const bridge: XerxesBridge={onEvent:handler=>{fixtureListeners.add(handler);retu
   else if(method==='agentPreset.select')result=params.agent_preset==='unavailable'?{ok:false,error:'This preset is unavailable for the current session.'}:{ok:true,agent_preset:params.agent_preset}
   else if(method==='agentPreset.setDefault'){fixturePresets=fixturePresets.map(row=>({...row,is_default:row.id===params.agent_preset}));result={ok:true}}
   else if(method==='session.list')result={sessions:base.sessions}
+  else if(method==='session.image')result=fixtureImageAttempts++ === 0
+    ? {ok:false,error:'Temporary image read error'}
+    : {ok:true,session_id:params.session_id,url:fixtureImage}
   else if(method==='session.title'){
     if(params.title==='Rejected title')result={ok:false,error:'This session is read-only. Choose another session or retry after reconnecting.'}
     else {const title=String(params.title);base.sessions=base.sessions.map(row=>row.key===params.session_key?{...row,title}:row);patch({sessions:base.sessions,...(params.session_key===base.sessionKey?{currentTitle:title}:{})});result={ok:true}}
@@ -272,6 +304,9 @@ Object.defineProperty(window,'xerxes',{value:bridge})
 localStorage.setItem('xerxes.desktop.setup.v1','done')
 // `previewDesktop.ts --style=neo` opens the fixture in that style.
 const requestedStyle=new URLSearchParams(location.search).get('style')
+// The hidden verification window should exercise the same live pollers as a
+// foreground window without taking focus away from the developer.
+if (new URLSearchParams(location.search).has('verify')) Object.defineProperty(document, 'hasFocus', { value: () => true })
 if(isStyleChoice(requestedStyle))saveAppearance({style:requestedStyle})
 restoreAppearance()
 base.fleet=base.fleet?.map((row,i)=>({...row,status:i===3?"failed":row.status,agentDetails:{model:"fixture/reviewer",toolCount:12+i,summary:i<3?"Reviewing session persistence and cancellation boundaries.":"Checked the workspace behavior and recorded the findings.",error:i===3?"Permission denied while reading the protected workspace file.":"",inputTokens:4200+i*100,outputTokens:800,filesRead:["src/runtime/transport/connections/recovery/session-reconnect-controller.ts"],filesWritten:i<3?[]:["src/desktop/layout.ts"]}}));
@@ -281,6 +316,13 @@ createRoot(document.getElementById('root')!).render(<Preview/> )
 const host=window as unknown as {fixture?:{onScenario(handler:(name:string)=>void):void}}
 let activityBuilder = new BlockBuilder()
 const scenario = (name:string) => {
+  if (name === 'Conversation navigation') {
+    patch({ ...base, tab: 'activity', blocks: Array.from({ length: 32 }, (_, i) => [
+      { kind: 'user' as const, id: 2 * i + 1, text: 'Review workspace ' + (i + 1) + ' and check the reconnect behavior' },
+      { kind: 'agent' as const, id: 2 * i + 2, text: 'Workspace ' + (i + 1) + ' now restores the saved conversation after a reconnect. I checked the draft, pending actions and the active task in both themes.', streaming: false },
+    ]).flat() })
+    return
+  }
   if(name==='Refresh artifact' || name==='Refresh artifact via poll') {
     artifactRevision++
     if(name==='Refresh artifact') for(const listener of fixtureListeners) listener({type:'tool_result',payload:{name:'ArtifactTool',permitted:true,result:`Updated artifact "Plan: grouped usage" (id planfix001, version ${artifactRevision}).`}})
@@ -343,12 +385,23 @@ const scenario = (name:string) => {
     for(const [type,payload] of events)fleet=foldAgentEvent(fleet,{agent_id:'timeline-agent',title:'Review transport recovery',model:'fixture/reviewer',goal:'Verify cancellation and reconnect behavior.',tool_count:2,event:{type,payload}})
     patch({fleet})
   }
-  if(name==='Queued context')patch({queue:[{id:90001,text:'When do you think it will be finished?\nPlease include the remaining checks.'}]})
+  if(name==='Queued context'){
+    const text='When do you think it will be finished?\nPlease include the remaining checks.'
+    patch({turnActive:true,blocks:[...blocks,{kind:'user',id:90001,text,followUp:true}],queue:[{id:90001,blockId:90001,text}]})
+  }
   if(name==='Welcome')patch({blocks:[],turnCount:0,goal:'',fleet:[],todos:null,plan:null,llmSteps:0,toolSteps:0,llmDurationMs:0,toolDurationMs:0,inputTokens:0,ttftMs:null,tokensPerSecond:null,cacheHitRate:null})
   if(name==='Continuation')patch({blocks:[]})
   if(name==='Research')patch({goal:'Status: active\nObjective: Compare three workspace options and prepare a decision brief.\nRounds: 2',todos:[{id:'a',content:'Read the supplied research notes',status:'completed'},{id:'b',content:'Compare the options and identify missing evidence',status:'in_progress'},{id:'c',content:'Write the decision brief',status:'pending'}],blocks:[{kind:'user',id:101,text:'Compare the three options in my notes. Explain the tradeoffs and tell me what still needs verification.'},{kind:'tools',id:102,running:false,items:[{id:'research-read',verb:'read_file',name:'read_file',arg:'research/workspace-options.md',path:'research/workspace-options.md',dur:'0.2s',state:'done',input:'{}',output:'Synthetic verification notes\nOption A: flexible membership; limited meeting space.\nOption B: dedicated rooms; annual commitment.\nOption C: remote-first; requires separate event space.'}]},{kind:'agent',id:103,text:'## Comparison from your notes\n\nThis is synthetic content for interface verification.\n\n| Option | Advantage | Open question |\n| --- | --- | --- |\n| A | Flexible membership | Can meeting rooms be reserved reliably? |\n| B | Dedicated space | What are the cancellation terms? |\n| C | Remote flexibility | What does occasional event space cost? |\n\nThe notes support a comparison, but not a final recommendation. I’m separating confirmed details from the questions that need evidence.',streaming:false}]})
   if(name==='Goal output' || name==='Long output')patch({blocks:[{kind:'tools',id:901,running:false,items:[{id:'result-preview',verb:'Get goal',name:'get_goal',arg:'{}',input:'{}',state:'done',dur:'',output:name==='Long output' ? Array.from({length:200},(_,i)=>`Line ${i+1}: ${'Verify runtime behavior. '.repeat(8)}`).join('\n') : JSON.stringify({goal:{id:'goal-example',revision:53,objective:'Finish the roadmap while preserving every runtime integration and saved session.',phase:'paused',currentMilestone:'Qualify runtime contracts and cancellation recovery; collect the full verification results.',criteria:[{id:'tls-default',description:'Keep certificate verification enabled for every runtime connection.'},{id:'session-replay',description:'Restore saved messages, todo state and tool output after reconnecting.'},{id:'desktop-layout',description:'Keep navigation and output readable at narrow and wide window sizes.'}],roundsStarted:18,maxGoalRounds:40}})}]}]})
   if(name==='Todos' || name==='Queued context')patch({todos:[{id:'1',content:'Review existing runtime contracts',status:'completed'},{id:'2',content:'Verify reconnect and cancellation behavior',status:'in_progress'},{id:'3',content:'Inspect the rebuilt desktop app at narrow and wide sizes',status:'pending'}]})
+  if(name==='Two images'){
+    fixtureImageAttempts=0
+    patch({goal:'',fleet:[],blocks:blocksFromStoredMessages([{role:'user',text:'Compare these two screenshots',content:[
+      {type:'text',text:'Compare these two screenshots'},
+      {type:'image_url',image_url:{url:fixtureImage}},
+      {type:'text',text:'[image omitted: 690 KB]',xerxes_image_ref:`706690-${'b'.repeat(64)}`},
+    ]}])})
+  }
   if(name==='Wide transcript')patch({blocks:blocksFromStoredMessages([
     {role:'user',content:'Review the long output without moving the conversation sideways.'},
     {role:'assistant',content:'| Path | Result |\n| --- | --- |\n| '+ 'deep_directory_'.repeat(120) +' | Complete |\n\n```text\n'+ 'long_output_'.repeat(160)+'\n```\n\nThe conversation remains readable after this output.'},

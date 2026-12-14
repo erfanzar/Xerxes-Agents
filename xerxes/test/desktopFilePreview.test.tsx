@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { FileActions, PREVIEW_KINDS, previewReplyOf, renderedViewOf, requestKinds, requestPreview, RichFilePreview, shownNote, type RichPreview } from '../src/desktop/renderer/FilePreview.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
+import { previewImageRequests, readPreviewImages } from '../src/desktop/renderer/filePreviewImages.js'
 
 const render = (preview: RichPreview, requestedSheet = 0) =>
   renderToStaticMarkup(createElement(RichFilePreview, { preview, requestedSheet, chooseSheet: () => {}, actions: createElement('button', null, 'Open in default app') }))
@@ -56,7 +57,40 @@ test('a Word document draws headings, emphasis, lists with their markers and tab
   expect(html.match(/<ul class="file-docx__list">/g)?.length).toBe(1)
 })
 
-test('HTML renders in an empty sandbox (no scripts), images as data URLs, and unavailable files offer the actions', () => {
+test('local HTML starts in an isolated interactive frame while unscoped previews stay static', () => {
+  const preview = { kind: 'html' as const, path: './gallery.html', content: '<div id="grid"></div><script>document.getElementById("grid").textContent="Ready"</script>' }
+  const page = renderToStaticMarkup(createElement(RichFilePreview, { preview, localRoot: '/work', requestedSheet: 0, chooseSheet: () => {}, actions: null }))
+  expectMarkupContainsAll(page, ['sandbox="allow-scripts"', 'srcDoc="', 'Opening preview…', 'Static preview'])
+  expect(page).not.toContain('allow-same-origin')
+  expect(page).not.toContain('allow-popups')
+  expect(page).not.toContain('allow-forms')
+  expect(page).not.toContain('getElementById')
+})
+
+test('gallery assets are explicit raster references confined to the workspace or temporary report tree', async () => {
+  const source = `<script>const rows = ["shot.png", "../details/verified/light%20mode.jpg", "shot.png",
+    "../../secret.png", "../.private/x.png", "../other.svg", "/etc/example.png", "file:///a.png",
+    "https://example.com/image.jpg", "%2e%2e/%2e%2e/out.png","//server/share/test.png"]</script>`
+  const gallery = previewImageRequests('/private/tmp/report-1/gallery.html', source, '/work')
+  expect([...gallery.values()]).toEqual([
+    { path: 'report-1/shot.png', cwd: '/private/tmp/' },
+    { path: 'details/verified/light mode.jpg', cwd: '/private/tmp/' },
+  ])
+  expect([...previewImageRequests('./reports/index.html', source, '/work').values()]).toEqual([
+    { path: 'reports/shot.png', cwd: '/work' },
+    { path: 'details/verified/light mode.jpg', cwd: '/work' },
+  ])
+  expect([...previewImageRequests('/user/docs/test.html', source, '/work').values()]).toEqual([{ path: 'shot.png', cwd: '/user/docs/' }])
+  const images = await readPreviewImages(gallery, async ({ path }) => path.endsWith('png')
+    ? { ok: true, url: 'data:image/png;base64,IA==' } : { ok: false, error: 'missing' }, new AbortController().signal)
+  expect([...images.keys()]).toEqual(['shot.png'])
+  expect(images.get('shot.png')?.type).toBe('image/png')
+  expect(images.get('shot.png')?.size).toBe(1)
+  const stopped = await readPreviewImages(gallery, async () => { throw new Error('cancelled') }, AbortSignal.abort())
+  expect(stopped.size).toBe(0)
+})
+
+test('unscoped HTML renders in an empty sandbox, images as data URLs, and unavailable files offer the actions', () => {
   const page = render({ kind: 'html', path: 'page.html', content: '<h1>Hi</h1><script>alert(1)</script>' })
   expectMarkupContainsAll(page, ['sandbox=""', 'Run interactive', 'srcDoc="&lt;h1&gt;Hi&lt;/h1&gt;&lt;script&gt;alert(1)&lt;/script&gt;"'])
   expect(page).not.toContain('allow-scripts'); expect(page).not.toContain('<script>')

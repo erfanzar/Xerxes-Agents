@@ -99,7 +99,7 @@ import {
   mergeSubagentSnapshotRows, messageText, modelCapabilityPayload, modelDisplayMapOfBinding, monitorEvidenceInWorkspace,
   newConnectionKey, normalizeBaseUrlIdentity, normalizeProviderIdentity, nullablePositiveSafeInteger, numberValue, optionalString, parseCronAddArguments, parseNativeSamplingValue,
   parseSideQuestionArgs, parseToolInputsObject, permissionDecisionName, profileCostBasis, profileOverrides,
-  profilePayload, profileAcceptsModelSync, projectInitializationPrompt, projectTranscriptForPayload,
+  findTranscriptImage, profilePayload, profileAcceptsModelSync, projectInitializationPrompt, projectTranscriptForPayload,
   projectedHistoryPage, providerTypePayloads, pruneRewoundToolExecutions, questionAnswersRecord, raceWithTimeout,
   registerLoadedClaudeCodeCatalog, replayPreviewText, requestedSessionKey,
   requireConfiguredModel, resolveProviderSafely, resolveRewindTargetIndex,
@@ -1998,6 +1998,7 @@ export class DaemonServer {
     ["workspace.fileWrite", (s, c, p) => s.rpcFileWrite(c, p)],
     ["workspace.diff", (s, c, p) => s.rpcWorkspaceDiff(c, p)],
     ["session.history", (s, c, p) => s.rpcSessionHistory(c, p)],
+    ["session.image", (s, c, p) => s.rpcSessionImage(c, p)],
     ["session.status", (s, c, p) => s.rpcSessionStatus(c, p)],
     ["usage.acp", (s, _c, p) => s.rpcUsageAcp(p)],
     ["usage.report", (s, c, p) => s.usageReportView(s.runtime.sessionStatus(sessionKey(c, p)) ?? undefined, p.refresh === true)],
@@ -2284,7 +2285,7 @@ export class DaemonServer {
     await this.rearmGoalAfterRestart(key, connection);
     await this.resumeTurnAfterRestart(key, connection);
     for (const notice of mD_sessionNotifications().takeSessionNotifications(session.metadata)) this.emit(connection, "notification", { level: notice.level, message: notice.message });
-    const history = requestedHistory === 0 ? session : await this.historySession(session);
+    const history = requestedHistory === 0 ? session : await this.historySession(session, requestedHistory);
     this.ensureAgySwarmWatch(session);
     return {
       ok: true,
@@ -2305,7 +2306,7 @@ export class DaemonServer {
     return {
       ok: true,
       sessions: await Promise.all(this.runtime.listSessions().map(async s => {
-        const payload = this.sessionWirePayload(s, this.contextLimit(s.model, s), this.mcpStatusRecord(s), requestedHistory, requestedHistory === 0 ? s : await this.historySession(s));
+        const payload = this.sessionWirePayload(s, this.contextLimit(s.model, s), this.mcpStatusRecord(s), requestedHistory, requestedHistory === 0 ? s : await this.historySession(s, requestedHistory));
         return { ...(requestedHistory === 0 ? withSummarySubagentRows(payload) : payload), pending_interaction_count: pendingCounts.get(s.id) ?? 0 };
       })),
     };
@@ -2387,6 +2388,18 @@ export class DaemonServer {
     return await collectGitDiff({ cwd: session?.cwd || this.projectDirectory || process.cwd(), includeUntracked: true, maxUntracked: limit, ...(typeof params.path === "string" ? { path: params.path } : {}) }) as unknown as JsonRpcPayload;
   }
 
+  private async rpcSessionImage(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const unavailable = { ok: false, error: "Image unavailable in this session" };
+    if (this.hubContexts.getStore() || typeof params.ref !== "string" || !/^[1-9]\d{0,7}-[a-f0-9]{64}$/.test(params.ref)) return unavailable;
+    const key = sessionKey(connection, params), session = this.runtime.sessionStatus(key);
+    if (!session || session.id !== params.session_id) return unavailable;
+    // A long-running agent can already have pushed the prompt out of the live tail.
+    const recorder = session.activeTurnId ? (this.activeAcpTurnRecorders.get(session.id) ?? this.acpOutOfTurnWakeups.get(session.id)?.recorder) : undefined;
+    const url = recorder?.findImage(params.ref) ?? findTranscriptImage((await this.historySession(session)).messages, params.ref);
+    if (!url || this.runtime.sessionStatus(key)?.id !== session.id) return unavailable;
+    return { ok: true, session_id: session.id, url };
+  }
+
   private async rpcSessionHistory(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const session = this.runtime.sessionStatus(sessionKey(connection, params));
     if (!session) return { ok: false, error: "Session is not open" };
@@ -2396,7 +2409,7 @@ export class DaemonServer {
     const savedAcp = !liveAcp ? this.savedExternalAcpBinding(session) : undefined;
     const acp = liveAcp?.connected ? { agent_id: liveAcp.agent_id, name: liveAcp.name || liveAcp.agent_id, connected: true }
       : savedAcp ? { agent_id: savedAcp.agent_id, name: savedAcp.name || savedAcp.agent_id, connected: false } : undefined;
-    return { ok: true, session_id: session.id, history: projectedHistoryPage(await this.historySession(session), limit, params.before), ...(acp ? { acp } : {}) };
+    return { ok: true, session_id: session.id, history: projectedHistoryPage(await this.historySession(session, limit), limit, params.before), ...(acp ? { acp } : {}) };
   }
 
   private async rpcSessionStatus(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -2410,7 +2423,7 @@ export class DaemonServer {
         provider_binding_lost: this.remoteProviderBindings?.lost(session) === true,
       } : {}),
       session: session ? {
-        ...withSubagentRevision(this.sessionWirePayload(session, this.contextLimit(session.model, session), this.mcpStatusRecord(session), requestedHistory, requestedHistory === 0 ? session : await this.historySession(session)), optionalString(params.subagent_revision)),
+        ...withSubagentRevision(this.sessionWirePayload(session, this.contextLimit(session.model, session), this.mcpStatusRecord(session), requestedHistory, requestedHistory === 0 ? session : await this.historySession(session, requestedHistory)), optionalString(params.subagent_revision)),
         profile_name: this.sessionProfileName(session),
       } : null,
     };
@@ -5922,14 +5935,17 @@ export class DaemonServer {
 
   private archiveHistory: ArchiveHistory | undefined;
 
-  private async historySession(session: DaemonSession): Promise<DaemonSession> {
+  private async historySession(session: DaemonSession, pageLimit?: number): Promise<DaemonSession> {
     let archived: ArchivedHistory | undefined;
     try {
       const path = await this.precompactArchivePath(session.id);
       if (path) archived = await (this.archiveHistory ??= new (await import("./archiveHistory.js")).ArchiveHistory()).archived(path);
     } catch (e) { console.error(`Older history for session ${session.id} is unavailable: ${errorMessage(e)}`); }
     const baseMessages = (this.runtime.liveTurnMessages?.(session) ?? session.messages) as DaemonSession['messages'];
-    const inflightAcp = session.activeTurnId ? (this.activeAcpTurnRecorders.get(session.id) ?? this.acpOutOfTurnWakeups.get(session.id)?.recorder)?.snapshot(80) : undefined;
+    // Page over the complete live recording so the original prompt (and its
+    // attachments) stays reachable as new tool calls push it out of the tail.
+    // Unpaged snapshots stay bounded. Paged replies are limited by projectedHistoryPage.
+    const inflightAcp = session.activeTurnId ? (this.activeAcpTurnRecorders.get(session.id) ?? this.acpOutOfTurnWakeups.get(session.id)?.recorder)?.snapshot(pageLimit ? Infinity : 80) : undefined;
     const current = inflightAcp?.messages.length ? ([...baseMessages, ...inflightAcp.messages] as DaemonSession['messages']) : baseMessages;
     const toolExecutions = inflightAcp?.toolExecutions.length ? [...session.toolExecutions, ...(inflightAcp.toolExecutions as unknown as DaemonSession['toolExecutions'])] : session.toolExecutions;
     const messages = archived ? archived.stitch(current) : [...current];
@@ -7465,7 +7481,7 @@ export class DaemonServer {
     if (resumeId && session.messages.length) await this.reportResumeRepair(connection, session.id);
     this.refreshActiveModelCapabilities(connection); this.recoverMonitorReactions(session); this.ensureAgySwarmWatch(session);
     if ((resumeId || adoptsById) && !externalAcp) await (await this.ensureSwarmHost()).ensureSession({ id: session.id, cwd: session.cwd || cwd, model }).catch(() => undefined);
-    const history = requestedHistory === 0 ? session : (precomputedHistory ?? await this.historySession(session));
+    const history = requestedHistory === 0 ? session : (precomputedHistory ?? await this.historySession(session, requestedHistory));
     return {
       ...this.runtimeStatusWithChannels(), ...initPayload, ok: true,
       session: this.sessionWirePayload(session, contextLimit, this.mcpStatusRecord(session), requestedHistory, history),
@@ -7855,7 +7871,16 @@ export class DaemonServer {
       const original = owner, parentKey = original.activeSessionKey, background = parentKey !== sessionKey, taskId = activeForOwner?.id ?? sessionKey;
       const sessionOwner: DaemonTransportConnection = {
         activeSessionKey: sessionKey,
-        send: (frame) => { for (const obs of new Set([original, ...this.sessionObservers])) if (obs.activeSessionKey === sessionKey || (background && obs === original && obs.activeSessionKey === parentKey)) obs.send(frame); },
+        send: frame => {
+          // A window can enable reconnect after this turn started. Its original
+          // transport and current lease then route to the very same socket.
+          const initiator = this.connectionLeases.owner(original);
+          const targets = new Set<DaemonTransportConnection>([initiator]);
+          for (const observer of this.sessionObservers) targets.add(this.connectionLeases.owner(observer));
+          for (const target of targets) {
+            if (target.activeSessionKey === sessionKey || (background && target === initiator && target.activeSessionKey === parentKey)) target.send(frame);
+          }
+        },
       };
       this.sessionTurnOwners.add(sessionOwner); owner = sessionOwner;
       emit = (e) => this.emit(sessionOwner, e.type, background ? { ...e.payload, background_task_id: taskId, session_id: taskId } : e.payload);

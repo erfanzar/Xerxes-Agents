@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { reflectionNotice, type ReflectionNotice } from './learning.js'
-import { isLegacyHarnessPrompt, transcriptContent } from './transcriptContent.js'
-import { harnessOriginOf, type AgentMember, type Block, type ToolContentBlock, type ToolDiffEntry, type ToolItem } from './types.js'
+import { deferredImageRef, isLegacyHarnessPrompt, transcriptContent } from './transcriptContent.js'
+import { harnessOriginOf, type AgentMember, type Block, type QueueItem, type ToolContentBlock, type ToolDiffEntry, type ToolItem, type TranscriptImage } from './types.js'
 
 interface ToolRun { readonly kind: 'tools'; readonly order: string[]; readonly seen: Set<string> }
 interface TextRun { readonly kind: 'text'; text: string }
@@ -580,16 +580,29 @@ export class BlockBuilder {
     return id
   }
 
-  pushUser(text: string, contextSummary = false, images: readonly string[] = [], messageIndex?: number): number {
-    if (!contextSummary && images.length === 0 && isInternalSwarmWakeText(text)) return this.pushNotice(formatInternalWakeNotice(text))
+  pushUser(text: string, contextSummary = false, images: readonly TranscriptImage[] = [], messageIndex?: number): number {
+    return this.appendUser(text, images, { ...(contextSummary ? { contextSummary: true } : {}), ...(messageIndex !== undefined ? { messageIndex } : {}) })
+  }
+
+  pushFollowUp(text: string, images: readonly string[] = []): number {
+    return this.appendUser(text, images, { followUp: true })
+  }
+
+  pushUnsent(item: QueueItem): void {
+    const images = item.images?.map(img => `data:${img.mediaType};base64,${img.data}`) ?? []
+    this.appendUser(item.text, images, { followUp: true, unsent: item })
+  }
+
+  private appendUser(text: string, images: readonly TranscriptImage[], meta: { contextSummary?: boolean; followUp?: boolean; messageIndex?: number; unsent?: QueueItem }): number {
+    if (!meta.contextSummary && images.length === 0 && isInternalSwarmWakeText(text)) return this.pushNotice(formatInternalWakeNotice(text))
     this.commitRuns(false)
     const id = this.nextId()
-    this.appendBlock({ kind: 'user', id, text, ...(contextSummary ? { contextSummary: true } : {}), ...(images.length ? { images } : {}), ...(messageIndex !== undefined ? { messageIndex } : {}) })
+    this.appendBlock({ kind: 'user', id, text, ...meta, ...(images.length ? { images } : {}) })
     this.invalidateSnapshot()
     return id
   }
 
-  setUserImages(blockId: number, images: readonly string[]): boolean {
+  setUserImages(blockId: number, images: readonly TranscriptImage[]): boolean {
     if (images.length === 0) return false
     const idx = this.blocks.findIndex(b => b.id === blockId && b.kind === 'user')
     const existing = idx >= 0 ? this.blocks[idx] : undefined
@@ -810,12 +823,14 @@ export function blocksFromStoredMessages(messages: unknown, hydration: StoredHyd
     }
     if (!Array.isArray(content)) { emitCalls(); continue }
 
-    const userParts: string[] = [], userImages: string[] = [], deferredParts: string[] = []
+    const userParts: string[] = [], userImages: TranscriptImage[] = [], deferredParts: string[] = []
     const deferArrayAssistantText = role === 'assistant' && !content.some(p => isRecord(p) && p.type === 'tool_use')
       && Array.isArray(record.tool_calls) && record.tool_calls.length > 0 && hasLaterText[msgIndex] === 0
     for (let pi = 0; pi < content.length; pi += 1) {
       const part = content[pi]
       if (!isRecord(part)) continue
+      const ref = role === 'user' ? deferredImageRef(part) : undefined
+      if (ref) { userImages.push({ ref }); continue }
       if (role === 'user' && part.type === 'image_url' && isRecord(part.image_url) && typeof part.image_url.url === 'string' && /^(data:image\/|https?:\/\/)/.test(part.image_url.url)) { userImages.push(part.image_url.url); continue }
       if (part.type === 'tool_use') { builder.push('tool_call', { id: strOr(part.id) || `stored-use-${executionIndex++}`, name: part.name, arguments: part.input ?? part.arguments }); continue }
       if (part.type === 'tool_result') {

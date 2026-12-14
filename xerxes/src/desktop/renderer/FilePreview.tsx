@@ -1,10 +1,12 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactElement, type ReactNode } from 'react'
+import { ImageThumbnail } from './ImageView.js'
 import { desktopError, record, text, type RpcRecord } from './desktopRpc.js'
 import { isVscodeHost } from './host.js'
 import { isMacPlatform, localMachineLabel } from './runModeView.js'
 import { WidgetFrame } from './WidgetFrame.js'
+import { PREVIEW_IMAGE_SCRIPT, previewImageRequests, readPreviewImages } from './filePreviewImages.js'
 
 export const PREVIEW_KINDS = ['table', 'image', 'pdf', 'sheet', 'document', 'html'] as const
 type RequestKind = (typeof PREVIEW_KINDS)[number]
@@ -135,17 +137,65 @@ function PdfPreview({ preview }: { preview: Extract<RichPreview, { kind: 'pdf' }
   if (isVscodeHost()) return <Unavailable message="PDFs cannot be shown inside VS Code. Open the file in its default app to read it." />
   return url ? <iframe className="file-pdf" src={url} title={`PDF: ${fileName(preview.path)}`} /> : <Unavailable message="This PDF could not be prepared for viewing." />
 }
-function HtmlPreview({ preview }: { preview: Extract<RichPreview, { kind: 'html' }> }): ReactElement {
-  const [interactive, setInteractive] = useState(false)
+const NO_IMAGES: ReadonlyMap<string, Blob> = new Map()
+function PreviewFiles({ images }: { images: ReadonlyMap<string, Blob> }): ReactElement {
+  const [files, setFiles] = useState<ReadonlyMap<string, string>>(new Map())
+  useEffect(() => {
+    const urls = new Map<string, string>()
+    for (const [name, blob] of images) urls.set(name, URL.createObjectURL(blob))
+    setFiles(urls)
+    return () => { for (const url of urls.values()) URL.revokeObjectURL(url) }
+  }, [images])
+  return <div className="file-html__images">{Array.from(files, ([name, url]) =>
+    <figure key={name}><ImageThumbnail url={url} alt={name} /><figcaption title={name}>{fileName(name)}</figcaption></figure>)}</div>
+}
+function HtmlPreview({ preview, localRoot }: { preview: Extract<RichPreview, { kind: 'html' }>; localRoot: string }): ReactElement {
+  const local = Boolean(localRoot) && !isVscodeHost()
+  const [interactive, setInteractive] = useState(local)
+  const requests = useMemo<ReturnType<typeof previewImageRequests>>(() => local && interactive ? previewImageRequests(preview.path, preview.content, localRoot) : new Map(),
+    [local, interactive, preview.path, preview.content, localRoot])
+  const [loaded, setLoaded] = useState<{ requests: typeof requests; images: ReadonlyMap<string, Blob> } | null>(null)
+  const images = !requests.size ? NO_IMAGES : loaded?.requests === requests ? loaded.images : null
+  const [attempt, setAttempt] = useState(0)
+  const [ready, setReady] = useState(false)
+  const [stalled, setStalled] = useState(false)
+  const confirm = useCallback(() => { setReady(true); setStalled(false) }, [])
+  useEffect(() => {
+    if (!local || !interactive || !images || ready) return
+    const timer = setTimeout(() => setStalled(true), 5000)
+    return () => clearTimeout(timer)
+  }, [local, interactive, images, ready, attempt])
+  useEffect(() => {
+    if (!requests.size) { setLoaded(null); return }
+    const controller = new AbortController()
+    const read = window.xerxes?.imageData
+    if (!read) { setLoaded({ requests, images: new Map() }); return }
+    void readPreviewImages(requests, read, controller.signal).then(result => {
+      if (!controller.signal.aborted) setLoaded({ requests, images: result })
+    })
+    return () => controller.abort()
+  }, [requests])
+  const html = local ? preview.content + '\n<script>' + PREVIEW_IMAGE_SCRIPT + '</script>' : preview.content
+  const status = !interactive ? 'Static preview · JavaScript is off'
+    : stalled ? images?.size ? 'Page unavailable · Showing local images' : 'Page did not load'
+    : requests.size && !images ? 'Loading local images…'
+    : local && !ready ? 'Opening preview…'
+    : images && images.size < requests.size ? `${requests.size - images.size} local images unavailable`
+    : 'Interactive · Offline'
   return <div className={interactive ? 'file-html file-html--interactive' : 'file-html'}>
-    <div className="file-html__bar"><Note>{interactive ? 'Sandboxed interactive preview (offline, isolated origin).' : 'Scripts, forms and web content are off in this preview.'}</Note><button type="button" className="btn file-html__toggle" onClick={() => setInteractive(v => !v)}>{interactive ? 'Static preview' : 'Run interactive'}</button></div>
-    {interactive ? <WidgetFrame html={preview.content} title={fileName(preview.path)} mode="panel" className="rsec__widget-frame" /> : <iframe className="file-html__frame" sandbox="" referrerPolicy="no-referrer" srcDoc={preview.content} title={`Web page: ${fileName(preview.path)}`} />}
+    <div className="file-html__bar"><Note>{status}</Note>
+      {stalled && <button type="button" className="btn" onClick={() => { setStalled(false); setAttempt(n => n + 1) }}>Retry preview</button>}
+      <button type="button" className="btn file-html__toggle" onClick={() => { setReady(false); setStalled(false); setInteractive(v => !v) }}>{interactive ? 'Static preview' : 'Run interactive'}</button>
+    </div>
+    {stalled && images ? <PreviewFiles images={images} /> : interactive
+      ? <WidgetFrame key={attempt} html={html} {...(local ? { fileImages: images, onFileReady: confirm } : {})} title={fileName(preview.path)} mode="panel" className="rsec__widget-frame" />
+      : <iframe className="file-html__frame" sandbox="" referrerPolicy="no-referrer" srcDoc={preview.content} title={`Web page: ${fileName(preview.path)}`} />}
   </div>
 }
-export const RichFilePreview = ({ preview, requestedSheet, chooseSheet, actions }: { preview: RichPreview; requestedSheet: number; chooseSheet: (index: number) => void; actions: ReactNode }): ReactElement =>
+export const RichFilePreview = ({ preview, requestedSheet, chooseSheet, actions, localRoot = '' }: { preview: RichPreview; requestedSheet: number; chooseSheet: (index: number) => void; actions: ReactNode; localRoot?: string }): ReactElement =>
   preview.kind === 'table' ? <TableView preview={preview} /> : preview.kind === 'sheet' ? <SheetView preview={preview} requested={requestedSheet} choose={chooseSheet} />
   : preview.kind === 'document' ? <DocumentView preview={preview} /> : preview.kind === 'image' ? <ImagePreview preview={preview} />
-  : preview.kind === 'pdf' ? <PdfPreview preview={preview} /> : preview.kind === 'html' ? <HtmlPreview preview={preview} /> : <Unavailable message={preview.message}>{actions}</Unavailable>
+  : preview.kind === 'pdf' ? <PdfPreview preview={preview} /> : preview.kind === 'html' ? <HtmlPreview key={preview.path} preview={preview} localRoot={localRoot} /> : <Unavailable message={preview.message}>{actions}</Unavailable>
 
 export function FileActions({ path, cwd, remote, onError, onAction }: { path: string; cwd: string; remote: boolean; onError?: (message: string) => void; onAction?: () => void }): ReactElement {
   const [error, setError] = useState(''), bridge = typeof window === 'undefined' ? undefined : window.xerxes, showLabel = isMacPlatform() ? 'Show in Finder' : 'Show in folder'

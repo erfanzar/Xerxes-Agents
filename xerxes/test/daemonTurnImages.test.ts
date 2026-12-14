@@ -11,6 +11,7 @@ import {
   imageUrlContentParts, validateTurnImages,
 } from '../src/daemon/images.js'
 import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
+import { AcpTurnTranscriptRecorder } from '../src/daemon/serverHelpers.js'
 import type { CompletionRequest, LlmClient, LlmDelta } from '../src/llms/client.js'
 import { DAEMON_SESSION_SCHEMA_VERSION, DaemonTranscriptStore, daemonTranscriptRecord } from '../src/session/daemonTranscript.js'
 import { eventFrame, withInMemoryDaemon } from './support/daemonHarness.js'
@@ -109,6 +110,66 @@ test('session payloads omit oversized inline images but keep provider-facing par
     expect(JSON.stringify(opened)).not.toContain(hugeB64.slice(0, 64))
     expect((session.messages[0]?.content as Array<Record<string, unknown>>)[2]).toEqual({ type: 'image_url', image_url: { url: pngUrl(hugeB64) } })
   }, { prefix: 'xerxes-transcript-omit-', runtimeOptions: { model: 'vision-model' } }))
+
+test('two 690 KiB screenshots retain their order and the second can be retrieved only from its own session', () =>
+  withInMemoryDaemon(async ({ client, dir, runtime }) => {
+    const key = 'two-screenshots'
+    await client.call('initialize', { session_key: key, project_dir: dir }); await client.next(eventFrame('init_done')); await client.next(eventFrame('status_update'))
+    const session = runtime.sessionStatus(key)!, bytes = new Uint8Array(530_000)
+    bytes.set(PNG_BYTES)
+    const first = pngUrl(Buffer.from(bytes).toString('base64'))
+    bytes[bytes.length - 1] = 1
+    const second = pngUrl(Buffer.from(bytes).toString('base64'))
+    session.messages.push({ role: 'user', content: [
+      { type: 'text', text: 'compare' }, { type: 'image_url', image_url: { url: first } }, { type: 'image_url', image_url: { url: second } },
+    ] })
+    const result = await client.call('session.history', { session_key: key, history_limit: 1 })
+    const page = result.history as { actions: { messages: { content: { image_url?: { url: string }; xerxes_image_ref?: string }[] }[] }[] }
+    const parts = page.actions[0]!.messages[0]!.content
+    expect(parts[1]?.image_url?.url === first).toBe(true)
+    expect(parts[2]?.image_url).toBeUndefined()
+    const ref = parts[2]?.xerxes_image_ref
+    expect(ref).toMatch(/^\d+-[a-f0-9]{64}$/)
+    const params = { session_key: key, session_id: session.id, ref }
+    const original = await client.call('session.image', params)
+    expect(original.ok).toBe(true)
+    expect(original.session_id).toBe(session.id)
+    expect(original.url === second).toBe(true)
+    for (const bad of [{ session_id: 'changed' }, { ref: 'file:///tmp/x.png' }, { ref: `${second.length}-${'a'.repeat(64)}` }]) {
+      expect((await client.call('session.image', { ...params, ...bad })).ok).toBe(false)
+    }
+    session.messages.length = 0
+    session.messages.push({ role: 'assistant', content: [{ type: 'image_url', image_url: { url: second } }] })
+    expect((await client.call('session.image', params)).ok).toBe(false)
+  }, { prefix: 'xerxes-two-screenshots-', runtimeOptions: { model: 'vision-model' } }))
+
+test('a live ACP prompt stays reachable through paging after it leaves the 80-message replay tail', () =>
+  withInMemoryDaemon(async ({ client, dir, runtime, server }) => {
+    const key = 'live-images'
+    await client.call('initialize', { session_key: key, project_dir: dir }); await client.next(eventFrame('init_done')); await client.next(eventFrame('status_update'))
+    const session = runtime.sessionStatus(key)!, recorder = new AcpTurnTranscriptRecorder()
+    const recorders = (server as unknown as { activeAcpTurnRecorders: Map<string, AcpTurnTranscriptRecorder> }).activeAcpTurnRecorders
+    const bytes = new Uint8Array(820_000); bytes.set(PNG_BYTES)
+    const url = pngUrl(Buffer.from(bytes).toString('base64'))
+    recorder.addUser([{ type: 'text', text: 'review' }, { type: 'image_url', image_url: { url } }])
+    for (let i = 0; i < 85; i++) { recorder.addThought('Checking'); recorder.addText(`Step ${i}`) }
+    session.activeTurnId = 'running'
+    recorders.set(session.id, recorder)
+    try {
+      const recent = await client.call('session.status', { session_key: key, history_limit: 80 })
+      const history = (recent.session as { history: { before: string } }).history
+      expect(history.before).toBeTruthy()
+      const older = await client.call('session.history', { session_key: key, history_limit: 10, before: history.before })
+      const page = older.history as { actions: { messages: { content: { xerxes_image_ref?: string }[] }[] }[] }
+      const ref = page.actions[0]?.messages[0]?.content[1]?.xerxes_image_ref
+      expect(ref).toBeString()
+      const image = await client.call('session.image', { session_key: key, session_id: session.id, ref })
+      expect(image.url === url).toBe(true)
+    } finally {
+      session.activeTurnId = ''
+      recorders.delete(session.id)
+    }
+  }, { prefix: 'xerxes-live-images-', runtimeOptions: { model: 'vision-model' } }))
 
 test('a whole-projection ceiling keeps many legal per-turn images from wedging session.open', () =>
   withInMemoryDaemon(async ({ client, dir, runtime }) => {

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { AutopilotInput, SupervisorConfigInput, SupervisorOptionsInput } from '../../client/hubController.js'
-import { parseConfirmation, parseSupervisorMessage, parseSupervisorStep, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
+import { parseConfirmation, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
 import { initialHubState, initialSupervisorConfig, withStep, type HubState } from '../../client/hubStore.js'
 import type { AutopilotRow, EffortOption, MachineView, ModelOption, ProfileOption, WorkspaceView } from '../../client/hubTypes.js'
 import { parseSuperagentControl, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
@@ -43,7 +43,9 @@ export interface DesktopJobEntry {
   readonly strategy?: string; readonly blockedBy?: readonly string[]
   readonly evidence?: readonly { summary: string; verdict: string; attempt: number }[]
 }
+type PanelName = 'dots' | 'watches' | 'inbox' | 'jobs'
 export interface LocalSuperagentSnapshot {
+  readonly panelErrors: Readonly<Partial<Record<PanelName, string>>>
   readonly hub: HubState; readonly hostname: string; readonly dots: readonly DesktopDotEntry[]; readonly dotsLoading: boolean
   readonly activeDotId: string | null; readonly activeDot: DesktopDotEntry | null; readonly inbox: readonly DesktopInboxEntry[]
   readonly inboxLoading: boolean; readonly inboxUnread: number; readonly watches: readonly DesktopWatchEntry[]; readonly watchesLoading: boolean
@@ -211,6 +213,14 @@ function parseControlSnapshot(raw: unknown): SuperagentControlSnapshot {
   }
 }
 
+// A snapshot can arrive after newer events. Only carry forward entries touched
+// during this request, so that a refresh can still drop obsolete history.
+function changedSince<T>(previous: readonly T[], current: readonly T[]): readonly T[] {
+  if (previous === current) return []
+  const seen = new Set(previous)
+  return current.filter(item => !seen.has(item))
+}
+
 export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSuperagentSession {
   let disposed = false
   const listeners = new Set<() => void>(), controlListeners = new Set<() => void>()
@@ -226,7 +236,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       autopilot: { phase: 'ready', canEdit: true, rows: [], unsupported: false },
       watch: { phase: 'ready', canEdit: true, rows: [], unsupported: true },
     },
-    hostname: 'This Mac', dots: [], dotsLoading: false, activeDotId: null, activeDot: null,
+    hostname: 'This Mac', panelErrors: {}, dots: [], dotsLoading: false, activeDotId: null, activeDot: null,
     inbox: [], inboxLoading: false, inboxUnread: 0, watches: [], watchesLoading: false,
     memory: [], schedules: [], jobs: [], jobsLoading: false,
   }
@@ -239,8 +249,8 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     update(p => ({ ...p, hub: { ...p.hub, supervisor: fn(p.hub.supervisor) } }))
   const patchCfg = (fn: (c: HubState['supervisorConfig'], p: LocalSuperagentSnapshot) => HubState['supervisorConfig']): void =>
     update(p => ({ ...p, hub: { ...p.hub, supervisorConfig: fn(p.hub.supervisorConfig, p) } }))
-  const applyDots = (dots: readonly DesktopDotEntry[], loading?: boolean): void =>
-    update(p => ({ ...p, dots, ...(loading === undefined ? {} : { dotsLoading: loading }), activeDot: p.activeDotId === null ? null : dots.find(d => d.id === p.activeDotId) ?? p.activeDot }))
+  const applyDots = (dots: readonly DesktopDotEntry[]): void =>
+    update(p => ({ ...p, dots, activeDot: p.activeDotId === null ? null : dots.find(d => d.id === p.activeDotId) ?? p.activeDot }))
 
   const controlClient: SuperagentControlClient = {
     getSnapshot: () => controlView,
@@ -274,7 +284,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     dispose: () => { controlListeners.clear() },
   }
 
-  let activityRevision = 0
+  let activityRevision = 0, openRevision = 0, turnRevision = 0
   const loadRunPreview = async (card: SupervisorConfirmation): Promise<void> => {
     if (card.tool !== 'workspace.run' || card.state !== 'pending' || card.auto) return
     try {
@@ -296,7 +306,8 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     else if ((kind === 'status' || kind === 'working') && sameThread && typeof p.working === 'boolean') {
       activityRevision++
       const working = p.working
-      patchSup(s => ({ ...s, working, busy: working, ...(working && !s.working ? { steps: [] } : {}) }))
+      if (working && !snapshot.hub.supervisor.working) turnRevision++
+      patchSup(s => ({ ...s, working, busy: working, workingSince: parseWorkingSince(working, p.working_since), ...(working && !s.working ? { steps: [] } : {}) }))
     } else if (kind === 'confirmation') {
       const c = parseConfirmation(p.confirmation)
       if (c && (sameThread || snapshot.hub.supervisor.confirmations.some(prev => prev.id === c.id))) {
@@ -314,21 +325,32 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
 
   const open = async (dotId?: string | null): Promise<void> => {
     const targetDotId = dotId === undefined ? snapshot.activeDotId : dotId
-    const opening = ++activityRevision
-    update(p => ({ ...p, activeDotId: targetDotId, hub: { ...p.hub, supervisor: { ...p.hub.supervisor, phase: p.hub.supervisor.messages.length ? 'ready' : 'loading' } } }))
+    const request = ++openRevision, opening = ++activityRevision, turn = turnRevision
+    const current = () => !disposed && request === openRevision
+    update(p => ({ ...p, activeDotId: targetDotId, activeDot: p.dots.find(d => d.id === targetDotId) ?? null,
+      hub: { ...p.hub, supervisor: targetDotId !== p.activeDotId
+      ? { phase: 'loading', busy: false, messages: [], confirmations: [] }
+      : { ...p.hub.supervisor, phase: p.hub.supervisor.messages.length ? 'ready' : 'loading' } } }))
+    const before = snapshot, previous = before.hub.supervisor
     try {
       const raw = await bridge.call('superagent.open', targetDotId ? { dot_id: targetDotId } : {})
-      if (disposed) return
+      if (!current()) return
       if (!isPlainObject(raw) || raw.ok !== true) {
         patchSup(s => ({ ...s, phase: 'error', error: isPlainObject(raw) && typeof raw.error === 'string' ? raw.error : 'Local Superagent is unavailable.' }))
         return
       }
       const hostname = trimStr(raw.hostname) ?? 'This Mac'
-      const messages = mapFiltered<SupervisorMessage>(raw.messages, parseSupervisorMessage)
-      const confirmations = mapFiltered<SupervisorConfirmation>(raw.confirmations, parseConfirmation)
-      const steps = mapFiltered<SupervisorStep>(raw.steps, parseSupervisorStep)
-      const dots = mapFiltered(raw.dots, parseDot)
+      const live = snapshot.hub.supervisor
+      let messages: readonly SupervisorMessage[] = mapFiltered(raw.messages, parseSupervisorMessage)
+      let confirmations: readonly SupervisorConfirmation[] = mapFiltered(raw.confirmations, parseConfirmation)
+      for (const m of changedSince(previous.messages, live.messages)) messages = upsertById(messages, m, 10_000)
+      for (const c of changedSince(previous.confirmations, live.confirmations)) confirmations = upsertById(confirmations, c, 10_000)
+      const steps = turn !== turnRevision ? live.steps ?? [] : [
+        ...mapFiltered(raw.steps, parseSupervisorStep), ...changedSince(previous.steps ?? [], live.steps ?? []),
+      ].reduce<readonly SupervisorStep[]>(withStep, [])
+      const dots = before.dots === snapshot.dots ? mapFiltered(raw.dots, parseDot) : snapshot.dots
       const activeDot = parseDot(raw.active_dot) ?? (targetDotId ? dots.find(d => d.id === targetDotId) ?? null : null)
+      if ((activeDot?.id ?? null) !== targetDotId) throw new Error('The requested Satrap is unavailable. Choose another conversation.')
       const workspaces: Record<string, WorkspaceView> = {}, workspaceIds: string[] = []
       if (Array.isArray(raw.workspaces)) {
         for (const item of raw.workspaces) {
@@ -341,34 +363,35 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       }
       const ap = isPlainObject(raw.autopilot) ? makeLocalAutopilotRow(raw.autopilot.enabled === true, raw.autopilot.mode === 'observe' ? 'observe' : 'auto') : undefined
       if (raw.control !== undefined) publishControl({ phase: 'ready', data: parseControlSnapshot(raw.control) })
-      if (targetDotId !== snapshot.activeDotId) return
       const working = opening === activityRevision ? raw.working === true : snapshot.hub.supervisor.busy
+      const workingSince = opening === activityRevision ? parseWorkingSince(working, raw.working_since) : snapshot.hub.supervisor.workingSince ?? null
       update(p => ({
-        ...p, hostname, dots, activeDotId: activeDot?.id ?? null, activeDot, inboxUnread: num(raw.inbox_unread),
+        ...p, hostname, dots, activeDot, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
         hub: {
           ...p.hub, connection: { state: 'live' }, selfUserId: 'local-owner',
           machines: { phase: 'ready', list: [localMachine(hostname, workspaceIds)] }, workspaces,
-          supervisor: { phase: 'ready', busy: working, working, messages, confirmations, steps },
-          supervisorConfig: { ...parseLocalConfig(raw.config, hostname), options: p.hub.supervisorConfig.options },
+          supervisor: { phase: 'ready', busy: working, working, workingSince, messages, confirmations, steps },
+          supervisorConfig: p.hub.supervisorConfig.config !== before.hub.supervisorConfig.config ? p.hub.supervisorConfig
+            : { ...parseLocalConfig(raw.config, hostname), options: p.hub.supervisorConfig.options },
           autopilot: { phase: 'ready', canEdit: true, ...(ap === undefined ? {} : { all: ap }), rows: [], unsupported: false },
         },
       }))
       for (const card of confirmations) void loadRunPreview(card)
-    } catch (e) { if (!disposed) patchSup(s => ({ ...s, phase: 'error', error: errText(e, 'Unable to connect to Local Superagent.') })) }
+    } catch (e) { if (current()) patchSup(s => ({ ...s, phase: 'error', error: errText(e, 'Unable to connect to Local Superagent.') })) }
   }
 
   const send = async (text: string): Promise<boolean> => {
+    const request = openRevision, revision = activityRevision
+    const current = () => !disposed && request === openRevision
     try {
-      const revision = activityRevision
       const raw = await bridge.call('superagent.send', snapshot.activeDotId ? { text, dot_id: snapshot.activeDotId } : { text })
-      if (disposed) return false
       if (!isPlainObject(raw) || raw.accepted !== true) {
-        patchSup(s => ({ ...s, error: isPlainObject(raw) && typeof raw.error === 'string' ? raw.error : 'Message was not accepted.' }))
+        if (current()) patchSup(s => ({ ...s, error: isPlainObject(raw) && typeof raw.error === 'string' ? raw.error : 'Message was not accepted.' }))
         return false
       }
-      if (revision === activityRevision) patchSup(s => ({ ...s, working: true, busy: true }))
+      if (current()) patchSup(({ error: _error, ...s }) => revision === activityRevision ? { ...s, working: true, busy: true } : s)
       return true
-    } catch (e) { if (!disposed) patchSup(s => ({ ...s, error: errText(e, 'Send failed') })); return false }
+    } catch (e) { if (current()) patchSup(s => ({ ...s, error: errText(e, 'Send failed') })); return false }
   }
 
   const callFallback = async (primary: [string, Record<string, unknown>], fallback: [string, Record<string, unknown>], ok: (v: unknown) => boolean): Promise<unknown> => {
@@ -446,30 +469,40 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     }
   }
 
-  const loadDots = async (): Promise<void> => {
-    update(p => ({ ...p, dotsLoading: true }))
+  // A failed refresh must not replace the last successful list with an empty state.
+  // Serialize actions with refreshes for the same tab, leaving other tabs usable.
+  const runPanel = async (panel: PanelName, task: () => Promise<void>): Promise<void> => {
+    const loading = `${panel}Loading` as const
+    if (disposed || snapshot[loading]) return
+    update(p => {
+      const { [panel]: _previous, ...panelErrors } = p.panelErrors
+      return { ...p, [loading]: true, panelErrors }
+    })
     try {
-      const raw = await bridge.call('superagent.list', { kind: 'dots' })
-      if (!disposed) applyDots(isPlainObject(raw) ? mapFiltered(raw.dots, parseDot) : [], false)
-    } catch { if (!disposed) update(p => ({ ...p, dotsLoading: false })) }
+      await task()
+      update(p => ({ ...p, [loading]: false }))
+    } catch (e) {
+      update(p => ({ ...p, [loading]: false, panelErrors: { ...p.panelErrors, [panel]: errText(e, 'Request failed.') } }))
+    }
   }
 
-  const loadWatches = async (): Promise<void> => {
-    update(p => ({ ...p, watchesLoading: true }))
-    try {
-      const [wRaw, mRaw, sRaw] = await Promise.all([
-        bridge.call('superagent.list', { kind: 'watches' }),
-        bridge.call('superagent.list', { kind: 'memory' }),
-        bridge.call('superagent.list', { kind: 'schedules' }),
-      ])
-      if (disposed) return
-      update(p => ({
-        ...p, watchesLoading: false,
-        watches: isPlainObject(wRaw) ? mapFiltered(wRaw.watches, parseWatch) : [],
-        memory: isPlainObject(mRaw) ? mapFiltered(mRaw.entries, parseMemory) : [],
-        schedules: isPlainObject(sRaw) ? mapFiltered(sRaw.schedules, parseSchedule) : [],
-      }))
-    } catch { if (!disposed) update(p => ({ ...p, watchesLoading: false })) }
+  const checked = (raw: unknown, field?: string): Record<string, unknown> => {
+    if (!isPlainObject(raw) || raw.ok !== true || (field && !Array.isArray(raw[field])))
+      throw new Error((isPlainObject(raw) && trimStr(raw.error)) || 'Could not verify the response. Refresh to check the latest status.')
+    return raw
+  }
+  const list = async (kind: string, field = kind) => checked(await bridge.call('superagent.list', { kind }), field)[field]
+  const refreshDots = async (): Promise<void> => {
+    const before = snapshot.dots
+    const dots = mapFiltered(await list('dots'), parseDot)
+    if (before === snapshot.dots) applyDots(dots)
+  }
+  const refreshWatches = async (): Promise<void> => {
+    const [watches, memory, schedules] = await Promise.all([list('watches'), list('memory', 'entries'), list('schedules')])
+    update(p => ({
+      ...p, watches: mapFiltered(watches, parseWatch), memory: mapFiltered(memory, parseMemory),
+      schedules: mapFiltered(schedules, parseSchedule),
+    }))
   }
 
   return {
@@ -480,46 +513,76 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     selectDot: dotId => open(dotId),
     send,
     async cancel() {
-      try { const r = await bridge.call('superagent.cancel', snapshot.activeDotId ? { dot_id: snapshot.activeDotId } : {}); return isPlainObject(r) && r.cancelled === true }
-      catch { return false }
-    },
-    async respond(confirmationId, decision) { await bridge.call('superagent.respond', { confirmation_id: confirmationId, decision }) },
-    loadModelOptions, saveModel, saveAutopilot, loadDots,
-    async controlDot(dotId, action) {
-      const res = await bridge.call('superagent.control', { dot: { id: dotId, action } })
-      if (disposed) return
-      if (isPlainObject(res) && Array.isArray(res.dots)) applyDots(mapFiltered(res.dots, parseDot))
-      else await loadDots()
-    },
-    async loadInbox() {
-      update(p => ({ ...p, inboxLoading: true }))
+      const request = openRevision
       try {
-        const raw = await bridge.call('superagent.list', { kind: 'inbox', limit: 50 })
-        if (disposed) return
-        const inbox = isPlainObject(raw) ? mapFiltered(raw.items, parseInboxItem) : []
-        update(p => ({ ...p, inbox, inboxUnread: isPlainObject(raw) ? num(raw.unread_count, inbox.filter(i => !i.read).length) : 0, inboxLoading: false }))
-      } catch { if (!disposed) update(p => ({ ...p, inboxLoading: false })) }
+        if (snapshot.activeDotId && !snapshot.dots.some(d => d.id === snapshot.activeDotId))
+          throw new Error('This Satrap is unavailable. Refresh to check its status.')
+        const r = await bridge.call('superagent.cancel', snapshot.activeDotId ? { dot_id: snapshot.activeDotId } : {})
+        if (isPlainObject(r) && r.cancelled === true) return true
+        throw new Error('Could not stop this turn. Check its status and try again.')
+      } catch (e) {
+        if (request === openRevision) patchSup(s => ({ ...s, error: errText(e, 'Could not stop this turn.') }))
+        return false
+      }
     },
-    async markInboxRead(target) {
-      const res = await bridge.call('superagent.control', { inbox_read: target })
-      if (disposed) return
-      update(p => ({ ...p, inboxUnread: isPlainObject(res) ? num(res.unread_count) : 0, inbox: p.inbox.map(i => (target === 'all' || i.id === target ? { ...i, read: true } : i)) }))
+    async respond(confirmationId, decision) {
+      const card = snapshot.hub.supervisor.confirmations.find(c => c.id === confirmationId)
+      if (!card || card.state !== 'pending' || card.auto || disposed) return
+      const sending: SupervisorConfirmation = { ...card, state: 'confirming' }
+      patchSup(({ error: _error, ...s }) => ({ ...s, confirmations: upsertById(s.confirmations, sending, 10_000) }))
+      try {
+        const result = await bridge.call('superagent.respond', { confirmation_id: confirmationId, decision })
+        if (!isPlainObject(result) || result.ok !== true) throw new Error('Could not verify the decision. Refresh to check the action.')
+        const outcome = parseConfirmation({ id: confirmationId, state: result.state })
+        if (!outcome || outcome.state === 'pending') throw new Error('The decision is still pending. Refresh to check the action.')
+        patchSup(s => ({ ...s, confirmations: s.confirmations.map(c => c === sending ? { ...c, state: outcome.state } : c) }))
+      } catch (e) {
+        patchSup(s => s.confirmations.includes(sending)
+          ? { ...s, confirmations: s.confirmations.map(c => c === sending ? card : c), error: errText(e, 'Unable to submit the decision.') } : s)
+      }
     },
+    loadModelOptions, saveModel, saveAutopilot,
+    loadDots: () => runPanel('dots', refreshDots),
+    controlDot: (dotId, action) => runPanel('dots', async () => {
+      const before = snapshot.dots
+      const res = checked(await bridge.call('superagent.control', { dot: { id: dotId, action } }))
+      if (disposed || before !== snapshot.dots) return
+      if (Array.isArray(res.dots)) applyDots(mapFiltered(res.dots, parseDot))
+      else await refreshDots()
+    }),
+    loadInbox: () => runPanel('inbox', async () => {
+      const before = snapshot.inbox
+      const raw = checked(await bridge.call('superagent.list', { kind: 'inbox', limit: 50 }), 'items')
+      const items = mapFiltered(raw.items, parseInboxItem)
+      update(p => {
+        const incoming = changedSince(before, p.inbox)
+        const ids = new Set(incoming.map(i => i.id))
+        return { ...p, inbox: [...incoming, ...items.filter(i => !ids.has(i.id))],
+          inboxUnread: incoming.length ? p.inboxUnread : num(raw.unread_count, items.filter(i => !i.read).length) }
+      })
+    }),
+    markInboxRead: target => runPanel('inbox', async () => {
+      const seen = new Set(snapshot.inbox)
+      const res = checked(await bridge.call('superagent.control', { inbox_read: target }))
+      if (typeof res.unread_count !== 'number') throw new Error('Could not verify read status. Refresh the inbox.')
+      const count = res.unread_count
+      update(p => {
+        const inbox = p.inbox.map(i => seen.has(i) && (target === 'all' || i.id === target) ? { ...i, read: true } : i)
+        return { ...p, inbox, inboxUnread: Math.max(count, inbox.filter(i => !i.read).length) }
+      })
+    }),
     async generateBriefing() {
       await send('Generate an executive briefing using briefing_generate covering active Satraps, recent World Watch changes, Inbox items, and current workspace status.')
     },
-    loadWatches,
-    async controlWatch(watchId, action, enabled) {
-      await bridge.call('superagent.control', { watch: { id: watchId, action, ...(enabled === undefined ? {} : { enabled }) } })
-      if (!disposed) await loadWatches()
-    },
-    async loadJobs() {
-      update(p => ({ ...p, jobsLoading: true }))
-      try {
-        const raw = await bridge.call('superagent.list', { kind: 'jobs' })
-        if (!disposed) update(p => ({ ...p, jobs: isPlainObject(raw) ? mapFiltered(raw.jobs, parseJob) : [], jobsLoading: false }))
-      } catch { if (!disposed) update(p => ({ ...p, jobsLoading: false })) }
-    },
+    loadWatches: () => runPanel('watches', refreshWatches),
+    controlWatch: (watchId, action, enabled) => runPanel('watches', async () => {
+      checked(await bridge.call('superagent.control', { watch: { id: watchId, action, ...(enabled === undefined ? {} : { enabled }) } }))
+      if (!disposed) await refreshWatches()
+    }),
+    loadJobs: () => runPanel('jobs', async () => {
+      const jobs = mapFiltered(await list('jobs'), parseJob)
+      update(p => ({ ...p, jobs }))
+    }),
     dispose() { disposed = true; unsubEvents(); listeners.clear(); controlClient.dispose() },
   }
 }

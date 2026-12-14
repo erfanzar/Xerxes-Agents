@@ -14,7 +14,7 @@ import { AGY_SCHEDULE_READ_ONLY_NOTICE, AcpCustomizePanel, ScheduleActivity } fr
 import { ExecutionDetails, ToolCallRow } from '../src/desktop/renderer/Execution.js'
 import { FileToolRow, fileToolOf, fileToolStats } from '../src/desktop/renderer/FileToolRow.js'
 import { ANTIGRAVITY_COMMIT_AND_PUSH_PROMPT, ANTIGRAVITY_PULL_REQUEST_PROMPT, ANTIGRAVITY_REVIEW_PROMPT, isAntigravityAcpSession, prefillComposerPrompt } from '../src/desktop/renderer/GitPanel.js'
-import { Store, parseAcpSessionBinding, type AcpSessionBinding, type Snapshot } from '../src/desktop/renderer/store.js'
+import { Store, parseAcpSessionBinding, type AcpSessionBinding, type PickerProfile, type Snapshot } from '../src/desktop/renderer/store.js'
 import { T3ModelPicker } from '../src/desktop/renderer/T3ModelPicker.js'
 import { toolImagesOf } from '../src/desktop/renderer/toolImages.js'
 import type { ToolItem } from '../src/desktop/renderer/types.js'
@@ -95,6 +95,49 @@ afterEach(() => {
 })
 
 describe('Desktop & VS Code ACP Compatibility + Antigravity Wire Hygiene', () => {
+  test('picker lists every account, keeps partial results, and applies the exact route to this conversation only', async () => {
+    const { store, bridge } = await setupStore({
+      provider_list: () => ({ ok: true, profiles: [
+        { name: 'a', label: 'Work', model: 'shared', provider: 'openai' },
+        { name: 'b', label: 'Personal', model: 'shared', provider: 'openai', active: true },
+        { name: 'slow', model: 'fallback', provider: 'local' },
+      ] }),
+      fetch_models: p => p.profile_name === 'slow' ? { ok: false, error: 'Timed out' }
+        : { ok: true, models: ['shared', 'shared', 'large'], catalog: [{ id: 'large', display_name: 'Large model' }] },
+      set_model: p => ({ ok: true, model: p.model }),
+    })
+    const updates: (readonly PickerProfile[])[] = []
+    const read = () => store.loadPickerProfiles(new AbortController().signal, rows => updates.push(rows))
+    await read()
+    expect(updates[0]?.map(p => p.models.length)).toEqual([1, 1, 1])
+    const rows = updates.at(-1)!
+    expect(rows.map(p => p.name)).toEqual(['b', 'a', 'slow'])
+    expect(rows[1]?.models.map(m => m.id)).toEqual(['shared', 'large'])
+    expect(rows[1]?.models[1]?.label).toBe('Large model')
+    expect(rows[2]).toMatchObject({ warning: 'Timed out', models: [{ id: 'fallback' }] })
+    expect(bridge.calls.some(c => ['provider_select', 'set_model', 'acp.connect', 'acp.disconnect'].includes(c.method))).toBe(false)
+    await read()
+    expect(bridge.calls.filter(c => c.method === 'fetch_models' && c.params?.profile_name).map(c => c.params?.profile_name)).toEqual(['a', 'b', 'slow', 'slow'])
+    expect(await store.pickProfileModel(rows[1]!, 'shared')).toBe(true)
+    expect(bridge.calls.find(c => c.method === 'set_model')?.params).toEqual({ session_key: store.getSnapshot().sessionKey, provider_profile: 'a', model: 'shared', session_only: true })
+    expect(store.getSnapshot().model).toBe('shared')
+  })
+
+  test('picker only lists approved local relay routes and skips discovery after closing', async () => {
+    const { store, bridge } = await setupStore({
+      provider_list: p => ({ ok: true, local_setup: p.for_model_selection === true, profiles: ['one', 'two'].map(model => ({ name: 'approved', model, active: true })) }),
+    })
+    const updates: (readonly PickerProfile[])[] = []
+    const before = bridge.calls.length, closing = new AbortController()
+    const pending = store.loadPickerProfiles(closing.signal, rows => updates.push(rows))
+    closing.abort()
+    await pending
+    expect(updates).toHaveLength(0)
+    await store.loadPickerProfiles(new AbortController().signal, rows => updates.push(rows))
+    expect(updates.at(-1)?.[0]?.models.map(m => m.id)).toEqual(['one', 'two'])
+    expect(bridge.calls.slice(before).map(c => c.method)).toEqual(['provider_list', 'provider_list'])
+  })
+
   test('A.1 Antigravity schedule rows never submit manage_task kill prompts and render read-only notice', () => {
     const panelsSrc = readSrc('../src/desktop/renderer/DesktopPanels.tsx')
     expect(panelsSrc).not.toContain('Cancel background task')

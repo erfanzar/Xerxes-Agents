@@ -93,6 +93,27 @@ describe('Store workspace folds', () => {
     expect(snap().llmSteps).toBe(0); expect(snap().llmDurationMs).toBe(0); expect(snap().model).toBe('kimi-for-coding')
   })
 
+  test('a live preview restores the missing attachment in order and refuses stale or external image replies', async () => {
+    await tick()
+    const first = 'data:image/png;base64,AAAA', second = 'data:image/png;base64,BBBB', ref = `706690-${'c'.repeat(64)}`
+    const msg = { role: 'user', content: [
+      { type: 'text', text: 'compare' }, { type: 'image_url', image_url: { url: first } },
+      { type: 'text', text: '[image omitted: 690 KB]', xerxes_image_ref: ref },
+    ] }
+    let response: { ok: boolean; session_id: string; url: string } = { ok: true, session_id: INIT.session_id, url: second }
+    bridge.respondWith(m => m === 'session.history' ? { ok: true, session_id: INIT.session_id, history: { actions: [{ messages: [msg] }] } }
+      : m === 'session.image' ? response : defaultResp(m, {}))
+    bridge.push('turn_begin', { user_input: 'compare', image_count: 2, images: [first] })
+    await tick()
+    expect(snap().blocks.find(b => b.kind === 'user')).toMatchObject({ text: 'compare', images: [first, { ref }] })
+    expect(await store.loadTranscriptImage(ref)).toBe(second)
+    expect(callsOf(bridge, 'session.image')[0]?.params).toEqual({ session_id: INIT.session_id, session_key: snap().sessionKey, ref })
+    response = { ...response, session_id: 'changed' }
+    await expect(store.loadTranscriptImage(ref)).rejects.toThrow('Image unavailable')
+    response = { ...response, session_id: INIT.session_id, url: 'https://example.com/image.png' }
+    await expect(store.loadTranscriptImage(ref)).rejects.toThrow('Image unavailable')
+  })
+
   test('the session key is the one the daemon bound, even when a plain initialize is answered with another', async () => {
     await tick()
     bridge.respondWith(m => m === 'initialize' ? { ...INIT, session_id: 'rebound1', session: { id: 'rebound1', key: 'desktop-bound', title: '', cwd: '/repo', plan_mode: false } } : { ok: true, sessions: [] })
@@ -432,7 +453,7 @@ describe('Store workspace folds', () => {
   test('starts online after initialize and sends the desktop handshake', async () => {
     await tick()
     expect(snap().connection).toBe('online'); expect(snap().model).toBe('kimi-for-coding')
-    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.2' })
+    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.3' })
     expect(snap().daemonWarning).toBeNull()
   })
 
@@ -460,6 +481,29 @@ describe('Store workspace folds', () => {
     bridge.push('steer_input', { content: 'the runtime has workflow now, use it' }); expect(snap().queue).toHaveLength(2)
     bridge.push('steer_applied', { contents: ['the runtime has workflow now, use it'], count: 1 }); expect(snap().queue.map(i => i.text)).toEqual(['also rerun the sort suite'])
     bridge.push('steer_applied', { contents: ['also rerun the sort suite'], count: 1 }); expect(snap().queue).toHaveLength(0); expect(snap().turnActive).toBe(true)
+  })
+
+  test('each queued message has its own transcript receipt even with identical text and an attachment', async () => {
+    bridge.push('turn_begin', { user_input: 'Review the screen' })
+    const text = 'Check narrow windows too.\n'.repeat(80).trim()
+    const image = { id: 'a', mediaType: 'image/png', data: 'YWJj', name: 'screen.png' }
+    for (let i = 0; i < 2; i++) {
+      await store.steer(text, [image])
+      bridge.push('steer_input', { content: text, client_steer_id: callsOf(bridge, 'turn.steer')[i]!.params.client_steer_id })
+    }
+    const bubbles = () => snap().blocks.filter(b => b.kind === 'user' && b.text === text)
+    expect(bubbles()).toHaveLength(2)
+    expect(snap().queue.map(item => item.blockId)).toEqual(bubbles().map(b => b.id))
+    expect(bubbles()[0]).toMatchObject({ followUp: true, images: ['data:image/png;base64,YWJj'] })
+    const [first, second] = snap().queue
+    bridge.push('steer_applied', { contents: [text], count: 1 })
+    expect(snap().queue).toEqual([second!])
+    expect(await store.promoteQueued(first!.id)).toBe(false)
+    bridge.push('steer_applied', { contents: [text], count: 1 })
+    expect(snap().queue).toHaveLength(0)
+    expect(bubbles()).toHaveLength(2)
+    expect(callsOf(bridge, 'turn.steer')).toHaveLength(2)
+    expect(callsOf(bridge, 'turn.cancel')).toHaveLength(0)
   })
 
   test('a steer sent from the phone appears in the desktop chat when the model receives it', async () => {
@@ -732,11 +776,14 @@ describe('Store workspace folds', () => {
     await store.undoChanges(null); expect(snap().changes.map(c => c.path)).toEqual(['src/b.ts']); expect(snap().blocks.at(-1)?.kind).toBe('notice')
   })
 
-  test('createWorktree switches the shell into the created worktree', async () => {
-    const used: string[] = []; (bridge as XerxesLike).useWorkspace = async dir => { used.push(dir); return dir }
+  test('createWorktree opens a fresh session in the new worktree and keeps the unsent task', async () => {
+    const used: unknown[][] = []; (bridge as XerxesLike).openWorkspaceWindow = async (...args) => { used.push(args); return args[0] }
     bridge.respondWith(m => m === 'workspace.worktree' ? { ok: true, path: '/repo/repo-feat-x', branch: 'feat-x' } : { ok: true })
-    store.openTaskModal(); await store.createWorktree('feat x')
-    expect(hasCall(bridge, 'workspace.worktree')).toBe(true); expect(used).toEqual(['/repo/repo-feat-x']); expect(snap().taskModalOpen).toBe(false)
+    const draft = { kind: 'template', objective: 'Work in isolation', planFirst: true, model: 'm', agentPreset: 'default' } as const
+    store.openTaskModal(); await store.createWorktree('feat x', draft)
+    expect(hasCall(bridge, 'workspace.worktree')).toBe(true)
+    expect(used).toEqual([['/repo/repo-feat-x', undefined, { fresh: true, draft }]])
+    expect(snap().taskModalOpen).toBe(false)
   })
 
   test('edits fold into per-file changes with real hunks and stats', () => {

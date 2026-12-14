@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 
 import { CopyButton, copyToClipboard } from './CopyButton.js'
 import { ActionDialog } from './ActionDialog.js'
+import { useSideQuestionDraft } from './panelDrafts.js'
 import { RailStarters, sideStarters } from './RailStarters.js'
 import { T3Icon } from './T3Icons.js'
 import { Icon } from './Icon.js'
@@ -307,7 +308,7 @@ export function SideQuestionView({
             onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
               if (e.nativeEvent.isComposing) return
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (online && !streaming && draft.trim()) onSubmit() }
-              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (draft) onChangeDraft(''); else e.currentTarget.blur() }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.currentTarget.blur() }
             }}
           />
           <div className="side-question__toolbar">
@@ -343,7 +344,8 @@ export interface SideQuestionPanelProps {
 }
 
 export function SideQuestionPanel({ snap, initialDraft = '', defaultModelPickerOpen = false, onAsk, onClear, onSelectModel, onLoadModels }: SideQuestionPanelProps): ReactElement {
-  const [draft, setDraft] = useState(initialDraft), [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const { text: draft, write: setDraft, restore } = useSideQuestionDraft(snap, initialDraft)
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
   const turns = snap.sideQuestionTurns ?? [], streaming = Boolean(snap.sideQuestionStreaming)
@@ -355,7 +357,7 @@ export function SideQuestionPanel({ snap, initialDraft = '', defaultModelPickerO
     if (!clean || !online || streaming) return
     setDraft('')
     const ok = await (onAsk ? onAsk(clean, effectiveSelectedModel.trim() || undefined) : store.askSideQuestion(clean, effectiveSelectedModel.trim() || undefined))
-    if (!ok) setDraft(c => c || clean)
+    if (!ok) restore(draft)
   }
   const copyAll = (): void => {
     const formatted = turns.map(t => `Q: ${t.question}\n\n${t.answer || t.error || ''}`.trim()).join('\n\n---\n\n')
@@ -365,6 +367,7 @@ export function SideQuestionPanel({ snap, initialDraft = '', defaultModelPickerO
 
   return (
     <SideQuestionView
+      key={snap.sessionKey}
       turns={turns} online={online} streaming={streaming} turnActive={snap.turnActive} draft={draft} copied={copied}
       models={models} modelsLoading={modelsLoading} modelsError={modelsError} sessionModel={sessionModel}
       selectedModel={effectiveSelectedModel} defaultModelPickerOpen={defaultModelPickerOpen}

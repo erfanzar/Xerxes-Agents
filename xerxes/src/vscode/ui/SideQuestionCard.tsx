@@ -7,6 +7,7 @@ import { desktopCall, desktopError } from '../../desktop/renderer/desktopRpc.js'
 import { Icon } from '../../desktop/renderer/Icon.js'
 import { Markdown } from '../../desktop/renderer/markdown.js'
 import { bareModelName } from '../../desktop/renderer/Overlays.js'
+import { useSideQuestionDraft } from '../../desktop/renderer/panelDrafts.js'
 import { SideQuestionModelPicker, useSideQuestionModels, useSideQuestionScrollPin } from '../../desktop/renderer/SideQuestion.js'
 import {
   formatSideQuestionToolLabel, mergeSideQuestionTool, parseSideQuestionToolPayload, settleSideQuestionTools,
@@ -109,7 +110,8 @@ export interface SideQuestionCardProps {
 }
 
 export function SideQuestionCard({ snap, entries, defaultModelPickerOpen = false, onEntriesChange, onClear, onClose }: SideQuestionCardProps): ReactElement {
-  const [draft, setDraft] = useState(''), [copied, setCopied] = useState(false)
+  const { text: draft, write: setDraft, restore } = useSideQuestionDraft(snap)
+  const [copied, setCopied] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null), listRef = useRef<HTMLDivElement>(null), generationRef = useRef(0), copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => { if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current) }, [])
 
@@ -138,13 +140,17 @@ export function SideQuestionCard({ snap, entries, defaultModelPickerOpen = false
     if (!question || !online || streaming) return
     const chosenModel = effectiveSelectedModel.trim()
     setDraft('')
-    if (!onEntriesChange) { await store.askSideQuestion(question, chosenModel || undefined); return }
+    if (!onEntriesChange) {
+      if (!await store.askSideQuestion(question, chosenModel || undefined)) restore(draft)
+      return
+    }
     const requestId = createVscodeBtwRequestId(), history = buildVscodeBtwHistory(resolvedEntries), gen = generationRef.current
     onEntriesChange(prev => [...prev.filter(i => i.requestId !== requestId), { requestId, question, answer: '', ...(chosenModel || sessionModel ? { model: chosenModel || sessionModel } : {}), status: 'streaming' }])
     try {
       const raw = await desktopCall(window.xerxes, snap.sessionKey, 'session.side_question', { ...(snap.currentId ? { session_id: snap.currentId } : {}), request_id: requestId, question, ...(chosenModel ? { model: chosenModel } : {}), ...(history.length ? { history } : {}) })
       if (generationRef.current !== gen) return
       const ok = raw.ok !== false, answer = typeof raw.answer === 'string' ? raw.answer : '', model = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : undefined, errText = typeof raw.error === 'string' && raw.error.trim() ? raw.error.trim() : undefined
+      if (!ok) restore(draft)
       onEntriesChange(prev => prev.map(item => {
         if (item.requestId !== requestId) return item
         const tools = settleSideQuestionTools(item.tools, ok ? 'done' : 'error'), m = model ?? item.model
@@ -155,7 +161,7 @@ export function SideQuestionCard({ snap, entries, defaultModelPickerOpen = false
     } catch (failure) {
       if (generationRef.current !== gen) return
       const message = desktopError(failure)
-      setDraft(c => c || question)
+      restore(draft)
       onEntriesChange(prev => prev.map(item => {
         if (item.requestId !== requestId) return item
         const tools = settleSideQuestionTools(item.tools, 'error')
@@ -168,15 +174,15 @@ export function SideQuestionCard({ snap, entries, defaultModelPickerOpen = false
     if (!latestDone?.answer) return
     void navigator.clipboard?.writeText(latestDone.answer).then(() => { setCopied(true); if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current); copyTimerRef.current = setTimeout(() => setCopied(false), 1_400) }, () => undefined)
   }
-  const clearAll = () => { generationRef.current += 1; if (onClear) onClear(); else store.clearSideQuestion(); setDraft(''); inputRef.current?.focus() }
+  const clearAll = () => { generationRef.current += 1; if (onClear) onClear(); else store.clearSideQuestion(); inputRef.current?.focus() }
 
   return (
-    <section className="xv-btw" aria-label="Side question" onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCard() } }}>
+    <section className="xv-btw" aria-label="Side question" onKeyDown={e => { if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); closeCard() } }}>
       <header className="xv-btw__head">
         <span className="xv-btw__title">Side question</span><span className="xv-btw__badge">Temporary · read-only</span><span className="xv-btw__flex" />
         <div className="xv-btw__actions">
           {latestDone && <button type="button" className="xv-btw__action" title="Copy latest answer" onClick={copyLatest}><Icon name={copied ? 'check' : 'copy'} size={12} /><span>{copied ? 'Copied' : 'Copy'}</span></button>}
-          {resolvedEntries.length > 0 && <button type="button" className="xv-btw__action" title="Clear side thread" onClick={clearAll}><span>Clear</span></button>}
+          {resolvedEntries.length > 0 && <button type="button" className="xv-btw__action" disabled={streaming} title="Clear side thread" onClick={clearAll}><span>Clear</span></button>}
           <button type="button" className="xv-btw__close" aria-label="Close side question" title="Close (Esc; main task keeps running)" onClick={closeCard}><Icon name="close" size={13} /></button>
         </div>
       </header>
@@ -211,7 +217,7 @@ export function SideQuestionCard({ snap, entries, defaultModelPickerOpen = false
         {cardError && <p className="xv-btw__err" role="alert">{cardError}</p>}
       </div>
       <form className="xv-btw__form" onSubmit={e => void submit(e)}>
-        <input ref={inputRef} className="xv-btw__input" aria-label="Ask a side question" placeholder={!online ? 'Connect to runtime first…' : resolvedEntries.length > 0 ? 'Ask a follow-up side question…' : 'Ask aside (/btw). Never interrupts or pollutes chat…'} spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.nativeEvent.isComposing && e.key === 'Enter') e.preventDefault() }} />
+        <input ref={inputRef} className="xv-btw__input" aria-label="Ask a side question" placeholder={!online ? 'Connect to runtime first…' : resolvedEntries.length > 0 ? 'Ask a follow-up…' : 'Ask a side question…'} spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.nativeEvent.isComposing && e.key === 'Enter') e.preventDefault() }} />
         <button type="submit" className="xv-btw__send" disabled={!online || streaming || !stripLeadingBtwPrefix(draft)} title="Ask side question (Enter)" aria-label="Send side question"><Icon name="arrowUp" size={14} /></button>
       </form>
     </section>

@@ -58,22 +58,7 @@ export interface AcpDiscoveredSkill { readonly name: string; readonly descriptio
 export interface AcpBridgeDiff { readonly path: string; readonly old_text?: string; readonly new_text?: string }
 export interface AcpBridgeLocation { readonly path: string; readonly line?: number }
 
-export const DEFAULT_CLAUDE_CODE_MODELS: readonly AcpExternalModelOption[] = Object.freeze([
-  { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', description: 'Most capable Claude model for complex reasoning and engineering' },
-  { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', description: 'Balanced speed and intelligence for everyday coding' },
-  { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', description: 'Fastest, lightest Claude model for quick tasks' },
-  { id: 'opus', name: 'Opus', description: 'Claude Code CLI alias for the latest Opus model' },
-  { id: 'sonnet', name: 'Sonnet', description: 'Claude Code CLI alias for the latest Sonnet model' },
-  { id: 'haiku', name: 'Haiku', description: 'Claude Code CLI alias for the latest Haiku model' },
-])
-
-export const DEFAULT_CODEX_MODELS: readonly AcpExternalModelOption[] = Object.freeze([
-  { id: 'gpt-5.4', name: 'GPT-5.4', description: 'OpenAI Codex model' },
-  { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', description: 'Coding-specialized OpenAI Codex model' },
-  { id: 'gpt-5.2-codex', name: 'GPT-5.2 Codex', description: 'Reliable multi-step engineering Codex model' },
-  { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', description: 'Fast, lightweight OpenAI Codex model' },
-  { id: 'o3', name: 'o3', description: 'OpenAI reasoning model' },
-])
+export { DEFAULT_CLAUDE_CODE_MODELS, DEFAULT_CODEX_MODELS } from './companionModels.js'
 
 export const DEFAULT_CODEX_THOUGHT_LEVELS: readonly AcpExternalModeOption[] = Object.freeze([
   { id: 'low', name: 'Low', description: 'Fast responses with minimal reasoning' },

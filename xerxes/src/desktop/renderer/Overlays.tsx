@@ -231,7 +231,7 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
             <div className="settings-side__top">
               <div className="settings-search">
                 <T3Icon name="search" size={14} />
-                <input ref={searchInputRef} type="search" aria-label="Filter settings sections" aria-describedby={filterHintId} placeholder="Filter sections" value={tabFilter} onChange={e => setTabFilter(e.target.value)}
+                <input ref={searchInputRef} type="search" aria-label="Filter settings sections" aria-describedby={filterHintId} placeholder="Filter" value={tabFilter} onChange={e => setTabFilter(e.target.value)}
                   onKeyDown={e => {
                     if (e.nativeEvent.isComposing || !filteredTabs.length) return
                     if (e.key === 'Enter' && tabFilter.trim()) { e.preventDefault(); store.setSettingsTab(filteredTabs[0]!.id); mainRef.current?.focus({ preventScroll: true }) }
@@ -1247,7 +1247,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
       for (const p of snap.providers) if (!p.active) list.push({ id: `provider:${p.name}`, icon: 'spark', label: `Switch provider: ${p.label || p.name}`, hint: p.model || p.provider, run: () => store.selectProvider(p.name) })
       for (const c of snap.models) list.push({ id: `model:${c.id}`, icon: 'spark', label: `Switch model: ${c.id}`, hint: c.id === snap.model ? 'current' : c.provider, run: () => store.pickModel(c.id) })
       if (snap.connection === 'online') {
-        list.push({ id: 'new', icon: 'plus', label: 'New task…', hint: mac ? '⌥⌘N' : 'Ctrl+Alt+N', run: () => store.openTaskModal() }, { id: 'new-blank', icon: 'plus', label: 'New blank task', hint: mac ? '⌘N' : 'Ctrl+N', run: () => store.newChat() })
+        list.push({ id: 'new', icon: 'plus', label: 'New task…', hint: mac ? '⌥⌘N' : 'Ctrl+Alt+N', run: () => store.openTaskModal() })
         const seen = new Set<string>()
         for (const row of [...snap.live, ...snap.sessions]) {
           if (seen.has(row.id)) continue
@@ -1255,6 +1255,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
         }
       }
     }
+    if (snap.connection === 'online') list.push({ id: 'new-blank', icon: 'plus', label: 'New blank task', hint: mac ? '⌘N' : 'Ctrl+N', run: () => store.newChat() })
     for (const cmd of snap.commands) if (cmd.name !== 'goal' && cmd.name !== 'compact' && cmd.name !== 'plan') list.push({ id: `slash:${cmd.name}`, label: `/${cmd.name}`, hint: cmd.description || 'daemon command', prefill: `/${cmd.name} `, run: () => setNeedle(`/${cmd.name} `) })
     return list
   }, [snap.planMode, snap.turnActive, snap.connection, snap.models, snap.model, snap.live, snap.sessions, snap.providers, snap.commands, navigate, themeChoice, mac])

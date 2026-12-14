@@ -275,7 +275,7 @@ describe('Semantic Tool Formatting (Shell, Search, Web, Skill, MCP, Memory, Sche
       [createElement(XerxesStatusMark, { state: 'working', size: 20, live: true }), ['var(--x-title', 'xerxes-dot-grid']],
       [createElement(XerxesStatusMark, { state: 'done', size: 18, live: false }), ['var(--x-done']],
       [createElement(XerxesStatusMark, { state: 'failed', size: 18, live: true }), ['var(--x-failed']],
-      [createElement(XerxesStatusMark, { state: 'approval', size: 18, live: true }), ['var(--x-needs']],
+      [createElement(XerxesStatusMark, { state: 'approval', size: 18, live: true }), ['var(--x-title', 'xerxes-dot-grid']],
       [createElement(XerxesStatusMark, { state: 'working', size: 48, live: true }), ['var(--x-title', 'xerxes-dot-grid']],
     ] as const) {
       const html = render(el)

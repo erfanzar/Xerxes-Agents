@@ -446,7 +446,10 @@ describe('Production audit regressions — Desktop Store', () => {
       expect(liveSteerCalls).toHaveLength(0); expect(bridge.calls.some(c => c.method === 'turn.cancel')).toBe(true)
       expect(bridge.calls.some(c => c.method === 'turn.submit' && c.params.text === 'redirect now')).toBe(true)
 
-      bridge.push('turn_begin', { session_id: 's1', text: 'redirect now' }); await store.steerNow('promoted msg', [], { promotedFromQueue: true })
+      bridge.push('turn_begin', { session_id: 's1', text: 'redirect now' })
+      expect(await store.steer('promoted msg')).toBe(true)
+      expect(await store.promoteQueued(store.getSnapshot().queue[0]!.id)).toBe(true)
+      expect(bridge.calls.filter(c => c.method === 'turn.submit' && c.params.text === 'promoted msg')).toHaveLength(1)
       expect(bridge.calls.filter(c => c.method === 'turn.steer' && c.params.live === true)).toHaveLength(0)
       expect(bridge.calls.some(c => c.method === 'turn.cancel' && c.params.drop_pending_steers === true)).toBe(true)
     })

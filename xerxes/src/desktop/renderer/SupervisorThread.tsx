@@ -49,7 +49,7 @@ export function threadItems(messages: readonly SupervisorMessage[], records: rea
 const eventClock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 function EventRow({ line, now }: { readonly line: EventLine; readonly now: number }): ReactElement {
   const { record } = line, at = Date.parse(line.at)
-  const time = Number.isFinite(at) && at > 0 && (!record || record.createdAt)
+  const time = Number.isFinite(at) && at > 0
     ? <time className="xevent__time" dateTime={line.at} title={new Date(at).toLocaleString()}>{Math.abs(now - at) < 86_400_000 ? eventClock.format(at) : relativeTime(line.at, now)}</time> : null
   if (!record) return (
     <li className="xevent" data-tone={line.tone}><Icon name={TONE_ICON[line.tone]} size={14} /><span className="xevent__text">{line.text}</span>{line.count > 1 && <span className="xevent__count" aria-label={`${line.count} times`}>×{line.count}</span>}{time}</li>
@@ -58,13 +58,12 @@ function EventRow({ line, now }: { readonly line: EventLine; readonly now: numbe
   const icon = record.state === 'failed' ? 'error' : record.state === 'expired' ? 'clock' : record.state === 'cancelled' ? 'stop' : record.auto ? 'spark' : 'checkCircle'
   return (
     <li className="xevent" data-tone={line.tone}>
-      <details className="xevent__record" data-state={record.state}>
-        <summary>
+      <div className="xevent__record" data-state={record.state}>
+        <div className="xevent__heading">
           <Icon name={icon} size={15} />
           <span className="xevent__label">{action.label} {action.status}</span>
-          <span className="xevent__preview" data-code={action.run}>{record.message || action.detail}</span>
-          {time}<Icon name="chevron" size={12} />
-        </summary>
+          {time}
+        </div>
         <div className="xevent__body">
           {record.targets.length > 0 && <span className="xevent__targets">{record.targets.join(' · ')}</span>}
           {action.run ? <pre><code>{action.detail}</code></pre> : <p>{action.detail}</p>}
@@ -72,14 +71,38 @@ function EventRow({ line, now }: { readonly line: EventLine; readonly now: numbe
           {record.message && <p className="xevent__reason">{record.message}</p>}
           {record.confirmedBy && <span>{record.auto ? 'On behalf of' : 'Approved by'} {record.confirmedBy}</span>}
         </div>
-      </details>
+      </div>
     </li>
   )
 }
 
+function historyLabel(lines: readonly EventLine[]): string {
+  const first = lines[0]?.record
+  if (!first) return 'Action history'
+  const action = supervisorAction(first)
+  if (lines.length === 1) return `${action.label} ${action.status}`
+  const same = lines.every(({ record }) => record && record.state === first.state && Boolean(record.auto) === Boolean(first.auto))
+  if (!same) return `${lines.length} past actions`
+  const kind = action.run && lines.every(({ record }) => record && supervisorAction(record).label === action.label)
+    ? action.script ? 'scripts' : 'commands' : 'actions'
+  return `${lines.length} ${kind} ${action.status}`
+}
+
 function Events({ lines, now }: { readonly lines: readonly EventLine[]; readonly now: number }): ReactElement {
+  const history = lines.filter(l => l.record && l.record.state !== 'failed')
+  const notices = lines.filter(l => !l.record || l.record.state === 'failed')
+  return <>
+    {history.length > 0 && <details className="xevents__history">
+      <summary><Icon name="chevron" size={12} />{historyLabel(history)}</summary>
+      <ul className="xevents__list">{history.map(line => <EventRow key={line.id} line={line} now={now} />)}</ul>
+    </details>}
+    {notices.length > 0 && <Notices lines={notices} now={now} />}
+  </>
+}
+
+function Notices({ lines, now }: { readonly lines: readonly EventLine[]; readonly now: number }): ReactElement {
   const [expanded, setExpanded] = useState(false)
-  const hidden = lines.length > VISIBLE_EVENTS + 1 ? lines.length - VISIBLE_EVENTS : 0
+  const hidden = lines.length > VISIBLE_EVENTS + 1 && !lines.some(l => l.tone === 'error' || l.tone === 'attention') ? lines.length - VISIBLE_EVENTS : 0
   const row = (line: EventLine) => <EventRow key={line.id} line={line} now={now} />
   return <>
     {hidden > 0 && <details className="xevents__more" onToggle={e => setExpanded(e.currentTarget.open)}>
@@ -111,7 +134,7 @@ function MessageRow({ message: m, now, pending = false, assistantLabel = 'XERXES
       <div className="msg msg--agent"><Markdown text={m.text} className="msg__text" /></div>
     </li>
   ) : (
-    <li className={`supervisor__message supervisor__message--user${pending ? ' supervisor__message--pending' : ''}`}>
+    <li className={`supervisor__message supervisor__message--user${pending ? ' supervisor__message--pending' : ''}`} data-turn-anchor={m.id}>
       <div className="msg msg--user"><div className="msg__text">{m.text}</div></div>
       <p className="xmsg__meta">{pending ? 'You' : m.author ?? 'You'}{m.source === 'voice' ? ' · voice' : ''} · {time}</p>
     </li>

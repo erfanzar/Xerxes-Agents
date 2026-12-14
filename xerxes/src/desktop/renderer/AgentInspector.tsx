@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { pageIsInactive } from './pageVisibility.js'
+import { usePanelDraft } from './panelDrafts.js'
 import { agentState } from './AgentRoster.js'
 import { desktopCall, desktopError, record, text, type RpcRecord } from './desktopRpc.js'
 import { OutputViewer, readableOutput } from './OutputViewer.js'
@@ -113,7 +114,7 @@ export function AgentInspector({ row, sessionKey, online }: { row: SessionRow; r
       </div>
       {scroll.showJumpLatest && blocks.length > 0 && <div className="jump-latest-dock" data-scroll-ignore="true"><button type="button" className="jump-latest" data-working={active || undefined} title={active ? 'Still working · Jump to latest' : 'Jump to latest'} onClick={scroll.scrollToLatest}><span className="jump-latest__label">{active ? 'Still working · Jump to latest' : 'Jump to latest'}</span> <Icon name="chevron" size={12} /></button></div>}
     </div>
-    {prov ? <div className="agent-dock agent-dock--readonly composer-wrap" role="note"><div className="composer-dock"><p><strong>{prov.head}</strong>{' '}{prov.body}</p></div></div> : <AgentDock key={row.id} id={row.id} title={row.title} active={active} online={online} />}
+    {prov ? <div className="agent-dock agent-dock--readonly composer-wrap" role="note"><div className="composer-dock"><p><strong>{prov.head}</strong>{' '}{prov.body}</p></div></div> : <AgentDock key={row.id} sessionKey={sessionKey} id={row.id} title={row.title} active={active} online={online} />}
   </section>
 }
 
@@ -130,12 +131,13 @@ export function AgentDetailsCard({ row, rows, sessionKey }: { row: SessionRow; r
     <details className="agent-card__fold"><summary>Runtime details</summary><dl className="agent-card__facts"><dt>Agent ID</dt><dd>{info?.provisional ? state.priority < 2 ? 'Not assigned yet' : 'Not recorded' : row.id}</dd>{info?.toolCount !== undefined && <><dt>Tools</dt><dd>{info.toolCount}</dd></>}{info?.inputTokens !== undefined && <><dt>Input tokens</dt><dd>{info.inputTokens.toLocaleString()}</dd></>}{info?.outputTokens !== undefined && <><dt>Output tokens</dt><dd>{info.outputTokens.toLocaleString()}</dd></>}</dl></details>
   </section>
 }
-function AgentDock({ id, title, active, online }: { id: string; title: string; active: boolean; online: boolean }): ReactElement {
-  const [message, setMessage] = useState(''), [busy, setBusy] = useState<'' | 'send' | 'stop' | 'retry'>(''), [feedback, setFeedback] = useState<{ readonly text: string; readonly failed: boolean } | null>(null)
+function AgentDock({ sessionKey, id, title, active, online }: { sessionKey: string; id: string; title: string; active: boolean; online: boolean }): ReactElement {
+  const { text: message, read, write: setMessage } = usePanelDraft(JSON.stringify(['agent', sessionKey, id]))
+  const [busy, setBusy] = useState<'' | 'send' | 'stop' | 'retry'>(''), [feedback, setFeedback] = useState<{ readonly text: string; readonly failed: boolean } | null>(null)
   const run = async (action: 'send' | 'stop' | 'retry'): Promise<void> => {
     if (busy) return
     setBusy(action); setFeedback(null)
-    try { setFeedback({ text: action === 'send' ? await store.steerAgent(id, message) : await store.controlAgent(id, action, message), failed: false }); if (action !== 'stop') setMessage('') }
+    try { setFeedback({ text: action === 'send' ? await store.steerAgent(id, message) : await store.controlAgent(id, action, message), failed: false }); if (action !== 'stop' && read() === message) setMessage('') }
     catch (error) { setFeedback({ text: desktopError(error), failed: true }) } finally { setBusy('') }
   }
   return <fieldset className="agent-dock composer-wrap" disabled={!online}><legend className="visually-hidden">Control {title}</legend>

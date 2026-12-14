@@ -57,7 +57,7 @@ test('native installer writes Bun and ACP launchers against an explicit local so
 
   const launcher = await execute([join(binDir, 'xerxes'), '--version'])
   expect(launcher.exitCode, launcher.stderr).toBe(0)
-  expect(launcher.stdout.trim()).toBe('0.10.2')
+  expect(launcher.stdout.trim()).toBe('0.10.3')
 
   expect(await Bun.file(join(binDir, 'xerxes-acp')).text()).toContain("/xerxes/dist/cli.js' acp \"$@\"")
   expect(await Bun.file(join(binDir, 'xerxes-acp')).exists()).toBeTrue()

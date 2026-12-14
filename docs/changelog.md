@@ -7,6 +7,15 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.3 — 2026-12-14
+
+- **Models and workspaces.** Search across configured providers in **All models**, or filter by provider. Click the workspace name in the new thread heading to switch projects and keep your draft.
+- **Image attachments.** Large screenshots load on demand in their original order. If a thumbnail fails to load, retry it from the message.
+- **Conversation history.** Jump to earlier messages, preview replies and bookmark turns in chat and Superagent. Restored replies no longer repeat streamed text.
+- **Follow-ups and approvals.** Follow-ups appear once, in full, with a delivery status while queued. Superagent groups completed approvals with the work they belong to and keeps pending decisions visible.
+- **Superagent dictation.** The microphone, animated recording outline and send controls now match chat.
+- **HTML previews.** Local HTML files open in an isolated offline preview with JavaScript and local images. Switch to **Static preview** to turn scripts off.
+
 ## 0.10.2 — 2026-12-14
 
 - **Question recovery.** Xerxes checks reply access automatically. If an older connection owns the question, **Recover turn…** lets you stop that turn or ask for a fresh question without replaying your earlier answer.

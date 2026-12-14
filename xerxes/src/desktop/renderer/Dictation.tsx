@@ -70,7 +70,9 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
       onPreview?.(words)
     }).then(text => {
       if (take !== current.current || (take.prompt && !take.prompt.restore())) return
-      current.current = null; take.submit?.(insert.current(text))
+      current.current = null
+      const previous = insert.current(text)
+      take.submit?.(previous)
     }).catch(failure => {
       if (!take.controller.signal.aborted) { take.prompt?.restore(); onPreview?.(''); setError(message(failure)) }
     }).finally(() => {
@@ -117,7 +119,7 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
     <button ref={button} type="button" className={compact ? 'cchip composer__icon' : 'cchip'} aria-label={label} aria-pressed={Boolean(step)} title={hint} aria-keyshortcuts={mac ? 'Meta+Shift+D' : 'Control+Shift+D'}
       onPointerDown={e => { if (e.button !== 0 || !e.isPrimary) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); press('pointer') }}
       onPointerUp={() => release('pointer')} onPointerCancel={cancel} onClick={e => { if (!e.detail) press('click') }}>
-      {compact && recording && <VoiceMeter recording={recording} />}
+      {compact && recording && <VoiceMeter recording={recording} host={host ?? null} />}
       <Icon name={recording ? 'check' : step ? 'spinner' : 'mic'} size={16} />{!compact && (step ? label : 'Test microphone')}
     </button>
     {host && error && createPortal(<div className="voice-error-host"><div className="dictation-error" role="alert"><strong>Couldn’t dictate</strong><span>{error}</span><div className="voice-actions">{onSettings && <button type="button" className="cchip" onClick={() => { setError(''); onSettings() }}>Voice settings</button>}<button type="button" className="cchip" onClick={() => setError('')}>Dismiss</button></div></div></div>, host)}

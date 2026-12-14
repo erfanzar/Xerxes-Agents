@@ -135,6 +135,7 @@
   & .composer__toolbar{& .composer__icon{width:28px;padding:0;flex:none}& .t3-model-trigger{min-width:0;max-width:100%;height:28px;padding:0 8px;gap:5px;border-radius:8px;overflow:hidden;font-size:var(--ui-font)}& .t3-model-trigger__name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}& .t3-model-trigger__effort{flex:none;white-space:nowrap}}
   & .composer__toolbar .composer__aside-icon.is-on{background:var(--x-accent-soft);color:var(--x-accent-text,var(--x-accent))}
   & .composer__toolbar .chipanchor{min-width:0;max-width:100%;&>.cchip{max-width:100%}}
+  & .composer__toolbar .chipanchor.composer__runtime{flex:0 1 auto}
   & .composer-task-summary>button{padding:4px 2px}
   & .xv-sheet-host{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;min-height:0;background:var(--x-screen);& .studio-backdrop{position:absolute;inset:0;z-index:auto}}
   & .xv-stage--with-nav .xv-sheet-host .studio-sheet>header,& .modal.xcontrols>.modal__side .cap,& .modal.xcontrols>.modal__side .mtab.xcontrols__tab .xcontrols__hint{display:none}

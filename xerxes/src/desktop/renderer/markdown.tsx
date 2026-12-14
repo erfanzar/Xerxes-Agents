@@ -32,8 +32,14 @@ const AGY_BRAIN_PATH_RE = /\/brain\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/([^/]+)$/i
 const HTML_TAG_HINT_RE = /<\s*(?:!doctype|html|head|body|div|canvas|svg|script|style|section|main|header|article|p|span|button|input)\b/i
 const STRUCTURAL_RE = /^\s*(```|~~~|\$\$|\\\[|#{1,6}\s|[-*]\s|\d+[.)]\s|\||>\s?|(-{3,}|\*{3,}|_{3,})\s*$|<xerxes-embed\b|<agent-embed\b)/i
 const GFM_ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i
-const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/
-const LINK_RE = /^\[([^\]]+)\]\(([^)\s]*)(?:\s+"[^"]*")?\)$/
+// Use the same destination grammar for tokenizing and extracting the link.
+// Whitespace inside the delimiters is legal, and <...> can contain spaces.
+const LINK_DESTINATION = /(?:<[^<>\n]+>|[^\s)<>]+|(?=\)))/.source
+const LINK_SUFFIX = /(?:\s+"[^"]*")?\s*\)/.source
+const LINK_START = /\]\(\s*/.source
+const LINK_RE = new RegExp('^\\[([^\\]]+)' + LINK_START + '(' + LINK_DESTINATION + ')' + LINK_SUFFIX + '$')
+const IMAGE_RE = new RegExp('^!\\[([^\\]]*)' + LINK_START + '(' + LINK_DESTINATION + ')' + LINK_SUFFIX + '$')
+const destination = (raw = ''): string => raw.startsWith('<') ? raw.slice(1, -1) : raw
 const LINK_LABEL_FORMAT_RE = /[`*_~$\\]/
 const INLINE_FAST_RE = /[`*_~[$\\]/
 const hasSwarmWord = (s: string): boolean =>
@@ -42,9 +48,9 @@ let boardHintRe: RegExp | null = null
 let inlineSwarmRe: RegExp | null = null
 // Lookbehind-free so JSC Yarr JIT compiles the hot inline regex.
 const INLINE_CORE_BODY =
-  `(\`[^\`]+\`)|(!\\[[^\\]]*\\]\\([^)\\s]+(?:\\s+"[^"]*")?\\))|(\\*\\*\\*[^*\\n]+\\*\\*\\*)`
+  `(\`[^\`]+\`)|(!\\[[^\\]]*${LINK_START}${LINK_DESTINATION}${LINK_SUFFIX})|(\\*\\*\\*[^*\\n]+\\*\\*\\*)`
   + `|(\\*\\*[^*]+\\*\\*|__[^_\\s](?:[^_\\n]*[^_\\s])?__)|(\\*[^*\\s][^*]*\\*|_[^_\\s](?:[^_\\n]*[^_\\s])?_)`
-  + `|(~~[^~\\s](?:[^~\\n]*[^~\\s])?~~)|(\\[[^\\]]+\\]\\([^)\\s]*(?:\\s+"[^"]*")?\\))|(\\$[^\\s$](?:[^$\\n]*[^\\s$])?\\$|\\\\\\([^\\n]+?\\\\\\))`
+  + `|(~~[^~\\s](?:[^~\\n]*[^~\\s])?~~)|(\\[[^\\]]+${LINK_START}${LINK_DESTINATION}${LINK_SUFFIX})|(\\$[^\\s$](?:[^$\\n]*[^\\s$])?\\$|\\\\\\([^\\n]+?\\\\\\))`
 const INLINE_CORE_RE = new RegExp(INLINE_CORE_BODY, 'g')
 
 const ATTR_RES: Record<string, RegExp> = {
@@ -261,7 +267,7 @@ function inlinePieces(line: string, bareUrls = true): ReactNode[] {
         : looksLikeFilePath(text) ? <ChatLink key={key++} label={<code>{text}</code>} href={text} className="md__link--code" /> : <code key={key++}>{text}</code>)
     } else if (image) {
       const p = IMAGE_RE.exec(image)
-      if (p) pieces.push(<ChatImage key={key++} alt={p[1] ?? ''} src={p[2] ?? ''} />)
+      if (p) pieces.push(<ChatImage key={key++} alt={p[1] ?? ''} src={destination(p[2])} />)
       else plain(raw)
     } else if (boldItalic) { pieces.push(<strong key={key++}><em>{inlinePieces(boldItalic.slice(3, -3), false)}</em></strong>); re.lastIndex = resumeAt }
     else if (bold) { pieces.push(<strong key={key++}>{inlinePieces(bold.slice(2, -2), false)}</strong>); re.lastIndex = resumeAt }
@@ -273,7 +279,8 @@ function inlinePieces(line: string, bareUrls = true): ReactNode[] {
         const rawLabel = p[1] ?? ''
         const label: ReactNode = LINK_LABEL_FORMAT_RE.test(rawLabel) ? inlinePieces(rawLabel, false) : rawLabel
         re.lastIndex = resumeAt
-        pieces.push(<ChatLink key={key++} label={label} href={p[2] ?? ''} />)
+        const href = p[2] ?? ''
+        pieces.push(<ChatLink key={key++} label={label} href={destination(href)} />)
       } else plain(raw)
     }
     last = end

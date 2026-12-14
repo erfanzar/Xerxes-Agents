@@ -157,8 +157,20 @@ test('the palette surfaces the daemon slash catalog with descriptions', () => {
   expectMarkupContainsAll(render(snapshot({ paletteOpen: true, commands: [{ name: 'undo', description: 'revert the last turn' }, { name: 'usage', description: 'token and cost usage' }] })), ['/undo', 'revert the last turn', '/usage', 'token and cost usage'])
 })
 
-test('a steering queue renders visibly above the composer', () => {
-  expectMarkupContainsAll(render(snapshot({ turnActive: true, queue: [{ id: 1, text: 'also cover the replay path' }] })), ['Queued messages', 'Hide queued message from view', 'also cover the replay path'])
+test('a follow-up stays in full in its own bubble and only shows delivery status while queued', () => {
+  const text = 'also cover the replay path\n' + 'Long follow-up with context.\n'.repeat(70)
+  const blocks = [{ kind: 'user' as const, id: 42, text, followUp: true }]
+  const waiting = render(snapshot({ turnActive: true, blocks, queue: [{ id: 1, text, blockId: 42 }] }))
+  const received = render(snapshot({ turnActive: true, blocks, queue: [] }))
+  for (const html of [waiting, received]) {
+    expect(html.split('also cover the replay path')).toHaveLength(2)
+    expect(html).not.toContain('composer-queue')
+    expect(html).not.toContain('Steer now')
+    expect(html).not.toContain('msg__text--preview')
+  }
+  expect(waiting).toContain('Queued for next step')
+  expect(received).not.toContain('Queued for next step')
+  expect(received).not.toContain('use this queued message')
 })
 
 test('the settings modal opens on its cards and reads daemon state', () => {
@@ -311,6 +323,14 @@ test('the first thinking delta creates a closed working group', () => {
 
 test('the sidebar and composer expose the current workspace', () => {
   expectMarkupContainsAll(render(snapshot({ cwd: '/workspace/EasyDeL' })), ['studio-side-bottom', 'EasyDeL'])
+})
+
+test('a blank composer chooses a target for a new thread, an existing conversation switches workspaces', () => {
+  const home = render(snapshot({ cwd: '/EasyDeL', blocks: [], wsMenuOpen: true, wsMenuIntent: 'new-thread', workspaceDirectories: ['/Xerxes-Agents'] }))
+  expectMarkupContainsAll(home, ['Choose a workspace for this new thread', 'Choose workspace for new thread', 'New thread in /Xerxes-Agents', 'New workspace…'])
+  const active = render(snapshot({ cwd: '/EasyDeL', turnActive: true, wsMenuOpen: true, workspaceDirectories: ['/Xerxes-Agents'] }))
+  expect(active).not.toContain('Choose a workspace for this new thread')
+  expect(active).toContain('Switch to /Xerxes-Agents')
 })
 
 test('the workspace menu lists known folders current-first with an add row', () => {
@@ -575,6 +595,7 @@ test('unsaved Files edits survive the rail closing, switching tab or changing ch
   keepUnsavedFile('/work/drafts', file, 'saved line\nedited line\n')
   expectMarkupContainsAll(htmlOf(createElement(DesktopRail, { panel: 'files', snap: snapshot({ cwd: '/work/drafts', sessionKey: 'another-chat' }), close() {}, activityDetails: null })), ['./src/notes.md', 'title="Unsaved changes"', '>Save<'])
   expect(unsavedFile('/work/drafts', './src/notes.md')?.draft).toBe('saved line\nedited line\n')
+  expect(htmlOf(createElement(DesktopRail, { panel: 'files', snap: snapshot({ cwd: '/work/drafts', storageScope: 'ssh:other:' }), close() {}, activityDetails: null }))).not.toContain('edited line')
   expect(htmlOf(createElement(DesktopRail, { panel: 'files', snap: snapshot({ cwd: '/work/other' }), close() {}, activityDetails: null }))).not.toContain('./src/notes.md')
   keepUnsavedFile('/work/drafts', file, file.content)
   expect(unsavedFile('/work/drafts', './src/notes.md')).toBeUndefined()
@@ -610,8 +631,9 @@ test('navigation remains available while a turn starts, streams, fails, or compl
 })
 
 test('welcome asks one question, then shows where the task runs under the composer', () => {
-  const html = render(snapshot())
-  expect(html).toMatch(/<h1 class="welcome__wordmark">What (should we work on in <span class="welcome__project">[^<]+<\/span>\?|are we working on\?)<\/h1>/)
+  const html = render(snapshot({ cwd: '/workspace/EasyDeL' }))
+  expect(html).toMatch(/<h1 class="welcome__wordmark">What should we work on in <button [^>]*data-workspace-trigger[^>]*>EasyDeL<\/button>\?<\/h1>/)
+  expect(render(snapshot({ cwd: '' }))).toContain('<h1 class="welcome__wordmark">What are we working on?</h1>')
   expectNone(html, ['welcome__signature', 'aria-label="Task starters"'])
   expectMarkupContainsAll(html, ['aria-label="Where this task runs"', 'class="rail-add__trigger"', 'aria-label="Close Activity"', 'aria-label="Toggle sidebar"', 'aria-hidden="true"'])
   expect(html.indexOf('welcome__wordmark')).toBeLessThan(html.indexOf('chat__composer-host'))

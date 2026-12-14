@@ -419,7 +419,7 @@ losing turn output.
 | `swarm_event`        | broadcast  | `session_id, kind, head, status?, message?, member?, activity?` — live Xerxes Immortals lifecycle, worker activity, or board update (`titled`, `member_added`, `member_updated`, `member_killed`, `member_activity`, `message_posted`, `channel_updated`, `overview_updated`). |
 | `btw_event`          | broadcast  | `session_id, request_id, kind, question?, delta?, answer?, model?, error?, tool?` — live ephemeral side-question (`/btw` / `/side`) stream (`begin`, `delta`, `tool`, `end`, `error`). Never mutates session history. |
 | `acp_status`         | broadcast  | `session_id, binding, agents?` — active external ACP runtime binding (`AcpSessionBinding \| null`, e.g., Claude Code, Antigravity, custom stdio ACP, or `null` for native Xerxes) and discovered agent roster. |
-| `superagent_event`   | broadcast  | `kind, dot_id?, message?, step?, working?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Thread events include `dot_id` for a Dot. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
+| `superagent_event`   | broadcast  | `kind, dot_id?, message?, step?, working?, working_since?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Thread events include `dot_id` for a Dot. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
 
 **Reflection proposal notifications.** The native `notification` payload for a new stored proposal is exactly:
 
@@ -1258,11 +1258,18 @@ methods refuse signed `hub_auth` callers (local clients only) and stream live up
 `supervisor.thread_event` messages here, including a review outcome or a question
 that still needs the owner. Only `superagent_event` is sent over the daemon connection.
 
+`superagent.open` and `status` events include `working_since` (Unix milliseconds
+for this thread's active turn, or `null` when idle). The start survives reopening
+the view and queueing a follow-up. Older daemons may omit the field.
+Messages retain an optional `causal_message_id` linking a reply to the request
+or an action notice to its confirmation record. Steps retain `turn_id` so clients
+can separate the current turn's activity from earlier work.
+
 | Method | Params | Result |
 | --- | --- | --- |
-| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,config,messages,confirmations,working,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. |
+| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,config,messages,confirmations,working,working_since,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. |
 | `superagent.send` | `{text,session_key?,dot_id?}` or `{question_request_id,session_id,session_key}` for a single live native question. The second form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct owner prompts. |
-| `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — cancels any active local Superagent (or child Dot) turn. |
+| `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — omitting `dot_id` targets the main conversation. An unknown Dot returns `cancelled:false` and leaves the main turn running. |
 | `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
 | `superagent.list` | `{kind:'run_preview',confirmation_id}` | Local owner only. A pending, unexpired `workspace.run` returns `{ok:true,kind:'script'\|'argv',preview,cwd?}` with the original script or JSON argument vector. Otherwise `{ok:false}`. Full previews are never broadcast. |
@@ -2036,6 +2043,16 @@ and exclusive of the cursor boundary. Appending new messages does not shift
 older pages. A rewritten boundary or cursor from another session is rejected;
 clients must retain their current display and offer a reload/retry rather than
 silently splice unrelated history.
+
+When a user image exceeds the inline message or page budget, the fallback
+text part can include an opaque `xerxes_image_ref`. Keep that part in image
+order. Direct clients can request one original attachment on demand with
+`session.image` using `{ session_key?, session_id, ref }`. The response is
+`{ ok: true, session_id, url }` for a bounded raster data URL in that open
+session, or `{ ok: false, error }` for unavailable images, stale sessions and
+Hub requests. The lookup never opens a path or fetches a network resource.
+Older clients can continue displaying the fallback text. Paged history includes
+the start of long active ACP turns even when the compact live tail has moved on.
 
 `session.active_list` includes `pending_interaction_count` on each live row. A positive count takes priority over an active turn for the waiting indicator. Clients refresh the list on `session_attention` and on `background_changed` with `interactions_changed: true`. The count contains no question or permission contents.
 
@@ -3062,7 +3079,11 @@ prompting, including when that session is a fork of a writable conversation.
 Both transports accept validated turn images. The CLI uses private temporary
 files for `--image` on new and resumed turns and removes them after the turn.
 
-- `acp.agents` `{ session_id?, session_key? }` → `{ ok: true, agents: AcpExternalAgentInfo[], active: AcpSessionBinding | null }`.
+- `acp.agents` `{ session_id?, session_key?, include_models? }` → `{ ok: true, agents: AcpExternalAgentInfo[], active: AcpSessionBinding | null }`.
+  With `include_models: true`, a local client may receive a built-in ACP agent's
+  optional `models: { id: string, name: string }[]` from its latest loaded binding
+  in the same workspace. These are display hints. Connecting still determines
+  the available models. Listing never starts a session or changes the selection.
 - `acp.catalog` `{ session_id?, session_key? }`
   → `{ ok: true, connected: boolean, binding?: AcpSessionBinding, commands: AcpAvailableCommand[], skills: AcpDiscoveredSkill[], capabilities?: AcpRuntimeCapabilities, config_options: AcpConfigOption[] }`.
   Returns the connected external ACP runtime's automatically discovered slash

@@ -3,6 +3,15 @@
 
 import { insertionAt } from './voiceInput.js'
 
+/** Commit the final transcript at the restored selection, preserving native undo when available. */
+export function insertSpeech(input: HTMLTextAreaElement, text: string): string {
+  const previous = input.value, start = input.selectionStart, end = input.selectionEnd
+  const addition = insertionAt(previous, start, end, text)
+  input.focus({ preventScroll: true })
+  if (!input.ownerDocument.execCommand?.('insertText', false, addition)) input.setRangeText(addition, start, end, 'end')
+  return previous
+}
+
 type Prompt = Pick<HTMLTextAreaElement, 'value' | 'selectionStart' | 'selectionEnd' | 'selectionDirection' | 'setRangeText' | 'setSelectionRange' | 'scrollTop' | 'scrollHeight'>
 
 export function promptSpeech(input: Prompt) {

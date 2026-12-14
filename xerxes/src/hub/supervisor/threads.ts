@@ -108,7 +108,7 @@ export class SupervisorThreads {
   private sink: SupervisorEventSink | undefined
   private readonly known = new Map<string, UserPrincipal>()
   private readonly replyListeners = new Map<string, Set<(reply: SupervisorReply) => void>>()
-  private readonly working = new Set<string>()
+  private readonly working = new Map<string, number>()
   private readonly offRevoked: (() => void) | undefined
   private readonly qGetThread: Statement<ThreadRow, [string]>
   private readonly qInsertIgnoreThread: Statement<unknown, [string, string, string | null, string, number]>
@@ -302,11 +302,13 @@ export class SupervisorThreads {
   }
 
   setWorking(threadId: string, on: boolean): void {
-    if (on) this.working.add(threadId); else this.working.delete(threadId)
-    this.emit(threadId, 'supervisor.thread_event', { activity: on ? 'working' : 'idle' })
+    if (on) this.working.set(threadId, this.working.get(threadId) ?? this.clock())
+    else this.working.delete(threadId)
+    this.emit(threadId, 'supervisor.thread_event', { activity: on ? 'working' : 'idle', working_since: this.workingSince(threadId) })
   }
 
   isWorking(threadId: string): boolean { return this.working.has(threadId) }
+  workingSince(threadId: string): number | null { return this.working.get(threadId) ?? null }
 
   onReply(threadId: string, listener: (reply: SupervisorReply) => void): () => void {
     const set = this.replyListeners.get(threadId) ?? new Set()

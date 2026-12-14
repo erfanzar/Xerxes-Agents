@@ -3,7 +3,7 @@
 
 import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { store, showsImmortalsForSession, type Snapshot } from './store.js'
+import { store, isBlankTask, showsImmortalsForSession, type Snapshot } from './store.js'
 import { desktopCall } from './desktopRpc.js'
 import { localMachineLabel } from './runModeView.js'
 import { T3Icon, type T3IconName } from './T3Icons.js'
@@ -128,15 +128,16 @@ export function ThreadDetailsCard({
   const dismissMenu = (): void => { setOpenMenu(null); if (mode === 'popover') onClose() }
   const navigate = (panel: DesktopPanel, filePath?: string): void => { dismissMenu(); onNavigate(panel, filePath) }
   const submitWorktree = (): void => { const name = worktreeName.trim(); setCreatingWorktree(false); setWorktreeName(''); if (name) void store.createWorktree(name) }
+  const chooseWorkspace = (): void => store.openWorkspaceMenu(isBlankTask(snap) ? 'new-thread' : 'switch')
 
   return (
     <aside ref={cardRef} className={`t3-details-card t3-details-card--${mode}`} data-thread-details-card="true" data-thread-details-mode={mode} aria-label="Thread details">
       <section className="t3-dsec">
         <div className="t3-drow t3-drow--host">
-          <button type="button" className="t3-drow__main" title={`${hostLabel} · ${snap.cwd || 'No workspace'}`} onClick={() => store.openWorkspaceMenu()}>
+          <button type="button" className="t3-drow__main" title={`${hostLabel} · ${snap.cwd || 'No workspace'}`} onClick={chooseWorkspace}>
             <T3Icon name="monitor" size={14} className="t3-drow__ico" /><span className="t3-drow__label">{hostLabel}</span>
           </button>
-          <button type="button" className="t3-drow__trailing" title={`Switch workspace (${projectName})`} aria-label="Switch workspace folder" onClick={() => store.openWorkspaceMenu()}>
+          <button type="button" className="t3-drow__trailing" title={`Switch workspace (${projectName})`} aria-label="Switch workspace folder" onClick={chooseWorkspace}>
             <T3Icon name="folder" size={14} />
           </button>
         </div>

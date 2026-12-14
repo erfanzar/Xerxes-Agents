@@ -20,7 +20,7 @@ test('Desktop command palette separates the scrollable choices from its fixed se
 
 test('Desktop Settings describes its section and group filter', () => {
   const html = renderSettings('general')
-  for (const s of ['aria-label="Filter settings sections"', 'placeholder="Filter sections"', 'Customize how Xerxes looks and works, and review the current workspace and session.']) expect(html).toContain(s)
+  for (const s of ['aria-label="Filter settings sections"', 'placeholder="Filter"', 'Customize how Xerxes looks and works, and review the current workspace and session.']) expect(html).toContain(s)
   const hintId = html.match(/<p class="settings-search__hint" id="([^"]+)">Search by topic, section or group<\/p>/)?.[1]
   expect(hintId).toBeDefined()
   expect(html).toContain(`aria-describedby="${hintId}"`)

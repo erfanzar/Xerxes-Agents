@@ -27,6 +27,22 @@ The desktop client renders locally and uses the same daemon and persisted sessio
 
 Dialogs support Escape, keyboard focus containment, visible errors, and narrow windows. Errors do not erase the conversation.
 
+## Follow-ups and previews
+
+When you start a new thread, click the project name in the heading or under the composer to switch workspaces and keep your draft. To resume an existing conversation, select it in the sidebar.
+
+Open the model picker to search **All models** across configured providers. Choose a provider icon to narrow the list. If an agent needs a connection to list its models, choose **Connect** for that agent.
+
+Press **Enter** while a task is running to send a follow-up. If the agent needs to finish a step first, **Queued for next step** appears below your message until the agent receives it. You only need to send it once. To interrupt the step, hover over the queued message and select the play icon.
+
+In Superagent, expand an approval summary to see the individual actions. Pending decisions and failures stay visible. Returning to a running turn shows its elapsed time.
+
+Select a local HTML link in chat or Superagent to open it in Files. On the local desktop, the isolated offline preview runs JavaScript and loads supported local images. Choose **Static preview** to turn scripts off. Remote and VS Code previews start with scripts off.
+
+Large screenshots load as you scroll to them. If a thumbnail fails to load, choose **Retry image** to request it again from the original message.
+
+Use the marks on the left of the conversation to preview, bookmark or jump to earlier turns. Use the arrow keys to move between marks, or Home and End to reach the first and last.
+
 ## Working in multiple windows
 
 Use **File → Open Workspace in New Window…** (Cmd/Ctrl+Shift+O), or **Workspace → Open workspace in new window…**, to keep another project open alongside the current one. **File → New Window** (Cmd/Ctrl+Shift+N) opens an unassigned window where you can select a local or SSH workspace. Each window owns its connection, session view, draft, reconnect and dictation state. Local windows share the global daemon; switching or closing one window does not retarget another window or stop its work. Use the native Window menu to switch between named workspaces. The app saves window arrangements, workspace targets and selected sessions for relaunch.
@@ -52,7 +68,7 @@ is surfaced as an error. Explicit runtime updates still check the managed releas
 
 ## Dictation
 
-Tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D** on Windows and Linux). A small level indicator on the microphone responds to your voice. Tap the checkmark or use the shortcut again to finish. You can also hold the button or shortcut and release to finish. **Esc** discards the recording. Choosing **Send** during recording finishes and submits the message. Edits made during transcription stay in the draft for review.
+In chat or Superagent, tap the microphone or press **⌘⇧D** (**Ctrl+Shift+D** on Windows and Linux). The microphone and the outline around the composer respond to your voice. Tap the checkmark or use the shortcut again to finish. You can also hold the button or shortcut and release to finish. **Esc** discards the recording. Choosing **Send** during recording finishes and submits the message. Edits made during transcription stay in the draft for review.
 
 **Settings → Voice** lets you try dictation without changing a chat, select an input and language, switch between tap and hold, or turn dictation off. Personal spellings and corrections such as `easy dell = EasyDeL` apply on this device. Optional English filler removal also runs locally.
 

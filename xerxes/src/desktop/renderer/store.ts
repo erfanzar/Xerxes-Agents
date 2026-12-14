@@ -21,6 +21,8 @@ import { todoItemsOf, todosFromResult, type TodoItem } from './todoState.js'
 import { pageIsBackground, pageIsInactive } from './pageVisibility.js'
 import { hideWorkspaceInState, normalizeWorkspacePath, setThreadInboxState, unhideWorkspaceInState } from './threadInbox.js'
 import type { WorkspaceContext } from '../main/contextNavigation.js'
+import type { ComposerImage, FreshDraft, FreshTaskOptions, TaskTemplate, WorkspaceWindowOptions } from '../freshTask.js'
+import { composerDraft, draftKey, updateDraftImages, writeDraft } from './drafts.js'
 import {
   BlockBuilder,
   blocksFromStoredMessages,
@@ -157,6 +159,7 @@ export interface ExternalImportableSessionRow {
 }
 export interface ExternalImportableRuntimeSummary { readonly id: string; readonly name: string; readonly provider: AcpAgentProvider; readonly available: boolean; readonly count: number }
 export interface AcpExternalAgentInfo {
+  readonly models?: readonly AcpExternalModelOption[]
   readonly id: string; readonly name: string; readonly provider: AcpAgentProvider; readonly transport: AcpAgentTransport
   readonly available: boolean; readonly command?: string; readonly args?: readonly string[]; readonly binaryPath?: string
   readonly version?: string; readonly installHint?: string; readonly description: string
@@ -232,7 +235,9 @@ export function parseAcpExternalAgent(value: unknown): AcpExternalAgentInfo | nu
   if (!row || !id) return null
   const command = optStr(row, 'command'), args = strArr(row.args), binaryPath = optStr(row, 'binaryPath', 'binary_path')
   const version = optStr(row, 'version'), installHint = optStr(row, 'installHint', 'install_hint')
+  const models = parseAcpExternalOptions(row.models)
   return {
+    ...(models?.length ? { models } : {}),
     id, name: optStr(row, 'name') ?? id, provider: parseAcpProvider(row.provider), transport: parseAcpTransport(row.transport),
     available: row.available === true, description: typeof row.description === 'string' ? row.description.trim() : '',
     ...(command ? { command } : {}), ...(args ? { args } : {}), ...(binaryPath ? { binaryPath } : {}),
@@ -599,6 +604,15 @@ export interface SessionMenuState { readonly id: string; readonly key: string; r
 export interface ReasoningLevelRow { readonly effort: string; readonly description: string }
 export interface ContextBreakdown { readonly systemPromptTokens: number; readonly toolsTokens: number; readonly messagesTokens: number; readonly totalTokens: number; readonly contextLimit: number }
 
+export interface PickerProfile {
+  readonly name: string
+  readonly label: string
+  readonly provider: string
+  readonly active: boolean
+  readonly models: readonly ModelChoice[]
+  readonly warning?: string
+}
+
 export interface Snapshot {
   readonly swarm?: SwarmStatusSnapshot | null; readonly swarmMessages?: readonly SwarmBoardMessage[]
   readonly swarmInspect?: SwarmMemberInspectResult | null; readonly swarmInspectTarget?: string
@@ -639,7 +653,9 @@ export interface Snapshot {
   readonly delegationMode: 'off' | 'auto' | 'eager'; readonly delegationMenuOpen: boolean
   readonly contextMenuOpen: boolean; readonly contextBreakdown: ContextBreakdown | null; readonly contextBreakdownLoading: boolean
   readonly reasoningPickerOpen: boolean; readonly reasoningEffort: string; readonly reasoningLevels: readonly ReasoningLevelRow[]; readonly reasoningDefault: string; readonly reasoningNote: string; readonly reasoningLoading: boolean
-  readonly wsMenuOpen: boolean; readonly workspaceDirectories?: readonly string[]; readonly sessionActivity?: Readonly<Record<string, number>>
+  readonly wsMenuOpen: boolean; readonly wsMenuIntent?: 'switch' | 'new-thread'
+  readonly taskTemplate?: TaskTemplate | null
+  readonly workspaceDirectories?: readonly string[]; readonly sessionActivity?: Readonly<Record<string, number>>
   readonly contexts?: readonly WorkspaceContext[]; readonly storageScope?: string; readonly contextHost?: string
   readonly workspaceBusy: boolean; readonly workspaceError: string | null; readonly sessionMenu: SessionMenuState | null
   readonly streamThinking: boolean; readonly taskModalOpen: boolean
@@ -727,7 +743,14 @@ function searchStatsOf(value: unknown): SessionSearchStats | null {
   return row ? { sessions: Math.max(0, num(row.sessions) ?? 0), indexedMessages: Math.max(0, num(row.indexed_messages) ?? 0), searchableMessages: Math.max(0, num(row.searchable_messages) ?? 0) } : null
 }
 
-export interface ComposerImage { readonly id: string; readonly mediaType: string; readonly data: string; readonly name: string }
+export type { ComposerImage }
+
+export const isEmptyConversation = (snap: Snapshot): boolean =>
+  snap.connection === 'online' && !snap.turnActive && !snap.approval && !snap.question && !snap.failed && !snap.historyMore && !snap.historyError
+  && snap.blocks.every(b => (b.kind === 'notice' && !b.error) || (!snap.streamThinking && b.kind === 'thinking'))
+
+export const isBlankTask = (snap: Snapshot): boolean =>
+  snap.tab === 'activity' && isEmptyConversation(snap) && !parseGoal(snap.goal) && !snap.fleet.length && !snap.todos?.length && !snap.plan
 
 const clientHandshake = (): Record<string, unknown> => ({
   client_version: DESKTOP_VERSION, client_protocol: DESKTOP_DAEMON_PROTOCOL,
@@ -955,7 +978,7 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
     if (!cleanSteer) continue
     const nextMatch = seen.users.indexOf(cleanSteer, userCursor)
     if (nextMatch >= 0) userCursor = nextMatch + 1
-    else builder.pushUser(cleanSteer)
+    else builder.pushFollowUp(cleanSteer)
   }
   return { ...(hydratedUser ? { user: hydratedUser } : {}), ...(startedAtMs !== null ? { startedAtMs } : {}) }
 }
@@ -995,7 +1018,7 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   connection: SLICE_CONNECTION | SLICE_COMPOSER, noWorkspace: SLICE_CONNECTION, daemonWarning: SLICE_CONNECTION,
   networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT, error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
   waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
-  queue: SLICE_COMPOSER, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
+  queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
   permissionMode: SLICE_COMPOSER, delegationMode: SLICE_COMPOSER, reasoningEffort: SLICE_COMPOSER,
   changes: SLICE_TRANSCRIPT | SLICE_SIDEBAR, changesKept: SLICE_TRANSCRIPT | SLICE_SIDEBAR,
   todos: SLICE_COMPOSER | SLICE_TRANSCRIPT, plan: SLICE_TRANSCRIPT,
@@ -1248,11 +1271,11 @@ export class Store {
   dismissSavedAcpBinding(): void { if (this.frame.savedAcpBinding) this.patch({ savedAcpBinding: null }) }
   hasRetryableAcpTarget(): boolean { return Boolean(this.lastAcpConnect || this.frame.savedAcpBinding || (this.frame.acpBinding && this.frame.acpBinding.transport !== 'native')) }
 
-  async refreshAcpAgents(options: { readonly silent?: boolean; readonly preserveBinding?: boolean } = {}): Promise<void> {
+  async refreshAcpAgents(options: { readonly silent?: boolean; readonly preserveBinding?: boolean; readonly includeModels?: boolean } = {}): Promise<void> {
     const { isCurrent } = this.captureSessionRequest(), version = ++this.acpLoadVersion
     const current = (): boolean => isCurrent() && version === this.acpLoadVersion
     try {
-      const raw = await this.bridge.call('acp.agents', this.swarmParams())
+      const raw = await this.bridge.call('acp.agents', this.swarmParams(options.includeModels ? { include_models: true } : {}))
       if (!current()) return
       const err = rpcErr(raw, 'acp.agents failed')
       if (err) { if (!options.silent) this.patch({ acpError: err }); return }
@@ -1688,12 +1711,16 @@ export class Store {
 
   private initializeLive(workspace: string): void {
     this.patch({ cwd: workspace })
-    void Promise.all([this.bridge.getResumeSession?.(), this.bridge.startsFresh?.(), this.bridge.freshPreset?.().catch(() => null)]).then(async ([explicitId, fresh, preset]) => {
+    void Promise.all([this.bridge.getResumeSession?.(), this.bridge.startsFresh?.(), this.bridge.freshPreset?.().catch(() => null), this.bridge.freshDraft?.()]).then(async ([explicitId, fresh, preset, draft]) => {
       const id = explicitId || (workspace && !fresh ? selectedSession((this.frame.storageScope ?? '') + workspace) : null)
       if (id) this.patch({ navigating: 'session' })
       const start: Record<string, unknown> = id ? { resume_session_id: id } : fresh && preset ? { agent_id: preset } : {}
-      try { return await this.initializeSelfHealing(start) }
-      catch (error) {
+      try {
+        const incoming = fresh && !id ? draft : null
+        const result = await this.initializeSelfHealing(start, incoming)
+        if (incoming?.kind === 'template') this.openTaskModal(incoming)
+        return result
+      } catch (error) {
         if (!id || connectionFailureKind(error instanceof Error ? error.message : String(error)) !== 'session') throw error
         this.sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
         const result = await this.initialize({})
@@ -1723,8 +1750,8 @@ export class Store {
     catch (error) { this.patch({ error: desktopError(error), workspaceError: desktopError(error) }) }
   }
 
-  private async initializeSelfHealing(extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    try { return await this.initialize(extra) }
+  private async initializeSelfHealing(extra: Record<string, unknown> = {}, draft?: FreshDraft | null): Promise<Record<string, unknown>> {
+    try { return await this.initialize(extra, draft) }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (typeof extra.resume_session_id === 'string' && RUNNING_ELSEWHERE.test(message)) {
@@ -1737,7 +1764,7 @@ export class Store {
       this.sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
       this.patch({ currentId: '', sessionKey: this.sessionKey })
       this.builder.reset()
-      const result = await this.initialize({})
+      const result = await this.initialize({}, draft)
       if (hadConversation) {
         this.builder.push('notification', { severity: 'warning', message: 'The previous conversation is no longer saved in this workspace, so a new one was started. Open older conversations from the sidebar.' })
         this.notify()
@@ -1857,7 +1884,7 @@ export class Store {
       pending.rpcSettled = true
       if (this.sessionKey !== sessionKey) { this.pendingSteers.delete(steerId); return true }
       const appliedLive = this.frame.turnActive && (result.disposition === 'live_steer' || pending.applied)
-      if (!pending.shown) { pending.blockId = this.builder.pushUser(cleaned, false, shownImages); pending.shown = true }
+      if (!pending.shown) { pending.blockId = this.builder.pushFollowUp(cleaned, shownImages); pending.shown = true }
       if (cleaned) this.recentSteerTexts.add(cleaned)
       if (appliedLive || (!this.frame.turnActive && (result.disposition === 'live_steer' || result.disposition === 'queued_steer'))) {
         if (pending.echoed && pending.applied) this.pendingSteers.delete(steerId)
@@ -1878,7 +1905,7 @@ export class Store {
     }
   }
 
-  private steeringNow = false
+  private interruption: { session: string; queued: readonly QueueItem[] } | null = null
   private readonly recentSteerTexts = new Set<string>()
 
   private waitForTurnState(sessionKey: string, targetActive: boolean, timeoutMs: number): Promise<boolean> {
@@ -1892,28 +1919,27 @@ export class Store {
     })
   }
 
-  async steerNow(text: string, images: readonly ComposerImage[] = [], options?: { readonly preserveQueueIds?: ReadonlySet<number>; readonly promotedFromQueue?: boolean; readonly promotedBlockId?: number; readonly restoreQueue?: readonly QueueItem[] }): Promise<boolean> {
+  async steerNow(text: string, images: readonly ComposerImage[] = [], promoted?: QueueItem): Promise<boolean> {
     const cleaned = text.trim()
     if (!cleaned && !images.length) return false
     if (!this.frame.turnActive) return this.submit(cleaned, undefined, images)
-    if (this.steeringNow) return false
+    if (this.interruption) return false
     const sessionKey = this.sessionKey
-    const priorQueue = options?.restoreQueue ? [...options.restoreQueue] : [...this.queue]
-    const remaining = options?.preserveQueueIds ? this.queue.filter(i => options.preserveQueueIds!.has(i.id)) : [...this.queue]
-    this.steeringNow = true
+    const interruption = { session: sessionKey, queued: this.queue }
+    this.interruption = interruption
     const hadPendingInteraction = Boolean(this.frame.approval || this.frame.question)
     try {
       if (this.stopArmTimer !== undefined) { clearTimeout(this.stopArmTimer); this.stopArmTimer = undefined }
       if (this.frame.stopArmed) this.patch({ stopArmed: false })
       const hasRunningTool = this.builder.snapshot(true).some(b => b.kind === 'tools' && b.items.some(i => i.state === 'working'))
-      if (!options?.promotedFromQueue && !hadPendingInteraction && !hasRunningTool && this.isAntigravityConnected()) {
+      if (!promoted && !hadPendingInteraction && !hasRunningTool && this.isAntigravityConnected()) {
         const shownImages = images.map(img => `data:${img.mediaType};base64,${img.data}`)
         const { steerId, pending } = this.createPendingSteer(sessionKey, cleaned, shownImages)
         const liveRes = await this.bridge.call('turn.steer', { session_key: sessionKey, content: cleaned, live: true, client_steer_id: steerId, ...(images.length ? { images: images.map(img => ({ media_type: img.mediaType, data: img.data })) } : {}) })
         if (liveRes.ok === true && liveRes.disposition === 'live_steer') {
           pending.rpcSettled = true
           if (this.sessionKey === sessionKey) {
-            if (!pending.shown) { pending.blockId = this.builder.pushUser(cleaned, false, shownImages); pending.shown = true }
+            if (!pending.shown) { pending.blockId = this.builder.pushFollowUp(cleaned, shownImages); pending.shown = true }
             if (cleaned) this.recentSteerTexts.add(cleaned)
             if (pending.echoed && pending.applied) this.pendingSteers.delete(steerId)
             this.flushSync()
@@ -1923,44 +1949,57 @@ export class Store {
         this.pendingSteers.delete(steerId)
         if (pending.shown && pending.blockId !== undefined && this.sessionKey === sessionKey) { this.builder.removeBlockById(pending.blockId); this.notify() }
       }
-      await this.bridge.call('turn.cancel', { session_key: sessionKey, drop_pending_steers: true })
+      const cancel = await this.bridge.call('turn.cancel', { session_key: sessionKey, drop_pending_steers: true })
+      if (cancel.ok === false) throw new Error(str(cancel.error) || 'Could not stop the current step.')
       const settled = await this.waitForTurnState(sessionKey, false, 8000)
       if (this.sessionKey !== sessionKey) return false
       if (!settled) {
-        if (options?.promotedFromQueue) { this.queue = priorQueue; this.patch({ queue: this.queue }) }
         this.fail(new Error('Current step is still stopping — try Steer now again in a moment.'))
         return false
       }
-      let removed = false
-      const dropBubble = (blockId: number | undefined, txt: string) => { if (blockId !== undefined && this.builder.removeBlockById(blockId)) removed = true; else { this.builder.rollbackUser(txt, true); removed = true } }
-      if (options?.promotedFromQueue) dropBubble(options.promotedBlockId, cleaned)
-      for (const item of remaining) dropBubble(item.blockId, item.text)
-      if (removed) this.flushSync()
-      const ok = await this.submit(cleaned, undefined, images)
-      if (ok && remaining.length > 0 && this.sessionKey === sessionKey) {
-        const started = await this.waitForTurnState(sessionKey, true, 1500)
-        if (this.sessionKey === sessionKey) {
-          for (const item of remaining) { if (started) await this.steer(item.text, item.images ?? []); else await this.submit(item.text, undefined, item.images ?? []) }
+      // Delivery receipts may have arrived while cancellation was in flight.
+      // Only move the messages that were still waiting at the turn boundary.
+      const pending = interruption.queued
+      const remaining = pending.filter(item => item.id !== promoted?.id)
+      const alreadyDelivered = promoted !== undefined && !pending.includes(promoted)
+      for (const item of pending) if (item.blockId !== undefined) this.builder.removeBlockById(item.blockId)
+      const ok = alreadyDelivered || await this.submit(cleaned, undefined, images)
+      if (sessionKey !== this.sessionKey) return ok
+      if (!ok) {
+        for (const item of pending) this.builder.pushUnsent(item)
+        this.flushSync()
+        return false
+      }
+      if (remaining.length && !alreadyDelivered) await this.waitForTurnState(sessionKey, true, 1500)
+      for (const item of remaining) {
+        if (sessionKey !== this.sessionKey) break
+        if (!await this.submit(item.text, undefined, item.images ?? []) && sessionKey === this.sessionKey) {
+          this.builder.pushUnsent(item)
+          this.flushSync()
         }
-      } else if (!ok && options?.promotedFromQueue && this.sessionKey === sessionKey) { this.queue = priorQueue; this.patch({ queue: this.queue }) }
+      }
       return ok
     } catch (error) {
-      if (this.sessionKey === sessionKey) { if (options?.promotedFromQueue) { this.queue = priorQueue; this.patch({ queue: this.queue }) } this.fail(error) }
+      if (this.sessionKey === sessionKey) this.fail(error)
       return false
-    } finally { this.steeringNow = false }
+    } finally { this.interruption = null }
   }
 
   async promoteQueued(id: number): Promise<boolean> {
-    if (this.steeringNow) return false
     const item = this.queue.find(e => e.id === id)
-    if (!item) return false
-    const restoreQueue = [...this.queue], otherIds = new Set(this.queue.filter(e => e.id !== id).map(e => e.id))
-    this.queue = this.queue.filter(e => e.id !== id)
-    this.patch({ queue: this.queue })
-    return this.steerNow(item.text, item.images ?? [], { preserveQueueIds: otherIds, promotedFromQueue: true, ...(item.blockId !== undefined ? { promotedBlockId: item.blockId } : {}), restoreQueue })
+    return item ? this.steerNow(item.text, item.images ?? [], item) : false
   }
 
-  dropQueued(id: number): void { this.queue = this.queue.filter(i => i.id !== id); this.patch({ queue: this.queue }) }
+  async retryFollowUp(blockId: number): Promise<void> {
+    const block = this.builder.snapshot(true).find(b => b.id === blockId)
+    if (block?.kind !== 'user' || !block.unsent || this.interruption) return
+    const session = this.sessionKey, item = block.unsent
+    if (!this.builder.removeBlockById(blockId)) return
+    if (!await this.submit(item.text, undefined, item.images ?? []) && session === this.sessionKey) {
+      this.builder.pushUnsent(item)
+      this.flushSync()
+    }
+  }
 
   escapeStop(): void {
     if (this.stopArmTimer !== undefined) clearTimeout(this.stopArmTimer)
@@ -2128,17 +2167,33 @@ export class Store {
   }
 
   newChatIn(cwd: string): void {
-    if (cwd) setThreadInboxState(c => unhideWorkspaceInState(c, cwd))
     if (!cwd || cwd === this.frame.cwd) { this.newChat(); return }
-    if (!this.bridge.openWorkspaceWindow) { this.enterWorkspace(cwd); return }
-    void this.bridge.openWorkspaceWindow(cwd, undefined, { fresh: true }).catch(error => this.fail(error))
+    void this.openFreshWorkspace(cwd)
+  }
+
+  private newThreadOptions(): FreshTaskOptions {
+    const { storageScope, cwd, currentId, sessionKey, currentAgentPreset } = this.frame
+    const draft = composerDraft(draftKey((storageScope ?? '') + cwd, currentId || sessionKey))
+    return { ...(draft ? { draft } : {}), ...(currentAgentPreset === 'creator' ? { agentPreset: 'creator' } : {}) }
+  }
+
+  private openFreshWorkspace(directory?: string, options: FreshTaskOptions = {}): Promise<void> {
+    return this.requestWorkspace(async () => {
+      if (!this.bridge.openWorkspaceWindow) throw new Error('This host cannot start a new thread in another workspace.')
+      const picked = await this.bridge.openWorkspaceWindow(directory, undefined, { fresh: true, ...options })
+      if (picked === null) return
+      const path = typeof picked === 'string' ? picked : directory
+      if (path && options.contextId === undefined && (!directory || !this.frame.storageScope?.startsWith('ssh:'))) {
+        setThreadInboxState(c => unhideWorkspaceInState(c, path))
+      }
+      if (options.draft?.kind === 'template') this.closeTaskModal()
+    })
   }
 
   private startOrOpenFresh(agentPreset?: string): void {
     if (this.frame.connection !== 'online') { this.patch({ workspaceError: 'Not connected to this workspace yet.' }); return }
     if (this.frame.turnActive) {
-      if (!this.bridge.openWorkspaceWindow) { this.patch({ workspaceError: 'This desktop build cannot open another window. Relaunch the updated app.' }); return }
-      void this.bridge.openWorkspaceWindow(this.frame.cwd || undefined, undefined, { fresh: true, ...(agentPreset ? { agentPreset } : {}) }).catch(error => this.fail(error))
+      void this.openFreshWorkspace(this.frame.cwd || undefined, agentPreset ? { agentPreset } : {})
       return
     }
     void this.beginFreshTask(agentPreset)
@@ -2150,7 +2205,7 @@ export class Store {
     if (this.openingSession || this.openingFreshTask || this.frame.turnActive || this.frame.connection !== 'online') return Promise.resolve(false)
     const version = ++this.sessionNavigationVersion, sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
     this.openingFreshTask = true
-    this.patch({ connection: 'connecting', navigating: 'fresh' })
+    this.patch({ connection: 'connecting', navigating: 'fresh', wsMenuOpen: false })
     const run = this.initialize({ session_key: sessionKey, ...(agentPreset ? { agent_id: agentPreset } : {}) })
       .then(() => { if (version !== this.sessionNavigationVersion) return false; void this.refreshGoal(); void this.refreshSessions(); return true })
       .catch(error => { if (version === this.sessionNavigationVersion) { this.patch({ connection: 'online', navigating: null }); this.fail(error) } return false })
@@ -2397,6 +2452,75 @@ export class Store {
       if (result.ok === true) this.resolveInteraction('question', requestId)
       else failed(str(result.error) || 'The runtime rejected the answer. Please try again.')
     }).catch(error => failed(desktopError(error)))
+  }
+
+  private readonly pickerCache = new Map<string, { expires: number; models: readonly ModelChoice[] }>()
+
+  /** Read the session's allowed routes first. Never enumerate host profiles for a local relay. */
+  async loadPickerProfiles(signal: AbortSignal, publish: (profiles: readonly PickerProfile[]) => void, refresh = false): Promise<void> {
+    const { sessionKey, isCurrent } = this.captureSessionRequest()
+    const current = (): boolean => !signal.aborted && isCurrent()
+    const params = { session_key: sessionKey, for_model_selection: true }
+    const result = await this.bridge.call('provider_list', params)
+    if (!current()) return
+    if (result.ok === false) throw new Error(str(result.error) || 'Could not list providers')
+    const profiles = new Map<string, PickerProfile>()
+    const pending: { name: string; key: string }[] = []
+    for (const [k, item] of this.pickerCache) if (item.expires <= Date.now()) this.pickerCache.delete(k)
+    for (const item of Array.isArray(result.profiles) ? result.profiles : []) {
+      const row = recOf(item), name = row && optStr(row, 'name')
+      if (!row || !name) continue
+      const label = optStr(row, 'label') ?? name, provider = str(row.provider), model = str(row.model)
+      const existing = profiles.get(name)
+      const configured = existing?.models ?? []
+      const models = model && !configured.some(m => m.id === model) ? [...configured, { id: model, provider: label }] : configured
+      const profile = { name, label, provider, active: row.active === true || Boolean(existing?.active), models }
+      profiles.set(name, profile)
+      if (result.local_setup === true || existing) continue
+      const key = JSON.stringify([this.frame.storageScope, name, provider, row.base_url, model, label])
+      const cached = !refresh && this.pickerCache.get(key)
+      if (cached) profiles.set(name, { ...profile, models: cached.models })
+      else pending.push({ name, key })
+    }
+    const update = (): void => publish([...profiles.values()].sort((a, b) => Number(b.active) - Number(a.active)))
+    update()
+    // Make configured models usable immediately, even when another endpoint is slow.
+    const worker = async (): Promise<void> => {
+      while (current()) {
+        const job = pending.shift()
+        if (!job) return
+        const { name, key } = job, profile = profiles.get(name)!
+        try {
+          const found = await this.bridge.call('fetch_models', { ...params, profile_name: name, ...(refresh ? { refresh: true } : {}) })
+          if (!current()) return
+          if (found.ok === false) throw new Error(str(found.error) || 'Could not load models')
+          const ids = new Set([...(strArr(found.models, true) ?? []), ...profile.models.map(m => m.id)])
+          const models = toChoices([...ids], found.catalog, profile.label)
+          const warning = str(found.warning) || (!models.length ? 'No models reported' : '')
+          profiles.set(name, { ...profile, models, ...(warning ? { warning } : {}) })
+          if (!warning) this.pickerCache.set(key, { models, expires: Date.now() + 60_000 })
+        } catch (error) {
+          if (!current()) return
+          profiles.set(name, { ...profile, warning: desktopError(error) })
+        }
+        update()
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker))
+  }
+
+  async pickProfileModel(profile: PickerProfile, model: string): Promise<boolean> {
+    if (this.frame.turnActive || this.frame.acpConnecting || !profile.models.some(m => m.id === model)) return false
+    const { sessionKey, isCurrent } = this.captureSessionRequest()
+    const binding = this.frame.acpBinding ?? this.frame.savedAcpBinding
+    if (binding && binding.transport !== 'native' && !await this.disconnectAcpAgent()) return false
+    if (!isCurrent() || this.frame.turnActive) return false
+    const result = await this.bridge.call('set_model', { session_key: sessionKey, provider_profile: profile.name, model, session_only: true })
+    if (!isCurrent()) return false
+    if (result.ok !== true) throw new Error(str(result.error) || 'Could not switch models')
+    this.patch({ model: str(result.model) || model, models: profile.models, modelsError: null })
+    this.loadReasoningLevels({ silent: true })
+    return true
   }
 
   loadModels(force = false): void {
@@ -2783,38 +2907,57 @@ export class Store {
     }).catch(() => { if (isCurrent()) this.patch({ contextBreakdownLoading: false, contextBreakdown: null }) })
   }
   closeContextMenu(): void { this.patch({ contextMenuOpen: false }) }
-  toggleWorkspaceMenu(): void { this.patch({ wsMenuOpen: !this.frame.wsMenuOpen, paletteOpen: false, pickerOpen: false }) }
-  openWorkspaceMenu(): void { this.patch({ wsMenuOpen: true, paletteOpen: false, pickerOpen: false }) }
+  toggleWorkspaceMenu(): void { if (this.frame.wsMenuOpen) this.closeWorkspaceMenu(); else this.openWorkspaceMenu() }
+  openWorkspaceMenu(intent: 'switch' | 'new-thread' = 'switch'): void { this.patch({ wsMenuOpen: true, wsMenuIntent: intent, paletteOpen: false, pickerOpen: false }) }
   closeWorkspaceMenu(): void { this.patch({ wsMenuOpen: false }) }
+
+  async selectWorkspace(choice?: { cwd: string; contextId?: number }): Promise<void> {
+    const { wsMenuOpen, wsMenuIntent } = this.frame
+    if (!wsMenuOpen) return
+    this.closeWorkspaceMenu()
+    if (wsMenuIntent !== 'new-thread') {
+      if (!choice) return this.chooseWorkspace()
+      return choice.contextId === undefined ? this.enterWorkspace(choice.cwd) : this.activateContext(choice.contextId)
+    }
+    if (!isBlankTask(this.frame)) return
+    const contextId = choice?.contextId
+    const options = this.newThreadOptions()
+    return contextId === undefined ? this.openFreshWorkspace(choice?.cwd, options) : this.openFreshWorkspace(undefined, { ...options, contextId })
+  }
+
+  chooseTaskFolder(draft: TaskTemplate): Promise<void> { return this.openFreshWorkspace(undefined, { draft }) }
   setStreamThinking(value: boolean): void { this.patch({ streamThinking: value }); writeStreamThinking(value) }
 
-  openTaskModal(): void {
+  openTaskModal(template?: TaskTemplate): void {
     if (this.frame.turnActive) { this.patch({ workspaceError: 'Finish or stop the current task before starting a new one.' }); return }
     if (this.frame.connection !== 'online') { this.patch({ workspaceError: 'Not connected to this workspace yet.' }); return }
-    this.patch({ taskModalOpen: true, paletteOpen: false, wsMenuOpen: false, sessionMenu: null })
+    this.patch({ taskModalOpen: true, taskTemplate: template ?? null, workspaceError: null, paletteOpen: false, wsMenuOpen: false, sessionMenu: null })
     void this.loadAgentPresets(); this.loadModels()
   }
-  closeTaskModal(): void { this.patch({ taskModalOpen: false }) }
+  closeTaskModal(): void { this.patch({ taskModalOpen: false, taskTemplate: null }) }
 
   async startTask(objective: string, planFirst: boolean, agentPreset?: string, model?: string): Promise<void> {
     if (this.frame.turnActive || this.frame.connection !== 'online') return
     this.patch({ error: null })
     if (!await this.beginFreshTask(agentPreset)) return
+    const { sessionKey, isCurrent } = this.captureSessionRequest()
     try {
       if (model) {
-        const result = await this.bridge.call('slash', { session_key: this.sessionKey, command: `/model ${model}` })
+        const result = await this.bridge.call('slash', { session_key: sessionKey, command: `/model ${model}` })
+        if (!isCurrent()) return
         if (result.ok === false) throw new Error(str(result.error) || 'Model change rejected')
         this.patch({ model: str(result.model) || model })
       }
       if (planFirst !== this.frame.planMode) {
-        const result = await this.bridge.call('set_plan_mode', { session_key: this.sessionKey, enabled: planFirst })
+        const result = await this.bridge.call('set_plan_mode', { session_key: sessionKey, enabled: planFirst })
+        if (!isCurrent()) return
         if (result.ok === false) throw new Error(str(result.error) || 'Plan mode could not be enabled')
         this.patch({ planMode: planFirst })
       }
-      this.patch({ taskModalOpen: false })
+      this.closeTaskModal()
       const text = objective.trim()
       if (text) await this.submit(text)
-    } catch (error) { this.fail(error) }
+    } catch (error) { if (isCurrent()) this.fail(error) }
   }
 
   openSessionMenu(row: { id: string; key: string; title: string }, x: number, y: number): void {
@@ -2888,15 +3031,16 @@ export class Store {
     } catch (error) { this.fail(error) }
   }
 
-  async createWorktree(name: string): Promise<void> {
+  async createWorktree(name: string, draft?: TaskTemplate): Promise<void> {
+    const { isCurrent } = this.captureSessionRequest()
     try {
       const result = await this.bridge.call('workspace.worktree', { action: 'create', name })
-      if (result.ok === false) { this.builder.push('notification', { severity: 'error', message: str(result.error) || 'worktree refused' }); this.notify(); return }
+      if (!isCurrent()) return
+      if (result.ok === false) throw new Error(str(result.error) || 'Worktree refused')
       const path = str(result.path)
-      if (!path) return
-      this.patch({ taskModalOpen: false })
-      void this.bridge.useWorkspace?.(path)
-    } catch (error) { this.fail(error) }
+      if (!path) throw new Error('The new worktree has no workspace path.')
+      await this.openFreshWorkspace(path, draft ? { draft } : isBlankTask(this.frame) ? this.newThreadOptions() : {})
+    } catch (error) { if (isCurrent()) this.patch({ workspaceError: desktopError(error) }) }
   }
 
   private isExternalAcpConnected(): boolean { return Boolean(this.frame.acpBinding?.connected && this.frame.acpBinding.transport !== 'native') }
@@ -3260,6 +3404,7 @@ export class Store {
     openWorkspaceWindow: (directory, resumeSessionId, options) => window.xerxes.openWorkspaceWindow ? window.xerxes.openWorkspaceWindow(directory, resumeSessionId, options) : Promise.reject(new Error('This desktop build cannot open additional windows. Relaunch the updated app.')),
     startsFresh: () => window.xerxes.startsFresh?.() ?? Promise.resolve(false),
     freshPreset: () => window.xerxes.freshPreset?.() ?? Promise.resolve(null),
+    freshDraft: () => window.xerxes.freshDraft?.() ?? Promise.resolve(null),
     chooseWorkspace: () => window.xerxes.chooseWorkspace?.() ?? Promise.resolve(null),
     useWorkspace: (dir, resumeSessionId) => window.xerxes.useWorkspace?.(dir, resumeSessionId) ?? Promise.resolve(null),
     getWorkspace: () => window.xerxes.getWorkspace?.() ?? Promise.resolve(''),
@@ -3432,9 +3577,15 @@ export class Store {
   private callInitialize(params: Record<string, unknown>): Promise<Record<string, unknown>> { return this.callWithHistoryLimit('initialize', { ...params, ...clientHandshake() }, [100, 25, 5, 1, 0]) }
   private callHistoryPage(sessionKey: string, before: string | null): Promise<Record<string, unknown>> { return this.callWithHistoryLimit('session.history', { session_key: sessionKey, ...(before !== null ? { before } : {}) }, [100, 25, 5, 1]) }
 
-  private async initialize(extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async initialize(extra: Record<string, unknown>, draft?: FreshDraft | null): Promise<Record<string, unknown>> {
     const result = await this.callInitialize({ session_key: this.sessionKey, ...extra })
     if (result.ok === false) throw new Error(str(result.error) || 'Session initialization was rejected')
+    if (draft?.kind === 'composer') {
+      const session = this.sessionOf(result)
+      const key = draftKey((this.frame.storageScope ?? '') + str(result.cwd ?? session.cwd), str(result.session_id ?? session.id) || str(session.key) || this.sessionKey)
+      writeDraft(key, draft.text)
+      updateDraftImages(key, () => draft.images)
+    }
     return this.applyInitializedSession(result, extra)
   }
 
@@ -3983,7 +4134,9 @@ export class Store {
       case 'steer_applied': {
         const contents = Array.isArray(payload.contents) ? payload.contents.filter((v): v is string => typeof v === 'string') : []
         if (!contents.length) break
-        const isExpanded = (raw: string, applied: string) => raw !== '' && (applied === raw || applied.startsWith(`${raw}\n`) || applied.startsWith(`${raw} `) || (applied.includes(`<attached_files>`) && applied.includes(raw)))
+        const isExpanded = (raw: string, applied: string) => raw !== '' && (
+          (applied.startsWith('<attached_files>\n') && applied.endsWith(`</attached_files>\n\n${raw}`)) ||
+          (applied.startsWith('[Immortals Coordinator ACTIVE') && applied.endsWith(`\n\n${raw}`)))
         let queue = this.queue, shownOther = false
         for (const content of contents) {
           const clean = content.trim()
@@ -3995,13 +4148,13 @@ export class Store {
           const matched = pendings.find(([, s]) => s.text === clean) ?? pendings.find(([, s]) => isExpanded(s.text, clean))
           if (matched) {
             const [id, s] = matched; s.applied = true; ours = true
-            if (!s.shown && clean) { s.blockId = this.builder.pushUser(clean, false, s.images); s.shown = true; shownOther = true }
+            if (!s.shown && clean) { s.blockId = this.builder.pushFollowUp(s.text, s.images); s.shown = true; shownOther = true }
             if (s.rpcSettled && (s.echoed || s.turnEnded) && s.applied) this.pendingSteers.delete(id)
           }
           if (!ours && clean) {
             const tail = this.getSnapshot().blocks.at(-1)
             if (!(tail?.kind === 'user' && tail.text.trim() === clean)) {
-              const appliedImages = safeDataImageUrls(payload.images), blockId = this.builder.pushUser(clean, false, appliedImages); shownOther = true
+              const appliedImages = safeDataImageUrls(payload.images), blockId = this.builder.pushFollowUp(clean, appliedImages); shownOther = true
               if (typeof payload.image_count === 'number' && payload.image_count > appliedImages.length) void this.hydrateRemoteUserImages(blockId, clean)
             }
           }
@@ -4018,7 +4171,7 @@ export class Store {
         const pending = matched?.[1]
         if (pending) pending.echoed = true
         if (!pending?.shown) {
-          const blockId = this.builder.pushUser(content, false, pending?.images ?? [])
+          const blockId = this.builder.pushFollowUp(content, pending?.images ?? safeDataImageUrls(payload.images))
           if (pending) { pending.shown = true; pending.blockId = blockId }
           this.flushSync()
         }
@@ -4150,6 +4303,7 @@ export class Store {
         const turnEndFailed = payload.failed === true || stopReason === 'provider_failed' || stopReason === 'turn_failed'
         const failureError = turnEndError || this.turnError || (turnEndFailed ? (stopReason === 'provider_failed' ? 'The provider request failed.' : 'Turn failed.') : '')
         if (failureError) this.failure = { error: failureError, turn: this.turnCount, lastUser: this.lastUser }
+        if (this.interruption?.session === this.sessionKey) this.interruption.queued = this.queue
         this.turnError = null; this.stopTick(); this.queue = []; this.pendingAgentCalls.clear(); this.activeMetricTools.clear()
         if (![...this.agentMembers.values()].some(m => m.status === 'working' && !m.backgroundTaskId)) this.stopFleetPoll()
         const elapsedSeconds = this.frame.turnStartedAt != null ? Math.max(this.frame.turnSeconds, Math.floor((Date.now() - this.frame.turnStartedAt) / 1000)) : this.frame.turnSeconds
@@ -4243,7 +4397,7 @@ export class Store {
     if (snippetKeys.length > SNIPPET_MAP_CAP) { const keep: Record<string, string> = {}; for (const key of snippetKeys.slice(-SNIPPET_MAP_CAP)) keep[key] = this.snippets[key]!; this.snippets = keep }
     this.stopFleetPoll(); this.agentMembers.clear(); this.pendingAgentCalls.clear()
     this.patch({
-      reasoningPickerOpen: false, reasoningLoading: false, reasoningLevels: [], reasoningDefault: '', reasoningNote: '',
+      wsMenuOpen: false, reasoningPickerOpen: false, reasoningLoading: false, reasoningLevels: [], reasoningDefault: '', reasoningNote: '',
       contextMenuOpen: false, contextBreakdownLoading: false, contextBreakdown: null, permissionUpdating: false, permissionError: null,
       fleet: [], queue: this.queue, changes: [], changesKept: false, log: this.logView, plan: null, todos: null, liveFocus: null, compacting: undefined, failed: null,
       turnCount: 0, turnFailed: false, turnSeconds: 0, turnStartedAt: null, ttftMs: null, tokensPerSecond: null,
@@ -4337,28 +4491,39 @@ export class Store {
     if (this.emitRafId !== null) { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.emitRafId); this.emitRafId = null }
   }
 
+  // Two full-size images can exceed the socket's pending output budget together.
+  private imageRead: Promise<void> = Promise.resolve()
+  async loadTranscriptImage(ref: string): Promise<string> {
+    const { sessionKey, isCurrent } = this.captureSessionRequest(), sessionId = this.peek('currentId')
+    if (!sessionId) throw new Error('Session is not open')
+    const request = this.imageRead.then(() => {
+      if (!isCurrent()) throw new Error('Session changed')
+      return this.bridge.call('session.image', { session_key: sessionKey, session_id: sessionId, ref })
+    })
+    // Keep the queue usable after a failed read. The caller handles the original rejection.
+    this.imageRead = request.then(() => undefined, () => undefined)
+    const result = await request
+    if (!isCurrent() || result.ok !== true || result.session_id !== sessionId || typeof result.url !== 'string' ||
+        !SAFE_DESKTOP_IMAGE_DATA_URL.test(result.url)) throw new Error('Image unavailable in this session')
+    return result.url
+  }
+
   private async hydrateRemoteUserImages(blockId: number, expectedText: string): Promise<void> {
-    const key = this.sessionKey, sessionId = this.frame.currentId
-    if (!key) return
+    const { sessionKey, isCurrent } = this.captureSessionRequest(), sessionId = this.peek('currentId')
+    if (!sessionKey) return
     try {
-      const res = await this.bridge.call('session.history', { session_key: key, history_limit: 1 })
-      if (this.sessionKey !== key || (sessionId && this.frame.currentId !== sessionId)) return
+      // The agent may already have started answering since turn_begin.
+      const res = await this.bridge.call('session.history', { session_key: sessionKey, history_limit: 5 })
+      if (!isCurrent() || (sessionId && res.session_id !== sessionId)) return
       const actions = Array.isArray((res.history as { actions?: unknown[] } | undefined)?.actions) ? (res.history as { actions: Array<{ messages?: Array<Record<string, unknown>> }> }).actions : []
       for (let ai = actions.length - 1; ai >= 0; ai -= 1) {
         const messages = Array.isArray(actions[ai]?.messages) ? actions[ai]!.messages! : []
         for (let mi = messages.length - 1; mi >= 0; mi -= 1) {
           const msg = messages[mi]
-          if (!msg || msg.role !== 'user' || !Array.isArray(msg.content)) continue
-          const urls: string[] = [], texts: string[] = []
-          for (const part of msg.content) {
-            const p = recOf(part)
-            if (!p) continue
-            if (p.type === 'text' && typeof p.text === 'string') texts.push(p.text.trim())
-            if (p.type === 'image_url') { const url = recOf(p.image_url)?.url; if (typeof url === 'string' && SAFE_DESKTOP_IMAGE_DATA_URL.test(url)) urls.push(url) }
-          }
-          if (!urls.length) continue
-          const msgText = (typeof msg.displayText === 'string' && msg.displayText.trim()) || texts.join('\n').trim()
-          if (expectedText.trim() && msgText && msgText !== expectedText.trim() && !msgText.endsWith(expectedText.trim())) continue
+          if (!msg || msg.role !== 'user') continue
+          const block = blocksFromStoredMessages([msg])[0]
+          if (block?.kind !== 'user' || !block.images?.length || block.text.trim() !== expectedText.trim()) return
+          const urls = block.images.filter(image => typeof image !== 'string' || SAFE_DESKTOP_IMAGE_DATA_URL.test(image))
           if (this.builder.setUserImages(blockId, urls)) this.flushSync()
           return
         }
@@ -4401,7 +4566,8 @@ export interface XerxesLike {
   call(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>
   chooseWorkspace?(): Promise<unknown>; getWorkspaceDirectories?(): Promise<string[]>; removeWorkspace?(dir: string): Promise<string[]>; restoreWorkspace?(dir: string): Promise<string[]>
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
-  openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: { fresh?: boolean; existingOnly?: boolean; agentPreset?: string }): Promise<unknown>
+  openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: WorkspaceWindowOptions): Promise<unknown>
+  freshDraft?(): Promise<FreshDraft | null>
   useWorkspace?(dir: string, resumeSessionId?: string): Promise<unknown>; getWorkspace?(): Promise<string | null>; getResumeSession?(): Promise<string | null>
   startsFresh?(): Promise<boolean>; freshPreset?(): Promise<string | null>
 }

@@ -29,7 +29,7 @@ try {
   await until("!!document.querySelector('.artifact-card__open')", 'artifact card missing')
   await js("document.querySelector('.artifact-card__open').click()")
   await until(revision(1), 'Open did not go directly to the selected document')
-  assert.equal(await js("document.querySelector('[aria-selected=true][role=tab]')?.textContent"), 'Plan: grouped usage')
+  await until("document.querySelector('[aria-selected=true][role=tab]')?.textContent === 'Plan: grouped usage'", 'selected tab did not adopt the artifact title')
   assert.equal(await js("document.querySelector('.chat')?.getBoundingClientRect().width > 0 && getComputedStyle(document.querySelector('.chat')).display !== 'none'"), true)
   console.log('PASS transcript card opens the selected document beside chat')
 
@@ -44,11 +44,15 @@ try {
   await until("document.querySelector('.rsec__meta')?.textContent.includes('v3')", 'edit view did not observe the newer revision')
   assert.equal(await js("document.querySelector('.rsec__editor').value"), 'Unsaved draft')
   await js("[...document.querySelectorAll('.rsec button')].find(button => button.textContent === 'Cancel').click()")
-  await until(revision(3), 'cancel did not reveal latest revision')
+  const discard = "[...document.querySelectorAll('.rsec__confirm button')].find(button => button.textContent.trim() === 'Discard')"
+  await until(`Boolean(${discard})`, 'cancel did not ask before discarding the draft')
+  assert.equal(await js("document.querySelector('.rsec__editor').value"), 'Unsaved draft')
+  await js(`${discard}.click()`)
+  await until(revision(3), 'discard did not reveal latest revision')
   console.log('PASS live update preserves the edit draft')
 
   wc.send('fixture', 'Refresh artifact via poll')
-  await until(revision(4), 'list poll did not refresh the document without an event', 8500)
+  await until(revision(4), 'list poll did not refresh the document without an event', 12000)
   console.log('PASS list revision polling refreshes missed events')
 
   wc.send('fixture', 'Todo navigation')

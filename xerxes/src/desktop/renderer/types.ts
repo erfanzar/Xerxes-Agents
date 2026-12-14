@@ -4,6 +4,7 @@
 /** Shared desktop renderer types: wire events, transcript blocks, workspace surfaces, and `window.xerxes` bridge. */
 
 import type { WorkspaceContext } from '../main/contextNavigation.js'
+import type { FreshDraft, WorkspaceWindowOptions } from '../freshTask.js'
 import type { ReflectionNotice } from './learning.js'
 import type { CockpitProgress, HubSocketEvent } from '../hubShared.js'
 import type { MacPermissionAction, MacPermissionsState } from '../macPermissionsShared.js'
@@ -68,7 +69,8 @@ export interface XerxesBridge {
   getWorkspaceDirectories?(): Promise<string[]>
   removeWorkspace?(dir: string): Promise<string[]>
   restoreWorkspace?(dir: string): Promise<string[]>
-  openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: { fresh?: boolean; existingOnly?: boolean; agentPreset?: string }): Promise<unknown>
+  openWorkspaceWindow?(dir?: string, resumeSessionId?: string, options?: WorkspaceWindowOptions): Promise<unknown>
+  freshDraft?(): Promise<FreshDraft | null>
   startsFresh?(): Promise<boolean>
   freshPreset?(): Promise<string | null>
   setZoomFactor?(factor: number): void
@@ -121,8 +123,9 @@ export function harnessOriginOf(value: unknown): HarnessOrigin | undefined {
   return value === 'goal' || value === 'monitor' || value === 'schedule' || value === 'harness' ? value : undefined
 }
 
+export type TranscriptImage = string | { readonly ref: string }
 export type Block =
-  | { kind: 'user'; id: number; text: string; contextSummary?: boolean; images?: readonly string[]; messageIndex?: number }
+  | { kind: 'user'; id: number; text: string; contextSummary?: boolean; followUp?: boolean; images?: readonly TranscriptImage[]; messageIndex?: number; unsent?: QueueItem }
   | { kind: 'agent'; id: number; text: string; streaming: boolean }
   | { kind: 'thinking'; id: number; text: string; streaming: boolean }
   | { kind: 'tools'; id: number; items: readonly ToolItem[]; running: boolean }

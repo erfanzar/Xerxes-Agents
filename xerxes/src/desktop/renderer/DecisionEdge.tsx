@@ -1,6 +1,6 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
-import { useLayoutEffect, useRef, type ReactElement } from 'react'
+import { useLayoutEffect, useRef, type ReactElement, type RefObject } from 'react'
 import { isPerfPaused, subscribeDocumentTheme, subscribePerfPaused } from './pageVisibility.js'
 
 const bleed = 14, tau = Math.PI * 2
@@ -54,8 +54,8 @@ function framePainter(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) 
   }
 }
 
-// Mount this on the request itself. A busy turn alone never needs a response.
-export function DecisionEdge(): ReactElement {
+// A waiting decision pulses on its own. Recording uses the live microphone level.
+export function AnimatedEdge({ voice }: { voice?: RefObject<number> }): ReactElement {
   const canvas = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
     const node = canvas.current, ctx = node?.getContext('2d')
@@ -69,7 +69,8 @@ export function DecisionEdge(): ReactElement {
       const seconds = Math.min(.08, (time - last) / 1000)
       elapsed += seconds
       last = time
-      paint?.(.42 + .12 * Math.sin(elapsed * 1.65) + .05 * Math.sin(elapsed * 3.8), seconds, false)
+      const pulse = .42 + .12 * Math.sin(elapsed * 1.65) + .05 * Math.sin(elapsed * 3.8)
+      paint?.(voice ? .12 + voice.current * .88 : pulse, seconds, false)
     }
     const sync = () => {
       cancelAnimationFrame(frame)
@@ -101,7 +102,9 @@ export function DecisionEdge(): ReactElement {
       stopTheme()
       motion.removeEventListener('change', sync)
     }
-  }, [])
+  }, [voice])
   const size = 'calc(100% + ' + bleed * 2 + 'px)'
-  return <span className="decision-edge" aria-hidden="true"><canvas ref={canvas} style={{ inset: -bleed, width: size, height: size }} /></span>
+  return <span className={voice ? 'voice-edge' : 'decision-edge'} aria-hidden="true"><canvas ref={canvas} style={{ inset: -bleed, width: size, height: size }} /></span>
 }
+
+export function DecisionEdge(): ReactElement { return <AnimatedEdge /> }

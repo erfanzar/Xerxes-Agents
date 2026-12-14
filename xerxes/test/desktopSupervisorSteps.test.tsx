@@ -72,6 +72,15 @@ test('finished: the steps fold above the reply that ended them, as "Ran N steps"
   expect(plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: messages.slice(0, 1), steps, now: Date.parse(at(30)), label: 'Conversation' })))).not.toContain('Ran 2 steps')
 })
 
+test('thread.open restores the actual start for a busy Hub, and refresh clears it on idle', async () => {
+  const store = createHubStore(), workingSince = Date.parse(at(1))
+  const connection = { request: async (method: string) => method === 'supervisor.thread.open' ? { thread_id: 'shared', busy: true, working_since: workingSince } : {} } as unknown as HubConnection
+  await createHubController({ connection, store }).supervisorOpen()
+  expect(store.getSnapshot().supervisor.workingSince).toBe(workingSince)
+  store.dispatch({ type: 'threadRefreshed', thread: 'shared', messages: [], confirmations: [], working: false })
+  expect(store.getSnapshot().supervisor.workingSince).toBeNull()
+})
+
 test('thread.open restores finished steps so a revisit keeps the work history', async () => {
   const store = createHubStore()
   const connection = { request: async (m: string) => m === 'supervisor.thread.open' ? { thread_id: 'shared', busy: false, confirmations: [], messages: [{ id: 'r', role: 'xerxes', text: 'Done.', at: at(9), source: 'text' }], steps: [{ id: 's1', turn_id: 't1', kind: 'tool', tool: 'workspace_list', text: 'Listing workspaces', state: 'done', at: at(1) }] } : {} } as unknown as HubConnection

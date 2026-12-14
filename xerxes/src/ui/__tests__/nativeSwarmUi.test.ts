@@ -501,7 +501,8 @@ describe('Native Swarm TUI', () => {
         await pressEscape(screen)
         expect(getOverlayState().swarm).toBe(true); expectFrame(screen, ['Posts · 5 total'])
 
-        await pressKey(screen, ']'); expectFrame(screen, ['#main'], ['Found unsigned refresh fallback'])
+        await pressKey(screen, ']')
+        expectFrame(screen, ['#main', 'Message · #5 worker-1', 'done live follow check'], ['Found unsigned refresh fallback'])
         await pressKey(screen, ']'); expectFrame(screen, ['No messages in #legacy yet.'])
         await pressKey(screen, 'i'); expectFrame(screen, ['Channel #legacy is archived'])
         await pressKey(screen, '['); expectFrame(screen, ['Posts · 4 total · rows 1-4 of 4 · #main'])

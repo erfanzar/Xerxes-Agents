@@ -61,7 +61,8 @@ import { appleSpeechRunner, desktopDictation, voiceOptions } from './main/voice.
 import { windowRecovery } from './main/windowRecovery.js'
 import { WindowRoutes } from './main/windowRoutes.js'
 import { loadWindowLayout, saveWindowLayout, visibleWindowBounds, WindowLayoutRecorder, type SavedWindow } from './main/windowState.js'
-import { activateWorkspaceView } from './main/workspaceNavigation.js'
+import { activateWorkspaceView, freshWorkspaceTarget } from './main/workspaceNavigation.js'
+import { parseFreshDraft, type FreshDraft } from './freshTask.js'
 import { loadDesktopWorkspace, localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
 
 sanitizeTmpdirEnv()
@@ -231,6 +232,11 @@ const sharedWebPreferences = () => ({
 function lockDownContents(contents: Electron.WebContents): void {
   contents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: 'deny' } })
   contents.on('will-navigate', event => event.preventDefault())
+  // Sandboxed previews may run scripts, but cannot leave the offline frame
+  // through links, a meta refresh or an assignment to window.location.
+  contents.on('will-frame-navigate', event => {
+    if (!event.isMainFrame && !/^(?:blob:|about:(?:blank|srcdoc)$)/i.test(event.url)) event.preventDefault()
+  })
 }
 function createWindow(saved?: SavedWindow): BrowserWindow {
   const windowIcon = process.platform === 'darwin' ? undefined : appIcon()
@@ -384,7 +390,7 @@ function openRemoteView(host: BrowserWindow, machine: RemoteTarget, sessionId?: 
 const isValidDir = (v: unknown): v is string => typeof v === 'string' && isAbsolute(v) && !/[\x00-\x1f]/.test(v)
 const isValidSession = (v: unknown): boolean => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x1f]/.test(v))
 
-function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: SavedWindow, initialSessionId?: string, host?: BrowserWindow, startFresh = false, startPreset?: string): BrowserWindow {
+function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: SavedWindow, initialSessionId?: string, host?: BrowserWindow, fresh?: { preset: string | undefined; draft: FreshDraft | null }): BrowserWindow {
   let daemon: DaemonRpc | null = null, remote: RemoteConnection | null = null, remoteMachine: RemoteTarget | null = null
   let remoteAttempt: AbortController | null = null, remoteError = ''
   let hubShare: HubShareHandle | null = null, hubShareRefresher: (() => void) | null = null
@@ -579,7 +585,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     finally { if (remoteAttempt === controller) remoteAttempt = null }
   }
 
-  let startsFresh = startFresh, freshPreset = startFresh ? startPreset ?? null : null
+  let startsFresh = !!fresh, freshPreset = fresh?.preset ?? null, freshDraft = fresh?.draft ?? null
   const mutWorkspaceList = (fn: typeof removeDesktopWorkspace) => (_e: IpcMainInvokeEvent, dir: unknown) => {
     if (!isValidDir(dir)) throw new TypeError('Invalid workspace directory')
     return remoteMachine || saved?.remote ? [] : fn(workspaceFile(), dir)
@@ -603,6 +609,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     'desktop:occluded': () => occludedSurfaces.has(id),
     'desktop:starts-fresh': () => { const v = startsFresh; startsFresh = false; return v },
     'desktop:fresh-preset': () => { const v = freshPreset; freshPreset = null; return v },
+    'desktop:fresh-draft': () => { const v = freshDraft; freshDraft = null; return v },
     'desktop:workspaces': () => (remoteMachine || saved?.remote ? [] : localDesktopWorkspaces(workspaceFile())),
     'desktop:remove-workspace': mutWorkspaceList(removeDesktopWorkspace),
     'desktop:restore-workspace': mutWorkspaceList(rememberDesktopWorkspace),
@@ -841,13 +848,26 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (remoteMachine) return { ok: false, error: 'This file is on the SSH host, so it cannot be opened on this computer.' }
       return performFileAction(request, { openPath: p => shell.openPath(p), showItemInFolder: p => shell.showItemInFolder(p) })
     },
-    'desktop:new-window': async (_e, directory, sessionId, fresh, existingOnly, agentPreset) => {
+    'desktop:new-window': async (_e, directory, sessionId, fresh, existingOnly, agentPreset, contextId, draft) => {
       if (!isValidSession(sessionId)) throw new TypeError('Invalid session identity')
       if (fresh !== undefined && typeof fresh !== 'boolean') throw new TypeError('Invalid new-window option')
       if (agentPreset !== undefined && (typeof agentPreset !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(agentPreset) || fresh !== true)) throw new TypeError('Invalid agent preset')
-      if (fresh === true && sessionId !== undefined) throw new TypeError('A fresh task window cannot also resume a session')
+      if (fresh === true && (sessionId !== undefined || existingOnly)) throw new TypeError('A fresh task window cannot also resume a session')
+      if ((contextId !== undefined || draft !== undefined) && fresh !== true) throw new TypeError('Expected a new task')
+      if (contextId !== undefined && typeof contextId !== 'number') throw new TypeError('Invalid workspace context')
       if (directory !== undefined && !isValidDir(directory)) throw new TypeError('Invalid workspace directory')
-      const preset = typeof agentPreset === 'string' ? agentPreset : undefined
+      if (fresh === true) {
+        const start = { preset: typeof agentPreset === 'string' ? agentPreset : undefined, draft: draft === undefined ? null : parseFreshDraft(draft) }
+        const target = await freshWorkspaceTarget(directory, contextId, remoteMachine, {
+          local: savedLocalContexts, hosts: savedHostContexts, pick: pickWorkspace,
+          live: key => workspaceSurfaces.get(key)?.host === window ? windowStates.get(key)?.() : undefined,
+        })
+        if (!target || window.isDestroyed() || contents.isDestroyed()) return null
+        if (target.remote) {
+          createWorkspaceWindow(null, { workspace: null, remote: target.remote, sessionId: null, bounds: window.getNormalBounds(), maximized: window.isMaximized(), fullscreen: window.isFullScreen() }, undefined, window, start)
+        } else createWorkspaceWindow(target.directory, undefined, undefined, window, start)
+        return target.directory
+      }
       if (existingOnly === true) {
         if (!remoteMachine || typeof directory !== 'string' || directory !== selectedWorkspace || typeof sessionId !== 'string') return null
         const existing = remoteViewOf(window, { ...remoteMachine, workspacePath: directory }, sessionId)
@@ -856,13 +876,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       }
       const picked = typeof directory === 'string' ? directory : await pickWorkspace()
       if (!picked || window.isDestroyed()) return null
-      if (remoteMachine && typeof sessionId === 'string' && fresh !== true) openRemoteView(window, { ...remoteMachine, workspacePath: picked }, sessionId)
-      else if (remoteMachine) {
+      if (remoteMachine && typeof sessionId === 'string') openRemoteView(window, { ...remoteMachine, workspacePath: picked }, sessionId)
+      else if (remoteMachine && directory !== undefined) {
         const savedWin = windowStates.get(id)?.()
         if (!savedWin) throw new Error('Remote workspace is not ready')
-        createWorkspaceWindow(null, { ...savedWin, remote: { ...remoteMachine, workspacePath: picked }, sessionId: typeof sessionId === 'string' ? sessionId : null }, undefined, window, fresh === true, preset)
+        createWorkspaceWindow(null, { ...savedWin, remote: { ...remoteMachine, workspacePath: picked }, sessionId: null }, undefined, window)
       } else if (sessionId) openWorkspaceView(window, picked, sessionId as string)
-      else if (fresh === true) createWorkspaceWindow(picked, undefined, undefined, window, true, preset)
       else createWorkspaceWindow(picked)
       return picked
     },

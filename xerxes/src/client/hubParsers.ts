@@ -354,12 +354,15 @@ export function parseSupervisorStep(raw: unknown): SupervisorStep | undefined {
   }
 }
 
+export function parseWorkingSince(working: unknown, since: unknown): number | null {
+  return working === true && typeof since === 'number' && Number.isSafeInteger(since) && since > 0 ? since : null
+}
+
 export function parseConfirmation(raw: unknown): SupervisorConfirmation | undefined {
   const c = rec(raw)
   const id = str(c.id) ?? str(c.confirmation_id)
   if (!id) return undefined
   const actor = rec(c.actor)
-  const createdAt = str(c.created_at)
   return {
     id,
     tool: str(c.tool) ?? str(c.action) ?? 'action',
@@ -367,7 +370,7 @@ export function parseConfirmation(raw: unknown): SupervisorConfirmation | undefi
     targets: mapFiltered(c.targets, t => (typeof t === 'string' ? t : str(rec(t).label))),
     state: oneOf<ConfirmationState>(c.state, CONFIRMATION_STATES, 'pending'),
     ...compactObj({
-      createdAt: createdAt && Number.isFinite(Date.parse(createdAt)) ? createdAt : undefined,
+      createdAt: isoOr(c.created_at ?? c.createdAt, '') || undefined,
       auto: c.auto === true ? true : undefined,
       confirmedBy: str(c.confirmed_by) ?? str(actor.confirmed_by),
       requestedBy: str(c.requested_by) ?? str(actor.requested_by),

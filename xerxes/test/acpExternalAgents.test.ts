@@ -322,7 +322,7 @@ describe('DaemonServer ACP Bridge RPCs, transparent turn routing, permission bri
     let activeHarness: InMemoryAcpHarness | undefined
     const bridgeHost = new DaemonAcpBridgeHost({
       discoverAgents: () => [
-        ...AGY_TEST_AGENTS,
+        ...AGY_TEST_AGENTS.map(a => a.id === 'antigravity' ? { ...a, usageSource: 'antigravity' as const } : a),
         {
           id: 'claude-code', name: 'Claude Code', provider: 'claude-code', transport: 'acp',
           available: false, installHint: 'Install Claude Code (claude) or @zed-industries/claude-agent-acp', description: 'Missing Claude Code',
@@ -332,7 +332,7 @@ describe('DaemonServer ACP Bridge RPCs, transparent turn routing, permission bri
         let pendingPromptId: unknown
         activeHarness = createInMemoryAcpTransport((frame, h) => {
           if (frame.method === 'initialize') rpcOk(h, frame.id, { protocolVersion: 1 })
-          else if (frame.method === 'session/new') rpcOk(h, frame.id, { sessionId: 'ext-agy-42' })
+          else if (frame.method === 'session/new') rpcOk(h, frame.id, { sessionId: 'ext-agy-42', models: { currentModelId: 'm1', availableModels: [{ modelId: 'm1', name: 'First', description: 'Private detail' }] } })
           else if (frame.method === 'session/prompt') {
             pendingPromptId = frame.id
             pushUpd(h, 'ext-agy-42', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking sample.txt' } })
@@ -376,6 +376,16 @@ describe('DaemonServer ACP Bridge RPCs, transparent turn routing, permission bri
         expect((await client.next(eventFrame('acp_status'))).params?.payload).toMatchObject({
           session_id: sessionId, binding: { agent_id: 'antigravity', external_session_id: 'ext-agy-42' },
         })
+        const catalog = async (id: string, include = true) => {
+          const row = await client.call('acp.agents', { session_id: id, include_models: include })
+          return (row.agents as Array<{ id: string; models?: unknown }>).find(a => a.id === 'antigravity')?.models
+        }
+        const same = await runtime.openSession('model-browser', undefined, { cwd: root })
+        expect(await catalog(same.id, false)).toBeUndefined()
+        expect(await catalog(same.id)).toEqual([{ id: 'm1', name: 'First' }])
+        expect(bridgeHost.getBinding(same.id)).toBeNull()
+        const other = await runtime.openSession('other-browser', undefined, { cwd: tmpdir() })
+        expect(await catalog(other.id)).toBeUndefined()
 
         expect((await client.call('turn.submit', { session_key: 'acp-sess-1', text: 'Create greeting.txt' })).ok).toBe(true)
         const approvalFrame = await client.next(eventFrame('approval_request'))

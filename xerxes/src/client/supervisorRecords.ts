@@ -19,8 +19,17 @@ export function recordLine(card: SupervisorConfirmation, fallbackAt: string): Su
 
 export function withRecords(messages: readonly SupervisorMessage[], records: readonly SupervisorConfirmation[]): readonly SupervisorMessage[] {
   if (records.length === 0) return messages
-  const fallback = messages.at(-1)?.at ?? new Date(0).toISOString()
-  return [...messages, ...records.map(card => recordLine(card, fallback))]
+  // A legacy action with no date must never follow the latest user message.
+  const notices = new Map<string, string>()
+  const settled = new Set(records.filter(r => r.state === 'confirmed' || r.state === 'cancelled').map(r => r.id))
+  const transcript = messages.filter(m => {
+    if (m.role !== 'system' || !m.causalMessageId || !settled.has(m.causalMessageId)) return true
+    if (!/^(?:Done: |Autopilot did: |Cancelled by )/.test(m.text)) return true
+    notices.set(m.causalMessageId, m.at)
+    return false
+  })
+  const undated = new Date(0).toISOString()
+  return [...transcript, ...records.map(card => recordLine(card, notices.get(card.id) ?? undated))]
     .map((message, index) => ({ message, index, ms: Date.parse(message.at) }))
     .sort((a, b) => (a.ms - b.ms) || a.index - b.index)
     .map(entry => entry.message)

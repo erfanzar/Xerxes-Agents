@@ -14,6 +14,7 @@ import { createLocalSuperagentSession, type DesktopDotEntry, type DesktopInboxEn
 import { SuperagentAgentsPanel, SuperagentInboxPanel, SuperagentJobsPanel, SuperagentWatchesPanel } from '../src/desktop/renderer/SuperagentPanels.js'
 import { SupervisorView, type SuperagentExtras } from '../src/desktop/renderer/SupervisorPage.js'
 import { LiveSteps } from '../src/desktop/renderer/SupervisorThread.js'
+import { panelDraft } from '../src/desktop/renderer/panelDrafts.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
@@ -54,6 +55,143 @@ function makeFakeBridge() {
   return { bridge, calls, emit: (type: string, payload: Record<string, unknown>) => { for (const l of listeners) l({ type, payload }) } }
 }
 
+test('panel drafts survive navigation and a late failure preserves newer typing only in the original conversation', () => {
+  const original = panelDraft('first')
+  original.write('one')
+  expect(panelDraft('first').read()).toBe('one')
+  original.write('')
+  panelDraft('second').write('two')
+  panelDraft('first').write('three')
+  original.restore('one')
+  expect(panelDraft('first').read()).toBe('one\n\nthree')
+  expect(panelDraft('second').read()).toBe('two')
+  original.write('')
+  panelDraft('second').write('')
+})
+
+test('refresh errors keep results, a failed read stays unread, and a retry clears only its panel error', async () => {
+  const { bridge } = makeFakeBridge()
+  let offline = false
+  const session = createLocalSuperagentSession({ ...bridge, call: (method, params) => offline
+    ? Promise.resolve({ ok: false, error: 'Offline' }) : bridge.call(method, params) })
+  await Promise.all([session.loadInbox(), session.loadJobs(), session.loadWatches()])
+  offline = true
+  await Promise.all([session.loadInbox(), session.loadJobs(), session.loadWatches(), session.loadDots()])
+  await session.markInboxRead('all')
+  const s = session.getSnapshot()
+  expect(s.inbox[0]?.read).toBe(false)
+  expect(s.inboxUnread).toBe(1)
+  expect(s.jobs).toHaveLength(1)
+  expect(s.watches).toHaveLength(1)
+  expect(s.panelErrors).toEqual({ dots: 'Offline', jobs: 'Offline', inbox: 'Offline', watches: 'Offline' })
+  const html = renderToStaticMarkup(createElement(SuperagentInboxPanel, {
+    items: [], error: 'Offline', unreadCount: 0, loading: false, now: 0,
+    onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop,
+  }))
+  expect(html).toContain('role="alert"')
+  expect(html).not.toContain('Your inbox is clear')
+  offline = false
+  await session.loadInbox()
+  expect(session.getSnapshot().panelErrors.inbox).toBeUndefined()
+  expect(session.getSnapshot().panelErrors.jobs).toBe('Offline')
+  session.dispose()
+})
+
+test('events arriving during inbox refresh and mark all read stay visible and unread', async () => {
+  const { bridge, emit } = makeFakeBridge()
+  const list = Promise.withResolvers<unknown>(), mark = Promise.withResolvers<unknown>()
+  const session = createLocalSuperagentSession({ ...bridge, call: method => method === 'superagent.list' ? list.promise : mark.promise })
+  const incoming = (id: string, count: number) => emit('superagent_event', { kind: 'inbox', unread_count: count, item: { id, title: id, read: false } })
+  const refresh = session.loadInbox()
+  incoming('first', 1)
+  list.resolve({ ok: true, items: [], unread_count: 0 })
+  await refresh
+  expect(session.getSnapshot().inboxUnread).toBe(1)
+  const marking = session.markInboxRead('all')
+  incoming('second', 2)
+  mark.resolve({ ok: true, unread_count: 0 })
+  await marking
+  expect(session.getSnapshot().inbox.map(i => [i.id, i.read])).toEqual([['second', false], ['first', true]])
+  expect(session.getSnapshot().inboxUnread).toBe(1)
+  session.dispose()
+})
+
+test('Stop refuses to target a missing Satrap even with an older runtime', async () => {
+  const { bridge, calls, emit } = makeFakeBridge()
+  const session = createLocalSuperagentSession(bridge)
+  await session.selectDot('dot-1')
+  emit('superagent_event', { kind: 'dots', dots: [] })
+  expect(await session.cancel()).toBe(false)
+  expect(calls.some(c => c.method === 'superagent.cancel')).toBe(false)
+  session.dispose()
+})
+
+test('the latest open wins even when returning to the same conversation, including live events', async () => {
+  const { bridge, emit } = makeFakeBridge()
+  const old = Promise.withResolvers<unknown>(), dot = Promise.withResolvers<unknown>(), current = Promise.withResolvers<unknown>()
+  const queue = [old, dot, current]
+  const session = createLocalSuperagentSession({ ...bridge, call: () => queue.shift()!.promise })
+  const first = session.open(), second = session.selectDot('dot-1'), third = session.selectDot(null)
+  emit('superagent_event', { kind: 'status', working: true, working_since: 1796763600000 })
+  emit('superagent_event', { kind: 'message', message: { id: 'm2', role: 'xerxes', text: 'New', at: '2026-12-08T21:15:00Z' } })
+  emit('superagent_event', { kind: 'confirmation', confirmation: { id: 'c', state: 'cancelled' } })
+  current.resolve({ ok: true, messages: [{ id: 'm1', text: 'First' }], confirmations: [{ id: 'c', state: 'pending' }] })
+  await third
+  old.resolve({ ok: true, messages: [{ id: 'stale', text: 'Old' }] })
+  dot.reject(new Error('Unrelated Satrap failed'))
+  await Promise.all([first, second])
+  const view = session.getSnapshot().hub.supervisor
+  expect(view.phase).toBe('ready')
+  expect(view.workingSince).toBe(1796763600000)
+  expect(view.messages.map(m => m.id)).toEqual(['m1', 'm2'])
+  expect(view.confirmations[0]?.state).toBe('cancelled')
+  session.dispose()
+})
+
+test('a late send cannot put an error in another conversation or restore an already accepted message', async () => {
+  const { bridge } = makeFakeBridge()
+  const pending = Promise.withResolvers<unknown>()
+  const session = createLocalSuperagentSession({ ...bridge, call: (m, p) => m === 'superagent.send' ? pending.promise : bridge.call(m, p) })
+  await session.open()
+  const sent = session.send('one')
+  const next = session.selectDot('dot-1')
+  expect(session.getSnapshot().activeDot?.id).toBe('dot-1')
+  await next
+  pending.resolve({ accepted: false, error: 'First conversation only' })
+  expect(await sent).toBe(false)
+  expect(session.getSnapshot().hub.supervisor.error).toBeUndefined()
+  session.dispose()
+  const another = createLocalSuperagentSession(bridge)
+  const accepted = another.send('two')
+  another.dispose()
+  expect(await accepted).toBe(true)
+})
+
+test('a pending decision accepts one click, recovers on failure, and respects a live result', async () => {
+  const { bridge, emit } = makeFakeBridge()
+  const failure = Promise.withResolvers<unknown>(), success = Promise.withResolvers<unknown>()
+  const queue = [failure, success]
+  const session = createLocalSuperagentSession({ ...bridge, call: (m, p) => m === 'superagent.respond' ? queue.shift()!.promise : bridge.call(m, p) })
+  await session.open()
+  const send = (state: string) => emit('superagent_event', { kind: 'confirmation', confirmation: { id: 'c', state } })
+  const view = () => session.getSnapshot().hub.supervisor
+  send('pending')
+  const first = session.respond('c', 'confirm')
+  await session.respond('c', 'confirm')
+  expect(queue.length).toBe(1)
+  expect(view().confirmations[0]?.state).toBe('confirming')
+  failure.reject(new Error('Offline'))
+  await first
+  expect(view().confirmations[0]?.state).toBe('pending')
+  expect(view().error).toContain('Offline')
+  const second = session.respond('c', 'cancel')
+  send('expired')
+  success.resolve({ ok: true, state: 'cancelled' })
+  await second
+  expect(view().confirmations[0]?.state).toBe('expired')
+  session.dispose()
+})
+
 test('a command preview stays local to the pending card and cannot undo a cancellation', async () => {
   const { bridge, emit } = makeFakeBridge()
   const session = createLocalSuperagentSession(bridge)
@@ -90,12 +228,14 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
   emit('superagent_event', { kind: 'message', message: { id: 'm-live', role: 'xerxes', text: 'Live delta landed.', at: '2026-12-08T21:15:00.000Z', source: 'text' } })
   expect(session.getSnapshot().hub.supervisor.messages.map(m => m.id)).toEqual(['m1', 'm-live'])
   const sending = session.send('Quick question')
-  emit('superagent_event', { kind: 'status', working: true })
+  emit('superagent_event', { kind: 'status', working: true, working_since: 1796763600000 })
+  expect(session.getSnapshot().hub.supervisor.workingSince).toBe(1796763600000)
   expect(session.getSnapshot().hub.supervisor.busy).toBe(true)
   emit('superagent_event', { kind: 'status', working: false })
   await sending
   expect(session.getSnapshot().hub.supervisor.busy).toBe(false)
   expect(session.getSnapshot().hub.supervisor.working).toBe(false)
+  expect(session.getSnapshot().hub.supervisor.workingSince).toBeNull()
   await session.selectDot('dot-1')
   expect(session.getSnapshot().activeDot?.name).toBe('easydel-watcher')
   await session.send('Check releases')

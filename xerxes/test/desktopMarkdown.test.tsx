@@ -32,6 +32,17 @@ test('inline code, links, and tables render without any raw HTML passing through
   expectMarkupContainsAll(render('use `bun test` and see [the docs](https://example.com)\n\n| tool | state |\n| --- | --- |\n| ls | done |\n'), ['<code>bun test</code>', 'md__link', 'href="https://example.com"', 'md__table', '<th>tool</th>', '<td>done</td>'])
 })
 
+test('bold links to temporary HTML previews accept destination padding and bracketed paths', () => {
+  const path = '/private/tmp/eyvan-review.eDgmZ2/Eyvan.html'
+  for (const destination of [path, ' ' + path + ' ', '<' + path + '>', path + ' "Review"']) {
+    const html = render('**[Open the interactive redesign](' + destination + ')** — switch themes')
+    expectMarkupContainsAll(html, ['<strong><a class="md__link md__link--file"', 'title="' + path + '"', '>Open the interactive redesign</a></strong>'])
+    expect(visible(html)).toBe('Open the interactive redesign — switch themes')
+  }
+  expect(render('[Preview]( </tmp/my review.html> )')).toContain('title="/tmp/my review.html"')
+  expect(render('[unsafe]( <javascript:alert(1)> )')).toContain('md__link--inert')
+})
+
 test('link markup can never inject attributes or elements', () => {
   const html = render('[x](javascript:alert(1)) <img src=x onerror=alert(1)> **bold**')
   notContainsAll(html, ['href=', '<img'])

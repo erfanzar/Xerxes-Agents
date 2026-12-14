@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type RefObject } from 'react'
 import { T3Icon, type T3IconName } from './T3Icons.js'
 import { XerxesThinkingMark } from './XerxesSprites.js'
 import { Markdown } from './markdown.js'
@@ -75,6 +75,11 @@ const SectionSearch = ({ input, placeholder, value, onChange }: { input: RefObje
 )
 
 export const unsavedArtifactDrafts = new Map<string, string>()
+const draftListeners = new Set<() => void>()
+function subscribeDrafts(listener: () => void): () => void {
+  draftListeners.add(listener)
+  return () => draftListeners.delete(listener)
+}
 export const artifactDraftKey = (sessionKey: string, artifactId: string): string => `${sessionKey}\u0000${artifactId}`
 
 export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBack, target, initialDocument, initialSource, initialRows }: {
@@ -88,13 +93,17 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
   const listedVersion = rows.find(r => r.id === artifactId)?.version, announcedVersion = announced?.id === artifactId ? announced.version : undefined
   const [source, setSource] = useState(initialSource ?? false), [outlineOpen, setOutlineOpen] = useState(false), [widgetKey, setWidgetKey] = useState(0), [reload, setReload] = useState(0)
   const [pendingDiscardAction, setPendingDiscardAction] = useState<'cancel' | 'back' | null>(null), [saving, setSaving] = useState(false), [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const [draft, setDraftState] = useState<string | null>(() => artifactId ? unsavedArtifactDrafts.get(artifactDraftKey(sessionKey, artifactId)) ?? null : null)
+  const key = artifactDraftKey(sessionKey, artifactId)
+  const readDraft = () => unsavedArtifactDrafts.get(key) ?? null
+  const draft = useSyncExternalStore(subscribeDrafts, readDraft, readDraft)
+  const currentKey = useRef(key)
+  currentKey.current = key
   const docBody = useRef<HTMLDivElement>(null), copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined), unsupported = useRef(false), listPoll = useRef<ListPoll | null>(null)
 
-  const setDraft = (next: string | null, id: string = artifactId): void => {
-    setDraftState(next); if (!id) return
-    const key = artifactDraftKey(sessionKey, id)
+  const setDraft = (next: string | null): void => {
+    if (!artifactId) return
     if (next === null) unsavedArtifactDrafts.delete(key); else unsavedArtifactDrafts.set(key, next)
+    for (const listener of draftListeners) listener()
   }
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
   useEffect(() => { setOutlineOpen(false); setWidgetKey(0); setPendingDiscardAction(null) }, [artifactId])
@@ -104,9 +113,12 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
     setSaving(true)
     void desktopCall(window.xerxes, sessionKey, 'artifacts.update', { id: open.row.id, content: draft }).then(res => {
       const art = record(res.artifact), row = artifactRowsOf([art])[0]
-      if (row?.id === open.row.id) setDocument(cur => !cur || cur.row.version <= row.version ? { row, content: text(art.content) } : cur)
-      setDraft(null, open.row.id); setPendingDiscardAction(null); setError(''); setReload(v => v + 1)
-    }).catch(reason => setError(desktopError(reason))).finally(() => setSaving(false))
+      if (row?.id !== open.row.id || typeof art.content !== 'string') throw new Error('Could not verify the saved document. Your draft has been kept.')
+      if (readDraft() === draft) setDraft(null)
+      if (currentKey.current !== key) return
+      setDocument(cur => !cur || cur.row.id !== row.id || cur.row.version <= row.version ? { row, content: text(art.content) } : cur)
+      setPendingDiscardAction(null); setError(''); setReload(v => v + 1)
+    }).catch(reason => { if (currentKey.current === key) setError(desktopError(reason)) }).finally(() => setSaving(false))
   }
 
   listPoll.current ??= createListPoll(
@@ -117,10 +129,12 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
   )
   useEffect(() => { if (online && !unsupported.current) listPoll.current?.request(sessionKey, true) }, [sessionKey, online, reload])
   useEffect(() => {
-    const t = setInterval(() => { if (!unsupported.current && !pageIsInactive()) setReload(v => v + 1) }, 10_000)
-    const u = subscribePerfPaused(() => { if (!unsupported.current && !pageIsInactive()) listPoll.current?.resume() })
+    if (!online) return
+    const refresh = () => { if (!unsupported.current && !pageIsInactive()) listPoll.current?.request(sessionKey) }
+    const t = setInterval(refresh, 10_000)
+    const u = subscribePerfPaused(refresh)
     return () => { clearInterval(t); u() }
-  }, [])
+  }, [sessionKey, online])
   useEffect(() => { onTitle?.(open?.row.title ?? '') }, [open?.row.title])
   useEffect(() => online ? subscribeArtifactEvents(sessionId || undefined, saved => {
     if (saved.id.startsWith('agy:')) setReload(v => v + 1)
@@ -218,6 +232,7 @@ export function ArtifactsSection({ sessionKey, sessionId, online, onTitle, onBac
       <button type="button" className="rsec__open" disabled={!online} onClick={() => { setError(''); setPickedId(row.id) }} title={row.title}>
         <span className="rsec__row-icon" data-kind={row.kind} aria-hidden="true"><T3Icon name={KIND_ICON[row.kind] ?? 'layers'} size={14} /></span>
         <span className="rsec__name">{row.title}</span><span className="rsec__kind-pill" data-kind={row.kind}>{kindBadgeLabel(row)}</span>
+        {unsavedArtifactDrafts.has(artifactDraftKey(sessionKey, row.id)) && <span className="rsec__ver-pill">Draft</span>}
         {row.version > 1 && <span className="rsec__ver-pill">v{row.version}</span>}<span className="rsec__age">{compactAge(row.updatedAt)}</span>
       </button>
       <button type="button" className="rsec__icon rsec__pin" aria-pressed={row.pinned} disabled={!online} aria-description={row.title} aria-label={row.pinned ? 'Unpin artifact' : 'Pin artifact'} onClick={() => pin(row)}><T3Icon name={row.pinned ? 'pinOff' : 'pin'} size={13} /></button>

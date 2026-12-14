@@ -26,7 +26,7 @@
 :root[data-style='neo']:not(#neo) .atelier .modal__side{background:var(--x-chrome);border-right:1px solid var(--x-hairline)}
 :root[data-style='neo']:not(#neo) .atelier .modal__side :is(button[aria-pressed='true'],button.is-selected),:root[data-style='neo']:not(#neo) .atelier .studio-nav.is-selected{background:var(--neo-wash);color:var(--x-accent);box-shadow:inset 2px 0 0 var(--x-accent)}
 :root[data-style='neo']:not(#neo) .atelier .modal__title{font-weight:800;letter-spacing:-.03em}
-:root[data-style='neo']:not(#neo) .atelier :is(.field>label,.studio-label,.wgroup__cap,.railcard__title,.modal__side .cap,.composer-task-summary__label,.composer-queue__heading){font:600 max(11.5px,var(--ui-small))/1.4 var(--mono);letter-spacing:.02em;text-transform:none;color:var(--x-meta)}
+:root[data-style='neo']:not(#neo) .atelier :is(.field>label,.studio-label,.wgroup__cap,.railcard__title,.modal__side .cap,.composer-task-summary__label){font:600 max(11.5px,var(--ui-small))/1.4 var(--mono);letter-spacing:.02em;text-transform:none;color:var(--x-meta)}
 :root[data-style='neo']:not(#neo) .atelier .composer-task-summary__label{white-space:nowrap}
 :root[data-style='neo']:not(#neo) .atelier .railcard__meta{font:var(--t-num);color:var(--x-numeric)}
 :root[data-style='neo']:not(#neo) .atelier kbd{border:1px solid var(--x-separator);background:var(--x-chip);color:var(--x-secondary);font-family:var(--mono)}

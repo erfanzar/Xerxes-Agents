@@ -49,11 +49,11 @@ interface RemoteWorkspaceEntry {
   readonly id: string; readonly label: string; readonly host: string; readonly projectDir: string; readonly socketPath: string
   sessions: readonly Record<string, unknown>[]; fetchedOnce: boolean
 }
-export interface LocalSuperagentMessageWire { readonly id: string; readonly role: 'user' | 'xerxes' | 'system'; readonly text: string; readonly created_at: number; readonly author_name?: string }
+export interface LocalSuperagentMessageWire { readonly id: string; readonly role: 'user' | 'xerxes' | 'system'; readonly text: string; readonly created_at: number; readonly author_name?: string; readonly causal_message_id?: string }
 export interface LocalSuperagentConfirmationWire { readonly id: string; readonly tool: string; readonly summary: string; readonly targets: string[]; readonly state: string; readonly expires_at: number
   readonly created_at?: string; readonly requested_by?: string; readonly confirmed_by?: string; readonly auto?: boolean; readonly message?: string
 }
-export interface LocalSuperagentStepWire { readonly id?: string; readonly kind?: 'say' | 'tool'; readonly tool?: string; readonly text: string; readonly state?: 'running' | 'done' | 'error'; readonly at: number }
+export interface LocalSuperagentStepWire { readonly id?: string; readonly turn_id?: string; readonly kind?: 'say' | 'tool'; readonly tool?: string; readonly text: string; readonly state?: 'running' | 'done' | 'error'; readonly at: number }
 export type LocalSuperagentTaskRelation = 'started' | 'steered' | 'stopped' | 'goal' | 'model' | 'messaged' | 'job'
 export interface LocalSuperagentTaskSnapshot {
   readonly id: string; readonly workspace_id: string; readonly workspace_label: string; readonly title: string
@@ -211,15 +211,16 @@ function normalizeMessageWire(raw: Readonly<Record<string, unknown>>, fallbackNo
   return {
     id: raw.id, role: raw.role === 'user' || raw.role === 'system' ? raw.role : 'xerxes', text: raw.text,
     created_at: parseTimestampMs(raw.at ?? raw.created_at, fallbackNow), ...(authorName === undefined ? {} : { author_name: authorName }),
+    ...(typeof raw.causal_message_id === 'string' ? { causal_message_id: raw.causal_message_id } : {}),
   }
 }
 
 function normalizeStepWire(raw: Readonly<Record<string, unknown>>, fallbackNow: number): LocalSuperagentStepWire | undefined {
   if (typeof raw.text !== 'string') return undefined
-  const id = optionalText(raw.id), tool = optionalText(raw.tool)
+  const id = optionalText(raw.id), tool = optionalText(raw.tool), turnId = optionalText(raw.turn_id)
   const kind = raw.kind === 'say' || raw.kind === 'tool' ? raw.kind : undefined
   const state = raw.state === 'running' || raw.state === 'done' || raw.state === 'error' ? raw.state : undefined
-  return { ...(id === undefined ? {} : { id }), ...(kind === undefined ? {} : { kind }), ...(tool === undefined ? {} : { tool }), text: raw.text, ...(state === undefined ? {} : { state }), at: parseTimestampMs(raw.at, fallbackNow) }
+  return { ...(id === undefined ? {} : { id }), ...(turnId === undefined ? {} : { turn_id: turnId }), ...(kind === undefined ? {} : { kind }), ...(tool === undefined ? {} : { tool }), text: raw.text, ...(state === undefined ? {} : { state }), at: parseTimestampMs(raw.at, fallbackNow) }
 }
 
 function upsertStepList(target: LocalSuperagentStepWire[], step: LocalSuperagentStepWire): void {
@@ -547,7 +548,7 @@ export class LocalSuperagent {
         }
         if (payload.activity === 'working' || payload.activity === 'idle') {
           if (payload.activity === 'working' && !route.dot_id) this.liveSteps = []
-          this.emit({ kind: 'status', ...route, working: payload.activity === 'working' })
+          this.emit({ kind: 'status', ...route, working: payload.activity === 'working', working_since: payload.working_since })
           if (payload.activity === 'idle') this.emitTasksIfChanged(false)
         }
         if (isRecord(payload.confirmation)) {
@@ -919,6 +920,7 @@ export class LocalSuperagent {
     this.syncTaskWatcher(tasks)
     return {
       ok: true, hostname: this.machineHostname, config, messages, confirmations, working: snapshot.busy === true, steps, workspaces, tasks,
+      working_since: snapshot.working_since,
       dots: this.readDots(false), inbox_unread: this.supervisor.abilities.dots.unreadInboxCount(LOCAL_OWNER_ID), active_dot: activeDot, autopilot: this.readAutopilot(), control: this.readControl(),
     }
   }
@@ -945,7 +947,8 @@ export class LocalSuperagent {
 
   async cancel(params: Readonly<Record<string, unknown>> = {}): Promise<JsonRpcPayload> {
     const dotId = optionalText(params.dot_id)
-    const targetThreadId = (dotId !== undefined ? this.supervisor.abilities.dots.get(LOCAL_OWNER_ID, dotId)?.threadId : undefined) ?? this.threadId
+    const targetThreadId = dotId === undefined ? this.threadId : this.supervisor.abilities.dots.get(LOCAL_OWNER_ID, dotId)?.threadId
+    if (targetThreadId === undefined) return { ok: true, cancelled: false }
     const result = await this.supervisor.handlers['supervisor.turn.cancel']!(OWNER_CTX, { thread_id: targetThreadId }) as Record<string, unknown>
     return { ok: true, cancelled: result.cancelled === true }
   }

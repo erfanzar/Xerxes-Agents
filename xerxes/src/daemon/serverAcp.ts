@@ -324,7 +324,22 @@ export async function handleAcpRpc(
     case "acp.agents": {
       if (target) host.refreshAcpRuntimeFeaturesForSession(target.session ?? target.id);
       const { agents, active } = host.acpBridgeHost.listAgents(target?.id);
-      return { ok: true, agents: agents as unknown as JsonRpcPayload[], active: active as unknown as JsonRpcPayload | null };
+      // Session-based providers only advertise their catalog on connect. Reuse
+      // the most recent local workspace's options without starting a process.
+      const hints = new Map<string, { id: string; name: string }[]>();
+      if (params.include_models === true && target?.session && !host.hubContexts.getStore()) {
+        for (const session of host.runtime.listSessions()) {
+          if (session.cwd !== target.session.cwd) continue;
+          const b = host.acpBridgeHost.getBinding(session.id) ?? host.savedExternalAcpBinding(session);
+          if (!b || b.transport !== "acp" || b.cwd !== session.cwd || hints.has(b.agent_id) || !Array.isArray(b.models)) continue;
+          const agent = agents.find(a => a.id === b.agent_id && a.available && a.transport === b.transport && a.usageSource === b.agent_id);
+          if (!agent || b.provider !== agent.provider || !agent.command || b.command !== [agent.command, ...(agent.args ?? [])].join(" ")) continue;
+          const models = b.models.flatMap(m => typeof m?.id === "string" && m.id ? [{ id: m.id, name: typeof m.name === "string" ? m.name : m.id }] : []);
+          if (models.length) hints.set(b.agent_id, models);
+        }
+      }
+      const listed = agents.map(a => hints.has(a.id) ? { ...a, models: hints.get(a.id) } : a);
+      return { ok: true, agents: listed as unknown as JsonRpcPayload[], active: active as unknown as JsonRpcPayload | null };
     }
     case "acp.catalog":
       return buildCatalogPayload(target ? host.refreshAcpRuntimeFeaturesForSession(target.session ?? target.id) : null);

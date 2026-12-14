@@ -20,9 +20,12 @@ export const WidgetOpenArtifactContext = createContext<((artifactId: string) => 
 export interface WidgetFrameProps {
   readonly html: string; readonly title?: string; readonly mode?: 'inline' | 'panel'
   readonly artifactId?: string; readonly onOpenPanel?: () => void; readonly className?: string; readonly embedded?: boolean
+  /** Local file preview. Null while declared images are being read. */
+  readonly fileImages?: ReadonlyMap<string, Blob> | null
+  readonly onFileReady?: () => void
 }
 
-const INNER_WIDGET_CSP = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+const INNER_WIDGET_CSP = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none';"
 const INLINE_MIN_HEIGHT = 120, INLINE_MAX_HEIGHT = 520, INLINE_DEFAULT_HEIGHT = 340, INLINE_3D_DEFAULT_HEIGHT = 360
 const THREE_D_HINT_RE = /\bXerxes3D\b|webgl|three(?:\.js)?|perspective\s*\(|rotate3d\s*\(/i
 const INLINE_SCRIPT_RE = /<script(\b[^>]*)>([\s\S]*?)<\/script>/gi
@@ -248,28 +251,47 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
   const [inlineHeight, setInlineHeight] = useState<number>(() => is3d ? INLINE_3D_DEFAULT_HEIGHT : INLINE_DEFAULT_HEIGHT)
   const [blobUrl, setBlobUrl] = useState('')
   const [modalBlobUrl, setModalBlobUrl] = useState('')
+  // Mount local documents with their contents in one step. A separate
+  // about:blank -> blob: navigation can stall on a reopened file tab.
+  const isFile = props.fileImages !== undefined
+  const fileDocument = useMemo(() => isFile
+    ? wrapWidgetHtml(html, { mode, theme: initialThemeRef.current, embedId })
+    : undefined, [isFile, html, mode, embedId])
 
   const rootRef = useRef<HTMLElement>(null), iframeRef = useRef<HTMLIFrameElement>(null)
   const modalRef = useRef<HTMLDivElement>(null), modalIframeRef = useRef<HTMLIFrameElement>(null)
+  const pushImages = useCallback((frame: HTMLIFrameElement | null) => {
+    if (props.fileImages) frame?.contentWindow?.postMessage({ type: 'xerxes-file-images', images: props.fileImages }, '*')
+  }, [props.fileImages])
+  useEffect(() => {
+    if (!props.onFileReady) return
+    const ready = (event: MessageEvent) => {
+      if (event.source && event.source === iframeRef.current?.contentWindow && event.data?.type === 'xerxes-file-ready') props.onFileReady?.()
+    }
+    window.addEventListener('message', ready)
+    return () => window.removeEventListener('message', ready)
+  }, [props.onFileReady])
+  useEffect(() => { pushImages(iframeRef.current); pushImages(modalIframeRef.current) }, [pushImages])
   useDialogFocus(modalRef, fullscreen)
 
   const openPanelHandler = useMemo(() => onOpenPanel ?? (artifactId && openArtifactFromContext ? () => openArtifactFromContext(artifactId) : null), [onOpenPanel, artifactId, openArtifactFromContext])
 
   useEffect(() => {
+    if (isFile) return
     if (showSource) { setBlobUrl(''); return }
     const url = makeBlobUrl(wrapWidgetHtml(html, { mode, theme: initialThemeRef.current, embedId }))
     if (!url) return
     setBlobUrl(url)
     return () => URL.revokeObjectURL(url)
-  }, [html, mode, embedId, reloadNonce, showSource])
+  }, [html, mode, embedId, reloadNonce, showSource, isFile])
 
   useEffect(() => {
-    if (!fullscreen) { setModalBlobUrl(''); return }
+    if (!fullscreen || isFile) { setModalBlobUrl(''); return }
     const url = makeBlobUrl(wrapWidgetHtml(html, { mode: 'panel', theme: readDocumentTheme(), embedId: `${embedId}-fs` }))
     if (!url) return
     setModalBlobUrl(url)
     return () => URL.revokeObjectURL(url)
-  }, [fullscreen, html, embedId, reloadNonce])
+  }, [fullscreen, html, embedId, reloadNonce, isFile])
 
   const pushTheme = useCallback((frame: HTMLIFrameElement | null, nextTheme: 'dark' | 'light') => { try { frame?.contentWindow?.postMessage({ type: 'xerxes-widget-theme', theme: nextTheme }, '*') } catch {} }, [])
   const pushPause = useCallback((frame: HTMLIFrameElement | null, paused: boolean) => { try { frame?.contentWindow?.postMessage({ type: 'xerxes-widget-pause', paused }, '*') } catch {} }, [])
@@ -337,9 +359,9 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
             <pre className="widget-frame__code"><code>{highlightCode(html, 'html')}</code></pre>
           </div>
         ) : (
-          <iframe ref={iframeRef} className="widget-frame__iframe" title={frameTitle} sandbox="allow-scripts" src={blobUrl || undefined}
+          <iframe ref={iframeRef} className="widget-frame__iframe" title={frameTitle} sandbox="allow-scripts" src={isFile ? undefined : blobUrl || undefined} srcDoc={fileDocument}
             style={mode === 'inline' ? { height: `${inlineHeight}px` } : undefined}
-            onLoad={() => { pushTheme(iframeRef.current, theme); pushPause(iframeRef.current, isPerfPaused() || (!inViewport && mode === 'inline')) }} />
+            onLoad={() => { pushImages(iframeRef.current); pushTheme(iframeRef.current, theme); pushPause(iframeRef.current, isPerfPaused() || (!inViewport && mode === 'inline')) }} />
         )}
       </div>
       {fullscreen && typeof document !== 'undefined' && createPortal(
@@ -355,8 +377,8 @@ export const WidgetFrame = memo(function WidgetFrame(props: WidgetFrameProps): R
                   <button type="button" className="widget-frame__btn widget-frame__btn--icon" title="Close fullscreen (Esc)" aria-label="Close fullscreen" onClick={() => setFullscreen(false)}><Icon name="close" size={13} /></button>
                 </div>
               </header>
-              <iframe ref={modalIframeRef} className="widget-frame__iframe widget-frame__iframe--modal" title={`${frameTitle} (fullscreen)`} sandbox="allow-scripts" src={modalBlobUrl || undefined}
-                onLoad={() => { pushTheme(modalIframeRef.current, theme); pushPause(modalIframeRef.current, isPerfPaused()) }} />
+              <iframe key={reloadNonce} ref={modalIframeRef} className="widget-frame__iframe widget-frame__iframe--modal" title={`${frameTitle} (fullscreen)`} sandbox="allow-scripts" src={isFile ? undefined : modalBlobUrl || undefined} srcDoc={fileDocument}
+                onLoad={() => { pushImages(modalIframeRef.current); pushTheme(modalIframeRef.current, theme); pushPause(modalIframeRef.current, isPerfPaused()) }} />
             </div>
           </div>
         </div>,

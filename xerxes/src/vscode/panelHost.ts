@@ -79,7 +79,7 @@ export function isAllowedRevealPath(targetPath: string, roots: readonly (string 
 }
 
 const STATIC_ANSWERS: Record<string, unknown> = {
-  'desktop:fresh-preset': null, 'desktop:activate-toast': undefined,
+  'desktop:fresh-preset': null, 'desktop:fresh-draft': null, 'desktop:activate-toast': undefined,
   'desktop:context-scope': 'local', 'desktop:context-host': null, 'desktop:contexts': [],
   'desktop:window-chrome': { trafficLights: false }, 'desktop:occluded': false, 'desktop:window-blur': null,
   'native:notifications:test': false, 'native:notifications:open-settings': false,
@@ -160,7 +160,8 @@ export class PanelHost {
         return null
       }
       case 'desktop:new-window': {
-        const [dir, sessionId, fresh, existingOnly] = args
+        const [dir, sessionId, fresh, existingOnly, , contextId, draft] = args
+        if (contextId != null || draft != null) throw new Error('Choose a project with File → Open Folder in VS Code.')
         if (existingOnly === true) return null
         if (typeof dir === 'string' && dir !== this.ports.workspace) { await this.ports.openFolder(dir); return dir }
         this.ports.openPanel({ ...(typeof sessionId === 'string' && SESSION_ID.test(sessionId) ? { sessionId } : {}), ...(fresh === true ? { fresh: true } : {}) })

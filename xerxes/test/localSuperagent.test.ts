@@ -850,10 +850,17 @@ test('superagent.cancel immediately aborts in-flight LLM request via AbortSignal
   let client: RawClient | undefined
   try {
         client = connectInMemory(server); await client.call('superagent.open', {}); await client.call('superagent.send', { text: 'Start a slow request' })
-    await until(() => llmStarted); const cancelRes = await client.call('superagent.cancel', {}); expect(cancelRes).toEqual({ ok: true, cancelled: true })
+    await until(() => llmStarted)
+    const start = client.notifications.find(n => n.method === 'superagent_event' && n.params.kind === 'status' && n.params.working === true)?.params.working_since
+    expect(typeof start).toBe('number')
+    expect(await client.call('superagent.cancel', { dot_id: 'removed-satrap' })).toEqual({ ok: true, cancelled: false })
+    expect(llmAborted).toBe(false)
+    expect(await client.call('superagent.open', {})).toMatchObject({ working: true, working_since: start })
+    const cancelRes = await client.call('superagent.cancel', {}); expect(cancelRes).toEqual({ ok: true, cancelled: true })
     await until(() => llmAborted)
     await until(() => client!.notifications.some(n => n.method === 'superagent_event' && n.params.kind === 'status' && n.params.working === false))
     const reopened = await client.call('superagent.open', {}); expect(reopened.working).toBe(false)
+    expect(reopened.working_since).toBeNull()
   } finally {
     client?.close(); await server.stop(); await rm(root, { recursive: true, force: true })
   }
@@ -1591,6 +1598,8 @@ test('supervisorStepLabel formats concise secret-free labels and LocalSuperagent
     expect(ghEvents[1]!.text).toBe('GitHub erfanzar/EasyDeL (issues)')
 
     const reopened = agent.open({}); const openSteps = reopened.steps as Array<Record<string, unknown>>; expect(openSteps).toHaveLength(3)
+    expect(typeof sayEvent?.turn_id).toBe('string')
+    expect(openSteps.every(s => s.turn_id === sayEvent?.turn_id)).toBe(true)
     expect(openSteps.map(s => ({ kind: s.kind, tool: s.tool, state: s.state, text: s.text }))).toEqual([
       { kind: 'say', tool: undefined, state: 'done', text: 'Checking search and GitHub now.' },
       { kind: 'tool', tool: 'web_search', state: 'done', text: 'Searching web: "xerxes"' },

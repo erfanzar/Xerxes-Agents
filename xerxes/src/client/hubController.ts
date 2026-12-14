@@ -7,7 +7,7 @@ import { newCommandId } from './bridge.js'
 import { HubRequestError, type HubConnection, type SubscriptionHandle, type Timers } from './hubConnection.js'
 import {
   parseAgentDetail, parseAgentList, parseAutopilotRow, parseAutopilotView, parseConfirmation, parseHistoryPage, parseMachines, parsePresence, parseSummaries, parseSupervisorConfig, parseSupervisorMessage, parseSupervisorStep,
-  parseSupervisorOptions, parseTaskOptions, parseWatchRow, parseWatchView, parseWorkspaceDiff, parseWorkspaces, snapshotSessions, type SupervisorConfirmation,
+  parseSupervisorOptions, parseTaskOptions, parseWatchRow, parseWatchView, parseWorkingSince, parseWorkspaceDiff, parseWorkspaces, snapshotSessions, type SupervisorConfirmation,
 } from './hubParsers.js'
 import { IDLE_AGENT_DETAIL, canMutate, isHubOwner, watchKey, type DecisionKind, type HubStore } from './hubStore.js'
 import { taskKey, type DeviceView, type WorkspaceView } from './hubTypes.js'
@@ -697,7 +697,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
     try {
       const result = await connection.request('supervisor.thread.open', {})
       supervisorThread = str(result.thread_id)
-      store.dispatch({ type: 'supervisor', patch: { phase: 'ready', working: result.busy === true, ...compactObj({ threadId: supervisorThread }) } })
+      store.dispatch({ type: 'supervisor', patch: { phase: 'ready', working: result.busy === true, workingSince: parseWorkingSince(result.busy, result.working_since), ...compactObj({ threadId: supervisorThread }) } })
       store.dispatch({ type: 'supervisorMessages', messages: parseMessages(result.messages) })
       store.dispatch({ type: 'supervisorConfirmations', confirmations: parseCards(result.confirmations) })
       restoreSupervisorSteps('shared', result.steps)
@@ -750,7 +750,7 @@ export function createHubController(options: HubControllerOptions): HubControlle
       restoreSupervisorSteps(thread, result.steps)
       store.dispatch({
         type: 'threadRefreshed', thread, messages: parseMessages(result.messages), confirmations: parseCards(result.confirmations),
-        working: result.busy === true, ...compactObj({ threadId: resolvedId }),
+        working: result.busy === true, workingSince: parseWorkingSince(result.busy, result.working_since), ...compactObj({ threadId: resolvedId }),
       })
     } catch (error) {
       if (thread === 'shared' && error instanceof HubRequestError && error.code === 'unsupported') store.dispatch({ type: 'supervisor', patch: { phase: 'unsupported' } })
@@ -995,8 +995,10 @@ export function createHubController(options: HubControllerOptions): HubControlle
     const stopped = thread === 'shared'
       ? messages.some(m => m.role === 'xerxes' || (m.role === 'system' && m.text.startsWith('XERXES stopped')))
       : messages.some(m => m.role === 'xerxes')
-    if (payload.activity === 'working') store.dispatch(thread === 'shared' ? { type: 'supervisor', patch: { working: true } } : { type: 'autopilotThread', patch: { working: true } })
-    else if (payload.activity === 'idle' || stopped) store.dispatch(thread === 'shared' ? { type: 'supervisor', patch: { working: false } } : { type: 'autopilotThread', patch: { working: false } })
+    const working = payload.activity === 'working'
+    if (working || payload.activity === 'idle' || stopped) {
+      store.dispatch(thread === 'shared' ? { type: 'supervisor', patch: { working, workingSince: parseWorkingSince(working, payload.working_since) } } : { type: 'autopilotThread', patch: { working } })
+    }
     const confirmation = parseConfirmation(isConfirmFrame ? payload.confirmation ?? payload : payload.confirmation)
     if (confirmation) store.dispatch({ type: thread === 'shared' ? 'supervisorConfirmations' : 'autopilotThreadConfirmations', confirmations: [confirmation] })
   }

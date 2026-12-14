@@ -109,6 +109,27 @@ test("while XERXES works the page shows the task view's Thinking row with a cloc
   expect(view(ready({ supervisor: { phase: 'ready', busy: false, working: true, messages: [], confirmations: [] } }))).toContain('Thinking…')
 })
 
+test('returning to Superagent restores elapsed time despite later actions and queued messages', () => {
+  const now = Date.now(), at = (age: number) => new Date(now - age * 1000).toISOString()
+  const supervisor: HubState['supervisor'] = { phase: 'ready', busy: false, working: true, confirmations: [], messages: [
+    { role: 'user', text: 'old', at: at(900), id: 'old', source: 'text' },
+    { role: 'xerxes', text: 'done', at: at(600), id: 'done', source: 'text' },
+    { role: 'user', text: 'check', at: at(95), id: 'start', source: 'text' },
+    { role: 'system', text: 'Done: script', at: at(35), id: 'notice', source: 'text' },
+    { role: 'user', text: 'queued', at: at(5), id: 'later', source: 'text' },
+  ] }
+  expect(view(ready({ supervisor }))).toContain('>1m 35s</span>')
+  expect(view(ready({ supervisor: { ...supervisor, workingSince: now - 85000 } }))).toContain('>1m 25s</span>')
+  expect(view(ready({ supervisor: { ...supervisor, workingSince: now - 3000 } }))).toContain('>3s</span>')
+})
+
+test('Superagent shares message dictation, shortcuts and stop control, and respects an unconfigured model', () => {
+  const chat = view(ready())
+  expectMarkupContainsAll(chat, ['aria-label="Dictate"', 'aria-keyshortcuts=', 'aria-label="Send to XERXES"'])
+  expect(view(ready({ supervisor: { ...ready().supervisor, working: true } }), { onCancel: async () => true })).toContain('aria-label="Stop XERXES"')
+  expect(view(ready({ supervisorConfig: { ...configured, status: 'unconfigured' } }))).not.toContain('aria-label="Dictate"')
+})
+
 test('a XERXES reply is never a scroll box inside the conversation', async () => {
   expect(await Bun.file(new URL('../src/desktop/renderer/atelier.css', import.meta.url)).text()).toContain('.supervisor__message--xerxes .md{max-height:none;overflow:visible;padding:0}')
 })

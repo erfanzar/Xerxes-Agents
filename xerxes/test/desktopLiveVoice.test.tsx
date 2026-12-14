@@ -5,12 +5,29 @@ import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { LiveSpeech, SpeechPhrases } from '../src/desktop/main/liveSpeech.js'
+import { ComposerSend } from '../src/desktop/renderer/ComposerSend.js'
 import { livePreview } from '../src/desktop/renderer/liveDictation.js'
 import { promptSpeech } from '../src/desktop/renderer/promptSpeech.js'
 import { decisionContour } from '../src/desktop/renderer/DecisionEdge.js'
 import { VoiceMeter, voiceLevel } from '../src/desktop/renderer/VoiceEdge.js'
 import { dictate, type Recording } from '../src/desktop/renderer/voiceInput.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
+
+test('both composers can queue a recording during a turn without stopping the agent', () => {
+  for (const vibes of [true, false]) {
+    const render = (voice: Parameters<typeof ComposerSend>[0]['voice'], ready = true) => renderToStaticMarkup(
+      <ComposerSend vibes={vibes} active ready={ready} hasContent={false} voice={voice} onSend={() => {}} onStop={() => {}} />,
+    )
+    expect(render('idle')).toContain('composer__send--stop')
+    for (const phase of ['recording', 'live'] as const) {
+      expectMarkupContainsAll(render(phase), ['Finish dictation and send', 'Queue message'])
+      expect(render(phase)).not.toContain('disabled')
+      expect(render(phase, false)).toContain('disabled')
+    }
+    expect(render('starting')).toContain('disabled')
+    expect(render('transcribing')).toContain('disabled')
+  }
+})
 
 test('partial phrases replace each other, finals append once, and only finals enter the draft', () => {
   const phrases = new SpeechPhrases()

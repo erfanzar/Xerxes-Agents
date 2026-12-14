@@ -198,14 +198,13 @@ describe('Cosmic Simurgh AgentOrb & XerxesStatusMark', () => {
     expect(idleHtml).not.toContain('<path')
     expect(idleHtml).not.toContain('xerxes-mark-spin')
 
-    // Waiting: quiet 1.75px hollow circle (r=4.5)
-    const waitingHtml = renderToStaticMarkup(
-      createElement(AgentOrb, { state: 'approval', size: 20, live: true }),
-    )
-    expect(waitingHtml).toContain('var(--x-needs')
-    expect(waitingHtml).toContain('r="4.5"')
-    expect(waitingHtml).toContain('fill="none"')
-    expect(waitingHtml).not.toContain('xerxes-mark-spin')
+    for (const state of ['connecting', 'waiting', 'approval', 'needs'] as const) {
+      const waitingHtml = renderToStaticMarkup(createElement(AgentOrb, { state, size: 20, live: true }))
+      expect(waitingHtml).toContain('data-tone="waiting"')
+      expect(waitingHtml).toContain('xerxes-dot-grid xerxes-mark-spin')
+      expect(waitingHtml).not.toContain('r="4.5"')
+      expect(renderToStaticMarkup(createElement(AgentOrb, { state, size: 20, live: false }))).not.toContain('xerxes-mark-spin')
+    }
 
     // Error: minimal 1.75px cross stroke
     const errorHtml = renderToStaticMarkup(
@@ -250,11 +249,12 @@ describe('Cosmic Simurgh AgentOrb & XerxesStatusMark', () => {
     expect(still).toContain('data-live="false"')
     expect(still).not.toContain('xerxes-mark-spin')
 
-    // The working ring pauses when the window is unfocused, occluded, perf-paused, or under reduced motion.
+    // Both the container and the individual pulses must respect reduced motion.
     expect(atelierCss).toContain('@keyframes xerxes-mark-spin')
     expect(atelierCss).toContain(':root[data-window-unfocused] .xerxes-mark-spin')
     expect(atelierCss).toContain(':root[data-occluded] .xerxes-mark-spin')
     expect(atelierCss).toContain("@media (prefers-reduced-motion:reduce){.xerxes-mark-spin{animation:none}}")
+    expect(atelierCss).toContain('@media (prefers-reduced-motion:reduce){.xerxes-dot-grid.xerxes-mark-spin>.xerxes-dot-grid__dot{animation:none}}')
 
     // Zero decorative / idle animations remain in atelier.css
     for (const removed of [

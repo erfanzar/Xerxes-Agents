@@ -19,6 +19,7 @@ import {
   type ChatImageResult,
 } from './chatMediaShared.js'
 import { FILE_ACTION_CHANNEL, asFileActionResult, fileActionRequestOf, type FileActionResult } from './fileActionShared.js'
+import { parseFreshDraft, type FreshDraft } from './freshTask.js'
 import {
   APPEARANCE_PUSH_CHANNEL, SET_APPEARANCE_CHANNEL, normalizeVscodeAppearance, validateVscodeAppearancePatch,
   type VscodeAppearance,
@@ -213,10 +214,14 @@ export function createBridge(transport: BridgeTransport) {
     openWorkspaceWindow(dir?: unknown, resumeSessionId?: unknown, options?: unknown): Promise<unknown> {
       if (dir !== undefined && (typeof dir !== 'string' || !dir || /[\x00-\x1f]/.test(dir))) return Promise.reject(new TypeError('invalid workspace dir'))
       if (!validResume(resumeSessionId)) return Promise.reject(new TypeError('invalid session identity'))
-      const opt = options !== null && typeof options === 'object' ? (options as { fresh?: unknown; existingOnly?: unknown; agentPreset?: unknown }) : undefined
+      const opt = options !== null && typeof options === 'object' ? (options as Record<string, unknown>) : undefined
       const fresh = opt?.fresh === true, existingOnly = opt?.existingOnly === true, preset = opt?.agentPreset
       if (preset !== undefined && (typeof preset !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(preset) || !fresh)) return Promise.reject(new TypeError('invalid agent preset'))
-      return transport.invoke('desktop:new-window', dir, resumeSessionId, fresh || undefined, existingOnly || undefined, preset)
+      const contextId = opt?.contextId
+      if (fresh && (resumeSessionId !== undefined || existingOnly)) return Promise.reject(new TypeError('A new task cannot resume a session'))
+      if (contextId !== undefined && (!fresh || dir !== undefined || !Number.isSafeInteger(contextId))) return Promise.reject(new TypeError('Invalid workspace context'))
+      if (opt?.draft !== undefined && !fresh) return Promise.reject(new TypeError('A draft requires a new task'))
+      return transport.invoke('desktop:new-window', dir, resumeSessionId, fresh || undefined, existingOnly || undefined, preset, contextId, opt?.draft)
     },
     setWindowBlur(on: unknown): void {
       if (typeof on !== 'boolean') throw new TypeError('invalid window blur')
@@ -230,6 +235,10 @@ export function createBridge(transport: BridgeTransport) {
     onOccluded: (handler: (occluded: boolean) => void): (() => void) => transport.on('desktop:occluded', v => { if (typeof v === 'boolean') handler(v) }),
     startsFresh: (): Promise<boolean> => transport.invoke('desktop:starts-fresh') as Promise<boolean>,
     freshPreset: (): Promise<string | null> => transport.invoke('desktop:fresh-preset') as Promise<string | null>,
+    freshDraft: async (): Promise<FreshDraft | null> => {
+      const value = await transport.invoke('desktop:fresh-draft')
+      return value == null ? null : parseFreshDraft(value)
+    },
     useWorkspace(dir: unknown, resumeSessionId?: unknown): Promise<unknown> {
       if (typeof dir !== 'string' || !dir) return Promise.reject(new TypeError('invalid workspace dir'))
       if (!validResume(resumeSessionId)) return Promise.reject(new TypeError('invalid resume session id'))
