@@ -4,7 +4,7 @@
 
 # Xerxes
 
-### A Bun-native multi-agent coding workspace and runtime
+### One open-source workspace for every coding agent, on every machine
 
 [![npm](https://img.shields.io/npm/v/%40xsimurgh%2Fxerxes-agents?logo=npm&color=cb3837)](https://www.npmjs.com/package/@xsimurgh/xerxes-agents)
 [![npm downloads](https://img.shields.io/npm/dm/%40xsimurgh%2Fxerxes-agents)](https://www.npmjs.com/package/@xsimurgh/xerxes-agents)
@@ -13,17 +13,48 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-**Desktop app, OpenTUI terminal, VS Code extension, and paired Mobile/Hub cockpit — backed by one persistent Bun daemon for native multi-agent swarms (Immortals), external ACP runtimes (Antigravity, Claude Code, Codex), SSH remote hosts, MCP, skills, and scheduled jobs.**
+**Run Claude Code, Codex, Antigravity and Xerxes' own multi-agent swarms side by side, on your laptop or a remote SSH host, and follow the same live tasks from the desktop app, the terminal, VS Code or your phone.**
 
-[Install](#quick-start) · [Capabilities](#capabilities) · [External ACP](#external-acp-runtimes) · [Immortals Swarms](#immortals-multi-agent-swarms) · [Providers](#configure-a-provider) · [Documentation](#documentation)
+[Install](#quick-start) · [Why Xerxes](#why-xerxes) · [Platforms](#platform-support) · [Capabilities](#capabilities) · [External ACP](#external-acp-runtimes) · [Immortals Swarms](#immortals-multi-agent-swarms) · [Docs](#documentation)
 
 </div>
 
-Xerxes is an open-source, Bun-native TypeScript coding workspace. A single daemon owns provider routing, tool execution, sandboxing, persistent sessions, memory, sub-agents, swarms, and external ACP bridges over a v35 NDJSON JSON-RPC protocol — so your **Desktop app**, **OpenTUI terminal**, **VS Code sidebar**, **Mobile web cockpit**, and **remote SSH hosts** all share the same live tasks, tools, and history.
+<!--
+  Demo slot. Record a 30–60 s clip (for example: start a Claude Code task on an SSH host
+  from your phone, then watch the swarm board update in Desktop), save it as
+  assets/screenshots/xerxes-demo.gif, and uncomment the block below.
+
+<p align="center">
+  <img src="assets/screenshots/xerxes-demo.gif" width="900" alt="Xerxes running Claude Code and an Immortals swarm across a laptop and an SSH host" />
+</p>
+-->
+
+## Why Xerxes
+
+- **Every agent in one app.** Bind any thread to Claude Code, OpenAI Codex, Google Antigravity, a custom ACP agent or Xerxes' native agent, and switch runtimes mid-thread. History, file previews, diffs and approvals stay in one place.
+- **Every machine, every screen.** One daemon per machine owns the work. Desktop, terminal, VS Code and a paired phone show the same live tasks, including tasks on remote SSH hosts such as a GPU or TPU box, and work keeps running across reconnects.
+- **Multi-agent swarms built in.** Immortals swarms put a coordinator, workers and verifiers on a shared message board. Each worker can get its own git worktree or clone, and every surface shows the live board and graph.
+- **Open source and self-hosted.** Apache-2.0. Use your own API keys or subscriptions, or local models on any OpenAI-compatible server, such as Ollama, LM Studio, vLLM or eSurge. Commands run in a macOS Seatbelt or Linux bubblewrap sandbox, and credentials stay out of the repository.
+
+## Platform support
+
+| Surface | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Desktop app | Apple silicon (`.dmg`) | Not yet | Not yet |
+| Terminal (CLI and OpenTUI) | Yes | Yes | Experimental |
+| VS Code extension | arm64, x64 | arm64, x64 | x64 |
+
+Phones and tablets pair through Xerxes Hub (`xerxes hub`) and run in the device's browser.
 
 ---
 
 ## Quick start
+
+One-line install for macOS and Linux (needs `git` and `curl`; installs [Bun](https://bun.sh/) if it's missing). When it finishes, open a new terminal and run `xerxes`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/erfanzar/Xerxes-Agents/main/scripts/install.sh | sh
+```
 
 ### Desktop app (macOS)
 
@@ -60,7 +91,7 @@ The package exposes three binaries: `xerxes` (interactive TUI & CLI), `xerxes-ac
 curl -fsSL https://raw.githubusercontent.com/erfanzar/Xerxes-Agents/main/scripts/install.sh | sh
 ```
 
-Re-running the same command fast-forwards and rebuilds a managed checkout under `${XERXES_INSTALL_DIRECTORY}` and writes launchers to `${XERXES_BIN_DIRECTORY:-$HOME/.local/bin}` without killing active sessions.
+Re-running the same command fast-forwards and rebuilds a managed checkout under `${XERXES_INSTALL_DIRECTORY:-$HOME/.xerxes-bun}` and writes launchers to `${XERXES_BIN_DIRECTORY:-$HOME/.local/bin}` without killing active sessions.
 
 ```powershell
 # Windows (PowerShell — writes xerxes.cmd and xerxes-acp.cmd under %LOCALAPPDATA%\Xerxes\bin)
