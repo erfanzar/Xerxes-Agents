@@ -14,7 +14,7 @@ import { HUB_MODEL_MAX_REQUEST_BYTES } from '../src/daemon/hubModels.js'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer } from '../src/daemon/server.js'
 import { SuperagentAttachments } from '../src/daemon/superagentAttachments.js'
-import { createLocalMediaTurn, mediaVision } from '../src/daemon/superagentMedia.js'
+import { createLocalMediaTurn, mediaVision, mediaVisionStatus } from '../src/daemon/superagentMedia.js'
 import { observeWorkspace } from '../src/daemon/superagentObservation.js'
 import { DaemonRpc } from '../src/desktop/main/daemon.js'
 import { daemonAddress } from '../src/desktop/main/spawn.js'
@@ -30,7 +30,10 @@ import { SupervisorRunner } from '../src/hub/supervisor/runner.js'
 import { createSupervisorToolRegistry } from '../src/hub/supervisor/tools.js'
 import { claudeCodeTranscript } from '../src/llms/claudeCode.js'
 import type { CompletionRequest, LlmClient } from '../src/llms/client.js'
-import { ModelsDevCatalog } from '../src/llms/modelsDev.js'
+import { fetchCodexModelCatalog } from '../src/auth/codexAuth.js'
+import { ResponsesApiClient } from '../src/llms/client.js'
+import { clearReportedCapabilities, ModelsDevCatalog } from '../src/llms/modelsDev.js'
+import { sseResponse } from './support/mockProvider.js'
 import { disposeAll } from './hubHarness.js'
 import { makeWorld, toolCall } from './hubSupervisorHarness.js'
 import { captureEnvelope, png } from './support/captureImage.js'
@@ -179,6 +182,66 @@ test('model capabilities preserve explicit image support, text-only and unknown'
   expect(catalog.find({ provider: 'test', model: 'unknown' })?.imageInput).toBeUndefined()
   expect(mediaVision(profile, 'gpt-5-made-up-model')).toBe(false)
 })
+
+const codex: ProviderProfile = { name: 'codex', provider: 'openai-codex', base_url: 'https://chatgpt.com/backend-api/codex', api_key: '', model: '', sampling: {} }
+const codexModels = (models: readonly Record<string, unknown>[]) => fetchCodexModelCatalog({ accessToken: 'tok', accountId: undefined, planType: undefined },
+  { fetchImplementation: (async () => Response.json({ models })) as never })
+
+test('vision status separates supported, text-only, unknown and incompatible routes, including aliases', async () => {
+  try {
+    expect(mediaVisionStatus(codex, 'gpt-6.3-astra')).toBe('unknown')
+    await codexModels([{ slug: 'gpt-6.3-astra', input_modalities: ['text', 'image', 'audio'] }, { slug: 'text-model', input_modalities: ['text'] }])
+    expect(mediaVisionStatus(codex, 'gpt-6.3-astra')).toBe('supported')
+    expect(mediaVisionStatus(codex, 'codex/gpt-6.3-astra')).toBe('supported')
+    expect(mediaVisionStatus(codex, 'text-model')).toBe('text-only')
+    expect(mediaVisionStatus(codex, 'never-listed')).toBe('unknown')
+    expect(mediaVisionStatus(codex, '')).toBe('route')
+    const claude = { ...codex, name: 'claude-code', provider: 'claude-code', base_url: 'claude-code://local' }
+    for (const alias of ['claude-code/opus', 'claude-code/opus[1m]', 'claude-code/sonnet[1m]', 'claude-code/opusplan', 'claude_code/haiku']) {
+      expect([alias, mediaVisionStatus(claude, alias)]).toEqual([alias, 'supported'])
+    }
+    // A Codex model stored against the Claude Code profile is a route mismatch, not missing vision.
+    expect(mediaVisionStatus(claude, 'gpt-6.3-astra')).toBe('route')
+    const base = { ...options('/project'), profile: () => claude, model: 'gpt-6.3-astra' }
+    await expect(createLocalMediaTurn(base).view(image)).rejects.toThrow("can't serve")
+    await expect(createLocalMediaTurn({ ...base, profile: () => null }).view(image)).rejects.toThrow('profile is missing')
+    await expect(createLocalMediaTurn({ ...base, profile: () => codex, model: 'text-model' }).view(image)).rejects.toThrow("doesn't accept images")
+    let refreshes = 0
+    const failing = createLocalMediaTurn({ ...base, profile: () => codex, model: 'never-listed', refresh: async () => { refreshes++; throw new Error('offline') } })
+    await expect(failing.view(image)).rejects.toThrow('vision support unknown')
+    expect(refreshes).toBe(1)
+  } finally { clearReportedCapabilities() }
+})
+
+mediaTest('a pasted image on Codex gpt-6.3-astra is confirmed from the live model list and reaches the Responses payload as input_image', () => withTempDir(async dir => {
+  try {
+    await writeFile(join(dir, image.path), png(40, 30))
+    let refreshes = 0
+    const turn = createLocalMediaTurn({ ...options(dir), profile: () => codex, model: 'gpt-6.3-astra', refresh: async () => {
+      refreshes++
+      await codexModels([{ slug: 'gpt-6.3-astra', input_modalities: ['text', 'image', 'audio'] }])
+    } })
+    await turn.view(image)
+    expect(refreshes).toBe(1)
+    const drained = turn.drain(), pixels = urls({ messages: drained as CompletionRequest['messages'] })
+    expect(pixels).toHaveLength(1)
+    expect(pixels[0]!.startsWith(JPEG_PREFIX)).toBe(true)
+    expect(turn.authorizeImages('gpt-6.3-astra', codex, pixels)).toBe(true)
+    expect(turn.authorizeImages('gpt-6.2-sol', codex, pixels)).toBe(false)
+    let body: { input?: unknown } = {}
+    const client = new ResponsesApiClient({
+      providerName: 'openai-codex', apiKey: 'fixture', baseUrl: 'https://proxy.invalid/v1', codexTransport: 'sse',
+      fetchImplementation: (async (_u: string, init?: RequestInit) => {
+        body = JSON.parse(String(init?.body))
+        return sseResponse(['data: {"type":"response.completed","response":{"status":"completed"}}\n\ndata: [DONE]\n\n'])
+      }) as never,
+    })
+    for await (const _ of client.stream({ model: 'gpt-6.3-astra', messages: [{ role: 'user', content: 'Look' }, ...drained] as CompletionRequest['messages'] })) { /* drain */ }
+    const parts = (Array.isArray(body.input) ? body.input : []).flatMap((m: { content?: unknown }) => Array.isArray(m.content) ? m.content : [])
+    expect(parts.filter((p: { type?: string }) => p.type === 'input_image').map((p: { image_url?: string }) => p.image_url)).toEqual(pixels)
+    turn.close()
+  } finally { clearReportedCapabilities() }
+}))
 
 mediaTest('fixed input formats, first GIF frame, no upscaling and bounded downscaling', () => withTempDir(async dir => {
   await writeFile(join(dir, 'large.png'), png(2100, 1050))

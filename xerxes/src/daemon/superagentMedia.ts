@@ -15,28 +15,54 @@ import { wireCapability } from '../llms/modelsDev.js'
 import { DataBoundary, deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
 import { DisclosureLog } from '../security/disclosureLog.js'
 import { captureDisclosure } from './superagentCaptureAdmission.js'
+import { profileAcceptsModel } from './sessionProvider.js'
 
 interface MediaOptions {
   readonly owner: string; readonly threadId: string; readonly ownerText?: string
   readonly model: string; readonly profile: () => ProviderProfile | null | undefined
   readonly workspaces: () => readonly { readonly id: string; readonly projectDir: string }[]
   readonly runtime: () => Record<string, unknown>; readonly current: () => boolean
+  /** Loads the provider's own model list once, so live input modalities can confirm an unknown model. */
+  readonly refresh?: () => Promise<unknown>
 }
 
 const catalogs: Readonly<Record<string, Readonly<Record<string, { readonly input: readonly string[] }>>>> = {
   anthropic: ANTHROPIC_MODELS, 'claude-code': ANTHROPIC_MODELS, google: GOOGLE_MODELS, gemini: GOOGLE_MODELS,
   openai: OPENAI_MODELS, 'openai-codex': OPENAI_CODEX_MODELS, openrouter: OPENROUTER_MODELS,
 }
+const PREFIX_ALIASES: Readonly<Record<string, string>> = { codex: 'openai-codex', chatgpt: 'openai-codex', claude_code: 'claude-code' }
 
-/** Use cached input modalities first. Offline, require a catalog entry or a known Claude Code alias. */
-export function mediaVision(profile: ProviderProfile, model: string): boolean {
+/** `route`: the profile cannot serve the model. `text-only`: the provider reports no image input. */
+export type MediaVisionStatus = 'supported' | 'text-only' | 'unknown' | 'route'
+
+function bareModelId(provider: string, model: string): string {
+  const slash = model.indexOf('/')
+  if (slash <= 0) return model
+  const prefix = model.slice(0, slash).toLowerCase()
+  return prefix === provider || PREFIX_ALIASES[prefix] === provider ? model.slice(slash + 1) : model
+}
+
+/** Use reported input modalities first. Offline, require a catalog entry or a known Claude Code alias. */
+export function mediaVisionStatus(profile: ProviderProfile, model: string): MediaVisionStatus {
   const { provider } = profile
+  if (!model.trim() || !profileAcceptsModel(profile, model)) return 'route'
   const reported = wireCapability({ provider, model, baseUrl: profile.base_url }).imageInput
-  if (reported !== undefined) return reported
-  const id = model.startsWith(provider + '/') ? model.slice(provider.length + 1) : model
-  const bare = provider === 'claude-code' ? id.replace(/\[1m\]$/i, '') : id
-  if (provider === 'claude-code' && /^(?:sonnet|opus|haiku|fable|default)$/.test(bare)) return true
-  return catalogs[provider]?.[bare]?.input?.includes('image') === true
+  if (reported !== undefined) return reported ? 'supported' : 'text-only'
+  const id = bareModelId(provider, model)
+  const bare = provider === 'claude-code' ? id.replace(/\[[^\]]*\]$/, '') : id
+  if (provider === 'claude-code' && /^(?:sonnet|opus|opusplan|haiku|fable|default)$/.test(bare)) return 'supported'
+  const input = catalogs[provider]?.[bare]?.input
+  return input === undefined ? 'unknown' : input.includes('image') ? 'supported' : 'text-only'
+}
+
+export const mediaVision = (profile: ProviderProfile, model: string): boolean => mediaVisionStatus(profile, model) === 'supported'
+
+/** Name the model XERXES really uses: it can differ from the workspace chat's model. */
+function visionRefusal(status: Exclude<MediaVisionStatus, 'supported'>, profile: ProviderProfile, model: string): string {
+  const label = `${model || 'no model'} on ${profile.name}`
+  if (status === 'route') return `XERXES uses ${label}, but that profile can't serve this model, so images can't be sent. Choose the model again with /model.`
+  if (status === 'text-only') return `XERXES uses ${label}, which doesn't accept images (no vision input). Choose an image-capable model with /model.`
+  return `XERXES uses ${label} and can't confirm it accepts images (vision support unknown). Choose an image-capable model with /model, or try again once the provider's model list loads.`
 }
 
 export interface SelectedMedia {
@@ -60,7 +86,13 @@ export function createLocalMediaTurn(options: MediaOptions): LocalMediaTurn {
     && sha256Hex(JSON.stringify(options.profile() ?? null)) === revision
   async function access(input: MediaInput, native: boolean, signal?: AbortSignal) {
     signal?.throwIfAborted()
-    if (!profile || !mediaVision(profile, model)) throw new Error('This model has no confirmed vision support. Choose an image-capable model with /model.')
+    if (!profile) throw new Error("XERXES's model profile is missing, so images can't be sent. Choose a model with /model.")
+    if (options.refresh && mediaVisionStatus(profile, model) === 'unknown') {
+      try { await options.refresh() } catch { /* Stays unknown and is refused below. */ }
+      signal?.throwIfAborted()
+    }
+    const status = mediaVisionStatus(profile, model)
+    if (status !== 'supported') throw new Error(visionRefusal(status, profile, model))
     if (!live()) throw new Error('Media turn closed, busy or model changed')
     const root = options.workspaces().find(w => w.id === input.workspace)?.projectDir
     if (!root) throw new Error('Unknown or remote media workspace. Choose a local workspace.')
