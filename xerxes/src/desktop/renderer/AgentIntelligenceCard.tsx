@@ -4,6 +4,7 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import { desktopCall, desktopError } from './desktopRpc.js'
 import { Icon } from './Icon.js'
+import { SettingsChoices, SettingsSection } from './panelPrimitives.js'
 import { localMachineLabel } from './runModeView.js'
 import { ScrollableCombobox } from './ScrollableCombobox.js'
 import { SelectField, type SelectFieldOption } from './SelectField.js'
@@ -109,29 +110,33 @@ export function AgentIntelligenceCard({ snap }: { snap: Snapshot }): ReactElemen
   ]
   return <>
     {head}
-    <p className="modal__sub">Agents and workflow steps ask for a tier by name. Point each tier at any provider, any model and any reasoning effort. An agent given an explicit model uses that instead.</p>
-    {mode === 'private' && cloudTiers.length > 0 && <p className="studio-error" role="alert">Private mode refuses cloud models, so agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} will not run. Point {one ? 'it' : 'them'} at a provider on this machine, or use Hybrid.</p>}
-    {mode === 'hybrid' && cloudTiers.length > 0 && <p className="row__s">In Hybrid, agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} run in the cloud and cannot read your files; the others run on the local model on {localMachineLabel()} and do the file work.</p>}
-    <div className="tierlist">{INTELLIGENCE_TIERS.map(({ id, label, hint }) => {
-      const tier = draft.tiers[id], choices = efforts[effortKey(tier)] ?? []
-      const effortOptions: SelectFieldOption[] = [{ value: '', label: 'Model default' }, ...choices.map(e => ({ value: e, label: e })), ...(tier.reasoning_effort && !choices.includes(tier.reasoning_effort) ? [{ value: tier.reasoning_effort, label: tier.reasoning_effort }] : [])]
-      return <section key={id} className="tiercard" aria-label={`${label} tier`}>
-        <header className="tiercard__head">
-          <div className="tiercard__title-group"><h3 className="tiercard__name">{label}</h3><span className="tiercard__hint">{hint}</span></div>
-          {tier.model && <button type="button" className="chipbtn tiercard__clear" aria-label={`Clear ${label} tier`} onClick={() => setTier(id, EMPTY_TIER)}>Clear</button>}
-        </header>
-        <div className="tiercard__fields">
-          <div className="tiercard__field"><label htmlFor={`tier-provider-${id}`} id={`tier-provider-label-${id}`} className="tiercard__label">Provider</label><SelectField id={`tier-provider-${id}`} ariaLabelledBy={`tier-provider-label-${id}`} listLabel={`${label} tier provider`} value={tier.provider_profile} options={providerOptions} onChange={provider_profile => setTier(id, { provider_profile, reasoning_effort: '' })} /></div>
-          <div className="tiercard__field"><label htmlFor={`tier-models-${id}`} className="tiercard__label">Model</label><ScrollableCombobox id={`tier-models-${id}`} variant="field" value={tier.model} options={models[tier.provider_profile] ?? []} placeholder="Choose or type a model…" ariaInvalid={Boolean(problem && draft.default === id)} {...(problem && draft.default === id ? { ariaDescribedBy: 'tier-problem-error' } : {})} listLabel={`${label} tier models`} toggleLabel={`Show ${label} tier models`} spellCheck={false} onChange={model => setTier(id, { model, reasoning_effort: '' })} /></div>
-          <div className="tiercard__field"><label htmlFor={`tier-effort-${id}`} id={`tier-effort-label-${id}`} className="tiercard__label">Reasoning effort</label><SelectField id={`tier-effort-${id}`} ariaLabelledBy={`tier-effort-label-${id}`} listLabel={`${label} tier reasoning effort`} value={tier.reasoning_effort} disabled={!tier.model.trim()} options={effortOptions} onChange={reasoning_effort => setTier(id, { reasoning_effort })} /></div>
-        </div>
-      </section>
-    })}</div>
-    <div className="tierdefault-card">
-      <div className="tierdefault-card__copy"><label htmlFor="tier-default" id="tier-default-label" className="tierdefault-card__title">New agents use</label><span className="tierdefault-card__desc">Default tier when an agent does not declare an explicit model.</span></div>
-      <div className="tierdefault-card__control"><SelectField id="tier-default" ariaLabelledBy="tier-default-label" listLabel="Default tier for new agents" value={draft.default} options={[{ value: 'inherit', label: "Task's own model", detail: 'no tier' }, ...INTELLIGENCE_TIERS.map(({ id, label }) => { const m = draft.tiers[id].model.trim(); return { value: id, label, ...(m ? { detail: m } : { detail: 'set a model first', disabled: true }) } })]} onChange={next => { setStatus({ kind: 'idle' }); setDraft({ ...draft, default: next as IntelligenceDraft['default'] }) }} /></div>
-    </div>
-    {problem && <p id="tier-problem-error" className="studio-error" role="alert">{problem}</p>}
+    <SettingsSection title="Default for new agents" description="Used when an agent has no explicit model. Set a model for a tier before making it the default.">
+      <SettingsChoices label="Default tier for new agents" value={draft.default} options={[{ value: 'inherit', label: 'Task’s own model' }, ...INTELLIGENCE_TIERS.map(({ id, label }) => ({ value: id, label, disabled: !draft.tiers[id].model.trim() }))]} onChange={next => { setStatus({ kind: 'idle' }); setDraft({ ...draft, default: next }) }} />
+      {problem && <p id="tier-problem-error" className="studio-error" role="alert">{problem}</p>}
+    </SettingsSection>
+    <SettingsSection title="Intelligence tiers" description="Choose the provider, model and reasoning effort used when an agent or workflow step requests a tier.">
+      {mode === 'private' && cloudTiers.length > 0 && <p className="studio-error" role="alert">Private mode refuses cloud models, so agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} will not run. Point {one ? 'it' : 'them'} at a provider on this machine, or use Hybrid.</p>}
+      {mode === 'hybrid' && cloudTiers.length > 0 && <p className="row__s">In Hybrid, agents on the {cloudTiers.join(' and ')} tier{one ? '' : 's'} run in the cloud and cannot read your files; the others run on the local model on {localMachineLabel()} and do the file work.</p>}
+      <div className="tierlist">{INTELLIGENCE_TIERS.map(({ id, label, hint }) => {
+        const tier = draft.tiers[id], choices = efforts[effortKey(tier)] ?? []
+        const effortOptions = [{ value: '', label: 'Model default' }, ...choices.map(e => ({ value: e, label: e })), ...(tier.reasoning_effort && !choices.includes(tier.reasoning_effort) ? [{ value: tier.reasoning_effort, label: tier.reasoning_effort }] : [])]
+        const invalid = Boolean(problem && draft.default === id), modelHelp = `tier-model-help-${id}`
+        const setEffort = (reasoning_effort: string) => setTier(id, { reasoning_effort })
+        return <section key={id} className="tiercard" aria-label={`${label} tier`}>
+          <header className="tiercard__head">
+            <div className="tiercard__title-group"><h4 className="tiercard__name">{label}</h4><span className="tiercard__hint">{hint}</span></div>
+            {tier.model && <button type="button" className="chipbtn tiercard__clear" aria-label={`Clear ${label} tier`} onClick={() => setTier(id, EMPTY_TIER)}>Clear</button>}
+          </header>
+          <div className="tiercard__fields">
+            <div className="tiercard__field"><label htmlFor={`tier-provider-${id}`} id={`tier-provider-label-${id}`} className="tiercard__label">Provider</label><SelectField id={`tier-provider-${id}`} ariaLabelledBy={`tier-provider-label-${id}`} listLabel={`${label} tier provider`} value={tier.provider_profile} options={providerOptions} onChange={provider_profile => setTier(id, { provider_profile, reasoning_effort: '' })} /></div>
+            <div className="tiercard__field"><label htmlFor={`tier-models-${id}`} className="tiercard__label">Model</label><ScrollableCombobox id={`tier-models-${id}`} variant="field" value={tier.model} options={models[tier.provider_profile] ?? []} ariaInvalid={invalid} ariaDescribedBy={invalid ? `${modelHelp} tier-problem-error` : modelHelp} listLabel={`${label} tier models`} toggleLabel={`Show ${label} tier models`} spellCheck={false} onChange={model => setTier(id, { model, reasoning_effort: '' })} /><span id={modelHelp} className="row__s">Choose or type a model ID</span></div>
+            <div className="tiercard__field tiercard__field--effort"><span id={`tier-effort-label-${id}`} className="tiercard__label">Reasoning effort</span>{effortOptions.length <= 8
+              ? <SettingsChoices label={`${label} tier reasoning effort`} value={tier.reasoning_effort} disabled={!tier.model.trim()} options={effortOptions} onChange={setEffort} />
+              : <SelectField id={`tier-effort-${id}`} ariaLabelledBy={`tier-effort-label-${id}`} listLabel={`${label} tier reasoning effort`} value={tier.reasoning_effort} disabled={!tier.model.trim()} options={effortOptions} onChange={setEffort} />}</div>
+          </div>
+        </section>
+      })}</div>
+    </SettingsSection>
     {status.kind === 'error' && <p className="studio-error" role="alert">{status.message}</p>}
     <div className="approval__row tieractions">
       {status.kind === 'saved' && !dirty && <span className="tieractions__status" role="status"><Icon name="check" size={12} /> Saved. New agents use these tiers.</span>}

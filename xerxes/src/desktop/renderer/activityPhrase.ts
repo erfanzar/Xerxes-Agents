@@ -23,8 +23,10 @@ const FAMILIES: ReadonlyArray<readonly [Family, RegExp]> = [
   ['plan', /^(todo_?write|plan|enter_?plan_?mode|exit_?plan_?mode)$/],
 ]
 
+const normalizedToolName = (name: string): string => (name.split(/[.:]/).pop() ?? name).replace(/Tool$/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase()
+
 function familyOf(name: string): Family {
-  const tail = (name.split(/[.:]/).pop() ?? name).replace(/Tool$/, '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[\s-]+/g, '_').toLowerCase()
+  const tail = normalizedToolName(name)
   for (const [f, re] of FAMILIES) if (re.test(tail)) return f
   return 'other'
 }
@@ -143,6 +145,7 @@ const APPROVAL_TITLES: Partial<Record<Family, string>> = {
 }
 
 export function approvalTitle(name: string): string {
+  if (/^tool_?search$/.test(normalizedToolName(name))) return 'Look up available tools?'
   const fixed = APPROVAL_TITLES[familyOf(name)]
   if (fixed) return fixed
   const label = (name.split(/[.:]/).pop() ?? name).replace(/Tool$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase()

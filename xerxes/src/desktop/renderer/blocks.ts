@@ -8,7 +8,7 @@ import { harnessOriginOf, type AgentMember, type Block, type QueueItem, type Too
 interface ToolRun { readonly kind: 'tools'; readonly order: string[]; readonly seen: Set<string> }
 interface TextRun { readonly kind: 'text'; text: string }
 interface ThinkingRun { readonly kind: 'thinking'; text: string }
-interface NoticeRun { readonly kind: 'notice'; readonly text: string; readonly error: boolean }
+type NoticeRun = Omit<Extract<Block, { kind: 'notice' }>, 'id'>
 interface ReflectionRun { readonly kind: 'reflection'; readonly reflection: ReflectionNotice }
 type Run = ToolRun | TextRun | ThinkingRun | NoticeRun | ReflectionRun
 
@@ -561,13 +561,21 @@ export class BlockBuilder {
         const message = strOr(payload.body) || strOr(payload.message)
         if (!message || isAgentRunNotice(payload) || isControlStateNotice(payload)) return undefined
         const sev = String(payload.severity ?? payload.level ?? 'info').toLowerCase()
-        const notice: NoticeRun = { kind: 'notice', error: sev.includes('error') || sev.includes('fatal'), text: noticeText(message) }, id = this.nextId()
-        if (this.runs.length) { this.runIds.set(notice, id); this.runs.push(notice) } else this.appendBlock({ ...notice, id })
-        this.invalidateSnapshot()
+        this.appendNoticeRun({ kind: 'notice', error: sev.includes('error') || sev.includes('fatal'), text: noticeText(message) })
         return undefined
       }
       default: return undefined
     }
+  }
+
+  private appendNoticeRun(notice: NoticeRun): void {
+    const id = this.nextId()
+    if (this.runs.length) { this.runIds.set(notice, id); this.runs.push(notice) } else this.appendBlock({ ...notice, id })
+    this.invalidateSnapshot()
+  }
+
+  pushPlanDecision(planDecision: 'continue' | 'revise', feedback: string): void {
+    this.appendNoticeRun({ kind: 'notice', error: false, planDecision, text: feedback })
   }
 
   pushNotice(text: string, error = false): number {

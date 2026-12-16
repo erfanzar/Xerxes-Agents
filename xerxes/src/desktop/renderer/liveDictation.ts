@@ -3,6 +3,11 @@
 
 import type { InvokeVoice, Recording, VoiceStep } from './voiceInput.js'
 
+/** People often stop on the last syllable, so keep listening briefly. */
+export const releaseTailMs = 200
+/** About ten seconds of audio, enough for the first model load. */
+const maxQueuedPackets = 84
+
 export function livePreview(invoke: InvokeVoice, language: string, signal: AbortSignal, update: (text: string) => void, unavailable?: () => void) {
   const id = crypto.randomUUID()
   let closed = false, queued = 0
@@ -19,7 +24,7 @@ export function livePreview(invoke: InvokeVoice, language: string, signal: Abort
   return {
     add(bytes: Uint8Array) {
       if (closed) return
-      if (++queued > 24) { fallback(); return }
+      if (++queued > maxQueuedPackets) { fallback(); return }
       chain = chain.then(async () => {
         if (closed) return
         const part = await invoke('stream-audio', { id, bytes })
@@ -68,10 +73,10 @@ export async function captureLive(
     try {
       const samples = await new Promise<Float32Array>((resolve, reject) => {
         const frames: Float32Array[] = [], packet = new Int16Array(1920)
-        let length = 0, used = 0
+        let length = 0, used = 0, tail: ReturnType<typeof setTimeout> | undefined
         const flush = (): void => { if (used) preview.add(new Uint8Array(packet.slice(0, used).buffer)); used = 0 }
         const cleanup = (): void => {
-          active = undefined; clearTimeout(timer); signal.removeEventListener('abort', fail)
+          active = undefined; clearTimeout(timer); clearTimeout(tail); signal.removeEventListener('abort', fail)
           stream.getAudioTracks().forEach(t => t.removeEventListener('ended', fail))
           tap.port.onmessage = null; tap.onprocessorerror = null
         }
@@ -83,6 +88,8 @@ export async function captureLive(
           resolve(data)
         }
         const fail = (): void => { cleanup(); reject(new Error('Microphone interrupted. Check your input and try again.')) }
+        // Clearing active keeps a late stream failure from showing the recording state again.
+        const release = (): void => { active = undefined; tail ??= setTimeout(stop, releaseTailMs) }
         const timer = setTimeout(stop, duration)
         signal.addEventListener('abort', fail, { once: true })
         stream.getAudioTracks().forEach(t => t.addEventListener('ended', fail, { once: true }))
@@ -98,7 +105,7 @@ export async function captureLive(
         }
         try {
           source!.connect(tap)
-          active = { stream, since: performance.now(), stop, live: true, context: tap.context as AudioContext }
+          active = { stream, since: performance.now(), stop: release, live: true, context: tap.context as AudioContext }
           show(active)
         } catch (err) { cleanup(); reject(err) }
       })

@@ -70,8 +70,8 @@ test('a legacy claimed wake with no claim record is expired, never replayed', as
   const wakes = new SupervisorWakes(db, { clock: () => clock.now, paused: () => false, authorized: () => true, claimTtlMs: 60_000,
     deliver: async wake => { delivered.push(wake.id) } })
   try {
-    db.query("INSERT INTO hub_superagent_wakes VALUES ('legacy','o','t','w',?,'old','claimed')").run(clock.now - 3 * 86_400_000)
-    db.query("INSERT INTO hub_superagent_wakes VALUES ('fresh','o','t','w',?,'new','claimed')").run(clock.now - 1000); await wakes.drain()
+    db.query("INSERT INTO hub_superagent_wakes (id,owner,thread,workspace,at,reason,state) VALUES ('legacy','o','t','w',?,'old','claimed')").run(clock.now - 3 * 86_400_000)
+    db.query("INSERT INTO hub_superagent_wakes (id,owner,thread,workspace,at,reason,state) VALUES ('fresh','o','t','w',?,'new','claimed')").run(clock.now - 1000); await wakes.drain()
     const state = (id: string) => db.query<{ state: string }, [string]>('SELECT state FROM hub_superagent_wakes WHERE id=?').get(id)!.state
     expect(state('legacy')).toBe('expired'); expect(state('fresh')).toBe('claimed'); expect(delivered).toEqual([])
   } finally { wakes.dispose(); db.close() }

@@ -13,6 +13,7 @@ export interface LiveCost { readonly input?: number; readonly output?: number; r
 export type WireApi = 'anthropic-messages' | 'openai-responses' | 'openai-completions' | 'google-generative-ai'
 
 export interface LiveModelCapability {
+  readonly imageInput?: boolean
   readonly displayName?: string; readonly description?: string; readonly contextLimit?: number; readonly maxOutputTokens?: number
   readonly reasoning?: LiveReasoning; readonly temperature?: boolean; readonly cost?: LiveCost
   readonly api?: WireApi; readonly apiBaseUrl?: string; readonly grammarTools?: boolean
@@ -53,10 +54,12 @@ function capabilityFromModelsDev(value: unknown, providerNpm?: unknown): LiveMod
   if (!txt(m.id)) return undefined
   const limit = rec(m.limit), cost = rec(m.cost), api = wireApiFromNpm(route.npm ?? providerNpm), apiBaseUrl = txt(route.api)
   const reasoning = reasoningFromModelsDev(m.reasoning, m.reasoning_options)
+  const modalities = rec(m.modalities).input
   const input = prc(cost.input), output = prc(cost.output), cacheRead = prc(cost.cache_read), cacheWrite = prc(cost.cache_write)
   const liveCost: LiveCost = { ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }), ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) }
   const displayName = txt(m.name), description = txt(m.description), contextLimit = pos(limit.context), maxOutputTokens = pos(limit.output)
   return {
+    ...(Array.isArray(modalities) ? { imageInput: modalities.includes('image') } : {}),
     ...(displayName ? { displayName } : {}), ...(description ? { description } : {}),
     ...(contextLimit ? { contextLimit } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}),
     ...(reasoning ? { reasoning } : {}), ...(typeof m.temperature === 'boolean' ? { temperature: m.temperature } : {}),
@@ -93,7 +96,8 @@ function consensusCapability(matches: readonly LiveModelCapability[]): LiveModel
   if (!first || !matches.every(f => f.contextLimit === first.contextLimit && f.maxOutputTokens === first.maxOutputTokens && JSON.stringify(f.reasoning) === JSON.stringify(first.reasoning))) return undefined
   const unanimousCost = matches.every(f => f.cost?.input === first.cost?.input && f.cost?.output === first.cost?.output && f.cost?.cacheRead === first.cost?.cacheRead && f.cost?.cacheWrite === first.cost?.cacheWrite)
   const unanimousTemp = matches.every(f => f.temperature === first.temperature)
-  const { cost: _c, temperature: _t, ...shared } = first
+  const { cost: _c, temperature: _t, imageInput, ...rest } = first
+  const shared = imageInput !== undefined && matches.every(f => f.imageInput === imageInput) ? { ...rest, imageInput } : rest
   return { ...shared, ...(unanimousCost && first.cost ? { cost: first.cost } : {}), ...(unanimousTemp && first.temperature !== undefined ? { temperature: first.temperature } : {}) }
 }
 

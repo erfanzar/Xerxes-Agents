@@ -1,6 +1,9 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { homedir } from 'node:os'
+import { sep } from 'node:path'
+
 import { version } from '../../package.json' with { type: 'json' }
 import { defaultSleep } from '../auth/oauthFlows.js'
 import { errorMessage } from '../core/parse.js'
@@ -24,6 +27,13 @@ const LIST_CHANGED: Readonly<Record<string, MCPCapabilityKind>> = {
   'notifications/tools/list_changed': 'tools',
   'notifications/resources/list_changed': 'resources',
   'notifications/prompts/list_changed': 'prompts',
+}
+
+function expandStdioHomePath(value: string): string {
+  if (!value.startsWith('~/')) return value
+  const home = homedir()
+  // Only replace the prefix; normalizing the path can change how symlinks resolve.
+  return `${home}${home.endsWith(sep) ? '' : sep}${value.slice(2)}`
 }
 
 interface PendingRequest { readonly detach?: () => void; readonly reject: (r: unknown) => void; readonly resolve: (v: MCPJsonRpcResult) => void; readonly timeout: ReturnType<typeof setTimeout> }
@@ -130,7 +140,7 @@ export class MCPClient {
     if (!this.config.command) throw new MCPConnectionError(`MCP stdio server ${this.config.name} requires a command`)
     let child: Bun.PipedSubprocess
     try {
-      const plan = planSpawn(this.config.command, this.config.args ?? [])
+      const plan = planSpawn(expandStdioHomePath(this.config.command), this.config.args?.map(expandStdioHomePath))
       child = Bun.spawn(plan.argv, {
         env: { ...process.env, ...this.config.env }, stderr: 'pipe', stdin: 'pipe', stdout: 'pipe',
         ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),

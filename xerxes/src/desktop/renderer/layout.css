@@ -157,12 +157,12 @@
   & .rail-add,& .file-browser__more{position:relative;flex:none}
   & .rail-add__menu{position:absolute;top:calc(100% + 4px);right:0;z-index:40;display:flex;flex-direction:column;overflow:auto;max-height:calc(100dvh - 64px);border-radius:var(--r-md)}
   & .plancard__head{display:flex;align-items:center;gap:8px}
-  & .plancard__dot{width:7px;height:7px;border-radius:50%;background:var(--x-accent);flex:none}
   & .plancard__doc{position:relative;max-height:200px;overflow:hidden;padding:10px 14px;&:not(.is-open)::after{content:'';position:absolute;inset:auto 0 0 0;height:48px;background:linear-gradient(transparent,var(--x-sunken,var(--x-card)));pointer-events:none}&.is-open{max-height:min(60vh,640px);overflow:auto}}
   & .plancard__opts{display:grid;gap:2px}
   & .plancard__opt{&>kbd{flex:none;display:grid;place-items:center;width:18px;height:18px;margin-top:1px;border:1px solid var(--x-hairline);border-radius:var(--r-xs);font:500 var(--ui-small)/1 var(--sans);color:var(--x-meta);background:none}&[aria-checked='true']>kbd{border-color:var(--x-accent);color:var(--x-accent-text,var(--x-accent))}}
   & .plancard__text{display:grid;gap:2px;min-width:0}
-  & .plancard__actions{display:flex;justify-content:flex-end}
+  & .plancard__actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap}
+  & .plancard__feedback{white-space:pre-wrap;overflow-wrap:anywhere}
   & .plancard__submit{&:hover:not(:disabled){background:var(--x-accent-hover,var(--x-accent));color:var(--x-on-accent,#fff)}&:active:not(:disabled){transform:translateY(1px) scale(.985)}&:disabled{opacity:.45;cursor:default}& kbd{font:500 var(--ui-small)/1 var(--sans);opacity:.75;background:none;border:0;padding:0}}
   & .file-browser__changed-head[aria-expanded='false'] svg{transform:rotate(-90deg)}
   & .file-browser__changed-count{opacity:.8;color:var(--x-meta)}

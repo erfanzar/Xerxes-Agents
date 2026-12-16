@@ -239,7 +239,7 @@ export function autopilotThreadAvailable(state: Pick<HubState, 'autopilot' | 'au
 export function withStep(steps: readonly SupervisorStep[] | undefined, step: SupervisorStep): readonly SupervisorStep[] {
   const current = (steps ?? []).filter(item => item.turnId === step.turnId)
   const index = current.findIndex(item => item.id === step.id)
-  if (index !== -1) return current.map((item, i) => (i === index ? step : item))
+  if (index !== -1) return current.map((item, i) => (i === index ? { ...step, at: item.at } : item))
   const next = [...current, step]
   return next.length > SUPERVISOR_STEP_LIMIT ? next.slice(next.length - SUPERVISOR_STEP_LIMIT) : next
 }

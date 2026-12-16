@@ -3,6 +3,7 @@
 
 import { execFile } from 'node:child_process'
 import { OpenAiCompatibleTranscriptionPort, type TranscriptionPort } from '../../tools/transcription.js'
+import type { LocalSpeech } from './localSpeech.js'
 
 type Environment = Readonly<Record<string, string | undefined>>
 export const MAX_DICTATION_BYTES = 8 * 1024 * 1024
@@ -54,6 +55,23 @@ export function runAppleSpeech(helper: string, language: string, signal: AbortSi
   })
 }
 
+/** A single bounded utterance to a fixed local helper. No shell, user
+ * selected paths or provider fallback. A missing voice selects Kokoro. */
+export async function renderLocalSpeech(helper: string | null, text: unknown): Promise<{ samples: Float32Array; sampleRate: number } | null> {
+  if (!helper || typeof text !== 'string' || !text.trim() || text.length > 300) return null
+  return new Promise(resolve => {
+    const child = execFile(helper, ['synthesize'], { encoding: 'buffer', timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 8 * 1024 * 1024 }, (err, data) => {
+      if (err || data.length < 8 || data.length % 4) return resolve(null)
+      const sampleRate = data.readUInt32LE(0)
+      if (sampleRate < 8000 || sampleRate > 96000) return resolve(null)
+      const samples = new Float32Array(data.buffer.slice(data.byteOffset + 4, data.byteOffset + data.byteLength))
+      resolve({ samples, sampleRate })
+    })
+    child.stdin?.on('error', () => { child.kill(); resolve(null) })
+    child.stdin?.end(text)
+  })
+}
+
 export function appleSpeechRunner(run = runAppleSpeech): typeof runAppleSpeech {
   let ready: { language: string; until: number } | null = null
   return async (helper, language, signal, bytes) => {
@@ -68,20 +86,39 @@ export function appleSpeechRunner(run = runAppleSpeech): typeof runAppleSpeech {
   }
 }
 
+function microphonePcm(row: Record<string, unknown>): Uint8Array {
+  if (row.mediaType !== 'audio/pcm' || !(row.bytes instanceof Uint8Array) || !row.bytes.length
+    || row.bytes.length % 2 !== 0 || row.bytes.length > 16000 * 2 * 301) {
+    throw new Error('Invalid microphone audio. Record up to five minutes.')
+  }
+  return row.bytes
+}
+
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = (): void => reject(new Error('Dictation stopped.'))
+    if (signal.aborted) abort()
+    signal.addEventListener('abort', abort, { once: true })
+    void work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
 export async function desktopDictation(
   action: 'check' | 'transcribe', value: unknown, signal: AbortSignal,
   env: Environment, helper: string | null, local = runAppleSpeech,
+  parakeet: Pick<LocalSpeech, 'warm' | 'transcribe'> | null = null,
 ): Promise<string | boolean> {
   if (!value || typeof value !== 'object') throw new Error('Invalid dictation request')
   const row = value as Record<string, unknown>, language = dictationLanguage(row.language)
+  if (row.engine === 'parakeet') {
+    if (!parakeet) throw new Error('This build does not include the Parakeet speech engine.')
+    if (action === 'check') { await untilAborted(parakeet.warm(), signal); return true }
+    return untilAborted(parakeet.transcribe(microphonePcm(row)), signal)
+  }
   if (row.engine === 'apple') {
     if (!helper) throw new Error('On-device speech requires macOS 26 or later and a build with Apple Speech.')
     if (action === 'check') { await local(helper, language, signal); return true }
-    if (row.mediaType !== 'audio/pcm' || !(row.bytes instanceof Uint8Array) || !row.bytes.length
-      || row.bytes.length % 2 !== 0 || row.bytes.length > 16000 * 2 * 301) {
-      throw new Error('Invalid microphone audio. Record up to five minutes.')
-    }
-    return local(helper, language, signal, row.bytes)
+    return local(helper, language, signal, microphonePcm(row))
   }
   if (row.engine !== 'provider') throw new Error('Choose a transcription method in Settings → Voice.')
   const port = dictationPort(env)

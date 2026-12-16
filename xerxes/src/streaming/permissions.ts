@@ -13,6 +13,10 @@ export type PermissionDisposition = 'allow' | 'deny' | 'prompt'
 export type DenialSource = 'user' | 'policy' | 'hook' | 'reviewer'
 
 export const DEFAULT_PERMISSION_MODE: PermissionMode = 'accept-all'
+/** These external writes require a fresh human decision, never a bypass or remembered grant. */
+export const PER_INVOCATION_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
+  'gmail_draft', 'gmail_send', 'calendar_create', 'calendar_update', 'calendar_delete',
+])
 export const ALWAYS_APPROVAL_TOOLS = new Set(['send_message', 'RemoteTriggerTool', 'ScheduleCronTool'])
 
 export interface PermissionGateOptions {
@@ -25,7 +29,7 @@ export interface PermissionGateOptions {
 
 export interface ToolPolicy { check(toolName: string, agentId?: string): PolicyAction }
 export interface PermissionBroker {
-  request(request: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision>
+  request(request: PermissionRequest, signal?: AbortSignal, onPlanRevision?: (feedback: string) => void): Promise<PermissionDecision>
   /** Brokers registering synchronously can suppress prompts for already resolved grants. */
   isPending?(requestId: string): boolean
 }
@@ -80,8 +84,11 @@ export function permissionDisposition(
   const name = call.function.name
   const inputs = call.function.arguments
   if (policy?.check(name, agentId) === 'deny') return 'deny'
+  // Plan writes remain forbidden even if a data boundary would otherwise prompt.
+  if (mode === 'plan' && PER_INVOCATION_APPROVAL_TOOLS.has(name)) return 'deny'
   const boundary = options?.boundary?.toolDisposition(call, agentId)
   if (boundary === 'deny' || boundary === 'prompt') return boundary
+  if (PER_INVOCATION_APPROVAL_TOOLS.has(name)) return 'prompt'
 
   const bypass = options?.bypassAlwaysApprove === true
   if (isUserQuestionTool(name)) return 'allow'
@@ -126,6 +133,7 @@ export function checkPermission(
 export function permissionDescription(call: Pick<ToolCall, 'function'>): string {
   const name = call.function.name
   const inputs = call.function.arguments
+  if (PER_INVOCATION_APPROVAL_TOOLS.has(name)) return `Approve this invocation only: ${name}\n${JSON.stringify(inputs, null, 2)}`
   const command = commandInput(name, inputs)
   if (command) {
     const run = `Run: ${command.kind === 'argv' ? formatDirectCommand(command.value) : command.value}`

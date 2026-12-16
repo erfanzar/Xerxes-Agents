@@ -4,7 +4,8 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import { startConfiguredMcpServers } from '../src/mcp/configured.js'
+import { canManageMcpName, mcpDiskStatus, startConfiguredMcpServers } from '../src/mcp/configured.js'
+import { McpSettingsStore } from '../src/mcp/settingsStore.js'
 import { MCPManager } from '../src/mcp/manager.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -37,5 +38,26 @@ test.each([false, true])('shared MCP startup preserves user precedence and works
     expect(messages.join('\n')).toContain('enabled must be a boolean')
     expect(messages.join('\n')).not.toContain('private-config-secret')
     expect(messages.join('\n')).toContain(allowWorkspace ? 'higher-priority' : 'not trusted')
+  } finally { await manager.disconnectAll() }
+}))
+
+test('a passive inventory distinguishes shadowed, new project and runtime registrations without launching them', () => withTempDir(async root => {
+  const store = new McpSettingsStore(join(root, 'mcp.json')), file = join(root, '.mcp.json')
+  const manager = new MCPManager({ clientFactory: () => { throw new Error('Unexpected launch') } })
+  try {
+    await Bun.write(store.path, JSON.stringify({ mine: { command: 'fake', enabled: false, future: true } }))
+    await Bun.write(file, JSON.stringify({ mine: { command: 'team', enabled: false } }))
+    await startConfiguredMcpServers(manager, { home: root, workspace: root, allowWorkspace: true, report() {} })
+    await manager.addServer({ name: 'extra', command: 'fake', enabled: false })
+    await Bun.write(file, JSON.stringify({ mine: { command: 'team', enabled: false }, late: { command: 'late' } }))
+    const status = mcpDiskStatus(manager, store)
+    expect(status.servers).toMatchObject({
+      mine: { source: 'user', shadows_project: true, enabled: false, pending: false },
+      late: { source: 'project', live: false }, extra: { source: 'runtime' },
+    })
+    expect(canManageMcpName(manager, store.path, 'late', true)).toBe(false)
+    expect(canManageMcpName(manager, store.path, 'extra', false)).toBe(false)
+    expect(manager.listServers()).toEqual([])
+    expect(manager.listConfiguredServers()).toEqual(['mine', 'extra'])
   } finally { await manager.disconnectAll() }
 }))

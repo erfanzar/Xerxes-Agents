@@ -19,12 +19,12 @@ export async function copyToClipboard(text: string, write?: (text: string) => Pr
   return copied
 }
 
-export function CopyButton({ text, label = 'Copy', icon = false, write }: { text: string; label?: string; icon?: boolean; write?: (text: string) => Promise<unknown> }): ReactElement {
+export function CopyButton({ text, label = 'Copy', icon = false, className = icon ? 'copybtn copybtn--icon' : 'copybtn', write }: { text: string; label?: string; icon?: boolean; className?: string; write?: (text: string) => Promise<unknown> }): ReactElement {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
   return (
-    <button type="button" className={icon ? 'copybtn copybtn--icon' : 'copybtn'}
+    <button type="button" className={className}
       onClick={e => {
         e.stopPropagation(); e.preventDefault()
         void copyToClipboard(text, write).then(copied => { setState(copied ? 'copied' : 'failed'); clearTimeout(timer.current); timer.current = setTimeout(() => setState('idle'), 1400) })

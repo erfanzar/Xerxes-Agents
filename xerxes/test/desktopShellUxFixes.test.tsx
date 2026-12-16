@@ -232,6 +232,22 @@ describe('Fix 7: Stale filesExpanded & railTabs pruning across context changes',
 })
 
 describe('Fix 8: ThreadDetailsCard overlap math, agent gating & T3Icon standardization', () => {
+  test('a restored active chat has a direct details toggle beside Views, independent of the inspector', () => {
+    const snap = makeSnapshot({ turnActive: true, blocks: [{ kind: 'user', text: 'Continue', id: 1 }] })
+    for (const style of ['vibes', 'neo']) {
+      stampStyle(style)
+      for (const [innerWidth, visible] of [[1440, false], [1800, true]] as const) {
+        holder.window = { innerWidth, localStorage: { getItem: (key: string) => key === 'xerxes.desktop.layout.v1' ? '{"sidebarWidth":316}' : null } }
+        const html = render(createElement(Shell, { snap }))
+        expectMarkupContainsAll(html, ['aria-label="Toggle thread details"', `data-thread-details-toggle="true" aria-pressed="${visible}"`, 'aria-label="Views"'])
+        expect(html.includes('data-thread-details-mode="inline"')).toBe(visible)
+        expect(html).not.toContain('data-right-panel-launcher="true"')
+      }
+      holder.document = { documentElement: { dataset: { host: 'vscode' }, getAttribute: (key: string) => key === 'data-style' ? style : null } }
+      expect(render(createElement(Shell, { snap }))).not.toContain('data-thread-details-')
+    }
+  })
+
   test('isDetailsInlineEligible requires sidebarWidth + 728 + 2*276 and rejects agentOpen', () => {
     const base = { vibesStyle: true, isVscode: false, noWorkspace: false, railOpen: false, railLauncherOpen: false, agentOpen: false, focused: false, sidebarWidth: 270 }
     expect(270 + CONVERSATION_COLUMN_WIDTH + 2 * THREAD_DETAILS_MIN_GUTTER).toBe(1550)

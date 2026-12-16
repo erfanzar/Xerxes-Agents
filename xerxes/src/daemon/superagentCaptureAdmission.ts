@@ -3,6 +3,7 @@
 
 import type { DataTrust, OutboundGate } from '../security/boundaryTypes.js'
 import type { CaptureDestination, CaptureDisclosure, CaptureSource } from '../hub/supervisor/abilities/captureSink.js'
+import type { MediaImage } from '../hub/supervisor/abilities/mediaImage.js'
 import { outboundSummary } from './outboundGate.js'
 
 interface CaptureDisclosureOptions {
@@ -18,8 +19,10 @@ interface CaptureDisclosureOptions {
   readonly current: () => boolean
 }
 
+type MediaDisclosure = Omit<CaptureDisclosure, 'image'> & { readonly image: MediaImage }
+
 /** Source-side admission only. Call on the source before releasing pixels to a Hub/relay. */
-export function captureDisclosure(options: CaptureDisclosureOptions): (request: CaptureDisclosure, signal?: AbortSignal) => Promise<void> {
+export function captureDisclosure(options: CaptureDisclosureOptions): (request: CaptureDisclosure | MediaDisclosure, signal?: AbortSignal) => Promise<void> {
   const source = Object.freeze({ workspace: options.source.workspace, machine: options.source.machine, policyRevision: options.source.policyRevision, viewId: options.source.viewId })
   const dest = Object.freeze({ machine: options.destination.machine, profile: options.destination.profile, model: options.destination.model, revision: options.destination.revision })
   const { owner, thread, hubMachine, enabled, vision, providerTrust, gate, current } = options

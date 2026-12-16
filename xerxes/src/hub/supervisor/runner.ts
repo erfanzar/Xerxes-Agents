@@ -8,11 +8,14 @@ import type { ChatMessage } from '../../types/messages.js'
 import type { ToolCall, ToolDefinition } from '../../types/toolCalls.js'
 import type { CaptureDestination, CaptureSource, CaptureTurnSink } from './abilities/captureSink.js'
 import { ABILITY_SPECS } from './abilities/catalog.js'
+import type { MediaTurn } from './abilities/localMedia.js'
 import { clipText } from './audit.js'
 import { DIGEST_SYSTEM_PROMPT, fenceUntrusted, formatSupervisorStatus, type DigestSummarizer, type DigestSummaryInput, type StatusSnapshot } from './digests.js'
+import { createDelegationTracker } from './delegation.js'
 import { DEFAULT_TURN_IDLE_MS, IdleTimeoutError, normalizeIdleMs, startIdleWatchdog } from './idleWatchdog.js'
+import { fitMediaMessages } from './mediaRequest.js'
 import { ModelUnavailableError, type ModelAvailability } from './modelAvailability.js'
-import { SUPERVISOR_TOOLS, assertSupervisorToolCeiling } from './schemas.js'
+import { SUPERVISOR_TOOLS, assertSupervisorToolCeiling, supervisorToolByProviderName } from './schemas.js'
 import { SLACK_LIST_TOOL, SLACK_PREPARE_TOOL, createPrivateSlackTools, type SupervisorSlackPort } from './slackTools.js'
 import { AUTOPILOT_THREAD_PREFIX, MAX_MESSAGE_CHARS, messageToWire, stepToWire, type SupervisorStepDraft, type SupervisorThreads, type ThreadMessage, type UserPrincipal } from './threads.js'
 import { TURN_METADATA_KEY, type SupervisorTurnState } from './tools.js'
@@ -33,12 +36,15 @@ export const DEFAULT_SUPERVISOR_QUOTAS: SupervisorQuotas = Object.freeze({
 
 export interface SupervisorModelUsage { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd?: number }
 export interface SupervisorModelRequest {
+  readonly media?: Pick<MediaTurn, 'authorizeImages'>
+  readonly onText?: (text: string) => void
   readonly system: string; readonly messages: readonly ChatMessage[]; readonly tools: readonly ToolDefinition[]
   readonly maxTokens: number; readonly signal?: AbortSignal
 }
 export interface SupervisorModelResponse { readonly text: string; readonly toolCalls: readonly ToolCall[]; readonly usage?: SupervisorModelUsage }
 export interface SupervisorModelPort {
   readonly id: string; readonly reportsCost: boolean
+  readonly createMediaTurn?: (input: { readonly threadId: string; readonly owner: string; readonly ownerText?: string }) => MediaTurn
   readonly captures?: {
     readonly destination: CaptureDestination
     readonly createSink: (input: { readonly threadId: string; readonly requester: UserPrincipal }) => CaptureTurnSink
@@ -55,7 +61,7 @@ export function createLlmModelPort(client: LlmClient, model: string, options: { 
       const c = await completeLlm(client, {
         model, messages: [{ role: 'system', content: request.system }, ...request.messages], maxTokens: request.maxTokens,
         temperature: 0, querySource: 'classification', ...(request.tools.length === 0 ? {} : { tools: request.tools }),
-      }, request.signal, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs })
+      }, request.signal, { ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(request.onText ? { onText: request.onText } : {}) })
       return { text: c.content, toolCalls: c.toolCalls, ...(c.usage === undefined ? {} : { usage: { inputTokens: c.usage.inputTokens, outputTokens: c.usage.outputTokens } }) }
     },
   }
@@ -77,9 +83,10 @@ export function createModelDigestSummarizer(model: SupervisorModelPort, promptVe
 }
 
 export interface SupervisorTurnTrigger {
-  readonly questionReview?: SupervisorTurnState['questionReview']
+  readonly planReview?: SupervisorTurnState['planReview']
+  readonly questionReview?: SupervisorTurnState['questionReview']; readonly wake?: SupervisorTurnState['wake']
   readonly kind: 'autopilot' | 'watch'; readonly text: string | (() => string)
-  readonly target?: { readonly workspaceId: string; readonly sessionId: string }; readonly scheduled?: boolean
+  readonly target?: SupervisorTurnState['target']; readonly scheduled?: boolean
 }
 export interface SupervisorStatusInput {
   readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: 'autopilot' | 'watch'
@@ -99,6 +106,7 @@ export interface SupervisorRunnerOptions {
   readonly scopeReader: (threadId: string, requester: UserPrincipal) => SupervisorTurnState['reader']
   readonly notebookContext?: (threadId: string, requester: UserPrincipal) => string
   readonly status?: SupervisorStatusPort
+  readonly localVoice?: (messageId: string, requester: UserPrincipal, text: string) => SupervisorVoiceTurn
   readonly beforeTurn?: (input: Parameters<SupervisorRunner['enqueue']>[0]) => Promise<void>
   readonly clock?: () => number; readonly onStopped?: (info: SupervisorStoppedInfo) => void
   readonly onError?: (error: unknown, context: string) => void; readonly availability?: ModelAvailability
@@ -108,20 +116,25 @@ const CONTEXT_MESSAGES = 40, TOOL_RESULT_CHARS = 60_000, STEP_TEXT_CHARS = 400
 const EMPTY_STATUS: StatusSnapshot = { tasks: [], attention: [] }
 
 const STEP_LABELS: Readonly<Record<string, string>> = {
+  view_image: 'Viewing an image', view_video: 'Viewing video frames',
   workspace_list: 'Listing workspaces', tasks_list: 'Listing tasks', task_digest: 'Reading a task summary',
   task_tail: 'Reading a task’s latest steps', pending_interactions: 'Checking what tasks are waiting on',
-  answer_question: 'Answering a question', answer_permission: 'Refusing a human-only permission request',
+  answer_question: 'Answering a question', answer_plan: 'Reviewing a plan', answer_permission: 'Refusing a human-only permission request',
   task_start: 'Starting a task', task_steer: 'Steering a task', task_stop: 'Stopping a task',
   agent_message: 'Messaging an agent', goal_set: 'Setting a goal', model_set: 'Changing a task’s model',
   workspace_read: 'Reading a workspace file', workspace_write: 'Writing a workspace file', workspace_edit: 'Editing a workspace file',
   workspace_run: 'Running a workspace command', workspace_glob: 'Finding workspace files', workspace_grep: 'Searching workspace',
   swarm_launch: 'Launching a swarm worker', swarm_post: 'Posting to the swarm board',
   web_search: 'Searching the web', web_fetch: 'Fetching a web page', browser_action: 'Driving the browser', github_read: 'Reading GitHub',
-  dot_spawn: 'Spawning a child Dot', dot_list: 'Listing child Dots', dot_control: 'Updating a child Dot',
-  dot_memory: 'Updating Dot memory', dot_message: 'Messaging a child Dot',
+  dot_spawn: 'Creating a Satrap', dot_list: 'Listing Satraps', dot_control: 'Updating a Satrap',
+  dot_memory: 'Updating Satrap memory', dot_message: 'Messaging a Satrap',
   watch_create: 'Creating a world watcher', watch_list: 'Listing world watchers', watch_control: 'Updating a world watcher',
   inbox_post: 'Posting to inbox', briefing_generate: 'Composing executive briefing', notify_user: 'Sending a notice',
 }
+
+// Setup words and variable assignments say nothing about what a script does.
+const SCRIPT_PREAMBLE = new Set(['echo', 'printf', 'cd', 'set', 'export', 'unset', 'local', 'declare', 'trap', 'true', ':', 'for', 'while', 'until', 'if', 'case', '{'])
+const SATRAP_VERBS = new Map([['pause', 'Pausing'], ['resume', 'Resuming'], ['retire', 'Retiring'], ['wake_now', 'Waking'], ['checkpoint', 'Checkpointing']])
 
 function safeUrlLabel(raw: unknown): { readonly host: string; readonly path: string } | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined
@@ -161,14 +174,18 @@ const STEP_FORMATTERS: Readonly<Record<string, (args: Readonly<Record<string, un
   workspace_glob: a => { const p = cleanArg(a.pattern, 48); return p ? `Finding ${p}` : undefined },
   workspace_grep: a => { const q = cleanArg(a.query, 48); return q ? `Searching workspace for "${q}"` : undefined },
   workspace_run: a => {
-    const cmd = rawTrim(a.command), tok = cmd || (rawTrim(a.script).split(/[\s|;&<>]+/)[0] ?? '')
-    return tok ? `Running ${clipText(redactString(tok), 36)}` : undefined
+    const cmd = rawTrim(a.command)
+    if (cmd) return `Running ${clipText(redactString(cmd), 36)}`
+    const tok = rawTrim(a.script).split(/[\s|;&<>]+/)[0] ?? ''
+    if (!tok) return undefined
+    return SCRIPT_PREAMBLE.has(tok) || /^\w+=|^[({]/.test(tok) ? 'Running a workspace script' : `Running ${clipText(redactString(tok), 36)}`
   },
   swarm_launch: a => { const w = cleanArg(a.name, 24); return w ? `Launching swarm worker ${w}` : undefined },
   task_start: a => { const rt = rawTrim(a.runtime); return rt && rt !== 'xerxes' ? `Starting ${clipText(rt, 24)} task` : undefined },
-  dot_spawn: a => { const n = cleanArg(a.name, 32); return n ? `Spawning Dot ${n}` : undefined },
-  dot_control: a => { const act = rawTrim(a.action); return act ? `Dot ${act}` : undefined },
-  dot_message: a => { const id = cleanArg(a.dot_id, 32); return id ? `Messaging Dot ${id}` : undefined },
+  dot_spawn: a => { const n = cleanArg(a.name, 32); return n ? `Creating Satrap ${n}` : undefined },
+  // Only known actions become labels; anything else falls back to the generic label.
+  dot_control: a => { const verb = SATRAP_VERBS.get(rawTrim(a.action)); return verb ? `${verb} a Satrap` : undefined },
+  dot_message: a => { const id = cleanArg(a.dot_id, 32); return id ? `Messaging Satrap ${id}` : undefined },
   watch_create: a => { const t = cleanArg(a.target, 40); return t ? `Watching ${t}` : undefined },
 }
 
@@ -182,12 +199,31 @@ function toChat(m: ThreadMessage): ChatMessage {
   return { role: 'user', content: `${m.authorName ?? 'Someone'}${m.source === 'voice' ? ' (spoken)' : ''}: ${m.text}` }
 }
 
+export interface SupervisorVoiceTurn {
+  readonly work: boolean
+  readonly onQueued: () => void
+  readonly onAction: (summary: string) => void
+  readonly onNotice?: (text: string) => void
+  readonly isOwner: () => boolean
+  readonly onText: (delta: string, toolFree?: boolean) => void
+  readonly onBoundary: (text: string, final: boolean, confirming?: boolean) => void
+  readonly onEnd: (stop: SupervisorStop) => void
+}
+
+interface TurnInput {
+  /** Prepared by the local owner before enqueue. Never deserialized from a Hub request. */
+  readonly media?: MediaTurn
+  readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger
+  readonly causalMessageId?: string; readonly systemAddendum?: string; readonly voiceText?: string
+}
+
 export class SupervisorRunner {
   readonly quotas: SupervisorQuotas
   private readonly clock: () => number
   private readonly tails = new Map<string, Promise<unknown>>()
   private readonly active = new Map<string, AbortController>()
-  private readonly replyTo = new Map<string, string>()
+  private readonly questions = new Map<string, Promise<unknown>>()
+  private readonly readers = new Set<AbortController>()
   private usage = { windowStart: 0, tokens: 0, costUsd: 0, calls: 0 }
   private closed = false
 
@@ -212,20 +248,27 @@ export class SupervisorRunner {
     return { tokens: this.usage.tokens, costUsd: this.usage.costUsd, calls: this.usage.calls, windowStart: new Date(this.usage.windowStart).toISOString() }
   }
   busy(threadId: string): boolean { return this.tails.has(threadId) }
-  shutdown(): void { this.closed = true; for (const c of this.active.values()) c.abort(new Error('cancelled')) }
+  shutdown(): void { this.closed = true; for (const c of [...this.active.values(), ...this.readers]) c.abort(new Error('cancelled')) }
   cancel(threadId: string): boolean { const c = this.active.get(threadId); if (!c) return false; c.abort(new Error('cancelled')); return true }
 
-  enqueue(input: {
-    readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger
-    readonly causalMessageId?: string; readonly systemAddendum?: string
-  }): Promise<SupervisorTurnResult> {
-    const prev = this.tails.get(input.threadId) ?? Promise.resolve()
-    const start = (): Promise<SupervisorTurnResult> => (this.closed ? Promise.resolve({ stop: 'cancelled', toolCalls: 0, modelCalls: 0 }) : this.run(input))
+  enqueue(input: TurnInput): Promise<SupervisorTurnResult> {
+    // Only questions use the snapshot lane. Explicit requests join the
+    // existing writer FIFO and retain their original causal message.
+    const voice = input.voiceText && input.causalMessageId ? this.options.localVoice?.(input.causalMessageId, input.requester, input.voiceText) : undefined
+    const busy = this.busy(input.threadId)
+    const question = !!voice && !voice.work && (busy || this.questions.has(input.threadId))
+    if (busy && voice?.work && voice.isOwner()) voice.onQueued()
+    const queue = question ? this.questions : this.tails
+    const prev = queue.get(input.threadId) ?? Promise.resolve()
+    const start = (): Promise<SupervisorTurnResult> => this.closed
+      ? Promise.resolve({ stop: 'cancelled', toolCalls: 0, modelCalls: 0 }) : this.run(input, question, voice)
     const next = prev.then(start, start)
     const tail = next.then(() => undefined, () => undefined)
-    this.tails.set(input.threadId, tail)
-    void tail.then(() => { if (this.tails.get(input.threadId) === tail) this.tails.delete(input.threadId) })
-    return next
+    queue.set(input.threadId, tail)
+    void tail.then(() => { if (queue.get(input.threadId) === tail) queue.delete(input.threadId) })
+    return voice ? next.then(result => { voice.onEnd(result.stop); return result }, error => {
+      voice.onEnd('model_error'); throw error
+    }) : next
   }
 
   private rollWindow(): void {
@@ -243,9 +286,8 @@ export class SupervisorRunner {
     return undefined
   }
 
-  private finishWith(threadId: string, requester: UserPrincipal, stop: SupervisorStop, counts: { toolCalls: number; modelCalls: number }, detail?: string): SupervisorTurnResult {
+  private finishWith(threadId: string, requester: UserPrincipal, stop: SupervisorStop, counts: { toolCalls: number; modelCalls: number }, detail?: string, causal?: string): SupervisorTurnResult {
     if (stop !== 'completed' && stop !== 'cancelled' && stop !== 'gone' && detail !== undefined) {
-      const causal = this.replyTo.get(threadId)
       const { message } = this.options.threads.append({ threadId, role: 'system', text: `XERXES stopped: ${detail}`, ...(causal === undefined ? {} : { causalMessageId: causal }) })
       this.options.threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
       try { this.options.onStopped?.({ threadId, requester: requester.id, stop, detail }) } catch (error) { this.options.onError?.(error, 'supervisor stop notice') }
@@ -253,44 +295,84 @@ export class SupervisorRunner {
     return { stop, ...counts, ...(detail === undefined ? {} : { detail }) }
   }
 
-  private async run(input: {
-    readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger
-    readonly causalMessageId?: string; readonly systemAddendum?: string
-  }): Promise<SupervisorTurnResult> {
+  private async run(input: TurnInput, question: boolean, voice?: SupervisorVoiceTurn): Promise<SupervisorTurnResult> {
     const { threads, registry, model } = this.options, { threadId, requester } = input, counts = { toolCalls: 0, modelCalls: 0 }
+    let causal = input.causalMessageId
+    const finish = (stop: SupervisorStop, detail?: string) => this.finishWith(threadId, requester, stop, counts, detail, causal)
     const thread = threads.get(threadId)
-    if (!thread) return this.finishWith(threadId, requester, 'gone', counts)
-    const review = input.trigger?.questionReview
+    if (!thread) return finish('gone')
+    const planReview = input.trigger?.planReview, review = planReview ?? input.trigger?.questionReview
+    const planTarget = input.trigger?.target?.planRequestId ? input.trigger.target : undefined
+    const answerTool = planReview ? 'answer_plan' : 'answer_question'
     const reviewed = (): SupervisorTurnResult => ({ stop: 'completed', silentNoop: true, ...counts })
     if (review && !review.isCurrent()) return reviewed()
     const controller = new AbortController()
+    const aborted = () => controller.signal.reason instanceof IdleTimeoutError
+      ? finish('timeout', `${controller.signal.reason.message}; the turn was idle, not just long`) : finish('cancelled')
     const expire = () => controller.abort()
     review?.signal.addEventListener('abort', expire, { once: true })
-    this.active.set(threadId, controller)
+    if (question) this.readers.add(controller)
+    else this.active.set(threadId, controller)
     const watchdog = startIdleWatchdog(controller, this.quotas.turnIdleMs)
-    threads.setWorking(threadId, true)
+    if (!question) threads.setWorking(threadId, true)
     let captureSink: CaptureTurnSink | undefined
+    let media = input.media
     const captureRoute = model.captures
     try {
       try { await this.options.beforeTurn?.(input) } catch {
         return this.closed || controller.signal.aborted
-          ? this.aborted(controller, threadId, requester, counts)
-          : this.finishWith(threadId, requester, 'quota', counts, 'superagent admission is paused, killed or over its daily budget')
+          ? aborted()
+          : finish('quota', 'superagent admission is paused, killed or over its daily budget')
       }
-      if (this.closed || controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
+      if (this.closed || controller.signal.aborted) return aborted()
       const stored = threads.messagesFor(threadId, requester.id, CONTEXT_MESSAGES)
-      captureSink = captureRoute?.createSink({ threadId, requester })
+      // A queued request can predate the entire window. Restore it before
+      // authorization and ordering so later voice turns stay excluded.
+      if (input.trigger === undefined && causal !== undefined && !stored.some(m => m.id === causal)) {
+        const request = threads.requestById(threadId, requester.id, causal)
+        if (request) stored.unshift(request)
+      }
+      // Desktop live voice is owner-only. Hub voice messages have no local speaker
+      // and keep the normal thread rules; their actions still need Auto.
+      if (this.options.localVoice && input.voiceText !== undefined && (!voice || !requester.hubOwner || thread.kind !== 'private' || thread.ownerId !== requester.id ||
+          !stored.some(m => m.id === causal && m.role === 'user' && m.source === 'voice' && m.authorId === requester.id))) {
+        return finish('denied', 'voice requires a private message from the owner')
+      }
+      const ownerMessage = input.trigger === undefined && thread.kind === 'private' && thread.ownerId === requester.id
+        && !threadId.startsWith(AUTOPILOT_THREAD_PREFIX) && !threadId.startsWith('dot:') && !stored.some(m => m.role === 'user' && m.authorId !== requester.id)
+        ? stored.find(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id) : undefined
+      if (media && (!ownerMessage || !requester.hubOwner || review || voice || ownerMessage.source !== 'text')) {
+        return finish('denied', 'Attachments require a private message from the owner.')
+      }
+      if (requester.hubOwner && !review && !question) media ??= model.createMediaTurn?.({ threadId, owner: requester.id, ...(ownerMessage ? { ownerText: ownerMessage.text } : {}) })
+      captureSink = question ? undefined : captureRoute?.createSink({ threadId, requester })
       const state: SupervisorTurnState = {
+        ...(media ? { media } : {}),
         ...(captureSink === undefined || captureRoute === undefined ? {} : { captures: { sink: captureSink, source: captureRoute.source } }),
+        ...(ownerMessage ? { privateOwnerMessage: true } : {}),
+        ...(input.trigger?.wake ? { wake: input.trigger.wake } : {}),
+        ...(voice || input.voiceText !== undefined ? { voice: {
+          signal: controller.signal, ...(voice ? { onAction: voice.onAction } : {}), ...(voice?.onNotice ? { onNotice: voice.onNotice } : {}),
+        } } : {}),
         threadId, requester, reader: this.options.scopeReader(threadId, requester), denial: undefined,
-        ...(review ? { questionReview: review } : {}),
+        ...(planReview ? { planReview } : review ? { questionReview: review } : {}),
+        plansRead: new Map(),
+        planOwnerText: requester.hubOwner && ownerMessage?.source === 'text' && !voice && input.voiceText === undefined && !this.options.slack?.isOwner(requester.id),
         ...(input.trigger === undefined ? {} : { trigger: input.trigger.kind }),
         ...(input.trigger?.target === undefined ? {} : { target: input.trigger.target }),
         othersInContext: stored.some(m => m.role === 'user' && m.authorId !== requester.id),
         ...(input.trigger === undefined && input.causalMessageId !== undefined ? { causalMessageId: input.causalMessageId } : {}),
       }
       const causalIdx = input.trigger === undefined && input.causalMessageId !== undefined ? stored.findIndex(m => m.id === input.causalMessageId && m.role === 'user') : -1
-      const ordered = causalIdx >= 0 && causalIdx < stored.length - 1 ? [...stored.slice(0, causalIdx), ...stored.slice(causalIdx + 1), stored[causalIdx]!] : stored
+      // Neither a newer spoken question nor a later prompt for different pixels
+      // belongs to this queued writer's instructions.
+      let ordered = stored
+      if (causalIdx >= 0 && causalIdx < stored.length - 1) {
+        const later = stored.slice(causalIdx + 1)
+        const skip = new Set(later.filter(m => (this.options.localVoice && m.source === 'voice') || (input.media && m.role === 'user')).map(m => m.id))
+        const context = later.filter(m => !skip.has(m.id) && !(m.causalMessageId && skip.has(m.causalMessageId)))
+        ordered = [...stored.slice(0, causalIdx), ...context, stored[causalIdx]!].slice(-CONTEXT_MESSAGES)
+      }
       const messages: ChatMessage[] = ordered.map(toChat)
       const notebook = this.options.notebookContext?.(threadId, requester)
       if (notebook) messages.push({ role: 'user', content: notebook })
@@ -298,45 +380,69 @@ export class SupervisorRunner {
         let text: string
         try { text = typeof input.trigger.text === 'function' ? input.trigger.text() : input.trigger.text } catch (error) {
           this.options.onError?.(error, 'supervisor wake text')
-          return this.finishWith(threadId, requester, 'model_error', counts, 'the Hub could not build the wake-up message')
+          return finish('model_error', 'the Hub could not build the wake-up message')
         }
         messages.push({ role: 'user', content: text })
       }
       const inReplyTo = input.trigger === undefined ? input.causalMessageId ?? stored.filter(m => m.role === 'user').at(-1)?.id : undefined
-      if (inReplyTo === undefined) this.replyTo.delete(threadId); else this.replyTo.set(threadId, inReplyTo)
+      causal = inReplyTo
+      if (question) {
+        const steps = threads.stepsFor(threadId, requester.id, 5).map(s => ({ text: s.text, state: s.state }))
+        messages.push({ role: 'user', content: fenceUntrusted('current_activity', JSON.stringify({
+          working: this.busy(threadId), steps, status: this.statusDigest(threadId, requester, undefined)?.slice(0, 3000),
+        })) })
+      }
       const slack = this.options.slack
       const isPrivateSlackTurn = (): boolean => slack !== undefined && input.trigger === undefined && requester.hubOwner
         && state.othersInContext === false && !threadId.startsWith(AUTOPILOT_THREAD_PREFIX) && input.causalMessageId !== undefined
         && stored.some(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id)
         && threads.get(threadId)?.kind === 'private' && thread.ownerId === requester.id && slack.isOwner(requester.id)
       const slackTools = slack !== undefined && isPrivateSlackTurn() ? createPrivateSlackTools(slack) : undefined
-      const tools = review
-        ? registry.definitions().filter(d => d.function.name === 'pending_interactions' || d.function.name === 'answer_question')
-        : [...registry.definitions(), ...(slackTools?.definitions() ?? [])]
+      const tools = question ? [] : state.voice ? registry.definitions().filter(d => {
+        const gate = supervisorToolByProviderName(d.function.name)?.gate
+        return (gate === 'read' || gate === 'confirm') && (media !== undefined || !['view_image', 'view_video'].includes(d.function.name))
+      }) : review
+        ? registry.definitions().filter(d => d.function.name === 'pending_interactions' || d.function.name === answerTool)
+        : planTarget ? registry.definitions().filter(d => ['pending_interactions', 'answer_plan', 'task_digest', 'task_tail', 'task_records'].includes(d.function.name))
+        : [...registry.definitions().filter(d => d.function.name === 'answer_plan' ? state.planOwnerText : media || !['view_image', 'view_video'].includes(d.function.name)), ...(slackTools?.definitions() ?? [])]
       const turnId = `turn-${this.clock().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
       let turnTokens = 0, stepSeq = 0, waitingNoticed = false
-      const step = (payload: SupervisorStepDraft): void => {
-        const record = { turnId, at: new Date(this.clock()).toISOString(), ...payload }
+      // Model-free, per-turn feedback on hands-on work; it never blocks or caps a call.
+      const delegation = createDelegationTracker()
+      const step = (payload: SupervisorStepDraft, at = new Date(this.clock()).toISOString()): void => {
+        const record = { turnId, at, ...payload }
         threads.recordStep(threadId, record, [requester.id])
         threads.emit(threadId, 'supervisor.thread_event', { step: stepToWire(record) }, [requester.id])
       }
-      const systemPrompt = input.systemAddendum?.trim() ? `${this.options.persona}\n\n${input.systemAddendum.trim()}` : this.options.persona
+      const systemPrompt = [this.options.persona, input.systemAddendum?.trim(),
+        voice && 'This is live spoken English. Give one or two short, natural sentences. No markdown, URLs, code or lists. Briefly mention useful progress and results. Act only on the latest explicit request. A short answer can refer to your last direct question. If the intent is unclear, ask before acting. Autopilot may start an eligible action and will announce it. Otherwise ask the owner to review the card on screen. Speech never confirms a card or grants permission.',
+        question && 'Answer the latest spoken question using the activity snapshot. Work continues separately. Answer only. Do not claim to have started or queued work.',
+      ].filter(Boolean).join('\n\n')
 
       for (;;) {
         if (review && (!review.isCurrent() || counts.modelCalls >= 3)) return reviewed()
-        if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
+        if (controller.signal.aborted) return aborted()
         const reason = this.exhausted(turnTokens, counts.modelCalls)
-        if (reason !== undefined) return this.finishWith(threadId, requester, 'quota', counts, reason)
+        if (reason !== undefined) return finish('quota', reason)
         let response: SupervisorModelResponse
         counts.modelCalls += 1
         try {
           if (captureSink !== undefined && captureRoute !== undefined) messages.push(...captureSink.drain(captureRoute.destination))
+          if (media) messages.push(...media.drain())
           watchdog.touch()
-          response = await model.complete({ system: systemPrompt, messages, tools, maxTokens: this.quotas.maxOutputTokens, signal: controller.signal })
+          if (voice && !voice.isOwner()) return finish('denied', 'voice requires the current owner')
+          const context = media ? fitMediaMessages(systemPrompt, tools, messages, ordered.length - 1) : messages
+          response = await model.complete({
+            system: systemPrompt, messages: context, tools, maxTokens: this.quotas.maxOutputTokens, signal: controller.signal,
+            ...(media ? { media } : {}),
+            ...(voice ? { onText: (text: string) => {
+              if (!controller.signal.aborted && voice.isOwner()) { watchdog.touch(); voice.onText(text, tools.length === 0) }
+            } } : {}),
+          })
           watchdog.touch()
         } catch (error) {
-          if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
-          if (review) { this.options.onError?.(error, 'question review'); return reviewed() }
+          if (controller.signal.aborted) return aborted()
+          if (review) { this.options.onError?.(error, planReview ? 'plan review' : 'question review'); return reviewed() }
           if (error instanceof ModelUnavailableError && this.options.availability !== undefined) {
             if (!waitingNoticed) {
               waitingNoticed = true
@@ -344,18 +450,25 @@ export class SupervisorRunner {
               threads.emit(threadId, 'supervisor.thread_event', { message: messageToWire(message) })
             }
             counts.modelCalls -= 1
-            try { await this.options.availability.wait(controller.signal) } catch { return this.aborted(controller, threadId, requester, counts) }
+            try { await this.options.availability.wait(controller.signal) } catch { return aborted() }
             watchdog.touch(); continue
           }
           this.options.onError?.(error, 'supervisor model')
-          return this.finishWith(threadId, requester, 'model_error', counts, `it could not reach its model (${clipText(error instanceof Error ? error.message : String(error), 160)})`)
+          return finish('model_error', `it could not reach its model (${clipText(error instanceof Error ? error.message : String(error), 160)})`)
         }
-        if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
+        if (controller.signal.aborted) return aborted()
         this.usage.calls += 1
         if (response.usage !== undefined) {
           const tokens = Math.max(0, response.usage.inputTokens) + Math.max(0, response.usage.outputTokens)
           this.usage.tokens += tokens; turnTokens += tokens
           if (response.usage.costUsd !== undefined) this.usage.costUsd += Math.max(0, response.usage.costUsd)
+        }
+        if (state.voice) {
+          if ((voice && !voice.isOwner()) || response.toolCalls.some(c => !tools.some(t => t.function.name === c.function.name))) {
+            return finish('denied', 'that action is unavailable by voice')
+          }
+          voice?.onBoundary(response.text, response.toolCalls.length === 0,
+            response.toolCalls.some(call => supervisorToolByProviderName(call.function.name)?.gate === 'confirm'))
         }
         if (response.toolCalls.length === 0) {
           // A text reply is an abstention. The daemon escalates the actual question.
@@ -378,17 +491,25 @@ export class SupervisorRunner {
         messages.push({ role: 'assistant', content: response.text, tool_calls: response.toolCalls })
         const said = response.text.trim()
         if (said !== '') step({ id: `${turnId}-${(stepSeq += 1)}`, kind: 'say', text: clipText(said, STEP_TEXT_CHARS), state: 'done' })
+        // A batched answer cannot have seen a read from the same model response.
+        if (response.toolCalls.some(c => c.function.name === 'pending_interactions') && response.toolCalls.some(c => c.function.name === 'answer_plan')) {
+          return review || planTarget ? reviewed() : finish('denied', 'Read the waiting plan before deciding it in a separate step.')
+        }
         for (const call of response.toolCalls) {
+          if (planTarget && (!tools.some(t => t.function.name === call.function.name) || call.function.arguments.workspace_id !== planTarget.workspaceId ||
+              call.function.arguments.task_id !== planTarget.sessionId || (call.function.name === 'answer_plan' && call.function.arguments.request_id !== planTarget.planRequestId))) return reviewed()
           if (review) {
             // Tool definitions are suggestions to the model. Enforce the scope at dispatch too.
             const { name, arguments: args } = call.function
             if (!review.isCurrent() || args.workspace_id !== review.workspaceId || args.task_id !== review.sessionId ||
-                !(name === 'pending_interactions' || (name === 'answer_question' && args.request_id === review.requestId))) return reviewed()
+                !(name === 'pending_interactions' || (name === answerTool && args.request_id === review.requestId))) return reviewed()
           }
-          if (counts.toolCalls >= this.quotas.maxToolCallsPerTurn) return this.finishWith(threadId, requester, 'tool_cap', counts, `it reached the limit of ${this.quotas.maxToolCallsPerTurn} tool calls in one turn`)
+          if (counts.toolCalls >= this.quotas.maxToolCallsPerTurn) return finish('tool_cap', `it reached the limit of ${this.quotas.maxToolCallsPerTurn} tool calls in one turn`)
           counts.toolCalls += 1
           const stepId = `${turnId}-${(stepSeq += 1)}`, label = supervisorStepLabel(call.function.name, call.function.arguments)
-          step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: 'running' })
+          // A follow-up may arrive while the tool runs. Updating its state must keep its place.
+          const startedAt = new Date(this.clock()).toISOString()
+          step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: 'running' }, startedAt)
           let content: string, failed = false
           watchdog.touch()
           try {
@@ -398,20 +519,26 @@ export class SupervisorRunner {
             } else content = await registry.execute(call, { metadata: { [TURN_METADATA_KEY]: state } }, controller.signal)
             watchdog.touch()
           } catch (error) {
-            if (controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
+            if (controller.signal.aborted) return aborted()
             failed = true; content = error instanceof Error ? error.message : String(error)
           }
-          if (this.closed || controller.signal.aborted) return this.aborted(controller, threadId, requester, counts)
-          step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: failed ? 'error' : 'done' })
+          if (this.closed || controller.signal.aborted) return aborted()
+          step({ id: stepId, kind: 'tool', tool: call.function.name, text: label, state: failed ? 'error' : 'done' }, startedAt)
+          if (call.function.name === 'pending_interactions' && (failed || content.length > TOOL_RESULT_CHARS)) state.plansRead?.clear()
           messages.push({ role: 'tool', name: call.function.name, tool_call_id: call.id, content: fenceUntrusted(`tool_result.${call.function.name}`, clipText(content, TOOL_RESULT_CHARS)), ...(failed ? { is_error: true } : {}) })
-          if (review && (failed || call.function.name === 'answer_question')) return reviewed()
-          if (state.denial !== undefined) return this.finishWith(threadId, requester, 'denied', counts, state.denial)
+          delegation.observe(call.function.name, call.function.arguments, content, failed)
+          if (review && (failed || call.function.name === answerTool)) return reviewed()
+          if (state.denial !== undefined) return finish('denied', state.denial)
         }
+        // Added after the whole batch so the provider still sees contiguous tool results.
+        const delegationNote = delegation.flush()
+        if (delegationNote !== undefined) messages.push({ role: 'user', content: delegationNote })
       }
     } finally {
       review?.signal.removeEventListener('abort', expire)
-      captureSink?.close(); watchdog.stop(); this.active.delete(threadId); this.replyTo.delete(threadId)
-      if (!this.closed) threads.setWorking(threadId, false)
+      media?.close(); captureSink?.close(); watchdog.stop()
+      if (question) this.readers.delete(controller)
+      else { this.active.delete(threadId); if (!this.closed) threads.setWorking(threadId, false) }
     }
   }
 
@@ -426,12 +553,5 @@ export class SupervisorRunner {
       return direct ? formatSupervisorStatus({ snapshot: EMPTY_STATUS, now: this.clock(), mode: 'direct', failure: clipText(error instanceof Error ? error.message : String(error), 200) }) : undefined
     }
     return formatSupervisorStatus({ snapshot, now: this.clock(), mode: direct ? 'direct' : 'wake', ...(trigger?.target === undefined ? {} : { focus: trigger.target }) })
-  }
-
-  private aborted(controller: AbortController, threadId: string, requester: UserPrincipal, counts: { toolCalls: number; modelCalls: number }): SupervisorTurnResult {
-    const reason = controller.signal.reason
-    return reason instanceof IdleTimeoutError
-      ? this.finishWith(threadId, requester, 'timeout', counts, `${reason.message}; the turn was idle, not just long`)
-      : this.finishWith(threadId, requester, 'cancelled', counts)
   }
 }

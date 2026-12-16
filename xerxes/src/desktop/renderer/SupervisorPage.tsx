@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
-import { AUTOPILOT_COMPOSER_HINT, autopilotChipText, pendingBadgeLabel } from '../../client/autopilot.js'
+import { AUTOPILOT_COMPOSER_HINT, autopilotStatus, autopilotStatusLabel, autopilotSummary, pendingBadgeLabel } from '../../client/autopilot.js'
 import type { ConnectionStatus } from '../../client/bridge.js'
 import { HubConnection } from '../../client/hubConnection.js'
 import { createHubController, type AutopilotInput, type HubController, type SupervisorConfigInput, type SupervisorOptionsInput, type WatchInput } from '../../client/hubController.js'
@@ -13,23 +13,27 @@ import { isOpenCard } from '../../client/supervisorRecords.js'
 import { createSupervisorSlackClient, type SupervisorSlackClient } from '../../client/supervisorSlack.js'
 import { estimatedTurnStart, liveSteps } from '../../client/supervisorSteps.js'
 import { watchChipText } from '../../client/watch.js'
+import { ATTACHMENT_ONLY_TEXT } from '../../client/hubParsers.js'
+import { LOCAL_ONLY } from '../superagentDrop.js'
 import { ActionConfirmationCard } from './ActionConfirmationCard.js'
 import { ActionDialog } from './ActionDialog.js'
 import { AgentOrb } from './AgentOrb.js'
-import { AutopilotPanel } from './AutopilotPanel.js'
+import { AutopilotPanel, AutopilotToggle } from './AutopilotPanel.js'
 import { AutopilotThreadView } from './AutopilotThreadView.js'
 import { XerxesLogoMark } from './BrandMark.js'
-import { ComposerSend } from './ComposerSend.js'
+import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
 import { useVibesStyle } from './DesktopPanels.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
+import { RefineDraft } from './RefineDraft.js'
 import { isVscodeHost } from './host.js'
 import { HUB_CHANGED_EVENT, cockpitCall, cockpitEnsureSession, createCockpitSockets, windowCockpitApi, type CockpitApi } from './hubClient.js'
 import { clearLegacyHubUrl, hubLabelFor } from './hubPrefs.js'
 import { Icon } from './Icon.js'
 import { createLocalSuperagentSession, type DesktopDotEntry, type DesktopInboxEntry, type DesktopJobEntry, type DesktopMemoryEntry, type DesktopScheduleEntry, type DesktopWatchEntry, type LocalDaemonBridge, type LocalSuperagentSnapshot } from './localSuperagentClient.js'
+import { LiveVoiceButton, SHOW_VOICE_CHAT, useVoiceTarget, VoiceSurface } from './LiveVoice.js'
 import { ModelChooser } from './ModelChooser.js'
 import { useActiveClock } from './pageVisibility.js'
-import { panelDraft, usePanelDraft } from './panelDrafts.js'
+import { panelAttachments, panelDraft, usePanelAttachments, usePanelDraft } from './panelDrafts.js'
 import { supervisorTurnLinks, TurnNavigator } from './TurnNavigator.js'
 import { insertSpeech } from './promptSpeech.js'
 import { store } from './store.js'
@@ -43,7 +47,7 @@ import { WatchPanel, WatchStrip } from './WatchPanel.js'
 
 export const CONNECT_HUB_TITLE = 'Connect a Hub'
 export const SUPERVISOR_OLD_HUB = 'This Hub is too old to run XERXES. Update the Hub, then reopen this tab.'
-const DEFAULT_COMPOSER_HINT = 'XERXES acts for the Hub owner at once; with anyone else in the thread its actions wait for Confirm.'
+const DEFAULT_COMPOSER_HINT = 'Private voice requests and background work need Auto to run without Confirm. Open Autopilot to choose a workspace.'
 const SUGGESTIONS: readonly string[] = ['What needs me right now?', 'What is every task doing?', 'Did anything fail today?']
 const ConversationMessages = memo(ThreadMessages)
 
@@ -114,10 +118,11 @@ export interface SuperagentExtras {
   readonly jobs: readonly DesktopJobEntry[]; readonly jobsLoading?: boolean; readonly onRefreshJobs: () => void
 }
 export interface SupervisorViewProps {
+  readonly voiceBridge?: LocalDaemonBridge
   readonly hubOrigin?: string
   readonly state: HubState; readonly superagent?: SuperagentExtras; readonly onSwitchHost?: () => void
   readonly controlClient?: SuperagentControlClient; readonly slack?: { readonly client: SupervisorSlackClient; readonly openOAuth: (url: string) => Promise<boolean> }
-  readonly hubLabel: string; readonly now: number; readonly onSend: (text: string) => Promise<boolean>; readonly onCancel?: () => Promise<boolean>
+  readonly hubLabel: string; readonly now: number; readonly onSend: (text: string, attachments?: readonly string[]) => Promise<boolean>; readonly onCancel?: () => Promise<boolean>
   readonly onRespond: (confirmationId: string, decision: 'confirm' | 'cancel') => void; readonly onReopen: () => void; readonly onOpenSettings: () => void
   readonly chooserOpen: boolean; readonly onChooserChange: (open: boolean) => void; readonly onChooserShown: () => void
   readonly onOptions: (input: SupervisorOptionsInput) => void; readonly onSaveModel: (input: SupervisorConfigInput) => Promise<boolean>
@@ -126,17 +131,18 @@ export interface SupervisorViewProps {
   readonly watchOpen?: boolean; readonly onWatchChange?: (open: boolean) => void; readonly onSaveWatch?: (input: WatchInput) => Promise<boolean>; readonly onRetryWatch?: () => void
 }
 
-function WorkingSteps({ steps, startedAt }: { steps: ReturnType<typeof liveSteps>; startedAt: number | null }): ReactElement {
+function WorkingSteps({ steps, startedAt, after }: { steps: ReturnType<typeof liveSteps>; startedAt: number | null; after: string }): ReactElement {
   const now = useActiveClock(1_000)
   const [firstSeen] = useState(now)
-  return <LiveSteps steps={steps} seconds={Math.max(0, Math.floor((now - (startedAt ?? firstSeen)) / 1_000))} />
+  return <LiveSteps steps={steps} after={after} seconds={Math.max(0, Math.floor((now - (startedAt ?? firstSeen)) / 1_000))} />
 }
 
 export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const { state, hubLabel, now, onSend, onRespond, onReopen, onOpenSettings } = props
   const { supervisor, supervisorConfig: config, autopilot, watch } = state
-  const autopilotChip = autopilotChipText(activeAutopilotRows(state), state.autopilot.all)
+  const autopilotChip = autopilotSummary(activeAutopilotRows(state), state.autopilot.all)
   const autopilotAvailable = props.onAutopilotChange !== undefined && !autopilot.unsupported
+  const quickRow = autopilot.all?.active ? autopilot.all : autopilot.rows.length === 1 ? autopilot.rows[0] : undefined
   const showAutopilot = autopilotAvailable && props.autopilotOpen === true && supervisor.phase !== 'unsupported'
   const threadAvailable = props.onAutopilotThreadChange !== undefined && autopilotThreadAvailable(state)
   const showThread = threadAvailable && props.autopilotThreadOpen === true && supervisor.phase !== 'unsupported'
@@ -159,6 +165,16 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   useEffect(() => { if (slack === undefined) setSlackOpen(false) }, [slack])
   const showExtrasPane = extras !== undefined && !showThread && !showSlack && pane !== 'chat'
   const showChat = !showThread && !showSlack && !showExtrasPane, activeDot = extras?.activeDot ?? null
+  const voice = useVoiceTarget() === 'supervisor' && isLocal && showChat && !extras.activeDotId
+  useEffect(() => {
+    if (!extras) return
+    const show = () => {
+      if (extras.activeDotId) extras.onSelectDot(null)
+      setSlackOpen(false); if (showThread) props.onAutopilotThreadChange?.(false); setPane('chat')
+    }
+    window.addEventListener(SHOW_VOICE_CHAT, show)
+    return () => window.removeEventListener(SHOW_VOICE_CHAT, show)
+  }, [extras, showThread, props.onAutopilotThreadChange])
 
   const openExtrasPane = (next: 'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'): void => {
     setSlackOpen(false); if (showThread) props.onAutopilotThreadChange?.(false); setPane(next)
@@ -170,7 +186,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const controlsTab: ControlsTab | undefined = safetyOpen && safetyAvailable ? 'safety' : showAutopilot ? 'autopilot' : showWatch ? 'watch'
     : props.chooserOpen && supervisor.phase !== 'unsupported' ? 'model' : undefined
   const controlTabs: ControlsTabEntry[] = [
-    ...(autopilotAvailable ? [{ id: 'autopilot' as const, label: 'Autopilot', hint: autopilotChip?.replace(/^Autopilot /, '') ?? 'Off' }] : []),
+    ...(autopilotAvailable ? [{ id: 'autopilot' as const, label: 'Autopilot', hint: autopilotChip ?? 'Off' }] : []),
     ...(watchAvailable ? [{ id: 'watch' as const, label: 'Watch', hint: watchChip ?? 'Nothing watched' }] : []),
     { id: 'model', label: 'Model', hint: modelChipText(config) },
     ...(safetyAvailable ? [{ id: 'safety' as const, label: 'Safety', hint: 'Owner controls' }] : []),
@@ -192,7 +208,20 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const pending = sending?.recipient === recipient ? sending : null
   const thinking = supervisor.busy || supervisor.working === true || pending !== null
   const runningSteps = useMemo(() => liveSteps(supervisor.steps, supervisor.messages), [supervisor.steps, supervisor.messages])
-  const canSend = canType && live && text.trim() !== ''
+  const media = usePanelAttachments(recipient)
+  const picker = useRef<HTMLInputElement>(null)
+  const supportsMedia = isLocal && extras.activeDotId === null && !isVscodeHost()
+  const [mediaError, setMediaError] = useState('')
+  useLayoutEffect(() => {
+    setMediaError('')
+    let active = true
+    const unsubscribe = window.xerxes?.onSuperagentFiles?.(files => {
+      void panelAttachments(recipient).attach(files).then(error => { if (active) setMediaError(error) })
+    })
+    return () => { active = false; unsubscribe?.() }
+  }, [recipient])
+  const hasContent = Boolean(text.trim() || media.files.length)
+  const canSend = canType && live && hasContent && !media.preparing
   const startedAt = useMemo(() => supervisor.workingSince ?? (pending ? Date.parse(pending.at) : estimatedTurnStart(supervisor.messages, runningSteps)),
     [supervisor.workingSince, supervisor.messages, runningSteps, pending])
   const lastUser = supervisor.messages.findLast(m => m.role === 'user')
@@ -216,35 +245,41 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const scroll = useTranscriptScroll(scrollKey, { more: false, automatic: false, load: async () => undefined })
   const turns = useMemo(() => supervisorTurnLinks(supervisor.messages), [supervisor.messages])
   const openCards = useMemo(() => supervisor.confirmations.filter(isOpenCard), [supervisor.confirmations])
+  const cards = openCards.length > 0 && <ul className="supervisor__cards" aria-label="Actions XERXES proposes">{openCards.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} /></li>)}</ul>
   const records = useMemo(() => supervisor.confirmations.filter(c => !isOpenCard(c)), [supervisor.confirmations])
 
   const reviewInChat = (prompt: string, accepted?: () => void, append = false): void => {
-    const main = panelDraft(JSON.stringify([...scope, null]))
-    if (main.read().trim() && !append) { setProposed({ prompt, accept: () => reviewInChat(prompt, accepted, true) }); return }
+    const key = JSON.stringify([...scope, null]), main = panelDraft(key)
+    if (!append && (main.read().trim() || panelAttachments(key).read().length)) {
+      setProposed({ prompt, accept: () => reviewInChat(prompt, accepted, true) }); return
+    }
     setProposed(null); if (extras?.activeDotId) extras.onSelectDot(null)
     main.write(append && main.read() ? main.read() + '\n\n' + prompt : prompt)
     accepted?.()
     setPane('chat'); requestAnimationFrame(() => inputRef.current?.focus())
   }
   const submit = async (mode: 'queue' | 'steer' = 'queue', dictated?: string): Promise<void> => {
-    if (!live || !canType) return
+    if (!live || !canType || media.pending()) return
     if (dictated === undefined && dictation.current?.finishAndSend(previous => {
       if (previous === text && inputRef.current) void submit(mode, inputRef.current.value)
     })) return
     const original = dictated ?? text, msg = original.trim()
-    if (!msg) return
+    if (!msg && !media.read().length) return
+    if (media.read().length > 4) { setMediaError('Remove attachments until there are 4 or fewer.'); return }
+    const files = media.take()
+    setMediaError('')
     const busy = thinking
-    if (!busy) setPending({ recipient, text: msg, at: new Date().toISOString() })
+    if (!busy) setPending({ recipient, text: msg || ATTACHMENT_ONLY_TEXT, at: new Date().toISOString() })
     const input = inputRef.current
     if (input) input.value = ''
     scroll.scrollToLatest(); setText('')
     let sent = false
     try {
       if (busy && mode === 'steer' && props.onCancel && !await props.onCancel()) return
-      if (input && input === inputRef.current) sent = await onSend(msg)
+      if (input && input === inputRef.current) sent = await onSend(msg, files.map(file => file.id))
     } finally {
       if (!busy) setPending(p => p?.recipient === recipient ? null : p)
-      if (!sent) restore(original)
+      if (!sent) { restore(original); media.restore(files) }
     }
   }
 
@@ -271,9 +306,20 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           </div>
         )}
         <div className="xpills" role="group" aria-label="XERXES status">
-          {autopilotAvailable && <ControlPill name="Autopilot" value={autopilotChip === undefined ? 'Off' : autopilotChip.replace(/^Autopilot on · /, '')} tone={autopilotChip === undefined ? 'off' : 'on'} expanded={controlsTab === 'autopilot'} onClick={() => openTab('autopilot')} />}
+          {autopilotAvailable && <ControlPill name="Autopilot" value={autopilotChip === undefined ? (autopilot.canEdit && autopilot.rows.length > 1 ? 'Off · Choose workspace' : 'Off') : autopilotChip} tone={autopilotChip === undefined ? 'off' : 'on'} expanded={controlsTab === 'autopilot'} onClick={() => openTab('autopilot')} />}
+          {autopilotAvailable && autopilot.canEdit && quickRow && props.onSaveAutopilot && !showAutopilot && (
+            <div className="xap__quick" title={`${quickRow.label} · ${autopilotStatusLabel(autopilotStatus(quickRow))}`}>
+              <span>{quickRow.label}</span>{autopilotStatusLabel(autopilotStatus(quickRow))}
+              <AutopilotToggle row={quickRow} label={quickRow.label} disabled={!live || autopilot.phase !== 'ready' || !!autopilot.savingId} onSave={async input => {
+                const saved = await props.onSaveAutopilot!(input)
+                if (!saved) openTab('autopilot')
+                return saved
+              }} />
+            </div>
+          )}
           {watchAvailable && <ControlPill name="Watch" value={watchChip === undefined ? 'Off' : watchChip.replace(/^Watching · /, '')} tone={watchChip === undefined ? 'off' : watch.rows.some(r => r.active && (r.stats?.anomalies.length ?? 0) > 0) ? 'warn' : 'on'} expanded={controlsTab === 'watch'} onClick={() => openTab('watch')} />}
           <ControlPill name="Model" value={modelChipText(config)} tone={modelTone(config)} expanded={controlsTab === 'model'} disabled={supervisor.phase === 'unsupported'} title={unconfigured ? 'Choose a model for XERXES' : `Model: ${modelChipText(config)}`} onClick={() => openTab('model')} />
+          {props.voiceBridge && !activeDot && !isVscodeHost() && <LiveVoiceButton bridge={props.voiceBridge} disabled={voicePhase !== 'idle'} />}
           {safetyAvailable && <button type="button" className="btn" aria-haspopup="dialog" aria-expanded={controlsTab === 'safety'} onClick={() => openTab('safety')}>Safety</button>}
         </div>
         <div className="supervisor__connection" role="group" aria-label="Connection">
@@ -297,7 +343,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                 : <ModelChooser machines={state.machines} config={config} onOptions={props.onOptions} onSave={props.onSaveModel} onOpen={props.onChooserShown} onClose={closeControls} embedded />}
         </SupervisorControls>
       )}
-      {!showSlack && (note || (!watch.unsupported && watch.rows.some(r => r.enabled))) && (
+      {!voice && !showSlack && (note || (!watch.unsupported && watch.rows.some(r => r.enabled))) && (
         <div className="supervisor__panel">
           {note && <p role="status" className="notice">{note}</p>}
           {!watch.unsupported && supervisor.phase !== 'unsupported' && <WatchStrip rows={watch.rows} now={now} />}
@@ -310,10 +356,14 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           {activeDot.cadenceCron && <span className="xdotbar__cron">{activeDot.cadenceCron}</span>}
         </div>
       )}
-      <div className="supervisor__stage">
+      <div className="supervisor__conversation" data-voice-stage={voice || undefined}>
+      <div className="supervisor__stage" inert={voice}>
         <div className="t3-topbar-fade" aria-hidden="true" />
         <div key={showSlack ? 'slack' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'thread'} className="supervisor__stream" tabIndex={-1} data-workspace={showExtrasPane || undefined} ref={showSlack || showExtrasPane ? undefined : scroll.ref}>
-          <div className="supervisor__col">
+          <div className="supervisor__col" onClickCapture={e => {
+            // Let readers expand earlier activity without auto-follow jumping past it.
+            if (e.target instanceof Element && e.target.closest('.xevents details:not([open]) > summary')) scroll.unpin()
+          }}>
             {showSlack ? (live ? <SupervisorSlack key={state.selfUserId} client={slack.client} openOAuth={slack.openOAuth} /> : <p role="status" className="notice">{note ?? 'Reconnect to the Hub to open Slack.'}</p>)
               : showThread ? <AutopilotThreadView thread={state.autopilotThread} live={live} now={now} onRespond={props.onRespondAutopilot ?? (() => undefined)} />
                 : showExtrasPane && extras !== undefined ? (
@@ -325,7 +375,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   : supervisor.phase === 'error' ? <div role="alert" className="notice is-error"><p>Could not open XERXES: {supervisor.error ?? 'unknown error'}</p><button type="button" className="btn" onClick={onReopen}>Try again</button></div>
                     : <>
                       {!ready && <p className="xempty xempty--wait" role="status" aria-busy="true"><AgentOrb size={36} state="connecting" live /><span>{live ? 'Opening XERXES…' : 'Waiting for the Hub…'}</span></p>}
-                      {ready && !supervisor.messages.length && !pending && (
+                      {ready && !supervisor.messages.length && !supervisor.steps?.length && !supervisor.confirmations.length && !thinking && (
                         <div className="xempty">
                           <span className="xempty__mark" aria-hidden="true"><XerxesLogoMark size={52} className="xempty__logo" decorative /></span>
                           <h2>{unconfigured ? 'Choose a model for XERXES' : 'Ask XERXES about your work'}</h2>
@@ -336,8 +386,8 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                         </div>
                       )}
                       <ConversationMessages messages={supervisor.messages} {...(showPending && pending ? { pending } : {})} now={now} label="Conversation" assistantLabel={activeDot?.name ?? 'XERXES'} records={records} {...(supervisor.steps ? { steps: supervisor.steps } : {})} />
-                      {openCards.length > 0 && <ul className="supervisor__cards" aria-label="Actions XERXES proposes">{openCards.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} /></li>)}</ul>}
-                      {(thinking || runningSteps.length > 0) && <WorkingSteps key={recipient} steps={runningSteps} startedAt={startedAt} />}
+                      {!voice && cards}
+                      {(thinking || runningSteps.length > 0) && <WorkingSteps key={recipient} steps={runningSteps} after={lastUser?.at ?? ''} startedAt={startedAt} />}
                       {supervisor.error !== undefined && ready && !unconfigured && <p role="alert" className="xevent" data-tone="error"><Icon name="error" size={13} /><span className="xevent__text">{supervisor.error}</span></p>}
                     </>}
           </div>
@@ -350,26 +400,46 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
         )}
       </div>
       {conversing && showChat && (
-        <form key={recipient} className="supervisor__dock composer-wrap" aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'} onSubmit={e => { e.preventDefault(); void submit() }}
+        <form key={recipient} className="supervisor__dock composer-wrap" inert={voice} data-local-media={supportsMedia ? '' : undefined}
+          aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'} onSubmit={e => { e.preventDefault(); void submit() }}
           onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"]')) { e.preventDefault(); inputRef.current?.focus() } }}>
           <div className="composer-dock"><div className="composer">
             <label className="visually-hidden" htmlFor="supervisor-input">{activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'}</label>
+            {(media.files.length > 0 || media.preparing || mediaError) && <div className="composer__images" aria-label="Attachments">
+              {mediaError && <span role="alert">{mediaError}</span>}
+              {media.preparing && <span role="status">Preparing media…</span>}
+              {media.files.map(file => <ComposerAttachment key={file.id} name={file.name} {...(file.preview ? { src: file.preview } : {})}
+                remove={() => { media.remove(file.id); setMediaError('') }} />)}
+            </div>}
             <textarea id="supervisor-input" ref={inputRef} className="composer__input" rows={1} defaultValue={text} disabled={!canType} onChange={e => { dictation.current?.edited(); setText(e.currentTarget.value) }}
               placeholder={voiceHint(voicePhase) || (unconfigured ? 'Choose a model first' : thinking ? `Queue a message, or steer ${activeDot?.name ?? 'XERXES'}…` : activeDot ? `Message ${activeDot.name}…` : 'Ask XERXES…')}
               onKeyDown={e => { if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); void submit(e.metaKey || e.ctrlKey ? 'steer' : 'queue') }} />
-            <ComposerSend vibes={vibes} active={thinking} ready={live && canType} hasContent={Boolean(text.trim())} voice={voicePhase}
+            <ComposerSend vibes={vibes} active={thinking} ready={live && canType && !media.preparing} hasContent={hasContent || media.preparing} voice={voicePhase}
               sendLabel="Send to XERXES" stopLabel="Stop XERXES" stopHint="Stop this turn" onSend={() => void submit()}
               {...(props.onCancel ? { onStop: () => void props.onCancel?.() } : {})} />
           </div></div>
           <div className={vibes ? 'composer__toolbar t3-composer-toolbar' : 'composer__toolbar'}>
-            <span className="supervisor__hint" title={autopilotChip === undefined ? DEFAULT_COMPOSER_HINT : AUTOPILOT_COMPOSER_HINT}>{autopilotChip === undefined ? 'Asks first when others are in the thread' : 'Autopilot on · acts at once'}</span>
+            {!isVscodeHost() && <>
+              {supportsMedia && <input ref={picker} type="file" data-media-picker="" hidden multiple accept=".png,.jpg,.jpeg,.gif,.webp,.mov,.mp4" />}
+              <button type="button" className="cchip composer__icon t3-attach-btn" title={supportsMedia ? 'Attach images or videos' : LOCAL_ONLY}
+                aria-label="Attach images or videos" disabled={!canType} onClick={() => {
+                  if (!supportsMedia) setMediaError(LOCAL_ONLY)
+                  else if (!window.xerxes?.onSuperagentFiles) setMediaError('Update Desktop to attach files.')
+                  else picker.current?.click()
+                }}><T3Icon name="paperclip" size={16} /></button>
+            </>}
+            <span className="supervisor__hint" title={autopilotChip === undefined ? DEFAULT_COMPOSER_HINT : AUTOPILOT_COMPOSER_HINT}>{autopilotChip === undefined ? 'Asks first when others are in the thread' : 'Autopilot on · check workspace mode'}</span>
             <span className="composer__flex" />
             {thinking && canSend && props.onCancel !== undefined && <button type="button" className="cchip composer__text composer__steer" disabled={voicePhase === 'starting' || voicePhase === 'transcribing'} title="Stop the running turn and answer this message now (⌘⏎)" onClick={() => { void submit('steer') }}>Steer now</button>}
             <button type="button" className={`cchip composer__text supervisor__model-btn${unconfigured ? ' is-custom' : ''}`} title={unconfigured ? 'Choose a model for XERXES' : "Change XERXES's model"} onClick={() => openTab('model')}><span>{modelChipText(config)}</span><Icon name="caretDown" size={10} /></button>
             {canType && !isVscodeHost() && <Dictation compact control={dictation} input={inputRef} onPhase={setVoicePhase} onText={onSpeech} onSettings={() => store.openSettings('voice')} />}
+            {canType && !isVscodeHost() && isLocal && !activeDot && !store.getSnapshot().storageScope?.startsWith('ssh:') && config.config && text.trim() && !pending && voicePhase === 'idle' &&
+              <RefineDraft key={JSON.stringify([recipient, config.config.profile, config.config.model])} target={config.config} input={inputRef} write={setText} />}
           </div>
         </form>
       )}
+      {voice && <VoiceSurface>{cards}</VoiceSurface>}
+      </div>
     </section>
   )
 }
@@ -396,7 +466,7 @@ function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: { readonly br
     watches: snap.watches, watchesLoading: snap.watchesLoading, memory: snap.memory, schedules: snap.schedules, onControlWatch: (id, a, en) => { void s.controlWatch(id, a, en) }, onRefreshWatches: () => { void s.loadWatches() },
     jobs: snap.jobs, jobsLoading: snap.jobsLoading, onRefreshJobs: () => { void s.loadJobs() },
   }
-  return <SupervisorView state={snap.hub} superagent={extras} {...(onSwitchToHub ? { onSwitchHost: onSwitchToHub } : {})} controlClient={s.controlClient} hubLabel={snap.hostname} now={now} onSend={t => s.send(t)} onCancel={() => s.cancel()} onRespond={(id, d) => { void s.respond(id, d) }} onReopen={() => { void s.open() }} onOpenSettings={onOpenSettings} chooserOpen={chooserOpen} onChooserChange={setChooserOpen} onChooserShown={() => { void s.loadModelOptions({ machineId: 'local' }) }} onOptions={i => { void s.loadModelOptions(i) }} onSaveModel={i => s.saveModel(i)} autopilotOpen={autopilotOpen} onAutopilotChange={o => { setAutopilotOpen(o); if (o) void s.open() }} onSaveAutopilot={i => s.saveAutopilot(i)} onRetryAutopilot={() => { void s.open() }} />
+  return <SupervisorView voiceBridge={bridge} state={snap.hub} superagent={extras} {...(onSwitchToHub ? { onSwitchHost: onSwitchToHub } : {})} controlClient={s.controlClient} hubLabel={snap.hostname} now={now} onSend={(text, ids) => s.send(text, undefined, ids)} onCancel={() => s.cancel()} onRespond={(id, d) => { void s.respond(id, d) }} onReopen={() => { void s.open() }} onOpenSettings={onOpenSettings} chooserOpen={chooserOpen} onChooserChange={setChooserOpen} onChooserShown={() => { void s.loadModelOptions({ machineId: 'local' }) }} onOptions={i => { void s.loadModelOptions(i) }} onSaveModel={i => s.saveModel(i)} autopilotOpen={autopilotOpen} onAutopilotChange={o => { setAutopilotOpen(o); if (o) void s.open() }} onSaveAutopilot={i => s.saveAutopilot(i)} onRetryAutopilot={() => { void s.open() }} />
 }
 
 function Connected({ api, origin, wsUrl, onOpenSettings, onSwitchToLocal }: { readonly api: CockpitApi; readonly origin: string; readonly wsUrl: string; readonly onOpenSettings: () => void; readonly onSwitchToLocal?: () => void }): ReactElement {
@@ -419,6 +489,11 @@ function localBridgeFromWindow(): LocalDaemonBridge | undefined {
 export function SupervisorPage(): ReactElement {
   const api = useMemo(() => windowCockpitApi(), []), localBridge = useMemo(() => localBridgeFromWindow(), [])
   const [hostMode, setHostMode] = useState<'local' | 'hub'>(() => (localBridge !== undefined ? 'local' : 'hub'))
+  useEffect(() => {
+    const show = () => setHostMode('local')
+    window.addEventListener(SHOW_VOICE_CHAT, show)
+    return () => window.removeEventListener(SHOW_VOICE_CHAT, show)
+  }, [])
   const [gate, setGate] = useState<Gate>(() => (api === undefined ? { phase: 'unavailable' } : { phase: 'reading' }))
   const run = useRef(0), openSettings = useCallback(() => store.openSettings('hub'), [])
   const load = useCallback(async (fresh: boolean): Promise<void> => {

@@ -13,6 +13,8 @@ import type {
   SwarmOverviewSnapshot, SwarmStatusSnapshot, SwarmWorkerToolActivity, SwarmWorkspaceMode,
 } from '../../client/wireTypes.js'
 
+export const IMMORTALS_BOARD_ACTION = '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)'
+
 export {
   isSwarmSidecarHref, mergeSwarmMessages, parseSwarmMemberActivity, swarmMemberCounts, SWARM_MESSAGE_MEMORY_CAP,
 }
@@ -114,7 +116,7 @@ export function parseSwarmStatus(value: unknown): SwarmStatusSnapshot | null {
     session_id: str(value.session_id) ?? '',
     title: str(value.title) ?? '',
     board: 'local',
-    open_board: str(value.open_board) || '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)',
+    open_board: str(value.open_board) || IMMORTALS_BOARD_ACTION,
     head: intNonNeg(value.head),
     overview: parseSwarmOverview(value.overview),
     channels,

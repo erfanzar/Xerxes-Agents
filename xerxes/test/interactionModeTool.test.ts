@@ -25,7 +25,7 @@ test('interaction mode tool delegates the canonical mode to its live-session hos
   expect(res).toEqual({
     mode: 'plan', plan_mode: true, reason: 'design first',
     message: 'Interaction mode is now plan. Reason: design first',
-    guidance: expect.stringContaining('tool policy applies from the next turn'),
+    guidance: expect.stringContaining('from your next step, in this same turn'),
   })
   expect(metadata).toMatchObject({
     context_deltas: [expect.objectContaining({ layer: 'interaction-mode', value: 'plan' })],
@@ -56,7 +56,7 @@ test('authorized main agent can schedule transitions from every guarded mode', a
     const res = JSON.parse(await run(reg, 'SetInteractionModeTool', { mode: next, reason: 'next policy' }, { agentId: 'main-agent', metadata, sessionId: 'session-main' }, `mode-${cur}-to-${next}`))
     expect(requests).toEqual([{ context: { agentId: 'main-agent', metadata, sessionId: 'session-main' }, mode: next, reason: 'next policy' }])
     expect(res.mode).toBe(next)
-    expect(res.guidance).toContain('tool policy applies from the next turn')
+    expect(res.guidance).toContain('from your next step, in this same turn')
     expect(metadata.pending_interaction_mode).toBe(next)
   }
 })

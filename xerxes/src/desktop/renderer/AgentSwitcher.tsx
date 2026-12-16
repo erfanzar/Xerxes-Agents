@@ -3,6 +3,7 @@
 
 import { menuDestination } from '../../client/menuNavigation.js'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { AgentOrb } from './AgentOrb.js'
 import { agentKindLabel, agentState } from './AgentRoster.js'
 import { Icon } from './Icon.js'
 import type { SessionRow } from './types.js'
@@ -60,7 +61,7 @@ export function AgentMenu({ rows, currentId, label, title, onPick, variant = 'cr
               return (
                 <button type="button" key={row.id} role="menuitem" className="agent-menu__row" data-tone={st.tone} aria-current={current ? 'true' : undefined}
                   onClick={() => { setOpen(false); setFilter(''); onPick(row.id) }}>
-                  <span className="agent-menu__dot" aria-hidden="true" />
+                  {st.tone === 'waiting' ? <AgentOrb state="needs" size={14} /> : <span className="agent-menu__dot" aria-hidden="true" />}
                   <span className="agent-menu__text"><span className="agent-menu__title">{row.title}</span><span className="agent-menu__sub">{sub}</span></span>
                   <Icon name={current ? 'check' : 'chevron'} size={12} />
                 </button>

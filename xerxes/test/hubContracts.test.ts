@@ -99,8 +99,9 @@ describe('principals and grants', () => {
 
 describe('supervisor tool schemas', () => {
   test('every tool has a provider-safe name and an object schema', () => {
-    expect(SUPERVISOR_TOOLS.size).toBe(71)
+    expect(SUPERVISOR_TOOLS.size).toBe(74)
     for (const [name, providerName, gate] of [
+      ['media.image', 'view_image', 'read'], ['media.video', 'view_video', 'read'],
       ['workspace.glob', 'workspace_glob', 'read'], ['dot.list', 'dot_list', 'read'], ['watch.list', 'watch_list', 'read'], ['briefing.generate', 'briefing_generate', 'read'],
       ['dot.spawn', 'dot_spawn', 'remember'], ['dot.control', 'dot_control', 'remember'], ['dot.memory', 'dot_memory', 'remember'], ['dot.message', 'dot_message', 'remember'],
       ['watch.create', 'watch_create', 'remember'], ['watch.control', 'watch_control', 'remember'], ['inbox.post', 'inbox_post', 'remember'],
@@ -112,7 +113,7 @@ describe('supervisor tool schemas', () => {
       ['schedule.list', 'schedule_list', 'read'], ['memory.put', 'memory_put', 'remember'], ['schedule.create', 'schedule_create', 'remember'],
       ['job.artifact', 'job_artifact', 'remember'], ['channel.send', 'channel_send', 'remember'], ['task.pending', 'pending_interactions', 'read'],
     ] as const) expect(SUPERVISOR_TOOLS.get(name)).toMatchObject({ providerName, gate })
-    expect([...SUPERVISOR_TOOLS.values()].filter(s => s.gate === 'autopilot').map(s => s.providerName)).toEqual(['answer_question', 'answer_permission'])
+    expect([...SUPERVISOR_TOOLS.values()].filter(s => s.gate === 'autopilot').map(s => s.providerName)).toEqual(['answer_question', 'answer_plan', 'answer_permission'])
     for (const spec of SUPERVISOR_TOOLS.values()) { expect(spec.providerName).toMatch(/^[a-z_]+$/); expect(spec.parameters.type).toBe('object'); expect(spec.parameters.additionalProperties).toBe(false) }
     expect([...SUPERVISOR_TOOLS.values()].filter(s => s.gate === 'confirm').map(s => s.name).sort()).toEqual(['agent.message', 'goal.set', 'model.set', 'risk.execute', 'swarm.launch', 'swarm.post', 'task.start', 'task.steer', 'task.stop', 'workspace.edit', 'workspace.run', 'workspace.write'])
   })

@@ -1,6 +1,6 @@
 {
   "name": "@xerxes/runtime",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "private": true,
   "type": "module",
   "description": "Bun-native TypeScript runtime for Xerxes.",
@@ -65,17 +65,18 @@
   },
   "devDependencies": {
     "@huggingface/transformers": "3.8.1",
-    "kokoro-js": "1.2.1",
     "@types/bun": "^1.3.12",
     "@types/node": "^24.13.2",
     "@types/react": "^19.2.14",
     "@types/vscode": "1.95.0",
     "@vscode/vsce": "3",
     "katex": "0.19.1",
+    "kokoro-js": "1.2.1",
     "lowlight": "3.3.0",
     "mermaid": "12.3.0",
     "prettier": "^3",
     "react-dom": "^19.2.8",
+    "transcribe-cpp": "0.6.0",
     "typescript": "^5.9.3",
     "vitest": "^4.1.11"
   }

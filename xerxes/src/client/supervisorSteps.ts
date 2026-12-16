@@ -30,10 +30,32 @@ export function stepsFinished(steps: readonly SupervisorStep[], messages: readon
 export const liveSteps = (steps: readonly SupervisorStep[] | undefined, messages: readonly SupervisorMessage[]): readonly SupervisorStep[] =>
   steps && steps.length > 0 && !stepsFinished(steps, messages) ? steps : []
 
-export function stepPhrase(steps: readonly SupervisorStep[]): string | undefined {
+/** Merge before grouping so neither a live run nor a finished one can cross a follow-up.
+ * The stream is ordered. On equal timestamps put steps after the prompt and before its answer. */
+export function threadTimeline(messages: readonly SupervisorMessage[], steps: readonly SupervisorStep[]): readonly (SupervisorMessage | SupervisorStep)[] {
+  if (!steps.length) return messages
+  const rows: (SupervisorMessage | SupervisorStep)[] = []
+  let next = 0
+  for (const m of messages) {
+    const at = Date.parse(m.at)
+    while (next < steps.length) {
+      const s = steps[next]!, started = Date.parse(s.at)
+      if (started > at || (started === at && !endsTurn(m))) break
+      rows.push(s)
+      next++
+    }
+    rows.push(m)
+  }
+  return rows.concat(steps.slice(next))
+}
+
+export function stepPhrase(steps: readonly SupervisorStep[], after?: string): string | undefined {
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const s = steps[i]!
+    if (after && Date.parse(s.at) < Date.parse(after)) return 'Working…'
+    if (s.tool === 'workspace_run' && s.state === 'running' && /^Running (?:echo\b|\w+=)/.test(s.text)) return 'Running a workspace script…'
     if (s.kind === 'tool' && s.state === 'running') return `${s.text}…`
+    if (s.kind === 'say') break
   }
   const last = steps.at(-1)
   return !last ? undefined : last.kind === 'say' ? last.text : 'Working…'

@@ -101,6 +101,76 @@ test('reflection notification stays a distinct visible card through block finali
   builder.finalize(); expect(builder.all().find(b => b.kind === 'reflection')?.id).toBe(id)
 })
 
+test('both proposal surfaces lead with the description and keep exact sources behind one disclosure', async () => {
+  const { store, bridge } = await setup(), reflection = reflectionNotice(notice.reflection)!
+  const target = 'split-version-deployment-reporting'
+  const rationale = 'The [OBSERVATION] confirms the desktop and daemon versions differ. The [ACTION] correctly reported these separately. '.repeat(3)
+  const stored = { ...proposal, proposal: { ...proposal.proposal, target, rationale, evidence: ['One', '<Two>'] } }
+  const snap = { ...store.getSnapshot(), learning: { ...readLearningList(list()), proposals: [stored] } }
+  const card = render(<ReflectionCard reflection={reflection} snap={snap} actions={store} />)
+  const panel = render(<ProposalCard stored={stored} snap={snap} actions={store} />)
+  for (const html of [card, panel]) {
+    expect(html.match(/data-emblem="xerxes-status"/g)).toHaveLength(1)
+    expect(html.match(/class="decision-edge"/g)).toHaveLength(1)
+    expect(html.match(/<details/g)).toHaveLength(1)
+    const [lead, rest] = html.split('<details')
+    expectMarkupContainsAll(lead!, ['data-tone="waiting"', 'data-live="true"', 'Awaiting review', 'New skill', 'Split version deployment reporting</h3>', 'Verify changes'])
+    expect(lead).not.toContain('[OBSERVATION]')
+    expectMarkupContainsAll(rest!.split('</details>')[0]!, ['Why this was suggested · 2 quotes', `<code>${target}</code>`, rationale, 'One\n&lt;Two&gt;'])
+    expect(html.match(/btn--solid/g)).toHaveLength(1)
+    expectMarkupContainsAll(html, ['>Review</button>', '>Approve</button>', '>Reject</button>'])
+    expect(html).not.toMatch(/btn--solid[^>]*>(Approve|Reject)</)
+  }
+  expect(panel).toMatch(/class="learning-preview"[^>]*hidden/)
+  const requested = render(<ProposalCard stored={stored} snap={{ ...snap, learningProposalId: stored.id }} actions={store} />)
+  expect(requested).not.toMatch(/class="learning-preview"[^>]*hidden/)
+  expectMarkupContainsAll(requested, ['aria-expanded="true"', 'Hide content', 'Exact reference content', 'Run the focused checks.'])
+  expect(reviews(bridge)).toHaveLength(0)
+})
+
+test('a transcript Review request opens an applied proposal even when only lessons await review', async () => {
+  const { store } = await setup()
+  const learning = readLearningList({ ...list(), proposals: [{ ...proposal, status: 'applied' }], counts: { pending_proposals: 0, pending_lessons: 1 } })
+  const snap = { ...store.getSnapshot(), learning, learningCounts: learning.counts, learningProposalId: proposal.id }
+  expectMarkupContainsAll(render(<LearnedPanel snap={snap} actions={store} />), ['data-learning-proposal="p1"', 'Applied', 'Hide content', 'Exact reference content'])
+})
+
+test('no waiting edge on a disabled or external proposal', async () => {
+  const { store } = await setup(), reflection = reflectionNotice(notice.reflection)!
+  for (const update of [{ learningLoading: true }, { learningReviewBusy: true }, { connection: 'offline' as const }]) {
+    const snap = { ...store.getSnapshot(), ...update }
+    for (const html of [render(<ReflectionCard reflection={reflection} snap={snap} actions={store} />), render(<ProposalCard stored={proposal} snap={snap} actions={store} />)]) {
+      expect(html).not.toContain('decision-edge')
+      expect(html.match(/<button[^>]*disabled[^>]*>(Approve|Reject)</g)).toHaveLength(2)
+    }
+  }
+  const snap = { ...store.getSnapshot(), acpBinding: { session_id: 's1', agent_id: 'external', name: 'External', provider: 'external', transport: 'acp' as const, cwd: '/repo', connected: true } }
+  expect(render(<ReflectionCard reflection={reflection} snap={snap} actions={store} />)).toBe('')
+  expect(render(<ProposalCard stored={proposal} snap={snap} actions={store} />)).toBe('')
+})
+
+test('missing and nonpending records never show a waiting grid or an enabled decision', async () => {
+  const { store } = await setup(), reflection = reflectionNotice(notice.reflection)!
+  for (const status of [undefined, 'applying', 'applied', 'failed', 'rejected', 'acknowledged'] as const) {
+    const proposals = status ? [{ ...proposal, status }] : []
+    const snap = { ...store.getSnapshot(), learning: { ...readLearningList(list()), proposals } }
+    const card = render(<ReflectionCard reflection={reflection} snap={snap} actions={store} />)
+    expect(card).toContain('>Review</button>')
+    for (const html of [card, ...proposals.map(stored => render(<ProposalCard stored={stored} snap={snap} actions={store} />))]) {
+      expect(html).not.toContain('Awaiting review')
+      expect(html).not.toContain('decision-edge')
+      expect(html).not.toContain('data-emblem="xerxes-status"')
+      if (status) {
+        expect(html).toContain(status[0]!.toUpperCase() + status.slice(1))
+        expect(html).not.toMatch(/>(Approve|Reject)<\/button>/)
+      } else {
+        expect(html.match(/<button[^>]*disabled[^>]*>(Approve|Reject)</g)).toHaveLength(2)
+        expectMarkupContainsAll(html, ['Why this was suggested · 1 quote', 'Open Review to load', notice.reflection.rationale])
+      }
+    }
+  }
+})
+
 test('/xerxes alone opens Learned locally; arguments still reach the daemon', async () => {
   const { store, bridge } = await setup(); bridge.resetCalls()
   expect(await store.submit(' /xerxes  ')).toBe(true); expect(store.getSnapshot().learningOpen).toBe(true)
@@ -120,6 +190,7 @@ test('the actual Review and Approve button callbacks open the target and send on
   const { store, bridge } = await setup(), reflection = reflectionNotice(notice.reflection)!
   elements(ReflectionCard({ reflection, snap: store.getSnapshot(), actions: store })).find(e => e.type === 'button' && e.props.children === 'Review')!.props.onClick!()
   expect(store.getSnapshot().learningOpen).toBe(true); expect(store.getSnapshot().learningProposalId).toBe('p1')
+  expect(reviews(bridge)).toHaveLength(0)
   const compact = render(createElement(ReflectionCard, { reflection, snap: store.getSnapshot(), actions: store }))
   expectMarkupContainsAll(compact, ['>Review</button>', '>Approve</button>', '>Reject</button>']); expect(compact).not.toContain('name="reason"')
   const approve = elements(LearningReviewControlsView({ target: 'proposal', id: 'p1', snap: store.getSnapshot(), actions: store, reasonOpen: false, onOpenReason: noop, onCancelReason: noop })).find(e => e.type === 'button' && e.props.children === 'Approve')!

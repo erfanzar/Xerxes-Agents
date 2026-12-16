@@ -55,7 +55,9 @@ for (const configured of [false, true]) test(`production daemon ${configured ? '
     const grant = authority.authorize(peer, { profile: 'local-test', model: 'gpt-5.1', expiresAt: Date.now() + 60000, maxRequests: 40, maxOutputTokens: 8192, maxConcurrent: 4 }, () => ({ client: provider, routeIdentity: 'fixed-test-route', defaults: DEFAULTS }), 'fixed-test-route')
     const endpoint = new LocalProviderEndpoint(authority, peer, grant.token)
     const child = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), 'daemon', '--project-dir', root, '--socket', socket], {
-      cwd: root, env: { PATH: process.env.PATH, HOME: home, XERXES_HOME: home, XERXES_DEFERRED_TOOL_LOADING: '0' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+      // This environment replaces the preload's, so the companion switches must be repeated: without them the daemon
+      // downloads Claude Code (about 300 MB) into the fixture home, and that download outlives the cleanup below.
+      cwd: root, env: { PATH: process.env.PATH, HOME: home, XERXES_HOME: home, XERXES_DEFERRED_TOOL_LOADING: '0', XERXES_AUTO_INSTALL_COMPANIONS: '0', XERXES_CLAUDE_CODE_AUTOUPDATE: '0' }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
     })
     const stderr = new Response(child.stderr).text(), stdout = new Response(child.stdout).text()
     const client = new GatewayClient({ externalSocketPath: socket, projectDir: root, providerRelay: (_b, frame) => endpoint.handle(frame) })

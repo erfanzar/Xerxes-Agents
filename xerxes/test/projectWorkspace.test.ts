@@ -45,6 +45,7 @@ test('loads existing .xerxes notes and repo map, keeping specialist and workflow
   expect(ctx.loadedFiles).toHaveLength(4)
   for (const s of ['## .xerxes/README.md', 'entrypoint: src/main.ts', 'The active milestone.']) expect(ctx.prompt).toContain(s)
   for (const s of ['SPECIALIST BODY', 'SKILL BODY', 'COMMAND BODY', 'GENERATED REVIEW BODY', 'GENERATED REPORT BODY', 'PLUGIN BODY', 'ESCAPED BODY', 'not context']) expect(ctx.prompt).not.toContain(s)
+  expect(ctx.prompt).not.toContain('.xerxes/commands/'); expect(ctx.prompt).not.toContain('.xerxes/agents/')
   for (const [p, c] of Object.entries(files)) expect(await readFile(join(root, '.xerxes', p), 'utf8')).toBe(c)
   await write('.xerxes/README.md', 'Updated setup overview.'); await write('.agents/AGENTS.md', 'Legacy project rules.')
   const refreshed = await loadProjectAgentWorkspace(root)
@@ -117,4 +118,66 @@ test('a symlinked .agents root keeps priority files in front', () => inDir(async
   const [iA, iO, iN] = ['## .agents/AGENTS.md', '## .agents/ops/OPS.md', '## .agents/zzz-notes.md'].map(h => ctx.prompt.indexOf(h))
   expect(iA).toBeGreaterThanOrEqual(0); expect(iO).toBeGreaterThan(iA!); expect(iN).toBeGreaterThan(iO!)
   expect(ctx.prompt).toContain('priority rules'); expect(ctx.prompt).toContain('discovered notes'); expect(ctx.prompt).not.toContain('..')
+}))
+
+const onDemandLines = (prompt: string) => prompt.split('\n').filter(line => line.startsWith('- `.agents/'))
+
+test('project commands and specialists are listed after normal context, not loaded as instructions', () => inDir(async (root, write) => {
+  await write('.agents/commands/z-last.md', 'COMMAND BODY Z')
+  await write('.agents/commands/team/a-first.md', 'COMMAND BODY A')
+  await write('.agents/agents/build.md', 'SPECIALIST BODY')
+  await write('.agents/AGENTS.md', 'project rules')
+  await write('.agents/README.md', 'setup guide')
+  await write('.agents/rules/format.md', 'format rules')
+  await write('.agents/references/guide.md', 'team reference')
+  await write('.xerxes/README.md', 'existing Xerxes notes')
+  const ctx = await loadProjectAgentWorkspace(root)
+  expect(onDemandLines(ctx.prompt)).toEqual([
+    '- `.agents/commands/team/a-first.md`', '- `.agents/commands/z-last.md`', '- `.agents/agents/build.md`',
+  ])
+  expect(ctx.loadedFiles).toHaveLength(5)
+  expect(ctx.loadedFiles.some(p => /[\\/]\.agents[\\/](commands|agents)[\\/]/.test(p))).toBe(false)
+  for (const body of ['project rules', 'setup guide', 'format rules', 'team reference', 'existing Xerxes notes']) {
+    expect(ctx.prompt).toContain(body)
+    expect(ctx.prompt.indexOf(body)).toBeLessThan(ctx.prompt.indexOf('## On-demand project commands and specialists'))
+  }
+  expect(ctx.prompt).not.toMatch(/COMMAND BODY|SPECIALIST BODY/)
+}))
+
+test('a command-only catalog omits hidden, unsafe, nested-repo and symlink paths', () => inDir(async (root, write) => {
+  await write('.agents/commands/safe.md', 'PATH ONLY')
+  for (const rel of ['.hidden.md', '.hidden-dir/hidden-child.md', 'injected`label.md', 'newline\n/newline-child.md', 'binary.json', 'node_modules/pack.md']) {
+    await write(`.agents/commands/${rel}`, 'not a catalog entry')
+  }
+  await write('.agents/commands/vendor/repo/.git', 'gitdir: submodule')
+  await write('.agents/commands/vendor/repo/foreign.md', 'not a project command')
+  const outside = await write('foreign/file.md', 'outside the catalog')
+  await symlink(outside, join(root, '.agents/commands/symlink.md'))
+  await symlink(join(root, 'foreign'), join(root, '.agents/commands/linked-directory'))
+  await symlink(join(root, 'foreign'), join(root, '.agents/agents'))
+  const ctx = await loadProjectAgentWorkspace(root)
+  expect(onDemandLines(ctx.prompt)).toEqual(['- `.agents/commands/safe.md`'])
+  expect(ctx.loadedFiles).toEqual([])
+  expect(ctx.prompt).not.toContain('PATH ONLY')
+}))
+
+test('a symlink to .xerxes does not expose its private on-demand definitions', () => inDir(async (root, write) => {
+  await write('.xerxes/agents/private.md', 'PRIVATE SPECIALIST')
+  await write('.xerxes/commands/private.md', 'PRIVATE COMMAND')
+  await symlink(join(root, '.xerxes'), join(root, '.agents'))
+  const ctx = await loadProjectAgentWorkspace(root)
+  expect(ctx.loadedFiles).toEqual([])
+  expect(ctx.prompt).toBe('')
+}))
+
+test('catalog limits are deterministic and cap both short and long path lists', () => inDir(async (root, write) => {
+  for (let i = 39; i >= 0; i--) await write(`.agents/commands/c${String(i).padStart(2, '0')}.md`, '')
+  const short = onDemandLines((await loadProjectAgentWorkspace(root)).prompt)
+  expect(short).toHaveLength(24)
+  expect(short[0]).toBe('- `.agents/commands/c00.md`'); expect(short.at(-1)).toBe('- `.agents/commands/c23.md`')
+  for (let i = 0; i < 24; i++) await write(`.agents/commands/${'a'.repeat(60)}/a${String(i).padStart(2, '0')}${'a'.repeat(52)}.md`, '')
+  const mixed = onDemandLines((await loadProjectAgentWorkspace(root)).prompt)
+  expect(mixed.join('\n').length).toBeLessThanOrEqual(1_600)
+  expect(mixed[0]).toContain('/a00')
+  expect(mixed.length).toBeLessThan(24)
 }))

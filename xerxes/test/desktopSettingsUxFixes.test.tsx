@@ -195,7 +195,7 @@ describe('Desktop Settings, Dialogs & Copy UX fixes', () => {
     expect(modelsHtml).not.toMatch(/<span class="chipbtn"/)
 
     const channelsHtml = render(createElement(ChannelsCard, { snap: makeSnapshot({ channels: [{ name: 'telegram', adapterName: 'telegram-bot', enabled: true }] }) }))
-    expect(channelsHtml).toContain('class="provcard__badge provcard__badge--quiet">telegram-bot</span>')
+    expect(channelsHtml).toContain('class="settings-source">telegram-bot</span>')
     expect(channelsHtml).not.toMatch(/<span class="chipbtn"/)
   })
 

@@ -98,7 +98,7 @@ async function packageDesktopMac(): Promise<void> {
     if (close === -1) throw new Error('Electron Info.plist is missing root </dict>')
     return `${xml.slice(0, close)}  <key>${key}</key>\n  <string>${val}</string>\n${xml.slice(close)}`
   }
-  plist = insertRoot(plist, 'NSMicrophoneUsageDescription', 'Record speech only when you choose Dictate, then transcribe it into your draft.')
+  plist = insertRoot(plist, 'NSMicrophoneUsageDescription', 'Use the microphone when you start dictation or live voice. Live voice transcribes audio on this Mac.')
   plist = insertRoot(plist, 'NSUserNotificationAlertStyle', 'banner')
   await writeFile(plistPath, plist, 'utf8')
 
@@ -148,8 +148,18 @@ async function signForRelease(bundle: string, identity: string): Promise<void> {
   const nested = await readdir(frameworks)
   for (const entry of nested) if (entry.endsWith('.app')) await sign(join(frameworks, entry))
   for (const entry of nested) if (entry.endsWith('.framework')) await sign(join(frameworks, entry))
+  const phonon = join(bundle, 'Contents/Resources/app/xerxes-phonon')
+  if (!existsSync(phonon)) throw new Error('Install Cargo and rebuild the Phonon helper before signing for release.')
+  await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, phonon])
   const speech = join(bundle, 'Contents/Resources/app/xerxes-speech')
   if (existsSync(speech)) await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, speech])
+  // Notarization rejects any native library that is not signed by us.
+  const speechEngine = join(bundle, 'Contents/Resources/app/speech')
+  if (existsSync(speechEngine)) {
+    for (const entry of await readdir(speechEngine, { recursive: true })) {
+      if (/\.(dylib|node)$/.test(entry)) await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, join(speechEngine, entry)])
+    }
+  }
   await sign(join(bundle, 'Contents/Resources/bun'))
   await sign(bundle)
 }

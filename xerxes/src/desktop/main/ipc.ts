@@ -10,6 +10,7 @@ import { DAEMON_EVENT_BATCH_CHANNEL, DaemonEventBatcher } from './ipcEventBatche
 type EventObserver = (type: string, payload: Record<string, unknown>) => void
 
 const connections = new WindowConnections<DaemonRpc>()
+const profileWindows = new Map<number, () => DaemonRpc>()
 const results = new Map<number, (method: string, result: Record<string, unknown>) => void>()
 const batchers = new Map<number, { readonly batcher: DaemonEventBatcher; readonly cleanup: () => void }>()
 const superagentTargets = new Map<number, WebContents>()
@@ -66,13 +67,14 @@ export function registerSuperagentBridge(target: WebContents, getLocalDaemon: ()
 export function detachDaemon(id: number): void {
   const entry = batchers.get(id)
   if (entry) { batchers.delete(id); entry.cleanup(); entry.batcher.dispose() }
-  connections.detach(id); results.delete(id)
+  connections.detach(id); results.delete(id); profileWindows.delete(id)
 }
 
 /** Calls and events stay inside the workspace window that owns the connection. */
 export function registerDaemonBridge(
   target: WebContents, daemon?: DaemonRpc, observer?: EventObserver,
   resultObserver?: (method: string, result: Record<string, unknown>) => void,
+  localSettings?: () => DaemonRpc,
 ): void {
   if (!registered) {
     registered = true
@@ -80,6 +82,13 @@ export function registerDaemonBridge(
       const name = isAllowedRendererDaemonMethod(method) ? method : ''
       if (!name) throw new TypeError(`invalid rpc method: ${String(method).slice(0, 32)}`)
       assertParamsObject(params)
+      if (name === 'mcp.google' && event.senderFrame !== event.sender.mainFrame) throw new Error('Google settings require the main Desktop window.')
+      if (name.startsWith('personalization.') && event.senderFrame !== event.sender.mainFrame) throw new Error('Personalization requires the main Desktop window.')
+      if (name.startsWith('personalization.') && (params as Record<string, unknown> | null)?.global === true) {
+        const owner = profileWindows.get(event.sender.id)
+        if (!owner) throw new Error('Personalization requires a local Desktop window.')
+        return owner().call(name, params as Record<string, unknown>)
+      }
       const current = connections.get(event.sender.id)
       if (!current) throw new Error('Choose a workspace folder before using runtime features')
       const flush = () => { if (connections.get(event.sender.id) === current) batchers.get(event.sender.id)?.batcher.flush() }
@@ -95,6 +104,7 @@ export function registerDaemonBridge(
     })
   }
   detachDaemon(target.id)
+  if (localSettings) profileWindows.set(target.id, localSettings)
   if (!daemon) return
   if (resultObserver) results.set(target.id, resultObserver)
   const batcher = new DaemonEventBatcher({

@@ -7,25 +7,42 @@ import { computeTextStats, messageTokenStats, pooledTokenCounter, SmartTokenCoun
 export interface WindowUsageOptions {
   readonly model: string; readonly systemPrompt?: string; readonly tokenCounter?: SmartTokenCounter
   readonly toolSchemas?: readonly Readonly<Record<string, unknown>>[]
+  /** Optional candidate snapshots for rehydrated messages; never counted as input. */
+  readonly previousMessages?: readonly object[]
 }
 export interface PromptCalibration { readonly ratio: number; project(estimate: number, observedPromptTokens?: number): number }
 export const CONTEXT_CALIBRATION_METADATA_KEY = 'context_calibration'
 
 interface ToolSchemasEntry { readonly refs: readonly Readonly<Record<string, unknown>>[]; readonly json: string; stats?: TokenTextStats }
 const toolSchemasCache = new WeakMap<readonly Readonly<Record<string, unknown>>[], ToolSchemasEntry>()
+// Registry lookups return fresh arrays of readonly definitions. Keep only weak
+// references to recent surfaces so an inactive session's tools can be collected.
+const recentSurfaces: WeakRef<ToolSchemasEntry>[] = []
+const MAX_RECENT_SURFACES = 8
 const systemPromptStatsCache = new Map<string, TokenTextStats>()
 const MAX_SYS_CACHE = 32
 const MAX_CACHED_SYS_CHARS = 524_288
 
-function cachedToolSchemas(toolSchemas: readonly Readonly<Record<string, unknown>>[]): ToolSchemasEntry {
+function sameSurface(entry: ToolSchemasEntry, schemas: ToolSchemasEntry['refs']): boolean {
+  if (entry.refs.length !== schemas.length) return false
+  for (let i = 0; i < schemas.length; i++) if (entry.refs[i] !== schemas[i]) return false
+  return true
+}
+
+function cachedToolSchemas(toolSchemas: ToolSchemasEntry['refs']): ToolSchemasEntry {
   const hit = toolSchemasCache.get(toolSchemas)
-  if (hit && hit.refs.length === toolSchemas.length) {
-    let same = true
-    for (let i = 0; i < hit.refs.length; i += 1) if (hit.refs[i] !== toolSchemas[i]) { same = false; break }
-    if (same) return hit
+  if (hit && sameSurface(hit, toolSchemas)) return hit
+  for (const ref of recentSurfaces) {
+    const recent = ref.deref()
+    if (recent && sameSurface(recent, toolSchemas)) {
+      toolSchemasCache.set(toolSchemas, recent)
+      return recent
+    }
   }
   const entry: ToolSchemasEntry = { refs: toolSchemas.slice(), json: '[available tool schemas]\n' + stableLocaleJson(toolSchemas) }
   toolSchemasCache.set(toolSchemas, entry)
+  recentSurfaces.unshift(new WeakRef(entry))
+  if (recentSurfaces.length > MAX_RECENT_SURFACES) recentSurfaces.pop()
   return entry
 }
 
@@ -71,7 +88,7 @@ export function estimateContextTokens(messages: readonly Readonly<Record<string,
       len += s.len; lex += s.lex; cjk += s.cjk; ncLen += s.ncLen; ncLex += s.ncLex; images += s.images
     }
     for (let i = 0; i < messages.length; i += 1) {
-      const s = messageTokenStats(messages[i]!)
+      const s = messageTokenStats(messages[i]!, options.previousMessages?.[i])
       len += s.len; lex += s.lex; cjk += s.cjk; ncLen += s.ncLen; ncLex += s.ncLex; images += s.images
     }
     return Math.max(0, tokensFromStats(len, lex, cjk, ncLen, ncLex, images, provider))

@@ -18,11 +18,15 @@ const CJK_TEST_RE = /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00
 const LEXICAL_RE = /\p{L}+[\p{L}\p{N}_-]*|\p{N}+|[^\s\p{L}\p{N}]+/gu
 const MAX_COUNTER_POOL = 32
 
-interface TcSnap { readonly c: Record<string, unknown>; readonly id: unknown; readonly name: unknown; readonly fn: Record<string, unknown> | undefined; readonly fnName: unknown; readonly fnArgs: unknown }
-interface PartSnap { readonly p: Record<string, unknown>; readonly type: unknown; readonly text: unknown; readonly img: Record<string, unknown> | undefined; readonly url: unknown }
-interface MsgCacheEntry {
-  readonly keys: readonly string[]; readonly vals: readonly unknown[]
-  readonly tc: readonly TcSnap[] | null; readonly parts: readonly PartSnap[] | null
+interface RecordSnap {
+  readonly record: Readonly<Record<string, unknown>>
+  readonly keys: readonly string[]
+  readonly vals: readonly unknown[]
+}
+interface ArraySnap { readonly array: readonly unknown[]; readonly items: readonly unknown[] }
+interface MsgCacheEntry extends RecordSnap {
+  readonly hasRole: boolean; readonly hasContent: boolean
+  readonly nested: readonly (RecordSnap | ArraySnap)[]
   readonly stats: TokenTextStats
 }
 
@@ -104,84 +108,119 @@ export function computeTextStats(text: string, images = 0): TokenTextStats {
   return { len, lex, cjk, ncLen: nonCjk.length, ncLex: ncAscii >= 0 ? ncAscii : countMatches(LEXICAL_RE, nonCjk), images }
 }
 
-export function messageTokenStats(message: Readonly<Record<string, unknown>>): TokenTextStats {
+export function messageTokenStats(message: Readonly<Record<string, unknown>>, previous?: object): TokenTextStats {
   const cached = msgStatsCache.get(message)
-  if (cached && isMsgCacheValid(message, cached)) return cached.stats
+  if (cached && isMsgCacheValid(cached)) return cached.stats
+  // Session hydration rebuilds the top-level messages on every turn. An aligned
+  // old snapshot is only a candidate: validate the new root and all descendants
+  // just as for an in-place edit, then bind it to the new root (not the old one).
+  if (!cached && previous) {
+    const candidate = msgStatsCache.get(previous)
+    if (candidate && plainRecord(message) && isMsgCacheValid(candidate, message)) {
+      msgStatsCache.set(message, { ...candidate, record: message })
+      return candidate.stats
+    }
+  }
   const stats = computeTextStats(messageToText(message), countImageParts(message))
   const entry = buildCacheEntry(message, stats)
   if (entry) msgStatsCache.set(message, entry)
+  else if (cached) msgStatsCache.delete(message)
   return stats
 }
 
-const isPrim = (v: unknown): boolean => v === null || typeof v !== 'object'
+type Shape = 'message' | 'call' | 'function' | 'part' | 'scalarFields'
+type Nested = (RecordSnap | ArraySnap)[]
 
-function buildCacheEntry(m: Readonly<Record<string, unknown>>, stats: TokenTextStats): MsgCacheEntry | undefined {
-  const keys: string[] = []; const vals: unknown[] = []
-  let tc: TcSnap[] | null = null; let parts: PartSnap[] | null = null
-  for (const k in m) {
-    if (!Object.hasOwn(m, k)) continue
+// Only cache bounded, plain message shapes. The parent records each child's identity;
+// the flat list separately verifies its contents, including JSON property order.
+function snapshotRecord(record: Readonly<Record<string, unknown>>, shape: Shape, nested: Nested): RecordSnap | undefined {
+  if (!plainRecord(record)) return undefined
+  // role and content are read directly on messages, not only via enumeration.
+  if (shape === 'message' && (!enumerableOrAbsent(record, 'role') || !enumerableOrAbsent(record, 'content'))) return undefined
+  const keys: string[] = [], vals: unknown[] = []
+  const snap = { record, keys, vals }
+  if (shape !== 'message') nested.push(snap)
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
     if (keys.length >= 16) return undefined
-    const v = m[k]; keys.push(k); vals.push(v)
-    if (isPrim(v)) continue
-    if (k === 'tool_calls' && Array.isArray(v) && v.length <= 24) {
-      tc = []
-      for (let i = 0; i < v.length; i += 1) {
-        const c = v[i]
-        if (!isRecord(c) || !isPrim(c.id) || !isPrim(c.name) || !isPrim(c.type)) return undefined
-        for (const ck in c) if (Object.hasOwn(c, ck) && ck !== 'id' && ck !== 'type' && ck !== 'name' && ck !== 'function') return undefined
-        const fn = c.function === undefined ? undefined : isRecord(c.function) ? c.function : null
-        if (fn === null) return undefined
-        if (fn) {
-          if (!isPrim(fn.name) || !isPrim(fn.arguments)) return undefined
-          for (const fk in fn) if (Object.hasOwn(fn, fk) && fk !== 'name' && fk !== 'arguments') return undefined
+    const field = Object.getOwnPropertyDescriptor(record, key)
+    if (!field || !('value' in field)) return undefined
+    const value: unknown = field.value
+    keys.push(key); vals.push(value)
+    if (value === null || typeof value !== 'object') {
+      if (typeof value === 'function') return undefined
+      continue
+    }
+    if (shape === 'message' && Array.isArray(value)) {
+      if (key !== 'tool_calls' && key !== 'content' && key !== 'added_tool_names') return undefined
+      if (!plainArray(value) || value.length > (key === 'content' ? 16 : 24)) return undefined
+      const items: unknown[] = []
+      nested.push({ array: value, items })
+      for (let i = 0; i < value.length; i++) {
+        const element = Object.getOwnPropertyDescriptor(value, i)
+        if (!element || !('value' in element)) return undefined
+        const item: unknown = element.value
+        if (key === 'added_tool_names') {
+          if (typeof item !== 'string') return undefined
+        } else {
+          if (!isRecord(item) || !snapshotRecord(item, key === 'tool_calls' ? 'call' : 'part', nested)) return undefined
         }
-        tc.push({ c, id: c.id, name: c.name, fn, fnName: fn?.name, fnArgs: fn?.arguments })
+        items.push(item)
       }
-    } else if (k === 'content' && Array.isArray(v) && v.length <= 16) {
-      parts = []
-      for (let i = 0; i < v.length; i += 1) {
-        const p = v[i]
-        if (!isRecord(p) || !isPrim(p.type) || !isPrim(p.text)) return undefined
-        for (const pk in p) if (Object.hasOwn(p, pk) && pk !== 'type' && pk !== 'text' && pk !== 'image_url') return undefined
-        const img = p.image_url === undefined ? undefined : isRecord(p.image_url) ? p.image_url : null
-        if (img === null) return undefined
-        if (img) {
-          if (!isPrim(img.url)) return undefined
-          for (const ik in img) if (Object.hasOwn(img, ik) && ik !== 'url') return undefined
-        }
-        parts.push({ p, type: p.type, text: p.text, img, url: img?.url })
-      }
+    } else if (shape === 'call' && key === 'function') {
+      if (!isRecord(value) || !snapshotRecord(value, 'function', nested)) return undefined
+    } else if ((shape === 'function' && key === 'arguments') || (shape === 'part' && key === 'image_url')) {
+      if (!isRecord(value) || !snapshotRecord(value, 'scalarFields', nested)) return undefined
     } else return undefined
   }
-  return { keys, vals, tc, parts, stats }
+  return snap
 }
 
-function isMsgCacheValid(m: Readonly<Record<string, unknown>>, e: MsgCacheEntry): boolean {
-  const { keys, vals, tc, parts } = e
+function enumerableOrAbsent(record: Readonly<Record<string, unknown>>, key: string): boolean {
+  return !(key in record) || Object.prototype.propertyIsEnumerable.call(record, key)
+}
+
+function plainRecord(record: Readonly<Record<string, unknown>>): boolean {
+  const proto = Object.getPrototypeOf(record)
+  // Image detection reads `type` even when JSON would omit it.
+  return (proto === Object.prototype || proto === null) && !('toJSON' in record) && enumerableOrAbsent(record, 'type')
+}
+
+function plainArray(array: readonly unknown[]): boolean {
+  return Object.getPrototypeOf(array) === Array.prototype && !('type' in array) && !Object.hasOwn(array, 'map')
+}
+
+function buildCacheEntry(message: Readonly<Record<string, unknown>>, stats: TokenTextStats): MsgCacheEntry | undefined {
+  const nested: Nested = []
+  const root = snapshotRecord(message, 'message', nested)
+  return root && { ...root, hasRole: 'role' in message, hasContent: 'content' in message, nested, stats }
+}
+
+function matchesRecord(snap: RecordSnap, record = snap.record): boolean {
+  const { keys, vals } = snap
   let n = 0
-  for (const k in m) {
-    if (!Object.hasOwn(m, k)) continue
-    if (n >= keys.length || k !== keys[n] || m[k] !== vals[n]) return false
-    n += 1
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    const field = Object.getOwnPropertyDescriptor(record, key)
+    if (key !== keys[n] || !field || !('value' in field) || !Object.is(field.value, vals[n])) return false
+    n++
   }
-  if (n !== keys.length) return false
-  if (tc !== null) {
-    const arr = m.tool_calls as readonly Record<string, unknown>[]
-    if (arr.length !== tc.length) return false
-    for (let i = 0; i < tc.length; i += 1) {
-      const s = tc[i]!; const c = arr[i]!
-      if (c !== s.c || c.id !== s.id || c.name !== s.name || c.function !== s.fn) return false
-      if (s.fn !== undefined && (s.fn.name !== s.fnName || s.fn.arguments !== s.fnArgs)) return false
-    }
-  }
-  if (parts !== null) {
-    const arr = m.content as readonly Record<string, unknown>[]
-    if (arr.length !== parts.length) return false
-    for (let i = 0; i < parts.length; i += 1) {
-      const s = parts[i]!; const p = arr[i]!
-      if (p !== s.p || p.type !== s.type || p.text !== s.text || p.image_url !== s.img) return false
-      if (s.img !== undefined && s.img.url !== s.url) return false
-    }
+  return n === keys.length
+}
+
+function isMsgCacheValid(entry: MsgCacheEntry, record = entry.record): boolean {
+  if ((!entry.hasRole && 'role' in record) || (!entry.hasContent && 'content' in record) || !enumerableOrAbsent(record, 'type')) return false
+  if (!matchesRecord(entry, record)) return false
+  if (!entry.nested.length) return true
+  for (const snap of entry.nested) {
+    if ('array' in snap) {
+      const { array, items } = snap
+      if (!plainArray(array) || array.length !== items.length) return false
+      for (let i = 0; i < items.length; i++) {
+        const element = Object.getOwnPropertyDescriptor(array, i)
+        if (!element || !('value' in element) || element.value !== items[i]) return false
+      }
+    } else if (!plainRecord(snap.record) || !matchesRecord(snap)) return false
   }
   return true
 }

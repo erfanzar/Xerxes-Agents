@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import { DAEMON_PROTOCOL_VERSION } from '../src/daemon/fingerprint.js'
 import { themeStylesheet } from '../src/desktop/tokens.js'
 import { DIST_DIR, PACKAGE_DIR, REPO_ROOT, readPackageVersion, requireDaemonBuildId, runBunBuild } from './buildCommon.js'
+import { copySpeechEngine } from './speechEngine.js'
+import { buildVoiceAssets } from './buildVoice.js'
 
 const outputDirectory = join(DIST_DIR, 'desktop')
 const rendererOutput = join(outputDirectory, 'renderer')
@@ -23,8 +25,22 @@ async function buildDesktop(): Promise<void> {
 
   // Package an on-device speech helper on supported macOS SDKs; clean stale binaries across builds.
   const speech = join(outputDirectory, 'xerxes-speech')
+  const phonon = join(outputDirectory, 'xerxes-phonon')
+  await rm(phonon, { force: true })
   await rm(speech, { force: true })
   if (process.platform === 'darwin') {
+    // Keep Cargo intermediates outside the packaged tree. Only this
+    // executable and its notices travel with the app, never a toolchain.
+    const cargo = Bun.which('cargo')
+    if (cargo) {
+      const target = process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'node_modules/.cache/xerxes-phonon')
+      const manifest = join(PACKAGE_DIR, 'native/phonon/Cargo.toml')
+      const build = Bun.spawn([cargo, 'build', '--locked', '--release', '--manifest-path', manifest, '--target-dir', target],
+        { stdout: 'inherit', stderr: 'inherit' })
+      if (await build.exited !== 0) throw new Error('Phonon helper compilation failed')
+      await cp(join(target, 'release/xerxes-phonon'), phonon)
+      await cp(join(PACKAGE_DIR, 'assets/notices/Phonon-LICENSE.txt'), join(outputDirectory, 'Phonon-LICENSE.txt'))
+    } else console.warn('Cargo unavailable. This development build will use the fallback voice.')
     const sdk = Bun.spawnSync(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
     if (Number.parseInt(sdk.stdout.toString(), 10) >= 26) {
       const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
@@ -35,6 +51,15 @@ async function buildDesktop(): Promise<void> {
       if (await compile.exited !== 0) throw new Error('Apple Speech helper compilation failed')
     } else console.warn('Apple Speech requires the macOS 26 SDK. Building with provider dictation only.')
   }
+
+  const speechEngine = join(outputDirectory, 'speech')
+  await rm(speechEngine, { recursive: true, force: true })
+  if (await copySpeechEngine(speechEngine)) {
+    await runBunBuild({
+      entrypoints: [join(PACKAGE_DIR, 'src/desktop/main/speechWorker.ts')],
+      outdir: speechEngine, target: 'node', format: 'esm', naming: 'worker.js', minify: true, external: ['transcribe-cpp'],
+    }, 'Desktop speech worker build')
+  } else console.warn(`No on-device Parakeet engine is available for ${process.platform}-${process.arch}.`)
 
   await Promise.all([
     runBunBuild({
@@ -48,10 +73,7 @@ async function buildDesktop(): Promise<void> {
         __XERXES_EXPECTED_DAEMON_BUILD_ID__: JSON.stringify(expectedDaemonBuildId),
       },
     }, 'desktop renderer build', { prodReactLabel: 'Desktop renderer' }),
-    runBunBuild({
-      entrypoints: [join(PACKAGE_DIR, 'src/mobile/voice/worklet/pcmCapture.worklet.ts')],
-      outdir: rendererOutput, target: 'browser', format: 'esm', naming: 'voice-worklet.js', minify: true,
-    }, 'Desktop voice worklet build'),
+    buildVoiceAssets(rendererOutput),
     runBunBuild({
       entrypoints: [join(PACKAGE_DIR, 'src/desktop/main.ts')],
       outdir: outputDirectory, target: 'node', format: 'esm', minify: true, external: ['electron'],

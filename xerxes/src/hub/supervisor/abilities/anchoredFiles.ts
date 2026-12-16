@@ -3,6 +3,7 @@
 
 import { dlopen, FFIType, ptr, toArrayBuffer } from 'bun:ffi'
 import { closeSync, constants, fstatSync, openSync, read as readFd } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
 export class OversizedObservationFile extends Error {}
@@ -53,6 +54,34 @@ export class AnchoredWorkspaceFiles {
       const bytes = new Uint8Array(maxBytes)
       const count = await new Promise<number>((res, rej) => { readFd(fd, bytes, 0, maxBytes, offset, (err, n) => err ? rej(err) : res(n)) })
       return { bytes: bytes.subarray(0, count), totalBytes: info.size }
+    } finally { closeSync(fd) }
+  }
+
+  /** Snapshot a single pinned file into a fresh private directory. Never reopen the source by name. */
+  async snapshot(path: string, destination: string, maxBytes: number, signal: AbortSignal) {
+    const fd = await this.open(path, false)
+    try {
+      const before = fstatSync(fd)
+      if (!before.isFile() || before.nlink !== 1 || !before.size) throw new Error('Expected a non-empty regular file without hard links')
+      if (before.size > maxBytes) throw new OversizedObservationFile('Media file too large')
+      const file = await open(destination, 'wx', 0o600)
+      try {
+        const buffer = Buffer.alloc(Math.min(before.size, 256 * 1024))
+        let header = Buffer.alloc(0)
+        for (let offset = 0; offset < before.size;) {
+          signal.throwIfAborted()
+          const length = Math.min(buffer.length, before.size - offset)
+          const count = await new Promise<number>((res, rej) => { readFd(fd, buffer, 0, length, offset, (err, n) => err ? rej(err) : res(n)) })
+          if (count !== length) throw new Error('File changed while reading')
+          if (offset === 0) header = Buffer.from(buffer.subarray(0, 32))
+          const written = await file.write(buffer, 0, count, offset)
+          if (written.bytesWritten !== count) throw new Error('Incomplete file snapshot')
+          offset += count
+        }
+        const after = fstatSync(fd)
+        if (after.size !== before.size || after.ctimeMs !== before.ctimeMs || after.nlink !== 1) throw new Error('File changed while reading')
+        return { header, size: before.size }
+      } finally { await file.close() }
     } finally { closeSync(fd) }
   }
 

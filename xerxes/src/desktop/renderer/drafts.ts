@@ -8,19 +8,21 @@ const MAX_CACHED_DRAFTS = 256
 const memory = new Map<string, string>()
 const pending = new Map<string, ReturnType<typeof setTimeout>>()
 // Attachments stay in this renderer, keyed like text. Never put base64 data in web storage.
-const attachments = new Map<string, ComposerImage[]>()
-
-export function readDraftImages(key: string): ComposerImage[] {
-  return attachments.get(key) ?? []
+export function attachmentDrafts<T>() {
+  const attachments = new Map<string, T[]>()
+  const empty: T[] = []
+  const read = (key: string) => attachments.get(key) ?? empty
+  const update = (key: string, change: (files: T[]) => T[]): T[] => {
+    const next = change(read(key))
+    attachments.delete(key)
+    if (next.length) attachments.set(key, next)
+    if (attachments.size > 8) attachments.delete(attachments.keys().next().value!)
+    return next
+  }
+  return { read, update }
 }
 
-export function updateDraftImages(key: string, update: (images: ComposerImage[]) => ComposerImage[]): ComposerImage[] {
-  const next = update(readDraftImages(key))
-  attachments.delete(key)
-  if (next.length) attachments.set(key, next)
-  if (attachments.size > 8) attachments.delete(attachments.keys().next().value!)
-  return next
-}
+export const { read: readDraftImages, update: updateDraftImages } = attachmentDrafts<ComposerImage>()
 
 export function composerDraft(key: string): FreshDraft | undefined {
   const text = readDraft(key), images = readDraftImages(key)

@@ -215,7 +215,8 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(laptopHtml).toMatch(/<button[^>]+class="welcome__project"[^>]+data-workspace-trigger/)
     expect(laptopHtml).toMatch(/<button[^>]+class="t3-breadcrumb__project"[^>]+data-workspace-trigger/)
     expect(laptopHtml).toMatch(/<button[^>]+class="welcome__ctx welcome__ctx--btn"[^>]+data-workspace-trigger/)
-    expectNone(laptopHtml, ['aria-label="Toggle thread details"', 'data-thread-details-toggle="true"', 'data-thread-details-card="true"', 'data-context-strip="true"'])
+    expectMarkupContainsAll(laptopHtml, ['aria-label="Toggle thread details"', 'data-thread-details-toggle="true" aria-pressed="false"'])
+    expectNone(laptopHtml, ['data-thread-details-card="true"', 'data-context-strip="true"'])
     expectNoHex(laptopHtml)
 
     const globalRef = globalThis as { window?: unknown }
@@ -228,7 +229,7 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
       if (savedWindow === undefined) delete globalRef.window
       else globalRef.window = savedWindow
     }
-    expectMarkupContainsAll(wideHtml, ['data-thread-details-card="true"', 'New worktree'])
+    expectMarkupContainsAll(wideHtml, ['data-thread-details-toggle="true" aria-pressed="true"', 'data-thread-details-card="true"', 'New worktree'])
     expectNoHex(wideHtml)
   })
 

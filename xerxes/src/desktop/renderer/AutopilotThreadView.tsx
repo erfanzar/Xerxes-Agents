@@ -31,7 +31,7 @@ export function AutopilotThreadView({ thread, live, now, onRespond }: AutopilotT
           {openCards.map(item => <li key={item.id}><ActionConfirmationCard item={item} canAct={live} onRespond={d => onRespond(item.id, d)} /></li>)}
         </ul>
       )}
-      {working && <LiveSteps steps={running} idle="Autopilot is working…" />}
+      {working && <LiveSteps steps={running} after={thread.messages.findLast(m => m.role === 'user')?.at ?? ''} idle="Autopilot is working…" />}
     </section>
   )
 }

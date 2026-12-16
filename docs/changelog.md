@@ -7,6 +7,23 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.4 — 2026-12-14
+
+- **No more repeated questions.** Within the same piece of work, Xerxes answers a question you already settled from your earlier reply. A new message, schedule or agent-started turn asks you again. It refuses “should I continue?” without showing it. After two questions in a row with no other work between them, further questions wait for the next turn. Permission requests are unchanged.
+- **Tools come back after plan mode.** Leaving plan mode kept the plan-only tool list for the rest of the turn, so the agent could not edit files or run commands and looped instead. The full list now returns at once. With Codex models, searching for a tool no longer hides it.
+- **Stuck turns stop.** A tool search says when nothing new was loaded and names the tools already available. A turn that keeps searching, or repeats the same lookups with the same results, ends with a clear message.
+- **Autopilot shows Off, Watch only or Auto.** The XERXES page highlighted **Auto** while Autopilot was off. It now shows what is really on, choosing a mode turns Autopilot on, and the page updates when a setting expires or changes in another window.
+- **Desktop XERXES attachments.** Paste, pick or drop images and videos into the local prompt. Send them on their own, queue them or steer the current turn.
+- **Superagent activity in place.** Steps now appear in the thread where they started, folded into a short "N steps" row you can open. The status line at the bottom shows only what XERXES is doing now. A follow-up sent while a tool runs no longer pushes earlier steps below it.
+- **Clearer failures.** Failed or blocked actions, unknown outcomes and model timeouts show as one line with the reason, such as **Model timed out**. Open the line to see the command and the full message. A successful action after a failure now stays below it.
+- **One entry per Autopilot action.** Autopilot receipts in the shared thread link to their action, so each action appears once, at the time it ran.
+- **Model timeouts.** The timeout message gives the real limit, such as "timed out after 180 s", instead of "Infinity seconds".
+- **Reading earlier activity.** Opening an earlier group of steps no longer scrolls you back to the bottom while XERXES works.
+- **Labels.** Steps and errors say "Satrap" instead of "Dot". Scripts that start with `echo`, `cd` or a variable show as **Running a workspace script**.
+- **Mobile.** The XERXES tab groups steps in the thread the same way.
+- **On-device Parakeet dictation.** **Settings → Voice** can download an English speech model that runs locally, with live words in the prompt. Apple Speech stays the default on Mac.
+- **Dictation endings.** Recording continues briefly after you finish, so the last word is not cut off.
+
 ## 0.10.3 — 2026-12-14
 
 - **Models and workspaces.** Search across configured providers in **All models**, or filter by provider. Click the workspace name in the new thread heading to switch projects and keep your draft.

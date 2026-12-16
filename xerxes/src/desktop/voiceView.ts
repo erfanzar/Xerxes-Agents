@@ -1,0 +1,17 @@
+// Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
+// Licensed under the Apache License, Version 2.0.
+
+import type { VoiceOrbState } from '../client/voiceOrbMotion.js'
+import { isPlainObject } from '../client/wireSchema.js'
+
+export interface VoiceView { readonly state: VoiceOrbState; readonly level: number }
+
+// Other workspace views in the same window can display and end the call.
+// Never relay audio, transcripts or the owning renderer's session.
+export function voiceViewOf(value: unknown): VoiceView | null {
+  if (!isPlainObject(value)) return null
+  const { state, level } = value
+  if (state !== 'idle' && state !== 'working' && state !== 'hearing' && state !== 'speaking' && state !== 'error') return null
+  if (typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 1) return null
+  return { state, level }
+}

@@ -315,6 +315,7 @@ export async function listDirectory(inputs: JsonObject, paths: WorkspacePathReso
     const children = (await readdir(current, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     for (const child of children) {
       if (!showHidden && child.name.startsWith('.')) continue
+      if (paths.isPrivatePath(join(current, child.name))) continue
       if (entries.length >= maxResults) { truncated = true; return }
       const childPath = prefix ? `${prefix}/${child.name}` : child.name
       if (child.isDirectory()) {

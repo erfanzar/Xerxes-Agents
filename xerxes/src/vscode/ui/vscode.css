@@ -281,6 +281,9 @@
   }
 }
 :root[data-host='vscode'][data-style='neo']:not([data-high-contrast]):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer::before{content:'❯';grid-column:auto;grid-row:auto;flex:none;align-self:center;justify-self:auto;padding:0;line-height:20px;font:700 13px/20px var(--mono);color:var(--x-accent);pointer-events:none}
+/* The full-width tray takes its own flex line; the draft fills the space between prompt and send. */
+:root[data-host='vscode']:is([data-style='neo'],[data-high-contrast]:not([data-style])):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer:has(>.composer__images){flex-wrap:wrap}
+:root[data-host='vscode']:is([data-style='neo'],[data-high-contrast]:not([data-style])):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer:has(>.composer__images)>.composer__input{flex-basis:0}
 @media (max-width:540px){
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop{width:calc(100vw / var(--ui-zoom,1) - 16px);height:auto;max-height:min(480px,calc(100dvh / var(--ui-zoom,1) - 76px))}
   :root[data-host='vscode']:not(#vscode-host):not(#vscode-layer) .atelier .t3-mpop__rail{width:42px;padding:6px 4px}

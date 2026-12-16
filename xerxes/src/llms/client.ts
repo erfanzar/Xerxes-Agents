@@ -1004,6 +1004,7 @@ export class CompletionDeadlineError extends Error {
 }
 
 export interface CompleteLlmOptions {
+  readonly onText?: (text: string) => void
   readonly preferStream?: boolean
   readonly timeoutMs?: number
 }
@@ -1017,9 +1018,9 @@ export async function completeLlm(client: LlmClient, request: CompletionRequest,
   const combined = parts.length === 0 ? new AbortController().signal : parts.length === 1 ? parts[0]! : AbortSignal.any(parts)
   let onCombinedAbort: (() => void) | undefined
   try {
-    const work = !options.preferStream && typeof client.complete === 'function'
+    const work = !options.preferStream && (!options.onText || typeof client.stream !== 'function') && typeof client.complete === 'function'
       ? client.complete(request, combined)
-      : collectLlmCompletion(client.stream(request, combined))
+      : collectLlmCompletion(client.stream(request, combined), options.onText && (text => { if (!combined.aborted) options.onText?.(text) }))
     const abortPromise = new Promise<never>((_resolve, reject) => {
       const listener = () => reject(combined.reason)
       onCombinedAbort = listener
@@ -1038,7 +1039,7 @@ export async function completeLlm(client: LlmClient, request: CompletionRequest,
   }
 }
 
-export async function collectLlmCompletion(stream: AsyncIterable<LlmDelta>): Promise<LlmCompletion> {
+export async function collectLlmCompletion(stream: AsyncIterable<LlmDelta>, onText?: (text: string) => void): Promise<LlmCompletion> {
   const content: string[] = []
   const thinking: string[] = []
   const toolCalls = new Map<string, ToolCall>()
@@ -1047,7 +1048,7 @@ export async function collectLlmCompletion(stream: AsyncIterable<LlmDelta>): Pro
   let thinkingSignature: string | undefined
   let usage: TokenUsage | undefined
   for await (const delta of stream) {
-    if (delta.content) content.push(delta.content)
+    if (delta.content) { content.push(delta.content); onText?.(delta.content) }
     if (delta.thinking) thinking.push(delta.thinking)
     if (delta.thinkingSignature) thinkingSignature = delta.thinkingSignature
     if (delta.finishReason) finishReason = delta.finishReason
@@ -1123,12 +1124,11 @@ const sha256Hex = (value: string): string => new Bun.CryptoHasher('sha256').upda
 
 // ── Payload Translation & Tool Aliasing ─────────────────────────────────
 
-function responsesToolDefinition(tool: ToolDefinition, supportsGrammar = false, deferLoading = false): Record<string, unknown> {
+function responsesToolDefinition(tool: ToolDefinition, supportsGrammar = false): Record<string, unknown> {
   const grammar = resolveGrammar(tool, supportsGrammar)
-  const defer = deferLoading ? { defer_loading: true } : {}
   return grammar
-    ? { type: 'custom', name: tool.function.name, description: tool.function.description, format: { type: 'grammar', syntax: grammar.syntax, definition: grammar.definition }, ...defer }
-    : { type: 'function', name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters, strict: false, ...defer }
+    ? { type: 'custom', name: tool.function.name, description: tool.function.description, format: { type: 'grammar', syntax: grammar.syntax, definition: grammar.definition } }
+    : { type: 'function', name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters, strict: false }
 }
 
 function responsesReasoningItem(signature: string | undefined): Record<string, unknown> | undefined {
@@ -1140,8 +1140,7 @@ function messagesToResponsesInput(
   messages: readonly ChatMessage[],
   grammarProperties: ReadonlyMap<string, string> = new Map(),
   deferredTools: ReadonlyMap<string, ToolDefinition> = new Map(),
-  deferredMode?: 'additional-tools' | 'tool-search',
-  deferLoading = false,
+  deferredMode?: 'additional-tools',
 ): Record<string, unknown>[] {
   const input: Record<string, unknown>[] = []
   const customCallIds = new Set<string>()
@@ -1170,17 +1169,8 @@ function messagesToResponsesInput(
         if (names.length) {
           for (const n of names) loadedToolNames.add(n)
           const tools = names.map(n => deferredTools.get(n)).filter((d): d is ToolDefinition => d !== undefined)
-            .map(d => responsesToolDefinition(d, grammarProperties.has(d.function.name), deferLoading))
-          if (tools.length) {
-            if (deferredMode === 'additional-tools') input.push({ type: 'additional_tools', role: 'developer', tools })
-            else {
-              const callId = `xerxes_tool_load_${sha256Hex(`${m.tool_call_id}:${names.join(',')}`).slice(0, 12)}`
-              input.push(
-                { type: 'tool_search_call', call_id: callId, execution: 'client', status: 'completed', arguments: { query: names.join(' '), limit: names.length } },
-                { type: 'tool_search_output', call_id: callId, execution: 'client', status: 'completed', tools },
-              )
-            }
-          }
+            .map(d => responsesToolDefinition(d, grammarProperties.has(d.function.name)))
+          if (tools.length) input.push({ type: 'additional_tools', role: 'developer', tools })
         }
       }
       continue
@@ -1246,7 +1236,7 @@ function responsesPayload(request: CompletionRequest, providerName: ProviderName
   const deferredSplit = splitDeferredTools(request.tools, request.messages, deferredMode !== undefined)
   const payload: Record<string, unknown> = {
     model: providerModel(request.model, providerName),
-    input: messagesToResponsesInput(request.messages.filter(m => m.role !== 'system'), grammarProperties, deferredSplit.deferred, deferredMode, deferredMode === 'tool-search'),
+    input: messagesToResponsesInput(request.messages.filter(m => m.role !== 'system'), grammarProperties, deferredSplit.deferred, deferredMode),
     stream,
     store: providerName !== 'openai-codex',
     ...(systemPrompt ? { instructions: systemPrompt } : {}),

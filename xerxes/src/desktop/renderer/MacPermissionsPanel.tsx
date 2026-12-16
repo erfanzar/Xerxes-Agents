@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
 import { asMacPermissionsState, missingNoticePermissions, type MacPermissionAction, type MacPermissionId, type MacPermissionStatus, type MacPermissionsState } from '../macPermissionsShared.js'
 import { isVscodeHost } from './host.js'
-import { useAliveRef } from './panelPrimitives.js'
+import { SettingsSection, SettingsSwitchRow, useAliveRef } from './panelPrimitives.js'
 import { store } from './store.js'
 
 export interface MacPermissionsApi { call(action: MacPermissionAction, params?: Record<string, unknown>): Promise<unknown>; onState(handler: (state: MacPermissionsState) => void): () => void }
@@ -48,7 +48,8 @@ export function MacPermissionsView(props: MacPermissionsViewProps): ReactElement
       : !state ? <>{error ? <p role="alert" className="studio-error">{error}</p> : <p role="status">Checking permissions…</p>}{error && <button type="button" className="btn" disabled={busy !== null} onClick={props.onRecheck}>{busy === 'recheck' ? 'Checking…' : 'Retry'}</button>}</>
       : state.platform !== 'darwin' ? <p role="status" className="notice">These permissions only exist on macOS; nothing to turn on here.</p>
       : <>
-        <p className="modal__sub">macOS gives these permissions to the app that runs Xerxes. For computer use started from this app that is {state.app_label}. If the runtime was started by the VS Code extension, VS Code needs them instead; from a terminal, that terminal app. Statuses are read without asking macOS to prompt; Request shows macOS's own dialog only when you select it.</p>
+        <SettingsSection title="App permissions" description={`For computer use started here, macOS checks the permissions of ${state.app_label}.`}>
+        <p className="modal__sub">If the runtime was started by the VS Code extension, VS Code needs them instead; from a terminal, that terminal app. Checking status doesn't prompt you. Choose Request to open the macOS permission dialog.</p>
         {error && <p role="alert" className="studio-error">{error}</p>}
         <div className="rowlist">{state.items.map(item => <div key={item.id} className="row macperm-row" data-permission={item.id}>
           <span className={STATUS_DOT[item.status]} aria-hidden="true" />
@@ -60,9 +61,10 @@ export function MacPermissionsView(props: MacPermissionsViewProps): ReactElement
           <button type="button" className="btn btn--ghost" disabled={busy !== null} onClick={props.onRecheck}>{busy === 'recheck' ? 'Checking…' : 'Re-check'}</button>
           {confirmRelaunch ? <><button type="button" className="btn btn--danger" onClick={() => { setConfirmRelaunch(false); props.onRelaunch() }}>Confirm relaunch</button><button type="button" className="btn btn--ghost" onClick={() => setConfirmRelaunch(false)}>Cancel</button></>
             : <button type="button" className="btn btn--ghost" onClick={() => setConfirmRelaunch(true)}>Relaunch {state.app_label}</button>}
-          <label className="macperm-remind"><input type="checkbox" checked={!state.dismissed} onChange={e => props.onRemind(e.currentTarget.checked)} />Remind me at start when computer use is missing a permission</label>
         </div>
         {Number.isFinite(Date.parse(state.checked_at)) && <p className="macperm-note">Last checked {new Date(state.checked_at).toLocaleTimeString()}. Coming back to this window from System Settings checks again.</p>}
+        </SettingsSection>
+        <SettingsSection title="Reminders"><div className="rowlist"><SettingsSwitchRow title="Remind me at startup" description="Show a reminder when computer use is missing a permission" checked={!state.dismissed} onChange={props.onRemind} /></div></SettingsSection>
       </>}
   </section>
 }

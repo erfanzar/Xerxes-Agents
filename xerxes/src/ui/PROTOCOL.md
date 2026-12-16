@@ -72,6 +72,56 @@ an additive v35 capability; existing requests and events are unchanged.
 
 ### Session-owned work
 
+**Private Desktop personalization.** Local Electron main may add a single-use
+`personalization_proof` to `initialize` on the default owner socket. The proof
+is a 30-second nonce and project-bound MAC using a private per-daemon key;
+neither key nor proof is exposed in renderer IPC, responses, events or history.
+Only `personalization_supported: true` in the direct reply enables chat-bound personalization.
+Reconnect needs fresh proof, even with a lease. Custom sockets, WS, SSH,
+Hub, shared, delegated, remote-provider and external ACP sessions are excluded.
+The host account, not arbitrary software running as that same OS user, is the
+security boundary. Chat-bound requests require the exact active `session_key`
+and `session_id`. Scope derives from that session, not a supplied project.
+
+For global Settings without a private chat, local Electron main uses a separate
+uninitialized owner socket. Each get, update or scan uses `global:true` and a
+fresh `personalization_proof` bound to NUL followed by the exact method name
+instead of the project path. No lease, session IDs, project, Hub credentials or
+paths are accepted. This grants no turn access. Only global rows are visible
+or writable and chat exclusions are unavailable. All profile calls use the
+normal serialized queue and skip workspace startup.
+
+- `personalization.get` returns `{ok:true,profile}` with `revision`, `enabled`,
+  `learning`, `chatOff`, visible `notes`, pending `suggestions` and last `used`
+  note IDs/reasons. Global and current project only.
+- `personalization.update` also requires `revision` and `mutation` (action:
+  `configure`, `chat`, `save`, `forget`, `accept`, `dismiss` or `import`; see
+  `client/personalization.ts`). Returns the updated profile. Errors include
+  `{ok:false,code:'stale',error}`; refresh rather than replaying writes.
+  Safety bounds: 10,000 characters per note, 10,000 notes per import and per
+  profile, 12 MiB per stored profile. The last keeps a request or reply within
+  the 16 MiB socket frame. `import` is all or nothing.
+- `personalization.legacy` returns `{ok:true,text}` for bounded, sanitized
+  legacy user notes on explicit request (chat-bound compatibility).
+- `personalization.scan` takes only the binding above. On explicit request it
+  returns `{ok:true,sources:LocalProfilePreview[]}` (see `client/personalization.ts`).
+  Each entry contains a source, display path, filtered drafts with preview-only
+  file locations, file and skip
+  counts and a limit flag. Only the owner's Xerxes `memory/USER.md`,
+  `~/.claude/projects/*/memory/*.md` and `~/.codex/memories/{memory_summary.md,MEMORY.md}`
+  are checked. No raw files or chat history are returned. Preview writes nothing.
+  Only approved entries use the existing revision-checked `import` action, with
+  `legacy`, `claude` or `codex` provenance. Manual imports use `paste`, `import`
+  or `chatgpt`. Recall treats all notes as untrusted data.
+
+Recall and suggestion collection default off independently. `chat` with
+`off:true` suppresses both even before a first turn; it follows the session ID
+on resume. Only a direct human `turn.submit` from the composer with
+`personalization_input:true` can acquire request-only context. The marker is
+not authentication. Steers, `if_busy` collaboration, queued continuations,
+automation and composed prompts cannot acquire it.
+Approved matches can be sent to the chosen model; its answers can reflect them.
+
 On a local desktop connection, `initialize` may include `superagent_questions: true`
 alongside `session_owned_turns: true`. The client requests private Superagent review
 of ordinary native questions in its own unshared turns. Local Superagent launches
@@ -238,6 +288,7 @@ params fall back to per-connection defaults.
 | `set_plan_mode`                      | `{ enabled \| plan_mode, mode? }`              | `{ ok }`                                                       | Re-emits `StatusUpdate`.                                                          |
 | `set_mode`                           | `{ mode }`                                     | `{ ok }`                                                       | Re-emits `StatusUpdate`.                                                          |
 | `permission_response`                | `{ request_id, response, option_id? }`         | `{ ok }`                                                       | `response ∈ approve \| approve_for_session \| reject` (optional `option_id` selects a specific ACP permission option). Answers `ApprovalRequest`. |
+| `plan_response` | `{session_key, request_id, decision, feedback?}` | `{ok, error?}` | Supervisor only, `permission.delegated`, exact waiting native `ExitPlanModeTool`. `continue` approves once without a policy change; `revise` rejects with 1–2000 characters of feedback. Never answers other permissions. |
 | `question_response`                  | `{ request_id, answers }`                      | `{ ok }`                                                       | `answers: {questionId: value}`. Answers `QuestionRequest`.                        |
 | `channel.list`                       | `{}`                                           | `{ ok, channels }`                                             | Multi-platform channels.                                                          |
 | `channel.enable` / `channel.disable` | `{ name }`                                     | `{ ok }`                                                       |                                                                                   |
@@ -419,7 +470,7 @@ losing turn output.
 | `swarm_event`        | broadcast  | `session_id, kind, head, status?, message?, member?, activity?` — live Xerxes Immortals lifecycle, worker activity, or board update (`titled`, `member_added`, `member_updated`, `member_killed`, `member_activity`, `message_posted`, `channel_updated`, `overview_updated`). |
 | `btw_event`          | broadcast  | `session_id, request_id, kind, question?, delta?, answer?, model?, error?, tool?` — live ephemeral side-question (`/btw` / `/side`) stream (`begin`, `delta`, `tool`, `end`, `error`). Never mutates session history. |
 | `acp_status`         | broadcast  | `session_id, binding, agents?` — active external ACP runtime binding (`AcpSessionBinding \| null`, e.g., Claude Code, Antigravity, custom stdio ACP, or `null` for native Xerxes) and discovered agent roster. |
-| `superagent_event`   | broadcast  | `kind, dot_id?, message?, step?, working?, working_since?, confirmation?, config?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`message`, `step`, `status`, `confirmation`, `config`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Thread events include `dot_id` for a Dot. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. |
+| `superagent_event`   | broadcast  | `kind, message_id?, sentence?, stop?, dot_id?, message?, step?, working?, working_since?, confirmation?, config?, autopilot?, autopilot_settings?, tasks?, dots?, item?, unread_count?` — live local-first Superagent stream (`voice`, `message`, `step`, `status`, `confirmation`, `config`, `autopilot`, `tasks`, `dots`, `inbox`) emitted by the daemon's embedded `LocalSuperagent`. Thread events include `dot_id` for a Dot. `status` carries boolean `working`. Confirmations may include ISO `created_at`, `requested_by`, `confirmed_by`, `auto`, and `message`. Each `step` carries `{ id?, kind?: 'say' | 'tool', tool?, text, state?: 'running' | 'done' | 'error', at }` and updates in place by `id` across `running → done | error`. A local `voice` event carries the submitted `message_id` and either one speakable `sentence` or a terminal supervisor `stop`. Sentences include queue acknowledgments and short redacted action announcements. An `autopilot` event follows every Autopilot change, including expiry, and carries the same `autopilot` and `autopilot_settings` as `superagent.list {kind:'autopilot'}`. In a settings row `mode` is only the saved choice; `active:false` means Autopilot is off whatever `mode` says. Events omit raw audio, reasoning and tool payloads. |
 
 **Reflection proposal notifications.** The native `notification` payload for a new stored proposal is exactly:
 
@@ -485,6 +536,7 @@ The daemon can block a turn and request structured input. These map to in-tree
 UI branches in the TS app, not separate screens:
 
 - `ApprovalRequest` → approval prompt → reply via `permission_response`
+  - Private native Plan ready cards may also carry `can_delegate_plan:true`, `plan_id`, `plan_version`, `plan_title`, `plan_text` (16 KiB), `plan_truncated`, `plan_policy`. Local `superagent.send` with `{plan_request_id,session_id,session_key}` returns `{ok,accepted}` immediately for a review limited to `pending_interactions` and `answer_plan` for that request. The human can still win. An undecided review leaves a `notification` with `category: plan_review` and `request_id`. A winning supervisor emits `approval_response` with `decided_by: xerxes`, `plan_decision` and optional `feedback`. Other permissions stay human-only.
   (`approve` / `approve_for_session` / `reject`).
 - `QuestionRequest` → clarify/choice prompt → reply via `question_response`
   with `answers: { [questionItem.id]: value }`. `allow_free_form` enables an
@@ -1262,19 +1314,41 @@ that still needs the owner. Only `superagent_event` is sent over the daemon conn
 for this thread's active turn, or `null` when idle). The start survives reopening
 the view and queueing a follow-up. Older daemons may omit the field.
 Messages retain an optional `causal_message_id` linking a reply to the request
-or an action notice to its confirmation record. Steps retain `turn_id` so clients
-can separate the current turn's activity from earlier work.
+or an action notice to its confirmation record, including same-thread Autopilot
+receipts. Steps retain `turn_id` and their original start time (`at`) when a
+tool finishes, so an update to an existing step stays before later messages.
+
+The owner can set `autopilot: {workspace_id?, enabled, mode?, instruction?, expires_at?}`
+with `superagent.control`. Omitting the workspace selects `*` (all workspaces).
+Mode is `auto` or `observe`. Expiry is an ISO timestamp or null. Open, list
+and control responses retain the aggregate `autopilot` summary. Use
+`autopilot_settings: {can_edit, all, workspaces}` for switches. Each row has
+`workspace_id, label, enabled, active, mode, instruction, expires_at, enabled_by, updated_at`
+and optional `via_all`. Auto covers ordinary voice actions and trusted first
+deliveries of private owner schedules, job reviews and events in the same workspace.
+On those wakes, only `task.start`, `task.steer`, `task.stop`, `agent.message`,
+`model.set`, `workspace.run`, `workspace.edit` and `workspace.write` can dispatch
+without Confirm. The owner must be alone in context and Auto is rechecked before
+dispatch. `model.set` requires a session-only runtime guarantee. The local
+`set_model` call sets `session_only: true` and leaves defaults and credentials
+unchanged. `task.stop` can pause an existing goal. A separate `goal.set` still
+needs Confirm, as do risky actions, swarms, Antigravity, other workspaces,
+World Watcher and Satrap wakes, retries and unverified origins.
+Task permissions always require a person.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,config,messages,confirmations,working,working_since,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. |
-| `superagent.send` | `{text,session_key?,dot_id?}` or `{question_request_id,session_id,session_key}` for a single live native question. The second form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct owner prompts. |
+| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,live_voice,config,messages,confirmations,working,working_since,steps,workspaces,tasks,dots,inbox_unread,active_dot,autopilot,autopilot_settings,control}` — lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. `live_voice` advertises local voice support for the main thread. |
+| `superagent.attach` | `{path,proof}` | Desktop host only, over the owner socket. A single-use path-bound proof registers a trusted selection. Returns `{ok:true,attachment:{id,name,kind,preview?}}` or `{ok:false,error}`. Unsent IDs expire after an hour. |
+| `superagent.discard` | `{id}` | `{ok:true,discarded}` for an unsent local attachment. |
+| `superagent.preview` | `{id}` | `{ok:true,preview}` with the cached, verified JPEG data URL for a sent image or null. Owner messages in open and message events carry only `attachments?: [{id,name,kind}]`. |
+| `superagent.send` | `{text,session_key?,dot_id?}` or `{text?,attachment_ids}` for 1–4 single-use IDs in the private local owner thread (4 frames and 512 KiB total) or `{text,source:"voice",message_id}` for a local owner utterance or `{question_request_id,session_id,session_key}` for a single live native question. The last form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?,approval_pending?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct typed owner prompts. Only final owner utterances are submitted. Eligible actions in the private owner thread can run with active Auto for that workspace. Voice never confirms cards or grants permissions. A standalone answer such as “yes” returns `accepted:false,approval_pending:true` while a confirmation or permission is pending. Otherwise it is an ordinary message. An explicit request such as “go ahead and run the tests” always follows normal action admission. Risky actions always need owner confirmation. During work, spoken requests and standalone answers join the writer queue and get a spoken acknowledgment. Questions use an ordered, tool-free snapshot reply. The existing `superagent.cancel` stops the active turn on an explicit stop command. |
 | `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — omitting `dot_id` targets the main conversation. An unknown Dot returns `cancelled:false` and leaves the main turn running. |
 | `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
 | `superagent.list` | `{kind:'run_preview',confirmation_id}` | Local owner only. A pending, unexpired `workspace.run` returns `{ok:true,kind:'script'\|'argv',preview,cwd?}` with the original script or JSON argument vector. Otherwise `{ok:false}`. Full previews are never broadcast. |
-| `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
-| `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
+| `superagent.list` | `{kind,dot_id?,include_retired?,unread_only?,limit?}` | `{ok:true,jobs?\|entries?\|schedules?\|control?\|autopilot?\|autopilot_settings?\|dots?\|watches?\|items?,unread_count?}` — reads `jobs`, `memory`, `schedules`, `control`, `autopilot`, `dots`, `watches`, or `inbox` state from the local Superagent. |
+| `superagent.control` | `{paused?,autopilot?,dot?,watch?,inbox_read?}` | `{ok:true,control?,autopilot?,autopilot_settings?,dot?,dots?,watch?,unread_count?}` — pauses/resumes the local Superagent, toggles local Autopilot, controls a child Dot (`pause`/`resume`/`retire`/`wake_now`), controls a World Watcher (`toggle`/`remove`/`check_now`), or marks Inbox items read (`id` or `'all'`). |
 | `superagent.remotes.sync` | `{workspaces:[{id,label,host,project_dir,socket_path}]}` | `{ok:true,count}` — local-only RPC used by Desktop to federate currently connected SSH remote workspaces (via Desktop's live local forwarded Unix sockets) into the Mac's local Superagent so it can inspect and control remote sessions without running Superagent on the remote host. |
 
 `workspace.filePreview` accepts `{session_key,path,allow_global?}` for an active session and returns
@@ -1369,20 +1443,40 @@ are mapped to native session keys.
 
 ### MCP connection inventory
 
-Additive read-only `mcp.status` returns `{ok: true, configured, servers}` without
-transcript notifications. `configured` reports whether a native manager exists;
-`servers` is a name-keyed map with `connected`, `tools`, `resources`, `prompts`,
-optional `lastError`, and optional `state` (`disabled`, `failed`, `disconnected`).
-Failed and disabled configurations remain visible with zero capabilities.
-Configuration launch arguments, headers and environment values are not returned;
-lifecycle error messages redact configured secrets.
+Read-only `mcp.status({session_key?})` returns `{ok: true, configured, servers,
+config_path?, settings_revision?, warnings, reload_blocked}`. Pass the selected session key for its
+workspace; a stale explicit key fails rather than falling back to the default.
+This rereads the user file and trusted project file **without** opening a new
+workspace, launching clients, changing registrations or emitting notifications.
+`config_path` is the user file display path (home-relative when possible).
+Top-level `configured` indicates a native manager. `settings_revision` is the
+user file revision observed with the rows, omitted when management is unavailable.
+Use it for row actions. A connected client without a chat may omit the key to
+use the host's current manager. An external ACP session cannot write settings. `servers` is a name-keyed
+union of saved entries and runtime registrations. Each has `configured` (saved),
+`source` (`user`, `project` or `runtime`), optional `shadows_project` and
+`conflict` flags, `enabled` (desired if saved, otherwise runtime), `live` (registered, even if
+disabled or failed), `pending` (registration differs from disk, including
+removals), `connected`, `tools`, `resources`, `prompts`, `state` (`connected`,
+`disabled`, `failed`, `disconnected`) and optional generic `lastError`. Counts
+and connection state describe the current client, not the next reload. No raw
+launch data, server errors or credentials are returned. Show `warnings` even
+when rows exist. Session `mcp_status` remains a runtime-only projection.
 
 Native `/mcp [status|reconnect <name>]` exposes this inventory or explicitly retries
 one enabled registration. Reconnect returns `{ok, server}`; missing and disabled
-registrations return an actionable error. `/reload-mcp` retries all enabled
-registrations rather than only previously connected clients. Removing a
-registration while reconnect is in flight prevents late client registration.
-These controls do not reread configuration files or enable disabled entries.
+registrations return an actionable error. The explicit `slash` command
+`/reload-mcp` with the same `session_key` rereads disk and reconciles only
+that native workspace, returning `{ok, configured, servers: [{name, reconnected}],
+warnings, error?}`. It stages replacements before retiring working clients,
+applies disabled and deleted registrations, leaves non-file registrations alone,
+and refreshes the runtime inventory even after removing the last server. User
+entries take precedence over trusted project entries. Invalid, unreadable,
+partially valid or duplicate configurations block reconciliation; valid rows
+remain inspectable. A missing file means no entries from that source. Active
+settings saves and reloads exclude one another. Do not reconnect when
+`reload_blocked` is true or on a legacy daemon lacking this field. Hosts without
+file backing retain in-memory retries. Re-read `mcp.status` after reconnect.
 
 MCP registration removal/replacement now interrupts pending reconnect backoff.
 Shutdown removes all registrations, cancelling their retry timers. Already-running
@@ -1428,26 +1522,55 @@ handlers instead of silently redirecting them. The CLI owns MCP shutdown cleanup
 
 ### MCP settings host
 
-`mcp.settings.get` reads the explicitly injected user MCP settings file. It returns
+`mcp.google({action, session_key?, service?, client_id?, client_secret?, proof})` is local macOS Desktop only.
+Electron main adds a single-use owner proof bound to `\0mcp.google` on the physical local socket.
+`configure` stores a Desktop OAuth client in Keychain; `signin` and `signout` take `service` (`gmail` or `calendar`).
+Poll `status` while `pending` names a service. Replies expose `ok`, `configured`, `gmail` and `calendar`
+(`connected`, `disconnected` or `expired`) and optional `pending` and safe `error` text, never credentials.
+Browser consent, loopback and refresh stay in the daemon. Native Google tools are for private local Desktop turns,
+not external ACP sessions. No Google grant is serialized into MCP server configuration.
+Google mutations emit `approval_request` with `allow_permanent: false`; every invocation requires a new decision.
+
+`mcp.settings.get({session_key?, edit_name?})` reads the explicitly injected user MCP settings file. It returns
 `ok`, `source`, `revision`, and `servers` containing `name`, `enabled`, `transport`,
-`timeout_ms`, `configured_fields`, and current connection `state`. Launch arguments,
+`timeout_ms`, `configured_fields`, and current connection `state`. The user entry
+selected by `edit_name` also returns `allow_private_network`, `env_keys` and
+`header_keys` (names only). Commands, launch arguments,
 URLs, environment values and headers are write-only on this surface. No settings
 read or save emits transcript notifications. A missing settings host or an invalid
 file returns `ok: false`; project-only registrations are not editable here.
 
-`mcp.settings.save` accepts `{name, revision, changes, create?: boolean}`. With
+`mcp.settings.save` accepts `{session_key?, name, revision, changes, create?: boolean,
+secret_changes?}` or `{session_key?, name, revision, remove: true}`. Removal is
+exclusive of changes and creation. It returns `server: null`, stops the user
+registration and leaves project files untouched. A shadowed trusted project
+entry can start on the next explicit reload or workspace startup. With
 `create: true`, the name must be absent from both the file and live manager;
 the supplied fields define a new server. A missing user file reads as an empty
 configuration with a stable revision and is created only after successful
 candidate discovery. Shutdown/removal invalidates pending creation. Omitted fields retain
 existing values; null removes a field; supplied `env`/`headers` objects replace the
-whole corresponding record. Server rename is rejected. Validation and candidate
-connection precede the guarded file commit and live registry swap. Success returns
+whole corresponding record. For per-key edits, `secret_changes` maps `env` and/or
+`headers` to objects with string replacements and null deletions. Omitted keys
+are preserved. Do not mix whole-record and per-key operations on the same field.
+Server rename and mutations of project or runtime registrations are rejected.
+Every open native workspace stages the affected server before one guarded file
+commit and registry swap. Unrelated servers are untouched. Disabled entries
+retain settings without connecting. Native tools refresh on the next turn.
+External agents receive MCP configuration when a new chat is established. Success returns
 `{ok: true, revision, warnings, server}` and refreshes runtime tool inventory.
+For stdio launches, a leading `~/` in the executable or an individual argument
+expands against the runtime host's home directory, not the candidate's `env`.
+There is no shell expansion, and the settings retain the literal supplied values.
 A refresh failure is a successful settings commit with a warning to restart.
 Stale revisions, file locks, invalid configuration and failed connections return
-`ok: false`, preserving the current live registration. Client disconnect cancels
-a pending candidate before commit; an active connect must settle before cleanup.
+`ok: false`, preserving the current live registration. A candidate connection or
+discovery failure returns `{ok: false, code: "mcp_candidate_failed", error}` with
+fixed diagnostic text and confirms the candidate was not committed. Clients may
+keep the draft and revision for an explicit, user-initiated retry. A missing or
+unrecognized outcome does not confirm noncommit; reload before retrying.
+Client disconnect cancels a pending candidate before commit; an active connect
+must settle before cleanup.
 The transport must retain its normal authenticated/trusted client boundary: this
 RPC can change executable commands and must never be exposed as a model tool.
 
@@ -2691,7 +2814,7 @@ messages are scrubbed of both.
 | -------------------- | ------ | ------ | ----- |
 | `hub.models.catalog` | `{}` | `{ ok:true, hostname, profiles:[{ name, label, provider, default_model, signs_in }] }` | One row per stored provider profile. |
 | `hub.models.options` | `{ profile, model? }` | `{ ok:true, profile, provider, models:[{ id, label? }], models_note?, model, efforts:[{ effort, description? }], default_effort: string \| null }` | `models` comes from the daemon's model discovery; when listing fails it falls back to the configured model (plus models cached on the profile) and sets `models_note`. `model` is the requested model or the profile's. `efforts` are the selectable reasoning levels, resolved as `reasoning_levels` does. Unknown profile: `{ ok:false, code:"unknown_profile", error }`. |
-| `hub.model.complete` | `{ profile, model, effort?, system, messages, tools, max_tokens? }` | `{ ok:true, text, tool_calls:[{ id, name, arguments }], usage:{ input_tokens, output_tokens } }` | One non-streaming completion through the profile's provider client. `messages` are chat messages (`system`/`user`/`assistant` with optional `tool_calls`/`tool` with `tool_call_id`), `tools` are `{ type:"function", function:{ name, description, parameters } }`; `arguments` in the result is a JSON string. Bounds: request JSON at most 1 MiB, `max_tokens` 1–8192 (default 2048), at most 2 concurrent completions, no time limit unless `XERXES_HUB_MODEL_TIMEOUT_MS` sets one (at least 15 s); the completion is aborted when it is cancelled or the connection closes. Failures: `{ ok:false, code, error }` with `code` one of `unknown_profile`, `invalid_request` (oversize, bad shape, unsupported `effort`, a model the profile cannot serve), `busy`, `provider_failed`, `timeout`. `effort` maps onto the same thinking request fields the turn loop uses (`off` sends none). |
+| `hub.model.complete` | `{ profile, model, effort?, system, messages, tools, max_tokens? }` | `{ ok:true, text, tool_calls:[{ id, name, arguments }], usage:{ input_tokens, output_tokens } }` | One non-streaming completion through the profile's provider client. The two shared completion slots remain capped. An additional tool-free voice question slot is available only to the embedded local supervisor through its in-process stream callback. `messages` are chat messages (`system`/`user`/`assistant` with optional `tool_calls`/`tool` with `tool_call_id`), `tools` are `{ type:"function", function:{ name, description, parameters } }`; `arguments` in the result is a JSON string. Bounds: request JSON at most 1 MiB, `max_tokens` 1–8192 (default 2048), at most 2 concurrent completions, no time limit unless `XERXES_HUB_MODEL_TIMEOUT_MS` sets one (at least 15 s); the completion is aborted when it is cancelled or the connection closes. Failures: `{ ok:false, code, error }` with `code` one of `unknown_profile`, `invalid_request` (oversize, bad shape, unsupported `effort`, a model the profile cannot serve), `busy`, `provider_failed`, `timeout`. `effort` maps onto the same thinking request fields the turn loop uses (`off` sends none). |
 
 **Shared lessons (`lessons_sync_v1`).** `runtime.status` and `initialize` advertise
 `lessons_sync_v1_supported: true`. `lessons.shared.list` and `lessons.shared.apply`
@@ -2767,7 +2890,7 @@ with JSON-RPC error code `-32001` and a message `hub_auth rejected (<reason>): .
 `params_mismatch`, `unknown_hub`, `hub_not_enrolled_for_project`,
 `hub_not_enrolled_for_workspace`, `replayed_nonce`, `session_mismatch`,
 `lifetime_too_long`, `enrollment_unavailable`). It never degrades to an anonymous
-human. `permission_response` and `question_response` bind the signed `session_id` to
+human. `permission_response`, `plan_response` and `question_response` bind the signed `session_id` to
 the interaction's own session instead of the connection's.
 
 **Scopes per method.** A verified request must hold the scope its method needs, else
@@ -2776,6 +2899,7 @@ the error `hub_auth refused: ...` (code `-32001`):
 `session.steer`; `turn.cancel`/`cancel`/`subagent.interrupt` → `session.cancel`;
 `acp.reconnect` → `session.submit` (reconnects/resumes only the session's existing saved external ACP binding; on Antigravity, Hub-owner human only);
 `permission_response` → `permission.respond`; `question_response` → `question.respond`;
+`plan_response` → `permission.delegated` for XERXES only;
 `set_model` → `session.configure`; `session.goal` mutations → `goal.write` (a bare
 `/goal` or `milestone` read needs `session.read`); reads (`session.open`,
 `session.history`, `session.active_list`, `session.list`, `goal.inspect`,
@@ -2827,6 +2951,25 @@ use `origin: "agent"` (`TurnOrigin` and `HarnessOrigin` gain `agent`): `goal_tur
 is `false`, so the human-only guards (goal, lesson, reflection, `learning.review`,
 monitor/process/schedule tools) refuse it. `turn_begin` additively carries
 `author: { display_name, principal_kind, principal_id, user_id? }` for hub turns.
+
+**Desktop chat voice.** `initialize` advertises `voice_chat_supported: true`.
+Only with this capability may Desktop send `turn.submit` with `session_key`,
+`submission_id`, plain `text`, and `voice_chat: { session_id, runtime }` where
+`runtime` is `xerxes`, `claude-code` or `codex`. This restricts admission to
+the already attached chat and runtime, checked again at launch. It grants no
+human-input provenance. Hub and Superagent delegation, Antigravity, slash
+commands, images, display aliases, personalization and `if_busy` are refused.
+Success returns `{ ok: true, duplicate?: true }`. Only `turn-active` permits
+waiting for a new turn. `interaction-pending` requires on-screen input and
+`voice-unavailable` rejects a stale or unsupported target. No speech is
+submitted as a steer or an interaction response.
+
+An explicit voice stop uses `turn.cancel` with that same `session_key` and
+`voice_chat: { session_id, runtime }`. The daemon checks the connection,
+chat, runtime and active turn before cancellation, including when a card
+is pending. It refuses `drop_pending_steers` on this path. An `ok: true`
+acknowledges the request without confirming that the runner has exited.
+No card response is issued.
 
 **Admission.** `turn.submit` takes optional `if_busy: "refuse" | "steer"` (default
 `refuse`, today's behavior, answering `{ ok:false, code:"turn-active" }`). Hub and

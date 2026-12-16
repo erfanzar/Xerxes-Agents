@@ -6,8 +6,9 @@ import { randomUUID } from 'node:crypto'
 
 import type { NotebookScope } from './memory.js'
 import { assertScopeFields, CONTROL_CHAR_RE, requireBoundedBytes, ScheduledTimer, StmtCache } from './storeUtils.js'
+import { ensureWakeOrigin, type StoredOrigin, type WakeScope } from './wakes.js'
 
-export interface Schedule extends NotebookScope {
+export interface Schedule extends WakeScope {
   readonly id: string; readonly name: string; readonly cronExpr: string; readonly timezone: string
   readonly reason: string; readonly enabled: boolean; readonly nextRunAt: number
   readonly lastRunAt: number | null; readonly lastStatus: string | null; readonly runCount: number
@@ -23,6 +24,7 @@ export interface ParsedCron {
   readonly months: ReadonlySet<number>; readonly daysOfWeek: ReadonlySet<number>; readonly domWildcard: boolean; readonly dowWildcard: boolean
 }
 interface ScheduleRow {
+  origin: StoredOrigin
   id: string; owner: string; thread: string; workspace: string; name: string; cron_expr: string; timezone: string
   reason: string; enabled: number; next_run_at: number; last_run_at: number | null; last_status: string | null
   run_count: number; created_at: number; updated_at: number
@@ -148,7 +150,7 @@ export function nextCronMatch(expr: string, afterMs: number, timeZone = 'UTC'): 
 }
 
 const toSchedule = (r: ScheduleRow): Schedule => ({
-  id: r.id, owner: r.owner, thread: r.thread, workspace: r.workspace, name: r.name, cronExpr: r.cron_expr,
+  id: r.id, origin: r.origin, owner: r.owner, thread: r.thread, workspace: r.workspace, name: r.name, cronExpr: r.cron_expr,
   timezone: r.timezone, reason: r.reason, enabled: r.enabled === 1, nextRunAt: r.next_run_at,
   lastRunAt: r.last_run_at, lastStatus: r.last_status, runCount: r.run_count, createdAt: r.created_at, updatedAt: r.updated_at,
 })
@@ -174,6 +176,7 @@ export class SupervisorSchedules {
       last_run_at INTEGER, last_status TEXT, run_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS hub_superagent_schedules_due ON hub_superagent_schedules(enabled, next_run_at);
       CREATE INDEX IF NOT EXISTS hub_superagent_schedules_owner ON hub_superagent_schedules(owner, updated_at DESC);`)
+    ensureWakeOrigin(db, 'schedules')
   }
 
   private assertActiveBudget(owner: string): void {
@@ -181,7 +184,7 @@ export class SupervisorSchedules {
     if (active >= MAX_ACTIVE_SCHEDULES_PER_OWNER) throw new Error(`Active schedule budget exceeded (max ${MAX_ACTIVE_SCHEDULES_PER_OWNER} per owner)`)
   }
 
-  create(scope: NotebookScope, input: CreateScheduleInput): Schedule {
+  create(scope: WakeScope, input: CreateScheduleInput): Schedule {
     this.check(scope)
     if (!this.options.authorized(scope)) throw new Error('Owner no longer authorized')
     const name = input.name.trim()
@@ -192,8 +195,8 @@ export class SupervisorSchedules {
     const now = this.clock(), nextRunAt = nextCronMatch(cronExpr, now, timezone), enabled = input.enabled ?? true, id = `sched-${randomUUID()}`
     this.s.tx(() => {
       if (enabled) this.assertActiveBudget(scope.owner)
-      this.s.q(`INSERT INTO hub_superagent_schedules (id,owner,thread,workspace,name,cron_expr,timezone,reason,enabled,next_run_at,last_run_at,last_status,run_count,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?)`).run(id, scope.owner, scope.thread, scope.workspace, name, cronExpr, timezone, reason, enabled ? 1 : 0, nextRunAt, now, now)
+      this.s.q(`INSERT INTO hub_superagent_schedules (id,owner,thread,workspace,name,cron_expr,timezone,reason,enabled,next_run_at,last_run_at,last_status,run_count,created_at,updated_at,origin)
+        VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,0,?,?,?)`).run(id, scope.owner, scope.thread, scope.workspace, name, cronExpr, timezone, reason, enabled ? 1 : 0, nextRunAt, now, now, scope.origin ?? 'untrusted')
     })
     this.refresh()
     return this.require(scope, id)
@@ -219,14 +222,15 @@ export class SupervisorSchedules {
       .all(owner, Math.max(1, Math.min(200, limit))).map(toSchedule)
   }
 
-  toggle(scope: NotebookScope, id: string, enabled: boolean): Schedule {
+  toggle(scope: WakeScope, id: string, enabled: boolean): Schedule {
     const existing = this.require(scope, id)
     if (enabled && !this.options.authorized(scope)) throw new Error('Owner no longer authorized')
     const now = this.clock(), nextRunAt = enabled ? nextCronMatch(existing.cronExpr, now, existing.timezone) : existing.nextRunAt
     this.s.tx(() => {
       if (enabled && !existing.enabled) this.assertActiveBudget(scope.owner)
-      this.s.q('UPDATE hub_superagent_schedules SET enabled=?, next_run_at=?, updated_at=? WHERE id=? AND owner=? AND thread=? AND workspace=?')
-        .run(enabled ? 1 : 0, nextRunAt, now, id, scope.owner, scope.thread, scope.workspace)
+      this.s.q(`UPDATE hub_superagent_schedules SET enabled=?, next_run_at=?, updated_at=?,
+        origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=? AND owner=? AND thread=? AND workspace=?`)
+        .run(enabled ? 1 : 0, nextRunAt, now, scope.origin ?? 'untrusted', id, scope.owner, scope.thread, scope.workspace)
     })
     this.refresh()
     return this.require(scope, id)

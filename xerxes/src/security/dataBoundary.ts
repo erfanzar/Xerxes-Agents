@@ -61,6 +61,7 @@ const WRITE_TARGET_KEYS: Readonly<Record<string, readonly string[]>> = {
 const DIRECTORY_LIST_TOOLS = new Set(['ListDir', 'list_directory'])
 const DATA_PROCESSOR_WRITE_OPERATIONS: Readonly<Record<string, string>> = { CSVProcessor: 'write', JSONProcessor: 'save' }
 const OUTBOUND_CONTENT_TOOLS = new Set([
+  'gmail_search', 'gmail_read', 'gmail_draft', 'gmail_send', 'calendar_list', 'calendar_create', 'calendar_update', 'calendar_delete',
   'APIClient', 'send_message', 'vision_analyze', 'text_to_speech', 'transcribe_audio', 'image_generate', 'generate_image',
   'WebScraper', 'RSSReader', 'URLAnalyzer', 'DuckDuckGoSearch', 'GoogleSearch',
   'web.open', 'web.click', 'web.search_query', 'web.image_query', 'web.weather', 'web.finance', 'web.sports',

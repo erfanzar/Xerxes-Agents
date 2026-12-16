@@ -3,6 +3,7 @@
 
 import type { ProviderProfile } from '../bridge/profiles.js'
 import { contextCalibrationRatio, estimateContextTokens } from '../context/windowUsage.js'
+import { isRecord } from '../core/parse.js'
 import type { LlmClient } from '../llms/client.js'
 import type { ProviderOverrides } from '../llms/providerRegistry.js'
 import { parseRoutingConfig } from '../routing/config.js'
@@ -44,14 +45,20 @@ export function turnKind(text: string): StepKind {
 }
 
 const asContextMessage = (m: unknown): Readonly<Record<string, unknown>> =>
-  typeof m === 'object' && m !== null && !Array.isArray(m) ? m as Readonly<Record<string, unknown>> : { role: 'user', content: typeof m === 'string' ? m : String(m ?? '') }
+  isRecord(m) ? m : { role: 'user', content: typeof m === 'string' ? m : String(m ?? '') }
 
 export function estimateTurnRoutingTokens(session: TurnRoutingSession, model: string, text: string): number {
   const messages = [...session.messages.map(asContextMessage), ...(text ? [{ role: 'user', content: text }] : [])]
-  const raw = estimateContextTokens(messages, {
+  const tools = session.requestScaffold?.toolSchemas
+  let history: readonly Readonly<Record<string, unknown>>[] = messages
+  if (tools?.length && !isRecord(session.metadata.acp_binding)) {
+    const search: typeof import('../streaming/toolSearchHistory.js') = require('../streaming/toolSearchHistory.js')
+    history = search.projectToolSearchHistory(messages, tools)
+  }
+  const raw = estimateContextTokens(history, {
     model,
     ...(session.requestScaffold?.systemPrompt ? { systemPrompt: session.requestScaffold.systemPrompt } : {}),
-    ...(session.requestScaffold?.toolSchemas?.length ? { toolSchemas: session.requestScaffold.toolSchemas } : {}),
+    ...(tools?.length ? { toolSchemas: tools } : {}),
   })
   return Math.ceil(raw * contextCalibrationRatio(session.metadata, model))
 }

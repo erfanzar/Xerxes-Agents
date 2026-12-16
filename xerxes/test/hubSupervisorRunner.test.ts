@@ -25,7 +25,8 @@ function say(world: World, text = 'what is going on?', who = 'alice'): void {
 describe('supervisor tool ceiling', () => {
   test('every forbidden tool is refused by the ceiling and absent from the registry', () => {
     for (const name of [...SUPERVISOR_FORBIDDEN_TOOLS, 'permission_response', 'learning.review', 'goal.decision', 'update_goal', 'set_permission_mode', 'slash', 'rpc']) expect(() => assertSupervisorToolCeiling([name])).toThrow()
-    const world = makeWorld(), names = world.registry.definitions().map(d => d.function.name); expect(names).toHaveLength(22)
+    const world = makeWorld(), names = world.registry.definitions().map(d => d.function.name); expect(names).toHaveLength(23)
+    expect(names).toContain('answer_plan')
     for (const name of ['workspace_write', 'workspace_edit', 'workspace_run', 'swarm_launch', 'swarm_post', 'answer_permission', 'tasks_search', 'task_records']) expect(names).toContain(name)
     for (const name of ['permission_response', 'permission.respond', 'question.respond', ...SUPERVISOR_FORBIDDEN_TOOLS]) expect(names).not.toContain(name)
     expect(world.registry.get('permission_response')).toBeUndefined()
@@ -43,6 +44,95 @@ describe('supervisor tool ceiling', () => {
   test('a cost quota needs a model that reports cost', () => {
     expect(() => makeRunner(makeWorld(), scriptedModel([reply('x')]).model, { quotas: { maxCostUsdPerWindow: 1 } })).toThrow('reports cost')
   })
+})
+
+describe('queued supervisor requests', () => {
+  function voiceRunner(world: World, model: SupervisorModelPort, onQueued = () => {}) {
+    return new SupervisorRunner({
+      threads: world.threads, registry: world.registry, model, persona: 'XERXES',
+      scopeReader: (id, requester) => world.threads.scopeReader(world.threads.get(id)!, requester),
+      localVoice: () => ({ work: true, isOwner: () => true, onQueued, onAction() {}, onText() {}, onBoundary() {}, onEnd() {} }),
+    })
+  }
+
+  for (const source of ['voice', 'text'] as const) {
+    test(`queued ${source} reaches the model once after 90 Autopilot notices`, async () => {
+      const world = makeWorld(), requester = world.user('owner'), threadId = world.threads.privateFor(requester).id
+      const author = { id: requester.id, name: 'Owner' }
+      const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      const scripted = scriptedModel([reply('Earlier work finished.'), reply('Checking now.')])
+      let queued = 0
+      const runner = voiceRunner(world, {
+        ...scripted.model,
+        async complete(request) {
+          if (!scripted.requests.length) { started.resolve(); await release.promise }
+          return scripted.model.complete(request)
+        },
+      }, () => { queued++ })
+      const first = world.threads.append({ threadId, role: 'user', author, text: 'Start a long task.' }).message
+      const busy = runner.enqueue({ threadId, requester, causalMessageId: first.id })
+      await started.promise
+      const text = 'Check the build from the queue.'
+      const message = world.threads.append({ threadId, role: 'user', source, author, text }).message
+      const pending = runner.enqueue({ threadId, requester, causalMessageId: message.id, ...(source === 'voice' ? { voiceText: text } : {}) })
+      for (let i = 1; i <= 90; i++) world.threads.append({ threadId, role: 'system', text: `Autopilot did: step ${i}` })
+      expect(world.threads.messagesFor(threadId, requester.id, 40).some(m => m.id === message.id)).toBe(false)
+      expect(queued).toBe(source === 'voice' ? 1 : 0)
+      release.resolve()
+      const [earlier, result] = await Promise.all([busy, pending])
+      expect(earlier.stop).toBe('completed')
+      expect(result).toMatchObject({ stop: 'completed', reply: { causalMessageId: message.id } })
+      expect(scripted.requests).toHaveLength(2)
+      const context = scripted.requests[1]!.messages
+      expect(context.at(-1)).toEqual({ role: 'user', content: `Owner${source === 'voice' ? ' (spoken)' : ''}: ${text}` })
+      expect(context.filter(m => String(m.content).includes(text))).toHaveLength(1)
+      expect(context.length).toBeLessThanOrEqual(40)
+      expect(context.some(m => String(m.content).includes('Autopilot did: step 90'))).toBe(true)
+    })
+  }
+
+  test('restoring an older request still excludes later spoken questions and their replies', async () => {
+    const world = makeWorld(), requester = world.user('owner'), threadId = world.threads.privateFor(requester).id
+    const author = { id: requester.id, name: 'Owner' }
+    const original = world.threads.append({ threadId, role: 'user', author, source: 'voice', text: 'Run the checks.' }).message
+    for (let i = 0; i < 41; i++) world.threads.append({ threadId, role: 'system', text: 'Autopilot did: refresh' })
+    const later = world.threads.append({ threadId, role: 'user', author, source: 'voice', text: 'Later question?' }).message
+    world.threads.append({ threadId, role: 'xerxes', causalMessageId: later.id, text: 'Later answer.' })
+    const scripted = scriptedModel([reply('Running.')])
+    const result = await voiceRunner(world, scripted.model).enqueue({ threadId, requester, causalMessageId: original.id, voiceText: original.text })
+    expect(result.stop).toBe('completed')
+    const messages = scripted.requests[0]!.messages
+    expect(messages.at(-1)?.content).toBe('Owner (spoken): Run the checks.')
+    expect(messages.some(m => String(m.content).includes('Later'))).toBe(false)
+  })
+
+  test('a voice request without a causal ID cannot fall through as a typed turn', async () => {
+    const world = makeWorld(), requester = world.user('owner'), threadId = world.threads.privateFor(requester).id
+    const scripted = scriptedModel([reply('Unexpected.')])
+    const result = await voiceRunner(world, scripted.model).enqueue({ threadId, requester, voiceText: 'Run the checks.' })
+    expect(result.stop).toBe('denied')
+    expect(scripted.requests).toHaveLength(0)
+  })
+
+  for (const reason of ['missing message', 'foreign author', 'text source', 'other thread', 'hidden audience', 'system role', 'non-owner', 'shared thread', 'foreign private thread']) {
+    test(`voice refuses a displaced request before calling the model (${reason})`, async () => {
+      const world = makeWorld(), requester = world.user(reason === 'non-owner' ? 'alice' : 'owner')
+      const owner = reason === 'foreign private thread' ? world.user('alice') : requester
+      const threadId = reason === 'shared thread' ? 'shared' : world.threads.privateFor(owner).id
+      const voiceText = 'Run the checks.'
+      const causalMessageId = reason === 'missing message' ? 'no-such-message' : world.threads.append({
+        threadId: reason === 'other thread' ? world.threads.privateFor(requester, true).id : threadId,
+        role: reason === 'system role' ? 'system' : 'user', source: reason === 'text source' ? 'text' : 'voice',
+        author: { id: reason === 'foreign author' ? 'alice' : requester.id, name: 'Owner' }, text: voiceText,
+        ...(reason === 'hidden audience' ? { audience: ['alice'] } : {}),
+      }).message.id
+      for (let i = 0; i < 41; i++) world.threads.append({ threadId, role: 'system', text: 'Autopilot did: refresh' })
+      const scripted = scriptedModel([reply('Unexpected.')])
+      const result = await voiceRunner(world, scripted.model).enqueue({ threadId, requester, voiceText, causalMessageId })
+      expect(result).toMatchObject({ stop: 'denied', detail: 'voice requires a private message from the owner', modelCalls: 0 })
+      expect(scripted.requests).toHaveLength(0)
+    })
+  }
 })
 
 describe('supervisor runner', () => {

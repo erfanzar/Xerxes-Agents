@@ -1,0 +1,386 @@
+// Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
+// Licensed under the Apache License, Version 2.0.
+
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+
+import { VoiceOrb } from '../../client/VoiceOrb.js'
+import { micLevel } from '../../client/voiceOrbMotion.js'
+import { tierDownloadBytes } from '../../client/voiceModelManifest.js'
+import { isPlainObject } from '../../client/wireSchema.js'
+import { browserCallModels, browserCallOutput } from '../../mobile/voice/call/browser.js'
+import { CallEngine, STREAM_NOTICES } from '../../mobile/voice/call/engine.js'
+import { browserLiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
+import { voiceViewOf, type VoiceView } from '../voiceView.js'
+import { useDesktopNavigation } from './DesktopPanels.js'
+import { isVscodeHost } from './host.js'
+import { Icon } from './Icon.js'
+import { createLocalSuperagentSession, type LocalDaemonBridge } from './localSuperagentClient.js'
+import { phononSpeech, selectedSpeaker } from './phononSpeech.js'
+import { store } from './store.js'
+import { cleanTranscript, preferencesKey, readVoicePreferences, speechPcm, voiceChange } from './voiceInput.js'
+import { listenForWake } from './wakeWord.js'
+import { connectChatVoice, connectVoice, voiceChatProblem, voiceChatTarget, voiceOrbInput, type VoiceChat } from './voiceSession.js'
+
+const mb = (n: number) => Math.round(n / 1e6)
+type Destination = { bridge: LocalDaemonBridge } | { chat: VoiceChat | string }
+const StartVoice = createContext<((destination: Destination) => void) | null>(null)
+export const LiveVoiceActive = createContext(false)
+export const WakeStatus = createContext<'Listening' | 'Off' | 'Mic error'>('Off')
+const Stage = createContext<{ target: 'supervisor' | 'chat'; mount(node: HTMLDivElement | null): void; requests: ReactNode } | null>(null)
+export const useVoiceTarget = () => useContext(Stage)?.target
+export const SHOW_VOICE_CHAT = 'xerxes:show-voice-chat'
+
+/** Only the visible, pinned chat mounts a slot. The engine is owned by the
+ * shell, never by the slot, so changing pages cannot restart capture. */
+export function VoiceSurface({ children }: { children?: ReactNode }): ReactElement | null {
+  const stage = useContext(Stage)
+  if (!stage) return null
+  return <section className="voice-surface" aria-label="Live voice">
+    <div className="voice-surface__slot" ref={stage.mount} />
+    <div className="voice-surface__requests">{children}{stage.requests}</div>
+  </section>
+}
+
+/** The shell stays mounted across page and thread changes. Keep the call's
+ * local XERXES subscription independent of the page's selected Satrap. */
+export function LiveVoiceHost({ children, requests }: { children: ReactNode; requests?: ReactNode }): ReactElement {
+  const [destination, setDestination] = useState<Destination>()
+  const [mirror, setMirror] = useState<VoiceView | null>(null)
+  const [slot, mount] = useState<HTMLDivElement | null>(null), [ready, setReady] = useState(false)
+  const navigate = useDesktopNavigation()
+  const exit = () => { setReady(false); setDestination(undefined) }
+  const show = useRef<(target?: Destination) => void>(() => {})
+  show.current = (target = destination) => {
+    if (!target) return
+    if ('bridge' in target) {
+      navigate('xerxes')
+      window.dispatchEvent(new Event(SHOW_VOICE_CHAT))
+    } else { store.setTab('activity'); navigate(null) }
+  }
+  useEffect(() => {
+    const { voice, onVoiceView } = window.xerxes
+    if (isVscodeHost() || !onVoiceView || !voice) return
+    let current = true
+    const off = onVoiceView(view => {
+      current = false
+      if (view === 'end') exit()
+      else if (view === 'show') show.current()
+      else setMirror(view)
+    })
+    void voice('call-view', { current: true }).then(view => {
+      if (current) setMirror(voiceViewOf(view))
+    }).catch(() => { /* An older host has no workspace mirror. */ })
+    return () => { current = false; off() }
+  }, [])
+  useEffect(() => {
+    store.setVoiceMirror(!!mirror)
+    return () => store.setVoiceMirror(false)
+  }, [!!mirror])
+  const active = !!(destination || mirror)
+  const [wake, setWake] = useState(() => readVoicePreferences().wake === true)
+  const [dictating, setDictating] = useState(false)
+  const [wakeStatus, setWakeStatus] = useState<'Listening' | 'Off' | 'Mic error'>('Off')
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      if (!(event instanceof StorageEvent) || !event.key || event.key === preferencesKey) setWake(readVoicePreferences().wake === true)
+    }
+    const start = () => setDictating(true), stop = () => setDictating(false)
+    window.addEventListener(voiceChange, refresh); window.addEventListener('storage', refresh)
+    window.addEventListener('xerxes:dictation-start', start); window.addEventListener('xerxes:dictation-end', stop)
+    return () => {
+      window.removeEventListener(voiceChange, refresh); window.removeEventListener('storage', refresh)
+      window.removeEventListener('xerxes:dictation-start', start); window.removeEventListener('xerxes:dictation-end', stop)
+    }
+  }, [])
+  useEffect(() => {
+    setWakeStatus('Off')
+    if (!wake || active || dictating || isVscodeHost()) return
+    const { voice, superagentCall: call, onSuperagentEvent: onEvent } = window.xerxes
+    const capture = browserLiveCaptureDeps(new URL('./voice-worklet.js', location.href).href)
+    if (!voice || !call || !onEvent || !capture) { setWakeStatus('Mic error'); return }
+    let disposed = false, probing = false, retryAfter = 0
+    const failed = () => { if (!disposed) setWakeStatus('Mic error'); retryAfter = Date.now() + 15000; console.warn('Wake word paused. Check microphone access and on-device English Speech.') }
+    const listener = listenForWake(capture, async clip => {
+      const words = await voice('wake-recognize', { bytes: speechPcm(clip) })
+      return typeof words === 'string' ? words : ''
+    }, () => {
+      if (!disposed && readVoicePreferences().wake) {
+        const target = { bridge: { call, onEvent } }
+        setDestination(current => current ?? target)
+        show.current(target)
+      }
+    }, failed, open => { if (!disposed) setWakeStatus(open ? 'Listening' : 'Off') })
+    const sync = async () => {
+      if (disposed || probing || Date.now() < retryAfter) return
+      probing = true
+      try {
+        const eligible = await voice('wake-state')
+        if (!disposed) listener.enable(eligible === true)
+      } catch { listener.enable(false); failed() } finally { probing = false }
+    }
+    const restart = () => { listener.enable(false); retryAfter = 0; void sync() }
+    navigator.mediaDevices.addEventListener('devicechange', restart)
+    window.addEventListener('pageshow', restart)
+    const timer = setInterval(sync, 1500); void sync()
+    return () => {
+      disposed = true; clearInterval(timer); listener.enable(false)
+      navigator.mediaDevices.removeEventListener('devicechange', restart)
+      window.removeEventListener('pageshow', restart)
+    }
+  }, [wake, active, dictating])
+  return <StartVoice.Provider value={active ? null : target => { setDestination(target); show.current(target) }}>
+    <Stage.Provider value={destination && ready ? { target: 'bridge' in destination ? 'supervisor' : 'chat', mount, requests } : null}>
+      <LiveVoiceActive.Provider value={active}><WakeStatus.Provider value={wakeStatus}>{children}</WakeStatus.Provider></LiveVoiceActive.Provider>
+    </Stage.Provider>
+    {destination ? <LiveVoice destination={destination} exit={exit} slot={slot} setReady={setReady} returnTo={() => show.current()} />
+      : mirror && createPortal(<VoiceStage {...mirror} returnTo={() => { void window.xerxes.voice?.('call-view', { show: true }) }} />, document.body)}
+  </StartVoice.Provider>
+}
+
+type StageControls = { returnTo(): void } | { exit(): void; toggleMute(): void; muted: boolean; locked?: boolean }
+export function VoiceStage(props: VoiceView & StageControls & { readSamples?: () => Float32Array | undefined }): ReactElement {
+  const { state, level, readSamples } = props
+  const orb = <VoiceOrb state={state} level={level} {...(readSamples ? { readSamples } : {})} />
+  if ('returnTo' in props) return <div className="live-voice-edge">
+    <button className="live-voice live-voice--corner" type="button" title="Return to live voice" aria-label="Return to live voice" onClick={props.returnTo}>{orb}</button>
+  </div>
+  const label = props.muted ? 'Unmute microphone' : 'Mute microphone'
+  return <div className="voice-stage">
+    <div className="voice-stage__orb">{orb}</div>
+    <div className="voice-stage__controls">
+      <button className="voice-stage__mute" type="button" aria-label={label} title={label} aria-pressed={props.muted} disabled={props.locked} onClick={props.toggleMute}>
+        <Icon name="mic" size={22} />
+      </button>
+      <button className="live-voice__end" type="button" aria-label="End live voice" title="End live voice (Esc)" onClick={props.exit}>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M1 14.8C1 11.6 6 8 12 8s11 3.6 11 6.8c0 .7-.5 1.2-1.2 1.2h-4.1c-.7 0-1.2-.5-1.2-1.2v-2.4a15 15 0 0 0-9 0v2.4c0 .7-.5 1.2-1.2 1.2H2.2c-.7 0-1.2-.5-1.2-1.2Z" /></svg>
+      </button>
+    </div>
+  </div>
+}
+
+function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
+  destination: Destination; exit(): void; slot: HTMLDivElement | null; setReady(ready: boolean): void; returnTo(): void
+}): ReactElement {
+  const [notice, setNotice] = useState('Checking local English voice models…')
+  const [error, setError] = useState(''), [orb, setOrb] = useState<VoiceView>()
+  const [muted, setMuted] = useState(false), [locked, setLocked] = useState(false)
+  const control = useRef<CallEngine | undefined>(undefined)
+  const latest = useRef<{ samples: Float32Array; at: number } | undefined>(undefined)
+  const readSamples = () => latest.current && performance.now() - latest.current.at < 140 ? latest.current.samples : undefined
+  useEffect(() => {
+    if (orb && !slot) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
+          document.querySelector('dialog[open],[role="dialog"][aria-modal="true"],[role="menu"]')) return
+      event.preventDefault(); event.stopPropagation(); exit()
+    }
+    document.addEventListener('keydown', escape)
+    return () => document.removeEventListener('keydown', escape)
+  }, [!!orb, slot, exit])
+  useEffect(() => {
+    let closed = false, entered = false, working = false, failed = false
+    let engine: CallEngine | undefined, link: ReturnType<typeof connectVoice | typeof connectChatVoice> | undefined
+    let unsubscribe: (() => void) | undefined, unwatch: (() => void) | undefined, unpin: (() => void) | undefined
+    let poll: ReturnType<typeof setInterval> | undefined, reset: ReturnType<typeof setTimeout> | undefined
+    let fallback: SpeechSynthesisUtterance | undefined
+    const voice = window.xerxes.voice
+    const session = 'bridge' in destination ? createLocalSuperagentSession(destination.bridge) : undefined
+    const chat = 'chat' in destination ? destination.chat : undefined
+    let sent: VoiceView | undefined, lastSent = 0
+    const paint = () => {
+      if (closed || !entered || !engine) return
+      const next = voiceOrbInput(engine.getSnapshot(), working, failed)
+      // The canvas reads raw frames directly. Only phase and playback need
+      // React updates, never each individual microphone fluctuation.
+      const level = next.state === 'speaking' ? next.level : 0
+      setOrb(old => old?.state === next.state && old.level === level ? old : { state: next.state, level })
+      // Only a different workspace needs meter updates over IPC.
+      if (window.xerxes.onVoiceView && (sent?.state !== next.state ||
+          (document.documentElement.hasAttribute('data-occluded') && performance.now() - lastSent >= 60))) {
+        sent = next; lastSent = performance.now()
+        const samples = readSamples()
+        const view = samples && next.state !== 'speaking' && next.state !== 'error' ? { ...next, level: micLevel(samples) } : next
+        void voice?.('call-view', { orb: view }).catch(() => { /* Window closed. */ })
+      }
+    }
+    const inputLost = () => {
+      if (closed) return
+      clearTimeout(reset); failed = true; paint()
+      reset = setTimeout(() => { failed = false; paint() }, 4200)
+    }
+    const fail = (text: string, outputFailed = false) => {
+      if (closed) return
+      if (outputFailed) {
+        setLocked(true)
+        clearTimeout(reset); failed = true; paint()
+        // No PCM is available for echo rejection on this last-resort path.
+        if (engine && !engine.getSnapshot().muted) engine.mute(true)
+        // If a worker or capture failed we can only use an installed voice.
+        const local = window.speechSynthesis?.getVoices().find(v => v.localService && /^en(?:-|$)/iu.test(v.lang))
+        if (local && !fallback) {
+          fallback = new SpeechSynthesisUtterance(text); fallback.voice = local
+          window.speechSynthesis.speak(fallback)
+        }
+      } else {
+        inputLost(); engine?.announce(text)
+      }
+    }
+    const cleanup = () => {
+      if (closed) return
+      closed = true; clearInterval(poll); clearTimeout(reset)
+      control.current = undefined; latest.current = undefined
+      unsubscribe?.(); unwatch?.(); link?.close(); engine?.hangup(); session?.dispose(); unpin?.()
+      if (fallback) window.speechSynthesis.cancel()
+      void voice?.('call-view', { active: false }).catch(() => { /* Window closed. */ })
+    }
+    const stop = (message: string) => {
+      if (closed) return
+      cleanup()
+      setReady(false); setOrb(undefined); setError(message)
+    }
+    // Keep new replies that arrive during local model preparation. The
+    // pending callback still suppresses cards resolved before playback.
+    const buffered: { text: string; pending?: () => boolean }[] = []
+    const sink = {
+      speak(text: string, pending?: () => boolean) {
+        if (entered) engine?.announce(text, pending)
+        else buffered.push(pending ? { text, pending } : { text })
+      },
+      interrupt: () => engine?.interrupt(),
+      error: fail, inputLost, stop,
+      working: (busy: boolean) => { if (working !== busy) { working = busy; paint() } },
+    }
+    const start = async () => {
+      if (typeof chat === 'string') throw new Error(chat)
+      if (chat) {
+        const problem = voiceChatProblem(chat, store.getSnapshot())
+        if (problem) throw new Error(problem)
+        unpin = store.pinVoiceChat()
+      }
+      if (!voice) throw new Error('Live voice needs the matching desktop runtime.')
+      const active = await voice('call-view', { active: true, orb: { state: 'working', level: 0 } })
+      if (closed) return
+      if (active !== true) throw new Error('End the other live voice session before starting one here.')
+      if (chat) {
+        link = connectChatVoice(chat, store, window.xerxes, sink)
+        if (closed) return
+      }
+      if (session) {
+        await session.open()
+        if (closed) return
+        const snap = session.getSnapshot()
+        if (snap.hub.supervisor.phase === 'error') throw new Error(snap.hub.supervisor.error || 'Could not connect to XERXES.')
+        if (snap.hub.supervisorConfig.status !== 'configured') throw new Error('Choose a model for XERXES before starting live voice.')
+        if (!snap.liveVoice) throw new Error('Live voice needs the matching desktop runtime. Restart the runtime and try again.')
+      }
+      const capture = browserLiveCaptureDeps(new URL('./voice-worklet.js', location.href).href)
+      if (!capture) throw new Error('A microphone and audio playback are required for live voice.')
+      poll = setInterval(() => {
+        void voice('call-progress').then(p => {
+          if (!closed && poll && isPlainObject(p) && typeof p.loaded === 'number') {
+            setNotice(`Downloading and verifying local English models… ${mb(p.loaded)} of ${mb(typeof p.total === 'number' ? p.total : tierDownloadBytes('standard'))} MB`)
+          }
+        }).catch(() => { /* The preparation request reports the terminal error. */ })
+      }, 250)
+      let native = false, phonon = false, recognitionOnly = false
+      try {
+        const ready = await voice('call-prepare', { speaker: selectedSpeaker() })
+        native = isPlainObject(ready) && ready.native === true
+        phonon = isPlainObject(ready) && ready.phonon === true
+        recognitionOnly = isPlainObject(ready) && ready.recognitionOnly === true
+      }
+      catch { throw new Error('Local voice models are missing or could not be verified. Check your connection and free space, then try again.') }
+      finally { clearInterval(poll); poll = undefined }
+      if (closed) return
+      setNotice('Starting local speech… Allow microphone access if prompted.')
+      engine = new CallEngine({
+        capture: { async open(signal) {
+          const stream = await capture.open(signal)
+          return { ...stream, onFrame(send) {
+            stream.onFrame(samples => {
+              if (!closed && !signal.aborted && !engine?.getSnapshot().muted) {
+                latest.current = { samples, at: performance.now() }
+                if (document.documentElement.hasAttribute('data-occluded') && performance.now() - lastSent >= 60) paint()
+              }
+              send(samples)
+            })
+          } }
+        } }, output: browserCallOutput,
+        models() {
+          const local = browserCallModels(location.href, recognitionOnly)
+          const synthesize = async (text: string, signal: AbortSignal) => {
+            if (native) {
+              signal.throwIfAborted()
+              const pcm = await voice('call-synthesize', { text }).catch(() => null)
+              signal.throwIfAborted()
+              if (isPlainObject(pcm) && pcm.samples instanceof Float32Array && typeof pcm.sampleRate === 'number') {
+                return { samples: pcm.samples, sampleRate: pcm.sampleRate }
+              }
+              native = false
+            }
+            return local.synthesize(text, signal)
+          }
+          return { ...local, synthesize, ...(phonon ? { streamSpeech: phononSpeech(voice, synthesize) } : {}) }
+        },
+        stream: {
+          transcript: text => link?.transcript(cleanTranscript(text, readVoicePreferences())), interrupted: () => link?.interrupted(), failed: reason => link?.failed(reason),
+        },
+      })
+      await engine.start('standard')
+      if (closed) return
+      const call = engine.getSnapshot()
+      if (call.phase !== 'listening') {
+        if (call.error?.includes('denied')) throw new Error('Microphone access denied. Allow Xerxes Agents in your system microphone settings and try again.')
+        throw new Error('The microphone or local speech models could not start. Check your input device and try again.')
+      }
+      entered = true; control.current = engine; store.showInteraction(); setReady(true)
+      unsubscribe = engine.subscribe(() => {
+        const { phase, endReason, error, muted } = engine!.getSnapshot()
+        setMuted(muted)
+        if (muted) latest.current = undefined
+        if (phase === 'error' || endReason) { setLocked(true); link?.close() }
+        if (endReason === STREAM_NOTICES.stopped) {
+          clearTimeout(reset); failed = true; paint()
+        } else if (phase === 'error' || endReason) fail(error === STREAM_NOTICES.stopped ? error : 'Voice stopped. Close the orb and try again.', true)
+        else paint()
+      })
+      for (const { text, pending } of buffered) engine.announce(text, pending)
+      buffered.length = 0
+      if (session) {
+        const supervisor = link = connectVoice(session, sink)
+        const approvals = () => {
+          const { approval, waitingInteractions } = store.getSnapshot()
+          // A question can be in front of a permission in the desktop queue.
+          supervisor.approval(approval?.id ?? waitingInteractions?.find(item => 'id' in item)?.id)
+        }
+        unwatch = store.subscribe(approvals); approvals()
+      }
+      paint()
+    }
+    void start().catch((e: unknown) => {
+      if (closed) return
+      stop(e instanceof Error ? e.message : 'Could not start live voice.')
+    })
+    return cleanup
+  }, [destination])
+  if (orb) return slot ? createPortal(<VoiceStage {...orb} readSamples={readSamples} exit={exit} muted={muted} locked={locked}
+    toggleMute={() => control.current?.mute(!muted)} />, slot)
+    : createPortal(<VoiceStage {...orb} readSamples={readSamples} returnTo={returnTo} />, document.body)
+  return createPortal(<section className="live-voice live-voice--setup" aria-label="Live voice">
+    <strong>Live voice</strong>
+    <p role={error ? 'alert' : 'status'}>{error || notice}</p>
+    <button className="btn" type="button" onClick={exit}>{error ? 'Close' : 'Cancel'}</button>
+  </section>, document.body)
+}
+
+export function LiveVoiceButton({ bridge, disabled }: { bridge?: LocalDaemonBridge; disabled: boolean }): ReactElement {
+  const start = useContext(StartVoice)
+  const label = bridge ? 'Start live voice' : 'Start live voice in this chat'
+  return <button className={bridge ? 'btn' : 'cchip composer__icon'} type="button" disabled={disabled || !start}
+    onClick={() => start?.(bridge ? { bridge } : { chat: voiceChatTarget(store.getSnapshot()) })} title={label} aria-label={label}>
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M2 7v2M5 4v8M8 2v12M11 5v6M14 7v2" />
+    </svg>{bridge && ' Live voice'}
+  </button>
+}

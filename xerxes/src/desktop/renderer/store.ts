@@ -19,6 +19,7 @@ import { useRef, useSyncExternalStore } from 'react'
 
 import { todoItemsOf, todosFromResult, type TodoItem } from './todoState.js'
 import { pageIsBackground, pageIsInactive } from './pageVisibility.js'
+import { allowProfileNavigation } from './profileNavigation.js'
 import { hideWorkspaceInState, normalizeWorkspacePath, setThreadInboxState, unhideWorkspaceInState } from './threadInbox.js'
 import type { WorkspaceContext } from '../main/contextNavigation.js'
 import type { ComposerImage, FreshDraft, FreshTaskOptions, TaskTemplate, WorkspaceWindowOptions } from '../freshTask.js'
@@ -47,6 +48,8 @@ import { selectedSession, rememberSession } from './sessionPreference.js'
 import { historyBlocks, readHistoryPage, type HistoryPage } from './history.js'
 import { connectionFailureKind } from './connectionFailure.js'
 import { desktopCall, desktopError, text } from './desktopRpc.js'
+import { isVscodeHost } from './host.js'
+import { legacyMcpConfig, parseLegacyMcpStatus, parseMcpConfigSnapshot, type McpConfigSnapshot } from './mcpStatus.js'
 import { learningCounts, readLearningList, type LearningAction, type LearningCounts, type LearningList, type LearningResult, type LearningTarget } from './learning.js'
 import {
   applySwarmStatusDelta,
@@ -210,7 +213,7 @@ export interface AcpCatalogResult {
 }
 export interface ApprovalDiff { readonly path: string; readonly oldText?: string; readonly newText?: string }
 export interface ApprovalOption { readonly optionId: string; readonly name: string; readonly kind: string; readonly warning?: string }
-export interface DesktopApproval extends Approval { readonly allowPermanent?: boolean; readonly diff?: ApprovalDiff; readonly diffs?: readonly ApprovalDiff[]; readonly options?: readonly ApprovalOption[] }
+export interface DesktopApproval extends Approval { readonly canDelegatePlan?: boolean; readonly planId?: string; readonly reviewingPlan?: boolean; readonly allowPermanent?: boolean; readonly diff?: ApprovalDiff; readonly diffs?: readonly ApprovalDiff[]; readonly options?: readonly ApprovalOption[] }
 export interface CompletionHintItem { readonly value: string; readonly label: string; readonly meta: string; readonly kind: 'command' | 'skill'; readonly badge?: string; readonly runtimeProvider?: string }
 export interface AcpSessionBinding {
   readonly session_id: string; readonly agent_id: string; readonly name: string; readonly provider: AcpAgentProvider
@@ -625,6 +628,9 @@ export interface Snapshot {
   readonly learningReviewBusy?: boolean; readonly learningResults?: Readonly<Record<string, LearningResult>>
   readonly learningOpen?: boolean; readonly learningOpenRevision?: number; readonly learningProposalId?: string
   readonly connection: Connection; readonly noWorkspace: boolean; readonly submissionPending?: boolean
+  readonly personalizationSupported?: boolean
+  readonly voiceChatSupported?: boolean
+  readonly steeringPending?: boolean
   readonly cwd: string; readonly model: string; readonly currentAgentPreset: string; readonly agentPresets: readonly AgentPreset[]; readonly agentPresetsError: string | null
   readonly channels: readonly ChannelRow[]; readonly channelsAvailable: boolean; readonly channelsConfigured: boolean; readonly channelsLoading?: boolean; readonly channelsError?: string
   readonly terminals: readonly TerminalRow[]; readonly terminalsLoading: boolean; readonly terminalsError: string | null
@@ -632,6 +638,7 @@ export interface Snapshot {
   readonly branch: string; readonly daemonWarning: string | null
   readonly runtimeUpdate?: 'checking' | 'waiting' | 'restarting' | 'failed'; readonly runtimeUpdateMessage?: string; readonly runtimeBlockers?: readonly string[]
   readonly costUsd: number | null; readonly costBasis: 'subscription' | null; readonly mcpStatus: Readonly<Record<string, McpServerStatus>>
+  readonly mcpConfig?: McpConfigSnapshot | null | undefined
   readonly models: readonly ModelChoice[]; readonly contextTokens: number | null; readonly computerUseWanted: boolean; readonly contextMax: number | null
   readonly ttftMs: number | null; readonly tokensPerSecond: number | null; readonly llmDurationMs: number; readonly llmSteps: number
   readonly toolDurationMs: number; readonly toolSteps: number; readonly inputTokens: number; readonly outputTokens: number
@@ -853,6 +860,33 @@ export function inflightStartedAtMs(inflight: unknown): number | null {
   return sec !== null && sec > 0 ? Math.round(sec * 1000) : null
 }
 
+// Native inflight.assistant flattens every text delta across tool calls. Match
+// whole stored messages, allowing whitespace differences only at their edges.
+function legacyAssistantTail(assistant: string, parts: readonly string[], paged: boolean): string {
+  const first = parts[0]?.trim()
+  if (!first || /… \[truncated \d+ KB in history preview\] …/.test(assistant)) return assistant
+  let cursor = 0
+  if (paged) {
+    // The prompt and start of the reply fell off the page. A shared call ID
+    // identifies the turn, but a repeated fragment cannot identify its offset.
+    // Prefer the entire visible run: a board link may occur many times.
+    const run = parts.join('').trim()
+    const anchor = assistant.includes(run) ? run : first
+    cursor = assistant.indexOf(anchor)
+    if (cursor < 0 || assistant.lastIndexOf(anchor) !== cursor) return assistant
+    if (cursor && /[\p{L}\p{N}]$/u.test(assistant.slice(0, cursor)) && /^[\p{L}\p{N}]/u.test(anchor)) return assistant
+  }
+  for (const raw of parts) {
+    if (assistant.startsWith(raw, cursor)) { cursor += raw.length; continue }
+    while (cursor < assistant.length && /\s/.test(assistant[cursor]!)) cursor++
+    const text = raw.trim()
+    if (!assistant.startsWith(text, cursor)) return assistant
+    cursor += text.length
+  }
+  const rest = assistant.slice(cursor)
+  return rest.trim() ? rest : ''
+}
+
 export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { readonly user?: string; readonly startedAtMs?: number } | null {
   const record = recOf(inflight)
   if (!record) return null
@@ -886,14 +920,12 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
       }
     }
     const tail = anchor >= 0 ? existingBlocks.slice(anchor) : []
-    // Legacy runtimes concatenate assistant deltas across tool calls. The transcript
-    // stores those same paragraphs in separate blocks, with tool results between.
-    const agentParts = tail.filter(b => b.kind === 'agent').map(b => b.text.trim())
+    const agentParts = tail.filter(b => b.kind === 'agent').map(b => b.text)
     return {
-      joinedAssistant: agentParts.join(''),
+      agentParts, startsAtTool: earliest >= 0 && anchor === earliest,
       users: tail.filter(b => b.kind === 'user').map(b => b.text.trim()),
       thinking: new Set(tail.filter(b => b.kind === 'thinking').map(b => b.text.trim())),
-      agents: new Set(agentParts),
+      agents: new Set(agentParts.map(t => t.trim())),
     }
   }
   const replayTools = (chronological = false): void => {
@@ -959,19 +991,33 @@ export function applyInflightTurn(builder: BlockBuilder, inflight: unknown): { r
     return { ...(hydratedUser ? { user: hydratedUser } : {}), ...(startedAtMs !== null ? { startedAtMs } : {}) }
   }
   const cleanRawUser = rawUser && !isLegacyHarnessPrompt(rawUser) ? withoutTurnContext(rawUser).trim() : ''
-  const legacyToolIds = tools.map((rt, idx) => { const t = recOf(rt); return t && str(t.name).trim() ? (str(t.id).trim() || `inflight-${idx}`) : '' }).filter(Boolean)
+  let sharedCall = false
+  const legacyToolIds = tools.map((rt, idx) => {
+    const t = recOf(rt)
+    if (!t || !str(t.name).trim()) return ''
+    const id = str(t.id).trim()
+    if (id && existingToolIds.has(id)) sharedCall = true
+    return id || `inflight-${idx}`
+  }).filter(Boolean)
   const seen = sliceTurnTail(cleanRawUser, legacyToolIds, new Set(assistant.trim() ? [assistant.trim()] : []), new Set(thinking.trim() ? [thinking.trim()] : []))
+  const paged = sharedCall && seen.startsAtTool
   let userCursor = 0
   if (cleanRawUser) {
     hydratedUser = cleanRawUser
     const nextMatch = seen.users.indexOf(cleanRawUser, userCursor)
     if (nextMatch >= 0) userCursor = nextMatch + 1
-    else builder.pushUser(cleanRawUser)
+    else if (!paged) builder.pushUser(cleanRawUser)
   }
   if (thinking.trim() && !seen.thinking.has(thinking.trim())) { seen.thinking.add(thinking.trim()); builder.push('think_part', { think: thinking }) }
   replayTools()
-  if (assistant && !seen.agents.has(assistant.trim()) && seen.joinedAssistant !== assistant.trim()) {
-    builder.push('text_part', { text: assistant })
+  if (assistant && !seen.agents.has(assistant.trim())) {
+    const anchored = sharedCall && (paged || !cleanRawUser || userCursor > 0)
+    // A long turn can have more history actions than IDs in inflight.tools.
+    // Include visible messages before the first shared call for paged matches.
+    const parts = paged ? existingBlocks.filter(b => b.kind === 'agent').map(b => b.text) : seen.agentParts
+    const rest = anchored ? legacyAssistantTail(assistant, parts, paged)
+      : parts.map(t => t.trim()).join('') === assistant.trim() ? '' : assistant
+    if (rest) builder.push('text_part', { text: rest })
   }
   for (const rawSteer of Array.isArray(record.steers) ? record.steers.filter((v): v is string => typeof v === 'string') : []) {
     const cleanSteer = withoutTurnContext(rawSteer).trim()
@@ -997,6 +1043,7 @@ export const SLICE_ALL = 0x1ff
 
 const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   blocks: SLICE_TRANSCRIPT, log: SLICE_LOG, turnActive: SLICE_TRANSCRIPT | SLICE_COMPOSER | SLICE_TELEMETRY,
+  compacting: SLICE_COMPOSER,
   turnFailed: SLICE_TRANSCRIPT | SLICE_SIDEBAR, failed: SLICE_TRANSCRIPT, turnCount: SLICE_TRANSCRIPT | SLICE_TELEMETRY,
   turnSeconds: SLICE_TELEMETRY, turnStartedAt: SLICE_TELEMETRY | SLICE_TRANSCRIPT, liveFocus: SLICE_TRANSCRIPT | SLICE_TELEMETRY,
   ttftMs: SLICE_TELEMETRY, tokensPerSecond: SLICE_TELEMETRY, llmDurationMs: SLICE_TELEMETRY, llmSteps: SLICE_TELEMETRY,
@@ -1016,6 +1063,7 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   wsMenuOpen: SLICE_OVERLAY | SLICE_SIDEBAR, sessionMenu: SLICE_OVERLAY | SLICE_SIDEBAR, taskModalOpen: SLICE_OVERLAY,
   searchOpen: SLICE_OVERLAY, learningOpen: SLICE_OVERLAY,
   connection: SLICE_CONNECTION | SLICE_COMPOSER, noWorkspace: SLICE_CONNECTION, daemonWarning: SLICE_CONNECTION,
+  personalizationSupported: SLICE_CONNECTION | SLICE_COMPOSER, voiceChatSupported: SLICE_CONNECTION | SLICE_COMPOSER,
   networkRetrying: SLICE_CONNECTION | SLICE_TRANSCRIPT, error: SLICE_CONNECTION | SLICE_TRANSCRIPT,
   waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
   queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
@@ -1100,6 +1148,17 @@ export class Store {
   /** Titles the current card shows, for fleet-snapshot status matching. */
   private started = false
   private sessionKey = `desktop-${Math.random().toString(36).slice(2, 10)}`
+  private voicePinned = false
+  private voiceMirror = false
+  setVoiceMirror(active: boolean): void { this.voiceMirror = active }
+
+  /** Keep this renderer and its event connection attached to the original
+   * session. Other chats use the same navigation path as a running turn. */
+  pinVoiceChat(): () => void {
+    if (this.voicePinned || this.openingSession || this.openingFreshTask) throw new Error('Wait for the chat to open before starting live voice.')
+    this.voicePinned = true
+    return () => { this.voicePinned = false }
+  }
   private historyBefore: string | null = null
   private historyGeneration = 0
   private historySeen = new Set<string>()
@@ -1773,7 +1832,7 @@ export class Store {
     }
   }
 
-  private async submitPrompt(promptText: string, display?: string, images: readonly ComposerImage[] = []): Promise<boolean> {
+  private async submitPrompt(promptText: string, display?: string, images: readonly ComposerImage[] = [], origin?: 'composer'): Promise<boolean> {
     const trimmed = promptText.trim()
     if (!trimmed) return false
     const shown = display?.trim() || trimmed
@@ -1792,6 +1851,7 @@ export class Store {
     try {
       const result = await this.bridge.call('turn.submit', {
         session_key: sessionKey, text: trimmed, submission_id: crypto.randomUUID(),
+        ...(origin === 'composer' && this.frame.personalizationSupported === true && !this.isExternalAcpConnected() ? { personalization_input: true } : {}),
         ...(shown === trimmed ? {} : { display_text: shown }),
         ...(images.length ? { images: images.map(img => ({ media_type: img.mediaType, data: img.data })) } : {}),
       })
@@ -1808,10 +1868,13 @@ export class Store {
 
   private flushSync(): void { this.frameDirty = true; this.materializeFrame(); this.emit(true) }
 
-  async submit(text: string, display?: string, images: readonly ComposerImage[] = []): Promise<boolean> {
+  async submit(text: string, display?: string, images: readonly ComposerImage[] = [], origin?: 'composer'): Promise<boolean> {
     const trimmed = text.trim()
     if (!trimmed) return false
-    if (!trimmed.startsWith('/') || shouldForwardSlashToAcp(trimmed, this.frame.acpBinding)) return this.submitPrompt(trimmed, display, images)
+    // Provenance is opt-in. Synthetic helpers, slash expansions, retries and queued
+    // steers use the ordinary submission path, even if they have no display alias.
+    if (!trimmed.startsWith('/')) return this.submitPrompt(trimmed, display, images, display === undefined ? origin : undefined)
+    if (shouldForwardSlashToAcp(trimmed, this.frame.acpBinding)) return this.submitPrompt(trimmed, display, images)
     const sideCmd = parseSideQuestionSlashCommand(trimmed)
     if (sideCmd) return sideCmd.kind === 'open' ? (this.openSideQuestion(), true) : this.askSideQuestion(sideCmd.question, sideCmd.model)
     const swarmCmd = parseSwarmSlashCommand(trimmed)
@@ -1922,11 +1985,13 @@ export class Store {
   async steerNow(text: string, images: readonly ComposerImage[] = [], promoted?: QueueItem): Promise<boolean> {
     const cleaned = text.trim()
     if (!cleaned && !images.length) return false
-    if (!this.frame.turnActive) return this.submit(cleaned, undefined, images)
-    if (this.interruption) return false
+    const state = this.getSnapshot()
+    if (state.connection !== 'online' || state.compacting || state.submissionPending || this.interruption) return false
+    if (!state.turnActive) return this.submit(cleaned, undefined, images)
     const sessionKey = this.sessionKey
     const interruption = { session: sessionKey, queued: this.queue }
     this.interruption = interruption
+    this.notify(SLICE_COMPOSER)
     const hadPendingInteraction = Boolean(this.frame.approval || this.frame.question)
     try {
       if (this.stopArmTimer !== undefined) { clearTimeout(this.stopArmTimer); this.stopArmTimer = undefined }
@@ -1982,7 +2047,7 @@ export class Store {
     } catch (error) {
       if (this.sessionKey === sessionKey) this.fail(error)
       return false
-    } finally { this.interruption = null }
+    } finally { this.interruption = null; this.notify(SLICE_COMPOSER) }
   }
 
   async promoteQueued(id: number): Promise<boolean> {
@@ -2089,7 +2154,9 @@ export class Store {
     const findRow = () => [...this.frame.sessions, ...this.frame.live].find(s => s.id === id) ?? known
     try {
       const row = findRow()
-      if (this.frame.turnActive) {
+      if (this.voiceMirror && id !== this.frame.currentId &&
+          await this.bridge.openWorkspaceWindow?.(row?.cwd || this.frame.cwd, id, { existingOnly: true })) return false
+      if (this.frame.turnActive || this.voicePinned) {
         if (id === this.frame.currentId) { this.patch({ sessionOpenRevision: this.frame.sessionOpenRevision + 1 }); return false }
         if (!this.bridge.openWorkspaceWindow) throw new Error('This desktop build cannot open another session window. Relaunch the updated app.')
         await this.bridge.openWorkspaceWindow(row?.cwd || this.frame.cwd, id); return false
@@ -2192,7 +2259,7 @@ export class Store {
 
   private startOrOpenFresh(agentPreset?: string): void {
     if (this.frame.connection !== 'online') { this.patch({ workspaceError: 'Not connected to this workspace yet.' }); return }
-    if (this.frame.turnActive) {
+    if (this.frame.turnActive || this.voicePinned) {
       void this.openFreshWorkspace(this.frame.cwd || undefined, agentPreset ? { agentPreset } : {})
       return
     }
@@ -2253,9 +2320,16 @@ export class Store {
   }
 
 
-  approvePlan(requestId: string, mode: 'accept-all' | 'manual'): void {
+  approvePlan(requestId: string, mode?: 'accept-all' | 'manual'): void {
+    if (mode && this.isExternalAcpConnected()) return
     const pending = this.frame.approval
     if (pending?.id === requestId && /^ExitPlanMode(Tool)?$/.test(pending.toolName || pending.action)) this.respondApproval(requestId, 'allow_once', mode)
+  }
+  revisePlan(requestId: string, feedback: string): void {
+    const pending = this.frame.approval
+    if (!feedback.trim() || pending?.id !== requestId || !/^ExitPlanMode(Tool)?$/.test(pending.toolName || pending.action)) return
+    const steer = this.isExternalAcpConnected() ? feedback : `Keep planning; do not execute yet. Revise the plan with this feedback: ${feedback}`
+    this.respondApproval(requestId, 'deny', undefined, steer)
   }
   approve(requestId: string, response: ApprovalResponse): void { this.respondApproval(requestId, response) }
 
@@ -2269,15 +2343,15 @@ export class Store {
     this.sendPermissionResponse(requestId, wire, cleanOptionId)
   }
 
-  private respondApproval(requestId: string, response: ApprovalResponse, planMode?: 'accept-all' | 'manual'): void {
+  private respondApproval(requestId: string, response: ApprovalResponse, planMode?: 'accept-all' | 'manual', planFeedback?: string): void {
     const pending = this.frame.approval
     if (pending?.id !== requestId || (response === 'allow_session' && pending.allowPermanent === false)) return
     const wire = response === 'allow_once' ? 'approve' : response === 'allow_session' ? 'approve_for_session' : 'reject'
     const matched = pending.options?.find(o => response === 'allow_once' ? o.kind === 'allow_once' : response === 'allow_session' ? o.kind === 'allow_always' : o.kind === 'reject_once' || o.kind === 'reject_always')
-    this.sendPermissionResponse(requestId, wire, matched?.optionId, planMode)
+    this.sendPermissionResponse(requestId, wire, matched?.optionId, planMode, planFeedback)
   }
 
-  private sendPermissionResponse(requestId: string, wire: 'approve' | 'approve_for_session' | 'reject', optionId?: string, planMode?: 'accept-all' | 'manual'): void {
+  private sendPermissionResponse(requestId: string, wire: 'approve' | 'approve_for_session' | 'reject', optionId?: string, planMode?: 'accept-all' | 'manual', planFeedback?: string): void {
     const pending = this.frame.approval
     if (pending?.id !== requestId) return
     if (this.submittingInteractions.has(pending)) return
@@ -2293,7 +2367,11 @@ export class Store {
         this.patch({ permissionMode: 'manual' })
       }
       const result = await this.bridge.call('permission_response', { request_id: requestId, response: wire, ...(optionId ? { option_id: optionId } : {}) })
-      if (planMode === 'accept-all' && result.ok === true && this.sessionKey === sessionKey && this.frame.currentId === sessionId) this.setPermissionMode(planMode)
+      // Only the winner may follow up; the response event can precede this RPC reply.
+      if (result.ok === true && this.sessionKey === sessionKey && this.frame.currentId === sessionId) {
+        if (planMode === 'accept-all') this.setPermissionMode(planMode)
+        if (planFeedback) void this.steer(planFeedback)
+      }
       if (!isCurrent()) return
       if (result.ok !== true) { this.builder.push('notification', { severity: 'error', message: str(result.error) || 'approval refused' }); this.notify() }
       else this.resolveInteraction('approval', requestId)
@@ -2422,6 +2500,22 @@ export class Store {
       if (currentThread() && this.peek('question') === stopping) {
         this.patch({ question: { ...question, replyState: 'locked', replyError: desktopError(error) } })
       }
+    }
+  }
+
+  async askPlanReview(requestId: string): Promise<boolean> {
+    const plan = this.frame.approval
+    if (!plan?.canDelegatePlan || plan.toolName !== 'ExitPlanModeTool' || plan.id !== requestId || this.isExternalAcpConnected()) throw new Error('This plan needs your decision.')
+    const reviewing = { ...plan, reviewingPlan: true }
+    this.patch({ approval: reviewing })
+    let accepted = false
+    try {
+      const result = await this.bridge.call('superagent.send', { plan_request_id: requestId, session_id: this.frame.currentId, session_key: this.sessionKey })
+      if (result.ok !== true) throw new Error(str(result.error) || 'XERXES could not review this plan.')
+      accepted = result.accepted === true
+      return accepted
+    } finally {
+      if (!accepted && this.peek('approval') === reviewing) this.patch({ approval: plan })
     }
   }
 
@@ -2812,15 +2906,20 @@ export class Store {
   setTab(tab: WorkspaceTab): void { this.patch({ tab }) }
   openChange(path: string): void { this.patch({ tab: 'changes', changesFocus: { path, at: Date.now() } }) }
 
+  private canLeaveSettings(): boolean {
+    return !this.frame.settingsOpen || this.frame.settingsTab !== 'personalization' || allowProfileNavigation()
+  }
   openSettings(tab?: SettingsTab): void {
+    if (tab && tab !== this.frame.settingsTab && !this.canLeaveSettings()) return
     this.patch({ settingsOpen: true, paletteOpen: false, ...(tab ? { settingsTab: tab } : {}) })
     this.loadModels(); void this.loadProviders(); void this.loadRunMode(); void this.loadAgentPresets()
     if (tab === 'models') void this.loadLocalSetup()
     if (tab === 'channels') this.loadChannels()
     if (tab === 'terminals') this.loadTerminals()
   }
-  closeSettings(): void { this.patch({ settingsOpen: false }) }
+  closeSettings(): void { if (this.canLeaveSettings()) this.patch({ settingsOpen: false }) }
   setSettingsTab(tab: SettingsTab): void {
+    if (tab !== this.frame.settingsTab && !this.canLeaveSettings()) return
     this.patch({ settingsTab: tab })
     if (tab === 'agents') void this.loadAgentPresets()
     if (tab === 'models') { this.loadModels(); void this.loadProviders(); void this.loadRunMode(); void this.loadLocalSetup() }
@@ -2829,7 +2928,7 @@ export class Store {
   }
   togglePalette(): void { this.patch({ paletteOpen: !this.frame.paletteOpen }); this.loadModels(); this.loadCommands() }
   closePalette(): void { this.patch({ paletteOpen: false }) }
-  openPicker(): void { this.patch({ pickerOpen: true, settingsOpen: false, paletteOpen: false, modelMenuOpen: false }); this.loadModels() }
+  openPicker(): void { if (!this.canLeaveSettings()) return; this.patch({ pickerOpen: true, settingsOpen: false, paletteOpen: false, modelMenuOpen: false }); this.loadModels() }
   closePicker(): void { this.patch({ pickerOpen: false }) }
   syncBranch(branch: string | null | undefined): void { const clean = typeof branch === 'string' ? branch.trim() : ''; if (clean !== this.frame.branch) this.patch({ branch: clean }) }
 
@@ -2876,7 +2975,7 @@ export class Store {
     }).catch(error => { if (isCurrent() && !silent) { this.patch({ reasoningLoading: false }); this.fail(error) } })
   }
 
-  openReasoningPicker(): void { this.patch({ reasoningPickerOpen: true, settingsOpen: false, paletteOpen: false, pickerOpen: false, modelMenuOpen: false, wsMenuOpen: false }); this.loadReasoningLevels({ silent: false }) }
+  openReasoningPicker(): void { if (!this.canLeaveSettings()) return; this.patch({ reasoningPickerOpen: true, settingsOpen: false, paletteOpen: false, pickerOpen: false, modelMenuOpen: false, wsMenuOpen: false }); this.loadReasoningLevels({ silent: false }) }
   closeReasoningPicker(): void { this.patch({ reasoningPickerOpen: false }) }
   toggleReasoningPicker(): void { if (this.frame.reasoningPickerOpen) this.closeReasoningPicker(); else this.openReasoningPicker() }
 
@@ -2938,6 +3037,11 @@ export class Store {
 
   async startTask(objective: string, planFirst: boolean, agentPreset?: string, model?: string): Promise<void> {
     if (this.frame.turnActive || this.frame.connection !== 'online') return
+    if (this.voicePinned) {
+      await this.openFreshWorkspace(this.frame.cwd, { draft: { kind: 'template', objective, planFirst,
+        agentPreset: agentPreset || 'default', model: model ?? '' } })
+      return
+    }
     this.patch({ error: null })
     if (!await this.beginFreshTask(agentPreset)) return
     const { sessionKey, isCurrent } = this.captureSessionRequest()
@@ -3185,6 +3289,7 @@ export class Store {
     } catch (error) { this.patch({ agentPresetsError: desktopError(error) }) }
   }
   async draftAgentPreset(): Promise<void> {
+    if (!this.canLeaveSettings()) return
     this.patch({ settingsOpen: false })
     await this.startTask('Help me create a custom Xerxes agent preset. Ask what behavior and capabilities I want, then duplicate a suitable preset, author it, and validate it.', false, 'creator')
   }
@@ -3240,6 +3345,7 @@ export class Store {
   }
 
   openSessionSearch(query = ''): void {
+    if (!this.canLeaveSettings()) return
     this.searchSeq += 1
     this.patch({ searchOpen: true, searchQuery: query, searchResults: [], searchStats: null, searchSearching: query.trim().length >= 2, searchError: null, paletteOpen: false, settingsOpen: false, taskModalOpen: false })
   }
@@ -3359,6 +3465,7 @@ export class Store {
 
   private wentOffline(error?: unknown): void {
     this.lastAcpAgentsLoadedAt = 0
+    this.invalidateMcpStatus()
     this.preparingSubmissions.delete(this.sessionKey)
     if (this.frame.navigating) this.patch({ navigating: null })
     if (error !== undefined) this.patch({ error: error instanceof Error ? error.message : String(error) })
@@ -3595,6 +3702,7 @@ export class Store {
       this.supportsConnectionLease = result.connection_lease_supported === true
       const session = this.sessionOf(result), replay = Array.isArray(result.reconnect_events) ? result.reconnect_events : null
       const sessionId = str(result.session_id ?? session.id)
+      if (sessionId !== this.peek('currentId') || str(result.cwd ?? session.cwd) !== this.peek('cwd')) this.invalidateMcpStatus()
       const preserveLiveTranscript = !explicitNavigation && replay !== null && this.peek('currentId') === sessionId
       const adoptedKey = str(session.key) || (typeof extra.session_key === 'string' ? extra.session_key : '')
       if (!extra.resume_session_id && adoptedKey && adoptedKey !== this.sessionKey) {
@@ -3627,6 +3735,7 @@ export class Store {
       }
       const daemonInTurn = str(session.active_turn_id) !== '', inflightStartedAt = daemonInTurn ? inflightStartedAtMs(session.inflight) : null
       const curTurnActive = this.peek('turnActive')
+      if (daemonInTurn) this.preparingSubmissions.delete(this.sessionKey)
       if (daemonInTurn && !curTurnActive) this.startTurn(inflightStartedAt ?? undefined)
       if (!daemonInTurn) {
         if (curTurnActive) { this.stopTick(); this.builder.finalize() }
@@ -3636,6 +3745,8 @@ export class Store {
       const resolvedTurnSeconds = resolvedTurnStartedAt !== null ? Math.max(0, Math.floor((Date.now() - resolvedTurnStartedAt) / 1000)) : 0
       this.patch({
         connection: 'online', navigating: null, error: null, currentId: sessionId, currentTitle: str(session.title), sessionKey: this.sessionKey,
+        personalizationSupported: result.personalization_supported === true,
+        voiceChatSupported: result.voice_chat_supported === true,
         cwd: str(result.cwd ?? session.cwd), model: str(result.model ?? session.model), planMode: (result.plan_mode ?? session.plan_mode) === true,
         delegationMode: delegationModeValue(result.delegation_mode ?? session.delegation_mode),
         ...(str(result.reasoning_effort) ? { reasoningEffort: str(result.reasoning_effort) } : {}),
@@ -3643,7 +3754,7 @@ export class Store {
         daemonWarning: daemonCompatibilityWarning(result), costUsd: costUsdFromPayload(result),
         costBasis: (result.cost_basis ?? session.cost_basis) === 'subscription' ? 'subscription' : null, contextMax: contextLimit,
         ...(this.peek('currentId') !== sessionId ? { goal: '' } : {}),
-        ...(daemonInTurn ? { turnStartedAt: resolvedTurnStartedAt, turnSeconds: resolvedTurnSeconds } : { turnActive: false, turnSeconds: 0, turnStartedAt: null, queue: this.queue, liveFocus: null, networkRetrying: false }),
+        ...(daemonInTurn ? { turnStartedAt: resolvedTurnStartedAt, turnSeconds: resolvedTurnSeconds } : { turnActive: false, turnSeconds: 0, turnStartedAt: null, queue: this.queue, liveFocus: null, networkRetrying: false, ...(session.status !== 'working' ? { compacting: undefined } : {}) }),
         ...(str(result.permission_mode) ? { permissionMode: str(result.permission_mode) } : {}),
         ...this.telemetryFromSession(session),
       })
@@ -3843,28 +3954,60 @@ export class Store {
   }
   private stopFleetPoll(): void { if (this.fleetPoll) { clearInterval(this.fleetPoll); this.fleetPoll = null } }
 
-  refreshMcpStatus(): Promise<void> {
-    return desktopCall(this.bridge, this.sessionKey, 'session.status', { history_limit: 0 }).then(result => {
-      const raw = recOf(this.sessionOf(result).mcp_status ?? (result as Record<string, unknown>).mcp_status)
-      if (!raw) throw new Error('MCP status is unavailable from this runtime. Check the runtime version and connection.')
-      const statuses: Record<string, McpServerStatus> = {}
-      for (const [name, value] of Object.entries(raw)) {
-        const r = recOf(value)
-        if (r) statuses[name] = { connected: r.connected === true, tools: typeof r.tools === 'number' ? r.tools : 0, resources: typeof r.resources === 'number' ? r.resources : 0, prompts: typeof r.prompts === 'number' ? r.prompts : 0, ...(typeof r.lastError === 'string' && r.lastError ? { lastError: r.lastError } : {}) }
-      }
-      this.patch({ mcpStatus: statuses })
-    })
+  private mcpRequestVersion = 0
+
+  private invalidateMcpStatus(): void {
+    this.mcpRequestVersion++
+    if (this.peek('mcpConfig') !== undefined || Object.keys(this.peek('mcpStatus')).length) this.patch({ mcpConfig: undefined, mcpStatus: {} })
   }
 
-  async reloadMcp(): Promise<void> {
-    try { await desktopCall(this.bridge, this.sessionKey, 'slash', { command: '/reload-mcp' }) }
-    catch (reloadError) {
-      try { await this.refreshMcpStatus() }
-      catch (statusError) { throw new AggregateError([reloadError, statusError], `MCP reload failed and current server status could not be refreshed. ${desktopError(reloadError)}; ${desktopError(statusError)}`, { cause: reloadError }) }
-      throw reloadError
+  async refreshMcpStatus(reconnect = false): Promise<void> {
+    const request = this.captureSessionRequest(), version = ++this.mcpRequestVersion
+    const { cwd, sessionOpenRevision, connection, storageScope, currentId, sessionKey } = this.frame
+    const current = () => request.isCurrent() && version === this.mcpRequestVersion && this.peek('cwd') === cwd && this.peek('storageScope') === storageScope &&
+      this.peek('sessionOpenRevision') === sessionOpenRevision && connection === 'online' && this.peek('connection') === 'online'
+    if (!current()) return
+    let reconnectFailed = false
+    if (reconnect) {
+      const config = this.peek('mcpConfig')
+      if (!config?.hasManager || config.reloadBlocked) throw new Error('Reconnect is unavailable. Check MCP settings and refresh first.')
+      try {
+        const reply = await desktopCall(this.bridge, sessionKey, 'slash', { command: '/reload-mcp' })
+        reconnectFailed = reply.configured !== true || !Array.isArray(reply.servers)
+      } catch { reconnectFailed = true }
+      if (!current()) return
     }
-    await this.refreshMcpStatus()
+    try {
+      const result = await desktopCall(this.bridge, sessionKey, 'mcp.status').catch(() => null)
+      if (!current()) return
+      const config = result && parseMcpConfigSnapshot(result)
+      if (config) this.patch({ mcpConfig: config, mcpStatus: {} })
+      else {
+        if (!sessionKey) throw new Error('No workspace session')
+        // Old mcp.settings.get isn't workspace-scoped on the daemon. Only use its global user
+        // file for a positively matched local native session, and never trust its manager state.
+        const session = await desktopCall(this.bridge, request.sessionKey, 'session.status', { history_limit: 0 })
+        if (!current()) return
+        const info = this.sessionOf(session), runtime = parseLegacyMcpStatus(info.mcp_status ?? session.mcp_status)
+        const legacyScope = () => !!request.sessionKey && request.sessionKey === this.peek('sessionKey') && !!currentId && !!cwd &&
+          !storageScope && !isVscodeHost() && !this.peek('acpBinding') && !info.acp_binding && !info.saved_acp_binding &&
+          info.id === currentId && info.key === request.sessionKey && info.cwd === cwd
+        const settings = legacyScope() ? await desktopCall(this.bridge, request.sessionKey, 'mcp.settings.get').catch(() => null) : undefined
+        if (!current()) return
+        this.patch(settings !== undefined && legacyScope()
+          ? { mcpConfig: legacyMcpConfig(settings, runtime), mcpStatus: {} }
+          : { mcpConfig: null, mcpStatus: runtime })
+      }
+    } catch {
+      if (!current()) return
+      throw new Error(reconnectFailed
+        ? 'MCP reconnect failed and server status could not be refreshed. Check the daemon connection and mcp.json, then retry.'
+        : 'Could not refresh MCP server status. Check the daemon connection and try again.')
+    }
+    if (reconnectFailed) throw new Error('Some MCP servers could not reconnect. Check the saved settings and the daemon logs.')
   }
+
+  reloadMcp(): Promise<void> { return this.refreshMcpStatus(true) }
 
   private sessionsRefresh = 0
   private sessionsRead: { again: boolean } | null = null
@@ -4042,6 +4185,8 @@ export class Store {
       case 'think_part':
         this.setMetricPhase('llm', true); this.builder.push(type, payload); this.notify(SLICE_TRANSCRIPT); return
       case 'notification': {
+        const approval = this.peek('approval')
+        if (payload.category === 'plan_review' && approval?.reviewingPlan && approval.id === payload.request_id) this.patch({ approval: { ...approval, reviewingPlan: false } })
         if (payload.category === 'reflection' && payload.type === 'proposal') void this.refreshLearning()
         if (payload.category === 'slash' && payload.type === 'result') this.slashResult = { sessionKey: this.sessionKey, text: str(payload.body) || str(payload.message) }
         const suggestion = skillSuggestionOf(payload.skill)
@@ -4189,7 +4334,7 @@ export class Store {
         const patch: Record<string, unknown> = {}
         let structural = false
         if (payload.kind === 'compressing') { patch.compacting = str(payload.text) || 'Compacting the conversation…'; structural = true }
-        else if (curCompacting && payload.turn_count !== undefined) { patch.compacting = undefined; structural = true }
+        else if (curCompacting && (payload.kind === 'compaction' || payload.turn_count !== undefined)) { patch.compacting = undefined; structural = true }
         if (payload.kind === 'network_retry') { patch.networkRetrying = true; structural = true }
         if (payload.kind === 'provider_ready') { patch.networkRetrying = false; structural = true }
         if (payload.kind === 'plan') { const t = todoItemsOf(payload.todos); if (t !== null) { patch.todos = t; structural = true } }
@@ -4248,6 +4393,7 @@ export class Store {
         const toolName = str(payload.tool_name) || str(payload.name)
         this.enqueueInteraction({
             id, action: str(payload.action),
+            ...(payload.tool_name === 'ExitPlanModeTool' && payload.can_delegate_plan === true && !this.isExternalAcpConnected() ? { canDelegatePlan: true, ...(str(payload.plan_id) ? { planId: str(payload.plan_id) } : {}) } : {}),
             description: str(payload.description) || `${str(payload.name)} ${str(JSON.stringify(payload.arguments ?? ''))}`.trim(),
             ...(str(payload.tool_call_id) ? { toolCallId: str(payload.tool_call_id) } : {}), ...(toolName ? { toolName } : {}), ...(inputs ? { inputs } : {}),
             ...(str(payload.cwd) ? { cwd: str(payload.cwd) } : {}), ...(str(payload.reason) ? { reason: str(payload.reason) } : {}),
@@ -4284,9 +4430,18 @@ export class Store {
         this.resolveInteraction('question', id, str(payload.elicitation_id) || str(payload.elicitationId))
         return
       }
-      case 'approval_response':
-        this.resolveInteraction('approval', str(payload.request_id) || str(payload.id))
+      case 'approval_response': {
+        const id = str(payload.request_id) || str(payload.id), decision = payload.plan_decision
+        if (payload.decided_by === 'xerxes' && (decision === 'continue' || decision === 'revise')) {
+          const pending = [this.peek('approval'), ...(this.peek('waitingInteractions') ?? [])]
+          if (pending.some(item => item && 'id' in item && item.id === id && item.toolName === 'ExitPlanModeTool')) {
+            this.builder.pushPlanDecision(decision, str(payload.feedback))
+            this.notify()
+          }
+        }
+        this.resolveInteraction('approval', id)
         return
+      }
       case 'turn_end': {
         if (payload.unstarted === true && (this.peek('question') || this.peek('approval'))) return
         const stopReason = typeof payload.stop_reason === 'string' ? payload.stop_reason : ''
@@ -4307,7 +4462,7 @@ export class Store {
         this.turnError = null; this.stopTick(); this.queue = []; this.pendingAgentCalls.clear(); this.activeMetricTools.clear()
         if (![...this.agentMembers.values()].some(m => m.status === 'working' && !m.backgroundTaskId)) this.stopFleetPoll()
         const elapsedSeconds = this.frame.turnStartedAt != null ? Math.max(this.frame.turnSeconds, Math.floor((Date.now() - this.frame.turnStartedAt) / 1000)) : this.frame.turnSeconds
-        this.patch({ turnActive: false, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
+        this.patch({ turnActive: false, compacting: undefined, liveFocus: null, turnSeconds: elapsedSeconds, turnStartedAt: null, turnFailed: this.failure !== null, failed: this.failure, queue: this.queue, metricPhase: null, metricPhaseStartedAt: null, approval: null, question: null, waitingInteractions: [] })
         void this.refreshGoal(); this.refreshFleet(); this.loadSkillSuggestions(); this.loadCreatorTrace(); void this.refreshSessions(); return
       }
       case 'local_setup': {
@@ -4389,6 +4544,7 @@ export class Store {
 
   private resetWorkspaceFolds(): void {
     this.resetInFlightRequests()
+    this.invalidateMcpStatus()
     this.queue = []; this.pendingSteers.clear(); this.recentSteerTexts.clear(); this.changes.clear(); this.foldedToolIds.clear(); this.pendingChangeDeltas.clear()
     this.turnStartTotals = { adds: 0, dels: 0 }; this.logBuf.fill(undefined); this.logHead = 0; this.logCount = 0; this.logView = []; this.logDirty = false; this.metricPhaseValue = null
     if (this.swarmInspectTimer) { clearTimeout(this.swarmInspectTimer); this.swarmInspectTimer = null }
@@ -4419,7 +4575,7 @@ export class Store {
   private startTurn(startedAt?: number): void {
     this.activeMetricTools.clear(); this.stopTick(); this.metricPhaseValue = 'llm'
     const now = Date.now(), anchor = typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0 ? Math.min(now, startedAt) : now
-    this.patch({ turnActive: true, networkRetrying: false, liveFocus: null, failed: null, turnFailed: false, turnSeconds: Math.max(0, Math.floor((now - anchor) / 1000)), turnStartedAt: anchor, metricPhase: 'llm', metricPhaseStartedAt: now })
+    this.patch({ turnActive: true, compacting: undefined, networkRetrying: false, liveFocus: null, failed: null, turnFailed: false, turnSeconds: Math.max(0, Math.floor((now - anchor) / 1000)), turnStartedAt: anchor, metricPhase: 'llm', metricPhaseStartedAt: now })
   }
 
   private stopTick(): void { if (this.tick) { clearInterval(this.tick); this.tick = null } }
@@ -4446,7 +4602,11 @@ export class Store {
     base.log = this.logDirty ? EMPTY_LOG : this.logView
     base.turnCount = this.turnCount
     base.snippets = this.snippets
-    base.submissionPending = this.preparingSubmissions.has(nextKey)
+    // These flags are derived, not event patch fields. Even a transcript-only
+    // notification can settle a pending submit and must wake the composer.
+    const submissionPending = this.preparingSubmissions.has(nextKey), steeringPending = this.interruption?.session === nextKey
+    if (submissionPending !== base.submissionPending || steeringPending !== base.steeringPending) this.dirtyChannels |= SLICE_COMPOSER
+    base.submissionPending = submissionPending; base.steeringPending = steeringPending
     const next = { ...base } as unknown as Snapshot
     if (this.logDirty) Object.defineProperty(next, 'log', { enumerable: true, configurable: true, get: () => this.readLogView() })
     this.frame = next

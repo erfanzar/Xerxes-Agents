@@ -1,8 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-// Private per-recording helper. The renderer owns the microphone. Only mono 16 kHz
-// signed PCM arrives over stdin. No recording paths, network recognizer, or tokens.
+// Private speech helper. The renderer owns the mic and playback. Audio and
+// utterances stay on pipes. No recording paths, network recognizer, or tokens.
 import AVFoundation
 import Foundation
 import Speech
@@ -26,6 +26,10 @@ struct AppleSpeech {
 
     static func run() async throws {
         let args = CommandLine.arguments
+        if args.count == 2, args[1] == "synthesize" {
+            try await synthesize()
+            return
+        }
         guard args.count == 3, SpeechTranscriber.isAvailable else {
             throw Failure("Apple Speech is unavailable on this Mac.")
         }
@@ -79,6 +83,43 @@ struct AppleSpeech {
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         let transcript = try await results.value
         if !live { print(transcript) }
+    }
+
+    // Render an installed system voice to mono float PCM. Never use speak(),
+    // which would bypass the renderer's interrupt, echo guard and level meter.
+    @MainActor
+    static func synthesize() async throws {
+        let data = FileHandle.standardInput.readDataToEndOfFile()
+        guard data.count <= 1200, let text = String(data: data, encoding: .utf8), !text.isEmpty,
+              let voice = AVSpeechSynthesisVoice.speechVoices().first(where: {
+                  $0.language == "en-US" && $0.identifier.hasPrefix("com.apple.") && $0.name == "Samantha"
+              }) else { throw Failure("No local English voice.") }
+        let synthesizer = AVSpeechSynthesizer()
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            var finished = false, started = false
+            synthesizer.write(utterance) { block in
+                if finished { return }
+                guard let pcm = block as? AVAudioPCMBuffer, let samples = pcm.floatChannelData?[0] else {
+                    finished = true
+                    done.resume(throwing: Failure("Unsupported speech format."))
+                    return
+                }
+                if pcm.frameLength == 0 {
+                    finished = true
+                    done.resume()
+                    return
+                }
+                if !started {
+                    var rate = UInt32(pcm.format.sampleRate).littleEndian
+                    FileHandle.standardOutput.write(Data(bytes: &rate, count: 4))
+                    started = true
+                }
+                FileHandle.standardOutput.write(Data(bytes: samples, count: Int(pcm.frameLength) * 4))
+            }
+        }
+        withExtendedLifetime(synthesizer) {}
     }
 
     struct Phrase: Encodable {

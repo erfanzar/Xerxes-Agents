@@ -14,7 +14,12 @@ const prefs: VoicePreferences = { engine: 'apple', language: 'en-US', microphone
 const signal = new AbortController().signal
 
 test('voice settings, shortcut and test appear without opening a microphone', () => {
-  expectMarkupContainsAll(renderToStaticMarkup(<VoiceSettings />), ['Transcribe with', 'Personal dictionary', 'Microphone', 'Test dictation', 'Off'])
+  const html = renderToStaticMarkup(<VoiceSettings />)
+  expectMarkupContainsAll(html, ['Transcribe with', 'Words and corrections', 'Microphone', 'Test dictation', 'Off', 'I say', 'Write it as', 'Add row'])
+  expect(html).not.toContain('<textarea')
+  expect(html.match(/aria-label="Remove row /g)).toHaveLength(29)
+  expect(html.match(/role="switch"/g)).toHaveLength(3)
+  expect([...html.matchAll(/<h3[^>]*>([^<]*)/g)].map(m => m[1])).toEqual(['Speaking voice', 'Wake word', 'Your voice', 'Words and corrections'])
   expect(matchingShortcuts('dictate', true)[0]?.items[0]?.keys).toBe('⌘⇧D')
   expect(matchingShortcuts('Ctrl+Shift+D', false)[0]?.items[0]?.label).toContain('Dictate')
 })

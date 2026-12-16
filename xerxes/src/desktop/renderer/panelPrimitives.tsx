@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { desktopCall, desktopError, type RpcRecord } from './desktopRpc.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 
@@ -91,6 +91,57 @@ export function SettingsRow({ title, subtitle, control, children, className }: {
       {children}
     </div>
   )
+}
+
+export function SettingsSection({ id, title, description, children }: {
+  id?: string; title: ReactNode; description?: ReactNode; children: ReactNode
+}): ReactElement {
+  const heading = useId()
+  return <section className="settings-section-block" aria-labelledby={id ?? heading}>
+    <h3 id={id ?? heading} className="row__t settings-section">{title}</h3>
+    {description && <p className="settings-section-note">{description}</p>}
+    {children}
+  </section>
+}
+
+interface SwitchProps {
+  title: string; checked: boolean; busy?: boolean; disabled?: boolean; onChange: (checked: boolean) => void
+}
+
+/** Use native button activation for both Space and Enter, never a second key handler. */
+export function SettingsSwitch({ title, checked, busy = false, disabled = false, onChange, describedBy }: SwitchProps & { describedBy?: string }): ReactElement {
+  return <button type="button" className={`switch${checked ? ' is-on' : ''}`} role="switch" aria-checked={checked}
+    aria-label={title} aria-describedby={describedBy} aria-busy={busy} disabled={disabled || busy} onClick={() => onChange(!checked)} />
+}
+
+export function SettingsSwitchRow({ description, status, actions, badge, className, ...props }: SwitchProps & {
+  description: ReactNode; status?: ReactNode; actions?: ReactNode; badge?: ReactNode; className?: string
+}): ReactElement {
+  const descriptionId = useId()
+  return <SettingsRow className={`settings-switch-row${className ? ' ' + className : ''}`} title={<>{props.title}{badge}</>}
+    subtitle={<><span id={descriptionId}>{description}</span>{status && <div role="status">{status}</div>}</>}
+    control={<div className="settings-row-actions">{actions}<SettingsSwitch {...props} describedBy={descriptionId} /></div>} />
+}
+
+export function SettingsActionRow({ title, source, status, actions }: {
+  title: ReactNode; source?: string; status: ReactNode; actions?: ReactNode
+}): ReactElement {
+  return <SettingsRow className="settings-action-row" title={<>{title}{source && <span className="settings-source">{source}</span>}</>}
+    subtitle={status} control={<div className="settings-row-actions">{actions}</div>} />
+}
+
+export function SettingsChoices<T extends string>({ label, value, options, onChange, disabled, name }: {
+  label: string; value: T; options: readonly { value: T; label: string; disabled?: boolean }[]
+  onChange: (value: T) => void; disabled?: boolean; name?: string
+}): ReactElement {
+  const group = useId()
+  return <div className="settings-choices" role="radiogroup" aria-label={label}>
+    {options.map(option => <label key={option.value}>
+      <input type="radio" name={name ?? group} value={option.value} checked={value === option.value}
+        disabled={disabled || option.disabled} onChange={() => onChange(option.value)} />
+      <span>{option.label}</span>
+    </label>)}
+  </div>
 }
 
 export function ModalShell({

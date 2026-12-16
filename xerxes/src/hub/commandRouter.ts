@@ -70,6 +70,15 @@ const textAndImages = (args: Record<string, unknown>, idField: string, idVal: st
   const emptyText = args.text === undefined || (typeof args.text === 'string' && !args.text.trim())
   return { text: emptyText && hasImages ? '' : text(args.text, 'text', MAX_TEXT), ...(hasImages ? { images: attached } : {}), [idField]: idVal }
 }
+const buildPlanResponse = (args: Record<string, unknown>): Record<string, unknown> => {
+  shape(args, ['request_id', 'decision', 'feedback'], ['request_id', 'decision'])
+  const { decision, feedback } = args
+  if (decision !== 'continue' && decision !== 'revise') throw invalid('expected continue or revise')
+  if (decision === 'revise' || feedback !== undefined) {
+    if (typeof feedback !== 'string' || !feedback.trim() || [...feedback].length > 2000) throw invalid('expected feedback of 1–2000 characters')
+  }
+  return { request_id: readId(args.request_id, 'args.request_id'), decision, ...(decision === 'revise' ? { feedback } : {}) }
+}
 const buildPermissionResponse = (args: Record<string, unknown>): Record<string, unknown> => {
   shape(args, ['request_id', 'response'], ['request_id', 'response'])
   if (typeof args.response !== 'string' || !(PERMISSION_RESPONSES as readonly string[]).includes(args.response)) throw invalid(`args.response must be one of ${PERMISSION_RESPONSES.join(', ')}`)
@@ -92,6 +101,7 @@ export const COMMAND_SPECS: Readonly<Record<HubCommandAction, CommandSpec>> = Ob
   'permission.respond': { scope: 'permission.respond', method: 'permission_response', needsSession: true, interaction: true, build: buildPermissionResponse },
   'question.respond': { scope: 'question.respond', method: 'question_response', needsSession: true, interaction: true, build: buildQuestionResponse },
   'question.answer': { scope: 'question.delegated', method: 'question_response', needsSession: true, interaction: true, build: buildQuestionResponse },
+  'plan.answer': { scope: 'permission.delegated', method: 'plan_response', needsSession: true, interaction: true, build: buildPlanResponse },
   'permission.answer': { scope: 'permission.delegated', method: 'permission_response', needsSession: true, interaction: true, build: buildPermissionResponse },
   'goal.set': { scope: 'goal.write', method: 'session.goal', needsSession: true, interaction: false, build: singleTextBuild('input', 4000) },
   'model.set': { scope: 'session.configure', method: 'set_model', needsSession: true, interaction: false, build: a => { shape(a, ['model', 'provider_profile'], ['model']); return { model: text(a.model, 'model', MAX_ID), ...(a.provider_profile === undefined ? {} : { provider_profile: text(a.provider_profile, 'provider_profile', MAX_ID) }) } } },
@@ -199,7 +209,7 @@ export class HubCommandRouter {
     const req = parseCommand(params), spec = COMMAND_SPECS[req.action], hash = requestHash(req)
     const target = { workspaceId: req.workspaceId, ...(req.sessionId === undefined ? {} : { sessionId: req.sessionId }) }
     const grants = this.options.identity.grantsFor(context.principal.id), now = this.clock()
-    const autopilotRoute = req.action === 'question.answer' || req.action === 'permission.answer'
+    const autopilotRoute = req.action === 'question.answer' || req.action === 'permission.answer' || req.action === 'plan.answer'
     const autopilotAllowed = !autopilotRoute || (context.principal.kind === 'agent' && context.principal.id === SUPERVISOR_PRINCIPAL_ID && this.options.overlayGrants !== undefined && hasScope(context.principal, this.options.overlayGrants(), target, spec.scope, now))
     if ((context.principal.kind === 'agent' && HUMAN_ONLY_SCOPES.has(spec.scope)) || !autopilotAllowed || !hasScope(context.principal, grants, target, spec.scope, now)) {
       await this.auditBestEffort(context, req, hash); throw new HubProtocolError('forbidden', `not permitted: ${req.action} requires ${spec.scope}`)

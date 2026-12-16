@@ -249,7 +249,7 @@ const WRITE_METHODS: Readonly<Record<string, HubScope>> = {
   'turn.submit': 'session.submit', prompt: 'session.submit', 'acp.reconnect': 'session.submit',
   'turn.steer': 'session.steer', steer: 'session.steer', 'subagent.steer': 'session.steer',
   'turn.cancel': 'session.cancel', cancel: 'session.cancel', 'subagent.interrupt': 'session.cancel',
-  permission_response: 'permission.respond', question_response: 'question.respond',
+  permission_response: 'permission.respond', question_response: 'question.respond', plan_response: 'permission.delegated',
   set_model: 'session.configure', set_reasoning: 'session.configure', set_mode: 'session.configure',
   'session.title': 'session.configure', 'session.delete': 'session.configure',
   'learning.review': 'approvals.manage', 'lessons.shared.apply': 'lessons.sync',

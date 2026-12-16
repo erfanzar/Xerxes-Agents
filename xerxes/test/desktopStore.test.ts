@@ -330,22 +330,90 @@ describe('Store workspace folds', () => {
     await expect(pending).rejects.toThrow('Gateway credentials unavailable'); expect(finished).toBe(true); expect(snap().channels).toEqual([])
   })
 
-  test('MCP status and reload reject typed errors without replacing known server state', async () => {
-    bridge.respondWith(() => ({ session: { mcp_status: { local: { connected: true, tools: 3 } } } }))
-    await store.refreshMcpStatus(); expect(snap().mcpStatus.local?.tools).toBe(3)
-    bridge.respondWith(() => ({ ok: false, error: 'MCP configuration is unreadable' }))
-    await expect(store.refreshMcpStatus()).rejects.toThrow('MCP configuration is unreadable')
-    await expect(store.reloadMcp()).rejects.toThrow('MCP reload failed and current server status could not be refreshed.')
+  test('MCP refresh reads saved disk changes without launching servers or replacing them with session status', async () => {
+    await tick(); bridge.resetCalls()
+    const row = { configured: true, connected: false, enabled: true, live: false, pending: true }
+    let rows: Record<string, unknown> = {}, warnings: string[] = []
+    bridge.respondWith(m => m === 'mcp.status' ? { ok: true, configured: true, config_path: '~/.xerxes/mcp.json', reload_blocked: false, warnings, servers: rows } : { session: { mcp_status: {} } })
+    await store.refreshMcpStatus(); expect(snap().mcpConfig?.rows).toEqual([])
+    rows = { HNG: { ...row, lastError: 'secret-runtime-stderr', env: { KEY: 'secret-value' } }, 'hinge-mcp': { ...row, enabled: false } }
+    warnings = ['Fix invalid entries in mcp.json.']
+    await store.refreshMcpStatus()
+    bridge.push('status_update', { session_id: snap().currentId, mcp_status: {} })
+    expect(snap().mcpConfig).toMatchObject({ path: '~/.xerxes/mcp.json', warnings, rows: [
+      { name: 'HNG', enabled: true, saved: true, live: false, pending: true },
+      { name: 'hinge-mcp', enabled: false, saved: true, live: false },
+    ] })
+    expect(JSON.stringify(snap().mcpConfig)).not.toContain('secret-')
+    expect(bridge.calls).toEqual([1, 2].map(() => ({ method: 'mcp.status', params: { session_key: snap().sessionKey } })))
+  })
+
+  test('older MCP daemons fall back to session runtime status but cannot reconnect', async () => {
+    await tick(); bridge.resetCalls()
+    bridge.respondWith(m => m === 'mcp.status' ? { ok: true, configured: true, servers: {} } : { session: { mcp_status: { local: { connected: true, tools: 3 } } } })
+    await store.refreshMcpStatus(); expect(snap().mcpStatus.local?.tools).toBe(3); expect(snap().mcpConfig).toBeNull()
+    expect(bridge.calls.map(c => c.method)).toEqual(['mcp.status', 'session.status'])
+    await expect(store.reloadMcp()).rejects.toThrow('Reconnect is unavailable')
+    expect(hasCall(bridge, 'slash')).toBe(false)
+    bridge.respondWith(() => ({ ok: false, error: 'secret-runtime-stderr' }))
+    await expect(store.refreshMcpStatus()).rejects.toThrow(/^Could not refresh MCP server status\./)
     expect(snap().mcpStatus.local?.connected).toBe(true)
-    bridge.respondWith(() => ({ session: {} })); await expect(store.refreshMcpStatus()).rejects.toThrow('MCP status is unavailable')
-    bridge.respondWith(() => ({ session: { mcp_status: {} } })); await store.refreshMcpStatus(); expect(snap().mcpStatus).toEqual({})
+  })
+
+  test('an older daemon refreshes the local user file read-only for a matched native session, never its default manager status', async () => {
+    await tick(); bridge.resetCalls()
+    const { currentId: id, sessionKey: key, cwd } = snap()
+    let rows: Record<string, unknown>[] = [], invalid = false, acp = false
+    bridge.respondWith(m => m === 'mcp.status' ? { ok: true, configured: true, servers: {} }
+      : m === 'session.status' ? { ok: true, session: { id, key, cwd, mcp_status: {}, ...(acp ? { acp_binding: { agent_id: 'external' } } : {}) } }
+      : invalid ? { ok: false, error: 'secret-parse-error' } : { ok: true, source: '/Users/fixture/.xerxes/mcp.json', servers: rows })
+    await store.refreshMcpStatus(); expect(snap().mcpConfig?.rows).toEqual([])
+    rows = ['HNG', 'hinge-mcp'].map(name => ({ name, enabled: true, state: { connected: true, lastError: 'secret-state' } }))
+    await store.refreshMcpStatus()
+    expect(snap().mcpConfig).toMatchObject({ legacy: true, path: '~/.xerxes/mcp.json', reloadBlocked: true, rows: [
+      { name: 'HNG', saved: true, live: false, connected: false }, { name: 'hinge-mcp', saved: true, live: false, connected: false },
+    ] })
+    expect(JSON.stringify(snap().mcpConfig)).not.toContain('secret-state')
+    invalid = true; await store.refreshMcpStatus()
+    expect(snap().mcpConfig?.warnings[0]).toContain('Check the daemon host’s mcp.json')
+    expect(JSON.stringify(snap().mcpConfig)).not.toContain('secret-parse-error')
+    acp = true; await store.refreshMcpStatus(); expect(snap().mcpConfig).toBeNull()
+    expect(callsOf(bridge, 'mcp.settings.get')).toEqual(Array.from({ length: 3 }, () => ({ method: 'mcp.settings.get', params: { session_key: key } })))
+    expect(hasCall(bridge, 'slash')).toBe(false)
   })
 
   test('failed MCP reload refreshes disconnected status while preserving the failure', async () => {
-    bridge.respondWith(() => ({ session: { mcp_status: { local: { connected: true, tools: 1 } } } })); await store.refreshMcpStatus()
-    bridge.respondWith(m => m === 'slash' ? { ok: false, error: 'Server failed to reconnect' } : { session: { mcp_status: { local: { connected: false, tools: 0, lastError: 'Process exited' } } } })
-    await expect(store.reloadMcp()).rejects.toThrow('Server failed to reconnect')
-    expect(snap().mcpStatus.local).toMatchObject({ connected: false, tools: 0, lastError: 'Process exited' })
+    await tick(); bridge.resetCalls()
+    const config = { ok: true, configured: true, reload_blocked: false, warnings: [] }
+    const row = { configured: true, enabled: true, live: true, pending: false }
+    bridge.respondWith(() => ({ ...config, servers: { local: { ...row, connected: true, tools: 1 } } })); await store.refreshMcpStatus()
+    bridge.respondWith(m => m === 'slash' ? { ok: false, error: 'secret-runtime-stderr' } : { ...config, servers: { local: { ...row, connected: false, tools: 0 } } })
+    await expect(store.reloadMcp()).rejects.toThrow(/^Some MCP servers could not reconnect\./)
+    expect(snap().mcpConfig?.rows[0]).toMatchObject({ connected: false, tools: 0 })
+    const session_key = snap().sessionKey
+    expect(bridge.calls.slice(-2)).toEqual([{ method: 'slash', params: { command: '/reload-mcp', session_key } }, { method: 'mcp.status', params: { session_key } }])
+  })
+
+  test('MCP refresh ignores older requests and replies from a session left during reconnect', async () => {
+    await tick(); bridge.resetCalls()
+    const old = Promise.withResolvers<Record<string, unknown>>(), reload = Promise.withResolvers<Record<string, unknown>>()
+    const config = { ok: true, configured: true, reload_blocked: false, warnings: [] }
+    const row = { configured: true, enabled: true, live: true, pending: false, connected: true }
+    bridge.respondWith(() => old.promise)
+    const reading = store.refreshMcpStatus()
+    bridge.respondWith(() => ({ ...config, servers: { 'hinge-mcp': row } })); await store.refreshMcpStatus()
+    old.resolve({ ...config, servers: { HNG: row } }); await reading
+    expect(snap().mcpConfig?.rows.map(r => r.name)).toEqual(['hinge-mcp'])
+
+    bridge.respondWith((m, p) => m === 'slash' ? reload.promise : m === 'initialize'
+      ? { ...INIT, session_id: 'fresh01', session: { id: 'fresh01', key: p.session_key, title: '', cwd: '/other-repo' } }
+      : { ok: true, sessions: [] })
+    const reconnecting = store.reloadMcp()
+    store.newChat(); await tick()
+    expect(snap().currentId).toBe('fresh01')
+    reload.resolve({ ok: true, configured: true, servers: [] }); await reconnecting
+    expect(callsOf(bridge, 'mcp.status')).toHaveLength(2)
+    expect(snap().mcpConfig).toBeUndefined()
   })
 
   test('message search clears old choices before debounce and ignores late replies after editing or closing', async () => {
@@ -453,7 +521,7 @@ describe('Store workspace folds', () => {
   test('starts online after initialize and sends the desktop handshake', async () => {
     await tick()
     expect(snap().connection).toBe('online'); expect(snap().model).toBe('kimi-for-coding')
-    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.3' })
+    expect(callsOf(bridge, 'initialize')[0]?.params).toMatchObject({ client_protocol: 35, client_version: '0.10.4' })
     expect(snap().daemonWarning).toBeNull()
   })
 
@@ -1318,6 +1386,82 @@ test('legacy reconnect does not append a second copy of assistant text split acr
   expect(messages()).toEqual(['Preparing.', 'Ready.', 'A new message.'])
 })
 
+describe('legacy flattened reconnect', () => {
+  const link = '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)'
+  const tool = { id: 'shared', name: 'ReadFile', ok: true }
+  const history = (before: string | null, after: string) => {
+    const builder = new BlockBuilder()
+    if (before !== null) {
+      builder.pushUser('Build it')
+      builder.push('text_part', { text: before })
+    }
+    builder.push('tool_call', tool)
+    builder.push('tool_result', { tool_call_id: tool.id, return_value: 'file' })
+    builder.push('text_part', { text: after })
+    builder.finalize()
+    return builder
+  }
+  const text = (b: BlockBuilder) => b.snapshot(true).flatMap(block => block.kind === 'agent' || block.kind === 'user' ? [block.text] : [])
+  const replay = (b: BlockBuilder, assistant: string) => applyInflightTurn(b, { user: 'Build it', assistant, tools: [tool] })
+
+  test('only adds the uncommitted suffix, including indentation, once across repeated snapshots', () => {
+    const b = history(link, 'The signed package.')
+    const partial = link + 'The signed package.\n\n    next  step'
+    replay(b, partial); replay(b, partial); replay(b, partial + ' now')
+    expect(text(b)).toEqual(['Build it', link, 'The signed package.', '\n\n    next  step now'])
+  })
+
+  test('only tolerates whitespace differences at message edges', () => {
+    const b = history('  Started.\n', 'Done  now. ')
+    replay(b, 'Started.\n\nDone  now.')
+    expect(text(b)).toEqual(['Build it', '  Started.\n', 'Done  now. '])
+    replay(b, 'Started.Done now. More.')
+    expect(text(b).at(-1)).toBe('Started.Done now. More.')
+  })
+
+  test('paged history anchored by a real call ID omits earlier prompt and text, retaining new output', () => {
+    const b = history(null, link)
+    const earlier = 'Earlier out of page.' + link
+    expect(replay(b, earlier)).toEqual({ user: 'Build it' })
+    expect(text(b)).toEqual([link])
+    replay(b, earlier + 'Desktop reopened.'); replay(b, earlier + 'Desktop reopened.')
+    expect(text(b)).toEqual([link, 'Desktop reopened.'])
+  })
+
+  test('a page can start before the first shared call, including an otherwise repeated board link', () => {
+    const b = new BlockBuilder()
+    b.push('text_part', { text: link })
+    b.push('tool_call', tool)
+    b.push('tool_result', { tool_call_id: tool.id, return_value: 'file' })
+    b.push('text_part', { text: 'Signed.' }); b.finalize()
+    const assistant = link + 'Earlier.' + link + 'Signed.Desktop.'
+    replay(b, assistant); replay(b, assistant)
+    expect(text(b)).toEqual([link, 'Signed.', 'Desktop.'])
+  })
+
+  test('truncated, mid-word and synthetic-ID matches do not establish an offset', () => {
+    for (const assistant of ['Meanwhile…\n… [truncated 40 KB in history preview] …\nKnown.Result.', 'Unknown.Result.']) {
+      const b = history(null, assistant.startsWith('Meanwhile') ? 'Known.' : 'known.')
+      replay(b, assistant)
+      expect(text(b).at(-1)).toBe(assistant)
+    }
+    const b = new BlockBuilder()
+    b.push('tool_call', { ...tool, id: 'inflight-0' }); b.push('text_part', { text: link }); b.finalize()
+    applyInflightTurn(b, { user: 'New task', assistant: link + 'Next.', tools: [{ name: 'ReadFile' }] })
+    expect(text(b).slice(-2)).toEqual(['New task', link + 'Next.'])
+  })
+
+  test('ambiguous page fragments and unrelated turns are not used to discard output', () => {
+    const b = history(null, 'Repeated.')
+    const ambiguous = 'First.Repeated.Second.Repeated.Third.'
+    replay(b, ambiguous)
+    expect(text(b).at(-1)).toBe(ambiguous)
+    const unrelated = history(link, 'Ready.')
+    applyInflightTurn(unrelated, { user: 'Another task', assistant: link + 'Ready.More.', tools: [{ ...tool, id: 'new' }] })
+    expect(text(unrelated).slice(-2)).toEqual(['Another task', link + 'Ready.More.'])
+  })
+})
+
 for (const source of ['tools', 'messages', 'compact']) test(`live calls recover from finalized history without duplicating tools or erasing an actual failure (${source})`, () => {
   const builder = new BlockBuilder()
   const tools = ['plan', 'failed'].map(id => ({ id, name: 'ExitPlanModeTool', arguments: '{}' }))
@@ -1797,6 +1941,31 @@ test('asking Superagent leaves the native question visible until it has actually
   expect(callsOf(bridge, 'superagent.send')).toHaveLength(1)
 }))
 
+test.each(['auto', 'manual', 'accept-all', ''])('continuing the plan preserves the existing permission mode (%s)', policy => withBoot(async ({ bridge, store }) => {
+  bridge.respondWith(() => ({ ok: true }))
+  if (policy) bridge.push('status_update', { session_id: store.getSnapshot().currentId, permission_mode: policy })
+  const saved = store.getSnapshot().permissionMode
+  if (policy) expect(saved).toBe(policy)
+  bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool', permission_mode: 'plan' })
+  store.approvePlan('stale')
+  store.approvePlan('plan'); store.approvePlan('plan'); await tick()
+  expect(callsOf(bridge, 'permission_response').map(c => c.params)).toEqual([{ request_id: 'plan', response: 'approve' }])
+  expect(bridge.calls.some(c => String(c.params.command).startsWith('/permissions'))).toBe(false)
+  expect(store.getSnapshot().permissionMode).toBe(saved)
+  expect(store.getSnapshot().approval).toBeNull()
+}))
+
+test.each([true, false])('explicit Accept all waits for successful plan approval (%s)', ok => withBoot(async ({ bridge, store }) => {
+  const reply = Promise.withResolvers<Record<string, unknown>>()
+  bridge.respondWith(m => m === 'permission_response' ? reply.promise : { ok: true, permission_mode: 'accept-all' })
+  bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' })
+  store.approvePlan('plan', 'accept-all')
+  expect(callsOf(bridge, 'permission_response')).toHaveLength(1)
+  expect(bridge.calls.some(c => c.params.command === '/permissions accept-all')).toBe(false)
+  reply.resolve({ ok }); await tick()
+  expect(bridge.calls.some(c => c.params.command === '/permissions accept-all')).toBe(ok)
+}))
+
 test('a failed attempt to set manual approval cannot release the plan', () => withBoot(async ({ bridge, store }) => {
   bridge.respondWith(() => ({ ok: false, error: 'Policy change refused' }))
   bridge.push('approval_request', { id: 'plan', tool_name: 'ExitPlanModeTool' })
@@ -1939,4 +2108,70 @@ test('a late ownership check cannot revive an answered question or replace the n
   await tick()
   expect(store.getSnapshot().question?.requestId).toBe('second')
   expect(store.getSnapshot().waitingInteractions).toEqual([])
+}))
+
+test('plan review binds the active request and still lets the owner decide first', () => withBoot(async ({ bridge, store }) => {
+  const reply = Promise.withResolvers<Record<string, unknown>>()
+  bridge.respondWith(method => method === 'superagent.send' ? reply.promise : { ok: true })
+  bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
+  const { currentId, sessionKey } = store.getSnapshot()
+  await expect(store.askPlanReview('stale')).rejects.toThrow('needs your decision')
+  const reviewing = store.askPlanReview('exit')
+  expect(callsOf(bridge, 'superagent.send').map(c => c.params)).toEqual([{ session_id: currentId, session_key: sessionKey, plan_request_id: 'exit' }])
+  expect(store.getSnapshot().approval?.id).toBe('exit')
+  store.approvePlan('exit'); await tick()
+  expect(callsOf(bridge, 'permission_response')[0]?.params).toEqual({ request_id: 'exit', response: 'approve' })
+  expect(store.getSnapshot().approval).toBeNull()
+  reply.resolve({ ok: true, decided: false }); expect(await reviewing).toBe(false)
+  await expect(store.askPlanReview('exit')).rejects.toThrow('needs your decision')
+}))
+
+test('ordinary permissions, aliases, and plans without explicit delegation are never sent', () => withBoot(async ({ bridge, store }) => {
+  for (const [tool_name, can_delegate_plan] of [['Bash', true], ['SetInteractionModeTool', true], ['ExitPlanMode', true], ['ExitPlanModeTool', 'true'], ['ExitPlanModeTool', false]]) {
+    bridge.push('approval_request', { id: 'card', tool_name, can_delegate_plan })
+    expect(store.getSnapshot().approval?.canDelegatePlan).toBeUndefined()
+    await expect(store.askPlanReview('card')).rejects.toThrow('needs your decision')
+    bridge.push('approval_response', { id: 'card' })
+  }
+  expect(hasCall(bridge, 'superagent.send')).toBe(false)
+}))
+
+test('undecided and failed reviews leave the plan for the owner', () => withBoot(async ({ bridge, store }) => {
+  bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
+  bridge.respondWith(() => ({ ok: false, error: 'Unavailable' }))
+  await expect(store.askPlanReview('exit')).rejects.toThrow('Unavailable')
+  bridge.respondWith(() => ({ ok: true, accepted: true }))
+  expect(await store.askPlanReview('exit')).toBe(true)
+  expect(store.getSnapshot().approval?.reviewingPlan).toBe(true)
+  bridge.push('notification', { category: 'plan_review', request_id: 'exit', message: 'XERXES left this decision to you.' })
+  expect(store.getSnapshot().approval?.reviewingPlan).toBe(false)
+  bridge.respondWith(() => ({ ok: true, decided: false }))
+  expect(await store.askPlanReview('exit')).toBe(false)
+  expect(store.getSnapshot().approval?.id).toBe('exit')
+  expect(hasCall(bridge, 'permission_response')).toBe(false)
+}))
+
+test.each(['continue', 'revise'])('XERXES plan decision %s leaves one read-only card and promotes the next request', decision => withBoot(async ({ bridge, store }) => {
+  bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
+  bridge.push('approval_request', { id: 'next', tool_name: 'Bash' })
+  const feedback = decision === 'revise' ? 'Add recovery tests.' : ''
+  const event = { request_id: 'exit', decided_by: 'xerxes', plan_decision: decision, feedback }
+  bridge.push('approval_response', event); bridge.push('approval_response', event)
+  store.approvePlan('exit'); await tick()
+  expect(store.getSnapshot().approval?.id).toBe('next')
+  expect(store.getSnapshot().blocks.filter(b => b.kind === 'notice' && b.planDecision)).toMatchObject([{ planDecision: decision, text: feedback }])
+  expect(hasCall(bridge, 'permission_response')).toBe(false)
+}))
+
+test.each([true, false])('manual revise steers only when its permission response wins (%s)', ok => withBoot(async ({ bridge, store }) => {
+  const reply = Promise.withResolvers<Record<string, unknown>>()
+  bridge.respondWith(method => method === 'permission_response' ? reply.promise : { ok: true })
+  bridge.push('approval_request', { id: 'exit', tool_name: 'ExitPlanModeTool', can_delegate_plan: true })
+  store.revisePlan('exit', 'Add tests.')
+  expect(callsOf(bridge, 'permission_response')[0]?.params).toEqual({ request_id: 'exit', response: 'reject' })
+  expect(hasCall(bridge, 'turn.steer')).toBe(false)
+  bridge.push('approval_response', { request_id: 'exit', ...(!ok ? { decided_by: 'xerxes', plan_decision: 'continue' } : {}) })
+  reply.resolve({ ok }); await tick()
+  expect(hasCall(bridge, 'turn.steer')).toBe(ok)
+  if (ok) expect(callsOf(bridge, 'turn.steer')[0]?.params.content).toContain('Add tests.')
 }))

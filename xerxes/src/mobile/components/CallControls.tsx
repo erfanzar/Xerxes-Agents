@@ -6,6 +6,7 @@ import { useEffect, useSyncExternalStore, type ReactElement } from 'react'
 import { useCallService, useHubState } from '../context.js'
 import { voiceStateLine } from '../voice/call/presentation.js'
 import { isCallActive } from '../voice/call/service.js'
+import { CallDebugCapture } from './CallDebugCapture.js'
 import { CallView } from './CallView.js'
 
 export function AppCallHost(): ReactElement | null {
@@ -45,6 +46,13 @@ export function CallPill(): ReactElement | null {
     <div className="voice-pill" role="region" aria-label="Voice call in progress">
       <button type="button" className="voice-pill-return" aria-label={`Return to voice mode — ${voiceStateLine(state)}`} onClick={() => call.open()}><span className="voice-live-dot" aria-hidden="true" /><span><strong>Voice is on</strong><span className="voice-pill-state" role="status">{voiceStateLine(state)}</span></span><span className="voice-pill-open" aria-hidden="true">↗</span></button>
       <button type="button" className="voice-pill-end" aria-label="End voice call" onClick={() => call.end()}><span aria-hidden="true">×</span></button>
+      {state.debugCaptureEnabled ? <details className="voice-settings">
+        <summary aria-label="Voice debugging">⚙</summary>
+        <div className="voice-settings-panel">
+          <label className="voice-debug-toggle"><input type="checkbox" checked onChange={() => call.setDebugCaptureEnabled(false)} />Keep last utterance for debugging</label>
+          {state.call.debugCapture ? <CallDebugCapture capture={state.call.debugCapture} /> : null}
+        </div>
+      </details> : null}
     </div>
   )
 }

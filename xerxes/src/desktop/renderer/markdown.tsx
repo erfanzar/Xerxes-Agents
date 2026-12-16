@@ -10,6 +10,7 @@ import { CopyButton } from './CopyButton.js'
 import { Icon } from './Icon.js'
 import { ChatImage } from './ImageView.js'
 import { MathView, MermaidBlock, highlightCode } from './richMarkdown.js'
+import { IMMORTALS_BOARD_ACTION as BOARD_ACTION } from './swarmState.js'
 import { ArtifactWidgetEmbed, WidgetFrame } from './WidgetFrame.js'
 
 const CAROUSEL_SLIDE_RE = /^\s*<!--\s*slide\s*-->\s*$/i
@@ -215,6 +216,14 @@ export function looksLikeFilePath(text: string): boolean {
   if (!/^(?:\.{1,2}\/|\/|~\/)?[\w.@+-]+(?:\/[\w.@+-]+)*$/.test(text)) return false
   const dot = text.lastIndexOf('.')
   return dot > 0 && dot > text.lastIndexOf('/') + 1 && FILE_EXTENSIONS.has(text.slice(dot + 1).toLowerCase())
+}
+
+// Reconnected turns can flatten the next update against the generated board
+// link. Only break at a line-leading action, not inline links or punctuation.
+function startsBoardAction(text: string): boolean {
+  if (!text.startsWith(BOARD_ACTION)) return false
+  const suffix = text.slice(BOARD_ACTION.length)
+  return !suffix || suffix.startsWith(BOARD_ACTION) || /^(?:[\p{L}\p{N}]|\*\*[^*\s]|`[^`\s])/u.test(suffix)
 }
 
 function standaloneBoardHint(raw: string): boolean {
@@ -512,11 +521,11 @@ function parseMarkdownCore(markdown: string, prefix: string, streaming: boolean,
   return parseMarkdownLines((markdown.includes('\r') ? markdown.replace(/\r\n?/g, '\n') : markdown).split('\n'), prefix, streaming, depth, keyStart)
 }
 
-function parseMarkdownLines(lines: readonly string[], prefix: string, streaming: boolean, depth: number, keyStart: number): { readonly nodes: ReactElement[]; readonly nextKey: number } {
+function parseMarkdownLines(lines: readonly string[], prefix: string, streaming: boolean, depth: number, keyStart: number, tail?: ReactNode): { readonly nodes: ReactElement[]; readonly nextKey: number } {
   const out: ReactElement[] = []
   let paragraph: Array<{ readonly text: string; readonly hardBreak: boolean }> = [], list: DesktopListLine[] = [], key = keyStart
 
-  const flushParagraph = (): void => {
+  const flushParagraph = (caret?: ReactNode): void => {
     if (!paragraph.length) return
     const nodes: ReactNode[] = []
     for (let idx = 0; idx < paragraph.length; idx += 1) {
@@ -525,6 +534,7 @@ function parseMarkdownLines(lines: readonly string[], prefix: string, streaming:
       nodes.push(pieces.length === 1 && typeof pieces[0] === 'string' ? pieces[0] : <Fragment key={`seg-${idx}`}>{pieces}</Fragment>)
     }
     const hint = paragraph.length === 1 && standaloneBoardHint(paragraph[0]!.text)
+    if (caret) nodes.push(<Fragment key="tail">{caret}</Fragment>)
     out.push(<p key={`${prefix}-p${key++}`} data-board-hint={hint || undefined}>{nodes}</p>)
     paragraph = []
   }
@@ -677,10 +687,19 @@ function parseMarkdownLines(lines: readonly string[], prefix: string, streaming:
     } else {
       flushList()
       const hardBreak = line.endsWith('  ') || line.trimEnd().endsWith('\\')
-      paragraph.push({ text: hardBreak ? line.trimEnd().replace(/\\$/, '').trim() : line.trim(), hardBreak })
+      let text = hardBreak ? line.trimEnd().replace(/\\$/, '').trim() : line.trim()
+      if (!text) { paragraph.push({ text, hardBreak }); continue }
+      while (startsBoardAction(text)) {
+        flushParagraph()
+        paragraph.push({ text: BOARD_ACTION, hardBreak: false })
+        text = text.slice(BOARD_ACTION.length)
+        if (text || i + 1 < lines.length) flushParagraph()
+      }
+      if (text) paragraph.push({ text, hardBreak })
     }
   }
-  flushAll()
+  if (tail && !paragraph.length) { flushAll(); out.push(<Fragment key={`${prefix}-tail`}>{tail}</Fragment>) }
+  else { flushParagraph(tail); flushList() }
   return { nodes: out, nextKey: key }
 }
 
@@ -752,5 +771,8 @@ export const Markdown = memo(function Markdown({ text, className, tail }: { text
   }
   trailingLines.reverse()
   const head = blockStart > 0 ? normalized.slice(0, blockStart - 1) : '', trailing = trailingLines.join(' ')
+  if (trailingLines.some(startsBoardAction)) {
+    return <div className={cls}>{head ? markdownBlocks(head, 'md', true) : null}{parseMarkdownLines(trailingLines, 'md-t', true, 0, 0, tail).nodes}</div>
+  }
   return <div className={cls}>{head ? markdownBlocks(head, 'md', true) : null}<p data-board-hint={standaloneBoardHint(trailing) || undefined}>{inlinePieces(trailing)}{tail}</p></div>
 })

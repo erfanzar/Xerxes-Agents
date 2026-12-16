@@ -68,6 +68,18 @@ test('reflection prompt uses the shared trajectory grammar, evidence, catalog na
   ]) expect(prompt).toContain(s)
 })
 
+test('reflection reviewer skips low-value proposals and describes reusable skills for humans', () => {
+  const [instructions] = buildReflectionPrompt(promptInput()).split('\n<context>\n', 1)
+  for (const text of [
+    'Output none for routine success, one-off facts, status or version reports, and redundant or weak proposals.',
+    'a concrete trigger for when to use it and an actionable method for what to do',
+    'Prefer updating a related existing skill over creating a near-duplicate.',
+    'one concise plain-language sentence',
+    'In skill.description, tell a human when to use the skill and what it does, without evidence tags or praise.',
+    'Keep citations in rationale and verbatim quotes in evidence.',
+  ]) expect(instructions).toContain(text)
+})
+
 test('reflection prompt bounds trajectory, objective, criteria and both catalogs, and discloses clipping', () => {
   const prompt = buildReflectionPrompt(promptInput({
     objective: 'o'.repeat(100_000), evidenceSummary: 'e'.repeat(100_000), criteria: [{ id: 'large', description: 'd'.repeat(100_000) }],
@@ -115,6 +127,19 @@ test('proposeReflection delegates a bounded prompt and signal to the injected mo
   const result = await proposeReflection(promptInput(), { complete: async (p, sig) => { receivedPrompt = p; expect(sig).toBe(signal); return JSON.stringify(proposal) } }, signal)
   expect(receivedPrompt).toBe(buildReflectionPrompt(promptInput()))
   expect(result).toEqual({ type: 'proposal', proposal }); expect(calls).toEqual([]); expect(await store.list()).toEqual([])
+})
+
+test('proposeReflection renders the trajectory once and validates the exact line sent to the model', async () => {
+  let renders = 0
+  const input = promptInput({ messages: [{ role: 'error', tool_call_id: 'check-1', get content() {
+    return ++renders === 1 ? 'ENOENT: fixture directory missing' : 'different observation from a second render'
+  } }] })
+  const result = await proposeReflection(input, { complete: async prompt => {
+    expect(prompt).toContain(`<trajectory>\n${evidence}\n</trajectory>`)
+    return JSON.stringify(proposal)
+  } })
+  expect(renders).toBe(1)
+  expect(result).toEqual({ type: 'proposal', proposal })
 })
 
 test('proposeReflection returns invalid for model garbage, fabricated evidence and invalid catalog targets', async () => {

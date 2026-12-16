@@ -104,6 +104,27 @@ for await (const chunk of Bun.stdin.stream()) { buffer += decoder.decode(chunk, 
     turnEnded = false; await rpc('turn.submit', { text: 'Use the reconnected MCP fixture.' })
     await waitUntil(() => turnEnded)
     expect(turnEnded).toBe(true); expect(await Bun.file(marker).text()).toBe('wired'); expect(typeof saved.result?.session_id).toBe('string')
+    // Exercise the same live daemon and native inventory after each settings
+    // change, including another open workspace and removal of the final tool.
+    const peer = join(root, 'second')
+    await mkdir(peer)
+    await rpc('initialize', { session_key: 'mcp-peer', project_dir: peer })
+    const key = 'mcp-after-reconnect'
+    const update = async (patch: Record<string, unknown>, visible: boolean) => {
+      const current = (await rpc('mcp.status', { session_key: key })).result
+      expect(typeof current?.settings_revision).toBe('string')
+      const result = await rpc('mcp.settings.save', { session_key: key, name: 'fixture', revision: current?.settings_revision, ...patch })
+      expect(result.result?.ok).toBe(true)
+      for (const session_key of [key, 'mcp-peer']) {
+        const tools = (await rpc('tool.inventory', { session_key })).result?.tools as Array<{ name: string }>
+        expect(tools.some(t => t.name === toolName)).toBe(visible)
+      }
+    }
+    await update({ changes: { timeoutMs: 5000 } }, true)
+    await update({ changes: { enabled: false } }, false)
+    await update({ changes: { enabled: true } }, true)
+    await update({ remove: true }, false)
+    await update({ create: true, changes: { command: process.execPath, args: [script] } }, true)
     socket.destroy(); sub.kill('SIGTERM'); await bounded(sub.exited); await rm(marker)
     const resumed = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--resume', String(saved.result?.session_id), 'Use the MCP fixture after resuming.'], { cwd: root, env: { ...process.env, XERXES_HOME: home }, stdout: 'pipe', stderr: 'pipe' })
     child = resumed

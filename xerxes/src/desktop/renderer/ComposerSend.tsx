@@ -6,6 +6,13 @@ import type { VoicePhase } from './Dictation.js'
 import { Icon } from './Icon.js'
 import { T3Icon } from './T3Icons.js'
 
+export function ComposerAttachment({ name, src, remove }: { name: string; src?: string; remove(): void }): ReactElement {
+  return <div className={src ? 'composer__image' : 'composer__image supervisor__file'} title={name}>
+    {src ? <img src={src} alt={name} /> : <><Icon name="file" size={16} /><span>{name}</span></>}
+    <button type="button" aria-label={`Remove ${name}`} title="Remove" onClick={remove}><Icon name="close" size={11} /></button>
+  </div>
+}
+
 interface ComposerSendProps {
   readonly vibes: boolean
   readonly active: boolean

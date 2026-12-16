@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 const RENDERER_METHOD_PATTERN = /^[A-Za-z0-9_.]{1,128}$/
-const HOST_ONLY_DAEMON_METHODS: ReadonlySet<string> = new Set(['provider.remote.reply', 'connection.lease'])
+const HOST_ONLY_DAEMON_METHODS: ReadonlySet<string> = new Set(['provider.remote.reply', 'connection.lease', 'superagent.attach'])
 
 export const isAllowedRendererDaemonMethod = (method: unknown): method is string =>
   typeof method === 'string' && RENDERER_METHOD_PATTERN.test(method) && !HOST_ONLY_DAEMON_METHODS.has(method)

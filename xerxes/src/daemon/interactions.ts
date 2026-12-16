@@ -3,6 +3,7 @@
 
 import type { PermissionRequest } from '../streaming/events.js'
 import type { PermissionBroker, PermissionDecision } from '../streaming/permissions.js'
+import { PER_INVOCATION_APPROVAL_TOOLS } from '../streaming/permissions.js'
 import { ApprovalRecord, ApprovalScope, ApprovalStore, approvalArgumentsHash } from '../security/approvals.js'
 import type { DaemonEvent } from './runtime.js'
 
@@ -17,6 +18,7 @@ export interface DaemonAnswer { readonly answer: string; readonly auto: boolean;
 export interface DaemonInteractionBoardOptions { readonly approvalStore?: ApprovalStore; readonly onApprovalStoreError?: (error: unknown) => void }
 
 interface PendingPermission {
+  readonly onPlanRevision?: (feedback: string) => void
   readonly description: string; readonly abort: () => void; readonly argsHash: string
   readonly resolve: (decision: PermissionDecision) => void; readonly sessionId: string
   readonly signal: AbortSignal | undefined; readonly toolCallId: string; readonly toolName: string
@@ -48,7 +50,7 @@ export class DaemonInteractionBoard {
   pendingQuestionInfo(id: string): { readonly sessionId: string; readonly toolCallId: string } | undefined { const p = this.questions.get(id); return p ? { sessionId: p.sessionId, toolCallId: p.toolCallId } : undefined }
   pendingPermissionIds(): readonly string[] { return [...this.permissions.keys()] }
   pendingQuestionIds(): readonly string[] { return [...this.questions.keys()] }
-  permissionBroker(sessionId: string): PermissionBroker { return { request: (req, signal) => this.requestPermission(sessionId, req, signal), isPending: id => this.permissions.get(id)?.sessionId === sessionId } }
+  permissionBroker(sessionId: string): PermissionBroker { return { request: (req, signal, onRevision) => this.requestPermission(sessionId, req, signal, onRevision), isPending: id => this.permissions.get(id)?.sessionId === sessionId } }
   async ask(sessionId: string, request: DaemonQuestion, signal?: AbortSignal): Promise<string> { return (await this.askDetailed(sessionId, request, signal)).answer }
 
   bind(sessionId: string, emit: (event: DaemonEvent) => void): () => void {
@@ -66,10 +68,7 @@ export class DaemonInteractionBoard {
 
     const requestId = crypto.randomUUID().replaceAll('-', ''), questionId = request.questionId?.trim() || 'answer'
     const options = [...(request.options ?? [])], allowFreeform = request.allowFreeform ?? true
-    // A native model can phrase a screen takeover as a normal choice. A
-    // recommendation (or a timeout) cannot grant access to the owner's device.
-    const needsConsent = [question, ...options].some(text =>
-      /\b(?:take (?:over|control of)|control|record|share|capture|access) (?:your |my |the |this |a )?(?:screen|desktop|computer|mac)\b|\bscreen (?:recording|sharing|access|control)\b/i.test(text))
+    const needsConsent = isConsentQuestion(question, options)
     const delegable = request.delegable === true && !needsConsent
     const auto = needsConsent ? undefined : request.autoAnswer
     return new Promise(resolve => {
@@ -105,10 +104,25 @@ export class DaemonInteractionBoard {
     ]
   }
 
+  respondPlan(sessionId: string, requestId: string, decision: 'continue' | 'revise', feedback?: string): boolean {
+    const pending = this.permissions.get(requestId)
+    if (!pending || pending.sessionId !== sessionId || pending.toolName !== 'ExitPlanModeTool' || this.isShared(sessionId)) return false
+    if (decision === 'revise') {
+      if (!feedback?.trim() || [...feedback].length > 2000 || !pending.onPlanRevision) return false
+      pending.onPlanRevision(feedback)
+    } else if (decision !== 'continue') return false
+    this.finishPermission(requestId, decision === 'continue' ? 'approve' : 'reject')
+    return true
+  }
+
   respondPermission(requestId: string, response: string): boolean {
     const pending = this.permissions.get(requestId)
     if (!pending) return false
-    const parsed = permissionResolution(response)
+    const raw = permissionResolution(response)
+    // Older clients may still offer session/always. Honor only this exact pending call.
+    const parsed: { readonly decision: PermissionDecision; readonly scope?: ApprovalScope } = PER_INVOCATION_APPROVAL_TOOLS.has(pending.toolName) || /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(pending.toolName)
+      ? { decision: raw.decision === 'reject' ? 'reject' : 'approve' }
+      : raw
     // Shared sessions cannot mint durable machine-wide ALWAYS grants.
     const resolution = this.isShared(pending.sessionId) && parsed.scope === ApprovalScope.ALWAYS ? { ...parsed, scope: ApprovalScope.SESSION } : parsed
     this.permissions.delete(requestId); pending.signal?.removeEventListener('abort', pending.abort)
@@ -141,18 +155,20 @@ export class DaemonInteractionBoard {
     for (const [id, p] of this.questions) if (p.sessionId === sessionId) this.finishQuestion(id, '')
   }
 
-  private requestPermission(sessionId: string, request: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision> {
+  private requestPermission(sessionId: string, request: PermissionRequest, signal?: AbortSignal, onPlanRevision?: (feedback: string) => void): Promise<PermissionDecision> {
     const toolName = request.toolCall.function.name, argsHash = approvalArgumentsHash(request.toolCall.function.arguments), shared = this.isShared(sessionId)
-    const planDecision = /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(toolName)
+    const perInvocation = PER_INVOCATION_APPROVAL_TOOLS.has(toolName)
+    if (perInvocation && !this.bindings.has(sessionId)) return Promise.resolve('reject')
+    const freshDecision = perInvocation || /^(ExitPlanMode(Tool)?|SetInteractionModeTool)$/.test(toolName)
     let remembered: boolean | undefined, storeFailed = false
-    try { if (!planDecision) remembered = this.approvalStore?.check(toolName, sessionId, argsHash, shared ? { skipAlways: true } : {}) }
+    try { if (!freshDecision) remembered = this.approvalStore?.check(toolName, sessionId, argsHash, shared ? { skipAlways: true } : {}) }
     catch (error) { this.onApprovalStoreError(error); storeFailed = true }
     if (remembered !== undefined) return Promise.resolve(remembered ? 'approve' : 'reject')
-    if (!planDecision && !storeFailed && this.hasSessionGrant(sessionId, toolName, argsHash, shared)) return Promise.resolve('approve')
+    if (!freshDecision && !storeFailed && this.hasSessionGrant(sessionId, toolName, argsHash, shared)) return Promise.resolve('approve')
     if (signal?.aborted) return Promise.resolve('reject')
     return new Promise(resolve => {
       const abort = () => this.finishPermission(request.requestId, 'reject')
-      this.permissions.set(request.requestId, { description: request.description.slice(0, 240), abort, argsHash, resolve, sessionId, signal, toolCallId: request.toolCall.id, toolName })
+      this.permissions.set(request.requestId, { description: request.description.slice(0, 240), abort, argsHash, resolve, sessionId, signal, toolCallId: request.toolCall.id, toolName, ...(onPlanRevision ? { onPlanRevision } : {}) })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
     })
@@ -173,6 +189,13 @@ export class DaemonInteractionBoard {
     this.questions.delete(requestId); if (p.timer !== undefined) clearTimeout(p.timer); p.signal?.removeEventListener('abort', p.abort); p.resolve({ answer, auto, ...(delegated ? { answeredBy: 'superagent' as const } : {}) })
   }
 }
+
+/**
+ * A native model can phrase a screen takeover as a normal choice. A recommendation, a timeout
+ * or an earlier answer cannot grant access to the owner's device.
+ */
+export const isConsentQuestion = (question: string, options: readonly string[] = []): boolean => [question, ...options].some(text =>
+  /\b(?:take (?:over|control of)|control|record|share|capture|access) (?:your |my |the |this |a )?(?:screen|desktop|computer|mac)\b|\bscreen (?:recording|sharing|access|control)\b/i.test(text))
 
 const sessionGrantKey = (scope: ApprovalScope, toolName: string, argsHash: string): string => `${scope}\0${toolName}\0${argsHash}`
 function permissionResolution(response: string): { readonly decision: PermissionDecision; readonly scope?: ApprovalScope } {

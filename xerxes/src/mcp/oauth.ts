@@ -12,6 +12,7 @@ export type { OAuthFetch }
 const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:5454/callback', PKCE_RANDOM_BYTES = 96
 
 export interface OAuthConfig {
+  readonly clientSecret?: string
   readonly authorizeUrl: string; readonly clientId: string; readonly redirectUri?: string
   readonly scopes?: readonly string[]; readonly tokenUrl: string; readonly allowInsecureLoopback?: boolean
 }
@@ -114,7 +115,7 @@ export async function refreshToken(config: OAuthConfig, token: OAuthToken, optio
   })
 }
 
-interface ResolvedOAuthConfig { readonly authorizeUrl: string; readonly clientId: string; readonly redirectUri: string; readonly scopes: readonly string[]; readonly tokenUrl: string }
+interface ResolvedOAuthConfig { readonly authorizeUrl: string; readonly clientId: string; readonly clientSecret?: string; readonly redirectUri: string; readonly scopes: readonly string[]; readonly tokenUrl: string }
 
 function resolveConfig(config: OAuthConfig): ResolvedOAuthConfig {
   if (!config.clientId) throw new OAuthError('OAuth clientId must not be empty')
@@ -122,6 +123,7 @@ function resolveConfig(config: OAuthConfig): ResolvedOAuthConfig {
   if (!config.tokenUrl) throw new OAuthError('OAuth tokenUrl must not be empty')
   const lb = config.allowInsecureLoopback === true
   return {
+    ...(config.clientSecret ? { clientSecret: config.clientSecret } : {}),
     clientId: config.clientId, authorizeUrl: secureEndpoint(config.authorizeUrl, 'authorizeUrl', lb),
     tokenUrl: secureEndpoint(config.tokenUrl, 'tokenUrl', lb), redirectUri: config.redirectUri ?? DEFAULT_REDIRECT_URI,
     scopes: Object.freeze([...(config.scopes ?? [])]),
@@ -142,7 +144,8 @@ async function requestToken(config: ResolvedOAuthConfig, fields: Readonly<Record
   try {
     res = await (options.fetchImplementation ?? fetch)(config.tokenUrl, {
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams(fields).toString(), redirect: 'manual', ...(options.signal ? { signal: options.signal } : {}),
+      body: new URLSearchParams(config.clientSecret ? { ...fields, client_secret: config.clientSecret } : fields).toString(),
+      redirect: 'manual', ...(options.signal ? { signal: options.signal } : {}),
     })
   } catch (e) { throw new OAuthError('OAuth token request failed', undefined, e) }
   if (!res.ok) throw new OAuthError(`OAuth token request failed with HTTP ${res.status}`, res.status)

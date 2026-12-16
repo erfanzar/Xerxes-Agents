@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import { desktopError } from './desktopRpc.js'
 import { Icon } from './Icon.js'
+import { SettingsSection } from './panelPrimitives.js'
 import { store, type Snapshot } from './store.js'
 import type { TerminalRow } from './types.js'
 
@@ -18,7 +19,7 @@ function clockOf(epoch: number | undefined, ref: Date): string {
 const StatusRow = ({ title, sub }: { title: string; sub: string }): ReactElement =>
   <div className="row"><span className="dot dot--idle" aria-hidden="true" /><div className="row__main"><div className="row__t">{title}</div><div className="row__s">{sub}</div></div></div>
 
-export function TerminalsCard({ snap }: { snap: Snapshot }): ReactElement {
+export function TerminalsCard({ snap, settings = false }: { snap: Snapshot; settings?: boolean }): ReactElement {
   useEffect(() => {
     store.loadTerminals()
     return window.xerxes.onEvent(({ type, payload }) => {
@@ -26,20 +27,22 @@ export function TerminalsCard({ snap }: { snap: Snapshot }): ReactElement {
     })
   }, [snap.sessionKey, snap.currentId])
   const online = snap.connection === 'online'
-  return <>
-    <h2 className="modal__title">Terminals</h2>
-    <p className="modal__sub">Commands started in this session. Inspect retained output without interrupting the process.</p>
+  const contents = <>
     {snap.terminalsError && <p className="studio-error" role="alert">{snap.terminalsError}</p>}
     <div className="rowlist">
       {!online && <StatusRow title="Runtime offline" sub="Reconnect to list and control terminals." />}
       {snap.terminals.length === 0 && online && !snap.terminalsError && <StatusRow title={snap.terminalsLoading ? 'Loading terminals…' : 'No terminals yet'} sub="Commands the agents run in this session appear here while they're active." />}
-      {snap.terminals.map(row => <TerminalCard key={row.id} row={row} online={online} />)}
+      {snap.terminals.map(row => <TerminalCard key={row.id} row={row} online={online} settings={settings} />)}
     </div>
     <div className="settings-actions"><button type="button" className="btn btn--ghost" disabled={!online || snap.terminalsLoading} onClick={() => store.loadTerminals()}><Icon name="retry" size={13} /> Refresh</button></div>
   </>
+  return <><h2 className="modal__title">Terminals</h2>
+    {settings ? <SettingsSection title="Session commands" description="Inspect retained output without interrupting a process.">{contents}</SettingsSection>
+      : <><p className="modal__sub">Commands started in this session. Inspect retained output without interrupting the process.</p>{contents}</>}
+  </>
 }
 
-export function TerminalCard({ row, online }: { row: TerminalRow; online: boolean }): ReactElement {
+export function TerminalCard({ row, online, settings = false }: { row: TerminalRow; online: boolean; settings?: boolean }): ReactElement {
   const id = useId(), inspectButton = useRef<HTMLButtonElement>(null), { running } = row
   const [open, setOpen] = useState(false), [output, setOutput] = useState(''), [truncated, setTruncated] = useState(false), [loading, setLoading] = useState(false)
   const [draft, setDraft] = useState(''), [error, setError] = useState(''), [pending, setPending] = useState<'write' | 'interrupt' | 'kill' | null>(null), [confirmKill, setConfirmKill] = useState(false)
@@ -80,7 +83,8 @@ export function TerminalCard({ row, online }: { row: TerminalRow; online: boolea
       <pre tabIndex={0} role="region" aria-label="Terminal output">{output || (running ? 'No output yet.' : 'No output recorded.')}</pre>
       {truncated && <div className="row__s">Older output was dropped from this view.</div>}
       {row.canWrite && running && <form className="findwrap" onSubmit={e => { e.preventDefault(); if (draft.trim()) void control('write') }}>
-        <input className="side__search findwrap__input" value={draft} aria-label="Terminal input" disabled={!online || pending !== null} spellCheck={false} placeholder="Send a line to this terminal…" onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setDraft('') }} />
+        {settings && <label htmlFor={`${id}-input`}>Terminal input</label>}
+        <input className="side__search findwrap__input" value={draft} aria-label="Terminal input" disabled={!online || pending !== null} spellCheck={false} {...(settings ? { id: `${id}-input` } : { placeholder: 'Send a line to this terminal…' })} onChange={e => setDraft(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') setDraft('') }} />
         <button type="submit" className="btn btn--solid" disabled={!draft.trim() || !online || pending !== null}>{pending === 'write' ? 'Sending…' : 'Send ⏎'}</button>
       </form>}
       <details className="terminal-row__diagnostics"><summary>Process details</summary><p>{row.kind}{row.pid ? ` · PID ${row.pid}` : ''}</p><p>{row.id}</p></details>

@@ -21,9 +21,9 @@ const ENCODER = new TextEncoder()
 const DECODER = new TextDecoder()
 
 export async function workspaceList(workspace: MarkdownAgentWorkspace = new MarkdownAgentWorkspace()): Promise<readonly WorkspaceFileMetadata[]> {
-  const { root } = await resolveWorkspace(workspace)
+  const { root, paths } = await resolveWorkspace(workspace)
   const files: WorkspaceFileMetadata[] = []
-  await collectFiles(root, root, files)
+  await collectFiles(root, root, files, paths)
   return files.sort((a, b) => a.path.localeCompare(b.path))
 }
 
@@ -80,12 +80,13 @@ async function resolveTarget(path: string, workspace: MarkdownAgentWorkspace) {
   return { paths, target, existing }
 }
 
-async function collectFiles(root: string, directory: string, files: WorkspaceFileMetadata[]): Promise<void> {
+async function collectFiles(root: string, directory: string, files: WorkspaceFileMetadata[], paths: WorkspacePathResolver): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const target = join(directory, entry.name)
+    if (paths.isPrivatePath(target)) continue
     const meta = await lstat(target)
     if (meta.isSymbolicLink()) continue
-    if (meta.isDirectory()) { await collectFiles(root, target, files); continue }
+    if (meta.isDirectory()) { await collectFiles(root, target, files, paths); continue }
     if (meta.isFile()) files.push({ path: relative(root, target).split(sep).join('/'), bytes: meta.size, modified: meta.mtimeMs / 1_000 })
   }
 }

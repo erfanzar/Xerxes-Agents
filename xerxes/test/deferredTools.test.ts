@@ -41,7 +41,7 @@ test('splitDeferredTools keeps used tools immediate and added-but-unused ones de
 
 test('deferred mode resolution follows what the provider reported', () => {
   expect(responsesDeferredToolsMode('openai', 'openai/gpt-5.5')).toBe('additional-tools')
-  expect(responsesDeferredToolsMode('openai-codex', 'codex/gpt-5.5')).toBe('tool-search')
+  expect(responsesDeferredToolsMode('openai-codex', 'codex/gpt-5.5')).toBeUndefined()
   expect(responsesDeferredToolsMode('openai', 'openai/gpt-4o')).toBeUndefined()
   expect(completionsDeferredToolsMode('kimi', 'kimi/kimi-k3')).toBe('kimi')
   expect(completionsDeferredToolsMode('openai', 'openai/gpt-4o')).toBeUndefined()
@@ -96,7 +96,7 @@ test('responses additional-tools mode emits developer load items at the revealin
   ])
 })
 
-test('responses tool-search mode replays a synthetic client-executed search pair', async () => {
+test('Codex keeps a loaded tool in the callable list, also when the model searched for one it already had', async () => {
   let payload: Record<string, unknown> | undefined
   const client = new ResponsesApiClient({
     providerName: 'openai-codex', apiKey: 'k', baseUrl: 'https://example.invalid/codex',
@@ -107,13 +107,8 @@ test('responses tool-search mode replays a synthetic client-executed search pair
     },
   })
   for await (const _ of client.stream({ model: 'codex/gpt-5.5', messages: HISTORY_WITH_LOAD, tools: [SEARCH, DEFERRED] })) { /* drain */ }
-  const input = payload?.input as Record<string, unknown>[]
-  const searchCall = input.find(x => x.type === 'tool_search_call')
-  const searchOut = input.find(x => x.type === 'tool_search_output')
-  expect(searchCall).toMatchObject({ execution: 'client', status: 'completed', arguments: { query: 'deploy_service', limit: 1 } })
-  expect(String(searchCall?.call_id)).toMatch(/^xerxes_tool_load_[0-9a-f]{12}$/)
-  expect(searchOut).toMatchObject({ call_id: searchCall?.call_id, execution: 'client', status: 'completed' })
-  expect((searchOut?.tools as Record<string, unknown>[])[0]).toMatchObject({ name: 'deploy_service', defer_loading: true })
+  expect((payload?.tools as Record<string, unknown>[]).map(t => [t.name, t.defer_loading])).toEqual([['ToolSearchTool', undefined], ['deploy_service', undefined]])
+  expect((payload?.input as Record<string, unknown>[]).map(x => x.type ?? x.role)).toEqual(['user', 'function_call', 'function_call_output'])
 })
 
 test('Kimi load/use/reload requests preserve the cached prefix and alias deferred schemas and history together', async () => {

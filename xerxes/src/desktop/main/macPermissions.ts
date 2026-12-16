@@ -50,7 +50,7 @@ const REQUIRED_FOR: Record<MacPermissionId, string> = {
   screen: 'Computer use: taking screenshots so the agent can see the screen.',
   automation: 'Computer use and AppleScript: controlling other apps and System Events.',
   app_management: 'Installing or updating apps in Applications, including Xerxes updating itself.',
-  microphone: 'Dictation in the composer.',
+  microphone: 'Composer dictation and live voice with XERXES.',
   full_disk: "Optional: tasks that read protected folders (Mail, Messages, Safari data, other apps' containers).",
 }
 

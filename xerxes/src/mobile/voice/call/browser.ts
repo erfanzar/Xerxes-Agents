@@ -6,10 +6,10 @@ import type { HubStore } from '../../../client/hubStore.js'
 import type { VoiceControl } from '../../../client/voiceControl.js'
 import { tierDownloadBytes, type VoiceModelTier } from '../../../client/voiceModelManifest.js'
 import { browserLiveCaptureDeps } from '../liveCapture.js'
-import { CALL_SYNTH_STALLED, CALL_TRANSCRIBE_STALLED, CallEngine, type CallOutput } from './engine.js'
+import { CALL_SYNTH_STALLED, CALL_TRANSCRIBE_STALLED, STREAM_NOTICES, CallEngine, RecognitionStopped, type CallOutput } from './engine.js'
 import { fetchCallModelsStatus, linkAbort, rmsLevel, waitForCallReply } from './logic.js'
 import { cachedTierBytes } from './phoneCache.js'
-import { CallStepError, type CallModels, type CallProgress, type CallTranscriptionRecovery, type CallWorkerRequest, type CallWorkerResponse } from './protocol.js'
+import { CallStepError, type CallAudio, type CallModels, type CallProgress, type CallTranscriptionRecovery, type CallWorkerRequest, type CallWorkerResponse } from './protocol.js'
 import { VoiceCallService } from './service.js'
 
 export const CALL_WORKER_URL = '/voice-call-worker.js', CALL_VAD_WORKER_URL = '/voice-vad-worker.js'
@@ -69,6 +69,7 @@ function callWorkerClient(url: string) {
   }
   return {
     request, terminate,
+    get unavailable() { return disposed || !!failure },
     dispose() {
       if (disposed) return
       disposed = true; rejectPending(new Error('Call ended.')); disposeId = ++id
@@ -78,26 +79,36 @@ function callWorkerClient(url: string) {
   }
 }
 
-export function browserCallModels(): CallModels {
-  const vad = callWorkerClient(CALL_VAD_WORKER_URL), modelsLifetime = new AbortController(), restarts: number[] = []
+export function browserCallModels(base?: string, recognitionOnly = false): CallModels {
+  const options = recognitionOnly ? { recognitionOnly: true } : {}
+  const notices = new Map<string, CallAudio>()
+  const url = (path: string) => base ? new URL(path.slice(1), base).href : path
+  const vad = callWorkerClient(url(CALL_VAD_WORKER_URL)), modelsLifetime = new AbortController(), restarts: number[] = []
+  let consecutiveRestarts = 0
   let speech: ReturnType<typeof callWorkerClient>, activeTier: VoiceModelTier = 'standard', disposed = false, recovering = false
   const checkActive = (signal: AbortSignal): void => { if (disposed || signal.aborted) throw new Error('Call cancelled.') }
-  try { speech = callWorkerClient(CALL_WORKER_URL) } catch (error) { vad.dispose(); throw error }
+  try { speech = callWorkerClient(url(CALL_WORKER_URL)) } catch (error) { vad.dispose(); throw error }
 
   const restartSpeech = async (signal: AbortSignal, recovery?: CallTranscriptionRecovery): Promise<void> => {
     checkActive(signal)
     const now = Date.now()
     while (restarts.length && restarts[0]! <= now - SPEECH_RESTART_WINDOW_MS) restarts.shift()
     restarts.push(now)
-    if (restarts.length >= SPEECH_RESTART_LIMIT) { speech.terminate(); throw new Error('Speech recognition needed 3 restarts within 60 seconds. End this call and choose Light mode.') }
+    // Desktop has local models and can afford one last clean worker. Keep
+    // the phone's existing threshold and Light-mode guidance unchanged.
+    // Slow loads can each consume half the window without a single result.
+    if (base && (++consecutiveRestarts > SPEECH_RESTART_LIMIT || restarts.length > SPEECH_RESTART_LIMIT)) {
+      speech.terminate(); throw new RecognitionStopped()
+    }
+    if (!base && restarts.length >= SPEECH_RESTART_LIMIT) { speech.terminate(); throw new Error('Speech recognition needed 3 restarts within 60 seconds. End this call and choose Light mode.') }
     recovering = true; speech.terminate()
     const restart = new AbortController(), unlink = linkAbort(signal, restart)
     let timedOut = false, ready = false
     const timer = setTimeout(() => { timedOut = true; restart.abort() }, SPEECH_RESTART_TIMEOUT_MS)
     try {
-      speech = callWorkerClient(CALL_WORKER_URL)
+      speech = callWorkerClient(url(CALL_WORKER_URL))
       recovery?.restarting(); checkActive(signal)
-      const loaded = await speech.request({ type: 'load', tier: activeTier, forceWasm: true }, restart.signal, p => recovery?.progress(p))
+      const loaded = await speech.request({ type: 'load', ...options, tier: activeTier, forceWasm: true }, restart.signal, p => recovery?.progress(p))
       checkActive(signal)
       if (loaded.type !== 'loaded') throw new Error('Speech recognition could not restart. Choose Light mode and start a new call.')
       if (loaded.tier !== activeTier) throw new Error('Speech output could not reload. Choose Light mode and start a new call.')
@@ -112,13 +123,21 @@ export function browserCallModels(): CallModels {
     async load(tier, progress, signal) {
       const initialized = await vad.request({ type: 'load', tier }, signal, v => progress({ loaded: v.loaded, total: tierDownloadBytes(tier) }))
       if (initialized.type !== 'loaded') throw new Error('Invalid VAD load response.')
-      let res = await speech.request({ type: 'load', tier }, signal, progress)
+      let res = await speech.request({ type: 'load', ...options, tier }, signal, progress)
       if (res.type === 'retry-wasm') {
-        checkActive(signal); speech.dispose(); speech = callWorkerClient(CALL_WORKER_URL)
-        res = await speech.request({ type: 'load', tier, forceWasm: true }, signal, progress)
+        checkActive(signal); speech.dispose(); speech = callWorkerClient(url(CALL_WORKER_URL))
+        res = await speech.request({ type: 'load', ...options, tier, forceWasm: true }, signal, progress)
       }
       if (res.type !== 'loaded') throw new Error('Invalid model load response.')
       activeTier = res.tier
+      // Only the desktop Kokoro fallback shares a worker with recognition.
+      // A stalled or restarting worker cannot synthesize its own warnings.
+      if (base && !recognitionOnly && activeTier === 'standard') {
+        for (const text of Object.values(STREAM_NOTICES)) {
+          checkActive(signal)
+          notices.set(text, await this.synthesize(text, signal))
+        }
+      }
       return { tier: res.tier, ...(res.notice ? { notice: res.notice } : {}) }
     },
     async vad(samples, signal) {
@@ -130,23 +149,30 @@ export function browserCallModels(): CallModels {
     async transcribe(samples, signal, recovery) {
       checkActive(signal)
       if (recovering) throw new CallStepError('Speech recognition is still restarting. Say that again in a moment.')
+      if (base && speech.unavailable) await restartSpeech(signal, recovery)
       const timed = async (job: Promise<CallWorkerResponse>): Promise<CallWorkerResponse> => {
         try { return await job } catch (error) {
-          if (!(error instanceof CallWorkerTimeout)) throw error
+          if (!(error instanceof CallWorkerTimeout)) {
+            if (base && !signal.aborted && !recovering) speech.terminate()
+            throw error
+          }
           await restartSpeech(signal, recovery); throw new CallStepError(CALL_TRANSCRIBE_STALLED)
         }
       }
       let res = await timed(speech.request({ type: 'transcribe', samples: samples.slice() }, signal, undefined, TRANSCRIBE_JOB_TIMEOUT_MS))
       checkActive(signal)
       if (res.type === 'retry-wasm') {
-        await restartSpeech(signal); checkActive(signal)
+        await restartSpeech(signal, base ? recovery : undefined); checkActive(signal)
         res = await timed(speech.request({ type: 'transcribe', samples }, signal, undefined, TRANSCRIBE_JOB_TIMEOUT_MS)); checkActive(signal)
       }
       if (res.type === 'restart-speech') { await restartSpeech(signal, recovery); checkActive(signal); return null }
       if (res.type !== 'transcript') throw new Error('Transcription failed after the WASM retry.')
+      consecutiveRestarts = 0
       return res.text
     },
     async synthesize(text, signal) {
+      const notice = notices.get(text)
+      if (notice) { checkActive(signal); return notice }
       let res: CallWorkerResponse
       try { res = await speech.request({ type: 'synthesize', text }, signal, undefined, SYNTHESIZE_JOB_TIMEOUT_MS) } catch (error) {
         if (!(error instanceof CallWorkerTimeout)) throw error
@@ -160,8 +186,8 @@ export function browserCallModels(): CallModels {
   }
 }
 
-export function browserCallOutput(): CallOutput {
-  const context = new AudioContext(), sources = new Map<AudioBufferSourceNode, () => void>(), analyser = context.createAnalyser?.(), levels = new Float32Array(256)
+export function browserCallOutput(context = new AudioContext()): CallOutput {
+  const sources = new Map<AudioBufferSourceNode, () => void>(), analyser = context.createAnalyser?.(), levels = new Float32Array(256)
   if (analyser) { analyser.fftSize = 256; analyser.connect(context.destination) }
   let reportLevel: ((level: number) => void) | undefined, meterFrame: number | undefined, endSpeech: (() => void) | undefined
   const synth = typeof speechSynthesis === 'undefined' ? undefined : speechSynthesis
@@ -188,6 +214,22 @@ export function browserCallOutput(): CallOutput {
     if (timer !== undefined) clearTimeout(timer)
     return (context.state as string) === 'running'
   }
+  const schedule = (audio: CallAudio, when: number) => {
+    const buffer = context.createBuffer(1, audio.samples.length, audio.sampleRate)
+    buffer.getChannelData(0).set(audio.samples)
+    const source = context.createBufferSource()
+    source.buffer = buffer; source.connect(analyser ?? context.destination)
+    const ended = new Promise<void>(resolve => {
+      const finish = (): void => {
+        source.onended = null; source.disconnect(); sources.delete(source)
+        if (sources.size === 0) stopMeter()
+        resolve()
+      }
+      source.onended = finish; sources.set(source, finish)
+    })
+    source.start(when); startMeter()
+    return ended
+  }
   return {
     async unlock() {
       const resumed = context.resume(), voice = localVoice()
@@ -206,20 +248,31 @@ export function browserCallOutput(): CallOutput {
       if (signal.aborted) return
       if (!(await resumeBounded())) throw new CallStepError(CALL_AUDIO_BLOCKED)
       if (signal.aborted) return
-      const buffer = context.createBuffer(1, audio.samples.length, audio.sampleRate)
-      buffer.getChannelData(0).set(audio.samples)
-      const source = context.createBufferSource()
-      source.buffer = buffer; source.connect(analyser ?? context.destination)
-      await new Promise<void>(resolve => {
-        let ended = false
-        const finish = (): void => {
-          if (ended) return; ended = true
-          signal.removeEventListener('abort', abort); source.onended = null; source.disconnect(); sources.delete(source)
-          if (sources.size === 0) stopMeter(); resolve()
+      signal.addEventListener('abort', flush, { once: true })
+      try { await schedule(audio, 0) } finally { signal.removeEventListener('abort', flush) }
+    },
+    async playStream(audio, signal, scheduled) {
+      if (!(await resumeBounded())) throw new CallStepError(CALL_AUDIO_BLOCKED)
+      if (signal.aborted) return
+      const playing: Promise<void>[] = []
+      let next = 0
+      signal.addEventListener('abort', flush, { once: true })
+      try {
+        for await (const frame of audio) {
+          if (signal.aborted) return
+          const now = context.currentTime, when = Math.max(now, next)
+          playing.push(schedule(frame, when))
+          scheduled(frame, (when - now) * 1000)
+          next = when + frame.samples.length / frame.sampleRate
+          // Bound queued audio to half a second and let pipe backpressure
+          // pause the helper. Never wait for completion of the first frame.
+          if (playing.length >= 6) await playing.shift()
         }
-        const abort = (): void => { try { source.stop() } catch { /* ended */ } finish() }
-        source.onended = finish; sources.set(source, finish); signal.addEventListener('abort', abort, { once: true }); source.start(); startMeter()
-      })
+        await Promise.all(playing)
+      } catch (error) {
+        if (!signal.aborted) flush()
+        throw error
+      } finally { signal.removeEventListener('abort', flush) }
     },
     async speak(text, signal) {
       if (!synth) throw new CallStepError(LIGHT_NO_SYNTH)

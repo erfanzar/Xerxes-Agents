@@ -6,10 +6,24 @@ import { randomUUID } from 'node:crypto'
 import type { NotebookScope } from './memory.js'
 import { assertScopeFields, ScheduledTimer, StmtCache } from './storeUtils.js'
 
+// Host metadata only. Never read an origin from tool arguments, reasons or event data.
+export type StoredOrigin = 'owner' | 'untrusted'
+export interface WakeScope extends NotebookScope { readonly origin?: StoredOrigin }
+export type WakeSource =
+  | { readonly origin: StoredOrigin | 'retry'; readonly workspaceId: string }
+  | { readonly origin: 'task' | 'world' | 'satrap' }
+
+export function ensureWakeOrigin(db: Database, table: 'wakes' | 'subscriptions' | 'schedules' | 'jobs'): void {
+  const name = `hub_superagent_${table}`
+  if (!db.query<{ name: string }, []>(`PRAGMA table_info(${name})`).all().some(c => c.name === 'origin')) {
+    db.exec(`ALTER TABLE ${name} ADD COLUMN origin TEXT NOT NULL DEFAULT 'untrusted'`)
+  }
+}
+
 export type WakeKind = 'task_idle' | 'goal_blocked' | 'question_waiting' | 'tests_failing' | 'disk_threshold'
-export interface Wake extends NotebookScope { readonly id: string; readonly at: number; readonly reason: string; readonly state: string; readonly retry?: boolean }
-interface WakeRow { id: string; owner: string; thread: string; workspace: string; at: number; reason: string; state: string }
-interface Subscription extends NotebookScope { readonly id: string; readonly kind: WakeKind; readonly threshold: number | null }
+export interface Wake extends WakeScope { readonly id: string; readonly at: number; readonly reason: string; readonly state: string; readonly retry?: boolean }
+interface WakeRow { origin: StoredOrigin; id: string; owner: string; thread: string; workspace: string; at: number; reason: string; state: string }
+interface Subscription extends WakeScope { readonly id: string; readonly kind: WakeKind; readonly threshold: number | null }
 interface WakeOptions {
   readonly clock: () => number; readonly paused: () => boolean; readonly authorized: (scope: NotebookScope) => boolean
   readonly deliver: (wake: Wake) => Promise<void>; readonly onError?: (error: unknown) => void
@@ -36,10 +50,12 @@ export class SupervisorWakes {
       CREATE TABLE IF NOT EXISTS hub_superagent_disk_state (subscription TEXT PRIMARY KEY, above INTEGER NOT NULL CHECK(above IN (0,1)));
       CREATE TABLE IF NOT EXISTS hub_superagent_checkins (owner TEXT NOT NULL, thread TEXT NOT NULL, workspace TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(owner,thread,workspace));
       CREATE TABLE IF NOT EXISTS hub_superagent_wake_claims (id TEXT PRIMARY KEY, claimed_at INTEGER NOT NULL, attempts INTEGER NOT NULL);`)
+    ensureWakeOrigin(db, 'wakes')
+    ensureWakeOrigin(db, 'subscriptions')
     this.refresh()
   }
 
-  schedule(scope: NotebookScope, input: { at?: number; after?: number; reason: string }): Wake {
+  schedule(scope: WakeScope, input: { at?: number; after?: number; reason: string }): Wake {
     this.check(scope)
     if ((input.at === undefined) === (input.after === undefined)) throw new Error('Specify exactly one of at or after (milliseconds)')
     const now = this.options.clock(), at = input.at ?? now + (input.after ?? 0)
@@ -49,7 +65,7 @@ export class SupervisorWakes {
     const row: Wake = { ...scope, id: `wake-${randomUUID()}`, at, reason: input.reason, state: 'pending' }
     this.s.tx(() => {
       if ((this.s.q<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM hub_superagent_wakes WHERE owner=? AND state='pending'").get(scope.owner)?.n ?? 0) >= 100) throw new Error('Pending wake budget exceeded')
-      this.s.q('INSERT INTO hub_superagent_wakes VALUES (?,?,?,?,?,?,?)').run(row.id, row.owner, row.thread, row.workspace, row.at, row.reason, row.state)
+      this.s.q('INSERT INTO hub_superagent_wakes (id,owner,thread,workspace,at,reason,state,origin) VALUES (?,?,?,?,?,?,?,?)').run(row.id, row.owner, row.thread, row.workspace, row.at, row.reason, row.state, row.origin ?? 'untrusted')
     })
     this.refresh()
     return row
@@ -66,14 +82,17 @@ export class SupervisorWakes {
     this.refresh(); return ok
   }
 
-  subscribe(scope: NotebookScope, input: { kind: WakeKind; threshold?: number }): Subscription {
+  subscribe(scope: WakeScope, input: { kind: WakeKind; threshold?: number }): Subscription {
     this.check(scope)
     if (!this.options.authorized(scope) || !KINDS.has(input.kind)) throw new Error('Subscription not authorized or invalid')
     if (input.kind === 'disk_threshold' && (typeof input.threshold !== 'number' || !Number.isFinite(input.threshold) || input.threshold < 1 || input.threshold > 100)) throw new Error('Disk threshold must be a percentage from 1 to 100')
     if (input.kind !== 'disk_threshold' && input.threshold !== undefined) throw new Error('Only disk subscriptions have a threshold')
     const row: Subscription = { ...scope, id: `sub-${randomUUID()}`, kind: input.kind, threshold: input.threshold ?? null }
-    this.s.q('INSERT INTO hub_superagent_subscriptions VALUES (?,?,?,?,?,?) ON CONFLICT(owner,thread,workspace,kind) DO UPDATE SET threshold=excluded.threshold')
-      .run(row.id, row.owner, row.thread, row.workspace, row.kind, row.threshold)
+    // Updating a threshold must never promote an existing subscription.
+    this.s.q(`INSERT INTO hub_superagent_subscriptions (id,owner,thread,workspace,kind,threshold,origin) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(owner,thread,workspace,kind) DO UPDATE SET threshold=excluded.threshold,
+      origin=CASE WHEN excluded.origin='owner' THEN origin ELSE 'untrusted' END`)
+      .run(row.id, row.owner, row.thread, row.workspace, row.kind, row.threshold, row.origin ?? 'untrusted')
     return this.s.q<Subscription, [string, string, string, string]>('SELECT * FROM hub_superagent_subscriptions WHERE owner=? AND thread=? AND workspace=? AND kind=?').get(scope.owner, scope.thread, scope.workspace, input.kind) ?? row
   }
 
@@ -104,7 +123,7 @@ export class SupervisorWakes {
         if ((this.s.q<{ n: number }, []>('SELECT COUNT(*) AS n FROM hub_superagent_event_receipts').get()?.n ?? 0) >= 100000) throw new Error('Event receipt budget exhausted; owner maintenance required')
         let reason = `${event.kind}: `
         for (const ch of event.digest) { if (Buffer.byteLength(reason + ch) > 2000) break; reason += ch }
-        if (!this.s.q("SELECT 1 FROM hub_superagent_wakes WHERE owner=? AND thread=? AND workspace=? AND reason=? AND state='pending'").get(sub.owner, sub.thread, sub.workspace, reason)) this.schedule(sub, { after: 0, reason })
+        if (!this.s.q("SELECT 1 FROM hub_superagent_wakes WHERE owner=? AND thread=? AND workspace=? AND reason=? AND origin=? AND state='pending'").get(sub.owner, sub.thread, sub.workspace, reason, sub.origin ?? 'untrusted')) this.schedule(sub, { after: 0, reason })
         if (sub.kind === 'disk_threshold') this.s.q('INSERT INTO hub_superagent_disk_state VALUES (?,1) ON CONFLICT(subscription) DO UPDATE SET above=1').run(sub.id)
         this.s.q('INSERT INTO hub_superagent_event_receipts VALUES (?,?)').run(sub.id, event.id)
       })
