@@ -302,8 +302,50 @@ export interface SupervisorMessage {
 
 export type ConfirmationState = 'pending' | 'confirming' | 'confirmed' | 'cancelled' | 'expired' | 'failed'
 
+/** Server-authored detail for a typed risk card (never model prose). */
+export type RiskPreview =
+  | {
+    readonly kind: 'app_update'
+    readonly from: { readonly version: string; readonly build: string }; readonly to: { readonly version: string; readonly build: string }
+    readonly impact: readonly string[]; readonly rollback: string
+    readonly trust: { readonly signer?: string; readonly sameIdentity: boolean; readonly signatureValid: boolean; readonly gatekeeper: string; readonly quarantined: boolean }
+  }
+  | { readonly kind: 'computer_use'; readonly app: string; readonly action: string; readonly detail: string }
+
+const versionPair = (v: unknown): { readonly version: string; readonly build: string } | undefined => {
+  const r = rec(v), version = str(r.version), build = str(r.build)
+  return version && build && /^[a-f0-9]{8,64}$/.test(build) ? { version: clip(version, 40), build } : undefined
+}
+
+export function parseRiskPreview(raw: unknown): RiskPreview | undefined {
+  const r = rec(raw)
+  if (r.ok !== true) return undefined
+  if (r.kind === 'app_update') {
+    const u = rec(r.update), t = rec(u.trust), from = versionPair(u.from), to = versionPair(u.to), rollback = str(u.rollback)
+    if (!from || !to || !rollback || typeof t.same_identity !== 'boolean' || typeof t.signature_valid !== 'boolean') return undefined
+    const signer = str(t.signer)
+    return {
+      kind: 'app_update', from, to, rollback: clip(rollback, 400),
+      impact: mapFiltered(u.impact, i => (typeof i === 'string' ? clip(i, 300) : undefined)).slice(0, 6),
+      trust: { ...(signer ? { signer: clip(signer, 120) } : {}), sameIdentity: t.same_identity, signatureValid: t.signature_valid, gatekeeper: str(t.gatekeeper) ?? 'unknown', quarantined: t.quarantined === true },
+    }
+  }
+  if (r.kind === 'computer_use') {
+    const c = rec(r.computer_use), step = rec(c.step), app = str(c.app), action = str(step.action)
+    if (!app || !action) return undefined
+    const detail = action === 'observe' ? 'Read the accessibility text of its front window (no screenshot)'
+      : action === 'click' ? `Click element ${String(step.element)}`
+        : action === 'type' ? `Type ${JSON.stringify(clip(str(step.text) ?? '', 200))} into element ${String(step.element)}`
+          : action === 'key' ? `Press ${clip(str(step.key) ?? '', 40)}`
+            : action === 'scroll' ? `Scroll element ${String(step.element)} by ${String(step.dx)}, ${String(step.dy)}` : ''
+    return detail ? { kind: 'computer_use', app: clip(app, 64), action, detail } : undefined
+  }
+  return undefined
+}
+
 export interface SupervisorConfirmation {
   readonly runPreview?: { readonly text: string; readonly kind: 'script' | 'argv'; readonly cwd?: string }
+  readonly riskPreview?: RiskPreview
   readonly id: string
   readonly tool: string
   readonly summary: string

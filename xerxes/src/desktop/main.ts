@@ -70,6 +70,7 @@ import { windowRecovery } from './main/windowRecovery.js'
 import { WindowRoutes } from './main/windowRoutes.js'
 import { loadWindowLayout, saveWindowLayout, visibleWindowBounds, WindowLayoutRecorder, type SavedWindow } from './main/windowState.js'
 import { activateWorkspaceView, freshWorkspaceTarget } from './main/workspaceNavigation.js'
+import { packagedBuildId, shouldQuitForUpdate, writeDesktopHealth } from './main/appUpdateQuit.js'
 import { parseFreshDraft, type FreshDraft } from './freshTask.js'
 import { loadDesktopWorkspace, localDesktopWorkspaces, rememberDesktopWorkspace, removeDesktopWorkspace, saveDesktopWorkspace } from './main/workspaceSettings.js'
 
@@ -162,6 +163,12 @@ function getLocalSuperagentDaemon(): DaemonRpc {
   if (localSuperagentDaemon !== null) return localSuperagentDaemon
   localSuperagentDaemon = new DaemonRpc({ projectDir: homedir(), personalDesktop: true })
   localSuperagentDaemon.onConnection(online => { if (online && superagentRemotesBySurface.size > 0) syncSuperagentRemotesToLocalDaemon() })
+  // Owner-confirmed update: quit gracefully only when the journal on disk names this exact transaction.
+  localSuperagentDaemon.onEvent((type, payload) => {
+    if (type !== 'superagent_event' || payload.kind !== 'app_update' || payload.phase !== 'quitting') return
+    // Give renderers a moment to stash drafts (they receive the same event), then quit gracefully.
+    void shouldQuitForUpdate(xerxesHome(), payload.transaction).then(ok => { if (ok) setTimeout(() => { persistWindows(); app.quit() }, 1500).unref?.() }).catch(() => undefined)
+  })
   if (superagentRemotesBySurface.size > 0) syncSuperagentRemotesToLocalDaemon()
   return localSuperagentDaemon
 }
@@ -1173,6 +1180,9 @@ void app.whenReady().then(async () => {
   const savedHostTimer = setInterval(() => { if (hasFocusedWindow()) void savedHostContexts.refresh(openContextRemotes()) }, 120_000)
   const idleViewTimer = setInterval(() => { if (!systemSuspendedOrLocked) evictBackgroundViews() }, 120_000)
   savedHostTimer.unref(); idleViewTimer.unref()
+  // Desktop half of the post-update health check (packaged builds only; no-op in development).
+  void packagedBuildId(process.resourcesPath, app.isPackaged).then(id => id ? writeDesktopHealth(xerxesHome(), id, process.pid, Date.now()) : undefined)
+    .catch(e => console.warn('Could not record desktop update health:', errorMessage(e)))
   app.once('will-quit', () => {
     clearInterval(savedHostTimer); clearInterval(idleViewTimer); appUpdates.dispose(); hubCockpit.dispose(); cacheTrimmer.dispose()
     localSpeech?.stop(); void speechModel.cancel()

@@ -40,6 +40,7 @@ export const SUPERAGENT_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'superagent.open', 'superagent.send', 'superagent.cancel', 'superagent.respond', 'superagent.config',
   'superagent.preview', 'superagent.discard',
   'superagent.list', 'superagent.control', 'provider_list', 'provider_models', 'provider.list', 'model.catalog',
+  'superagent.computer_use',
 ])
 
 const METHOD = /^[A-Za-z0-9_.]{1,128}$/

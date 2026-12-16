@@ -10,8 +10,12 @@ import { restoreDisplayPrefs } from './displayPrefs.js'
 import { ErrorBoundary } from './ErrorBoundary.js'
 import { installPerfPauseListeners, syncPerfPaused } from './pageVisibility.js'
 import { App } from './App.js'
+import { restoreUpdateDrafts, stashDraftsForUpdate } from './drafts.js'
 
 restoreAppearance()
+restoreUpdateDrafts()
+// Owner-confirmed update: the main process waits briefly after this event before quitting.
+window.xerxes?.onSuperagentEvent?.(e => { if (e.payload.kind === 'app_update' && e.payload.phase === 'quitting') stashDraftsForUpdate() })
 const root = document.documentElement
 applyBackdrop(loadBackdrop())
 restoreDisplayPrefs()

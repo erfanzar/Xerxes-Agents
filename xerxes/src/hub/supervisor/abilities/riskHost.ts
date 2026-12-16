@@ -11,8 +11,28 @@ import { boundedAbort, formatFileRevision, isStrictlyInsideRoot, isWithinRoot, r
 
 export const RISK_OPERATIONS = [
   'git.push', 'publish', 'delete', 'cloud.spend', 'credentials.change', 'service.control', 'permission.change', 'goal.complete', 'external.write',
+  'app.update', 'computer.use',
 ] as const
 export type RiskOperation = (typeof RISK_OPERATIONS)[number]
+/** Operations that only a live private owner message may propose; each binds a typed target namespace. */
+export const LIVE_OWNER_RISK_OPERATIONS: ReadonlySet<string> = new Set(['app.update', 'computer.use'])
+export const APP_UPDATE_RISK_TARGET = 'xerxes-app'
+export const COMPUTER_USE_TARGET_PREFIX = 'computer:'
+const typedTargetOp = (target: string): RiskOperation | undefined =>
+  target === APP_UPDATE_RISK_TARGET ? 'app.update' : target.startsWith(COMPUTER_USE_TARGET_PREFIX) ? 'computer.use' : undefined
+
+/** Thrown before any side effect: the card settles as rejected ("nothing ran"), never as an unknown outcome. */
+export class RiskActionRefused extends Error {
+  constructor(message: string) { super(message); this.name = 'RiskActionRefused' }
+}
+
+/** A typed host for one operation that owns its live revision (refreshed asynchronously before proposal and confirmation). */
+export interface TypedRiskTarget {
+  /** Refresh the cached revision for `target`; throw RiskActionRefused to refuse a proposal. */
+  prepare(target: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<void>
+  revision(target: string): string | undefined
+  execute: RiskOperationCallback
+}
 export const SERVICE_CONTROL_ACTIONS = ['workspace.reconnect', 'daemon.reload', 'hub.status'] as const
 export type ServiceControlAction = (typeof SERVICE_CONTROL_ACTIONS)[number]
 
@@ -40,6 +60,7 @@ export interface ProductionRiskHostOptions {
   readonly completeGoal?: (workspaceId: string, sessionId: string, details: string, signal?: AbortSignal) => Promise<Readonly<Record<string, unknown>>>
   readonly externalWrite?: RiskOperationCallback; readonly publish?: RiskOperationCallback; readonly cloudSpend?: RiskOperationCallback
   readonly credentialsChange?: RiskOperationCallback; readonly permissionChange?: RiskOperationCallback; readonly gitPushTimeoutMs?: number
+  readonly appUpdate?: TypedRiskTarget; readonly computerUse?: TypedRiskTarget
 }
 
 const REMOTE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
@@ -157,8 +178,22 @@ export function createProductionRiskHost(options: ProductionRiskHostOptions): Om
     'external.write': options.externalWrite, publish: options.publish, 'cloud.spend': options.cloudSpend,
     'credentials.change': options.credentialsChange, 'permission.change': options.permissionChange,
   }
+  const typed = (op: RiskOperation | undefined): TypedRiskTarget | undefined => op === 'app.update' ? options.appUpdate : op === 'computer.use' ? options.computerUse : undefined
   return {
-    revision: (wsId, target) => options.revision ? options.revision(wsId, target) : defaultRevision(options.resolveWorkspaceRoot, wsId, target),
+    revision: (wsId, target) => {
+      const op = typedTargetOp(target.trim())
+      if (op !== undefined) return typed(op)?.revision(target.trim())
+      return options.revision ? options.revision(wsId, target) : defaultRevision(options.resolveWorkspaceRoot, wsId, target)
+    },
+    async prepare(_wsId, target, args, signal) {
+      const op = typeof args.operation === 'string' ? args.operation : '', t = target.trim(), owner = typedTargetOp(t)
+      // Typed targets belong to exactly one operation; typed operations accept only their own target.
+      if (owner !== undefined && owner !== op) throw new RiskActionRefused(`Target ${t} can only be used with ${owner}`)
+      if (LIVE_OWNER_RISK_OPERATIONS.has(op) && owner !== op) throw new RiskActionRefused(`${op} needs a ${op === 'app.update' ? APP_UPDATE_RISK_TARGET : `${COMPUTER_USE_TARGET_PREFIX}<App name>`} target`)
+      const host = typed(owner)
+      if (owner !== undefined && host === undefined) throw new RiskActionRefused(`${owner} is not available on this host`)
+      await host?.prepare(t, args, signal)
+    },
     async execute(action: ActionRecord, owner: UserPrincipal, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>> {
       signal?.throwIfAborted()
       if (action.tool !== 'risk.execute') throw new Error(`Risk host only handles 'risk.execute', received '${action.tool}'`)
@@ -168,6 +203,13 @@ export function createProductionRiskHost(options: ProductionRiskHostOptions): Om
       if (!(RISK_OPERATIONS as readonly string[]).includes(op)) throw new Error(`Unsupported risk operation '${op}'`)
       const target = reqArg(action, 'target', 200), expectedRevision = reqArg(action, 'expected_revision', 200), details = reqArg(action, 'details', 500)
       const ctx: RiskHandlerContext = { workspaceId: action.workspaceId, target, details, expectedRevision, action, owner, ...(signal ? { signal } : {}) }
+      const targetOp = typedTargetOp(target)
+      if (targetOp !== undefined || LIVE_OWNER_RISK_OPERATIONS.has(op)) {
+        if (targetOp !== op) throw new RiskActionRefused(`Target ${target} does not match ${op}`)
+        const host = typed(targetOp)
+        if (host === undefined) throw new RiskActionRefused(`${op} is not available on this host`)
+        return await host.execute(ctx)
+      }
       if (op === 'git.push') {
         const parsed = parseGitPushTarget(target), req: GitPushRequest = { workspaceId: action.workspaceId, workspaceRoot: await resolveWs(action.workspaceId), remote: parsed.remote, branch: parsed.branch, details, action, owner }
         return options.gitPush ? await options.gitPush(req, signal) : await executeSafeGitPush(req, options.gitPushTimeoutMs ?? 30_000, signal)

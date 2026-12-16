@@ -74,6 +74,7 @@ async function packageDesktopMac(): Promise<void> {
   await cp(join(DIST_DIR, 'build-id'), join(runtimeDir, 'build-id'))
   await copyDesktopRuntimeAssets(DIST_DIR, runtimeDir)
   if (existsSync(join(DIST_DIR, 'mobile'))) await cp(join(DIST_DIR, 'mobile'), join(runtimeDir, 'mobile'), { recursive: true })
+  await buildUpdateHelper(runtimeDir)
 
   await cp(process.execPath, join(resources, 'bun'))
   await chmod(join(resources, 'bun'), 0o755)
@@ -176,6 +177,12 @@ async function notarizeIfPossible(bundle: string): Promise<boolean> {
     await run('xcrun', ['stapler', 'staple', bundle])
     return true
   } finally { await rm(archive, { force: true }) }
+}
+
+/** Independent owner-confirmed update helper; sealed by the bundle signature and digest-checked before use. */
+export async function buildUpdateHelper(runtimeDir: string): Promise<void> {
+  const out = await Bun.build({ entrypoints: [join(PACKAGE_DIR, 'src/update/helperMain.ts')], target: 'bun', format: 'esm', minify: true, outdir: runtimeDir, naming: 'update-helper.js' })
+  if (!out.success || !existsSync(join(runtimeDir, 'update-helper.js'))) throw new Error(`update helper build failed: ${out.logs.map(l => String(l)).join('; ').slice(0, 400)}`)
 }
 
 /** Preserve runtime files resolved dynamically from the packaged CLI directory. */

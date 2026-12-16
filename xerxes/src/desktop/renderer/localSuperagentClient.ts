@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { AutopilotInput, SupervisorConfigInput, SupervisorOptionsInput } from '../../client/hubController.js'
-import { parseAutopilotView, parseConfirmation, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorAttachment, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
+import { parseAutopilotView, parseConfirmation, parseRiskPreview, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorAttachment, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
 import { initialHubState, initialSupervisorConfig, withStep, type AutopilotState, type HubState } from '../../client/hubStore.js'
 import type { AutopilotRow, EffortOption, MachineView, ModelOption, ProfileOption, WorkspaceView } from '../../client/hubTypes.js'
 import { parseSuperagentControl, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
@@ -319,6 +319,13 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
 
   let activityRevision = 0, openRevision = 0, turnRevision = 0
   const loadRunPreview = async (card: SupervisorConfirmation): Promise<void> => {
+    if (card.tool === 'risk.execute' && card.state === 'pending' && !card.auto) {
+      try {
+        const riskPreview = parseRiskPreview(await bridge.call('superagent.list', { kind: 'risk_preview', confirmation_id: card.id }))
+        if (!disposed && riskPreview) patchSup(s => s.confirmations.includes(card) ? { ...s, confirmations: s.confirmations.map(c => c === card ? { ...c, riskPreview } : c) } : s)
+      } catch { /* Older daemons only provide a summary. */ }
+      return
+    }
     if (card.tool !== 'workspace.run' || card.state !== 'pending' || card.auto) return
     try {
       const raw = await bridge.call('superagent.list', { kind: 'run_preview', confirmation_id: card.id })

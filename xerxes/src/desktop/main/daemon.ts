@@ -97,6 +97,15 @@ export class DaemonRpc extends EventEmitter {
       if (!proof) throw new Error('Attachments require the local Desktop daemon. Reconnect and try again.')
       params = { path: params.path, proof }
     }
+    if (method === 'superagent.computer_use') {
+      // Only the boolean switch is forwarded; the owner proof is minted here, never by the renderer.
+      if (typeof params.enabled !== 'boolean') params = {}
+      else {
+        const proof = this.personalProof('\0superagent.computer_use')
+        if (!proof) throw new Error('Screen control can only be changed from the local Desktop app.')
+        params = { enabled: params.enabled, proof }
+      }
+    }
     if (method === 'initialize' && this.connectionLeaseToken && !this.connectionLeaseAttached) {
       try {
         const lease = await this.send<Record<string, unknown>>('connection.lease', { token: this.connectionLeaseToken, project_dir: this.projectDir })
