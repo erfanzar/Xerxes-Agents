@@ -185,8 +185,10 @@ export async function fetchCodexModelCatalog(credential: CodexCredential, option
       reasoningLevels,
     })
     const efforts = reasoningLevels.map(l => l.effort), offEffort = efforts.find(e => e.toLowerCase() === 'none')
+    const modalities: unknown = rec?.input_modalities
     reportModelCapability(CODEX_PROVIDER, id, {
       grammarTools: rec?.apply_patch_tool_type === 'freeform', toolSearch: rec?.supports_search_tool === true,
+      ...(Array.isArray(modalities) ? { imageInput: modalities.includes('image') } : {}),
       ...(efforts.length ? { reasoning: { supported: true, canDisable: offEffort !== undefined, efforts: efforts.filter(e => e !== offEffort), ...(offEffort ? { offEffort } : {}), ...(defaultReasoningLevel ? { defaultEffort: defaultReasoningLevel } : {}) } } : {}),
     })
   }

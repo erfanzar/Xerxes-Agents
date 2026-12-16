@@ -967,17 +967,24 @@ export class LocalSuperagent {
   }
 
   private mediaTurn(input: { owner: string; threadId: string; ownerText?: string }) {
-    const config = this.currentConfig
+    const config = this.currentConfig, levels = this.host.reasoningLevels
+    // Loading reasoning levels fetches the provider's model list, which reports image input (Codex /models).
+    const refresh = config === null || levels === undefined ? undefined : async () => {
+      const profile = this.host.profiles.get(config.profile)
+      if (profile) await levels(config.model, profile)
+    }
     return createLocalMediaTurn({
       ...input, model: config?.model ?? '', profile: () => config && this.host.profiles.get(config.profile),
       current: () => !this.closed && input.owner === LOCAL_OWNER_ID && config !== null && this.currentConfig === config,
       workspaces: () => this.workspacesSnapshot().filter(ws => !ws.isRemote), runtime: this.host.mediaRuntime ?? (() => ({})),
+      ...(refresh === undefined ? {} : { refresh }),
     })
   }
 
   async attach(path: string): Promise<JsonRpcPayload> {
     const workspace = this.workspacesSnapshot().find(w => !w.isRemote)
-    if (!workspace || !this.ensureConfig()) return { ok: false, error: 'Choose a local workspace and vision model first.' }
+    if (!workspace) return { ok: false, error: 'Images attach only from a local workspace. Open one first.' }
+    if (!this.ensureConfig()) return { ok: false, error: 'XERXES has no model or its profile is missing. Choose an image-capable model with /model.' }
     try {
       const attachment = await this.attachments.register(path, workspace.id, this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId }))
       return { ok: true, attachment }

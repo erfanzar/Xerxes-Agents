@@ -71,9 +71,38 @@ test('Settings inputs show examples outside fields and allow only instructional 
   for (const panel of ['Overlays', 'MemoryGuardSetting', 'CompactionSetting', 'PersonalizationPanel', 'PersonalizationImport', 'TerminalsPanel',
     'MacPermissionsPanel', 'RunModeSection', 'RemoteProviders', 'ProviderAccountsCenter', 'AgentIntelligenceCard', 'ChannelsPanel', 'McpEditor', 'GoogleMcpCatalog', 'LspPanel', 'HubPhonePanel']) {
     const source = await Bun.file(new URL(`../src/desktop/renderer/${panel}.tsx`, import.meta.url)).text()
-    const settings = panel === 'Overlays' ? source.split('export function ModelPicker')[0]! : source
-    const hints = Array.from(settings.matchAll(/<(?:input|textarea|ScrollableCombobox)\b(?:(?!\/>|<)[\s\S])*?\bplaceholder\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/g), match => match[1])
+    const all = panel === 'Overlays' ? source.split('export function ModelPicker')[0]! : source
+    // The provider profile form, cached-model editor and account center keep the owner's original Models and
+    // providers UI; they are pinned to their exact hints below instead of being held to the redesigned-control rule.
+    const retainedStart = all.indexOf('export function ProviderForm'), retainedEnd = all.indexOf('const PERMISSION_MODES')
+    if (panel === 'Overlays') expect(retainedStart > 0 && retainedEnd > retainedStart).toBe(true)
+    const settings = panel === 'Overlays' ? all.slice(0, retainedStart) + all.slice(retainedEnd) : panel === 'ProviderAccountsCenter' ? '' : all
+    const hints = placeholders(settings)
     const unexpected = hints.filter(hint => panel !== 'Overlays' || !['"Filter"', '"Filter discovered models…"'].includes(hint ?? ''))
     expect({ panel, unexpected }).toEqual({ panel, unexpected: [] })
+    if (panel === 'Overlays') expect(placeholders(all.slice(retainedStart, retainedEnd))).toEqual(RETAINED_PROVIDER_HINTS)
+    if (panel === 'ProviderAccountsCenter') expect(placeholders(all)).toEqual(RETAINED_ACCOUNT_HINTS)
   }
 })
+
+const placeholders = (source: string) =>
+  Array.from(source.matchAll(/<(?:input|textarea|ScrollableCombobox)\b(?:(?!\/>|<)[\s\S])*?\bplaceholder\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/g), match => match[1])
+
+/** Exact placeholders of the retained provider form; any change to that UI must be deliberate. */
+const RETAINED_PROVIDER_HINTS = [
+  '"e.g. openrouter"',
+  '"e.g. openai, z-ai, moonshot (optional)"',
+  "{editing ? 'leave blank to keep the stored key' : known?.apiKeyEnv ? `leave blank to use $${known.apiKeyEnv}",
+  '"Leave blank to use the first model this key offers"',
+  '"Filter discovered models…"',
+  '{known?.baseUrl ? `Provider default — ${known.baseUrl}',
+  "{f.fallback === undefined ? 'Unknown' : String(f.fallback)}",
+]
+
+/** Exact placeholders of the retained provider account center. */
+const RETAINED_ACCOUNT_HINTS = [
+  '"Account label (work, personal…)"',
+  '"Gemini API key"',
+  '"Model id, e.g. gemini-2.5-flash"',
+  '"Account label (work, personal…)"',
+]
