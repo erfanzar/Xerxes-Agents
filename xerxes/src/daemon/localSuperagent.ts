@@ -35,6 +35,8 @@ import { voiceReply } from './voiceReply.js'
 import { profileAcceptsModel } from './sessionProvider.js'
 import { createLocalMediaTurn } from './superagentMedia.js'
 import { SuperagentAttachments } from './superagentAttachments.js'
+import type { ComputerUseConsentStore, SuperagentComputerUseTarget } from './superagentComputerUse.js'
+import type { AppUpdateTarget } from '../update/appUpdateTarget.js'
 
 const LOCAL_OWNER_ID = 'local-owner'
 const LOCAL_OWNER_PRINCIPAL: UserPrincipal = Object.freeze({ kind: 'user', id: LOCAL_OWNER_ID, displayName: 'You', deviceId: 'local-daemon', hubOwner: true })
@@ -89,6 +91,12 @@ export interface LocalSuperagentHost {
   readonly broadcast: (type: 'superagent_event', payload: JsonRpcPayload) => void
   readonly webResearch?: AbilityWebResearchPorts; readonly persona?: string; readonly taskPollMs?: number
   readonly clock?: () => number; readonly onError?: (error: unknown, context: string) => void
+  /** Owner-confirmed local app update (typed risk target `xerxes-app`). Absent: app.update refuses. */
+  readonly appUpdate?: AppUpdateTarget
+  /** XERXES screen control (typed risk target `computer:<App>`), off until the owner turns it on in Desktop. */
+  readonly computerUse?: SuperagentComputerUseTarget; readonly computerUseConsent?: Pick<ComputerUseConsentStore, 'read' | 'set'>
+  /** Returns the result text of a finished update transaction once, or undefined. */
+  readonly takeUpdateReport?: () => Promise<string | undefined>
 }
 interface ConfigRow { profile: string; model: string; effort: string | null; updated_at: number }
 interface TouchedSessionRecord { readonly workspaceId: string; readonly relation: LocalSuperagentTaskRelation; readonly touchedAt: number; readonly title?: string }
@@ -529,6 +537,8 @@ export class LocalSuperagent {
       databasePath: host.databasePath, identity, overlay: new SupervisorGrantOverlay(), execute,
       risk: createProductionRiskHost({
         resolveWorkspaceRoot: resolveLocalRoot,
+        ...(host.appUpdate === undefined ? {} : { appUpdate: host.appUpdate }),
+        ...(host.computerUse === undefined ? {} : { computerUse: host.computerUse }),
         serviceControl: { hubStatus: async () => ({ mode: 'local', hostname: this.machineHostname, workspaces: this.workspacesSnapshot().map(ws => ({ id: ws.id, label: ws.label, project_dir: ws.projectDir, ...(ws.isRemote ? { remote_host: ws.remoteHost } : {}) })) }) },
       }),
       resolveWorkspaceRoot: resolveLocalRoot, ...(host.webResearch === undefined ? {} : { webResearch: host.webResearch }),
@@ -881,6 +891,36 @@ export class LocalSuperagent {
     })
   }
 
+  /** Posts a host-authored system note in the private thread and records it in the local audit log. */
+  notifySystem(text: string, auditAction: string): void {
+    if (this.closed) return
+    const { message } = this.supervisor.threads.append({ threadId: this.threadId, role: 'system', text: redactString(text).slice(0, 2000) })
+    this.supervisor.threads.emit(this.threadId, 'supervisor.thread_event', { message: messageToWire(message) })
+    this.recordAudit(auditAction, 'reported')
+  }
+
+  private recordAudit(action: string, outcome: string): void {
+    try { this.stmtInsertAudit.run(this.clock(), JSON.stringify({ kind: 'user', id: LOCAL_OWNER_ID }), action, null, null, action, 'allowed', outcome) }
+    catch (e) { this.host.onError?.(e, 'local superagent audit') }
+  }
+
+  async computerUseStatus(): Promise<JsonRpcPayload> {
+    const target = this.host.computerUse
+    return target === undefined ? { ok: true, computer_use: { enabled: false, available: false } } : { ok: true, computer_use: await target.status() }
+  }
+
+  /** Owner switch for XERXES screen control. Turning it off revokes immediately; pending cards then fail at Confirm. */
+  async setComputerUse(enabled: boolean): Promise<JsonRpcPayload> {
+    const target = this.host.computerUse, consent = this.host.computerUseConsent
+    if (target === undefined || consent === undefined) return { ok: false, error: 'Screen control is not available in this runtime.' }
+    consent.set(enabled)
+    if (!enabled) await target.revoke()
+    this.recordAudit('computer_use.consent', enabled ? 'enabled' : 'revoked')
+    const status = await target.status()
+    this.emit({ kind: 'computer_use', computer_use: status })
+    return { ok: true, computer_use: status }
+  }
+
   askOwnerAboutQuestion(prompt: string): void {
     if (this.closed) return
     const { message } = this.supervisor.threads.append({
@@ -944,6 +984,7 @@ export class LocalSuperagent {
   open(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
     this.opened = true
     if (this.remoteWorkspaces.size > 0) void this.refreshRemoteSessions()
+    if (this.host.takeUpdateReport) void this.host.takeUpdateReport().then(text => { if (text) this.notifySystem(text, 'app.update.result') }).catch(e => this.host.onError?.(e, 'app update report'))
     const config = this.ensureConfig(optionalText(params.session_key)), now = this.clock(), requestedDotId = optionalText(params.dot_id)
     let activeDot: DotWire | null = null, targetThreadId = this.threadId
     if (requestedDotId !== undefined) {
@@ -1104,6 +1145,21 @@ export class LocalSuperagent {
       const { script, command, args, cwd } = action.args
       const preview = typeof script === 'string' ? script : typeof command === 'string' ? JSON.stringify([command, ...(Array.isArray(args) ? args : [])]) : ''
       return preview ? { ok: true, preview, kind: typeof script === 'string' ? 'script' : 'argv', ...(typeof cwd === 'string' ? { cwd } : {}) } : { ok: false }
+    }
+    if (kind === 'risk_preview') {
+      // Server-authored detail for the owner's own pending typed risk card. Never broadcast, never model prose.
+      const id = optionalText(params.confirmation_id), action = id ? this.supervisor.actions.get(id) : undefined
+      if (!action || action.requestedBy !== LOCAL_OWNER_ID || action.tool !== 'risk.execute' || action.state !== 'pending' || action.expiresAt <= this.clock()) return { ok: false }
+      const { operation, target, expected_revision: revision, details } = action.args
+      if (operation === 'app.update' && typeof revision === 'string') {
+        const update = this.host.appUpdate?.preview(revision)
+        return update ? { ok: true, kind: 'app_update', update } : { ok: false }
+      }
+      if (operation === 'computer.use' && typeof target === 'string') {
+        const step = this.host.computerUse?.describe(target, details)
+        return step ? { ok: true, kind: 'computer_use', computer_use: step } : { ok: false }
+      }
+      return { ok: false }
     }
     if (kind === 'jobs' || kind === 'memory' || kind === 'schedules') {
       const [method, field] = LIST_HANDLERS[kind]

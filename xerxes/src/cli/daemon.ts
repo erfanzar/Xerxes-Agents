@@ -208,6 +208,9 @@ export function createLearningServices(workspaceRoot: string, registry?: SkillRe
   return { store, applier: createReflectionApplier({ skills, activeWorkspace: () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot }), lessons, sharing, projectSync }
 }
 
+/** The runtime's single native computer-use host (one CuaDriver connection), shared with XERXES screen control. */
+let runtimeComputerUseHost: MacOSComputerUseHost | undefined
+
 export function prepareDaemonRuntimeState(
   config: DaemonConfig,
   projectDirectory: string | undefined,
@@ -258,6 +261,7 @@ export function prepareDaemonRuntimeState(
   }
   const subagentHosts = new Map<string, ReturnType<typeof createNativeSubagentHost>>(), boundaryRegistry = new BoundaryRegistry()
   const promptSnapshots = new SessionPromptSnapshots(), computerUseHost = new MacOSComputerUseHost()
+  runtimeComputerUseHost = computerUseHost
   let activeToolCount = 0
   const findSession = (id: string | undefined) => (id ? hooks.getRuntime()?.listSessions().find(s => s.id === id) : undefined)
   const deferredEnabled = (s: Readonly<Record<string, unknown>>) => {
@@ -655,6 +659,14 @@ export async function runDaemonProcess(
       ...(monitorWebhookHub ? { monitorWebhookServer: monitorWebhookHub } : {}), profileStore, autoDiscoverModelCapabilities: true,
       localWindowProbe: i => probeLoadedWindows(i, systemWindowFetch), skillRegistry, declarativeForge, agentPresetRoster, mcpManager,
       onRestart: finish, mcpSettingsStore: new McpSettingsStore(join(home, 'mcp.json')), onShutdown: finish, crashHandlers: true,
+      // XERXES screen control reuses the runtime's single native host under its own session key; it stays off until the owner opts in.
+      superagentComputerUse: () => {
+        // Resolved lazily: buildRuntime has created the runtime's single host by now. No host means unavailable.
+        try { return runtimeComputerUseHost?.toolOptions(config.runtime)?.resolveSession?.({ sessionId: 'xerxes-superagent', agentId: 'xerxes', metadata: {} }) }
+        catch { return undefined }
+      },
+      // Owner-confirmed updates exist only for the packaged macOS app runtime.
+      appUpdates: process.platform === 'darwin' && process.execPath.includes('/Xerxes Agents.app/Contents/'),
       ...(idleExitMs === undefined ? {} : { idleExitMs }), ...(idleSessionEvictMs === undefined ? {} : { idleSessionEvictMs }),
       websocket: websocketOptions(config), ...(channelManager.hasConfiguredChannels ? { channelManager } : {}),
       ...(channelManager.hasWebhookChannels() ? { channelWebhook: daemonChannelWebhookOptions(config) } : {}), ...(pidPath ? { pidPath } : {}),

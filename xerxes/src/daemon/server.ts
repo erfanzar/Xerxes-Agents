@@ -367,6 +367,10 @@ export interface DaemonServerOptions {
   readonly localSuperagentDbPath?: string;
   readonly localSuperagentPersona?: string;
   readonly localSuperagentTaskPollMs?: number;
+  /** Native computer-use session for XERXES (undefined when the host has none or it is disabled in settings). */
+  readonly superagentComputerUse?: () => import("../tools/computerUse/backend.js").ComputerUseSession | undefined | Promise<import("../tools/computerUse/backend.js").ComputerUseSession | undefined>;
+  /** Enables owner-confirmed local app updates (packaged macOS runtime only). */
+  readonly appUpdates?: boolean;
   readonly declarativeForge?: DeclarativeToolForge;
   readonly agentPresetRoster?: AgentPresetRoster;
   readonly cronStoreFactory?: () => JobStore;
@@ -556,6 +560,8 @@ export class DaemonServer {
   private readonly localSuperagentDbPath: string;
   private readonly localSuperagentPersona: string | undefined;
   private readonly localSuperagentTaskPollMs: number | undefined;
+  private readonly superagentComputerUse: DaemonServerOptions["superagentComputerUse"];
+  private readonly appUpdates: boolean;
   private readonly sessionArchiveDirectory: string;
   private readonly sessionArchiveDirectoryConfigured: boolean;
   private readonly skillDirectories: readonly string[] | undefined;
@@ -703,6 +709,8 @@ export class DaemonServer {
     this.localSuperagentDbPath = options.localSuperagentDbPath ?? join(mD_paths().xerxesHome(), 'local-superagent.sqlite');
     this.localSuperagentPersona = options.localSuperagentPersona;
     this.localSuperagentTaskPollMs = options.localSuperagentTaskPollMs;
+    this.superagentComputerUse = options.superagentComputerUse;
+    this.appUpdates = options.appUpdates === true;
     this.idleExitMs = posInt(options.idleExitMs);
     this.idleSessionEvictMs = posInt(options.idleSessionEvictMs);
     this.idleCheckIntervalMs = posInt(options.idleCheckIntervalMs);
@@ -2046,6 +2054,7 @@ export class DaemonServer {
     ["superagent.config", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.list", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.control", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.computer_use", (s, c, p, m) => s.connections.has(c as Connection) ? s.rpcSuperagent(m, p) : { ok: false, error: "Local Desktop required" }],
     ["superagent.remotes.sync", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["workspace.filePreview", (s, c, p) => s.rpcFilePreview(c, p)],
     ["workspace.fileWrite", (s, c, p) => s.rpcFileWrite(c, p)],
@@ -2261,6 +2270,20 @@ export class DaemonServer {
   }
 
   private async rpcRestartIfIdle(params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    if (params.app_update_pid !== undefined && (params.app_update_pid !== process.pid || params.force === true || this.appUpdateBlockers().length)) {
+      return { ok: false, busy: true };
+    }
+    const { sessions, goalSessions, otherWork, goalWork, armed, blockers } = this.runtimeWorkState();
+    const force = params.force === true;
+    if (!force && armed.length && !otherWork) this.drainGoalsForRestart();
+    if ((otherWork || goalWork) && !force) {
+      return { ok: false, busy: true, force_supported: true, blockers, ...(armed.length && !otherWork ? { waiting_for_goal_round: true } : {}) };
+    }
+    return this.restartNow(params, force, sessions, goalSessions, armed);
+  }
+
+  /** Read-only view of running work, shared by idle-gated restart and app-update deferral. */
+  private runtimeWorkState() {
     const sessions = this.runtime.listSessions();
     const goalDispatches = new Set<Promise<unknown>>(this.goalWakeDispatches.values());
     const goalSessions = new Set(this.goalWakeDispatches.keys());
@@ -2278,11 +2301,8 @@ export class DaemonServer {
       || (activeSubagents && goalSessions.size === 0) || sessions.some(s => !goalSessions.has(s.sessionKey) && inUse(s));
     const goalWork = goalSessions.size > 0 || activeSubagents || sessions.some(s => goalSessions.has(s.sessionKey) && inUse(s));
     const armed = sessions.filter(s => { const g = mRuntimeGoalDomain().getGoal(s.metadata, s.id); return g?.phase === "active" && g.activation === "armed"; });
-    const force = params.force === true;
-    if (!force && armed.length && !otherWork) this.drainGoalsForRestart();
-    if ((otherWork || goalWork) && !force) {
-      const titled = (s: DaemonSession) => `“${stringValue(s.metadata.title) || s.id}”`;
-      const blockers = [
+    const titled = (s: DaemonSession) => `“${stringValue(s.metadata.title) || s.id}”`;
+    const blockers = !(otherWork || goalWork) ? [] : [
         ...sessions.filter(s => goalSessions.has(s.sessionKey)).map(s => `Goal round in ${titled(s)}`),
         ...sessions.filter(s => !goalSessions.has(s.sessionKey) && inUse(s)).map(s => `Work in ${titled(s)}`),
         ...(activeSubagents ? [`${numberValue(this.runtime.status().active_subagents)} running agent(s)`] : []),
@@ -2290,8 +2310,18 @@ export class DaemonServer {
         ...((this.providerRelays?.hasLiveGrants() ?? false) ? ["Local provider access shared with a remote task"] : []),
         ...(this.channelStatusData().configured ? ["Messaging channels are connected"] : []),
       ].slice(0, 12);
-      return { ok: false, busy: true, force_supported: true, blockers, ...(armed.length && !otherWork ? { waiting_for_goal_round: true } : {}) };
-    }
+    return { sessions, goalSessions, inUse, activeSubagents, otherWork, goalWork, armed, blockers };
+  }
+
+  /** Busy reasons that defer an app update. Armed goals count: an update never interrupts a goal. */
+  private appUpdateBlockers(): readonly string[] {
+    const w = this.runtimeWorkState();
+    const goals = w.armed.map(s => `Goal armed in “${stringValue(s.metadata.title) || s.id}”`);
+    const list = [...w.blockers, ...goals];
+    return list.length ? list.slice(0, 12) : (w.otherWork || w.goalWork ? ["Work is running"] : []);
+  }
+
+  private async restartNow(params: JsonRpcPayload, force: boolean, sessions: readonly DaemonSession[], goalSessions: ReadonlySet<string>, armed: readonly DaemonSession[]): Promise<JsonRpcPayload> {
     const interrupted = force
       ? sessions.filter(s => !armed.includes(s) && !goalSessions.has(s.sessionKey) && !this.isExternalAcpSession(s) && Boolean(s.activeTurnId || this.turnOwners.has(s.sessionKey) || s.status !== "idle"))
       : [];
@@ -2454,6 +2484,14 @@ export class DaemonServer {
     if (method === "superagent.respond") return agent.respond(params);
     if (method === "superagent.config") return agent.config(params);
     if (method === "superagent.list") return agent.list(params);
+    if (method === "superagent.computer_use") {
+      // Owner switch only: the local Desktop proves the request with a method-bound proof; a model or remote client cannot.
+      if (typeof params.enabled === "boolean") {
+        if (!this.personalization?.authenticate(params.proof, "\0superagent.computer_use")) return { ok: false, error: "Turn screen control on or off from the local Desktop app." };
+        return agent.setComputerUse(params.enabled);
+      }
+      return agent.computerUseStatus();
+    }
     if (method === "superagent.remotes.sync") return agent.syncRemoteWorkspaces(params);
     return agent.control(params);
   }
@@ -4103,6 +4141,35 @@ export class DaemonServer {
     this.noteQuestionForOwner(agent, session, requestId);
   }
 
+  /** Typed risk targets for XERXES: screen control (off until the owner opts in) and owner-confirmed app update. */
+  private async superagentTargets(): Promise<{
+    computerUse?: import("./superagentComputerUse.js").SuperagentComputerUseTarget; computerUseConsent?: import("./superagentComputerUse.js").ComputerUseConsentStore;
+    appUpdate?: import("../update/appUpdateTarget.js").AppUpdateTarget; takeUpdateReport?: () => Promise<string | undefined>;
+  }> {
+    const home = mD_paths().xerxesHome();
+    const out: Awaited<ReturnType<DaemonServer["superagentTargets"]>> = {};
+    if (this.superagentComputerUse) {
+      const { ComputerUseConsentStore, SuperagentComputerUseTarget } = await import("./superagentComputerUse.js");
+      const consent = new ComputerUseConsentStore(join(home, "superagent-computer-use.json"));
+      const session = this.superagentComputerUse;
+      out.computerUseConsent = consent;
+      out.computerUse = new SuperagentComputerUseTarget({ consent, session: () => session(), now: () => Date.now() });
+    }
+    if (this.appUpdates && process.platform === "darwin") {
+      const [{ AppUpdateTarget }, { createAppUpdatePorts, recoverOrphanedUpdate }, store] = await Promise.all([
+        import("../update/appUpdateTarget.js"), import("../update/appUpdateDaemon.js"), import("../update/updateStore.js"),
+      ]);
+      out.appUpdate = new AppUpdateTarget(createAppUpdatePorts({
+        home, busy: async () => this.appUpdateBlockers(), flush: async () => { await this.runtime.flushSessions(); },
+        requestQuit: transaction => this.broadcast("superagent_event", { kind: "app_update", phase: "quitting", transaction }),
+      }));
+      const journal = store.fileJournalStore(store.updateJournalPath(home));
+      out.takeUpdateReport = async () => { const r = await store.takeUpdateReport(journal); return r ? store.describeUpdateReport(r) : undefined; };
+      void recoverOrphanedUpdate(home).catch(e => console.error("Could not recover an interrupted app update:", errorMessage(e)));
+    }
+    return out;
+  }
+
   private async ensureLocalSuperagent(): Promise<LocalSuperagent> {
     if (this.localSuperagent) return this.localSuperagent;
     return (this.localSuperagentPromise ??= (async () => {
@@ -4211,6 +4278,7 @@ export class DaemonServer {
         completeModel: async (p, sig, media, onText) => (await this.ensureHubModels()).complete(internalConn, p, sig, media, onText),
         reasoningLevels: (m, p) => this.reasoningLevels(m, p),
         broadcast: (_t, p) => this.broadcast('superagent_event', p),
+        ...(await this.superagentTargets()),
         ...(this.localSuperagentPersona === undefined ? {} : { persona: this.localSuperagentPersona }),
         ...(this.localSuperagentTaskPollMs === undefined ? {} : { taskPollMs: this.localSuperagentTaskPollMs }),
       });

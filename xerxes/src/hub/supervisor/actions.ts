@@ -65,7 +65,7 @@ export interface VoiceAction {
   readonly onAction?: (summary: string) => void
   readonly onNotice?: (text: string) => void
 }
-export interface ActionTurnInfo { readonly wake?: WakeSource; readonly voice?: VoiceAction; readonly trigger?: 'autopilot' | 'watch'; readonly othersInContext?: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string } }
+export interface ActionTurnInfo { readonly wake?: WakeSource; readonly voice?: VoiceAction; readonly trigger?: 'autopilot' | 'watch'; readonly othersInContext?: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string }; readonly privateOwnerMessage?: boolean }
 export type AutopilotBudgetTake = { readonly ok: true } | { readonly ok: false; readonly notify: boolean; readonly limit: number }
 
 export interface ActionTargets {
@@ -89,7 +89,11 @@ export class SupervisorGrantOverlay {
 export interface RiskActionHost {
   isOwner(userId: string): boolean; revision(workspaceId: string, target: string): string | undefined
   execute(action: ActionRecord, owner: UserPrincipal, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>>
+  /** Optional async refresh of a typed target's live revision; throws to refuse before anything is proposed or run. */
+  prepare?(workspaceId: string, target: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<void>
 }
+/** Typed risk operations that only a live private owner text turn may propose (never wakes, voice, Autopilot or shared threads). */
+const LIVE_OWNER_OPERATIONS: ReadonlySet<string> = new Set(['app.update', 'computer.use'])
 
 export interface SwarmActionPort {
   launch(input: { readonly workspaceId: string; readonly name: string; readonly brief: string; readonly workspaceMode?: 'inherit' | 'share' | 'branch'; readonly model?: string }, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>>
@@ -265,7 +269,18 @@ export class ActionService {
       const host = this.options.risk, thread = this.options.threads.get(input.threadId)
       if (host === undefined) throw new Error('Risky action host is not configured')
       if (!host.isOwner(requester.id) || thread?.kind !== 'private' || thread.ownerId !== requester.id) throw new SupervisorDenied('Risky actions require the current Hub owner in their private thread')
-      const target = strArg(args, 'target'), liveRev = target ? host.revision(workspaceId, target) : undefined, expected = strArg(args, 'expected_revision')
+      const operation = strArg(args, 'operation') ?? ''
+      if (LIVE_OWNER_OPERATIONS.has(operation)) {
+        const t = input.turn
+        if (t === undefined || t.privateOwnerMessage !== true || t.trigger !== undefined || t.wake !== undefined || t.voice !== undefined || t.othersInContext !== false) {
+          throw new SupervisorDenied(`${operation} can only be proposed in reply to your own live private message`)
+        }
+      }
+      const target = strArg(args, 'target')
+      if (target && host.prepare) {
+        try { await host.prepare(workspaceId, target, args) } catch (e) { throw new Error(e instanceof Error ? e.message : String(e)) }
+      }
+      const liveRev = target ? host.revision(workspaceId, target) : undefined, expected = strArg(args, 'expected_revision')
       if (!target || liveRev === undefined || (expected !== undefined && expected !== 'current' && expected !== liveRev)) throw new Error('Risky action target revision is stale or unavailable')
       if (expected === undefined || expected === 'current') canonicalArgs = { ...args, expected_revision: liveRev }
     }
@@ -420,6 +435,12 @@ export class ActionService {
       }
     }
     const r1 = await auditOrReject('confirm'); if (r1 !== undefined) return r1
+    // Typed risk targets re-read their live state (bundle digests, window identity) before the stale check.
+    if (confirming.tool === 'risk.execute') {
+      const t = strArg(confirming.args, 'target')
+      try { if (t && this.options.risk?.prepare) await this.options.risk.prepare(confirming.workspaceId, t, confirming.args) }
+      catch (e) { return this.settle(this.finish(id, 'rejected', { reason: 'stale' }, { code: 'conflict', message: e instanceof Error ? e.message.slice(0, 400) : 'The exact risky action target changed or became unavailable.' }), human) }
+    }
     const stale = this.staleReason(confirming); if (stale !== undefined) return this.settle(this.finish(id, 'rejected', { reason: 'stale' }, { code: 'conflict', message: stale }), human)
     const r2 = await auditOrReject('dispatch'); if (r2 !== undefined) return r2
     try {
@@ -537,7 +558,11 @@ export class ActionService {
         const result = await host.execute(action, confirmer)
         if (Buffer.byteLength(JSON.stringify(result)) > 60 * 1024) throw new Error('Risk outcome exceeds bound')
         return { state: 'accepted', detail: { result } }
-      } catch (e) { this.options.onError?.(e, 'risky action outcome unknown'); return { state: 'unknown', detail: { reason: 'execution_outcome_unknown' } } }
+      } catch (e) {
+        // A typed refusal happens before any side effect, so it is a definite "nothing ran".
+        if (e instanceof Error && e.name === 'RiskActionRefused') return { state: 'rejected', detail: { reason: 'refused' }, error: { code: 'conflict', message: e.message.slice(0, 400) } }
+        this.options.onError?.(e, 'risky action outcome unknown'); return { state: 'unknown', detail: { reason: 'execution_outcome_unknown' } }
+      }
     }
     if (WORKSPACE_ACTUATOR_TOOLS.has(action.tool)) {
       const auth = this.checkAuthority(action, confirmer, { workspaceId: action.workspaceId }, signal); if (!auth.ok) return auth.outcome

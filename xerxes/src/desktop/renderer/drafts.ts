@@ -87,3 +87,42 @@ export function writeDraft(key: string, text: string, storage = windowStorage())
   setMemory(key, text)
   try { if (text) storage?.setItem(key, text); else storage?.removeItem(key) } catch { /* in-memory fallback */ }
 }
+
+const DRAFT_PREFIX = 'xerxes.desktop.draft.v1:'
+export const UPDATE_DRAFT_STASH_KEY = 'xerxes.desktop.update-draft-stash.v1'
+const STASH_TTL_MS = 30 * 60 * 1000, STASH_MAX_BYTES = 2 * 1024 * 1024
+type StashStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>
+
+/** Before an owner-confirmed update quit: copy text drafts (never attachments) to one persistent, short-lived stash. */
+export function stashDraftsForUpdate(session: StashStorage | undefined = windowStorage() as StashStorage | undefined, persistent: Pick<Storage, 'setItem'> | undefined = (() => { try { return window.localStorage } catch { return undefined } })(), now = Date.now()): number {
+  for (const key of [...pending.keys()]) flushDraft(key, session)
+  const drafts: Record<string, string> = {}
+  try {
+    for (let i = 0; session && i < session.length; i++) {
+      const key = session.key(i)
+      if (key?.startsWith(DRAFT_PREFIX)) { const text = session.getItem(key); if (text) drafts[key] = text }
+    }
+  } catch { /* fall back to memory below */ }
+  for (const [key, text] of memory) if (key.startsWith(DRAFT_PREFIX) && text && drafts[key] === undefined) drafts[key] = text
+  const body = JSON.stringify({ at: now, drafts })
+  if (Object.keys(drafts).length === 0 || body.length > STASH_MAX_BYTES) return 0
+  try { persistent?.setItem(UPDATE_DRAFT_STASH_KEY, body) } catch { return 0 }
+  return Object.keys(drafts).length
+}
+
+/** On launch: restore a fresh stash once, never overwriting a newer draft, then delete it. */
+export function restoreUpdateDrafts(session: DraftStorage | undefined = windowStorage(), persistent: Pick<Storage, 'getItem' | 'removeItem'> | undefined = (() => { try { return window.localStorage } catch { return undefined } })(), now = Date.now()): number {
+  let raw: string | null | undefined
+  try { raw = persistent?.getItem(UPDATE_DRAFT_STASH_KEY); persistent?.removeItem(UPDATE_DRAFT_STASH_KEY) } catch { return 0 }
+  if (!raw) return 0
+  let restored = 0
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown; drafts?: unknown }
+    if (typeof parsed.at !== 'number' || now - parsed.at > STASH_TTL_MS || now < parsed.at || typeof parsed.drafts !== 'object' || parsed.drafts === null) return 0
+    for (const [key, text] of Object.entries(parsed.drafts as Record<string, unknown>)) {
+      if (!key.startsWith(DRAFT_PREFIX) || typeof text !== 'string' || !text || readDraft(key, session)) continue
+      writeDraft(key, text.slice(0, 200_000), session); restored++
+    }
+  } catch { return 0 }
+  return restored
+}
