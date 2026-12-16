@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { conversationalOnly } from '../../client/voiceIntent.js'
+
 import type { ToolRegistry } from '../../executors/toolRegistry.js'
 import { completeLlm, type LlmClient } from '../../llms/client.js'
 import { redactString } from '../../security/redact.js'
@@ -345,8 +347,11 @@ export class SupervisorRunner {
       if (media && (!ownerMessage || !requester.hubOwner || review || voice || ownerMessage.source !== 'text')) {
         return finish('denied', 'Attachments require a private message from the owner.')
       }
-      if (requester.hubOwner && !review && !question) media ??= model.createMediaTurn?.({ threadId, owner: requester.id, ...(ownerMessage ? { ownerText: ownerMessage.text } : {}) })
-      captureSink = question ? undefined : captureRoute?.createSink({ threadId, requester })
+      // Keep idle voice turns in the normal cancellable writer FIFO. Only
+      // explicitly conversational messages can stream without a tool boundary.
+      const answerOnly = question || (!!voice && !voice.work && !!ownerMessage && conversationalOnly(ownerMessage.text))
+      if (requester.hubOwner && !review && !answerOnly) media ??= model.createMediaTurn?.({ threadId, owner: requester.id, ...(ownerMessage ? { ownerText: ownerMessage.text } : {}) })
+      captureSink = answerOnly ? undefined : captureRoute?.createSink({ threadId, requester })
       const state: SupervisorTurnState = {
         ...(media ? { media } : {}),
         ...(captureSink === undefined || captureRoute === undefined ? {} : { captures: { sink: captureSink, source: captureRoute.source } }),
@@ -399,7 +404,7 @@ export class SupervisorRunner {
         && stored.some(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id)
         && threads.get(threadId)?.kind === 'private' && thread.ownerId === requester.id && slack.isOwner(requester.id)
       const slackTools = slack !== undefined && isPrivateSlackTurn() ? createPrivateSlackTools(slack) : undefined
-      const tools = question ? [] : state.voice ? registry.definitions().filter(d => {
+      const tools = answerOnly ? [] : state.voice ? registry.definitions().filter(d => {
         const gate = supervisorToolByProviderName(d.function.name)?.gate
         return (gate === 'read' || gate === 'confirm') && (media !== undefined || !['view_image', 'view_video'].includes(d.function.name))
       }) : review

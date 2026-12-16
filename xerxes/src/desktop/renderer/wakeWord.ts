@@ -3,7 +3,8 @@
 import { CallResampler, rmsLevel, VadFrames, VadSegmenter } from '../../mobile/voice/call/logic.js'
 import type { LiveCapture, LiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
 
-export const wakeMatches = (words: string) => /^(?:hey[\s,]+)?(?:artemis|artimus|artimuses|art\s+miss|artem\s+is|artemiss|artemys)[.!?…]*$/iu.test(words.trim())
+import { wakeMatches, type WakeName } from '../wake.js'
+export { wakeMatches } from '../wake.js'
 
 /** A low-cost energy gate feeds the existing segmenter. Never recognize a
  * clipped prefix or the tail of a long utterance as a standalone command. */
@@ -31,7 +32,7 @@ export function wakeSegments(rate: number, onClip: (samples: Float32Array) => vo
   }
 }
 
-export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float32Array) => Promise<string>, activate: () => void, failed: (error: unknown) => void, listening?: (open: boolean) => void) {
+export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float32Array) => Promise<string>, activate: () => void, failed: (error: unknown) => void, listening?: (open: boolean) => void, name: WakeName = 'Artemis') {
   let enabled = false, device: LiveCapture | undefined, controller: AbortController | undefined, last = 0
   function stop() {
     if (device) listening?.(false)
@@ -52,7 +53,7 @@ export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float3
         if (busy || signal.aborted) return
         busy = true
         void recognize(clip).then(words => {
-          if (signal.aborted || !wakeMatches(words)) return
+          if (signal.aborted || !wakeMatches(words, name)) return
           enabled = false; stop(); activate()
         }, fail).finally(() => { busy = false })
       })

@@ -1,0 +1,5 @@
+html,body{margin:0;overflow:hidden;background:transparent;pointer-events:none}
+#orb{width:112px;height:112px;opacity:0;transition:opacity 180ms ease-out}
+#orb[data-visible]{opacity:1;transition:none}
+#orb canvas{display:block;width:100%;aspect-ratio:1}
+@media(prefers-reduced-motion:reduce){#orb{transition:none}}

@@ -1,9 +1,16 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+/** Whole, self-contained exchanges only. A prefix cannot rule out a tool
+ * request, and even a short answer may refer to a pending decision. */
+export function conversationalOnly(text: string): boolean {
+  return /^(?:(?:hey|hi|hello)[, ]+)?(?:xerxes[, ]+)?(?:hi|hello|hey|good (?:morning|afternoon|evening)|how are you(?: doing)?|are you there|can you hear me|what did (?:i|you) just say|who are you|thanks|thank you)[.!?]*$/iu.test(text.trim())
+}
+
 /** Only a standalone answer can refer to a pending card. Check the live
  * approval state at admission. Classifying a prefix never edits the message. */
 export function voiceIntent(text: string): 'stop' | 'answer' | 'work' | 'question' {
+  if (conversationalOnly(text)) return 'question'
   const clean = text.trim().toLowerCase().replace(/[.,!?]+/gu, ' ').replace(/\s+/gu, ' ').trim()
     .replace(/^(?:hey )?xerxes /u, '').replace(/ please$/u, '').replace(/’/gu, "'")
   if (/^(?:please )?(?:stop|cancel)(?: that| it| the (?:task|work|turn|command))?(?: now)?$/u.test(clean)) return 'stop'

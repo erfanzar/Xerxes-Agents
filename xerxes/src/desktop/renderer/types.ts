@@ -45,7 +45,7 @@ export interface XerxesBridge {
   activateContext?(id: number, sessionId?: string): Promise<void>
   getResumeSession?(): Promise<string | null>
   voice?(action: string, params?: Record<string, unknown>): Promise<unknown>
-  onVoiceView?(handler: (view: VoiceView | null | 'end' | 'show') => void): () => void
+  onVoiceView?(handler: (view: VoiceView | null | 'end' | 'show' | 'hands-free' | 'reset-wake') => void): () => void
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
   accounts?(action: 'list' | 'login' | 'relogin' | 'create-gemini' | 'copy-login-link' | 'activate' | 'usage' | 'sync-review' | 'sync' | 'remove' | 'agy-status' | 'agy-sync-review' | 'agy-sync', params?: Record<string, unknown>): Promise<unknown>
   onAccountLogin?(handler: (event: { type: 'authorization_url'; login_id: string; url: string }) => void): () => void

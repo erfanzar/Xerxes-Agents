@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { prepareCallSpeech } from '../../../client/callSpeech.js'
+import { conversationalOnly, voiceIntent } from '../../../client/voiceIntent.js'
 import { tierDownloadBytes, type VoiceModelTier } from '../../../client/voiceModelManifest.js'
 import type { CaptureInterruption, LiveCapture, LiveCaptureDeps } from '../liveCapture.js'
 import { createDebugCapture, type CallDebugCapture } from './debugCapture.js'
@@ -46,7 +47,7 @@ export interface CallStream {
 export type CallEngineDeps = {
   readonly capture: LiveCaptureDeps; readonly models: () => CallModels; readonly output: () => CallOutput
   readonly messageId?: () => string
-} & ({ readonly stream: CallStream; readonly reply?: never } | {
+} & ({ readonly stream: CallStream; readonly reply?: never; readonly conversational?: boolean } | {
   readonly stream?: never
   readonly reply: (text: string, signal: AbortSignal, onTimeout: () => void, messageId: string) => Promise<CallReply>
 })
@@ -94,6 +95,8 @@ interface StreamTurn {
   overlap: boolean
   repeat?: { quiet: number; buffered: number }
   waited: boolean
+  shortEndpoint?: boolean
+  endpointAt?: number
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -250,7 +253,8 @@ export class CallEngine {
           }
           continue
         }
-        const step = this.vad.push(frame, probability, this.snapshot.phase === 'speaking')
+        const step = this.vad.push(frame, probability, this.snapshot.phase === 'speaking',
+          turn?.shortEndpoint === true && !turn.queue.length && !turn.repeat)
         if (step.hearing && turn?.repeat) {
           clearTimeout(turn.timer); delete turn.timer; delete turn.repeat
         }
@@ -282,7 +286,10 @@ export class CallEngine {
     const turn = this.streamTurn ??= { queue: [], text: '', overlap: false, waited: false }
     clearTimeout(turn.timer); delete turn.timer
     turn.waited = false
-    if (!clip.truncated) this.update({ phase: 'transcribing' })
+    if (!clip.truncated) {
+      turn.endpointAt = performance.now()
+      this.update({ phase: 'transcribing' })
+    }
     // A cut in the final pause can leave nothing but silence and shared PCM.
     if (clip.offsets.endSample <= clip.offsets.preRollSamples) return
     turn.queue.push(clip)
@@ -324,6 +331,12 @@ export class CallEngine {
       }
       if (!text) { this.requestRepeat(turn); return }
       turn.text = joinTranscript(turn.text, text, turn.overlap)
+      if (this.deps.stream && this.deps.conversational) {
+        // A question mark alone is not enough: “Can you run the tests?”
+        // is a request that may have more constraints after a pause.
+        turn.shortEndpoint = conversationalOnly(turn.text) || /^(stop|cancel)[.!]?$/iu.test(turn.text) ||
+          (/^(?:what|when|where|why|who|how)\b[^.!?]+\?$/iu.test(turn.text) && !unfinished(turn.text) && voiceIntent(turn.text) === 'question')
+      }
       turn.overlap = !!clip.overlapsNext
       turn.queue.shift()
     }
@@ -371,8 +384,13 @@ export class CallEngine {
     if (!stream || !turn || turn.queue.length || this.processing || this.vad.hasSpeech || turn.timer !== undefined || turn.repeat) return
     if (!turn.waited && unfinished(turn.text)) {
       turn.waited = true
-      turn.timer = setTimeout(() => { delete turn.timer; this.finishStreamTurn() }, CONTINUATION_MS)
-      return
+      // Recognition and the continuation grace period overlap. A slow
+      // recognizer must not start a second silence clock after it returns.
+      const elapsed = this.deps.conversational && turn.endpointAt !== undefined ? performance.now() - turn.endpointAt : 0
+      if (elapsed < CONTINUATION_MS) {
+        turn.timer = setTimeout(() => { delete turn.timer; this.finishStreamTurn() }, CONTINUATION_MS - elapsed)
+        return
+      }
     }
     this.streamTurn = undefined
     this.update({ phase: 'listening' })

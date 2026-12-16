@@ -54,8 +54,9 @@ test('MCP and both Google services use the same source, status and trailing acti
   expect(html.match(/>Google catalog</g)).toHaveLength(2)
 })
 
-test('Settings search finds controls across all non-Voice pages', () => {
+test('Settings search finds live conversation and dictation alongside other controls', () => {
   const queries = {
+    voice: ['live voice', 'live conversation', 'speaking voice', 'dictation', 'wake word'],
     general: ['terminal font', 'memory guard', 'auto-compact', 'launch at login'], personalization: ['saved notes', 'import ChatGPT', 'export JSON'],
     permissions: ['approval shortcuts', 'permission mode'], terminals: ['interrupt', 'terminal input'], macos: ['startup reminder', 'screen recording'],
     models: ['access duration', 'Responses API', 'credential source'], intelligence: ['reasoning effort', 'default for new agents'],
@@ -68,7 +69,7 @@ test('Settings search finds controls across all non-Voice pages', () => {
 })
 
 test('Settings inputs show examples outside fields and allow only instructional filter hints', async () => {
-  for (const panel of ['Overlays', 'MemoryGuardSetting', 'CompactionSetting', 'PersonalizationPanel', 'PersonalizationImport', 'TerminalsPanel',
+  for (const panel of ['Overlays', 'VoiceSettings', 'MemoryGuardSetting', 'CompactionSetting', 'PersonalizationPanel', 'PersonalizationImport', 'TerminalsPanel',
     'MacPermissionsPanel', 'RunModeSection', 'RemoteProviders', 'ProviderAccountsCenter', 'AgentIntelligenceCard', 'ChannelsPanel', 'McpEditor', 'GoogleMcpCatalog', 'LspPanel', 'HubPhonePanel']) {
     const source = await Bun.file(new URL(`../src/desktop/renderer/${panel}.tsx`, import.meta.url)).text()
     const all = panel === 'Overlays' ? source.split('export function ModelPicker')[0]! : source

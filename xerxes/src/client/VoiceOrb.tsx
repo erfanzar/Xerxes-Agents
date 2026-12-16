@@ -5,7 +5,7 @@ import { useEffect, useRef, type ReactElement } from 'react'
 
 import { CANVAS_TO_BALL, displayMeter, easeEnergy, micLevel, ORB_FRAME_MS, orbAnimating, orbGrid, orbLights, orbMotion, smoothMeter, waveBars, type VoiceOrbState } from './voiceOrbMotion.js'
 
-function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number, level: number, samples?: Float32Array) {
+function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number, level: number, contained: boolean, samples?: Float32Array) {
   const radius = ctx.canvas.width / (2 * CANVAS_TO_BALL), centre = ctx.canvas.width / 2
   ctx.setTransform(radius, 0, 0, radius, centre, centre)
   ctx.clearRect(-CANVAS_TO_BALL, -CANVAS_TO_BALL, 2 * CANVAS_TO_BALL, 2 * CANVAS_TO_BALL)
@@ -13,11 +13,14 @@ function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, 
   const body = ctx.createLinearGradient(-0.45, -0.65, 0.8, 0.75)
   body.addColorStop(0, 'rgb(10 10 10)'); body.addColorStop(0.78, 'rgb(6 6 6)'); body.addColorStop(1, 'black')
   ctx.save()
-  ctx.shadowOffsetX = 0.045 * radius; ctx.shadowOffsetY = 0.055 * radius; ctx.shadowBlur = 0.09 * radius
-  ctx.shadowColor = 'rgb(0 0 0 / 0.85)'; ctx.fillStyle = body; disc()
+  if (!contained) {
+    ctx.shadowOffsetX = 0.045 * radius; ctx.shadowOffsetY = 0.055 * radius; ctx.shadowBlur = 0.09 * radius
+    ctx.shadowColor = 'rgb(0 0 0 / 0.85)'
+  }
+  ctx.fillStyle = body; disc()
   ctx.restore()
   const rim = ctx.createRadialGradient(0, 0, 0.88, 0, 0, 1)
-  const tint = phase === 'error' ? '226 85 77' : '48 48 48'
+  const tint = !contained && phase === 'error' ? '226 85 77' : '48 48 48'
   rim.addColorStop(0, `rgb(${tint} / 0)`); rim.addColorStop(0.65, `rgb(${tint} / 0.34)`)
   rim.addColorStop(0.94, `rgb(${tint})`); rim.addColorStop(1, `rgb(${tint} / 0.48)`)
   ctx.fillStyle = rim; disc()
@@ -28,7 +31,9 @@ function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, 
   const lights = orbLights(time, speaking, rotation)
   ctx.fillStyle = 'white'
   for (const dot of grid) {
-    const light = lights(dot.u, dot.v)
+    // Gather the light towards the centre while working, including when
+    // motion is disabled. Neither the grid nor the glass changes size.
+    const light = contained && phase === 'working' ? lights(dot.u * 1.45, dot.v * 1.45) : lights(dot.u, dot.v)
     ctx.globalAlpha = dot.edge * Math.min(1, 0.048 + light * (0.25 + energy * 0.75))
     ctx.beginPath(); ctx.arc(dot.x, dot.y, dot.radius * (0.85 + light * 0.15), 0, 2 * Math.PI); ctx.fill()
   }
@@ -39,7 +44,7 @@ function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, 
   glint.addColorStop(0, 'rgb(255 255 255 / 0.45)'); glint.addColorStop(0.55, 'rgb(255 255 255 / 0.13)'); glint.addColorStop(1, 'rgb(255 255 255 / 0)')
   ctx.fillStyle = glint; disc(); ctx.restore()
 
-  if (phase === 'error') return
+  if (contained || phase === 'error') return
   const pulse = phase === 'working' ? (1 - Math.cos(time * 4)) / 2 : 0
   for (let i = 0; i < 2; i++) {
     ctx.beginPath(); ctx.arc(0, 0, 1.045 + i * 0.045 + level * (0.08 + i * 0.13) + pulse * 0.025, 0, 2 * Math.PI)
@@ -58,7 +63,7 @@ function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, 
   ctx.stroke()
 }
 
-export function VoiceOrb({ state, level, readSamples }: { state: VoiceOrbState; level: number; readSamples?: () => Float32Array | undefined }): ReactElement {
+export function VoiceOrb({ state, level, readSamples, contained = false }: { state: VoiceOrbState; level: number; readSamples?: () => Float32Array | undefined; contained?: boolean }): ReactElement {
   const canvas = useRef<HTMLCanvasElement>(null), input = useRef({ state, level, readSamples })
   input.current = { state, level, readSamples }
   const wake = useRef<() => void>(() => {})
@@ -75,9 +80,10 @@ export function VoiceOrb({ state, level, readSamples }: { state: VoiceOrbState; 
       frame = 0
       if (hidden()) return
       const { state, level, readSamples } = input.current
-      const samples = state !== 'error' && state !== 'speaking' ? readSamples?.() : undefined
-      const targetLevel = samples ? micLevel(samples) : Math.max(0, Math.min(1, level))
-      meter = sampledAt ? smoothMeter(meter, targetLevel, Math.max(0, now - sampledAt) / 1000) : targetLevel
+      const working = contained && state === 'working'
+      const samples = !working && state !== 'error' && state !== 'speaking' ? readSamples?.() : undefined
+      const targetLevel = working ? 0 : samples ? micLevel(samples) : Math.max(0, Math.min(1, level))
+      meter = sampledAt && !working ? smoothMeter(meter, targetLevel, Math.max(0, now - sampledAt) / 1000) : targetLevel
       sampledAt = now
       const animate = orbAnimating(state, document.hidden, motion.matches)
       if (!last || now - last >= (motion.matches ? 160 : ORB_FRAME_MS) - 0.01) {
@@ -87,12 +93,12 @@ export function VoiceOrb({ state, level, readSamples }: { state: VoiceOrbState; 
         const band = state === 'speaking' ? 1 : 0
         speaking = last && animate ? easeEnergy(speaking, band, dt) : band
         if (animate) {
-          const step = dt * target.speed * Math.PI / 180
+          const step = dt * target.speed * (contained ? 0.6 : 1) * Math.PI / 180
           time += step
           if (state === 'working') rotation += step * 0.35
         }
         if (animate || display !== lastDisplay || lastPhase !== state || !last || (samples && !motion.matches && display > 0.035)) {
-          paint(ctx, grid, state, time, energy, speaking, rotation, display, motion.matches ? undefined : samples)
+          paint(ctx, grid, state, time, energy, speaking, rotation, display, contained, motion.matches ? undefined : samples)
           lastDisplay = display; lastPhase = state
         }
         last = now
@@ -100,7 +106,7 @@ export function VoiceOrb({ state, level, readSamples }: { state: VoiceOrbState; 
         frame = requestAnimationFrame(tick)
         return
       }
-      if (animate || (state !== 'error' && ((state !== 'speaking' && readSamples) || Math.abs(targetLevel - meter) > 0.001))) frame = requestAnimationFrame(tick)
+      if (animate || (!working && state !== 'error' && ((state !== 'speaking' && readSamples) || Math.abs(targetLevel - meter) > 0.001))) frame = requestAnimationFrame(tick)
     }
     const schedule = () => {
       if (!frame && !hidden()) frame = requestAnimationFrame(tick)
@@ -129,7 +135,7 @@ export function VoiceOrb({ state, level, readSamples }: { state: VoiceOrbState; 
       visibility.disconnect(); intersection.disconnect(); resize.disconnect(); cancelAnimationFrame(frame); wake.current = () => {}
       document.removeEventListener('visibilitychange', resume); motion.removeEventListener('change', resume)
     }
-  }, [])
+  }, [contained])
   useEffect(() => { wake.current() }, [state, level, readSamples])
   return <canvas aria-hidden="true" data-voice-orb={state} ref={canvas} style={{ width: '100%', aspectRatio: '1', display: 'block' }} />
 }
