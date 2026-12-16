@@ -125,6 +125,9 @@ test('captures life, plans, preferences and decisions, deduplicates speech, reje
   await f.send('Do not remember this. I live in Paris.')
   expect(f.notes.list('owner')).toHaveLength(4)
   expect(extractMemoryCandidates('I live in Paris?\nI prefer tea for this turn.\nHypothetically I love tofu.')).toEqual([])
+  // Momentary activity is not a lasting fact; a dated plan still is.
+  expect(extractMemoryCandidates("I'm working on the login bug right now.\nI am going to the gym tonight.\nI'm visiting the office this afternoon.\nI am studying at the moment.")).toEqual([])
+  expect(extractMemoryCandidates('I am going to Kyoto in April.').map(c => c.text)).toEqual(['I am going to Kyoto in April.'])
   for (const text of ['My API key is abc.', 'Bearer aaabbbccc', 'ghp_abcdefghijklmnopqrstuvwxyz', 'https://a:b@example.net', 'token: x', 'sk-proj-123456789012345']) {
     expect(() => f.notes.put('owner', { key: 'unsafe', kind: 'fact', text })).toThrow()
   }

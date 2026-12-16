@@ -65,7 +65,7 @@ export function extractMemoryCandidates(userText: string, _assistantText?: strin
     if (out.length >= 8) break
     if (raw.endsWith('?') || profileTextProblem(raw, sensitiveMemory)) continue
     const stripped = raw.replace(FILLER_RE, '').replace(/^(?:actually|correction|update)[:,]\s*/i, '').replace(/[‘’]/g, "'").trim()
-    if (stripped.length < 8 || stripped.length > AUTO_NOTE_CHARS || /\b(?:for (?:now|this (?:turn|request|chat|task|answer))|hypothetically|pretend|maybe|as an example|just this once|temporarily|if i|i might|used to)\b/i.test(stripped)) continue
+    if (stripped.length < 8 || stripped.length > AUTO_NOTE_CHARS || /\b(?:for (?:now|this (?:turn|request|chat|task|answer))|hypothetically|pretend|maybe|as an example|just this once|temporarily|if i|i might|used to|right now|at the moment|tonight|this (?:morning|afternoon|evening)|in a (?:bit|minute|sec(?:ond)?))\b/i.test(stripped)) continue
     let kind: DistilledMemoryKind | undefined
     for (const [k, re] of RULES) {
       const m = re.exec(stripped)
