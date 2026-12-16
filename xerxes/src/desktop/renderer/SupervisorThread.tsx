@@ -176,7 +176,8 @@ function Events({ lines, now }: { readonly lines: readonly EventLine[]; readonly
     const first = group[0]!
     if (!isHistory(first)) return <Notices key={first.id} lines={group} now={now} />
     const note = group.findLast(l => l.step?.kind === 'say')?.text
-    return <details key={first.id} className="xevents__history">
+    const failed = group.some(l => l.step?.state === 'error' || l.record?.state === 'failed')
+    return <details key={first.id} className="xevents__history" data-failed={failed || undefined}>
       <summary><Icon name="chevron" size={12} />{historyLabel(group)}{note && <span className="xevents__preview">{note}</span>}</summary>
       <ul className="xevents__list">{group.map(line => <EventRow key={line.id} line={line} now={now} />)}</ul>
     </details>
