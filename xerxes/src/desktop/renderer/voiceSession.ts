@@ -215,7 +215,7 @@ export function connectChatVoice(
 
 /** Only an explicit stop command calls cancel. Barge-in only affects playback.
  * The voice transport deliberately has no confirmation or steering port. */
-export function connectVoice(session: Session, sink: SpeechSink): CallStream & { close(): void; approval(id: string | undefined): void } {
+export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = false): CallStream & { close(): void; approval(id: string | undefined): void } {
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
   const notices = new Set<string>()
   let previous = session.getSnapshot().hub.supervisor
@@ -227,7 +227,7 @@ export function connectVoice(session: Session, sink: SpeechSink): CallStream & {
     if (!desktopCard && !cards().length) approvalAnnounced = false
     sink.speak(text)
   }
-  const refresh = () => sink.working(pending.size > 0 || !!previous.working)
+  const refresh = () => sink.working(pending.size > 0 || (!repliesOnly && !!previous.working))
   const finish = (id: string) => {
     clearTimeout(pending.get(id)); pending.delete(id); refresh()
   }
@@ -258,7 +258,7 @@ export function connectVoice(session: Session, sink: SpeechSink): CallStream & {
     if (!desktopCard && !cards().length && !current.working) approvalAnnounced = false
     // Snapshot refreshes may replay or batch messages. Seed with history at
     // entry and deduplicate by identity, not text or array position.
-    if (old.messages !== current.messages) for (const m of current.messages) {
+    if (!repliesOnly && old.messages !== current.messages) for (const m of current.messages) {
       if (seen.has(m.id)) continue
       seen.add(m.id)
       const cause = m.causalMessageId

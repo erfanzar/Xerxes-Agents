@@ -102,6 +102,33 @@ test('desktop RPC blocks bare answers during a permission, waits for the tool bo
   } finally { gate.resolve(); client?.close(); await server.stop(); await rm(root, { recursive: true, force: true }) }
 })
 
+test('idle social voice streams once in the writer, but a follow-up request keeps the tool boundary', async () => {
+  const finish = Promise.withResolvers<void>()
+  let calls = 0
+  const f = await fixture(async (params, _signal, _media, onText) => {
+    expect(params.model).toBe('offline-model')
+    if (++calls === 1) {
+      expect(params.tools).toEqual([])
+      onText?.('Yes, I can'); onText?.(' hear you. How')
+      await finish.promise
+      onText?.(' can I help?')
+      return ok('Yes, I can hear you. How can I help?')
+    }
+    expect(params.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'workspace_write' }) }))
+    onText?.('Tentative preamble.')
+    return ok('Final response.')
+  })
+  try {
+    await f.say('hello', 'Can you hear me?')
+    await waitUntil(() => f.events.some(p => p.sentence === 'Yes, I can hear you.'))
+    expect(f.agent.open().working).toBe(true)
+    finish.resolve(); await f.done('hello')
+    await f.say('more', 'Hello, can you check my files?'); await f.done('more')
+    expect(f.events.filter(p => p.sentence).map(p => p.sentence)).toEqual(['Yes, I can hear you.', 'How can I help?', 'Final response.'])
+    expect(calls).toBe(2)
+  } finally { finish.resolve(); await f.close() }
+})
+
 test('speech can be answered before the writer finishes, with separate causal replies and charged calls', async () => {
   const writer = Promise.withResolvers<void>(), first = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>()
   let count = 0, aborted = false

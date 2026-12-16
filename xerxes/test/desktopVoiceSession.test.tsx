@@ -84,13 +84,14 @@ test('delayed quiet playback and its tail are rejected before VAD, unrelated spe
   expect(guard.matches(echo)).toBe(false)
 })
 
-async function audioFixture(streaming = false, recognize?: CallModels['transcribe'], onTranscript?: (text: string) => void) {
+async function audioFixture(streaming = false, recognize?: CallModels['transcribe'], onTranscript?: (text: string) => void, conversational = false) {
   let capture = (_: Float32Array) => {}, flushed = 0, closed = false, interrupted = 0, finish = () => {}
   let interrupt = (_: CaptureInterruption) => {}
   let transcriptions = 0, missed = 0, seed = 43
   const samples = Float32Array.from({ length: 16000 }, () => (seed = seed * 16807 % 2147483647) / 2147483647 - 0.5)
   const heard: string[] = [], played: string[] = []
   const engine = new CallEngine({
+    conversational,
     capture: { open: async () => ({ sampleRate: 16000, onFrame(f) { capture = f }, onInterruption(f) { interrupt = f }, close() { closed = true } }) },
     models: () => ({
       load: async () => ({ tier: 'standard' }), dispose() {}, resetVad() {},
@@ -262,6 +263,48 @@ test('an interrupted streaming approval returns at quiet before the late result 
   f.finish()
   await waitUntil(() => f.engine.getSnapshot().phase === 'listening')
   f.engine.hangup()
+})
+
+test('Superagent ignores silence and clicks, then endpoints a recognized question and stop once each at 704 ms', async () => {
+  const phrases = ['Can you hear me?', 'Stop.']
+  const f = await audioFixture(true, async () => phrases.shift()!, undefined, true)
+  try {
+    f.quiet(40); f.speak(1); f.quiet(40); await drainAudioJobs()
+    expect(f.counts().transcriptions).toBe(0)
+    for (let n = 0; n < 2; n++) {
+      f.speak(); f.quiet(21); await drainAudioJobs()
+      expect(f.counts().transcriptions).toBe(n + 1)
+      expect(f.heard).toHaveLength(n)
+      f.quiet(1); await drainAudioJobs()
+      expect(f.heard).toHaveLength(n + 1)
+    }
+    f.quiet(40); await drainAudioJobs()
+    expect(f.heard).toEqual(['Can you hear me?', 'Stop.'])
+  } finally { f.engine.hangup() }
+})
+
+test('Superagent invalidates a short endpoint on resumed speech and preserves a 928 ms pause after a request', async () => {
+  const phrases = ['Hello.', 'Can you run the tests?', 'Only offline.']
+  const f = await audioFixture(false, async () => phrases.shift()!, undefined, true)
+  try {
+    f.speak(); f.quiet(21); await drainAudioJobs()
+    f.speak(); f.quiet(29); await drainAudioJobs()
+    expect(f.heard).toEqual([])
+    f.speak(); f.quiet(); await drainAudioJobs()
+    expect(f.heard).toEqual(['Hello. Can you run the tests? Only offline.'])
+  } finally { f.engine.hangup() }
+})
+
+test('Superagent counts slow recognition towards the continuation grace instead of waiting twice', async () => {
+  const pending = Promise.withResolvers<string>()
+  const f = await audioFixture(false, async () => pending.promise, undefined, true)
+  try {
+    f.speak(); f.quiet(); await drainAudioJobs()
+    expect(f.engine.getSnapshot().phase).toBe('transcribing')
+    await Bun.sleep(CONTINUATION_MS + 20)
+    pending.resolve('Could you check the'); await drainAudioJobs()
+    expect(f.heard).toEqual(['Could you check the'])
+  } finally { f.engine.hangup() }
 })
 
 test('a burst over 64 frames and natural pauses through 928 ms reach one message, ending at 960 ms', async () => {
@@ -680,6 +723,38 @@ test('a permission detected by the daemon before the desktop event speaks a noti
     await waitUntil(() => spoken.length > 0)
     expect(spoken).toEqual([APPROVAL_NOTICE])
     expect(busy).toEqual([false, true, false])
+  } finally { link.close(); session.dispose() }
+})
+
+test('hands-free sessions speak only their own turns and keep confirmations on screen', async () => {
+  let event: Parameters<LocalDaemonBridge['onEvent']>[0] = () => {}
+  const spoken: string[] = [], ids: string[] = [], busy: boolean[] = []
+  const session = createLocalSuperagentSession({
+    async call(method, args) {
+      if (method === 'superagent.open') return { ok: true, live_voice: true, messages: [], confirmations: [] }
+      if (method !== 'superagent.send' || args?.source !== 'voice' || typeof args.message_id !== 'string') throw Error('unexpected RPC')
+      ids.push(args.message_id)
+      return { ok: true, accepted: true, message_id: args.message_id }
+    },
+    onEvent(listener) { event = listener; return () => {} },
+  })
+  await session.open()
+  const link = connectVoice(session, { speak: t => spoken.push(t), working: b => busy.push(b), error: t => spoken.push(t) }, true)
+  try {
+    const emit = (payload: Record<string, unknown>) => event({ type: 'superagent_event', payload })
+    emit({ kind: 'message', message: { id: 'other', role: 'xerxes', text: 'Not for playback.' } })
+    emit({ kind: 'working', working: true })
+    emit({ kind: 'voice', message_id: 'other', sentence: 'Unrelated.' })
+    expect(spoken).toEqual([]); expect(busy.at(-1)).toBe(false)
+    for (const text of ['First?', 'And next?']) {
+      link.transcript(text)
+      expect(busy.at(-1)).toBe(true)
+      emit({ kind: 'voice', message_id: ids.at(-1), sentence: 'Reply.', stop: 'completed' })
+      expect(busy.at(-1)).toBe(false)
+    }
+    link.approval('card'); link.transcript('Yes.')
+    expect(ids).toHaveLength(2)
+    expect(spoken).toEqual(['Reply.', 'Reply.', APPROVAL_NOTICE])
   } finally { link.close(); session.dispose() }
 })
 

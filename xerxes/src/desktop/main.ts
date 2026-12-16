@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { app, protocol, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, webContents, type IpcMainInvokeEvent } from 'electron'
+import { app, protocol, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, systemPreferences, webContents, type IpcMainInvokeEvent } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -21,6 +21,8 @@ import { FILE_ACTION_CHANNEL, fileActionRequestOf } from './fileActionShared.js'
 import { HUB_HEALTH_STATE_EVENT } from './hubHealthShared.js'
 import { MAC_PERMISSIONS_STATE_EVENT } from './macPermissionsShared.js'
 import { voiceViewOf, type VoiceView } from './voiceView.js'
+import { createWakeGate, wakeAllowed } from './main/wakeGate.js'
+import { createVoiceOverlay } from './main/voiceOverlay.js'
 import { startAppUpdates } from './main/appUpdateController.js'
 import { BrowserTab } from './main/browserTab.js'
 import { readLocalChatImage, readRemoteChatImage } from './main/chatMedia.js'
@@ -106,8 +108,9 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined, cachedAppIcon: ReturnT
 
 const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>(), goalPhases = new Map<string, string>()
 // Reserve the microphone across all desktop windows, including model setup.
-let voiceCall: { host: BrowserWindow; owner: number; orb: VoiceView } | undefined
+let voiceCall: { host: BrowserWindow; owner: number; orb: VoiceView; background: boolean; stop(): void } | undefined
 let wakeBlockedUntil = 0
+let wakeStorageFailed = false
 const previewing = new Set<number>()
 const activeNotifications = new Set<Electron.Notification>(), recentNotifications = new Map<string, number>(), activeHubShares = new Set<() => void>()
 const windowRoutes = new WindowRoutes<IpcMainInvokeEvent>(), registeredChannels = new Set<string>(), cleanupWindows = new Set<() => void>()
@@ -116,6 +119,26 @@ const contextReaders = new Map<number, () => Promise<WorkspaceContext>>(), surfa
 const viewClosers = new Map<number, () => void>(), occludedSurfaces = new Set<number>(), hiddenWindows = new WeakSet<BrowserWindow>()
 const remoteTunnelPool = new SharedRemoteTunnelPool(), verifiedSshTargets = new Set<string>(), remoteProviderSetupStarted = new Set<string>()
 const windowStates = new WindowLayoutRecorder()
+
+const micPermission = () => speechHelper ? systemPreferences.getMediaAccessStatus('microphone') : 'denied'
+const wakeBlocked = () => quitting || wakeStorageFailed || systemSuspendedOrLocked || !speechHelper || powerMonitor.getSystemIdleState(1) === 'locked'
+const wakeGate = createWakeGate(scope => {
+  const host = workspaceSurfaces.get(scope.owner)?.host
+  if (!host || host.isDestroyed()) return false
+  return wakeAllowed(scope, {
+    blocked: wakeBlocked() || !!voiceCall || !!previewing.size || Date.now() < wakeBlockedUntil,
+    permission: micPermission(), selected: activeSurfaces.get(host.id) === scope.owner,
+    foreground: host.isFocused() && host.isVisible() && !isHostWindowHidden(host) ? scope.owner : undefined,
+  })
+}, owner => webContents.fromId(owner)?.send('desktop:voice-view', 'reset-wake'))
+const overlay = createVoiceOverlay(options => new BrowserWindow(options),
+  () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+  join(here, 'orbPreload.js'), join(here, 'renderer', 'orb.html'), () => { if (voiceCall?.background) voiceCall.stop() })
+function pauseWake() {
+  wakeGate.revoke()
+  if (voiceCall?.background) voiceCall.stop()
+  overlay.destroy()
+}
 
 const workspaceFile = (): string => join(xerxesHome(), 'desktop.json')
 const layoutFile = (): string => join(xerxesHome(), 'desktop-windows.json')
@@ -187,7 +210,7 @@ function appIcon(): ReturnType<typeof nativeImage.createFromPath> | undefined {
 }
 app.on('second-instance', () => {
   void app.whenReady().then(() => {
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(c => !c.isDestroyed()) ?? createWorkspaceWindow(loadWorkspace())
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(c => !c.isDestroyed() && activeSurfaces.has(c.id)) ?? createWorkspaceWindow(loadWorkspace())
     if (win.isMinimized()) win.restore(); win.show(); win.focus()
   })
 })
@@ -311,7 +334,7 @@ function resultHasExternalAcp(result: unknown): boolean {
 const openContextRemotes = (host?: BrowserWindow): RemoteTarget[] =>
   [...workspaceSurfaces].flatMap(([id, s]) => (!host || s.host === host) && windowStates.get(id)?.().remote ? [windowStates.get(id)!().remote!] : [])
 const isHostWindowHidden = (host: BrowserWindow): boolean => systemSuspendedOrLocked || host.isDestroyed() || host.isMinimized() || hiddenWindows.has(host)
-const isAppInteractive = (): boolean => !systemSuspendedOrLocked && BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && !w.isMinimized() && !hiddenWindows.has(w))
+const isAppInteractive = (): boolean => !systemSuspendedOrLocked && BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && activeSurfaces.has(w.id) && !w.isMinimized() && !hiddenWindows.has(w))
 const hasFocusedWindow = (): boolean => !systemSuspendedOrLocked && BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && !w.isMinimized() && !hiddenWindows.has(w) && w.isFocused())
 const workspaceWebContents = (): Electron.WebContents[] =>
   [...workspaceSurfaces.values()].map(s => s.view?.webContents ?? s.host.webContents).filter(c => !c.isDestroyed())
@@ -331,7 +354,7 @@ function syncWindowVisibility(host: BrowserWindow, forceNotify = false): void {
     const target = other.view?.webContents ?? other.host.webContents
     if (!target.isDestroyed()) {
       target.setBackgroundThrottling(occluded && otherId !== call?.owner)
-      if (isActive && otherId !== call?.owner) target.send('desktop:voice-view', call?.orb ?? null)
+      if (isActive && otherId !== voiceCall?.owner) target.send('desktop:voice-view', voiceCall?.background ? 'hands-free' : call?.orb ?? null)
       if (forceNotify || occluded !== wasOccluded) target.send('desktop:occluded', occluded)
     }
     other.onHostHidden(hostHidden || occluded)
@@ -339,6 +362,13 @@ function syncWindowVisibility(host: BrowserWindow, forceNotify = false): void {
   syncCacheTrimState()
 }
 const syncAllWindowVisibility = (): void => { for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) syncWindowVisibility(win); syncCacheTrimState() }
+// Do not touch workspace visibility, selection or focus on a hands-free transition.
+function notifyHandsFree(owner: number, active: boolean) {
+  for (const id of activeSurfaces.values()) {
+    if (id !== owner) webContents.fromId(id)?.send('desktop:voice-view', active ? 'hands-free' : null)
+  }
+  if (!active && occludedSurfaces.has(owner)) webContents.fromId(owner)?.setBackgroundThrottling(true)
+}
 function evictBackgroundViews(host?: BrowserWindow): void {
   if (quitting) return
   const now = Date.now()
@@ -355,6 +385,7 @@ function activateSurface(id: number): void {
   const surface = workspaceSurfaces.get(id)
   if (!surface || surface.host.isDestroyed()) return
   surface.lastActiveAt = Date.now(); activeSurfaces.set(surface.host.id, id); windowStates.used(id)
+  wakeGate.recheck()
   if (surface.view) surface.host.contentView.addChildView(surface.view)
   syncWindowVisibility(surface.host, true)
   const contents = surface.view?.webContents ?? surface.host.webContents
@@ -508,13 +539,17 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   const makeSpeaker = (key?: string) => desktopPhonon(existsSync(phononPath) ? phononPath : null, xerxesHome(), undefined, key)
   let phonon = makeSpeaker(), preview: typeof phonon | undefined, switching: typeof phonon | undefined
   let voiceEpoch = 0
+  let backgroundCheck: ReturnType<typeof setInterval> | undefined
   let renderingSpeech = false
   const closeVoice = () => {
+    clearInterval(backgroundCheck); wakeGate.release(id)
     voiceEpoch++; callModels.cancel(id); phonon.close(); preview?.close(); switching?.close()
     if (voiceCall?.owner === id) {
+      const { background } = voiceCall
       wakeBlockedUntil = Date.now() + 1200
       voiceCall = undefined
-      syncWindowVisibility(window)
+      if (background) { overlay.dismiss(); notifyHandsFree(id, false) }
+      else syncWindowVisibility(window)
     }
   }
   contents.on('did-start-loading', closeVoice)
@@ -765,22 +800,25 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       throw new Error('Unknown browser action')
     },
     'desktop:voice': async (_e, action, value) => {
-      if (action === 'wake-state' || action === 'wake-recognize') {
-        // Only one active surface can listen, even across multiple windows.
-        const eligible = () => {
-          if (!speechHelper || systemSuspendedOrLocked || voiceCall || previewing.size || Date.now() < wakeBlockedUntil || liveSpeech.busy || voiceRequest) return false
-          const owner = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(w => activeSurfaces.has(w.id))
-          return !!owner && activeSurfaces.get(owner.id) === id
-        }
-        if (action === 'wake-state') return eligible()
-        if (!eligible() || !isRecord(value) || !(value.bytes instanceof Uint8Array) || value.bytes.length > 16000 * 2 * 4) return ''
-        const words = await desktopDictation('transcribe', { engine: 'apple', language: 'en-US', mediaType: 'audio/pcm', bytes: value.bytes }, AbortSignal.timeout(6000), {}, speechHelper, runSpeech)
-        return eligible() ? words : ''
+      if (action === 'wake-state' && isRecord(value)) {
+        // A failed preference write must not rearm another workspace after spoken mute.
+        if (value.muteFailed === true && voiceCall?.background && voiceCall.owner === id) { wakeStorageFailed = true; pauseWake() }
+        if (wakeStorageFailed) return 'storage'
+        if (typeof value.release === 'number') { wakeGate.release(id, value.release); return false }
+        if (liveSpeech.busy || voiceRequest || !speechHelper) return false
+        const background = value.background === true
+        if (background && micPermission() !== 'granted') return 'permission'
+        return wakeGate.acquire({ owner: id, background, name: value.name === 'Xerxes' || value.name === 'both' ? value.name : 'Artemis' })
+      }
+      if (action === 'wake-recognize') {
+        if (liveSpeech.busy || voiceRequest || !isRecord(value) || !(value.bytes instanceof Uint8Array) || value.bytes.length > 16000 * 2 * 4) return ''
+        return wakeGate.recognize(id, value.token, signal => desktopDictation('transcribe',
+          { engine: 'apple', language: 'en-US', mediaType: 'audio/pcm', bytes: value.bytes }, signal, {}, speechHelper, runSpeech))
       }
       if (action === 'call-view' && isRecord(value)) {
         const call = voiceCall?.host === window ? voiceCall : undefined
-        if (value.current === true) return call?.owner !== id ? call?.orb ?? null : null
-        if (value.show === true && call && activeSurfaces.get(window.id) === id) {
+        if (value.current === true) return voiceCall?.background && voiceCall.owner !== id ? 'hands-free' : call?.owner !== id ? call?.orb ?? null : null
+        if (value.show === true && call && !call.background && activeSurfaces.get(window.id) === id) {
           activateSurface(call.owner)
           webContents.fromId(call.owner)?.send('desktop:voice-view', 'show')
           return true
@@ -791,20 +829,38 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         }
         if (value.active === false) { closeVoice(); return true }
         if (voiceCall && voiceCall.owner !== id) return false
+        if (call && value.active === true) return false
         const orb = voiceViewOf(value.orb)
         if (!orb || (!call && value.active !== true)) return false
-        voiceCall = { host: window, owner: id, orb }
-        if (!call) syncWindowVisibility(window)
-        else {
+        if (call) {
+          call.orb = orb
+          if (call.background) { overlay.paint(orb); return true }
           const active = activeSurfaces.get(window.id)
           if (active !== undefined && active !== id) webContents.fromId(active)?.send('desktop:voice-view', orb)
+          return true
         }
+        const background = value.background === true
+        if (background || value.token !== undefined) {
+          if (!wakeGate.claim(id, value.token, background)) { wakeGate.release(id, value.token); return false }
+        } else wakeGate.revoke()
+        const stop = () => { if (!contents.isDestroyed()) contents.send('desktop:voice-view', 'end'); closeVoice() }
+        const reservation = { host: window, owner: id, orb, background, stop }
+        voiceCall = reservation
+        if (!background) { syncWindowVisibility(window); return true }
+        notifyHandsFree(id, true)
+        backgroundCheck = setInterval(() => {
+          if (wakeBlocked() || micPermission() !== 'granted') pauseWake()
+        }, 750)
+        backgroundCheck.unref?.()
+        try {
+          if (!await overlay.open(orb) || voiceCall !== reservation) return false
+        } catch { if (voiceCall === reservation) stop(); return false }
         return true
       }
       if (action === 'speaker-preview' || action === 'speaker-check') {
         if (preview || !isRecord(value) || !speakerModel(value.id) || (voiceCall && action === 'speaker-preview')) return false
         preview = makeSpeaker(speakerId(value.id))
-        if (action === 'speaker-preview') previewing.add(id)
+        if (action === 'speaker-preview') { previewing.add(id); wakeGate.revoke() }
         try {
           const result = await checkSpeaker(preview, action === 'speaker-preview')
           if (result instanceof Float32Array) wakeBlockedUntil = Date.now() + 1500 + result.length / 24
@@ -819,6 +875,10 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         const selection = await selectDesktopSpeech(ready, speechHelper ? async () => !!(await renderLocalSpeech(speechHelper, 'Ready.')) : null)
         if (voiceEpoch !== epoch) throw new Error('Voice cancelled.')
         await callModels.prepare(id, selection.recognitionOnly)
+        if (voiceEpoch !== epoch) throw new Error('Voice cancelled.')
+        if (voiceCall?.background && voiceCall.owner === id && (wakeBlocked() || micPermission() !== 'granted')) {
+          pauseWake(); throw new Error('Background wake stopped.')
+        }
         return selection
       }
       if (action === 'call-phonon' && isRecord(value)) {
@@ -1035,10 +1095,10 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     },
   })
 
-  const onHostHide = () => { hiddenWindows.add(window); syncWindowVisibility(window) }
+  const onHostHide = () => { hiddenWindows.add(window); wakeGate.recheck(); syncWindowVisibility(window) }
   const onHostShow = () => { hiddenWindows.delete(window); syncWindowVisibility(window) }
   const onHostFocus = () => { if (hiddenWindows.delete(window)) syncWindowVisibility(window); syncCacheTrimState() }
-  const onHostBlur = () => syncCacheTrimState()
+  const onHostBlur = () => { wakeGate.recheck(); syncCacheTrimState() }
   const hostListeners: ReadonlyArray<readonly [string, () => void]> = [
     ...(['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const).map(ev => [ev, scheduleWindowSave] as const),
     ['minimize', onHostHide], ['hide', onHostHide], ['restore', onHostShow], ['show', onHostShow], ['focus', onHostFocus], ['blur', onHostBlur],
@@ -1128,10 +1188,17 @@ void app.whenReady().then(async () => {
   hubHealth.onChange(state => { for (const c of workspaceWebContents()) c.send(HUB_HEALTH_STATE_EVENT, state) })
   void hubHealth.check()
   app.on('browser-window-focus', () => { clearUnreadNotifications(); if (systemSuspendedOrLocked) return; hubHealth.recheckOnFocus(); void savedHostContexts.refresh(openContextRemotes()) })
-  const onSystemPause = () => { systemSuspendedOrLocked = true; syncAllWindowVisibility(); for (const s of workspaceSurfaces.values()) s.suspendBrowser(); cacheTrimmer.triggerNow() }
-  const onSystemResume = () => { systemSuspendedOrLocked = false; syncAllWindowVisibility() }
-  powerMonitor.on('suspend', onSystemPause); powerMonitor.on('lock-screen', onSystemPause)
-  powerMonitor.on('resume', onSystemResume); powerMonitor.on('unlock-screen', onSystemResume)
+  let asleep = false, locked = false
+  const updatePower = () => {
+    systemSuspendedOrLocked = asleep || locked
+    if (systemSuspendedOrLocked) { pauseWake(); for (const s of workspaceSurfaces.values()) s.suspendBrowser(); cacheTrimmer.triggerNow() }
+    syncAllWindowVisibility()
+  }
+  const onSystemPause = () => { asleep = true; updatePower() }, onSystemResume = () => { asleep = false; updatePower() }
+  const onLock = () => { locked = true; updatePower() }, onUnlock = () => { locked = false; updatePower() }
+  powerMonitor.on('suspend', onSystemPause); powerMonitor.on('lock-screen', onLock)
+  powerMonitor.on('resume', onSystemResume); powerMonitor.on('unlock-screen', onUnlock)
+  screen.on('display-metrics-changed', overlay.position); screen.on('display-removed', overlay.position)
   app.on('did-become-active', () => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.isMinimized() && w.isVisible()) hiddenWindows.delete(w); syncAllWindowVisibility() })
   app.on('did-resign-active', () => syncCacheTrimState())
   const icon = appIcon()
@@ -1187,12 +1254,13 @@ void app.whenReady().then(async () => {
     clearInterval(savedHostTimer); clearInterval(idleViewTimer); appUpdates.dispose(); hubCockpit.dispose(); cacheTrimmer.dispose()
     localSpeech?.stop(); void speechModel.cancel()
     localSuperagentDaemon?.dispose(); localSuperagentDaemon = null; localContextDaemon?.dispose(); localContextDaemon = null
-    powerMonitor.removeListener('suspend', onSystemPause); powerMonitor.removeListener('lock-screen', onSystemPause)
-    powerMonitor.removeListener('resume', onSystemResume); powerMonitor.removeListener('unlock-screen', onSystemResume)
+    powerMonitor.removeListener('suspend', onSystemPause); powerMonitor.removeListener('lock-screen', onLock)
+    powerMonitor.removeListener('resume', onSystemResume); powerMonitor.removeListener('unlock-screen', onUnlock)
+    screen.removeListener('display-metrics-changed', overlay.position); screen.removeListener('display-removed', overlay.position)
     savedHostContexts.dispose(); savedLocalContexts.dispose(); void remoteTunnelPool.closeAll()
   })
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWorkspaceWindow(loadWorkspace()) })
 })
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
-app.on('before-quit', () => { persistWindows(); quitting = true })
+app.on('before-quit', () => { persistWindows(); quitting = true; pauseWake() })
 app.on('will-quit', () => { for (const cleanup of [...cleanupWindows]) cleanup() })

@@ -114,7 +114,7 @@ export class VadSegmenter {
     this.active = this.starting = false
     this.afterGap = false; this.voicedFrames = 0
   }
-  push(frame: Float32Array, probability: number, speaking: boolean): VadStep {
+  push(frame: Float32Array, probability: number, speaking: boolean, completePhrase = false): VadStep {
     if (frame.length !== VAD_FRAME_SAMPLES || !Number.isFinite(probability)) throw new Error('Invalid VAD frame.')
     this.speakingRun = speaking && probability >= BARGE_IN_PROBABILITY ? this.speakingRun + frame.length : 0
     const bargeIn = this.speakingRun >= this.bargeSeconds * CALL_SAMPLE_RATE
@@ -142,7 +142,10 @@ export class VadSegmenter {
     // Start desktop recognition at 416 ms of quiet while the endpoint timer
     // continues. For long speech prefer a gap after 6 s, forcing a cut at
     // 12 s with 480 ms of shared context. A clip boundary never ends a turn.
-    const truncated = this.silence < this.endSilence * CALL_SAMPLE_RATE
+    // Only shorten the *same* gap that produced a recognized clip. A new
+    // syllable invalidates that decision, even before its ASR result exists.
+    const earlyEnd = completePhrase && this.afterGap && !this.voicedFrames && this.silence >= 22 * VAD_FRAME_SAMPLES
+    const truncated = !earlyEnd && this.silence < this.endSilence * CALL_SAMPLE_RATE
     const gap = this.silence >= 0.16 * CALL_SAMPLE_RATE
     const cut = this.continuous
       ? this.length >= 12 * CALL_SAMPLE_RATE || (this.length >= 6 * CALL_SAMPLE_RATE && gap)

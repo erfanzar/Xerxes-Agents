@@ -3,14 +3,14 @@
 import { useCallback, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Icon } from './Icon.js'
 import { WakeStatus } from './LiveVoice.js'
-import { dictionaryText, wordLimit, wordRows, type WordRow } from './speechText.js'
+import { defaultNames, dictionaryText, wordLimit, wordRows, type WordRow } from './speechText.js'
 import { PHONON_VOICES } from '../main/phononManifest.js'
 import { chooseSpeaker, selectedSpeaker } from './phononSpeech.js'
 import type { SpeechModelState } from '../main/speechModel.js'
 import { desktopError } from './desktopRpc.js'
 import { Dictation, voiceHint, type VoicePhase } from './Dictation.js'
 import { isMacPlatform } from './runModeView.js'
-import { readVoicePreferences, saveVoicePreferences, type VoicePreferences } from './voiceInput.js'
+import { preferencesKey, readVoicePreferences, saveVoicePreferences, voiceChange, type VoicePreferences } from './voiceInput.js'
 
 const languages: Record<string, string> = {
   'en-US': 'English (US)', 'en-GB': 'English (UK)', 'en-AU': 'English (Australia)', 'ar-SA': 'Arabic', 'zh-CN': 'Chinese (Mandarin)', 'nl-NL': 'Dutch', 'fr-FR': 'French',
@@ -24,8 +24,11 @@ function Toggle({ id, on, disabled, change }: { id: string; on: boolean; disable
   return <button id={id} type="button" className={`switch${on ? ' is-on' : ''}`} role="switch" aria-checked={on} disabled={disabled} onClick={() => change(!on)} />
 }
 
-function Section({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
-  return <section aria-label={title}><h3>{title}</h3><p className="voice-help">{hint}</p>{children}</section>
+const sections = { live: 'Live voice', wake: 'Wake word', dictation: 'Dictation', words: 'Words and corrections' } as const
+
+function Section({ name, hint, children }: { name: keyof typeof sections; hint: string; children: ReactNode }) {
+  const id = `voice-heading-${name}`
+  return <section aria-labelledby={id}><h3 id={id} tabIndex={-1}>{sections[name]}</h3><p className="voice-help">{hint}</p>{children}</section>
 }
 
 type ModelAction = 'state' | 'download' | 'cancel' | 'remove'
@@ -106,8 +109,8 @@ function WordTable({ dictionary, save }: { dictionary: string; save: (text: stri
       <tbody>{rows.slice(start, start + wordLimit).map((row, offset) => {
         const i = start + offset
         return <tr key={i}>
-          <td><input ref={i === rows.length - 1 ? addTarget : null} aria-label={`I say ${i + 1}`} spellCheck={false} value={row.heard} placeholder="Enter a word or phrase" onChange={e => edit(i, { heard: e.target.value.replaceAll('=', '') })} /></td>
-          <td><input aria-label={`Write it as ${i + 1}`} spellCheck={false} value={row.written} placeholder="Keep spelling" onChange={e => edit(i, { written: e.target.value })} /></td>
+          <td><input ref={i === rows.length - 1 ? addTarget : null} aria-label={`I say ${i + 1}`} spellCheck={false} value={row.heard} onChange={e => edit(i, { heard: e.target.value.replaceAll('=', '') })} /></td>
+          <td><input aria-label={`Write it as ${i + 1}`} spellCheck={false} value={row.written} onChange={e => edit(i, { written: e.target.value })} /></td>
           <td><button type="button" aria-label={`Remove row ${i + 1}`} title="Remove row" onClick={() => change(rows.filter((_, n) => n !== i))}><Icon name="close" size={15} /></button></td>
         </tr>
       })}</tbody>
@@ -129,7 +132,14 @@ export function VoiceSettings(): ReactElement {
   const [model, setModel] = useState<SpeechModelState | null>(null)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]), [preview, setPreview] = useState(''), [failed, setFailed] = useState(false), [phase, setPhase] = useState<VoicePhase>('idle')
   const recording = phase === 'recording' || phase === 'live', local = prefs.engine === 'apple', off = prefs.engine === 'off', parakeet = prefs.engine === 'parakeet'
-  const update = (patch: Partial<VoicePreferences>) => { const next = { ...prefs, ...patch }; try { saveVoicePreferences(next); setPrefs(next); setFailed(false); setPreview('') } catch { setFailed(true) } }
+  const update = (patch: Partial<VoicePreferences>) => { const next = { ...readVoicePreferences(), ...patch }; try { saveVoicePreferences(next); setPrefs(next); setFailed(false); setPreview('') } catch { setFailed(true) } }
+  useEffect(() => {
+    const refresh = (event: Event) => {
+      if (!(event instanceof StorageEvent) || !event.key || event.key === preferencesKey) setPrefs(readVoicePreferences())
+    }
+    window.addEventListener('storage', refresh); window.addEventListener(voiceChange, refresh)
+    return () => { window.removeEventListener('storage', refresh); window.removeEventListener(voiceChange, refresh) }
+  }, [])
   useEffect(() => {
     let active = true
     void window.xerxes.voice?.('options').then(r => { if (active && r && typeof r === 'object' && 'apple' in r && 'host' in r && 'model' in r) setOptions({ apple: r.apple === true, parakeet: 'parakeet' in r && r.parakeet === true, host: String(r.host), model: String(r.model) }) }).catch(() => { if (active) setOptions({ apple: false, parakeet: false, host: '', model: '' }) })
@@ -158,20 +168,37 @@ export function VoiceSettings(): ReactElement {
     : options?.host ? 'Recordings go to ' + options.host + ' after you stop. Model · ' + options.model
     : 'Set XERXES_DICTATION_BASE_URL and XERXES_DICTATION_API_KEY in the desktop environment and relaunch.'
   return <div className="voice-settings">
-    <Section title="Speaking voice" hint="Choose a voice for chats and live voice, or press play to preview it first.">
+    <nav className="voice-jumps" aria-label="Voice sections">
+      {Object.entries(sections).map(([name, title]) => <button key={name} type="button" aria-controls={`voice-heading-${name}`} onClick={() => {
+        const heading = document.getElementById(`voice-heading-${name}`)
+        heading?.focus({ preventScroll: true })
+        heading?.scrollIntoView({ block: 'start' })
+      }}>{title}</button>)}
+    </nav>
+    <Section name="live" hint="Choose Live voice in Superagent to start a call.">
       <SpeakerPicker />
     </Section>
-    <Section title="Wake word" hint={'Say "Artemis" or "Hey Artemis" to start live voice.'}>
+    <Section name="wake" hint="Say the name on its own, with or without “Hey”. Wake detection stays on this Mac.">
       <div className="rowlist settings-group">
-      <FieldRow id="voice-wake" title={'Listen for "Artemis"'}>
-        <div className="voice-wake-control"><span role="status">{options && !options.apple ? 'Needs macOS 26' : !prefs.wake ? 'Off' : wakeStatus === 'Mic error' ? 'Mic error · Check microphone access and English Speech' : wakeStatus}</span>
-          <Toggle id="voice-wake" on={!!prefs.wake} disabled={!prefs.wake && options?.apple !== true} change={wake => update({ wake })} /></div>
+      <FieldRow id="voice-wake" title="Listen for a wake word" hint={wakeStatus === 'Storage error' ? 'Mute could not be saved. Wake is paused until you quit. Turn it off here before restarting.' : wakeStatus === 'Mic error' ? 'Check microphone access and on-device English Speech.' : 'While Xerxes is in front, unless you enable background wake.'}>
+        <div className="voice-wake-control"><span role="status">{options && !options.apple ? 'Needs macOS 26' : !prefs.wake ? 'Off' : wakeStatus}</span>
+          <Toggle id="voice-wake" on={!!prefs.wake} disabled={!prefs.wake && options?.apple !== true} change={wake => update({ wake, backgroundWake: false })} /></div>
+      </FieldRow>
+      <FieldRow id="voice-name" title="Wake name">
+        <select id="voice-name" value={prefs.wakeName} onChange={event => {
+          const wakeName = event.target.value
+          if (wakeName === 'Artemis' || wakeName === 'Xerxes' || wakeName === 'both') update({ wakeName })
+        }}><option>Artemis</option><option>Xerxes</option><option value="both">Artemis or Xerxes</option></select>
+      </FieldRow>
+      <FieldRow id="voice-background" title="Background wake" hint="Keep the mic listening while Xerxes is hidden or you use other apps. After wake, speech is transcribed locally and sent as text to your configured Superagent. Replies play aloud.">
+        <Toggle id="voice-background" on={!!prefs.backgroundWake} disabled={!prefs.backgroundWake && (!prefs.wake || options?.apple !== true)} change={backgroundWake => update({ backgroundWake })} />
       </FieldRow>
       </div>
+      <p className="voice-help">Wait for the orb before speaking. Say “Hang up” to end, or “Mute” to turn wake off. Calls end after 20 seconds of quiet. Locking or sleeping pauses wake.</p>
     </Section>
-    <Section title="Your voice" hint="Choose how your microphone turns speech into text.">
+    <Section name="dictation" hint="Turn speech into text in the composer without starting a call.">
     <div className="rowlist settings-group">
-      <FieldRow id="voice-enabled" title="Dictation"><Toggle id="voice-enabled" on={!off} change={enabled => {
+      <FieldRow id="voice-enabled" title="Enable dictation"><Toggle id="voice-enabled" on={!off} change={enabled => {
         if (!enabled) lastEngine.current = prefs.engine
         update({ engine: enabled ? lastEngine.current : 'off' })
       }} /></FieldRow>
@@ -189,7 +216,7 @@ export function VoiceSettings(): ReactElement {
       <FieldRow id="voice-fillers" title="Remove fillers like “um” and “uh”"><Toggle id="voice-fillers" on={prefs.removeFillers} change={removeFillers => update({ removeFillers })} /></FieldRow>
     </div>
     </Section>
-    <Section title="Words and corrections" hint="Leave “Write it as” blank to keep your spelling, or enter a correction for dictation and live voice.">
+    <Section name="words" hint={`${prefs.dictionary === defaultNames ? 'These built-in corrections apply' : 'Corrections apply'} to dictation and live voice. Leave “Write it as” blank to keep your spelling. Example: “tea time” → “TeeTime”.`}>
       <WordTable dictionary={prefs.dictionary} save={dictionary => update({ dictionary, rules: '' })} />
     </Section>
     {failed && <p role="alert">Couldn’t save your voice preferences on this device.</p>}

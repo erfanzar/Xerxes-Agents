@@ -3,11 +3,13 @@
 
 import { captureLive, releaseTailMs } from './liveDictation.js'
 import { isMacPlatform } from './runModeView.js'
+import type { WakeName } from '../wake.js'
 import { cleanTranscript, defaultNames, dictionaryText, wordRows } from './speechText.js'
 export { cleanTranscript } from './speechText.js'
 
 export interface VoicePreferences {
   engine: 'apple' | 'parakeet' | 'provider' | 'off'; language: string; dictionary: string; rules?: string; wake?: boolean
+  backgroundWake?: boolean; wakeName?: WakeName
   microphone: string; removeFillers: boolean; shortcut: 'auto' | 'hold' | 'toggle'
 }
 
@@ -27,6 +29,8 @@ export function readVoicePreferences(): VoicePreferences {
     dictionary: legacy ? dictionaryText(wordRows(saved, legacy)) : saved,
     rules: '', // Retain the marker for an intentionally emptied list.
     wake: prefs.wake === true,
+    backgroundWake: prefs.wake === true && prefs.backgroundWake === true,
+    wakeName: prefs.wakeName === 'Xerxes' || prefs.wakeName === 'both' ? prefs.wakeName : 'Artemis',
     microphone: typeof prefs.microphone === 'string' ? prefs.microphone : '',
     removeFillers: prefs.removeFillers === true,
     shortcut: prefs.shortcut === 'hold' || prefs.shortcut === 'toggle' ? prefs.shortcut : 'auto',

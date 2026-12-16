@@ -177,8 +177,8 @@ export function createBridge(transport: BridgeTransport) {
       return transport.invoke('desktop:activate-context', id, sessionId) as Promise<void>
     },
     voice: (action: string, params: unknown = {}): Promise<unknown> => invokeAction(transport, 'desktop:voice', VOICE_ACTIONS, 'Unknown dictation action', action, params),
-    onVoiceView: (handler: (view: VoiceView | null | 'end' | 'show') => void) =>
-      transport.on('desktop:voice-view', value => handler(value === 'end' || value === 'show' ? value : voiceViewOf(value))),
+    onVoiceView: (handler: (view: VoiceView | null | 'end' | 'show' | 'hands-free' | 'reset-wake') => void) =>
+      transport.on('desktop:voice-view', value => handler(value === 'end' || value === 'show' || value === 'hands-free' || value === 'reset-wake' ? value : voiceViewOf(value))),
     appUpdate: (action: string): Promise<unknown> =>
       UPDATE_ACTIONS.has(action) ? transport.invoke('desktop:app-update', action) : Promise.reject(new Error('Unknown update action')),
     onAppUpdate: (handler: unknown): (() => void) => safeOn(transport, 'desktop:app-update-state', handler, v => v),
