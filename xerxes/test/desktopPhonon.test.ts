@@ -44,12 +44,28 @@ test('Phonon pins only English 31M q8 and one selected speaker and rejects corru
 test('native voice selection skips a redundant Kokoro download and probes Apple only on fallback', async () => {
   let probes = 0
   const probe = async () => { probes++; return true }
-  expect(await selectDesktopSpeech(true, probe)).toEqual({ phonon: true, native: true, recognitionOnly: true })
+  expect(await selectDesktopSpeech(true, probe)).toEqual({ phonon: true, native: true, recognitionOnly: true, engine: 'phonon' })
   expect(probes).toBe(0)
-  expect(await selectDesktopSpeech(false, probe)).toEqual({ phonon: false, native: true, recognitionOnly: true })
+  expect(await selectDesktopSpeech(false, probe, 'This build has no Phonon voice helper.'))
+    .toEqual({ phonon: false, native: true, recognitionOnly: true, engine: 'apple', reason: 'This build has no Phonon voice helper.' })
   expect(probes).toBe(1)
-  expect((await selectDesktopSpeech(false, null)).recognitionOnly).toBe(false)
+  const fallback = await selectDesktopSpeech(false, null)
+  expect(fallback.recognitionOnly).toBe(false)
+  expect(fallback.engine).toBe('fallback')
+  expect(fallback.reason).toBe('Phonon voice unavailable.')
   expect((await selectDesktopSpeech(false, async () => { throw new Error() })).recognitionOnly).toBe(false)
+})
+
+test('Phonon reports why it was not selected: missing helper versus failed verification', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'phonon-why-'))
+  const absent = desktopPhonon(null, dir)
+  const corrupt = desktopPhonon('missing', dir, async () => new Response(new Uint8Array(PHONON_MODEL.files[0]!.size)))
+  try {
+    expect(await absent.prepare()).toBe(false)
+    expect(absent.failure()).toBe('This build has no Phonon voice helper.')
+    expect(await corrupt.prepare()).toBe(false)
+    expect(corrupt.failure()).toContain('could not be downloaded or verified')
+  } finally { absent.close(); corrupt.close(); await rm(dir, { recursive: true, force: true }) }
 })
 
 test('a failed first packet selects the existing desktop voice without retrying each sentence', async () => {

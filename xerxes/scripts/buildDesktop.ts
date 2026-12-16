@@ -11,6 +11,7 @@ import { themeStylesheet } from '../src/desktop/tokens.js'
 import { DIST_DIR, PACKAGE_DIR, REPO_ROOT, readPackageVersion, requireDaemonBuildId, runBunBuild } from './buildCommon.js'
 import { copySpeechEngine } from './speechEngine.js'
 import { buildVoiceAssets } from './buildVoice.js'
+import { buildPhononHelper, VOICE_BUILD_MANIFEST } from './phononToolchain.js'
 
 const outputDirectory = join(DIST_DIR, 'desktop')
 const rendererOutput = join(outputDirectory, 'renderer')
@@ -25,22 +26,16 @@ async function buildDesktop(): Promise<void> {
 
   // Package an on-device speech helper on supported macOS SDKs; clean stale binaries across builds.
   const speech = join(outputDirectory, 'xerxes-speech')
-  const phonon = join(outputDirectory, 'xerxes-phonon')
-  await rm(phonon, { force: true })
   await rm(speech, { force: true })
+  await rm(join(outputDirectory, VOICE_BUILD_MANIFEST), { force: true })
   if (process.platform === 'darwin') {
-    // Keep Cargo intermediates outside the packaged tree. Only this
-    // executable and its notices travel with the app, never a toolchain.
-    const cargo = Bun.which('cargo')
-    if (cargo) {
-      const target = process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'node_modules/.cache/xerxes-phonon')
-      const manifest = join(PACKAGE_DIR, 'native/phonon/Cargo.toml')
-      const build = Bun.spawn([cargo, 'build', '--locked', '--release', '--manifest-path', manifest, '--target-dir', target],
-        { stdout: 'inherit', stderr: 'inherit' })
-      if (await build.exited !== 0) throw new Error('Phonon helper compilation failed')
-      await cp(join(target, 'release/xerxes-phonon'), phonon)
-      await cp(join(PACKAGE_DIR, 'assets/notices/Phonon-LICENSE.txt'), join(outputDirectory, 'Phonon-LICENSE.txt'))
-    } else console.warn('Cargo unavailable. This development build will use the fallback voice.')
+    // Keep Cargo intermediates outside the packaged tree. Only the helper,
+    // its notice and the voice-build manifest travel with the app. Missing
+    // Cargo is an error unless XERXES_ALLOW_FALLBACK_VOICE=1 is set.
+    await buildPhononHelper({
+      packageDir: PACKAGE_DIR, outputDirectory,
+      targetDir: process.env.CARGO_TARGET_DIR || join(REPO_ROOT, 'node_modules/.cache/xerxes-phonon'),
+    })
     const sdk = Bun.spawnSync(['xcrun', '--sdk', 'macosx', '--show-sdk-version'])
     if (Number.parseInt(sdk.stdout.toString(), 10) >= 26) {
       const arch = process.arch === 'arm64' ? 'arm64' : 'x86_64'

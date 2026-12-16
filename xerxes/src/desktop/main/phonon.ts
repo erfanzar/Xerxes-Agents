@@ -56,11 +56,19 @@ function startHelper(executable: string, checkpoint: string, speaker: string) {
   }
 }
 
+export type DesktopSpeechEngine = 'phonon' | 'apple' | 'fallback'
+
 /** Only download Kokoro when both native voices are unavailable. A cached
- * recognition model and an installed Apple voice can still work offline. */
-export async function selectDesktopSpeech(phonon: boolean, probeApple: (() => Promise<boolean>) | null) {
+ * recognition model and an installed Apple voice can still work offline.
+ * The result names the engine that will actually speak and, when Phonon is
+ * not it, the reason, so the surface can say why the voice changed. */
+export async function selectDesktopSpeech(phonon: boolean, probeApple: (() => Promise<boolean>) | null, phononReason?: string) {
   const native = !!probeApple && (phonon || await probeApple().catch(() => false))
-  return { phonon, native, recognitionOnly: phonon || native }
+  const engine: DesktopSpeechEngine = phonon ? 'phonon' : native ? 'apple' : 'fallback'
+  return {
+    phonon, native, recognitionOnly: phonon || native, engine,
+    ...(phonon ? {} : { reason: phononReason ?? 'Phonon voice unavailable.' }),
+  }
 }
 
 export function desktopPhonon(executable: string | null, stateDir: string, fetch?: VoiceModelFetch, speaker = speakerId(null)) {
@@ -69,6 +77,7 @@ export function desktopPhonon(executable: string | null, stateDir: string, fetch
   let current: { id: string; samples: number; reading: boolean } | undefined
   const stores = new Set<HubVoiceModelStore>()
   let generation = 0, loaded = 0, preparing: Promise<boolean> | undefined
+  let failure: string | undefined = executable ? undefined : 'This build has no Phonon voice helper.'
   const reset = () => { worker?.close(); worker = undefined; current = undefined }
   const open = async () => {
     if (!executable || !files) throw new Error('Phonon unavailable.')
@@ -79,7 +88,8 @@ export function desktopPhonon(executable: string | null, stateDir: string, fetch
   }
   const prepare = async (epoch: number) => {
     const embedding = speakerModel(speaker)
-    if (!executable || !embedding) return false
+    if (!executable) return false
+    if (!embedding) { failure = 'The selected Phonon speaker is unknown.'; return false }
     loaded = 0
     const paths: string[] = []
     try {
@@ -108,14 +118,24 @@ export function desktopPhonon(executable: string | null, stateDir: string, fetch
       let frame = await helper.next('Ready.')
       if (!frame) throw new Error('Empty Phonon probe.')
       while (frame) frame = await helper.next()
+      if (epoch === generation) failure = undefined
       return epoch === generation
-    } catch {
-      if (epoch === generation) { reset(); files = undefined; loaded = 0 }
+    } catch (error) {
+      if (epoch === generation) {
+        const downloaded = paths.length >= PHONON_MODEL.files.length + 1
+        reset(); files = undefined; loaded = 0
+        const detail = error instanceof Error ? error.message : String(error)
+        failure = downloaded
+          ? `The Phonon helper could not start or speak: ${detail}`
+          : `Phonon voice files could not be downloaded or verified: ${detail}`
+      }
       return false
     }
   }
   return {
     speaker,
+    /** Why the last preparation did not select Phonon; undefined when it did. */
+    failure: () => failure,
     prepare() {
       const epoch = generation
       return preparing ??= prepare(epoch).finally(() => { if (epoch === generation) preparing = undefined })
