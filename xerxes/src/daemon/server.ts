@@ -2040,6 +2040,7 @@ export class DaemonServer {
     ["personalization.update", (s, c, p) => s.rpcPersonalization(c, p, "update")],
     ["personalization.legacy", (s, c, p) => s.rpcPersonalization(c, p, "legacy")],
     ["personalization.scan", (s, c, p) => s.rpcPersonalization(c, p, "scan")],
+    ["personalization.superagent", (s, c, p) => s.rpcPersonalization(c, p, "superagent")],
     ["session.open", (s, c, p) => s.rpcSessionOpen(c, p)],
     ["session.active_list", (s, _c, p) => s.rpcSessionActiveList(p)],
     ["session.list", (s, c, p) => s.rpcSessionList(c, p)],
@@ -3204,7 +3205,7 @@ export class DaemonServer {
       && !metadata.channel && !metadata.channel_id && !metadata.shared && !/^(?:channel|cron|schedule|background|subagent|swarm|hub|superagent):/i.test(session.sessionKey);
   }
 
-  private async rpcPersonalization(connection: DaemonTransportConnection, params: JsonRpcPayload, operation: 'get' | 'update' | 'legacy' | 'scan'): Promise<JsonRpcPayload> {
+  private async rpcPersonalization(connection: DaemonTransportConnection, params: JsonRpcPayload, operation: 'get' | 'update' | 'legacy' | 'scan' | 'superagent'): Promise<JsonRpcPayload> {
     const session = this.runtime.sessionStatus(connection.activeSessionKey), store = this.personalization?.store;
     const unavailable = { ok: false, code: 'unavailable', error: 'Personalization requires a private local Desktop window.' };
     if (!store || this.hubContexts.getStore() || this.localSuperagentConnections.has(connection)) return unavailable;
@@ -3212,6 +3213,11 @@ export class DaemonServer {
     const global = params.global === true;
     const fields = global ? ['global', 'personalization_proof'] : ['session_key', 'session_id'];
     if (operation === 'update') fields.push('revision', 'mutation');
+    if (operation === 'superagent') {
+      fields.push('action');
+      if (params.action === 'correct' || params.action === 'delete') fields.push('key', 'original');
+      if (params.action === 'correct') fields.push('text');
+    }
     if (Object.keys(params).some(key => !fields.includes(key))) return unavailable;
     // A separate physical socket, never an initialized session or restorable lease.
     const eligible = () => global
@@ -3223,6 +3229,11 @@ export class DaemonServer {
     if (!eligible() || (global && (operation === 'legacy' || !this.personalization?.authenticate(params.personalization_proof, `\0personalization.${operation}`)))) return unavailable;
     const context = session ? { sessionId: session.id, projectRoot: session.cwd } : null;
     try {
+      if (operation === 'superagent') {
+        if (!this.localSuperagent && !existsSync(this.localSuperagentDbPath)) return params.action === 'list' ? { ok: true, entries: [] } : unavailable;
+        const agent = await this.ensureLocalSuperagent();
+        return eligible() ? agent.memorySettings(params) : unavailable;
+      }
       if (operation === 'update' && typeof params.revision !== 'number') return { ok: false, code: 'invalid', error: 'A profile revision is required.' };
       const result = operation === 'scan' ? { ok: true, sources: await store.scan() }
         : operation === 'legacy' ? { ok: true, text: await store.legacy() }

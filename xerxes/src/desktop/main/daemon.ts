@@ -83,7 +83,7 @@ export class DaemonRpc extends EventEmitter {
 
   async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const settings = this.personalDesktop === 'settings'
-    if (settings && (params.global !== true || !['personalization.get', 'personalization.update', 'personalization.scan'].includes(method))) throw new Error('Invalid settings request.')
+    if (settings && (params.global !== true || !['personalization.get', 'personalization.update', 'personalization.scan', 'personalization.superagent'].includes(method))) throw new Error('Invalid settings request.')
     if (!settings && method.startsWith('personalization.') && (!this.personalDesktop || params.global === true || !this.socket || this.personalSocket !== this.socket)) throw new Error('Personalization requires a local Desktop window.')
     if (Object.hasOwn(params, 'personalization_proof')) { params = { ...params }; delete params.personalization_proof }
     await this.ensure()

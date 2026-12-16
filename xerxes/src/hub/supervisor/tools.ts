@@ -29,6 +29,8 @@ export interface SupervisorTurnState {
   readonly planReview?: QuestionReview
   readonly planOwnerText?: boolean
   readonly plansRead?: Map<string, string>
+  readonly readNotes?: true
+  readonly memoryTurn?: import('./abilities/ownerHistory.js').MemoryTurn
   readonly media?: Pick<import('./abilities/localMedia.js').MediaTurn, 'view'>
   readonly questionReview?: QuestionReview
   readonly captures?: { readonly sink: import('./abilities/captureSink.js').CaptureTurnSink; readonly source: (workspace: string, viewId: string) => import('./abilities/captureSink.js').CaptureSource }

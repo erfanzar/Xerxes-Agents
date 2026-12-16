@@ -11,6 +11,7 @@ import type { ToolCall, ToolDefinition } from '../../types/toolCalls.js'
 import type { CaptureDestination, CaptureSource, CaptureTurnSink } from './abilities/captureSink.js'
 import { ABILITY_SPECS } from './abilities/catalog.js'
 import type { MediaTurn } from './abilities/localMedia.js'
+import { PRIVATE_MEMORY_TOOLS, type OwnerRecall } from './abilities/ownerRecall.js'
 import { clipText } from './audit.js'
 import { DIGEST_SYSTEM_PROMPT, fenceUntrusted, formatSupervisorStatus, type DigestSummarizer, type DigestSummaryInput, type StatusSnapshot } from './digests.js'
 import { createDelegationTracker } from './delegation.js'
@@ -103,6 +104,7 @@ export interface SupervisorTurnResult {
 export interface SupervisorStoppedInfo { readonly threadId: string; readonly requester: string; readonly stop: Exclude<SupervisorStop, 'completed' | 'cancelled' | 'gone'>; readonly detail: string }
 
 export interface SupervisorRunnerOptions {
+  readonly recall?: OwnerRecall
   readonly threads: SupervisorThreads; readonly registry: ToolRegistry; readonly slack?: SupervisorSlackPort
   readonly model: SupervisorModelPort; readonly persona: string; readonly quotas?: Partial<SupervisorQuotas>
   readonly scopeReader: (threadId: string, requester: UserPrincipal) => SupervisorTurnState['reader']
@@ -118,6 +120,7 @@ const CONTEXT_MESSAGES = 40, TOOL_RESULT_CHARS = 60_000, STEP_TEXT_CHARS = 400
 const EMPTY_STATUS: StatusSnapshot = { tasks: [], attention: [] }
 
 const STEP_LABELS: Readonly<Record<string, string>> = {
+  owner_message_search: 'Looking up earlier messages', memory_put: 'Saving a memory',
   view_image: 'Viewing an image', view_video: 'Viewing video frames',
   workspace_list: 'Listing workspaces', tasks_list: 'Listing tasks', task_digest: 'Reading a task summary',
   task_tail: 'Reading a task’s latest steps', pending_interactions: 'Checking what tasks are waiting on',
@@ -352,7 +355,11 @@ export class SupervisorRunner {
       const answerOnly = question || (!!voice && !voice.work && !!ownerMessage && conversationalOnly(ownerMessage.text))
       if (requester.hubOwner && !review && !answerOnly) media ??= model.createMediaTurn?.({ threadId, owner: requester.id, ...(ownerMessage ? { ownerText: ownerMessage.text } : {}) })
       captureSink = answerOnly ? undefined : captureRoute?.createSink({ threadId, requester })
+      const current = input.trigger === undefined ? stored.find(m => m.id === input.causalMessageId && m.role === 'user') : undefined
+      const recall = await this.options.recall?.prepare(thread, requester, stored, current)
       const state: SupervisorTurnState = {
+        ...(recall?.readNotes ? { readNotes: true } : {}),
+        ...(recall?.turn ? { memoryTurn: recall.turn } : {}),
         ...(media ? { media } : {}),
         ...(captureSink === undefined || captureRoute === undefined ? {} : { captures: { sink: captureSink, source: captureRoute.source } }),
         ...(ownerMessage ? { privateOwnerMessage: true } : {}),
@@ -379,9 +386,13 @@ export class SupervisorRunner {
         const context = later.filter(m => !skip.has(m.id) && !(m.causalMessageId && skip.has(m.causalMessageId)))
         ordered = [...stored.slice(0, causalIdx), ...context, stored[causalIdx]!].slice(-CONTEXT_MESSAGES)
       }
+      if (recall) ordered = ordered.flatMap(recall.recent)
       const messages: ChatMessage[] = ordered.map(toChat)
-      const notebook = this.options.notebookContext?.(threadId, requester)
-      if (notebook) messages.push({ role: 'user', content: notebook })
+      if (recall?.context) messages.push({ role: 'user', content: recall.context })
+      try {
+        const notebook = this.options.notebookContext?.(threadId, requester)
+        if (notebook) messages.push({ role: 'user', content: notebook })
+      } catch (error) { this.options.onError?.(error, 'supervisor notebook') }
       if (input.trigger !== undefined) {
         let text: string
         try { text = typeof input.trigger.text === 'function' ? input.trigger.text() : input.trigger.text } catch (error) {
@@ -404,14 +415,17 @@ export class SupervisorRunner {
         && stored.some(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id)
         && threads.get(threadId)?.kind === 'private' && thread.ownerId === requester.id && slack.isOwner(requester.id)
       const slackTools = slack !== undefined && isPrivateSlackTurn() ? createPrivateSlackTools(slack) : undefined
-      const tools = answerOnly ? [] : state.voice ? registry.definitions().filter(d => {
+      const available = registry.definitions().filter(d =>
+        !PRIVATE_MEMORY_TOOLS.has(d.function.name) || (d.function.name === 'memory_search' ? recall?.readNotes : recall?.turn))
+      const tools = answerOnly ? [] : state.voice ? available.filter(d => {
         const gate = supervisorToolByProviderName(d.function.name)?.gate
-        return (gate === 'read' || gate === 'confirm') && (media !== undefined || !['view_image', 'view_video'].includes(d.function.name))
+        return (gate === 'read' || gate === 'confirm' || d.function.name === 'memory_put') && (media !== undefined || !['view_image', 'view_video'].includes(d.function.name))
       }) : review
         ? registry.definitions().filter(d => d.function.name === 'pending_interactions' || d.function.name === answerTool)
         : planTarget ? registry.definitions().filter(d => ['pending_interactions', 'answer_plan', 'task_digest', 'task_tail', 'task_records'].includes(d.function.name))
-        : [...registry.definitions().filter(d => d.function.name === 'answer_plan' ? state.planOwnerText : media || !['view_image', 'view_video'].includes(d.function.name)), ...(slackTools?.definitions() ?? [])]
+        : [...available.filter(d => d.function.name === 'answer_plan' ? state.planOwnerText : media || !['view_image', 'view_video'].includes(d.function.name)), ...(slackTools?.definitions() ?? [])]
       const turnId = `turn-${this.clock().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+      let memoryReply = ''
       let turnTokens = 0, stepSeq = 0, waitingNoticed = false
       // Model-free, per-turn feedback on hands-on work; it never blocks or caps a call.
       const delegation = createDelegationTracker()
@@ -479,7 +493,7 @@ export class SupervisorRunner {
         if (response.toolCalls.length === 0) {
           // A text reply is an abstention. The daemon escalates the actual question.
           if (review) return reviewed()
-          const rawTrimmed = response.text.trim()
+          const rawTrimmed = response.text.trim() || memoryReply
           if (input.trigger !== undefined && /^\[SILENT_NOOP\](?:\s|$|:|-)/i.test(rawTrimmed)) return { stop: 'completed', silentNoop: true, ...counts }
           const said = clipText(rawTrimmed, MAX_MESSAGE_CHARS)
           const facts = said === '' || input.trigger?.scheduled === true ? this.statusDigest(threadId, requester, input.trigger) : undefined
@@ -494,6 +508,7 @@ export class SupervisorRunner {
           threads.publishReply(threadId, { id: message.id, text: message.text, ...(inReplyTo === undefined ? {} : { inReplyTo }) })
           return { stop: 'completed', ...counts, reply: message }
         }
+        memoryReply = response.toolCalls.every(c => c.function.name === 'memory_put') ? response.text.trim() || memoryReply : ''
         messages.push({ role: 'assistant', content: response.text, tool_calls: response.toolCalls })
         const said = response.text.trim()
         if (said !== '') step({ id: `${turnId}-${(stepSeq += 1)}`, kind: 'say', text: clipText(said, STEP_TEXT_CHARS), state: 'done' })
@@ -535,6 +550,7 @@ export class SupervisorRunner {
           delegation.observe(call.function.name, call.function.arguments, content, failed)
           if (review && (failed || call.function.name === answerTool)) return reviewed()
           if (state.denial !== undefined) return finish('denied', state.denial)
+          if (failed && call.function.name === 'memory_put') memoryReply = [memoryReply, 'I couldn’t save that memory.'].filter(Boolean).join('\n')
         }
         // Added after the whole batch so the provider still sees contiguous tool results.
         const delegationNote = delegation.flush()

@@ -113,6 +113,15 @@ normal serialized queue and skip workspace startup.
   Only approved entries use the existing revision-checked `import` action, with
   `legacy`, `claude` or `codex` provenance. Manual imports use `paste`, `import`
   or `chatgpt`. Recall treats all notes as untrusted data.
+- `personalization.superagent` takes `action` of `list`, `correct` or `delete`.
+  Changes require the saved `key` and matching `original` text. Corrections
+  also require new `text`. Returns `{ok:true,entries:[{key,kind,text,updatedAt,reading?,quote?}]}`
+  for up to 500 local owner notes or a stale, busy, invalid or unavailable
+  error. A reading is XERXES’s interpretation. Only the verified quote contains the
+  owner’s wording. Sensitive legacy values are masked. Use the returned key
+  and displayed text for deletion. Corrections keep recent chat visible.
+  Deleting hides the linked sentence until a new statement by the owner.
+  The original transcript and shared agent files stay unchanged.
 
 Recall and suggestion collection default off independently. `chat` with
 `off:true` suppresses both even before a first turn; it follows the session ID

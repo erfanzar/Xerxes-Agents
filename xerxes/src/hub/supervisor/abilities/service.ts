@@ -25,6 +25,7 @@ import {
 import { SupervisorNotebook, type NotebookScope } from './memory.js'
 import { SupervisorTodos, TODO_REVISION_REQUIRED, type TodoSnapshot } from './todos.js'
 import { OPERATOR_MEMORY_KINDS, SupervisorOperatorMemory } from './operatorMemory.js'
+import { OwnerRecall, PRIVATE_MEMORY_TOOLS } from './ownerRecall.js'
 import { SupervisorSchedules, type Schedule } from './schedules.js'
 import { boundedAbort, requireEnum, StmtCache } from './storeUtils.js'
 import { inspectWorkspaceRuntime, inspectWorkspaceSwarm } from './swarmDelegation.js'
@@ -55,6 +56,7 @@ export interface AbilityWebResearchPorts {
 export interface RunDotTurnResult { readonly reply: string; readonly silentNoop: boolean }
 
 interface AbilityOptions {
+  readonly localMemory?: boolean
   readonly db: Database; readonly clock: () => number; readonly backend: Pick<CommandBackend, 'call'>
   readonly authorized: (owner: string, workspace: string) => boolean; readonly isOwner?: (owner: string) => boolean
   readonly deliver: (wake: Wake) => Promise<void>; readonly deliverSchedule?: (schedule: Schedule) => Promise<void>
@@ -110,10 +112,11 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
   },
   'notebook.put': ({ self, scope, args }) => self.notebook.put(scope, str(args, 'key'), requireEnum(str(args, 'kind'), ['plan', 'promise', 'open_item'] as const, 'Invalid notebook kind'), str(args, 'text')),
   'notebook.remove': ({ self, scope, args }) => ({ removed: self.notebook.remove(scope, str(args, 'key')) }),
-  'memory.put': ({ self, scope, args, turn }) => self.memory.put(scope.owner, {
+  'owner.message.search': ({ self, args, turn }) => self.recall.search(turn, str(args, 'query'), num(args, 'limit', 5)),
+  'memory.put': ({ self, args, turn }) => self.recall.put(turn, {
     key: str(args, 'key'), kind: requireEnum(str(args, 'kind'), OPERATOR_MEMORY_KINDS, 'Invalid operator memory kind'), text: str(args, 'text'),
+    ...(typeof args.quote === 'string' ? { quote: args.quote } : {}),
     ...(Array.isArray(args.tags) ? { tags: strArr(args.tags) } : {}), ...(typeof args.workspace_hint === 'string' ? { workspaceHint: args.workspace_hint } : {}),
-    source: turn.trigger === undefined ? 'owner' : 'observed',
   }),
   'memory.search': ({ self, scope, args }) => ({
     entries: self.memory.search(scope.owner, {
@@ -125,7 +128,7 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
     }),
     untrusted: true,
   }),
-  'memory.remove': ({ self, scope, args }) => ({ removed: self.memory.remove(scope.owner, str(args, 'key')) }),
+  'memory.remove': ({ self, args, turn }) => self.recall.remove(turn, str(args, 'key')),
   'wake.schedule': ({ self, scope, args }) => self.wakes.schedule(scope, {
     ...(args.at === undefined ? {} : { at: Date.parse(str(args, 'at')) }),
     ...(args.after_seconds === undefined ? {} : { after: num(args, 'after_seconds') * 1000 }), reason: str(args, 'reason'),
@@ -344,6 +347,7 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
 
 /** Composition only. Schemas, persistence, scheduling and native workspace reads have separate owners. */
 export class SuperagentAbilities {
+  readonly recall: OwnerRecall
   readonly notebook: SupervisorNotebook
   readonly todos: SupervisorTodos
   readonly memory: SupervisorOperatorMemory
@@ -364,6 +368,7 @@ export class SuperagentAbilities {
     this.notebook = new SupervisorNotebook(options.db, options.clock)
     this.todos = new SupervisorTodos(options.db, options.clock)
     this.memory = new SupervisorOperatorMemory(options.db, options.clock)
+    this.recall = new OwnerRecall(options.db, this.memory, options.isOwner ?? (() => false), e => options.onError?.(e), options.localMemory === true)
     this.jobs = new SupervisorJobs(options.db, options.clock)
     this.envelopes = new SupervisorCapabilityEnvelopes(options.db, options.clock)
     this.channels = options.channels ? new SupervisorChannelsBridge({ port: options.channels, ...(options.isOwner ? { isOwner: options.isOwner } : {}) }) : undefined
@@ -441,6 +446,8 @@ export class SuperagentAbilities {
     const hash = supervisorRequestHash(spec.name, scope.workspace, undefined, args)
     await this.options.audit(`intent:${spec.name}`, scope, hash)
     signal?.throwIfAborted()
+    if (spec.name === 'memory.search') this.recall.requireRead(turn)
+    else if (PRIVATE_MEMORY_TOOLS.has(spec.providerName)) this.recall.requireTurn(turn)
 
     const handler = HANDLERS[spec.name]
     let result: unknown
@@ -471,11 +478,10 @@ export class SuperagentAbilities {
     const authWs = workspaces.filter(w => reader.canRead({ workspaceId: w }) && this.options.authorized(owner, w)).slice(0, 8)
     if (this.options.isOwner ? this.options.isOwner(owner) : authWs.length > 0) {
       const t = this.todos.context({ owner, thread }); if (t) sections.push(t)
-      const m = this.memory.context(owner, 12 * 1024); if (m) sections.push(m)
     }
     for (const workspace of authWs) { const n = this.notebook.context({ owner, thread, workspace }); if (n) sections.push(n) }
     return sections.join('\n').slice(0, 32 * 1024)
   }
 
-  dispose(): void { this.disk?.dispose(); this.diskStmt?.clear(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.wakes.dispose() }
+  dispose(): void { this.recall.history.close(); this.disk?.dispose(); this.diskStmt?.clear(); this.watches.dispose(); this.dots.dispose(); this.schedules.dispose(); this.wakes.dispose() }
 }

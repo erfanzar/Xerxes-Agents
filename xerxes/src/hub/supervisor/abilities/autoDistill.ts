@@ -1,7 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { extractProfileDrafts, profileTextProblem } from '../../../client/personalizationRecall.js'
+import { sensitiveMemory } from '../../../client/superagentRedaction.js'
 import type { DotAgent, InboxItem } from './dotAgents.js'
+import { memoryTopic, normalizedMemory } from './memoryPrivacy.js'
 import { clipText, sha256Hex } from './storeUtils.js'
 
 export type DistilledMemoryKind = 'preference' | 'fact' | 'playbook'
@@ -25,11 +28,14 @@ export interface ExecutiveBriefingInput {
 }
 export interface ExecutiveBriefing { readonly title: string; readonly summary: string; readonly sections: Readonly<Record<string, unknown>> }
 
-const SECRET_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{12,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,})\b|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|secret|password|passwd|token)\s*[:=]\s*\S{6,}/i
 const FILLER_RE = /^(?:(?:hey|hi|hello|ok|okay|also|btw|by the way|please|pls|fyi|just so you know|for future reference)[,:\s]+)+/i
+// Automatic notes stay short and independent of the (much larger) limit for
+// notes the owner writes or imports in Settings.
+export const AUTO_NOTE_CHARS = 500
 
 const RULES: readonly [DistilledMemoryKind, RegExp][] = [
+  ['preference', /^(?:i (?:love|enjoy|hate|do not like|don't like)|my favou?rite \S+ is)\s+(.+)$/i],
+  ['fact', /^(?:i(?:'ve| have)? (?:decided|chosen|booked|moved|agreed|started)|i (?:chose|plan|intend|aim)|i(?:'m| am) (?:planning|moving|training|studying|learning|visiting|going|building|working|travel[l]?ing)|we(?:'ve| have)? (?:decided|chose|agreed|plan)|my (?:name|birthday|goal|plan|decision|partner|dog|cat|home town|hometown) (?:is|was)|my (?:dog|cat|son|daughter|partner)'s name is)\s+(.+)$/i],
   ['playbook', /^(?:from now on|going forward),?\s+(.+)$/i],
   ['playbook', /^(?:whenever|before)\s+(?:shipping|merging|releasing|deploying|pushing|committing)[^,]*,?\s+(.+)$/i],
   ['playbook', /^(?:our\s+(?:deploy|release|review|testing|incident|rollback)\s+(?:playbook|process|workflow|policy)\s+is(?:\s+to)?)\s+(.+)$/i],
@@ -47,7 +53,7 @@ const TAG_RULES: readonly [string, RegExp][] = [
   ['typescript', /\b(?:typescript|ts|typecheck|strict)\b/i], ['docs', /\b(?:docs|documentation|readme|changelog)\b/i],
 ]
 
-/** Deterministic zero-LLM extractor for explicit owner preferences, playbooks, and facts (ignores assistant text & secrets). */
+/** Only positive, durable assertions. The caller verifies the whole message and its author. */
 export function extractMemoryCandidates(userText: string, _assistantText?: string): readonly DistilledMemoryCandidate[] {
   if (userText.trim() === '') return []
   const clauses = userText.replace(/```[\s\S]*?```/g, ' ').replace(/\r\n?/g, '\n').split('\n').flatMap(line => {
@@ -57,24 +63,27 @@ export function extractMemoryCandidates(userText: string, _assistantText?: strin
   const seenText = new Set<string>(), seenKeys = new Set<string>(), out: DistilledMemoryCandidate[] = []
   for (const raw of clauses) {
     if (out.length >= 8) break
-    if (raw.endsWith('?') || SECRET_RE.test(raw)) continue
-    const stripped = raw.replace(FILLER_RE, '').trim()
-    if (stripped.length < 10) continue
+    if (raw.endsWith('?') || profileTextProblem(raw, sensitiveMemory)) continue
+    const stripped = raw.replace(FILLER_RE, '').replace(/^(?:actually|correction|update)[:,]\s*/i, '').replace(/[‘’]/g, "'").trim()
+    if (stripped.length < 8 || stripped.length > AUTO_NOTE_CHARS || /\b(?:for (?:now|this (?:turn|request|chat|task|answer))|hypothetically|pretend|maybe|as an example|just this once|temporarily|if i|i might|used to)\b/i.test(stripped)) continue
     let kind: DistilledMemoryKind | undefined
     for (const [k, re] of RULES) {
       const m = re.exec(stripped)
       if (!m) continue
       const a = m[1]?.trim() ?? '', b = m[2]?.trim()
-      if (b === undefined ? a.length < 4 : a.length < 2 || b.length < 2) continue
+      if (a.length < 2 || (b !== undefined && b.length < 2)) continue
       kind = k; break
     }
-    if (kind === undefined) continue
-    const text = stripped.length > 500 ? `${stripped.slice(0, 499).trimEnd()}…` : stripped
-    const folded = text.toLowerCase().replace(/[.!]+$/, '')
+    if (kind === undefined) {
+      const draft = extractProfileDrafts(stripped.replace(/^I now live /i, 'I live '), 'chat', 'global', undefined, undefined, sensitiveMemory)[0]
+      if (!draft) continue
+      kind = draft.category === 'background' || draft.category === 'experience' ? 'fact' : 'preference'
+    }
+    const text = stripped
+    const folded = normalizedMemory(text)
     if (seenText.has(folded)) continue
     const prefix = kind === 'preference' ? 'pref' : kind === 'playbook' ? 'pb' : 'fact'
-    const slug = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/, '') || 'note'
-    const key = `${prefix}:${slug}-${sha256Hex(`${kind}:${folded}`).slice(0, 8)}`
+    const key = prefix + ':' + (memoryTopic(text) ?? sha256Hex(folded).slice(0, 20))
     if (seenKeys.has(key)) continue
     seenText.add(folded); seenKeys.add(key)
     const tags: string[] = ['auto-distilled', kind]

@@ -8,6 +8,7 @@ import { SettingsSection, SettingsSwitchRow } from './panelPrimitives.js'
 import { getProfile, profileAvailable, profileKey, profileSettingsMode, scanProfileSources, updateProfile } from './profileClient.js'
 import { guardProfileNavigation } from './profileNavigation.js'
 import { PersonalizationImport, ProfileCategoryChoices, ProfileScopeChoices, profileCategoryLabels as categories } from './PersonalizationImport.js'
+import { SuperagentMemorySection } from './SuperagentMemorySection.js'
 import { store, type Snapshot } from './store.js'
 
 const asDraft = ({ text, category, scope }: ProfileDraft): ProfileDraft => ({ text, category, scope })
@@ -275,7 +276,10 @@ function BoundProfile({ snap }: { snap: Snapshot }): ReactElement {
       <button type="button" className="btn" disabled={busy} onClick={close}>Discard draft</button>
     </div>}
     <div className="profile-content" hidden={unverified}>
-    {profile && view.kind === 'overview' && <ProfileOverview profile={profile} cwd={cwd} {...options} />}
+    {profile && view.kind === 'overview' && <>
+      <ProfileOverview profile={profile} cwd={cwd} {...options} />
+      <SuperagentMemorySection snap={snap} />
+    </>}
     {profile && view.kind === 'import' && <PersonalizationImport profile={profile} busy={busy} project={!!cwd} update={update}
       scan={() => scanProfileSources(snap)} onDirty={markDirty} onClose={count => {
         close()

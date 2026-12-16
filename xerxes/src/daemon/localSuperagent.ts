@@ -16,7 +16,6 @@ import type { AuthenticatedContext, HubIdentityPort } from '../hub/identityPort.
 import { emptyProjection, replaceSessionSummaries, type WorkspaceProjection } from '../hub/projections.js'
 import { HubProtocolError, isHubCommandAction, isRecord, utf8ByteLength, type HubCommandAction, type HubCommandResult, type HubErrorCode, type HubEvent } from '../hub/protocol.js'
 import type { HubWorkspaceView } from '../hub/server.js'
-import { extractMemoryCandidates } from '../hub/supervisor/abilities/autoDistill.js'
 import type { MediaTurn } from '../hub/supervisor/abilities/localMedia.js'
 import { createProductionRiskHost } from '../hub/supervisor/abilities/riskHost.js'
 import { dotToWire, inboxToWire, watchToWire, type AbilityWebResearchPorts, type DotWire } from '../hub/supervisor/abilities/service.js'
@@ -37,6 +36,7 @@ import { createLocalMediaTurn } from './superagentMedia.js'
 import { SuperagentAttachments } from './superagentAttachments.js'
 import type { ComputerUseConsentStore, SuperagentComputerUseTarget } from './superagentComputerUse.js'
 import type { AppUpdateTarget } from '../update/appUpdateTarget.js'
+import { memorySettings } from './superagentMemorySettings.js'
 
 const LOCAL_OWNER_ID = 'local-owner'
 const LOCAL_OWNER_PRINCIPAL: UserPrincipal = Object.freeze({ kind: 'user', id: LOCAL_OWNER_ID, displayName: 'You', deviceId: 'local-daemon', hubOwner: true })
@@ -534,6 +534,7 @@ export class LocalSuperagent {
     }
 
     this.supervisor = createHubSupervisor({
+      localMemory: true,
       databasePath: host.databasePath, identity, overlay: new SupervisorGrantOverlay(), execute,
       risk: createProductionRiskHost({
         resolveWorkspaceRoot: resolveLocalRoot,
@@ -563,6 +564,7 @@ export class LocalSuperagent {
     })
 
     this.threadId = this.supervisor.threads.privateFor(LOCAL_OWNER_PRINCIPAL).id
+    this.supervisor.abilities.recall.history.warm(LOCAL_OWNER_ID, this.threadId)
     this.supervisor.threads.access(this.threadId, LOCAL_OWNER_PRINCIPAL)
     this.hydrateTouchedSessions()
 
@@ -976,9 +978,9 @@ export class LocalSuperagent {
 
   private dotWire(dot: Parameters<typeof dotToWire>[0]): DotWire { return dotToWire(dot, this.supervisor.abilities.dots.listMemory(LOCAL_OWNER_ID, dot.id).length) }
   private readDots(includeRetired = false): DotWire[] { return this.supervisor.abilities.dots.list(LOCAL_OWNER_ID, includeRetired).map(d => this.dotWire(d)) }
-  private distillOwnerMemory(userText: string): void {
-    try { for (const c of extractMemoryCandidates(userText)) this.supervisor.abilities.memory.put(LOCAL_OWNER_ID, { key: c.key, kind: c.kind, text: c.text, tags: c.tags, source: c.source }) }
-    catch (error) { this.host.onError?.(error, 'local superagent auto-distill') }
+
+  memorySettings(params: JsonRpcPayload): JsonRpcPayload {
+    return memorySettings(this.supervisor.abilities.memory, LOCAL_OWNER_ID, this.supervisor.runner.busy(this.threadId), params)
   }
 
   open(params: Readonly<Record<string, unknown>> = {}): JsonRpcPayload {
@@ -1076,12 +1078,10 @@ export class LocalSuperagent {
           const id = await this.attachments.submit(params.attachment_ids, media, (clientMessageId, prepared) => {
             this.supervisor.submit(LOCAL_OWNER_PRINCIPAL, { threadId: this.threadId, text, clientMessageId, source: 'text', media: prepared })
           })
-          if (optionalText(params.text)) this.distillOwnerMemory(text)
           return { ok: true, accepted: true, message_id: id }
         } catch (error) { media.close(); throw error }
       }
       const result = await this.supervisor.handlers['supervisor.message.submit']!(OWNER_CTX, { thread_id: this.threadId, text, message_id: voice ? params.message_id : randomUUID(), source: voice ? 'voice' : 'text' }) as Record<string, unknown>
-      if (!voice) this.distillOwnerMemory(text)
       const message = Array.isArray(result.messages) ? result.messages[0] : undefined
       const messageId = isRecord(message) && typeof message.id === 'string' ? message.id : undefined
       return { ok: true, accepted: true, ...(messageId === undefined ? {} : { message_id: messageId }) }

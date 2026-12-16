@@ -55,7 +55,7 @@ test('God Agent wires operator memory, cron schedules, and context injection end
   const aliceCtx = { context: world.identity.context('alice'), grants: world.identity.grantsFor('alice') }
   const thread = supervisor.threads.privateFor(world.user('owner'))
   await supervisor.handlers['supervisor.message.submit']!(ownerCtx, {
-    thread_id: thread.id, text: 'Remember our release playbook and schedule health checks.', message_id: 'msg-1'
+    thread_id: thread.id, text: 'Remember our release playbook: Always run bun run verify before tagging releases. Schedule health checks.', message_id: 'msg-1'
   })
   await until(() => fake.requests.length === 2)
 

@@ -131,7 +131,7 @@ test('local daemon Superagent opens, auto-selects local profile, runs God Agent 
     expect(cfgRes).toEqual({ ok: true, config: { profile: 'Gemini', model: 'gemini-2.5-pro', effort: null } })
     expect(client.notifications.some(n => n.method === 'superagent_event' && n.params.kind === 'config')).toBe(true)
 
-    const sent = await client.call('superagent.send', { text: 'Read README, save preference, create schedule/job, and propose hub.status.' })
+    const sent = await client.call('superagent.send', { text: 'Read README, save preference (Prefer Bun tests.), create schedule/job, and propose hub.status.' })
     expect(sent).toMatchObject({ ok: true, accepted: true })
     await until(() =>
       client!.notifications.some(

@@ -63,6 +63,7 @@ export interface PushLike { (userId: string, message: { readonly title: string; 
 export interface HubSupervisorOptions {
   readonly localVoice?: (messageId: string, text: string) => Omit<SupervisorVoiceTurn, 'isOwner'>
   readonly databasePath: string
+  readonly localMemory?: boolean
   readonly identity: Pick<HubIdentityPort, 'grantsFor' | 'audit'> & Partial<Pick<HubIdentityPort, 'onRevoked'>>
   readonly overlay: SupervisorGrantOverlay; readonly execute: ActionExecutor
   readonly risk?: Omit<RiskActionHost, 'isOwner'>; readonly resolveWorkspaceRoot?: (workspaceId: string) => string | undefined
@@ -429,6 +430,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
   }
 
   const abilities = new SuperagentAbilities({
+    localMemory: options.localMemory === true,
     db, clock, backend: options.backend, paused: () => { const s = control.status(); return s.paused || s.killed }, isOwner: id => controlOwner(id),
     authorized: (ownerId, workspaceId) => {
       const p = threads.principalOrStored(ownerId)
@@ -496,6 +498,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
 
   const { localVoice } = options
   const runner = new SupervisorRunner({
+    recall: abilities.recall,
     threads, registry, ...(options.slack === undefined ? {} : { slack: options.slack }), model: controlledModel,
     ...(localVoice ? { localVoice: (id, requester, text) => ({
       ...localVoice(id, text), isOwner: () => requester.hubOwner && isOwner(requester.id),
@@ -571,6 +574,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     })
     if (!duplicate) {
       threads.emit(thread.id, 'supervisor.thread_event', { message: messageToWire(message) })
+      abilities.recall.capture(threads, thread, principal, message)
       runner.enqueue({ threadId: thread.id, requester: principal, causalMessageId: message.id,
         ...(input.media ? { media: input.media } : {}),
         ...(input.source === 'voice' ? { voiceText: input.text } : {}) }).catch(e => report(e, 'supervisor turn'))

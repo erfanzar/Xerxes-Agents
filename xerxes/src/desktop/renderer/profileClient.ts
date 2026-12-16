@@ -89,6 +89,15 @@ export function createProfileClient(current: () => Snapshot, call: (method: stri
     return result
   }
   return {
+    async superagentMemory(snap: Snapshot, params: Record<string, unknown>) {
+      const { entries } = await request(snap, 'personalization.superagent', params)
+      if (!Array.isArray(entries) || entries.length > 500) throw new Error(invalid)
+      return entries.map((row: unknown) => {
+        if (!isPlainObject(row) || !validId(row.key) || typeof row.text !== 'string' || !validNumber(row.updatedAt) || typeof row.kind !== 'string') throw new Error(invalid)
+        if ((row.reading !== undefined && row.reading !== true) || (row.quote !== undefined && typeof row.quote !== 'string')) throw new Error(invalid)
+        return { key: row.key, text: row.text, kind: row.kind, updatedAt: row.updatedAt, reading: row.reading, quote: row.quote }
+      })
+    },
     async getProfile(snap: Snapshot): Promise<ProfileSnapshot> {
       const { profile } = await request(snap, 'personalization.get')
       if (!validSnapshot(profile, snap)) throw new Error(invalid)
@@ -113,4 +122,4 @@ export function createProfileClient(current: () => Snapshot, call: (method: stri
   }
 }
 
-export const { getProfile, updateProfile, scanProfileSources } = createProfileClient(() => store.getSnapshot(), (method, params) => window.xerxes.call(method, params))
+export const { getProfile, updateProfile, scanProfileSources, readLegacyProfile, superagentMemory } = createProfileClient(() => store.getSnapshot(), (method, params) => window.xerxes.call(method, params))

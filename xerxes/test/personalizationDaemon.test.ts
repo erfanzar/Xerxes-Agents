@@ -2,6 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { SupervisorOperatorMemory } from '../src/hub/supervisor/abilities/operatorMemory.js'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createServer, type Socket } from 'node:net'
@@ -32,7 +34,7 @@ function fixture(legacy = false) {
     },
   }, { currentProjectDirectory: project, sessionDirectory: join(home, 'sessions'), model: 'offline' })
   if (legacy) auth.close()
-  const server = new DaemonServer({ skillDirectories: [], projectDirectory: project, runtime, socketPath: join(home, 'fake.sock'), ...(legacy ? {} : { personalization: auth }) })
+  const server = new DaemonServer({ skillDirectories: [], projectDirectory: project, runtime, socketPath: join(home, 'fake.sock'), localSuperagentDbPath: join(home, 'owner.sqlite'), ...(legacy ? {} : { personalization: auth }) })
   const client = new InMemoryDaemonClient(server)
   const connections = (server as unknown as { connections: Set<object> }).connections
   Object.assign(client.connection, { socket: { destroyed: false } })
@@ -52,6 +54,30 @@ function fixture(legacy = false) {
 }
 
 const session_key = 'desktop-offline'
+
+test('only an authenticated private Desktop session can inspect, correct and delete local Superagent notes', async () => {
+  const f = fixture()
+  try {
+    const db = new Database(join(f.home, 'owner.sqlite'))
+    const memory = new SupervisorOperatorMemory(db)
+    memory.put('local-owner', { key: 'city', text: 'I live in Delft.', kind: 'fact' })
+    memory.put('someone-else', { key: 'private', text: 'Unrelated.', kind: 'fact' })
+    db.close()
+    const settings = f.host({ personalDesktop: 'settings' })
+    const list = { global: true, action: 'list' }
+    expect(await settings.call('personalization.superagent', list)).toMatchObject({ ok: true, entries: [{ key: 'city', text: 'I live in Delft.' }] })
+    expect((await settings.call('personalization.superagent', { ...list, path: f.project })).ok).toBe(false)
+    const host = f.host(), init = await host.call('initialize', { session_key })
+    const call = (params: Record<string, unknown>) => host.call('personalization.superagent', { session_key, session_id: init.session_id, ...params })
+    expect((await call({ action: 'list', session_id: 'other' })).ok).toBe(false)
+    expect(await call({ action: 'list' })).toMatchObject({ ok: true, entries: [{ key: 'city', text: 'I live in Delft.' }] })
+    const change = { action: 'correct', key: 'city', original: 'I live in Delft.' }
+    expect((await call({ ...change, text: 'My password is fake.' })).code).toBe('invalid')
+    expect(await call({ ...change, text: 'I live in Leiden.' })).toMatchObject({ ok: true, entries: [{ text: 'I live in Leiden.' }] })
+    expect((await call({ ...change, action: 'delete' })).code).toBe('stale')
+    expect(await call({ ...change, action: 'delete', original: 'I live in Leiden.' })).toEqual({ ok: true, entries: [] })
+  } finally { await f.close() }
+})
 
 test('owner proof is short-lived, project-bound, not reusable or exposed to the renderer', async () => {
   const f = fixture()
@@ -110,7 +136,7 @@ test('shared, relayed and ACP sessions reject reads and writes; composed prompts
     const session = f.runtime.sessionStatus(session_key)!
     const params = { session_key, session_id: init.session_id }
     const deny = async () => {
-      for (const method of ['personalization.get', 'personalization.update', 'personalization.legacy', 'personalization.scan']) {
+      for (const method of ['personalization.get', 'personalization.update', 'personalization.legacy', 'personalization.scan', 'personalization.superagent']) {
         expect((await host.call(method, params)).code).toBe('unavailable')
       }
     }
@@ -252,7 +278,7 @@ test('global settings and scans refuse unverified, replayed, relayed, leased and
     f.auth.store.scan = async () => { scans++; return read() }
     await owner.call(get, { global: true })
     expect(scans).toBe(0)
-    for (const method of [get, scan, 'personalization.update']) {
+    for (const method of [get, scan, 'personalization.update', 'personalization.superagent']) {
       const bad = await f.client.call(method, { global: true, personalization_proof: 'forged' })
       expect(bad.code).toBe('unavailable')
       expect((await f.client.call(method, { global: true })).ok).toBe(false)
