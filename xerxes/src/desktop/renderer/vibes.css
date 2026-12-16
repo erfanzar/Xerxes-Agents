@@ -1670,4 +1670,35 @@
   }
 }
 :root[data-style='vibes']:not(#vibes) .atelier .vq[data-question] .vq__card{border-radius:19px}
+/* XERXES chat: clear turn hierarchy, compact grouped progress, a shorter dock. Tokens only. */
+:root:is([data-style='vibes'],[data-style='neo']):not([data-host='vscode']):not(#vibes) .atelier .supervisor{
+  & .supervisor__col{max-width:760px;padding:32px 24px 40px;gap:28px}
+  & .xthread{gap:28px}
+  & .supervisor__message--user{gap:6px;& .msg--user{max-width:min(78%,560px);padding:10px 16px;border-radius:18px 18px 6px 18px;background:var(--x-user-bubble);color:var(--x-title);font:400 var(--ui-large)/1.55 var(--sans)}}
+  & .supervisor__message--xerxes{gap:10px;& .msg__text{font:400 var(--ui-large)/1.65 var(--sans);color:var(--x-prose)}}
+  & .xmsg__head{min-height:20px;gap:8px}
+  & .xevents{gap:6px;padding:0}
+  & .xevents__history{
+    &>summary{min-height:30px;padding:0 12px 0 9px;gap:8px;border:1px solid var(--x-hairline);border-radius:999px;background:var(--x-chip);color:var(--x-secondary);font:400 var(--ui-small)/1.3 var(--sans);font-variant-numeric:tabular-nums}
+    &>summary:hover{background:var(--x-selected);color:var(--x-title)}
+    &[data-failed]>summary{border-color:var(--x-failed-border);color:var(--x-failed-text)}
+    &>.xevents__list{margin:8px 0 4px 15px;padding-left:14px;gap:8px}
+  }
+  & .xevents__preview{max-width:42ch;color:var(--x-meta)}
+  & .xevent__issue>summary{padding:8px 10px;border:1px solid var(--x-failed-border);border-radius:var(--r-md);background:var(--x-failed-bg)}
+  & .xevent__issue>summary:hover{background:var(--x-failed-bg);color:var(--x-title)}
+  & .supervisor__cards{gap:12px}
+  & .action-card{border-radius:var(--r-lg)}
+  & .supervisor__dock{padding:2px 20px 12px}
+  & .supervisor__dock .composer-task-summary__steps{max-height:min(16dvh,128px)}
+}
+@container (max-width:640px){
+  :root:is([data-style='vibes'],[data-style='neo']):not([data-host='vscode']):not(#vibes) .atelier .supervisor{
+    & .supervisor__col{padding:20px 14px 28px;gap:22px}
+    & .xthread{gap:22px}
+    & .supervisor__message--user .msg--user{max-width:88%}
+    & .xevents__preview{display:none}
+    & .supervisor__hubname{display:none}
+  }
+}
 :root[data-style='neo']:not(#vibes) .atelier .vq[data-question] :is(.vq__opt,.vq__submit,.vq__choice,.vq__skip,.vq__next,.vq__back){border-radius:var(--r-sm)}

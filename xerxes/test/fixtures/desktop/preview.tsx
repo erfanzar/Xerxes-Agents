@@ -115,6 +115,53 @@ function superagentThreadFixture() {
     ].map(step => ({ ...step, turn_id: 'check' })),
   }
 }
+/** Synthetic chat for visual review (`?superagent=rich`): replies, voice, an attachment,
+ * settled history, a failure, an open decision card, a live checklist and a running step. */
+function richSuperagentFixture() {
+  const start = Date.now() - 40 * 60_000
+  const at = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+  const run = (id: string, summary: string, state: string, extra: Record<string, unknown> = {}) =>
+    ({ id, tool: 'workspace.run', targets: ['sample-app'], summary, state, created_at: at(0), ...extra })
+  const reply = [
+    'Morning. Three things changed overnight:', '',
+    '1. **Two pull requests merged**: the settings layout fix and the cache cleanup.',
+    '2. The nightly test run passed on the second try. The first try timed out on one network test.',
+    '3. The draft release notes are ready for review.', '',
+    'Nothing needs you right now.',
+  ].join(String.fromCharCode(10))
+  return {
+    ok: true, hostname: 'Fixture Mac', config: { profile: 'fixture', model: 'sample-model', effort: 'medium' },
+    working: true, working_since: start + 1_810_000,
+    todos: { revision: 3, items: [
+      { id: 't1', content: 'Read the release notes draft', status: 'completed' },
+      { id: 't2', content: 'Run the sample test suite', status: 'completed' },
+      { id: 't3', content: 'Compare bundle size with the last build', status: 'in_progress' },
+      { id: 't4', content: 'Summarize what still needs a decision', status: 'pending' },
+    ] },
+    messages: [
+      { id: 'u1', role: 'user', text: 'Good morning. What changed overnight in sample-app?', at: at(0) },
+      { id: 'x1', role: 'xerxes', text: reply, at: at(40) },
+      { id: 'u2', role: 'user', text: 'Here is the screenshot from the tester. Does the header look clipped to you?', at: at(300), attachments: [{ id: '0123456789abcdef0123456789abcdef', kind: 'image', name: 'header-screenshot.png' }] },
+      { id: 'x2', role: 'xerxes', text: 'Yes. The title is cut off at the right edge below about 700 px wide. The overflow comes from a fixed `min-width` on the toolbar. I can open a task to fix it.', at: at(330) },
+      { id: 'r1', role: 'system', text: 'Autopilot did: Run workspace command: bun test (on behalf of You)', at: at(600) },
+      { id: 'r2', role: 'system', text: 'Autopilot did: Run workspace command: git log --oneline -5 (on behalf of You)', at: at(640) },
+      { id: 'warn', role: 'system', text: 'XERXES stopped: it could not reach its model (timed out)', at: at(1500) },
+      { id: 'u3', role: 'user', text: 'Run the tests and check the bundle size, then tell me if we can ship today.', source: 'voice', at: at(1800) },
+    ],
+    confirmations: [
+      run('ok1', 'Run workspace command: bun test', 'confirmed', { auto: true, confirmed_by: 'You', created_at: at(599) }),
+      run('ok2', 'Run workspace command: git log --oneline -5', 'confirmed', { auto: true, confirmed_by: 'You', created_at: at(639) }),
+      run('open', 'Run workspace script: bun run build && du -sh dist', 'pending', { requested_by: 'XERXES', created_at: at(1890), expires_at: new Date(Date.now() + 30 * 60_000).toISOString() }),
+    ],
+    steps: [
+      { id: 's1', kind: 'say', state: 'done', text: 'Running the tests first, then the bundle size.', at: at(1810) },
+      { id: 's2', kind: 'tool', state: 'done', text: 'Reading the release notes', at: at(1815) },
+      { id: 's3', kind: 'tool', state: 'done', text: 'Running bun test', at: at(1830) },
+      { id: 's4', kind: 'tool', state: 'error', text: 'Reading the size report', at: at(1860) },
+      { id: 's5', kind: 'tool', state: 'running', text: 'Waiting for your confirmation', at: at(1890) },
+    ].map(step => ({ ...step, turn_id: 'ship' })),
+  }
+}
 const bridge: XerxesBridge={
   async imageData({ path }) {
     return path.endsWith('missing.png') && ++imageAttempts > 1
@@ -124,7 +171,7 @@ const bridge: XerxesBridge={
   onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
-  else if (method === 'superagent.open') result = superagentThreadFixture()
+  else if (method === 'superagent.open') result = new URLSearchParams(location.search).get('superagent') === 'rich' ? richSuperagentFixture() : superagentThreadFixture()
   else if (method === 'superagent.list') {
     result = params.kind === 'inbox'
       ? { ok: true, items: inboxFixture, unread_count: inboxFixture.filter(item => !item.read).length }
