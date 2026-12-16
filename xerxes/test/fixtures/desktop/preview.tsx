@@ -87,6 +87,34 @@ const inboxFixture = [
   { id: 'build-change', kind: 'alert', priority: 'normal', source_kind: 'watch', source_name: 'Build watch', title: 'The desktop build recovered', body: 'The packaging check passed on retry.', read: true },
 ].map((item, index) => ({ ...item, created_at: new Date(Date.now() - index * 3_600_000).toISOString() }))
 let lspServers=[{name:'typescript',enabled:true,languageId:'typescript',extensions:['.ts','.tsx'],timeoutMs:30000,configuredFields:['command','args']}]
+function superagentThreadFixture() {
+  const start = Date.now() - 15 * 60_000
+  const at = (seconds: number) => new Date(start + seconds * 1000).toISOString()
+  const summary = 'Run workspace script: echo "Review package versions" && git log --oneline -12'
+  const message = 'Workspace script blocked: package publishing is blocked; use Tier-D propose_risky_action'
+  const script = { tool: 'workspace.run', auto: true, confirmed_by: 'You', targets: ['Xerxes-Agents'], summary }
+  return {
+    ok: true, hostname: 'Fixture Mac', config: { profile: 'claude-code', model: 'opus', effort: 'high' },
+    working: true, working_since: start,
+    messages: [
+      { id: 'initial', role: 'user', text: 'Check the release and the latest changes', at: at(0) },
+      { id: 'receipt', role: 'system', text: 'Autopilot did: Run workspace script: git status (on behalf of You)', at: at(10) },
+      { id: 'warning', role: 'system', text: `Autopilot needs you: this was not done: ${summary} ${message}`, at: at(695) },
+      { id: 'follow-up', role: 'user', text: 'status', at: at(700) },
+      { id: 'stop', role: 'system', text: 'XERXES stopped: it could not reach its model (the model opus on profile claude-code did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)', at: at(740) },
+    ],
+    confirmations: [
+      { ...script, id: 'ok', summary: 'Run workspace script: git status', state: 'confirmed', created_at: at(9) },
+      { ...script, id: 'blocked', state: 'failed', message, created_at: at(694) },
+    ],
+    steps: [
+      { id: 'intro', kind: 'say', state: 'done', text: 'Checking the workspace and recent changes.', at: at(2) },
+      ...Array.from({ length: 14 }, (_, i) => ({ id: 'old-' + i, kind: 'tool', state: 'done', text: 'Running echo', tool: 'workspace_run', at: at(20 + i * 40) })),
+      { id: 'new', kind: 'tool', state: 'done', text: 'Reading a task summary', at: at(710) },
+      { id: 'current', kind: 'tool', state: 'running', text: 'Listing workspaces', at: at(860) },
+    ].map(step => ({ ...step, turn_id: 'check' })),
+  }
+}
 const bridge: XerxesBridge={
   async imageData({ path }) {
     return path.endsWith('missing.png') && ++imageAttempts > 1
@@ -96,7 +124,7 @@ const bridge: XerxesBridge={
   onEvent:handler=>{fixtureListeners.add(handler);return()=>{fixtureListeners.delete(handler)}},async call<T>(method:string,params:Record<string,unknown>={}) {
   let result:unknown={ok:false,error:`Fixture does not implement ${method}`}
   if(method==='complete') {const query=String(params.text||'');result={completions:query.startsWith('./') ? [{label:'src/',value:'./src/',meta:'dir'},{label:'session-reconnect-controller.ts',value:'./src/runtime/transport/connections/recovery/session-reconnect-controller.ts',meta:'file'},{label:'unavailable.txt',value:'./unavailable.txt',meta:'file'}] : skills.filter(s=>s.name.includes(query.replace('/skill ','').replace('/',''))).map(s=>({label:s.name,value:`/skill ${s.name}`,meta:s.description}))}}
-  else if (method === 'superagent.open') result = { ok: true, hostname: 'Fixture Mac', messages: [] }
+  else if (method === 'superagent.open') result = superagentThreadFixture()
   else if (method === 'superagent.list') {
     result = params.kind === 'inbox'
       ? { ok: true, items: inboxFixture, unread_count: inboxFixture.filter(item => !item.read).length }
@@ -316,6 +344,15 @@ createRoot(document.getElementById('root')!).render(<Preview/> )
 const host=window as unknown as {fixture?:{onScenario(handler:(name:string)=>void):void}}
 let activityBuilder = new BlockBuilder()
 const scenario = (name:string) => {
+  if (name === 'Live voice chat') {
+    scenario('Conversation navigation')
+    patch({ sessionKey: 'session-1', currentId: 'session-1', currentTitle: 'Check the reconnect behavior', voiceChatSupported: true })
+    return
+  }
+  if (name === 'Live voice permission') {
+    patch({ approval: { id: 'voice-request', action: 'read_file', description: 'Read the selected file' }, interactionHidden: false })
+    return
+  }
   if (name === 'Conversation navigation') {
     patch({ ...base, tab: 'activity', blocks: Array.from({ length: 32 }, (_, i) => [
       { kind: 'user' as const, id: 2 * i + 1, text: 'Review workspace ' + (i + 1) + ' and check the reconnect behavior' },

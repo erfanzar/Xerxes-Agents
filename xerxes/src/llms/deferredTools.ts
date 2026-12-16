@@ -6,7 +6,7 @@ import type { ToolDefinition } from '../types/toolCalls.js'
 import { wireCapability } from './modelsDev.js'
 
 export interface DeferredToolSplit { readonly deferred: ReadonlyMap<string, ToolDefinition>; readonly immediate: readonly ToolDefinition[] }
-export type DeferredToolsMode = 'additional-tools' | 'kimi' | 'tool-reference' | 'tool-search'
+export type DeferredToolsMode = 'additional-tools' | 'kimi' | 'tool-reference'
 
 export function splitDeferredTools(tools: readonly ToolDefinition[] | undefined, messages: readonly ChatMessage[], enabled: boolean): DeferredToolSplit {
   const unique = new Map<string, ToolDefinition>()
@@ -23,9 +23,13 @@ export function splitDeferredTools(tools: readonly ToolDefinition[] | undefined,
 }
 
 export const anthropicSupportsToolReferences = (model: string, provider: string): boolean => wireCapability({ provider, model }).toolReferences === true
-export function responsesDeferredToolsMode(provider: string, model: string): Extract<DeferredToolsMode, 'additional-tools' | 'tool-search'> | undefined {
-  const cap = wireCapability({ provider, model })
-  return cap.toolSearch === true ? 'tool-search' : cap.additionalTools === true ? 'additional-tools' : undefined
-}
+/**
+ * `toolSearch` support alone is not enough to move loaded tools out of `tools`.
+ * That API needs a declared `tool_search` tool and the model's own search call;
+ * ToolSearchTool is neither, and tools placed only in a made-up search result were
+ * never called again. Keep them in `tools`, where every model can call them.
+ */
+export const responsesDeferredToolsMode = (provider: string, model: string): Extract<DeferredToolsMode, 'additional-tools'> | undefined =>
+  wireCapability({ provider, model }).additionalTools === true ? 'additional-tools' : undefined
 export const completionsDeferredToolsMode = (provider: string, model: string): Extract<DeferredToolsMode, 'kimi'> | undefined =>
   wireCapability({ provider, model }).dynamicTools === true ? 'kimi' : undefined

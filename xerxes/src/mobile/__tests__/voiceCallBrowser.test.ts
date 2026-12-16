@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createHubStore } from '../../client/hubStore.js'
 import { browserCallModels, browserCallOutput, browserVoiceCallService, SPEECH_RESTART_TIMEOUT_MS } from '../voice/call/browser.js'
+import { STREAM_NOTICES } from '../voice/call/engine.js'
 import { browserLiveCaptureDeps } from '../voice/liveCapture.js'
 import { liveState, stubController } from './helpers.js'
 import { drainMicrotasks, FakeCallWorker, loadFakeCallModels } from './support/mobileHarness.js'
@@ -96,6 +97,88 @@ describe('call worker browser adapter', () => {
 })
 
 describe('poisoned WASM speech-runtime recovery', () => {
+  async function desktopRecognizer() {
+    vi.useFakeTimers(); vi.stubGlobal('Worker', FakeCallWorker)
+    const model = browserCallModels('file:///desktop/index.html', true)
+    const loading = model.load('standard', () => undefined, sig())
+    for (const w of FakeCallWorker.instances) {
+      w.reply({ id: w.lastId(), type: 'loaded', tier: 'standard' }); await flushJobs()
+    }
+    await loading
+    return model
+  }
+
+  it('desktop recreates a terminated recognizer after a failed reload and transcribes the retry', async () => {
+    const model = await desktopRecognizer()
+    const { pending, fresh } = await restartSpeech(model, FakeCallWorker.current)
+    fresh.reply({ id: fresh.lastId(), type: 'error', message: 'Load failed' })
+    await expect(pending).rejects.toThrow()
+    const retry = model.transcribe(new Float32Array(512), sig())
+    retry.catch(() => undefined)
+    await flushJobs()
+    const replacement = FakeCallWorker.current
+    expect(replacement).not.toBe(fresh)
+    expect(replacement.messages[0]).toMatchObject({ type: 'load', recognitionOnly: true, forceWasm: true })
+    replacement.reply({ id: replacement.lastId(), type: 'loaded', tier: 'standard' }); await flushJobs()
+    expect(replacement.messages.at(-1)?.type).toBe('transcribe')
+    replacement.reply({ id: replacement.lastId(), type: 'transcript', text: 'Recovered.' })
+    await expect(retry).resolves.toBe('Recovered.')
+    await disposeAll(model); allTerminated()
+  })
+
+  it.each([0, 31_000])('desktop gives the third restart a fresh worker and stops on persistent faults (%i ms apart)', async delay => {
+    const model = await desktopRecognizer()
+    for (let i = 0; i < 3; i++) {
+      await recoverDroppedClip(model)
+      await vi.advanceTimersByTimeAsync(delay)
+    }
+    const { pending } = await restartSpeech(model, FakeCallWorker.current)
+    await expect(pending).rejects.toThrow(/recognition stopped/i)
+    expect(FakeCallWorker.instances).toHaveLength(5)
+    await disposeAll(model); allTerminated()
+  })
+
+  it('desktop replaces a worker that rejects transcription and clears the consecutive fault count on success', async () => {
+    const model = await desktopRecognizer()
+    const broken = await recoverDroppedClip(model)
+    const pending = model.transcribe(new Float32Array(512), sig())
+    broken.reply({ id: broken.lastId(), type: 'error', message: 'Unexpected failure' })
+    await expect(pending).rejects.toThrow('Unexpected failure')
+    const retry = model.transcribe(new Float32Array(512), sig())
+    const next = FakeCallWorker.current
+    expect(next).not.toBe(broken)
+    next.reply({ id: next.lastId(), type: 'loaded', tier: 'standard' }); await flushJobs()
+    next.reply({ id: next.lastId(), type: 'transcript', text: 'Back.' })
+    await expect(retry).resolves.toBe('Back.')
+    await vi.advanceTimersByTimeAsync(60_001)
+    await recoverDroppedClip(model); await recoverDroppedClip(model)
+    await disposeAll(model); allTerminated()
+  })
+
+  it('desktop can speak the restart warning even while its shared speech worker is offline', async () => {
+    vi.useFakeTimers(); vi.stubGlobal('Worker', FakeCallWorker)
+    const model = browserCallModels('file:///desktop/index.html'), first = FakeCallWorker.current
+    const vad = FakeCallWorker.instances[0]!, loading = model.load('standard', () => undefined, sig())
+    vad.reply({ id: vad.lastId(), type: 'loaded', tier: 'standard' }); await flushJobs()
+    first.reply({ id: first.lastId(), type: 'loaded', tier: 'standard' }); await flushJobs()
+    const audio = { samples: new Float32Array(240), sampleRate: 24000 }
+    for (const text of Object.values(STREAM_NOTICES)) {
+      expect(first.messages.at(-1)).toMatchObject({ type: 'synthesize', text })
+      first.reply({ id: first.lastId(), type: 'audio', audio }); await flushJobs()
+    }
+    await loading
+    let spoken = false
+    const restarting = () => {
+      void model.synthesize(STREAM_NOTICES.restarting, sig()).then(() => { spoken = true })
+    }
+    const { pending, fresh } = await restartSpeech(model, first, sig(), { restarting, progress: vi.fn() })
+    expect(fresh.messages.map(m => m.type)).toEqual(['load'])
+    expect(spoken).toBe(true)
+    fresh.reply({ id: fresh.lastId(), type: 'loaded', tier: 'standard' })
+    await expect(pending).resolves.toBeNull()
+    await disposeAll(model)
+  })
+
   it('drops a failed mid-call utterance, terminates the poisoned worker immediately and reloads both STT/Kokoro, preserving VAD and speech output', async () => {
     const f = await loadedSpeechFixture(), restarting = vi.fn(), progress = vi.fn()
     const { pending, fresh } = await restartSpeech(f.model, f.original, sig(), { restarting, progress })

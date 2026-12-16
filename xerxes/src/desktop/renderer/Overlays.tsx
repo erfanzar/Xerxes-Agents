@@ -15,7 +15,7 @@ import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
 import { SESSION_DENSITIES, UI_SCALES, applySessionDensity, applyTerminalFont, applyUiScale, loadSessionDensity, loadTerminalFont, loadUiScale, parseTerminalFont, type SessionDensity } from './displayPrefs.js'
 import { isVscodeHost } from './host.js'
 import { BUILT_IN_PALETTE_NAME, DEFAULT_PALETTE_NAME, PALETTES, loadPalette, paletteVariant, savePalette, type Palette } from './palettes.js'
-import { SettingsRow, readStorage, writeStorage } from './panelPrimitives.js'
+import { SettingsActionRow, SettingsRow, SettingsSection, SettingsSwitchRow, readStorage, writeStorage } from './panelPrimitives.js'
 import { isMacPlatform } from './runModeView.js'
 import { canRemoveProviderProfile, providerRowState, store, type Snapshot } from './store.js'
 import { setSidebarViewMode, useThreadInbox, type SidebarViewMode } from './threadInbox.js'
@@ -24,10 +24,13 @@ import { ChannelsCard } from './ChannelsPanel.js'
 import { CompactionSetting } from './CompactionSetting.js'
 import { useDesktopNavigation } from './DesktopPanels.js'
 import { HubPhoneCard } from './HubPhonePanel.js'
+import { GoogleMcpCatalog } from './GoogleMcpCatalog.js'
 import { Icon, type IconName } from './Icon.js'
 import { LspCard } from './LspPanel.js'
 import { MacPermissionsCard } from './MacPermissionsPanel.js'
+import { McpEditor, McpSaveError, McpServerRow, saveMcpServer } from './McpEditor.js'
 import { MemoryGuardSetting } from './MemoryGuardSetting.js'
+import { PersonalizationPanel } from './PersonalizationPanel.js'
 import { ProviderAccountsCenter, accountKindLabel } from './ProviderAccountsCenter.js'
 import { RemoteProviders } from './RemoteProviders.js'
 import { RunModeSection } from './RunModeSection.js'
@@ -99,7 +102,8 @@ type SettingsGroup = 'App' | 'Models & agents' | 'Integrations'
 
 const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3IconName; group: SettingsGroup }> = (
   [
-    ['general', 'General', 'sliders', 'App'], ['voice', 'Voice', 'mic', 'App'], ['permissions', 'Permissions', 'shieldCheck', 'App'],
+    ['general', 'General', 'sliders', 'App'], ['personalization', 'Personalization', 'pin', 'App'],
+    ['voice', 'Voice', 'mic', 'App'], ['permissions', 'Permissions', 'shieldCheck', 'App'],
     ['terminals', 'Terminals', 'terminalSquare', 'App'], ['macos', 'macOS permissions', 'monitor', 'App'],
     ['models', 'Models & providers', 'sparkles', 'Models & agents'], ['intelligence', 'Agent intelligence', 'workflow', 'Models & agents'],
     ['agents', 'Agent presets', 'bot', 'Models & agents'], ['channels', 'Channels', 'messagesSquare', 'Integrations'],
@@ -108,13 +112,19 @@ const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTab; label: string; icon: T3Ico
 ).map(([id, label, icon, group]) => ({ id, label, icon, group }))
 
 const SETTINGS_TERMS: Record<SettingsTab, string> = {
-  general: 'appearance theme dark light system style vibes neo palette color colour font size zoom scale background image sidebar density notifications sound display about version license trademark legal affiliation disclaimer',
-  permissions: 'approval ask allow safety sandbox tools policy access', terminals: 'shell profile font command',
-  voice: 'speech dictation transcription language provider microphone input shortcut dictionary apple fillers',
-  macos: 'microphone recording dictation accessibility automation privacy screen', models: 'api key endpoint token login sign in account provider discovery',
-  intelligence: 'reasoning effort thinking tier memory context compaction', agents: 'preset instructions copy default',
-  channels: 'telegram discord slack messaging', mcp: 'model context protocol tools',
-  lsp: 'lsp diagnostics code completion', hub: 'mobile pair pairing qr device connection',
+  personalization: 'personal memory memories profile preferences background experience workflow communication recall saved remember forget corrections suggest new suggestions learning notes project global import export json chatgpt user.md claude code codex scan review add edit replace accept dismiss category scope sources filter refresh download used recently chat search this mac paste answer copy prompt preview',
+  general: 'appearance theme dark light system style vibes neo palette color colour interface text size zoom ui scale background image blur opacity sidebar layout inbox projects session list density compact comfortable terminal font glyph notifications sound alerts send test launch at login startup stream thinking reasoning plan this task behavior safety memory guard limit command gb auto-compact compaction threshold context tokens setup checklist workspace daemon reconnect creator presets display about version license trademark legal affiliation disclaimer',
+  permissions: 'approval shortcuts ask allow once session safety sandbox tools policy access permission mode accept all auto manual plan first read-only deny required confirmation',
+  terminals: 'shell profile font session commands running output inspect retained history refresh interrupt stop process send input terminal id exit code hide ctrl+c kill details pid',
+  voice: 'speech dictation transcription language provider microphone input shortcut dictionary apple parakeet offline local model download fillers female male speaker voices wake artemis hey corrections words spelling',
+  macos: 'microphone recording dictation accessibility automation privacy screen full disk access app management system settings startup reminder remind request open refresh re-check relaunch restart',
+  models: 'api key base url endpoint responses customized input context maximum output tokens limits login sign in account provider discovery discovered fetch models profile add edit remove activate current model new tasks private hybrid cloud local download start worker lead remote forwarding relay via mac ssh claude codex gemini antigravity share local providers access duration primary profile subscription length cap revoke sync all credential source google cloud adc model id label restart',
+  intelligence: 'reasoning effort thinking tiers memory context compaction default for new agents light balanced smart provider profile model id workflow steps task own reset clear save revert',
+  agents: 'preset instructions copy default use here built-in custom project creator mode draft create duplicate identifier display name system prompt subagents tools composition view edit delete open folder',
+  channels: 'telegram discord slack whatsapp email signal messaging gateways adapter enable disable connect refresh credentials receive send messages through',
+  mcp: 'model context protocol tools google gmail calendar mail events sign in sign out oauth client id secret scopes connections status reconnect refresh add edit remove enable disable user project runtime transport local command arguments executable stdio streamable http sse url headers environment variables allow private network access timeout server name configuration save',
+  lsp: 'lsp diagnostics code completion navigation server name enabled add edit remove release host refresh command arguments environment variables language id extensions timeout executable json save stop reload',
+  hub: 'mobile pair pairing phone label qr devices connection connect disconnect local remote ssh hosts port server password keys linked projects unlink start stop setup public url browser copy revoke remove refresh forget address tailscale serve e2ee cloudflare worker relay encryption network access rotate sync transport location computer web app',
 }
 const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsGroup> = ['App', 'Models & agents', 'Integrations']
 const VSCODE_SECTIONS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
@@ -200,9 +210,10 @@ export function SettingsModal({ snap }: { snap: Snapshot }): ReactElement | null
   const filteredTabs = matchingSettingsTabs(tabFilter)
   const clearFilter = (): void => { setTabFilter(''); searchInputRef.current?.focus() }
   const tabPages: Record<SettingsTab, () => ReactElement> = {
+    personalization: () => <PersonalizationPanel snap={snap} />,
     general: () => <GeneralCard snap={snap} />, models: () => <ModelsCard snap={snap} />, intelligence: () => <AgentIntelligenceCard snap={snap} />,
     agents: () => <AgentPresetsCard snap={snap} />, permissions: () => <PermissionsCard snap={snap} />, channels: () => <ChannelsCard snap={snap} />,
-    mcp: () => <McpCard snap={snap} />, terminals: () => <TerminalsCard snap={snap} />, lsp: () => <LspCard snap={snap} />,
+    mcp: () => <McpCard key={JSON.stringify([snap.connection, snap.storageScope, snap.sessionKey, snap.currentId, snap.cwd, snap.sessionOpenRevision, snap.acpBinding?.agent_id])} snap={snap} />, terminals: () => <TerminalsCard snap={snap} settings />, lsp: () => <LspCard snap={snap} />,
     hub: () => <HubPhoneCard />, voice: () => <VoiceSettings />, macos: () => <MacPermissionsCard />,
   }
 
@@ -364,31 +375,70 @@ function useNativeSwitches() {
 }
 
 function McpCard({ snap }: { snap: Snapshot }): ReactElement {
-  const [busy, setBusy] = useState<'status' | 'reload' | null>('status'), [error, setError] = useState('')
+  const available = snap.connection === 'online'
+  const [busy, setBusy] = useState<'status' | 'reload' | 'save' | null>(available ? 'status' : null), [error, setError] = useState('')
+  const [editing, setEditing] = useState<string | null>(null), [notice, setNotice] = useState('')
+  const [confirming, setConfirming] = useState<string | null>(null)
   const refresh = async (reload = false): Promise<void> => {
     setBusy(reload ? 'reload' : 'status'); setError('')
     try { if (reload) await store.reloadMcp(); else await store.refreshMcpStatus() }
     catch (err) { setError(desktopError(err)) } finally { setBusy(null) }
   }
-  useEffect(() => { void refresh() }, [])
-  const entries = Object.entries(snap.mcpStatus), disabled = busy !== null || snap.connection !== 'online'
+  useEffect(() => { if (available) void refresh() }, [])
+  const config = available ? snap.mcpConfig : undefined, rows = config?.rows ?? []
+  const legacyRows = available && !config ? Object.entries(snap.mcpStatus) : []
+  const disabled = busy !== null || !available || editing !== null || !!confirming
+  const mutationsDisabled = disabled || !!error || !config?.hasManager || !config.revision
+  const saved = (message: string) => { setEditing(null); setNotice(message); void refresh() }
+  const change = async (row: typeof rows[number], action: 'toggle' | 'remove') => {
+    if (!config?.revision || busy || error || (action === 'remove' && confirming !== row.name)) return
+    setBusy('save'); setNotice(''); setConfirming(null)
+    try {
+      saved(await saveMcpServer(window.xerxes, snap.sessionKey, {
+        name: row.name, revision: config.revision, ...(action === 'remove' ? { remove: true } : { changes: { enabled: !row.enabled } }),
+      }))
+    } catch (err) {
+      setBusy(null); setError(err instanceof McpSaveError ? err.message + ' Refresh status before editing.' : 'Refresh server status before trying again.')
+    }
+  }
+  const connectionText = (s: (typeof rows)[number] | Snapshot['mcpStatus'][string]): string => s.connected
+    ? `connected · ${s.tools} tools · ${s.resources} resources · ${s.prompts} prompts` : 'not connected'
   return (
     <>
       <h2 className="modal__title">MCP servers</h2>
-      <p className="modal__sub">External tools the agents may call. Tool calls still pass the permission policy; enabling a server is not an auto-approve.</p>
+      <p className="modal__sub">Xerxes uses changes on the next turn in every open workspace. Tool permissions still apply. For Claude Code, Codex or another external agent, start a new chat with that agent.</p>
+      <SettingsSection title="Configured servers">
+      {!available && <p role="status">Connect to the workspace daemon to manage MCP servers.</p>}
+      {notice && <p role="status">{notice}</p>}
       {error && <p className="studio-error" role="alert">{error}</p>}
-      {busy && <p role="status">{busy === 'reload' ? 'Reconnecting servers…' : 'Checking server status…'}</p>}
+      {busy && <p role="status">{busy === 'save' ? 'Saving settings…' : busy === 'reload' ? 'Reconnecting servers…' : 'Checking server status…'}</p>}
+      {config === null && <p role="status">This daemon only reports runtime status. Update the daemon to read saved MCP settings or reconnect from this panel.</p>}
+      {config && !config.revision && !config.legacy && !config.reloadBlocked && !config.warnings.length && <p role="status">This daemon reports read-only settings. Restart the workspace runtime with the updated version to manage servers.</p>}
+      {config?.legacy && <p role="status">Saved settings are read-only on this daemon version. Update the daemon to apply changes or reconnect from this panel.</p>}
+      {config?.warnings.map((warning, index) => <p key={index} className="studio-error" role="alert">{warning}</p>)}
+      {config?.reloadBlocked && !config.legacy && !config.warnings.length && <p role="status">Reconnect is unavailable in this session. Check the settings on the daemon host, then refresh.</p>}
       <div className="rowlist">
-        {entries.length === 0 ? (!busy && !error && <SettingsRow title="No MCP servers configured" />) : entries.map(([name, s]) => (
-          <DotRow key={name} dot={s.connected ? 'dot--done' : 'dot--fail'} title={name} subtitle={s.connected
-            ? `connected · ${s.tools} tools · ${s.resources} resources · ${s.prompts} prompts` : `not connected${s.lastError ? ` — ${s.lastError}` : ''}`} />
+        {rows.map(s => (
+          <McpServerRow key={s.name} row={s} disabled={mutationsDisabled} confirming={confirming === s.name}
+            edit={() => { setNotice(''); setEditing(s.name) }} confirm={show => { setNotice(''); setConfirming(show ? s.name : null) }}
+            save={action => void change(s, action)} summary={
+            `${s.saved ? (s.enabled ? 'Saved · enabled' : 'Saved · disabled') : config?.warnings.length ? 'Not confirmed in saved settings' : 'Not in saved settings'} · ${connectionText(s)}${s.pending ? ' · Reconnect to apply saved changes' : ''}`
+          } />
         ))}
+        {legacyRows.map(([name, s]) => (
+          <SettingsActionRow key={name} title={name} source="Runtime" status={'Read-only · ' + connectionText(s)} />
+        ))}
+        {!!config?.path && !rows.length && !config.reloadBlocked && !config.warnings.length && !busy && !error && <SettingsRow title="No MCP servers configured" />}
       </div>
       <div className="settings-actions">
         <button type="button" className="btn btn--ghost" disabled={disabled} onClick={() => { void refresh() }}>Refresh status</button>
-        <button type="button" className="btn btn--ghost" disabled={disabled} onClick={() => { void refresh(true) }}>{busy === 'reload' ? 'Reconnecting servers…' : 'Reconnect all servers'}</button>
+        <button type="button" className="btn btn--ghost" disabled={disabled || !!error || !config?.hasManager || config.reloadBlocked} onClick={() => { void refresh(true) }}>{busy === 'reload' ? 'Reconnecting servers…' : 'Reconnect all servers'}</button>
+        {editing === null && <button type="button" className="btn btn--solid" disabled={mutationsDisabled || !config?.path} onClick={() => { setNotice(''); setEditing('') }}>Add server</button>}
       </div>
-      <p className="modal__sub settings-footnote">Add servers to <code>~/.xerxes/mcp.json</code>. The runtime connects them at startup.</p>
+      {editing !== null && <McpEditor sessionKey={snap.sessionKey} active={rows.map(row => row.name)} {...(editing ? { editName: editing } : {})} cancel={() => setEditing(null)} saved={saved} />}
+      {config?.path && <p className="modal__sub settings-footnote">Settings file on the daemon host: <code>{config.path}</code>. Refresh reads saved settings without connecting.{!config.legacy && ' Reconnect applies saved changes.'}</p>}
+      </SettingsSection>
+      <GoogleMcpCatalog snap={snap} />
     </>
   )
 }
@@ -574,7 +624,7 @@ function DisplayFields(): ReactElement {
         ? "An installed font for command output and code blocks. Nerd Fonts render Powerlevel10k and shell icons; leave blank to follow VS Code's editor font."
         : 'An installed font for the built-in terminals. Nerd Fonts render Powerlevel10k and shell icons; leave blank for the default.'}>
         <form className="terminal-font-field__row" onSubmit={e => { e.preventDefault(); saveFont(font) }}>
-          <input id="terminal-font" value={font} placeholder="MesloLGS NF, or a CSS font list" spellCheck={false} aria-invalid={fontError ? true : undefined} aria-describedby={fontError ? 'terminal-font-error' : undefined} onChange={e => setFont(e.target.value)} onBlur={e => saveFont(e.target.value)} />
+          <input id="terminal-font" value={font} spellCheck={false} aria-invalid={fontError ? true : undefined} aria-describedby={fontError ? 'terminal-font-error' : undefined} onChange={e => setFont(e.target.value)} onBlur={e => saveFont(e.target.value)} />
           <button type="button" className="btn" disabled={!font} onClick={() => { setFont(''); saveFont('') }}>Use default</button>
         </form>
         {fontError ? <p id="terminal-font-error" className="backdrop-note backdrop-note--error" role="alert">{fontError}</p>
@@ -612,8 +662,7 @@ function AppearanceFields({ vscode }: { vscode: boolean }): ReactElement {
         </ControlRow>
         <DisplayFields />
       </div>
-      <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>
-      {!vscode && <div className="rowlist settings-group settings-group--padded"><BackdropField /></div>}
+      {vscode && <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>}
     </>
   )
 }
@@ -631,33 +680,40 @@ function GeneralCard({ snap }: { snap: Snapshot }): ReactElement {
     <>
       <h2 className="modal__title">General</h2>
       <p className="modal__sub">Customize how Xerxes looks and works, and review the current workspace and session.</p>
-      <SectionBlock id="general-appearance-heading" title="Appearance"><AppearanceFields vscode={false} /></SectionBlock>
-      <SectionBlock id="general-workspace-heading" title="Workspace & Session">
+      <SettingsSection id="general-appearance-heading" title="Appearance"><AppearanceFields vscode={false} /></SettingsSection>
+      <SettingsSection id="general-behavior-heading" title="Behavior & Safety">
         <div className="rowlist settings-group">
-          {wsRows.map(r => <SettingsRow key={r.title} title={r.title} subtitle={r.subtitle} {...(r.btn ? { control: <button type="button" className="btn" onClick={r.btn[1]}>{r.btn[0]}</button> } : {})} />)}
-        </div>
-      </SectionBlock>
-      <SectionBlock id="general-behavior-heading" title="Behavior & Safety">
-        <div className="rowlist settings-group">
-          <SettingsRow title="Launch at login" subtitle="Open Xerxes when you sign in" control={<Switch checked={loginItem === true} label="Launch at login" disabled={loginItem === null} onClick={toggleLoginItem} />} />
-          <SettingsRow title="Notifications" subtitle={notifyBlocked
-            ? (notifyOsStatus?.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.')
-            : notifyTestNote || 'Get system alerts for replies, approvals, artifacts and completed or interrupted tasks. Missed alerts appear in the app.'}
-            control={<div className="row__controls">
+          <SettingsSwitchRow title="Launch at login" description="Open Xerxes when you sign in" checked={loginItem === true} disabled={loginItem === null} onChange={toggleLoginItem} />
+          <SettingsSwitchRow title="Notifications" checked={notifications} onChange={toggleNotifications}
+            description="Get system alerts for replies, approvals, artifacts and completed or interrupted tasks. Missed alerts appear in the app."
+            status={notifyBlocked ? (notifyOsStatus?.message ?? 'Blocked in macOS System Settings — enable Allow Notifications and Banners for Xerxes Agents.') : notifyTestNote}
+            actions={<>
               {typeof window !== 'undefined' && typeof window.xerxes?.openNotificationSettings === 'function' && (
                 <button type="button" className={notifyBlocked ? 'btn btn--primary' : 'btn btn--ghost'} onClick={() => { void window.xerxes?.openNotificationSettings?.() }}>Open System Settings</button>
               )}
               {typeof window !== 'undefined' && typeof window.xerxes?.testNotification === 'function' && (
                 <button type="button" className="btn btn--ghost" disabled={!notifications} onClick={runNotificationTest}>Send test notification</button>
               )}
-              <Switch checked={notifications} label="Notifications" onClick={toggleNotifications} />
-            </div>} />
-          <SettingsRow title="Stream thinking" subtitle="Show reasoning while the agent works. Display only; the runtime always records it" control={<Switch checked={snap.streamThinking} label="Stream thinking" onClick={() => store.setStreamThinking(!snap.streamThinking)} />} />
-          <SettingsRow title={<>Plan this task{' '}<span className="provcard__badge provcard__badge--quiet">This task</span></>} subtitle={snap.planMode ? 'On · The agent proposes a checklist before making changes' : 'Review a plan before making changes'} control={<Switch checked={snap.planMode} label="Plan this task" onClick={() => store.setPlanMode(!snap.planMode)} />} />
+            </>} />
+          <SettingsSwitchRow title="Stream thinking" description="Show reasoning while the agent works. Display only; the runtime always records it" checked={snap.streamThinking} onChange={next => store.setStreamThinking(next)} />
+          <SettingsSwitchRow title="Plan this task" badge={<> <span className="provcard__badge provcard__badge--quiet">This task</span></>} description={snap.planMode ? 'On · The agent proposes a checklist before making changes' : 'Review a plan before making changes'} checked={snap.planMode} onChange={next => store.setPlanMode(next)} />
+        </div>
+      </SettingsSection>
+      <SettingsSection id="general-workspace-heading" title="Workspace & Session">
+        <div className="rowlist settings-group">
+          {wsRows.map(r => <SettingsRow key={r.title} title={r.title} subtitle={r.subtitle} {...(r.btn ? { control: <button type="button" className="btn" onClick={r.btn[1]}>{r.btn[0]}</button> } : {})} />)}
+        </div>
+      </SettingsSection>
+      <SettingsSection title="Colours & background">
+        <div className="rowlist settings-group settings-group--padded"><PaletteField /></div>
+        <div className="rowlist settings-group settings-group--padded"><BackdropField /></div>
+      </SettingsSection>
+      <SettingsSection title="Command & context limits">
+        <div className="rowlist settings-group">
           <MemoryGuardSetting snap={snap} /><CompactionSetting snap={snap} />
         </div>
-      </SectionBlock>
-      <SectionBlock id="general-about-heading" title="About"><AboutRows /></SectionBlock>
+      </SettingsSection>
+      <SettingsSection id="general-about-heading" title="About"><AboutRows /></SettingsSection>
     </>
   )
 }
@@ -691,15 +747,17 @@ function AgentPresetsCard({ snap }: { snap: Snapshot }): ReactElement {
     <>
       <h2 className="modal__title">Agent presets</h2>
       {(readError || snap.agentPresetsError) && <p className="studio-error" role="alert">{readError || snap.agentPresetsError}</p>}
-      <p className="modal__sub">A preset is the tools, system prompt, and subagents one session runs. Duplicate a known-good preset and edit its files, or let Creator mode draft one. Changing the default affects new sessions. To switch this session, choose Use here after the current turn finishes.</p>
+      <p className="modal__sub">A preset sets the tools, system prompt and subagents for a session. Set default affects new sessions. Choose Use here after the current turn to switch this session.</p>
       {!detailOpen && <>
+        <SettingsSection title="Create a preset" description="Start with Creator mode or duplicate a preset below.">
         <button type="button" className="pcard pcard--add" disabled={unavailable || !presets.some(r => r.id === 'creator' && !r.broken)} onClick={() => { void store.draftAgentPreset() }}>
           <span className="pcard__main"><span className="pcard__text"><span className="pcard__name"><Icon name="plus" size={12} /> Draft a custom preset with Creator mode</span><span className="pcard__meta">Starts a fresh Creator session that drafts it with you</span></span></span>
         </button>
+        </SettingsSection>
         {TRUST_GROUPS.map(([trust, label]) => {
           const rows = presets.filter(r => r.trust === trust)
           return rows.length ? (
-            <div key={trust} className="field"><label>{label}</label><div className="pcardlist">
+            <SettingsSection key={trust} title={label}><div className="pcardlist">
               {rows.map(row => (
                 <div key={row.id} className={`pcard${row.isDefault ? ' is-active' : ''}${row.broken ? ' is-broken' : ''}`}>
                   <div className="pcard__main">
@@ -723,7 +781,7 @@ function AgentPresetsCard({ snap }: { snap: Snapshot }): ReactElement {
                   </div>
                 </div>
               ))}
-            </div></div>
+            </div></SettingsSection>
           ) : null
         })}
       </>}
@@ -733,10 +791,10 @@ function AgentPresetsCard({ snap }: { snap: Snapshot }): ReactElement {
             <div className="row__t">Duplicate {copyFrom}</div>
             <div className="field">
               <label htmlFor="preset-copy-id">Identifier</label>
-              <input id="preset-copy-id" disabled={unavailable} value={copyId} spellCheck={false} placeholder="my-agent" aria-invalid={copyId.length > 0 && !PRESET_ID_RE.test(copyId) ? true : undefined} aria-describedby="preset-copy-id-hint" onChange={e => setCopyId(e.target.value)} />
-              <p id="preset-copy-id-hint" className="row__s">Lowercase letters, numbers, and hyphens.</p>
+              <input id="preset-copy-id" disabled={unavailable} value={copyId} spellCheck={false} aria-invalid={copyId.length > 0 && !PRESET_ID_RE.test(copyId) ? true : undefined} aria-describedby="preset-copy-id-hint" onChange={e => setCopyId(e.target.value)} />
+              <p id="preset-copy-id-hint" className="row__s">Lowercase letters, numbers, and hyphens. Example: my-agent</p>
             </div>
-            <div className="field"><label htmlFor="preset-copy-name">Display name</label><input id="preset-copy-name" disabled={unavailable} value={copyName} placeholder="Optional" onChange={e => setCopyName(e.target.value)} /></div>
+            <div className="field"><label htmlFor="preset-copy-name">Display name (optional)</label><input id="preset-copy-name" disabled={unavailable} value={copyName} onChange={e => setCopyName(e.target.value)} /></div>
             <div className="preset-actions">
               <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => { clearError(); setCopyFrom(null) }}>Cancel</button>
               <button type="submit" className="btn btn--solid" disabled={unavailable || !PRESET_ID_RE.test(copyId)}>{busy ? 'Creating…' : 'Create preset'}</button>
@@ -1006,8 +1064,7 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
       <p className="modal__sub">{snap.planMode
         ? <><strong>Effective policy: Plan first</strong>. Accept all does not override Plan first. Read-only tools can run; commands Xerxes cannot verify as read-only may still ask. The plan itself requires approval before implementation.</>
         : 'The daemon checks each tool call against the session policy. Some actions require approval in every mode.'}</p>
-      <div className="field">
-        <label id="perm-mode-label">{snap.planMode ? 'Saved permission mode' : 'Permission mode'}</label>
+      <SettingsSection id="perm-mode-label" title={snap.planMode ? 'Saved permission mode' : 'Permission mode'}>
         <p className="row__s" id="perm-mode-scope">Applies to this session</p>
         <div className="optlist" role="group" aria-labelledby="perm-mode-label" aria-describedby="perm-mode-scope">
           {PERMISSION_MODES.map(mode => (
@@ -1019,10 +1076,10 @@ function PermissionsCard({ snap }: { snap: Snapshot }): ReactElement {
         {!current && <p className="row__s">The runtime has not reported a mode for this session yet.</p>}
         {snap.permissionUpdating && <p role="status">Updating permission mode…</p>}
         {snap.permissionError && <p role="alert" className="studio-error">{snap.permissionError}</p>}
-      </div>
-      <div className="rowlist settings-group">
-        <div className="row"><div className="row__main"><div className="row__t">Approval shortcuts</div><div className="row__s keyhints"><span><kbd>1</kbd> or <kbd>{isMacPlatform() ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd> Allow once</span><span><kbd>2</kbd> Allow for this session</span><span><kbd>3</kbd> Deny</span><span>while a request is showing</span></div></div></div>
-      </div>
+      </SettingsSection>
+      <SettingsSection title="Approval shortcuts" description="Use these keys while a request is showing.">
+        <div className="rowlist settings-group"><div className="row"><div className="row__s keyhints"><span><kbd>1</kbd> or <kbd>{isMacPlatform() ? '⌘' : 'Ctrl'}</kbd><kbd>↵</kbd> Allow once</span><span><kbd>2</kbd> Allow for this session</span><span><kbd>3</kbd> Deny</span></div></div></div>
+      </SettingsSection>
     </>
   )
 }
@@ -1234,6 +1291,7 @@ function CommandPaletteOpen({ snap }: { snap: Snapshot }): ReactElement {
       ...(isVscodeHost()
         ? VSCODE_PANEL_ACTIONS.map(([panel, icon, label, hint]) => ({ id: `panel:${panel}`, icon, label, hint, run: () => navigate(panel) }))
         : [
+            { id: 'personalization-profile', icon: 'settings' as const, label: 'Personalization settings…', hint: 'Personal memory, import & export', run: () => store.openSettings('personalization') },
             { id: 'channels', icon: 'cloud' as const, label: 'Channels settings…', run: () => store.openSettings('channels') },
             { id: 'terminals', icon: 'terminal' as const, label: 'Terminals…', run: () => store.openSettings('terminals') },
             { id: 't3-terminal-drawer', icon: 'terminal' as const, label: 'Toggle bottom terminal drawer', hint: mac ? '⌘J' : 'Ctrl+J', run: () => t3('toggle-terminal-drawer') },

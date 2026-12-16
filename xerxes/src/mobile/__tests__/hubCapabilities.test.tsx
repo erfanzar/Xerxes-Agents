@@ -27,6 +27,15 @@ describe('redesigned Mobile Hub & capabilities', () => {
     const workingHtml = plain(render({ ...liveState(), supervisor: { phase: 'ready' as const, messages: [], confirmations: [], busy: false, working: true } }, '/xerxes'))
     expect(workingHtml).toContain('>Stop<'); expect(workingHtml).toContain('>Working<')
   })
+  it('keeps prior work before an in-flight follow-up and out of the live status', () => {
+    const html = plain(render({ ...liveState(), supervisor: {
+      phase: 'ready', working: true, busy: false, confirmations: [],
+      messages: [{ id: 'm', role: 'user', text: 'Any news?', source: 'text', at: '2026-01-01T10:01:00Z' }],
+      steps: [{ id: 'a', turnId: 't', kind: 'say', text: 'Earlier progress', state: 'done', at: '2026-01-01T10:00:00Z' }],
+    } }, '/xerxes'))
+    expect(html).toMatch(/<details class="thread-progress">.*Earlier progress.*Any news\?/s)
+    expect(html.match(/Earlier progress/g)).toHaveLength(1)
+  })
   it('renders HubStatusSheet with workspaces and paired devices with Revoke only for other devices', () => {
     const state = {
       ...liveState([], [workspace('w1', 'Mac · app', 'online'), workspace('w2', 'GPU Box', 'offline')]),

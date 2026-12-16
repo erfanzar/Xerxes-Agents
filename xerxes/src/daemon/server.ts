@@ -39,6 +39,7 @@ import type { BrowserManager } from "../operators/browser.js";
 import type { PtySessionManager } from "../operators/pty.js";
 import { JsonRpcParseError, daemonEvent, jsonRpcFailure, jsonRpcSuccess, parseJsonRpcRequest, type JsonRpcId, type JsonRpcPayload, type JsonRpcRequest } from "../protocol/jsonRpc.js";
 import type { AdmittedGoalRound } from "../runtime/goalRoundDriver.js";
+import { TURN_RESUME_PROMPT } from "./turnResume.js";
 import type { GoalTimeGuard } from "../runtime/goalTimeGuard.js";
 import type { GoalTokenBudget } from "../runtime/goalTokenBudget.js";
 import type { GoalTokenLedger } from "../runtime/goalTokenLedger.js";
@@ -79,7 +80,8 @@ import type { SignInReadiness, SignInReadinessProbe } from "./providerReadiness.
 import type { DaemonProviderRelays, RelayClientFactory } from "./providerRelays.js";
 import type { LocalProviderSelection, RemoteProviderBindings } from "./remoteProviderBindings.js";
 import type { RunMode, RunModeState, RuntimeSettingsFile } from "./runMode.js";
-import type { DaemonEvent, DaemonRuntime, DaemonSession, SavedDaemonSession, SubmitTurnOptions } from "./runtime.js";
+import type { PersonalizationStore } from "../memory/personalization.js";
+import type { DaemonEvent, DaemonRuntime, DaemonSession, PersonalTurn, SavedDaemonSession, SubmitTurnOptions } from "./runtime.js";
 import {
   AGY_BOARD_ACTION_REFUSAL, ANTIGRAVITY_COMPOSED_TURN_REFUSAL, ANTIGRAVITY_GOAL_REFUSAL, ANTIGRAVITY_REMOTE_REFUSAL,
   AcpTurnTranscriptRecorder, LOCAL_PROVIDER_BINDING, NATIVE_SAMPLING_KEYS,
@@ -105,7 +107,7 @@ import {
   requireConfiguredModel, resolveProviderSafely, resolveRewindTargetIndex,
   runNoticeBody, runtimeOverrides, runtimePermissionMode, samplingConfig, savedSessionKind,
   savedSessionMatches, savedSessionPayload, searchHitPayload, searchStatsPayload,
-  sessionCacheTokens, sessionContextScaffold, sessionContextTokens, sessionHasHistory, sessionHistoryPayload, sessionKey, sessionPayload,
+  sessionCacheTokens, sessionContextMessages, sessionContextScaffold, sessionContextTokens, sessionHasHistory, sessionHistoryPayload, sessionKey, sessionPayload,
   sessionProviderSync, sessionRuntimeTelemetryPayload, sessionUsagePayload, singleCronJobId, snapshotPayload, statusUpdatePayload,
   stringValue, subagentSnapshotPanelPayloads, summarizeAcpContentBlocksForText, tokenizeSlashArguments,
   toolExecutionCallId, toolExecutionDurationMs, toolExecutionName, withSubagentRevision, withSummarySubagentRows,
@@ -216,7 +218,6 @@ const DEFAULT_EVENT_JOURNAL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MODEL_USAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const GOAL_REARM_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const TURN_RESUME_AFTER_RESTART_KEY = 'turn_resume_after_restart';
-const TURN_RESUME_PROMPT = '[The Xerxes runtime restarted (an update) while you were working on this task, and your previous turn was cut off. Its last step may be incomplete, and any subagents or background commands it started were stopped. Check the transcript above and the workspace state, then continue the task from where it stopped. Do not redo work that already finished.]';
 const GOAL_DRAIN_LAPSE_MS = 2 * 60 * 1000;
 const GOAL_TRANSIENT_RETRY_DELAYS_MS = [60_000, 180_000, 600_000] as const;
 
@@ -239,7 +240,7 @@ export const CONCURRENT_DISPATCH_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 const HUB_SESSIONLESS_METHODS: ReadonlySet<string> = new Set([
-  "permission_response", "question_response", "superagent.observe", "runtime.status", "session.active_list",
+  "permission_response", "question_response", "plan_response", "superagent.observe", "runtime.status", "session.active_list",
   "session.list", "learning.list", "hub.models.catalog", "hub.models.options", "hub.model.complete",
   "lessons.shared.list", "lessons.shared.apply",
 ]);
@@ -321,6 +322,7 @@ export interface DaemonServerOptions {
   readonly localSetup?: LocalCommandRunner;
   readonly modeSettings?: { readonly file: RuntimeSettingsFile; readonly loaded: Readonly<Record<string, unknown>>; readonly env?: Readonly<Record<string, string | undefined>> };
   readonly workspaceResources?: (cwd: string) => Promise<WorkspaceResources>;
+  readonly peekWorkspaceResources?: (cwd: string) => WorkspaceResources | undefined;
   readonly workspaceRelease?: (cwd: string) => Promise<void>;
   readonly codexModelCatalog?: (profile: ProviderProfile, signal?: AbortSignal) => ReturnType<typeof fetchCodexModelCatalog>;
   readonly agentDefinitionLoader?: (cwd: string) => readonly AgentDefinition[];
@@ -370,6 +372,8 @@ export interface DaemonServerOptions {
   readonly cronStoreFactory?: () => JobStore;
   readonly mcpManager?: MCPManager;
   readonly mcpSettingsStore?: McpSettingsStore;
+  readonly googleSettings?: (params: JsonRpcPayload) => Promise<JsonRpcPayload>;
+  readonly mcpManagers?: () => ReadonlySet<MCPManager>;
   readonly memoryFactory?: (session: DaemonSession | undefined) => AgentMemory;
   readonly onRestart?: () => void | Promise<void>;
   readonly exitLogPath?: string;
@@ -404,6 +408,7 @@ export interface DaemonServerOptions {
   readonly snapshotManagerFactory?: (workspaceDirectory: string) => SnapshotManager;
   readonly snapshotRetention?: number;
   readonly socketPath: string;
+  readonly personalization?: { readonly store: PersonalizationStore; authenticate(proof: unknown, project: string): boolean };
   readonly eventJournal?: TransportEventJournalOptions;
   readonly maxSocketFrameBytes?: number;
   readonly maxPendingSocketRequests?: number;
@@ -434,6 +439,7 @@ export class DaemonServer {
   private readonly reflectionLifetime = new AbortController();
   private readonly customAgentDefinitionLoader: DaemonServerOptions["agentDefinitionLoader"];
   private readonly approvalOwners = new Map<string, DaemonTransportConnection>();
+  private readonly reviewingPlans = new Set<string>();
   private readonly sessionOperations = new (mRuntimeSessionOperationQueue().SessionOperationQueue)();
   private readonly importingSessionIds = new Set<string>();
   private readonly goalWakeDispatches = new Map<string, Promise<void>>();
@@ -445,6 +451,7 @@ export class DaemonServer {
   private readonly sessionOwnedClients = new WeakSet<DaemonTransportConnection>();
   private readonly questionReviewClients = new WeakSet<DaemonTransportConnection>();
   private readonly sessionTurnOwners = new WeakSet<DaemonTransportConnection>();
+  private readonly privateTurnOwners = new WeakSet<DaemonTransportConnection>();
   private readonly sessionObservers = new Set<DaemonTransportConnection>();
   private readonly eventJournal: TransportEventJournal;
   private readonly eventSubscriptions: EventSubscriptions;
@@ -467,6 +474,8 @@ export class DaemonServer {
   private readonly channelWebhookOptions: DaemonServerOptions["channelWebhook"];
   private readonly monitorWebhookServer: DaemonServerOptions["monitorWebhookServer"];
   private readonly connections = new Set<Connection>();
+  private readonly personalization: DaemonServerOptions["personalization"];
+  private readonly personalGrants = new WeakMap<DaemonTransportConnection, { socket: Connection; sessionId: string; project: string }>();
   private rawConnectionsCache: readonly Connection[] = [];
   private readonly cronArchiveDirectory: string;
   private readonly legacyScheduleDirectory: string;
@@ -493,9 +502,12 @@ export class DaemonServer {
   private readonly default_mcpManager: MCPManager | undefined;
   private get mcpManager(): MCPManager | undefined { return this.workspaceContext.getStore()?.mcpManager ?? this.default_mcpManager; }
   private readonly mcpSettingsStore: McpSettingsStore | undefined;
+  private readonly googleSettings: ((params: JsonRpcPayload) => Promise<JsonRpcPayload>) | undefined;
+  private readonly mcpManagers: DaemonServerOptions["mcpManagers"];
   private readonly lspSettingsUpdates = new Map<DaemonTransportConnection, AbortController>();
   private readonly codeCompletions = new Map<DaemonTransportConnection, AbortController>();
   private readonly mcpSettingsUpdates = new Map<DaemonTransportConnection, AbortController>();
+  private reloadingMcp = false;
   private readonly maxSocketFrameBytes: number;
   private readonly maxPendingSocketRequests: number;
   private readonly maxPendingSocketBytes: number;
@@ -550,6 +562,7 @@ export class DaemonServer {
   private readonly workspaceCatalog = new Map<string, WorkspaceResources>();
   private readonly workspaceContext = new AsyncLocalStorage<WorkspaceResources>();
   private readonly workspaceResources: DaemonServerOptions["workspaceResources"];
+  private readonly peekWorkspaceResources: DaemonServerOptions["peekWorkspaceResources"];
   private readonly workspaceRelease: DaemonServerOptions["workspaceRelease"];
   private readonly workspaceReleaseTimers = new Map<string, NodeJS.Timeout>();
   private _default_skillRegistry: SkillRegistry | undefined;
@@ -684,6 +697,7 @@ export class DaemonServer {
     this.agentSettingsStore = options.agentSettingsStore;
     this.agentSettingsDefaults = options.agentSettingsDefaults;
     this.workspaceResources = options.workspaceResources;
+    this.peekWorkspaceResources = options.peekWorkspaceResources;
     this.workspaceRelease = options.workspaceRelease;
     this.customObservationHosts = options.observationHosts;
     this.localSuperagentDbPath = options.localSuperagentDbPath ?? join(mD_paths().xerxesHome(), 'local-superagent.sqlite');
@@ -693,6 +707,7 @@ export class DaemonServer {
     this.idleSessionEvictMs = posInt(options.idleSessionEvictMs);
     this.idleCheckIntervalMs = posInt(options.idleCheckIntervalMs);
     this.socketPath = options.socketPath;
+    this.personalization = options.personalization;
     this.pidPath = options.pidPath;
     const daemonStateDir = options.pidPath ? dirname(options.pidPath)
       : mCoreHostPlatform().isNamedPipePath(options.socketPath) ? join(mD_paths().xerxesHome(), 'daemon')
@@ -791,6 +806,8 @@ export class DaemonServer {
     };
     this.default_mcpManager = options.mcpManager;
     this.mcpSettingsStore = options.mcpSettingsStore;
+    this.googleSettings = options.googleSettings;
+    this.mcpManagers = options.mcpManagers;
     this.customMemoryFactory = options.memoryFactory;
     this.onRestart = options.onRestart;
     this.onShutdown = options.onShutdown;
@@ -1873,11 +1890,14 @@ export class DaemonServer {
             const requested = optionalString(request.params.project_dir);
             return Boolean(previous && requested && mD_paths().resolveProjectDirectory(previous.cwd) === mD_paths().resolveProjectDirectory(requested));
           });
+          this.personalGrants.delete(this.connectionLeases.owner(connection));
           connection.send(jsonRpcSuccess(request.id, { ok: true, token, grace_ms: this.connectionLeases.graceMs }));
         } else {
           if ([...this.turnOwners.values()].includes(connection)) throw new Error('Enable reconnect before submitting a turn.');
           const fresh = this.connectionLeases.enable(connection);
           const owner = this.connectionLeases.owner(connection);
+          const personal = this.personalGrants.get(connection);
+          if (personal?.socket === connection) { this.personalGrants.delete(connection); this.personalGrants.set(owner, personal); }
           if (this.sessionOwnedClients.has(connection)) this.sessionOwnedClients.add(owner);
           if (this.sessionObservers.delete(connection)) this.sessionObservers.add(owner);
           connection.send(jsonRpcSuccess(request.id, { ok: true, token: fresh, grace_ms: this.connectionLeases.graceMs }));
@@ -1886,14 +1906,33 @@ export class DaemonServer {
       }
       connection = this.connectionLeases.owner(connection);
       const session = this.runtime.sessionStatus(sessionKey(connection, request.params));
+      // Bind only after successful initialization on this exact owner socket.
+      // Lease reconnect, WS and signed Hub traffic never inherit that grant.
+      const personal = this.personalGrants.get(connection);
+      if (request.method === 'initialize' || (personal && personal.socket !== responseConnection)) this.personalGrants.delete(connection);
+      const project = optionalString(request.params.project_dir);
+      const authorizePersonal = request.method === 'initialize' && project && !Object.hasOwn(request.params, 'hub_auth')
+        && this.connections.has(responseConnection as Connection) && this.personalization?.authenticate(request.params.personalization_proof, project);
+      const settings = request.method.startsWith('personalization.') && request.params.global === true && !Object.hasOwn(request.params, 'hub_auth');
+      if (!settings && Object.hasOwn(request.params, 'personalization_proof')) {
+        const { personalization_proof: _proof, ...params } = request.params;
+        request = { ...request, params };
+      }
       const opening = request.method === 'initialize' || request.method === 'session.open' || request.method === 'lessons.shared.list' || request.method === 'lessons.shared.apply' || request.method === 'superagent.observe';
       const selectedCwd = (opening ? optionalString(request.params.project_dir) : undefined) || session?.cwd || this.projectDirectory;
       if (request.method === 'superagent.observe' && !selectedCwd) throw new (mCoreErrors().ValidationError)('project_dir', 'a registered workspace is required', request.params.project_dir);
       const cwd = selectedCwd ? (request.method === 'superagent.observe' ? mD_paths().resolveProjectDirectory(selectedCwd) : selectedCwd) : process.cwd();
-      const resources = await this.workspaceResources?.(cwd);
+      // Opening a workspace starts configured servers. A passive MCP inventory
+      // request must never cause that side effect, even on a cold workspace.
+      const mcpRequest = request.method === 'mcp.status' || request.method === 'mcp.settings.get' || request.method === 'mcp.settings.save'
+        || (request.method === 'slash' && /^\s*\/reload-mcp(?:\s|$)/i.test(optionalString(request.params.command) ?? ''));
+      // Private profile operations never start workspace connectors or agents.
+      const resources = request.method.startsWith('personalization.') || request.method === 'mcp.google' ? undefined : mcpRequest
+        ? this.peekWorkspaceResources?.(cwd) ?? this.workspaceCatalog.get(mD_paths().resolveProjectDirectory(cwd))
+        : await this.workspaceResources?.(cwd);
       if (resources) this.workspaceCatalog.set(mD_paths().resolveProjectDirectory(cwd), resources);
       // Subscriptions and observations belong to a physical lane, never a restorable turn lease.
-      const physicalRead = request.method.startsWith('events.') || request.method === 'superagent.observe';
+      const physicalRead = request.method.startsWith('events.') || request.method === 'superagent.observe' || request.method === 'mcp.google';
       const dispatchConnection = physicalRead ? responseConnection : connection;
       // A request carrying hub_auth is verified and authorized BEFORE anything runs; a failure
       // is a JSON-RPC error and never degrades to an anonymous local human.
@@ -1913,6 +1952,13 @@ export class DaemonServer {
       let result = resources
         ? await this.workspaceContext.run(resources, dispatchOnce)
         : await dispatchOnce();
+      if (authorizePersonal && result.ok === true && typeof result.session_id === 'string' && project) {
+        const initialized = this.runtime.sessionStatus(connection.activeSessionKey);
+        if (initialized?.id === result.session_id && initialized.cwd === project) {
+          this.personalGrants.set(connection, { socket: responseConnection as Connection, sessionId: initialized.id, project });
+          result = { ...result, personalization_supported: this.personalEligible(connection, initialized) };
+        }
+      }
       // A principal that may not answer interactions sees that something waits, never its arguments.
       // An Autopilot agent (question.delegated) sees questions; permission requests stay redacted for it.
       if (hub && mD_collaboration().interactionVisibility(hub) !== 'full' && Array.isArray(result.pending_interactions)) {
@@ -1982,12 +2028,19 @@ export class DaemonServer {
     ["list", () => ({ ok: false, error: MIGRATED_ERROR })],
     ["status", () => ({ ok: false, error: MIGRATED_ERROR })],
     ["initialize", (s, c, p) => s.initialize(c, p)],
+    ["personalization.get", (s, c, p) => s.rpcPersonalization(c, p, "get")],
+    ["personalization.update", (s, c, p) => s.rpcPersonalization(c, p, "update")],
+    ["personalization.legacy", (s, c, p) => s.rpcPersonalization(c, p, "legacy")],
+    ["personalization.scan", (s, c, p) => s.rpcPersonalization(c, p, "scan")],
     ["session.open", (s, c, p) => s.rpcSessionOpen(c, p)],
     ["session.active_list", (s, _c, p) => s.rpcSessionActiveList(p)],
     ["session.list", (s, c, p) => s.rpcSessionList(c, p)],
     ["superagent.observe", (s, c, p) => s.rpcSuperagentObserve(c, p)],
     ["superagent.open", (s, _c, p, m) => s.rpcSuperagent(m, p)],
-    ["superagent.send", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.attach", (s, c, p, m) => s.connections.has(c as Connection) ? s.rpcSuperagent(m, p) : { ok: false, error: "Local Desktop required" }],
+    ["superagent.preview", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.discard", (s, _c, p, m) => s.rpcSuperagent(m, p)],
+    ["superagent.send", (s, c, p, m) => s.rpcSuperagent(m, p, c)],
     ["superagent.cancel", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.respond", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.config", (s, _c, p, m) => s.rpcSuperagent(m, p)],
@@ -2057,9 +2110,20 @@ export class DaemonServer {
     ["lsp.status", (s, c, p) => s.rpcLspStatus(c, p)],
     ["lsp.complete", (s, c, p) => s.rpcLspComplete(c, p)],
     ["code.format", (s, c, p) => s.rpcCodeFormat(c, p)],
-    ["mcp.status", (s) => ({ ok: true, configured: !!s.mcpManager, servers: s.mcpStatusRecord() })],
+    ["mcp.status", async (s, c, p) => {
+      const session = s.runtime.sessionStatus(sessionKey(c, p));
+      if (!session && p.session_key !== undefined) return { ok: false, error: 'MCP session unavailable. Refresh the workspace.' };
+      const { mcpDiskStatus } = await import('../mcp/configured.js');
+      return mcpDiskStatus(s.sessionMcpManager(session), s.mcpSettingsStore, s.isExternalAcpSession(session) ? 'Switch to a regular Xerxes chat in this workspace to edit or reconnect MCP servers.' : undefined);
+    }],
     ["mcp.settings.get", (s, c, p, m) => s.rpcMcpSettings(c, m, p)],
     ["mcp.settings.save", (s, c, p, m) => s.rpcMcpSettings(c, m, p)],
+    ["mcp.google", (s, c, p) => {
+      if (!s.googleSettings || s.hubContexts.getStore() || ![...s.connections].some(socket => socket === c) || s.localSuperagentConnections.has(c)
+        || !s.personalization?.authenticate(p.proof, '\0mcp.google')) return { ok: false, error: 'Google sign-in requires a local macOS Desktop workspace.' };
+      const { proof: _proof, ...params } = p;
+      return s.googleSettings(params);
+    }],
     ["lessons.shared.list", (s, _c, p, m) => s.rpcSharedLessons(m, p)],
     ["lessons.shared.apply", (s, _c, p, m) => s.rpcSharedLessons(m, p)],
     ["learning.list", (s, c, p, m) => s.rpcLearning(c, m, p)],
@@ -2157,6 +2221,7 @@ export class DaemonServer {
     ["set_model", (s, c, p) => { const m = optionalString(p.model); return m ? s.setModel(c, m, sessionKey(c, p), optionalString(p.provider_profile), p.host_credentials === true, p.session_only === true) : { ok: false, error: "model id is required" }; }],
     ["set_reasoning", (s, c, p) => { const e = optionalString(p.reasoning_effort) ?? optionalString(p.effort); return e ? s.setReasoning(c, e, sessionKey(c, p)) : { ok: false, error: "reasoning effort is required" }; }],
     ["permission_response", (s, c, p) => s.permissionResponse(c, p)],
+    ["plan_response", (s, c, p) => s.planResponse(c, p)],
     ["question_response", (s, c, p) => s.questionResponse(c, p)],
     ["fetch_models", (s, c, p) => s.rpcFetchModels(c, p)],
     ["provider_model_override", (s, c, p) => s.updateProviderModelOverride(c, p)],
@@ -2339,11 +2404,42 @@ export class DaemonServer {
     return { ok: true, observation: await (await this.ensureObservations()).read(connection, root, params) };
   }
 
-  private async rpcSuperagent(method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+  private async rpcSuperagent(method: string, params: JsonRpcPayload, connection?: DaemonTransportConnection): Promise<JsonRpcPayload> {
     if (this.hubContexts.getStore()) return { ok: false, error: "local superagent is only available to local clients" };
     const agent = await this.ensureLocalSuperagent();
     if (method === "superagent.open") return agent.open(params);
+    if (method === "superagent.attach") {
+      if (typeof params.path !== "string" || !this.personalization?.authenticate(params.proof, "superagent.attach\0" + params.path)) {
+        return { ok: false, error: "Select a file in local Desktop to attach it." };
+      }
+      return agent.attach(params.path);
+    }
+    if (method === "superagent.preview") return agent.preview(params.id);
+    if (method === "superagent.discard") return agent.discard(params.id);
+    if (method === "superagent.send" && params.plan_request_id !== undefined) {
+      const session = this.runtime.sessionStatus(optionalString(params.session_key) ?? ""), id = optionalString(params.plan_request_id);
+      const owner = id && this.approvalOwners.get(id);
+      if (!connection || !owner || !session || session.id !== params.session_id || !id || !this.canAnswerInteraction(owner, connection, session.id) ||
+          Object.keys(params).some(k => !['plan_request_id', 'session_id', 'session_key', 'project_dir'].includes(k)) || !this.canDelegatePlan(session, id)) {
+        return { ok: false, accepted: false, error: 'This plan is not available for review.' };
+      }
+      // Do not block this connection's permission_response behind a model call.
+      if (!this.reviewingPlans.has(id)) {
+        this.reviewingPlans.add(id);
+        const current = () => !this.runtimeShutdown && this.reviewingPlans.has(id) && this.canDelegatePlan(session, id);
+        const review = agent.reviewPlan(this.localSuperagentWorkspaceId(session.cwd), session.id, id, current);
+        void raceWithTimeout(review.catch(error => console.error('Plan review failed', errorMessage(error))), 45_000).finally(() => {
+          this.reviewingPlans.delete(id);
+          if (!this.runtimeShutdown && this.interactions.pendingPermissionInfo(id)?.sessionId === session.id) {
+            this.emit(this.approvalOwners.get(id) ?? owner, 'notification', { category: 'plan_review', request_id: id, session_id: session.id, level: 'info', message: 'XERXES left this decision to you.' });
+          }
+        });
+      }
+      return { ok: true, accepted: true };
+    }
     if (method === "superagent.send" && params.question_request_id !== undefined) {
+      if (params.attachment_ids !== undefined) return { ok: false, accepted: false, error: "Delegated questions cannot include attachments." };
+      if (params.source === "voice") return { ok: false, accepted: false, error: "Voice cannot answer delegated questions." };
       const session = this.runtime.sessionStatus(optionalString(params.session_key) ?? "");
       const requestId = optionalString(params.question_request_id);
       if (!session || session.id !== params.session_id || !requestId ||
@@ -2709,35 +2805,36 @@ export class DaemonServer {
     } catch (e) { return { ok: false, code: "failed", error: errorMessage(e).slice(0, 500) }; }
   }
 
+  isGoogleDesktopTurn(sessionId: string): boolean {
+    if (this.hubContexts.getStore()) return false;
+    for (const [key, owner] of this.turnOwners) {
+      const session = this.runtime.sessionStatus(key);
+      if (session?.id === sessionId) return !!session.activeTurnId && !session.cancelRequested &&
+        (this.privateTurnOwners.has(owner) ? this.privateDesktopSession(session) : this.personalEligible(owner, session));
+    }
+    return false;
+  }
+
   private async rpcMcpSettings(connection: DaemonTransportConnection, method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
-    const store = this.mcpSettingsStore, manager = this.mcpManager;
+    const session = this.runtime.sessionStatus(sessionKey(connection, params));
+    if (!session && params.session_key !== undefined) return { ok: false, error: 'MCP session unavailable. Refresh the workspace.' };
+    const store = this.mcpSettingsStore, manager = this.sessionMcpManager(session);
     if (!store || !manager) return { ok: false, error: "MCP settings host unavailable" };
+    if (method === 'mcp.settings.save' && this.isExternalAcpSession(session)) return { ok: false, error: 'Select a native workspace session to edit MCP settings.' };
     try {
-      const current = store.read();
-      if (method === "mcp.settings.get") {
-        return {
-          ok: true, source: store.path, revision: current.revision,
-          servers: current.servers.map(sv => ({ name: sv.name, enabled: sv.enabled !== false, transport: sv.transport ?? "stdio", timeout_ms: sv.timeoutMs ?? null, configured_fields: Object.keys(sv).filter(k => k !== "name"), state: manager.status(sv.name) ?? null })),
-        };
-      }
-      if (typeof params.name !== "string" || typeof params.revision !== "string" || !isRecord(params.changes)) return { ok: false, error: "name, revision and changes are required" };
-      if (current.revision !== params.revision) return { ok: false, error: "MCP settings changed; reload before saving" };
-      const existing = current.servers.find(sv => sv.name === params.name);
-      if (params.create !== undefined && typeof params.create !== "boolean") return { ok: false, error: "create must be a boolean" };
-      const create = params.create === true;
-      if (create ? !!existing : !existing) return { ok: false, error: create ? "MCP server name already exists" : "MCP server is not in the user settings file" };
-      if ("name" in params.changes) return { ok: false, error: "Renaming an MCP server is not supported by this editor" };
-      if (this.mcpSettingsUpdates.has(connection)) return { ok: false, error: "An MCP settings save is already in progress" };
-      const changes = { ...existing, ...params.changes, name: params.name };
-      for (const [field, value] of Object.entries(params.changes)) if (value === null) delete (changes as Record<string, unknown>)[field];
+      if (method === "mcp.settings.get") return (await import('../mcp/settingsRpc.js')).readMcpSettings(store, manager, params.edit_name);
+      if (this.reloadingMcp || this.mcpSettingsUpdates.size) return { ok: false, error: "An MCP settings update is already in progress" };
       const controller = new AbortController();
       this.mcpSettingsUpdates.set(connection, controller);
       try {
-        const { replaceMcpSettings } = await import("../mcp/settingsStore.js");
-        const saved = await replaceMcpSettings(manager, store, changes, params.revision, controller.signal, create);
-        const warnings = [...saved.warnings ?? []];
-        try { this.runtime.reload({}); } catch { warnings.push("Settings saved, but tool inventory refresh failed; restart the daemon"); }
-        return { ok: true, revision: saved.revision, warnings, server: manager.status(params.name) ?? null };
+        const { saveMcpSettings } = await import('../mcp/settingsRpc.js');
+        const managers = () => {
+          if (this.isExternalAcpSession(session) || this.sessionMcpManager(session) !== manager) return new Set<MCPManager>();
+          return new Set(this.mcpManagers?.() ?? [
+            manager, ...(this.default_mcpManager ? [this.default_mcpManager] : []), ...Array.from(this.workspaceCatalog.values(), w => w.mcpManager),
+          ]);
+        };
+        return await saveMcpSettings(store, manager, params, controller.signal, managers, () => this.runtime.reload({}));
       } finally { this.mcpSettingsUpdates.delete(connection); }
     } catch { return { ok: false, error: "MCP settings could not be read or saved; refresh settings and check file validity, lock ownership and server connection health" }; }
   }
@@ -3050,20 +3147,111 @@ export class DaemonServer {
     return { ...status, ok: true };
   }
 
+  private personalEligible(connection: DaemonTransportConnection, session: DaemonSession): boolean {
+    const grant = this.personalGrants.get(connection);
+    if (!grant || grant.socket.socket.destroyed || !this.connections.has(grant.socket) || this.connectionLeases.owner(grant.socket) !== connection
+      || this.hubContexts.getStore() || this.localSuperagentConnections.has(connection) || grant.sessionId !== session.id || grant.project !== session.cwd
+      || connection.activeSessionKey !== session.sessionKey || this.runtime.sessionStatus(session.sessionKey) !== session) return false;
+    return this.privateDesktopSession(session);
+  }
+
+  private privateDesktopSession(session: DaemonSession): boolean {
+    if (this.isExternalAcpSession(session) || this.swarmHost?.hasActiveSwarm(session.id)) return false;
+    const { metadata } = session, collab = mD_collaboration().peekCollabState(metadata);
+    if (Object.hasOwn(metadata, mD_collaboration().COLLAB_KEY) && (!collab || collab.shared !== false || !Array.isArray(collab.participants)
+      || collab.participants.length || (collab.owner !== undefined && collab.owner !== 'local'))) return false;
+    return !Object.hasOwn(metadata, LOCAL_PROVIDER_BINDING) && !metadata.local_provider_profile
+      && (metadata.acp_binding === undefined || (isRecord(metadata.acp_binding) && metadata.acp_binding.transport === 'native' && metadata.acp_binding.agent_id === 'xerxes'))
+      && (metadata.session_kind === undefined || metadata.session_kind === 'main') && !metadata.subagent_id && !metadata.parent_session_id
+      && !metadata.channel && !metadata.channel_id && !metadata.shared && !/^(?:channel|cron|schedule|background|subagent|swarm|hub|superagent):/i.test(session.sessionKey);
+  }
+
+  private async rpcPersonalization(connection: DaemonTransportConnection, params: JsonRpcPayload, operation: 'get' | 'update' | 'legacy' | 'scan'): Promise<JsonRpcPayload> {
+    const session = this.runtime.sessionStatus(connection.activeSessionKey), store = this.personalization?.store;
+    const unavailable = { ok: false, code: 'unavailable', error: 'Personalization requires a private local Desktop window.' };
+    if (!store || this.hubContexts.getStore() || this.localSuperagentConnections.has(connection)) return unavailable;
+    const grant = this.personalGrants.get(connection);
+    const global = params.global === true;
+    const fields = global ? ['global', 'personalization_proof'] : ['session_key', 'session_id'];
+    if (operation === 'update') fields.push('revision', 'mutation');
+    if (Object.keys(params).some(key => !fields.includes(key))) return unavailable;
+    // A separate physical socket, never an initialized session or restorable lease.
+    const eligible = () => global
+      ? this.connections.has(connection as Connection) && !(connection as Connection).socket.destroyed
+        && this.connectionLeases.owner(connection) === connection && !this.personalGrants.has(connection)
+        && !this.runtime.sessionStatus(connection.activeSessionKey)
+      : !!session && params.session_key === session.sessionKey && params.session_id === session.id
+        && this.personalGrants.get(connection) === grant && this.personalEligible(connection, session);
+    if (!eligible() || (global && (operation === 'legacy' || !this.personalization?.authenticate(params.personalization_proof, `\0personalization.${operation}`)))) return unavailable;
+    const context = session ? { sessionId: session.id, projectRoot: session.cwd } : null;
+    try {
+      if (operation === 'update' && typeof params.revision !== 'number') return { ok: false, code: 'invalid', error: 'A profile revision is required.' };
+      const result = operation === 'scan' ? { ok: true, sources: await store.scan() }
+        : operation === 'legacy' ? { ok: true, text: await store.legacy() }
+        : { ok: true, profile: operation === 'get' ? await store.get(context) : await store.update(context, params.revision as number, params.mutation, eligible) };
+      return eligible() ? result : unavailable;
+    } catch (error) {
+      const { PersonalizationError } = await import('../memory/personalization.js');
+      return error instanceof PersonalizationError ? { ok: false, code: error.code, error: error.message } : unavailable;
+    }
+  }
+
+  private personalTurn(connection: DaemonTransportConnection, session: DaemonSession | undefined, text: string, display: string): PersonalTurn | undefined {
+    const store = this.personalization?.store;
+    if (!store || !session || text !== display || text.startsWith('/') || !this.personalEligible(connection, session)) return undefined;
+    const grant = this.personalGrants.get(connection);
+    return { text, store, context: { projectRoot: session.cwd, sessionId: session.id },
+      eligible: () => this.personalGrants.get(connection) === grant && !session.inflightSteers?.length && this.personalEligible(connection, session) };
+  }
+
+  private voiceRuntime(session: DaemonSession): string | undefined {
+    if (this.isAntigravitySession(session) || /^antigravity(?:\/|$)/i.test(session.model)) return undefined;
+    const binding = this.acpBridgeHost.getBinding(session.id);
+    if (!this.isExternalAcpSession(session)) return "xerxes";
+    if (binding?.connected && (binding.provider === "claude-code" || binding.provider === "codex")) return binding.provider;
+    return undefined;
+  }
+
+  private attachedVoiceChat(connection: DaemonTransportConnection, params: JsonRpcPayload, key: string) {
+    const target = params.voice_chat, session = this.runtime.sessionStatus(key);
+    if (!session || key !== connection.activeSessionKey || key !== params.session_key ||
+        !isRecord(target) || session.id !== target.session_id || typeof target.runtime !== "string" ||
+        this.voiceRuntime(session) !== target.runtime || this.hubContexts.getStore() || this.localSuperagentConnections.has(connection)) return undefined;
+    return { session, runtime: target.runtime };
+  }
+
   private async rpcTurnSubmit(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
     const rawText = typeof params.text === "string" ? params.text : typeof params.user_input === "string" ? params.user_input : "";
     const key = sessionKey(connection, params);
-    connection.activeSessionKey = key;
-    await this.runtime.openSession(key);
-    const intercepted = await this.consumeSkillCreateInput(connection, key, rawText);
-    if (intercepted) return intercepted;
+    // Voice can only start a plain turn in this connection's already open
+    // chat. Never rebind the connection or feed an interactive command.
+    let voiceChat: { id: string; runtime: string } | undefined;
+    if (params.voice_chat !== undefined) {
+      const target = this.attachedVoiceChat(connection, params, key);
+      if (!target || params.if_busy !== undefined || params.images !== undefined || params.display_text !== undefined ||
+          params.personalization_input !== undefined || /^\s*\//u.test(rawText) || !optionalString(params.submission_id)?.trim()) {
+        return { ok: false, code: "voice-unavailable", error: "Live voice is unavailable for this chat or runtime." };
+      }
+      const current = target.session;
+      if (this.skillCreates.has(connection) || [...this.pendingInteractionFrames.values()].some(f =>
+        f.sessionId ? f.sessionId === current.id : f.owner.activeSessionKey === key)) {
+        return { ok: false, code: "interaction-pending", error: "Review the request on screen." };
+      }
+      if (this.sessionBusy(key, current)) return { ok: false, code: "turn-active", error: "A turn is already active." };
+      voiceChat = { id: current.id, runtime: target.runtime };
+    } else {
+      connection.activeSessionKey = key;
+      await this.runtime.openSession(key);
+      const intercepted = await this.consumeSkillCreateInput(connection, key, rawText);
+      if (intercepted) return intercepted;
+    }
     const text = rawText.trim();
     if (!text) return { ok: false, error: "text is required" };
     let images: readonly TurnImage[];
     try { images = mD_images().validateTurnImages(params.images); } catch (e) { return { ok: false, error: errorMessage(e) }; }
     const session = this.runtime.sessionStatus(key);
     if (!(session && this.acpBridgeHost.hasActiveBridge(session.id))) requireConfiguredModel(session?.model || stringValue(this.runtime.status().model));
-    if (session && !this.isExternalAcpSession(session) && extractImmortalsTaskPrompt(text)) {
+    if (!voiceChat && session && !this.isExternalAcpSession(session) && extractImmortalsTaskPrompt(text)) {
       await this.refreshSkills(session);
       await (await this.ensureSwarmHost()).activateCoordinator({ id: session.id, cwd: session.cwd || this.projectDirectory || process.cwd(), model: session.model || String(this.runtime.status().model ?? ""), enabled: true });
     }
@@ -3084,9 +3272,14 @@ export class DaemonServer {
     if (submissionKey && this.acceptedSubmissionIds.has(submissionKey)) return { ok: true, duplicate: true };
     if (submissionKey && this.turnOwners.has(key)) return { ok: false, code: "turn-active", error: "a turn is already active for this session" };
     if (submissionKey) this.rememberAcceptedSubmission(submissionKey);
+    // The marker narrows an existing authenticated grant to the direct composer
+    // path. It grants no authority by itself, and never follows queued steers.
+    const personalization = params.personalization_input === true && params.session_key === key
+      ? this.personalTurn(connection, session, text, displayText) : undefined;
     void this.submitTrackedTurn(key, text, e => this.emit(connection, e.type, e.payload), connection, {
+      ...(personalization ? { personalization } : {}),
       displayText, ...(images.length ? { images } : {}), announceSuppressedTurn: true,
-      ...(localSuperagentDelegated ? { userAuthored: false, localSuperagentDelegated: true } : { userAuthored: true }),
+      ...(voiceChat ? { voiceChat, userAuthored: false } : localSuperagentDelegated ? { userAuthored: false, localSuperagentDelegated: true } : { userAuthored: true }),
     }).catch(error => {
       const neverBegan = (error as Error & { turnNeverBegan?: boolean } | undefined)?.turnNeverBegan;
       if (submissionKey && neverBegan !== false) this.acceptedSubmissionIds.delete(submissionKey);
@@ -3117,6 +3310,13 @@ export class DaemonServer {
 
   private rpcTurnCancel(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
     const cancelKey = sessionKey(connection, params), hub = this.hubContexts.getStore();
+    if (params.voice_chat !== undefined) {
+      const target = this.attachedVoiceChat(connection, params, cancelKey);
+      // Check identity before touching queued steers, goal wakes or the runner.
+      if (!target || !this.sessionBusy(cancelKey, target.session) || params.drop_pending_steers !== undefined) {
+        return { ok: false, error: "No matching active voice turn." };
+      }
+    }
     if (hub && !this.isHubOwnerHuman(hub)) {
       const target = this.runtime.sessionStatus(cancelKey);
       if ((target && this.isAntigravitySession(target)) || (hub.session_id && this.isAntigravitySessionId(hub.session_id))) return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
@@ -3843,6 +4043,33 @@ export class DaemonServer {
     return resolved === primaryDir ? 'local' : `ws-${createHash('sha256').update(resolved, 'utf8').digest('hex').slice(0, 12)}`;
   }
 
+  private nativePlan(session: DaemonSession, id: string): boolean {
+    const info = this.interactions.pendingPermissionInfo(id);
+    return info?.sessionId === session.id && info.toolName === 'ExitPlanModeTool' && session.interactionMode === 'plan' &&
+      !this.isExternalAcpSession(session) && !this.isAntigravitySession(session) && !/^antigravity(?:\/|$)/i.test(session.model.trim()) && !mD_collaboration().isSharedSession(session.metadata);
+  }
+
+  private canDelegatePlan(session: DaemonSession, id: string): boolean {
+    const frame = this.pendingInteractionFrames.get(id);
+    return frame?.sessionId === session.id && frame.type === 'approval_request' && frame.payload.can_delegate_plan === true &&
+      frame.payload.tool_name === 'ExitPlanModeTool' && frame.payload.plan_policy === (session.permissionMode ?? this.runtime.status().permission_mode) && this.nativePlan(session, id);
+  }
+
+  private async planSnapshot(session: DaemonSession): Promise<JsonRpcPayload | undefined> {
+    const policy = session.permissionMode ?? this.runtime.status().permission_mode;
+    const candidates = [...await this.artifactStore.list(session.id)].filter(a => (a.kind === 'markdown' || a.kind === 'text') && /\bplan\b/i.test(a.title))
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    // Never use an unrelated document just because it is the most recent artifact.
+    const latest = candidates[0];
+    if (!latest) return undefined;
+    const plan = await this.artifactStore.read(session.id, latest.id);
+    if (!plan?.content.trim()) return undefined;
+    const bytes = Buffer.from(plan.content), truncated = bytes.length > 16384;
+    const text = truncated ? new TextDecoder().decode(bytes.subarray(0, 16384), { stream: true }) : plan.content;
+    return { can_delegate_plan: true, plan_id: plan.id, plan_version: plan.version, plan_title: plan.title, plan_text: text, plan_truncated: truncated,
+      plan_policy: policy };
+  }
+
   private canDelegateQuestion(session: DaemonSession, requestId: string): boolean {
     return !/^antigravity(?:\/|$)/i.test(session.model.trim()) && !this.isAntigravitySession(session) && !this.isExternalAcpSession(session)
       && this.interactions.delegatedQuestions(session.id).some(q => q.request_id === requestId);
@@ -3880,6 +4107,7 @@ export class DaemonServer {
     if (this.localSuperagent) return this.localSuperagent;
     return (this.localSuperagentPromise ??= (async () => {
       const { LocalSuperagent } = await import('./localSuperagent.js');
+      const { permissionDetails } = await import('../hub/supervisor/autopilot.js');
       const internalConn: DaemonTransportConnection = { activeSessionKey: 'local-superagent', send: () => {} };
       const isoTs = (v: unknown, fb: string): string =>
         typeof v === 'number' && Number.isFinite(v) ? new Date(v > 1e12 ? v : v * 1000).toISOString()
@@ -3929,11 +4157,16 @@ export class DaemonServer {
             }),
           })).sort((a, b) => a.id === 'local' ? -1 : b.id === 'local' ? 1 : a.label.localeCompare(b.label));
         },
+        hasPendingPermission: () => this.interactions.pendingPermissionIds().length > 0,
         pendingInteractions: (workspaceId, sessionId) => {
           const s = this.sessionById(sessionId);
           if (!s || this.localSuperagentWorkspaceId(s.cwd) !== workspaceId || /^antigravity(?:\/|$)/i.test(s.model.trim()) || this.isAntigravitySession(s) || this.isExternalAcpSession(s)) return undefined;
           const permissionIds = this.interactions.pendingAttention(s.id).filter(item => item.kind === 'approval').map(item => item.id);
-          return { questions: this.interactions.delegatedQuestions(s.id), permissionIds, complete: true };
+          const permissions = permissionIds.flatMap(id => {
+            const frame = this.pendingInteractionFrames.get(id);
+            return frame && this.canDelegatePlan(s, id) ? [permissionDetails(id, frame.payload)] : [];
+          });
+          return { questions: this.interactions.delegatedQuestions(s.id), permissionIds, permissions, complete: true };
         },
         readSessionRecords: (_wsId, sessionId): readonly LocalSessionRecord[] => {
           const s = this.sessionById(sessionId) ?? this.runtime.sessionStatus(sessionId);
@@ -3974,7 +4207,8 @@ export class DaemonServer {
           }
           return run();
         },
-        completeModel: async (p, sig) => (await this.ensureHubModels()).complete(internalConn, p, sig),
+        mediaRuntime: () => this.runtimeSettings(),
+        completeModel: async (p, sig, media, onText) => (await this.ensureHubModels()).complete(internalConn, p, sig, media, onText),
         reasoningLevels: (m, p) => this.reasoningLevels(m, p),
         broadcast: (_t, p) => this.broadcast('superagent_event', p),
         ...(this.localSuperagentPersona === undefined ? {} : { persona: this.localSuperagentPersona }),
@@ -4647,6 +4881,9 @@ export class DaemonServer {
     const key = explicitSessionKey?.trim() || connection.activeSessionKey;
     const session = this.runtime.sessionStatus(key);
 
+    if (name === 'reload-mcp' && (this.isExternalAcpSession(session) || (!session && explicitSessionKey !== undefined))) {
+      return { ok: false, error: 'Select an active native workspace session to reload MCP servers.' };
+    }
     if (session && this.acpBridgeHost.hasActiveBridge(session.id)) this.refreshAcpRuntimeFeaturesForSession(session);
     const acpBinding = session ? this.acpBridgeHost.getBinding(session.id) : null;
     if (acpBinding?.connected && acpBinding.transport !== "native") {
@@ -4856,11 +5093,11 @@ export class DaemonServer {
           const ok = await this.mcpManager.reconnect(n);
           this.runtime.reload({});
           this.emitSlash(connection, `${n}: ${ok ? "reconnected" : "reconnect failed"}`, ok ? "info" : "warning");
-          return { ok, server: this.mcpManager.status(n) };
+          return { ok, server: (await import('../mcp/configured.js')).maskedMcpStatus(this.mcpManager.status(n)) };
         }
         return { ok: false, error: "Usage: /mcp [status|reconnect <name>]" };
       }
-      case "reload-mcp": return this.reloadMcp(connection);
+      case "reload-mcp": return this.reloadMcp(connection, session);
       case "restart": return this.restartDaemon(connection);
       case "update": return this.showUpdate(connection, session);
       case "resume": return this.resumeSavedSession(connection, args);
@@ -5148,12 +5385,13 @@ export class DaemonServer {
     if (!session) return { ok: false, error: "no active session" };
     const model = session.model || stringValue(this.runtime.status().model) || "";
     const scaffold = sessionContextScaffold(session), ratio = mContextWindowUsage().contextCalibrationRatio(session.metadata, model);
+    const messages = sessionContextMessages(session);
     return {
       ok: true, model,
       system_prompt_tokens: scaffold.systemPrompt ? Math.ceil(ratio * mContextWindowUsage().estimateContextTokens([], { model, systemPrompt: scaffold.systemPrompt })) : 0,
       tools_tokens: scaffold.toolSchemas?.length ? Math.ceil(ratio * mContextWindowUsage().estimateContextTokens([], { model, toolSchemas: scaffold.toolSchemas })) : 0,
-      messages_tokens: Math.ceil(ratio * mContextWindowUsage().estimateContextTokens(session.messages, { model })),
-      total_tokens: sessionContextTokens(session, model),
+      messages_tokens: Math.ceil(ratio * mContextWindowUsage().estimateContextTokens(messages, { model })),
+      total_tokens: sessionContextTokens(session, model, messages),
       context_limit: this.contextLimit(model, session),
     };
   }
@@ -5646,22 +5884,34 @@ export class DaemonServer {
     return { ok: true, status: this.browserManager ? this.browserManager.connectionStatus() : Object.freeze({ connected: false, kind: "none" }), pages: this.browserManager ? this.browserManager.listPages() : [] };
   }
 
-  private mcpStatusRecord(session?: DaemonSession): Record<string, unknown> {
-    const manager = session && this.workspaceResources ? this.workspaceCatalog.get(mD_paths().resolveProjectDirectory(session.cwd))?.mcpManager : this.mcpManager;
-    return Object.fromEntries((manager?.listStatus() ?? []).map(e => [e.name, { connected: e.connected, ...(e.state ? { state: e.state } : {}), tools: e.tools, resources: e.resources, prompts: e.prompts, ...(e.lastError ? { lastError: e.lastError } : {}) }]));
+  private sessionMcpManager(session?: DaemonSession): MCPManager | undefined {
+    if (!session || !this.workspaceResources) return this.mcpManager;
+    return (this.peekWorkspaceResources?.(session.cwd) ?? this.workspaceCatalog.get(mD_paths().resolveProjectDirectory(session.cwd)))?.mcpManager;
   }
 
-  private async reloadMcp(connection: DaemonTransportConnection): Promise<JsonRpcPayload> {
-    const manager = this.mcpManager;
-    if (!manager) { this.emitSlash(connection, "No native MCP manager is configured. Inject `mcpManager` into DaemonServer to enable `/reload-mcp`.", "warning"); return { ok: true, configured: false, servers: [] }; }
-    const servers = manager.listConfiguredServers().filter(n => manager.status(n)?.state !== 'disabled');
-    if (!servers.length) { this.emitSlash(connection, "No enabled native MCP servers are configured."); return { ok: true, configured: true, servers: [] }; }
-    const results: Array<{ readonly name: string; readonly reconnected: boolean }> = [];
-    for (const name of servers) results.push({ name, reconnected: await manager.reconnect(name) });
-    const failed = results.filter(r => !r.reconnected);
-    this.runtime.reload({});
-    this.emitSlash(connection, failed.length ? `Reloaded ${results.length - failed.length}/${results.length} native MCP server(s).` : `Reloaded ${results.length} native MCP server(s).`, failed.length ? "warning" : "info");
-    return { ok: !failed.length, configured: true, servers: results };
+  private mcpStatusRecord(session?: DaemonSession): Record<string, unknown> {
+    const manager = this.sessionMcpManager(session);
+    return Object.fromEntries((manager?.listStatus() ?? []).map(e => [e.name, { connected: e.connected, ...(e.state ? { state: e.state } : {}), tools: e.tools, resources: e.resources, prompts: e.prompts, ...(e.lastError ? { lastError: 'MCP operation failed; check server settings and connection.' } : {}) }]));
+  }
+
+  private async reloadMcp(connection: DaemonTransportConnection, session?: DaemonSession): Promise<JsonRpcPayload> {
+    const manager = this.sessionMcpManager(session);
+    if (!manager) {
+      const error = 'Native MCP manager unavailable. Open the workspace before reconnecting.';
+      this.emitSlash(connection, error, 'warning');
+      return { ok: false, configured: false, servers: [], error };
+    }
+    if (this.reloadingMcp || this.mcpSettingsUpdates.size) return { ok: false, error: 'An MCP settings update is already in progress. Retry when it finishes.' };
+    this.reloadingMcp = true;
+    try {
+      const { reloadConfiguredMcpServers } = await import('../mcp/configured.js');
+      const result = await reloadConfiguredMcpServers(manager, this.mcpSettingsStore?.path);
+      if (result.ok || result.servers.length) this.runtime.reload({}); // including removal of the final server
+      const summary = result.error ?? `Reloaded ${result.servers.length} native MCP server(s).`;
+      this.emitSlash(connection, [summary, ...result.warnings].join('\n'), result.ok && !result.warnings.length ? 'info' : 'warning');
+      return { ...result, configured: true };
+    } catch { return { ok: false, error: 'MCP reload incomplete. Refresh the inventory and check server settings.' }; }
+    finally { this.reloadingMcp = false; }
   }
 
   private restartDaemon(connection: DaemonTransportConnection): JsonRpcPayload {
@@ -6866,6 +7116,31 @@ export class DaemonServer {
     } catch (error) { const message = errorMessage(error); this.emitSlash(connection, `Rollback failed: \`${message}\``, "error"); return { ok: false, error: message }; }
   }
 
+  private async planResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const hub = this.hubContexts.getStore(), id = optionalString(params.request_id) ?? '', decision = params.decision;
+    const refusal = { ok: false, error: 'Only a waiting native Plan ready card can be reviewed.' };
+    if (hub ? hub.principal_kind !== 'agent' || hub.principal_id !== 'xerxes-supervisor' || !hub.scopes.includes('permission.delegated') : !this.localSuperagentConnections.has(connection)) return refusal;
+    if (decision !== 'continue' && decision !== 'revise') return refusal;
+    const feedback = typeof params.feedback === 'string' ? params.feedback.trim() : '';
+    if (decision === 'revise' && (!feedback || [...feedback].length > 2000)) return refusal;
+    const info = this.interactions.pendingPermissionInfo(id), stale = { ok: false, error: 'Plan already decided' };
+    if (!info) return stale;
+    const session = this.runtime.sessionStatus(optionalString(params.session_key) ?? connection.activeSessionKey);
+    if (!session || info.toolName !== 'ExitPlanModeTool' || info.sessionId !== session.id || (hub && hub.session_id !== session.id) || !this.canDelegatePlan(session, id)) return refusal;
+    const snapshot = await this.planSnapshot(session), frame = this.pendingInteractionFrames.get(id);
+    if (!frame) return stale;
+    if (!snapshot || snapshot.plan_truncated || snapshot.plan_id !== frame.payload.plan_id || snapshot.plan_version !== frame.payload.plan_version ||
+        snapshot.plan_text !== frame.payload.plan_text || snapshot.plan_title !== frame.payload.plan_title || !this.canDelegatePlan(session, id)) return refusal;
+    if (!this.interactions.respondPlan(session.id, id, decision, feedback)) return stale;
+    this.approvalOwners.delete(id);
+    const response = decision === 'continue' ? 'approve' : 'reject';
+    const resolution = this.recordResolution(id, 'permission', permissionDecisionName(response), hub, session.id, info.toolCallId, info.toolName);
+    this.emit(frame.owner, 'approval_response', { request_id: id, session_id: session.id, response, ...mD_collaboration().resolutionEventFields(resolution),
+      decided_by: 'xerxes', plan_decision: decision, ...(decision === 'revise' ? { feedback } : {}) });
+    this.emit(frame.owner, 'notification', { session_id: session.id, level: 'info', message: decision === 'continue' ? 'XERXES continued with the plan' : `XERXES sent the plan back: ${feedback}` });
+    return { ok: true };
+  }
+
   private permissionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
     if (this.localSuperagentConnections.has(connection)) return { ok: false, error: "Tool permissions require a human decision." };
     const requestId = optionalString(params.request_id) ?? "", owner = this.approvalOwners.get(requestId);
@@ -6875,6 +7150,7 @@ export class DaemonServer {
       const mismatch = this.interactionSessionMismatch(hub, info.sessionId);
       if (mismatch) return mismatch;
       if (this.isAntigravitySessionId(info.sessionId) && !this.isHubOwnerHuman(hub)) return { ok: false, code: "antigravity-local-only", error: ANTIGRAVITY_REMOTE_REFUSAL };
+      if (hub.principal_kind === 'agent') return { ok: false, error: 'Tool permissions require a human decision.' };
       this.noteInteractionParticipant(hub, info.sessionId);
     }
     const supplied = params.interaction_revision;
@@ -7463,7 +7739,7 @@ export class DaemonServer {
       ...(externalAcp ? { acp_binding: liveAcp as unknown as JsonRpcPayload } : {}), skills: initSkillNames, skill_descriptions: initSkillDescriptions, head_hash: "",
       version: mD_runtime().XERXES_VERSION, daemon_version: mD_runtime().XERXES_VERSION, connection_lease_supported: true, principal_auth_v1_supported: true, hub_models_v1_supported: true,
       provider_account_isolation_v1_supported: true, lessons_sync_v1_supported: true, collaboration_v1_supported: true, attributed_steer_supported: true,
-      session_owned_turns_supported: true, provider_relay_control_supported: true, remote_provider_binding_supported: Boolean(this.remoteProviderBindings),
+      voice_chat_supported: true, session_owned_turns_supported: true, provider_relay_control_supported: true, remote_provider_binding_supported: Boolean(this.remoteProviderBindings),
       remote_provider_bundle_supported: Boolean(this.remoteProviderBindings), local_provider_label: localProviderLabel(session.metadata),
       ...localProviderRoutePayload(session.metadata), daemon_protocol: mD_runtime().DAEMON_PROTOCOL_VERSION, daemon_build_id: this.daemonBuildId(),
     };
@@ -7571,14 +7847,14 @@ export class DaemonServer {
     if (type === 'init_done' && Object.hasOwn(journalPayload, 'skill_descriptions')) { const { skill_descriptions: _omitted, ...compactInit } = journalPayload; journalPayload = compactInit; }
     const eventProjectDir = projectDirectory ?? session?.cwd ?? this.projectDirectory ?? process.cwd(), eventSessionId = id ?? session?.id;
     this.eventJournal.append({ type, payload: journalPayload, project_dir: eventProjectDir, ...(eventSessionId ? { session_id: eventSessionId } : {}) }, deliver);
-    if (!this.localSuperagent && !this.runtimeShutdown && session && type === 'question_request' && payload.can_delegate === true && existsSync(this.localSuperagentDbPath)) {
+    if (!this.localSuperagent && !this.runtimeShutdown && session && ((type === 'question_request' && payload.can_delegate === true) || (type === 'approval_request' && payload.can_delegate_plan === true)) && existsSync(this.localSuperagentDbPath)) {
       // Autopilot settings persist across restarts, even before the desktop opens Superagent.
       const requestId = optionalString(payload.id);
       if (requestId) void this.ensureLocalSuperagent().then(agent => {
-        if (!this.runtimeShutdown && this.canDelegateQuestion(session, requestId)) {
+        if (!this.runtimeShutdown && (type === 'approval_request' ? this.canDelegatePlan(session, requestId) : this.canDelegateQuestion(session, requestId))) {
           agent.notifyWorkspaceEvent({ workspace_id: this.localSuperagentWorkspaceId(session.cwd), session_id: session.id, type, payload: journalPayload });
         }
-      }).catch(error => console.error("Could not resume Superagent for a waiting question", errorMessage(error)));
+      }).catch(error => console.error("Could not resume Superagent for a waiting interaction", errorMessage(error)));
     }
     if (this.localSuperagent && eventSessionId && (type === 'turn_begin' || type === 'turn_end' || type === 'question_request' || type === 'approval_request' || type === 'permission_request' || type === 'status_update' || type === 'tool_call' || type === 'tool_result')) {
       this.localSuperagent.notifyWorkspaceEvent({ workspace_id: this.localSuperagentWorkspaceId(eventProjectDir), session_id: eventSessionId, type, payload: journalPayload });
@@ -7858,7 +8134,7 @@ export class DaemonServer {
     return true;
   }
 
-  private submitTrackedTurn(sessionKey: string, text: string, emit: (event: DaemonEvent) => void, owner: DaemonTransportConnection | undefined, options: SubmitTurnOptions = {}, alreadyAdmitted = false, beforeLaunch?: () => Promise<void>): Promise<void> {
+  private submitTrackedTurn(sessionKey: string, text: string, emit: (event: DaemonEvent) => void, owner: DaemonTransportConnection | undefined, options: SubmitTurnOptions & { voiceChat?: { id: string; runtime: string } } = {}, alreadyAdmitted = false, beforeLaunch?: () => Promise<void>): Promise<void> {
     if (owner && this.turnOwners.has(sessionKey)) {
       if (options.announceSuppressedTurn === true) emit({ type: "turn_end", payload: { cancelled: true, unstarted: true, session_id: this.runtime.sessionStatus(sessionKey)?.id ?? sessionKey } });
       const refusal = new Error("a turn is already active for this session");
@@ -7866,6 +8142,10 @@ export class DaemonServer {
       return Promise.reject(refusal);
     }
     const activeForOwner = this.runtime.sessionStatus(sessionKey);
+    // Keep synthesized Desktop prompts and follow-up steer continuations out
+    // of legacy workflow capture. This carries no permission to read notes.
+    const privateDesktop = owner && (this.privateTurnOwners.has(owner) || (activeForOwner && this.personalEligible(owner, activeForOwner)));
+    if (privateDesktop && !options.personalization) options = { ...options, suppressWorkflowCapture: true };
     const reviewQuestions = options.localSuperagentDelegated === true || Boolean(owner && this.questionReviewClients.has(owner));
     if (owner && (this.sessionOwnedClients.has(owner) || Boolean(activeForOwner && this.acpBridgeHost.hasActiveBridge(activeForOwner.id)))) {
       const original = owner, parentKey = original.activeSessionKey, background = parentKey !== sessionKey, taskId = activeForOwner?.id ?? sessionKey;
@@ -7883,6 +8163,7 @@ export class DaemonServer {
         },
       };
       this.sessionTurnOwners.add(sessionOwner); owner = sessionOwner;
+      if (privateDesktop) this.privateTurnOwners.add(sessionOwner);
       emit = (e) => this.emit(sessionOwner, e.type, background ? { ...e.payload, background_task_id: taskId, session_id: taskId } : e.payload);
     }
     if (owner) this.turnOwners.set(sessionKey, owner);
@@ -7941,6 +8222,9 @@ export class DaemonServer {
         forward({ type: "notification", payload: { level: "error", message, session_id: activeSession!.id } });
         if (options.announceSuppressedTurn === true) forward({ type: "turn_end", payload: { cancelled: true, unstarted: true, session_id: activeSession!.id } });
       };
+      if (options.voiceChat && (activeSession?.id !== options.voiceChat.id || this.voiceRuntime(activeSession) !== options.voiceChat.runtime)) {
+        throw new Error("The voice chat or runtime changed before the turn started.");
+      }
       if (activeSession && this.isAntigravitySession(activeSession) && !(options.userAuthored === true || (options.localSuperagentDelegated === true && options.goalRound === undefined))) {
         refuseTurn(ANTIGRAVITY_COMPOSED_TURN_REFUSAL); return;
       }
@@ -7951,7 +8235,17 @@ export class DaemonServer {
       if (activeSession && acpBinding?.connected) await this.runExternalAcpTurn(activeSession, text, forward, options);
       else {
         if (activeSession?.model) activeSession.modelPinned = true;
-        await this.runtime.submitTurn(sessionKey, text, forward, { ...options, pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
+        await this.runtime.submitTurn(sessionKey, text, event => {
+          const id = event.type === 'approval_request' && event.payload.tool_name === 'ExitPlanModeTool' ? optionalString(event.payload.request_id) : undefined;
+          if (!activeSession || !id || !this.nativePlan(activeSession, id)) return forward(event);
+          // The broker is already waiting. Never resurrect a cancelled request after the artifact read.
+          void this.planSnapshot(activeSession).catch(error => {
+            console.error('Cannot load the plan for review', errorMessage(error)); return undefined;
+          }).then(snapshot => {
+            if (this.interactions.pendingPermissionInfo(id)?.sessionId !== activeSession.id) return;
+            forward(snapshot && this.nativePlan(activeSession, id) ? { type: event.type, payload: { ...event.payload, ...snapshot, session_id: activeSession.id } } : event);
+          });
+        }, { ...options, pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
       }
       if (options.goalRound !== undefined) {
         if (round_.error === undefined && round_.productive) this.goalTransientFailures.delete(sessionKey);
@@ -8057,6 +8351,7 @@ export class DaemonServer {
   }
 
   private disconnect(connection: DaemonTransportConnection): void {
+    this.personalGrants.delete(this.connectionLeases.owner(connection));
     this.lastActivityAt = Date.now();
     this.observations?.cancel(connection); this.eventSubscriptions.disconnect(connection);
     this.hubModels?.abortConnection(connection); this.hubModels?.abortConnection(this.connectionLeases.owner(connection));

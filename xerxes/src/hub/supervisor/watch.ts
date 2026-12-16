@@ -298,13 +298,15 @@ export function watchSummaryLine(i: { readonly edits: number; readonly tests: { 
 
 export function watchTriggerText(i: {
   readonly reason: 'anomaly' | 'review'; readonly workspaceId: string; readonly label: string; readonly sessionId: string; readonly title: string
-  readonly ownerName: string; readonly autopilot?: { readonly instruction: string }
+  readonly ownerName: string; readonly autopilot?: { readonly instruction: string; readonly mode?: 'auto' | 'observe' }
   readonly anomalies: readonly { readonly kind: WatchAnomalyKind; readonly since: string; readonly detail: string }[]
   readonly stats: readonly string[]; readonly steps: readonly string[]; readonly omitted: number
 }): string {
   return [
     i.reason === 'anomaly' ? 'Watch: the Hub woke you because something looks wrong in a watched task. This message comes from the Hub, not from a task.' : 'Watch: the Hub woke you for a periodic review of a watched task. This message comes from the Hub, not from a task.',
-    i.autopilot === undefined ? `Autopilot is off in this workspace, so every action you propose becomes a Confirm card for ${i.ownerName}; nothing runs until they confirm it.` : `Autopilot is on in this workspace. You act for ${i.ownerName}, the Hub owner: steering this task, stopping it and messaging its agents run immediately, without a Confirm tap. Anything on another task, starting a task, setting a goal or changing a model only creates a card the owner must confirm.`,
+    i.autopilot === undefined ? 'Autopilot is off in this workspace. Propose actions for Confirm.'
+      : i.autopilot.mode === 'observe' ? 'Autopilot is in Watch only mode. Propose actions for Confirm.'
+        : 'Autopilot is on in this workspace. Auto may coordinate tasks here. Workspace commands, file changes, swarms, Antigravity, risky actions and other workspaces require Confirm on this review. Check tool results.',
     `Workspace id: ${promptId(i.workspaceId)}. Task id: ${promptId(i.sessionId)}.`,
     `Workspace label:\n${fenceUntrusted('workspace_label', flatClip(i.label, 80))}`, `Task title:\n${fenceUntrusted('task_title', flatClip(i.title, 200))}`,
     i.anomalies.length === 0 ? 'No anomaly is open.' : `Anomalies the Hub detected:\n${fenceUntrusted('watch_anomalies', i.anomalies.map(a => `- ${a.kind} (since ${a.since}): ${a.detail}`).join('\n'))}`,
@@ -325,7 +327,7 @@ export interface WatchServiceOptions {
   readonly threads: Pick<SupervisorThreads, 'autopilotFor' | 'principalOrStored'>
   readonly enqueue: (input: { readonly threadId: string; readonly requester: UserPrincipal; readonly trigger: SupervisorTurnTrigger }) => Promise<{ readonly stop: string }>
   readonly post: (workspaceId: string, taskId: string, ownerId: string, text: string) => void; readonly push?: WatchPush
-  readonly autopilot?: (workspaceId: string) => { readonly ownerId: string; readonly instruction: string } | undefined
+  readonly autopilot?: (workspaceId: string) => { readonly ownerId: string; readonly instruction: string; readonly mode?: 'auto' | 'observe' } | undefined
   readonly ready?: () => boolean; readonly clock?: () => number; readonly stallMs?: number
   readonly maxAnomalyWakesPerHour?: number; readonly maxReviewWakesPerHour?: number; readonly maxHubWakesPerHour?: number
   readonly anomalyCooldownMs?: number; readonly updateIntervalMs?: number; readonly onError?: (error: unknown, context: string) => void
@@ -596,13 +598,13 @@ export class WatchService {
     this.inflight.add(key)
     let taken: TakenSteps | undefined
     const trigger: SupervisorTurnTrigger = {
-      kind: 'watch', target: { workspaceId: ws, sessionId: taskId }, ...(reason === 'review' ? { scheduled: true } : {}),
+      kind: 'watch', wake: { origin: 'task' }, target: { workspaceId: ws, sessionId: taskId }, ...(reason === 'review' ? { scheduled: true } : {}),
       text: () => {
         taken = task.takeSteps(); const startedAt = this.clock(); task.lastLookAt = startedAt
         const ap = this.options.autopilot?.(ws)
         return watchTriggerText({
           reason, workspaceId: ws, label: this.label(ws) ?? ws, sessionId: taskId, title: this.rawTitle(ws, taskId), ownerName: owner.displayName,
-          ...(ap !== undefined && ap.ownerId === owner.id ? { autopilot: { instruction: ap.instruction } } : {}),
+          ...(ap !== undefined && ap.ownerId === owner.id ? { autopilot: ap } : {}),
           anomalies: task.anomalies().map(i => ({ kind: i.kind, since: new Date(i.since).toISOString(), detail: i.detail })),
           stats: statsLines(this.stats(ws, taskId, task, startedAt)), steps: taken.lines, omitted: taken.omitted,
         })

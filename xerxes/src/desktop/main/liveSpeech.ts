@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { spawn } from 'node:child_process'
+import type { SpeechPipe } from './localSpeech.js'
 import { dictationLanguage } from './voice.js'
 
 /** NDJSON phrase accumulator; volatile text stays uncommitted on EOF. */
@@ -38,7 +39,7 @@ export class SpeechPhrases {
   }
 }
 
-function openPipe(helper: string, language: string) {
+function openPipe(helper: string, language: string): SpeechPipe {
   const child = spawn(helper, ['stream', language], { stdio: ['pipe', 'pipe', 'pipe'] }), phrases = new SpeechPhrases()
   let stopped = false, writing = false, received = 0, detail = ''
   const timeout = setTimeout(() => child.kill('SIGKILL'), 330_000); timeout.unref?.()
@@ -74,18 +75,19 @@ function openPipe(helper: string, language: string) {
 
 /** Scoped to one renderer. Late chunks or cancellation cannot touch a new take. */
 export class LiveSpeech {
-  private active: { id: string; pipe: ReturnType<typeof openPipe> } | undefined
+  private active: { id: string; pipe: SpeechPipe } | undefined
   constructor(private readonly launch = openPipe) {}
   get busy(): boolean { return Boolean(this.active) }
   cancel(): void { const cur = this.active; this.active = undefined; cur?.pipe.cancel() }
 
-  async handle(action: string, value: unknown, helper: string | null): Promise<string | null> {
-    if (!helper || !value || typeof value !== 'object') throw new Error('Live Apple Speech unavailable.')
-    const { id, language, bytes } = value as Record<string, unknown>
+  async handle(action: string, value: unknown, helper: string | null, parakeet?: () => SpeechPipe): Promise<string | null> {
+    if (!value || typeof value !== 'object') throw new Error('Invalid voice request.')
+    const { id, engine, language, bytes } = value as Record<string, unknown>
     if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new Error('Invalid voice session.')
     if (action === 'stream-start') {
       if (this.active) throw new Error('Already dictating.')
-      const pipe = this.launch(helper, dictationLanguage(language))
+      const pipe = engine === 'parakeet' ? parakeet?.() : helper ? this.launch(helper, dictationLanguage(language)) : undefined
+      if (!pipe) throw new Error('Live on-device speech is unavailable.')
       this.active = { id, pipe }
       const clear = () => { if (this.active?.pipe === pipe) this.active = undefined }
       void pipe.done.then(clear, clear)

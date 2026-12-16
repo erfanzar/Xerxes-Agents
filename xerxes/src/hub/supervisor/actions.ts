@@ -11,6 +11,7 @@ import type { JsonObject } from '../../types/toolCalls.js'
 import type { AuthenticatedContext, HubIdentityPort } from '../identityPort.js'
 import { HubProtocolError, type HubCommandAction, type HubCommandResult } from '../protocol.js'
 import { validateAbilityInput } from './abilities/catalog.js'
+import type { WakeSource } from './abilities/wakes.js'
 import { executeWorkspaceEdit, executeWorkspaceRun, executeWorkspaceWrite } from './abilities/workspaceActuators.js'
 import { SUPERVISOR_DISPLAY_NAME, SUPERVISOR_PRINCIPAL_ID, SupervisorAudit, exactKeys, flatClip, strArg, supervisorActor, supervisorRequestHash } from './audit.js'
 import { SHARED_THREAD_ID, delegatedScopes, isSupervisorThreadId, messageToWire, type ScopeReader, type SupervisorEventType, type SupervisorThreads, type UserPrincipal } from './threads.js'
@@ -19,7 +20,7 @@ export const ACTION_TOOLS = ['task.start', 'task.steer', 'task.stop', 'agent.mes
 export type ActionTool = (typeof ACTION_TOOLS)[number]
 export const WORKSPACE_ACTUATOR_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>(['workspace.write', 'workspace.edit', 'workspace.run'])
 export const SWARM_ACTION_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>(['swarm.launch', 'swarm.post'])
-export const WAKE_AUTO_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>(['task.steer', 'task.stop', 'agent.message'])
+export const WAKE_AUTO_TOOLS: ReadonlySet<ActionTool> = new Set<ActionTool>(['task.start', 'task.steer', 'task.stop', 'agent.message', 'model.set', ...WORKSPACE_ACTUATOR_TOOLS])
 export const isActionTool = (name: string): name is ActionTool => (ACTION_TOOLS as readonly string[]).includes(name)
 
 export const ACTION_SCOPE: Readonly<Record<ActionTool, HubScope>> = Object.freeze({
@@ -59,7 +60,12 @@ export interface ActionRecord {
 }
 
 export interface AutopilotGrant { readonly owner: UserPrincipal; readonly wake: boolean }
-export interface ActionTurnInfo { readonly trigger?: 'autopilot' | 'watch'; readonly othersInContext?: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string } }
+export interface VoiceAction {
+  readonly signal: AbortSignal
+  readonly onAction?: (summary: string) => void
+  readonly onNotice?: (text: string) => void
+}
+export interface ActionTurnInfo { readonly wake?: WakeSource; readonly voice?: VoiceAction; readonly trigger?: 'autopilot' | 'watch'; readonly othersInContext?: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string } }
 export type AutopilotBudgetTake = { readonly ok: true } | { readonly ok: false; readonly notify: boolean; readonly limit: number }
 
 export interface ActionTargets {
@@ -99,9 +105,10 @@ export interface ActionServiceOptions {
   readonly execute: ActionExecutor; readonly overlay: SupervisorGrantOverlay; readonly access: (threadId: string, principal: UserPrincipal) => void
   readonly clock?: () => number; readonly expiryMs?: number; readonly maxPendingPerThread?: number; readonly steerCooldownMs?: number
   readonly modelSetSessionOnly?: boolean
-  readonly autopilot?: (input: { readonly workspaceId: string; readonly threadId: string; readonly requester: UserPrincipal; readonly trigger: boolean; readonly othersInContext: boolean }) => AutopilotGrant | undefined
+  readonly autopilot?: (input: { readonly workspaceId: string; readonly threadId: string; readonly requester: UserPrincipal; readonly trigger: boolean; readonly wake?: WakeSource; readonly othersInContext: boolean }) => AutopilotGrant | undefined
+  readonly autopilotMode?: (workspaceId: string, ownerId: string) => 'auto' | 'observe' | undefined
   readonly autopilotBudget?: { take(workspaceId: string): AutopilotBudgetTake }
-  readonly autopilotNotice?: (input: { readonly workspaceId: string; readonly sessionId?: string; readonly ownerId: string; readonly text: string }) => void
+  readonly autopilotNotice?: (input: { readonly workspaceId: string; readonly sessionId?: string; readonly ownerId: string; readonly text: string; readonly causalMessageId?: string }) => void
   readonly push?: (userId: string, message: { readonly title: string; readonly body: string; readonly url: string }) => Promise<unknown>
   readonly onWatchCard?: (action: ActionRecord) => void; readonly onError?: (error: unknown, context: string) => void
 }
@@ -171,6 +178,7 @@ export class ActionService {
   private readonly audit: SupervisorAudit
   private readonly q: ReturnType<typeof prepareActionQueries>
   private disposed = false
+  private readonly voiceHinted = new Set<string>()
 
   dispose(): void { this.disposed = true }
   private currentHuman(h: UserPrincipal): UserPrincipal { return { ...h, hubOwner: this.options.isHubOwner?.(h.id) ?? this.options.risk?.isOwner(h.id) ?? false } }
@@ -285,22 +293,26 @@ export class ActionService {
     }
 
     const targetsAntigravity = (tool === 'task.start' && strArg(canonicalArgs, 'runtime') === 'antigravity') || (sessionId !== undefined && targets.isAntigravity?.(workspaceId, sessionId) === true)
-    const requiresPrivateOwnerTurn = WORKSPACE_ACTUATOR_TOOLS.has(tool) || SWARM_ACTION_TOOLS.has(tool) || targetsAntigravity
-    const intentThread = this.options.threads.get(input.threadId)
-    const privateLiveOwnerTurn = input.turn?.trigger === undefined && input.turn?.othersInContext === false && intentThread?.kind === 'private' && intentThread.ownerId === requester.id
-    const grant = tool === 'risk.execute' || (requiresPrivateOwnerTurn && !privateLiveOwnerTurn) ? undefined
-      : this.options.autopilot?.({ workspaceId, threadId: input.threadId, requester, trigger: input.turn?.trigger !== undefined, othersInContext: input.turn?.othersInContext ?? true })
+    const { turn } = input, wake = turn?.wake, voice = turn?.voice
+    const thread = this.options.threads.get(input.threadId)
+    const privateOwner = turn?.othersInContext === false && thread?.kind === 'private' && thread.ownerId === requester.id
+    const waking = turn?.trigger !== undefined
+    const wakeWorkspace = wake?.origin === 'owner' ? wake.workspaceId : turn?.target?.workspaceId
+    const voiceMode = voice && this.options.autopilotMode?.(workspaceId, requester.id)
+    const privateOnly = WORKSPACE_ACTUATOR_TOOLS.has(tool) || SWARM_ACTION_TOOLS.has(tool) || targetsAntigravity
+    // Task monitors keep their existing coordination tools. Durable owner wakes
+    // have a narrower allow-list and a workspace, never an invented task id.
+    const allowedTurn = waking
+      ? privateOwner && !targetsAntigravity && (wake?.origin === 'owner' ? WAKE_AUTO_TOOLS.has(tool) : wake?.origin === 'task' && !privateOnly)
+      : (!privateOnly || privateOwner) && (!voice || (privateOwner && voiceMode === 'auto'))
+    const grant = !allowedTurn || tool === 'risk.execute' ? undefined
+      : this.options.autopilot?.({ workspaceId, threadId: input.threadId, requester, trigger: waking, ...(wake ? { wake } : {}), othersInContext: turn?.othersInContext ?? true })
     const ownerGrants = grant === undefined ? [] : this.options.identity.grantsFor(grant.owner.id)
-    const wakeTarget = input.turn?.trigger === undefined ? undefined : input.turn.target
-    const untargetedOrCrossWorkspaceWake = input.turn?.trigger !== undefined && (wakeTarget === undefined || wakeTarget.workspaceId !== workspaceId)
-    const offTarget = input.turn?.trigger !== undefined && (wakeTarget === undefined || wakeTarget.workspaceId !== workspaceId || wakeTarget.sessionId !== sessionId)
     let held: { readonly text: string; readonly push: string } | undefined
     let eligible = false
     if (grant !== undefined) {
-      if (targetsAntigravity && (grant.wake || offTarget)) {
-        held = { text: `Autopilot needs you: confirm ${record.summary} (Antigravity actions require explicit owner confirmation on autonomous wakes)`, push: 'Autopilot needs you to confirm an action.' }
-      } else if (untargetedOrCrossWorkspaceWake) {
-        held = { text: `Autopilot needs you: confirm ${record.summary} (${wakeTarget === undefined ? 'untargeted background wake' : 'different workspace from this wake-up'})`, push: 'Autopilot needs you to confirm an action.' }
+      if (waking && wakeWorkspace !== workspaceId) {
+        held = { text: `Autopilot needs you: confirm ${record.summary} (${wakeWorkspace === undefined ? 'untargeted background wake' : 'different workspace from this wake-up'})`, push: 'Autopilot needs you to confirm an action.' }
       } else if (!hasScope(grant.owner, ownerGrants, accessTarget, scope, now)) {
         held = { text: `Autopilot needs you: ${grant.owner.displayName} cannot ${tool} here, so this waits for a person to confirm: ${record.summary}`, push: 'Autopilot needs you.' }
       } else eligible = true
@@ -319,8 +331,17 @@ export class ActionService {
     }
     this.q.insert.run(record.id, record.threadId, tool, workspaceId, sessionId ?? null, argsJson, argsHash, record.summary, JSON.stringify(record.targets),
       record.instanceId ?? null, record.targetRevision ?? null, requester.id, requester.displayName, record.idempotencyKey, now, record.expiresAt, now, auto ? 1 : 0)
-    if (auto && grant !== undefined) return await this.confirmAndDispatch(record.id, grant.owner, ownerGrants, undefined, true)
-    this.announce(record)
+    if (auto && grant !== undefined) return await this.confirmAndDispatch(record.id, grant.owner, ownerGrants, undefined, true, turn)
+    let hint: string | undefined
+    if (voice && privateOwner && this.currentHuman(requester).hubOwner && tool !== 'risk.execute' && voiceMode === undefined) {
+      const key = JSON.stringify([requester.id, workspaceId])
+      if (!this.voiceHinted.has(key)) {
+        this.voiceHinted.add(key)
+        hint = 'Autopilot is off for this workspace. Open Autopilot on the XERXES page and turn on Auto for voice actions.'
+        voice.onNotice?.(hint)
+      }
+    }
+    this.announce(record, hint)
     if (grant === undefined && input.turn?.trigger === 'watch') { try { this.options.onWatchCard?.(record) } catch (e) { this.options.onError?.(e, 'watch card') } }
     if (held !== undefined && grant !== undefined) { this.autopilotNote(record, grant.owner.id, held.text); await this.pushOwner(grant.owner.id, held.push) }
     return record
@@ -332,7 +353,12 @@ export class ActionService {
       const { message } = this.options.threads.append({ threadId: action.threadId, role: 'system', text, causalMessageId: action.id })
       this.options.threads.emit(action.threadId, 'supervisor.thread_event', { message: messageToWire(message) })
     }
-    if (hook !== undefined) try { hook({ workspaceId: action.workspaceId, ...(action.sessionId === undefined ? {} : { sessionId: action.sessionId }), ownerId, text }) } catch (e) { this.options.onError?.(e, 'autopilot notice') }
+    if (hook !== undefined) try {
+      hook({
+        workspaceId: action.workspaceId, ...(action.sessionId === undefined ? {} : { sessionId: action.sessionId }), ownerId, text,
+        ...(action.threadId === SHARED_THREAD_ID ? { causalMessageId: action.id } : {}),
+      })
+    } catch (e) { this.options.onError?.(e, 'autopilot notice') }
   }
 
   private async pushOwner(ownerId: string, body: string): Promise<void> {
@@ -374,8 +400,10 @@ export class ActionService {
     return this.confirmAndDispatch(id, human, grants, responseId, false)
   }
 
-  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean): Promise<ActionRecord> {
-    const signal = this.options.dispatchSignal?.()
+  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean, turn?: ActionTurnInfo): Promise<ActionRecord> {
+    const voice = turn?.voice, needsAuto = voice !== undefined || turn?.trigger !== undefined
+    const control = this.options.dispatchSignal?.()
+    const signal = voice && control ? AbortSignal.any([control, voice.signal]) : voice?.signal ?? control
     if (!this.transition(id, ['pending'], 'confirming', { confirmedBy: human.id, confirmedByName: human.displayName, ...(responseId === undefined ? {} : { responseId }), auto })) {
       const lost = this.load(id)
       if (lost.state === 'expired') throw new HubProtocolError('conflict', 'This confirmation expired. Ask XERXES again if you still want it.')
@@ -407,7 +435,16 @@ export class ActionService {
     if ((auto && liveHuman.hubOwner !== true) || changed !== undefined || !hasScope(liveHuman, this.options.identity.grantsFor(human.id), target, ACTION_SCOPE[confirming.tool], this.clock())) {
       return this.settle(this.finish(id, 'rejected', { reason: 'target_or_authority_changed' }, { code: 'conflict', message: changed ?? 'The confirming person’s authority changed.' }), human)
     }
-    const outcome = await this.dispatch(confirming, liveHuman, signal)
+    // Admission and audit both yield. Check again here and between the steps
+    // of a task start (open, connect, submit) or stop (pause, cancel).
+    const stillAllowed = (sessionId = confirming.sessionId): boolean =>
+      (!needsAuto || this.options.autopilotMode?.(confirming.workspaceId, human.id) === 'auto') &&
+      !(turn?.trigger && sessionId !== undefined && this.options.targets.isAntigravity?.(confirming.workspaceId, sessionId))
+    if (!stillAllowed()) {
+      return this.settle(this.finish(id, 'rejected', { reason: 'autopilot_changed' }, { code: 'forbidden', message: 'Autopilot is no longer allowed to act on this target.' }), human)
+    }
+    voice?.onAction?.(confirming.summary)
+    const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, signal)
     return this.disposed ? this.interrupted(confirming) : this.settle(this.finish(id, outcome.state, outcome.detail, outcome.error), human)
   }
 
@@ -490,7 +527,7 @@ export class ActionService {
     return { ok: true, live, liveGrants }
   }
 
-  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, signal?: AbortSignal): Promise<DispatchOutcome> {
+  private async dispatch(action: ActionRecord, confirmer: UserPrincipal, stillAllowed: (sessionId?: string) => boolean, signal?: AbortSignal): Promise<DispatchOutcome> {
     const args = action.args
     if (action.tool === 'risk.execute') {
       const host = this.options.risk
@@ -539,6 +576,9 @@ export class ActionService {
     const principal: HubPrincipal = { kind: 'agent', id: SUPERVISOR_PRINCIPAL_ID, displayName: SUPERVISOR_DISPLAY_NAME, onBehalfOf: action.requestedBy }
     let step = 0
     const send = async (command: HubCommandAction, sessionId: string | undefined, cmdArgs: Record<string, unknown>): Promise<StepResult> => {
+      if (!stillAllowed(sessionId)) {
+        return { state: 'rejected', error: { code: 'forbidden', message: 'Automatic dispatch is no longer allowed for this task.' } }
+      }
       const stepTarget = { workspaceId: action.workspaceId, ...(sessionId === undefined ? {} : { sessionId }) }
       const auth = this.checkAuthority(action, confirmer, stepTarget, signal); if (!auth.ok) return { state: 'rejected', ...(auth.outcome.error === undefined ? {} : { error: auth.outcome.error }) }
       const resource = sessionId === undefined ? ({ type: 'workspace', workspaceId: action.workspaceId } as const) : ({ type: 'session', workspaceId: action.workspaceId, sessionId } as const)

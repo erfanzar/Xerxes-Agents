@@ -10,7 +10,7 @@ import type { ConfirmationState, SupervisorConfirmation, SupervisorMessage, Supe
 import { activeAutopilotRows, autopilotPendingCount, autopilotThreadAvailable, isHubOwner } from '../../client/hubStore.js'
 import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
 import { splitCards, withRecords } from '../../client/supervisorRecords.js'
-import { liveSteps, stepPhrase } from '../../client/supervisorSteps.js'
+import { liveSteps, stepPhrase, threadTimeline } from '../../client/supervisorSteps.js'
 import { watchChipText } from '../../client/watch.js'
 import { useHubState, useNow, useServices } from '../context.js'
 import { supervisorHeading } from '../viewModel.js'
@@ -102,18 +102,31 @@ function ThreadFeed({ messages, confirmations, working, steps, idle, now, canAct
 }): ReactElement {
   const cards = splitCards(confirmations)
   const active = liveSteps(steps, messages)
+  const rows: (SupervisorMessage | SupervisorStep[])[] = []
+  for (const item of threadTimeline(withRecords(messages, cards.records), showSteps ? steps ?? [] : [])) {
+    const last = rows.at(-1)
+    if ('role' in item) rows.push(item)
+    else if (Array.isArray(last)) last.push(item)
+    else rows.push([item])
+  }
   return (
     <>
-      <ol className="blocks" aria-label={conversationLabel}>{withRecords(messages, cards.records).map(m => <ThreadMessage key={m.id} message={m} now={now} />)}</ol>
+      <ol className="blocks" aria-label={conversationLabel}>{rows.map(row => {
+        if (!Array.isArray(row)) return <ThreadMessage key={row.id} message={row} now={now} />
+        const failures = row.filter(s => s.state === 'error').length
+        return <li key={`steps:${row[0]!.id}`} className="block">
+          <details className="thread-progress">
+            <summary>{row.length} {row.length === 1 ? 'step' : 'steps'}{failures ? ` · ${failures} failed` : ''}</summary>
+            <ol className="live-steps__list" aria-label="Steps">
+              {row.map(s => <li key={s.id} className={`live-step live-step--${s.kind}`} data-state={s.state}>{s.kind === 'tool' ? <span className="live-step__mark" aria-hidden="true">{STEP_MARK[s.state]}</span> : null}<span>{s.text}</span></li>)}
+            </ol>
+          </details>
+        </li>
+      })}</ol>
       {cards.open.length === 0 ? null : <ul className="pending" aria-label={pendingLabel}>{cards.open.map(i => <ConfirmationCard key={i.id} item={i} canAct={canAct} onRespond={d => onRespond(i.id, d)} />)}</ul>}
       {showSteps && (working || active.length > 0) ? (
         <div role="status" aria-live="polite" className="live-steps">
-          <p className="working-line">{stepPhrase(active) ?? idle}</p>
-          {active.length === 0 ? null : (
-            <ol className="live-steps__list" aria-label="Steps">
-              {active.map(s => <li key={s.id} className={`live-step live-step--${s.kind}`} data-state={s.state}>{s.kind === 'tool' ? <span className="live-step__mark" aria-hidden="true">{STEP_MARK[s.state]}</span> : null}<span>{s.text}</span></li>)}
-            </ol>
-          )}
+          <p className="working-line">{stepPhrase(active, messages.findLast(m => m.role === 'user')?.at) ?? idle}</p>
         </div>
       ) : null}
     </>
@@ -207,7 +220,7 @@ export function XerxesTab(): ReactElement {
       <div className="page-head">
         <div className="page-title-group">
           <h1 id="xerxes-title" className="page-title page-title-compact">{supervisorHeading(config.config)}</h1>
-          <p className="xerxes-safety-note">Permissions stay human-only; risky actions always need the owner’s Confirm.</p>
+          <p className="xerxes-safety-note">Permissions stay human-only except for eligible Plan ready cards; risky actions always need the owner’s Confirm.</p>
         </div>
         <div className="page-actions">
           {supervisor.working === true ? <span className="chip xerxes-live-badge" role="status"><span className="live-pulse" aria-hidden="true" /><span>Working</span></span> : null}

@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import { desktopCall, desktopError, type RpcRecord } from './desktopRpc.js'
-import { SettingsRow } from './panelPrimitives.js'
+import { SettingsSwitchRow } from './panelPrimitives.js'
 import type { Snapshot } from './store.js'
 
 interface GuardState { readonly supported: boolean; readonly limitMb: number | null; readonly effectiveMb: number; readonly defaultMb: number; readonly totalMb: number; readonly environmentOverride: boolean }
@@ -57,7 +57,7 @@ export function MemoryGuardSetting({ snap }: { snap: Snapshot }): ReactElement |
     + (state.environmentOverride ? ' Set by XERXES_COMMAND_MEMORY_LIMIT_MB, which overrides this setting.' : '')
 
   return <>
-    <SettingsRow title="Memory guard" subtitle={subtitle} control={<button type="button" className={`switch${on ? ' is-on' : ''}`} role="switch" aria-checked={on} aria-label="Memory guard" aria-busy={busy} disabled={!state.supported || locked || state.environmentOverride} onClick={() => void save(on ? 0 : null)} />} />
+    <SettingsSwitchRow title="Memory guard" description={subtitle} checked={on} busy={busy} disabled={!state.supported || !online || state.environmentOverride} onChange={() => void save(on ? 0 : null)} />
     {on && state.supported && !state.environmentOverride && <form className="row memguard" onSubmit={e => { e.preventDefault(); applyDraft() }}>
       <label htmlFor={fieldId} className="memguard__field"><span>Limit per command</span><input id={fieldId} type="number" inputMode="decimal" min={0.5} step={0.5} value={draft} disabled={locked} aria-invalid={message?.kind === 'error' ? true : undefined} {...(message ? { 'aria-describedby': msgId } : {})} onChange={e => { setDraft(e.target.value); setMessage(null) }} aria-label="Memory limit in GB" /><span>GB</span></label>
       <button type="submit" className="btn" disabled={locked || !draft.trim() || unchanged}>{busy ? 'Saving…' : 'Save'}</button>

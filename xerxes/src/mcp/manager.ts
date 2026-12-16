@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { isDeepStrictEqual } from 'node:util'
 import { errorMessage, positiveInteger } from '../core/parse.js'
 import type { JsonObject } from '../types/toolCalls.js'
 import { MCPClient, type MCPToolCallOptions } from './client.js'
@@ -49,6 +50,12 @@ export class MCPServerQueueFullError extends Error {
     super(`MCP server '${serverName}' has reached its pending operation limit (${limit})`); this.name = new.target.name
   }
 }
+export class MCPCandidateConnectionError extends Error {
+  constructor() {
+    super('Could not connect to the MCP server or discover its capabilities; no settings were saved')
+    this.name = new.target.name
+  }
+}
 export class MCPCapabilityNotFoundError extends Error {
   constructor(readonly capability: 'prompt' | 'resource' | 'tool', readonly capabilityName: string) {
     super(`${capability} ${capabilityName} not found in any connected MCP server`); this.name = new.target.name
@@ -61,6 +68,9 @@ const normalizeName = (name: string): string => {
   return n
 }
 
+type FileSource = boolean | 'project'
+type SettingsChange = { kind: 'remove'; name: string } | { kind: 'create' | 'replace' | 'upsert'; config: MCPServerConfig }
+
 export class MCPManager {
   static readonly DEFAULT_MAX_PENDING_OPERATIONS_PER_SERVER = 1_000
   private readonly clientFactory: MCPClientFactory
@@ -72,6 +82,7 @@ export class MCPManager {
   private readonly pendingServerOperations = new Map<string, number>()
   private readonly capabilityListeners = new Set<(event: MCPCapabilitiesChangedEvent) => void>()
   private readonly configurations = new Map<string, MCPServerConfig>()
+  private readonly fileConfigurations = new WeakMap<MCPServerConfig, 'user' | 'project'>()
   private readonly registrationControllers = new Map<string, AbortController>()
   private readonly servers = new Map<string, MCPClientPort>()
   private readonly replacements = new Set<string>()
@@ -89,10 +100,24 @@ export class MCPManager {
     this.capabilityListeners.add(listener); return () => { this.capabilityListeners.delete(listener) }
   }
 
-  addServer(config: MCPServerConfig): Promise<boolean> {
+  fileSource(name: string): 'user' | 'project' | undefined {
+    const config = this.configurations.get(name)
+    return config && this.fileConfigurations.get(config)
+  }
+
+  isFileRegistration(name: string): boolean {
+    return this.fileSource(name) !== undefined
+  }
+
+  matchesConfiguration(config: MCPServerConfig): boolean {
+    return isDeepStrictEqual(this.configurations.get(config.name), config)
+  }
+
+  addServer(config: MCPServerConfig, fromFile: FileSource = false): Promise<boolean> {
     const normalized: MCPServerConfig = { ...config, name: normalizeName(config.name) }
     return this.enqueueServer(normalized.name, async () => {
-      if (this.servers.has(normalized.name)) return false
+      if (this.servers.has(normalized.name) || (fromFile && this.configurations.has(normalized.name))) return false
+      if (fromFile) this.fileConfigurations.set(normalized, fromFile === 'project' ? 'project' : 'user')
       this.registrationControllers.get(normalized.name)?.abort()
       this.registrationControllers.set(normalized.name, new AbortController())
       this.configurations.set(normalized.name, normalized)
@@ -109,50 +134,97 @@ export class MCPManager {
   }
 
   start(config: MCPServerConfig): Promise<boolean> { return this.addServer(config) }
-  replaceServer(value: unknown, signal?: AbortSignal, commit?: () => undefined): Promise<boolean> { return this.stageSettings(value, false, signal, commit) }
-  createServer(value: unknown, signal?: AbortSignal, commit?: () => undefined): Promise<boolean> { return this.stageSettings(value, true, signal, commit) }
+  replaceServer(value: unknown, signal?: AbortSignal, commit?: () => undefined, fromFile: FileSource = false): Promise<boolean> { return this.replace(value, false, signal, commit, fromFile) }
+  createServer(value: unknown, signal?: AbortSignal, commit?: () => undefined, fromFile: FileSource = false): Promise<boolean> { return this.replace(value, true, signal, commit, fromFile) }
 
-  private async stageSettings(value: unknown, create: boolean, signal?: AbortSignal, commit?: () => undefined): Promise<boolean> {
+  private async replace(value: unknown, create: boolean, signal?: AbortSignal, commit?: () => undefined, fromFile: FileSource = false): Promise<boolean> {
     const parsed = parseMcpServerConfig(value)
     if (!parsed.ok) throw new TypeError(parsed.error)
-    const config = parsed.config, token = {}
-    const baseline = await this.enqueueServer(config.name, async () => {
-      const prev = this.configurations.get(config.name)
-      if (create && prev) throw new Error('MCP server name already exists')
-      if (!create && !prev) throw new Error('MCP registration no longer exists; refresh settings')
-      if (this.replacements.has(config.name)) throw new Error('MCP configuration replacement already in progress')
-      this.replacements.add(config.name); this.replacementTokens.set(config.name, token)
-      return { config: prev, client: this.servers.get(config.name) }
-    }, signal)
-    const isCurrent = () => this.replacementTokens.get(config.name) === token
-      && this.configurations.get(config.name) === baseline.config && this.servers.get(config.name) === baseline.client
-    const secrets = [...mcpConfigSecrets(config), ...(baseline.config ? mcpConfigSecrets(baseline.config) : [])]
+    return MCPManager.stageSettings([this], { kind: create ? 'create' : 'replace', config: parsed.config }, signal, commit, fromFile)
+  }
+
+  // A single user file backs multiple workspaces. Prepare clients outside the
+  // queues so working tools remain usable until every candidate is ready.
+  static async stageSettings(managers: readonly MCPManager[], change: SettingsChange, signal?: AbortSignal, commit?: () => undefined, fromFile: FileSource = false): Promise<boolean> {
+    const name = change.kind === 'remove' ? change.name : change.config.name
+    const config = change.kind === 'remove' ? undefined : change.config
+    const token = {}
+    const stages = [...new Set(managers)].map(manager => ({
+      manager, reserved: false, previous: manager.configurations.get(name), client: manager.servers.get(name),
+      candidate: undefined as MCPClientPort | undefined,
+    }))
+    if (!stages.length) throw new Error('MCP settings host unavailable')
     const checkCancelled = () => { if (signal?.aborted) throw new DOMException('MCP configuration replacement cancelled', 'AbortError') }
-    let candidate: MCPClientPort | undefined, installed = false
-    try {
-      checkCancelled()
-      if (config.enabled !== false) candidate = await this.connectClient(config)
-      checkCancelled()
-      return await this.enqueueServer(config.name, async () => {
-        checkCancelled()
-        if (!isCurrent()) throw new Error('MCP registration changed; refresh settings before retrying')
-        commit?.()
-        this.registrationControllers.get(config.name)?.abort()
-        this.registrationControllers.set(config.name, new AbortController())
-        this.configurations.set(config.name, config)
-        if (candidate) this.servers.set(config.name, candidate); else this.servers.delete(config.name)
-        installed = true; this.failures.delete(config.name)
-        try { await baseline.client?.disconnect() } catch (e) { this.recordFailure(config.name, 'disconnect', e, undefined, secrets) }
-        return true
+    let installed = false
+    const prepare = async (stage: typeof stages[number]) => {
+      const { manager } = stage
+      await manager.enqueueServer(name, async () => {
+        stage.previous = manager.configurations.get(name)
+        stage.client = manager.servers.get(name)
+        if (change.kind === 'create' && stage.previous) throw new Error('MCP server name already exists')
+        if (change.kind === 'replace' && !stage.previous) throw new Error('MCP registration no longer exists; refresh settings')
+        if ((change.kind === 'remove' || change.kind === 'upsert') && stage.previous && manager.fileSource(name) !== 'user') {
+          throw new Error('MCP registration is not owned by the user settings file')
+        }
+        if (manager.replacements.has(name)) throw new Error('MCP configuration replacement already in progress')
+        manager.replacements.add(name)
+        manager.replacementTokens.set(name, token)
+        stage.reserved = true
       }, signal)
-    } catch (error) {
-      if (isCurrent()) this.recordFailure(config.name, 'replace', error, undefined, secrets)
-      if (signal?.aborted) throw new DOMException('MCP configuration replacement cancelled', 'AbortError')
-      throw new Error(scrubCredentials(errorMessage(error), secrets))
+      checkCancelled()
+      if (config && config.enabled !== false) {
+        try { stage.candidate = await manager.connectClient(config) }
+        catch {
+          const failure = new MCPCandidateConnectionError()
+          if (manager.replacementTokens.get(name) === token) manager.recordFailure(name, 'replace', failure)
+          throw failure
+        }
+      }
+    }
+    // Reservations exclude other replacements for this name. Drain in-flight
+    // calls, then commit and swap all registrations in one synchronous section.
+    const publish = async (index: number): Promise<void> => {
+      const stage = stages[index]
+      if (stage) return stage.manager.enqueueServer(name, async () => {
+        const { manager } = stage
+        if (manager.replacementTokens.get(name) !== token || manager.configurations.get(name) !== stage.previous || manager.servers.get(name) !== stage.client) {
+          throw new Error('MCP registration changed; refresh settings before retrying')
+        }
+        await publish(index + 1)
+      }, signal)
+      checkCancelled()
+      if (stages.some(s => s.candidate?.connected === false)) throw new MCPCandidateConnectionError()
+      commit?.()
+      for (const { manager, candidate } of stages) {
+        manager.registrationControllers.get(name)?.abort()
+        if (config) {
+          if (fromFile) manager.fileConfigurations.set(config, fromFile === 'project' ? 'project' : 'user')
+          manager.registrationControllers.set(name, new AbortController())
+          manager.configurations.set(name, config)
+        } else {
+          manager.registrationControllers.delete(name)
+          manager.configurations.delete(name)
+        }
+        if (candidate) manager.servers.set(name, candidate)
+        else manager.servers.delete(name)
+        manager.failures.delete(name)
+      }
+      installed = true
+    }
+    try {
+      const results = await Promise.allSettled(stages.map(prepare))
+      checkCancelled()
+      const failed = results.find(r => r.status === 'rejected')
+      if (failed) throw failed.reason
+      await publish(0)
+      return true
     } finally {
-      if (candidate && !installed) try { await candidate.disconnect() } catch (e) { if (isCurrent()) this.recordFailure(config.name, 'disconnect', e, undefined, secrets) }
-      this.replacements.delete(config.name)
-      if (this.replacementTokens.get(config.name) === token) this.replacementTokens.delete(config.name)
+      await Promise.all(stages.map(async ({ manager, client, candidate, reserved }) => {
+        if (!reserved) return
+        try { await (installed ? client : candidate)?.disconnect() }
+        catch { manager.recordFailure(name, 'disconnect', new Error('MCP client cleanup failed')) }
+        finally { manager.replacementTokens.delete(name); manager.replacements.delete(name) }
+      }))
     }
   }
 
@@ -319,7 +391,9 @@ export class MCPManager {
   }
 
   private recordFailure(name: string, operation: MCPServerLifecycleOperation, error: unknown, attempt?: number, secrets: readonly string[] = []): void {
-    const failure: MCPServerFailure = { name, operation, error: scrubCredentials(errorMessage(error), secrets), ...(attempt === undefined ? {} : { attempt }) }
+    // File-backed transports can echo arbitrary launch data, including short tokens.
+    const message = this.isFileRegistration(name) ? 'MCP operation failed; check server settings and connection.' : scrubCredentials(errorMessage(error), secrets)
+    const failure: MCPServerFailure = { name, operation, error: message, ...(attempt === undefined ? {} : { attempt }) }
     this.failures.set(name, failure)
     try { this.onFailure?.(failure) } catch { /* ignore */ }
   }

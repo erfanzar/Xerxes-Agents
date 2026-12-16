@@ -34,7 +34,7 @@ export const HUB_DAEMON_METHODS = [
   'runtime.status', 'session.active_list', 'session.list', 'session.status', 'session.history', 'session.search',
   'usage.report', 'subagent.inspect', 'superagent.observe', 'reasoning_levels', 'fetch_models', 'workspace.diff',
   'acp.agents', 'acp.list', 'swarm.status', 'swarm.board', 'swarm.read', 'hub.models.catalog',
-  'session.open', 'turn.submit', 'turn.steer', 'turn.cancel', 'permission_response', 'question_response',
+  'session.open', 'turn.submit', 'turn.steer', 'turn.cancel', 'permission_response', 'question_response', 'plan_response',
   'session.goal', 'set_model', 'set_reasoning', 'set_mode', 'subagent.steer', 'subagent.interrupt',
   'session.title', 'session.delete', 'acp.connect', 'acp.reconnect',
 ] as const

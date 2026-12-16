@@ -13,8 +13,9 @@ import { isoOr } from '../src/client/parse.js'
 import { createLocalSuperagentSession, type DesktopDotEntry, type DesktopInboxEntry, type DesktopJobEntry, type DesktopMemoryEntry, type DesktopWatchEntry, type LocalDaemonBridge } from '../src/desktop/renderer/localSuperagentClient.js'
 import { SuperagentAgentsPanel, SuperagentInboxPanel, SuperagentJobsPanel, SuperagentWatchesPanel } from '../src/desktop/renderer/SuperagentPanels.js'
 import { SupervisorView, type SuperagentExtras } from '../src/desktop/renderer/SupervisorPage.js'
-import { LiveSteps } from '../src/desktop/renderer/SupervisorThread.js'
-import { panelDraft } from '../src/desktop/renderer/panelDrafts.js'
+import { LiveSteps, ThreadMessages } from '../src/desktop/renderer/SupervisorThread.js'
+import { panelAttachments, panelDraft } from '../src/desktop/renderer/panelDrafts.js'
+import { supervisorSelection, type AttachmentResult } from '../src/desktop/superagentDrop.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
@@ -212,6 +213,46 @@ test('a command preview stays local to the pending card and cannot undo a cancel
   session.dispose()
 })
 
+test('local Autopilot keeps the workspace switch distinct from All and shows only confirmed changes', async () => {
+  const { bridge } = makeFakeBridge(), base = bridge.call
+  const row = { enabled: false, active: false, instruction: '', expires_at: null, enabled_by: null, updated_at: null, mode: 'auto' }
+  const all = { ...row, workspace_id: '*', label: 'All workspaces' }
+  const workspace = { ...row, workspace_id: 'ws1', label: 'Repo', enabled: true, active: true }
+  const settings = { can_edit: true, all, workspaces: [workspace] }
+  const session = createLocalSuperagentSession({ ...bridge, async call(method, params) {
+    if (method === 'superagent.open') return { ...await base(method, params) as object, autopilot_settings: settings }
+    expect(method).toBe('superagent.control')
+    expect(params).toEqual({ autopilot: { workspace_id: 'ws1', enabled: false } })
+    if (!workspace.enabled) return { ok: false }
+    workspace.enabled = false; workspace.active = false
+    return { ok: true, autopilot: { enabled: false, mode: 'auto' }, autopilot_settings: settings }
+  } })
+  try {
+    await session.open()
+    expect(session.getSnapshot().hub.autopilot).toMatchObject({ rows: [{ workspaceId: 'ws1', active: true }], all: { active: false } })
+    expect(await session.saveAutopilot({ workspaceId: 'ws1', enabled: false })).toBe(true)
+    expect(session.getSnapshot().hub.autopilot.rows[0]?.active).toBe(false)
+    expect(await session.saveAutopilot({ workspaceId: 'ws1', enabled: false })).toBe(false)
+    expect(session.getSnapshot().hub.autopilot.saveError).toContain('not confirmed')
+  } finally { session.dispose() }
+})
+
+test('an Autopilot event from expiry or another window replaces what the page shows', async () => {
+  const { bridge, emit } = makeFakeBridge(), base = bridge.call
+  const row = { workspace_id: '*', label: 'All workspaces', enabled: true, active: true, instruction: '', expires_at: null, enabled_by: null, updated_at: null, mode: 'auto' }
+  const settings = { can_edit: true, all: row, workspaces: [] }
+  const session = createLocalSuperagentSession({ ...bridge, call: async (method, params) =>
+    method === 'superagent.open' ? { ...await base(method, params) as object, autopilot_settings: settings } : base(method, params) })
+  try {
+    await session.open()
+    expect(session.getSnapshot().hub.autopilot.all?.active).toBe(true)
+    emit('superagent_event', { kind: 'autopilot', autopilot: { enabled: false, mode: 'auto' }, autopilot_settings: { ...settings, all: { ...row, enabled: false, active: false } } })
+    expect(session.getSnapshot().hub.autopilot.all).toMatchObject({ active: false, mode: 'auto' })
+    emit('superagent_event', { kind: 'autopilot', autopilot_settings: { all: 'junk' } })
+    expect(session.getSnapshot().hub.autopilot).toMatchObject({ phase: 'ready', all: { active: false } })
+  } finally { session.dispose() }
+})
+
 test('createLocalSuperagentSession hydrates state, handles live superagent_event, and routes dot sends', async () => {
   const { bridge, calls, emit } = makeFakeBridge()
   const session = createLocalSuperagentSession(bridge)
@@ -314,10 +355,15 @@ test('vibes.css unclips Desktop Inbox markdown bodies and removes phantom checkb
   ])
 })
 
-test('LiveSteps collapses bursts of >3 completed tool steps into a quiet disclosure while keeping running steps live', () => {
+test('a burst of tools is one disclosure in the thread with a single live status', () => {
   const mk = (id: string, text: string, state: SupervisorStep['state']): SupervisorStep => ({ id, turnId: 't1', kind: 'tool', text, state, at: '2026-12-08T22:00:00.000Z' })
-  const html = plain(renderToStaticMarkup(createElement(LiveSteps, { steps: [mk('1', 'Searching the web', 'done'), mk('2', 'Fetching a web page', 'done'), mk('3', 'Fetching a web page', 'done'), mk('4', 'Reading GitHub', 'done'), mk('5', 'Fetching a web page', 'running')], seconds: 12 })))
-  expectMarkupContainsAll(html, ['Used 4 tools', 'class="xstep" data-state="running"'])
+  const steps = [mk('1', 'Searching the web', 'done'), mk('2', 'Fetching a web page', 'done'), mk('3', 'Fetching a web page', 'done'), mk('4', 'Reading GitHub', 'done'), mk('5', 'Fetching a web page', 'running')]
+  const html = plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: [], steps, now: 0, label: 'Conversation' })))
+  expectMarkupContainsAll(html, ['5 steps</summary>', 'class="xstep" data-state="running"'])
+  expect(html.match(/<details/g)).toHaveLength(1)
+  const status = plain(renderToStaticMarkup(createElement(LiveSteps, { steps, seconds: 12 })))
+  expect(status).toContain('Fetching a web page…')
+  expect(status).not.toContain('Reading GitHub')
 })
 
 test('Supervisor reads real memory, schedule, watch interval and job evidence from daemon lists', async () => {
@@ -369,4 +415,91 @@ test('blank Satraps and Watches start with editable drafts rather than creating 
   expectMarkupContainsAll(watches, ['Watch a source', 'No saved text'])
   for (const html of [agents, watches]) { expect(html).toContain('Review in chat'); expect(html).toMatch(/type="submit"[^>]+disabled/) }
   expect(calls).toEqual([])
+})
+
+test('trusted paste preserves text, accepts bitmaps and Finder paths, and shares the form-wide drop and picker handler', async () => {
+  const calls: (string | Uint8Array)[] = []
+  const image = new File(['pixels'], 'image.png', { type: 'image/png' })
+  const native = ['shot.png', 'movie.mov', 'clip.mp4'].map(name => new File([], name))
+  let local = true, prevented = false
+  class Target {
+    closest(selector: string) { return selector === 'form.supervisor__dock' ? this : null }
+    hasAttribute() { return local }
+    matches() { return true }
+  }
+  class Picker extends Target { files = native; value = 'chosen' }
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'Element'), oldInput = Object.getOwnPropertyDescriptor(globalThis, 'HTMLInputElement')
+  Object.assign(globalThis, { Element: Target, HTMLInputElement: Picker })
+  async function receive(type: string, files: File[], text = '', trusted = true) {
+    prevented = false
+    const target = type === 'change' ? new Picker() : new Target()
+    const transfer = { files, types: files.length ? ['Files'] : ['text/plain'], getData: () => text }
+    let pending: readonly Promise<AttachmentResult>[] = []
+    const event = { type, target, isTrusted: trusted, preventDefault: () => { prevented = true },
+      ...(type === 'paste' ? { clipboardData: transfer } : type === 'change' ? {} : { dataTransfer: transfer }) }
+    supervisorSelection(event as unknown as Event, f => native.includes(f) ? '/Desktop/' + f.name : '', async source => {
+      calls.push(source)
+      return { ok: true, attachment: { id: 'a', name: 'shot.png', kind: 'image' } }
+    }, files => { pending = files })
+    if (target instanceof Picker) expect(target.value).toBe('')
+    return Promise.all(pending)
+  }
+  try {
+    expect(await receive('paste', [], '/private/forged.mov')).toEqual([])
+    expect(prevented).toBe(false)
+    expect(await receive('drop', native, '', false)).toEqual([])
+    expect(await receive('dragover', native)).toEqual([])
+    expect(prevented).toBe(true)
+    await receive('paste', [image], 'Keep this text')
+    expect(prevented).toBe(false)
+    await receive('paste', [image])
+    expect(prevented).toBe(true)
+    expect(calls).toEqual([new TextEncoder().encode('pixels'), new TextEncoder().encode('pixels')])
+    for (const type of ['paste', 'drop', 'change']) {
+      await receive(type, native)
+      expect(calls.slice(-3)).toEqual(native.map(f => '/Desktop/' + f.name))
+    }
+    await expect(receive('paste', [new File(['unsupported'], 'a.heic', { type: 'image/heic' })])).rejects.toThrow('HEIC')
+    expect(await receive('drop', [...native, ...native])).toMatchObject([{ ok: false, error: expect.stringContaining('4') }])
+    local = false
+    expect(await receive('paste', native)).toMatchObject([{ ok: false, error: expect.stringContaining('Hub and Satrap') }])
+    expect(calls).toHaveLength(11)
+  } finally {
+    if (old) Object.defineProperty(globalThis, 'Element', old)
+    else Reflect.deleteProperty(globalThis, 'Element')
+    if (oldInput) Object.defineProperty(globalThis, 'HTMLInputElement', oldInput)
+    else Reflect.deleteProperty(globalThis, 'HTMLInputElement')
+  }
+})
+
+test('attachment drafts survive failed sends, are isolated by recipient, and send only IDs', async () => {
+  const { bridge, calls, emit } = makeFakeBridge()
+  const session = createLocalSuperagentSession(bridge)
+  await session.open()
+  const draft = panelAttachments('local-media'), text = panelDraft('local-media')
+  const attachment = { id: 'c'.repeat(32), kind: 'video' as const, name: 'demo.mov' }
+  const result = Promise.resolve({ ok: true as const, attachment })
+  const task = draft.attach([result])
+  expect(draft.pending()).toBe(1)
+  await task
+  expect(await draft.attach([result,result,result,result])).toContain('4')
+  expect(draft.read()).toEqual([attachment])
+  const sent = draft.take()
+  text.write('newer')
+  text.restore('unsent')
+  draft.restore(sent)
+  expect(text.read()).toBe('unsent\n\nnewer')
+  expect(panelAttachments('satrap').read()).toEqual([])
+  expect(await session.send('', undefined, draft.read().map(f => f.id))).toBe(true)
+  expect(calls.at(-1)).toEqual({ method: 'superagent.send', params: { text: '', attachment_ids: [attachment.id] } })
+  emit('superagent_event', { kind: 'message', message: { role: 'user', id: 'sent', text: 'Watch', attachments: [attachment] } })
+  const message = session.getSnapshot().hub.supervisor.messages.at(-1)!
+  expect(message.attachments).toEqual([attachment])
+  expect(renderToStaticMarkup(createElement(ThreadMessages, { messages: [message], now: Date.now(), label: 'Chat' }))).toContain('demo.mov')
+  await session.selectDot('dot-1')
+  expect(await session.send('no', undefined, [attachment.id])).toBe(false)
+  draft.remove(attachment.id)
+  expect(draft.read()).toEqual([])
+  text.write('')
+  session.dispose()
 })

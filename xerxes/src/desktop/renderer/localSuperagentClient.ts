@@ -2,8 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { AutopilotInput, SupervisorConfigInput, SupervisorOptionsInput } from '../../client/hubController.js'
-import { parseConfirmation, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
-import { initialHubState, initialSupervisorConfig, withStep, type HubState } from '../../client/hubStore.js'
+import { parseAutopilotView, parseConfirmation, parseSupervisorMessage, parseSupervisorStep, parseWorkingSince, type SupervisorAttachment, type SupervisorConfirmation, type SupervisorMessage, type SupervisorStep } from '../../client/hubParsers.js'
+import { initialHubState, initialSupervisorConfig, withStep, type AutopilotState, type HubState } from '../../client/hubStore.js'
 import type { AutopilotRow, EffortOption, MachineView, ModelOption, ProfileOption, WorkspaceView } from '../../client/hubTypes.js'
 import { parseSuperagentControl, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
 import { upsertById } from '../../client/superagentCore.js'
@@ -12,6 +12,15 @@ import { compactObj, isPlainObject, mapFiltered, num as numOpt, trimStr } from '
 export interface LocalDaemonBridge {
   call(method: string, params?: Record<string, unknown>): Promise<unknown>
   onEvent(handler: (event: { type: string; payload: Record<string, unknown> }) => void): () => void
+}
+
+function localMessage(raw: unknown): SupervisorMessage | undefined {
+  const message = parseSupervisorMessage(raw)
+  if (message?.role !== 'user' || !isPlainObject(raw) || !Array.isArray(raw.attachments)) return message
+  const attachments = raw.attachments.slice(0, 4).flatMap<SupervisorAttachment>(a =>
+    isPlainObject(a) && typeof a.id === 'string' && /^[a-f0-9]{32}$/.test(a.id) && typeof a.name === 'string'
+      && (a.kind === 'image' || a.kind === 'video') ? [{ id: a.id, name: a.name, kind: a.kind }] : [])
+  return { ...message, attachments }
 }
 export interface DesktopDotEntry {
   readonly id: string; readonly name: string; readonly role: string; readonly status: 'active' | 'paused' | 'retired'
@@ -44,7 +53,9 @@ export interface DesktopJobEntry {
   readonly evidence?: readonly { summary: string; verdict: string; attempt: number }[]
 }
 type PanelName = 'dots' | 'watches' | 'inbox' | 'jobs'
+export interface VoiceEvent { readonly id: string; readonly sentence?: string; readonly stop?: string }
 export interface LocalSuperagentSnapshot {
+  readonly liveVoice?: boolean
   readonly panelErrors: Readonly<Partial<Record<PanelName, string>>>
   readonly hub: HubState; readonly hostname: string; readonly dots: readonly DesktopDotEntry[]; readonly dotsLoading: boolean
   readonly activeDotId: string | null; readonly activeDot: DesktopDotEntry | null; readonly inbox: readonly DesktopInboxEntry[]
@@ -58,7 +69,8 @@ export interface LocalSuperagentSession {
   getSnapshot(): LocalSuperagentSnapshot
   open(dotId?: string | null): Promise<void>
   selectDot(dotId: string | null): Promise<void>
-  send(text: string): Promise<boolean>
+  send(text: string, voiceId?: string, attachmentIds?: readonly string[]): Promise<boolean>
+  onVoice(listener: (event: VoiceEvent) => void): () => void
   cancel(): Promise<boolean>
   respond(confirmationId: string, decision: 'confirm' | 'cancel'): Promise<void>
   loadModelOptions(input: SupervisorOptionsInput): Promise<void>
@@ -201,6 +213,15 @@ const localMachine = (hostname: string, workspaceIds: readonly string[] = []): M
 const makeLocalAutopilotRow = (enabled: boolean, mode: 'auto' | 'observe'): AutopilotRow =>
   ({ workspaceId: '*', label: 'All local workspaces', enabled, instruction: '', expiresAt: null, enabledBy: null, updatedAt: null, active: enabled, mode })
 
+function localAutopilot(raw: Record<string, unknown>): AutopilotState {
+  const view = parseAutopilotView(raw.autopilot_settings)
+  if (view) return { phase: 'ready', canEdit: view.canEdit, rows: view.workspaces, ...(view.all ? { all: view.all } : {}), unsupported: false }
+  if (raw.autopilot_settings !== undefined) throw new Error('Invalid Autopilot settings')
+  const legacy = raw.autopilot
+  const all = isPlainObject(legacy) ? makeLocalAutopilotRow(legacy.enabled === true, legacy.mode === 'observe' ? 'observe' : 'auto') : undefined
+  return { phase: 'ready', canEdit: true, rows: [], ...(all ? { all } : {}), unsupported: false }
+}
+
 function parseControlSnapshot(raw: unknown): SuperagentControlSnapshot {
   if (isPlainObject(raw) && isPlainObject(raw.control) && isPlainObject(raw.usage)) return parseSuperagentControl(raw)
   const src = isPlainObject(raw) ? raw : {}, usage = isPlainObject(src.usage) ? src.usage : {}
@@ -223,6 +244,7 @@ function changedSince<T>(previous: readonly T[], current: readonly T[]): readonl
 
 export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSuperagentSession {
   let disposed = false
+  const voiceListeners = new Set<(event: VoiceEvent) => void>()
   const listeners = new Set<() => void>(), controlListeners = new Set<() => void>()
   let controlView: SuperagentControlView = { phase: 'idle' }
   const publishControl = (next: SuperagentControlView): void => { controlView = next; for (const l of controlListeners) l() }
@@ -301,7 +323,11 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     const p = event.payload, kind = trimStr(p.kind)
     if (!kind) return
     const sameThread = (trimStr(p.dot_id) ?? null) === snapshot.activeDotId
-    if (kind === 'message' && sameThread) { const m = parseSupervisorMessage(p.message); if (m) patchSup(s => ({ ...s, messages: upsertById(s.messages, m, 10_000) })) }
+    if (kind === 'voice' && sameThread && !snapshot.activeDotId) {
+      const id = trimStr(p.message_id), sentence = trimStr(p.sentence), stop = trimStr(p.stop)
+      if (id && (sentence || stop)) for (const listener of voiceListeners) listener({ id, ...compactObj({ sentence, stop }) })
+    }
+    else if (kind === 'message' && sameThread) { const m = localMessage(p.message); if (m) patchSup(s => ({ ...s, messages: upsertById(s.messages, m, 10_000) })) }
     else if (kind === 'step' && sameThread) { const st = parseSupervisorStep(p.step); if (st) patchSup(s => ({ ...s, steps: withStep(s.steps, st) })) }
     else if ((kind === 'status' || kind === 'working') && sameThread && typeof p.working === 'boolean') {
       activityRevision++
@@ -316,6 +342,10 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       }
     }
     else if (kind === 'config') patchCfg((c, prev) => ({ ...parseLocalConfig(p.config, prev.hostname), options: c.options }))
+    else if (kind === 'autopilot') {
+      // Autopilot can expire, or change in another window, while this page is open.
+      try { const autopilot = localAutopilot(p); update(prev => ({ ...prev, hub: { ...prev.hub, autopilot: { ...autopilot, ...compactObj({ savingId: prev.hub.autopilot.savingId }) } } })) } catch { /* keep the last readable settings */ }
+    }
     else if (kind === 'dots' && Array.isArray(p.dots)) applyDots(mapFiltered(p.dots, parseDot))
     else if (kind === 'inbox') {
       const incoming = parseInboxItem(p.item)
@@ -341,7 +371,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       }
       const hostname = trimStr(raw.hostname) ?? 'This Mac'
       const live = snapshot.hub.supervisor
-      let messages: readonly SupervisorMessage[] = mapFiltered(raw.messages, parseSupervisorMessage)
+      let messages: readonly SupervisorMessage[] = mapFiltered(raw.messages, localMessage)
       let confirmations: readonly SupervisorConfirmation[] = mapFiltered(raw.confirmations, parseConfirmation)
       for (const m of changedSince(previous.messages, live.messages)) messages = upsertById(messages, m, 10_000)
       for (const c of changedSince(previous.confirmations, live.confirmations)) confirmations = upsertById(confirmations, c, 10_000)
@@ -361,30 +391,41 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
           workspaces[id] = { id, label: trimStr(item.label) ?? id, health: 'online', models: [], efforts: [] }
         }
       }
-      const ap = isPlainObject(raw.autopilot) ? makeLocalAutopilotRow(raw.autopilot.enabled === true, raw.autopilot.mode === 'observe' ? 'observe' : 'auto') : undefined
+      const autopilot = localAutopilot(raw)
       if (raw.control !== undefined) publishControl({ phase: 'ready', data: parseControlSnapshot(raw.control) })
       const working = opening === activityRevision ? raw.working === true : snapshot.hub.supervisor.busy
       const workingSince = opening === activityRevision ? parseWorkingSince(working, raw.working_since) : snapshot.hub.supervisor.workingSince ?? null
       update(p => ({
-        ...p, hostname, dots, activeDot, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
+        ...p, hostname, dots, activeDot, liveVoice: raw.live_voice === true, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
         hub: {
           ...p.hub, connection: { state: 'live' }, selfUserId: 'local-owner',
           machines: { phase: 'ready', list: [localMachine(hostname, workspaceIds)] }, workspaces,
           supervisor: { phase: 'ready', busy: working, working, workingSince, messages, confirmations, steps },
           supervisorConfig: p.hub.supervisorConfig.config !== before.hub.supervisorConfig.config ? p.hub.supervisorConfig
             : { ...parseLocalConfig(raw.config, hostname), options: p.hub.supervisorConfig.options },
-          autopilot: { phase: 'ready', canEdit: true, ...(ap === undefined ? {} : { all: ap }), rows: [], unsupported: false },
+          autopilot: p.hub.autopilot === before.hub.autopilot ? autopilot : p.hub.autopilot,
         },
       }))
       for (const card of confirmations) void loadRunPreview(card)
     } catch (e) { if (current()) patchSup(s => ({ ...s, phase: 'error', error: errText(e, 'Unable to connect to Local Superagent.') })) }
   }
 
-  const send = async (text: string): Promise<boolean> => {
+  const send = async (text: string, voiceId?: string, attachmentIds?: readonly string[]): Promise<boolean> => {
+    if (attachmentIds?.length && (voiceId || snapshot.activeDotId || disposed)) return false
+    if (voiceId && (disposed || snapshot.activeDotId || !snapshot.liveVoice)) return false
     const request = openRevision, revision = activityRevision
     const current = () => !disposed && request === openRevision
     try {
-      const raw = await bridge.call('superagent.send', snapshot.activeDotId ? { text, dot_id: snapshot.activeDotId } : { text })
+      const raw = await bridge.call('superagent.send', voiceId ? { text, source: 'voice', message_id: voiceId }
+        : snapshot.activeDotId ? { text, dot_id: snapshot.activeDotId } : { text, ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}) })
+      if (voiceId) {
+        // A permission or card may have arrived before its desktop event.
+        if (current() && isPlainObject(raw) && raw.approval_pending === true) {
+          for (const listener of voiceListeners) listener({ id: voiceId, stop: 'approval_pending' })
+          return false
+        }
+        return isPlainObject(raw) && raw.accepted === true && raw.message_id === voiceId
+      }
       if (!isPlainObject(raw) || raw.accepted !== true) {
         if (current()) patchSup(s => ({ ...s, error: isPlainObject(raw) && typeof raw.error === 'string' ? raw.error : 'Message was not accepted.' }))
         return false
@@ -454,14 +495,17 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
   }
 
   const saveAutopilot = async (input: AutopilotInput): Promise<boolean> => {
-    const targetId = input.workspaceId ?? '*'
+    if (snapshot.hub.autopilot.savingId !== undefined) return false
+    const targetId = input.workspaceId
     update(p => ({ ...p, hub: { ...p.hub, autopilot: { ...p.hub.autopilot, savingId: targetId } } }))
     try {
-      const res = await bridge.call('superagent.control', { autopilot: { workspace_id: targetId, enabled: input.enabled, ...(input.mode === undefined ? {} : { mode: input.mode }) } })
+      const res = await bridge.call('superagent.control', { autopilot: {
+        workspace_id: targetId, enabled: input.enabled, ...compactObj({ mode: input.mode, instruction: input.instruction, expires_at: input.expiresAt }),
+      } })
       if (disposed) return false
-      const ap = isPlainObject(res) && isPlainObject(res.autopilot) ? res.autopilot : undefined
-      const row = makeLocalAutopilotRow(ap ? ap.enabled === true : input.enabled, ap?.mode === 'observe' || input.mode === 'observe' ? 'observe' : 'auto')
-      update(p => { const { savingId: _s, saveError: _e, ...rest } = p.hub.autopilot; return { ...p, hub: { ...p.hub, autopilot: { ...rest, all: row } } } })
+      if (!isPlainObject(res) || res.ok !== true || !isPlainObject(res.autopilot)) throw new Error('Autopilot change was not confirmed')
+      const autopilot = localAutopilot(res)
+      update(p => ({ ...p, hub: { ...p.hub, autopilot } }))
       return true
     } catch (e) {
       if (!disposed) update(p => { const { savingId: _s, ...rest } = p.hub.autopilot; return { ...p, hub: { ...p.hub, autopilot: { ...rest, saveError: errText(e, 'Autopilot save failed') } } } })
@@ -512,6 +556,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     open,
     selectDot: dotId => open(dotId),
     send,
+    onVoice(listener) { voiceListeners.add(listener); return () => { voiceListeners.delete(listener) } },
     async cancel() {
       const request = openRevision
       try {
@@ -583,6 +628,6 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       const jobs = mapFiltered(await list('jobs'), parseJob)
       update(p => ({ ...p, jobs }))
     }),
-    dispose() { disposed = true; unsubEvents(); listeners.clear(); controlClient.dispose() },
+    dispose() { disposed = true; unsubEvents(); voiceListeners.clear(); listeners.clear(); controlClient.dispose() },
   }
 }

@@ -11,12 +11,17 @@ import { scanContextContent } from '../security/promptScanner.js'
 export const PROJECT_AGENTS_DIR = '.agents'
 export const PROJECT_AGENT_CONTEXT_FILES = ['AGENTS.md', 'SKILL_MAP.md', 'ops/OPS.md', 'projects/README.md'] as const
 
+const ON_DEMAND_DIRS = ['commands', 'agents'] as const
 const CONTEXT_ROOTS = [
-  { name: '.agents', excluded: ['skills'], priority: PROJECT_AGENT_CONTEXT_FILES },
+  { name: '.agents', excluded: ['skills', ...ON_DEMAND_DIRS], priority: PROJECT_AGENT_CONTEXT_FILES },
   { name: '.xerxes', excluded: ['agents', 'skills', 'commands', 'plugins', 'review', 'reports', 'lessons', 'memory'], priority: ['AGENTS.md', 'README.md', 'repo-map.yaml', 'repo-map.yml', 'ops/OPS.md', 'projects/README.md'] },
 ] as const
 const MAX_DISCOVERED_CONTEXT_FILES = 200
 const MAX_DISCOVERY_DEPTH = 8
+const MAX_ON_DEMAND_PATHS = 24
+const MAX_ON_DEMAND_BYTES = 1_600
+const MAX_ON_DEMAND_DIRECTORIES = 200
+const SAFE_INDEX_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?![\s\S])/
 
 export interface ProjectAgentWorkspaceContextOptions {
   readonly agentsDir: string; readonly loadedFiles: readonly string[]; readonly prompt: string; readonly root: string
@@ -64,7 +69,46 @@ export async function loadProjectAgentWorkspace(
       parts.push('', `## ${ctxRoot.name}/${rel}`, scanContextContent(content, `Project agent workspace: ${candidate}`).trim())
     }
   }
-  return new ProjectAgentWorkspaceContext({ root, agentsDir, prompt: loadedFiles.length ? parts.join('\n').trim() : '', loadedFiles })
+  const onDemandPaths = await projectOnDemandPaths(agentsDir)
+  if (onDemandPaths.length) parts.push('', '## On-demand project commands and specialists',
+    'Read the relevant project-relative file with normal file tools only when needed.', ...onDemandPaths)
+  return new ProjectAgentWorkspaceContext({ root, agentsDir, prompt: loadedFiles.length || onDemandPaths.length ? parts.join('\n').trim() : '', loadedFiles })
+}
+
+async function projectOnDemandPaths(agentsDir: string): Promise<string[]> {
+  const paths: string[] = []
+  let bytes = 0, directories = 0
+  // Unlike the existing eager context, the index only advertises direct project paths,
+  // never aliases (including a .agents symlink into .xerxes or another subtree).
+  async function entriesAt(dir: string): Promise<Dirent[]> {
+    try {
+      if (!(await lstat(dir)).isDirectory() || await realpath(dir) !== dir) return []
+      const entries = await readdir(dir, { withFileTypes: true })
+      return entries.some(e => e.name === '.git') ? [] : entries
+    } catch { return [] }
+  }
+  if (!(await entriesAt(agentsDir)).length) return paths
+
+  async function walk(dir: string, label: string, depth: number): Promise<void> {
+    if (depth > MAX_DISCOVERY_DEPTH || paths.length >= MAX_ON_DEMAND_PATHS || directories >= MAX_ON_DEMAND_DIRECTORIES) return
+    directories++
+    const entries = (await entriesAt(dir)).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    for (const entry of entries) {
+      if (paths.length >= MAX_ON_DEMAND_PATHS) break
+      if (!SAFE_INDEX_SEGMENT.test(entry.name) || entry.name === 'node_modules') continue
+      const path = `${label}/${entry.name}`
+      const line = `- \`${path}\``
+      if (bytes + line.length + 1 > MAX_ON_DEMAND_BYTES) continue
+      if (entry.isDirectory()) await walk(join(dir, entry.name), path, depth + 1)
+      else if (entry.isFile() && entry.name.endsWith('.md')) {
+        paths.push(line)
+        bytes += line.length + 1 // Only ASCII path segments are admitted.
+      }
+    }
+  }
+
+  for (const subdir of ON_DEMAND_DIRS) await walk(join(agentsDir, subdir), `${PROJECT_AGENTS_DIR}/${subdir}`, 0)
+  return paths
 }
 
 async function canonicalDirOrLexical(path: string): Promise<string> {

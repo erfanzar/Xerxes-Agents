@@ -5,7 +5,7 @@ import { expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import type { SupervisorConfirmation, SupervisorMessage } from '../src/client/hubParsers.js'
+import { parseSupervisorMessage, type SupervisorConfirmation, type SupervisorMessage } from '../src/client/hubParsers.js'
 import { isOpenCard, withRecords } from '../src/client/supervisorRecords.js'
 import { ThreadMessages, VISIBLE_EVENTS, noticeTone, threadItems } from '../src/desktop/renderer/SupervisorThread.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
@@ -95,4 +95,48 @@ test('rendered: records are quiet event lines, and a failed one is marked as an 
   expect(html.indexOf('data-tone="error"')).toBeGreaterThan(html.indexOf('</details>'))
   expect(html).toContain('Task update sent automatically')
   expect(html.indexOf('Task update sent automatically')).toBeLessThan(html.indexOf('Done.'))
+})
+
+test('one compact blocked script replaces both the shared receipt and its action, including on older hosts', () => {
+  const summary = 'Run workspace script: echo "release"…', message = 'Workspace script blocked: package publishing is blocked; use Tier-D propose_risky_action'
+  const record = card('c1', { tool: 'workspace.run', state: 'failed', summary, message, targets: ['Xerxes-Agents'] })
+  const receipt = system('notice', `Autopilot needs you: this was not done: ${summary} ${message}`, 2)
+  for (const notice of [receipt, { ...receipt, causalMessageId: 'c1' }]) {
+    const html = render([notice, user('u', 'status', 3)], [record])
+    expect(html.match(/class="xevent__issue"/g)).toHaveLength(1)
+    expect(html).not.toContain('Autopilot needs you')
+    const [closed, details] = html.split('</summary>')
+    expect(closed).toContain('Script blocked')
+    expect(closed).not.toMatch(/echo|Tier-D/)
+    expect(details).toMatch(/Xerxes-Agents.*echo.*Shortened preview.*propose_risky_action.*status/s)
+  }
+  const unrelated = { ...receipt, causalMessageId: 'different' }
+  expect(withRecords([unrelated, receipt, { ...receipt, id: 'later', at: at(8) }], [record]).map(m => m.id)).toEqual(['notice', 'card:c1', 'later'])
+  const expiredSnapshot = render([receipt])
+  expect(expiredSnapshot.split('</summary>')[0]).toContain('Script blocked')
+  expect(expiredSnapshot.split('</summary>')[0]).not.toContain('echo')
+  expect(expiredSnapshot).toContain('propose_risky_action')
+})
+
+test('matched receipts keep their order and never obscure unrelated warnings, user text or unknown outcomes', () => {
+  const ok = card('a', { confirmedBy: 'You' }), fail = card('b', { state: 'failed', message: 'Connection lost' })
+  const text = 'Autopilot did: Steer it (on behalf of You)'
+  const rows = [
+    system('sent', text, 2), { ...system('other', 'Autopilot needs you: check permissions', 3), causalMessageId: 'b' },
+    user('prompt', text, 4), { ...system('outcome', 'Autopilot needs you: the outcome is unknown: Steer it Connection lost', 4), causalMessageId: 'b' },
+  ]
+  expect(withRecords(rows, [ok, fail]).map(m => m.id)).toEqual(['card:a', 'other', 'prompt', 'card:b'])
+  const html = render(rows, [ok, fail])
+  expect(html.match(/Autopilot did:/g)).toHaveLength(1)
+  expect(html).toMatch(/check permissions.*data-turn-anchor="prompt".*outcome unknown.*Connection lost/s)
+  expect(html).not.toContain('Task update failed')
+})
+
+test('successful work after a stop stays after it and old timeout notices do not suggest an infinite wait', () => {
+  const text = 'XERXES stopped: it could not reach its model (the model opus on profile p did not answer within Infinity seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)'
+  const stopped = parseSupervisorMessage(system('stop', text, 2))!
+  expect(parseSupervisorMessage(user('u', text, 1))?.text).toBe(text)
+  const html = render([stopped], [card('before', { createdAt: at(1), summary: 'First action' }), card('after', { createdAt: at(3), summary: 'Later action' })])
+  expect(html).toMatch(/First action.*Model timed out.*Later action/s)
+  expect(html).not.toMatch(/Infinity|XERXES_HUB_MODEL_TIMEOUT_MS/)
 })

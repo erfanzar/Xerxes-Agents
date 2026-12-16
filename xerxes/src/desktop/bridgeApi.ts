@@ -20,12 +20,15 @@ import {
 } from './chatMediaShared.js'
 import { FILE_ACTION_CHANNEL, asFileActionResult, fileActionRequestOf, type FileActionResult } from './fileActionShared.js'
 import { parseFreshDraft, type FreshDraft } from './freshTask.js'
+import { voiceViewOf, type VoiceView } from './voiceView.js'
+import type { AttachmentListener } from './superagentDrop.js'
 import {
   APPEARANCE_PUSH_CHANNEL, SET_APPEARANCE_CHANNEL, normalizeVscodeAppearance, validateVscodeAppearancePatch,
   type VscodeAppearance,
 } from './vscodeAppearanceShared.js'
 
 export interface BridgeTransport {
+  onSuperagentFiles?(listener: AttachmentListener): () => void
   invoke(channel: string, ...args: unknown[]): Promise<unknown>
   on(channel: string, listener: (value: unknown) => void): () => void
   setZoomFactor(factor: number): void
@@ -35,13 +38,18 @@ export const SUPERAGENT_CALL_CHANNEL = 'superagent:call'
 export const SUPERAGENT_EVENT_CHANNEL = 'superagent:event'
 export const SUPERAGENT_ALLOWED_METHODS: ReadonlySet<string> = new Set([
   'superagent.open', 'superagent.send', 'superagent.cancel', 'superagent.respond', 'superagent.config',
+  'superagent.preview', 'superagent.discard',
   'superagent.list', 'superagent.control', 'provider_list', 'provider_models', 'provider.list', 'model.catalog',
 ])
 
 const METHOD = /^[A-Za-z0-9_.]{1,128}$/
 const SESSION_RE = /^[a-zA-Z0-9_-]{1,256}$/
 const ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
-const VOICE_ACTIONS = new Set(['options', 'check', 'transcribe', 'cancel', 'stream-start', 'stream-audio', 'stream-finish', 'stream-cancel'])
+const VOICE_ACTIONS = new Set([
+  'call-prepare', 'call-progress', 'call-view', 'call-synthesize', 'call-phonon', 'call-phonon-stop', 'speaker-check', 'speaker-preview',
+  'options', 'check', 'transcribe', 'cancel', 'stream-start', 'stream-audio', 'stream-finish', 'stream-cancel',
+  'model-state', 'model-download', 'model-cancel', 'model-remove', 'wake-state', 'wake-recognize',
+])
 const UPDATE_ACTIONS = new Set(['state', 'check', 'install', 'skip', 'dismiss', 'open-release'])
 const REMOTE_ACTIONS = new Set([
   'list', 'hosts', 'browse', 'save', 'remove', 'connect', 'cancel', 'status', 'provider-setup', 'provider-activity',
@@ -128,6 +136,7 @@ function invokeAction(transport: BridgeTransport, channel: string, allowed: Read
 
 export function createBridge(transport: BridgeTransport) {
   return {
+    ...(transport.onSuperagentFiles ? { onSuperagentFiles: transport.onSuperagentFiles } : {}),
     setZoomFactor(factor: unknown): void {
       if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0.5 || factor > 3) throw new TypeError('invalid zoom factor')
       transport.setZoomFactor(factor)
@@ -167,6 +176,8 @@ export function createBridge(transport: BridgeTransport) {
       return transport.invoke('desktop:activate-context', id, sessionId) as Promise<void>
     },
     voice: (action: string, params: unknown = {}): Promise<unknown> => invokeAction(transport, 'desktop:voice', VOICE_ACTIONS, 'Unknown dictation action', action, params),
+    onVoiceView: (handler: (view: VoiceView | null | 'end' | 'show') => void) =>
+      transport.on('desktop:voice-view', value => handler(value === 'end' || value === 'show' ? value : voiceViewOf(value))),
     appUpdate: (action: string): Promise<unknown> =>
       UPDATE_ACTIONS.has(action) ? transport.invoke('desktop:app-update', action) : Promise.reject(new Error('Unknown update action')),
     onAppUpdate: (handler: unknown): (() => void) => safeOn(transport, 'desktop:app-update-state', handler, v => v),

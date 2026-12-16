@@ -40,6 +40,7 @@ const SPECS: Record<HubCommandAction, readonly [HubScope, string, Record<string,
   'question.respond': ['question.respond', 'question_response', { request_id: 'q1', answers: { a: 'b' } }],
   'question.answer': ['question.delegated', 'question_response', { request_id: 'q1', answers: { a: 'b' } }],
   'permission.answer': ['permission.delegated', 'permission_response', { request_id: 'p1', response: 'approve' }],
+  'plan.answer': ['permission.delegated', 'plan_response', { request_id: 'p2', decision: 'continue' }],
   'goal.set': ['goal.write', 'session.goal', { input: 'ship it' }], 'model.set': ['session.configure', 'set_model', { model: 'm1' }],
   'effort.set': ['session.configure', 'set_reasoning', { effort: 'high' }], 'mode.set': ['session.configure', 'set_mode', { mode: 'plan' }],
   'subagent.message': ['session.steer', 'subagent.steer', { task: 't1', message: 'hi' }], 'subagent.interrupt': ['session.cancel', 'subagent.interrupt', { task: 't1' }],
@@ -56,7 +57,7 @@ describe('Hub command router', () => {
       const [scope, method] = SPECS[action]
       expect(commandScope(action)).toBe(scope); expect(commandDaemonMethod(action)).toBe(method); expect((HUB_DAEMON_METHODS as readonly string[]).includes(method)).toBe(true)
       t.backend.calls.length = 0
-      const res = action === 'question.answer' || action === 'permission.answer'
+      const res = action === 'question.answer' || action === 'permission.answer' || action === 'plan.answer'
         ? await overlay.run(delegated([action === 'question.answer' ? 'question.delegated' : 'permission.delegated', 'session.read']), () => router.execute(t.identity.context(SUPERVISOR_PRINCIPAL_ID), command(action, `map-${action}`)))
         : await router.execute(t.identity.context('alice'), command(action, `map-${action}`))
       expect(res.state).toBe('accepted'); expect(t.mutations().map(c => c.method)).toEqual([method])

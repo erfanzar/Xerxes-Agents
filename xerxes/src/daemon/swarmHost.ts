@@ -22,7 +22,7 @@ import { runWithActiveSession } from '../runtime/sessionContext.js'
 import type { TerminalMonitors } from '../runtime/terminalMonitors.js'
 import type { TerminalRegistry } from '../runtime/terminalRegistry.js'
 import type { PermissionRequest, StreamEvent } from '../streaming/events.js'
-import { ALWAYS_APPROVAL_TOOLS, type PermissionBroker, type PermissionDecision, type PermissionMode } from '../streaming/permissions.js'
+import { ALWAYS_APPROVAL_TOOLS, PER_INVOCATION_APPROVAL_TOOLS, type PermissionBroker, type PermissionDecision, type PermissionMode } from '../streaming/permissions.js'
 import {
   buildSwarmCoordinatorActivationNotice, COORDINATOR_NAME, createRunTurnWorkerRunner, formatBoardWakeNotice,
   resolvePersistedSwarmDirectory, SwarmManager,
@@ -178,7 +178,7 @@ const SCHEDULE_GATED_ACTIONS = new Set(['create', 'update', 'resume', 'run'])
 
 function isGlobalApprovalGatedCall(req: PermissionRequest): boolean {
   const name = req.toolCall.function.name
-  if (ALWAYS_APPROVAL_TOOLS.has(name) || name === 'ExitPlanModeTool') return true
+  if (ALWAYS_APPROVAL_TOOLS.has(name) || PER_INVOCATION_APPROVAL_TOOLS.has(name) || name === 'ExitPlanModeTool') return true
   const action = typeof req.inputs.action === 'string' ? req.inputs.action : ''
   return (name === 'manage_schedule' && SCHEDULE_GATED_ACTIONS.has(action))
     || (name === 'CreatorForgeTool' && (action === 'define' || action === 'undefine'))

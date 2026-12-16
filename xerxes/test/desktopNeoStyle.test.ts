@@ -163,6 +163,22 @@ test('the Neo prompt bar keeps the shared layout: no card frame or fill around i
   expect(css).toContain("content:'❯'")
 })
 
+test('only the adjoining edges of the desktop Neo attachment tray and draft are hidden', async () => {
+  const css = await Bun.file(NEO).text()
+  const tray = ":root[data-style='neo']:not([data-host='vscode']):not(#neo) .atelier .composer-wrap:not(.agent-dock)>.composer-dock>.composer>.composer__images"
+  // Changing color, not width, keeps the tray, draft and controls in their existing grid rows.
+  expect(css).toContain(`${tray}{border-bottom-color:transparent}`)
+  expect(css).toContain(`${tray}+.composer__input{border-top-color:transparent}`)
+})
+
+test('Neo chat, artifact prose and draft use the shared font preference scale', async () => {
+  const css = await Bun.file(NEO).text(), root = ":root[data-style='neo']:not(#neo)"
+  expect(block(css, `${root} .atelier`)['--t-prose']).toBe('400 var(--ui-prose)/1.65 var(--mono)')
+  expect(css).toContain(`${root} .atelier :is(.msg){font:400 var(--ui-prose)/1.7 var(--mono)}`)
+  expect(css).toContain(`${root}:not(#artdoc-vibes) .atelier .rsec--detail .artdoc__body{font-size:var(--ui-prose)}`)
+  expect(css).toContain(`${root} .atelier .composer__input{font:400 var(--ui-prose)/1.45 var(--mono)}`)
+})
+
 test('a pasted image shares the user bubble right edge in Vibes and Neo', async () => {
   const css = await Bun.file(new URL('../src/desktop/renderer/vibes.css', import.meta.url)).text()
   const shared = ":root:is([data-style='vibes'],[data-style='neo']):not(#vibes) .atelier .msg-turn--user>.msg__images"

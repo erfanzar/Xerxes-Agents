@@ -41,7 +41,7 @@ export type HubMethod = (typeof HUB_METHODS)[number]
 
 export const HUB_COMMAND_ACTIONS = [
   'session.open', 'turn.submit', 'turn.steer', 'turn.cancel', 'permission.respond', 'question.respond',
-  'question.answer', 'permission.answer', 'goal.set', 'model.set', 'effort.set', 'mode.set',
+  'question.answer', 'plan.answer', 'permission.answer', 'goal.set', 'model.set', 'effort.set', 'mode.set',
   'subagent.message', 'subagent.interrupt', 'session.title', 'session.delete', 'acp.connect', 'acp.reconnect',
 ] as const
 export type HubCommandAction = (typeof HUB_COMMAND_ACTIONS)[number]

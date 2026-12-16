@@ -96,11 +96,15 @@ export class VadFrames {
 
 export interface VadUtteranceOffsets { readonly startSample: number; readonly endSample: number; readonly preRollSamples: number }
 export type VadStep = { readonly hearing: boolean; readonly bargeIn: boolean } & (
-  | { readonly utterance: Float32Array; readonly offsets: VadUtteranceOffsets }
+  | { readonly utterance: Float32Array; readonly offsets: VadUtteranceOffsets; readonly truncated?: true; readonly overlapsNext?: boolean }
   | { readonly utterance?: undefined; readonly offsets?: undefined }
 )
 
 export class VadSegmenter {
+  constructor(private readonly bargeSeconds = BARGE_IN_SECONDS, private readonly endSilence = 0.7, private readonly continuous = false) {}
+  get hasSpeech(): boolean { return this.starting || this.active }
+  get quietFrames(): number { return this.silence / VAD_FRAME_SAMPLES }
+  private afterGap = false; private voicedFrames = 0
   private pre = new Float32Array(0); private chunks: Float32Array[] = []
   private length = 0; private preRollSamples = 0; private candidate = 0; private lowRun = 0; private silence = 0; private speakingRun = 0
   private starting = false; private active = false
@@ -108,11 +112,12 @@ export class VadSegmenter {
     this.pre = new Float32Array(0); this.chunks = []
     this.length = this.preRollSamples = this.candidate = this.lowRun = this.silence = this.speakingRun = 0
     this.active = this.starting = false
+    this.afterGap = false; this.voicedFrames = 0
   }
   push(frame: Float32Array, probability: number, speaking: boolean): VadStep {
     if (frame.length !== VAD_FRAME_SAMPLES || !Number.isFinite(probability)) throw new Error('Invalid VAD frame.')
     this.speakingRun = speaking && probability >= BARGE_IN_PROBABILITY ? this.speakingRun + frame.length : 0
-    const bargeIn = this.speakingRun >= BARGE_IN_SECONDS * CALL_SAMPLE_RATE
+    const bargeIn = this.speakingRun >= this.bargeSeconds * CALL_SAMPLE_RATE
     if (bargeIn) this.speakingRun = 0
     if (!this.active) {
       if (probability >= 0.5 || this.starting) {
@@ -123,7 +128,7 @@ export class VadSegmenter {
         if (this.lowRun >= VAD_START_HANGOVER_FRAMES) { this.starting = false; this.candidate = this.lowRun = this.length = 0; this.chunks = [] }
         else {
           this.chunks.push(frame); this.length += frame.length
-          if (this.candidate >= (speaking ? VAD_MIN_SPEECH_WHILE_SPEAKING_SECONDS : VAD_MIN_SPEECH_SECONDS) * CALL_SAMPLE_RATE) this.active = true
+          if (bargeIn || this.candidate >= (speaking ? VAD_MIN_SPEECH_WHILE_SPEAKING_SECONDS : VAD_MIN_SPEECH_SECONDS) * CALL_SAMPLE_RATE) this.active = true
         }
       }
       const pre = new Float32Array(this.pre.length + frame.length)
@@ -131,17 +136,41 @@ export class VadSegmenter {
       this.pre = pre.slice(-0.2 * CALL_SAMPLE_RATE)
       return { hearing: this.active, bargeIn }
     }
+    if (this.afterGap && probability >= 0.35) this.voicedFrames++
     this.chunks.push(frame); this.length += frame.length
     this.silence = probability < 0.35 ? this.silence + frame.length : 0
-    if (this.silence < 0.7 * CALL_SAMPLE_RATE && this.length < 30 * CALL_SAMPLE_RATE) return { hearing: true, bargeIn }
+    // Start desktop recognition at 416 ms of quiet while the endpoint timer
+    // continues. For long speech prefer a gap after 6 s, forcing a cut at
+    // 12 s with 480 ms of shared context. A clip boundary never ends a turn.
+    const truncated = this.silence < this.endSilence * CALL_SAMPLE_RATE
+    const gap = this.silence >= 0.16 * CALL_SAMPLE_RATE
+    const cut = this.continuous
+      ? this.length >= 12 * CALL_SAMPLE_RATE || (this.length >= 6 * CALL_SAMPLE_RATE && gap)
+        || (this.silence === 13 * VAD_FRAME_SAMPLES && this.length - this.silence > this.preRollSamples)
+      : this.length >= 30 * CALL_SAMPLE_RATE
+    if (truncated && !cut) return { hearing: true, bargeIn }
+    // A cut at a pause leaves the detector active. Count only new voiced
+    // frames, never the trailing silence, pre-roll or forced-cut overlap.
+    // This does not apply to a new utterance (including a 96 ms barge-in).
+    if (this.afterGap && this.voicedFrames <= 3 && truncated) return { hearing: true, bargeIn }
     const utterance = new Float32Array(Math.min(this.length, 30 * CALL_SAMPLE_RATE))
     for (let offset = 0, i = 0; i < this.chunks.length && offset < utterance.length; i++) {
       const chunk = this.chunks[i]!, take = Math.min(chunk.length, utterance.length - offset)
       utterance.set(chunk.subarray(0, take), offset); offset += take
     }
-    const offsets: VadUtteranceOffsets = { startSample: this.preRollSamples, endSample: Math.min(utterance.length, this.length - this.silence), preRollSamples: this.preRollSamples }
+    const endSample = this.afterGap && this.voicedFrames <= 3 ? 0 : Math.max(0, Math.min(utterance.length, this.length - this.silence))
+    const offsets: VadUtteranceOffsets = { startSample: this.preRollSamples, endSample, preRollSamples: this.preRollSamples }
+    if (this.continuous && truncated) {
+      const overlap = gap ? 0 : 15 * VAD_FRAME_SAMPLES
+      this.afterGap = gap; this.voicedFrames = 0
+      this.chunks = overlap ? [utterance.slice(-overlap)] : []
+      this.length = this.preRollSamples = overlap
+      // Stay active even for a short final syllable. Silence already counted
+      // towards the endpoint carries across the boundary too.
+      return { hearing: true, bargeIn, utterance, offsets, truncated: true, overlapsNext: overlap > 0 }
+    }
     this.reset()
-    return { hearing: false, bargeIn, utterance, offsets }
+    return { hearing: false, bargeIn, utterance, offsets, ...(truncated ? { truncated: true as const } : {}) }
   }
 }
 

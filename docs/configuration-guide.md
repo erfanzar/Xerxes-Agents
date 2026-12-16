@@ -232,6 +232,35 @@ without waking for anything that happened before. At most 50 tasks are watched a
 before it counts as stalled (default 600000, 10 minutes; at least 60000). An invalid
 value is reported and the default applies.
 
+**Desktop live voice** opens from the XERXES page. On first use the app
+downloads and verifies the local English speech models. It transcribes the
+microphone locally and sends the finished text to your configured XERXES
+model. On macOS, the default local voice is Miles from Gradium Phonon 31M
+English. Audio plays as the model generates it. If the helper or verified
+model is unavailable, the app falls back to installed Apple speech or local
+Kokoro. No voice provider key is needed.
+
+Mac builds use Cargo to compile the locked Rust helper in
+`xerxes/native/phonon`. Signed releases include the helper and its license
+notices. Developers without Cargo can still build with the fallback voice.
+To switch the speaker, change `PHONON_VOICE` in
+`xerxes/src/desktop/main/phononManifest.ts` and rebuild. Only the selected
+embedding downloads.
+
+In your private thread, Auto can start eligible actions you request by voice
+when it is active for that workspace. XERXES announces the action as it starts.
+With Auto off, use the confirmation card. Risky actions always need a card and
+permission requests always need a person. Saying “yes” cannot approve either.
+If a decision is waiting, a bare “yes” or “no” prompts a reminder. Press
+Escape to leave voice and review the card. Otherwise XERXES takes your answer
+as a normal message, even while busy. A new request such as “go ahead and run
+the tests” goes through the usual checks and leaves any pending card alone.
+
+During work, XERXES can answer questions from a read-only snapshot and queues
+new work in order. Speaking over a reply stops the audio. Say “stop” or
+“cancel that” to request cancellation of the active XERXES turn. Completed
+changes and tasks already running independently are outside that command.
+
 Provider-backed voice is off unless `XERXES_HUB_VOICE_ENABLED=true` and the supervisor
 is configured. Providers come from `XERXES_HUB_VOICE_STT_*`, `_TTS_*` and `_REALTIME_*`,
 with keys in `XERXES_VOICE_<STT|TTS|REALTIME>_API_KEY`. Audio is never stored. When
@@ -1854,17 +1883,17 @@ Use `/mcp` or `/mcp status` to inspect configured native MCP servers, including
 failed initial connections and disabled entries. Each row reports connection
 state, discovered tool count and the last redacted lifecycle error when present.
 `/mcp reconnect <name>` retries one enabled server; `/reload-mcp` retries all
-enabled configurations, including those that failed at startup. Neither command
-enables disabled servers or reloads changed configuration files from disk.
-Restart the daemon after editing `mcp.json`. A disabled user entry still reserves
+enabled configurations, including those that failed at startup. It rereads
+the files for the current workspace and applies saved changes. A disabled user entry still reserves
 its name against a trusted project entry. Connection health does not establish
 tool authorization or provider readiness.
 
 Configuration is validated before constructing a transport. Invalid entries are
 skipped with field-specific warnings; valid siblings still load. Use JSON booleans
 for `enabled` and `allowPrivateNetwork`, string arrays for `args`, and string-valued
-objects for `env` and `headers`. Unknown settings are rejected so spelling mistakes
-cannot silently change behavior. `timeoutMs` must be positive and at most
+objects for `env` and `headers`. User-file metadata outside the supported
+fields stays on disk and is excluded from the transport. Project files and
+new server settings still require recognized fields. `timeoutMs` must be positive and at most
 2,147,483,647 milliseconds. Disabled entries must also have valid settings.
 
 The default transport is `stdio`, which requires `command`. URL servers must
@@ -1961,6 +1990,25 @@ working server intact. A missing file opens an empty editor and is created on th
 first successful save. Project-only entries cannot be edited here. A leftover
 `.settings-lock` requires checking that its writer is no longer active before
 recovery; it is not automatically stolen.
+
+### Manage MCP servers in Desktop
+
+Open **Settings → MCP servers** while connected to the workspace daemon.
+User entries have **Edit**, **Disable** or **Enable**, and **Remove**. Confirm
+removal once to delete the entry from the user file. Disabling stops the server
+and keeps its settings across restarts. Project and runtime entries are read-only.
+If an external agent chat is selected, switch to a regular Xerxes chat first.
+
+The editor shows saved launch and credential fields as **set**. Leave them
+blank to keep the current values. Type a replacement or select **Clear** to
+remove a variable, header or saved arguments. If you replace an executable or
+URL, check that you trust it with the credentials you keep.
+
+Saving checks enabled servers in each open native workspace before changing
+the user file. A failed connection leaves the previous configuration in place.
+If another window saved first, refresh and review its changes before retrying.
+Xerxes uses the new tools on the next turn. Start a new chat for an external
+agent such as Claude Code or Codex to receive its updated list.
 
 ### Edit MCP settings in the terminal
 

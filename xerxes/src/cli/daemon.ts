@@ -1,7 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { loadAgentDefinitions } from '../agents/definitions.js'
@@ -75,9 +76,12 @@ import { lspSettingsView, saveLspSettings } from '../lsp/settings.js'
 import { LspSettingsStore } from '../lsp/settingsStore.js'
 import { MCPManager } from '../mcp/manager.js'
 import { McpSettingsStore } from '../mcp/settingsStore.js'
+import { macGoogleAccounts } from '../mcp/googleAccounts.js'
+import { registerGoogleTools, type GoogleRequest } from '../mcp/googleTools.js'
 import { AgentMemory, projectMemoryDirectoryFor } from '../memory/agentMemory.js'
 import { getAgentSelfMemory } from '../memory/agentSelfMemory.js'
 import { GovernedMemoryStore } from '../memory/governedMemoryStore.js'
+import { PersonalizationStore } from '../memory/personalization.js'
 import { lessonIdsInContext, LessonStore, MAX_LESSON_EVIDENCE_SUMMARY, renderApprovedLessonsForTurn } from '../memory/lessons.js'
 import { LessonSharing } from '../memory/lessonSharing.js'
 import { ProjectSync } from '../memory/projectSync.js'
@@ -158,6 +162,7 @@ export interface ProfileClientBuilders {
 }
 
 export interface DaemonRuntimeHost {
+  readonly googleRequest?: GoogleRequest
   readonly remoteProviderBindings?: RemoteProviderBindings
   readonly learning?: ReturnType<typeof createLearningServices>
   readonly reflection?: (input: TurnReflectionInput) => Promise<{ id: string; summary: string } | undefined>
@@ -283,6 +288,7 @@ export function prepareDaemonRuntimeState(
     const computerUseTool = computerUseHost.toolOptions(mergedRuntime)
     if (host.monitors) registerMonitorTools(tools, host.monitors)
     const mcpTools = resources.mcpManager ? registerMcpTools(tools, resources.mcpManager) : []
+    if (host.googleRequest && !localOnlyActive()) registerGoogleTools(tools, host.googleRequest)
     registerConfiguredLspTool(tools, lspManager, activeWorkspace)
     if (host.schedules) registerScheduleTools(tools, host.schedules)
     const extraTools = parseExtraTools(mergedRuntime, process.env), mediaTools = localOnlyActive() ? undefined : mediaToolsFromEnv(process.env)
@@ -490,6 +496,39 @@ export function prepareDaemonRuntimeState(
   }
 }
 
+/** Rotated under the global daemon lease. Only a short-lived, single-use
+ * project-bound proof goes over the owner socket. */
+export function desktopPersonalization(home: string) {
+  const path = join(home, 'daemon', 'desktop-personal.key')
+  const temporary = `${path}.${crypto.randomUUID()}`
+  const key = randomBytes(32)
+  const used = new Map<string, number>()
+  try {
+    writeFileSync(temporary, key, { flag: 'wx', mode: 0o600 })
+    renameSync(temporary, path)
+  } catch {
+    try { rmSync(temporary, { force: true }) } catch { console.error('Could not remove temporary Desktop key') }
+    return undefined
+  }
+  return {
+    store: new PersonalizationStore(home),
+    authenticate(proof: unknown, project: string) {
+      if (typeof proof !== 'string' || !/^\d{13}:[a-f0-9]{32}:[a-f0-9]{64}$/.test(proof)) return false
+      const now = Date.now(), time = Number(proof.slice(0, 13)), nonce = proof.slice(0, 46)
+      if (Math.abs(now - time) > 30_000 || used.has(nonce)) return false
+      const expected = createHmac('sha256', key).update(`${nonce}:${project}`).digest()
+      if (!timingSafeEqual(expected, Buffer.from(proof.slice(47), 'hex'))) return false
+      for (const [id, expiry] of used) if (expiry < now) used.delete(id)
+      used.set(nonce, time + 30_000)
+      return true
+    },
+    close() {
+      key.fill(0)
+      try { rmSync(path, { force: true }) } catch { console.error('Could not remove expired Desktop key') }
+    },
+  }
+}
+
 export async function runDaemonProcess(
   config: DaemonConfig,
   projectDirectory: string | undefined,
@@ -506,6 +545,7 @@ export async function runDaemonProcess(
   const leasePath = join(xerxesHome(), 'daemon', 'owners', `${createHash('sha256').update(socketPath).digest('hex')}.json`)
   const claim = { ownerKey: socketPath }
   if (!acquireCronLease(leasePath, claim).held) return
+  let personalization: ReturnType<typeof desktopPersonalization>
   try {
     const home = xerxesHome(), remoteProviderBindings = new RemoteProviderBindings(), profileStore = new ProfileStore()
     const interactions = createProductionInteractionBoard({ onApprovalStoreError: e => console.error(`Could not persist approval decision: ${errorMessage(e)}`) })
@@ -543,7 +583,16 @@ export async function runDaemonProcess(
       monitorWebhookHub ? { source: monitorWebhookHub, resolveWorkspace: o => resolveMonitorWorkspace(o, 'Webhook') } : undefined,
     )
     const buildId = await daemonBuildIdForEntry(entryDir, entryFile)
+    const google = process.platform === 'darwin' && !process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath
+      ? macGoogleAccounts(home) : undefined
+    const googleRequest: GoogleRequest = (service, path, init, sessionId) => {
+      if (!google || localOnlyActive() || !sessionId || !daemon.isGoogleDesktopTurn(sessionId)) {
+        throw new Error('Google tools require a private, local Xerxes Desktop chat with network access.')
+      }
+      return google.request(service, path, init)
+    }
     const runtime = buildRuntime(config, projectDirectory, profileStore, interactions, browserManager, {
+      ...(google ? { googleRequest } : {}),
       ...(buildId ? { buildId } : {}), remoteProviderBindings, learning, reflection: i => daemon.reflectAfterTurn(i),
       onSessionModeChange: sid => announceModeChange?.(sid), exposePtySessions: m => { ptySessions = m },
       exposeSwarmToolHosts: h => { sharedBackgroundCommands = h.backgroundCommands; sharedLspManager = h.lspManager },
@@ -583,7 +632,12 @@ export async function runDaemonProcess(
     })
     const idleExitMs = parseEnvMs(process.env.XERXES_DAEMON_IDLE_EXIT_MS, isBuildScopedDaemonSocket(socketPath) ? 120_000 : undefined)
     const idleSessionEvictMs = parseEnvMs(process.env.XERXES_DAEMON_IDLE_SESSION_EVICT_MS, 10 * 60 * 1000)
+    if (!process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath) personalization = desktopPersonalization(home)
     const daemon = new DaemonServer({
+      ...(personalization ? { personalization } : {}),
+      ...(google ? { googleSettings: params => localOnlyActive()
+        ? Promise.resolve({ ok: false, error: 'Google services require network access. Switch out of private mode.' })
+        : google.settings(params) } : {}),
       learning, swarmHost, memoryGuard: { settingsFile: memoryGuardFile, applied: s => { memoryGuardSettings = s } },
       compactionSettingsFile: compactionSettingsPath(home), goalRearmFile: join(home, 'daemon', 'goal-rearm.json'),
       remoteProviderBindings, providerReadiness: createSignInReadinessProbe(),
@@ -592,7 +646,8 @@ export async function runDaemonProcess(
         return runLocalCommand([...argv], systemLocalCommandPorts(io))
       },
       modeSettings: { file: runtimeSettingsFile(daemonConfigPath(home)), loaded: config.runtime, env: environmentBeforeLocalOnly() },
-      workspaceResources: cwd => workspaces.get(cwd), workspaceRelease: cwd => workspaces.release(cwd),
+      mcpManagers: () => workspaces.mcpManagers,
+      workspaceResources: cwd => workspaces.get(cwd), peekWorkspaceResources: cwd => workspaces.peek(cwd), workspaceRelease: cwd => workspaces.release(cwd),
       autoSnapshotTurns: true, managedPlugins, agentSettingsDefaults: config.runtime.agent_intelligence,
       modelCardContext: () => ({ runtime: config.runtime, env: process.env }),
       socketPath, runtime, ...(projectDirectory ? { projectDirectory } : {}), interactions, browserManager, terminalRegistry: terminals,
@@ -654,5 +709,5 @@ export async function runDaemonProcess(
         reactionMailbox.close(); runHistory.close(); goalTokenLedger.close(); closeModelUsageLedger()
       } finally { process.stderr?.off('error', ignoreBrokenPipe); process.stdout?.off('error', ignoreBrokenPipe) }
     }
-  } finally { releaseCronLease(leasePath, claim) }
+  } finally { personalization?.close(); releaseCronLease(leasePath, claim) }
 }

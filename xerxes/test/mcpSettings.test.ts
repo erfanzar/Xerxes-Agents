@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { loadMcpConfig } from '../src/mcp/config.js'
@@ -55,7 +55,7 @@ test.each(['success', 'connection', 'stale', 'locked', 'cancel'] as const)('MCP 
   try {
     await writeFile(path, JSON.stringify({ alpha: { command: 'old' } }))
     const settings = store.read()
-    await manager.addServer(settings.servers[0]!)
+    await manager.addServer(settings.servers[0]!, true)
     const previous = manager.getServer('alpha')
     const updating = replaceMcpSettings(manager, store, { name: 'alpha', command: 'new', env: { TOKEN: 'private-token' } }, settings.revision, controller.signal)
     if (mode === 'success') {
@@ -106,6 +106,66 @@ test.each(['success', 'connection', 'shutdown', 'collision'] as const)('new MCP 
   } finally { await manager.disconnectAll() }
 }))
 
+test.skipIf(process.platform === 'win32').each(['absolute', 'home argument', 'home executable'] as const)('MCP settings create discovers stdio tools with %s paths', mode => withTempDir(async dir => {
+  const store = new McpSettingsStore(join(dir, 'mcp.json'))
+  const bin = join(dir, 'Bun Runtime'), script = join(dir, 'MCP Fixture', 'cli.js')
+  const literalArgs = ['~', '~other/file', '~\\other', 'text ~/embedded', '$HOME/example', '*', 'one two']
+  const expectedArgs = [`${dir}/MCP Fixture/../other path`, ...literalArgs]
+  const env = { HOME: join(dir, 'Child Home'), MCP_FIXTURE_TOKEN: '~/literal fake token $HOME' }
+  const config = {
+    name: 'local', command: mode === 'home executable' ? '~/Bun Runtime' : bin, timeoutMs: 2_000, env,
+    args: mode === 'home argument' ? ['~/MCP Fixture/cli.js', '~/MCP Fixture/../other path', ...literalArgs] : [script, ...expectedArgs],
+  }
+  await symlink(process.execPath, bin)
+  await mkdir(join(dir, 'MCP Fixture'))
+  await writeFile(script, String.raw`
+    const expectedArgs = ${JSON.stringify(expectedArgs)};
+    if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expectedArgs) ||
+        process.env.HOME !== ${JSON.stringify(env.HOME)} || process.env.MCP_FIXTURE_TOKEN !== ${JSON.stringify(env.MCP_FIXTURE_TOKEN)}) process.exit(1);
+    let initialized = false;
+    let buffer = '';
+    const decoder = new TextDecoder();
+    for await (const chunk of Bun.stdin.stream()) {
+      buffer += decoder.decode(chunk, { stream: true });
+      for (let nl; (nl = buffer.indexOf('\n')) >= 0;) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        handle(line);
+      }
+    }
+    function handle(line) {
+      const { id, method } = JSON.parse(line);
+      if (method === 'notifications/initialized') initialized = true;
+      if (id === undefined) return;
+      const result = method === 'initialize'
+        ? { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+        : method === 'tools/list' && initialized ? { tools: [{ name: 'verified', inputSchema: { type: 'object' } }] } : null;
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, ...(result ? { result } : { error: { code: -32601, message: 'Unavailable' } }) }));
+    }
+  `)
+  // Give the execution host its own HOME and stdio outside the Bun test runner.
+  const check = `
+    import assert from 'node:assert/strict';
+    import { MCPManager } from ${JSON.stringify(new URL('../src/mcp/manager.ts', import.meta.url).href)};
+    import { McpSettingsStore, replaceMcpSettings } from ${JSON.stringify(new URL('../src/mcp/settingsStore.ts', import.meta.url).href)};
+    const config = ${JSON.stringify(config)};
+    const store = new McpSettingsStore(${JSON.stringify(store.path)});
+    const manager = new MCPManager();
+    try {
+      const result = await replaceMcpSettings(manager, store, config, store.read().revision, undefined, true);
+      assert.deepEqual(manager.getServer('local')?.tools.map(tool => tool.name), ['verified']);
+      assert.deepEqual(manager.getServer('local')?.config, config);
+      assert.deepEqual(result.servers, [config]);
+      assert.deepEqual(store.read(), result);
+    } finally { await manager.disconnectAll(); }
+  `
+  const driver = Bun.spawn([process.execPath, '-e', check], {
+    cwd: dir, env: { HOME: dir, XERXES_HOME: dir }, stdin: 'ignore', stdout: 'inherit', stderr: 'inherit',
+  })
+  expect(await driver.exited).toBe(0)
+  expect(store.read().servers).toEqual([config])
+}))
+
 test.skipIf(process.platform === 'win32').each(['editor', 'startup'] as const)('MCP %s rejects a FIFO without waiting for a writer', mode => withTempDir(async dir => {
   let child: ReturnType<typeof Bun.spawn> | undefined, timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -147,4 +207,23 @@ test('MCP startup retains linked-file support while settings editing rejects lin
   expect(loadMcpConfig(path).warnings).toEqual([])
   expect(loadMcpConfig(path).servers[0]?.command).toBe('bun')
   expect(() => new McpSettingsStore(path).read()).toThrow()
+}))
+
+test.each(['array', 'wrapped', 'map'])('atomic edits preserve opaque metadata and original %s shape through removal', shape => withTempDir(async dir => {
+  const store = new McpSettingsStore(join(dir, 'mcp.json'))
+  const alpha = { command: 'fake', future: { nested: [1, false] }, clientInfo: { name: 'client', version: 'v', opaque: 'keep' } }
+  const beta = { command: 'other', future: { sibling: true } }
+  const document = (first?: typeof alpha & { enabled?: boolean }) => {
+    const servers = [...(first ? [{ name: 'alpha', ...first }] : []), { name: 'beta', ...beta }]
+    return shape === 'array' ? servers : shape === 'wrapped' ? { servers, schema: 12 } : { ...(first ? { alpha: first } : {}), beta }
+  }
+  await writeFile(store.path, JSON.stringify(document(alpha)))
+  const original = store.read()
+  const changed = store.replace({ ...original.servers[0], enabled: false }, original.revision)
+  expect(await Bun.file(store.path).json()).toEqual(document({ ...alpha, enabled: false }))
+  expect(() => store.remove('alpha', original.revision)).toThrow('changed')
+  expect(store.read()).toEqual(changed)
+  store.remove('alpha', changed.revision)
+  expect(await Bun.file(store.path).json()).toEqual(document())
+  expect((await stat(store.path)).mode & 0o777).toBe(0o600)
 }))

@@ -8,7 +8,7 @@ import { isRecord } from '../../protocol.js'
 export const ABILITY_NAMES = [
   'workspace.read', 'workspace.ls', 'workspace.glob', 'workspace.grep', 'workspace.git', 'workspace.diff', 'workspace.artifacts',
   'machine.health', 'github.read', 'ui.screenshot', 'runtime.inventory', 'swarm.inspect', 'channel.list',
-  'web.search', 'web.fetch', 'browser.action',
+  'web.search', 'web.fetch', 'browser.action', 'media.image', 'media.video',
   'notebook.list', 'notebook.put', 'notebook.remove',
   'memory.put', 'memory.search', 'memory.remove',
   'wake.schedule', 'wake.list', 'wake.cancel',
@@ -35,6 +35,7 @@ const s = (maxLength: number, minLength = 1) => ({ type: 'string', minLength, ma
 const i = (minimum: number, maximum: number) => ({ type: 'integer', minimum, maximum })
 const e = (values: readonly string[]) => ({ type: 'string', enum: values })
 const b = { type: 'boolean' }
+const seconds = { type: 'number', minimum: 0, maximum: 21_600 }
 const arr = (items: Record<string, unknown>, maxItems: number, minItems?: number) =>
   ({ type: 'array', ...(minItems === undefined ? {} : { minItems }), maxItems, items })
 
@@ -87,6 +88,8 @@ export const ABILITY_SPECS: readonly AbilitySpec[] = [
     direction: e(['up', 'down']), amount: i(1, 100000), delta_y: i(-100000, 100000), submit: b, wait_ms: i(0, 30000), cdp_url: s(512),
   }, ['action']),
   spec('ui.screenshot', 'ui_screenshot', 'A', 'Capture only the Xerxes UI at a fixed viewport width through a configured host.', { width: { type: 'integer', enum: [390, 768, 1280, 1440] } }, ['width']),
+  ownerSpec('media.image', 'view_image', 'A', 'View a local PNG, JPEG, WebP or GIF (first frame) as untrusted pixels. Use a workspace-relative path (workspace_id defaults to local) or an absolute or ~/ path supplied in the current private owner message.', { path, workspace_id: ws }, ['path']),
+  ownerSpec('media.video', 'view_video', 'A', 'View a local MOV or MP4 as untrusted timestamped frames with duration, dimensions and fps. Use workspace-relative paths (default local) or absolute or ~/ paths from the current private owner message. Optional start and end in seconds, frames 1–4 (four images total per turn).', { path, workspace_id: ws, start: seconds, end: seconds, frames: i(1, 4) }, ['path']),
   spec('runtime.inventory', 'runtime_inventory', 'A', 'Inspect the workspace daemon runtime, active model/provider, installed external ACP bridges (Claude Code, Codex, Antigravity), and active subagent count. Read-only untrusted data.'),
   spec('swarm.inspect', 'swarm_inspect', 'A', 'Inspect an active Immortals Swarm in a workspace: roster members, states, models, and a bounded slice of recent board messages. Read-only untrusted data.', { session_id: id200, limit: i(1, 100) }),
   ownerSpec('channel.list', 'channel_list', 'A', 'List the Hub owner’s approved outbound channel destinations (id, channel, label, mode). Never exposes raw targets, tokens, or incoming messages.'),

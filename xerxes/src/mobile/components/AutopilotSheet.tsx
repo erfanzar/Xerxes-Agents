@@ -4,9 +4,9 @@
 import { useEffect, useState, type ReactElement } from 'react'
 
 import {
-  AUTOPILOT_ALL_NOTE, AUTOPILOT_EXPIRY_LAPSED_NOTE, AUTOPILOT_EXPLANATION, AUTOPILOT_INSTRUCTION_PLACEHOLDER, AUTOPILOT_MODE_OPTIONS, AUTOPILOT_READ_ONLY_NOTE,
-  autopilotExpiresAt, autopilotExpiryOptions, autopilotSettingsEnabled, autopilotStateText, autopilotToggleInput, defaultAutopilotExpiry, effectiveExpiryChoice,
-  isExpiryLapsed, type AutopilotExpiryChoice, type AutopilotMode,
+  AUTOPILOT_ALL_NOTE, AUTOPILOT_EXPIRY_LAPSED_NOTE, AUTOPILOT_EXPLANATION, AUTOPILOT_STILL_ASKS, AUTOPILOT_INSTRUCTION_PLACEHOLDER, AUTOPILOT_READ_ONLY_NOTE, AUTOPILOT_STATUS_OPTIONS,
+  autopilotExpiresAt, autopilotExpiryOptions, autopilotStateText, autopilotStatus, autopilotToggleInput, defaultAutopilotExpiry, effectiveExpiryChoice,
+  isExpiryLapsed, type AutopilotExpiryChoice, type AutopilotStatus,
 } from '../../client/autopilot.js'
 import { AUTOPILOT_INSTRUCTION_LIMIT } from '../../client/hubController.js'
 import type { AutopilotRow } from '../../client/hubTypes.js'
@@ -17,22 +17,22 @@ function Settings({ row }: { row: AutopilotRow }): ReactElement {
   const { connection, autopilot } = useHubState()
   const { controller } = useServices()
   const [instruction, setInstruction] = useState(row.instruction)
-  const [mode, setMode] = useState<AutopilotMode>(row.mode)
+  const [status, setStatus] = useState<AutopilotStatus>(() => autopilotStatus(row))
   const [expiry, setExpiry] = useState<AutopilotExpiryChoice>(() => defaultAutopilotExpiry(row, Date.now()))
   const live = connection.state === 'live', saving = autopilot.savingId === row.workspaceId, tooLong = instruction.length > AUTOPILOT_INSTRUCTION_LIMIT, nowMs = Date.now()
   const choice = effectiveExpiryChoice(expiry, row, nowMs)
   const save = async (): Promise<void> => {
     if (tooLong || !live || saving) return
     const expiresAt = autopilotExpiresAt(choice, Date.now())
-    if (await controller.setAutopilot({ workspaceId: row.workspaceId, enabled: autopilotSettingsEnabled(row), instruction, mode, ...(expiresAt === undefined ? {} : { expiresAt }) }))
+    if (await controller.setAutopilot({ workspaceId: row.workspaceId, enabled: status !== 'off', instruction, ...(status === 'off' ? {} : { mode: status }), ...(expiresAt === undefined ? {} : { expiresAt }) }))
       setExpiry(defaultAutopilotExpiry({ expiresAt: expiresAt === undefined ? row.expiresAt : expiresAt }, Date.now()))
   }
   return (
     <details className="ap-settings">
       <summary>Settings</summary>
       <form className="model-form" onSubmit={e => { e.preventDefault(); void save() }}>
-        <SelectField label="Mode" value={mode} onChange={v => setMode(v === 'observe' ? 'observe' : 'auto')}>
-          {AUTOPILOT_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        <SelectField label="Mode" value={status} onChange={v => setStatus(v === 'auto' || v === 'observe' ? v : 'off')}>
+          {AUTOPILOT_STATUS_OPTIONS.map(o => <option key={o.value} value={o.value} disabled={o.value === 'off' && row.viaAll === true}>{o.label}</option>)}
         </SelectField>
         <SelectField label="Stop" value={choice} onChange={v => setExpiry(v as AutopilotExpiryChoice)}>
           {autopilotExpiryOptions(row, nowMs).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -65,7 +65,7 @@ function Line({ row, label, note }: { row: AutopilotRow; label: string; note?: s
           {note === undefined ? null : <span className="block-meta">{note}</span>}
           {row.instruction === '' ? null : <span className="ap-instruction">{row.instruction}</span>}
         </div>
-        {autopilot.canEdit ? <button type="button" className={`ap-switch${row.active ? ' is-on' : ''}`} role="switch" aria-checked={row.active} aria-label={`${row.active ? 'Turn off' : 'Turn on'} Autopilot for ${label}`} disabled={!live || saving} onClick={() => { void controller.setAutopilot(autopilotToggleInput(row, Date.now())) }} /> : null}
+        {autopilot.canEdit ? <button type="button" className={`ap-switch${row.active ? ' is-on' : ''}`} role="switch" aria-checked={row.active} aria-label={`${row.active ? 'Turn off' : 'Turn on'} Autopilot for ${label}`} disabled={!live || saving || row.viaAll === true} onClick={() => { void controller.setAutopilot(autopilotToggleInput(row, Date.now())) }} /> : null}
       </div>
       {autopilot.canEdit ? <Settings row={row} /> : null}
     </li>
@@ -78,6 +78,7 @@ export function AutopilotBody(): ReactElement {
   return (
     <>
       <p className="summary">{AUTOPILOT_EXPLANATION}</p>
+      <p className="summary">{AUTOPILOT_STILL_ASKS}</p>
       {autopilot.phase === 'loading' && autopilot.rows.length === 0 ? <p role="status" aria-busy="true">Reading Autopilot settings…</p> : null}
       {autopilot.phase === 'error' ? <ErrorBanner message={`Could not read Autopilot: ${autopilot.error ?? 'unknown error'}`} onRetry={() => { void controller.loadAutopilot() }} /> : null}
       {autopilot.phase === 'ready' || autopilot.rows.length > 0 ? (

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { NotebookScope } from './memory.js'
 import { assertScopeFields, CONTROL_CHAR_RE, parseJsonArray, parseStringArray, requireBoundedBytes, StmtCache } from './storeUtils.js'
+import { ensureWakeOrigin, type StoredOrigin, type WakeScope } from './wakes.js'
 
 export type JobStatus = 'open' | 'running' | 'verifying' | 'done' | 'escalated' | 'cancelled'
 export type JobVerdict = 'done' | 'retry' | 'escalate'
@@ -25,7 +26,7 @@ export interface CreateJobInput {
 }
 export interface JudgeJobOptions { readonly artifacts?: readonly JobArtifactInput[] }
 export interface UpstreamJobArtifacts { readonly jobId: string; readonly workspace: string; readonly objective: string; readonly artifacts: readonly JobArtifact[] }
-export interface Job extends NotebookScope {
+export interface Job extends WakeScope {
   readonly id: string; readonly objective: string; readonly criteria: readonly string[]; readonly status: JobStatus
   readonly attempt: number; readonly maxAttempts: number; readonly strategy: JobStrategy
   readonly taskId: string | null; readonly verifierTaskId: string | null; readonly evidence: readonly JobEvidence[]
@@ -35,6 +36,7 @@ export interface Job extends NotebookScope {
 export interface JobReview { readonly job: Job; readonly reason: string }
 
 interface JobRow {
+  origin: StoredOrigin
   id: string; owner: string; thread: string; workspace: string; objective: string; criteria: string; status: string
   attempt: number; max_attempts: number; strategy: string; task_id: string | null; verifier_task_id: string | null
   evidence: string; reviewed_marker: string | null; created_at: number; updated_at: number
@@ -61,7 +63,7 @@ function toJob(r: JobRow): Job {
     return [{ attempt: e.attempt, verdict: e.verdict as JobVerdict, summary: e.summary, at: e.at }]
   })
   return {
-    id: r.id, owner: r.owner, thread: r.thread, workspace: r.workspace, objective: r.objective,
+    id: r.id, origin: r.origin, owner: r.owner, thread: r.thread, workspace: r.workspace, objective: r.objective,
     criteria: parseStringArray(r.criteria), status: STATUSES.has(r.status) ? r.status as JobStatus : 'open',
     attempt: r.attempt, maxAttempts: r.max_attempts,
     strategy: (JOB_STRATEGY_LADDER as readonly string[]).includes(r.strategy) ? r.strategy as JobStrategy : 'as_planned',
@@ -110,13 +112,14 @@ export class SupervisorJobs {
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_owner ON hub_superagent_jobs(owner, updated_at);
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_task ON hub_superagent_jobs(workspace, task_id);
       CREATE INDEX IF NOT EXISTS hub_superagent_jobs_verifier ON hub_superagent_jobs(workspace, verifier_task_id);`)
+    ensureWakeOrigin(db, 'jobs')
     const cols = new Set(db.query<{ name: string }, []>('PRAGMA table_info(hub_superagent_jobs)').all().map(c => c.name))
     for (const [col, def] of [['depends_on', "TEXT NOT NULL DEFAULT '[]'"], ['artifacts', "TEXT NOT NULL DEFAULT '[]'"], ['runtime', 'TEXT'], ['model', 'TEXT']] as const) {
       if (!cols.has(col)) db.exec(`ALTER TABLE hub_superagent_jobs ADD COLUMN ${col} ${def}`)
     }
   }
 
-  create(scope: NotebookScope, input: CreateJobInput): Job {
+  create(scope: WakeScope, input: CreateJobInput): Job {
     assertScopeFields(scope, 'Invalid job scope')
     const objective = requireBoundedBytes(input.objective, 4000, 'Job objective')
     if (input.criteria.length < 1 || input.criteria.length > 16) throw new Error('A job needs 1..16 acceptance criteria')
@@ -133,10 +136,10 @@ export class SupervisorJobs {
       if (open >= 50) throw new Error('Open job budget exceeded; finish or cancel a job first')
       this.assertValidDeps(scope.owner, id, dependsOn)
       this.s.q(`INSERT INTO hub_superagent_jobs (id,owner,thread,workspace,objective,criteria,status,attempt,max_attempts,strategy,
-        task_id,verifier_task_id,evidence,reviewed_marker,created_at,updated_at,depends_on,artifacts,runtime,model)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        task_id,verifier_task_id,evidence,reviewed_marker,created_at,updated_at,depends_on,artifacts,runtime,model,origin)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, scope.owner, scope.thread, scope.workspace, objective, JSON.stringify(criteria), 'open', 1, maxAttempts,
-        'as_planned', null, null, '[]', null, now, now, JSON.stringify(dependsOn), '[]', input.runtime ?? null, model)
+        'as_planned', null, null, '[]', null, now, now, JSON.stringify(dependsOn), '[]', input.runtime ?? null, model, scope.origin ?? 'untrusted')
     })
     return this.require(scope, id)
   }
@@ -194,25 +197,26 @@ export class SupervisorJobs {
     })
   }
 
-  attachArtifact(scope: NotebookScope, id: string, artifact: JobArtifactInput): Job {
+  attachArtifact(scope: WakeScope, id: string, artifact: JobArtifactInput): Job {
     const job = this.requireActive(scope, id, s => `Job is ${s}; cannot attach artifacts`)
     const now = this.clock(), norm = normalizeArtifact(artifact, now)
     if (job.artifacts.length >= MAX_ARTIFACTS) throw new Error(`Job artifact budget exceeded (max ${MAX_ARTIFACTS} artifacts)`)
-    this.s.q('UPDATE hub_superagent_jobs SET artifacts=?, updated_at=? WHERE id=? AND owner=? AND workspace=?').run(JSON.stringify([...job.artifacts, norm]), now, id, scope.owner, scope.workspace)
+    this.s.q("UPDATE hub_superagent_jobs SET artifacts=?, updated_at=?, origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=? AND owner=? AND workspace=?").run(JSON.stringify([...job.artifacts, norm]), now, scope.origin ?? 'untrusted', id, scope.owner, scope.workspace)
     return this.require(scope, id)
   }
 
-  attachTask(scope: NotebookScope, id: string, taskId: string, role: JobTaskRole): Job {
+  attachTask(scope: WakeScope, id: string, taskId: string, role: JobTaskRole): Job {
     this.requireActive(scope, id, s => `Job is ${s}; it takes no more tasks`)
     if (!taskId.trim() || taskId.length > 200) throw new Error('Invalid task id')
-    const sql = role === 'verifier'
-      ? "UPDATE hub_superagent_jobs SET verifier_task_id=?, status='verifying', reviewed_marker=NULL, updated_at=? WHERE id=?"
-      : "UPDATE hub_superagent_jobs SET task_id=?, status='running', reviewed_marker=NULL, updated_at=? WHERE id=?"
-    this.s.q(sql).run(taskId, this.clock(), id)
+    // An untrusted turn can see an owner's job in another thread. Never let it
+    // attach a new trigger to that job while retaining the owner's origin.
+    const assignment = role === 'verifier' ? "verifier_task_id=?, status='verifying'" : "task_id=?, status='running'"
+    this.s.q(`UPDATE hub_superagent_jobs SET ${assignment}, reviewed_marker=NULL, updated_at=?,
+      origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=?`).run(taskId, this.clock(), scope.origin ?? 'untrusted', id)
     return this.require(scope, id)
   }
 
-  judge(scope: NotebookScope, id: string, verdict: JobVerdict, summary: string, options?: JudgeJobOptions): Job {
+  judge(scope: WakeScope, id: string, verdict: JobVerdict, summary: string, options?: JudgeJobOptions): Job {
     const job = this.requireActive(scope, id, s => `Job is already ${s}`)
     const now = this.clock(), text = requireBoundedBytes(summary, 2000, 'Verdict evidence')
     const incoming = (options?.artifacts ?? []).map(a => normalizeArtifact(a, now))
@@ -229,7 +233,8 @@ export class SupervisorJobs {
     }
     this.s.q(`UPDATE hub_superagent_jobs SET status=?, attempt=?, strategy=?, evidence=?, artifacts=?,
       task_id=CASE WHEN ?='open' THEN NULL ELSE task_id END, verifier_task_id=CASE WHEN ?='open' THEN NULL ELSE verifier_task_id END,
-      updated_at=? WHERE id=?`).run(status, attempt, strategy, JSON.stringify(evidence), JSON.stringify(artifacts), status, status, now, id)
+      updated_at=?, origin=CASE WHEN ?='owner' THEN origin ELSE 'untrusted' END WHERE id=?`)
+      .run(status, attempt, strategy, JSON.stringify(evidence), JSON.stringify(artifacts), status, status, now, scope.origin ?? 'untrusted', id)
     return this.require(scope, id)
   }
 

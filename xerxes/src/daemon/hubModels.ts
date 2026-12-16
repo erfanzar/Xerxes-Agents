@@ -3,6 +3,8 @@
 
 import { hostname as machineHostname } from 'node:os'
 import { profileLabel, signsInPerMachine, type ProfileStore, type ProviderProfile } from '../bridge/profiles.js'
+import type { MediaTurn } from '../hub/supervisor/abilities/localMedia.js'
+import { JPEG_PREFIX, MEDIA_FRAMES, MEDIA_IMAGE_BYTES, MEDIA_TURN_BYTES } from '../hub/supervisor/abilities/mediaImage.js'
 import type { CompletionRequest, LlmClient, ThinkingRequest } from '../llms/client.js'
 import type { ReasoningLevelSet } from '../llms/reasoningLevels.js'
 import type { JsonRpcPayload } from '../protocol/jsonRpc.js'
@@ -46,7 +48,7 @@ const req: (ok: unknown, msg: string) => asserts ok = (ok, msg) => { if (!ok) th
 const text = (v: unknown): string | undefined => typeof v === 'string' && v.trim() ? v.trim() : undefined
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-async function parseContent(raw: unknown, where: string, required: boolean, allowImages = false): Promise<MessageContent> {
+async function parseContent(raw: unknown, where: string, required: boolean, allowImages = false, localMedia = false): Promise<MessageContent> {
   if (raw === undefined && !required) return ''
   if (typeof raw === 'string') return raw
   req(Array.isArray(raw), `${where}.content must be a string or a list of text parts`)
@@ -56,8 +58,13 @@ async function parseContent(raw: unknown, where: string, required: boolean, allo
     if (allowImages && isRec(p) && p.type === 'image_url') {
       try {
         if (Object.keys(p).some(k => k !== 'type' && k !== 'image_url') || !isRec(p.image_url)
-          || Object.keys(p.image_url).some(k => k !== 'url') || typeof p.image_url.url !== 'string'
-          || !p.image_url.url.startsWith(PNG_PREFIX) || p.image_url.url.length > 349550) throw 0
+          || Object.keys(p.image_url).some(k => k !== 'url') || typeof p.image_url.url !== 'string') throw 0
+        // Only the in-process turn can present a media admission. It revalidates the
+        // complete envelope and binds these exact URLs to the destination before send.
+        if (localMedia && p.image_url.url.startsWith(JPEG_PREFIX) && p.image_url.url.length <= JPEG_PREFIX.length + 4 * Math.ceil(MEDIA_IMAGE_BYTES / 3)) {
+          out.push({ type: 'image_url', image_url: { url: p.image_url.url } }); continue
+        }
+        if (!p.image_url.url.startsWith(PNG_PREFIX) || p.image_url.url.length > 349550) throw 0
         const { validateCaptureImage } = await import('../hub/supervisor/abilities/captureImage.js')
         const base64 = p.image_url.url.slice(PNG_PREFIX.length), bytes = Buffer.from(base64, 'base64')
         const img = validateCaptureImage({
@@ -88,10 +95,10 @@ function parseToolCalls(raw: unknown, where: string): ToolCall[] {
   })
 }
 
-async function parseMessage(raw: unknown, idx: number): Promise<ChatMessage> {
+async function parseMessage(raw: unknown, idx: number, localMedia: boolean): Promise<ChatMessage> {
   const w = `messages[${idx}]`
   req(isRec(raw), `${w} must be an object`)
-  if (raw.role === 'system' || raw.role === 'user') return { role: raw.role, content: await parseContent(raw.content, w, true, raw.role === 'user') }
+  if (raw.role === 'system' || raw.role === 'user') return { role: raw.role, content: await parseContent(raw.content, w, true, raw.role === 'user', localMedia) }
   if (raw.role === 'assistant') {
     const calls = raw.tool_calls === undefined ? undefined : parseToolCalls(raw.tool_calls, w)
     return { role: 'assistant', content: await parseContent(raw.content, w, calls === undefined), ...(calls?.length ? { tool_calls: calls } : {}) }
@@ -118,7 +125,7 @@ function parseTools(raw: unknown): ToolDefinition[] {
   })
 }
 
-async function parseCompletion(params: JsonRpcPayload) {
+async function parseCompletion(params: JsonRpcPayload, localMedia: boolean) {
   const profile = text(params.profile), model = text(params.model)
   req(profile && profile.length <= 512, 'profile is required')
   req(model && model.length <= 512, 'model is required')
@@ -131,15 +138,16 @@ async function parseCompletion(params: JsonRpcPayload) {
     req(typeof params.max_tokens === 'number' && Number.isInteger(params.max_tokens) && params.max_tokens >= 1 && params.max_tokens <= HUB_MODEL_MAX_TOKENS, `max_tokens must be an integer from 1 to ${HUB_MODEL_MAX_TOKENS}`)
     maxTokens = params.max_tokens
   }
-  return { profile, model, effort, system: params.system, messages: await Promise.all(params.messages.map(parseMessage)), tools: parseTools(params.tools), maxTokens }
+  return { profile, model, effort, system: params.system, messages: await Promise.all(params.messages.map((m, i) => parseMessage(m, i, localMedia))), tools: parseTools(params.tools), maxTokens }
 }
 
 export class HubModelService {
   private active = 0
+  private answeringVoice = false
   private readonly controllers = new Map<object, Set<AbortController>>()
   private readonly timeoutMs: number
   constructor(private readonly host: HubModelsHost, private readonly settings: HubModelsOptions = {}) { this.timeoutMs = settings.timeoutMs ?? hubModelTimeoutMs() }
-  get inFlight(): number { return this.active }
+  get inFlight(): number { return this.active + Number(this.answeringVoice) }
 
   catalog(): JsonRpcPayload {
     return {
@@ -178,19 +186,23 @@ export class HubModelService {
     }
   }
 
-  async complete(owner: object, params: JsonRpcPayload, signal?: AbortSignal): Promise<JsonRpcPayload> {
+  async complete(owner: object, params: JsonRpcPayload, signal?: AbortSignal, media?: Pick<MediaTurn, 'authorizeImages'>, onText?: (text: string) => void): Promise<JsonRpcPayload> {
     if (signal?.aborted) return fail('provider_failed', 'the request was cancelled')
     if (Buffer.byteLength(JSON.stringify(params), 'utf8') > HUB_MODEL_MAX_REQUEST_BYTES) return fail('invalid_request', `the request exceeds ${HUB_MODEL_MAX_REQUEST_BYTES} bytes`)
     let r: Awaited<ReturnType<typeof parseCompletion>>
-    try { r = await parseCompletion(params) } catch (e) { if (e instanceof InvalidRequest) return fail('invalid_request', e.message); throw e }
+    try { r = await parseCompletion(params, media !== undefined) } catch (e) { if (e instanceof InvalidRequest) return fail('invalid_request', e.message); throw e }
     const profile = this.host.profiles.get(r.profile)
     if (!profile) return fail('unknown_profile', `No provider profile named ${r.profile}`)
     if (!profileAcceptsModel(profile, r.model)) return fail('invalid_request', `Provider ${profile.name} cannot serve ${r.model}`)
-    if (this.active >= HUB_MODEL_MAX_CONCURRENT) return fail('busy', 'Too many model completions are running on this machine; retry shortly')
+    // Only the embedded supervisor can supply a live callback. Keep one
+    // separate, bounded slot for its tool-free spoken follow-up.
+    const question = onText !== undefined && r.tools.length === 0
+    if (question ? this.answeringVoice : this.active >= HUB_MODEL_MAX_CONCURRENT) return fail('busy', 'Too many model completions are running on this machine; retry shortly')
     const ctrl = new AbortController(), onAbort = () => ctrl.abort(signal?.reason ?? new Error('cancelled'))
     if (signal?.aborted) { onAbort(); return fail('provider_failed', 'the request was cancelled') }
     signal?.addEventListener('abort', onAbort, { once: true })
-    this.active += 1
+    if (question) this.answeringVoice = true
+    else this.active += 1
     let set = this.controllers.get(owner); if (!set) this.controllers.set(owner, set = new Set()); set.add(ctrl)
     let client: LlmClient | undefined, llm: typeof import('../llms/client.js') | undefined
     try {
@@ -211,26 +223,41 @@ export class HubModelService {
         model: r.model, messages: [{ role: 'system', content: r.system }, ...r.messages], maxTokens: r.maxTokens, querySource: 'classification',
         ...(r.tools.length ? { tools: r.tools } : {}), ...(thinking === undefined ? {} : { thinking }),
       }
+      llm = await import('../llms/client.js')
       const images = completionReq.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url') : [])
       if (images.length > 0) {
-        const bytes = images.reduce((t, img) => t + Buffer.from(img.image_url.url.slice(PNG_PREFIX.length), 'base64').length, 0)
-        if (images.length > 4 || bytes > 512 * 1024) return fail('invalid_request', 'Capture image request budget exceeded')
-        if (await this.settings.authorizeImages?.(completionReq, profile, ctrl.signal) !== true) return fail('invalid_request', 'Configured vision support and capture disclosure admission are required')
+        const urls = images.map(p => p.image_url.url)
+        const bytes = urls.reduce((t, url) => t + Buffer.from(url.slice(url.indexOf(',') + 1), 'base64').length, 0)
+        if (images.length > MEDIA_FRAMES || bytes > MEDIA_TURN_BYTES) return fail('invalid_request', 'Capture image request budget exceeded')
+        const local = urls.every(url => url.startsWith(JPEG_PREFIX))
+        if (!local && urls.some(url => url.startsWith(JPEG_PREFIX))) return fail('invalid_request', 'Cannot mix capture and media routes')
+        // External captures still require the configured gate. Local media always
+        // requires its per-turn admission and honors any additional host veto.
+        if (this.settings.authorizeImages ? await this.settings.authorizeImages(completionReq, profile, ctrl.signal) !== true : !local) {
+          return fail('invalid_request', 'Configured vision support and capture disclosure admission are required')
+        }
+        if (local && media?.authorizeImages(r.model, profile, urls) !== true) return fail('invalid_request', 'Local media disclosure refused or vision destination changed')
         ctrl.signal.throwIfAborted()
       }
-      llm = await import('../llms/client.js')
       client = (this.settings.clientFactory ?? ((m, p) => this.host.createClient(m, p)))(r.model, profile)
-      const c = await llm.completeLlm(client, completionReq, ctrl.signal, { timeoutMs: this.timeoutMs })
+      const c = await llm.completeLlm(client, completionReq, ctrl.signal, { timeoutMs: this.timeoutMs, ...(onText ? { onText } : {}) })
       return {
         ok: true, text: c.content ?? '',
         tool_calls: c.toolCalls.map(tc => ({ id: tc.id, name: tc.function.name, arguments: JSON.stringify(tc.function.arguments ?? {}) })),
         usage: { input_tokens: c.usage?.inputTokens ?? 0, output_tokens: c.usage?.outputTokens ?? 0 },
       }
     } catch (e) {
-      if (llm && e instanceof llm.CompletionDeadlineError) return fail('timeout', `the model ${r.model} on profile ${profile.name} did not answer within ${Math.round(this.timeoutMs / 1000)} seconds; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model`)
+      if (llm && e instanceof llm.CompletionDeadlineError) {
+        const limit = Number.isFinite(e.timeoutMs) && e.timeoutMs > 0 ? e.timeoutMs : null
+        const duration = limit === null ? '' : limit < 1000 ? ` after ${limit} ms` : ` after ${limit / 1000} s`
+        const hint = limit === this.timeoutMs ? 'Increase XERXES_HUB_MODEL_TIMEOUT_MS or choose another model' : 'Try again or choose another model'
+        return fail('timeout', `the model ${r.model} on profile ${profile.name} timed out${duration}. ${hint}`)
+      }
       return fail('provider_failed', ctrl.signal.aborted ? 'the request was cancelled' : this.safe(e, profile))
     } finally {
-      signal?.removeEventListener('abort', onAbort); this.active -= 1; set.delete(ctrl)
+      signal?.removeEventListener('abort', onAbort); set.delete(ctrl)
+      if (question) this.answeringVoice = false
+      else this.active -= 1
       if (set.size === 0 && this.controllers.get(owner) === set) this.controllers.delete(owner)
       if (client && llm) { try { await llm.closeLlmClient(client) } catch { /* Ignore close error. */ } }
     }

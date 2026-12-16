@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { desktopCall, desktopError, record, records, text } from './desktopRpc.js'
 import type { Snapshot } from './store.js'
+import { SettingsActionRow, SettingsSection, SettingsSwitchRow } from './panelPrimitives.js'
 
 type Server = { name: string; enabled: boolean; languageId: string; extensions: string[]; timeoutMs: number }
 type View = { revision: string; servers: Server[]; warnings: string[] }
@@ -36,6 +37,12 @@ export function lspChanges(form: FormData): Record<string, unknown> {
   return changes
 }
 
+function EnabledField({ initial }: { initial: boolean }): ReactElement {
+  const [enabled, setEnabled] = useState(initial)
+  return <><SettingsSwitchRow title="Enabled" description="Start this language server when a task needs it" checked={enabled} onChange={setEnabled} />
+    {enabled && <input type="hidden" name="enabled" value="on" />}</>
+}
+
 export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
   const [view, setView] = useState<View | null>(null), [editing, setEditing] = useState<Server | 'new' | null>(null)
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [confirmRemove, setConfirmRemove] = useState<string | null>(null)
@@ -59,7 +66,7 @@ export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
   return (
     <>
       <h2 className="modal__title">Language servers</h2>
-      <p className="modal__sub">Configure code navigation and diagnostics. Servers start when a task needs them.</p>
+      <SettingsSection title="Configured servers" description="Manage the servers that provide code navigation and diagnostics when a task needs them.">
       {!available && <p role="status">Open a connected session to manage language servers.</p>}
       {error && <p className="studio-error" role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -68,12 +75,10 @@ export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
       {view && (
         <div className="rowlist">
           {view.servers.length > 0 ? view.servers.map(row => (
-            <div className="row" key={row.name}>
-              <span className={`dot ${row.enabled ? 'dot--done' : 'dot--idle'}`} aria-hidden="true" />
-              <div className="row__main"><div className="row__t">{row.name}</div><div className="row__s">{row.languageId} · {row.extensions.join(', ')} · {row.enabled ? 'Enabled' : 'Disabled'}</div></div>
+            <SettingsActionRow key={row.name} title={<><span className={`dot ${row.enabled ? 'dot--done' : 'dot--idle'}`} aria-hidden="true" /> {row.name}</>} status={`${row.languageId} · ${row.extensions.join(', ')} · ${row.enabled ? 'Enabled' : 'Disabled'}`} actions={<>
               <button type="button" className="btn btn--ghost" disabled={busy || !available} onClick={() => setEditing(row)}>Edit</button>
               <button type="button" className="btn btn--ghost" disabled={busy || !available} onClick={() => void run('lsp.release', { name: row.name })}>Stop server</button>
-            </div>
+            </>} />
           )) : <div className="row"><span className="dot dot--idle" aria-hidden="true" /><div className="row__main"><div className="row__t">No language servers configured.</div><div className="row__s">Add a server below to enable go-to-definition and diagnostics.</div></div></div>}
         </div>
       )}
@@ -81,6 +86,7 @@ export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
         <button type="button" className="btn btn--ghost" disabled={busy || !available} onClick={() => void run('lsp.settings.get')}>Reload</button>
         <button type="button" className="btn btn--solid" disabled={busy || !available || !view} onClick={() => setEditing('new')}>Add server</button>
       </div>
+      </SettingsSection>
       {editing && (
         <form className="lsp-editor" key={server?.name ?? 'new'} onSubmit={e => {
           e.preventDefault()
@@ -90,13 +96,13 @@ export function LspCard({ snap }: { snap: Snapshot }): ReactElement {
           <h3>{server ? `Edit ${server.name}` : 'Add language server'}</h3>
           <fieldset disabled={busy || !available}>
             {!server && <div className="field"><label htmlFor="lsp-name">Name</label><input id="lsp-name" name="name" required maxLength={128} /></div>}
-            <label><input name="enabled" type="checkbox" defaultChecked={server?.enabled ?? true} /> Enabled</label>
+            <EnabledField initial={server?.enabled ?? true} />
             <div className="field"><label htmlFor="lsp-language">Language ID</label><input id="lsp-language" name="languageId" required defaultValue={server?.languageId} /></div>
-            <div className="field"><label htmlFor="lsp-ext">File extensions, separated by commas</label><input id="lsp-ext" name="extensions" required placeholder=".ts, .tsx" defaultValue={server?.extensions.join(', ')} /></div>
+            <div className="field"><label htmlFor="lsp-ext">File extensions, separated by commas</label><input id="lsp-ext" name="extensions" required defaultValue={server?.extensions.join(', ')} /><small>Example: .ts, .tsx</small></div>
             <div className="field"><label htmlFor="lsp-timeout">Timeout (milliseconds)</label><input id="lsp-timeout" name="timeoutMs" type="number" min={1} required defaultValue={server?.timeoutMs ?? 30000} /></div>
             <p className="modal__sub">{server ? 'Saved command, arguments and environment are private. Leave a field blank to keep its value.' : 'Enter the executable and any arguments it needs.'} Use null to clear arguments or environment.</p>
             <div className="field"><label htmlFor="lsp-command">Executable</label><input id="lsp-command" name="command" required={!server} autoComplete="off" /></div>
-            <div className="field"><label htmlFor="lsp-args">Arguments (JSON array)</label><textarea id="lsp-args" name="args" rows={2} placeholder={'["--stdio"]'} /></div>
+            <div className="field"><label htmlFor="lsp-args">Arguments (JSON array)</label><textarea id="lsp-args" name="args" rows={2} /><small>Example: <code>{'["--stdio"]'}</code></small></div>
             <div className="field"><label htmlFor="lsp-env">Environment (JSON object)</label><textarea id="lsp-env" name="env" rows={2} autoComplete="off" spellCheck={false} /></div>
             <div className="lsp-actions">
               {(!server || confirmRemove !== server.name) && <><button className="btn btn--solid" type="submit">Save server</button><button className="btn btn--ghost" type="button" onClick={() => setEditing(null)}>Cancel</button></>}

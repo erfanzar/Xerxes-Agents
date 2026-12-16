@@ -470,17 +470,51 @@ test('the changes tab offers per-file and whole-list undo', () => {
   expectMarkupContainsAll(render(snapshot({ tab: 'changes', changes: [{ path: 'src/a.ts', adds: 2, dels: 1, isNew: false, hunks: [{ kind: 'add', text: 'new' }] }] })), ['Undo all', '>undo<', 'Reverse this session&#x27;s recorded edits to this file'])
 })
 
-test('the MCP card renders connected and failed servers from the daemon', () => {
-  expectMarkupContainsAll(render(snapshot({
-    settingsOpen: true, settingsTab: 'mcp',
-    mcpStatus: { filesystem: { connected: true, tools: 11, resources: 2, prompts: 1 }, sqlite: { connected: false, tools: 0, resources: 0, prompts: 0, lastError: 'connect ECONNREFUSED' } },
-  })), ['MCP servers', 'filesystem', 'connected · 11 tools · 2 resources · 1 prompts', 'not connected — connect ECONNREFUSED', 'Reconnect all servers', '~/.xerxes/mcp.json'])
+test('the MCP card shows saved, connected, and disabled states alongside redacted warnings', () => {
+  const html = render(snapshot({
+    settingsOpen: true, settingsTab: 'mcp', sessionKey: 'fixture',
+    mcpConfig: { path: '/fixture/.xerxes/mcp.json', warnings: ['Fix invalid entries in mcp.json.'], reloadBlocked: false, hasManager: true, rows: [
+      { name: 'HNG', saved: true, enabled: true, live: true, pending: false, connected: true, tools: 11, resources: 2, prompts: 1 },
+      { name: 'hinge-mcp', saved: true, enabled: false, live: false, pending: true, connected: false, tools: 0, resources: 0, prompts: 0, lastError: 'secret-runtime-stderr' },
+    ] },
+  }))
+  expectMarkupContainsAll(html, ['MCP servers', 'HNG', 'hinge-mcp', 'Saved · enabled · connected · 11 tools · 2 resources · 1 prompts', 'Saved · disabled · not connected · Reconnect to apply saved changes', 'Fix invalid entries in mcp.json.', '/fixture/.xerxes/mcp.json', 'Reconnect all servers', 'Add server'])
+  expectNone(html, ['secret-runtime-stderr', 'No MCP servers configured', '~/.xerxes/mcp.json'])
+})
+
+test('the MCP page renders management rows without a selected chat and explains external chat restarts', () => {
+  const base = { saved: true, enabled: true, live: true, pending: false, connected: false, tools: 0, resources: 0, prompts: 0 }
+  const html = render(snapshot({
+    settingsOpen: true, settingsTab: 'mcp', sessionKey: '', currentId: '',
+    mcpConfig: { revision: 'a'.repeat(64), path: '/fixture/mcp.json', warnings: [], reloadBlocked: false, hasManager: true, rows: [
+      { ...base, name: 'mine', source: 'user' }, { ...base, name: 'off', source: 'user', enabled: false },
+      { ...base, name: 'team', source: 'project' }, { ...base, name: 'extra', source: 'runtime', saved: false },
+    ] },
+  }))
+  expectMarkupContainsAll(html, ['>Edit<', 'aria-checked="true" aria-label="Enable mine"', 'aria-checked="false" aria-label="Enable off"', '>Remove<', '>Project .mcp.json</span>', '>Runtime</span>', 'Claude Code', 'Codex', 'start a new chat'])
+  expect(html.match(/class="settings-row-actions"><button[^>]*>Edit</g)).toHaveLength(2)
+  expect(html.match(/Read-only ·/g)).toHaveLength(2)
+  expectNone(html, ['Connect to the workspace daemon', 'No MCP servers configured'])
+})
+
+test('the offline MCP card disables adding servers without claiming an empty configuration', () => {
+  const html = render(snapshot({ settingsOpen: true, settingsTab: 'mcp', connection: 'offline' }))
+  expect(html).toContain('Connect to the workspace daemon to manage MCP servers')
+  expect(html).toMatch(/disabled="">Add server/)
+  expectNone(html, ['Checking server status', 'No MCP servers configured'])
 })
 
 test('the MCP card waits for status before declaring an empty configuration', () => {
-  const html = render(snapshot({ settingsOpen: true, settingsTab: 'mcp' }))
-  expectMarkupContainsAll(html, ['Checking server status', '~/.xerxes/mcp.json'])
-  expect(html).not.toContain('No MCP servers configured')
+  const html = render(snapshot({ settingsOpen: true, settingsTab: 'mcp', sessionKey: 'fixture' }))
+  expect(html).toContain('Checking server status')
+  expectNone(html, ['No MCP servers configured', '~/.xerxes/mcp.json'])
+})
+
+test('the older daemon MCP card reports runtime state without write actions or a false empty file', () => {
+  const html = render(snapshot({ settingsOpen: true, settingsTab: 'mcp', sessionKey: 'fixture', mcpConfig: null }))
+  expect(html).toContain('This daemon only reports runtime status')
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>Add server<\/button>/)
+  expectNone(html, ['No MCP servers configured', '~/.xerxes/mcp.json'])
 })
 
 test('the composer goal badge follows parseGoal, not raw goal-text truthiness', () => {

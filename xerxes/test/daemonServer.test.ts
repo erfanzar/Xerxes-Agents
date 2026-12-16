@@ -1329,7 +1329,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.3", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.4", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))
@@ -3399,7 +3399,7 @@ test("session.status surfaces a connected MCP manager's redacted statuses", asyn
   const stubManager = {
     listStatus: () => [
       { name: "filesystem", connected: true, tools: 11, resources: 2, prompts: 1 },
-      { name: "sqlite", connected: false, tools: 0, resources: 0, prompts: 0, lastError: "connect ECONNREFUSED" },
+      { name: "sqlite", connected: false, tools: 0, resources: 0, prompts: 0, lastError: "untrusted-stderr" },
     ],
   } as unknown as MCPManager;
   const server = new DaemonServer({
@@ -3411,7 +3411,7 @@ test("session.status surfaces a connected MCP manager's redacted statuses", asyn
     const initialized = await client.rpc("initialize", { session_key: "mcp-session" });
     const mcp = ((initialized.result?.session as Record<string, unknown> | undefined)?.mcp_status ?? {}) as Record<string, Record<string, unknown>>;
     expect(mcp).toMatchObject({
-      filesystem: { connected: true, tools: 11, resources: 2, prompts: 1 }, sqlite: { connected: false, lastError: "connect ECONNREFUSED" }
+      filesystem: { connected: true, tools: 11, resources: 2, prompts: 1 }, sqlite: { connected: false, lastError: "MCP operation failed; check server settings and connection." }
     });
   } finally {
     client.close(); await server.stop(); await rm(directory, { recursive: true, force: true })
@@ -4209,14 +4209,20 @@ test.each([false, true])('plugin discovery reports actual host configuration and
 test('MCP settings RPC masks launch secrets and preserves omitted credentials during guarded saves', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'xerxes-mcp-settings-rpc-'));
   const path = join(directory, 'mcp.json'), socketPath = join(directory, 'daemon.sock'); const store = new McpSettingsStore(path)
+  let candidateAttempts = 0;
   const manager = new MCPManager({ clientFactory: config => ({
-    config, tools: [], resources: [], prompts: [], async connect() { if (config.command === 'bad') throw new Error('rpc-private-token'); },
+    config, tools: [], resources: [], prompts: [], async connect() {
+      if (config.name === 'beta') candidateAttempts++;
+      if (config.command === 'bad' || config.args?.[0] === '~/fixture/mcp-cli.js') {
+        throw Object.assign(new Error('MCP settings changed; reload before saving — untrusted-stderr rpc-private-token'), { code: 'mcp_candidate_failed' });
+      }
+    },
     async disconnect() {}, async callTool() { return { content: [] }; }, async readResource() { return { contents: [] }; },
     async getPrompt() { return { messages: [] }; }
   }) });
   await writeFile(path, JSON.stringify({ alpha: { command: 'bun', args: ['rpc-private-token'], env: { TOKEN: 'rpc-private-token' } } }));
-  await manager.addServer(store.read().servers[0]!);
-  const server = new DaemonServer({ socketPath, mcpManager: manager, mcpSettingsStore: store,
+  await manager.addServer(store.read().servers[0]!, true);
+  const server = new DaemonServer({ skillDirectories: [], socketPath, mcpManager: manager, mcpSettingsStore: store,
     runtime: new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, sessionDirectory: join(directory, 'sessions') }) });
   const client = SocketTestClient.inMemory(server);
   try {
@@ -4224,7 +4230,9 @@ test('MCP settings RPC masks launch secrets and preserves omitted credentials du
     expect(first).toMatchObject({ ok: true, servers: [{ name: 'alpha', enabled: true, transport: 'stdio' }] });
     expect(JSON.stringify(first)).not.toContain('rpc-private-token');
     const failed = (await client.rpc('mcp.settings.save', { name: 'alpha', revision: first.revision, changes: { command: 'bad' } })).result;
-    expect(failed).toMatchObject({ ok: false }); expect(JSON.stringify(failed)).not.toContain('rpc-private-token')
+    expect(failed).toEqual({ ok: false, code: 'mcp_candidate_failed', error: 'Could not connect to the MCP server or discover its capabilities; no settings were saved' });
+    const afterFailure = (await client.rpc('mcp.settings.get')).result;
+    expect(JSON.stringify(afterFailure)).not.toContain('untrusted-stderr');
     expect(manager.getServer('alpha')?.config.command).toBe('bun'); expect(store.read().revision).toBe(String(first.revision))
     expect((await client.rpc('mcp.settings.save', { name: 'alpha', revision: first.revision, changes: { enabled: false } })).result).toMatchObject({ ok: true, server: { state: 'disabled' } });
     expect(store.read().servers[0]?.env).toEqual({ TOKEN: 'rpc-private-token' }); expect(store.read().servers[0]?.args).toEqual(['rpc-private-token'])
@@ -4232,8 +4240,25 @@ test('MCP settings RPC masks launch secrets and preserves omitted credentials du
     expect(manager.status('alpha')?.state).toBe('disabled'); const config = (await client.rpc('slash', { command: '/config mcp' })).result
     expect(config).toMatchObject({ ok: true, servers: [{ name: 'alpha', enabled: false }] }); expect(JSON.stringify(config)).not.toContain('rpc-private-token')
     expect((await client.rpc('complete', { text: '/config m' })).result).toMatchObject({ completions: [{ value: '/config mcp ' }] });
-    expect((await client.rpc('mcp.settings.save', { name: 'beta', revision: store.read().revision, create: true, changes: { command: 'bun', enabled: false } })).result).toMatchObject({ ok: true, server: { name: 'beta', state: 'disabled' } });
-    expect(store.read().servers.map(server => server.name)).toEqual(['alpha', 'beta']);
+    const base = store.read();
+    const create = { name: 'beta', revision: base.revision, create: true, changes: { command: 'bun', args: ['~/fixture/mcp-cli.js'], env: { TOKEN: 'rpc-private-token' } } };
+    expect((await client.rpc('mcp.settings.save', create)).result).toEqual(failed!);
+    expect(candidateAttempts).toBe(1);
+    expect(store.read()).toEqual(base);
+    expect(manager.listConfiguredServers()).toEqual(['alpha']);
+    create.changes.args = ['/fixture/mcp-cli.js'];
+    const lockPath = `${path}.settings-lock`;
+    await writeFile(lockPath, 'fixture lock');
+    try {
+      const locked = (await client.rpc('mcp.settings.save', create)).result;
+      expect(locked).toMatchObject({ ok: false });
+      expect(locked?.code).toBeUndefined();
+      expect(store.read()).toEqual(base);
+      expect(manager.listConfiguredServers()).toEqual(['alpha']);
+    } finally { await rm(lockPath) }
+    expect((await client.rpc('mcp.settings.save', create)).result).toMatchObject({ ok: true, server: { name: 'beta', connected: true } });
+    expect((await client.rpc('mcp.settings.save', { name: 'gamma', revision: store.read().revision, create: true, changes: { command: 'bun', enabled: false } })).result).toMatchObject({ ok: true, server: { name: 'gamma', state: 'disabled' } });
+    expect(store.read().servers.map(server => server.name)).toEqual(['alpha', 'beta', 'gamma']);
   } finally { client.close(); await server.stop(); await manager.disconnectAll(); await rm(directory, { recursive: true, force: true }) }
 });
 
@@ -4246,13 +4271,17 @@ test('disconnecting an MCP settings editor cancels its candidate before persiste
     async disconnect() { if (config.command === 'new') cleaned.resolve(); }, async callTool() { return { content: [] }; },
     async readResource() { return { contents: [] }; }, async getPrompt() { return { messages: [] }; }
   }) });
-  await writeFile(path, JSON.stringify({ alpha: { command: 'old' } })); const original = store.read(); await manager.addServer(original.servers[0]!)
+  await writeFile(path, JSON.stringify({ alpha: { command: 'old' } })); const original = store.read(); await manager.addServer(original.servers[0]!, true)
   const server = new DaemonServer({ skillDirectories: [],  socketPath, mcpManager: manager, mcpSettingsStore: store,
     runtime: new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, sessionDirectory: join(directory, 'sessions') }) });
   const client = SocketTestClient.inMemory(server);
   try {
     client.send({ jsonrpc: '2.0', id: 1, method: 'mcp.settings.save', params: { name: 'alpha', revision: original.revision, changes: { command: 'new' } } });
-    await entered.promise; client.close()
+    await entered.promise;
+    const second = SocketTestClient.inMemory(server);
+    try { expect((await second.rpc('slash', { command: '/reload-mcp' })).result).toMatchObject({ ok: false, error: expect.stringContaining('in progress') }); }
+    finally { second.close(); }
+    client.close()
     for (let i = 0; i < 100 && (server as unknown as { mcpSettingsUpdates: Map<unknown, AbortController> }).mcpSettingsUpdates.values().next().value?.signal.aborted !== true; i++) await Bun.sleep(5);
     expect([...((server as unknown as { mcpSettingsUpdates: Map<unknown, AbortController> }).mcpSettingsUpdates.values())][0]?.signal.aborted).toBe(true);
     release.resolve(); await cleaned.promise; expect(store.read()).toEqual(original); expect(manager.getServer('alpha')?.config.command).toBe('old')
@@ -5134,3 +5163,184 @@ test("provider_save without a model discovers one from the provider, and saves n
     client.close(); await server.stop(); await provider.stop(true); await empty.stop(true); await rm(directory, { recursive: true, force: true })
   }
 });
+
+test('disk MCP status is passive; explicit reload reconciles only the named workspace and masks failures', async () => {
+  const { startConfiguredMcpServers } = await import('../src/mcp/configured.js');
+  const { SkillRegistry } = await import('../src/extensions/skills.js');
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-mcp-disk-')));
+  const workspace = join(home, 'named'), path = join(home, 'mcp.json');
+  await mkdir(workspace);
+  const calls: string[] = [];
+  const makeManager = () => new MCPManager({ clientFactory: config => ({
+    config, tools: [], resources: [], prompts: [],
+    async connect() { calls.push(config.command!); if (config.command === 'bad') throw new Error('untrusted-stderr'); },
+    async disconnect() {}, async callTool() { return { content: [] }; }, async readResource() { return { contents: [] }; },
+    async getPrompt() { return { messages: [] }; },
+  }) });
+  const manager = makeManager(), other = makeManager();
+  const inventories: string[][] = [];
+  const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: home, sessionDirectory: join(home, 'sessions'),
+    turnRunnerFactory: () => { inventories.push(manager.listServers()); return { async *run() {} }; },
+  });
+  const named = { mcpManager: manager, skillRegistry: new SkillRegistry(), agentPresetRoster: new AgentPresetRoster({ projectDirectory: workspace }) };
+  let opens = 0;
+  const server = new DaemonServer({ skillDirectories: [], runtime, projectDirectory: home, socketPath: join(home, 'daemon.sock'),
+    mcpManager: other, mcpSettingsStore: new McpSettingsStore(path), workspaceResources: async cwd => {
+      opens++; return cwd === workspace ? named : { ...named, mcpManager: other };
+    } });
+  const client = SocketTestClient.inMemory(server);
+  const status = async () => (await client.rpc('mcp.status', { session_key: 'named' })).result;
+  const reload = async () => (await client.rpc('slash', { session_key: 'named', command: '/reload-mcp' })).result;
+  const write = (...servers: unknown[]) => writeFile(path, JSON.stringify({ servers }));
+  const a = { name: 'HNG', command: 'fake-a', args: ['secret-arg'] }, b = { name: 'hinge-mcp', command: 'fake-b' };
+  try {
+    await writeFile(join(workspace, '.mcp.json'), JSON.stringify([{ name: 'project', command: 'never' }]));
+    await startConfiguredMcpServers(manager, { home, workspace, allowWorkspace: false, report() {} });
+    await manager.addServer({ name: 'injected', command: 'fixture' });
+    await client.rpc('initialize', { session_key: 'named', project_dir: workspace });
+    await client.rpc('initialize', { session_key: 'other', project_dir: home });
+    const before = opens;
+    await write(a, b);
+    const snapshot = await status();
+    expect(snapshot).toMatchObject({ ok: true, config_path: path, reload_blocked: false, warnings: [expect.stringContaining('not trusted')], servers: {
+      HNG: { configured: true, live: false, pending: true, connected: false }, 'hinge-mcp': { configured: true, live: false }, injected: { configured: false, live: true },
+    } });
+    expect(JSON.stringify(snapshot)).not.toContain('secret-arg');
+    expect(opens).toBe(before); expect(calls).toEqual(['fixture']);
+    expect(await reload()).toMatchObject({ ok: true });
+    expect(manager.listServers()).toContain('hinge-mcp'); expect(other.listConfiguredServers()).toEqual([]);
+    expect(inventories.at(-1)).toEqual(['injected', 'HNG', 'hinge-mcp']);
+    expect(await status()).toMatchObject({ servers: { HNG: { pending: false, connected: true } } });
+    expect((await client.rpc('slash', { session_key: 'gone', command: '/reload-mcp' })).result).toMatchObject({ ok: false });
+    const original = manager.getServer('HNG');
+    await write({ ...a, command: 'bad' }, { ...b, enabled: false });
+    expect(await reload()).toMatchObject({ ok: false });
+    expect(manager.getServer('HNG')).toBe(original); expect(manager.status(b.name)?.state).toBe('disabled');
+    const failed = await status(); expect(JSON.stringify(failed)).not.toContain('untrusted-stderr');
+    expect(failed).toMatchObject({ servers: { HNG: { pending: true, connected: true } } });
+    for (const source of ['{', JSON.stringify([b, { name: 'private-invalid', enabled: 'false' }]), JSON.stringify([b, b])]) {
+      await writeFile(path, source); const count = calls.length;
+      const partial = await status(); expect(partial).toMatchObject({ reload_blocked: true });
+      expect(JSON.stringify(partial)).not.toContain('private-invalid');
+      expect(await reload()).toMatchObject({ ok: false }); expect(manager.getServer('HNG')).toBe(original); expect(calls.length).toBe(count);
+    }
+    await rm(path); expect(await reload()).toMatchObject({ ok: true });
+    expect(inventories.at(-1)).toEqual(['injected']);
+    expect(manager.listConfiguredServers()).toEqual(['injected']); expect(calls).not.toContain('never');
+    await write(a);
+    const revision = new McpSettingsStore(path).read().revision;
+    expect((await client.rpc('mcp.settings.save', { session_key: 'named', revision, name: a.name, changes: { enabled: false } })).result).toMatchObject({ ok: true });
+    expect(manager.status(a.name)?.state).toBe('disabled');
+    await write(); expect(await reload()).toMatchObject({ ok: true }); expect(manager.status(a.name)).toBeUndefined();
+    runtime.sessionStatus('named')!.metadata.acp_binding = { agent_id: 'external', transport: 'stdio' };
+    expect(await status()).toMatchObject({ reload_blocked: true });
+    expect(await reload()).toMatchObject({ ok: false, error: expect.stringContaining('native workspace') });
+    expect((await client.rpc('mcp.settings.save', { session_key: 'named' })).result).toMatchObject({ ok: false, error: expect.stringContaining('native workspace') });
+  } finally { client.close(); await server.stop(); await manager.disconnectAll(); await other.disconnectAll(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('sessionless MCP management keeps secrets on the host and commits across open workspaces only after discovery', async () => {
+  const { startConfiguredMcpServers } = await import('../src/mcp/configured.js')
+  const home = await mkdtemp(join(tmpdir(), 'xerxes-mcp-manage-')), workspace = join(home, 'workspace')
+  const store = new McpSettingsStore(join(home, 'mcp.json')), project = join(workspace, '.mcp.json')
+  const token = crypto.randomUUID(), replacement = crypto.randomUUID()
+  const opened: string[] = [], closed: string[] = [], inventories: string[][] = []
+  const makeManager = (index: number) => new MCPManager({ clientFactory: config => ({
+    config, tools: [], resources: [], prompts: [],
+    async connect() {
+      if (config.command === 'unreachable' && index === 2) throw new Error(token)
+      opened.push(config.name)
+    },
+    async disconnect() { closed.push(config.name) }, async callTool() { return { content: [] } },
+    async readResource() { return { contents: [] } }, async getPrompt() { return { messages: [] } },
+  }) })
+  const manager = makeManager(1), other = makeManager(2), restarted = makeManager(3)
+  const managers = new Set([manager, other])
+  const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: home, sessionDirectory: join(home, 'sessions'),
+    turnRunnerFactory: () => { inventories.push([...managers].flatMap(m => m.listServers())); return { async *run() {} } },
+  })
+  const server = new DaemonServer({ skillDirectories: [], runtime, socketPath: join(home, 'daemon.sock'),
+    mcpManager: manager, mcpManagers: () => managers, mcpSettingsStore: store })
+  const client = SocketTestClient.inMemory(server), second = SocketTestClient.inMemory(server)
+  const rpc = async (method: string, params: Record<string, unknown> = {}, peer = client) => {
+    const frame = await peer.rpc(method, params)
+    const serialized = JSON.stringify(frame)
+    expect([token, replacement].some(secret => serialized.includes(secret))).toBe(false)
+    return frame.result!
+  }
+  const save = (params: Record<string, unknown>) => rpc('mcp.settings.save', { revision: store.read().revision, name: 'local', ...params })
+  const startup = (m: MCPManager) => startConfiguredMcpServers(m, { home, workspace, allowWorkspace: true, report() {} })
+  try {
+    await mkdir(workspace)
+    await writeFile(store.path, JSON.stringify({
+      local: { command: 'working', args: [token], env: { TOKEN: token, SECOND: token, THIRD: token } },
+      remote: { transport: 'streamable_http', url: 'https://example.invalid/' + token, headers: { Authorization: token, Other: token, Third: token } },
+    }))
+    const projectSource = JSON.stringify({ team: { command: 'fixture' } })
+    await writeFile(project, projectSource)
+    await Promise.all([...managers].map(startup))
+    await manager.addServer({ name: 'runtime', command: 'fixture' })
+    const before = store.read().revision
+    expect(await rpc('mcp.status')).toMatchObject({ ok: true, settings_revision: before,
+      servers: { local: { source: 'user' }, team: { source: 'project' }, runtime: { source: 'runtime' } } })
+    const view = await rpc('mcp.settings.get', { edit_name: 'local' })
+    expect(view.servers).toMatchObject([{ env_keys: ['TOKEN', 'SECOND', 'THIRD'] }, { name: 'remote' }])
+    const keys = await rpc('mcp.settings.get', { edit_name: 'remote' })
+    expect(keys.servers).toMatchObject([{ name: 'local' }, { header_keys: ['Authorization', 'Other', 'Third'] }])
+    for (const name of ['team', 'runtime']) {
+      for (const patch of [{ remove: true }, { changes: { enabled: false } }, { create: true, changes: { command: 'replacement' } }]) {
+        expect((await save({ ...patch, name })).ok).toBe(false)
+      }
+    }
+    expect((await save({ changes: {}, remove: true })).ok).toBe(false)
+    expect((await save({ changes: { env: {} }, secret_changes: { env: { TOKEN: null } } })).ok).toBe(false)
+    expect(await readFile(project, 'utf8')).toBe(projectSource)
+    const original = manager.getServer('local'), previous = other.getServer('local')
+    expect(await save({ changes: { command: 'unreachable' } })).toMatchObject({ ok: false, code: 'mcp_candidate_failed' })
+    expect(store.read().revision).toBe(before)
+    expect(manager.getServer('local') === original && other.getServer('local') === previous).toBe(true)
+    await writeFile(store.path + '.settings-lock', 'busy')
+    for (const patch of [{ remove: true }, { changes: { enabled: false } }, { changes: { command: 'new' } }]) {
+      expect((await save(patch)).ok).toBe(false)
+      expect(manager.getServer('local') === original && other.getServer('local') === previous).toBe(true)
+      expect(store.read().revision).toBe(before)
+    }
+    await rm(store.path + '.settings-lock')
+    expect((await save({ changes: { command: 'new' }, secret_changes: { env: { TOKEN: replacement, SECOND: null } } })).ok).toBe(true)
+    for (const m of managers) {
+      const updated = m.getServer('local')?.config
+      expect(updated?.command === 'new' && updated.args?.[0] === token && updated.env?.TOKEN === replacement &&
+        updated.env.SECOND === undefined && updated.env.THIRD === token).toBe(true)
+    }
+    expect(await rpc('mcp.settings.save', { name: 'local', revision: before, remove: true }, second)).toMatchObject({ ok: false, error: expect.stringContaining('changed') })
+    expect((await save({ name: 'remote', changes: {}, secret_changes: { headers: { Authorization: replacement, Other: null } } })).ok).toBe(true)
+    const headers = store.read().servers.find(s => s.name === 'remote')?.headers
+    expect(headers?.Authorization === replacement && headers.Other === undefined && headers.Third === token).toBe(true)
+    const launches = opened.length, stops = closed.length
+    expect((await save({ changes: { enabled: false } })).ok).toBe(true)
+    expect(closed.length - stops).toBe(2)
+    expect(inventories.at(-1)).not.toContain('local')
+    expect((await save({ changes: { timeoutMs: 2000 } })).ok).toBe(true)
+    expect(opened.length).toBe(launches)
+    await startup(restarted)
+    for (const m of [manager, other, restarted]) expect(m.status('local')?.state).toBe('disabled')
+    managers.add(restarted)
+    expect((await save({ changes: { enabled: true } })).ok).toBe(true)
+    for (const m of managers) {
+      const config = m.getServer('local')?.config
+      expect(config?.timeoutMs === 2000 && config.env?.TOKEN === replacement).toBe(true)
+    }
+    expect(inventories.at(-1)?.filter(name => name === 'local')).toHaveLength(3)
+    expect(await save({ remove: true })).toMatchObject({ ok: true, server: null })
+    expect(inventories.at(-1)).not.toContain('local')
+    for (const m of managers) expect(m.status('local')).toBeUndefined()
+    expect(store.read().servers.map(s => s.name)).toEqual(['remote'])
+    expect(manager.status('runtime')?.connected).toBe(true)
+    expect(manager.status('team')?.connected).toBe(true)
+    expect(await readFile(project, 'utf8')).toBe(projectSource)
+  } finally {
+    client.close(); second.close(); await server.stop()
+    await Promise.all([manager, other, restarted].map(m => m.disconnectAll()))
+    await rm(home, { recursive: true, force: true })
+  }
+})

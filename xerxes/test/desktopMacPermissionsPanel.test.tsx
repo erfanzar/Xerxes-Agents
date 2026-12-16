@@ -22,7 +22,7 @@ const notice = (p: Partial<MacPermissionsNoticeProps> = {}) => renderToStaticMar
 
 test('the settings section lists every permission with its status, purpose and actions', () => {
   const html = view({ state: stateOf({ trusted: false, screen: 'not-determined', microphone: 'denied' }) })
-  expectMarkupContainsAll(html, ['macOS permissions', 'Accessibility', 'Screen Recording', 'Automation', 'App Management', 'Microphone', 'Full Disk Access', 'data-permission="accessibility"', 'Not asked yet', 'Cannot be checked', 'Dictation in the composer.', 'Re-check', 'Relaunch Xerxes Agents', 'VS Code needs them instead', 'only after Xerxes Agents relaunches', 'without asking another app'])
+  expectMarkupContainsAll(html, ['macOS permissions', 'Accessibility', 'Screen Recording', 'Automation', 'App Management', 'Microphone', 'Full Disk Access', 'data-permission="accessibility"', 'Not asked yet', 'Cannot be checked', 'Composer dictation and live voice with XERXES.', 'Re-check', 'Relaunch Xerxes Agents', 'VS Code needs them instead', 'only after Xerxes Agents relaunches', 'without asking another app'])
   expect(html.match(/>Open System Settings</g)).toHaveLength(6)
   expect(html.match(/>Request</g)).toHaveLength(2)
   expect(html).not.toContain('x-apple.systempreferences')

@@ -11,6 +11,10 @@ export interface WorkspaceResources { readonly skillRegistry: SkillRegistry; rea
 export class DaemonWorkspaces {
   private readonly pending = new Map<string, Promise<WorkspaceResources>>()
   private readonly ready = new Map<string, WorkspaceResources>()
+  // Includes workspaces still discovering their initial clients, so a save
+  // cannot race startup and leave an old registration behind.
+  private readonly managers = new Set<MCPManager>()
+  get mcpManagers(): ReadonlySet<MCPManager> { return this.managers }
   private closed = false
 
   constructor(private readonly options: { readonly beforeOpen?: (cwd: string) => Promise<void>; readonly home: string; readonly allowWorkspace: boolean; readonly report: (message: string) => void }) {}
@@ -35,9 +39,10 @@ export class DaemonWorkspaces {
     const res: WorkspaceResources = { skillRegistry: new SkillRegistry({ workspaceTrust: trustedHashWorkspaceSkills() }), mcpManager: new MCPManager(), agentPresetRoster: new AgentPresetRoster({ projectDirectory: root }) }
     try {
       await res.skillRegistry.refresh(...defaultSkillDiscoveryRoots({ cwd: root }))
+      this.managers.add(res.mcpManager)
       await startConfiguredMcpServers(res.mcpManager, { ...this.options, workspace: root })
       return res
-    } catch (error) { await res.mcpManager.disconnectAll(); throw error }
+    } catch (error) { this.managers.delete(res.mcpManager); await res.mcpManager.disconnectAll(); throw error }
   }
 
   async release(cwd: string): Promise<void> {
@@ -47,6 +52,7 @@ export class DaemonWorkspaces {
     if (!res && pending) res = await pending.catch(() => undefined)
     if (!res) return
     if (this.ready.get(root) === res) this.ready.delete(root)
+    this.managers.delete(res.mcpManager)
     try { await res.mcpManager.disconnectAll() }
     catch (error) { this.options.report(`Disconnecting MCP servers for '${root}' failed: ${error instanceof Error ? error.message : String(error)}`) }
   }
@@ -54,6 +60,7 @@ export class DaemonWorkspaces {
   async close(): Promise<void> {
     this.closed = true
     await Promise.allSettled(this.pending.values())
+    this.managers.clear()
     await Promise.all([...this.ready.values()].map(r => r.mcpManager.disconnectAll()))
     this.ready.clear(); this.pending.clear()
   }

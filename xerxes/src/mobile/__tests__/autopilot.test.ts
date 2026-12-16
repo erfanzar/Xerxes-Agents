@@ -60,7 +60,7 @@ describe('autopilot helpers', () => {
   it('words the chip, the composer hint and the auto-card note', () => {
     const rows = [parseAutopilotRow(ROW)!, parseAutopilotRow(IDLE_ROW)!]
     expect([autopilotChipText(rows), autopilotChipText([rows[0]!, { ...rows[0]!, workspaceId: 'w3' }]), autopilotChipText([{ ...rows[0]!, active: false }]), autopilotChipText([]), autoCardNote('Ann'), autoCardNote(undefined)])
-      .toEqual(['Autopilot on · 1 workspace', 'Autopilot on · 2 workspaces', undefined, undefined, 'Done automatically on behalf of Ann.', 'Done automatically by Autopilot.'])
+      .toEqual(['Autopilot: Auto · 1 workspace', 'Autopilot: Auto · 2 workspaces', undefined, undefined, 'Done automatically on behalf of Ann.', 'Done automatically by Autopilot.'])
     expect(AUTOPILOT_COMPOSER_HINT).toContain('acts for you at once'); expect(AUTOPILOT_COMPOSER_HINT).toContain('wait for Confirm')
   })
 })

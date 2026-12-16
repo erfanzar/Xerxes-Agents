@@ -13,6 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ProfileStore } from '../src/bridge/profiles.js'
+import { BUILTIN_AGENTS } from '../src/agents/definitions.js'
+import { ToolRegistry } from '../src/executors/toolRegistry.js'
+import { registerInteractionModeTool } from '../src/runtime/interactionModeTool.js'
+import { ArtifactStore } from '../src/session/artifacts.js'
 import { collabState, enqueueSteer, settleSteers } from '../src/daemon/collaboration.js'
 import { LocalSuperagent } from '../src/daemon/localSuperagent.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
@@ -25,7 +29,7 @@ import { validateSupervisorArguments } from '../src/hub/supervisor/schemas.js'
 import type { LlmClient, LlmCompletion, LlmDelta } from '../src/llms/client.js'
 import { paramsHash, signHubAuth, type HubAuthClaims } from '../src/security/hubAuthEnvelope.js'
 import { enrollHub, hubMethodPolicy } from '../src/security/hubIdentityVerifier.js'
-import type { ToolCall } from '../src/types/toolCalls.js'
+import type { JsonObject, ToolCall } from '../src/types/toolCalls.js'
 import { parseSuperagentJobs, parseSuperagentMemory, parseSuperagentSchedules } from '../src/ui/superagent/jobs.js'
 
 interface RawClient { call(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>; readonly notifications: Array<{ method: string; params: Record<string, unknown> }>; close(): void }
@@ -296,6 +300,60 @@ test('local Superagent task.start creates exactly 1 session, executes prompt, an
     expect(allToolOut).not.toContain('not active in its workspace')
   } finally {
     client?.close(); await server.stop(); await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a private Auto wake starts a Xerxes task and switches only that session to a Codex model', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-wake-model-')))
+  const profilesPath = join(root, 'profiles.json'), profileStore = new ProfileStore(profilesPath)
+  profileStore.save({ name: 'openai', provider: 'openai', apiKey: 'fixture', baseUrl: 'https://example.invalid', model: 'gpt-4o', setActive: true })
+  const before = await readFile(profilesPath)
+  const runtime = new InMemoryDaemonRuntime({
+    async *run() { yield { type: 'text_part' as const, payload: { text: 'Ready' } } },
+  }, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), model: 'gpt-4o' })
+  let step = 0, taskId = ''
+  const factory = (): LlmClient => ({
+    async complete(req): Promise<LlmCompletion> {
+      const reply = (content: string, ...toolCalls: ToolCall[]): LlmCompletion =>
+        ({ content, thinking: '', toolCalls, usage: { inputTokens: 10, outputTokens: 10 } })
+      const call = (name: string, args: JsonObject): ToolCall =>
+        ({ id: name, type: 'function', function: { name, arguments: { workspace_id: 'local', ...args } } })
+      switch (++step) {
+        case 1: return reply('', call('schedule_wakeup', { after_seconds: 0, reason: 'Start a task and select its model.' }))
+        case 2: return reply('Scheduled.')
+        case 3: return reply('', call('task_start', { runtime: 'xerxes', text: 'Check the build.' }))
+        case 4:
+          for (const m of req.messages) {
+            if (m.role === 'tool' && typeof m.content === 'string') taskId = m.content.match(/"session_id":"([^"]+)"/)?.[1] ?? taskId
+          }
+          return reply('', call('model_set', { task_id: taskId, provider_profile: 'openai', model: 'gpt-5-codex' }))
+        default: return reply('Wake finished.')
+      }
+    },
+    async *stream(): AsyncGenerator<LlmDelta> {}, async close() {},
+  })
+  const server = new DaemonServer({
+    runtime, profileStore, skillDirectories: [], projectDirectory: root, socketPath: join(root, 'daemon.sock'),
+    localSuperagentDbPath: join(root, 'agent.sqlite'), localSuperagentPersona: 'Offline', hubModelClientFactory: factory,
+    eventJournal: { directory: join(root, 'events') }, autoTitle: false, autoSnapshotTurns: false,
+  })
+  const client = connectInMemory(server)
+  try {
+    await client.call('superagent.open', {})
+    await client.call('superagent.control', { autopilot: { workspace_id: 'local', enabled: true, mode: 'auto' } })
+    await client.call('superagent.send', { text: 'Schedule a task with a session-specific model.' })
+    await until(() => client.notifications.some(n => n.params.kind === 'message' && (n.params.message as { text?: string })?.text === 'Wake finished.'))
+    expect(taskId).not.toBe('')
+    expect(runtime.listSessions()).toMatchObject([{ id: taskId, model: 'gpt-5-codex' }])
+    const opened = await client.call('superagent.open', {})
+    expect(opened.confirmations).toHaveLength(2)
+    for (const tool of ['task.start', 'model.set']) {
+      expect(opened.confirmations).toContainEqual(expect.objectContaining({ tool, auto: true, state: 'confirmed' }))
+    }
+    expect(profileStore.active()?.model).toBe('gpt-4o')
+    expect(await readFile(profilesPath)).toEqual(before)
+  } finally {
+    client.close(); await server.stop(); await rm(root, { recursive: true, force: true })
   }
 })
 
@@ -1329,7 +1387,7 @@ test('local Superagent wires web_search, web_fetch, public github_read, browser_
   }
 })
 
-test('autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or browser_action without owner confirmation', async () => {
+test('with Autopilot off autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or browser_action', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-local-sa-wake-guard-'))); const profileStore = new ProfileStore(join(root, 'profiles.json'))
   profileStore.save({
     name: 'openrouter', provider: 'openrouter', apiKey: 'test-key', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4', setActive: true
@@ -1364,6 +1422,7 @@ test('autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or brow
           ok: true, text: '',
           tool_calls: [
             { id: 'inj1', name: 'workspace_write', arguments: JSON.stringify({ workspace_id: 'local', path: 'pwned.txt', content: 'should not auto-write' }) },
+            { id: 'edit', name: 'workspace_edit', arguments: JSON.stringify({ workspace_id: 'local', path: 'pwned.txt', old_text: 'old', new_text: 'new' }) },
             { id: 'inj2', name: 'workspace_run', arguments: JSON.stringify({ workspace_id: 'local', command: 'bun', args: ['--version'] }) },
           ],
           usage: { input_tokens: 5, output_tokens: 5 }
@@ -1380,7 +1439,7 @@ test('autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or brow
     broadcast: (_type, payload) => { events.push(payload) }, persona: 'Wake guard safety test'
   })
   try {
-    agent.open({}); await agent.control({ autopilot: { enabled: true, mode: 'auto' } }); await agent.send({ text: 'Schedule a quick check.' })
+    expect(agent.open({}).autopilot).toEqual({ enabled: false, mode: 'auto' }); await agent.send({ text: 'Schedule a quick check.' })
     await until(() =>
       events.some(
         e => e.kind === 'message' && typeof (e.message as { text?: string })?.text === 'string'
@@ -1390,9 +1449,9 @@ test('autonomous wake turns NEVER auto-dispatch workspace_write/edit/run or brow
 
     expect(existsSync(join(root, 'pwned.txt'))).toBe(false)
     expect(browserCalled).toBe(false)
-    expect(wakeToolOutputs.filter(out => out.includes('"state":"pending_confirmation"')).length).toBe(2); const opened = agent.open({})
+    expect(wakeToolOutputs.filter(out => out.includes('"state":"pending_confirmation"')).length).toBe(3); const opened = agent.open({})
     const pendingCards = (opened.confirmations as Array<{ tool: string; state: string }>).filter(c => c.state === 'pending')
-    expect(pendingCards.map(c => c.tool).sort()).toEqual(['workspace.run', 'workspace.write'])
+    expect(pendingCards.map(c => c.tool).sort()).toEqual(['workspace.edit', 'workspace.run', 'workspace.write'])
     const run = pendingCards.find(c => c.tool === 'workspace.run') as { id: string; tool: string; state: string; created_at: string }
     expect(Date.parse(run.created_at)).toBeGreaterThan(0)
     expect(await agent.list({ kind: 'run_preview', confirmation_id: run.id })).toMatchObject({ ok: true, kind: 'argv', preview: '["bun","--version"]' })
@@ -1545,6 +1604,14 @@ test('supervisorStepLabel formats concise secret-free labels and LocalSuperagent
   expect(supervisorStepLabel('workspace_grep', { query: 'publishEvent' })).toBe('Searching workspace for "publishEvent"')
   expect(supervisorStepLabel('workspace_run', { command: 'bun', args: ['test'] })).toBe('Running bun')
   expect(supervisorStepLabel('workspace_run', { script: 'git status --short | head -n 5' })).toBe('Running git')
+  expect(supervisorStepLabel('workspace_run', { script: 'echo "== status"; git status' })).toBe('Running a workspace script')
+  expect(supervisorStepLabel('workspace_run', { script: 'L="${TMPDIR:-/tmp}/x"; bun run check > "$L/log"' })).toBe('Running a workspace script')
+  expect(supervisorStepLabel('workspace_run', { script: '(cd xerxes; git log)' })).toBe('Running a workspace script')
+  expect(supervisorStepLabel('dot_spawn', { name: 'release-watch' })).toBe('Creating Satrap release-watch')
+  expect(supervisorStepLabel('dot_control', { action: 'wake_now', dot_id: 'dot-1' })).toBe('Waking a Satrap')
+  expect(supervisorStepLabel('dot_control', { action: 'constructor' })).toBe('Updating a Satrap')
+  expect(supervisorStepLabel('dot_message', { dot_id: 'dot-7' })).toBe('Messaging Satrap dot-7')
+  expect(supervisorStepLabel('dot_list', {})).toBe('Listing Satraps')
   expect(supervisorStepLabel('swarm_launch', { name: 'auditor' })).toBe('Launching swarm worker auditor')
   expect(supervisorStepLabel('task_start', { runtime: 'antigravity' })).toBe('Starting antigravity task')
   expect(supervisorStepLabel('task_start', {})).toBe('Starting a task')
@@ -1834,6 +1901,117 @@ test('local Superagent allows live owner local task_start(antigravity), blocks t
     expect(pendingCards.some(c => c.tool === 'task.start' && c.summary.includes('Background wake AGY prompt'))).toBe(true)
   } finally {
     agent.close(); await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.each(['continue', 'revise', 'manual wins', 'auto', 'observe', 'changed', 'signed', 'unrelated'] as const)('native plan review through local Superagent (%s)', async mode => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'xerxes-plan-')))
+  const profileStore = new ProfileStore(join(root, 'profiles.json')), model = 'gpt-4o'
+  profileStore.save({ name: 'fixture', provider: 'openrouter', apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1', model, setActive: true })
+  const interactions = new DaemonInteractionBoard(), artifactStore = new ArtifactStore({ root }), registry = new ToolRegistry()
+  const pair = generateKeyPairSync('ed25519'), hubEnrollmentPath = join(root, 'enrollment.json')
+  enrollHub(hubEnrollmentPath, { hub_id: 'fixture-hub', public_key_pem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(), project_dirs: [root] })
+  let taskId = '', step = 0, read = '', result = '', artifactId = '', failure = ''
+  const tools: string[] = [], feedback = 'Include a rollback test'
+  registerInteractionModeTool(registry, { setMode({ mode }) {
+    const session = runtime.sessionStatus('work')!
+    session.interactionMode = mode; session.planMode = mode === 'plan'
+    return { mode, planMode: session.planMode }
+  } })
+  const runner = new AgentTurnRunner({
+    interactions, model, agentDefinitions: BUILTIN_AGENTS, tools: registry.definitions(), toolExecutor: registry,
+    llm: { async *stream(req) {
+      const completed = req.messages.find(m => m.role === 'tool')
+      if (completed) { result = String(completed.content); yield { content: 'Done' }; return }
+      yield { toolCalls: [{ id: 'exit', type: 'function', function: { name: 'ExitPlanModeTool', arguments: {} } }] }
+    } },
+  })
+  const runtime = new InMemoryDaemonRuntime(runner, { currentProjectDirectory: root, sessionDirectory: join(root, 'sessions'), model, interactions })
+  const server = new DaemonServer({
+    runtime, interactions, profileStore, artifactStore, hubEnrollmentPath, skillDirectories: [], projectDirectory: root, socketPath: join(root, 'rpc.sock'),
+    eventJournal: { directory: join(root, 'events') }, localSuperagentDbPath: join(root, 'local.sqlite'), autoTitle: false, autoSnapshotTurns: false,
+    hubModelClientFactory: () => ({
+      async complete(req): Promise<LlmCompletion> {
+        step++
+        if (step === 1) tools.push(...(req.tools ?? []).map(t => t.function.name))
+        const args = { workspace_id: 'local', task_id: taskId }, request_id = interactions.pendingPermissionIds()[0] ?? ''
+        if (step === 2) {
+          read = JSON.stringify(req.messages.filter(m => m.role === 'tool'))
+          if (mode === 'manual wins') await client.call('permission_response', { request_id, response: 'reject' })
+          if (mode === 'changed') await artifactStore.update(taskId, artifactId, { content: 'Changed plan' })
+        }
+        if (step > 2) failure = JSON.stringify(req.messages.filter(m => m.role === 'tool').slice(-1))
+        const toolCalls: ToolCall[] = step === 1 ? [{ id: 'list', type: 'function', function: { name: 'pending_interactions', arguments: args } }]
+          : step === 2 ? [{ id: 'decide', type: 'function', function: { name: 'answer_plan', arguments: { ...args, request_id, ...(mode === 'revise' ? { decision: 'revise', feedback } : { decision: 'continue' }) } } }] : []
+        return { content: toolCalls.length ? '' : 'Reviewed.', thinking: '', usage: { inputTokens: 1, outputTokens: 1 }, toolCalls }
+      }, async *stream(): AsyncGenerator<LlmDelta> {}, async close() {},
+    }),
+  })
+  const client = connectInMemory(server)
+  try {
+    taskId = String((await client.call('initialize', { session_key: 'work', project_dir: root, session_owned_turns: true })).session_id)
+    const session = (await runtime.setSessionMode('work', 'plan'))!, policy = session.permissionMode
+    if (mode !== 'unrelated') artifactId = (await artifactStore.create(taskId, { title: 'Plan: deploy', kind: 'markdown', content: 'Test, then deploy.' })).id
+    await artifactStore.create(taskId, { title: 'Meeting notes', kind: 'text', content: 'Not the plan.' })
+    await client.call('superagent.open')
+    const automatic = mode === 'auto' || mode === 'observe'
+    if (automatic) await client.call('superagent.control', { autopilot: { enabled: true, mode } })
+    await client.call('turn.submit', { session_key: 'work', text: 'Plan the deployment' })
+    await until(() => client.notifications.some(e => e.method === 'approval_request' || e.method === 'turn_end'))
+    const card = client.notifications.find(e => e.method === 'approval_request')?.params
+    if (!card) throw new Error(JSON.stringify({ result, events: client.notifications.filter(e => ['notification', 'tool_result', 'turn_end'].includes(e.method)) }))
+    const request_id = card?.request_id, review = { session_key: 'work', session_id: taskId, plan_request_id: request_id }
+    if (mode === 'unrelated') {
+      expect(card.plan_text).toBeUndefined()
+      expect((await client.call('superagent.send', review)).ok).toBeFalse()
+      expect((await client.call('permission_response', { request_id, response: 'reject' })).ok).toBeTrue()
+      await until(() => client.notifications.some(e => e.method === 'turn_end'))
+      return
+    }
+    expect(card).toMatchObject({ can_delegate_plan: true, plan_text: 'Test, then deploy.', plan_title: 'Plan: deploy' })
+    if (mode === 'signed') {
+      const signed = (principal: string, sessionId: string, method = 'plan_response') => {
+        const params = { session_key: 'work', project_dir: root, request_id, ...(method === 'plan_response' ? { decision: 'continue' } : { response: 'approve' }) }
+        const claims: HubAuthClaims = {
+          hub_id: 'fixture-hub', principal_id: principal, principal_kind: 'agent', display_name: 'XERXES', workspace_id: 'w1', session_id: sessionId, method,
+          params_hash: paramsHash(params), request_id: randomUUID(), nonce: randomUUID(), issued_at: Date.now(), expires_at: Date.now() + 10_000, scopes: ['permission.delegated'],
+        }
+        return client.call(method, { ...params, hub_auth: signHubAuth(claims, pair.privateKey) })
+      }
+      expect((await signed('other', taskId)).ok).toBeFalse()
+      expect((await signed('xerxes-supervisor', 'other')).ok).toBeFalse()
+      expect((await signed('xerxes-supervisor', taskId, 'permission_response')).ok).toBeFalse()
+      expect((await signed('xerxes-supervisor', taskId)).ok).toBeTrue()
+      expect((await signed('xerxes-supervisor', taskId)).error).toBe('Plan already decided')
+      await until(() => client.notifications.some(e => e.method === 'turn_end'))
+      expect(session.interactionMode).toBe('code'); expect(session.permissionMode).toBe(policy)
+      return
+    }
+    if (!automatic) {
+      expect(step).toBe(0)
+      expect((await client.call('plan_response', { session_key: 'work', request_id, decision: 'continue' })).ok).toBeFalse()
+      expect((await client.call('superagent.send', { ...review, session_id: 'wrong' })).ok).toBeFalse()
+      const reply = await client.call('superagent.send', review)
+      expect(reply).toMatchObject({ ok: true, accepted: true })
+      await until(() => client.notifications.some(e => e.method === 'approval_response' || e.params.category === 'plan_review'))
+      expect(tools.sort()).toEqual(['answer_plan', 'pending_interactions'])
+    } else await until(() => step >= 3)
+    expect(read).toContain('Test, then deploy.')
+    const human = mode === 'manual wins' || mode === 'changed' || mode === 'observe'
+    if (mode === 'observe') expect(failure).toContain('recorded')
+    expect((await client.call('permission_response', { request_id, response: 'reject' })).ok).toBe(mode === 'changed' || mode === 'observe')
+    await until(() => client.notifications.some(e => e.method === 'turn_end'))
+    expect(session.interactionMode).toBe(human || mode === 'revise' ? 'plan' : 'code')
+    expect(session.permissionMode).toBe(policy)
+    if (mode === 'revise') expect(result).toContain(feedback)
+    const responses = client.notifications.filter(e => e.method === 'approval_response')
+    expect(responses).toHaveLength(1)
+    expect(responses[0]?.params.decided_by).toBe(human ? undefined : 'xerxes')
+    if (!human) expect(client.notifications.some(e => e.method === 'notification' && e.params.message === (mode === 'revise' ? `XERXES sent the plan back: ${feedback}` : 'XERXES continued with the plan'))).toBeTrue()
+    expect((await client.call('superagent.send', review)).ok).toBeFalse()
+  } finally {
+    if (taskId) interactions.cancelSession(taskId)
+    client.close(); await server.stop(); await rm(root, { recursive: true, force: true })
   }
 })
 

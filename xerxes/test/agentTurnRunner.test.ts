@@ -46,7 +46,7 @@ const gatedLlm = () => {
   const client: LlmClient = { async *stream(req) { requests.push(req); started = true; await gate.promise; yield { content: 'released' } } }
   return { client, requests, started: () => started, release: () => gate.resolve() }
 }
-const askUserLlm = (args: JsonObject = { question: 'Continue?' }): LlmClient => ({
+const askUserLlm = (args: JsonObject = { question: 'Which database?' }): LlmClient => ({
   async *stream(req) {
     if (req.messages.some(m => m.role === 'tool')) { yield { content: 'Thanks for the answer.' }; return }
     yield { toolCalls: [toolCall('AskUserQuestionTool', args, 'ask-1')] }
@@ -633,7 +633,7 @@ test('agent turn runner routes AskUserQuestionTool through the native daemon rep
   const release = board.bind(s.id, e => { qEvents.push(e); if (e.type === 'question_request') queueMicrotask(() => board.respondQuestion(String(e.payload.id), { answer: 'yes' })) })
   try {
     const events = await drainRun(new AgentTurnRunner({ interactions: board, llm: askUserLlm(), model: 'gpt-4o', tools: [mkTool('AskUserQuestionTool', 'ask', { type: 'object' })] }), s, 'need a choice')
-    expect(qEvents).toEqual([expect.objectContaining({ type: 'question_request', payload: expect.objectContaining({ questions: [expect.objectContaining({ question: 'Continue?' })] }) })])
+    expect(qEvents).toEqual([expect.objectContaining({ type: 'question_request', payload: expect.objectContaining({ questions: [expect.objectContaining({ question: 'Which database?' })] }) })])
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'tool_result', payload: expect.objectContaining({ name: 'AskUserQuestionTool', permitted: true, result: expect.stringContaining('"answer":"yes"'), return_value: expect.stringContaining('"answer":"yes"'), display_blocks: [] }) }),
       { type: 'text_part', payload: { text: 'Thanks for the answer.' } },
@@ -845,6 +845,12 @@ test('an agent that cannot call ToolSearchTool gets its full surface under defer
   expect(searching).toContain('AskUserQuestionTool')
   expect(searching).not.toContain('FileOutlineTool')
   expect(names(deferredSurfaceForAgent(registry, [], prof('default', null), prof('plan', ['ReadFile', 'FileOutlineTool'])))).toContain('FileOutlineTool')
+  const wildcard = prof('wildcard', ['ToolSearch*', 'FileOutlineTool'])
+  expect(names(deferredSurfaceForAgent(registry, [], wildcard, undefined))).not.toContain('FileOutlineTool')
+  const blocked = { ...wildcard, excludeTools: ['ToolSearchTool'] }
+  expect(names(deferredSurfaceForAgent(registry, [], wildcard, blocked))).toContain('FileOutlineTool')
+  registry.unregister('ToolSearchTool')
+  expect(names(deferredSurfaceForAgent(registry, [], wildcard, undefined))).toContain('FileOutlineTool')
 })
 
 test('agent turn runner restarts a pre-content overload on the configured fallback model', async () => {

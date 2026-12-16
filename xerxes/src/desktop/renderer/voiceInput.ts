@@ -1,11 +1,13 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { captureLive } from './liveDictation.js'
+import { captureLive, releaseTailMs } from './liveDictation.js'
 import { isMacPlatform } from './runModeView.js'
+import { cleanTranscript, defaultNames, dictionaryText, wordRows } from './speechText.js'
+export { cleanTranscript } from './speechText.js'
 
 export interface VoicePreferences {
-  engine: 'apple' | 'provider' | 'off'; language: string; dictionary: string
+  engine: 'apple' | 'parakeet' | 'provider' | 'off'; language: string; dictionary: string; rules?: string; wake?: boolean
   microphone: string; removeFillers: boolean; shortcut: 'auto' | 'hold' | 'toggle'
 }
 
@@ -17,10 +19,14 @@ export const holdThresholdMs = 350
 export function readVoicePreferences(): VoicePreferences {
   let prefs: Partial<VoicePreferences> = {}
   try { prefs = JSON.parse(localStorage.getItem(preferencesKey) || '{}') ?? {} } catch { /* no storage */ }
+  const saved = typeof prefs.dictionary === 'string' && (prefs.rules !== undefined || prefs.dictionary.trim()) ? prefs.dictionary : defaultNames
+  const legacy = typeof prefs.rules === 'string' ? prefs.rules : ''
   return {
-    engine: prefs.engine === 'off' || prefs.engine === 'provider' || prefs.engine === 'apple' ? prefs.engine : isMacPlatform() ? 'apple' : 'provider',
+    engine: prefs.engine === 'off' || prefs.engine === 'provider' || prefs.engine === 'apple' || prefs.engine === 'parakeet' ? prefs.engine : isMacPlatform() ? 'apple' : 'provider',
     language: typeof prefs.language === 'string' ? prefs.language : '',
-    dictionary: typeof prefs.dictionary === 'string' ? prefs.dictionary.slice(0, 4000) : '',
+    dictionary: legacy ? dictionaryText(wordRows(saved, legacy)) : saved,
+    rules: '', // Retain the marker for an intentionally emptied list.
+    wake: prefs.wake === true,
     microphone: typeof prefs.microphone === 'string' ? prefs.microphone : '',
     removeFillers: prefs.removeFillers === true,
     shortcut: prefs.shortcut === 'hold' || prefs.shortcut === 'toggle' ? prefs.shortcut : 'auto',
@@ -30,20 +36,6 @@ export function readVoicePreferences(): VoicePreferences {
 export function saveVoicePreferences(prefs: VoicePreferences): void {
   localStorage.setItem(preferencesKey, JSON.stringify(prefs))
   window.dispatchEvent(new Event(voiceChange))
-}
-
-export function cleanTranscript(raw: string, prefs: Pick<VoicePreferences, 'dictionary' | 'removeFillers'>): string {
-  let text = raw.trim()
-  if (prefs.removeFillers) text = text.replace(/(?<![\p{L}\p{N}_])(?:u+h+|u+m+|erm+)(?![\p{L}\p{N}_])[, ]*/giu, '').trim()
-  const terms = new Map<string, string>()
-  for (const line of prefs.dictionary.split('\n').slice(0, 100)) {
-    const [heard, corrected = heard] = line.split('=', 2).map(p => p.trim())
-    if (heard && corrected) terms.set(heard.toLowerCase(), corrected)
-  }
-  if (!terms.size) return text
-  const alts = [...terms.keys()].sort((a, b) => b.length - a.length).map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  const b = '[\\p{L}\\p{N}_]'
-  return text.replace(new RegExp(`(?<!${b})(?:${alts})(?!${b})`, 'giu'), m => terms.get(m.toLowerCase()) ?? m)
 }
 
 export function insertionAt(value: string, start: number, end: number, text: string): string {
@@ -82,10 +74,11 @@ export function recordAudio(stream: MediaStream, signal: AbortSignal, show: (sta
     if (!mimeType) throw new Error('No supported microphone format is available.')
     const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 })
     const chunks: Blob[] = []
-    let size = 0
+    let size = 0, tail: ReturnType<typeof setTimeout> | undefined
     const stop = (): void => { if (recorder.state === 'recording') recorder.stop() }
+    const release = (): void => { tail ??= setTimeout(stop, releaseTailMs) }
     const cleanup = (): void => {
-      clearTimeout(timer); signal.removeEventListener('abort', abort)
+      clearTimeout(timer); clearTimeout(tail); signal.removeEventListener('abort', abort)
       stream.getAudioTracks().forEach(t => t.removeEventListener('ended', disconnected))
       recorder.ondataavailable = recorder.onstop = recorder.onerror = null
     }
@@ -99,7 +92,7 @@ export function recordAudio(stream: MediaStream, signal: AbortSignal, show: (sta
     const timer = setTimeout(stop, recordingLimitMs)
     signal.addEventListener('abort', abort, { once: true })
     stream.getAudioTracks().forEach(t => t.addEventListener('ended', disconnected, { once: true }))
-    show({ stream, since: performance.now(), stop })
+    show({ stream, since: performance.now(), stop: release })
   })
 }
 
@@ -108,6 +101,7 @@ export async function dictate(
 ): Promise<string> {
   const { engine, language, microphone } = prefs
   if (engine === 'off') throw new Error('Voice input is off.')
+  const local = engine !== 'provider'
   const request = async (action: string, audio?: { mediaType: string; bytes: Uint8Array }) => {
     signal.throwIfAborted()
     const cancel = () => { void invoke('cancel').catch(() => {}) }
@@ -121,7 +115,8 @@ export async function dictate(
   let captured
   try {
     signal.throwIfAborted()
-    captured = (engine === 'apple' && onPreview ? await captureLive(stream, signal, show, invoke, language, onPreview, recordingLimitMs) : null)
+    captured = (local && onPreview
+      ? await captureLive(stream, signal, show, (action, payload) => invoke(action, { engine, ...payload }), language, onPreview, recordingLimitMs) : null)
       ?? await recordAudio(stream, signal, show)
   } finally { stream.getTracks().forEach(t => t.stop()) }
   signal.throwIfAborted()
@@ -129,10 +124,10 @@ export async function dictate(
   let result: unknown
   if (captured instanceof Blob) {
     const buffer = await captured.arrayBuffer(); signal.throwIfAborted()
-    const decoded = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(engine === 'apple' ? buffer : buffer.slice(0))
+    const decoded = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(local ? buffer : buffer.slice(0))
     signal.throwIfAborted()
     const audible = audibleRange(decoded.getChannelData(0))
-    result = await request('transcribe', engine === 'apple' ? { mediaType: 'audio/pcm', bytes: speechPcm(audible) } : { mediaType: captured.type, bytes: new Uint8Array(buffer) })
+    result = await request('transcribe', local ? { mediaType: 'audio/pcm', bytes: speechPcm(audible) } : { mediaType: captured.type, bytes: new Uint8Array(buffer) })
   } else {
     try {
       const audible = audibleRange(captured.samples)

@@ -479,11 +479,13 @@ describe('DaemonRpc framing efficiency, HubSocket buffer release, & HubHealth de
 describe('Electron main & BrowserTab performance posture', () => {
   const desktopDir = join(import.meta.dir, '..', 'src', 'desktop')
 
-  test('main.ts throttles covered workspace views while keeping the active window unthrottled (no macOS blackout)', () => {
+  test('main.ts throttles covered workspace views except the active view and the live microphone owner', () => {
     const main = readFileSync(join(desktopDir, 'main.ts'), 'utf8')
     expect(main).toContain('applyChromiumPerformanceSwitches(app.commandLine)')
     expect(main).toContain('backgroundThrottling: false')
-    expect(main).toContain('setBackgroundThrottling(occluded)')
+    expect(main).toContain('setBackgroundThrottling(occluded && otherId !== call?.owner)')
+    expect(main).toContain('isBusy: () => Boolean(voiceCall?.owner === id')
+    expect(main).toContain('if (voiceCall && voiceCall.owner !== id) return false')
     expect(main).toContain('spellcheck: false')
     expect(main).toContain('enableWebSQL: false')
     expect(main).toContain('planStartupSurfaces(saved)')

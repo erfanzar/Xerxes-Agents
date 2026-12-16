@@ -193,6 +193,13 @@ test('vscode.css preserves narrow-pane layout, unified Vibes/Neo composer, and r
   ])
 })
 
+test('VS Code Neo and high contrast wrap the full-width image strip without collapsing the draft', () => {
+  const scope = ":root[data-host='vscode']:is([data-style='neo'],[data-high-contrast]:not([data-style])):not(#vscode-host):not(#vscode-layer) .atelier.xv .composer-wrap:not(.agent-dock)>.composer-dock>.composer:has(>.composer__images)"
+  const css = readRel('../src/vscode/ui/vscode.css')
+  expect(css).toContain(`${scope}{flex-wrap:wrap}`)
+  expect(css).toContain(`${scope}>.composer__input{flex-basis:0}`)
+})
+
 test('extension loads chat.js as a classic defer IIFE script (no CORS module-script trap) and Stream renders offline cleanly', () => {
   const extSrc = readRel('../src/vscode/extension.ts')
   expect(extSrc).toContain(`<script defer src="\${asset('chat.js')}"></script>`)

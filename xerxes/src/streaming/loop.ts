@@ -4,7 +4,7 @@
 import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 import { chargeModelCall, ModelCallBudgetError, ModelTokenBudgetError, ModelUsageCheckpointError } from '../llms/callBudget.js'
 import { isScreenshotToolResult, screenshotParts, supersedeScreenshotToolResults } from '../context/screenshotSuperseder.js'
-import { errorMessage, toolSearchLoadedNames, type ToolExecutor, type ToolExecutionContext } from '../executors/toolRegistry.js'
+import { errorMessage, revealedToolNames, toolSearchLoadedNames, type ToolExecutor, type ToolExecutionContext } from '../executors/toolRegistry.js'
 import { providerErrorText } from './providerErrorText.js'
 import type { ToolLoopBlockAuditInput } from '../audit/emitter.js'
 import { resolveToolPermission, type HookPoint, type HookRunner } from '../extensions/hooks.js'
@@ -21,12 +21,15 @@ import { getGoal } from '../runtime/goalDomain.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
 import type { AutoReviewer } from '../security/autoReview.js'
-import { withoutXerxesAnnotations, type ChatMessage, type MessageContent, type HarnessOrigin, type XerxesActor } from '../types/messages.js'
+import { withoutXerxesAnnotations, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
 import { isJsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
 import { appendInjection } from './attachments.js'
 import { steerMessage, steerText, type SteerInput } from './steer.js'
 import { repairToolCall } from './toolCallRepair.js'
+import { NO_PROGRESS_LOOP_PATTERN, NoProgressGuard, noProgressNudge, noProgressStopText } from './noProgress.js'
+import { projectToolSearchHistory } from './toolSearchHistory.js'
+import { settleToolSearch, type ToolSearchScope } from './toolSearchResult.js'
 export type { SteerInput } from './steer.js'
 import type { AgentState, PermissionRequest, StreamEvent, ToolResult, TurnStopReason } from './events.js'
 import {
@@ -319,7 +322,15 @@ export interface TurnRequest {
   readonly userActor?: XerxesActor
 }
 
+/** Host-only, revocable data. Never copy into TurnRequest, state or hook payloads. */
+export interface PrivateTurnContext {
+  readonly prefix: string
+  readonly valid: () => Promise<boolean>
+  readonly onResponse: () => void
+}
+
 export interface TurnDependencies {
+  readonly privateContext?: PrivateTurnContext
   readonly auditToolLoopBlock?: (input: ToolLoopBlockAuditInput) => void
   readonly awaitAgentEvents?: (signal?: AbortSignal) => Promise<readonly string[]>
   readonly acknowledgeAgentEvents?: () => void
@@ -332,6 +343,8 @@ export interface TurnDependencies {
   readonly refreshLlm?: () => LlmClient | undefined
   readonly recoverEngine?: RecoverEngine
   readonly refreshTools?: (current: readonly ToolDefinition[] | undefined) => readonly ToolDefinition[] | undefined
+  readonly onRoundTools?: (visible: readonly ToolDefinition[] | undefined) => void
+  readonly toolSearchScope?: () => ToolSearchScope
   readonly credentialSwitchWaitMs?: number
   readonly now?: () => number
   readonly onUnconfiguredToolCalls?: (calls: readonly ToolCall[]) => 'continue' | 'stop'
@@ -350,6 +363,7 @@ export interface TurnDependencies {
   readonly runSafety?: RunSafetyPort
   readonly autoReviewer?: AutoReviewer
   readonly reduceContext?: ContextReducer
+  /** Projects the next prompt for roundOutputRoom even when proactive reduction is suppressed. */
   readonly contextCompactionDue?: (messages: readonly ChatMessage[], observedPromptTokens?: number) => boolean
   readonly roundOutputRoom?: () => number | undefined
   readonly retryDelays?: readonly number[]
@@ -389,13 +403,14 @@ export async function* runTurn(
   }
   const toolContext: ToolExecutionContext = { ...scopeIds, metadata: state.metadata }
   if (!request.systemPromptRequestOnly) ensureSystemPrompt(state.messages, request.systemPrompt)
-  state.messages.push({
+  const turnUser: UserMessage = {
     role: 'user',
     content: request.userMessage,
     ...(request.userDisplayText === undefined ? {} : { displayText: request.userDisplayText }),
     ...(request.userOrigin === undefined ? {} : { origin: request.userOrigin }),
     ...(request.userActor === undefined ? {} : { xerxes_actor: request.userActor }),
-  })
+  }
+  state.messages.push(turnUser)
   state.metadata.model = request.model
   state.turnCount += 1
   await dispatchHook(hookRunner, 'on_turn_start', {
@@ -453,6 +468,7 @@ export async function* runTurn(
   let consecutiveUnconfiguredOnlyRounds = 0
   let lastFailedRoundSignature: string | undefined
   let consecutiveIdenticalFailedRounds = 0
+  const noProgress = new NoProgressGuard()
   let terminalProviderFailure = false
   let stopReason: TurnStopReason = signal?.aborted ? 'aborted' : 'tool_budget_exhausted'
   let contextReductionAttempted = false
@@ -465,6 +481,7 @@ export async function* runTurn(
   const replyBudget = request.replyBudget === undefined ? modelCard(request.model).replyBudget : request.replyBudget ?? undefined
   let replyBudgetStops = 0
   let turnTools = request.tools
+  let previousVisible: readonly ToolDefinition[] | undefined
   let outputLimitEscalations = 0
   let consecutiveTruncatedCallRounds = 0
   let outputTokenOverride: number | undefined
@@ -486,11 +503,18 @@ export async function* runTurn(
       if (dependencies.refreshTools) {
         try { turnTools = dependencies.refreshTools(turnTools) } catch { /* keep previous list */ }
       }
-      const visibleTools = forceToolFreeSummary
+      const candidates = forceToolFreeSummary
         ? []
         : request.blockPlanDelegation
           ? turnTools?.filter(tool => !request.blockPlanDelegation?.(tool.function.name))
           : turnTools
+      // Refresh/filter allocate new arrays. Keep both schema caches warm only for
+      // the same ordered definitions; a replacement under the same name counts.
+      const visibleTools: readonly ToolDefinition[] | undefined = candidates && previousVisible
+        && candidates.length === previousVisible.length && candidates.every((t, i) => t === previousVisible![i])
+        ? previousVisible : candidates?.slice()
+      previousVisible = visibleTools
+      dependencies.onRoundTools?.(visibleTools)
       let steeredThisRound = false
       for (const steer of dependencies.drainSteer?.() ?? []) {
         const message = steerMessage('[steer from user]', steer)
@@ -499,17 +523,42 @@ export async function* runTurn(
       if (injectedAgentEvents || steeredThisRound) {
         lastFailedRoundSignature = undefined
         consecutiveIdenticalFailedRounds = 0
+        noProgress.reset()
       }
       const observedForRound = observedPromptTokens
       observedPromptTokens = undefined
-      if (
-        dependencies.reduceContext
-        && state.messages.length >= proactiveCompactCooldownUntil
-        && dependencies.contextCompactionDue?.(state.messages, observedForRound)
-      ) {
+      // Estimate and send the same view. Reducers and the session journal need raw evidence.
+      let privateContext = dependencies.privateContext
+      if (privateContext && !await privateContext.valid()) privateContext = undefined
+      const requestMessages = (): readonly ChatMessage[] => {
+        const messages = projectToolSearchHistory(state.messages, visibleTools)
+        if (!privateContext) return messages
+        const index = messages.lastIndexOf(turnUser)
+        if (index >= 0) return withPrivateContext(messages, index, turnUser, privateContext.prefix)
+        // The reducer replaced the turn boundary. Never guess which other
+        // user message to annotate or send private data as a standalone prompt.
+        privateContext = undefined
+        return messages
+      }
+      let providerMessages = requestMessages()
+      const reduce = state.messages.length >= proactiveCompactCooldownUntil ? dependencies.reduceContext : undefined
+      const project = dependencies.contextCompactionDue
+      let due = (reduce || dependencies.roundOutputRoom) && project?.(providerMessages, observedForRound)
+      if (due && reduce && project && privateContext) {
+        // Optional data alone must never force compaction. Only the first
+        // projection observes prior usage; leave calibration on the sent view.
+        const clean = projectToolSearchHistory(state.messages, visibleTools)
+        if (project(clean)) project(providerMessages)
+        else {
+          privateContext = undefined
+          providerMessages = clean
+          due = false
+        }
+      }
+      if (reduce && project && due) {
         yield { type: 'compaction', active: true }
         let reduced: Awaited<ReturnType<ContextReducer>> | undefined
-        try { reduced = await dependencies.reduceContext(state.messages, signal) }
+        try { reduced = await reduce(state.messages, signal) }
         finally {
           const didCompact = Boolean(reduced && reduced.tokensFreed > 0)
           yield {
@@ -523,11 +572,14 @@ export async function* runTurn(
         signal?.throwIfAborted()
         if (reduced.nothingToCompact) {
           proactiveCompactCooldownUntil = state.messages.length + 6
-        } else if (reduced.tokensFreed <= 0 && dependencies.contextCompactionDue(reduced.messages)) {
+          // Even a no-op reducer can reset the host's calibration.
+          if (dependencies.roundOutputRoom) project(providerMessages)
+        } else if (reduced.tokensFreed <= 0 && project(providerMessages)) {
           throw new Error('Automatic compaction could not make room for the next model round; history retained. Run /compact to retry.')
         } else if (reduced.tokensFreed > 0) {
           state.messages.splice(0, state.messages.length, ...reduced.messages)
-          proactiveCompactCooldownUntil = dependencies.contextCompactionDue(reduced.messages) ? state.messages.length + 6 : 0
+          providerMessages = requestMessages()
+          proactiveCompactCooldownUntil = project(providerMessages) ? state.messages.length + 6 : 0
         }
       }
 
@@ -538,7 +590,13 @@ export async function* runTurn(
       let roundToolCallMap = new Map<string, ToolCall>()
       let roundCallReasoning = new Map<string, string>()
       let lastUsage: TokenUsage | undefined
-      let roundHistoryReplaced = false
+      let unestimatedRetry = false
+      const refreshRetryPrompt = (): void => {
+        providerMessages = requestMessages()
+        // No new compaction or observation: reprice only the changed request.
+        if (dependencies.roundOutputRoom && project) project(providerMessages)
+        else unestimatedRetry = true
+      }
       let finishReason: string | undefined
       let streamCompleted = false
       let roundStartedAt = 0
@@ -591,22 +649,34 @@ export async function* runTurn(
           roundFirstContentAt = undefined
           roundCompletedAt = 0
           const promptTokens = roughPromptTokens(
-            state.messages,
+            providerMessages,
             visibleTools,
             request.systemPromptRequestOnly ? request.systemPrompt : undefined,
           )
           yield { type: 'provider_wait', active: true, promptTokens }
+          // A compaction, tool call, credential refresh or retry delay can outlive
+          // consent. Drop the whole optional block and reprice the clean view.
+          if (privateContext) {
+            if ((dependencies.roundOutputRoom?.() ?? Infinity) < 1 || !await privateContext.valid()) {
+              privateContext = undefined
+              refreshRetryPrompt()
+            }
+            // Only private requests wait on consent here. Other streams must
+            // enter their generator once with the already-aborted signal.
+            attemptSignal.controller.signal.throwIfAborted()
+          }
           let awaitingOutput = true
           try {
             for await (const delta of watchProviderStream(
               llm.stream(
-                completionRequest(request, state.messages, visibleTools, outputTokenOverride, dependencies.roundOutputRoom?.()),
+                completionRequest(request, providerMessages, visibleTools, outputTokenOverride, dependencies.roundOutputRoom?.()),
                 attemptSignal.controller.signal,
               ),
               streamInactivityTimeoutMs,
               attemptSignal,
               firstChunkTimeoutMs(streamInactivityTimeoutMs, promptTokens),
             )) {
+              if (!attemptStreamed) privateContext?.onResponse()
               attemptStreamed = true
               const hasContent = Boolean(delta.content)
               const hasStreamToken = hasContent || Boolean(delta.thinking)
@@ -741,15 +811,21 @@ export async function* runTurn(
               final: false,
             }
             state.messages.push({ role: 'user', content: replyBudgetNudge(error), origin: 'harness' })
+            refreshRetryPrompt()
             attempt -= 1
             continue
           }
           attemptRejected = !attemptStreamed && providerRejectedRequest(error)
           const classified = classifyError(error)
+          // Provider diagnostics can echo arbitrary request substrings. Preserve
+          // the retry/fallback category, not the body, even for extension hooks.
+          const safeError = privateContext
+            ? `Provider request failed (${classified.kind === ErrorKind.PROVIDER_DOWN ? 'service unavailable' : classified.kind}); details withheld for privacy.`
+            : undefined
           await dispatchHook(hookRunner, 'on_error', {
             ...scopeIds,
             attempt: attempt + 1,
-            error: errorMessage(error),
+            error: safeError ?? errorMessage(error),
             kind: classified.kind,
           })
           if (
@@ -766,8 +842,8 @@ export async function* runTurn(
             contextReductionFailure = reduction.failure
             if (reduction.failure === undefined) {
               state.messages.splice(0, state.messages.length, ...reduction.messages)
-              roundHistoryReplaced = true
-              yield { type: 'provider_retry', error: errorMessage(error), attempt: attempt + 1, maxAttempts: retryDelays.length + 1, delay: 0, final: false }
+              refreshRetryPrompt()
+              yield { type: 'provider_retry', error: safeError ?? errorMessage(error), attempt: attempt + 1, maxAttempts: retryDelays.length + 1, delay: 0, final: false }
               attempt -= 1
               continue
             }
@@ -791,7 +867,7 @@ export async function* runTurn(
               llm = replacement
               yield {
                 type: 'provider_retry',
-                error: `${errorMessage(error)} — retrying with the newly selected account or key`,
+                error: `${safeError ?? errorMessage(error)} — retrying with the newly selected account or key`,
                 attempt: attempt + 1,
                 maxAttempts: retryDelays.length + 1,
                 delay: 0,
@@ -810,7 +886,7 @@ export async function* runTurn(
             if (reloaded !== undefined && !signal?.aborted) {
               yield {
                 type: 'provider_retry',
-                error: `${providerErrorText(error)}. ${reloaded}`,
+                error: `${safeError ?? providerErrorText(error)}. ${reloaded}`,
                 attempt: attempt + 1,
                 maxAttempts: retryDelays.length + 1,
                 delay: 0,
@@ -836,7 +912,7 @@ export async function* runTurn(
           const delay = final ? 0 : Math.max(networkRetry ? Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5)) : (retryDelays[attempt] ?? 0), suggestedDelay)
           yield {
             type: 'provider_retry',
-            error: engineRecoveryFailure === undefined ? errorMessage(error) : `${errorMessage(error)} — ${engineRecoveryFailure}`,
+            error: safeError ?? (engineRecoveryFailure === undefined ? errorMessage(error) : `${errorMessage(error)} — ${engineRecoveryFailure}`),
             attempt: attempt + 1,
             maxAttempts: networkRetry ? 0 : retryDelays.length + 1,
             delay,
@@ -854,8 +930,8 @@ export async function* runTurn(
               text: overflow
                 ? renderContextOverflowStopGuard(contextReductionFailure ?? (contextReductionAttempted ? 'the compacted conversation still did not fit' : undefined))
                 : networkRetriesExhausted
-                  ? `[Error: ${providerErrorText(error)} — gave up after ${maxNetworkRetries} network ${maxNetworkRetries === 1 ? 'retry' : 'retries'}. Check that the provider endpoint is running and reachable, then retry the prompt.]`
-                  : `[Error: ${providerErrorText(error)}]`,
+                  ? `[Error: ${safeError ?? providerErrorText(error)} — gave up after ${maxNetworkRetries} network ${maxNetworkRetries === 1 ? 'retry' : 'retries'}. Check that the provider endpoint is running and reachable, then retry the prompt.]`
+                  : `[Error: ${safeError ?? providerErrorText(error)}]`,
             }
             terminalProviderFailure = true
             stopReason = overflow ? 'context_overflow' : 'provider_failed'
@@ -872,7 +948,7 @@ export async function* runTurn(
       if (!streamCompleted) throw new Error('LLM stream exited without completion or error')
       contextReductionAttempted = false
       contextReductionFailure = undefined
-      if (lastUsage && !roundHistoryReplaced) {
+      if (lastUsage && !unestimatedRetry) {
         const measured = lastUsage.inputTokens + (lastUsage.cacheReadTokens ?? 0) + (lastUsage.cacheCreationTokens ?? 0)
         if (measured > 0) observedPromptTokens = measured
       }
@@ -1115,11 +1191,15 @@ export async function* runTurn(
           }
           const permissionRequest = createPermissionRequest(effectiveCall)
           const broker = dependencies.permissionBroker
-          const registered = broker?.isPending ? broker.request(permissionRequest, signal) : undefined
+          let revision: string | undefined
+          const registered = broker?.isPending ? broker.request(permissionRequest, signal, feedback => { revision = feedback }) : undefined
           if (!registered || broker?.isPending?.(permissionRequest.requestId)) yield { type: 'permission_request', request: permissionRequest }
           const decision = (await (registered ?? broker?.request(permissionRequest, signal))) ?? 'reject'
           if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
-          if (decision === 'reject') { decisions.push({ call, kind: 'denied', reason: 'permission_rejected' }); continue }
+          if (decision === 'reject') {
+            decisions.push({ call, kind: 'denied', reason: 'permission_rejected', ...(revision ? { detail: `XERXES sent the plan back: ${revision}` } : {}) })
+            continue
+          }
           dependencies.runSafety?.approved(effectiveCall)
         }
         if (hookRunner !== undefined) {
@@ -1199,10 +1279,9 @@ export async function* runTurn(
           const reasoning = roundCallReasoning.get(effectiveCall.id)
           if (!outcome || outcome.kind === 'failure') {
             roundExecutionFailures += 1
-            const result = await recordToolResult(
-              makeToolResult(effectiveCall, `Tool execution failed: ${errorMessage(outcome?.error)}`, true, performance.now() - (outcome?.startedAt ?? 0)),
-              effectiveCall,
-            )
+            const failure = `Tool execution failed: ${errorMessage(outcome?.error)}`
+            noProgress.ran(effectiveCall, failure, { failed: true, readOnly: false })
+            const result = await recordToolResult(makeToolResult(effectiveCall, failure, true, performance.now() - (outcome?.startedAt ?? 0)), effectiveCall)
             yield { type: 'tool_end', result, ...(reasoning ? { reasoning } : {}) }
             continue
           }
@@ -1224,6 +1303,17 @@ export async function* runTurn(
             })
             const mutatedOutput = hookMutation(afterResult, result.result)
             if (typeof mutatedOutput === 'string' && mutatedOutput !== result.result) result = { ...result, result: mutatedOutput }
+          }
+          if (effectiveCall.function.name === 'ToolSearchTool') {
+            const settled = settleToolSearch(result.result, {
+              visible: (visibleTools ?? []).map(t => t.function.name),
+              loadedEarlier: revealedToolNames(state.messages),
+              scope: dependencies.toolSearchScope?.(),
+            })
+            result = { ...result, result: settled.content }
+            noProgress.searched(settled.loadedNew)
+          } else {
+            noProgress.ran(effectiveCall, result.result, { failed: false, readOnly: capabilitiesFor(dependencies, request, effectiveCall).readOnly === true })
           }
           const recorded = await recordToolResult(result, effectiveCall)
           if (recorded.name === 'TodoWriteTool' && recorded.permitted) {
@@ -1264,6 +1354,16 @@ export async function* runTurn(
       } else {
         lastFailedRoundSignature = undefined
         consecutiveIdenticalFailedRounds = 0
+      }
+      const stuck = noProgress.endRound()
+      if (stuck && maxIdenticalFailedToolRounds !== undefined) {
+        if (stuck.action === 'stop') {
+          yield { type: 'text', text: noProgressStopText(stuck) }
+          reportToolLoopBlock(dependencies, scopeIds, NO_PROGRESS_LOOP_PATTERN, executedEffectiveCalls[0]?.function.name ?? 'tool', stuck.rounds)
+          stopReason = 'tool_budget_exhausted'
+          break
+        }
+        state.messages.push({ role: 'user', content: noProgressNudge(stuck, (visibleTools ?? []).map(t => t.function.name)), origin: 'harness' })
       }
       if (toolTurn + 1 >= turnLimit) {
         const appendedAgentEvents = appendAgentEventMessage(state, await dependencies.awaitAgentEvents?.(signal) ?? [])
@@ -1570,6 +1670,15 @@ function normalizeIdenticalFailedToolCeiling(value: number | null | undefined): 
   if (value === null || value <= 0) return undefined
   if (!Number.isSafeInteger(value)) throw new RangeError('maxIdenticalFailedToolRounds must be a safe integer')
   return value
+}
+
+function withPrivateContext(messages: readonly ChatMessage[], index: number, message: UserMessage, prefix: string): readonly ChatMessage[] {
+  const content: MessageContent = typeof message.content === 'string'
+    ? `${prefix}\n\n${message.content}`
+    : [{ type: 'text', text: `${prefix}\n\n` }, ...message.content]
+  const projected = messages.slice()
+  projected[index] = { ...message, content }
+  return projected
 }
 
 function configuredMaxTokens(request: TurnRequest): number | undefined {
@@ -1933,7 +2042,7 @@ function capabilitiesFor(
   dependencies: TurnDependencies,
   request: TurnRequest,
   call: ToolCall,
-): { readonly concurrencySafe: boolean; readonly interruptBehavior: 'block' | 'cancel' } {
+): { readonly concurrencySafe: boolean; readonly interruptBehavior: 'block' | 'cancel'; readonly readOnly?: boolean } {
   return dependencies.capabilities?.(call.function.name, request.agentId, call.function.arguments)
     ?? { concurrencySafe: false, interruptBehavior: 'cancel' }
 }

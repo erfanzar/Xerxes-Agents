@@ -1,10 +1,11 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref, type RefObject } from 'react'
+import { useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type Ref, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { desktopError } from './desktopRpc.js'
 import { Icon } from './Icon.js'
+import { LiveVoiceActive } from './LiveVoice.js'
 import { promptSpeech } from './promptSpeech.js'
 import { isMacPlatform } from './runModeView.js'
 import { VoiceMeter } from './VoiceEdge.js'
@@ -31,7 +32,14 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
   onText: (text: string) => string; onPhase: (phase: VoicePhase) => void; onSettings?: () => void; compact?: boolean
 }): ReactElement | null {
   const [step, setStep] = useState<VoiceStep | null>(null), [prefs, setPrefs] = useState(readVoicePreferences), [error, setError] = useState('')
+  const dictating = !!step
+  useEffect(() => {
+    if (!dictating) return
+    window.dispatchEvent(new Event('xerxes:dictation-start'))
+    return () => { window.dispatchEvent(new Event('xerxes:dictation-end')) }
+  }, [dictating])
   const button = useRef<HTMLButtonElement>(null), current = useRef<Take | null>(null)
+  const liveVoice = useContext(LiveVoiceActive)
   const held = useRef<{ kind: 'key' | 'pointer'; since: number } | null>(null), insert = useRef(onText)
   useLayoutEffect(() => { insert.current = onText })
 
@@ -98,6 +106,7 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
   }, [prefs.engine === 'off'])
 
   useEffect(() => {
+    if (liveVoice) { cancel(); return }
     if (prefs.engine === 'off') return
     const down = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return
@@ -109,14 +118,14 @@ export function Dictation({ control, input, onText, onPreview, onPhase, onSettin
     const up = (e: KeyboardEvent) => { if (['d', 'shift', 'meta', 'control'].includes(e.key.toLowerCase())) release('key') }
     window.addEventListener('keydown', down, true); window.addEventListener('keyup', up, true)
     return () => { window.removeEventListener('keydown', down, true); window.removeEventListener('keyup', up, true) }
-  }, [prefs])
+  }, [prefs, liveVoice])
 
   if (prefs.engine === 'off') return null
   const recording = step && typeof step === 'object' ? step : null, host = button.current?.closest('.composer-wrap, .voice-test'), mac = isMacPlatform()
   const label = recording ? 'Finish dictation' : step ? 'Cancel dictation' : 'Dictate'
-  const hint = recording ? 'Finish dictation · Esc to discard' : `${label} · ${mac ? '⌘⇧D' : 'Ctrl+Shift+D'} · ${prefs.engine === 'apple' ? 'On this Mac' : 'Configured provider'}`
+  const hint = recording ? 'Finish dictation · Esc to discard' : `${label} · ${mac ? '⌘⇧D' : 'Ctrl+Shift+D'} · ${prefs.engine === 'apple' ? 'On this Mac' : prefs.engine === 'parakeet' ? 'On this device' : 'Configured provider'}`
   return <span className="dictation">
-    <button ref={button} type="button" className={compact ? 'cchip composer__icon' : 'cchip'} aria-label={label} aria-pressed={Boolean(step)} title={hint} aria-keyshortcuts={mac ? 'Meta+Shift+D' : 'Control+Shift+D'}
+    <button ref={button} type="button" disabled={liveVoice} className={compact ? 'cchip composer__icon' : 'cchip'} aria-label={label} aria-pressed={Boolean(step)} title={liveVoice ? 'End live voice to dictate' : hint} aria-keyshortcuts={mac ? 'Meta+Shift+D' : 'Control+Shift+D'}
       onPointerDown={e => { if (e.button !== 0 || !e.isPrimary) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); press('pointer') }}
       onPointerUp={() => release('pointer')} onPointerCancel={cancel} onClick={e => { if (!e.detail) press('click') }}>
       {compact && recording && <VoiceMeter recording={recording} host={host ?? null} />}

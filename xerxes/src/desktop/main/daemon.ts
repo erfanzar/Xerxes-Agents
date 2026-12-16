@@ -2,13 +2,16 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { ChildProcess } from 'node:child_process'
+import { createHmac, randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { lstatSync, readFileSync } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { Socket } from 'node:net'
+import { join } from 'node:path'
 
 import { errorMessage, isRecord } from '../../core/parse.js'
 import { releaseIdleProjectDaemon } from '../../ui/lib/daemonMigration.js'
-import { canonicalProjectDir, daemonAddress, launchDaemon, legacyProjectDaemonPaths, type Env } from './spawn.js'
+import { canonicalProjectDir, daemonAddress, launchDaemon, legacyProjectDaemonPaths, xerxesHome, type Env } from './spawn.js'
 
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const CONNECT_TIMEOUT_MS = 2_000, STARTUP_TIMEOUT_MS = 15_000, DEFAULT_DEADLINE_MS = 120_000
@@ -18,6 +21,7 @@ const REMOTE_BUSY_RECHECK_MS = 120_000, REMOTE_GOAL_ROUND_RECHECK_MS = 20_000
 interface Waiter { method: string; startedAt: number; resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
 
 export interface DaemonRpcOptions {
+  personalDesktop?: boolean | 'settings'
   projectDir?: string; env?: Env; deadlineMs?: number; socketPath?: string
   launch?: typeof launchDaemon; isProcessAlive?: (pid: number) => boolean; startupTimeoutMs?: number
   remoteUpdate?: (force: boolean) => Promise<Record<string, unknown>>
@@ -27,6 +31,8 @@ export interface DaemonRpcOptions {
 }
 
 export class DaemonRpc extends EventEmitter {
+  private readonly personalDesktop: boolean | 'settings'
+  private personalSocket: Socket | null = null
   readonly projectDir: string
   private externalSocket: string | undefined
   private readonly reconnectRemote: DaemonRpcOptions['reconnectRemote']
@@ -51,6 +57,8 @@ export class DaemonRpc extends EventEmitter {
     this.remoteUpdate = options.remoteUpdate; this.expectedRemoteBuildId = options.expectedRemoteBuildId; this.providerRelay = options.providerRelay
     this.projectDir = options.socketPath ? (options.projectDir ?? '/') : canonicalProjectDir(options.projectDir)
     this.env = options.env ?? process.env; this.deadlineMs = options.deadlineMs ?? DEFAULT_DEADLINE_MS
+    this.personalDesktop = options.socketPath === undefined && !options.reconnectRemote && !this.env.XERXES_DAEMON_SOCKET
+      ? options.personalDesktop ?? false : false
     this.launch = options.launch ?? launchDaemon; this.isProcessAlive = options.isProcessAlive
     this.startupTimeoutMs = Math.max(1, options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS)
   }
@@ -60,8 +68,35 @@ export class DaemonRpc extends EventEmitter {
   offEvent(h: (type: string, payload: Record<string, unknown>) => void): void { this.off('event', h) }
   onConnection(h: (online: boolean) => void): void { this.on('connection', h) }
 
+  // Only the local Electron main process holds this authority. Never put the
+  // daemon key in renderer IPC, the socket request or a remote tunnel.
+  private personalProof(binding = this.projectDir): string | undefined {
+    if (!this.personalDesktop || !this.socket || this.personalSocket !== this.socket) return undefined
+    try {
+      const path = join(xerxesHome(this.env), 'daemon', 'desktop-personal.key')
+      const stat = lstatSync(path)
+      if (!stat.isFile() || stat.size !== 32 || (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077)))) return undefined
+      const nonce = `${Date.now()}:${randomBytes(16).toString('hex')}`
+      return `${nonce}:${createHmac('sha256', readFileSync(path)).update(`${nonce}:${binding}`).digest('hex')}`
+    } catch { return undefined } // Older daemons have no key; ordinary chat still works.
+  }
+
   async call<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const settings = this.personalDesktop === 'settings'
+    if (settings && (params.global !== true || !['personalization.get', 'personalization.update', 'personalization.scan'].includes(method))) throw new Error('Invalid settings request.')
+    if (!settings && method.startsWith('personalization.') && (!this.personalDesktop || params.global === true || !this.socket || this.personalSocket !== this.socket)) throw new Error('Personalization requires a local Desktop window.')
+    if (Object.hasOwn(params, 'personalization_proof')) { params = { ...params }; delete params.personalization_proof }
     await this.ensure()
+    if (method === 'mcp.google') {
+      const proof = this.personalProof('\0mcp.google')
+      if (!proof) throw new Error('Google sign-in requires a local Desktop workspace. Reconnect and try again.')
+      params = { ...params, proof }
+    }
+    if (method === 'superagent.attach') {
+      const proof = typeof params.path === 'string' && this.personalProof('superagent.attach\0' + params.path)
+      if (!proof) throw new Error('Attachments require the local Desktop daemon. Reconnect and try again.')
+      params = { path: params.path, proof }
+    }
     if (method === 'initialize' && this.connectionLeaseToken && !this.connectionLeaseAttached) {
       try {
         const lease = await this.send<Record<string, unknown>>('connection.lease', { token: this.connectionLeaseToken, project_dir: this.projectDir })
@@ -70,6 +105,11 @@ export class DaemonRpc extends EventEmitter {
         if (error instanceof Error && /^rpc( -\d+|:)/.test(error.message)) this.connectionLeaseToken = undefined; else throw error
       }
     }
+    // A settings socket never initializes a chat. Bind each proof to one method
+    // in a namespace that cannot be a project path.
+    const proof = settings ? this.personalProof(`\0${method}`) : method === 'initialize' ? this.personalProof() : undefined
+    if (settings && !proof) throw new Error('Cannot verify the local Desktop owner.')
+    if (proof) params = { ...params, personalization_proof: proof }
     const result = await this.send<T>(method, method === 'initialize' || method === 'session.open'
       ? { ...params, project_dir: this.projectDir, ...(method === 'initialize' ? { session_owned_turns: true, ...(!this.externalSocket ? { superagent_questions: true } : {}) } : {}) } : params)
     if (method === 'initialize' && isRecord(result) && result.connection_lease_supported === true && !this.connectionLeaseAttached) {
@@ -169,7 +209,7 @@ export class DaemonRpc extends EventEmitter {
       this.lifecycle.signal.throwIfAborted(); this.announce(true); return
     }
     const legacy = legacyProjectDaemonPaths(this.projectDir, this.env).socketPath
-    const legacyPresent = !this.env.XERXES_DAEMON_SOCKET && (process.platform === 'win32' || await access(legacy).then(() => true, () => false))
+    const legacyPresent = this.personalDesktop !== 'settings' && !this.env.XERXES_DAEMON_SOCKET && (process.platform === 'win32' || await access(legacy).then(() => true, () => false))
     if (legacyPresent && await this.tryAttach(legacy)) {
       let released = false
       try { released = await releaseIdleProjectDaemon((m, p) => this.send(m, p ?? {}), this.isProcessAlive) } catch (e) { this.detachSilently(); throw e }
@@ -177,7 +217,7 @@ export class DaemonRpc extends EventEmitter {
       this.detachSilently()
     }
     const { socketPath, pidPath } = daemonAddress(this.projectDir, this.env)
-    if (await this.tryAttach(socketPath)) { if (this.stopped) { this.detachSilently(); throw new Error('daemon rpc disposed') }; this.announce(true); return }
+    if (await this.tryAttach(socketPath)) { if (this.stopped) { this.detachSilently(); throw new Error('daemon rpc disposed') }; this.personalSocket = this.socket; this.announce(true); return }
     try {
       const child = this.launchedProcess
       if (!child || child.exitCode !== null || child.signalCode !== null) {
@@ -188,7 +228,7 @@ export class DaemonRpc extends EventEmitter {
     } catch (error) { throw new Error(`could not launch daemon: ${errorMessage(error)}`) }
     for (const deadline = Date.now() + this.startupTimeoutMs; Date.now() < deadline;) {
       if (this.stopped) throw new Error('daemon rpc disposed')
-      if (await this.tryAttach(socketPath)) { this.retries = 0; this.announce(true); return }
+      if (await this.tryAttach(socketPath)) { this.retries = 0; this.personalSocket = this.socket; this.announce(true); return }
       await new Promise<void>(r => setTimeout(r, POLL_MS))
     }
     throw new Error(`daemon not ready within ${this.startupTimeoutMs}ms${this.launchedProcess?.pid ? ` (process ${this.launchedProcess.pid} is still starting)` : ''}:\n${this.stderrRing.slice(-8).join('\n')}`)
@@ -231,7 +271,8 @@ export class DaemonRpc extends EventEmitter {
   }
 
   private scheduleRetry(): void {
-    if (this.stopped || this.retryTimer || this.connecting) return
+    // Settings has no live session to restore. Reconnect only on the next owner request.
+    if (this.stopped || this.retryTimer || this.connecting || this.personalDesktop === 'settings') return
     const wait = Math.min(RETRY_BASE_MS * 2 ** Math.min(this.retries++, 16), RETRY_MAX_MS)
     this.retryTimer = setTimeout(() => { this.retryTimer = null; this.ensure().catch(() => this.scheduleRetry()) }, wait); this.retryTimer.unref?.()
   }

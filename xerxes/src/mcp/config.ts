@@ -11,16 +11,21 @@ const KNOWN_FIELDS = new Set([
   'name', 'command', 'args', 'env', 'transport', 'url', 'headers', 'enabled',
   'allowPrivateNetwork', 'timeoutMs', 'protocolVersion', 'clientInfo', 'clientCapabilities',
 ])
-const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-
-export function loadMcpConfig(path: string): McpLoadedConfig {
-  let source: string | undefined
-  try { source = readMcpDocument(path) }
-  catch { return { servers: [], warnings: [`mcp.json at ${path} could not be read; use a readable regular UTF-8 file of at most 1 MiB`] } }
-  return source === undefined ? { servers: [], warnings: [] } : parseMcpConfigDocument(source, path)
+// Opaque user-file metadata is retained on disk, never passed to a transport.
+export function extraMcpFields(entry: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(entry).filter(([key]) => !KNOWN_FIELDS.has(key)))
 }
 
-export function parseMcpConfigDocument(source: string, path: string): McpLoadedConfig {
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+export function loadMcpConfig(path: string, diagnosticPath = path, maskNames = false, userFile = true): McpLoadedConfig {
+  let source: string | undefined
+  try { source = readMcpDocument(path) }
+  catch { return { servers: [], warnings: [`mcp.json at ${diagnosticPath} could not be read; use a readable regular UTF-8 file of at most 1 MiB`] } }
+  return source === undefined ? { servers: [], warnings: [] } : parseMcpConfigDocument(source, diagnosticPath, maskNames, userFile)
+}
+
+export function parseMcpConfigDocument(source: string, path: string, maskNames = false, userFile = true): McpLoadedConfig {
   let parsed: unknown
   try { parsed = JSON.parse(source) }
   catch { return { servers: [], warnings: [`mcp.json at ${path} could not be read or is not valid JSON; check file access and JSON syntax`] } }
@@ -35,8 +40,11 @@ export function parseMcpConfigDocument(source: string, path: string): McpLoadedC
     if (!isRecord(entry)) { warnings.push(`mcp.json server #${i + 1} is not an object — skipped`); continue }
     const name = text(entry.name)
     if (!name) { warnings.push(`mcp.json server #${i + 1} has no name — skipped`); continue }
-    const result = parseMcpServerConfig(entry)
-    if (!result.ok) warnings.push(`mcp.json server '${name.slice(0, 128).replace(/[\x00-\x1f\x7f]/g, '?')}': ${result.error} — skipped`)
+    // Keep strict validation for project files, incoming patches and ambiguous enable flags.
+    const input = userFile && !Object.keys(entry).some(k => /^(?:enable|enabled|disable|disabled)$/i.test(k) && k !== 'enabled')
+      ? Object.fromEntries(Object.entries(entry).filter(([key]) => KNOWN_FIELDS.has(key))) : entry
+    const result = parseMcpServerConfig(input)
+    if (!result.ok) warnings.push(`mcp.json server ${maskNames ? `#${i + 1}` : `'${name.slice(0, 128).replace(/[\x00-\x1f\x7f]/g, '?')}'`}: ${result.error} — skipped`)
     else servers.push(result.config)
   }
   return { servers, warnings }
@@ -84,13 +92,13 @@ export function parseMcpServerConfig(value: unknown): { ok: true; config: MCPSer
     const rec = value[f]
     if (rec === undefined) continue
     if (!isRecord(rec)) return fail(`${f} must be an object of string values`)
-    const out: Record<string, string> = {}
+    const out: Record<string, string> = Object.create(null)
     for (const [k, item] of Object.entries(rec)) {
       if (!k || k.includes('\0') || typeof item !== 'string' || item.includes('\0')) return fail(`${f} must contain nonempty keys and string values without NUL characters`)
       if (f === 'env' && k.includes('=')) return fail('env keys cannot contain equals signs')
       out[k] = item
     }
-    config[f] = out
+    config[f] = { ...out }
     if (f === 'headers') { try { new Headers(out) } catch { return fail('headers contain an invalid HTTP header name or value') } }
   }
   if (value.timeoutMs !== undefined) {

@@ -24,6 +24,14 @@ agent:
     - pty_close
     - DuckDuckGoSearch
     - GoogleSearch
+    - gmail_search
+    - gmail_read
+    - gmail_draft
+    - gmail_send
+    - calendar_list
+    - calendar_create
+    - calendar_update
+    - calendar_delete
     - vision_analyze
     - generate_image
     - text_to_speech

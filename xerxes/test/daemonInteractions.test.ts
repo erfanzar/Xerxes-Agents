@@ -144,6 +144,19 @@ test('only an explicitly delegable question in the exact session accepts a Super
   } finally { release() }
 })
 
+test('the daemon plan route binds the actual pending tool and session, never its displayed inputs', async () => {
+  const board = new DaemonInteractionBoard(), broker = board.permissionBroker('mine')
+  for (const name of ['SetInteractionModeTool', 'exec_command', 'ExitPlanMode', 'ExitPlanModeTool']) {
+    const pending = broker.request({ requestId: name, description: 'Plan ready', inputs: {}, toolCall: { id: name, type: 'function', function: { name, arguments: {} } } })
+    expect(board.respondPlan('other', name, 'continue')).toBeFalse()
+    expect(board.respondPlan('mine', name, 'revise', ' ')).toBeFalse()
+    expect(board.respondPlan('mine', name, 'continue')).toBe(name === 'ExitPlanModeTool')
+    expect(board.respondPermission(name, 'reject')).toBe(name !== 'ExitPlanModeTool')
+    expect(await pending).toBe(name === 'ExitPlanModeTool' ? 'approve' : 'reject')
+    expect(board.respondPlan('mine', name, 'continue')).toBeFalse()
+  }
+})
+
 test('a session grant never silently approves a second plan', async () => {
   const board = new DaemonInteractionBoard()
   const broker = board.permissionBroker('plan')

@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useState, type ReactElement } from 'react'
 import { desktopCall, desktopError, type RpcRecord } from './desktopRpc.js'
+import { SettingsSwitchRow } from './panelPrimitives.js'
 import type { Snapshot } from './store.js'
 
 export interface CompactionState { readonly threshold: number; readonly label: string; readonly defaultLabel: string; readonly saved: boolean }
@@ -52,7 +53,9 @@ export function CompactionSetting({ snap }: { snap: Snapshot }): ReactElement | 
 
   return (
     <>
-      <div className="row"><div className="row__main"><div className="row__t">Auto-compact</div><div className="row__s">{compactionSummary(state)}</div></div></div>
+      <SettingsSwitchRow title="Auto-compact" description={compactionSummary(state)} checked={state.threshold > 0}
+        busy={busy} disabled={!online} onChange={next => void save(next ? null : 'off')}
+        status={state.threshold <= 0 ? `Turn on to use the default (${state.defaultLabel}), or save a custom threshold below.` : undefined} />
       <form className="row memguard" onSubmit={e => {
         e.preventDefault()
         const text = draft.trim()
@@ -61,13 +64,14 @@ export function CompactionSetting({ snap }: { snap: Snapshot }): ReactElement | 
       }}>
         <label htmlFor={fieldId} className="memguard__field">
           <span>Compact at</span>
-          <input id={fieldId} className="compact-threshold__input" value={draft} spellCheck={false} placeholder="60%, 0.7 or 400k"
+          <input id={fieldId} className="compact-threshold__input" value={draft} spellCheck={false}
             aria-label="Auto-compact threshold" disabled={!online || busy} aria-invalid={message?.kind === 'error' ? true : undefined}
-            {...(message ? { 'aria-describedby': msgId } : {})} onChange={e => { setDraft(e.target.value); setMessage(null) }} />
+            aria-describedby={message ? `${fieldId}-hint ${msgId}` : `${fieldId}-hint`} onChange={e => { setDraft(e.target.value); setMessage(null) }} />
         </label>
         <button type="submit" className="btn" disabled={!online || busy || draft.trim() === state.label}>{busy ? 'Saving…' : 'Save'}</button>
         {state.saved && <button type="button" className="btn btn--ghost" disabled={!online || busy} onClick={() => void save(null)}>Use default ({state.defaultLabel})</button>}
       </form>
+      <p id={`${fieldId}-hint`} className="row__s">Example: 60%, 0.7 or 400k. Enter off to disable.</p>
       {message && <p id={msgId} className={message.kind === 'error' ? 'studio-error' : 'row__s'} role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>}
     </>
   )

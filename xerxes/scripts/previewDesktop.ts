@@ -9,7 +9,13 @@ import {themeStylesheet} from '../src/desktop/tokens.js'
 import {mkdir,copyFile,writeFile} from 'node:fs/promises'
 const root=resolve(import.meta.dir, '../..'),out=await mkdtemp(join(tmpdir(),'xerxes-desktop-qa-'))
 await mkdir(out,{recursive:true})
-const result=await Bun.build({entrypoints:[root+'/xerxes/test/fixtures/desktop/preview.tsx'],outdir:out,target:'browser',format:'esm'})
+const verifyVoice = Bun.argv.includes('--verify-live-voice')
+const result=await Bun.build({entrypoints:[root+'/xerxes/test/fixtures/desktop/preview.tsx'],outdir:out,target:'browser',format:'esm',
+  plugins: verifyVoice ? [{ name: 'offline-voice', setup(build) {
+    build.onResolve({ filter: /voice\/(?:call\/browser|liveCapture)\.js$/ }, args =>
+      args.importer.endsWith('/LiveVoice.tsx') ? { path: root + '/xerxes/test/fixtures/desktop/voicePorts.ts' } : undefined)
+  } }] : [],
+})
 if(!result.success)throw new Error(result.logs.join('\n'))
 for(const file of ['app.css','atelier.css','layout.css','vibes.css','neo.css'])await copyFile(root+'/xerxes/src/desktop/renderer/'+file,out+'/'+file)
 await copyFile(join(root,'assets','logo-128.png'),join(out,'logo-128.png'))
@@ -25,6 +31,6 @@ const verifyAgents=Bun.argv.includes("--verify-agent-inspection")
 const verifyMonitor=Bun.argv.includes('--verify-work-monitor')
 const verifyArtifacts=Bun.argv.includes('--verify-artifacts')
 const verifyDispatch=Bun.argv.includes('--verify-dispatch')
-const child=Bun.spawn([root+'/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',verifyAgents?root+"/xerxes/test/fixtures/desktop/agentInspectionVerification.cjs":verifyMonitor?root+'/xerxes/test/fixtures/desktop/workMonitorVerification.cjs':verifyArtifacts?root+'/xerxes/test/fixtures/desktop/artifactVerification.mjs':verifyDispatch?root+'/xerxes/test/fixtures/desktop/dispatchVerification.cjs':out+'/main.cjs'],{env:{...Bun.env,XERXES_QA_ROOT:out,XERXES_QA_STYLE:previewQuery.style ?? 'vibes'},stdout:Bun.file(out+'/stdout.log'),stderr:Bun.file(out+'/stderr.log')})
+const child=Bun.spawn([root+'/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron',verifyVoice?root+'/xerxes/test/fixtures/desktop/liveVoiceVerification.cjs':verifyAgents?root+"/xerxes/test/fixtures/desktop/agentInspectionVerification.cjs":verifyMonitor?root+'/xerxes/test/fixtures/desktop/workMonitorVerification.cjs':verifyArtifacts?root+'/xerxes/test/fixtures/desktop/artifactVerification.mjs':verifyDispatch?root+'/xerxes/test/fixtures/desktop/dispatchVerification.cjs':out+'/main.cjs'],{env:{...Bun.env,XERXES_QA_ROOT:out,XERXES_QA_STYLE:previewQuery.style ?? 'vibes'},stdout:Bun.file(out+'/stdout.log'),stderr:Bun.file(out+'/stderr.log')})
 console.log('Fixture PID',child.pid,'Artifacts:',out)
 process.exitCode=await child.exited

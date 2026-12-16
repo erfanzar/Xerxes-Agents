@@ -30,6 +30,11 @@ function parseBlockTokens(css: string, header: string): Record<string, string> {
 }
 
 describe('Desktop CSS & design system fixes', () => {
+  test('inline and floating branch pickers reset only row and close button borders outside forced colors', () => {
+    expect(atelierCss).toMatch(/@media \(forced-colors:none\)\{\s*& \.scm-branches li>button,& \.scm-branches__head>\.scm-tool\{border:0\}/)
+    expect(atelierCss).toContain('.scm-branches :is(input,button):focus-visible{outline:2px solid var(--x-accent)')
+  })
+
   test('macOS traffic-light clearance works in focus mode and scales with --ui-zoom', () => {
     expectMarkupContainsAll(vibesCss, ['.atelier.atelier--focus:not(.app--no-traffic-lights) .chat__head.t3-topbar{padding-left:calc(84px / var(--ui-zoom, 1))}', '.atelier .t3-side__head{', 'padding:0 10px 0 calc(84px / var(--ui-zoom, 1))'])
     expectNone(vibesCss, ['.atelier .atelier--focus', 'padding:0 10px 0 74px'])
@@ -190,7 +195,7 @@ describe('Desktop CSS & design system fixes', () => {
   test('desktop typography, palette-owned links, flat inline surfaces, and direct workspace headers stay enforced', () => {
     expect(Number(DEFAULT_FONT_SIZE)).toBeGreaterThanOrEqual(13)
     expect(appCss).toContain(':root{--ui-font:13px;--ui-small:12px;--ui-large:14px;--ui-prose:15px}')
-    expectMarkupContainsAll(vibesCss, ['--m-soft:linear(', '@starting-style{opacity:0;translate:0 12px}', ":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.vq__ring,.sess__dot)::after", '@keyframes x-ping', '@keyframes x-stop-ring', '@keyframes x-shine', '.atelier .md :is(a,a.md__link){color:var(--x-accent-text,var(--x-accent));', '.atelier .btn--danger{background:transparent;color:var(--x-secondary);border-color:var(--x-hairline)}', '.atelier .action-dialog .btn--danger{background:var(--x-stop-bg);color:var(--x-stop-fg);border-color:transparent}', '--ease-out:cubic-bezier(0.22,1,0.36,1)', '.atelier .vq__card{border-radius:var(--r-lg);box-shadow:none}', '.atelier .welcome__logo{width:40px;height:40px;border-radius:var(--r-md);object-fit:cover;box-shadow:none;'])
+    expectMarkupContainsAll(vibesCss, ['--m-soft:linear(', '@starting-style{opacity:0;translate:0 12px}', ":root:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not(#vibes):not(#motion) .atelier :is(.composer-wrap,.sess__dot)::after", '@keyframes x-ping', '@keyframes x-stop-ring', '@keyframes x-shine', '.atelier .md :is(a,a.md__link){color:var(--x-accent-text,var(--x-accent));', '.atelier .btn--danger{background:transparent;color:var(--x-secondary);border-color:var(--x-hairline)}', '.atelier .action-dialog .btn--danger{background:var(--x-stop-bg);color:var(--x-stop-fg);border-color:transparent}', '--ease-out:cubic-bezier(0.22,1,0.36,1)', '.atelier .vq__card{border-radius:var(--r-lg);box-shadow:none}', '.atelier .welcome__logo{width:40px;height:40px;border-radius:var(--r-md);object-fit:cover;box-shadow:none;'])
     expect(vibesCss).not.toMatch(/transition:\s*all\b/)
     expectNone(vibesCss, ['.t3-file-badge--', '.atelier .md :is(a,a.md__link){color:#60a5fa'])
     for (const sheet of [appCss, layoutCss, vibesCss, atelierCss, neoCss]) expect(sheet).not.toMatch(/calc\(var\(--ui-(?:small|font|large)\) [+-] \d*\.5px\)/)
@@ -225,7 +230,7 @@ describe('Desktop CSS & design system fixes', () => {
       '&:not([data-full]):has(>.output-viewer__more) .output-viewer__text{mask-image:linear-gradient(#000 calc(100% - 36px),transparent)',
       '.atelier .stream:focus-visible{box-shadow:inset 0 0 0 1px', ':is(.sess__age,.t3-thread__age,.t3-thread__branch){color:var(--x-secondary)}',
     ])
-    expect(neoCss).toContain("content:'❯';font:700 calc(var(--ui-font) + 4px)/1.45 var(--mono)")
+    expect(neoCss).toContain("content:'❯';font:700 var(--ui-prose)/1.45 var(--mono)")
   })
 
   test('the Xerxes theme lights the top of the Home screen, and only the Home screen', () => {
@@ -246,6 +251,10 @@ test('Settings keeps readable Xerxes hints and a single gap before the first gro
   expect(vibesCss).toMatch(/\[data-palette='xerxes'\][^{]*:not\(\[data-host='vscode'\]\)[^{]*\.atelier\{\s*& :is\(\.modal\[data-active-tab\],\.rsec__search\) :is\(input,textarea\)::placeholder\{color:var\(--x-secondary\);opacity:1\}/)
   expectMarkupContainsAll(vibesCss, ['.modal[data-active-tab] .seg button.is-on{color:var(--x-accent-text);background:var(--x-accent-soft)}', '.settings-page-body>.modal__sub+*', '.settings-page-body>.modal__sub+.field>label:first-child{margin-top:0}', '.terminal-row__meta{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}'])
   expect(vibesCss).toMatch(/@container terminal [^}]*\.terminal-row__head\{flex-wrap:wrap;[^@]*\.terminal-row__actions\{flex:1 1 100%/)
+})
+
+test('desktop MCP pair fields opt out of Settings field spacing so Remove aligns with the inputs', () => {
+  expect(atelierCss).toContain(":root:not([data-host='vscode']) .atelier .mcp-pair>.field{margin-bottom:0}")
 })
 
 test('compact panels let names wrap and keep keyboard actions visible', () => {

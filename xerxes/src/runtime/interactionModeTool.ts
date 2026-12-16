@@ -55,6 +55,11 @@ const PLAN_MODE_TOOLS: readonly { readonly definition: ToolDefinition; readonly 
 
 const MODE_TOOL_CAPABILITIES = Object.freeze({ concurrencySafe: false, defer: false, destructive: false, openWorld: false, readOnly: false })
 
+const modeToolNote = (mode: InteractionMode): string =>
+  mode === 'plan' || mode === 'researcher'
+    ? 'Only the tools for reading, research and planning are listed. The others come back when you leave this mode; searching for them does not bring them back.'
+    : 'The tools for editing files, running commands and delegating are listed. Call them directly; they need no search.'
+
 async function applyMode(host: InteractionModeToolHost, context: ToolExecutionContext, mode: InteractionMode, reason: string): Promise<Record<string, unknown>> {
   const sessionKind = (optionalString(context.metadata.session_kind) ?? '').toLowerCase()
   const subagentId = optionalString(context.metadata.subagent_id) ?? ''
@@ -71,7 +76,7 @@ async function applyMode(host: InteractionModeToolHost, context: ToolExecutionCo
   return {
     mode: changed.mode, plan_mode: changed.planMode, ...(reason ? { reason } : {}),
     message: `Interaction mode is now ${changed.mode}.${reason ? ` Reason: ${reason}` : ''}`,
-    guidance: `The session is in ${changed.mode} mode from now on. This turn keeps the tool list it started with, so finish the current turn with the tools you already have; ${changed.mode} mode's tool policy applies from the next turn.`,
+    guidance: `The session is in ${changed.mode} mode from now on. Your tool list follows it from your next step, in this same turn. ${modeToolNote(changed.mode)}`,
   }
 }
 

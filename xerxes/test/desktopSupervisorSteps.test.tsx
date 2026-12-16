@@ -56,20 +56,34 @@ test('the status phrase names the running tool, else the last narration line', (
   expect(stepPhrase([step('a', { state: 'done' })])).toBe('Working…')
 })
 
-test('live: the status line shows what runs now, then every step with its state', () => {
-  const html = plain(renderToStaticMarkup(createElement(LiveSteps, { steps: [step('s', { kind: 'say', text: 'Checking every workspace first.', state: 'done' }), step('a', { state: 'done' }), step('b', { text: 'Searching every task for “shader”' })], seconds: 4 })))
-  expectMarkupContainsAll(html, ['role="status" aria-live="polite"', '>Searching every task for “shader”…<', 'class="xstep xstep--say">Checking every workspace first.<', 'class="xstep" data-state="done"', 'class="xstep" data-state="running"', '4s'])
+test('live status describes the current step once, with elapsed time and no transcript replay', () => {
+  const steps = [step('s', { kind: 'say', text: 'Checking every workspace first.', state: 'done' }), step('a', { state: 'done' }), step('b', { text: 'Searching every task for “shader”' })]
+  const html = plain(renderToStaticMarkup(createElement(LiveSteps, { steps, seconds: 4 })))
+  expectMarkupContainsAll(html, ['role="status" aria-live="polite"', '>Searching every task for “shader”…<', '4s'])
+  expect(html).not.toContain('Checking every workspace')
+  expect(html.match(/Searching every task/g)).toHaveLength(1)
+  expect(stepPhrase(steps, at(3))).toBe('Working…')
+  expect(stepPhrase([step('raw', { tool: 'workspace_run', text: 'Running LOG=$TMPDIR/log' })])).toBe('Running a workspace script…')
   expect(plain(renderToStaticMarkup(createElement(LiveSteps, { steps: [] })))).toContain('>Thinking…<')
 })
 
-test('finished: the steps fold above the reply that ended them, as "Ran N steps"', () => {
-  const messages: SupervisorMessage[] = [{ id: 'u', role: 'user', text: 'status?', at: at(0), source: 'text' }, { id: 'r', role: 'xerxes', text: 'All good.', at: at(9), source: 'text' }]
-  const steps = [step('a', { state: 'done' }), step('b', { state: 'error', at: at(2) })]
-  const html = plain(renderToStaticMarkup(createElement(ThreadMessages, { messages, steps, now: Date.parse(at(30)), label: 'Conversation' })))
-  expect(html).toContain('<summary>Ran 2 steps · 1 failed</summary>')
-  expect(html.indexOf('Ran 2 steps')).toBeGreaterThan(html.indexOf('status?'))
-  expect(html.indexOf('Ran 2 steps')).toBeLessThan(html.indexOf('All good.'))
-  expect(plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: messages.slice(0, 1), steps, now: Date.parse(at(30)), label: 'Conversation' })))).not.toContain('Ran 2 steps')
+test('old progress and tool updates stay above a follow-up live, after a reply and on reopen', () => {
+  const messages: SupervisorMessage[] = [
+    { id: 'u', role: 'user', text: 'First request', at: at(0), source: 'text' },
+    { id: 'follow', role: 'user', text: 'Any updates?', at: at(3), source: 'text' },
+    { id: 'r', role: 'xerxes', text: 'All good.', at: at(9), source: 'text' },
+  ]
+  const started = [step('s', { kind: 'say', text: 'Checking first.', state: 'done' }), step('a', { at: at(2) })]
+  const completed = withStep(started, step('a', { state: 'done', at: at(5) }))
+  expect(completed[1]?.at).toBe(at(2))
+  const steps = withStep(completed, step('b', { state: 'error', text: 'Later task', at: at(9) }))
+  for (const [parts, rows] of [[messages.slice(0, 2), started], [messages.slice(0, 2), steps], [messages, steps]] as const) {
+    const html = plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: parts, steps: rows, now: Date.parse(at(30)), label: 'Conversation' })))
+    expect(html).toMatch(/First request.*<details class="xevents__history">.*Checking first\..*Listing workspaces.*<\/details>.*Any updates\?/s)
+    expect(html.match(/Listing workspaces/g)).toHaveLength(1)
+    if (rows === steps) expect(html).toMatch(/Any updates\?.*1 step · 1 failed.*Later task/s)
+    if (parts === messages) expect(html.indexOf('Later task')).toBeLessThan(html.indexOf('All good.'))
+  }
 })
 
 test('thread.open restores the actual start for a busy Hub, and refresh clears it on idle', async () => {
@@ -86,7 +100,7 @@ test('thread.open restores finished steps so a revisit keeps the work history', 
   const connection = { request: async (m: string) => m === 'supervisor.thread.open' ? { thread_id: 'shared', busy: false, confirmations: [], messages: [{ id: 'r', role: 'xerxes', text: 'Done.', at: at(9), source: 'text' }], steps: [{ id: 's1', turn_id: 't1', kind: 'tool', tool: 'workspace_list', text: 'Listing workspaces', state: 'done', at: at(1) }] } : {} } as unknown as HubConnection
   await createHubController({ connection, store }).supervisorOpen()
   expect(store.getSnapshot().supervisor.steps).toEqual([step('s1', { state: 'done', tool: 'workspace_list' })])
-  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: store.getSnapshot().supervisor.messages, steps: store.getSnapshot().supervisor.steps, now: Date.parse(at(30)), label: 'Conversation' }))), ['<summary>Ran 1 step</summary>', 'Listing workspaces'])
+  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(ThreadMessages, { messages: store.getSnapshot().supervisor.messages, steps: store.getSnapshot().supervisor.steps, now: Date.parse(at(30)), label: 'Conversation' }))), ['1 step</summary>', 'Listing workspaces'])
 })
 
 test('step text from the Hub is rendered as text, never HTML', () => {

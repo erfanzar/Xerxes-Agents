@@ -9,7 +9,8 @@ import { isRecord, utf8ByteLength } from '../protocol.js'
 import type { HubWorkspaceView } from '../server.js'
 import { ABILITY_SPECS } from './abilities/catalog.js'
 import type { SuperagentAbilities } from './abilities/service.js'
-import { ACTION_TOOLS, SupervisorDenied, isActionTool, type ActionService } from './actions.js'
+import type { WakeSource } from './abilities/wakes.js'
+import { ACTION_TOOLS, SupervisorDenied, isActionTool, type ActionService, type VoiceAction } from './actions.js'
 import { clipText, strArg } from './audit.js'
 import { displayOption, type PendingInteractions } from './autopilot.js'
 import type { DigestService } from './digests.js'
@@ -25,20 +26,27 @@ export interface QuestionReview {
 }
 
 export interface SupervisorTurnState {
+  readonly planReview?: QuestionReview
+  readonly planOwnerText?: boolean
+  readonly plansRead?: Map<string, string>
+  readonly media?: Pick<import('./abilities/localMedia.js').MediaTurn, 'view'>
   readonly questionReview?: QuestionReview
   readonly captures?: { readonly sink: import('./abilities/captureSink.js').CaptureTurnSink; readonly source: (workspace: string, viewId: string) => import('./abilities/captureSink.js').CaptureSource }
   readonly threadId: string; readonly requester: UserPrincipal; readonly reader: ScopeReader; denial: string | undefined
-  readonly trigger?: 'autopilot' | 'watch'; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
+  readonly trigger?: 'autopilot' | 'watch'; readonly target?: { readonly workspaceId: string; readonly sessionId: string; readonly planRequestId?: string; readonly planObserve?: boolean }
+  readonly privateOwnerMessage?: boolean; readonly wake?: WakeSource
+  readonly voice?: VoiceAction
   readonly othersInContext?: boolean; readonly causalMessageId?: string
 }
 export interface SupervisorPushPort { (userId: string, message: { readonly title: string; readonly body: string; readonly url: string }): Promise<unknown> }
 export interface SupervisorAutopilotPort {
+  answerPlan?(turn: SupervisorTurnState, input: { workspaceId: string; sessionId: string; requestId: string; decision: 'continue' | 'revise'; feedback?: string; reason?: string }): Promise<Record<string, unknown>>
   pending(workspaceId: string, sessionId: string): PendingInteractions | undefined
   answer(input: {
     readonly questionReview?: QuestionReview
     readonly threadId: string; readonly workspaceId: string; readonly sessionId: string; readonly requestId: string
     readonly answers: Readonly<Record<string, string>>; readonly requester: UserPrincipal; readonly reader: ScopeReader
-    readonly trigger: boolean; readonly othersInContext: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
+    readonly wake?: WakeSource; readonly trigger: boolean; readonly othersInContext: boolean; readonly target?: { readonly workspaceId: string; readonly sessionId: string }
   }): Promise<Record<string, unknown>>
 }
 export interface SupervisorToolDeps {
@@ -203,14 +211,22 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       const ws = strArg(args, 'workspace_id')!, task = strArg(args, 'task_id')!; readable(turn, ws, task)
       const count = deps.workspaces.projection(ws)?.sessions[task]?.pending_interaction_count ?? 0, found = deps.autopilot?.pending(ws, task)
       if (found === undefined) return { questions: [], permission_requests_waiting: 0, waiting_total: count, note: 'Waiting items cannot be read on this Hub.' }
+      const exact = turn.planReview?.requestId ?? turn.target?.planRequestId
+      const permissions = (found.permissions ?? []).filter(p => !turn.questionReview && (!exact || p.request_id === exact)).map(p => {
+        if (p.plan && p.tool === 'ExitPlanModeTool') {
+          if (turn.voice || (!turn.planOwnerText && !exact) || !turn.reader.scopes({ workspaceId: ws, sessionId: task }).has('permission.delegated')) return { request_id: p.request_id, redacted: true }
+          turn.plansRead?.set(JSON.stringify([ws, task, p.request_id]), JSON.stringify(p.plan))
+          return { kind: 'plan', request_id: p.request_id, tool: p.tool, ...p.plan }
+        }
+        return { request_id: p.request_id, tool: p.tool, description: p.description, inputs: p.inputs }
+      })
       return {
-        questions: found.questions.filter(q => !turn.questionReview || q.request_id === turn.questionReview.requestId).map(q => ({
+        questions: found.questions.filter(q => !exact && (!turn.questionReview || q.request_id === turn.questionReview.requestId)).map(q => ({
           request_id: q.request_id,
           questions: q.questions.map(i => { const rec = i.options.find(o => /\brecommended\b/i.test(o)); return { id: i.id, question: i.question, options: i.options.map(displayOption), recommended: rec === undefined ? null : displayOption(rec), free_form_allowed: i.allow_free_form } }),
         })),
-        permission_requests_waiting: found.permissionIds.length,
-        permissions: (found.permissions ?? []).map(p => ({ request_id: p.request_id, tool: p.tool, description: p.description, inputs: p.inputs })),
-        ...(found.permissionIds.length > 0 ? { permission_note: 'Only the owner can decide a permission request. Leave it pending.' } : {}),
+        permission_requests_waiting: exact || turn.questionReview ? permissions.length : found.permissionIds.length, permissions,
+        ...(found.permissionIds.length > 0 ? { permission_note: 'Only kind plan may use answer_plan. Leave every other permission for the owner.' } : {}),
         waiting_total: count, ...(found.complete ? {} : { note: 'The journal window is partial; this list may miss older items.' }),
       }
     },
@@ -227,8 +243,16 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
       return catchDenied(turn, () => deps.autopilot!.answer({
         threadId: turn.threadId, workspaceId: ws, sessionId: task, requestId: strArg(args, 'request_id')!, answers, requester: turn.requester,
         ...(turn.questionReview ? { questionReview: turn.questionReview } : {}),
-        reader: turn.reader, trigger: turn.trigger !== undefined, othersInContext: turn.othersInContext ?? true, ...(turn.target === undefined ? {} : { target: turn.target }),
+        reader: turn.reader, ...(turn.wake ? { wake: turn.wake } : {}), trigger: turn.trigger !== undefined, othersInContext: turn.othersInContext ?? true, ...(turn.target === undefined ? {} : { target: turn.target }),
       }))
+    },
+    'plan.answer': async (args, turn) => {
+      const workspaceId = strArg(args, 'workspace_id')!, sessionId = strArg(args, 'task_id')!, requestId = strArg(args, 'request_id')!
+      readable(turn, workspaceId, sessionId)
+      const answer = deps.autopilot?.answerPlan, decision = args.decision
+      if (!answer || turn.voice || turn.questionReview || (decision !== 'continue' && decision !== 'revise')) throw new SupervisorDenied('Plan review is unavailable in this turn.')
+      return catchDenied(turn, () => answer(turn, { workspaceId, sessionId, requestId, decision,
+        ...(typeof args.feedback === 'string' ? { feedback: args.feedback.trim() } : {}), ...(typeof args.reason === 'string' ? { reason: args.reason } : {}) }))
     },
     'permission.answer': async (args, turn) => {
       readable(turn, strArg(args, 'workspace_id')!, strArg(args, 'task_id')!)
@@ -261,8 +285,7 @@ export function createSupervisorToolRegistry(deps: SupervisorToolDeps): ToolRegi
     if (!isActionTool(tool)) throw new Error(`${tool} is not an action tool`)
     return catchDenied(turn, async () => {
       const a = await deps.actions.createIntent({
-        threadId: turn.threadId, tool, args, requester: turn.requester, reader: turn.reader,
-        turn: { ...(turn.trigger === undefined ? {} : { trigger: turn.trigger }), othersInContext: turn.othersInContext ?? true, ...(turn.target === undefined ? {} : { target: turn.target }) },
+        threadId: turn.threadId, tool, args, requester: turn.requester, reader: turn.reader, turn,
       })
       if (a.auto) {
         const state = a.state === 'accepted' || a.state === 'rejected' ? a.state : 'unknown'

@@ -63,6 +63,7 @@ export class SuperagentControl {
   model(port: SupervisorModelPort): SupervisorModelPort {
     return {
       get id() { return port.id }, get reportsCost() { return port.reportsCost }, get captures() { return port.captures },
+      ...(port.createMediaTurn ? { createMediaTurn: port.createMediaTurn } : {}),
       ...(port.quote ? { quote: req => port.quote!(req) } : {}),
       complete: async req => {
         const signal = req.signal ? AbortSignal.any([req.signal, this.signal]) : this.signal

@@ -9,6 +9,7 @@ import type { PythonCompletionRequest } from '../lsp/pythonCompletion.js';
 import type { FormatRequest, FormatResult } from '../lsp/ruffFormat.js';
 import { readTurnOutcome, turnOutcomeReason, type TurnOutcomeReason } from '../types/turnOutcome.js';
 import { readContextControls, type ContextControls } from '../context/controls.js';
+import type { PersonalizationStore, ProfileContext } from '../memory/personalization.js';
 import { ValidationError } from '../core/errors.js';
 import { optionalCompactionThreshold } from '../context/compactionThreshold.js';
 import { XERXES_VERSION } from '../core/version.js';
@@ -196,7 +197,17 @@ export interface TurnRunner {
 
 export type TurnOrigin = 'human' | 'schedule' | 'monitor' | 'agent';
 
+/** Local human request capability. Never part of a session, replay or event. */
+export interface PersonalTurn {
+  readonly store: Pick<PersonalizationStore, 'get' | 'suggest' | 'recordUsed'>;
+  readonly text: string;
+  readonly context: ProfileContext;
+  readonly eligible: () => boolean;
+}
+
 export interface TurnRunControls {
+  readonly suppressWorkflowCapture?: true;
+  readonly personalization?: PersonalTurn;
   readonly afterTurn?: (start: () => void) => void;
   readonly origin?: TurnOrigin;
   readonly actor?: XerxesActor;
@@ -209,6 +220,8 @@ export interface TurnRunControls {
 }
 
 export interface SubmitTurnOptions {
+  readonly suppressWorkflowCapture?: true;
+  readonly personalization?: PersonalTurn;
   readonly origin?: TurnOrigin;
   readonly actor?: XerxesActor;
   readonly pullQueuedSteers?: () => readonly SteerInput[];
@@ -1110,6 +1123,10 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     this.inFlightTurnRunners.set(session.id, turnRunner);
     try {
       for await (const event of turnRunner.run(session, providerText, controller.signal, {
+        ...(options.suppressWorkflowCapture ? { suppressWorkflowCapture: true } : {}),
+        ...(options.personalization && options.userAuthored === true && !options.actor && !options.origin && !options.localSuperagentDelegated
+          && options.goalRound === undefined && options.personalization.context.sessionId === session.id
+          ? { personalization: options.personalization } : {}),
         drainSteer: boundary => {
           const live = this.drainSteers(sessionKey);
           const queued = boundary === 'final' ? [] : options.pullQueuedSteers?.() ?? [];

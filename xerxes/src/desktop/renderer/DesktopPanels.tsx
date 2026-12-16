@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useRef, useState, type KeyboardEv
 import { moveMenuFocus } from '../../client/menuNavigation.js'
 import { activeAcpConfigOptionLabel, activeAcpModeLabel, activeAcpModelKnown, activeAcpThoughtLevelLabel, extraAcpConfigOptions, groupAcpConfigSelectOptions, isAcpConfigOptionEnabled, isExternalAcpBinding, transportBadgeLabel } from './AcpRuntimePicker.js'
 import { ActionDialog } from './ActionDialog.js'
+import { AgentOrb } from './AgentOrb.js'
 import { activityFleetRows } from './AgentRoster.js'
 import { parseArgs } from './blocks.js'
 import { RuntimeBrandIcon } from './BrandMark.js'
@@ -1008,9 +1009,10 @@ export function ActivityPanel({ snap, backgroundOnly = false }: { snap: Snapshot
           {...(live && agyManaged ? { readOnlyNotice: AGY_SCHEDULE_READ_ONLY_NOTICE } : {})} />
       )
     }
+    const tone = activityTone(text(row.state))
     return (
-      <div className="railrow railrow--static" data-state={activityTone(text(row.state))} key={text(row.id)} title={[text(row.title), text(row.kind), text(row.detail)].filter(Boolean).join(' · ')}>
-        <span className="railrow__dot" aria-hidden="true" /><span className="railrow__name">{text(row.title)}</span><span className="railrow__meta">{text(row.state) || text(row.kind)}</span>
+      <div className="railrow railrow--static" data-state={tone} key={text(row.id)} title={[text(row.title), text(row.kind), text(row.detail)].filter(Boolean).join(' · ')}>
+        {tone === 'waiting' ? <AgentOrb state="needs" size={14} /> : <span className="railrow__dot" aria-hidden="true" />}<span className="railrow__name">{text(row.title)}</span><span className="railrow__meta">{text(row.state) || text(row.kind)}</span>
         {row.kind === 'watcher' && row.state === 'watching' && <button type="button" disabled={request.busy} onClick={() => void request.run(async () => { await request.call('monitor.stop', { monitor_id: row.id }) })}>Stop watcher</button>}
       </div>
     )

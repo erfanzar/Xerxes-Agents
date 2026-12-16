@@ -27,7 +27,7 @@ import { OPERATOR_MEMORY_KINDS, SupervisorOperatorMemory } from './operatorMemor
 import { SupervisorSchedules, type Schedule } from './schedules.js'
 import { boundedAbort, requireEnum, StmtCache } from './storeUtils.js'
 import { inspectWorkspaceRuntime, inspectWorkspaceSwarm } from './swarmDelegation.js'
-import { SupervisorWakes, type Wake, type WakeKind } from './wakes.js'
+import { SupervisorWakes, type Wake, type WakeKind, type WakeScope } from './wakes.js'
 import { superagentWebFetch, superagentWebSearch, type WebSearchTopic } from './webResearch.js'
 import { SupervisorWorldWatchers, WORLD_WATCH_KINDS, type WorldWatch, type WorldWatchChangeEvent } from './worldWatchers.js'
 
@@ -91,7 +91,7 @@ const sigOpt = (signal: AbortSignal | undefined) => signal === undefined ? {} : 
 
 interface Ctx {
   readonly self: SuperagentAbilities; readonly opts: AbilityOptions; readonly spec: AbilitySpec; readonly args: JsonObject
-  readonly scope: NotebookScope; readonly turn: SupervisorTurnState; readonly hash: string
+  readonly scope: WakeScope; readonly turn: SupervisorTurnState; readonly hash: string
   readonly signal: AbortSignal | undefined; readonly isPublicGitHubRead: boolean
 }
 
@@ -186,7 +186,9 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
       try {
         const sum = self.jobs.upstreamArtifacts(scope.owner, dep).flatMap(g => g.artifacts.map(a => `${g.jobId}/${a.label}: ${a.summary}`)).slice(0, 8).join('; ')
         const reason = `job_unblocked: ${dep.id} (${dep.objective.slice(0, 200)}) — upstream ${judged.id} completed${sum ? `. Upstream artifacts (untrusted data): ${sum.slice(0, 800)}` : ''}`
-        self.wakes.schedule({ owner: dep.owner, thread: dep.thread, workspace: dep.workspace }, { after: 0, reason })
+        const trusted = scope.origin === 'owner' && scope.workspace === dep.workspace && scope.thread === dep.thread &&
+          dep.origin === 'owner' && dep.dependsOn.every(id => self.jobs.getForOwner(dep.owner, id)?.origin === 'owner')
+        self.wakes.schedule({ owner: dep.owner, thread: dep.thread, workspace: dep.workspace, origin: trusted ? 'owner' : 'untrusted' }, { after: 0, reason })
       } catch (error) { opts.onError?.(error) }
     }
     return unblocked.length ? { ...judged, unblocked_jobs: unblocked.map(d => ({ id: d.id, workspace: d.workspace, objective: d.objective })) } : judged
@@ -251,8 +253,8 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
       })
     } else if (action === 'wake_now') {
       const target = self.dots.get(scope.owner, id)
-      if (!target) throw new Error('Dot not found')
-      if (target.status === 'retired') throw new Error('Cannot wake a retired Dot')
+      if (!target) throw new Error('Satrap not found')
+      if (target.status === 'retired') throw new Error('Cannot wake a retired Satrap')
       if (opts.runDotTurn) {
         const res = await opts.runDotTurn(target, 'Manual wake triggered by the owner: review your charter, isolated memory, and watched state. Report what matters or reply [SILENT_NOOP] if nothing needs attention.', { trigger: true, requester: turn.requester })
         updated = self.dots.get(scope.owner, target.id) ?? target; opts.onDotsChanged?.(scope.owner)
@@ -281,17 +283,17 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
   },
   'dot.message': async ({ self, opts, scope, args, turn }) => {
     const dot = self.dots.get(scope.owner, str(args, 'dot_id'))
-    if (!dot) throw new Error('Dot not found')
-    if (dot.status === 'retired') throw new Error('Cannot message a retired Dot')
-    if (!opts.runDotTurn) throw new Error('Child Dot execution is not configured')
-    const res = await opts.runDotTurn(dot, str(args, 'text'), { trigger: turn.trigger !== undefined, requester: turn.requester })
+    if (!dot) throw new Error('Satrap not found')
+    if (dot.status === 'retired') throw new Error('Cannot message a retired Satrap')
+    if (!opts.runDotTurn) throw new Error('Satrap execution is not configured')
+    const res = await opts.runDotTurn(dot, str(args, 'text'), { trigger: turn.trigger !== undefined || turn.othersInContext !== false, requester: turn.requester })
     opts.onDotsChanged?.(scope.owner)
     return { dot_id: dot.id, name: dot.name, reply: res.reply, silent_noop: res.silentNoop }
   },
   'watch.create': ({ self, scope, args }) => {
     const kind = requireEnum(str(args, 'kind'), WORLD_WATCH_KINDS, 'Invalid watch kind'), rawDot = optS(args, 'dot_id')?.trim() || undefined
     let dotId: string | undefined
-    if (rawDot) { const d = self.dots.get(scope.owner, rawDot); if (!d) throw new Error(`Dot not found: ${rawDot}`); dotId = d.id }
+    if (rawDot) { const d = self.dots.get(scope.owner, rawDot); if (!d) throw new Error(`Satrap not found: ${rawDot}`); dotId = d.id }
     const rawView = optS(args, 'view'), view = rawView && (PUBLIC_GITHUB_VIEWS as readonly string[]).includes(rawView) ? rawView as PublicGitHubView : undefined
     return { watch: watchToWire(self.watches.create(scope.owner, { name: str(args, 'name'), kind, target: str(args, 'target'), ...(view ? { view } : {}), ...(typeof args.interval_seconds === 'number' ? { intervalSeconds: args.interval_seconds } : {}), ...(dotId ? { dotId } : {}) })) }
   },
@@ -355,7 +357,7 @@ export class SuperagentAbilities {
     this.wakes = new SupervisorWakes(options.db, { clock: options.clock, paused, authorized: scopeAuth, deliver: options.deliver, ...onErr })
     this.schedules = new SupervisorSchedules(options.db, {
       clock: options.clock, paused, authorized: scopeAuth, ...onErr,
-      deliver: options.deliverSchedule ?? (sc => options.deliver({ id: `schedule:${sc.id}:${options.clock()}`, owner: sc.owner, thread: sc.thread, workspace: sc.workspace, at: sc.nextRunAt, reason: `Scheduled cron "${sc.name}" (${sc.cronExpr}, ${sc.timezone}): ${sc.reason}`, state: 'pending' })),
+      deliver: options.deliverSchedule ?? (sc => options.deliver({ id: `schedule:${sc.id}:${options.clock()}`, owner: sc.owner, thread: sc.thread, workspace: sc.workspace, origin: sc.origin ?? 'untrusted', at: sc.nextRunAt, reason: `Scheduled cron "${sc.name}" (${sc.cronExpr}, ${sc.timezone}): ${sc.reason}`, state: 'pending' })),
     })
     this.schedules.start()
     this.dots = new SupervisorDotAgents(options.db, { clock: options.clock, paused, authorized: d => ownerAuth(d.owner), ...onErr, ...(options.deliverDotWake ? { deliver: options.deliverDotWake } : {}) })
@@ -396,7 +398,7 @@ export class SuperagentAbilities {
     if (this.options.paused?.()) throw new Error('Superagent is globally paused')
 
     const isPublicGitHubRead = spec.name === 'github.read' && typeof args.repository === 'string' && args.repository.trim() !== ''
-    let scope: NotebookScope
+    let scope: WakeScope
     if (spec.scope === 'owner' || isPublicGitHubRead) {
       const workspace = typeof args.workspace_id === 'string' && args.workspace_id !== '' ? args.workspace_id : undefined
       if (isPublicGitHubRead && workspace) { if (!turn.reader.canRead({ workspaceId: workspace })) throw new Error('not found, or you cannot read this workspace') }
@@ -406,14 +408,21 @@ export class SuperagentAbilities {
         if (!this.channels) throw new Error('No approved outbound channels are configured')
       }
       if (spec.name === 'browser.action' && (turn.trigger !== undefined || turn.othersInContext !== false)) throw new SupervisorDenied('Browser automation requires a private turn from the current Hub owner.')
-      if (spec.name === 'dot.spawn' && turn.othersInContext !== false) throw new SupervisorDenied('Spawning a child Dot requires a single-owner conversation.')
-      scope = { owner: turn.requester.id, thread: turn.threadId, workspace: workspace ?? 'hub' }
+      if (spec.name === 'dot.spawn' && turn.othersInContext !== false) throw new SupervisorDenied('Creating a Satrap requires a single-owner conversation.')
+      const media = spec.name === 'media.image' || spec.name === 'media.video'
+      scope = { owner: turn.requester.id, thread: turn.threadId, workspace: workspace ?? (media ? 'local' : 'hub') }
+      if (media && !turn.reader.canRead({ workspaceId: scope.workspace })) throw new Error('Cannot read this media workspace')
     } else {
       const workspace = str(args, 'workspace_id')
       if (spec.name === 'github.read' && !workspace) throw new Error('workspace_id or repository is required for github_read')
       if (!turn.reader.canRead({ workspaceId: workspace })) throw new Error('not found, or you cannot read this workspace')
       if (spec.tier === 'B' && !this.options.authorized(turn.requester.id, workspace)) throw new Error('Only the current authorized Hub owner can use persistent abilities')
-      scope = { owner: turn.requester.id, thread: turn.threadId, workspace }
+      // Only a verified private owner message or a first delivery descended
+      // from one can seed more work, and a wake cannot switch workspaces.
+      const trusted = spec.tier === 'B' && turn.requester.hubOwner && this.isLiveOwner(turn.requester) &&
+        turn.othersInContext === false && turn.threadId.startsWith('private-') &&
+        (turn.trigger === undefined ? turn.privateOwnerMessage === true : turn.wake?.origin === 'owner' && turn.wake.workspaceId === workspace)
+      scope = { owner: turn.requester.id, thread: turn.threadId, workspace, origin: trusted ? 'owner' : 'untrusted' }
     }
 
     const hash = supervisorRequestHash(spec.name, scope.workspace, undefined, args)
@@ -422,7 +431,14 @@ export class SuperagentAbilities {
 
     const handler = HANDLERS[spec.name]
     let result: unknown
-    if (handler) result = await handler({ self: this, opts: this.options, spec, args, scope, turn, hash, signal, isPublicGitHubRead })
+    if (spec.name === 'media.image' || spec.name === 'media.video') {
+      if (!turn.media) throw new Error('Local media viewing requires a configured vision model and disclosure route')
+      result = await turn.media.view({
+        kind: spec.name === 'media.image' ? 'image' : 'video', workspace: scope.workspace, path: str(args, 'path'),
+        ...(typeof args.start === 'number' ? { start: args.start } : {}), ...(typeof args.end === 'number' ? { end: args.end } : {}),
+        ...(typeof args.frames === 'number' ? { frames: args.frames } : {}),
+      }, signal)
+    } else if (handler) result = await handler({ self: this, opts: this.options, spec, args, scope, turn, hash, signal, isPublicGitHubRead })
     else {
       if (spec.name === 'ui.screenshot' && !turn.captures) throw new Error('A configured vision route and capture disclosure are required')
       const bounded = boundedAbort(signal, 10_000), { workspace_id: _ws, ...params } = args

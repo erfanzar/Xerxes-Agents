@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
 import type { BunFile } from 'bun'
 import { dirname, join } from 'node:path'
@@ -11,6 +13,7 @@ export interface HubVoiceModelStoreOptions {
   readonly stateDir: string; readonly environment?: Readonly<Record<string, string | undefined>>
   readonly fetch?: VoiceModelFetch; readonly models?: Readonly<Record<VoiceModelId, VoiceModel>>
   readonly resolveFile?: (relative: string) => ResolvedVoiceModelFile | undefined
+  readonly onDownload?: (file: ResolvedVoiceModelFile, bytes: number) => void
   readonly timeoutMs?: number; readonly onError?: (error: VoiceModelsUnavailable, context: string) => void
 }
 export interface VoiceModelReadiness { readonly bytes: number; readonly ready: boolean }
@@ -47,8 +50,15 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+// Electron and Bun share the exact same pinned download and cache checks.
+async function hashFile(path: string, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk)
+  return hash.digest('hex')
+}
+
 async function hashStream(stream: ReadableStream<Uint8Array>, signal: AbortSignal, onChunk?: (chunk: Uint8Array) => Promise<void>): Promise<string> {
-  const reader = stream.getReader(), hash = new Bun.CryptoHasher('sha256')
+  const reader = stream.getReader(), hash = createHash('sha256')
   try {
     for (;;) {
       const c = await abortable(reader.read(), signal)
@@ -188,7 +198,7 @@ export class HubVoiceModelStore {
     if (st !== undefined) {
       const fp = fpOf(st)
       try {
-        if (st.isFile() && st.size === r.file.size && (this.verified.get(path) === fp || await hashStream(Bun.file(path).stream(), signal) === r.file.sha256)) { this.verified.set(path, fp); return path }
+        if (st.isFile() && st.size === r.file.size && (this.verified.get(path) === fp || await hashFile(path, signal) === r.file.sha256)) { this.verified.set(path, fp); return path }
       } catch (e) { if (!isMissing(e)) throw e }
       this.verified.delete(path); await unlink(path).catch(dropMissing)
     }
@@ -216,6 +226,7 @@ export class HubVoiceModelStore {
       let size = 0
       const digest = await hashStream(res.body, signal, async chunk => {
         if ((size += chunk.byteLength) > r.file.size) throw unavail('Model size exceeded the pinned manifest.', 'size exceeded')
+        this.options.onDownload?.(r, size)
         for (let off = 0; off < chunk.byteLength; ) {
           const { bytesWritten } = await handle!.write(chunk, off, chunk.byteLength - off)
           if (bytesWritten < 1) throw unavail('Model storage or download failed.', 'file write made no progress')

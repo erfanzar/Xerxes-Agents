@@ -39,6 +39,7 @@ const lazySubagentPersistence = lazyMod(() => require('../agents/subagentPersist
 const lazyProfiles = lazyMod(() => require('../bridge/profiles.js') as typeof import('../bridge/profiles.js'));
 const lazyContextAssembly = lazyMod(() => require('../context/assembly.js') as typeof import('../context/assembly.js'));
 const lazyWindowUsage = lazyMod(() => require('../context/windowUsage.js') as typeof import('../context/windowUsage.js'));
+const lazySearchHistory = lazyMod(() => require('../streaming/toolSearchHistory.js') as typeof import('../streaming/toolSearchHistory.js'));
 const lazyCronTime = lazyMod(() => require('../cron/time.js') as typeof import('../cron/time.js'));
 const lazyCronTokenUsage = lazyMod(() => require('../cron/tokenUsage.js') as typeof import('../cron/tokenUsage.js'));
 const lazyModelsDev = lazyMod(() => require('../llms/modelsDev.js') as typeof import('../llms/modelsDev.js'));
@@ -493,11 +494,16 @@ export const compactionBudget = (budget: number, session: DaemonSession, model: 
   const wu = lazyWindowUsage();
   return Math.max(4096, Math.floor(budget / wu.contextCalibrationRatio(session.metadata, model)) - wu.estimateContextTokens([], contextEstimateOpts(session, model)));
 };
-export function sessionContextTokens(session: DaemonSession, model: string): number {
+export function sessionContextMessages(session: DaemonSession) {
+  const tools = session.requestScaffold?.toolSchemas;
+  return tools?.length && !isRecord(session.metadata.acp_binding)
+    ? lazySearchHistory().projectToolSearchHistory(session.messages, tools) : session.messages;
+}
+export function sessionContextTokens(session: DaemonSession, model: string, messages = sessionContextMessages(session)): number {
   const ext = acpContextUsed(session);
   if (ext !== undefined && isRecord(session.metadata.acp_binding)) return ext;
   const wu = lazyWindowUsage();
-  return Math.ceil(wu.contextCalibrationRatio(session.metadata, model) * wu.estimateContextTokens(session.messages, contextEstimateOpts(session, model)));
+  return Math.ceil(wu.contextCalibrationRatio(session.metadata, model) * wu.estimateContextTokens(messages, contextEstimateOpts(session, model)));
 }
 export const channelStatusPayload = (s: ManagedChannelStatus): JsonRpcPayload => ({ name: s.name, adapter_name: s.adapterName, enabled: s.enabled, ...(s.lastOperation === undefined ? {} : { last_operation: s.lastOperation }), ...(s.lastError === undefined ? {} : { last_error: s.lastError }) });
 export const channelStatusEventPayload = (d: ChannelStatusData): JsonRpcPayload => ({ channels: d.channels, channels_available: d.available, channels_configured: d.configured });

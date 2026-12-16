@@ -90,6 +90,8 @@ export const stepToWire = (s: SupervisorStepRecord): Record<string, unknown> => 
   id: s.id, turn_id: s.turnId, kind: s.kind, text: s.text, ...(s.tool === undefined ? {} : { tool: s.tool }), state: s.state, at: s.at,
 })
 
+const visibleTo = (message: ThreadMessage, viewerId: string): boolean => message.audience === undefined || message.audience.includes(viewerId)
+
 export function messageToWire(m: ThreadMessage): Record<string, unknown> {
   const actor = m.role === 'xerxes'
     ? { principal_kind: 'agent', principal_id: SUPERVISOR_PRINCIPAL_ID, display_name: SUPERVISOR_DISPLAY_NAME }
@@ -279,7 +281,14 @@ export class SupervisorThreads {
   }
 
   messagesFor(threadId: string, viewerId: string, limit = 100): ThreadMessage[] {
-    return this.qMsgs.all(threadId, limit * 2).map(toMessage).filter(m => m.audience === undefined || m.audience.includes(viewerId)).slice(0, limit).reverse()
+    return this.qMsgs.all(threadId, limit * 2).map(toMessage).filter(m => visibleTo(m, viewerId)).slice(0, limit).reverse()
+  }
+
+  requestById(threadId: string, requesterId: string, messageId: string): ThreadMessage | undefined {
+    const row = this.qGetMsg.get(messageId)
+    if (!row || row.thread_id !== threadId || row.role !== 'user' || row.author_id !== requesterId) return undefined
+    const message = toMessage(row)
+    return visibleTo(message, requesterId) ? message : undefined
   }
 
   recordStep(threadId: string, step: SupervisorStepRecord, audience: readonly string[]): void {

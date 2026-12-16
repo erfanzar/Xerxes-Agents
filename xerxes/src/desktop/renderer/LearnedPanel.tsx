@@ -1,18 +1,19 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import { isExternalAcpBinding } from './AcpRuntimePicker.js'
 import { store, type Snapshot, type Store } from './store.js'
 import { proposalKindLabel, proposalPreview, type LearningTarget, type Lesson, type ReflectionNotice, type StoredReflectionProposal } from './learning.js'
-import { Icon } from './Icon.js'
+import { DecisionEdge } from './DecisionEdge.js'
+import { AgentOrb } from './AgentOrb.js'
 import { WorkspaceMessage } from './WorkspaceLibrary.js'
 import { T3Icon } from './T3Icons.js'
 
 type Actions = Pick<Store, 'refreshLearning' | 'reviewLearning' | 'reviewAllLearning' | 'openLearning'>
 interface ReviewProps { readonly snap: Snapshot; readonly actions: Actions }
 export interface LearningReviewControlsProps extends ReviewProps { readonly target: LearningTarget; readonly id: string; readonly approved?: boolean; readonly disabled?: boolean; readonly initialReasonOpen?: boolean; readonly children?: ReactNode }
-export interface LearningReviewControlsViewProps extends Omit<LearningReviewControlsProps, 'initialReasonOpen'> { readonly reasonOpen: boolean; readonly onOpenReason: () => void; readonly onCancelReason: () => void; readonly reasonError?: string; readonly onReasonError?: (message: string) => void }
+export interface LearningReviewControlsViewProps extends Omit<LearningReviewControlsProps, 'initialReasonOpen'> { readonly reasonOpen: boolean; readonly onOpenReason: () => void; readonly onCancelReason: () => void; readonly restoreRejectFocus?: boolean; readonly reasonError?: string; readonly onReasonError?: (message: string) => void }
 
 export function LearnedBadge({ snap }: { snap: Pick<Snapshot, 'acpBinding' | 'learningCounts'> }): ReactElement | null {
   if (isExternalAcpBinding(snap.acpBinding)) return null
@@ -20,13 +21,15 @@ export function LearnedBadge({ snap }: { snap: Pick<Snapshot, 'acpBinding' | 'le
   return count ? <span className="learned-badge" aria-label={`${count} pending learned items`}>{count}</span> : null
 }
 
-export function LearningReviewControlsView({ target, id, approved = false, disabled = false, snap, actions, reasonOpen, onOpenReason, onCancelReason, reasonError = '', onReasonError, children }: LearningReviewControlsViewProps): ReactElement {
-  const busy = Boolean(disabled || snap.learningReviewBusy || snap.learningLoading || snap.connection !== 'online')
+const reviewBusy = (snap: Snapshot): boolean => Boolean(snap.learningReviewBusy || snap.learningLoading || snap.connection !== 'online')
+
+export function LearningReviewControlsView({ target, id, approved = false, disabled = false, snap, actions, reasonOpen, onOpenReason, onCancelReason, restoreRejectFocus, reasonError = '', onReasonError, children }: LearningReviewControlsViewProps): ReactElement {
+  const busy = disabled || reviewBusy(snap)
   const action = approved ? 'rollback' : 'reject', verb = approved ? 'roll back' : 'reject', showReasonForm = reasonOpen && !disabled
   return <div className={`learning-review${showReasonForm ? ' is-open' : ''}`}>
     {children}
-    {!approved && <button type="button" className="btn btn--solid learning-review__approve" disabled={busy} onClick={() => void actions.reviewLearning(target, id, 'approve')}>Approve</button>}
-    {!showReasonForm ? <button type="button" className="btn" disabled={busy} aria-expanded={false} onClick={() => { onReasonError?.(''); onOpenReason() }}>{approved ? 'Roll back' : 'Reject'}</button> : (
+    {!approved && !(target === 'proposal' && showReasonForm) && <button type="button" className={`btn learning-review__approve${target === 'lesson' ? ' btn--solid' : ''}`} disabled={busy} onClick={() => void actions.reviewLearning(target, id, 'approve')}>Approve</button>}
+    {!showReasonForm ? <button type="button" className="btn" disabled={busy} autoFocus={restoreRejectFocus} aria-expanded={false} onClick={() => { onReasonError?.(''); onOpenReason() }}>{approved ? 'Roll back' : 'Reject'}</button> : (
       <form className="learning-reason" onSubmit={e => {
         e.preventDefault()
         const reason = (e.currentTarget.elements.namedItem('reason') as HTMLInputElement | null)?.value ?? ''
@@ -45,9 +48,11 @@ export function LearningReviewControlsView({ target, id, approved = false, disab
 }
 
 export function LearningReviewControls({ initialReasonOpen = false, ...props }: LearningReviewControlsProps): ReactElement {
-  const [reasonOpen, setReasonOpen] = useState(initialReasonOpen), [reasonError, setReasonError] = useState('')
-  useEffect(() => { if (props.disabled) { setReasonOpen(false); setReasonError('') } }, [props.disabled, props.id, props.approved])
-  return <LearningReviewControlsView {...props} reasonOpen={reasonOpen} reasonError={reasonError} onReasonError={setReasonError} onOpenReason={() => setReasonOpen(true)} onCancelReason={() => setReasonOpen(false)} />
+  const [reason, setReason] = useState<'closed' | 'open' | 'cancelled'>(initialReasonOpen ? 'open' : 'closed')
+  const [reasonError, setReasonError] = useState('')
+  useEffect(() => { if (props.disabled) { setReason('closed'); setReasonError('') } }, [props.disabled, props.id, props.approved])
+  return <LearningReviewControlsView {...props} reasonOpen={reason === 'open'} reasonError={reasonError} onReasonError={setReasonError}
+    restoreRejectFocus={props.target === 'proposal' && reason === 'cancelled'} onOpenReason={() => setReason('open')} onCancelReason={() => setReason('cancelled')} />
 }
 
 const ReviewResult = ({ target, id, snap }: { target: LearningTarget; id: string; snap: Snapshot }): ReactElement | null => {
@@ -76,19 +81,58 @@ function formatOutcomeScalar(key: string, value: unknown): string {
 export const formatOutcomeEntries = (outcome: Readonly<Record<string, unknown>>): Array<{ readonly label: string; readonly value: string }> =>
   Object.entries(outcome).filter(([, v]) => v !== undefined).map(([k, v]) => ({ label: outcomeFieldLabel(k), value: formatOutcomeScalar(k, v) }))
 
-export function ProposalCard({ stored, snap, actions }: ReviewProps & { stored: StoredReflectionProposal }): ReactElement {
+function ProposalSummary({ proposal, status, snap, children }: {
+  proposal: StoredReflectionProposal['proposal'] | ReflectionNotice
+  status: StoredReflectionProposal['status'] | undefined
+  snap: Snapshot
+  children: ReactNode
+}): ReactElement {
+  const pending = status === 'pending'
+  const evidence = 'evidence' in proposal ? proposal.evidence : undefined
+  const count = 'evidence_count' in proposal ? proposal.evidence_count : proposal.evidence.length
+  const description = 'evidence_count' in proposal || proposal.kind === 'agent_update' ? undefined
+    : proposal.kind === 'plugin_idea' ? proposal.plugin.description : proposal.skill.description
+  const title = proposal.target.replace(/[-_]+/gu, ' ').trim()
+  return <>
+    {pending && !reviewBusy(snap) && <DecisionEdge />}
+    <div className="learned-proposal__head">
+      <span>{pending && <AgentOrb state="needs" size={18} />}{proposalKindLabel(proposal.kind)}</span>
+      {status && <span>{pending ? 'Awaiting review' : status[0]!.toUpperCase() + status.slice(1)}</span>}
+    </div>
+    <h3 title={proposal.target}>{title.charAt(0).toUpperCase() + title.slice(1) || proposal.target}</h3>
+    {description && <p className="learned-proposal__description">{description}</p>}
+    <div className="learned-proposal__footer">
+      <details className="learned-proposal__why">
+        <summary><T3Icon name="chevronRight" size={14} />Why this was suggested · {count} {count === 1 ? 'quote' : 'quotes'}</summary>
+        <div>Target: <code>{proposal.target}</code></div>
+        <p className="learning-prose">{proposal.rationale}</p>
+        {!!evidence?.length && <pre className="studio-source">{evidence.join('\n')}</pre>}
+      </details>
+      {children}
+    </div>
+  </>
+}
+
+export function ProposalCard({ stored, snap, actions }: ReviewProps & { stored: StoredReflectionProposal }): ReactElement | null {
   const p = stored.proposal, rows = stored.outcome ? formatOutcomeEntries(stored.outcome) : []
-  return <article className="railcard learned-card" tabIndex={-1} data-learning-proposal={stored.id} aria-label={`${proposalKindLabel(p.kind)}: ${p.target}`}>
-    <div className="railcard__head"><strong className="railcard__title">{proposalKindLabel(p.kind)}</strong><span className="railcard__meta">{stored.status ? stored.status[0]!.toUpperCase() + stored.status.slice(1) : ''}</span></div>
-    <h4>{p.target}</h4><p className="learning-prose">{p.rationale}</p>
-    <h5>Quoted evidence</h5><pre className="studio-source">{p.evidence.join('\n')}</pre>
-    <details className="learning-preview"><summary>Preview proposed content</summary>{proposalPreview(p).map(i => <section key={i.title}><h5>{i.title}</h5><pre className="studio-source">{i.content}</pre></section>)}</details>
+  const previewId = useId(), requested = snap.learningProposalId === stored.id
+  const [expanded, setExpanded] = useState(requested)
+  useEffect(() => { if (requested) setExpanded(true) }, [requested, snap.learningOpenRevision])
+  if (isExternalAcpBinding(snap.acpBinding)) return null
+  const review = <button type="button" className="btn btn--solid" aria-expanded={expanded} aria-controls={previewId} onClick={() => setExpanded(!expanded)}>{expanded ? 'Hide content' : 'Review'}</button>
+  return <article className="learned-card learned-proposal" tabIndex={-1} data-learning-proposal={stored.id} aria-label={`${proposalKindLabel(p.kind)}: ${p.target}`}>
+    <ProposalSummary proposal={p} status={stored.status} snap={snap}>
+      {stored.status === 'pending' ? <LearningReviewControls target="proposal" id={stored.id} snap={snap} actions={actions}>{review}</LearningReviewControls> : review}
+    </ProposalSummary>
+    <div className="learning-preview" id={previewId} hidden={!expanded}>
+      <div>Target: <code>{p.target}</code></div>
+      {proposalPreview(p).map((i, index) => <section key={index}><h4>{i.title}</h4><pre className="studio-source">{i.content}</pre></section>)}
+    </div>
     {stored.reason && <p className="learning-prose">Review reason: {stored.reason}</p>}
     {rows.length > 0 && <details className="learning-preview" open={stored.status === 'failed'}><summary>Review outcome</summary><dl className="learning-outcome">{rows.map(r => <div key={r.label} className="learning-outcome__row"><dt>{r.label}</dt><dd>{r.value}</dd></div>)}</dl></details>}
     {stored.hint && <p>{stored.hint}</p>}
     {stored.status === 'acknowledged' && !stored.hint && <p>Idea acknowledged. Use <code>/plugin-creator</code> to develop it; no plugin code was applied.</p>}
     <ReviewResult target="proposal" id={stored.id} snap={snap} />
-    {stored.status === 'pending' && <LearningReviewControls target="proposal" id={stored.id} snap={snap} actions={actions} />}
   </article>
 }
 
@@ -129,10 +173,10 @@ export function LearnedLessons({ snap, actions }: ReviewProps): ReactElement {
 
 export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; actions?: Actions }): ReactElement {
   const pendingProposals = snap.learningCounts?.pending_proposals ?? 0, pendingLessons = snap.learningCounts?.pending_lessons ?? 0
-  const [tab, setTab] = useState<'proposals' | 'lessons'>(() => !pendingProposals && pendingLessons ? 'lessons' : 'proposals'), [confirmApproveAllProposals, setConfirmApproveAllProposals] = useState(false)
+  const [tab, setTab] = useState<'proposals' | 'lessons'>(() => !snap.learningProposalId && !pendingProposals && pendingLessons ? 'lessons' : 'proposals'), [confirmApproveAllProposals, setConfirmApproveAllProposals] = useState(false)
   const root = useRef<HTMLDivElement>(null), focusedRequest = useRef(''), picked = useRef(false)
   const choose = (next: 'proposals' | 'lessons') => { picked.current = true; setConfirmApproveAllProposals(false); setTab(next) }
-  useEffect(() => { if (picked.current) return; if (tab === 'proposals' && !pendingProposals && pendingLessons) setTab('lessons'); if (tab === 'lessons' && !pendingLessons && pendingProposals) setTab('proposals') }, [pendingProposals, pendingLessons, tab])
+  useEffect(() => { if (picked.current || snap.learningProposalId) return; if (tab === 'proposals' && !pendingProposals && pendingLessons) setTab('lessons'); if (tab === 'lessons' && !pendingLessons && pendingProposals) setTab('proposals') }, [pendingProposals, pendingLessons, tab, snap.learningProposalId])
   useEffect(() => { void actions.refreshLearning() }, [snap.cwd, snap.sessionKey, snap.learningOpenRevision, actions])
   useEffect(() => { if (snap.learningProposalId) setTab('proposals') }, [snap.learningOpenRevision])
   useEffect(() => {
@@ -140,7 +184,7 @@ export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; action
     const req = `${snap.learningOpenRevision}:${snap.learningProposalId}`
     if (focusedRequest.current === req) return
     const card = Array.from(root.current?.querySelectorAll<HTMLElement>('[data-learning-proposal]') ?? []).find(el => el.dataset.learningProposal === snap.learningProposalId)
-    if (card) { focusedRequest.current = req; card.scrollIntoView({ block: 'center' }); card.focus({ preventScroll: true }) }
+    if (card) { focusedRequest.current = req; card.scrollIntoView({ block: 'start' }); card.focus({ preventScroll: true }) }
   }, [snap.learningOpenRevision, snap.learning, tab])
   const offline = snap.connection !== 'online', loading = snap.learningLoading || (!snap.learning && !snap.learningError && !offline), showEmpty = !!snap.learning && !loading && !snap.learningError && !offline
   const loadedPendingProposals = snap.learning?.proposals.filter(p => p.status === 'pending').length ?? 0, approveProposalsDisabled = snap.learningReviewBusy || snap.learningLoading || offline
@@ -179,11 +223,11 @@ export function LearnedPanel({ snap, actions = store }: { snap: Snapshot; action
 export function ReflectionCard({ reflection, snap, actions = store }: ReviewProps & { reflection: ReflectionNotice }): ReactElement | null {
   if (isExternalAcpBinding(snap.acpBinding)) return null
   const stored = snap.learning?.proposals.find(r => r.id === reflection.id), pending = stored?.status === 'pending'
-  const reviewButton = <button type="button" className="btn" onClick={() => actions.openLearning(reflection.id)}>Review</button>
-  return <section className="railcard learned-card learned-notice" aria-label="What Xerxes learned">
-    <div className="railcard__head"><Icon name="info" size={14} /><strong className="railcard__title">{proposalKindLabel(reflection.kind)}</strong>{stored && <span className="railcard__meta">{stored.status}</span>}</div>
-    <h3>{reflection.target}</h3><p className="learning-prose">{reflection.rationale}</p><p className="studio-muted">{reflection.evidence_count} quoted evidence {reflection.evidence_count === 1 ? 'line' : 'lines'}. Nothing is applied without approval.</p>
-    {pending || !stored ? <LearningReviewControls target="proposal" id={reflection.id} snap={snap} actions={actions} disabled={!stored}>{reviewButton}</LearningReviewControls> : <div className="learning-review">{reviewButton}</div>}
+  const reviewButton = <button type="button" className="btn btn--solid" onClick={() => actions.openLearning(reflection.id)}>Review</button>
+  return <section className="learned-card learned-notice learned-proposal" aria-label="What Xerxes learned">
+    <ProposalSummary proposal={stored?.proposal ?? reflection} status={stored?.status} snap={snap}>
+      {pending || !stored ? <LearningReviewControls target="proposal" id={reflection.id} snap={snap} actions={actions} disabled={!stored}>{reviewButton}</LearningReviewControls> : reviewButton}
+    </ProposalSummary>
     {!stored && <p className="studio-muted">Open Review to load the proposal and its current status before deciding.</p>}{stored?.hint && <p>{stored.hint}</p>}
     <ReviewResult target="proposal" id={reflection.id} snap={snap} />{snap.learningError && <p className="studio-error" role="alert">{snap.learningError}</p>}
   </section>

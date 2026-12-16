@@ -6,7 +6,7 @@ import { relativeTime } from '../../client/format.js'
 import { displayOrigin, isHubConfigured, type CockpitDevice, type CockpitLocalStatus, type CockpitMachine, type CockpitPairing, type CockpitRelayStatus, type CockpitStatus, type HubMode, type PairTransport } from '../hubShared.js'
 import { CopyButton } from './CopyButton.js'
 import { HUB_CHANGED_EVENT, cockpitCall, windowCockpitApi } from './hubClient.js'
-import { useAliveRef } from './panelPrimitives.js'
+import { SettingsChoices, SettingsSection, SettingsSwitchRow, useAliveRef } from './panelPrimitives.js'
 import { localMachineLabel } from './runModeView.js'
 
 /** Settings → "Hub & phone". All actions run in main; QR codes render strictly as inert base64 `<img>` elements (never inline `<svg>`). */
@@ -62,13 +62,8 @@ function ConfirmAction({ asking, busy, label, confirmLabel, busyLabel, btnClass 
   </> : <button type="button" className={btnClass} disabled={busy} onClick={onAsk}>{busy && busyLabel ? busyLabel : label}</button>
 }
 
-function SegToggle<T extends string>({ label, value, disabled, options, onSelect }: {
-  label: string; value: T; disabled: boolean; options: readonly (readonly [T, string])[]; onSelect: (next: T) => void
-}): ReactElement {
-  return <div className="seg" role="group" aria-label={label}>
-    {options.map(([opt, text]) => <button key={opt} type="button" className={value === opt ? 'is-on' : ''} aria-pressed={value === opt} disabled={disabled} onClick={() => onSelect(opt)}>{text}</button>)}
-  </div>
-}
+const hubLocations = [{ value: 'local', label: 'This computer' }, { value: 'remote', label: 'Remote server (SSH)' }] as const
+const pairingTransports = [{ value: 'direct', label: 'Tailscale' }, { value: 'relay', label: 'E2EE Relay' }] as const
 
 function MachineList({ view, onRefresh, onSyncSsh, syncingSsh, syncSshNote }: {
   readonly view: MachinesView; readonly onRefresh: () => void; readonly onSyncSsh?: () => void; readonly syncingSsh?: boolean; readonly syncSshNote?: string
@@ -156,24 +151,21 @@ function RelayCard({ relay, relayUrl, onRelayUrl, onEnable, onDisable, onRotate 
   const pill = dualMode ? 'Dual mode' : enabled ? 'Enabled' : relay.phase === 'loading' ? 'Checking…' : 'Off'
   return (
     <div className="hubphone__card hubphone__block" aria-label="E2EE Cloudflare Relay">
-      <div className="hubphone__row"><div>
-        <div className="hubphone__subhead"><strong>E2EE Cloudflare Relay</strong><span className="hubphone__pill">{pill}</span></div>
-        <p className="studio-muted">
-          {dualMode && info?.relayOrigin && info.tailscaleOrigin
-            ? `Both Tailscale (${displayOrigin(info.tailscaleOrigin)}) and your E2EE relay (${displayOrigin(info.relayOrigin)}) are active. Pair phones over either.`
-            : enabled && info?.relayOrigin ? `Phones connect through ${displayOrigin(info.relayOrigin)} with end-to-end encryption — no Tailscale or open ports required.`
-              : 'Optional: attach your Cloudflare Worker URL so phones can reach this Hub from any network without Tailscale. Works standalone or alongside Tailscale.'}
-        </p>
-      </div></div>
       <form className="hubphone__form" onSubmit={e => { e.preventDefault(); if (!busy && relayUrl.trim() !== '') onEnable() }}>
         <div className="field">
           <label htmlFor="hub-relay-url">Cloudflare Worker URL</label>
-          <input id="hub-relay-url" type="text" value={relayUrl} placeholder="https://xerxes-rc.yourname.workers.dev" spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={busy} onChange={e => onRelayUrl(e.target.value)} />
+          <input id="hub-relay-url" aria-describedby="hub-relay-url-help" type="text" value={relayUrl} spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={busy} onChange={e => onRelayUrl(e.target.value)} />
+          <p id="hub-relay-url-help" className="studio-muted hubphone__hint">Example: https://xerxes-rc.example.workers.dev</p>
         </div>
+        <SettingsSwitchRow title="E2EE Cloudflare Relay" description="Let phones reach this Hub from any network with end-to-end encryption"
+          checked={enabled} busy={busy} disabled={enabled ? !onDisable : relayUrl.trim() === ''}
+          status={relay.phase === 'saving' ? 'Applying…' : !busy && !enabled && !relayUrl.trim() ? 'Enter a Cloudflare Worker URL to turn on the relay.' : dualMode && info?.relayOrigin && info.tailscaleOrigin
+            ? `Dual mode: Tailscale (${displayOrigin(info.tailscaleOrigin)}) and E2EE relay (${displayOrigin(info.relayOrigin)}) are active.`
+            : `${pill}${enabled && info?.relayOrigin ? ` · ${displayOrigin(info.relayOrigin)}` : ''}`}
+          onChange={next => { if (next) onEnable(); else { setConfirmRotate(false); onDisable?.() } }} />
         <div className="hubphone__row">
           <div className="hubphone__actions">
-            <button type="submit" className={enabled ? 'btn' : 'btn btn--solid'} disabled={busy || relayUrl.trim() === ''}>{relay.phase === 'saving' ? 'Applying…' : enabled ? 'Update relay' : 'Enable relay'}</button>
-            {enabled && onDisable ? <button type="button" className="btn" disabled={busy} onClick={() => { setConfirmRotate(false); onDisable() }}>Disable relay</button> : null}
+            {enabled ? <button type="submit" className="btn" disabled={busy || relayUrl.trim() === ''}>Update relay</button> : null}
             {enabled && onRotate ? <ConfirmAction asking={confirmRotate} busy={busy} label="Rotate E2EE keys" confirmLabel="Confirm rotate keys" onAsk={() => setConfirmRotate(true)} onCancel={() => setConfirmRotate(false)} onConfirm={onRotate} /> : null}
           </div>
           {enabled && info?.roomId ? <span className="studio-muted hubphone__mono">Room {info.roomId}</span> : null}
@@ -229,6 +221,7 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
   const effectiveTailscaleOrigin = relayStatus?.tailscaleOrigin ?? status?.tailscaleOrigin ?? (savedMode === 'remote' ? status?.origin ?? null : null)
   const dualMode = relayStatus?.dualMode ?? (effectiveRelayOrigin !== null && effectiveTailscaleOrigin !== null)
   const canPairPhone = savedMode === 'remote' || effectiveRelayOrigin !== null || effectiveTailscaleOrigin !== null
+  const tailscaleActive = effectiveTailscaleOrigin !== null
   const machine = localMachineLabel(), machineTitle = localMachineLabel(true)
   useEffect(() => { if (!connected) setConfirmForget(false) }, [connected])
 
@@ -250,10 +243,11 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
       </header>
       {!available ? <p role="status" className="notice">Hub &amp; phone is only available in the Xerxes desktop app.</p>
         : status === undefined ? <p role="status" aria-busy="true">Reading the saved Hub…</p> : <>
+          <SettingsSection title="Hub connection" description="Choose where the Hub runs and check its connection">
           <div className="hubphone__card">
             {props.onSelectMode !== undefined || savedMode === 'local' ? (
               <div className="hubphone__mode-row">
-                <SegToggle label="Hub location" value={activeMode} disabled={props.saving} options={[['local', 'This computer'], ['remote', 'Remote server (SSH)']]} onSelect={m => props.onSelectMode?.(m)} />
+                <div className="field"><span>Hub location</span><SettingsChoices label="Hub location" value={activeMode} disabled={props.saving || !props.onSelectMode} options={hubLocations} onChange={m => props.onSelectMode?.(m)} /></div>
                 {savedMode !== null && savedMode !== activeMode ? <span className="studio-muted hubphone__hint">Currently using {savedMode === 'local' ? machine : `SSH (${status.target})`}</span> : null}
               </div>
             ) : null}
@@ -263,31 +257,19 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                   <p className="studio-muted hubphone__empty-note">Runs the Hub directly on {machine} — no separate server or Tailscale required. Add your Cloudflare Worker URL for end-to-end encrypted phone access from anywhere, or leave it blank to start locally first.</p>
                   <div className="field">
                     <label htmlFor="hub-local-relay-url">E2EE Cloudflare Worker URL (optional)</label>
-                    <input id="hub-local-relay-url" aria-describedby="hub-local-relay-hint" type="text" value={props.relayUrl ?? ''} placeholder="https://xerxes-rc.yourname.workers.dev" spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={props.saving} onChange={e => props.onRelayUrl?.(e.target.value)} />
-                    <p id="hub-local-relay-hint" className="studio-muted hubphone__hint">Deploy your Cloudflare Worker with <code>cd relay &amp;&amp; bunx wrangler deploy</code>, then paste its URL here.</p>
+                    <input id="hub-local-relay-url" aria-describedby="hub-local-relay-hint" type="text" value={props.relayUrl ?? ''} spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={props.saving} onChange={e => props.onRelayUrl?.(e.target.value)} />
+                    <p id="hub-local-relay-hint" className="studio-muted hubphone__hint">Deploy your Cloudflare Worker with <code>cd relay &amp;&amp; bunx wrangler deploy</code>, then paste its URL here. Example: https://xerxes-rc.example.workers.dev</p>
                   </div>
                   <div className="hubphone__row"><div className="hubphone__actions"><button type="submit" className="btn btn--solid" disabled={props.saving || props.onSetupLocal === undefined}>{props.saving ? 'Starting local Hub…' : 'Start local Hub'}</button></div></div>
                   {props.saveError ? <p id="hub-local-error" role="alert" className="action-card__error">{props.saveError}</p> : null}
                 </form>
               ) : <>
-                <div className="hubphone__row">
-                  <div className="hubphone__subhead"><strong>Local Hub on {machine}</strong><span className="hubphone__pill">{localRunning ? 'Running' : 'Stopped'}</span></div>
-                  <div className="hubphone__actions">
-                    {localRunning && props.onLocalStop ? <button type="button" className="btn hubphone__quiet-danger" disabled={props.localBusy === true} onClick={props.onLocalStop}>{props.localBusy ? 'Working…' : 'Stop Hub'}</button>
-                      : !localRunning && props.onLocalStart ? <button type="button" className="btn btn--solid" disabled={props.localBusy === true} onClick={props.onLocalStart}>{props.localBusy ? 'Starting…' : 'Start Hub'}</button> : null}
-                    {effectiveTailscaleOrigin === null && props.onTailscaleEnable ? <button type="button" className="btn" disabled={props.tailscaleBusy === true} onClick={props.onTailscaleEnable}>{props.tailscaleBusy ? 'Enabling Tailscale…' : 'Enable Tailscale'}</button>
-                      : effectiveTailscaleOrigin !== null && props.onTailscaleDisable ? <button type="button" className="btn" disabled={props.tailscaleBusy === true} onClick={props.onTailscaleDisable}>{props.tailscaleBusy ? 'Disabling Tailscale…' : 'Disable Tailscale'}</button> : null}
-                    {forgetControl}
-                    {props.onOpenWeb ? <button type="button" className="btn" onClick={() => props.onOpenWeb?.(effectiveTailscaleOrigin ?? status.origin!)}>Open Hub web app</button> : null}
-                  </div>
-                </div>
+                <SettingsSwitchRow title={`Local Hub on ${machine}`} description="Run the Hub on this computer" checked={localRunning}
+                  busy={props.localBusy === true} disabled={localRunning ? !props.onLocalStop : !props.onLocalStart}
+                  status={props.localBusy ? localRunning ? 'Stopping…' : 'Starting…' : localRunning ? 'Running' : 'Stopped'}
+                  onChange={next => next ? props.onLocalStart?.() : props.onLocalStop?.()}
+                  actions={props.onOpenWeb ? <button type="button" className="btn" onClick={() => props.onOpenWeb?.(effectiveTailscaleOrigin ?? status.origin!)}>Open Hub web app</button> : null} />
                 {props.saveError ? <p id="hub-local-error" role="alert" className="action-card__error">{props.saveError}</p> : null}
-                {props.tailscaleApprovalUrl ? (
-                  <div role="status" className="notice hubphone__row">
-                    <span>{props.tailscaleNote ?? 'Tailscale Serve needs a one-time approval in your browser, then click Enable Tailscale again.'}</span>
-                    {props.onOpenWeb ? <button type="button" className="btn btn--solid" onClick={() => props.onOpenWeb?.(props.tailscaleApprovalUrl!)}>Approve Tailscale Serve</button> : null}
-                  </div>
-                ) : props.tailscaleNote ? <p role="status" className="notice">{props.tailscaleNote}</p> : null}
                 <dl className="hubphone__facts">
                   <dt>Local address</dt><dd>{displayOrigin(status.origin!)}</dd><dt>Phone access</dt><dd>{phoneAccessSummary}</dd>
                   {status.hubVersion !== null ? <><dt>Version</dt><dd>{status.hubVersion}</dd></> : null}
@@ -298,13 +280,13 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
               <form className="hubphone__form" onSubmit={e => { e.preventDefault(); props.onSave() }}>
                 <div className="field">
                   <label htmlFor="hub-ssh-address">Hub SSH address</label>
-                  <input id="hub-ssh-address" type="text" value={props.address} placeholder="xerxes@203.0.113.10" spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={props.saving}
-                    aria-invalid={props.saveError ? true : undefined} {...(props.saveError ? { 'aria-describedby': 'hub-ssh-error' } : {})} onChange={e => props.onAddress(e.target.value)} />
+                  <input id="hub-ssh-address" type="text" value={props.address} spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={props.saving}
+                    aria-invalid={props.saveError ? true : undefined} aria-describedby={props.saveError ? 'hub-ssh-hint hub-ssh-error' : 'hub-ssh-hint'} onChange={e => props.onAddress(e.target.value)} />
+                  <p id="hub-ssh-hint" className="studio-muted hubphone__hint">Example: xerxes@203.0.113.10</p>
                 </div>
                 <div className="hubphone__row">
                   <div className="hubphone__actions">
                     <button type="submit" className={connected && savedMode === 'remote' ? 'btn' : 'btn btn--solid'} disabled={props.saving || props.address.trim() === ''}>{props.saving ? 'Checking the Hub…' : status.target === null ? 'Save and connect' : 'Save'}</button>
-                    {status.target !== null ? forgetControl : null}
                   </div>
                   {connected && savedMode === 'remote' && props.onOpenWeb ? <button type="button" className="btn" onClick={() => props.onOpenWeb?.(status.origin!)}>Open Hub web app</button> : null}
                 </div>
@@ -320,11 +302,9 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
               )}
             </>}
           </div>
+          </SettingsSection>
           {connected ? <>
-            {props.relay !== undefined && props.onRelayEnable !== undefined && props.onRelayUrl !== undefined ? (
-              <RelayCard relay={props.relay} relayUrl={props.relayUrl ?? ''} onRelayUrl={props.onRelayUrl} onEnable={props.onRelayEnable}
-                {...(props.onRelayDisable ? { onDisable: props.onRelayDisable } : {})} {...(props.onRelayRotate ? { onRotate: props.onRelayRotate } : {})} />
-            ) : null}
+            <SettingsSection title="Linked projects" description="Link this computer and see which projects are online">
             <div className="hubphone__card hubphone__block">
               <div className="hubphone__row">
                 <div>
@@ -339,25 +319,47 @@ export function HubPhoneView(props: HubPhoneViewProps): ReactElement {
                 <MachineList view={machines} onRefresh={props.onRefreshMachines} {...(savedMode === 'local' && props.onSyncSsh ? { onSyncSsh: props.onSyncSsh } : {})} {...(props.syncingSsh === undefined ? {} : { syncingSsh: props.syncingSsh })} {...(props.syncSshNote === undefined ? {} : { syncSshNote: props.syncSshNote })} />
               ) : null}
             </div>
+            </SettingsSection>
+            <SettingsSection title="Phone pairing" description="Pair a phone to follow tasks, start new ones, and talk to Xerxes">
             <div className="hubphone__card hubphone__block">
-              <div className="hubphone__row">
-                <div>
-                  <div className="hubphone__subhead"><strong>Phone</strong>{dualMode ? <span className="hubphone__pill">Dual mode</span> : effectiveRelayOrigin !== null ? <span className="hubphone__pill">Via E2EE Relay</span> : null}</div>
-                  <p className="studio-muted">Pair a phone to follow tasks, start new ones, and talk to XERXES from anywhere.</p>
-                </div>
+              {dualMode || effectiveRelayOrigin !== null ? <div className="hubphone__subhead"><span className="hubphone__pill">{dualMode ? 'Dual mode' : 'Via E2EE Relay'}</span></div> : null}
                 <form className="hubphone__pair-controls" onSubmit={e => { e.preventDefault(); if (pair.phase !== 'creating' && canPairPhone) props.onPair() }}>
-                  {dualMode && props.onPairTransport !== undefined ? <SegToggle label="Phone pairing transport" value={props.pairTransport ?? 'direct'} disabled={pair.phase === 'creating'} options={[['direct', 'Tailscale'], ['relay', 'E2EE Relay']]} onSelect={t => props.onPairTransport?.(t)} /> : null}
-                  {props.onDeviceLabel ? <input id="hub-phone-label" className="hubphone__label-input" type="text" aria-label="Phone label" value={props.deviceLabel ?? 'Phone'} placeholder="Phone" maxLength={40} disabled={pair.phase === 'creating'} onChange={e => props.onDeviceLabel?.(e.target.value)} /> : null}
+                  {dualMode && props.onPairTransport !== undefined ? <div className="field"><span>Phone pairing transport</span><SettingsChoices label="Phone pairing transport" value={props.pairTransport ?? 'direct'} disabled={pair.phase === 'creating'} options={pairingTransports} onChange={t => props.onPairTransport?.(t)} /></div> : null}
+                  {props.onDeviceLabel ? <div className="field">
+                    <label htmlFor="hub-phone-label">Phone label</label>
+                    <input id="hub-phone-label" className="hubphone__label-input" type="text" value={props.deviceLabel ?? 'Phone'} maxLength={40} disabled={pair.phase === 'creating'} onChange={e => props.onDeviceLabel?.(e.target.value)} />
+                  </div> : null}
                   <button type="submit" className={status.linkedMachineId !== null && pair.phase === 'idle' ? 'btn btn--solid' : 'btn'} disabled={pair.phase === 'creating' || !canPairPhone}>{pair.phase === 'creating' ? 'Creating link…' : pair.phase === 'idle' ? 'Pair a phone' : 'New pairing link'}</button>
                 </form>
-              </div>
-              {!canPairPhone ? <p className="studio-muted hubphone__hint">Click Enable Tailscale above or add an E2EE Cloudflare Worker relay to pair a phone.</p> : null}
+              {!canPairPhone ? <p className="studio-muted hubphone__hint">In Phone access, turn on Tailscale or add a Cloudflare relay before pairing.</p> : null}
               {pair.phase === 'ready' ? <PairingBlock pairing={pair.pairing} confirming={pair.confirming} {...(pair.error === undefined ? {} : { error: pair.error })} onConfirm={props.onConfirm} /> : null}
               {pair.phase === 'confirmed' ? <p role="status" className="notice">Phone paired. It can open the Hub now.</p> : null}
               {pair.phase === 'error' ? <p role="alert" className="action-card__error">{pair.message}</p> : null}
               {devices && (devices.phase !== 'idle' || devices.devices.length > 0 || devices.error) ? <DevicesList view={devices} {...(props.onRefreshDevices ? { onRefresh: props.onRefreshDevices } : {})} {...(props.onRevokeDevice ? { onRevoke: props.onRevokeDevice } : {})} /> : null}
             </div>
+            </SettingsSection>
+            {(activeMode === 'local' && savedMode === 'local' || props.relay && props.onRelayEnable && props.onRelayUrl) ? <SettingsSection title="Phone access" description="Choose how phones reach the Hub away from this computer">
+              {activeMode === 'local' && savedMode === 'local' ? <div className="hubphone__card hubphone__block">
+                <SettingsSwitchRow title="Tailscale" description="Let phones connect to the Hub with Tailscale Serve" checked={tailscaleActive}
+                  busy={props.tailscaleBusy === true} disabled={tailscaleActive ? !props.onTailscaleDisable : !props.onTailscaleEnable}
+                  status={props.tailscaleBusy ? tailscaleActive ? 'Disabling Tailscale…' : 'Enabling Tailscale…' : tailscaleActive ? `On · ${displayOrigin(effectiveTailscaleOrigin)}` : 'Off'}
+                  onChange={next => next ? props.onTailscaleEnable?.() : props.onTailscaleDisable?.()} />
+                {props.tailscaleApprovalUrl ? (
+                  <div role="status" className="notice hubphone__row">
+                    <span>{props.tailscaleNote ?? 'Tailscale Serve needs a one-time approval in your browser.'} Then turn on Tailscale again.</span>
+                    {props.onOpenWeb ? <button type="button" className="btn btn--solid" onClick={() => props.onOpenWeb?.(props.tailscaleApprovalUrl!)}>Approve Tailscale Serve</button> : null}
+                  </div>
+                ) : props.tailscaleNote ? <p role="status" className="notice">{props.tailscaleNote}</p> : null}
+              </div> : null}
+              {props.relay !== undefined && props.onRelayEnable !== undefined && props.onRelayUrl !== undefined ? (
+                <RelayCard relay={props.relay} relayUrl={props.relayUrl ?? ''} onRelayUrl={props.onRelayUrl} onEnable={props.onRelayEnable}
+                  {...(props.onRelayDisable ? { onDisable: props.onRelayDisable } : {})} {...(props.onRelayRotate ? { onRotate: props.onRelayRotate } : {})} />
+              ) : null}
+            </SettingsSection> : null}
           </> : null}
+          {(activeMode === 'local' ? savedMode === 'local' : status.target !== null) ? <SettingsSection title="Remove Hub" description="Clear this Hub connection from Xerxes on this computer">
+            <div className="hubphone__actions">{forgetControl}</div>
+          </SettingsSection> : null}
         </>}
     </section>
   )

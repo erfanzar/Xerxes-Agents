@@ -294,6 +294,7 @@ export async function listDirectory(inputs: JsonObject, paths: WorkspacePathReso
       const childRel = rel ? `${rel}/${child.name}` : child.name
       const visible = recursive ? childRel : child.name
       const childAbs = resolve(current, child.name)
+      if (paths.isPrivatePath(childAbs)) continue
       if (child.isDirectory()) {
         if (matcher(visible)) entries.push(`${'  '.repeat(depth)}📁 ${childRel}/`)
         if (recursive && depth < maxDepth) await collect(childAbs, depth + 1, childRel)
@@ -318,6 +319,8 @@ export async function copyFile(inputs: JsonObject, paths: WorkspacePathResolver)
   const source = requiredString(inputs, 'source'), destination = requiredString(inputs, 'destination')
   const overwrite = optionalBoolean(inputs, 'overwrite', false)
   const sourcePath = await paths.resolve(source), destinationPath = await paths.resolve(destination)
+  paths.assertPublicTree(sourcePath)
+  paths.assertPublicTree(destinationPath)
   const sourceInfo = await requireExistingPath(sourcePath, source)
   if (sourcePath === destinationPath) throw new ValidationError('destination', 'must differ from source', destination)
   if ((await pathExists(destinationPath)) && !overwrite) throw new ValidationError('destination', 'already exists; pass overwrite=true to replace it', destination)
@@ -332,6 +335,8 @@ export async function moveFile(inputs: JsonObject, paths: WorkspacePathResolver,
   const source = requiredString(inputs, 'source'), destination = requiredString(inputs, 'destination')
   const overwrite = optionalBoolean(inputs, 'overwrite', false)
   const sourcePath = await paths.resolve(source), destinationPath = await paths.resolve(destination)
+  paths.assertPublicTree(sourcePath)
+  paths.assertPublicTree(destinationPath)
   const sourceInfo = await requireExistingPath(sourcePath, source)
   if (sourcePath === destinationPath) throw new ValidationError('destination', 'must differ from source', destination)
   if (await pathExists(destinationPath)) {
@@ -370,6 +375,7 @@ export async function deleteFile(inputs: JsonObject, paths: WorkspacePathResolve
   const candidate = requiredString(inputs, 'path'), force = optionalBoolean(inputs, 'force', false)
   const target = await paths.resolve(candidate), relativePath = await paths.relative(target)
   if (relativePath === '.') throw new ValidationError('path', 'refuses to delete the workspace root', candidate)
+  paths.assertPublicTree(target)
   const targetInfo = await requireExistingPath(target, candidate)
   if (targetInfo.isDirectory() && !force) {
     const count = await countDescendants(target, 11)
@@ -496,6 +502,16 @@ async function resolveRepository(inputs: JsonObject, paths: WorkspacePathResolve
   const repoPath = optionalString(inputs, 'repo_path') ?? '.'
   const repo = await paths.resolve(repoPath)
   if (!(await isDirectory(repo))) throw new ValidationError('repo_path', 'must refer to an existing workspace directory', repoPath)
+  // Git accepts pathspecs and discovers repositories above -C. A path-only
+  // filter on the supplied filenames cannot safely fence an overlapping tree.
+  // Keep actual sibling/nested repositories usable without invoking git here.
+  // An enclosing repository may also include private siblings outside the
+  // selected workspace. Probe only the marker, never read its contents.
+  paths.assertPublicTree(repo)
+  for (let current = repo; ; current = dirname(current)) {
+    if (await pathExists(join(current, '.git'))) { paths.assertPublicTree(current); break }
+    if (current === dirname(current)) break
+  }
   return repo
 }
 

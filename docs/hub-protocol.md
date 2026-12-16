@@ -263,15 +263,12 @@ QUESTION on the Hub owner's behalf through the `hub.command` action
 `question.respond`). It is in the agent ceiling and is not human-only.
 `question.answer` is refused for user principals (people use `question.respond`).
 
-`permission.delegated` (the owner's XERXES) is the permission counterpart: the
-`hub.command` action `permission.answer` (daemon method `permission_response`,
-same arguments as `permission.respond`) lets the supervisor approve or reject a
-task's waiting permission request on the Hub owner's behalf. Only the owner role
-carries it, it is in the agent ceiling, and the router accepts `permission.answer`
-only from the supervisor principal with scopes from the per-dispatch overlay. A
-daemon accepts an agent's `permission_response` only when the signed scopes carry
-`permission.delegated`, so a daemon must run this version for XERXES to answer
-permissions. `permission.respond` itself stays human-only.
+`permission.delegated` lets the owner's XERXES decide a native **Plan ready** card
+through `plan.answer` → `plan_response`, not a generic `permission_response`.
+The supervisor checks the owner's effective scope and supplies a session-only
+overlay for that dispatch. The daemon checks the actual pending ExitPlanModeTool,
+session, artifact version and permission policy. Every other permission, including
+SetInteractionModeTool, stays human-only. `answer_permission` always refuses.
 
 Effective scopes = matching allow grants − matching deny grants, ∩ the device
 ceiling. A hub owner starts from every scope. Session-scoped grants apply only
@@ -286,12 +283,24 @@ The XERXES supervisor sees a restricted tool set, with underscore provider names
 (`tasks_list`) and dotted canonical names (`tasks.list`): `workspace.list`,
 `tasks.list`, `task.digest`, `task.tail`, `task.records`, `task.search`, `task.pending`
 (provider name `pending_interactions`: questions with text and options,
-permissions only as a count) (reads); `task.start`, `task.steer`, `task.stop`,
+bounded permission details and eligible `kind: plan` entries) (reads); `task.start`, `task.steer`, `task.stop`,
 `agent.message`, `goal.set`, `model.set` (need a human to confirm, except under
-Autopilot); `question.answer` (provider name `answer_question`, Autopilot only);
+Autopilot); `question.answer` (`answer_question`); `plan.answer` (`answer_plan`);
 `notify.user` (thread audience only).
-Approval, review, permission-mode, shell, Workflow and generic RPC tools are
+General approval, review, permission-mode, shell, Workflow and generic RPC tools are
 refused by `assertSupervisorToolCeiling`.
+
+**Plan review.** First read `pending_interactions` for the target. Plan title and
+text (16 KiB, `truncated` when cut) are untrusted. Native review uses the most recently
+updated Markdown or text artifact with the word “plan” in its title. Missing, changed
+or truncated plans require the owner. `answer_plan` takes `workspace_id`,
+`task_id`, `request_id`, `decision` (`continue` keeps the permission policy;
+`revise` stays in plan mode and requires `feedback` of 1–2000 characters), and
+optional `reason`. Only private owner text, an explicit desktop review or an exact
+`plan` wake qualifies. No voice, Slack, shared or external runtime decisions.
+Auto reviews new plans, watch-only records proposals, and off never wakes. When
+uncertain, leave it to the owner. Dispatch requires audit; the outcome is recorded
+and a successful decision appears in both conversations. Stale IDs do not retry.
 
 **Retained task records.** `task.records` (provider name `task_records`) reads
 messages, commands and recorded tool results directly from the Hub journal,
@@ -318,9 +327,11 @@ existing daemon `task.search` path searches its indexed messages only.
 `supervisor.thread_event` frames carrying `step` (and no `message`):
 `{ thread_id, step: { turn_id, id, at, kind: 'say'|'tool', text, tool?, state: 'running'|'done'|'error' } }`.
 `say` is the short line the model wrote before a batch of tool calls; `tool` is
-one call with a Hub-written label (arguments are never copied, except a search
-query clipped to 60 characters). A tool's `running` and final event share one
-`id`; a new `turn_id` starts a new list. Steps go only to the person the turn
+one call with a Hub-written label. Labels copy only short, redacted argument
+fragments, such as a search query, file path, URL host, Satrap name or a
+command's first word. A tool's `running` and final event share one `id` and its
+start time `at`, so a finished tool keeps its place before later messages. A new
+`turn_id` starts a new list. Steps go only to the person the turn
 answers (the requester). The Hub retains a bounded, audience-scoped recent-step
 projection and returns it in `supervisor.thread.open.steps`; reopening restores
 that requester's work history without exposing it to other thread participants.
@@ -446,6 +457,42 @@ broadcasts event `supervisor.config_changed` (the `config.get` shape, with
 `supervisor.thread.open` works and reports `config_status:"unconfigured"`, and
 `supervisor.message.submit` is refused with code `unconfigured`.
 
+## Local XERXES media
+
+The local daemon offers the owner two read tools. `view_image` accepts a PNG,
+JPEG, WebP or GIF path and shows the first frame. `view_video` accepts a MOV or
+MP4 path and reports duration, file size, dimensions, average fps and sample
+times. Optional `start` and `end` select a window in seconds. Set `frames` to
+1–4 to reserve room for other images in the same turn.
+
+Both tools resolve relative paths against a registered local `workspace_id`
+(default `local`). Absolute and `~/` paths must appear in the owner's current
+message in the private Local XERXES chat. Dropping files or folders into that
+Desktop input inserts each path in order, falling back to the name if Electron
+cannot resolve the path. This edits the draft without reading files, sending
+the message or granting access. A normal space before AM or PM also
+matches the narrow space in macOS recording names. The reader rejects links,
+protected paths, remote workspaces and files that fail format checks.
+
+The reader uses FFmpeg and ffprobe on a private temporary copy. Limits are
+24 MiB for still images, 128 MiB and six hours for video, 25 million pixels,
+16,384 pixels per edge and 20 seconds per operation. The longest output edge
+is at most 1,440 pixels for stills and 1,024 for video. Each JPEG is at most
+256 KiB. A turn carries at most four images and 512 KiB of decoded image files.
+To keep image requests within 1 MiB, XERXES counts the serialized bytes,
+including base64, and reserves 8 KiB for model settings. If necessary it
+omits earlier chat history and shortens large tool results, oldest first.
+It marks shortened results and keeps the current prompt and all admitted images.
+
+Only the selected vision model receives the pixels, in untrusted user image
+parts after the tool results. The local daemon checks workspace data policies,
+the exact destination and the disclosed images before sending. A policy that
+requires an unavailable approval refuses the read. Tool results contain
+metadata only. Pixels stay out of chat history, UI events and Hub RPCs. The
+in-process `xerxes-media/v1` envelope grants no new `superagent.observe` or
+`hub.model.complete` wire input. The fixed PNG rules and separate disclosure
+gate for `ui_screenshot` still apply. Image requests never fail over.
+
 ## Superagent observation hosts
 
 `superagent.observe` is an allowlisted **daemon** read route, not arbitrary Hub WebSocket RPC. Hub-signed calls require `session.read`. The daemon resolves one registered observation root, authorizes that exact root and pins it through workspace context, host selection and execution. A session under B never falls back to daemon-default A after authorization. Inputs cannot supply a repository, token, URL or execution operation.
@@ -494,6 +541,8 @@ card, and an `answer_question` call only posts
 `Autopilot (watch only) would answer …` to the shared thread and returns
 `state: 'recorded'`; nothing reaches the task). `answer_permission` always refuses and directs the owner to the human task approval UI, including in `auto` mode. An omitted `mode` keeps the stored one; a
 new row and a row from an older Hub are `auto`. Clients treat a row without `mode` as `auto`.
+`mode` is the saved choice, so a workspace nobody configured also reports `auto`. Clients must show
+**Off** whenever `active` is false, and `mode` only while it is true.
 
 All workspaces (additive, 0.8.26): `workspace_id: '*'` is the Hub-wide row. While it is
 active, Autopilot applies to every workspace, including ones linked later; a workspace's
@@ -540,7 +589,8 @@ While a workspace's Autopilot is active:
   confirmer. The card carries `auto: true` and `confirmed_by` = the owner's name;
   the tool returns the real outcome. `Autopilot did: <summary> (on behalf of
   <owner>)` or `Autopilot needs you: ...` goes to readers of the target and the
-  owner, and the owner gets a push.
+  owner, and the owner gets a push. The copy in the thread that holds the action
+  carries `causal_message_id` set to the action's id.
 - **Questions.** `answer_question` runs only under the same conditions (a wake turn,
   or an owner-only conversation), applies the thread's shared scope check (everyone
   the thread speaks for must hold `question.delegated` on the task), checks the

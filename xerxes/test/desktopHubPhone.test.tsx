@@ -27,7 +27,8 @@ const notContainsAll = (html: string, items: readonly string[]) => { for (const 
 
 test('no address: one SSH field with the example, a save button, and no link or pair controls', () => {
   const machine = localMachineLabel(), html = render()
-  expectMarkupContainsAll(html, ['Hub &amp; phone', 'Hub SSH address', 'placeholder="xerxes@203.0.113.10"', `No Hub is saved on ${machine} yet`])
+  expectMarkupContainsAll(html, ['Hub &amp; phone', 'Hub SSH address', 'Example: xerxes@203.0.113.10', `No Hub is saved on ${machine} yet`])
+  expect(html).not.toContain('placeholder=')
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Save and connect</)
   notContainsAll(html, [`Link ${machine}`, 'Pair a phone', 'type="url"'])
 })
@@ -134,7 +135,7 @@ test('connected local Hub with E2EE Relay and Dual-mode remote Hub render relay 
     ...relayHandlers, selectedMode: 'local', status: { ...localBase, relayOrigin }, localStatus: { running: true, pid: 99, httpReady: true, workspaceCount: 1 },
     onLocalStop: noop, relay: { phase: 'ready', status: { enabled: true, relayOrigin, roomId: 'room-xyz', tailscaleOrigin: null, dualMode: false } },
   })
-  expectMarkupContainsAll(localRelayHtml, ['127.0.0.1:8737', 'Stop Hub', 'E2EE Cloudflare Relay', 'Room room-xyz', 'Via E2EE Relay', 'Rotate E2EE keys'])
+  expectMarkupContainsAll(localRelayHtml, ['127.0.0.1:8737', 'aria-checked="true" aria-label="Local Hub on ', 'aria-checked="true" aria-label="E2EE Cloudflare Relay"', 'Room room-xyz', 'Via E2EE Relay', 'Rotate E2EE keys'])
   expect(localRelayHtml).not.toContain('<svg')
 
   const dualHtml = render({
@@ -147,11 +148,11 @@ test('connected local Hub with E2EE Relay and Dual-mode remote Hub render relay 
 
 test('local Hub without Relay or Tailscale disables phone pairing until a transport is configured', () => {
   const html = render({ selectedMode: 'local', onSelectMode: noop, status: localBase, localStatus: { running: false, pid: null, httpReady: false, workspaceCount: 0 }, onLocalStart: noop })
-  expectMarkupContainsAll(html, ['>Stopped<', '>Start Hub<', 'Click Enable Tailscale above or add an E2EE Cloudflare Worker relay'])
+  expectMarkupContainsAll(html, ['>Stopped<', 'aria-checked="false" aria-label="Local Hub on ', 'In Phone access, turn on Tailscale or add a Cloudflare relay before pairing.'])
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Pair a phone</)
   const tsApprovalHtml = render({
     selectedMode: 'local', onSelectMode: noop, status: { ...localBase, tailscaleOrigin: 'https://mac.tail1.ts.net' }, onTailscaleDisable: noop, onOpenWeb: noop,
     tailscaleApprovalUrl: 'https://login.tailscale.com/f/serve?node=abc', tailscaleNote: 'Tailscale Serve needs a one-time approval in your browser.',
   })
-  expectMarkupContainsAll(tsApprovalHtml, ['Disable Tailscale', 'Approve Tailscale Serve'])
+  expectMarkupContainsAll(tsApprovalHtml, ['aria-checked="true" aria-label="Tailscale"', 'Approve Tailscale Serve'])
 })

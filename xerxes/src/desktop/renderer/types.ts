@@ -4,7 +4,9 @@
 /** Shared desktop renderer types: wire events, transcript blocks, workspace surfaces, and `window.xerxes` bridge. */
 
 import type { WorkspaceContext } from '../main/contextNavigation.js'
+import type { VoiceView } from '../voiceView.js'
 import type { FreshDraft, WorkspaceWindowOptions } from '../freshTask.js'
+import type { AttachmentListener } from '../superagentDrop.js'
 import type { ReflectionNotice } from './learning.js'
 import type { CockpitProgress, HubSocketEvent } from '../hubShared.js'
 import type { MacPermissionAction, MacPermissionsState } from '../macPermissionsShared.js'
@@ -24,6 +26,9 @@ export interface DaemonEvent {
 type ToastTarget = { readonly sessionId?: string; readonly panel?: 'docs' | 'xerxes'; readonly artifactId?: string }
 
 export interface XerxesBridge {
+  onSuperagentFiles?(listener: AttachmentListener): () => void
+  superagentCall?(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>
+  onSuperagentEvent?(handler: (event: DaemonEvent) => void): () => void
   getWindowChrome?(): Promise<{ trafficLights: boolean }>
   onWindowChrome?(handler: (state: { trafficLights: boolean }) => void): () => void
   onMenuCommand?(handler: (command: string) => void): () => void
@@ -40,6 +45,7 @@ export interface XerxesBridge {
   activateContext?(id: number, sessionId?: string): Promise<void>
   getResumeSession?(): Promise<string | null>
   voice?(action: string, params?: Record<string, unknown>): Promise<unknown>
+  onVoiceView?(handler: (view: VoiceView | null | 'end' | 'show') => void): () => void
   remote?(action: string, params?: Record<string, unknown>): Promise<unknown>
   accounts?(action: 'list' | 'login' | 'relogin' | 'create-gemini' | 'copy-login-link' | 'activate' | 'usage' | 'sync-review' | 'sync' | 'remove' | 'agy-status' | 'agy-sync-review' | 'agy-sync', params?: Record<string, unknown>): Promise<unknown>
   onAccountLogin?(handler: (event: { type: 'authorization_url'; login_id: string; url: string }) => void): () => void
@@ -129,7 +135,7 @@ export type Block =
   | { kind: 'agent'; id: number; text: string; streaming: boolean }
   | { kind: 'thinking'; id: number; text: string; streaming: boolean }
   | { kind: 'tools'; id: number; items: readonly ToolItem[]; running: boolean }
-  | { kind: 'notice'; id: number; error: boolean; text: string }
+  | { kind: 'notice'; id: number; error: boolean; text: string; planDecision?: 'continue' | 'revise' }
   | { kind: 'reflection'; id: number; reflection: ReflectionNotice }
   | { kind: 'checkpoint'; id: number; turn: number; adds: number; dels: number }
   | { kind: 'agents'; id: number; members: readonly AgentMember[] }
@@ -292,7 +298,7 @@ export interface SessionSearchHit {
 
 export interface SessionSearchStats { readonly sessions: number; readonly indexedMessages: number; readonly searchableMessages: number }
 
-export type SettingsTab = 'general' | 'voice' | 'models' | 'intelligence' | 'agents' | 'permissions' | 'mcp' | 'channels' | 'terminals' | 'lsp' | 'hub' | 'macos'
+export type SettingsTab = 'general' | 'personalization' | 'voice' | 'models' | 'intelligence' | 'agents' | 'permissions' | 'mcp' | 'channels' | 'terminals' | 'lsp' | 'hub' | 'macos'
 
 export interface McpServerStatus {
   readonly connected: boolean; readonly tools: number; readonly resources: number

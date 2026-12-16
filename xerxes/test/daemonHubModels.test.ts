@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { ProfileStore, type ProviderProfile } from '../src/bridge/profiles.js'
 import { InMemoryDaemonRuntime } from '../src/daemon/runtime.js'
 import { DaemonServer } from '../src/daemon/server.js'
-import type { CompletionRequest, LlmClient, LlmCompletion } from '../src/llms/client.js'
+import { CompletionDeadlineError, type CompletionRequest, type LlmClient, type LlmCompletion } from '../src/llms/client.js'
 import type { JsonRpcPayload } from '../src/protocol/jsonRpc.js'
 import { paramsHash, signHubAuth, type HubAuthClaims } from '../src/security/hubAuthEnvelope.js'
 import { HubIdentityVerifier, enrollHub } from '../src/security/hubIdentityVerifier.js'
@@ -180,6 +180,18 @@ test('complete rejects unknown profiles, oversize and badly shaped requests with
       completion({ max_tokens: 9000 }), completion({ max_tokens: 0 }), completion({ system: 5 }), completion({ model: '' }),
     ]) expect(await r.client.call('hub.model.complete', params)).toMatchObject({ ok: false, code: 'invalid_request' })
     expect(r.fake.requests).toHaveLength(0)
+  } finally { await r.stop() }
+})
+
+test('a provider deadline reports the actual duration when the Hub has no deadline', async () => {
+  const r = await rig({ timeoutMs: Infinity })
+  try {
+    r.fake.failure = new CompletionDeadlineError(120_000)
+    const result = await r.client.call('hub.model.complete', completion())
+    expect(result).toMatchObject({ ok: false, code: 'timeout' })
+    expect(result.error).toContain('timed out after 120 s')
+    expect(result.error).not.toContain('Infinity')
+    expect(result.error).not.toContain('XERXES_HUB_MODEL_TIMEOUT_MS')
   } finally { await r.stop() }
 })
 

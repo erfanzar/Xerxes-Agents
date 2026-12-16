@@ -1,13 +1,13 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { useRef, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react'
+import { useRef, useSyncExternalStore, type ReactElement } from 'react'
 
+import { VoiceOrb } from '../../client/VoiceOrb.js'
 import { tierDownloadBytes } from '../../client/voiceModelManifest.js'
 import { useCallService, useHubState, useServices } from '../context.js'
-import { shortVoiceCaption, voiceMegabytes, voiceOrbLevel, voiceStateLine } from '../voice/call/presentation.js'
+import { shortVoiceCaption, voiceMegabytes, voiceOrbInput, voiceStateLine } from '../voice/call/presentation.js'
 import { isCallActive } from '../voice/call/service.js'
-import { CallDebugCapture } from './CallDebugCapture.js'
 import { SelectField, useFocusTrap } from './Sheet.js'
 
 const CALL_FOCUSABLE = 'button:not([disabled]), summary, select:not([disabled]), input:not([disabled]), [tabindex="0"]'
@@ -18,23 +18,22 @@ export function CallView(): ReactElement {
   const hub = useHubState()
   const { router } = useServices()
   const panel = useRef<HTMLElement>(null)
-  const current = state.call, active = isCallActive(current)
+  const current = state.call, active = isCallActive(current), speaking = current.phase === 'speaking'
   const ready = state.connected && hub.supervisor.phase === 'ready' && hub.supervisorConfig.status !== 'unconfigured'
   const chat = (): void => { call.minimize(); router.navigate({ name: 'xerxes' }) }
   const end = (): void => { call.end(); router.navigate({ name: 'xerxes' }) }
-  const style: CSSProperties & { '--voice-level': number } = { '--voice-level': voiceOrbLevel(state) }
-  const totalBytes = state.phoneCache?.totalBytes ?? tierDownloadBytes(active ? current.tier : state.tier)
-  const cachedBytes = Math.min(totalBytes, Math.max(0, state.phoneCache?.cachedBytes ?? 0)), missingBytes = totalBytes - cachedBytes
+  const totalBytes = state.phoneCache?.totalBytes ?? tierDownloadBytes(state.tier)
+  const missingBytes = Math.max(0, totalBytes - Math.max(0, state.phoneCache?.cachedBytes ?? 0))
   const onKey = useFocusTrap(panel, chat, CALL_FOCUSABLE, el => !el.closest('details:not([open])') || el.tagName === 'SUMMARY')
 
   return (
-    <section ref={panel} className={`voice-screen voice-phase-${current.phase}`} role="dialog" aria-modal="true" aria-labelledby="voice-title" tabIndex={-1} onKeyDown={onKey}>
-      <header className="voice-head">
+    <section ref={panel} className="voice-screen" role="dialog" aria-modal="true" aria-labelledby="voice-title" tabIndex={-1} onKeyDown={onKey}>
+      {active ? <h1 className="visually-hidden" id="voice-title">XERXES voice</h1> : <header className="voice-head">
         <h1 id="voice-title">XERXES <span>voice</span></h1>
         <details className="voice-settings">
           <summary aria-label="Voice settings" title="Voice settings"><span aria-hidden="true">⚙</span></summary>
           <div className="voice-settings-panel">
-            <SelectField label="Voice quality / download size" value={active ? current.tier : state.tier} disabled={active} onChange={v => call.setTier(v === 'light' ? 'light' : 'standard')}>
+            <SelectField label="Voice quality / download size" value={state.tier} onChange={v => call.setTier(v === 'light' ? 'light' : 'standard')}>
               <option value="standard">Standard · {voiceMegabytes(state.models?.standard.bytes ?? tierDownloadBytes('standard'))} · Moonshine Streaming small + Kokoro</option>
               <option value="light">Light · {voiceMegabytes(state.models?.light.bytes ?? tierDownloadBytes('light'))} · Moonshine tiny + local phone voice</option>
             </SelectField>
@@ -43,29 +42,25 @@ export function CallView(): ReactElement {
             {state.models ? <p>{state.models[state.tier].ready ? 'Models are cached on the Hub; this phone may still need to download them.' : 'The Hub will fetch and verify models on the first call.'}</p> : null}
             <label className="voice-debug-toggle"><input type="checkbox" checked={state.debugCaptureEnabled} onChange={e => call.setDebugCaptureEnabled(e.target.checked)} /><span>Keep last utterance for debugging</span></label>
             <p>Off by default. Keeps only the last 30 seconds or less in memory on this phone. Audio is never uploaded; End or turning this off clears it. Only this setting is remembered.</p>
-            {state.debugCaptureEnabled && current.debugCapture ? <CallDebugCapture capture={current.debugCapture} /> : null}
+            {state.debugCaptureEnabled ? <p>Tap the orb when listening to review the last utterance in chat.</p> : null}
           </div>
         </details>
-      </header>
+      </header>}
       <div className="voice-stage">
-        <div className="voice-orb-wrap" style={style}>
-          <button type="button" className="voice-orb" disabled={current.phase !== 'speaking'} aria-label={current.phase === 'speaking' ? 'Interrupt XERXES' : 'Voice activity'} onClick={() => call.interrupt()}>
-            <span className="voice-orb-aura" aria-hidden="true" /><span className="voice-orb-core" aria-hidden="true" /><span className="voice-orb-shine" aria-hidden="true" />
-          </button>
-        </div>
-        <h2 className="voice-state" role="status" aria-live="polite">{voiceStateLine(state)}</h2>
-        {current.phase === 'loading' && current.restoring !== true && missingBytes > 0 ? <progress className="voice-download" aria-label="Voice model bytes downloaded" max={missingBytes} value={Math.min(missingBytes, Math.max(0, (current.progress?.loaded ?? 0) - cachedBytes))} /> : null}
-        <div className="voice-captions" aria-label="Live call captions" aria-live="polite" aria-atomic="true">
-          {current.heard ? <p className="voice-heard"><span>You</span> {shortVoiceCaption(current.heard)}</p> : null}
-          {current.spokenSentence ? <p className="voice-spoken"><span>XERXES</span> {shortVoiceCaption(current.spokenSentence)}</p> : null}
-          {!current.heard && !current.spokenSentence ? <p className="voice-caption-hint">{active ? 'Go ahead. I’m listening.' : 'A conversation, without the keyboard.'}</p> : null}
-        </div>
-        {state.error || current.error ? <p role="alert" className="voice-error">{state.error ?? current.error}</p> : null}
-        {!active && current.endReason ? <p role="alert" className="voice-error voice-end-reason">{current.endReason}</p> : null}
-        {current.notice ? <p role="status" className="voice-notice">{current.notice}</p> : null}
+        <button type="button" className="voice-orb" disabled={!active} aria-label={speaking ? 'Interrupt XERXES' : active ? 'Return to chat and keep voice running' : 'Voice activity'} onClick={speaking ? () => call.interrupt() : chat}>
+          <VoiceOrb {...voiceOrbInput(state)} />
+        </button>
       </div>
+      <h2 className="visually-hidden" role="status" aria-live="polite">{voiceStateLine(state)}</h2>
+      <div className="visually-hidden" aria-label="Live call captions" aria-live="polite" aria-atomic="true">
+        {current.heard ? <p>You: {shortVoiceCaption(current.heard)}</p> : null}
+        {current.spokenSentence ? <p>XERXES: {shortVoiceCaption(current.spokenSentence)}</p> : null}
+      </div>
+      {current.notice ? <p role="status" className={active ? 'visually-hidden' : 'voice-notice'}>{current.notice}</p> : null}
+      {state.error || current.error ? <p role="alert" className={active ? 'visually-hidden' : 'voice-error'}>{state.error ?? current.error}</p> : null}
       {!active ? (
         <div className="voice-start">
+          {current.endReason ? <p role="alert" className="voice-error">{current.endReason}</p> : null}
           {state.phoneCache !== undefined && missingBytes === 0
             ? <p className="voice-notice">Voice models are downloaded on this phone. Nothing to download.</p>
             : !state.downloadNoticeSeen || state.phoneCache !== undefined
@@ -77,11 +72,16 @@ export function CallView(): ReactElement {
         </div>
       ) : null}
       <footer className="voice-controls" aria-label="Voice controls">
-        <button type="button" disabled={!active || current.phase === 'loading'} aria-pressed={current.muted} className={current.muted ? 'voice-control is-muted' : 'voice-control'} onClick={() => call.mute()}><span aria-hidden="true">{current.muted ? '⊘' : '●'}</span><span>{current.muted ? 'Unmute' : 'Mute'}</span></button>
-        <button type="button" className="voice-control" onClick={chat}><span aria-hidden="true">▤</span><span>Chat</span><span className="visually-hidden"> — keep voice running</span></button>
-        <button type="button" className="voice-control voice-end" aria-label="End voice call" onClick={end}><span aria-hidden="true">×</span><span>End</span></button>
+        {active ? <button type="button" disabled={current.phase === 'loading'} aria-label="Mute" aria-pressed={current.muted} className={current.muted ? 'voice-control is-muted' : 'voice-control'} onClick={() => call.mute()}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <path d="M5 10a7 7 0 0 0 14 0M12 17v4m-3 0h6" />
+            {current.muted ? <path d="M3 3l18 18M9 5a3 3 0 0 1 6 0v5m-6-1v1a3 3 0 0 0 4 3" /> : <rect x="9" y="2" width="6" height="12" rx="3" />}
+          </svg>
+        </button> : null}
+        <button type="button" className="voice-control voice-end" aria-label="End voice call" onClick={end}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M2 16q-2-2 0-5c5-6 15-6 20 0q2 3 0 5l-4-1q-1 0-1-2v-2q-5-2-10 0v2q0 2-1 2z" /></svg>
+        </button>
       </footer>
-      <p className="voice-footer-note">{current.phase === 'speaking' ? 'Tap the orb or speak to interrupt.' : 'Chat keeps voice on. End stops it.'}</p>
     </section>
   )
 }

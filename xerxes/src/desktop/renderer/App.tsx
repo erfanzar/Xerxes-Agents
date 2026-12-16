@@ -27,8 +27,11 @@ import { ImmortalsUpdates, immortalsUpdate } from './SwarmToolCard.js'
 import { WidgetOpenArtifactContext, WidgetSessionContext } from './WidgetFrame.js'
 import { CodeRunContext } from './codeRun.js'
 import { DecisionEdge } from './DecisionEdge.js'
+import { LiveVoiceButton, LiveVoiceHost, useVoiceTarget, VoiceSurface } from './LiveVoice.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
-import { ComposerSend } from './ComposerSend.js'
+import { RefineDraft } from './RefineDraft.js'
+import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
+import { profileAvailable } from './profileClient.js'
 import { insertSpeech as commitSpeech } from './promptSpeech.js'
 import { draftKey, readDraft, readDraftImages, updateDraftImages, transitionDraft, writeDraft, acceptedDraft, queueDraft, flushDraft } from './drafts.js'
 import type { TaskTemplate } from '../freshTask.js'
@@ -125,8 +128,11 @@ function useLiveSelector<T>(snap: Snapshot, selector: (s: Snapshot) => T, mask: 
   )
 }
 
-const C = { working: 'var(--x-working)', activity: 'var(--x-activity)', done: 'var(--x-done)', failed: 'var(--x-failed)', needs: 'var(--x-needs)' } as const
-const statusColor = (status: string): string => status === 'working' || status === 'running' ? C.activity : status === 'failed' || status === 'error' ? C.failed : status === 'waiting' ? C.needs : C.done
+function SessionStatus({ status }: { status: string }): ReactElement {
+  if (status === 'waiting') return <AgentOrb state="needs" size={14} label="Needs input" />
+  const background = status === 'working' || status === 'running' ? 'var(--x-activity)' : status === 'failed' || status === 'error' ? 'var(--x-failed)' : 'var(--x-done)'
+  return <span className="sess__dot" data-status={status} style={{ background }} />
+}
 const workspaceLabel = (cwd: string): string => cwd.replaceAll('\\', '/').split('/').filter(Boolean).at(-1) || 'workspace'
 const announcerMessageOf = (snap: Snapshot): string =>
   snap.approval ? `Approval required for ${snap.approval.toolName || 'a tool call'}`
@@ -175,13 +181,24 @@ export { parseGoal }
 export const CONVERSATION_COLUMN_WIDTH = 728
 export const THREAD_DETAILS_MIN_GUTTER = 276
 
-export function isDetailsInlineEligible(params: {
+const viewportWidth = (): number => typeof window === 'undefined' ? 1440 : window.innerWidth
+function subscribeViewportWidth(notify: () => void): () => void {
+  window.addEventListener('resize', notify)
+  return () => window.removeEventListener('resize', notify)
+}
+
+interface DetailsLayout {
   readonly vibesStyle: boolean; readonly isVscode: boolean; readonly noWorkspace: boolean
   readonly railOpen: boolean; readonly railLauncherOpen: boolean; readonly agentOpen: boolean
   readonly focused: boolean; readonly sidebarWidth: number; readonly windowWidth: number
-}): boolean {
-  if (!params.vibesStyle || params.isVscode || params.noWorkspace || params.railOpen || params.railLauncherOpen || params.agentOpen) return false
-  return params.windowWidth >= (params.focused ? 0 : params.sidebarWidth) + CONVERSATION_COLUMN_WIDTH + 2 * THREAD_DETAILS_MIN_GUTTER
+}
+
+function detailsAvailable(params: DetailsLayout): boolean {
+  return params.vibesStyle && !params.isVscode && !params.noWorkspace && !params.railOpen && !params.railLauncherOpen && !params.agentOpen
+}
+
+export function isDetailsInlineEligible(params: DetailsLayout): boolean {
+  return detailsAvailable(params) && params.windowWidth >= (params.focused ? 0 : params.sidebarWidth) + CONVERSATION_COLUMN_WIDTH + 2 * THREAD_DETAILS_MIN_GUTTER
 }
 
 export function pruneRailTabsForContext(
@@ -308,14 +325,16 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const vibesStyle = useVibesStyle()
   const layout = vibesStyle ? vibesPanelLayout(storedLayout) : storedLayout
   const inbox = useThreadInbox()
-  const [detailsChoice, setDetailsChoice] = useState<boolean | null>(null)
+  const [inlineDetailsHidden, setInlineDetailsHidden] = useState(false)
+  const [detailsPopoverOpen, setDetailsPopoverOpen] = useState(false)
   const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false)
   const [terminalDrawerHeight, setTerminalDrawerHeight] = useState<number>(loadTerminalDrawerHeight)
   const lastRailRef = useRef<RailPanel | null>(null)
   const [railLauncherOpen, setRailLauncherOpen] = useState(false)
   const [narrowNavigation, setNarrowNavigation] = useState(false)
-  const [windowWidth, setWindowWidth] = useState(() => typeof window === 'undefined' ? 1440 : window.innerWidth)
-  useEffect(() => { const resize = () => setWindowWidth(window.innerWidth); window.addEventListener('resize', resize); return () => window.removeEventListener('resize', resize) }, [])
+  // Electron may restore/maximize between render and subscription. React rechecks
+  // this snapshot on subscription, even if the resize event was already missed.
+  const windowWidth = useSyncExternalStore(subscribeViewportWidth, viewportWidth, viewportWidth)
   useEffect(() => {
     if (snap.connection !== 'online' || !snap.cwd) return
     const sync = () => { if (!pageIsInactive()) void store.refreshBranch() }
@@ -355,9 +374,11 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   const rail: RailPanel | null = railKey ? panelOfKey(railKey) : null
   if (rail) lastRailRef.current = rail
   const agentOpen = page === null && Boolean(selectedAgent)
-  const detailsInlineEligible = isDetailsInlineEligible({ vibesStyle, isVscode: isVscodeHost(), noWorkspace: Boolean(snap.noWorkspace), railOpen: rail !== null, railLauncherOpen, agentOpen, focused, sidebarWidth: layout.sidebarWidth, windowWidth })
-  const detailsMode: 'inline' | 'popover' = detailsInlineEligible ? 'inline' : 'popover'
-  const detailsOpen = detailsChoice === null ? detailsInlineEligible : detailsChoice
+  const detailsLayout = { vibesStyle, isVscode: isVscodeHost(), noWorkspace: Boolean(snap.noWorkspace), railOpen: rail !== null, railLauncherOpen, agentOpen, focused, sidebarWidth: layout.sidebarWidth, windowWidth }
+  const canShowDetails = page === null && detailsAvailable(detailsLayout)
+  const detailsMode = isDetailsInlineEligible(detailsLayout) ? 'inline' : 'popover'
+  const detailsOpen = canShowDetails && (detailsMode === 'inline' ? !inlineDetailsHidden : detailsPopoverOpen)
+  useEffect(() => { if (!canShowDetails || detailsMode === 'inline') setDetailsPopoverOpen(false) }, [canShowDetails, detailsMode])
   const entryTabs = rail && railKey && !railTabs.some(t => tabKey(t) === railKey) ? openTab(railTabs, { panel: rail }, railKey) : railTabs
   const activeSwarmIdentity = snap.swarm?.active ? (snap.swarm.session_id || snap.currentId || 'active') : ''
   const shownTabs = activeSwarmIdentity && dismissedActiveSwarmId !== activeSwarmIdentity && !entryTabs.some(t => t.panel === 'swarm') ? openTab(entryTabs, { panel: 'swarm' }, railKey ?? undefined) : entryTabs
@@ -380,7 +401,11 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     else setRail('activity')
   }
   const toggleTerminalDrawer = () => setTerminalDrawerOpen(v => !v)
-  const toggleDetails = () => setDetailsChoice(c => !(c === null ? detailsInlineEligible : c))
+  const toggleDetails = () => {
+    if (!canShowDetails) return
+    if (detailsMode === 'inline') setInlineDetailsHidden(v => !v)
+    else setDetailsPopoverOpen(v => !v)
+  }
   const toggleSidebar = () => narrow ? setNarrowNavigation(v => !v) : setLayout({ sidebarHidden: !focused })
   useEffect(() => { setNarrowNavigation(false) }, [snap.currentId])
   type NavEntry = { readonly sessionId: string; readonly page: DesktopPageName | null }
@@ -416,7 +441,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
   }, [])
   const chrome: WindowChromeState = {
     sidebarVisible: !focused, inspectorOpen: rail !== null || railLauncherOpen, toggleSidebar,
-    detailsOpen, detailsMode, toggleDetails, terminalDrawerOpen, terminalDrawerHeight, setTerminalDrawerHeight,
+    detailsOpen, detailsMode, ...(canShowDetails ? { toggleDetails } : {}), terminalDrawerOpen, terminalDrawerHeight, setTerminalDrawerHeight,
     toggleTerminalDrawer, toggleRightPanel, canGoBack, canGoForward, goBack, goForward, inbox,
   }
   const taskSurface = page === null || (pageInspector && rail !== null)
@@ -476,6 +501,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
     <DesktopNavigation.Provider value={navigate}><WidgetSessionContext.Provider value={snap.sessionKey}><WidgetOpenArtifactContext.Provider value={openWidgetArtifact}><ActivityVisible.Provider value={rail === 'activity'}><WindowChrome.Provider value={chrome}>
     <div className={`app atelier${trafficLights ? '' : ' app--no-traffic-lights'}${focused ? ' atelier--focus' : ''}${narrow ? ' app--narrow' : ''}`} style={{ '--sidebar-width': `${layout.sidebarWidth}px`, '--inspector-width': `${panelWidth}px` } as React.CSSProperties}>
       <FirstRunSetup snap={snap} />
+      <LiveVoiceHost requests={<VoiceRequests snap={snap} />}>
       <div className="app__body" data-context-full={contextFull || undefined} data-review={(rail === 'review' && contextFull) || undefined}>
         <Sidebar snap={snap} page={page} />
         {narrow && narrowNavigation && <div className="side-scrim" aria-hidden="true" onClick={() => setNarrowNavigation(false)} />}
@@ -506,6 +532,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       </div>
       <DesktopNotifications />
       <FindBar /><Shortcuts /><Announcer snap={snap} /><SettingsModal snap={snap} /><AppUpdatePrompt update={snap.appUpdate} />
+      </LiveVoiceHost>
       <div className="notice-stack"><HubHealthNotice /><MacPermissionsNotice wanted={snap.computerUseWanted} /></div>
       {snap.taskModalOpen && <TaskModal snap={snap} />}
       {snap.paletteOpen && <CommandPalette snap={snap} />}
@@ -516,7 +543,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       {(snap.workspaceBusy || snap.workspaceError) && <div className="workspace-notice" role={snap.workspaceError ? 'alert' : 'status'}><span>{snap.workspaceError || 'Opening workspace…'}</span>{snap.workspaceError && <button aria-label="Dismiss workspace error" onClick={() => store.clearWorkspaceError()}><Icon name="close" size={13} /></button>}</div>}
       <GlobalKeys
         snap={snap}
-        closeSurface={detailsOpen && detailsMode === 'popover' ? () => setDetailsChoice(false) : page && pageInspector && rail && !panel ? () => setRail(null) : panel || page ? () => { setPanel(null); setPage(null) } : null}
+        closeSurface={detailsOpen && detailsMode === 'popover' ? () => setDetailsPopoverOpen(false) : page && pageInspector && rail && !panel ? () => setRail(null) : panel || page ? () => { setPanel(null); setPage(null) } : null}
         toggleTerminalDrawer={toggleTerminalDrawer} toggleRightPanel={toggleRightPanel} undoInbox={inbox.undo ? inbox.applyUndo : null}
         toggleSwarm={() => {
           if (rail === 'swarm') {
@@ -1004,7 +1031,7 @@ const SidebarContents = memo(function SidebarContents({ snap, page, chrome }: {
                 {head}
                 {!folded && <>
                   {reason && <div className="sess__s">{reason}</div>}
-                  {shown.map(r => <button className="sess" key={r.id} title={`${section.label} · ${r.cwd}`} onClick={() => void store.activateContext(section.context.id, r.id)}><span className="sess__dot" data-status={r.status} style={{ background: statusColor(r.status) }} /><span className="sess__body"><span className="sess__t">{r.title}</span><span className="sess__s">{workspaceLabel(r.cwd)}{r.status === 'working' ? ' · working' : ''}</span></span></button>)}
+                  {shown.map(r => <button className="sess" key={r.id} title={`${section.label} · ${r.cwd}`} onClick={() => void store.activateContext(section.context.id, r.id)}><SessionStatus status={r.status} /><span className="sess__body"><span className="sess__t">{r.title}</span><span className="sess__s">{workspaceLabel(r.cwd)}{r.status === 'working' ? ' · working' : ''}</span></span></button>)}
                   {more(hidden, listed.length)}
                 </>}
               </div>
@@ -1094,7 +1121,7 @@ function SessionCell({ row, snippet, opensWindow = false }: { row: Snapshot['liv
       onKeyDown={e => { if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); store.openSessionMenu({ id: row.id, key: row.key, title: row.title }, r.left, r.bottom) } }}
       onContextMenu={e => { e.preventDefault(); store.openSessionMenu({ id: row.id, key: row.key, title: row.title }, e.clientX, e.clientY) }}
     >
-      <span className="sess__dot" data-status={row.status} style={{ background: statusColor(row.status) }} />
+      <SessionStatus status={row.status} />
       <span className="sess__body">
         <span className="sess__t">{snippet ?? row.title}</span>
         {sub && <span className="sess__s">{sub}</span>}
@@ -1105,6 +1132,14 @@ function SessionCell({ row, snippet, opensWindow = false }: { row: Snapshot['liv
   )
 }
 // ── Chat column ─────────────────────────────────────────────────────────
+
+function VoiceRequests({ snap: propSnap }: { snap: Snapshot }): ReactElement | null {
+  const snap = useLiveSnap(propSnap, SLICE_TRANSCRIPT | SLICE_COMPOSER | SLICE_OVERLAY)
+  if (snap.interactionHidden) return null
+  if (snap.approval) return <ApprovalCard key={snap.approval.id} approval={snap.approval} policy={snap.permissionMode} />
+  if (snap.question && snap.question.replyState !== 'reviewing') return <QuestionCard key={snap.question.requestId} question={snap.question} plan={snap.plan} />
+  return null
+}
 
 function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap: Snapshot; page: DesktopPageName | null; agent?: string; openAgent?: (id: string) => void }): ReactElement {
   const snap = useLiveSnap(propSnap, SLICE_ALL & ~SLICE_SWARM & ~SLICE_SIDE_Q)
@@ -1121,11 +1156,19 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
   const totals = useMemo(() => ({ adds: changes.reduce((s, f) => s + f.adds, 0), dels: changes.reduce((s, f) => s + f.dels, 0) }), [changes])
   const needsInput = snap.approval !== null || (snap.question !== null && snap.question.replyState !== 'reviewing')
   const onPage = page !== null
+  const voice = useVoiceTarget() === 'chat' && !onPage && !agent && snap.tab === 'activity'
   const home = !onPage && !agent && !isVscodeHost() && isBlankTask(snap)
   const pageHeading = page === null ? null : desktopPageTitle(page, snap)
   const reviewRequest = (): void => {
-    store.showInteraction(); store.setTab('activity'); if (page) open(null); if (agent) openAgent('')
-    requestAnimationFrame(() => { const card = document.querySelector<HTMLElement>('.conversation-surface:not([hidden]) .stream :is(.approval, .plancard, .qcard, .vq, .question-access)'); card?.scrollIntoView({ block: 'nearest' }); card?.focus({ preventScroll: true }) })
+    store.showInteraction()
+    if (!document.querySelector('.voice-surface')) {
+      store.setTab('activity'); if (page) open(null); if (agent) openAgent('')
+    }
+    requestAnimationFrame(() => {
+      const surface = document.querySelector('.voice-surface__requests') ?? document.querySelector('.conversation-surface:not([hidden]) .stream')
+      const card = surface?.querySelector<HTMLElement>('.approval, .plancard, .qcard, .vq, .question-access')
+      card?.scrollIntoView({ block: 'nearest' }); card?.focus({ preventScroll: true })
+    })
   }
   const projectCrumb = snap.cwd ? <>
     <WorkspaceTrigger snap={snap} newThread={home} className="t3-breadcrumb__project"><ProjectMonogram name={projectLabel} seed={snap.cwd} size={16} /><span>{projectLabel}</span></WorkspaceTrigger>
@@ -1182,6 +1225,7 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
           !onPage && !snap.noWorkspace && (
             <div className="t3-panel-controls" data-panel-layout-controls="true" role="group" aria-label="Panel layout controls">
               <button type="button" className={`t3-icon-btn${chrome.terminalDrawerOpen ? ' is-selected' : ''}`} aria-pressed={Boolean(chrome.terminalDrawerOpen)} aria-label="Toggle terminal drawer" title="Toggle terminal drawer (⌘J)" onClick={() => chrome.toggleTerminalDrawer?.()}><T3Icon name="panelBottom" size={15} /></button>
+              {chrome.toggleDetails && <button type="button" className={`t3-icon-btn${chrome.detailsOpen ? ' is-selected' : ''}`} data-thread-details-toggle="true" aria-pressed={Boolean(chrome.detailsOpen)} aria-label="Toggle thread details" title="Thread details" onClick={chrome.toggleDetails}><T3Icon name="squareMenu" size={15} /></button>}
               <button type="button" className={`t3-icon-btn task-views-trigger${chrome.inspectorOpen ? ' is-selected' : ''}`} aria-pressed={chrome.inspectorOpen} aria-label="Views" title="Toggle views (⌘\)" onClick={() => chrome.toggleRightPanel?.()}><T3Icon name="panelRight" size={15} /> Views</button>
             </div>
           )
@@ -1194,23 +1238,24 @@ function Chat({ snap: propSnap, page, agent = '', openAgent = () => {} }: { snap
 
       {!onPage && !agent && snap.connection !== 'online' && snap.blocks.length > 0 && <ConnectionBanner snap={snap} />}
 
-      <div className={`chat__body${home ? ' chat__body--home' : ''}`}>
+      <div className={`chat__body${home ? ' chat__body--home' : ''}`} data-voice-stage={voice || undefined}>
         {vibes && !onPage && !agent && chrome.detailsOpen && <ThreadDetailsCard snap={snap} mode={chrome.detailsMode ?? 'popover'} onClose={() => chrome.toggleDetails?.()} onNavigate={open} onOpenTerminal={() => chrome.toggleTerminalDrawer?.()} />}
         {page === 'xerxes' && <Suspense fallback={null}><LazySupervisorPage /></Suspense>}
         {page && page !== 'xerxes' && <DesktopPage panel={page} snap={snap} />}
         {agent && !onPage && (agentRow
           ? <AgentInspector key={snap.sessionKey + ':' + agentRow.id} row={agentRow} rows={fleet} sessionKey={snap.sessionKey} online={snap.connection === 'online'} />
           : <section className="agent-inspector agent-pane" aria-label="Agent inspector"><div className="stream"><div className="stream__col"><p role="status">This agent is no longer available in this session.</p><button className="btn" onClick={() => openAgent('')}>Back to the conversation</button></div></div></section>)}
-        <div className="conversation-surface" hidden={onPage || Boolean(agent) || home}>
+        <div className="conversation-surface" inert={voice} hidden={onPage || Boolean(agent) || home}>
           {vibes && <div className="t3-topbar-fade" aria-hidden="true" />}
-          {!home && snap.tab === 'activity' && <ConversationStream snap={snap} hidden={onPage || Boolean(agent)} />}
+          {!home && snap.tab === 'activity' && <ConversationStream snap={snap} hidden={onPage || Boolean(agent) || voice} />}
           {snap.tab === 'changes' && <div className="workspace"><ChangesTab snap={snap} /></div>}
           {snap.tab === 'plan' && <div className="workspace"><PlanTab snap={snap} /></div>}
           {snap.tab === 'log' && <div className="workspace workspace--log"><LogTab snap={snap} /></div>}
         </div>
         {home && <div className="welcome welcome--dispatch"><DesktopWelcomeIntro snap={snap} /></div>}
-        <div className="chat__composer-host" hidden={onPage || Boolean(agent)}><Composer snap={snap} /></div>
+        <div className="chat__composer-host" inert={voice} hidden={onPage || Boolean(agent)}><Composer snap={snap} /></div>
         {home && <WelcomeTasks snap={snap} />}
+        {voice && <VoiceSurface />}
       </div>
       {vibes && !onPage && !agent && chrome.terminalDrawerOpen && (
         <TerminalDrawer key={`${snap.cwd}:${snap.sessionKey}`} snap={snap} height={chrome.terminalDrawerHeight ?? 280} onResize={h => chrome.setTerminalDrawerHeight?.(h)} onMoveToRightPanel={() => { chrome.toggleTerminalDrawer?.(); open('terminal') }} onClose={() => chrome.toggleTerminalDrawer?.()} />
@@ -1283,10 +1328,11 @@ export function withoutActiveQuestionTool(blocks: readonly Block[], toolId?: str
 
 function Stream({ snap }: { snap: Snapshot }): ReactElement {
   const sessionScope = `${snap.currentId}:${snap.sessionOpenRevision}`
+  const voice = useVoiceTarget() === 'chat'
   const [windowLimit, setWindowLimit] = useState(TRANSCRIPT_TAIL_GROUPS)
   useEffect(() => { setWindowLimit(TRANSCRIPT_TAIL_GROUPS) }, [sessionScope])
   const visible = useMemo(() => (snap.streamThinking ? snap.blocks : snap.blocks.filter(b => b.kind !== 'thinking')), [snap.streamThinking, snap.blocks])
-  const question = snap.interactionHidden ? null : snap.question
+  const question = voice || snap.interactionHidden ? null : snap.question
   const blocks = useMemo(() => {
     const transcript = snap.failed && !snap.turnActive ? withoutDuplicateFailure(visible, snap.failed.error) : visible
     return withoutActiveQuestionTool(transcript, question?.toolCallId)
@@ -1306,7 +1352,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     }, 100)
     return () => clearTimeout(timer)
   }, [sessionScope, turns.length, snap.historyMore, snap.historyLoading, snap.historyError, snap.turnActive, blocks[0]?.id])
-  const approval = snap.interactionHidden ? null : snap.approval
+  const approval = voice || snap.interactionHidden ? null : snap.approval
   const approvalIndex = approval?.toolCallId ? blocks.findIndex(b => b.kind === 'tools' && b.items.some(i => i.id === approval.toolCallId)) : -1
   const inlineApproval = approval !== null && approvalIndex !== -1, floatApproval = approval !== null && !inlineApproval
   const failedCard = snap.failed && !snap.turnActive ? <FailedCard key={`${snap.sessionKey}:${snap.failed.turn}`} failed={snap.failed} /> : null
@@ -1318,11 +1364,15 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     load: () => store.loadOlderHistory(),
   })
   const lastUserBlockId = useMemo(() => { for (let i = blocks.length - 1; i >= 0; i -= 1) if (blocks[i]?.kind === 'user') return blocks[i]!.id; return null }, [blocks])
-  const seenUserScopeRef = useRef<{ readonly scope: string; readonly userId: number | null }>({ scope: sessionScope, userId: lastUserBlockId })
+  const seenUserScopeRef = useRef({ scope: sessionScope, userId: lastUserBlockId, voice })
   useLayoutEffect(() => {
-    const prev = seenUserScopeRef.current; seenUserScopeRef.current = { scope: sessionScope, userId: lastUserBlockId }
-    if (prev.scope === sessionScope && lastUserBlockId !== null && lastUserBlockId !== prev.userId) scrollToLatest()
-  }, [sessionScope, lastUserBlockId, scrollToLatest])
+    const prev = seenUserScopeRef.current; seenUserScopeRef.current = { scope: sessionScope, userId: lastUserBlockId, voice }
+    if (voice || prev.scope !== sessionScope) return
+    // Restoring an unanswered card must not pull a reader down to the tail.
+    if (prev.voice) {
+      if (document.activeElement === document.body) ref.current?.focus({ preventScroll: true })
+    } else if (lastUserBlockId !== null && lastUserBlockId !== prev.userId) scrollToLatest()
+  }, [sessionScope, lastUserBlockId, scrollToLatest, voice, ref])
   const windowExpandAnchorRef = useRef<HistoryScrollAnchor | null>(null)
   const expandWindow = useCallback((nextLimit: (current: number) => number, force = false): void => {
     if (!force && windowExpandAnchorRef.current) return
@@ -1559,6 +1609,10 @@ export const BlockView = memo(function BlockView({ block }: { block: Snapshot['b
   if (block.kind === 'thinking') return <details className="thinkrow"><summary><span className="frow__icon"><Icon name="activity" size={14} /></span><span className="frow__label">Reasoning</span><span className="frow__sep">·</span><span className="frow__excerpt">{thinkingTailOf(block.text)}{block.streaming ? ' …' : ''}</span></summary><div className="thinkrow__body">{block.text}</div></details>
   if (block.kind === 'tools') return <div className="tlist">{block.items.map(item => <ToolCallRow key={item.id} item={item} label={toolLabelOf(item.verb)} />)}</div>
   if (block.kind === 'checkpoint') return <div className="frow frow--sys"><span className="frow__icon"><Icon name="clock" size={13} /></span><span className="frow__label">Checkpoint</span><span className="frow__sep">·</span><span className="frow__excerpt">turn {block.turn} end · <b>+{block.adds} −{block.dels}</b> cumulative</span></div>
+  if (block.planDecision) return <section className="plancard" role="status">
+    <h2 className="plancard__title">Decided by XERXES: {block.planDecision === 'continue' ? 'continued' : 'sent back'}</h2>
+    {block.text && <div className="plancard__feedback">{block.text}</div>}
+  </section>
   const update = !block.error && immortalsUpdate(block.text)
   if (update) return <ImmortalsUpdates updates={[update]} />
   if (block.text.length > 320 || block.text.split('\n').length > 4) return <details className="activity-notice"><summary><Icon name="activity" size={14} /><span>{block.text.split('\n')[0]!.slice(0, 160)}</span><Icon name="chevron" size={12} /></summary><OutputViewer text={block.text} label="Activity details" /></details>
@@ -1648,19 +1702,37 @@ export const isPlanExitApproval = (approval: Pick<NonNullable<Snapshot['approval
 
 export function ApprovalCard(props: { approval: NonNullable<Snapshot['approval']>; policy: string; inline?: boolean; blocks?: readonly Block[] }): ReactElement {
   const { blocks, ...rest } = props
-  return isPlanExitApproval(props.approval) ? <PlanApprovalCard approval={props.approval} planId={latestArtifactId(blocks ?? store.getSnapshot().blocks)} /> : <ToolApprovalCard {...rest} />
+  return isPlanExitApproval(props.approval) ? <PlanApprovalCard approval={props.approval} planId={props.approval.planId ?? latestArtifactId(blocks ?? store.getSnapshot().blocks)} policy={props.policy} external={isExternalAcpBinding(store.getSnapshot().acpBinding)} /> : <ToolApprovalCard {...rest} />
 }
 
-type PlanChoice = 'accept-all' | 'manual' | 'keep'
-export const PLAN_CHOICES: readonly { readonly value: PlanChoice; readonly label: string; readonly detail: string }[] = [
-  { value: 'accept-all', label: 'Yes, and auto-accept edits', detail: 'Edits and commands run without asking' },
-  { value: 'manual', label: 'Yes, manually approve edits', detail: 'Each change asks you first' },
-  { value: 'keep', label: 'No, keep planning', detail: 'Tell the agent what to change' },
+type PlanChoice = 'current' | 'accept-all' | 'manual' | 'keep'
+export const PLAN_CHOICES: readonly { readonly value: PlanChoice; readonly shortcut: string; readonly label: string; readonly detail: string }[] = [
+  { value: 'current', shortcut: '4', label: 'Yes, keep current permissions', detail: 'Continue without changing the approval mode' },
+  { value: 'accept-all', shortcut: '1', label: 'Yes, use Accept all', detail: 'Skip ordinary tool approvals; required confirmations still apply' },
+  { value: 'manual', shortcut: '2', label: 'Yes, manually approve edits', detail: 'Ask before ordinary tool calls' },
+  { value: 'keep', shortcut: '3', label: 'No, keep planning', detail: 'Tell the agent what to change' },
 ]
 
-export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<Snapshot['approval']>; planId?: string | undefined }): ReactElement {
+type PlanApprovalCardProps = { approval: NonNullable<Snapshot['approval']>; planId?: string | undefined; policy?: string; external?: boolean }
+export function PlanApprovalCard(props: PlanApprovalCardProps): ReactElement {
+  return <PlanApprovalDecision key={props.approval.id} {...props} />
+}
+
+function PlanApprovalDecision({ approval, planId, policy, external = false }: PlanApprovalCardProps): ReactElement {
   const open = useDesktopNavigation()
-  const [choice, setChoice] = useState<PlanChoice>('manual'), [note, setNote] = useState('')
+  const [selected, setChoice] = useState<PlanChoice>('current'), [note, setNote] = useState('')
+  const reviewing = approval.reviewingPlan === true, [reviewMessage, setReviewMessage] = useState('')
+  const askReview = async (): Promise<void> => {
+    setReviewMessage('')
+    try {
+      if (!await store.askPlanReview(approval.id)) setReviewMessage('XERXES left this decision to you.')
+    } catch (error) {
+      setReviewMessage(error instanceof Error ? error.message : 'XERXES could not review this plan.')
+    }
+  }
+  const choices = external ? PLAN_CHOICES.filter(opt => opt.value === 'current' || opt.value === 'keep') : PLAN_CHOICES
+  const choice = choices.some(opt => opt.value === selected) ? selected : 'current'
+  const modeLabel = external ? '' : policy === 'auto' ? 'Auto' : policy === 'manual' ? 'Manual' : policy === 'accept-all' ? 'Accept all' : ''
   const [plan, setPlan] = useState<{ readonly title: string; readonly content: string } | null>(null), [expanded, setExpanded] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => { if (document.activeElement === document.body) card.current?.focus() }, [approval.id])
@@ -1677,11 +1749,10 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
   const submit = (): void => {
     if (choice === 'keep') {
       const text = note.trim(); if (!text) return
-      store.approve(approval.id, 'deny')
-      void store.steer(isExternalAcpBinding(store.getSnapshot().acpBinding) ? text : `Keep planning; do not execute yet. Revise the plan with this feedback: ${text}`)
+      store.revisePlan(approval.id, text)
       setNote(''); return
     }
-    store.approvePlan(approval.id, choice)
+    store.approvePlan(approval.id, choice === 'current' ? undefined : choice)
   }
   const canSubmit = choice !== 'keep' || note.trim() !== ''
   return (
@@ -1689,10 +1760,10 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
       if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing) return
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); return }
       if (e.target instanceof HTMLTextAreaElement) return
-      const idx = ['1', '2', '3'].indexOf(e.key); if (idx >= 0) { e.preventDefault(); setChoice(PLAN_CHOICES[idx]!.value) }
+      const option = choices.find(opt => opt.shortcut === e.key); if (option) { e.preventDefault(); setChoice(option.value) }
     }}>
       <DecisionEdge />
-      <div className="plancard__head"><span className="plancard__dot" aria-hidden="true" /><h2 className="plancard__title">Review plan</h2><button type="button" className="plancard__hide" title="Hide this request without answering" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
+      <div className="plancard__head"><AgentOrb size={20} state="needs" /><h2 className="plancard__title">Review plan</h2><button type="button" className="plancard__hide" title="Hide this request without answering" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {plan ? (
         <section className="plancard__plan" aria-label={plan.title}>
           <div className={`plancard__doc${expanded ? ' is-open' : ''}`}><Markdown text={plan.content} className="md--compact" /></div>
@@ -1700,10 +1771,18 @@ export function PlanApprovalCard({ approval, planId }: { approval: NonNullable<S
         </section>
       ) : <button type="button" className="plancard__open" onClick={() => open('docs', planId)}><Icon name="file" size={13} /> Open the plan</button>}
       <div className="plancard__opts" role="radiogroup" aria-label="How to proceed">
-        {PLAN_CHOICES.map((opt, idx) => <button key={opt.value} type="button" role="radio" aria-checked={choice === opt.value} className="plancard__opt" onClick={() => setChoice(opt.value)}><kbd>{idx + 1}</kbd><span className="plancard__text"><span className="plancard__label">{opt.label}</span><span className="plancard__detail">{opt.detail}</span></span></button>)}
+        {choices.map(opt => <button key={opt.value} type="button" role="radio" aria-keyshortcuts={opt.shortcut} aria-checked={choice === opt.value} className="plancard__opt" onClick={() => setChoice(opt.value)}><kbd>{opt.shortcut}</kbd><span className="plancard__text"><span className="plancard__label">{opt.label}</span><span className="plancard__detail">{opt.value === 'current' && modeLabel ? `Current approval mode: ${modeLabel}` : opt.detail}</span></span></button>)}
       </div>
       {choice === 'keep' && <textarea className="plancard__note" aria-label="Refine the plan" placeholder="Tell the agent what to change, add or drop" rows={2} value={note} autoFocus onChange={e => setNote(e.target.value)} onKeyDown={e => { if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); submit() } }} />}
-      <div className="plancard__actions"><button type="button" className="plancard__submit" disabled={!canSubmit} onClick={submit}>{choice === 'keep' ? 'Send feedback' : 'Continue with the plan'} <kbd>⌘</kbd><kbd>↵</kbd></button></div>
+      {reviewMessage && <div className="plancard__feedback" role="status">{reviewMessage}</div>}
+      <div className="plancard__actions">
+        {!external && approval.toolName === 'ExitPlanModeTool' && approval.canDelegatePlan && (
+          <button type="button" className="btn" disabled={reviewing} onClick={() => void askReview()} title="XERXES can continue with current permissions or send the plan back. You can still decide first.">
+            {reviewing ? 'XERXES is reviewing…' : 'Ask XERXES to review'}
+          </button>
+        )}
+        <button type="button" className="plancard__submit" disabled={!canSubmit} onClick={submit}>{choice === 'keep' ? 'Send feedback' : 'Continue with the plan'} <kbd>⌘</kbd><kbd>↵</kbd></button>
+      </div>
     </div>
   )
 }
@@ -1729,7 +1808,7 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
       <div ref={card} tabIndex={-1} className="vq vq--approval" role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`} onKeyDown={e => {
         if (!e.repeat && !e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (primaryOption) store.approveWithOption(approval.id, primaryOption.optionId, approvalOptionDecision(primaryOption.kind)); else if (!dynamicOptions) store.approve(approval.id, 'allow_once') }
       }}>
-        <span className="vq__pill"><span className="vq__ring" aria-hidden="true" />Needs your input</span>
+        <span className="vq__pill"><AgentOrb size={20} state="needs" />Needs your input</span>
         <div className="vq__card">
           <DecisionEdge />
           <div className="vq__q vq__q--approval"><span className="vq__qtitle" title={label || undefined}>{approvalTitle(label)}</span><button type="button" className="vq__hide" title="Hide until you decide; the request stays pending" aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
@@ -1751,7 +1830,7 @@ function ToolApprovalCard({ approval, policy, inline }: { approval: NonNullable<
   return (
     <div ref={card} tabIndex={-1} className={`approval${inline ? ' approval--inline' : ''}`} role="alertdialog" aria-modal="false" aria-label={`Approve ${label || 'tool call'}`}>
       <DecisionEdge />
-      <div className="approval__head"><span className="approval__dot" aria-hidden="true" /><span className="approval__title" title={label || undefined}>{approvalTitle(label)}</span><button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
+      <div className="approval__head"><AgentOrb size={20} state="needs" /><span className="approval__title" title={label || undefined}>{approvalTitle(label)}</span><button className="approval__dismiss" title="Hide until you decide. The request stays pending." aria-label="Hide this request" onClick={() => store.dismissInteraction()}><Icon name="close" size={13} /></button></div>
       {subtitle && <p className="approval__reason">{subtitle}</p>}
       <ApprovalBody approval={approval} hideToolSummary={hideBodySummary} />
       {optionWarnings.map((w, i) => <p key={i} className="approval__reason" role="note">{w}</p>)}
@@ -1883,7 +1962,7 @@ export function UrlConsentCard({ question }: { readonly question: NonNullable<Sn
   const urlBox = url ? <div className="qcard__url-wrap"><code className="qcard__url" data-elicitation-url={url}>{url}</code></div> : null
   if (vibes) return (
     <div className="vq vq--url" role="alertdialog" aria-modal="false" aria-label="External link confirmation">
-      <span className="vq__pill"><span className="vq__ring" aria-hidden="true" />External link requested</span>
+      <span className="vq__pill">{!question.replyState && <AgentOrb size={20} state="needs" />}External link requested</span>
       <div className="vq__card">
         <QuestionFeedback question={question} />
         <div className="vq__q"><Markdown text={promptText} className="md--compact" /></div>{urlBox}
@@ -1894,7 +1973,7 @@ export function UrlConsentCard({ question }: { readonly question: NonNullable<Sn
   return (
     <div className="qcard qcard--url" role="alertdialog" aria-modal="false" aria-label="External link confirmation">
       <QuestionFeedback question={question} />
-      <div className="qcard__head"><span className="approval__dot" aria-hidden="true" /><span className="qcard__title">External link confirmation</span></div>
+      <div className="qcard__head">{!question.replyState && <AgentOrb size={20} state="needs" />}<span className="qcard__title">External link confirmation</span></div>
       <div className="qcard__q"><Markdown text={promptText} className="md--compact" /></div>{urlBox}
       <div className="approval__row">{url && <button type="button" className="btn" onClick={openLink}>{opened ? 'Open link again' : 'Open link'}</button>}<button type="button" className="btn btn--solid" onClick={accept}>Continue / Done</button><button type="button" className="btn btn--danger" onClick={decline}>Decline</button></div>
     </div>
@@ -2025,7 +2104,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
             <span className="vq__progress" aria-hidden="true"><span className="vq__progress-fill" style={{ width: `${progressPct}%` }} /></span>
           </div>}
           <div key={activeItem.id} className="vq__item" data-vq-index={safeIndex} data-answered={currentAnswered ? 'true' : undefined} data-multi={multi ? 'true' : undefined}>
-            <div className="vq__q"><span className="vq__prompt-icon" aria-hidden="true"><Icon name="spark" size={18} /></span><div className="vq__qtext"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div></div>
+            <div className="vq__q">{!question.replyState && <span className="vq__prompt-icon" aria-hidden="true"><AgentOrb size={20} state="needs" /></span>}<div className="vq__qtext"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div></div>
             {activeItem.options.length > 0 && <div className="vq__opts" data-compact={compactOptions || undefined} role={multi ? 'group' : 'radiogroup'} aria-label={activeItem.question}>
               {activeItem.options.map((option, oi) => {
                 const on = picked.includes(option), { label, detail, recommended } = optionParts(option)
@@ -2065,7 +2144,7 @@ export function QuestionCard({ question, plan, initialIndex = 0 }: { question: N
   return (
     <div ref={cardRef} tabIndex={-1} className="qcard" role="form" aria-label="Agent questions" onKeyDown={handleCardKeyDown}>
       <QuestionFeedback question={question} />
-      <div className="qcard__head"><span className="approval__dot" aria-hidden="true" /><span className="qcard__title">{total === 1 ? 'The agent has a question' : `Question ${safeIndex + 1} of ${total}`}</span></div>
+      <div className="qcard__head">{!question.replyState && <AgentOrb size={20} state="needs" />}<span className="qcard__title">{total === 1 ? 'The agent has a question' : `Question ${safeIndex + 1} of ${total}`}</span></div>
       <div key={activeItem.id} style={{ display: 'grid', gap: 6 }}>
         <div className="qcard__q"><Markdown text={activeItem.question} className="md--compact" />{multi && <span className="vq__multi-hint">Select all that apply</span>}</div>
         {activeItem.options.length > 0 && <div className="optlist" role={multi ? 'group' : 'radiogroup'} aria-label={activeItem.question}>
@@ -2102,7 +2181,7 @@ function PlanReviewCard({ question, plan }: { question: NonNullable<Snapshot['qu
   return (
     <div className="qcard qcard--plan" tabIndex={-1} role="form" aria-label="Plan review" onKeyDown={onKey}>
       <QuestionFeedback question={question} />
-      <div className="qcard__head"><span className="qcard__header-tag">Plan review</span><span className="appr-policy">Nothing runs until you decide</span></div>
+      <div className="qcard__head">{!question.replyState && <AgentOrb size={20} state="needs" />}<span className="qcard__header-tag">Plan review</span><span className="appr-policy">Nothing runs until you decide</span></div>
       <div className="qcard__q">{item.question}</div>
       {plan && <Markdown text={plan.markdown} />}
       <div className="optlist">
@@ -2156,6 +2235,14 @@ export async function composerImages(files: Iterable<File>): Promise<ComposerIma
 
 export const IMAGE_ONLY_MESSAGE = 'See the attached image.'
 
+function composerSendBlock(snap: Snapshot, sending: boolean): string | undefined {
+  if (snap.connection !== 'online') return 'Waiting for workspace runtime…'
+  if (snap.compacting) return snap.compacting
+  if (snap.steeringPending) return 'Steering… waiting for the current step to hand over.'
+  if (snap.submissionPending || sending) return 'Sending the previous message…'
+  return undefined
+}
+
 function Composer({ snap }: { snap: Snapshot }): ReactElement {
   const open = useDesktopNavigation(), workspace = (snap.storageScope ?? '') + snap.cwd, key = draftKey(workspace, snap.currentId || snap.sessionKey)
   const [initialDraft] = useState(() => readDraft(key)), [hasText, setHasText] = useState(() => /\S/.test(initialDraft))
@@ -2167,6 +2254,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   }
   const attach = (files: Iterable<File>) => { void composerImages(files).then(added => { if (added.length) setImages(c => [...c, ...added]) }) }
   const ref = useRef<HTMLTextAreaElement>(null), hintSeq = useRef(0), sendingDraft = useRef(false), dictation = useRef<DictationControl>(null)
+  const [sending, setSending] = useState(false)
   const latestDraft = useRef({ identity: { key, workspace, sessionId: snap.currentId }, text: initialDraft, hasText, hintQuery })
   const setDraft = useCallback((update: string | ((prev: string) => string), persist = true): void => {
     const cur = latestDraft.current, text = typeof update === 'string' ? update : update(cur.text)
@@ -2214,22 +2302,25 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
     return () => { window.removeEventListener('xerxes:add-context', add); window.removeEventListener('xerxes:insert-command', insert); window.removeEventListener('xerxes:prefill-prompt', prefill) }
   }, [])
   const send = async (mode: 'default' | 'steer' = 'default', dictated = false): Promise<void> => {
-    const draft = latestDraft.current.text
+    const live = store.getSnapshot(), draft = latestDraft.current.text, attached = liveImages.current
+    if (live.sessionKey !== snap.sessionKey || live.currentId !== snap.currentId || latestDraft.current.identity.key !== key || composerSendBlock(live, sendingDraft.current)) return
+    if (mode === 'steer' && (!live.turnActive || (!dictated && speechPending))) return
     if (!dictated && dictation.current?.finishAndSend(prev => { if (prev === draft && latestDraft.current.identity.key === key && images === liveImages.current) void send(mode, true) })) return
-    if (!dictated && hints && hints.items.length > 0 && wantsHints(draft)) { const item = hints.items[hints.index]; if (item) { pickHint(item); return } }
-    if ((!draft.trim() && !images.length) || snap.connection !== 'online' || Boolean(snap.compacting) || store.getSnapshot().submissionPending || sendingDraft.current) return
+    if (mode === 'default' && !dictated && hints && hints.items.length > 0 && wantsHints(draft)) { const item = hints.items[hints.index]; if (item) { pickHint(item); return } }
+    if (!draft.trim() && !attached.length) return
     open(null)
-    const origin = latestDraft.current.identity, sent = draft, attached = images
-    writeDraft(origin.key, sent); sendingDraft.current = true
+    const origin = latestDraft.current.identity, sent = draft
+    writeDraft(origin.key, sent); sendingDraft.current = true; setSending(true)
     try {
       const payload = sent.trim() || IMAGE_ONLY_MESSAGE
-      const delivered = mode === 'steer' && snap.turnActive ? await store.steerNow(payload, attached) : await store.submit(payload, undefined, attached)
+      const inputOrigin = sent.trim() && !live.turnActive && profileAvailable(live) ? 'composer' : undefined
+      const delivered = mode === 'steer' ? await store.steerNow(payload, attached) : await store.submit(payload, undefined, attached, inputOrigin)
       if (delivered) {
         setImages(c => c.filter(img => !attached.includes(img)))
         const cur = latestDraft.current, next = acceptedDraft(origin, cur.identity, sent, cur.text)
         if (next !== cur.text) setDraft(next, false)
       }
-    } finally { sendingDraft.current = false }
+    } finally { sendingDraft.current = false; setSending(false) }
   }
   useEffect(() => {
     const seq = ++hintSeq.current
@@ -2248,13 +2339,19 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   const acpSupportsImages = !externalAcp || snap.acpBinding?.capabilities?.prompt.image !== false
   const hasAcpPlanMode = externalAcp && Boolean(snap.acpBinding?.modes?.some(m => /^(plan|planning)$/i.test(m.id)))
   const inPlanMode = externalAcp ? /^(plan|planning)$/i.test(snap.acpBinding?.current_mode ?? '') : snap.planMode
-  const ready = snap.connection === 'online' && !snap.compacting
+  const sendBlock = composerSendBlock(snap, sending)
+  const steerBlock = sendBlock ?? (speechPending ? 'Waiting for dictation to finish…' : undefined)
   const liveAntigravitySteer = Boolean(snap.acpBinding?.connected && snap.acpBinding.provider === 'antigravity')
-  const placeholder = snap.connection !== 'online' ? 'Waiting for workspace runtime…' : snap.turnActive ? (liveAntigravitySteer ? 'Send a live follow-up…' : 'Add a follow-up…') : snap.compacting ? 'Compacting the conversation. You can send when it finishes.' : inPlanMode ? 'Planning · describe the outcome, or /plan <msg> to steer' : 'Describe what you need'
+  const placeholder = snap.connection !== 'online' ? 'Waiting for workspace runtime…' : snap.compacting ? 'Compacting the conversation. You can send when it finishes.' : snap.turnActive ? (liveAntigravitySteer ? 'Send a live follow-up…' : 'Add a follow-up…') : inPlanMode ? 'Planning · describe the outcome, or /plan <msg> to steer' : 'Describe what you need'
   const vscode = isVscodeHost(), vibes = useVibesStyle()
-  const mic = !vscode && !snap.settingsOpen && <Dictation key={key} compact control={dictation} input={ref} onPhase={setVoicePhase} onText={insertSpeech} onSettings={() => store.openSettings('voice')} />
+  const mic = !vscode && !snap.settingsOpen && <>
+    <Dictation key={key} compact control={dictation} input={ref} onPhase={setVoicePhase} onText={insertSpeech} onSettings={() => store.openSettings('voice')} />
+    {hasText && !sendBlock && !hasExternalAcpSession && voicePhase === 'idle' && snap.currentId && snap.sessionKey && snap.model &&
+      <RefineDraft key={JSON.stringify([key, snap.sessionKey, snap.model])} input={ref} write={setDraft} target={{ key: snap.sessionKey, id: snap.currentId, model: snap.model }} />}
+    <LiveVoiceButton disabled={voicePhase !== 'idle'} />
+  </>
   const attachTitle = acpSupportsImages ? 'Add files or folders as context' : `Add files or folders as context · ${snap.acpBinding!.name} does not support image attachments`
-  const steerBtn = snap.turnActive && (hasText || images.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={!ready || speechPending || snap.submissionPending} title="Stop the running step and send this message now (⌘⏎)" onClick={() => void send('steer')}>Steer now</button> : null
+  const steerBtn = snap.turnActive && (hasText || images.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={Boolean(steerBlock)} title={steerBlock ?? (liveAntigravitySteer ? 'Send a live follow-up now when supported (⌘⏎)' : 'Stop the running step and send this message now (⌘⏎)')} onClick={() => void send('steer')}>Steer now</button> : null
 
   return (
     <div className="composer-wrap" onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"],.hints,.composer__images')) { e.preventDefault(); ref.current?.focus() } }}>
@@ -2273,14 +2370,13 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           <div className="hints__keys"><span>Type to filter</span><kbd>↵</kbd> / <kbd>Tab</kbd> complete <kbd>↑↓</kbd> pick <kbd>Esc</kbd> dismiss</div>
         </div>
       )}
-      {snap.compacting && !snap.turnActive && <div className="streamstatus composer-status" role="status" aria-live="polite"><AgentOrb size={20} state="working" /><span className="streamstatus__phrase">{snap.compacting}</span></div>}
-      {snap.submissionPending && !snap.turnActive && !snap.compacting && <div className="streamstatus composer-status" role="status"><AgentOrb size={20} state="connecting" /><span className="streamstatus__phrase">Sending…</span></div>}
-      {snap.turnActive && <div className={`streamstatus composer-status${snap.stopArmed ? ' streamstatus--armed' : ''}`}><AgentOrb size={20} state={orbStateOf(snap)} /><span role="status" aria-live="polite">{snap.stopArmed ? <span className="streamstatus__phrase">Press <kbd>Esc</kbd> again to stop this task and its agents</span> : <span className="streamstatus__phrase">{composerPhraseOf(snap)}</span>}</span><ElapsedClock active={snap.turnActive} since={snap.turnStartedAt} baseSeconds={snap.turnSeconds} format={turnDurOf} className="streamstatus__clock" /></div>}
+      {!snap.turnActive && (snap.compacting || snap.submissionPending || snap.steeringPending || sending) && <div className="streamstatus composer-status" role="status" aria-live="polite"><AgentOrb size={20} state={snap.compacting ? 'working' : 'connecting'} /><span className="streamstatus__phrase">{sendBlock}</span></div>}
+      {snap.turnActive && <div className={`streamstatus composer-status${snap.stopArmed ? ' streamstatus--armed' : ''}`}><AgentOrb size={20} state={orbStateOf(snap)} /><span role="status" aria-live="polite">{snap.stopArmed ? <span className="streamstatus__phrase">Press <kbd>Esc</kbd> again to stop this task and its agents</span> : <span className="streamstatus__phrase">{steerBlock ?? composerPhraseOf(snap)}</span>}</span><ElapsedClock active={snap.turnActive} since={snap.turnStartedAt} baseSeconds={snap.turnSeconds} format={turnDurOf} className="streamstatus__clock" /></div>}
       <ComposerTaskSummary snap={snap} />
       {!vscode && !vibes && <RepoBar snap={snap} />}
       <AcpActiveBanner snap={snap} />
       <div className="composer-dock"><div className="composer" onDragOver={e => { if (acpSupportsImages && Array.from(e.dataTransfer.items).some(i => i.type.startsWith('image/'))) e.preventDefault() }} onDrop={e => { if (!acpSupportsImages) return; const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/')); if (files.length) { e.preventDefault(); attach(files) } }}>
-        {images.length > 0 && <div className="composer__images" aria-label="Attached images">{images.map(img => <div key={img.id} className="composer__image"><img src={`data:${img.mediaType};base64,${img.data}`} alt={img.name} /><button type="button" aria-label={`Remove ${img.name}`} title="Remove" onClick={() => setImages(c => c.filter(i => i.id !== img.id))}><Icon name="close" size={11} /></button></div>)}</div>}
+        {images.length > 0 && <div className="composer__images" aria-label="Attached images">{images.map(img => <ComposerAttachment key={img.id} name={img.name} src={`data:${img.mediaType};base64,${img.data}`} remove={() => setImages(c => c.filter(i => i.id !== img.id))} />)}</div>}
         <textarea
           ref={ref} className="composer__input" role="combobox" aria-autocomplete="list" aria-expanded={Boolean(hints)}
           {...(hints ? { 'aria-controls': 'composer-hints-list' } : {})}
@@ -2299,14 +2395,14 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return
             if ((!externalAcp || hasAcpPlanMode) && e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); store.togglePlanMode(); return }
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && snap.turnActive) { e.preventDefault(); void send('steer') }
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && store.getSnapshot().turnActive) { e.preventDefault(); void send('steer') }
             else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send('default') }
             else if (hints && hints.items.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setHints({ ...hints, index: (hints.index + (e.key === 'ArrowDown' ? 1 : hints.items.length - 1)) % hints.items.length }) }
             else if (e.key === 'Tab' && hints && hints.items[hints.index]) { e.preventDefault(); pickHint(hints.items[hints.index]!) }
             else if (e.key === 'Escape' && hints) { e.preventDefault(); e.stopPropagation(); hintSeq.current += 1; setHints(null) }
           }}
         />
-        <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={ready && !snap.submissionPending} hasContent={hasText || images.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />
+        <ComposerSend vibes={vibes} active={snap.turnActive || Boolean(snap.submissionPending)} ready={!sendBlock} hasContent={hasText || images.length > 0} voice={voicePhase} onStop={() => store.cancel()} onSend={() => void send('default')} />
       </div></div>
       {vibes ? (
         <div className="composer__toolbar t3-composer-toolbar">

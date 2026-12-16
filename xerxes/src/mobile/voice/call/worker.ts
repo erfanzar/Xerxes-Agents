@@ -30,7 +30,7 @@ async function load(request: Extract<CallWorkerRequest, { type: 'load' }>): Prom
     const total = tierDownloadBytes(tier)
     emit({ id: request.id, type: 'progress', progress: { loaded: Math.min(total, vadBytes + [...totals.values()].reduce((a, b) => a + b, 0)), total } })
   }
-  if (tier === 'standard') {
+  if (tier === 'standard' && !request.recognitionOnly) {
     const spec = VOICE_MODELS.tts
     let model: StyleTextToSpeech2Model | undefined
     try {

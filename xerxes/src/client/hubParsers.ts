@@ -279,7 +279,16 @@ export function parseHistoryPage(result: Readonly<Record<string, unknown>>): His
 
 // ── supervisor ────────────────────────────────────────────────────────
 
+/** Stored as the message text when the owner sends only attachments. */
+export const ATTACHMENT_ONLY_TEXT = 'See the attached media.'
+export interface SupervisorAttachment {
+  readonly id: string
+  readonly kind: 'image' | 'video'
+  readonly name: string
+}
+
 export interface SupervisorMessage {
+  readonly attachments?: readonly SupervisorAttachment[]
   readonly id: string
   readonly role: 'user' | 'xerxes' | 'system'
   readonly text: string
@@ -315,7 +324,9 @@ export function parseSupervisorMessage(raw: unknown): SupervisorMessage | undefi
   const role = m.role === 'user' || m.role === 'system' ? m.role : 'xerxes'
   const actor = asActor(m.actor)
   return {
-    id, role, text: clip(m.text, 8000),
+    id, role, text: clip(role === 'system' && m.text.startsWith('XERXES stopped: it could not reach its model')
+      ? m.text.replace(/did not answer within Infinity seconds(?:; raise XERXES_HUB_MODEL_TIMEOUT_MS or choose a faster model)?/, 'timed out')
+      : m.text, 8000),
     at: isoOr(m.at ?? m.occurred_at ?? m.created_at ?? m.createdAt, EPOCH_ISO),
     source: m.source === 'voice' ? 'voice' : 'text',
     ...compactObj({
