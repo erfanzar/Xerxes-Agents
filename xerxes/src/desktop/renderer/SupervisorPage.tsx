@@ -40,6 +40,7 @@ import { store } from './store.js'
 import { SuperagentAgentsPanel, SuperagentInboxPanel, SuperagentJobsPanel, SuperagentWatchesPanel } from './SuperagentPanels.js'
 import { SupervisorControls, type ControlsTab, type ControlsTabEntry } from './SupervisorControls.js'
 import { SupervisorSlack } from './SupervisorSlack.js'
+import { SuperagentTodos, type SuperagentTodoList } from './SuperagentTodos.js'
 import { LiveSteps, ThreadMessages } from './SupervisorThread.js'
 import { T3Icon } from './T3Icons.js'
 import { useTranscriptScroll } from './transcriptScroll.js'
@@ -116,6 +117,7 @@ export interface SuperagentExtras {
   readonly watches: readonly DesktopWatchEntry[]; readonly watchesLoading?: boolean; readonly memory: readonly DesktopMemoryEntry[]; readonly schedules: readonly DesktopScheduleEntry[]
   readonly onControlWatch: (watchId: string, action: 'toggle' | 'remove' | 'check_now', enabled?: boolean) => void; readonly onRefreshWatches: () => void
   readonly jobs: readonly DesktopJobEntry[]; readonly jobsLoading?: boolean; readonly onRefreshJobs: () => void
+  readonly todos?: SuperagentTodoList
 }
 export interface SupervisorViewProps {
   readonly voiceBridge?: LocalDaemonBridge
@@ -403,6 +405,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
         <form key={recipient} className="supervisor__dock composer-wrap" inert={voice} data-local-media={supportsMedia ? '' : undefined}
           aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'} onSubmit={e => { e.preventDefault(); void submit() }}
           onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"]')) { e.preventDefault(); inputRef.current?.focus() } }}>
+          {extras?.todos && <SuperagentTodos list={extras.todos} working={thinking} />}
           <div className="composer-dock"><div className="composer">
             <label className="visually-hidden" htmlFor="supervisor-input">{activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'}</label>
             {(media.files.length > 0 || media.preparing || mediaError) && <div className="composer__images" aria-label="Attachments">
@@ -465,6 +468,7 @@ function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: { readonly br
     inbox: snap.inbox, inboxLoading: snap.inboxLoading, inboxUnread: snap.inboxUnread, onMarkInboxRead: t => { void s.markInboxRead(t) }, onGenerateBriefing: () => { void s.generateBriefing() }, onRefreshInbox: () => { void s.loadInbox() },
     watches: snap.watches, watchesLoading: snap.watchesLoading, memory: snap.memory, schedules: snap.schedules, onControlWatch: (id, a, en) => { void s.controlWatch(id, a, en) }, onRefreshWatches: () => { void s.loadWatches() },
     jobs: snap.jobs, jobsLoading: snap.jobsLoading, onRefreshJobs: () => { void s.loadJobs() },
+    todos: snap.todos,
   }
   return <SupervisorView voiceBridge={bridge} state={snap.hub} superagent={extras} {...(onSwitchToHub ? { onSwitchHost: onSwitchToHub } : {})} controlClient={s.controlClient} hubLabel={snap.hostname} now={now} onSend={(text, ids) => s.send(text, undefined, ids)} onCancel={() => s.cancel()} onRespond={(id, d) => { void s.respond(id, d) }} onReopen={() => { void s.open() }} onOpenSettings={onOpenSettings} chooserOpen={chooserOpen} onChooserChange={setChooserOpen} onChooserShown={() => { void s.loadModelOptions({ machineId: 'local' }) }} onOptions={i => { void s.loadModelOptions(i) }} onSaveModel={i => s.saveModel(i)} autopilotOpen={autopilotOpen} onAutopilotChange={o => { setAutopilotOpen(o); if (o) void s.open() }} onSaveAutopilot={i => s.saveAutopilot(i)} onRetryAutopilot={() => { void s.open() }} />
 }

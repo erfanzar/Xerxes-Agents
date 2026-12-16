@@ -23,6 +23,7 @@ import {
   JOB_RUNTIMES, parseVerifierReport, SupervisorJobs, VERIFIER_PRESET, verifierPrompt, type JobArtifactInput,
 } from './jobs.js'
 import { SupervisorNotebook, type NotebookScope } from './memory.js'
+import { SupervisorTodos, TODO_REVISION_REQUIRED, type TodoSnapshot } from './todos.js'
 import { OPERATOR_MEMORY_KINDS, SupervisorOperatorMemory } from './operatorMemory.js'
 import { SupervisorSchedules, type Schedule } from './schedules.js'
 import { boundedAbort, requireEnum, StmtCache } from './storeUtils.js'
@@ -62,6 +63,7 @@ interface AbilityOptions {
   readonly onWatchChange?: (event: WorldWatchChangeEvent) => Promise<void> | void
   readonly onDotsChanged?: (owner: string) => void; readonly onInboxPosted?: (owner: string, item: InboxItem, unreadCount: number) => void
   readonly listBriefingWorkspaces?: () => readonly BriefingWorkspaceSummary[]
+  readonly onTodosChanged?: (owner: string, thread: string, todos: TodoSnapshot) => void
   readonly audit: (action: string, scope: NotebookScope, requestHash: string) => Promise<void>
   readonly channels?: ChannelDispatchPort; readonly webResearch?: AbilityWebResearchPorts
   readonly paused?: () => boolean; readonly diskPolling?: { readonly intervalMs?: number }; readonly onError?: (error: unknown) => void
@@ -97,6 +99,15 @@ interface Ctx {
 
 const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promise<unknown>>>> = {
   'notebook.list': ({ self, scope }) => ({ entries: self.notebook.list(scope), untrusted: true }),
+  'todo.read': ({ self, scope }) => ({ ...self.todos.read({ owner: scope.owner, thread: scope.thread }), untrusted: true }),
+  'todo.write': ({ self, opts, scope, args }) => {
+    if (typeof args.expected_revision !== 'number') throw new Error(TODO_REVISION_REQUIRED)
+    const target = { owner: scope.owner, thread: scope.thread }
+    const result = self.todos.write(target, args.items, args.expected_revision)
+    if (result.changed) { try { opts.onTodosChanged?.(target.owner, target.thread, result) } catch (error) { opts.onError?.(error) } }
+    const done = result.items.filter(item => item.status === 'completed').length
+    return { revision: result.revision, changed: result.changed, total: result.items.length, completed: done, note: 'Saved. Do not repeat the checklist in your reply.' }
+  },
   'notebook.put': ({ self, scope, args }) => self.notebook.put(scope, str(args, 'key'), requireEnum(str(args, 'kind'), ['plan', 'promise', 'open_item'] as const, 'Invalid notebook kind'), str(args, 'text')),
   'notebook.remove': ({ self, scope, args }) => ({ removed: self.notebook.remove(scope, str(args, 'key')) }),
   'memory.put': ({ self, scope, args, turn }) => self.memory.put(scope.owner, {
@@ -334,6 +345,7 @@ const HANDLERS: Readonly<Partial<Record<AbilityName, (c: Ctx) => unknown | Promi
 /** Composition only. Schemas, persistence, scheduling and native workspace reads have separate owners. */
 export class SuperagentAbilities {
   readonly notebook: SupervisorNotebook
+  readonly todos: SupervisorTodos
   readonly memory: SupervisorOperatorMemory
   readonly jobs: SupervisorJobs
   readonly wakes: SupervisorWakes
@@ -350,6 +362,7 @@ export class SuperagentAbilities {
     const ownerAuth = (o: string) => (options.isOwner ? options.isOwner(o) : true)
     const scopeAuth = (sc: NotebookScope) => options.authorized(sc.owner, sc.workspace)
     this.notebook = new SupervisorNotebook(options.db, options.clock)
+    this.todos = new SupervisorTodos(options.db, options.clock)
     this.memory = new SupervisorOperatorMemory(options.db, options.clock)
     this.jobs = new SupervisorJobs(options.db, options.clock)
     this.envelopes = new SupervisorCapabilityEnvelopes(options.db, options.clock)
@@ -456,7 +469,10 @@ export class SuperagentAbilities {
   context(owner: string, thread: string, workspaces: readonly string[], reader: SupervisorTurnState['reader']): string {
     const sections: string[] = []
     const authWs = workspaces.filter(w => reader.canRead({ workspaceId: w }) && this.options.authorized(owner, w)).slice(0, 8)
-    if (this.options.isOwner ? this.options.isOwner(owner) : authWs.length > 0) { const m = this.memory.context(owner, 12 * 1024); if (m) sections.push(m) }
+    if (this.options.isOwner ? this.options.isOwner(owner) : authWs.length > 0) {
+      const t = this.todos.context({ owner, thread }); if (t) sections.push(t)
+      const m = this.memory.context(owner, 12 * 1024); if (m) sections.push(m)
+    }
     for (const workspace of authWs) { const n = this.notebook.context({ owner, thread, workspace }); if (n) sections.push(n) }
     return sections.join('\n').slice(0, 32 * 1024)
   }

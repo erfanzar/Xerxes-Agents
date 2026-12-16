@@ -130,6 +130,7 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   dot_memory: 'Updating Satrap memory', dot_message: 'Messaging a Satrap',
   watch_create: 'Creating a world watcher', watch_list: 'Listing world watchers', watch_control: 'Updating a world watcher',
   inbox_post: 'Posting to inbox', briefing_generate: 'Composing executive briefing', notify_user: 'Sending a notice',
+  todo_read: 'Reading the to-do list', todo_write: 'Updating the to-do list',
 }
 
 // Setup words and variable assignments say nothing about what a script does.

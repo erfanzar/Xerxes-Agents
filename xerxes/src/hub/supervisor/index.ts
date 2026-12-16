@@ -23,6 +23,7 @@ import type { OperatorMemoryKind } from './abilities/operatorMemory.js'
 import { SuperagentAbilities, dotToWire, inboxToWire, watchToWire, type AbilityWebResearchPorts, type DotWire, type InboxWire, type RunDotTurnResult, type WatchWire } from './abilities/service.js'
 import type { WakeSource } from './abilities/wakes.js'
 import type { WorldWatchChangeEvent } from './abilities/worldWatchers.js'
+import type { TodoSnapshot } from './abilities/todos.js'
 import { ActionService, SupervisorDenied, SupervisorGrantOverlay, type ActionExecutor, type ActionTargets, type AutopilotGrant, type RiskActionHost } from './actions.js'
 import { AttentionQueue, attentionToWire, type AttentionItem } from './attention.js'
 import { SUPERVISOR_DISPLAY_NAME, SUPERVISOR_PRINCIPAL_ID, SupervisorAudit, flatClip, isoOrNull, sha256Hex, supervisorActor, supervisorRequestHash } from './audit.js'
@@ -67,6 +68,7 @@ export interface HubSupervisorOptions {
   readonly risk?: Omit<RiskActionHost, 'isOwner'>; readonly resolveWorkspaceRoot?: (workspaceId: string) => string | undefined
   readonly pendingInteractions?: (workspaceId: string, sessionId: string) => PendingInteractions | undefined
   readonly webResearch?: AbilityWebResearchPorts; readonly isAntigravitySession?: (workspaceId: string, sessionId: string) => boolean
+  readonly onTodosChanged?: (owner: string, thread: string, todos: TodoSnapshot) => void
   readonly onDotsChanged?: (owner: string, dots: readonly DotWire[]) => void; readonly onInboxPosted?: (owner: string, item: InboxWire, unreadCount: number) => void
   readonly workspaces: Pick<HubWorkspaceView, 'list' | 'projection' | 'health'>; readonly backend: Pick<CommandBackend, 'call'>
   readonly diskPolling?: { readonly intervalMs?: number }
@@ -439,6 +441,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       await runDotTurn(dot, `Scheduled wake for Dot "${dot.name}". Review your charter, isolated memory, and watched state. Act or post to inbox if warranted; otherwise reply [SILENT_NOOP].`, { trigger: true, requester: p })
     },
     runDotTurn, onDotsChanged: notifyDotsChanged,
+    ...(options.onTodosChanged === undefined ? {} : { onTodosChanged: options.onTodosChanged }),
     onWatchChange: async (event: WorldWatchChangeEvent) => {
       const ownerId = event.watch.owner, principal = threads.principalOrStored(ownerId)
       if (principal === undefined) return

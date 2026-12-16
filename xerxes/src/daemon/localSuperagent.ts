@@ -535,6 +535,11 @@ export class LocalSuperagent {
       isAntigravitySession: (workspaceId, sessionId) => this.isKnownAntigravitySession(resolveWorkspace(workspaceId), workspaceId, sessionId),
       onDotsChanged: (_owner, dots) => this.emit({ kind: 'dots', dots }),
       onInboxPosted: (_owner, item, unreadCount) => this.emit({ kind: 'inbox', item, unread_count: unreadCount }),
+      // Only the private main thread and Satrap threads have a chat that shows the list.
+      onTodosChanged: (_owner, thread, todos) => {
+        if (thread === this.threadId) this.emit({ kind: 'todos', todos: { revision: todos.revision, items: todos.items } })
+        else if (thread.startsWith('dot:')) this.emit({ kind: 'todos', dot_id: thread.slice(4), todos: { revision: todos.revision, items: todos.items } })
+      },
       workspaces, backend, journal,
       ...(host.pendingInteractions ? { pendingInteractions: host.pendingInteractions } : {}),
       events: { read: () => ({ events: [], throughSequence: this.eventSeq, hasMore: false }), watermark: () => this.eventSeq, onEvents: observer => { this.eventObservers.add(observer); return () => { this.eventObservers.delete(observer) } } },
@@ -955,12 +960,13 @@ export class LocalSuperagent {
     if (targetThreadId === this.threadId && this.liveSteps.length > 0) steps.push(...this.liveSteps)
     else if (Array.isArray(snapshot.steps)) for (const i of snapshot.steps) { const s = isRecord(i) ? normalizeStepWire(i, now) : undefined; if (s) upsertStepList(steps, s) }
     const workspaces = this.workspacesSnapshot().map(ws => ({ id: ws.id, label: ws.label, health: 'online' as const, project_dir: ws.projectDir, session_count: ws.sessions.length }))
-    const tasks = this.tasksSnapshot()
+    const tasks = this.tasksSnapshot(), todoSnap = this.supervisor.abilities.todos.read({ owner: LOCAL_OWNER_ID, thread: targetThreadId })
     for (const t of tasks) if (!this.lastTaskStates.has(t.id)) this.lastTaskStates.set(t.id, { status: t.status, pendingCount: t.pending_count, workspaceId: t.workspace_id })
     this.lastTasksDigest = JSON.stringify(tasks)
     this.syncTaskWatcher(tasks)
     return {
       ok: true, live_voice: targetThreadId === this.threadId, hostname: this.machineHostname, config, messages, confirmations, working: snapshot.busy === true, steps, workspaces, tasks,
+      todos: { revision: todoSnap.revision, items: todoSnap.items },
       working_since: snapshot.working_since,
       dots: this.readDots(false), inbox_unread: this.supervisor.abilities.dots.unreadInboxCount(LOCAL_OWNER_ID), active_dot: activeDot, ...this.readAutopilot(), control: this.readControl(),
     }
