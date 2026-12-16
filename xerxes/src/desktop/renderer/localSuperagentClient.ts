@@ -8,6 +8,8 @@ import type { AutopilotRow, EffortOption, MachineView, ModelOption, ProfileOptio
 import { parseSuperagentControl, type SuperagentControlClient, type SuperagentControlPatch, type SuperagentControlSnapshot, type SuperagentControlView } from '../../client/superagentControl.js'
 import { upsertById } from '../../client/superagentCore.js'
 import { compactObj, isPlainObject, mapFiltered, num as numOpt, trimStr } from '../../client/wireSchema.js'
+import { EMPTY_SUPERAGENT_TODOS, type SuperagentTodoList } from './SuperagentTodos.js'
+import { todoItemsOf } from './todoState.js'
 
 export interface LocalDaemonBridge {
   call(method: string, params?: Record<string, unknown>): Promise<unknown>
@@ -62,6 +64,8 @@ export interface LocalSuperagentSnapshot {
   readonly inboxLoading: boolean; readonly inboxUnread: number; readonly watches: readonly DesktopWatchEntry[]; readonly watchesLoading: boolean
   readonly memory: readonly DesktopMemoryEntry[]; readonly schedules: readonly DesktopScheduleEntry[]
   readonly jobs: readonly DesktopJobEntry[]; readonly jobsLoading: boolean; readonly notice?: string
+  /** Live checklist of the conversation on screen (main thread or the active Satrap). */
+  readonly todos: SuperagentTodoList
 }
 export interface LocalSuperagentSession {
   readonly controlClient: SuperagentControlClient
@@ -92,6 +96,12 @@ const DEFAULT_EFFORTS: readonly EffortOption[] = [
   { effort: 'low', label: 'Low' }, { effort: 'medium', label: 'Medium' }, { effort: 'high', label: 'High' }, { effort: 'xhigh', label: 'Extra high' },
 ]
 const num = (v: unknown, fb = 0): number => numOpt(v) ?? fb
+/** Structured wire only. Assistant text is never parsed into a checklist. */
+export function parseSuperagentTodos(raw: unknown): SuperagentTodoList | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const revision = numOpt(raw.revision), items = todoItemsOf(raw.items)
+  return revision === undefined || !Number.isSafeInteger(revision) || revision < 0 || items === null ? undefined : { revision, items }
+}
 const errText = (e: unknown, fb: string): string => (e instanceof Error ? e.message : fb)
 function isoTime(v: unknown): string | undefined {
   if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Date.parse(v))) return v.trim()
@@ -261,6 +271,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     hostname: 'This Mac', panelErrors: {}, dots: [], dotsLoading: false, activeDotId: null, activeDot: null,
     inbox: [], inboxLoading: false, inboxUnread: 0, watches: [], watchesLoading: false,
     memory: [], schedules: [], jobs: [], jobsLoading: false,
+    todos: EMPTY_SUPERAGENT_TODOS,
   }
   const update = (fn: (prev: LocalSuperagentSnapshot) => LocalSuperagentSnapshot): void => {
     if (disposed) return
@@ -347,6 +358,11 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       try { const autopilot = localAutopilot(p); update(prev => ({ ...prev, hub: { ...prev.hub, autopilot: { ...autopilot, ...compactObj({ savingId: prev.hub.autopilot.savingId }) } } })) } catch { /* keep the last readable settings */ }
     }
     else if (kind === 'dots' && Array.isArray(p.dots)) applyDots(mapFiltered(p.dots, parseDot))
+    else if (kind === 'todos' && sameThread) {
+      // Revisions only move forward, so a late event never rolls the list back.
+      const todos = parseSuperagentTodos(p.todos)
+      if (todos) update(prev => todos.revision >= prev.todos.revision ? { ...prev, todos } : prev)
+    }
     else if (kind === 'inbox') {
       const incoming = parseInboxItem(p.item)
       update(prev => ({ ...prev, inboxUnread: num(p.unread_count, prev.inboxUnread), inbox: incoming ? [incoming, ...prev.inbox.filter(i => i.id !== incoming.id)] : prev.inbox }))
@@ -358,6 +374,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     const request = ++openRevision, opening = ++activityRevision, turn = turnRevision
     const current = () => !disposed && request === openRevision
     update(p => ({ ...p, activeDotId: targetDotId, activeDot: p.dots.find(d => d.id === targetDotId) ?? null,
+      todos: targetDotId !== p.activeDotId ? EMPTY_SUPERAGENT_TODOS : p.todos,
       hub: { ...p.hub, supervisor: targetDotId !== p.activeDotId
       ? { phase: 'loading', busy: false, messages: [], confirmations: [] }
       : { ...p.hub.supervisor, phase: p.hub.supervisor.messages.length ? 'ready' : 'loading' } } }))
@@ -397,6 +414,7 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
       const workingSince = opening === activityRevision ? parseWorkingSince(working, raw.working_since) : snapshot.hub.supervisor.workingSince ?? null
       update(p => ({
         ...p, hostname, dots, activeDot, liveVoice: raw.live_voice === true, inboxUnread: p.inbox === before.inbox ? num(raw.inbox_unread) : p.inboxUnread,
+        todos: (() => { const opened = parseSuperagentTodos(raw.todos) ?? EMPTY_SUPERAGENT_TODOS; return p.todos.revision > opened.revision ? p.todos : opened })(),
         hub: {
           ...p.hub, connection: { state: 'live' }, selfUserId: 'local-owner',
           machines: { phase: 'ready', list: [localMachine(hostname, workspaceIds)] }, workspaces,

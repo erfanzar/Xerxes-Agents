@@ -99,7 +99,7 @@ describe('principals and grants', () => {
 
 describe('supervisor tool schemas', () => {
   test('every tool has a provider-safe name and an object schema', () => {
-    expect(SUPERVISOR_TOOLS.size).toBe(74)
+    expect(SUPERVISOR_TOOLS.size).toBe(76)
     for (const [name, providerName, gate] of [
       ['media.image', 'view_image', 'read'], ['media.video', 'view_video', 'read'],
       ['workspace.glob', 'workspace_glob', 'read'], ['dot.list', 'dot_list', 'read'], ['watch.list', 'watch_list', 'read'], ['briefing.generate', 'briefing_generate', 'read'],
