@@ -8,6 +8,7 @@ import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fro
 import { dirname, join, resolve } from 'node:path'
 
 import { DIST_DIR, PACKAGE_DIR, readPackageVersion, REPO_ROOT, runCommand } from './buildCommon.js'
+import { validatePackagedVoice } from './phononToolchain.js'
 
 const productName = 'Xerxes Agents'
 const packageOutputDirectory = process.env.XERXES_DESKTOP_PACKAGE_DIR?.trim() ? resolve(process.env.XERXES_DESKTOP_PACKAGE_DIR.trim()) : DIST_DIR
@@ -59,6 +60,9 @@ async function packageDesktopMac(): Promise<void> {
   if (!electronEntry) throw new Error('desktop packaging could not resolve Electron')
   const contents = join(applicationBundle, 'Contents'), resources = join(contents, 'Resources')
   const version = await readPackageVersion(PACKAGE_DIR, 'desktop packaging')
+  // Refuse to wrap a desktop build that silently lost the Phonon voice.
+  const voiceBuild = await validatePackagedVoice(join(DIST_DIR, 'desktop'))
+  if (!voiceBuild.phonon) console.warn(`Packaging a deliberate fallback-voice build: ${voiceBuild.reason}`)
 
   await mkdir(packageOutputDirectory, { recursive: true })
   await rm(applicationBundle, { recursive: true, force: true })
@@ -150,7 +154,7 @@ async function signForRelease(bundle: string, identity: string): Promise<void> {
   for (const entry of nested) if (entry.endsWith('.app')) await sign(join(frameworks, entry))
   for (const entry of nested) if (entry.endsWith('.framework')) await sign(join(frameworks, entry))
   const phonon = join(bundle, 'Contents/Resources/app/xerxes-phonon')
-  if (!existsSync(phonon)) throw new Error('Install Cargo and rebuild the Phonon helper before signing for release.')
+  await validatePackagedVoice(join(bundle, 'Contents/Resources/app'), { release: true })
   await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, phonon])
   const speech = join(bundle, 'Contents/Resources/app/xerxes-speech')
   if (existsSync(speech)) await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, speech])

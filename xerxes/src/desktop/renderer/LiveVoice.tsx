@@ -331,16 +331,23 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
         }).catch(() => { /* The preparation request reports the terminal error. */ })
       }, 250)
       let native = false, phonon = false, recognitionOnly = false
+      let voiceEngine = 'fallback', voiceReason: string | undefined
       try {
         const ready = await voice('call-prepare', { speaker: selectedSpeaker() })
         native = isPlainObject(ready) && ready.native === true
         phonon = isPlainObject(ready) && ready.phonon === true
         recognitionOnly = isPlainObject(ready) && ready.recognitionOnly === true
+        if (isPlainObject(ready) && typeof ready.engine === 'string') voiceEngine = ready.engine
+        if (isPlainObject(ready) && typeof ready.reason === 'string') voiceReason = ready.reason
       }
       catch { throw new Error('Local voice models are missing or could not be verified. Check your connection and free space, then try again.') }
       finally { clearInterval(poll); poll = undefined }
       if (closed) return
-      setNotice('Starting local speech… Allow microphone access if prompted.')
+      // Never hide a degraded voice: say which engine speaks and why.
+      if (voiceEngine !== 'phonon') console.warn(`Live voice is using the ${voiceEngine} voice. ${voiceReason ?? ''}`.trim())
+      setNotice(voiceEngine === 'phonon'
+        ? 'Starting local speech… Allow microphone access if prompted.'
+        : `Starting local speech with the ${voiceEngine === 'apple' ? 'Apple' : 'basic fallback'} voice (${voiceReason ?? 'Phonon voice unavailable.'}) Allow microphone access if prompted.`)
       engine = new CallEngine({
         capture: { async open(signal) {
           const stream = await capture.open(signal)
