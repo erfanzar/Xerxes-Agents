@@ -12,6 +12,7 @@ import { createProfileClient, profileAvailable, profileKey, profileSettingsMode 
 import { allowProfileNavigation, guardProfileNavigation } from '../src/desktop/renderer/profileNavigation.js'
 import { readImportFiles } from '../src/desktop/renderer/profileImportFiles.js'
 import { store, type Snapshot } from '../src/desktop/renderer/store.js'
+import { SuperagentMemorySection } from '../src/desktop/renderer/SuperagentMemorySection.js'
 
 const snap: Snapshot = {
   ...store.getSnapshot(), cwd: '/synthetic/demo', sessionKey: 'fixture-key', currentId: 'fixture-id', storageScope: '',
@@ -84,11 +85,15 @@ test('Settings can bring back a chat that was kept off and shows which notes wer
 })
 
 test('the prompt box has no personal memory control, even where personal memory is supported', () => {
+  const section = renderToStaticMarkup(createElement(SuperagentMemorySection, { snap }))
+  expect(section).toContain('What XERXES remembers')
+  expect(section).toContain('source sentence')
   const chat: Snapshot = { ...snap, settingsOpen: false }
   expect(profileAvailable(chat)).toBe(true)
   const html = renderToStaticMarkup(createElement(Composer, { snap: chat }))
   expect(html).toContain('<textarea')
   expect(html.toLowerCase()).not.toContain('personal memory')
+  expect(html).not.toContain('What XERXES remembers')
   expect(html).not.toContain('personal-memory')
 })
 
