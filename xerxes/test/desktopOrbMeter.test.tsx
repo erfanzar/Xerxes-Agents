@@ -3,27 +3,27 @@
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { VoiceOrb } from '../src/client/VoiceOrb.js'
-import { CANVAS_TO_BALL, displayMeter, micLevel, orbAnimating, orbFlows, orbMotion, smoothMeter, waveBars } from '../src/client/voiceOrbMotion.js'
+import { CANVAS_TO_BALL, displayMeter, lensLattice, lensLight, lensMood, micLevel, orbAnimating, orbMotion, smoothMeter, waveBars } from '../src/client/voiceOrbMotion.js'
 
-test('desktop orb light stays inside the sphere and quiet, listening, working and speaking read differently', () => {
-  const states = ['idle', 'hearing', 'working', 'speaking'] as const
-  const sample = (state: typeof states[number], t: number, level: number) => orbFlows(t, state, orbMotion(state, level).energy, state === 'speaking' ? 1 : 0, 0)
-  for (const state of states) for (const t of [0, 0.7, 2.3, 9.1]) for (const level of [0, 0.5, 1]) {
-    for (const flow of sample(state, t, level)) {
-      expect(Math.hypot(flow.x, flow.y)).toBeLessThan(0.5)
-      expect(flow.alpha).toBeGreaterThan(0); expect(flow.alpha).toBeLessThanOrEqual(0.55); expect(flow.r).toBeGreaterThan(0)
-    }
+test('desktop lens: dots stay inside the glass, light is bounded, and each state reads differently', () => {
+  const small = lensLattice(60), big = lensLattice(500)
+  expect(big.dots.length).toBeGreaterThan(small.dots.length)
+  for (const lens of [small, big]) for (const d of lens.dots) {
+    expect(d.r).toBeLessThan(1); expect(d.mask).toBeGreaterThanOrEqual(0); expect(d.mask).toBeLessThanOrEqual(1)
   }
-  const brightness = (state: typeof states[number]) => sample(state, 1, 0.5).reduce((n, f) => n + f.alpha, 0)
-  expect(brightness('idle')).toBeLessThan(brightness('hearing'))
-  // Working gathers the light towards the core; speaking lifts the centre glow.
-  const spread = (state: typeof states[number]) => Math.max(...sample(state, 1, 0.5).slice(0, 3).map(f => Math.hypot(f.x, f.y)))
-  expect(spread('working')).toBeLessThan(spread('hearing'))
-  expect(sample('speaking', 0.3, 0.5)[3]!.alpha).toBeGreaterThan(sample('hearing', 0.3, 0.5)[3]!.alpha)
-  // Louder microphone input visibly brightens listening.
-  expect(sample('hearing', 1, 1).reduce((n, f) => n + f.alpha, 0)).toBeGreaterThan(sample('hearing', 1, 0).reduce((n, f) => n + f.alpha, 0))
-  // The light moves over time when animating.
-  expect(sample('hearing', 0, 0.5)[0]).not.toEqual(sample('hearing', 1, 0.5)[0])
+  const states = ['idle', 'hearing', 'working', 'speaking', 'error'] as const
+  const total = (state: typeof states[number], level: number, phase = 1.3) => {
+    const mood = lensMood(state, orbMotion(state, level).energy)
+    return big.dots.reduce((n, d) => { const p = lensLight(d, phase, mood, 0.7); expect(p).toBeGreaterThanOrEqual(0); expect(p).toBeLessThanOrEqual(1); return n + p }, 0)
+  }
+  for (const state of states) for (const level of [0, 0.5, 1]) total(state, level)
+  // Quiet is dim, the voice lights it, louder is brighter, and working sweeps its bands.
+  expect(total('idle', 0)).toBeLessThan(total('hearing', 0.5))
+  expect(total('hearing', 1)).toBeGreaterThan(total('hearing', 0))
+  expect(total('working', 0)).toBeGreaterThan(total('idle', 0))
+  // The light moves as the phase advances.
+  const mood = lensMood('hearing', 0.8), d = big.dots[Math.floor(big.dots.length / 3)]!
+  expect(lensLight(d, 0, mood, 0)).not.toEqual(lensLight(d, 1, mood, 0))
 })
 
 test('raw RMS: room floor gated, normal speech spans the upper meter without hard clipping', () => {

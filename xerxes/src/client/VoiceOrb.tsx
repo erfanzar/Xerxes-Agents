@@ -3,43 +3,73 @@
 
 import { useEffect, useRef, type ReactElement } from 'react'
 
-import { CANVAS_TO_BALL, displayMeter, easeEnergy, micLevel, ORB_FRAME_MS, orbAnimating, orbFlows, orbGrid, orbLights, orbMotion, smoothMeter, waveBars, type VoiceOrbState } from './voiceOrbMotion.js'
+import { CANVAS_TO_BALL, displayMeter, easeEnergy, lensLattice, lensLight, lensMood, micLevel, ORB_FRAME_MS, orbAnimating, orbGrid, orbLights, orbMotion, smoothMeter, waveBars, type Lens, type VoiceOrbState } from './voiceOrbMotion.js'
 
-// Desktop orb: one sphere with soft light flowing inside it. No dot grid and nothing outside the glass.
-function paintContained(ctx: CanvasRenderingContext2D, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number) {
-  const radius = ctx.canvas.width / (2 * CANVAS_TO_BALL), centre = ctx.canvas.width / 2
+const edge = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+// Fill styles quantised to 64 alpha steps, built once, so a frame allocates no strings.
+const fills = new Map<number, string>()
+function dotFill(grey: number, alpha: number, error: boolean): string {
+  const a = Math.round(Math.min(1, Math.max(0, alpha)) * 64), key = (error ? 1 << 20 : 0) + grey * 65 + a
+  let style = fills.get(key)
+  if (!style) { style = error ? `rgba(${grey},${Math.round(grey * 0.42)},${Math.round(grey * 0.4)},${a / 64})` : `rgba(${grey},${grey},${grey},${a / 64})`; fills.set(key, style) }
+  return style
+}
+
+// Key light from the top left, shared by the glass, the dots and the rim.
+const KEY = (() => { const v = [-0.45, -0.6, 0.66], n = Math.hypot(...v); return v.map(c => c / n) as [number, number, number] })()
+
+// Desktop orb: a dark glass sphere over a lattice of LED dots lit by two crossed waves of light.
+// The dots wrap the sphere, catch the key light and fall into shadow at the limb; a soft grey
+// halo lets the glass sit in the page instead of being cut out of it.
+function paintContained(ctx: CanvasRenderingContext2D, lens: Lens, phase: VoiceOrbState, lensPhase: number, bandPhase: number, energy: number) {
+  const w = ctx.canvas.width, radius = w / (2 * CANVAS_TO_BALL), centre = w / 2, TAU = 2 * Math.PI
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, w)
   ctx.setTransform(radius, 0, 0, radius, centre, centre)
-  ctx.clearRect(-CANVAS_TO_BALL, -CANVAS_TO_BALL, 2 * CANVAS_TO_BALL, 2 * CANVAS_TO_BALL)
+  const mood = lensMood(phase, energy), error = phase === 'error', pitch = lens.pitch
+  // Ambient halo: a faint grey bloom that breathes with the voice.
+  const halo = ctx.createRadialGradient(0, 0, 0.9, 0, 0, 1.38)
+  halo.addColorStop(0, `rgb(255 255 255 / ${0.05 + 0.1 * mood.amp + 0.04 * mood.band})`); halo.addColorStop(1, 'rgb(255 255 255 / 0)')
+  ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(0, 0, 1.38, 0, TAU); ctx.fill()
+  // Glass body: lit at the top left, deepening to near black at the lower right.
   ctx.save()
-  ctx.beginPath(); ctx.arc(0, 0, 1, 0, 2 * Math.PI); ctx.clip()
-  const body = ctx.createLinearGradient(-0.45, -0.65, 0.8, 0.75)
-  body.addColorStop(0, 'rgb(14 14 14)'); body.addColorStop(0.78, 'rgb(7 7 7)'); body.addColorStop(1, 'black')
-  ctx.fillStyle = body; ctx.fillRect(-1, -1, 2, 2)
-  ctx.globalCompositeOperation = 'lighter'
-  for (const flow of orbFlows(time, phase, energy, speaking, rotation)) {
-    const light = ctx.createRadialGradient(flow.x, flow.y, 0, flow.x, flow.y, flow.r)
-    light.addColorStop(0, `rgb(255 255 255 / ${flow.alpha})`); light.addColorStop(0.45, `rgb(255 255 255 / ${flow.alpha * 0.32})`)
-    light.addColorStop(1, 'rgb(255 255 255 / 0)')
-    ctx.fillStyle = light; ctx.fillRect(-1, -1, 2, 2)
-  }
-  ctx.globalCompositeOperation = 'source-over'
-  // Depth: the lower right falls into shadow, like the glass of the original sphere.
-  const depth = ctx.createRadialGradient(-0.3, -0.35, 0.15, 0, 0, 1.05)
-  depth.addColorStop(0, 'rgb(0 0 0 / 0)'); depth.addColorStop(0.62, 'rgb(0 0 0 / 0.25)'); depth.addColorStop(1, 'rgb(0 0 0 / 0.8)')
-  ctx.fillStyle = depth; ctx.fillRect(-1, -1, 2, 2)
-  const rim = ctx.createRadialGradient(0, 0, 0.9, 0, 0, 1)
-  rim.addColorStop(0, 'rgb(48 48 48 / 0)'); rim.addColorStop(0.85, 'rgb(48 48 48 / 0.4)'); rim.addColorStop(1, 'rgb(60 60 60 / 0.75)')
-  ctx.fillStyle = rim; ctx.fillRect(-1, -1, 2, 2)
+  const body = ctx.createRadialGradient(-0.38, -0.45, 0.05, 0, 0, 1.05)
+  body.addColorStop(0, 'rgb(34 34 34)'); body.addColorStop(0.55, 'rgb(15 15 15)'); body.addColorStop(1, 'rgb(5 5 5)')
+  ctx.fillStyle = body; ctx.shadowColor = 'rgb(0 0 0 / 0.7)'; ctx.shadowBlur = radius * 0.2; ctx.shadowOffsetY = radius * 0.06
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, TAU); ctx.fill()
   ctx.restore()
-  ctx.save()
-  ctx.translate(-0.34, -0.55); ctx.rotate(-Math.PI / 6); ctx.scale(0.24, 0.135)
+  for (const d of lens.dots) {
+    const p = lensLight(d, lensPhase, mood, bandPhase)
+    const lambert = Math.max(0, d.x * KEY[0] + d.y * KEY[1] + d.z * KEY[2])
+    const light = (0.62 + 0.6 * lambert ** 1.4) * (0.4 + 0.6 * d.z)
+    const alpha = Math.min(1, (0.035 * (1 - 0.6 * edge(0.35, 0.95, d.r)) + 0.92 * Math.max(0, p - 0.03) ** 1.05) * d.mask * light)
+    if (alpha <= 0.003) continue
+    const dotR = (0.25 + 0.17 * p ** 0.6) * pitch * d.size * (0.9 + 0.2 * lambert), grey = Math.round(150 + 105 * Math.min(1, p * 1.1))
+    if (p > 0.04) {
+      ctx.fillStyle = dotFill(grey, Math.min(0.85, 0.16 * p * p * d.mask * light), error)
+      ctx.beginPath(); ctx.arc(d.x, d.y, dotR * 2, 0, TAU); ctx.fill()
+    }
+    ctx.fillStyle = dotFill(grey, alpha, error)
+    ctx.beginPath(); ctx.arc(d.x, d.y, dotR, 0, TAU); ctx.fill()
+  }
+  // Limb shadow inside the glass, then a soft specular glint at the key light.
+  const limb = ctx.createRadialGradient(-0.2, -0.25, 0.55, 0, 0, 1)
+  limb.addColorStop(0, 'rgb(0 0 0 / 0)'); limb.addColorStop(1, 'rgb(0 0 0 / 0.55)')
+  ctx.fillStyle = limb; ctx.beginPath(); ctx.arc(0, 0, 1, 0, TAU); ctx.fill()
+  ctx.save(); ctx.translate(-0.42, -0.56); ctx.rotate(-Math.PI / 5); ctx.scale(0.3, 0.14)
   const glint = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
-  glint.addColorStop(0, 'rgb(255 255 255 / 0.38)'); glint.addColorStop(0.55, 'rgb(255 255 255 / 0.1)'); glint.addColorStop(1, 'rgb(255 255 255 / 0)')
-  ctx.fillStyle = glint; ctx.beginPath(); ctx.arc(0, 0, 1, 0, 2 * Math.PI); ctx.fill(); ctx.restore()
+  glint.addColorStop(0, 'rgb(255 255 255 / 0.14)'); glint.addColorStop(1, 'rgb(255 255 255 / 0)')
+  ctx.fillStyle = glint; ctx.beginPath(); ctx.arc(0, 0, 1, 0, TAU); ctx.fill(); ctx.restore()
+  // Rim light: a keyed hairline brighter at the top left and a faint Fresnel band inside the limb.
+  const hair = ctx.createLinearGradient(-0.55, -0.83, 0.55, 0.83)
+  hair.addColorStop(0, 'rgb(255 255 255 / 0.26)'); hair.addColorStop(0.55, 'rgb(255 255 255 / 0.03)'); hair.addColorStop(1, 'rgb(255 255 255 / 0.07)')
+  ctx.strokeStyle = hair; ctx.lineWidth = Math.max(0.004, 0.9 / radius)
+  ctx.beginPath(); ctx.arc(0, 0, 1 - 0.45 / radius, 0, TAU); ctx.stroke()
+  const fres = ctx.createRadialGradient(0, 0, Math.max(0, 1 - 3 / radius), 0, 0, 1)
+  fres.addColorStop(0, 'rgb(255 255 255 / 0)'); fres.addColorStop(1, `rgb(255 255 255 / ${0.06 + 0.1 * mood.amp})`)
+  ctx.fillStyle = fres; ctx.beginPath(); ctx.arc(0, 0, 1, 0, TAU); ctx.fill()
 }
 
 function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number, level: number, contained: boolean, samples?: Float32Array) {
-  if (contained) { paintContained(ctx, phase, time, energy, speaking, rotation); return }
   const radius = ctx.canvas.width / (2 * CANVAS_TO_BALL), centre = ctx.canvas.width / 2
   ctx.setTransform(radius, 0, 0, radius, centre, centre)
   ctx.clearRect(-CANVAS_TO_BALL, -CANVAS_TO_BALL, 2 * CANVAS_TO_BALL, 2 * CANVAS_TO_BALL)
@@ -107,6 +137,7 @@ export function VoiceOrb({ state, level, readSamples, contained = false }: { sta
     const motion = matchMedia('(prefers-reduced-motion: reduce)')
     let frame = 0, last = 0, sampledAt = 0, meter = 0, time = 0, energy = 0.05, speaking = 0, rotation = 0, grid = orbGrid(el.clientWidth / CANVAS_TO_BALL)
     let intersecting = true, sized = el.clientWidth > 0, lastDisplay = -1, lastPhase: VoiceOrbState | undefined
+    let lens = lensLattice(el.clientWidth / CANVAS_TO_BALL), lensPhase = 0, bandPhase = 0
     const visibleStyle = () => el.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) ?? getComputedStyle(el).visibility === 'visible'
     let styleVisible = visibleStyle()
     const hidden = () => !sized || !intersecting || !styleVisible || document.hidden || document.documentElement.hasAttribute('data-occluded')
@@ -130,9 +161,11 @@ export function VoiceOrb({ state, level, readSamples, contained = false }: { sta
           const step = dt * target.speed * (contained ? 0.6 : 1) * Math.PI / 180
           time += step
           if (state === 'working') rotation += step * 0.35
+          if (contained) { lensPhase += dt * (state === 'working' ? 0.9 : 0.5 + 2.6 * energy); bandPhase += dt * 2.2 }
         }
         if (animate || display !== lastDisplay || lastPhase !== state || !last || (samples && !motion.matches && display > 0.035)) {
-          paint(ctx, grid, state, time, energy, speaking, rotation, display, contained, motion.matches ? undefined : samples)
+          if (contained) paintContained(ctx, lens, state, lensPhase, bandPhase, energy)
+          else paint(ctx, grid, state, time, energy, speaking, rotation, display, contained, motion.matches ? undefined : samples)
           lastDisplay = display; lastPhase = state
         }
         last = now
@@ -149,7 +182,7 @@ export function VoiceOrb({ state, level, readSamples, contained = false }: { sta
     const resize = new ResizeObserver(() => {
       const size = Math.round(el.clientWidth * Math.min(2, devicePixelRatio))
       sized = size > 0
-      if (sized) { el.width = el.height = size; grid = orbGrid(el.clientWidth / CANVAS_TO_BALL) }
+      if (sized) { el.width = el.height = size; grid = orbGrid(el.clientWidth / CANVAS_TO_BALL); lens = lensLattice(el.clientWidth / CANVAS_TO_BALL) }
       resume()
     })
     resize.observe(el)

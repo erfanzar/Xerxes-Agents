@@ -474,10 +474,14 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
   if (orb) return slot ? createPortal(<VoiceStage {...orb} readSamples={readSamples} exit={exit} muted={muted} locked={locked}
     toggleMute={() => control.current?.mute(!muted)} />, slot)
     : createPortal(<VoiceStage {...orb} readSamples={readSamples} returnTo={returnTo} />, document.body)
-  return createPortal(<section className="live-voice live-voice--setup" aria-label="Live voice">
-    <strong>Live voice</strong>
-    <p role={error ? 'alert' : 'status'}>{error || notice}</p>
-    <button className="btn" type="button" onClick={exit}>{error ? 'Close' : 'Cancel'}</button>
+  return createPortal(<section className="live-voice live-voice--setup" aria-label="Live voice" data-error={error ? '' : undefined}>
+    <div className="live-voice__mark" aria-hidden="true">{error ? <span className="live-voice__alert">!</span> : <VoiceOrb contained state="working" level={0} />}</div>
+    <div className="live-voice__copy">
+      <strong>{error ? 'Live voice stopped' : 'Starting live voice'}</strong>
+      <p role={error ? 'alert' : 'status'}>{error || notice}</p>
+      {!error && <span className="live-voice__progress" aria-hidden="true"><span /></span>}
+    </div>
+    <button className="live-voice__cancel" type="button" onClick={exit}>{error ? 'Close' : 'Cancel'}</button>
   </section>, document.body)
 }
 

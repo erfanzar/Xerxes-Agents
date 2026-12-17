@@ -85,27 +85,43 @@ export function orbLights(t: number, speaking: number, rotation: number) {
   }
 }
 
-export interface OrbFlow { readonly x: number; readonly y: number; readonly r: number; readonly alpha: number }
+/** One LED of the desktop lens, in unit-disc coordinates; `z` is the sphere depth, `mask` fades the rim, `size` shrinks dots towards the limb. */
+export interface LensDot { readonly x: number; readonly y: number; readonly z: number; readonly r: number; readonly mask: number; readonly size: number }
+export interface Lens { readonly dots: readonly LensDot[]; readonly pitch: number }
+export interface LensMood { readonly amp: number; readonly floor: number; readonly band: number }
 
-/**
- * Soft light inside the sphere for the desktop (contained) orb. Every centre stays well inside the
- * unit disc and the painter clips to it, so nothing is drawn outside the glass. Quiet is dim and still,
- * listening follows the microphone energy, working draws the light towards the core, speaking pulses it.
- */
-export function orbFlows(t: number, state: VoiceOrbState, energy: number, speaking: number, rotation: number): OrbFlow[] {
-  const e = clamp(energy), gather = state === 'working' ? 0.5 : 1
-  const base = state === 'idle' ? 0.07 : state === 'error' ? 0.04 : 0.12
-  const flows: OrbFlow[] = []
-  for (let i = 0; i < 3; i++) {
-    const angle = rotation + t * (0.55 + 0.12 * i) + i * 2.094
-    const orbit = (0.34 + 0.1 * Math.sin(t * 0.8 + i * 1.7)) * gather
-    flows.push({
-      x: orbit * Math.cos(angle), y: orbit * Math.sin(angle) * 0.82 - 0.04,
-      r: 0.5 + 0.22 * e + 0.08 * Math.sin(t * 1.1 + i), alpha: Math.min(0.5, base + e * 0.3),
-    })
+/** A square lattice wrapped onto a sphere: dots bunch and shrink towards the limb. Denser on bigger lenses. */
+export function lensLattice(diameterPx: number): Lens {
+  const cols = Math.round(Math.min(56, Math.max(26, diameterPx / 9))), pitch = 2 / cols, off = (cols - 1) / 2
+  const dots: LensDot[] = []
+  for (let gy = 0; gy < cols; gy++) for (let gx = 0; gx < cols; gx++) {
+    const lx = (gx - off) * pitch, ly = (gy - off) * pitch, lr = Math.hypot(lx, ly)
+    if (lr >= 1 - pitch * 0.5) continue
+    const theta = lr * Math.PI / 2, warp = lr > 1e-6 ? Math.sin(theta) / lr : 1
+    const r = lr * warp, z = Math.cos(theta)
+    dots.push({ x: lx * warp, y: ly * warp, r, z, mask: smooth((1 - r) / (3 * pitch)), size: Math.sqrt(Math.max(0.05, z * warp)) })
   }
-  const beat = 0.6 + 0.4 * Math.sin(t * 5)
-  flows.push({ x: 0, y: 0.04, r: 0.42 + 0.2 * speaking * beat + (state === 'working' ? 0.08 : 0),
-    alpha: Math.min(0.55, (state === 'working' ? 0.16 : 0.04) + 0.24 * speaking * beat + 0.08 * e) })
-  return flows
+  return { dots, pitch }
+}
+
+/** How much light each state pours into the lens. Working adds slow latitude bands. */
+export function lensMood(state: VoiceOrbState, energy: number): LensMood {
+  const e = clamp(energy)
+  switch (state) {
+    case 'idle': return { amp: 0, floor: 0.1, band: 0 }
+    case 'hearing': return { amp: 0.55 * e, floor: 0.14, band: 0 }
+    case 'speaking': return { amp: 0.6 * e, floor: 0.16, band: 0 }
+    case 'working': return { amp: 0.1, floor: 0.12, band: 0.55 }
+    case 'error': return { amp: 0.04, floor: 0.1, band: 0 }
+  }
+}
+
+/** Brightness 0–1 of one dot: two crossed waves drifting over the sphere, sharpened into ribbons of light. */
+export function lensLight(d: LensDot, phase: number, mood: LensMood, bandPhase: number): number {
+  const su = Math.sin(phase * 0.41), cu = Math.cos(phase * 0.41), sv = Math.sin(phase * 0.31), cv = Math.cos(phase * 0.31)
+  const u = d.x * cu + d.z * su, v = d.y * cv - d.z * sv
+  const wave = Math.sin(5.1 * (u + v * 0.46) + phase * 1.12) * Math.cos(5.1 * (v - u * 0.34) - phase * 0.82)
+  const body = (0.5 + 0.5 * wave) ** 2.6
+  const band = mood.band > 0 ? mood.band * Math.max(0, Math.sin(5 * Math.asin(clamp(d.y * 0.5 + 0.5) * 2 - 1) + bandPhase)) ** 2 * (0.76 + 0.24 * d.z) : 0
+  return clamp(mood.floor * (0.35 + 0.65 * body) + body * mood.amp * 1.9 + band * (0.08 + 0.92 * body))
 }
