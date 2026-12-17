@@ -27,10 +27,20 @@ test('Vibes and Neo share the T3 Code Sidebar V2; only an unstyled page (VS Code
     stamp(style)
     const t3 = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
     for (const s of ['data-app-sidebar="true"', 't3-side__toolbar', 'vibes-foot__settings', 't3-wordmark']) expect(t3).toContain(s)
+    expect(t3).toContain('<span class="t3-side__new-label">New thread</span>')
     expect(t3).not.toContain('sidebar-wordmark')
   }
   stamp(null)
   const classic = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
   for (const gone of ['t3-side__toolbar', 'vibes-foot']) expect(classic).not.toContain(gone)
   for (const s of ['sidebar-wordmark', 'Skills &amp; tools', 'Scheduled jobs', 'Search message history', '<span>Settings</span>']) expect(classic).toContain(s)
+})
+
+test('a working thread row is a dot and a timer, never a repeated status word', () => {
+  stamp('vibes')
+  const snap = { ...new Store().getSnapshot(), connection: 'online' as const, cwd: '/repo', currentId: 'c1', sessionKey: 'c1', currentTitle: 'Layout review', turnActive: true, turnSeconds: 4, turnCount: 1 }
+  const html = renderToStaticMarkup(createElement(Sidebar, { snap, page: null }))
+  expect(html).toContain('Layout review')
+  expect(html).toContain('<span class="sr-only">Working</span>')
+  expect(html).not.toContain('>acting<')
 })

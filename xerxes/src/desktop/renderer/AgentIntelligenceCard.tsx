@@ -120,7 +120,7 @@ export function AgentIntelligenceCard({ snap }: { snap: Snapshot }): ReactElemen
       <div className="tierlist">{INTELLIGENCE_TIERS.map(({ id, label, hint }) => {
         const tier = draft.tiers[id], choices = efforts[effortKey(tier)] ?? []
         const effortOptions = [{ value: '', label: 'Model default' }, ...choices.map(e => ({ value: e, label: e })), ...(tier.reasoning_effort && !choices.includes(tier.reasoning_effort) ? [{ value: tier.reasoning_effort, label: tier.reasoning_effort }] : [])]
-        const invalid = Boolean(problem && draft.default === id), modelHelp = `tier-model-help-${id}`
+        const invalid = Boolean(problem && draft.default === id)
         const setEffort = (reasoning_effort: string) => setTier(id, { reasoning_effort })
         return <section key={id} className="tiercard" aria-label={`${label} tier`}>
           <header className="tiercard__head">
@@ -129,7 +129,7 @@ export function AgentIntelligenceCard({ snap }: { snap: Snapshot }): ReactElemen
           </header>
           <div className="tiercard__fields">
             <div className="tiercard__field"><label htmlFor={`tier-provider-${id}`} id={`tier-provider-label-${id}`} className="tiercard__label">Provider</label><SelectField id={`tier-provider-${id}`} ariaLabelledBy={`tier-provider-label-${id}`} listLabel={`${label} tier provider`} value={tier.provider_profile} options={providerOptions} onChange={provider_profile => setTier(id, { provider_profile, reasoning_effort: '' })} /></div>
-            <div className="tiercard__field"><label htmlFor={`tier-models-${id}`} className="tiercard__label">Model</label><ScrollableCombobox id={`tier-models-${id}`} variant="field" value={tier.model} options={models[tier.provider_profile] ?? []} ariaInvalid={invalid} ariaDescribedBy={invalid ? `${modelHelp} tier-problem-error` : modelHelp} listLabel={`${label} tier models`} toggleLabel={`Show ${label} tier models`} spellCheck={false} onChange={model => setTier(id, { model, reasoning_effort: '' })} /><span id={modelHelp} className="row__s">Choose or type a model ID</span></div>
+            <div className="tiercard__field"><label htmlFor={`tier-models-${id}`} className="tiercard__label">Model</label><ScrollableCombobox id={`tier-models-${id}`} variant="field" value={tier.model} options={models[tier.provider_profile] ?? []} placeholder="Choose or type a model ID" ariaInvalid={invalid} {...(invalid ? { ariaDescribedBy: 'tier-problem-error' } : {})} listLabel={`${label} tier models`} toggleLabel={`Show ${label} tier models`} spellCheck={false} onChange={model => setTier(id, { model, reasoning_effort: '' })} /></div>
             <div className="tiercard__field tiercard__field--effort"><span id={`tier-effort-label-${id}`} className="tiercard__label">Reasoning effort</span>{effortOptions.length <= 8
               ? <SettingsChoices label={`${label} tier reasoning effort`} value={tier.reasoning_effort} disabled={!tier.model.trim()} options={effortOptions} onChange={setEffort} />
               : <SelectField id={`tier-effort-${id}`} ariaLabelledBy={`tier-effort-label-${id}`} listLabel={`${label} tier reasoning effort`} value={tier.reasoning_effort} disabled={!tier.model.trim()} options={effortOptions} onChange={setEffort} />}</div>

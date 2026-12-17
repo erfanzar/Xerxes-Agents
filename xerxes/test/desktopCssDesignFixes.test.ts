@@ -186,9 +186,9 @@ describe('Desktop CSS & design system fixes', () => {
   test('busy or focused composers never acquire the waiting effect', () => {
     expect(appCss).not.toContain('.decision-dock')
     expect(vibesCss).toContain('.vq__opts[data-compact]{display:flex;flex-flow:row wrap;')
-    // The moving monochrome ring is back only on the XERXES dock while it works (owner request); ordinary chat stays calm.
+    // The moving black/white/grey ring circles every working composer (chat and XERXES dock), keyed on data-working (owner request).
     expect([...vibesCss.matchAll(/([^{}]*)\{[^{}]*animation:x-aurora/g)].map(m => m[1]!.trim()))
-      .toEqual(['& .composer-wrap.supervisor__dock[data-working]:not(:has(>.voice-edge))::after'])
+      .toEqual(['& .composer-wrap:not(.agent-dock)[data-working]:not(:has(>.voice-edge))::after'])
     expect(vibesCss).not.toContain(':has(>.composer-status)::after')
     expect(vibesCss).toContain('.composer-wrap:not(.agent-dock):focus-within::after{opacity:.7}')
     expectMarkupContainsAll(appCss, ['.decision-edge{position:absolute;', '.decision-edge>canvas{display:block;', 'pointer-events:none'])
@@ -235,17 +235,9 @@ describe('Desktop CSS & design system fixes', () => {
     expect(neoCss).toContain("content:'❯';font:700 var(--ui-prose)/1.45 var(--mono)")
   })
 
-  test('the Xerxes theme lights the top of the Home screen, and only the Home screen', () => {
-    const scope = ":root[data-style='vibes'][data-palette='xerxes']:not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier"
-    expectMarkupContainsAll(vibesCss, [
-      `${scope} .app__body:has(.chat__body--home){\n  background:linear-gradient(90deg,transparent 18%,rgb(107 147 245 / 42%) 58%,transparent 96%) top/100% 1px no-repeat,radial-gradient(`,
-      '  & :is(.side,.chat),&>.desktop-rail,&>.desktop-rail:not(.t3-surface-launcher)>header{background:transparent}',
-      '@keyframes x-edge-drift{from{background-position:0% 0}to{background-position:100% 0}}',
-      ":root[data-style='vibes'][data-palette='xerxes']:is([data-perf-paused='true'],[data-window-unfocused],[data-occluded]):not([data-backdrop]):not([data-host='vscode']):not(#vibes):not(#motion) .atelier .app__body:has(.chat__body--home) .chat__head{animation-play-state:paused}",
-    ])
-    expectNone(vibesCss, [`${scope}{\n  & .app__body{background:`, '& :is(.side,.chat){background:transparent}'])
-    expect(vibesCss.split('x-edge-drift 26s').length).toBe(2)
-    expect(vibesCss).toMatch(/& \.settings-topbar\{background:linear-gradient\([^}]+,var\(--x-screen\)\}/)
+  test('no blue accent glow lights the Home screen, the chat header or the Settings top bar (owner request)', () => {
+    expectNone(vibesCss, ['x-edge-drift', 'rgb(107 147 245', 'rgb(52 107 241', 'rgb(124 92 255', 'rgb(27 78 216', 'rgb(109 76 230', '.chat__body.chat__body--home{background:radial-gradient('])
+    expect(vibesCss).not.toMatch(/\.app__body:has\(\.chat__body--home\)\{\s*background:/)
   })
 })
 

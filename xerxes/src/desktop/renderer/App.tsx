@@ -37,7 +37,7 @@ import { draftKey, readDraft, readDraftImages, updateDraftImages, transitionDraf
 import type { TaskTemplate } from '../freshTask.js'
 import { CHAT_MIN_WIDTH, PANEL_SIZES, REVIEW_LIST_SIZE, PanelDivider, panelWidthOf, usePanelLayout, vibesPanelLayout } from './layout.js'
 import { handleDialogEscape, useDialogFocus } from './dialogFocus.js'
-import { createTranscriptWindow, isDisclosedActivity } from './activityGroups.js'
+import { createTranscriptWindow, isDisclosedActivity, type ReplyEnd } from './activityGroups.js'
 import { chatTurnLinks, TurnNavigator } from './TurnNavigator.js'
 export { replyEnds } from './activityGroups.js'
 import { approvalTitle, thinkingHeadingOf } from './activityPhrase.js'
@@ -1396,7 +1396,7 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     setRewindRequest({ target, sessionKey: snap.sessionKey, scope: sessionScope }); setRewindError(null)
     const trimmed = target.text.trim(); setRewindRestorePrompt(Boolean(trimmed && trimmed !== 'Continue after the runtime restart'))
   }, [sessionScope, snap.sessionKey])
-  const rewindCtx = useMemo(() => ({ disabled: snap.turnActive || snap.connection !== 'online' || snap.navigating !== null, onRequest: openRewindDialog }), [snap.turnActive, snap.connection, snap.navigating, openRewindDialog])
+  const rewindCtx = useMemo(() => ({ disabled: snap.turnActive || snap.connection !== 'online' || snap.navigating !== null, retryable: !isExternalAcp, onRequest: openRewindDialog }), [snap.turnActive, snap.connection, snap.navigating, isExternalAcp, openRewindDialog])
 
   if (offline && blocks.length === 0 && !question && !approval && !failedCard) return <div className="stream" ref={ref}><Offline cwd={snap.cwd} error={snap.error} /></div>
 
@@ -1407,7 +1407,12 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
     try {
       const result = await store.rewindToMessage({ ...(rewindTarget.messageIndex !== undefined ? { messageIndex: rewindTarget.messageIndex } : {}), ...(rewindTarget.text ? { text: rewindTarget.text } : {}), inclusive: true })
       if (result.superseded || !sameSession()) return
-      if (!result.ok) { setRewindError(result.error || 'Could not rewind this conversation.'); return }
+      if (!result.ok) { setRewindError(result.error || (rewindTarget.retry ? 'Could not retry this reply.' : 'Could not rewind this conversation.')); return }
+      if (rewindTarget.retry) {
+        const prompt = rewindPromptToRestore(result, true, rewindTarget.text)
+        setRewindRequest(null); if (prompt) void store.submit(prompt)
+        return
+      }
       const restore = rewindPromptToRestore(result, rewindRestorePrompt, rewindTarget.text)
       setRewindRequest(null); if (restore) prefillComposerPrompt(restore)
     } finally { setRewindBusy(false) }
@@ -1440,10 +1445,10 @@ function Stream({ snap }: { snap: Snapshot }): ReactElement {
       {!empty && <TurnNavigator scope={JSON.stringify(['chat', snap.storageScope, snap.cwd, snap.currentId || snap.sessionKey])}
         turns={turns} stream={ref} unpin={unpin} expand={() => setWindowLimit(groupCount)} />}
       {rewindTarget && (
-        <ActionDialog title="Rewind conversation?" confirmLabel="Rewind" busyLabel="Rewinding…" busy={rewindBusy} disabled={snap.navigating !== null} destructive {...(rewindError ? { error: rewindError } : {})} onCancel={() => { if (!rewindBusy) { setRewindRequest(null); setRewindError(null) } }} onConfirm={() => void confirmRewind()}>
-          <p>Removes this message and every reply after it from this conversation.</p>
+        <ActionDialog title={rewindTarget.retry ? 'Retry this reply?' : 'Rewind conversation?'} confirmLabel={rewindTarget.retry ? 'Retry' : 'Rewind'} busyLabel={rewindTarget.retry ? 'Retrying…' : 'Rewinding…'} busy={rewindBusy} disabled={snap.navigating !== null} destructive={!rewindTarget.retry} {...(rewindError ? { error: rewindError } : {})} onCancel={() => { if (!rewindBusy) { setRewindRequest(null); setRewindError(null) } }} onConfirm={() => void confirmRewind()}>
+          <p>{rewindTarget.retry ? 'Removes this reply and sends your message again. Changes it made to files stay as they are.' : 'Removes this message and every reply after it from this conversation.'}</p>
           {rewindTarget.text.trim() && <blockquote className="rewind-dialog__preview">{rewindTarget.text.trim().length > 220 ? `${rewindTarget.text.trim().slice(0, 219)}…` : rewindTarget.text.trim()}</blockquote>}
-          {rewindTarget.text.trim() && rewindTarget.text.trim() !== 'Continue after the runtime restart' && (
+          {!rewindTarget.retry && rewindTarget.text.trim() && rewindTarget.text.trim() !== 'Continue after the runtime restart' && (
             <label className="rewind-dialog__check"><input type="checkbox" checked={rewindRestorePrompt} onChange={e => setRewindRestorePrompt(e.currentTarget.checked)} /><span>Put message back in the composer to edit and resend</span></label>
           )}
           {isExternalAcp && <p className="rewind-dialog__note">For external runtimes, this rewinds the Xerxes transcript and clears local errors.</p>}
@@ -1528,14 +1533,20 @@ export const ActivityGroup = memo(function ActivityGroup({ blocks, active, turnA
   return <ToolTimelineGroup blocks={blocks} active={active} turnActive={turnActive} />
 })
 
-const ReplyEnds = createContext<ReadonlyMap<number, { readonly text: string; readonly latest: boolean }>>(new Map())
+const ReplyEnds = createContext<ReadonlyMap<number, ReplyEnd>>(new Map())
 const QueuedFollowUps = createContext<Snapshot['queue']>([])
-export interface RewindTarget { readonly messageIndex?: number; readonly text: string }
-const RewindContext = createContext<{ readonly disabled: boolean; readonly onRequest: (target: RewindTarget) => void } | null>(null)
+export interface RewindTarget { readonly messageIndex?: number; readonly text: string; readonly retry?: boolean }
+const RewindContext = createContext<{ readonly disabled: boolean; readonly retryable: boolean; readonly onRequest: (target: RewindTarget) => void } | null>(null)
 
 function ReplyActionRow({ blockId }: { blockId: number }): ReactElement | null {
-  const end = useContext(ReplyEnds).get(blockId)
-  return end ? <div className={`msg__actions msg__actions--reply${end.latest ? ' is-latest' : ''}`}><CopyButton icon text={end.text} label="Copy reply" /></div> : null
+  const end = useContext(ReplyEnds).get(blockId), rewind = useContext(RewindContext)
+  if (!end) return null
+  // Retry only on the latest reply: on an older one it would also discard every later turn.
+  const prompt = end.latest && rewind?.retryable ? end.prompt : undefined
+  return <div className={`msg__actions msg__actions--reply${end.latest ? ' is-latest' : ''}`}>
+    <CopyButton icon text={end.text} label="Copy reply" />
+    {prompt && rewind && <button type="button" className="copybtn copybtn--icon msg__retry-btn" disabled={rewind.disabled} aria-label="Retry reply" title={rewind.disabled ? 'Stop the active turn before retrying' : 'Send your message again for a new reply'} onClick={e => { e.stopPropagation(); rewind.onRequest({ ...(prompt.messageIndex !== undefined ? { messageIndex: prompt.messageIndex } : {}), text: prompt.text, retry: true }) }}><Icon name="retry" size={14} /></button>}
+  </div>
 }
 
 function AttachmentImage({ url, number }: { url: string; number: number }): ReactElement {
@@ -2354,7 +2365,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
   const steerBtn = snap.turnActive && (hasText || images.length > 0) ? <button type="button" className="cchip composer__text composer__steer" disabled={Boolean(steerBlock)} title={steerBlock ?? (liveAntigravitySteer ? 'Send a live follow-up now when supported (⌘⏎)' : 'Stop the running step and send this message now (⌘⏎)')} onClick={() => void send('steer')}>Steer now</button> : null
 
   return (
-    <div className="composer-wrap" onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"],.hints,.composer__images')) { e.preventDefault(); ref.current?.focus() } }}>
+    <div className="composer-wrap" data-working={snap.turnActive || snap.compacting || snap.submissionPending || snap.steeringPending || sending ? '' : undefined} onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"],.hints,.composer__images')) { e.preventDefault(); ref.current?.focus() } }}>
       {hints && (
         <div className="hints">
           <div className="hints__header"><strong>{externalAcp ? `${snap.acpBinding!.name} commands & skills` : 'Commands & skills'}</strong><span>{hints.items.length} available</span></div>

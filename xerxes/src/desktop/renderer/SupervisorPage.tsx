@@ -323,7 +323,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           {watchAvailable && <ControlPill name="Watch" value={watchChip === undefined ? 'Off' : watchChip.replace(/^Watching · /, '')} tone={watchChip === undefined ? 'off' : watch.rows.some(r => r.active && (r.stats?.anomalies.length ?? 0) > 0) ? 'warn' : 'on'} expanded={controlsTab === 'watch'} onClick={() => openTab('watch')} />}
           <ControlPill name="Model" value={modelChipText(config)} tone={modelTone(config)} expanded={controlsTab === 'model'} disabled={supervisor.phase === 'unsupported'} title={unconfigured ? 'Choose a model for XERXES' : `Model: ${modelChipText(config)}`} onClick={() => openTab('model')} />
           {props.voiceBridge && !activeDot && !isVscodeHost() && <LiveVoiceButton bridge={props.voiceBridge} disabled={voicePhase !== 'idle'} />}
-          {safetyAvailable && <button type="button" className="btn" aria-haspopup="dialog" aria-expanded={controlsTab === 'safety'} onClick={() => openTab('safety')}>Safety</button>}
+          {safetyAvailable && <button type="button" className="xpill" aria-haspopup="dialog" aria-expanded={controlsTab === 'safety'} onClick={() => openTab('safety')}><span className="xpill__name">Safety</span></button>}
         </div>
         <div className="supervisor__connection" role="group" aria-label="Connection">
           {props.onSwitchHost && (

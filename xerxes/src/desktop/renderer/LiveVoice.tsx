@@ -488,10 +488,10 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
 export function LiveVoiceButton({ bridge, disabled }: { bridge?: LocalDaemonBridge; disabled: boolean }): ReactElement {
   const start = useContext(StartVoice)
   const label = bridge ? 'Start live voice' : 'Start live voice in this chat'
-  return <button className={bridge ? 'btn' : 'cchip composer__icon'} type="button" disabled={disabled || !start}
+  return <button className={bridge ? 'xpill' : 'cchip composer__icon'} type="button" disabled={disabled || !start}
     onClick={() => start?.(bridge ? { bridge } : { chat: voiceChatTarget(store.getSnapshot()) })} title={label} aria-label={label}>
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+    <svg width={bridge ? 14 : 16} height={bridge ? 14 : 16} viewBox="0 0 16 16" aria-hidden="true" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
       <path d="M2 7v2M5 4v8M8 2v12M11 5v6M14 7v2" />
-    </svg>{bridge && ' Live voice'}
+    </svg>{bridge && <span className="xpill__name">Live voice</span>}
   </button>
 }

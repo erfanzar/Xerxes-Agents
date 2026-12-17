@@ -84,6 +84,14 @@ const statusDotTone = (s: string): 'working' | 'failed' | 'waiting' | 'idle' =>
   s === 'working' || s === 'running' ? 'working' : s === 'failed' || s === 'error' ? 'failed' : s === 'waiting' ? 'waiting' : 'idle'
 const folderStatusDot = (rows: readonly { readonly status: string }[]): 'failed' | 'working' | null =>
   rows.some(r => statusDotTone(r.status) === 'failed') ? 'failed' : rows.some(r => statusDotTone(r.status) === 'working') ? 'working' : null
+// Words appear only for states that need the user (waiting, failed); working and offline are a dot plus screen-reader text.
+const STATUS_WORD = { working: 'Working', failed: 'Failed', waiting: 'Needs input', offline: 'Offline' } as const
+type SlotStatus = keyof typeof STATUS_WORD
+const slotStatusOf = (offline: boolean | undefined, tone: 'working' | 'failed' | 'waiting' | 'idle'): SlotStatus | null =>
+  tone === 'waiting' && !offline ? 'waiting' : tone === 'working' || tone === 'failed' ? tone : offline ? 'offline' : null
+function BranchLabel({ branch }: { readonly branch: string }): ReactElement {
+  return <span className="t3-thread__branch-label"><T3Icon name="gitBranch" size={11} className="t3-thread__branch-ico" /><span className="t3-thread__branch">{branch}</span></span>
+}
 const focusFirstMenuItem = (p: HTMLElement): void => { p.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true }) }
 const revealLabel = (): string => {
   if (typeof navigator === 'undefined') return 'Reveal in Finder'
@@ -238,13 +246,11 @@ export function T3Sidebar({
   const renderStatus = (r: T3SidebarRow, tone: 'working' | 'failed' | 'waiting' | 'idle', age: string, dot: boolean, variant: 'inbox' | 'folder' | 'snoozed', wakeAt?: number): ReactNode => {
     const start = tone === 'working' ? (r.current && snap.turnActive && snap.turnStartedAt != null ? snap.turnStartedAt : r.turnStartedAt) : undefined
     const ageEl = tone === 'working' && (start != null || (r.current && snap.turnActive)) ? <ElapsedClock active since={start} baseSeconds={r.current ? snap.turnSeconds : 0} format={elapsedOf} className="sess__age" /> : age ? <span className="sess__age">{age}</span> : null
-    if (tone === 'waiting' && !r.offline) return <span className="t3-thread__status" data-status="waiting"><span>Needs input</span>{ageEl}</span>
-    if (tone === 'working' || tone === 'failed' || r.offline) {
-      const st = tone === 'working' ? 'working' : tone === 'failed' ? 'failed' : 'offline'
-      return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span>{tone === 'working' ? 'acting' : st}</span>{ageEl}</span>
-    }
+    const st = slotStatusOf(r.offline, tone)
+    if (st === 'waiting' || st === 'failed') return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span className="t3-thread__word">{STATUS_WORD[st]}</span>{ageEl}</span>
+    if (st === 'working' || st === 'offline') return <span className="t3-thread__status" data-status={st}>{dot && <span className="sess__dot" data-status={st} />}<span className="sr-only">{STATUS_WORD[st]}</span>{ageEl}</span>
     if (variant === 'snoozed' && wakeAt) return <span className="t3-thread__snooze-badge"><T3Icon name="alarmClock" size={11} /><span>{formatSnoozeRemaining(wakeAt, now)}</span></span>
-    return dot ? <span className="t3-thread__status" data-status="idle"><span className="sess__dot" data-status="idle" /><span>idle</span>{ageEl}</span> : age ? <span className="sess__age t3-thread__age">{age}</span> : null
+    return age ? <span className="sess__age t3-thread__age">{age}</span> : null
   }
 
   const renderCard = (r: T3SidebarRow, variant: 'inbox' | 'folder' | 'snoozed' | 'settled'): ReactElement => {
@@ -261,6 +267,7 @@ export function T3Sidebar({
     const tone = statusDotTone(r.status), pinned = pinnedSet.has(r.id), snoozed = isSnoozedActive(inbox.snoozed, r.id, now), wakeAt = inbox.snoozed[r.id], snoozeOpen = snoozeMenuId === r.id
     const branch = r.branch || (r.contextId === undefined && r.cwd && r.cwd === snap.cwd ? snap.branch : ''), prov: AgentBrandProvider = r.provider ?? (r.current ? activeProvider : 'xerxes')
     const age = r.current && !r.age && tone !== 'working' ? 'now' : r.age, nested = variant === 'folder', rich = nested && r.current && Boolean(branch)
+    const slot = slotStatusOf(r.offline, tone)
     return (
       <div key={r.id} className={`t3-thread-wrap${nested ? ' t3-thread-wrap--nested' : ''}${r.current ? ' is-current' : ''}${r.offline ? ' is-offline' : ''}${snoozeOpen ? ' has-menu' : ''}`}
         data-thread-id={r.id} data-thread-status={r.offline && tone === 'idle' ? 'offline' : tone} data-thread-provider={prov}>
@@ -271,17 +278,17 @@ export function T3Sidebar({
           {nested ? (
             <div className="t3-thread__nested-body">
               <div className="t3-thread__nested-top">
-                {(tone === 'working' || tone === 'failed') && <span className="sess__dot t3-thread__nested-dot" data-status={tone} />}
+                <span className="t3-thread__slot" aria-hidden="true">{slot && <span className="sess__dot t3-thread__nested-dot" data-status={slot} />}</span>
                 <span className="sess__t t3-thread__title">{title}</span>
                 <span className="t3-thread__right">{renderStatus(r, tone, age, false, variant, wakeAt)}{!rich && prov !== 'xerxes' && <span className="t3-thread__provider t3-thread__provider--inline" aria-hidden="true"><RuntimeBrandIcon provider={prov} size={12} /></span>}</span>
               </div>
-              {rich && <div className="t3-thread__sub"><span className="t3-thread__branch">{branch || ''}</span><span className="t3-thread__provider" aria-hidden="true"><RuntimeBrandIcon provider={prov} size={13} /></span></div>}
+              {rich && <div className="t3-thread__sub t3-thread__sub--nested"><BranchLabel branch={branch} />{prov !== 'xerxes' && <span className="t3-thread__provider" aria-hidden="true"><RuntimeBrandIcon provider={prov} size={13} /></span>}</div>}
             </div>
           ) : (
             <div className="t3-thread__card">
               <div className="t3-thread__meta"><ProjectMonogram name={proj} seed={r.cwd} size={14} /><span className="t3-thread__project">{proj}</span>{showHost && <span className="t3-thread__host">· {host}</span>}<span className="t3-thread__spacer" /><span className="t3-thread__right">{renderStatus(r, tone, age, true, variant, wakeAt)}</span></div>
               <div className="t3-thread__title-row"><span className="sess__t t3-thread__title">{title}</span></div>
-              <div className="t3-thread__sub"><span className="t3-thread__branch">{branch || ''}</span><span className="t3-thread__provider" aria-hidden="true"><RuntimeBrandIcon provider={prov} size={13} /></span></div>
+              <div className="t3-thread__sub">{branch ? <BranchLabel branch={branch} /> : <span className="t3-thread__branch" />}{prov !== 'xerxes' && <span className="t3-thread__provider" aria-hidden="true"><RuntimeBrandIcon provider={prov} size={13} /></span>}</div>
             </div>
           )}
         </button>
@@ -319,6 +326,12 @@ export function T3Sidebar({
           <button type="button" className="t3-icon-btn" disabled={!canGoBack} title="Back" aria-label="Go back" onClick={onGoBack}><T3Icon name="arrowLeft" size={14} /></button>
           <button type="button" className="t3-icon-btn" disabled={!canGoForward} title="Forward" aria-label="Go forward" onClick={onGoForward}><T3Icon name="arrowRight" size={14} /></button>
         </div>
+      </div>
+
+      <div className="t3-side__new-row">
+        <button type="button" className="t3-side__new" disabled={!online} title={snap.cwd ? `New thread in ${workspaceName(snap.cwd)} (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})` : `New thread (${isMacPlatform() ? '⌘N' : 'Ctrl+N'})`} aria-label="New thread" aria-keyshortcuts={isMacPlatform() ? 'Meta+N' : 'Control+N'} onClick={() => { if (!snap.turnActive) onOpen(null); store.newChat() }}>
+          <T3Icon name="squarePen" size={14} /><span className="t3-side__new-label">New thread</span><kbd className="t3-side__new-kbd" aria-hidden="true">{isMacPlatform() ? '⌘N' : 'Ctrl+N'}</kbd>
+        </button>
       </div>
 
       <div className="t3-side__toolbar">
@@ -369,7 +382,6 @@ export function T3Sidebar({
         </div>
 
         <button type="button" className={`t3-icon-btn t3-side__toolbtn${importOpen ? ' is-active' : ''}`} disabled={!online} title="Import chat from Antigravity, Claude Code, Codex, or ACP…" aria-label="Import chat from runtime" onClick={() => { setScopeOpen(false); setAddProjectOpen(false); setImportRuntime('all'); setImportOpen(true) }}><T3Icon name="download" size={14} /></button>
-        <button type="button" className="t3-icon-btn t3-side__toolbtn t3-side__new" disabled={!online} title={snap.cwd ? `New thread in ${workspaceName(snap.cwd)} (⌘N)` : 'New thread (⌘N)'} aria-label="New thread" onClick={() => { if (!snap.turnActive) onOpen(null); store.newChat() }}><T3Icon name="squarePen" size={14} /></button>
       </div>
 
       <ImportChatModal open={importOpen} initialRuntime={importRuntime} {...(snap.cwd ? { currentCwd: snap.cwd } : {})} onClose={() => setImportOpen(false)} onImported={() => onOpen(null)} />

@@ -809,10 +809,23 @@ test('a reply gets one copy row under its last paragraph, copying the whole repl
   const settled = replyEnds(blocks.map(b => (b.kind === 'agent' ? { ...b, streaming: false } : b)) as Snapshot['blocks'], false)
   expect([...settled.keys()]).toEqual([4, 6])
   expect(settled.get(4)!.latest).toBe(false)
-  expect(settled.get(6)).toEqual({ text: 'Working on it', latest: true })
+  expect(settled.get(6)).toEqual({ text: 'Working on it', latest: true, prompt: { text: 'second' } })
   const html = render(snapshot({ blocks: blocks.slice(0, 4) }))
   expect(html.match(/aria-label="Copy reply"/g)?.length).toBe(1)
   expect(html).not.toContain('>Copy reply<')
+})
+
+test('only the newest answered reply to a plain typed message offers Retry', () => {
+  const user = (id: number, text: string, extra: Record<string, unknown> = {}) => ({ id, kind: 'user', text, ...extra })
+  const agent = (id: number, text: string) => ({ id, kind: 'agent', text, streaming: false })
+  const ends = (blocks: unknown[], active = false) => replyEnds(blocks as Snapshot['blocks'], active)
+  expect(ends([user(1, 'fix it', { messageIndex: 4 }), agent(2, 'Done.')]).get(2)).toEqual({ text: 'Done.', latest: true, prompt: { text: 'fix it', messageIndex: 4 } })
+  expect(ends([user(1, 'fix it'), agent(2, 'Done.'), user(3, 'and this')]).get(2)!.prompt).toBeUndefined()
+  expect(ends([user(1, 'fix it'), user(2, 'summary', { contextSummary: true }), agent(3, 'Done.')]).get(3)!.prompt).toEqual({ text: 'fix it' })
+  for (const extra of [{ images: ['data:image/png;base64,AA=='] }, { followUp: true }]) expect(ends([user(1, 'look', extra), agent(2, 'Seen.')]).get(2)!.prompt).toBeUndefined()
+  expect(ends([user(1, '/compact'), agent(2, 'ok')]).get(2)!.prompt).toBeUndefined()
+  expect(render(snapshot({ blocks: [user(1, 'fix it'), agent(2, 'Done.')] as unknown as Snapshot['blocks'] }))).toContain('aria-label="Retry reply"')
+  expect(render(snapshot({ blocks: [user(1, 'fix it'), agent(2, 'Done.'), user(3, 'and this')] as unknown as Snapshot['blocks'] }))).not.toContain('aria-label="Retry reply"')
 })
 
 test('Markdown files open rendered with their front matter as a table; other files stay source', () => {

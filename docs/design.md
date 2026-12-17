@@ -18,7 +18,7 @@ Consistency comes from shared tokens and primitives, never from hand-matching st
 
 ## 2. Surface Ladder & Color Calibration
 
-Avoid flat pitch-black voids (`#000000` on every pane). The default `Xerxes` theme has a pure-black canvas, so its planes separate with quiet, 1-step tonal shifts (`#111111` cards and popovers, `#141414` fills, `#242424` hairlines) instead of heavy borders or muddy shadows. The built-in stylesheet ladder below is the `Obsidian` theme (the default until 2026-12, when the two traded names):
+Avoid flat pitch-black voids (`#000000` on every pane). The default `Xerxes` theme has a pure-black canvas, so its planes separate with quiet, 1-step tonal shifts (`#0b0b0b` sidebar, `#111111` cards and popovers, `#141414` fills, `#242424` hairlines) instead of heavy borders or muddy shadows. The built-in stylesheet ladder below is the `Obsidian` theme (the default until 2026-12, when the two traded names):
 
 | Surface Role | Token | Obsidian Dark (built-in) | Paseo Dark | Obsidian Light (built-in) |
 | --- | --- | --- | --- | --- |
@@ -104,6 +104,7 @@ Separate **text/icon status colors** from **6px status dots** so dense lists sta
 - **Status dots** (dedicated high-chroma 90% gamut band, solid crisp 6px circles with **zero glowing `box-shadow` halos**):
   - Dark: `--x-dot-done: #35c264`, `--x-dot-failed: #f7796d`, `--x-dot-needs: #db932e`, `--x-dot-working: #5caaf6`
   - Light: `--x-dot-done: #299f51`, `--x-dot-failed: #f12e2f`, `--x-dot-needs: #b37824`, `--x-dot-working: #268ae0`
+- **Words only for what needs the user:** dense rows such as sidebar threads spell out `Needs input` and `Failed`; a working row is a dot plus a muted timer, never a repeated status word. Every row reserves the dot slot so titles stay aligned.
 
 ---
 
@@ -121,7 +122,7 @@ Separate **text/icon status colors** from **6px status dots** so dense lists sta
 
 ## 9. Forbidden Patterns
 
-- Flat `#000000` on every pane: the default `Xerxes` theme keeps pure black to the canvas and sidebar, with cards, fills and hairlines one step up.
+- Flat `#000000` on every pane: the default `Xerxes` theme keeps pure black to the canvas only. The sidebar sits one step up (`#0b0b0b`) so it reads as its own plane, with cards, fills and hairlines above it.
 - `font-weight: 500` or `600` on ordinary sidebar thread rows or Settings card row titles (`400` in `--x-title` carries the row; `500` belongs to section headers, titles, and buttons).
 - Double-bordered segmented controls (a bordered active item inside a bordered segmented rail).
 - Neon bloom `box-shadow` halos around 6px status dots.

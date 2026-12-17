@@ -38,19 +38,45 @@ export function groupActivity(blocks: readonly Block[], approvalToolId?: string)
   return groups
 }
 
-export function replyEnds(blocks: readonly Block[], turnActive: boolean): ReadonlyMap<number, { readonly text: string; readonly latest: boolean }> {
-  const ends = new Map<number, { text: string; latest: boolean }>()
-  let parts: string[] = [], last: number | undefined, newest: number | undefined
+export interface ReplyPrompt { readonly text: string; readonly messageIndex?: number }
+export interface ReplyEnd { readonly text: string; readonly latest: boolean; readonly prompt?: ReplyPrompt }
+
+const RESTART_PROMPT = 'Continue after the runtime restart'
+
+// Only a plain typed message can be sent again as-is: images, slash commands, steers and unsent drafts cannot.
+function retryPromptOf(block: Extract<Block, { kind: 'user' }>): ReplyPrompt | undefined {
+  const text = block.text.trim()
+  if (!text || block.contextSummary || block.unsent || block.followUp || block.images?.length || text.startsWith('/') || text === RESTART_PROMPT) return undefined
+  return { text: block.text, ...(block.messageIndex !== undefined ? { messageIndex: block.messageIndex } : {}) }
+}
+
+export function replyEnds(blocks: readonly Block[], turnActive: boolean): ReadonlyMap<number, ReplyEnd> {
+  const ends = new Map<number, { text: string; latest: boolean; prompt?: ReplyPrompt }>()
+  let parts: string[] = [], last: number | undefined, newest: number | undefined, prompt: ReplyPrompt | undefined, unanswered = false
   const close = () => {
-    if (last !== undefined && parts.length) { ends.set(last, { text: parts.join('\n\n'), latest: false }); newest = last }
+    if (last !== undefined && parts.length) { ends.set(last, { text: parts.join('\n\n'), latest: false, ...(prompt ? { prompt } : {}) }); newest = last; unanswered = false }
     parts = []; last = undefined
   }
   for (const block of blocks) {
-    if (block.kind === 'user' && !block.contextSummary) close()
+    // A compaction summary sits inside a turn: it neither ends the reply nor replaces its prompt.
+    if (block.kind === 'user') { if (!block.contextSummary) { close(); prompt = retryPromptOf(block); unanswered = true } }
     else if (block.kind === 'agent' && !block.streaming && block.text.trim()) { parts.push(block.text.trim()); last = block.id }
   }
   if (!turnActive) close()
-  if (newest) ends.get(newest)!.latest = true
+  if (newest !== undefined) {
+    const end = ends.get(newest)!
+    end.latest = true
+    // A newer message without a reply (failed or still running) follows this one, so retrying here would drop it.
+    if (unanswered) delete end.prompt
+  }
+  return ends
+}
+
+function withoutLatestPrompt(ends: ReadonlyMap<number, ReplyEnd>): ReadonlyMap<number, ReplyEnd> {
+  for (const [id, end] of ends) {
+    if (!end.latest || !end.prompt) continue
+    const next = new Map(ends); next.set(id, { text: end.text, latest: true }); return next
+  }
   return ends
 }
 
@@ -63,7 +89,7 @@ function sameBlockList(a: readonly Block[] | undefined, b: readonly Block[]): bo
 export function createTranscriptWindow() {
   let history: readonly Block[] = []
   let groups: ReturnType<typeof keyedActivityGroups> = []
-  let ends = replyEnds([], false)
+  let ends = replyEnds([], false), activeEnds = ends
   let previousTool: string | undefined
   let previousTail: ReturnType<typeof keyedActivityGroups> = []
   return (blocks: readonly Block[], active: boolean, limit: number, approvalToolId?: string) => {
@@ -77,6 +103,7 @@ export function createTranscriptWindow() {
     if (history.length !== boundary || history.some((b, i) => b !== blocks[i])) {
       history = blocks.slice(0, boundary)
       ends = replyEnds(history, false)
+      activeEnds = withoutLatestPrompt(ends)
       groups = keyedActivityGroups(history, approvalToolId)
       previousTool = approvalToolId
     } else if (previousTool !== approvalToolId) {
@@ -94,6 +121,8 @@ export function createTranscriptWindow() {
     const shownGroups = hiddenGroupCount >= groups.length
       ? tail.slice(hiddenGroupCount - groups.length)
       : groups.slice(hiddenGroupCount).concat(tail)
-    return { ends, shownGroups, groupCount, hiddenGroupCount }
+    // While a turn runs, its message follows the newest settled reply, which therefore cannot be retried.
+    const head = blocks[boundary], liveTurn = active && head?.kind === 'user' && !head.contextSummary
+    return { ends: liveTurn ? activeEnds : ends, shownGroups, groupCount, hiddenGroupCount }
   }
 }

@@ -20,7 +20,9 @@ const MATH_OPEN_RE = /^\s*(\$\$|\\\[)(.*)$/
 const TABLE_DIVIDER_RE = /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/
 const HR_RE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/
 const HEADING_RE = /^\s*(#{1,6})\s+(.+?)\s*#*\s*$/
-const CHECK_RE = /^(\s*)[-*+]\s+\[([ xX])]\s*(.*)$/
+const CHECK_RE = /^(\s*)[-*+]\s+\[([ xX~])]\s*(.*)$/
+type TaskState = 'todo' | 'doing' | 'done'
+const taskState = (mark: string): TaskState => mark === '~' ? 'doing' : mark.toLowerCase() === 'x' ? 'done' : 'todo'
 const BULLET_RE = /^(\s*)[-*+]\s+(.*)$/
 const ORDERED_RE = /^(\s*)(\d+)[.)]\s+(.*)$/
 const QUOTE_RE = /^\s*>\s?(.*)$/
@@ -298,7 +300,7 @@ function inlinePieces(line: string, bareUrls = true): ReactNode[] {
   return pieces
 }
 
-interface DesktopListLine { readonly indent: number; readonly ordered: boolean; readonly start: number; readonly checked: boolean | null; text: string }
+interface DesktopListLine { readonly indent: number; readonly ordered: boolean; readonly start: number; readonly checked: TaskState | null; text: string }
 interface DesktopListNode { readonly line: DesktopListLine; readonly children: DesktopListNode[] }
 
 function nestDesktopList(lines: readonly DesktopListLine[]): DesktopListNode[] {
@@ -317,8 +319,8 @@ function nestDesktopList(lines: readonly DesktopListLine[]): DesktopListNode[] {
 function renderDesktopListNodes(nodes: readonly DesktopListNode[], keyPrefix: string): ReactElement {
   const first = nodes[0]
   const items = nodes.map((node, i) => (
-    <li key={i} className={node.line.checked === null ? undefined : 'md__check'}>
-      {node.line.checked === null ? null : <span className={`md__box${node.line.checked ? ' is-done' : ''}`}>{node.line.checked ? <Icon name="check" size={11} /> : null}</span>}
+    <li key={i} className={node.line.checked === null ? undefined : 'md__check'} data-task={node.line.checked ?? undefined}>
+      {node.line.checked === null ? null : <span className={`md__box${node.line.checked === 'done' ? ' is-done' : node.line.checked === 'doing' ? ' is-doing' : ''}`} role="img" aria-label={node.line.checked === 'done' ? 'Done' : node.line.checked === 'doing' ? 'In progress' : 'To do'}>{node.line.checked === 'done' ? <Icon name="check" size={11} /> : null}</span>}
       <span className="md__item">
         {inlinePieces(node.line.text)}
         {node.children.length > 0 ? renderDesktopListNodes(node.children, `${keyPrefix}-${i}`) : null}
@@ -672,7 +674,7 @@ function parseMarkdownLines(lines: readonly string[], prefix: string, streaming:
     if (c0 === 45 || c0 === 42 || c0 === 43 || c0 === 95) {
       if (HR_RE.test(line)) { flushAll(); out.push(<hr key={`${prefix}-r${key++}`} />); continue }
       const check = CHECK_RE.exec(line)
-      if (check) { flushParagraph(); list.push({ indent: check[1]!.replace(/\t/g, '    ').length, ordered: false, start: 1, text: check[3]!, checked: check[2]!.toLowerCase() === 'x' }); continue }
+      if (check) { flushParagraph(); list.push({ indent: check[1]!.replace(/\t/g, '    ').length, ordered: false, start: 1, text: check[3]!, checked: taskState(check[2]!) }); continue }
       const bullet = BULLET_RE.exec(line)
       if (bullet) { flushParagraph(); list.push({ indent: bullet[1]!.replace(/\t/g, '    ').length, ordered: false, start: 1, text: bullet[2]!, checked: null }); continue }
     }

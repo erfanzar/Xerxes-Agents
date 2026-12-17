@@ -295,6 +295,9 @@ details[open]>summary::marker{content:"▾\00a0\00a0"}
 .md ol>li{display:list-item}
 .md ol > li::before { content: none; }
 .md__box{flex:none;width:11px;height:11px;border-radius:var(--r-xs);border:1px solid var(--x-separator);font-size:8px;line-height:1;color:var(--x-backdrop);display:inline-flex;align-items:center;justify-content:center;transform:translateY(1px)}
+.md__box.is-doing{border-color:var(--x-accent-text,var(--x-accent));background:linear-gradient(90deg,var(--x-accent-text,var(--x-accent)) 50%,transparent 50%)}
+.md li[data-task='done']>.md__item{color:var(--x-secondary)}
+.md li[data-task='doing']>.md__item{color:var(--x-title);font-weight:500}
 .md code{background:var(--x-card);border:1px solid var(--x-hairline);border-radius:var(--r-xs);padding:0 4px;font-size:11px}
 .md strong{color:var(--x-strong);font-weight:600}
 .md hr{border:0;border-top:1px solid var(--x-hairline);margin:8px 0}
