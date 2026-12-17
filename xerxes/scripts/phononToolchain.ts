@@ -12,9 +12,11 @@
  * can report the real engine and reason at runtime.
  */
 
-import { cp, lstat, mkdir, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
+
+import { machOExecutableProblems } from './machO.js'
 
 export const PHONON_HELPER = 'xerxes-phonon'
 export const PHONON_NOTICE = 'Phonon-LICENSE.txt'
@@ -118,26 +120,10 @@ export function missingCargoMessage(lookup: Extract<CargoLookup, { ok: false }>)
   ].join('\n')
 }
 
-const MACHO_CPU: Readonly<Record<string, number>> = { arm64: 0x0100000c, x64: 0x01000007 }
-
 /** Check the compiled helper: a non-trivial executable Mach-O for this CPU
  * (or a universal binary containing it). Returns problems, empty when valid. */
 export async function validatePhononHelper(path: string, arch: string = process.arch, platform: string = process.platform): Promise<string[]> {
-  let info
-  try { info = await lstat(path) } catch { return [`Phonon helper is missing at ${path}.`] }
-  if (!info.isFile()) return [`Phonon helper at ${path} is not a regular file.`]
-  const problems: string[] = []
-  if ((info.mode & 0o111) === 0) problems.push(`Phonon helper at ${path} is not executable.`)
-  if (info.size < MIN_HELPER_BYTES) problems.push(`Phonon helper at ${path} is only ${info.size} bytes; the build output looks truncated.`)
-  if (platform !== 'darwin') return problems
-  const handle = await open(path, 'r')
-  const header = Buffer.alloc(8)
-  try { await handle.read(header, 0, 8, 0) } finally { await handle.close() }
-  const magic = header.readUInt32LE(0), want = MACHO_CPU[arch]
-  if (magic === 0xfeedfacf) {
-    if (want !== undefined && header.readUInt32LE(4) !== want) problems.push(`Phonon helper at ${path} was built for a different CPU than ${arch}.`)
-  } else if (header.readUInt32BE(0) !== 0xcafebabe) problems.push(`Phonon helper at ${path} is not a 64-bit macOS executable.`)
-  return problems
+  return machOExecutableProblems(path, 'Phonon helper', { arch, platform, minBytes: MIN_HELPER_BYTES })
 }
 
 /** The notice that must travel with the helper and model downloads. */

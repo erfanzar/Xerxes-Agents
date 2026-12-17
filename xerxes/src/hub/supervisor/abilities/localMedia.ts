@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { accessSync, constants, lstatSync } from 'node:fs'
 import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, extname, isAbsolute, join } from 'node:path'
@@ -32,11 +33,26 @@ export interface MediaTurn {
   close(): void
 }
 
-export function mediaExecutable(name: 'ffmpeg' | 'ffprobe', which = Bun.which): string {
+/** The macOS app ships LGPL ffmpeg and ffprobe in `ffmpeg/` beside its packaged CLI (`Contents/Resources/runtime`). */
+export const BUNDLED_MEDIA_DIR = join(import.meta.dir, 'ffmpeg')
+
+/** The app's own copy first, then PATH and the Homebrew prefixes. */
+export function mediaExecutable(name: 'ffmpeg' | 'ffprobe', which = Bun.which, bundledDir = BUNDLED_MEDIA_DIR): string {
+  const bundled = join(bundledDir, name)
+  if (executableFile(bundled)) return bundled
   const path = [...(process.env.PATH ?? '').split(delimiter).filter(isAbsolute), '/opt/homebrew/bin', '/usr/local/bin'].join(delimiter)
   const exe = which(name, { PATH: path })
   if (!exe) throw new Error(`${name} missing. Install FFmpeg with ffprobe to view local media.`)
   return exe
+}
+
+/** A regular executable file; links and folders are not followed. */
+function executableFile(path: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch { return false }
 }
 
 export async function mediaPath(root: string, raw: string, ownerText?: string): Promise<string> {

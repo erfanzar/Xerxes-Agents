@@ -8,6 +8,7 @@ import { chmod, cp, lstat, mkdir, readdir, readFile, rename, rm, writeFile } fro
 import { dirname, join, resolve } from 'node:path'
 
 import { DIST_DIR, PACKAGE_DIR, readPackageVersion, REPO_ROOT, runCommand } from './buildCommon.js'
+import { buildFfmpeg, checkFfmpegTools, FFMPEG_RUNTIME_DIR, FFMPEG_TOOLS, installFfmpeg, signatureProblems } from './ffmpegBundle.js'
 import { validatePackagedVoice } from './phononToolchain.js'
 
 const productName = 'Xerxes Agents'
@@ -63,6 +64,8 @@ async function packageDesktopMac(): Promise<void> {
   // Refuse to wrap a desktop build that silently lost the Phonon voice.
   const voiceBuild = await validatePackagedVoice(join(DIST_DIR, 'desktop'))
   if (!voiceBuild.phonon) console.warn(`Packaging a deliberate fallback-voice build: ${voiceBuild.reason}`)
+  // LGPL ffmpeg and ffprobe for local media, built (or reused from the cache) before the bundle is touched.
+  const ffmpeg = await buildFfmpeg()
 
   await mkdir(packageOutputDirectory, { recursive: true })
   await rm(applicationBundle, { recursive: true, force: true })
@@ -79,6 +82,7 @@ async function packageDesktopMac(): Promise<void> {
   await copyDesktopRuntimeAssets(DIST_DIR, runtimeDir)
   if (existsSync(join(DIST_DIR, 'mobile'))) await cp(join(DIST_DIR, 'mobile'), join(runtimeDir, 'mobile'), { recursive: true })
   await buildUpdateHelper(runtimeDir)
+  await installFfmpeg(ffmpeg, runtimeDir, resources)
 
   await cp(process.execPath, join(resources, 'bun'))
   await chmod(join(resources, 'bun'), 0o755)
@@ -110,18 +114,38 @@ async function packageDesktopMac(): Promise<void> {
   const identity = process.env.XERXES_SIGN_IDENTITY?.trim() || (await findIdentity(['-v'], line => line.includes('Developer ID Application') ? line.match(/"([^"]+)"/)?.[1] : undefined))
   if (identity) {
     await signForRelease(applicationBundle, identity)
+    await checkSignedFfmpeg(applicationBundle)
     if (!(await notarizeIfPossible(applicationBundle))) console.warn('signed but not notarized — set ASC key credentials to notarize')
   } else {
     const local = await findIdentity([], line => parseLocalSigningIdentity(line))
     if (local) {
+      await signFfmpeg(applicationBundle, local, false)
       await run('codesign', ['--force', '--deep', '--sign', local, applicationBundle])
       console.warn(`signed with the local identity "${LOCAL_SIGNING_NAME}" — permissions persist on this Mac; downloads still need a Developer ID`)
     } else {
+      await signFfmpeg(applicationBundle, '-', false)
       await run('codesign', ['--force', '--deep', '--sign', '-', applicationBundle])
       console.warn('no Developer ID or local signing identity — ad-hoc signed; macOS forgets privacy permissions on every update and downloads will be quarantine-blocked')
     }
+    await checkSignedFfmpeg(applicationBundle)
   }
   console.log(`packaged ${applicationBundle}`)
+}
+
+/** Sign the FFmpeg tools before the bundle seal (`--deep` does not reach Resources). Hardened runtime and
+ * no entitlements: they JIT nothing and load only macOS libraries, so library validation holds. */
+async function signFfmpeg(bundle: string, identity: string, timestamp: boolean): Promise<void> {
+  const dir = join(bundle, 'Contents/Resources/runtime', FFMPEG_RUNTIME_DIR)
+  for (const tool of FFMPEG_TOOLS) {
+    await run('codesign', ['--force', '--options', 'runtime', timestamp ? '--timestamp' : '--timestamp=none', '--sign', identity, join(dir, tool)])
+  }
+}
+
+/** After the seal: both tools verify strictly, keep the hardened runtime, and still run and report the LGPL. */
+async function checkSignedFfmpeg(bundle: string): Promise<void> {
+  const dir = join(bundle, 'Contents/Resources/runtime', FFMPEG_RUNTIME_DIR)
+  const problems = [...await signatureProblems(dir), ...await checkFfmpegTools(dir)]
+  if (problems.length) throw new Error(['The bundled FFmpeg tools failed their post-signing checks.', ...problems].join('\n'))
 }
 
 /** SHA-1 of the local signing identity in a `security find-identity -p codesigning` listing. */
@@ -165,6 +189,7 @@ async function signForRelease(bundle: string, identity: string): Promise<void> {
       if (/\.(dylib|node)$/.test(entry)) await run('codesign', ['--force', '--options', 'runtime', '--timestamp', '--sign', identity, join(speechEngine, entry)])
     }
   }
+  await signFfmpeg(bundle, identity, true)
   await sign(join(bundle, 'Contents/Resources/bun'))
   await sign(bundle)
 }

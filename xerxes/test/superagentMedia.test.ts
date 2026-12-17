@@ -3,7 +3,7 @@
 
 import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import { link, mkdir, open, readdir, readFile, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { chmod, link, mkdir, open, readdir, readFile, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
@@ -156,11 +156,43 @@ test('non-media files and folders are refused by both viewing tools', async () =
 test('missing FFmpeg reports the dependency and checks Homebrew even with a short PATH', () => {
   for (const name of ['ffmpeg', 'ffprobe'] as const) {
     let path = ''
-    expect(() => mediaExecutable(name, (_, opts) => { path = opts?.PATH ?? ''; return null })).toThrow(name + ' missing')
+    expect(() => mediaExecutable(name, (_, opts) => { path = opts?.PATH ?? ''; return null }, '/nonexistent/xerxes-ffmpeg')).toThrow(name + ' missing')
     expect(path).toContain('/opt/homebrew/bin')
     expect(path).toContain('/usr/local/bin')
   }
 })
+
+test('the app\'s bundled FFmpeg wins over PATH, and PATH still serves when the bundle has no usable copy', () => withTempDir(async dir => {
+  const bundled = join(dir, 'ffmpeg'), elsewhere = join(dir, 'elsewhere')
+  await Promise.all([mkdir(bundled), mkdir(elsewhere)])
+  for (const name of ['ffmpeg', 'ffprobe'] as const) {
+    const searched: string[] = []
+    const which = (command: string) => { searched.push(command); return `/opt/homebrew/bin/${command}` }
+    const exe = join(bundled, name)
+    // Missing: PATH and Homebrew.
+    expect(mediaExecutable(name, which, bundled)).toBe(`/opt/homebrew/bin/${name}`)
+    // Present but not executable, a folder, or a link: refused, so PATH still serves.
+    await writeFile(exe, '#!/bin/sh\n')
+    await chmod(exe, 0o644)
+    expect(mediaExecutable(name, which, bundled)).toBe(`/opt/homebrew/bin/${name}`)
+    await unlink(exe)
+    await mkdir(exe)
+    await chmod(exe, 0o755)
+    expect(mediaExecutable(name, which, bundled)).toBe(`/opt/homebrew/bin/${name}`)
+    await rmdir(exe)
+    const target = join(elsewhere, name)
+    await writeFile(target, '#!/bin/sh\n', { mode: 0o755 })
+    await symlink(target, exe)
+    expect(mediaExecutable(name, which, bundled)).toBe(`/opt/homebrew/bin/${name}`)
+    await unlink(exe)
+    expect(searched).toEqual([name, name, name, name])
+    // A regular executable file in the bundle wins without consulting PATH.
+    await writeFile(exe, '#!/bin/sh\n', { mode: 0o755 })
+    expect(mediaExecutable(name, which, bundled)).toBe(exe)
+    expect(mediaExecutable(name, () => null, bundled)).toBe(exe)
+    expect(searched).toHaveLength(4)
+  }
+}, 'xerxes-media-bundled-'))
 
 test('unknown models, non-local workspaces and private data policies refuse before reading', async () => {
   expect(mediaVision({ ...profile, provider: 'claude-code' }, 'claude-code/opus')).toBe(true)
