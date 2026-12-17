@@ -1,0 +1,1 @@
+Fix the DAG topological sort and incremental artifact cache bugs in `src/graph/`. `test/repro.test.ts` fails on diamond build graphs: shared dependencies execute multiple times and invalidating an upstream node leaves downstream dependents serving stale cached artifacts. Ensure dependency cycles throw an error mentioning `cycle` and unrelated cached subgraphs remain intact.

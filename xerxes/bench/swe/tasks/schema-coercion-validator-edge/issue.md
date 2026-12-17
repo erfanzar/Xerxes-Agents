@@ -1,0 +1,1 @@
+Fix the payload coercion and validation bugs in `src/schema/`. `test/repro.test.ts` fails when coercing and validating legitimate falsy values such as `retryCount: "0"` and `dryRun: "false"`. Ensure invalid strings, whitespace numbers, and numeric bounds (`min: 0`, `max: 0`) behave strictly.

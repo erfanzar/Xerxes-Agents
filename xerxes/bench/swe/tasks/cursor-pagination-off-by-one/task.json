@@ -1,0 +1,13 @@
+{
+  "id": "cursor-pagination-off-by-one",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "native-3",
+  "groundTruthFiles": [
+    "src/pagination/paginator.ts",
+    "src/services/exportJob.ts"
+  ]
+}

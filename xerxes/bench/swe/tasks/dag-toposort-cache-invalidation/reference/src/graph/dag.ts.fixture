@@ -1,0 +1,19 @@
+export interface DagNode { readonly id: string; readonly deps: readonly string[] }
+export function topologicalSort(nodes: readonly DagNode[]): string[] {
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const order: string[] = []
+  const state = new Map<string, 'visiting' | 'visited'>()
+  const visit = (id: string): void => {
+    const cur = state.get(id)
+    if (cur === 'visited') return
+    if (cur === 'visiting') throw new Error(`Dependency cycle detected involving "${id}"`)
+    const node = byId.get(id)
+    if (!node) throw new Error(`Unknown dependency node: ${id}`)
+    state.set(id, 'visiting')
+    for (const dep of node.deps) visit(dep)
+    state.set(id, 'visited')
+    order.push(id)
+  }
+  for (const node of nodes) visit(node.id)
+  return order
+}

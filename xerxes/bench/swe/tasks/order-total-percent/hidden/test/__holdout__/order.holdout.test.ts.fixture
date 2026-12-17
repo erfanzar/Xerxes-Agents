@@ -1,0 +1,13 @@
+import { expect, test } from 'bun:test'
+import { orderTotal } from '../../src/order.ts'
+import { applyDiscount } from '../../src/pricing/discount.ts'
+import { addTax } from '../../src/pricing/tax.ts'
+
+test('discount and tax each use whole percents, including a 100% discount', () => {
+  expect(orderTotal(2500, { taxPct: 10 })).toBe(2750)
+  expect(orderTotal(8000, { discountPct: 25 })).toBe(6000)
+  expect(orderTotal(2500, { discountPct: 10, taxPct: 8 })).toBe(2430)
+  expect(orderTotal(8000, { discountPct: 100, taxPct: 8 })).toBe(0)
+  expect(applyDiscount(10000, 25)).toBeCloseTo(7500, 6)
+  expect(addTax(10000, 5)).toBeCloseTo(10500, 6)
+})

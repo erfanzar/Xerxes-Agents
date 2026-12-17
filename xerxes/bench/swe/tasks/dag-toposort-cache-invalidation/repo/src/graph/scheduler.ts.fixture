@@ -1,0 +1,27 @@
+import { ArtifactCache } from './artifactCache.js'
+import { topologicalSort, type DagNode } from './dag.js'
+export interface BuildTaskNode extends DagNode { compute(depOutputs: Readonly<Record<string, string>>): string }
+export class BuildScheduler {
+  private readonly nodes: readonly BuildTaskNode[]
+  private readonly byId: ReadonlyMap<string, BuildTaskNode>
+  private readonly cache = new ArtifactCache<string>()
+  constructor(nodes: readonly BuildTaskNode[]) {
+    this.nodes = nodes
+    this.byId = new Map(nodes.map(n => [n.id, n]))
+    for (const n of nodes) this.cache.registerDependencies(n.id, n.deps)
+  }
+  invalidate(nodeId: string): void { this.cache.invalidate(nodeId) }
+  buildAll(): Record<string, string> {
+    const outputs: Record<string, string> = {}
+    for (const id of topologicalSort(this.nodes)) {
+      if (this.cache.has(id)) { outputs[id] = this.cache.get(id)!; continue }
+      const node = this.byId.get(id)!
+      const depOutputs: Record<string, string> = {}
+      for (const dep of node.deps) depOutputs[dep] = outputs[dep] ?? this.cache.get(dep)!
+      const built = node.compute(depOutputs)
+      this.cache.set(id, built)
+      outputs[id] = built
+    }
+    return outputs
+  }
+}

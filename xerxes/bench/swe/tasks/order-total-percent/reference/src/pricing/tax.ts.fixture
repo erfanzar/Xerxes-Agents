@@ -1,0 +1,4 @@
+/** Price including sales tax. ratePct is a whole percent: 8 means 8%. */
+export function addTax(cents: number, ratePct: number): number {
+  return cents + (cents * ratePct) / 100
+}

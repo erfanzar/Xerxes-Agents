@@ -1,0 +1,19 @@
+import { expect, test } from 'bun:test'
+import { topologicalSort } from '../../src/graph/dag.js'
+import { BuildScheduler } from '../../src/graph/scheduler.js'
+test('throws descriptive error when graph contains a dependency cycle', () => {
+  expect(() => topologicalSort([{ id: 'init', deps: [] }, { id: 'a', deps: ['c'] }, { id: 'b', deps: ['a'] }, { id: 'c', deps: ['b'] }])).toThrow(/cycle/i)
+})
+test('selective invalidation preserves cached outputs of unrelated subgraphs', () => {
+  let baseRev = '1', docsRuns = 0, lintDocsRuns = 0
+  const s = new BuildScheduler([
+    { id: 'base', deps: [], compute: () => baseRev },
+    { id: 'api', deps: ['base'], compute: d => `api:${d.base}` },
+    { id: 'cli', deps: ['api'], compute: d => `cli:${d.api}` },
+    { id: 'docs', deps: [], compute: () => { docsRuns += 1; return 'docs:ok' } },
+    { id: 'lint-docs', deps: ['docs'], compute: d => { lintDocsRuns += 1; return `lint(${d.docs})` } },
+  ])
+  expect(s.buildAll().cli).toBe('cli:api:1'); expect(docsRuns).toBe(1); expect(lintDocsRuns).toBe(1)
+  baseRev = '2'; s.invalidate('base')
+  expect(s.buildAll().cli).toBe('cli:api:2'); expect(docsRuns).toBe(1); expect(lintDocsRuns).toBe(1)
+})

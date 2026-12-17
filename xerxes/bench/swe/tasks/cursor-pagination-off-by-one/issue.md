@@ -1,0 +1,1 @@
+Fix the keyset cursor pagination bugs across `src/pagination/` and `src/services/`. `test/repro.test.ts` fails because multi-page pagination skips boundary items and produces uneven batch sizes across `auditFeed` and `exportJob`. Preserve composite `(timestampMs, id)` ordering and all baseline tests.

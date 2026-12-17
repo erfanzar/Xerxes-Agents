@@ -1,0 +1,1 @@
+Fix the async stream cancellation resource leak across `src/stream/`. `bun test` currently fails `test/repro.test.ts`: aborting an in-flight stream pipeline leaves acquired resources open and fails to close the source async iterator. Ensure pre-existing baseline tests keep passing and handle all cancellation / early-termination paths cleanly.

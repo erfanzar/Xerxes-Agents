@@ -1,0 +1,13 @@
+{
+  "id": "async-stream-cancel-race",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "native-4",
+  "groundTruthFiles": [
+    "src/stream/abortLatch.ts",
+    "src/stream/pipeline.ts"
+  ]
+}

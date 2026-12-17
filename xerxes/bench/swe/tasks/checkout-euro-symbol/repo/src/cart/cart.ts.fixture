@@ -1,0 +1,9 @@
+export interface CartLine {
+  readonly name: string
+  readonly unitCents: number
+  readonly qty: number
+}
+
+export function cartTotalCents(lines: readonly CartLine[]): number {
+  return lines.reduce((sum, line) => sum + line.unitCents * line.qty, 0)
+}

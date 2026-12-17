@@ -1,0 +1,13 @@
+{
+  "id": "schema-coercion-validator-edge",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "native-3",
+  "groundTruthFiles": [
+    "src/schema/coercer.ts",
+    "src/schema/validator.ts"
+  ]
+}

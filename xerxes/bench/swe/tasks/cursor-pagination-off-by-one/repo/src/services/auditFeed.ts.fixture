@@ -1,0 +1,5 @@
+import { paginateRecords, type PaginatedPage, type TimestampedRecord } from '../pagination/paginator.js'
+export interface AuditEvent extends TimestampedRecord { readonly actor: string; readonly action: string }
+export function fetchAuditFeedPage(events: readonly AuditEvent[], limit: number, after?: string): PaginatedPage<AuditEvent> {
+  return paginateRecords(events, { limit, ...(after === undefined ? {} : { after }) })
+}

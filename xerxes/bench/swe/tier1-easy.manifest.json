@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "tier1-easy",
+  "private": [
+    "tasks/checkout-euro-symbol",
+    "tasks/word-count-whitespace",
+    "tasks/order-total-percent",
+    "tasks/array-chunk-helper",
+    "tasks/latency-summary-sort",
+    "tasks/greetings-module-missing"
+  ]
+}

@@ -1,0 +1,1 @@
+export { capitalizeWords, countWords } from './words.ts'

@@ -1,0 +1,8 @@
+import { expect, test } from 'bun:test'
+import { parseAndValidate } from '../src/schema/validator.js'
+import type { SchemaSpec } from '../src/schema/types.js'
+const s: SchemaSpec = { host: { type: 'string', required: true }, port: { type: 'number', required: true, min: 1024, max: 65535 }, tls: { type: 'boolean', required: true } }
+test('coerces and validates valid positive configuration', () => {
+  expect(parseAndValidate({ host: 'api.local', port: '8080', tls: 'true' }, s)).toEqual({ ok: true, data: { host: 'api.local', port: 8080, tls: true } })
+})
+test('rejects missing required fields', () => { expect(parseAndValidate({ port: '8080', tls: 'true' }, s).ok).toBe(false) })

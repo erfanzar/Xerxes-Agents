@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { chunk } from '../../src/utils/index.ts'
+
+test('chunk: exact multiples, oversize groups and empty input', () => {
+  expect(chunk([1, 2, 3, 4, 5, 6, 7], 3)).toEqual([[1, 2, 3], [4, 5, 6], [7]])
+  expect(chunk([1, 2, 3, 4], 2)).toEqual([[1, 2], [3, 4]])
+  expect(chunk([1, 2], 5)).toEqual([[1, 2]])
+  expect(chunk([], 3)).toEqual([])
+})

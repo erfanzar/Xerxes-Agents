@@ -1,0 +1,13 @@
+{
+  "id": "dag-toposort-cache-invalidation",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "native-4",
+  "groundTruthFiles": [
+    "src/graph/dag.ts",
+    "src/graph/artifactCache.ts"
+  ]
+}

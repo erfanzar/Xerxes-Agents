@@ -1,0 +1,12 @@
+import type { SchemaSpec } from './types.js'
+export function coercePayload(raw: Readonly<Record<string, unknown>>, schema: SchemaSpec): Record<string, unknown> {
+  const coerced: Record<string, unknown> = {}
+  for (const [key, spec] of Object.entries(schema)) {
+    const value = raw[key]
+    if (value === undefined || value === null) { coerced[key] = undefined; continue }
+    if (spec.type === 'boolean' && typeof value === 'string') { coerced[key] = Boolean(value); continue }
+    if (spec.type === 'number' && typeof value === 'string') { coerced[key] = Number(value); continue }
+    coerced[key] = value
+  }
+  return coerced
+}

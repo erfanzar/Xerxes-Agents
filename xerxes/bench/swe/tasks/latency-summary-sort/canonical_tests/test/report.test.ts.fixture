@@ -1,0 +1,11 @@
+import { expect, test } from 'bun:test'
+import { latencyReport } from '../src/stats/report.ts'
+
+test('report for a small sorted sample', () => {
+  expect(latencyReport([1, 2, 3])).toBe('min 1ms / median 2ms / max 3ms')
+})
+
+test('report for mixed-magnitude samples', () => {
+  expect(latencyReport([5, 40, 100])).toBe('min 5ms / median 40ms / max 100ms')
+  expect(latencyReport([9, 80, 11, 10])).toBe('min 9ms / median 10.5ms / max 80ms')
+})

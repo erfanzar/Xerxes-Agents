@@ -1,0 +1,13 @@
+import { expect, test } from 'bun:test'
+import { collectPipeline } from '../src/stream/pipeline.js'
+test('mid-stream abort closes source iterator and releases resources', async () => {
+  const controller = new AbortController()
+  let activeHandles = 0, sourceClosed = false
+  async function* items() { try { yield 'alpha'; yield 'beta'; yield 'gamma' } finally { sourceClosed = true } }
+  const out = await collectPipeline({
+    source: items(), signal: controller.signal,
+    onAcquireResource: () => { activeHandles += 1; return () => { activeHandles -= 1 } },
+    transform: async v => { if (v === 'beta') controller.abort(); return v.toUpperCase() },
+  })
+  expect(out).toEqual(['ALPHA']); expect(sourceClosed).toBe(true); expect(activeHandles).toBe(0)
+})

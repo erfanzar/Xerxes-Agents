@@ -1,0 +1,11 @@
+import { expect, test } from 'bun:test'
+import { orderTotal } from '../src/order.ts'
+
+test('no discount and no tax keeps the subtotal', () => {
+  expect(orderTotal(4200)).toBe(4200)
+  expect(orderTotal(4200, { discountPct: 0, taxPct: 0 })).toBe(4200)
+})
+
+test('a 10% discount then 8% tax on 100.00 gives 97.20', () => {
+  expect(orderTotal(10000, { discountPct: 10, taxPct: 8 })).toBe(9720)
+})

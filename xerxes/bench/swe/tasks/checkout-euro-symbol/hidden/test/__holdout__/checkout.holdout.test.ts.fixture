@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { checkoutSummary } from '../../src/checkout/summary.ts'
+
+test('every euro total uses the euro sign; other currencies are unchanged', () => {
+  expect(checkoutSummary([], 'EUR')).toBe('Total: \u20AC0.00')
+  expect(checkoutSummary([{ name: 'book', unitCents: 1999, qty: 1 }], 'EUR')).toBe('Total: \u20AC19.99')
+  expect(checkoutSummary([{ name: 'tea', unitCents: 305, qty: 1 }], 'GBP')).toBe('Total: \u00A33.05')
+  expect(checkoutSummary([{ name: 'gum', unitCents: 50, qty: 2 }], 'USD')).toBe('Total: $1.00')
+})

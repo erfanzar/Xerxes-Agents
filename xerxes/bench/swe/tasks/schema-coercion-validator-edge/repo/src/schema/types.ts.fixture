@@ -1,0 +1,4 @@
+export type FieldKind = 'string' | 'number' | 'boolean'
+export interface FieldSpec { readonly type: FieldKind; readonly required?: boolean; readonly min?: number; readonly max?: number }
+export type SchemaSpec = Readonly<Record<string, FieldSpec>>
+export type ValidationResult = { readonly ok: true; readonly data: Record<string, string | number | boolean | undefined> } | { readonly ok: false; readonly errors: readonly string[] }

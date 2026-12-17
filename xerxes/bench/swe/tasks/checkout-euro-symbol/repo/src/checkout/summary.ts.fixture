@@ -1,0 +1,6 @@
+import { cartTotalCents, type CartLine } from '../cart/cart.ts'
+import { formatMoney } from '../shared/money.ts'
+
+export function checkoutSummary(lines: readonly CartLine[], currency: string): string {
+  return 'Total: ' + formatMoney(cartTotalCents(lines), currency)
+}

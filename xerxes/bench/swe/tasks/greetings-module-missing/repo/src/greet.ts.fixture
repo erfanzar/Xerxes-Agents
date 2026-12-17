@@ -1,0 +1,7 @@
+import { DEFAULT_LOCALE, GREETINGS } from './greetings.ts'
+
+/** "Hello, Ana!" in the requested locale; unknown locales fall back to the default one. */
+export function greet(name: string, locale: string = DEFAULT_LOCALE): string {
+  const word = GREETINGS[locale] ?? GREETINGS[DEFAULT_LOCALE]
+  return word + ', ' + name + '!'
+}

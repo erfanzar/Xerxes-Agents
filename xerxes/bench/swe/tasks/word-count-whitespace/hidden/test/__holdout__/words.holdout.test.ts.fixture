@@ -1,0 +1,10 @@
+import { expect, test } from 'bun:test'
+import { countWords } from '../../src/text/index.ts'
+
+test('whitespace runs and blank text', () => {
+  expect(countWords('a  b \n\n c')).toBe(3)
+  expect(countWords('  padded words here  ')).toBe(3)
+  expect(countWords('single')).toBe(1)
+  expect(countWords('')).toBe(0)
+  expect(countWords(' \n\t ')).toBe(0)
+})

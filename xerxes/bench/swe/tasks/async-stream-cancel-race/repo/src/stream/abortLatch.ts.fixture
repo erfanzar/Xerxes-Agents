@@ -1,0 +1,20 @@
+export interface AbortLatch {
+  readonly aborted: boolean
+  onCleanup(fn: () => Promise<void> | void): void
+  runCleanups(): Promise<void>
+}
+export function createAbortLatch(signal?: AbortSignal): AbortLatch {
+  let isAborted = false
+  let cleaned = false
+  const cleanups: Array<() => Promise<void> | void> = []
+  signal?.addEventListener('abort', () => { isAborted = true }, { once: true })
+  return {
+    get aborted(): boolean { return isAborted },
+    onCleanup(fn) { cleanups.push(fn) },
+    async runCleanups(): Promise<void> {
+      if (cleaned) return
+      cleaned = true
+      for (let i = cleanups.length - 1; i >= 0; i -= 1) await cleanups[i]?.()
+    },
+  }
+}

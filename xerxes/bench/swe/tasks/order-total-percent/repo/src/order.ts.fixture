@@ -1,0 +1,13 @@
+import { applyDiscount } from './pricing/discount.ts'
+import { addTax } from './pricing/tax.ts'
+
+export interface OrderOptions {
+  readonly discountPct?: number
+  readonly taxPct?: number
+}
+
+/** Final order total in whole cents: the discount applies first, then tax. */
+export function orderTotal(subtotalCents: number, options: OrderOptions = {}): number {
+  const discounted = applyDiscount(subtotalCents, options.discountPct ?? 0)
+  return Math.round(addTax(discounted, options.taxPct ?? 0))
+}

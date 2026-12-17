@@ -1,0 +1,11 @@
+import { expect, test } from 'bun:test'
+import { parseAndValidate } from '../../src/schema/validator.js'
+test('enforces min: 0 and max: 0 bounds on negative and positive values', () => {
+  expect(parseAndValidate({ retryCount: '-3' }, { retryCount: { type: 'number', required: true, min: 0 } }).ok).toBe(false)
+  expect(parseAndValidate({ delta: '2' }, { delta: { type: 'number', required: true, max: 0 } }).ok).toBe(false)
+})
+test('rejects whitespace-only numeric strings and invalid boolean strings while supporting 0/1/TRUE/FALSE', () => {
+  expect(parseAndValidate({ retryCount: '   ' }, { retryCount: { type: 'number', required: true, min: 0 } }).ok).toBe(false)
+  expect(parseAndValidate({ enabled: 'definitely' }, { enabled: { type: 'boolean', required: true } }).ok).toBe(false)
+  expect(parseAndValidate({ a: '0', b: '1', c: 'FALSE', d: 'TRUE' }, { a: { type: 'boolean', required: true }, b: { type: 'boolean', required: true }, c: { type: 'boolean', required: true }, d: { type: 'boolean', required: true } })).toEqual({ ok: true, data: { a: false, b: true, c: false, d: true } })
+})

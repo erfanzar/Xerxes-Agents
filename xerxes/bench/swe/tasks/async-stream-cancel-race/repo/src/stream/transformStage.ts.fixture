@@ -1,0 +1,7 @@
+import type { AbortLatch } from './abortLatch.js'
+export type TransformStageOutcome<TOut> = { readonly cancelled: true } | { readonly cancelled: false; readonly value: TOut }
+export async function runTransformStage<TIn, TOut>(item: TIn, index: number, transform: (i: TIn, idx: number) => Promise<TOut> | TOut, latch: AbortLatch): Promise<TransformStageOutcome<TOut>> {
+  if (latch.aborted) return { cancelled: true }
+  const value = await transform(item, index)
+  return latch.aborted ? { cancelled: true } : { cancelled: false, value }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "lru-get-recency",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "small-2",
+  "groundTruthFiles": [
+    "src/lru.ts"
+  ]
+}

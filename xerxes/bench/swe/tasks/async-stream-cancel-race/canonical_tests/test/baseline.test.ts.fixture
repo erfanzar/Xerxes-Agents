@@ -1,0 +1,8 @@
+import { expect, test } from 'bun:test'
+import { collectPipeline } from '../src/stream/pipeline.js'
+test('transforms full stream and releases acquired resources on completion', async () => {
+  let activeHandles = 0
+  async function* words() { yield 'one'; yield 'two'; yield 'three' }
+  const out = await collectPipeline({ source: words(), onAcquireResource: () => { activeHandles += 1; return () => { activeHandles -= 1 } }, transform: i => i.toUpperCase() })
+  expect(out).toEqual(['ONE', 'TWO', 'THREE']); expect(activeHandles).toBe(0)
+})

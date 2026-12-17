@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "tier1",
+  "private": [
+    "tasks/async-stream-cancel-race",
+    "tasks/cursor-pagination-off-by-one",
+    "tasks/schema-coercion-validator-edge",
+    "tasks/dag-toposort-cache-invalidation",
+    "tasks/slugify-separators",
+    "tasks/lru-get-recency"
+  ]
+}

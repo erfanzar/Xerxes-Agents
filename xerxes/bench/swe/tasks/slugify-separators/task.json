@@ -1,0 +1,12 @@
+{
+  "id": "slugify-separators",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "small-1",
+  "groundTruthFiles": [
+    "src/slug.ts"
+  ]
+}

@@ -4,7 +4,7 @@
 
 | Tsconfig (`check:*`) | Mod/Lib/Extra Flags | `types` | `include` & Ownership |
 | --- | --- | --- | --- |
-| `xerxes/tsconfig.json` (`runtime`) | `ESNext`/`bundler`/`ESNext,DOM`; `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `isolatedModules` | `["bun"]` | `src/**/*.ts`, `test/**/*.ts` (excl `ui`, `desktop/renderer`, `vscode`; checks `desktop/main`, `hub`, `client`, `acp`, `swarm`) |
+| `xerxes/tsconfig.json` (`runtime`) | `ESNext`/`bundler`/`ESNext,DOM`; `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `isolatedModules` | `["bun"]` | `src/**/*.ts`, `test/**/*.ts`, `bench/**/*.ts` (excl `ui`, `desktop/renderer`, `vscode`; checks `desktop/main`, `hub`, `client`, `acp`, `swarm`) |
 | `xerxes/tsconfig.ui.json` (`ui`) | `ES2023`/`nodenext`/`ES2023` (no DOM) | `["bun","node"]` | `src/ui/**/*.{d.ts,ts,tsx}` (excl `__tests__`; `.js` imports) |
 | `xerxes/tsconfig.desktop.json` (`desktop`) | `ES2023`/`bundler`/`ES2023,DOM`; `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` | `["bun","node"]` | `src/desktop/**`, **`src/vscode/ui/**/*.tsx`** |
 | `xerxes/tsconfig.vscode.json` (`vscode`) | `ES2023`/`bundler`/`ES2023,DOM`; `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes` | **`["node","vscode"]`** | **`src/vscode/*.ts`** (no `bun`; `ui/` -> `desktop`) |
@@ -19,7 +19,7 @@
 - **Tools/LSP/MCP/Security**: `executors/toolRegistry.ts`, `tools/`, `lsp/` (32), `mcp/` (1k), `security/` (`PolicyEngine`, `DataBoundary`, `CommandSandbox`, `SandboxRouter`, `promptScanner`, `hubIdentityVerifier`).
 - **Session/Memory/Runtime/Ext**: `session/` (`DaemonTranscriptStore` CAS+`.jsonl`), `context/` (`assembleContextLayers` vs `<turn-context>`, `ContextCompressor`), `memory/` (`AgentMemory`, `LessonStore`), `runtime/` (`bootstrap`, `projectWorkspace`, `leanPrompt`, `goal*`, `subagentWorktrees`, `reflection`), `tasks/`, `extensions/` (`SkillRegistry`, `skillLint`, `harnessLint`, 12 hooks, `ProjectPlugins`).
 - **Channels/ACP/Swarms/Agents**: `{channels,cron,api-server,audit,bridge,cortex,workspace,images,local,operators,docs,maintenance}/` (15+ channels, `wx` lease, `COMMAND_REGISTRY`, `GitScm`, CDP `BrowserManager`), `acp/`, `swarm/`, `agents/` (`default/*.yaml`, `SubAgentManager`).
-- **Surfaces/Hub/Repo**: `ui/`, `desktop/`, `vscode/`, `client/`, `mobile/` (PWA+WASM voice), `hub/`+`slack-broker/`, `xerxes/playground/` (6), `xerxes/skills/` (119), `docs/`, `examples/` (8), `packaging/runtime/`.
+- **Surfaces/Hub/Repo**: `ui/`, `desktop/`, `vscode/`, `client/`, `mobile/` (PWA+WASM voice), `hub/`+`slack-broker/`, `xerxes/playground/` (6), `xerxes/bench/swe/`, `xerxes/skills/` (119), `docs/`, `examples/` (8), `packaging/runtime/`.
 
 ## 3. Build Dependency Graph
 

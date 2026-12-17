@@ -1,0 +1,6 @@
+import { greet } from './greet.ts'
+
+/** One greeting line per name. */
+export function banner(names: readonly string[], locale?: string): string {
+  return names.map(name => greet(name, locale)).join('\n')
+}

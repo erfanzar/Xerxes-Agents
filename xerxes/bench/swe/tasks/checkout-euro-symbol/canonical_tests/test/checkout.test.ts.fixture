@@ -1,0 +1,10 @@
+import { expect, test } from 'bun:test'
+import { checkoutSummary } from '../src/checkout/summary.ts'
+
+test('dollar carts show a dollar total', () => {
+  expect(checkoutSummary([{ name: 'pen', unitCents: 250, qty: 3 }], 'USD')).toBe('Total: $7.50')
+})
+
+test('euro carts show a euro total', () => {
+  expect(checkoutSummary([{ name: 'mug', unitCents: 625, qty: 2 }], 'EUR')).toBe('Total: \u20AC12.50')
+})

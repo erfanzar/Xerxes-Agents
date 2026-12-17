@@ -1,0 +1,35 @@
+import { createAbortLatch } from './abortLatch.js'
+import { runTransformStage } from './transformStage.js'
+export interface StreamPipelineOptions<TIn, TOut> {
+  readonly source: AsyncIterable<TIn>
+  readonly transform: (item: TIn, index: number) => Promise<TOut> | TOut
+  readonly onAcquireResource?: () => (() => Promise<void> | void)
+  readonly signal?: AbortSignal
+}
+export async function* streamPipeline<TIn, TOut>(options: StreamPipelineOptions<TIn, TOut>): AsyncGenerator<TOut> {
+  const latch = createAbortLatch(options.signal)
+  if (options.onAcquireResource) latch.onCleanup(options.onAcquireResource())
+  let iterator: AsyncIterator<TIn> | undefined
+  let exhausted = false
+  try {
+    if (latch.aborted) return
+    iterator = options.source[Symbol.asyncIterator]()
+    let index = 0
+    while (!latch.aborted) {
+      const next = await iterator.next()
+      if (next.done) { exhausted = true; break }
+      const outcome = await runTransformStage(next.value, index, options.transform, latch)
+      index += 1
+      if (outcome.cancelled) return
+      yield outcome.value
+    }
+  } finally {
+    if (!exhausted && iterator?.return) await iterator.return()
+    await latch.runCleanups()
+  }
+}
+export async function collectPipeline<TIn, TOut>(options: StreamPipelineOptions<TIn, TOut>): Promise<TOut[]> {
+  const output: TOut[] = []
+  for await (const item of streamPipeline(options)) output.push(item)
+  return output
+}

@@ -1,0 +1,7 @@
+import { expect, test } from 'bun:test'
+import { slugify } from '../src/slug.ts'
+
+test('plain words are lower-cased', () => {
+  expect(slugify('abc')).toBe('abc')
+  expect(slugify('ABC')).toBe('abc')
+})

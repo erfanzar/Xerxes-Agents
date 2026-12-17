@@ -26,6 +26,8 @@ downloads/
 outputs/
 public/
 tmp-files/
+# SWE bench run output (xerxes/bench/swe/cli.ts --work default).
+.bench-work/
 
 # Editor and operating-system state.
 .idea/

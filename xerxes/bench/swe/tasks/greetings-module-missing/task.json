@@ -1,0 +1,12 @@
+{
+  "id": "greetings-module-missing",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-new-file",
+  "groundTruthFiles": [
+    "src/greetings.ts"
+  ]
+}

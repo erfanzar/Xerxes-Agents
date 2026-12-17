@@ -1,0 +1,12 @@
+import { expect, test } from 'bun:test'
+import { BuildScheduler } from '../src/graph/scheduler.js'
+test('linear chain builds in order and reuses cached outputs on second build', () => {
+  let runs = 0
+  const s = new BuildScheduler([
+    { id: 'config', deps: [], compute: () => { runs += 1; return 'cfg-v1' } },
+    { id: 'core', deps: ['config'], compute: d => { runs += 1; return `core(${d.config})` } },
+    { id: 'app', deps: ['core'], compute: d => { runs += 1; return `app(${d.core})` } },
+  ])
+  expect(s.buildAll().app).toBe('app(core(cfg-v1))'); expect(runs).toBe(3)
+  expect(s.buildAll().app).toBe('app(core(cfg-v1))'); expect(runs).toBe(3)
+})

@@ -1,0 +1,17 @@
+import { expect, test } from 'bun:test'
+import { topologicalSort } from '../src/graph/dag.js'
+import { BuildScheduler } from '../src/graph/scheduler.js'
+test('diamond graph visits shared base once and invalidating base rebuilds bundle', () => {
+  const order = topologicalSort([{ id: 'base', deps: [] }, { id: 'left', deps: ['base'] }, { id: 'right', deps: ['base'] }, { id: 'bundle', deps: ['left', 'right'] }])
+  expect(order).toHaveLength(4); expect(order[0]).toBe('base'); expect(order[3]).toBe('bundle')
+  let baseVersion = 'v1', baseRuns = 0
+  const s = new BuildScheduler([
+    { id: 'base', deps: [], compute: () => { baseRuns += 1; return baseVersion } },
+    { id: 'left', deps: ['base'], compute: d => `L:${d.base}` },
+    { id: 'right', deps: ['base'], compute: d => `R:${d.base}` },
+    { id: 'bundle', deps: ['left', 'right'], compute: d => `${d.left}+${d.right}` },
+  ])
+  expect(s.buildAll().bundle).toBe('L:v1+R:v1'); expect(baseRuns).toBe(1)
+  baseVersion = 'v2'; s.invalidate('base')
+  expect(s.buildAll().bundle).toBe('L:v2+R:v2'); expect(baseRuns).toBe(2)
+})

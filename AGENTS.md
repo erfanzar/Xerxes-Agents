@@ -23,6 +23,7 @@ Xerxes (`@xsimurgh/xerxes-agents` v0.8.70) is a Bun-native (Bun 1.3.12+) strict 
 | **Examples** | `examples/` | `examples/tsconfig.json` | `bun test xerxes/test/rootExamples.test.ts` | `bunx tsc --noEmit -p examples/tsconfig.json` |
 | **Packaging, Docker & Releases** | `packaging/runtime/`, `Dockerfile`, `scripts/`, `xerxes/scripts/` | `xerxes/tsconfig.json` | `bun test xerxes/test/{containerDistribution,nativeWorkflowContract,installerParity}.test.ts` | `bun run release:prepare` / `release:check` / `release:smoke` |
 | **Evaluation Playground** | `xerxes/playground/`, `xerxes/scripts/realUseCheck.ts` | `xerxes/tsconfig.json` | `bun test xerxes/test/realUseCheck.test.ts` | `bun run real-use` / `playground:{warmup,hard}` |
+| **SWE Benchmark** | `xerxes/bench/swe/` | `xerxes/tsconfig.json` (`include` has `bench/**`) | `bun test xerxes/test/benchSwe*.test.ts` | `bun xerxes/bench/swe/cli.ts traps` (Tier 0, $0, CI; Tier 1/2 in `xerxes/bench/swe/README.md`) |
 | **Bundled Skills & Docs** | `xerxes/skills/` (119), `docs/` | `xerxes/tsconfig.json` | `bun test xerxes/test/bundledSkill*.test.ts` | `bun run docs:build` / `copyBundledSkills.ts` |
 
 ## Essential Commands

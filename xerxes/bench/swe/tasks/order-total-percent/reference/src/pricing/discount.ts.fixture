@@ -1,0 +1,4 @@
+/** Price after a percentage discount. pct is a whole percent: 15 means 15%. */
+export function applyDiscount(cents: number, pct: number): number {
+  return cents - (cents * pct) / 100
+}

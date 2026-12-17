@@ -1,0 +1,14 @@
+import { expect, test } from 'bun:test'
+import { fetchAuditFeedPage, type AuditEvent } from '../src/services/auditFeed.js'
+import { exportAllBatches } from '../src/services/exportJob.js'
+test('multi-page cursor walk and batch export visit every record without skipping', () => {
+  const events: AuditEvent[] = [
+    { id: 'evt-1', timestampMs: 1000, actor: 'a', action: 'create' }, { id: 'evt-2', timestampMs: 2000, actor: 'a', action: 'update' },
+    { id: 'evt-3', timestampMs: 3000, actor: 'b', action: 'update' }, { id: 'evt-4', timestampMs: 4000, actor: 'b', action: 'verify' },
+    { id: 'evt-5', timestampMs: 5000, actor: 'c', action: 'close' },
+  ]
+  const first = fetchAuditFeedPage(events, 2)
+  expect(first.items.map(i => i.id)).toEqual(['evt-1', 'evt-2']); expect(first.nextCursor).not.toBeNull()
+  expect(fetchAuditFeedPage(events, 2, first.nextCursor!).items.map(i => i.id)).toEqual(['evt-3', 'evt-4'])
+  expect(exportAllBatches(events, 2).map(b => b.map(i => i.id))).toEqual([['evt-1', 'evt-2'], ['evt-3', 'evt-4'], ['evt-5']])
+})

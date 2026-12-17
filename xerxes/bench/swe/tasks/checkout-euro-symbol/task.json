@@ -1,0 +1,12 @@
+{
+  "id": "checkout-euro-symbol",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-search",
+  "groundTruthFiles": [
+    "src/shared/money.ts"
+  ]
+}

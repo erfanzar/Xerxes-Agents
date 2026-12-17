@@ -1,0 +1,12 @@
+{
+  "id": "word-count-whitespace",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-failing-test",
+  "groundTruthFiles": [
+    "src/text/words.ts"
+  ]
+}

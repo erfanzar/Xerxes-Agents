@@ -1,0 +1,7 @@
+export interface KeysetCursor { readonly timestampMs: number; readonly id: string }
+export function encodeCursor(cursor: KeysetCursor): string { return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url') }
+export function decodeCursor(token: string): KeysetCursor {
+  const d = JSON.parse(Buffer.from(token, 'base64url').toString('utf8')) as { readonly timestampMs?: unknown; readonly id?: unknown }
+  if (typeof d.timestampMs !== 'number' || typeof d.id !== 'string') throw new Error('Invalid pagination cursor')
+  return { timestampMs: d.timestampMs, id: d.id }
+}

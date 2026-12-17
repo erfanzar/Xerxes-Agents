@@ -1,0 +1,12 @@
+{
+  "id": "array-chunk-helper",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-add-function",
+  "groundTruthFiles": [
+    "src/utils/array.ts"
+  ]
+}

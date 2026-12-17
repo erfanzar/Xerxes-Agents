@@ -1,0 +1,11 @@
+import { expect, test } from 'bun:test'
+import { decodeCursor, encodeCursor } from '../src/pagination/cursorCodec.js'
+import { fetchAuditFeedPage, type AuditEvent } from '../src/services/auditFeed.js'
+test('cursor codec roundtrips timestamp and id', () => {
+  expect(decodeCursor(encodeCursor({ timestampMs: 1700000000123, id: 'evt-9' }))).toEqual({ timestampMs: 1700000000123, id: 'evt-9' })
+})
+test('single page smaller than limit returns hasMore=false and null cursor', () => {
+  const events: AuditEvent[] = [{ id: 'evt-1', timestampMs: 100, actor: 'u1', action: 'login' }, { id: 'evt-2', timestampMs: 200, actor: 'u2', action: 'logout' }]
+  const page = fetchAuditFeedPage(events, 5)
+  expect(page.items.map(i => i.id)).toEqual(['evt-1', 'evt-2']); expect(page.hasMore).toBe(false); expect(page.nextCursor).toBeNull()
+})

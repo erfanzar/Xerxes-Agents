@@ -1,0 +1,1 @@
+Every test fails because src/greet.ts imports './greetings.ts', and that module was never committed. Please recreate it so greet() works. The supported greetings are English (en) "Hello", Spanish (es) "Hola" and French (fr) "Bonjour". English is the default locale.

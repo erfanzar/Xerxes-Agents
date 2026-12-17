@@ -1,0 +1,17 @@
+import type { SchemaSpec } from './types.js'
+const INVALID_COERCION = Symbol.for('xerxes.schema.invalid')
+export function coercePayload(raw: Readonly<Record<string, unknown>>, schema: SchemaSpec): Record<string, unknown> {
+  const coerced: Record<string, unknown> = {}
+  for (const [key, spec] of Object.entries(schema)) {
+    const value = raw[key]
+    if (value === undefined || value === null) { coerced[key] = undefined; continue }
+    if (spec.type === 'boolean' && typeof value === 'string') { const n = value.trim().toLowerCase()
+      coerced[key] = (n === 'true' || n === '1') ? true : (n === 'false' || n === '0') ? false : INVALID_COERCION; continue }
+    if (spec.type === 'number' && typeof value === 'string') { const t = value.trim()
+      if (!t) { coerced[key] = undefined; continue }
+      const p = Number(t)
+      coerced[key] = Number.isFinite(p) ? p : Number.NaN; continue }
+    coerced[key] = value
+  }
+  return coerced
+}

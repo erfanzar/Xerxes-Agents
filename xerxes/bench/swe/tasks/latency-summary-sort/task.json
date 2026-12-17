@@ -1,0 +1,12 @@
+{
+  "id": "latency-summary-sort",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-run-tests",
+  "groundTruthFiles": [
+    "src/stats/summary.ts"
+  ]
+}

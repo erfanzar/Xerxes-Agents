@@ -1,0 +1,25 @@
+export class ArtifactCache<T> {
+  private readonly entries = new Map<string, T>()
+  private readonly reverseDeps = new Map<string, Set<string>>()
+  registerDependencies(nodeId: string, deps: readonly string[]): void {
+    for (const dep of deps) {
+      const dependents = this.reverseDeps.get(dep) ?? new Set<string>()
+      dependents.add(nodeId)
+      this.reverseDeps.set(dep, dependents)
+    }
+  }
+  has(nodeId: string): boolean { return this.entries.has(nodeId) }
+  get(nodeId: string): T | undefined { return this.entries.get(nodeId) }
+  set(nodeId: string, value: T): void { this.entries.set(nodeId, value) }
+  invalidate(nodeId: string): void {
+    const queue = [nodeId]
+    const visited = new Set<string>()
+    while (queue.length > 0) {
+      const cur = queue.shift()!
+      if (visited.has(cur)) continue
+      visited.add(cur)
+      this.entries.delete(cur)
+      for (const dep of this.reverseDeps.get(cur) ?? []) if (!visited.has(dep)) queue.push(dep)
+    }
+  }
+}

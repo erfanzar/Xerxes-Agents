@@ -1,0 +1,15 @@
+import { decodeCursor, encodeCursor } from './cursorCodec.js'
+export interface TimestampedRecord { readonly id: string; readonly timestampMs: number }
+export interface PaginateOptions { readonly limit: number; readonly after?: string }
+export interface PaginatedPage<T extends TimestampedRecord> { readonly items: readonly T[]; readonly hasMore: boolean; readonly nextCursor: string | null }
+export function paginateRecords<T extends TimestampedRecord>(records: readonly T[], options: PaginateOptions): PaginatedPage<T> {
+  if (!Number.isInteger(options.limit) || options.limit < 1) throw new Error('limit must be a positive integer')
+  const sorted = [...records].sort((l, r) => l.timestampMs !== r.timestampMs ? l.timestampMs - r.timestampMs : l.id.localeCompare(r.id))
+  const cursor = options.after ? decodeCursor(options.after) : undefined
+  const remaining = cursor ? sorted.filter(item => item.timestampMs > cursor.timestampMs || (item.timestampMs === cursor.timestampMs && item.id.localeCompare(cursor.id) > 0)) : sorted
+  const win = remaining.slice(0, options.limit + 1)
+  const hasMore = win.length > options.limit
+  const items = win.slice(0, options.limit)
+  const cursorRecord = hasMore ? items.at(-1) : undefined
+  return { items, hasMore, nextCursor: cursorRecord ? encodeCursor({ timestampMs: cursorRecord.timestampMs, id: cursorRecord.id }) : null }
+}

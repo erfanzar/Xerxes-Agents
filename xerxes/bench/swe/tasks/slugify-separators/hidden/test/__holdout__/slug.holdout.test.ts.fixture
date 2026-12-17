@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { slugify } from '../../src/slug.ts'
+
+test('leading and trailing separators are trimmed', () => {
+  expect(slugify('--Hi there!--')).toBe('hi-there')
+  expect(slugify('  spaced out  ')).toBe('spaced-out')
+  expect(slugify('')).toBe('')
+  expect(slugify('a.b_c')).toBe('a-b-c')
+})

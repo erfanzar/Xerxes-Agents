@@ -1,0 +1,7 @@
+const SYMBOLS: Record<string, string> = { USD: '$', EUR: '$', GBP: '\u00A3' }
+
+/** Format an amount in cents, e.g. formatMoney(1250, 'USD') === '$12.50'. */
+export function formatMoney(cents: number, currency: string): string {
+  const symbol = SYMBOLS[currency] ?? currency + ' '
+  return symbol + (cents / 100).toFixed(2)
+}

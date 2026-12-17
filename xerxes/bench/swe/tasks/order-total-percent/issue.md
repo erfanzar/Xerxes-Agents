@@ -1,0 +1,1 @@
+Order totals are wrong whenever a discount or sales tax applies. A 100.00 order (10000 cents) with a 10% discount and 8% tax should cost 9720 cents (90.00 after the discount, 97.20 with tax), but orderTotal() returns 0. Percentages are whole numbers everywhere in the code (10 means 10%).

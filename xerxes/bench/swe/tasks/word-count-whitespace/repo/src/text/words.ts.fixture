@@ -1,0 +1,9 @@
+/** Number of words in text. Words are separated by whitespace. */
+export function countWords(text: string): number {
+  return text.split(' ').length
+}
+
+/** Upper-case the first letter of every word. */
+export function capitalizeWords(text: string): string {
+  return text.replace(/\b[a-z]/g, letter => letter.toUpperCase())
+}

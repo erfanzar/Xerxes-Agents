@@ -1,0 +1,7 @@
+import { summarize } from './summary.ts'
+
+/** One-line latency report, e.g. "min 1ms / median 2ms / max 3ms". */
+export function latencyReport(samples: readonly number[]): string {
+  const s = summarize(samples)
+  return 'min ' + s.min + 'ms / median ' + s.median + 'ms / max ' + s.max + 'ms'
+}

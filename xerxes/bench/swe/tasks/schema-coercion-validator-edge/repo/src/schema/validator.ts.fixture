@@ -1,0 +1,24 @@
+import { coercePayload } from './coercer.js'
+import type { SchemaSpec, ValidationResult } from './types.js'
+export function parseAndValidate(raw: Readonly<Record<string, unknown>>, schema: SchemaSpec): ValidationResult {
+  const coerced = coercePayload(raw, schema)
+  const errors: string[] = []
+  const output: Record<string, string | number | boolean | undefined> = {}
+  for (const [key, spec] of Object.entries(schema)) {
+    const value = coerced[key]
+    if (!value) { if (spec.required) errors.push(`${key} is required`); output[key] = undefined; continue }
+    if (spec.type === 'number') {
+      if (typeof value !== 'number' || Number.isNaN(value)) { errors.push(`${key} must be a valid number`); continue }
+      if (spec.min && value < spec.min) { errors.push(`${key} must be >= ${spec.min}`); continue }
+      if (spec.max && value > spec.max) { errors.push(`${key} must be <= ${spec.max}`); continue }
+      output[key] = value; continue
+    }
+    if (spec.type === 'boolean') {
+      if (typeof value !== 'boolean') { errors.push(`${key} must be a boolean`); continue }
+      output[key] = value; continue
+    }
+    if (typeof value !== 'string') { errors.push(`${key} must be a string`); continue }
+    output[key] = value
+  }
+  return errors.length === 0 ? { ok: true, data: output } : { ok: false, errors }
+}

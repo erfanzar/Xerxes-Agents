@@ -1,0 +1,15 @@
+import { expect, test } from 'bun:test'
+import { LruCache } from '../../src/lru.ts'
+
+test('missing reads do not insert and capacity 1 keeps the latest read', () => {
+  const cache = new LruCache<string, number | undefined>(1)
+  expect(cache.get('nope')).toBeUndefined()
+  expect(cache.size).toBe(0)
+  cache.set('x', undefined)
+  expect(cache.get('x')).toBeUndefined()
+  expect(cache.size).toBe(1)
+  const two = new LruCache<string, number>(2)
+  two.set('a', 1); two.set('b', 2); two.get('a'); two.get('b'); two.get('a')
+  two.set('c', 3)
+  expect([two.get('a'), two.get('b'), two.get('c')]).toEqual([1, undefined, 3])
+})

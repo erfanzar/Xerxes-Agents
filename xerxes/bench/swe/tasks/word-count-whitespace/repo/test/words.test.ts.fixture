@@ -1,0 +1,12 @@
+import { expect, test } from 'bun:test'
+import { capitalizeWords, countWords } from '../src/text/index.ts'
+
+test('single-spaced text', () => {
+  expect(countWords('hello world')).toBe(2)
+  expect(capitalizeWords('hello world')).toBe('Hello World')
+})
+
+test('extra spaces, tabs and newlines do not add words', () => {
+  expect(countWords('hello   world')).toBe(2)
+  expect(countWords('one\ntwo\tthree')).toBe(3)
+})

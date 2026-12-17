@@ -1,0 +1,1 @@
+Please add a `chunk(items, size)` helper to our array utilities. It should split an array into consecutive groups of `size` items, and the last group holds whatever is left over. The test for it is already written, so `bun test` fails until the helper exists.

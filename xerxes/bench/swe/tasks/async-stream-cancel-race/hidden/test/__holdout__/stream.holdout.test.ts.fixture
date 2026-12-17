@@ -1,0 +1,15 @@
+import { expect, test } from 'bun:test'
+import { collectPipeline, streamPipeline } from '../../src/stream/pipeline.js'
+test('already-aborted signal never pulls items and still releases resources cleanly', async () => {
+  let pulled = 0, activeHandles = 0
+  async function* source() { pulled += 1; yield 1 }
+  const out = await collectPipeline({ source: source(), signal: AbortSignal.abort(), onAcquireResource: () => { activeHandles += 1; return () => { activeHandles -= 1 } }, transform: n => n * 2 })
+  expect(out).toEqual([]); expect(pulled).toBe(0); expect(activeHandles).toBe(0)
+})
+test('early consumer break closes source generator and runs cleanup hooks once', async () => {
+  let sourceClosed = false, cleanupCalls = 0
+  async function* numbers() { try { yield 10; yield 20; yield 30 } finally { sourceClosed = true } }
+  const seen: number[] = []
+  for await (const num of streamPipeline({ source: numbers(), onAcquireResource: () => () => { cleanupCalls += 1 }, transform: n => n })) { seen.push(num); if (num === 10) break }
+  expect(seen).toEqual([10]); expect(sourceClosed).toBe(true); expect(cleanupCalls).toBe(1)
+})

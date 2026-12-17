@@ -1,0 +1,5 @@
+import { expect, test } from 'bun:test'
+import { parseAndValidate } from '../src/schema/validator.js'
+test('accepts zero retryCount and string false dryRun', () => {
+  expect(parseAndValidate({ retryCount: '0', dryRun: 'false' }, { retryCount: { type: 'number', required: true, min: 0, max: 10 }, dryRun: { type: 'boolean', required: true } })).toEqual({ ok: true, data: { retryCount: 0, dryRun: false } })
+})

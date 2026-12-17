@@ -1,0 +1,12 @@
+import { expect, test } from 'bun:test'
+import { chunk, groupBy, unique } from '../src/utils/index.ts'
+
+test('unique and groupBy', () => {
+  expect(unique([3, 1, 3, 2, 1])).toEqual([3, 1, 2])
+  expect(groupBy(['apple', 'avocado', 'banana'], word => word[0]!)).toEqual({ a: ['apple', 'avocado'], b: ['banana'] })
+})
+
+test('chunk splits into groups of size with a shorter last group', () => {
+  expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]])
+  expect(chunk(['a', 'b', 'c'], 3)).toEqual([['a', 'b', 'c']])
+})

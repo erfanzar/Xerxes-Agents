@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { LruCache } from '../src/lru.ts'
+
+test('stores and returns values', () => {
+  const cache = new LruCache<string, number>(2)
+  cache.set('a', 1)
+  expect(cache.get('a')).toBe(1)
+  expect(cache.size).toBe(1)
+})

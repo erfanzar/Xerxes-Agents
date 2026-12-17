@@ -1,0 +1,5 @@
+{
+  "name": "xerxes-bench-task",
+  "private": true,
+  "type": "module"
+}

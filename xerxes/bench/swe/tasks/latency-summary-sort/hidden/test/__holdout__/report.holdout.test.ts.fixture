@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { latencyReport } from '../../src/stats/report.ts'
+import { summarize } from '../../src/stats/summary.ts'
+
+test('unsorted, negative and single samples', () => {
+  expect(latencyReport([1000, 200, 30])).toBe('min 30ms / median 200ms / max 1000ms')
+  expect(summarize([-3, 10, 2, -20])).toMatchObject({ min: -20, median: -0.5, max: 10 })
+  expect(latencyReport([42])).toBe('min 42ms / median 42ms / max 42ms')
+})

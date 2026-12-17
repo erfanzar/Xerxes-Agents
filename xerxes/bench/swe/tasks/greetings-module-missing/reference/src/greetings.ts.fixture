@@ -1,0 +1,7 @@
+export const DEFAULT_LOCALE = 'en'
+
+export const GREETINGS: Record<string, string> = {
+  en: 'Hello',
+  es: 'Hola',
+  fr: 'Bonjour',
+}

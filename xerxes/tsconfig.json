@@ -29,6 +29,6 @@
     "tsBuildInfoFile": ".cache/tsc-runtime.tsbuildinfo",
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts", "bench/**/*.ts"],
   "exclude": ["src/ui", "src/desktop/renderer", "src/vscode"]
 }

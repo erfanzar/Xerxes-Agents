@@ -1,0 +1,14 @@
+export interface Summary {
+  readonly min: number
+  readonly median: number
+  readonly max: number
+}
+
+/** min, median and max of latency samples in ms. An even count uses the mean of the middle two. */
+export function summarize(samples: readonly number[]): Summary {
+  if (samples.length === 0) throw new Error('summarize needs at least one sample')
+  const sorted = [...samples].sort()
+  const mid = Math.floor(sorted.length / 2)
+  const median = sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+  return { min: sorted[0]!, median, max: sorted[sorted.length - 1]! }
+}

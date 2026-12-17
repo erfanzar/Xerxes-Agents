@@ -1,0 +1,9 @@
+import { expect, test } from 'bun:test'
+import { banner } from '../../src/banner.ts'
+import { greet } from '../../src/greet.ts'
+
+test('French, default banner and unknown-locale fallback', () => {
+  expect(greet('Zoe', 'fr')).toBe('Bonjour, Zoe!')
+  expect(banner(['Ana'])).toBe('Hello, Ana!')
+  expect(greet('Max', 'de')).toBe('Hello, Max!')
+})

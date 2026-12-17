@@ -1,0 +1,13 @@
+{
+  "id": "order-total-percent",
+  "testCommand": [
+    "bun",
+    "test"
+  ],
+  "testTimeoutMs": 60000,
+  "difficulty": "easy-two-files",
+  "groundTruthFiles": [
+    "src/pricing/discount.ts",
+    "src/pricing/tax.ts"
+  ]
+}

@@ -1,0 +1,11 @@
+/** Items in first-seen order with duplicates removed. */
+export function unique<T>(items: readonly T[]): T[] {
+  return [...new Set(items)]
+}
+
+/** Group items under the string key returned by key(item). */
+export function groupBy<T>(items: readonly T[], key: (item: T) => string): Record<string, T[]> {
+  const out: Record<string, T[]> = {}
+  for (const item of items) (out[key(item)] ??= []).push(item)
+  return out
+}

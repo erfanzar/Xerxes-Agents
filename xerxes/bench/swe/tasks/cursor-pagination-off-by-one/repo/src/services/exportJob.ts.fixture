@@ -1,0 +1,13 @@
+import { paginateRecords, type TimestampedRecord } from '../pagination/paginator.js'
+export function exportAllBatches<T extends TimestampedRecord>(records: readonly T[], batchSize: number): T[][] {
+  const batches: T[][] = []
+  let cursor: string | undefined
+  while (true) {
+    const pageLimit = cursor === undefined ? batchSize : Math.max(1, batchSize - 1)
+    const page = paginateRecords(records, { limit: pageLimit, ...(cursor === undefined ? {} : { after: cursor }) })
+    if (page.items.length > 0) batches.push([...page.items])
+    if (!page.hasMore || page.nextCursor === null) break
+    cursor = page.nextCursor
+  }
+  return batches
+}

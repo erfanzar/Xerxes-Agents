@@ -1,0 +1,10 @@
+import { expect, test } from 'bun:test'
+import { exportAllBatches } from '../../src/services/exportJob.js'
+import { fetchAuditFeedPage, type AuditEvent } from '../../src/services/auditFeed.js'
+test('burst events sharing identical millisecond timestamps paginate without drops or duplicates', () => {
+  const ts = 1700000000000
+  const burst: AuditEvent[] = ['req-04', 'req-01', 'req-06', 'req-02', 'req-05', 'req-03'].map(id => ({ id, timestampMs: ts, actor: 's', action: 'tick' }))
+  expect(exportAllBatches(burst, 2).map(b => b.map(e => e.id))).toEqual([['req-01', 'req-02'], ['req-03', 'req-04'], ['req-05', 'req-06']])
+  const exact = fetchAuditFeedPage(burst, 6)
+  expect(exact.hasMore).toBe(false); expect(exact.nextCursor).toBeNull()
+})
