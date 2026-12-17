@@ -49,7 +49,7 @@ const ID_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 const VOICE_ACTIONS = new Set([
   'call-prepare', 'call-progress', 'call-view', 'call-synthesize', 'call-phonon', 'call-phonon-stop', 'speaker-check', 'speaker-preview',
   'options', 'check', 'transcribe', 'cancel', 'stream-start', 'stream-audio', 'stream-finish', 'stream-cancel',
-  'model-state', 'model-download', 'model-cancel', 'model-remove', 'wake-state', 'wake-recognize',
+  'model-state', 'model-download', 'model-cancel', 'model-remove', 'wake-state', 'wake-recognize', 'screen-look',
 ])
 const UPDATE_ACTIONS = new Set(['state', 'check', 'install', 'skip', 'dismiss', 'open-release'])
 const REMOTE_ACTIONS = new Set([

@@ -91,6 +91,8 @@ export interface HubSupervisorOptions {
 interface Submission {
   readonly threadId: string; readonly text: string; readonly source: MessageSource; readonly clientMessageId: string
   readonly media?: MediaTurn
+  /** Local daemon only: this spoken message carries one host-captured screenshot. */
+  readonly screenVoice?: true
 }
 
 export interface HubSupervisor {
@@ -577,6 +579,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
       abilities.recall.capture(threads, thread, principal, message)
       runner.enqueue({ threadId: thread.id, requester: principal, causalMessageId: message.id,
         ...(input.media ? { media: input.media } : {}),
+        ...(input.media && input.screenVoice && input.source === 'voice' ? { screenVoice: true as const } : {}),
         ...(input.source === 'voice' ? { voiceText: input.text } : {}) }).catch(e => report(e, 'supervisor turn'))
     }
     return { message, duplicate }

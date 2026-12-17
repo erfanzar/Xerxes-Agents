@@ -18,6 +18,8 @@ type Turn = ReturnType<typeof createLocalMediaTurn>
 interface Draft extends SupervisorAttachment {
   readonly selected: SelectedMedia
   readonly expires: number
+  /** Captured by the local Desktop host itself (screen look), never a renderer selection. */
+  readonly screen?: true
 }
 
 /** Only re-encoded frames survive selection. An id is a single-use capability, never a path. */
@@ -59,8 +61,9 @@ export class SuperagentAttachments {
     }
   }
 
-  async register(path: string, workspace: string, turn: Turn) {
+  async register(path: string, workspace: string, turn: Turn, screen = false) {
     const kind = /\.(mov|mp4)$/i.test(path) ? 'video' : 'image'
+    if (screen && kind !== 'image') { turn.close(); throw new Error('A screen capture must be an image.') }
     if (kind === 'image' && !/\.(png|jpe?g|gif|webp)$/i.test(path)) throw new Error('Unsupported file. Choose PNG, JPEG, GIF, WebP, MOV or MP4. Convert HEIC to PNG or JPEG first.')
     this.prune()
     if (this.drafts.size + this.reserved >= MAX_DRAFTS) throw new Error('Too many pending attachments. Remove some or wait for queued messages.')
@@ -68,12 +71,19 @@ export class SuperagentAttachments {
     try {
       const selected = await turn.prepare({ path, workspace, kind })
       const item = { id: crypto.randomUUID().replaceAll('-', ''), kind, name: basename(path) } as const
-      this.drafts.set(item.id, { ...item, selected, expires: this.now() + HOUR })
+      this.drafts.set(item.id, { ...item, selected, expires: this.now() + HOUR, ...(screen ? { screen: true as const } : {}) })
       return { ...item, ...(kind === 'image' ? { preview: selected.frames[0]!.image.imageUrl } : {}) }
     } finally { this.reserved--; turn.close() }
   }
 
   discard(id: unknown): boolean { return typeof id === 'string' && this.drafts.delete(id) }
+
+  /** True only for exactly one unexpired image the Desktop host captured itself. */
+  screenOnly(ids: unknown): boolean {
+    if (!Array.isArray(ids) || ids.length !== 1 || typeof ids[0] !== 'string') return false
+    const draft = this.drafts.get(ids[0])
+    return draft?.screen === true && draft.expires > this.now()
+  }
 
   forMessage(message: string): SupervisorAttachment[] {
     return this.db.query<SupervisorAttachment, [string]>('SELECT id, name, kind FROM local_attachments WHERE message = ? ORDER BY rowid').all(message)
@@ -94,7 +104,7 @@ export class SuperagentAttachments {
     } catch { return null } // Expired, removed or replaced. Keep the name in history.
   }
 
-  async submit(ids: unknown, turn: Turn, enqueue: (message: string, media: MediaTurn) => void): Promise<string> {
+  async submit(ids: unknown, turn: Turn, enqueue: (message: string, media: MediaTurn) => void, messageId?: string): Promise<string> {
     if (!Array.isArray(ids) || !ids.length || ids.length > MEDIA_FRAMES || new Set(ids).size !== ids.length) {
       throw new Error('Choose 1 to 4 distinct attachments per message.')
     }
@@ -105,7 +115,7 @@ export class SuperagentAttachments {
     })
     for (const item of items) this.drafts.delete(item.id)
     this.reserved += items.length
-    const message = crypto.randomUUID(), created: string[] = []
+    const message = messageId ?? crypto.randomUUID(), created: string[] = []
     try {
       let extra = MEDIA_FRAMES - items.length, videos = items.filter(i => i.kind === 'video').length
       for (const { selected, kind } of items) {

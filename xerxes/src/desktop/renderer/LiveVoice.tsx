@@ -12,19 +12,20 @@ import { browserCallModels, browserCallOutput } from '../../mobile/voice/call/br
 import { CallEngine, STREAM_NOTICES } from '../../mobile/voice/call/engine.js'
 import { browserLiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
 import { voiceViewOf, type VoiceView } from '../voiceView.js'
-import { handsFreeCommand, type WakeName } from '../wake.js'
+import { handsFreeCommand, screenRequest, voiceControl, type WakeName, type WakeWord } from '../wake.js'
 import { useDesktopNavigation } from './DesktopPanels.js'
 import { isVscodeHost } from './host.js'
 import { Icon } from './Icon.js'
 import { createLocalSuperagentSession, type LocalDaemonBridge } from './localSuperagentClient.js'
 import { phononSpeech, selectedSpeaker } from './phononSpeech.js'
+import { replySpeaker } from '../main/phononManifest.js'
 import { store } from './store.js'
 import { cleanTranscript, preferencesKey, readVoicePreferences, saveVoicePreferences, speechPcm, voiceChange } from './voiceInput.js'
 import { listenForWake } from './wakeWord.js'
 import { connectChatVoice, connectVoice, voiceChatProblem, voiceChatTarget, voiceOrbInput, type VoiceChat } from './voiceSession.js'
 
 const mb = (n: number) => Math.round(n / 1e6)
-type Wake = { token: number; background: boolean; name: WakeName }
+type Wake = { token: number; background: boolean; name: WakeName; heard: WakeWord }
 type Destination = { bridge: LocalDaemonBridge; wake?: Wake } | { chat: VoiceChat | string }
 const StartVoice = createContext<((destination: Destination) => void) | null>(null)
 export const LiveVoiceActive = createContext(false)
@@ -110,11 +111,11 @@ export function LiveVoiceHost({ children, requests }: { children: ReactNode; req
     const listener = listenForWake(capture, async clip => {
       const words = await voice('wake-recognize', { token, bytes: speechPcm(clip) })
       return typeof words === 'string' ? words : ''
-    }, () => {
+    }, heard => {
       const prefs = readVoicePreferences()
       if (!disposed && token !== undefined && prefs.wake && prefs.backgroundWake === backgroundWake && prefs.wakeName === wakeName) {
         matched = true
-        const target = { bridge: { call, onEvent }, wake: { token, background: backgroundWake, name: wakeName } }
+        const target = { bridge: { call, onEvent }, wake: { token, background: backgroundWake, name: wakeName, heard } }
         setDestination(current => current ?? target)
       }
     }, failed, open => { if (!disposed) setWakeStatus(open ? 'Listening' : 'Off') }, wakeName)
@@ -211,6 +212,8 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
     let poll: ReturnType<typeof setInterval> | undefined, reset: ReturnType<typeof setTimeout> | undefined
     let fallback: SpeechSynthesisUtterance | undefined
     const voice = window.xerxes.voice
+    // A wake word picks its reply voice; other calls keep the speaker chosen in Settings.
+    const speaker = () => replySpeaker(wake?.heard, selectedSpeaker())
     const session = 'bridge' in destination ? createLocalSuperagentSession(destination.bridge) : undefined
     const chat = 'chat' in destination ? destination.chat : undefined
     let sent: VoiceView | undefined, lastSent = 0
@@ -221,6 +224,14 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
       return !prefs.wake || !prefs.backgroundWake || prefs.wakeName !== wake?.name
     }
     const checkScope = () => { if (background && scopeChanged()) end() }
+    // Captions go only to the floating hands-free panel, never to other workspace views.
+    const captions = background && readVoicePreferences().overlayCaptions === true
+    let looking = false
+    const captionOf = () => {
+      const call = engine!.getSnapshot(), steps = session?.getSnapshot().hub.supervisor.steps ?? []
+      const running = [...steps].reverse().find(step => step.state === 'running' && step.kind === 'tool')
+      return { heard: call.heard, reply: call.reply, activity: looking ? 'Looking at your screen' : running ? running.text || running.tool || 'Working' : '' }
+    }
     const paint = () => {
       if (closed || !entered || !engine) return
       const next = voiceOrbInput(engine.getSnapshot(), working, failed)
@@ -239,7 +250,7 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
         sent = next; lastSent = performance.now()
         const samples = readSamples()
         const view = samples && next.state !== 'speaking' && next.state !== 'error' ? { ...next, level: micLevel(samples) } : next
-        void voice?.('call-view', { orb: view }).then(ok => { if (background && ok !== true) end() }).catch(() => { if (background) end() })
+        void voice?.('call-view', { orb: view, ...(captions ? { caption: captionOf() } : {}) }).then(ok => { if (background && ok !== true) end() }).catch(() => { if (background) end() })
       }
     }
     const inputLost = () => {
@@ -305,7 +316,7 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
         if (scopeChanged()) { end(); return }
         idle = setTimeout(end, 120_000)
       }
-      const active = await voice('call-view', { active: true, ...wake, orb: { state: 'working', level: 0 } })
+      const active = await voice('call-view', { active: true, ...wake, orb: { state: 'working', level: 0 }, ...(captions ? { captions: true } : {}) })
       if (closed) return
       if (active !== true) throw new Error('End the other live voice session before starting one here.')
       if (wake && !background) returnTo()
@@ -333,7 +344,7 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
       let native = false, phonon = false, recognitionOnly = false
       let voiceEngine = 'fallback', voiceReason: string | undefined
       try {
-        const ready = await voice('call-prepare', { speaker: selectedSpeaker() })
+        const ready = await voice('call-prepare', { speaker: speaker() })
         native = isPlainObject(ready) && ready.native === true
         phonon = isPlainObject(ready) && ready.phonon === true
         recognitionOnly = isPlainObject(ready) && ready.recognitionOnly === true
@@ -376,7 +387,7 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
             }
             return local.synthesize(text, signal)
           }
-          return { ...local, synthesize, ...(phonon ? { streamSpeech: phononSpeech(voice, synthesize) } : {}) }
+          return { ...local, synthesize, ...(phonon ? { streamSpeech: phononSpeech(voice, synthesize, speaker) } : {}) }
         },
         conversational: !!session,
         stream: {
@@ -388,13 +399,24 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
               if (command === 'ignore') return
               if (command !== 'send') {
                 if (command === 'mute') {
-                  try { saveVoicePreferences({ ...readVoicePreferences(), wake: false, backgroundWake: false }) }
+                  // Background wake keeps its own setting, so turning wake back on restores it.
+                  try { saveVoicePreferences({ ...readVoicePreferences(), wake: false }) }
                   catch {
                     console.warn('Wake paused for this run. Could not save mute in Voice settings.')
                     void voice('wake-state', { muteFailed: true }).catch(() => { /* Host closing. */ })
                   }
                 }
                 end()
+                return
+              }
+            } else {
+              // Standalone controls take the End and Mute button paths and never reach the model.
+              const control = voiceControl(text)
+              if (control === 'end') { end(); return }
+              if (control) {
+                // A muted engine drops microphone frames, so a spoken unmute can only
+                // arrive while already listening. It is swallowed rather than sent.
+                if (control === 'mute' && !engine?.getSnapshot().muted) engine?.mute(true)
                 return
               }
             }
@@ -425,7 +447,14 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
       for (const { text, pending } of buffered) engine.announce(text, pending)
       buffered.length = 0
       if (session) {
-        const supervisor = link = connectVoice(session, sink, background)
+        const look = async (text: string) => {
+          if (!readVoicePreferences().screenLook || !screenRequest(text)) return undefined
+          looking = true; sent = undefined; paint()
+          const shot = await voice('screen-look', {}).catch(() => null).finally(() => { looking = false; sent = undefined; paint() })
+          if (isPlainObject(shot) && shot.ok === true && typeof shot.id === 'string') return { id: shot.id }
+          return { error: isPlainObject(shot) && typeof shot.error === 'string' ? shot.error : 'I could not look at the screen.' }
+        }
+        const supervisor = link = connectVoice(session, sink, background, look)
         const approvals = () => {
           const { approval, waitingInteractions } = store.getSnapshot()
           // A question can be in front of a permission in the desktop queue.

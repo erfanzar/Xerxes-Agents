@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useRef, useState, type ReactElement
 import { Icon } from './Icon.js'
 import { WakeStatus } from './LiveVoice.js'
 import { defaultNames, dictionaryText, wordLimit, wordRows, type WordRow } from './speechText.js'
-import { PHONON_VOICES } from '../main/phononManifest.js'
+import { PHONON_VOICES, WAKE_REPLY_VOICES } from '../main/phononManifest.js'
 import { chooseSpeaker, selectedSpeaker } from './phononSpeech.js'
 import type { SpeechModelState } from '../main/speechModel.js'
 import { desktopError } from './desktopRpc.js'
@@ -182,9 +182,9 @@ export function VoiceSettings(): ReactElement {
       <div className="rowlist settings-group">
       <FieldRow id="voice-wake" title="Listen for a wake word" hint={wakeStatus === 'Storage error' ? 'Mute could not be saved. Wake is paused until you quit. Turn it off here before restarting.' : wakeStatus === 'Mic error' ? 'Check microphone access and on-device English Speech.' : 'While Xerxes is in front, unless you enable background wake.'}>
         <div className="voice-wake-control"><span role="status">{options && !options.apple ? 'Needs macOS 26' : !prefs.wake ? 'Off' : wakeStatus}</span>
-          <Toggle id="voice-wake" on={!!prefs.wake} disabled={!prefs.wake && options?.apple !== true} change={wake => update({ wake, backgroundWake: false })} /></div>
+          <Toggle id="voice-wake" on={!!prefs.wake} disabled={!prefs.wake && options?.apple !== true} change={wake => update({ wake })} /></div>
       </FieldRow>
-      <FieldRow id="voice-name" title="Wake name">
+      <FieldRow id="voice-name" title="Wake name" hint={`“Hey Artemis” answers as ${WAKE_REPLY_VOICES.Artemis}, “Hey Xerxes” as ${WAKE_REPLY_VOICES.Xerxes}. Calls you start yourself use the current voice.`}>
         <select id="voice-name" value={prefs.wakeName} onChange={event => {
           const wakeName = event.target.value
           if (wakeName === 'Artemis' || wakeName === 'Xerxes' || wakeName === 'both') update({ wakeName })
@@ -192,6 +192,12 @@ export function VoiceSettings(): ReactElement {
       </FieldRow>
       <FieldRow id="voice-background" title="Background wake" hint="Keep the mic listening while Xerxes is hidden or you use other apps. After wake, speech is transcribed locally and sent as text to your configured Superagent. Replies play aloud.">
         <Toggle id="voice-background" on={!!prefs.backgroundWake} disabled={!prefs.backgroundWake && (!prefs.wake || options?.apple !== true)} change={backgroundWake => update({ backgroundWake })} />
+      </FieldRow>
+      <FieldRow id="voice-screen" title="Let Artemis look at the screen when asked" hint="Only when you ask, for example “Artemis, what is this?”. One screenshot of the display under the pointer is sent with that request. Needs Screen Recording permission.">
+        <Toggle id="voice-screen" on={!!prefs.screenLook} change={screenLook => update({ screenLook })} />
+      </FieldRow>
+      <FieldRow id="voice-captions" title="Show captions in the floating panel" hint="During background wake, show what you said, the reply and what Artemis is doing next to the orb.">
+        <Toggle id="voice-captions" on={!!prefs.overlayCaptions} change={overlayCaptions => update({ overlayCaptions })} />
       </FieldRow>
       </div>
       <p className="voice-help">Wait for the orb before speaking. Say “Hang up” to end, or “Mute” to turn wake off. Calls end after 20 seconds of quiet. Locking or sleeping pauses wake.</p>

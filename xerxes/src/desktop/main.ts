@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { app, protocol, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, systemPreferences, webContents, type IpcMainInvokeEvent } from 'electron'
+import { app, protocol, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, systemPreferences, webContents, type IpcMainInvokeEvent } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -20,7 +20,7 @@ import { IMAGE_DATA_CHANNEL, OPEN_EXTERNAL_CHANNEL, PROJECT_ICON_CHANNEL, chatIm
 import { FILE_ACTION_CHANNEL, fileActionRequestOf } from './fileActionShared.js'
 import { HUB_HEALTH_STATE_EVENT } from './hubHealthShared.js'
 import { MAC_PERMISSIONS_STATE_EVENT } from './macPermissionsShared.js'
-import { voiceViewOf, type VoiceView } from './voiceView.js'
+import { voiceCaptionOf, voiceViewOf, type VoiceView } from './voiceView.js'
 import { createWakeGate, wakeAllowed } from './main/wakeGate.js'
 import { createVoiceOverlay } from './main/voiceOverlay.js'
 import { startAppUpdates } from './main/appUpdateController.js'
@@ -819,6 +819,24 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         return wakeGate.recognize(id, value.token, signal => desktopDictation('transcribe',
           { engine: 'apple', language: 'en-US', mediaType: 'audio/pcm', bytes: value.bytes }, signal, {}, speechHelper, runSpeech))
       }
+      if (action === 'screen-look') {
+        // Only the renderer that owns the live call may ask, and only the host captures and registers the pixels.
+        if (voiceCall?.owner !== id) return { ok: false, error: 'Start live voice before asking me to look at the screen.' }
+        if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+          return { ok: false, error: 'I need Screen Recording permission. Turn it on in Settings, macOS permissions, then relaunch Xerxes.' }
+        }
+        try {
+          const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+          const scale = Math.min(1, 1600 / Math.max(display.size.width, display.size.height))
+          const thumbnailSize = { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) }
+          const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize, fetchWindowIcons: false })
+          const source = sources.find(s => s.display_id === String(display.id)) ?? sources[0]
+          if (!source || source.thumbnail.isEmpty()) return { ok: false, error: 'I could not capture the screen.' }
+          const result = await registerSelection(xerxesHome(), new Uint8Array(source.thumbnail.toPNG()), 'png',
+            path => getLocalSuperagentDaemon().call<AttachmentResult>('superagent.attach', { path, screen: true }))
+          return result.ok ? { ok: true, id: result.attachment.id } : { ok: false, error: result.error }
+        } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'I could not capture the screen.' } }
+      }
       if (action === 'call-view' && isRecord(value)) {
         const call = voiceCall?.host === window ? voiceCall : undefined
         if (value.current === true) return voiceCall?.background && voiceCall.owner !== id ? 'hands-free' : call?.owner !== id ? call?.orb ?? null : null
@@ -838,7 +856,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         if (!orb || (!call && value.active !== true)) return false
         if (call) {
           call.orb = orb
-          if (call.background) { overlay.paint(orb); return true }
+          if (call.background) { overlay.paint(orb, voiceCaptionOf(value.caption)); return true }
           const active = activeSurfaces.get(window.id)
           if (active !== undefined && active !== id) webContents.fromId(active)?.send('desktop:voice-view', orb)
           return true
@@ -857,7 +875,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         }, 750)
         backgroundCheck.unref?.()
         try {
-          if (!await overlay.open(orb) || voiceCall !== reservation) return false
+          if (!await overlay.open(orb, value.captions === true) || voiceCall !== reservation) return false
         } catch { if (voiceCall === reservation) stop(); return false }
         return true
       }

@@ -1,5 +1,15 @@
 html,body{margin:0;overflow:hidden;background:transparent;pointer-events:none}
-#orb{width:112px;height:112px;opacity:0;transition:opacity 180ms ease-out}
+#orb{width:112px;height:112px;opacity:0;transition:opacity 180ms ease-out;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif}
 #orb[data-visible]{opacity:1;transition:none}
+.orb__lens{width:112px;height:112px}
 #orb canvas{display:block;width:100%;aspect-ratio:1}
-@media(prefers-reduced-motion:reduce){#orb{transition:none}}
+#orb[data-captions]{width:440px;box-sizing:border-box;display:grid;grid-template-columns:112px minmax(0,1fr);align-items:center;padding-right:22px;border-radius:56px;border:1px solid rgb(255 255 255 / 9%);background:radial-gradient(120% 140% at 0% 0%,rgb(40 40 40 / 92%),rgb(10 10 10 / 92%) 60%);box-shadow:inset 0 1px 0 rgb(255 255 255 / 6%)}
+.orb__text{display:flex;flex-direction:column;gap:3px;min-width:0}
+.orb__text p{margin:0;overflow:hidden}
+.orb__heard{font:400 12px/1.35 inherit;color:rgb(241 238 232 / 52%);white-space:nowrap;text-overflow:ellipsis}
+.orb__reply{font:450 13.5px/1.4 inherit;color:#f1eee8;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.orb__text[data-state='error'] .orb__reply{color:#f0998e}
+.orb__activity{display:flex;align-items:center;gap:6px;font:500 11px/1.3 inherit;color:rgb(241 238 232 / 58%);white-space:nowrap;text-overflow:ellipsis}
+.orb__activity>span{flex:none;width:5px;height:5px;border-radius:50%;background:#f1eee8;animation:orb-pulse 1.4s ease-in-out infinite}
+@keyframes orb-pulse{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){#orb{transition:none}.orb__activity>span{animation:none}}

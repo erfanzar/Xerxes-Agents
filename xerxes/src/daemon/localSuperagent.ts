@@ -1048,12 +1048,12 @@ export class LocalSuperagent {
     })
   }
 
-  async attach(path: string): Promise<JsonRpcPayload> {
+  async attach(path: string, screen = false): Promise<JsonRpcPayload> {
     const workspace = this.workspacesSnapshot().find(w => !w.isRemote)
     if (!workspace) return { ok: false, error: 'Images attach only from a local workspace. Open one first.' }
     if (!this.ensureConfig()) return { ok: false, error: 'XERXES has no model or its profile is missing. Choose an image-capable model with /model.' }
     try {
-      const attachment = await this.attachments.register(path, workspace.id, this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId }))
+      const attachment = await this.attachments.register(path, workspace.id, this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId }), screen)
       return { ok: true, attachment }
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Unable to attach this file.' } }
   }
@@ -1063,11 +1063,13 @@ export class LocalSuperagent {
 
   async send(params: Readonly<Record<string, unknown>>): Promise<JsonRpcPayload> {
     const attached = params.attachment_ids !== undefined
-    if (attached && (params.dot_id !== undefined || params.source !== undefined && params.source !== 'text')) {
+    const voice = params.source === 'voice'
+    // One exception: a spoken request may carry exactly one screenshot the Desktop host captured itself.
+    const screenVoice = attached && voice && params.dot_id === undefined && this.attachments.screenOnly(params.attachment_ids)
+    if (attached && !screenVoice && (params.dot_id !== undefined || params.source !== undefined && params.source !== 'text')) {
       return { ok: true, accepted: false, error: 'Attachments are only supported in typed messages to local XERXES.' }
     }
-    const text = optionalText(params.text) ?? (attached ? ATTACHMENT_ONLY_TEXT : undefined)
-    const voice = params.source === 'voice'
+    const text = optionalText(params.text) ?? (attached && !voice ? ATTACHMENT_ONLY_TEXT : undefined)
     if (voice && (params.dot_id !== undefined || typeof params.message_id !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/u.test(params.message_id))) {
       return { ok: true, accepted: false, error: 'Voice requires a main thread message ID.' }
     }
@@ -1094,8 +1096,8 @@ export class LocalSuperagent {
         const media = this.mediaTurn({ owner: LOCAL_OWNER_ID, threadId: this.threadId, ownerText: text })
         try {
           const id = await this.attachments.submit(params.attachment_ids, media, (clientMessageId, prepared) => {
-            this.supervisor.submit(LOCAL_OWNER_PRINCIPAL, { threadId: this.threadId, text, clientMessageId, source: 'text', media: prepared })
-          })
+            this.supervisor.submit(LOCAL_OWNER_PRINCIPAL, { threadId: this.threadId, text, clientMessageId, source: screenVoice ? 'voice' : 'text', media: prepared, ...(screenVoice ? { screenVoice: true as const } : {}) })
+          }, screenVoice && typeof params.message_id === 'string' ? params.message_id : undefined)
           return { ok: true, accepted: true, message_id: id }
         } catch (error) { media.close(); throw error }
       }

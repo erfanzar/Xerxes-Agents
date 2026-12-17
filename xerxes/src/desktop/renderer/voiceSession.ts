@@ -215,7 +215,9 @@ export function connectChatVoice(
 
 /** Only an explicit stop command calls cancel. Barge-in only affects playback.
  * The voice transport deliberately has no confirmation or steering port. */
-export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = false): CallStream & { close(): void; approval(id: string | undefined): void } {
+/** `look` captures the screen for an explicit spoken request and returns one host attachment id, or a reason it could not. */
+export type ScreenLook = (text: string) => Promise<{ readonly id: string } | { readonly error: string } | undefined>
+export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = false, look?: ScreenLook): CallStream & { close(): void; approval(id: string | undefined): void } {
   const pending = new Map<string, ReturnType<typeof setTimeout>>()
   const notices = new Set<string>()
   let previous = session.getSnapshot().hub.supervisor
@@ -303,7 +305,13 @@ export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = f
       }
       pending.set(id, setTimeout(check, 120_000))
       refresh()
-      void session.send(text, id).then(accepted => { if (!accepted) fail() }, fail)
+      const send = async () => {
+        const shot = look ? await look(text) : undefined
+        if (closed) return false
+        if (shot && 'error' in shot) sink.speak(shot.error)
+        return session.send(text, id, shot && 'id' in shot ? [shot.id] : undefined)
+      }
+      void send().then(accepted => { if (!accepted) fail() }, fail)
     },
     failed(reason) {
       if (!closed) speechFailure(sink, reason)

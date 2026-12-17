@@ -3,7 +3,7 @@
 import { CallResampler, rmsLevel, VadFrames, VadSegmenter } from '../../mobile/voice/call/logic.js'
 import type { LiveCapture, LiveCaptureDeps } from '../../mobile/voice/liveCapture.js'
 
-import { wakeMatches, type WakeName } from '../wake.js'
+import { wakeWordIn, type WakeName, type WakeWord } from '../wake.js'
 export { wakeMatches } from '../wake.js'
 
 /** A low-cost energy gate feeds the existing segmenter. Never recognize a
@@ -32,7 +32,8 @@ export function wakeSegments(rate: number, onClip: (samples: Float32Array) => vo
   }
 }
 
-export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float32Array) => Promise<string>, activate: () => void, failed: (error: unknown) => void, listening?: (open: boolean) => void, name: WakeName = 'Artemis') {
+/** `activate` receives the single name that was heard, so the reply can use that name's voice. */
+export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float32Array) => Promise<string>, activate: (heard: WakeWord) => void, failed: (error: unknown) => void, listening?: (open: boolean) => void, name: WakeName = 'Artemis') {
   let enabled = false, device: LiveCapture | undefined, controller: AbortController | undefined, last = 0
   function stop() {
     if (device) listening?.(false)
@@ -53,8 +54,9 @@ export function listenForWake(capture: LiveCaptureDeps, recognize: (clip: Float3
         if (busy || signal.aborted) return
         busy = true
         void recognize(clip).then(words => {
-          if (signal.aborted || !wakeMatches(words, name)) return
-          enabled = false; stop(); activate()
+          const heard = signal.aborted ? undefined : wakeWordIn(words, name)
+          if (!heard) return
+          enabled = false; stop(); activate(heard)
         }, fail).finally(() => { busy = false })
       })
       source.onInterruption?.(event => { if (!signal.aborted && event !== 'resumed') stop() })

@@ -1,11 +1,31 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 import { expect, test } from 'bun:test'
-import { readVoicePreferences } from '../src/desktop/renderer/voiceInput.js'
+import { preferencesKey, readVoicePreferences } from '../src/desktop/renderer/voiceInput.js'
 import { listenForWake, wakeMatches, wakeSegments } from '../src/desktop/renderer/wakeWord.js'
 
-test('wake word defaults off, accepts only the entire final utterance', () => {
-  expect(readVoicePreferences().wake).toBe(false)
+function withSavedVoice(saved: unknown, run: () => void): void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => key === preferencesKey ? JSON.stringify(saved) : null } })
+  try { run() } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+}
+
+test('every hands-free switch defaults on; old saved off defaults turn on once, later choices stick', () => {
+  const allOn = { wake: true, backgroundWake: true, screenLook: true, overlayCaptions: true }
+  expect(readVoicePreferences()).toMatchObject(allOn)
+  withSavedVoice({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: false }, () => expect(readVoicePreferences()).toMatchObject(allOn))
+  withSavedVoice({ defaultsVersion: 2, wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true }, () => {
+    expect(readVoicePreferences()).toMatchObject({ wake: true, backgroundWake: false, screenLook: false, overlayCaptions: true, defaultsVersion: 2 })
+  })
+  // Wake off silences background wake, but its own setting survives turning wake back on.
+  withSavedVoice({ defaultsVersion: 2, wake: false, backgroundWake: true }, () => expect(readVoicePreferences()).toMatchObject({ wake: false, backgroundWake: false }))
+  withSavedVoice({ defaultsVersion: 2, wake: true }, () => expect(readVoicePreferences()).toMatchObject(allOn))
+})
+
+test('wake word accepts only the entire final utterance', () => {
   for (const words of ['Artemis.', 'Hey, ARTEMIS!', 'hey Artemis']) expect(wakeMatches(words)).toBe(true)
   for (const words of ['open Artemis', 'yes', 'hey Artemis approve', 'Artemis and friends', 'the Artemis mission', '']) expect(wakeMatches(words)).toBe(false)
 })

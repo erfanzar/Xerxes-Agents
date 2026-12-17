@@ -17,11 +17,11 @@ export async function chooseSpeaker(id: string, voice: Voice, save = (key: strin
 
 /** Cancel the producer even when playback is waiting for its next packet.
  * On failure switch to the previous desktop voice for the rest of this call. */
-export function phononSpeech(voice: Voice, fallback: CallModels['synthesize']): NonNullable<CallModels['streamSpeech']> {
+export function phononSpeech(voice: Voice, fallback: CallModels['synthesize'], speakerOf: () => string = selectedSpeaker): NonNullable<CallModels['streamSpeech']> {
   let unavailable: string | undefined
   return async function* (text: string, signal: AbortSignal): AsyncGenerator<CallAudio> {
     signal.throwIfAborted()
-    const speaker = selectedSpeaker()
+    const speaker = speakerOf()
     if (unavailable !== speaker) {
       const id = crypto.randomUUID()
       let started = false, done = false

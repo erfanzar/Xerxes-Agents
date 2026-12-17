@@ -2440,10 +2440,11 @@ export class DaemonServer {
     const agent = await this.ensureLocalSuperagent();
     if (method === "superagent.open") return agent.open(params);
     if (method === "superagent.attach") {
-      if (typeof params.path !== "string" || !this.personalization?.authenticate(params.proof, "superagent.attach\0" + params.path)) {
+      const screen = params.screen === true;
+      if (typeof params.path !== "string" || !this.personalization?.authenticate(params.proof, (screen ? "superagent.attach.screen\0" : "superagent.attach\0") + params.path)) {
         return { ok: false, error: "Select a file in local Desktop to attach it." };
       }
-      return agent.attach(params.path);
+      return agent.attach(params.path, screen);
     }
     if (method === "superagent.preview") return agent.preview(params.id);
     if (method === "superagent.discard") return agent.discard(params.id);

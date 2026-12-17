@@ -93,9 +93,10 @@ export class DaemonRpc extends EventEmitter {
       params = { ...params, proof }
     }
     if (method === 'superagent.attach') {
-      const proof = typeof params.path === 'string' && this.personalProof('superagent.attach\0' + params.path)
+      const screen = params.screen === true
+      const proof = typeof params.path === 'string' && this.personalProof((screen ? 'superagent.attach.screen\0' : 'superagent.attach\0') + params.path)
       if (!proof) throw new Error('Attachments require the local Desktop daemon. Reconnect and try again.')
-      params = { path: params.path, proof }
+      params = { path: params.path, proof, ...(screen ? { screen: true } : {}) }
     }
     if (method === 'superagent.computer_use') {
       // Only one boolean switch is forwarded; the owner proof is minted here, never by the renderer.

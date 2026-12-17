@@ -2,15 +2,15 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { BrowserWindow, BrowserWindowConstructorOptions, Rectangle } from 'electron'
-import type { VoiceView } from '../voiceView.js'
+import type { VoiceCaption, VoiceView } from '../voiceView.js'
 
-export function overlayBounds(area: Rectangle): Rectangle {
-  const size = 112
-  return { x: Math.round(area.x + (area.width - size) / 2), y: area.y + area.height - size - 24, width: size, height: size }
+export function overlayBounds(area: Rectangle, captions = false): Rectangle {
+  const width = captions ? 440 : 112, height = 112
+  return { x: Math.round(area.x + (area.width - width) / 2), y: area.y + area.height - height - 24, width, height }
 }
 
 type Panel = Pick<BrowserWindow, 'setAlwaysOnTop' | 'setVisibleOnAllWorkspaces' | 'setIgnoreMouseEvents' | 'setBounds' |
-  'showInactive' | 'destroy' | 'isDestroyed' | 'loadFile'> & {
+  'showInactive' | 'destroy' | 'isDestroyed' | 'loadFile'> & Partial<Pick<BrowserWindow, 'setContentProtection'>> & {
   once(event: 'closed', listener: () => void): void
   webContents: Pick<BrowserWindow['webContents'], 'send' | 'setWindowOpenHandler'> & {
     once(event: 'render-process-gone', listener: () => void): void
@@ -22,24 +22,27 @@ type Panel = Pick<BrowserWindow, 'setAlwaysOnTop' | 'setVisibleOnAllWorkspaces' 
  * must not resurrect a call after the mic gate has closed. */
 export function createVoiceOverlay(create: (options: BrowserWindowConstructorOptions) => Panel,
   area: () => Rectangle, preload: string, html: string, lost: () => void) {
-  let panel: Panel | undefined, loaded = false, latest: VoiceView | undefined
+  let panel: Panel | undefined, loaded = false, latest: VoiceView | undefined, captions = false
+  let latestCaption: VoiceCaption | undefined
   let fade: ReturnType<typeof setTimeout> | undefined
   function destroy() {
     clearTimeout(fade)
-    const old = panel; panel = undefined; loaded = false; latest = undefined
+    const old = panel; panel = undefined; loaded = false; latest = undefined; latestCaption = undefined
     if (old && !old.isDestroyed()) old.destroy()
   }
-  function position() { if (panel && !panel.isDestroyed()) panel.setBounds(overlayBounds(area())) }
-  function paint(view: VoiceView) {
+  function position() { if (panel && !panel.isDestroyed()) panel.setBounds(overlayBounds(area(), captions)) }
+  function paint(view: VoiceView, caption?: VoiceCaption | null) {
     latest = view
-    if (loaded && panel && !panel.isDestroyed()) panel.webContents.send('desktop:orb', { state: view.state, level: view.level })
+    if (caption) latestCaption = caption
+    const text = captions ? latestCaption ?? { heard: '', reply: '', activity: '' } : undefined
+    if (loaded && panel && !panel.isDestroyed()) panel.webContents.send('desktop:orb', { state: view.state, level: view.level, ...(text ? { caption: text } : {}) })
   }
   return {
     paint, position, destroy,
-    async open(view: VoiceView) {
+    async open(view: VoiceView, withCaptions = false) {
       destroy()
-      latest = view
-      const win = panel = create({ ...overlayBounds(area()), type: 'panel', frame: false, transparent: true,
+      latest = view; captions = withCaptions
+      const win = panel = create({ ...overlayBounds(area(), captions), type: 'panel', frame: false, transparent: true,
         backgroundColor: '#00000000', show: false, focusable: false, hasShadow: false, resizable: false, movable: false,
         fullscreenable: false, minimizable: false, maximizable: false, skipTaskbar: true, hiddenInMissionControl: true,
         webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false,
@@ -50,6 +53,8 @@ export function createVoiceOverlay(create: (options: BrowserWindowConstructorOpt
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       win.webContents.on('will-navigate', event => event.preventDefault())
       win.setIgnoreMouseEvents(true)
+      // Keep the orb itself out of screen captures Artemis takes.
+      win.setContentProtection?.(true)
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
       win.setAlwaysOnTop(true, 'screen-saver')
       try { await win.loadFile(html) } catch { fail(); return false }

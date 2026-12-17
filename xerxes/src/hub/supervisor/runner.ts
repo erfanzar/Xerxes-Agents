@@ -221,6 +221,8 @@ interface TurnInput {
   readonly media?: MediaTurn
   readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger
   readonly causalMessageId?: string; readonly systemAddendum?: string; readonly voiceText?: string
+  /** Set in process by the local daemon for one host-captured screenshot. Never read from a Hub request. */
+  readonly screenVoice?: true
 }
 
 export class SupervisorRunner {
@@ -347,7 +349,8 @@ export class SupervisorRunner {
       const ownerMessage = input.trigger === undefined && thread.kind === 'private' && thread.ownerId === requester.id
         && !threadId.startsWith(AUTOPILOT_THREAD_PREFIX) && !threadId.startsWith('dot:') && !stored.some(m => m.role === 'user' && m.authorId !== requester.id)
         ? stored.find(m => m.id === input.causalMessageId && m.role === 'user' && m.authorId === requester.id) : undefined
-      if (media && (!ownerMessage || !requester.hubOwner || review || voice || ownerMessage.source !== 'text')) {
+      const screenTurn = input.screenVoice === true && !!voice && ownerMessage?.source === 'voice'
+      if (media && (!ownerMessage || !requester.hubOwner || review || (!screenTurn && (voice || ownerMessage.source !== 'text')))) {
         return finish('denied', 'Attachments require a private message from the owner.')
       }
       // Keep idle voice turns in the normal cancellable writer FIFO. Only

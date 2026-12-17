@@ -436,12 +436,12 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
   }
 
   const send = async (text: string, voiceId?: string, attachmentIds?: readonly string[]): Promise<boolean> => {
-    if (attachmentIds?.length && (voiceId || snapshot.activeDotId || disposed)) return false
+    if (attachmentIds?.length && (snapshot.activeDotId || disposed || (voiceId && attachmentIds.length !== 1))) return false
     if (voiceId && (disposed || snapshot.activeDotId || !snapshot.liveVoice)) return false
     const request = openRevision, revision = activityRevision
     const current = () => !disposed && request === openRevision
     try {
-      const raw = await bridge.call('superagent.send', voiceId ? { text, source: 'voice', message_id: voiceId }
+      const raw = await bridge.call('superagent.send', voiceId ? { text, source: 'voice', message_id: voiceId, ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}) }
         : snapshot.activeDotId ? { text, dot_id: snapshot.activeDotId } : { text, ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}) })
       if (voiceId) {
         // A permission or card may have arrived before its desktop event.
