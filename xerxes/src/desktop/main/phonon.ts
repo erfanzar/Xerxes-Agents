@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { spawn } from 'node:child_process'
+import { constants, accessSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { VOICE_MODELS } from '../../client/voiceModelManifest.js'
@@ -71,13 +72,23 @@ export async function selectDesktopSpeech(phonon: boolean, probeApple: (() => Pr
   }
 }
 
-export function desktopPhonon(executable: string | null, stateDir: string, fetch?: VoiceModelFetch, speaker = speakerId(null)) {
+/** Why the bundled helper cannot be used, or undefined when it is a regular executable file.
+ * Models are downloaded separately; only the app bundle supplies this executable. */
+export function phononHelperProblem(path: string): string | undefined {
+  let info
+  try { info = statSync(path) } catch { return 'This build has no Phonon voice helper. Rebuild the desktop app with Cargo installed (https://rustup.rs).' }
+  if (!info.isFile()) return 'The Phonon voice helper in this build is not a regular file. Rebuild the desktop app.'
+  try { accessSync(path, constants.X_OK) } catch { return 'The Phonon voice helper in this build is not executable. Rebuild the desktop app.' }
+  return undefined
+}
+
+export function desktopPhonon(executable: string | null, stateDir: string, fetch?: VoiceModelFetch, speaker = speakerId(null), unavailable?: string) {
   let worker: ReturnType<typeof startHelper> | undefined
   let files: { checkpoint: string; speaker: string } | undefined
   let current: { id: string; samples: number; reading: boolean } | undefined
   const stores = new Set<HubVoiceModelStore>()
   let generation = 0, loaded = 0, preparing: Promise<boolean> | undefined
-  let failure: string | undefined = executable ? undefined : 'This build has no Phonon voice helper.'
+  let failure: string | undefined = executable ? undefined : unavailable ?? 'This build has no Phonon voice helper.'
   const reset = () => { worker?.close(); worker = undefined; current = undefined }
   const open = async () => {
     if (!executable || !files) throw new Error('Phonon unavailable.')

@@ -2,11 +2,11 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { desktopPhonon, selectDesktopSpeech } from '../src/desktop/main/phonon.js'
+import { desktopPhonon, phononHelperProblem, selectDesktopSpeech } from '../src/desktop/main/phonon.js'
 import { PHONON_BYTES, PHONON_MODEL, PHONON_SPEAKER, PHONON_VOICE } from '../src/desktop/main/phononManifest.js'
 import { phononSpeech } from '../src/desktop/renderer/phononSpeech.js'
 import { browserCallOutput } from '../src/mobile/voice/call/browser.js'
@@ -66,6 +66,27 @@ test('Phonon reports why it was not selected: missing helper versus failed verif
     expect(await corrupt.prepare()).toBe(false)
     expect(corrupt.failure()).toContain('could not be downloaded or verified')
   } finally { absent.close(); corrupt.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('the bundled helper must be a regular executable file; otherwise Phonon reports why and is never ready', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'phonon-helper-'))
+  try {
+    const missing = join(dir, 'absent'), folder = join(dir, 'folder'), plain = join(dir, 'plain'), ready = join(dir, 'ready')
+    await mkdir(folder); await writeFile(plain, 'x'); await chmod(plain, 0o644); await writeFile(ready, '#!/bin/sh\n'); await chmod(ready, 0o755)
+    expect(phononHelperProblem(missing)).toContain('no Phonon voice helper')
+    expect(phononHelperProblem(folder)).toContain('not a regular file')
+    expect(phononHelperProblem(plain)).toContain('not executable')
+    expect(phononHelperProblem(ready)).toBeUndefined()
+    const reason = phononHelperProblem(plain)!
+    const speaker = desktopPhonon(null, dir, undefined, undefined, reason)
+    try {
+      expect(await speaker.prepare()).toBe(false)
+      expect(speaker.failure()).toBe(reason)
+      expect(speaker.progress().total).toBe(0)
+      const selection = await selectDesktopSpeech(false, null, speaker.failure())
+      expect(selection).toMatchObject({ phonon: false, engine: 'fallback', reason })
+    } finally { speaker.close() }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('a failed first packet selects the existing desktop voice without retrying each sentence', async () => {

@@ -65,7 +65,7 @@ import { SavedLocalContexts } from './main/savedLocal.js'
 import { SpeechModelStore, type SpeechModelState } from './main/speechModel.js'
 import { SurfaceSession } from './main/surfaceSession.js'
 import { appleSpeechRunner, desktopDictation, renderLocalSpeech, voiceOptions } from './main/voice.js'
-import { checkSpeaker, desktopPhonon, selectDesktopSpeech } from './main/phonon.js'
+import { checkSpeaker, desktopPhonon, phononHelperProblem, selectDesktopSpeech } from './main/phonon.js'
 import { speakerId, speakerModel } from './main/phononManifest.js'
 import { desktopVoiceModels } from './main/voiceModels.js'
 import { windowRecovery } from './main/windowRecovery.js'
@@ -536,7 +536,11 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
     report: error => console.error('Desktop recovery failed:', error),
   })
   const phononPath = join(here, 'xerxes-phonon')
-  const makeSpeaker = (key?: string) => desktopPhonon(existsSync(phononPath) ? phononPath : null, xerxesHome(), undefined, key)
+  // Re-checked per speaker: a missing, non-file or non-executable helper reports why instead of looking ready.
+  const makeSpeaker = (key?: string) => {
+    const problem = phononHelperProblem(phononPath)
+    return desktopPhonon(problem ? null : phononPath, xerxesHome(), undefined, key, problem)
+  }
   let phonon = makeSpeaker(), preview: typeof phonon | undefined, switching: typeof phonon | undefined
   let voiceEpoch = 0
   let backgroundCheck: ReturnType<typeof setInterval> | undefined
