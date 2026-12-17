@@ -51,7 +51,7 @@ test('bootstrap assembles safe context and registers real commands and tools thr
   expect(result.registry.toolCount).toBe(1)
   expect(result.registry.getCommand('custom')?.handler).toBeDefined()
   expect(result.registry.getTool('sample_tool')?.description).toBe('A test tool')
-  for (const s of ['- sample_tool: A test tool', 'Branch: main', '[Global XERXES.md]', '[BLOCKED: Project XERXES.md: /workspace/project/XERXES.md prompt_injection]', '[Project AGENTS.md: /workspace/project/AGENTS.md]', 'Use Bun and keep TypeScript strict.', '# Project Agent Workspace', 'Keep test fixtures deterministic.']) expect(result.systemPrompt).toContain(s)
+  for (const s of ['# Tools available this turn\n- sample_tool', 'Branch: main', '[Global XERXES.md]', '[BLOCKED: Project XERXES.md: /workspace/project/XERXES.md prompt_injection]', '[Project AGENTS.md: /workspace/project/AGENTS.md]', 'Use Bun and keep TypeScript strict.', '# Project Agent Workspace', 'Keep test fixtures deterministic.']) expect(result.systemPrompt).toContain(s)
   for (const s of ['Input JSON schema:', 'apply_patch', 'write_stdin']) expect(result.systemPrompt).not.toContain(s)
   expect(result.asMarkdown()).toContain('Status: OK')
 })
@@ -94,9 +94,11 @@ test('Git bootstrap probes run concurrently and bound large status output with a
   const info = await pending
   const rendered = info.slice(info.indexOf('Status:\n') + 'Status:\n'.length, info.indexOf('\nRecent commits:'))
   expect(Buffer.byteLength(rendered, 'utf8')).toBeLessThanOrEqual(MAX_BOOTSTRAP_GIT_STATUS_BYTES)
-  const marker = rendered.match(/\[truncated: (\d+) additional changes omitted; run git status --short for the complete list\]$/)
-  expect(marker).not.toBeNull()
-  expect(Number(marker?.[1])).toBe(1_000 - (rendered.split('\n').length - 1))
+  // Large status is capped to a count line, the first 20 paths and an explicit omission count.
+  const lines = rendered.split('\n')
+  expect(lines[0]).toBe('1000 changed: 1000 modified')
+  expect(lines).toHaveLength(22)
+  expect(lines.at(-1)).toBe('… and 980 more changed paths; run git status for the full list')
   expect(rendered).not.toContain('0999-')
   expect(info).toContain('Recent commits:\nabc1234 recent change')
 })
@@ -114,8 +116,8 @@ test('system prompt advertises supplied tools and required fields without duplic
     { type: 'function', function: { name: 'ReadFile', description: 'Read one workspace file.', parameters: readSchema } },
     { name: 'Calculator', description: 'Evaluate a mathematical expression.', input_schema: calcSchema },
   ])
-  for (const s of ['- ReadFile: Read one workspace file. (required: file_path)', '- Calculator: Evaluate a mathematical expression. (required: expression)', 'Do not use tools for greetings, simple arithmetic, or facts you already know.', 'Never invoke Python or Node as a calculator.', 'Use Calculator only when a calculation genuinely warrants a tool.']) expect(prompt).toContain(s)
-  for (const s of [JSON.stringify(readSchema), JSON.stringify(calcSchema), 'Input JSON schema:', 'WriteFile', 'exec_command', 'SetInteractionModeTool']) expect(prompt).not.toContain(s)
+  for (const s of ['# Tools available this turn\n- ReadFile, Calculator', 'Do not use tools for greetings, simple arithmetic, or facts you already know.', 'Never launch Python, Node, Bun', 'Use Calculator only when a calculation genuinely warrants a tool.']) expect(prompt).toContain(s)
+  for (const s of [JSON.stringify(readSchema), JSON.stringify(calcSchema), 'Input JSON schema:', 'Read one workspace file.', 'Evaluate a mathematical expression.', 'WriteFile', 'exec_command', 'SetInteractionModeTool']) expect(prompt).not.toContain(s)
 })
 
 test('system prompt lists resolved built-in subagent types only when delegation tools are available', () => {
@@ -160,7 +162,8 @@ test('production core tools keep bootstrap prompt below its non-duplicated schem
   expect(longest[0]?.[0]).toBe('exec_command')
   for (const [name, length] of longest.slice(1)) expect(length, `${name} description is disproportionate to its blast radius`).toBeLessThan(1_400)
   expect(prompt).not.toContain('"additionalProperties"'); expect(prompt).not.toContain('"properties"')
-  for (const t of tools) expect(prompt).toContain(`- ${t.function.name}:`)
+  for (const t of tools) expect(prompt).toContain(t.function.name)
+  for (const t of tools) expect(prompt).not.toContain(t.function.description)
 })
 
 test('bootstrap loads CLAUDE.md and .claude/CLAUDE.md like Claude Code project memory', async () => {

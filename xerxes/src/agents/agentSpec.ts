@@ -111,10 +111,31 @@ export function loadAgentSpecData(path: string, data: YamlValue, options: AgentS
 
 export function resolveSystemPrompt(path: string | undefined, args: Readonly<Record<string, string>>): string {
   if (!path) return ''
-  return readTextOrThrow(path, `System prompt file not found: ${path}`).replace(/\$\{([^}]+)\}/g, (match, expr: string) => {
-    const idx = expr.indexOf(':-')
-    return idx >= 0 ? (args[expr.slice(0, idx)] ?? expr.slice(idx + 2)) : (args[expr] ?? match)
-  })
+  const text = dropEmptyPlaceholderLines(readTextOrThrow(path, `System prompt file not found: ${path}`), args)
+  return text.replace(/\$\{([^}]+)\}/g, (match, expr: string) => substitutePlaceholder(match, expr, args))
+}
+
+function substitutePlaceholder(match: string, expr: string, args: Readonly<Record<string, string>>): string {
+  const idx = expr.indexOf(':-')
+  return idx >= 0 ? (args[expr.slice(0, idx)] ?? expr.slice(idx + 2)) : (args[expr] ?? match)
+}
+
+/**
+ * A line that is only a placeholder resolving to '' is removed, so an empty role slot leaves no gap.
+ * When blank lines frame it, one of them goes too, keeping a single blank line. Other text is untouched.
+ */
+function dropEmptyPlaceholderLines(text: string, args: Readonly<Record<string, string>>): string {
+  const lines = text.split('\n'), out: string[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
+    const whole = /^[ \t]*(\$\{([^}]+)\})[ \t]*$/.exec(line)
+    if (whole && substitutePlaceholder(whole[1]!, whole[2]!, args) === '') {
+      if (out.length > 0 && out[out.length - 1] === '' && lines[i + 1] === '') i += 1
+      continue
+    }
+    out.push(line)
+  }
+  return out.length === lines.length ? text : out.join('\n')
 }
 
 function finalizeSpec(absolutePath: string, raw: RawAgentSpec, watched?: Map<string, string>): ResolvedAgentSpec {

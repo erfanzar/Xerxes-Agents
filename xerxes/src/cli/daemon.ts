@@ -143,6 +143,7 @@ import { registerPluginManageTool } from '../tools/pluginManage.js'
 import { registerReflectionTools } from '../tools/reflectionTools.js'
 import { registerScheduleTools, type ScheduleToolHost } from '../tools/scheduleTools.js'
 import type { ChatMessage } from '../types/messages.js'
+import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { childPromptRoute, generateImageToolOptions, mcpHostOptions, memoryToolContextResolver, workflowPreflightPorts } from './headless.js'
 import { samplingParams, websocketOptions } from './ui.js'
 
@@ -194,6 +195,23 @@ const parseEnvMs = (raw: string | undefined, fallback: number | undefined): numb
   return Number.isFinite(n) ? (n > 0 ? Math.trunc(n) : undefined) : fallback
 }
 
+export const READ_STATE_RESET_NOTE = 'File read state was reset by this compaction: ReadFile a file again before editing or writing it, or the write is refused as unread.'
+
+/** Mid-turn compaction clears the session's file read state; tell the model in the summary so the next write's refusal is not a surprise. */
+export function withReadStateResetNote(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages.map(m => {
+    const marked = (m as unknown as Record<string, unknown>)[COMPACTION_SUMMARY_MARKER] === true
+    if (!marked || m.role !== 'user' || typeof m.content !== 'string' || m.content.includes(READ_STATE_RESET_NOTE)) return m
+    return { ...m, content: `${m.content}\n\n${READ_STATE_RESET_NOTE}` }
+  })
+}
+
+/** Deferred tool loading is on by default; `deferred_tool_loading: false` or XERXES_DEFERRED_TOOL_LOADING=0/false/off/no opts out. */
+export function deferredToolLoadingEnabled(settings: Readonly<Record<string, unknown>>, env: Readonly<Record<string, string | undefined>>): boolean {
+  const cfg = settings.deferred_tool_loading ?? settings.deferredToolLoading
+  return typeof cfg === 'boolean' ? cfg : !/^(0|false|off|no)$/i.test((env.XERXES_DEFERRED_TOOL_LOADING ?? '').trim())
+}
+
 export function createLearningServices(workspaceRoot: string, registry?: SkillRegistry) {
   const home = xerxesHome(), skillsDirectory = join(home, 'skills')
   const skills = new SkillBundleStore({ directory: skillsDirectory, ...(registry ? { registry } : {}) })
@@ -233,7 +251,7 @@ export function prepareDaemonRuntimeState(
   const lspManager = loadConfiguredLsp(home), lspSettingsStore = new LspSettingsStore(join(home, 'lsp.json')), pythonCompletion = createPythonCompletion(home)
   const hooksForWorkspace = workspaceShellHooks({ home, allowWorkspace: /^(1|true|yes|on)$/i.test(process.env.XERXES_ALLOW_WORKSPACE_CONFIG ?? ''), reportError: e => console.error(`hooks: ${e}`) })
   const transcriptStore = new DaemonTranscriptStore({ currentProjectDirectory: workspaceRoot, directory: join(home, 'sessions'), workspaceRoot: join(home, 'agents'), compressSnapshots: true, reclaimCoveredJournal: true })
-  setTimeout(() => { void runStorageHygiene({ homeDir: home }).catch(() => undefined) }, 5_000).unref?.()
+  setTimeout(() => { void runStorageHygiene({ homeDir: home, loadedSessionIds: hooks.getRuntime()?.listSessions().map(s => s.id) ?? [] }).catch(() => undefined) }, 5_000).unref?.()
   const agentMemories = new Map<string, AgentMemory>(), memoryToolContext = memoryToolContextResolver(workspaceRoot)
   const memoryForProject = (root: string) => { const k = resolve(root); let m = agentMemories.get(k); if (!m) { m = new AgentMemory({ projectRoot: k }); agentMemories.set(k, m) } return m }
   const initialConnection = runtimeConnection(config, profileStore.active(), { claudeCodeChosen: profileStore.activeIsExplicit() })
@@ -265,10 +283,7 @@ export function prepareDaemonRuntimeState(
   runtimeComputerUseHost = computerUseHost
   let activeToolCount = 0
   const findSession = (id: string | undefined) => (id ? hooks.getRuntime()?.listSessions().find(s => s.id === id) : undefined)
-  const deferredEnabled = (s: Readonly<Record<string, unknown>>) => {
-    const cfg = s.deferred_tool_loading ?? s.deferredToolLoading
-    return typeof cfg === 'boolean' ? cfg : /^(1|true|on)$/i.test((process.env.XERXES_DEFERRED_TOOL_LOADING ?? '').trim())
-  }
+  const deferredEnabled = (s: Readonly<Record<string, unknown>>) => deferredToolLoadingEnabled(s, process.env)
   const createWorkspaceRunner = (settings: Readonly<Record<string, unknown>>, wsRoot: string, resources: WorkspaceResources) => {
     let subagentHost = subagentHosts.get(wsRoot)
     const mergedRuntime = { ...config.runtime, ...settings }
@@ -481,7 +496,7 @@ export function prepareDaemonRuntimeState(
         }
         signal?.throwIfAborted()
         if (session) { recordCompaction(session.metadata, outcome.stamp); fileStateTracker.clearSession(session.id); session.metadata[FILE_READS_METADATA_KEY] = []; delete session.metadata[CONTEXT_CALIBRATION_METADATA_KEY] }
-        const reduced = outcome.messages as unknown as ChatMessage[]
+        const reduced = session ? withReadStateResetNote(outcome.messages as unknown as ChatMessage[]) : outcome.messages as unknown as ChatMessage[]
         return { messages: reduced, tokensFreed: Math.max(0, before - estimateContextTokens(reduced as unknown as Readonly<Record<string, unknown>>[], { model })), tokensBefore: outcome.stamp.tokens_before, tokensAfter: outcome.stamp.tokens_after }
       },
       ...(interactions ? { interactions } : {}),

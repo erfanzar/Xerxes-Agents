@@ -4,7 +4,10 @@
 import { expect, test } from 'bun:test'
 
 import { normalizeDaemonTranscript } from '../src/session/daemonTranscript.js'
-import { RESUME_REPLAY_SENTINEL, describeTranscriptRepair, repairResumedTranscript, replayPendingToolCalls, summarizeTranscriptRepair, type ResumeReplayExecutor } from '../src/session/resumeRepair.js'
+import { describeTranscriptRepair, interruptedToolResult, repairResumedTranscript, replayPendingToolCalls, summarizeTranscriptRepair, type ResumeReplayExecutor } from '../src/session/resumeRepair.js'
+
+// Placeholder for a call whose result was never recorded: honest "outcome unknown" text, the tool name, and is_error.
+const interrupted = (id: string, name: string) => ({ role: 'tool', tool_call_id: id, name, content: interruptedToolResult(name), is_error: true })
 
 test('resume repair strips assistant markers, retains matching replies, and removes orphan tool messages', () => {
   const source = [
@@ -21,7 +24,7 @@ test('resume repair strips assistant markers, retains matching replies, and remo
   expect(repair.messages).toEqual([
     { role: 'assistant', content: 'I will inspect it.', tool_calls: source[0]?.tool_calls },
     { role: 'tool', tool_call_id: 'call-read', content: 'contents' },
-    { role: 'tool', tool_call_id: 'call-search', content: RESUME_REPLAY_SENTINEL },
+    interrupted('call-search', 'GrepTool'),
     { role: 'user', content: 'continue' },
   ])
   expect(repair.pendingReplays).toEqual([{ tool_call_id: 'call-search', name: 'GrepTool', arguments: '{"pattern":"TODO"}' }])
@@ -57,7 +60,7 @@ test('resume repair flushes unresolved calls before a subsequent assistant messa
   ])
   expect(repair.messages).toEqual([
     { role: 'assistant', content: 'first', tool_calls: [{ id: 'call-one', name: 'First', input: {} }] },
-    { role: 'tool', tool_call_id: 'call-one', content: RESUME_REPLAY_SENTINEL },
+    interrupted('call-one', 'First'),
     { role: 'assistant', content: 'second', tool_calls: [] },
   ])
   expect(repair.pendingReplays).toEqual([{ tool_call_id: 'call-one', name: 'First', arguments: '{}' }])
@@ -71,10 +74,10 @@ test('pending replay remains inert without an executor and uses an injected exec
   expect(calls).toEqual([['ReadFile', { path: 'README.md' }]])
   expect(replayed.messages).toEqual([
     { role: 'assistant', content: '', tool_calls: [{ id: 'call-a', name: 'ReadFile', input: { path: 'README.md' } }] },
-    { role: 'tool', tool_call_id: 'call-a', content: 'actual file contents' },
+    { role: 'tool', tool_call_id: 'call-a', name: 'ReadFile', content: 'actual file contents' },
   ])
   expect(replayed.pendingReplays).toEqual([])
-  expect(repair.messages[1]?.content).toBe(RESUME_REPLAY_SENTINEL)
+  expect(repair.messages[1]).toEqual(interrupted('call-a', 'ReadFile'))
 })
 
 test('replay makes invalid arguments and executor failures explicit without fabricating results', async () => {
@@ -84,8 +87,8 @@ test('replay makes invalid arguments and executor failures explicit without fabr
   const replayed = await replayPendingToolCalls(repair, { executor })
   expect(replayed.messages).toEqual([
     { role: 'assistant', content: '', tool_calls },
-    expect.objectContaining({ tool_call_id: 'invalid', content: expect.stringContaining('[replay error: invalid arguments —') }),
-    { role: 'tool', tool_call_id: 'failed', content: '[replay error: tool backend unavailable]' },
+    expect.objectContaining({ tool_call_id: 'invalid', is_error: true, content: expect.stringContaining('[replay error: invalid arguments —') }),
+    { role: 'tool', tool_call_id: 'failed', name: 'Fails', content: '[replay error: tool backend unavailable]', is_error: true },
   ])
   expect(replayed.pendingReplays).toEqual([])
 })
@@ -97,8 +100,8 @@ test('replay records an explicit error instead of a fabricated empty result', as
   })
   expect(replayed.messages).toEqual([
     { role: 'assistant', content: '', tool_calls },
-    { role: 'tool', tool_call_id: 'call-null', content: '[replay error: empty result]' },
-    { role: 'tool', tool_call_id: 'call-undefined', content: '[replay error: empty result]' },
+    { role: 'tool', tool_call_id: 'call-null', name: 'ReturnsNull', content: '[replay error: empty result]', is_error: true },
+    { role: 'tool', tool_call_id: 'call-undefined', name: 'ReturnsUndefined', content: '[replay error: empty result]', is_error: true },
   ])
   expect(replayed.pendingReplays).toEqual([])
 })
@@ -110,7 +113,7 @@ test('daemon transcript loading adopts repaired messages and exposes pending rep
   }, { currentProjectDirectory: '/project', requestedSessionKey: 'a1b2c3d4' })
   expect(normalized?.messages).toEqual([
     { role: 'assistant', content: '', tool_calls: [{ id: 'call-a', name: 'ReadFile', input: {} }] },
-    { role: 'tool', tool_call_id: 'call-a', content: RESUME_REPLAY_SENTINEL },
+    interrupted('call-a', 'ReadFile'),
   ])
   expect(normalized?.pendingResumeReplays).toEqual([{ tool_call_id: 'call-a', name: 'ReadFile', arguments: '{}' }])
 })

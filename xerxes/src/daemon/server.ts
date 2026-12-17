@@ -6121,10 +6121,14 @@ export class DaemonServer {
     }
     if (input.toLowerCase() === "reset") {
       const cleared = Object.fromEntries(NATIVE_SAMPLING_KEYS.map(k => [k, null])), published = model ? mLlmsSamplingDefaults().publishedSamplingProfile(model) : undefined;
-      this.runtime.reload({ ...cleared, ...mLlmsSamplingDefaults().nativeSamplingDefaults(model || undefined) });
+      const samplingRoute = { provider: typeof status.provider === "string" ? status.provider : undefined, baseUrl: typeof status.base_url === "string" ? status.base_url : undefined };
+      const nativeDefaults = mLlmsSamplingDefaults().nativeSamplingDefaults(model || undefined, samplingRoute);
+      this.runtime.reload({ ...cleared, ...nativeDefaults });
       const active = ownProfile ?? this.profileStore.active();
       if (active) this.profileStore.updateSampling(active.name, cleared);
-      this.emitSlash(connection, published ? `Restored ${published.source} sampling for ${model}.` : `Restored native sampling defaults (temperature ${mLlmsSamplingDefaults().DEFAULT_TEMPERATURE}, top_k ${mLlmsSamplingDefaults().DEFAULT_TOP_K}).`);
+      this.emitSlash(connection, published ? `Restored ${published.source} sampling for ${model}.`
+        : nativeDefaults.temperature === undefined ? "Restored provider defaults (Xerxes sets no sampling for hosted APIs)."
+          : `Restored native sampling defaults (temperature ${mLlmsSamplingDefaults().DEFAULT_TEMPERATURE}, top_k ${mLlmsSamplingDefaults().DEFAULT_TOP_K}).`);
       return { ok: true, sampling: samplingConfig({ ...this.runtime.status(), ...route }) };
     }
     const [rawName, rawValue, ...extra] = input.split(/\s+/), name = rawName?.toLowerCase() ?? "";

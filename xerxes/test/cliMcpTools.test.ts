@@ -18,16 +18,22 @@ async function waitUntil(pred: () => boolean, maxAttempts = 500, sleepMs = 10) {
 
 test.each(['daemon', 'oneshot', 'acp'] as const)('normal CLI %s publishes and executes configured MCP tools', mode => withTempDir(async root => {
   const home = join(root, 'home'), socketPath = join(root, 's.sock'), marker = join(root, 'called'), toolName = mcpRuntimeToolName('fixture', 'echo')
-  let sawSchema = false
+  let sawSchema = false, searchedForTool = false
   const provider = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
-    const body = await req.json() as { tools?: Array<{ function?: { name?: string } }>; messages?: Array<{ role?: string; content?: unknown }> }
+    const body = await req.json() as { tools?: Array<{ function?: { name?: string } }>; messages?: Array<{ role?: string; content?: unknown; tool_call_id?: string }> }
     const hasSchema = body.tools?.some(t => t.function?.name === toolName) ?? false
     sawSchema ||= hasSchema
     const lastUser = body.messages?.findLastIndex(m => m.role === 'user') ?? -1
-    const hasResult = body.messages?.some((m, i) => i > lastUser && m.role === 'tool')
+    const answered = (id: string) => body.messages?.some((m, i) => i > lastUser && m.role === 'tool' && m.tool_call_id === id) ?? false
+    const hasResult = answered('mcp-call')
+    // Under deferred loading the configured tool is not sent up front: load it by exact name first.
+    const mustSearch = !hasSchema && !hasResult && !answered('search-call') && (body.tools?.some(t => t.function?.name === 'ToolSearchTool') ?? false)
+    if (mustSearch) searchedForTool = true
     const chunk = hasSchema && !hasResult
       ? { choices: [{ delta: { tool_calls: [{ index: 0, id: 'mcp-call', type: 'function', function: { name: toolName, arguments: '{"value":"wired"}' } }] }, finish_reason: 'tool_calls' }] }
-      : { choices: [{ delta: { content: 'MCP verified' }, finish_reason: 'stop' }] }
+      : mustSearch
+        ? { choices: [{ delta: { tool_calls: [{ index: 0, id: 'search-call', type: 'function', function: { name: 'ToolSearchTool', arguments: JSON.stringify({ query: toolName }) } }] }, finish_reason: 'tool_calls' }] }
+        : { choices: [{ delta: { content: 'MCP verified' }, finish_reason: 'stop' }] }
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
   } })
   let child: ReturnType<typeof Bun.spawn> | undefined, socket: Socket | undefined, stderr = Promise.resolve('')
@@ -126,10 +132,19 @@ for await (const chunk of Bun.stdin.stream()) { buffer += decoder.decode(chunk, 
     await update({ remove: true }, false)
     await update({ create: true, changes: { command: process.execPath, args: [script] } }, true)
     socket.destroy(); sub.kill('SIGTERM'); await bounded(sub.exited); await rm(marker)
-    const resumed = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--resume', String(saved.result?.session_id), 'Use the MCP fixture after resuming.'], { cwd: root, env: { ...process.env, XERXES_HOME: home }, stdout: 'pipe', stderr: 'pipe' })
+    const resumed = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--resume', String(saved.result?.session_id), 'Use the MCP fixture after resuming.'], { cwd: root, env: { ...process.env, XERXES_HOME: home, XERXES_DEFERRED_TOOL_LOADING: '0' }, stdout: 'pipe', stderr: 'pipe' })
     child = resumed
     const out = new Response(resumed.stdout).text(), err = new Response(resumed.stderr).text()
     expect(await bounded(resumed.exited)).toBe(0); expect(await out).toContain('MCP verified'); expect(await err).toBe(''); expect(await Bun.file(marker).text()).toBe('wired')
+    expect(searchedForTool).toBe(false)
+    // Default deferred loading: the configured MCP tool stays reachable through an exact-name ToolSearchTool load.
+    await rm(marker)
+    const { XERXES_DEFERRED_TOOL_LOADING: _optOut, ...defaultEnv } = process.env
+    const deferred = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--resume', String(saved.result?.session_id), 'Use the MCP fixture with deferred loading.'], { cwd: root, env: { ...defaultEnv, XERXES_HOME: home }, stdout: 'pipe', stderr: 'pipe' })
+    child = deferred
+    const dOut = new Response(deferred.stdout).text(), dErr = new Response(deferred.stderr).text()
+    expect(await bounded(deferred.exited)).toBe(0); expect(await dOut).toContain('MCP verified'); expect(await dErr).toBe('')
+    expect(searchedForTool).toBe(true); expect(await Bun.file(marker).text()).toBe('wired')
   } finally {
     socket?.destroy(); if (child?.exitCode === null) child.kill('SIGTERM')
     if (child) { try { await bounded(child.exited) } catch { child.kill('SIGKILL'); await child.exited } }

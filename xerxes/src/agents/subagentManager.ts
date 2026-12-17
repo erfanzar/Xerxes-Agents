@@ -10,6 +10,7 @@ import { isGoogleToolName } from '../mcp/googleIsolation.js'
 import { MAX_AGENT_TITLE_LENGTH, normalizeAgentTitle, SpawnedAgentManager, type SpawnedAgentManagerPort, type SpawnedAgentSnapshot } from '../operators/subagents.js'
 import type { DurableTaskBridge } from '../tasks/durableTaskBridge.js'
 import { inspectPatchTargets } from '../tools/applyPatchTool.js'
+import { isUserQuestionTool } from '../tools/askUserPolicy.js'
 
 export const SUBAGENT_CALLER_PROMPT =
   'You are now running as a subagent. All the user messages are sent by the main agent. ' +
@@ -25,6 +26,8 @@ export const SUBAGENT_BLOCKED_TOOLS = Object.freeze(new Set([
   'ResetAgent', 'SendMessageTool', 'SetInteractionModeTool', 'EnterPlanModeTool', 'ExitPlanModeTool', 'SpawnAgents',
   'swarm', 'post_message', 'read_board', 'swarm_wait', 'TaskCreateTool', 'TaskGetTool', 'TaskListTool',
   'TaskOutputTool', 'TaskStopTool', 'TaskUpdateTool', 'Workflow',
+  // Children never ask the end user; open questions go in the final summary for the parent.
+  'AskUserQuestionTool', 'ask_user', 'clarify',
 ]))
 
 const READ_FILE_TOOLS = new Set(['ReadFile', 'read_file', 'analyze_code_structure', 'FileOutlineTool', 'XlsxReader'])
@@ -853,7 +856,7 @@ export function filterSubagentTools<T extends Record<string, unknown>>(options: 
   const blockDel = options.isSubagent && c._allowSubagentDelegation !== true
   const denied = (n: string): string => `Error: tool '${n}' is not allowed for this agent.`
   const admits = (n: string): boolean => Boolean(n && n !== '\0') && !(blockDel && SUBAGENT_BLOCKED_TOOLS.has(n))
-    && !(options.isSubagent && isGoogleToolName(n))
+    && !(options.isSubagent && (isGoogleToolName(n) || isUserQuestionTool(n)))
     && (!wl.length || toolListAdmits(wl, n)) && (!al.length || toolListAdmits(al, n)) && (!ex.length || !toolListAdmits(ex, n))
   const schemas = options.toolSchemas
   const names = schemas ? new Set(schemas.flatMap(s => typeof s.name === 'string' && s.name ? [s.name] : [])) : undefined
@@ -925,7 +928,11 @@ function runtimePolicyRules(c: Readonly<Record<string, unknown>>, isolation: str
   const p = stringValue(c.permissionMode)
   return freezeLabels([...(p ? [`permission:${p}`] : []), c._allowSubagentDelegation === true ? 'delegation:allowed' : 'delegation:blocked', ...(isolation ? [`isolation:${isolation}`] : [])])
 }
-function effectiveSystemPrompt(base: string, def: AgentDefinition | undefined): string { return def?.systemPrompt ? `${SUBAGENT_CALLER_PROMPT}\n\n${def.systemPrompt.trim()}\n\n${base}` : base }
+/** Every child gets the caller framing, with or without a definition prompt or base prompt. */
+function effectiveSystemPrompt(base: string, def: AgentDefinition | undefined): string {
+  if (def?.systemPrompt) return `${SUBAGENT_CALLER_PROMPT}\n\n${def.systemPrompt.trim()}\n\n${base}`
+  return base.trim() ? `${SUBAGENT_CALLER_PROMPT}\n\n${base}` : SUBAGENT_CALLER_PROMPT
+}
 
 function outputText(output: SubagentTaskRunResult | string): string {
   const content = typeof output === 'string' ? output : output.content

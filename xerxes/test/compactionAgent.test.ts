@@ -129,11 +129,11 @@ test('a failed parallel segment drains its siblings before returning failure', a
   expect(calls).toBe(3)
 })
 
-test('a carried summary past twice the budget is folded into one, instead of growing every pass', async () => {
+test('a large carried summary is refreshed into one summary, instead of growing every pass', async () => {
   const counter = new SmartTokenCounter(), requests: CompactionCompletionRequest[] = []
   const agent = new CompactionAgent({
     model: 'gpt-test', maxContextTokens: 200_000, summaryMaxTokens: 2_048,
-    completion: req => { requests.push(req); return req.prompt.includes('Earlier summary of this session') ? 'CONSOLIDATED: goal, open work and recovery references.' : 'NEW: what happened this pass.' },
+    completion: req => { requests.push(req); return 'CONSOLIDATED: goal, open work and recovery references.' },
   })
   const messages: Array<Record<string, unknown>> = [
     { role: 'user', content: `[CONTEXT COMPACTION — REFERENCE ONLY]\n\n${'OLD-DETAIL established fact. '.repeat(9_000)}` },
@@ -147,10 +147,12 @@ test('a carried summary past twice the budget is folded into one, instead of gro
   expect(summary).not.toContain('OLD-DETAIL')
   expect(summary.split('[CONTEXT COMPACTION').length).toBe(2)
   expect(counter.countTokens(summary)).toBeLessThan(2_048)
-  expect(requests.find(r => r.prompt.includes('Earlier summary of this session'))?.prompt).toContain('OLD-DETAIL')
+  // The carried summary is an input to the refresh, never appended to the output.
+  expect(requests.find(r => r.prompt.includes('EXISTING SUMMARY TO REFRESH'))?.prompt).toContain('OLD-DETAIL')
+  expect(requests.some(r => r.prompt.includes('Earlier summary of this session'))).toBe(false)
 })
 
-test('a small carried summary is kept and extended, not re-summarized', async () => {
+test('a small carried summary is refreshed in the single summary request, not appended to', async () => {
   const requests: CompactionCompletionRequest[] = []
   const agent = new CompactionAgent({ model: 'gpt-test', summaryMaxTokens: 2_048, completion: req => { requests.push(req); return 'NEW: this pass.' } })
   const messages: Array<Record<string, unknown>> = [
@@ -159,7 +161,9 @@ test('a small carried summary is kept and extended, not re-summarized', async ()
     { role: 'user', content: 'latest request' },
   ]
   const summary = String((await agent.summarizeMessages(messages)).find(m => String(m.content).startsWith('[CONTEXT COMPACTION'))?.content)
-  expect(summary).toContain('EARLIER: a short summary.')
   expect(summary).toContain('NEW: this pass.')
-  expect(requests.some(r => r.prompt.includes('Earlier summary of this session'))).toBe(false)
+  expect(summary).not.toContain('EARLIER: a short summary.')
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.prompt).toContain('EXISTING SUMMARY TO REFRESH')
+  expect(requests[0]?.prompt).toContain('EARLIER: a short summary.')
 })

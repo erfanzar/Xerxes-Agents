@@ -12,7 +12,7 @@ export interface TrajectoryMessage {
 export type TrajectoryStep =
   | { readonly type: 'user'; readonly text: string }
   | { readonly type: 'assistant'; readonly text: string }
-  | { readonly type: 'action'; readonly tool: string; readonly callId: string; readonly args: string }
+  | { readonly type: 'action'; readonly tool: string; readonly callId: string; readonly args: string; readonly pinnedChars?: number }
   | { readonly type: 'observation'; readonly callId: string; readonly text: string; readonly originalChars: number; readonly clipped: boolean }
   | { readonly type: 'error'; readonly callId?: string; readonly text: string }
 export interface TrajectoryRenderOptions {
@@ -59,7 +59,9 @@ export function renderTrajectory(messages: readonly TrajectoryMessage[], options
     if (s.type === 'user') return `[USER] ${s.text}`
     if (s.type === 'assistant') return `[ASSISTANT] ${s.text}`
     if (s.type === 'action') {
-      const p = previewText(s.args, options.maxArgumentChars ?? 200, 'argument')
+      // Path-like arguments render first and are never clipped; the clip budget applies to what follows them.
+      const argChars = options.maxArgumentChars ?? 200
+      const p = previewText(s.args, s.pinnedChars && Number.isFinite(argChars) && argChars > 0 ? s.pinnedChars + argChars : argChars, 'argument')
       return `[ACTION] ${s.tool}(${p.text})${renderCallId(s.callId)}${!s.callId || !resultIds.has(s.callId) ? ' (no result in this slice)' : ''}${p.note}`
     }
     const p = previewText(s.text, s.type === 'error' ? options.maxErrorChars ?? obsChars : obsChars, 'observation')
@@ -77,11 +79,32 @@ function actionStep(call: unknown): TrajectoryStep {
   const tool = firstText(fn?.name, call.name, call.tool_name)
   const rawArgs = [fn?.arguments, call.arguments, call.input, call.args].find(v => v !== undefined)
   let args = !tool ? safeJson(call) : ''
+  let pinnedChars = 0
   if (tool && rawArgs !== undefined) {
-    if (typeof rawArgs !== 'string') args = safeJson(rawArgs)
-    else try { args = safeJson(JSON.parse(rawArgs)) } catch { args = rawArgs }
+    let value: unknown = rawArgs; let parsed = typeof rawArgs !== 'string'
+    if (typeof rawArgs === 'string') { try { value = JSON.parse(rawArgs); parsed = true } catch { args = rawArgs } }
+    if (parsed) ({ args, pinnedChars } = renderArgs(value))
   }
-  return { type: 'action', tool: tool || 'unknown_tool', callId: firstText(call.id, call.tool_call_id), args }
+  return { type: 'action', tool: tool || 'unknown_tool', callId: firstText(call.id, call.tool_call_id), args, ...(pinnedChars > 0 ? { pinnedChars } : {}) }
+}
+
+const PATH_ARG_KEYS = new Set([
+  'file_path', 'path', 'paths', 'notebook_path', 'output_path', 'destination', 'source', 'repo_path',
+  'cwd', 'workdir', 'directory', 'directory_path', 'url', 'feed_url',
+])
+const MAX_PINNED_ARG_CHARS = 1_000
+
+/** Stable JSON with path-like keys first; reports how many leading chars those keys occupy. */
+function renderArgs(value: unknown): { args: string; pinnedChars: number } {
+  if (!isRecord(value)) return { args: safeJson(value), pinnedChars: 0 }
+  const keys = Object.keys(value).sort()
+  const isPinned = (k: string) => PATH_ARG_KEYS.has(k) && (typeof value[k] === 'string' || Array.isArray(value[k])) && safeJson(value[k]).length <= MAX_PINNED_ARG_CHARS
+  const pinned = keys.filter(isPinned)
+  if (!pinned.length) return { args: safeJson(value), pinnedChars: 0 }
+  const entry = (k: string) => `${JSON.stringify(k)}:${safeJson(value[k])}`
+  const head = `{${pinned.map(entry).join(',')}`
+  const rest = keys.filter(k => !isPinned(k) && value[k] !== undefined)
+  return { args: rest.length ? `${head},${rest.map(entry).join(',')}}` : `${head}}`, pinnedChars: head.length + 1 }
 }
 
 function resultStep(result: Record<string, unknown>, callId: string, forceError = false): TrajectoryStep {

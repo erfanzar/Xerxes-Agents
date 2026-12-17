@@ -5,7 +5,7 @@ import { COMPACTION_REFERENCE_PREFIX, ContextCompressor, type ContextMessage, ty
 import { clamp, isRecord, nonEmptyStr, nonNegFinite, positiveInt, stableJson } from './shared.js'
 import { pooledTokenCounter, type SmartTokenCounter } from './tokenCounter.js'
 import { repairToolMessageSequence } from './toolPairRepair.js'
-import { shedToolResults } from './toolResultPruner.js'
+import { pruneToolResult, shedToolResults } from './toolResultPruner.js'
 import { renderTrajectory } from './trajectory.js'
 
 const SHED_KEEP_RECENT = 8
@@ -43,6 +43,11 @@ export interface CompactionProvision {
 }
 export interface CompactionProvisionerOptions {
   readonly maxContextTokens: number; readonly model: string; readonly modelPort?: CompactionModelPort
+  /**
+   * The summary agent folds the previous summary (its second argument) into one refreshed summary.
+   * When omitted, model-port agents refresh and other agents are detected by arity (>= 2 parameters).
+   */
+  readonly refreshesPriorSummary?: boolean
   readonly summaryAgent?: CompactionSummaryAgent; readonly summaryMaxTokens?: number; readonly summaryTemperature?: number
   readonly tailRatio?: number; readonly targetRatio?: number; readonly targetTokens?: number
   readonly thresholdRatio?: number; readonly thresholdTokens?: number; readonly tokenCounter?: SmartTokenCounter
@@ -86,6 +91,7 @@ export class CompactionProvisioner {
   readonly maxContextTokens: number; readonly model: string; readonly tailRatio: number
   readonly targetTokens: number; readonly thresholdTokens: number
   private readonly summaryAgent: CompactionSummaryAgent | undefined
+  private readonly refreshesPriorSummary: boolean
   private readonly tokenCounter: SmartTokenCounter
 
   constructor(options: CompactionProvisionerOptions) {
@@ -103,6 +109,9 @@ export class CompactionProvisioner {
       ...(options.summaryMaxTokens === undefined ? {} : { maxTokens: options.summaryMaxTokens }),
       ...(options.summaryTemperature === undefined ? {} : { temperature: options.summaryTemperature }),
     }))
+    // Explicit flag first; the arity check is only a fallback for agents written before the flag existed.
+    this.refreshesPriorSummary = options.refreshesPriorSummary
+      ?? (options.summaryAgent === undefined ? options.modelPort !== undefined : options.summaryAgent.length >= 2)
     this.tokenCounter = options.tokenCounter ?? pooledTokenCounter(this.model)
   }
 
@@ -144,12 +153,28 @@ export class CompactionProvisioner {
     const conv = original.filter(m => m.role !== 'system')
     const protectedTail = this.protectedTailCount(conv, tokensBefore)
     if (conv.length < 2 || protectedTail >= conv.length) return unchanged(original, tokensBefore, 'nothing_to_compact')
+    // The live tail stays structurally verbatim; only results larger than the whole tail budget are
+    // reduced to failure-salient previews, so an oversized newest round can still be compacted.
+    const tailBudget = Math.max(1, Math.floor(this.targetTokens * this.tailRatio))
+    const alias = new Map<ContextMessage, ContextMessage>()
+    const convIn = conv.map((m, i) => {
+      if (i < conv.length - protectedTail || m.role !== 'tool' || this.countTokens([m]) <= tailBudget) return m
+      const p = pruneToolResult(m.content)
+      if (!p.pruned) return m
+      const r = { ...m, content: p.content }
+      alias.set(m, r)
+      return r
+    })
 
     let summaryCalled = false; let summaryFailure: unknown; let summaryWasEmpty = false
-    const summarizer: Summarizer = compactable => {
+    const summaryAgent = this.summaryAgent
+    // Refreshing agents fold the previous summary into one summary; others keep the append path.
+    const refreshes = this.refreshesPriorSummary
+    const summarizer: Summarizer = (compactable, _budget, carried) => {
       summaryCalled = true
       try {
-        const raw = options.previousSummary === undefined ? this.summaryAgent!(compactable) : this.summaryAgent!(compactable, options.previousSummary)
+        const prev = options.previousSummary ?? carried
+        const raw = prev === undefined ? summaryAgent(compactable) : summaryAgent(compactable, prev)
         if (typeof raw !== 'string') throw new TypeError('summaryAgent must return a string')
         const trimmed = stripCompactionAnalysis(raw)
         if (!trimmed) { summaryWasEmpty = true; return '' }
@@ -159,15 +184,16 @@ export class CompactionProvisioner {
     const compressed = new ContextCompressor({
       contextWindow: this.maxContextTokens, forceSummarize: options.force === true, model: this.model,
       ...(options.previousSummary === undefined ? {} : { priorSummary: options.previousSummary }),
-      protectFirst: 0, protectLast: protectedTail, summarizer, summaryMaxTokens: this.targetTokens, summaryMinTokens: 1,
+      pinUserRequests: true, protectFirst: 0, protectLast: protectedTail, refreshPriorSummary: refreshes,
+      summarizer, summaryMaxTokens: this.targetTokens, summaryMinTokens: 1,
       threshold: clamp(this.thresholdTokens / this.maxContextTokens, Number.EPSILON, 1), tokenCounter: this.tokenCounter,
-    }).compress(conv)
+    }).compress(convIn)
 
     if (summaryFailure !== undefined) return { ...unchanged(original, tokensBefore, 'summary_agent_failed'), error: summaryFailure instanceof Error ? summaryFailure.message : String(summaryFailure) }
     if (summaryWasEmpty) return unchanged(original, tokensBefore, 'empty_summary')
     if (!compressed.compressed) return unchanged(original, tokensBefore, 'nothing_to_compact')
 
-    const output = repairToolMessageSequence(mergeSystemMessages(original, compressed.messages))
+    const output = repairToolMessageSequence(mergeSystemMessages(original, compressed.messages, alias))
     const tokensAfter = this.countTokens(output)
     if (tokensAfter >= tokensBefore) return { ...unchanged(original, tokensBefore, 'summary_did_not_shrink'), tokensAfter }
     return {
@@ -176,6 +202,7 @@ export class CompactionProvisioner {
     }
   }
 
+  /** Token-budgeted live tail that always contains the newest tool-call group whole (assistant call plus its results). */
   private protectedTailCount(messages: readonly ContextMessage[], totalTokens: number): number {
     if (!messages.length) return 0
     const tailBudget = Math.max(1, Math.floor(this.targetTokens * this.tailRatio))
@@ -188,11 +215,21 @@ export class CompactionProvisioner {
       start = i; tailTokens += t
     }
     if (start === messages.length) start = messages.length - 1
-    while (start > 0 && messages[start]?.role === 'tool') {
-      start -= 1
-      tailTokens += Math.max(1, this.countTokens([messages[start]!]))
-      if (tailTokens > tailBudget && totalTokens >= this.thresholdTokens && totalTokens <= this.maxContextTokens) return 0
-      if (messages[start]?.role === 'assistant') break
+    // Never split a call from its results. A trailing (in-progress) group is kept whole even past the
+    // budget. A completed, oversized group that fits the window may fall into the summary, but the
+    // user messages after it stay verbatim. Past the window the group stays whole and compact() sheds it.
+    if (messages[start]?.role === 'tool') {
+      let groupStart = start; let extra = 0
+      while (groupStart > 0 && messages[groupStart]?.role === 'tool') {
+        groupStart -= 1
+        extra += Math.max(1, this.countTokens([messages[groupStart]!]))
+        if (messages[groupStart]?.role === 'assistant') break
+      }
+      const userAfter = messages.slice(start).some(m => m.role === 'user')
+      const summarizable = tailTokens + extra > tailBudget && totalTokens >= this.thresholdTokens && totalTokens <= this.maxContextTokens
+      if (summarizable && userAfter) {
+        while (start < messages.length - 1 && messages[start]?.role === 'tool') start += 1
+      } else start = groupStart
     }
     return messages.length - start
   }
@@ -209,7 +246,7 @@ export const renderMessagesForSummary = (messages: readonly ContextMessage[]): s
 
 const PROMPT_HEAD = [
   'You are the context-compaction engine for a long-running coding session. Rewrite the slice of\ntranscript below into a concise working record for the next turn. Preserve the information\nneeded to continue accurately without rereading the original transcript.',
-  'WHERE YOUR OUTPUT LANDS\nThe summary is inserted between the preserved opening of the session and a preserved live tail of\nthe most recent messages, which the agent still reads verbatim. Cover the slice below and nothing\nelse: do not restate the system prompt, and do not re-describe the recent turns that follow you.',
+  'WHERE YOUR OUTPUT LANDS\nThe summary replaces the slice below. The harness separately pins the session\'s first user request\nand its latest user request verbatim next to your summary, and keeps a preserved live tail of the most\nrecent messages, which the agent still reads verbatim. Cover the slice below and nothing else: do not\nrestate the system prompt, and do not re-describe the recent turns that follow you. Record which user\nrequests are done and which are still open; you need not copy the pinned requests out in full.',
   'Write only the final summary. Do not emit a scratchpad, analysis block, or preamble.\nSpend the available output budget on the durable record of the task and its evidence.',
   'WRITE THE SUMMARY, USING EXACTLY THESE SECTIONS',
   '## User requests\nPreserve unresolved user requests, corrections and standing constraints. Quote their operative\nwording. Group completed requests and repeated continuation prompts instead of repeating each\nhistorical turn. Distinguish completed, deferred and refused work; do not imply completion.',
@@ -252,7 +289,9 @@ export function stripCompactionAnalysis(summary: string): string {
   return text.trim()
 }
 
-function mergeSystemMessages(original: readonly ContextMessage[], compacted: readonly ContextMessage[]): ContextMessage[] {
+function mergeSystemMessages(
+  original: readonly ContextMessage[], compacted: readonly ContextMessage[], alias: ReadonlyMap<ContextMessage, ContextMessage> = new Map(),
+): ContextMessage[] {
   const out = [...compacted]
   const survived = new Set(compacted)
   let lead = 0; let seenConv = false
@@ -263,7 +302,7 @@ function mergeSystemMessages(original: readonly ContextMessage[], compacted: rea
     if (!seenConv) { out.splice(lead++, 0, m); continue }
     let ins = out.length
     for (let j = i + 1; j < original.length; j += 1) {
-      const c = original[j]
+      const o = original[j]; const c = o === undefined ? undefined : alias.get(o) ?? o
       if (c && c.role !== 'system' && survived.has(c)) { const idx = out.indexOf(c); if (idx >= 0) { ins = idx; break } }
     }
     out.splice(ins, 0, m)

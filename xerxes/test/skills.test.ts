@@ -375,5 +375,7 @@ test('an index too large for full lines drops tags and shortens descriptions bef
   expect(index).not.toContain('[documents, data, research]')
   const small = new SkillRegistry()
   small.register(parseSkillMarkdown('---\nname: xlsx\ndescription: Read and write spreadsheets.\ntags: [excel, spreadsheet]\n---\nUse XlsxReader.', '/virtual/xlsx/SKILL.md'))
-  expect(small.markdownIndex()).toContain('  - xlsx: Read and write spreadsheets. [excel, spreadsheet]')
+  // The prompt index never carries tags; it is a compact name + first-sentence catalog.
+  expect(small.markdownIndex()).toContain('  - xlsx: Read and write spreadsheets.')
+  expect(small.markdownIndex()).not.toContain('[excel, spreadsheet]')
 })

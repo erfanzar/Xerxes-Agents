@@ -10,6 +10,9 @@ export const ErrorKind = {
 } as const
 export type ErrorKind = (typeof ErrorKind)[keyof typeof ErrorKind]
 
+/** Error code for a model that declined the request (e.g. Anthropic stop_reason refusal): not a provider fault, never retried. */
+export const MODEL_REFUSAL_CODE = 'model_refusal'
+
 export interface ClassifiedError {
   readonly kind: ErrorKind; readonly message: string; readonly original: unknown
   readonly retryable: boolean; readonly suggestedBackoffSeconds?: number
@@ -23,12 +26,18 @@ const PLAN_EXHAUSTED: readonly RegExp[] = [
   /(?:plan|subscription)(?:'s)? (?:quota|limit) (?:is |has been )?(?:exhausted|reached|exceeded)/i, /\bout of (?:credits|quota)\b/i,
 ]
 const PATTERNS: ReadonlyArray<readonly [ErrorKind, readonly RegExp[]]> = [
-  [ErrorKind.RATE_LIMIT, [/rate.?limit/i, /too many requests/i, /\b429\b/, /\bRESOURCE_EXHAUSTED\b/]],
+  [ErrorKind.RATE_LIMIT, [/rate.?limit/i, /too many requests/i, /\b429\b/, /\bRESOURCE_EXHAUSTED\b/, /\bThrottlingException\b/, /\bThrottling error\b/i]],
   [ErrorKind.CONTEXT_OVERFLOW, [
     /context.{0,8}length/i, /maximum.{0,8}context/i, /context window/i, /too many tokens/i, /reduce.{0,8}messages/i,
     /prompt is too long/i, /exceeds? the available context size/i, /exceed_context_size/i,
     /exceeded.{0,32}model token limit/i, /input token count.{0,40}exceeds the maximum number of tokens/i,
     /input is too long for (?:the )?requested model/i, /maximum prompt length is/i,
+    // Ported from pi-ai's OVERFLOW_PATTERNS (utils/overflow.ts) for the providers the list above missed.
+    /request_too_large/i, /reduce the length of the messages/i, /exceeds (?:the )?maximum allowed input length/i,
+    /is longer than the model'?s context length/i, /token count of [\d,]+ exceeds the limit of [\d,]+/i,
+    /greater than the context length/i, /prompt has [\d,]+ tokens?, but the configured context size is/i,
+    /model_context_window_exceeded/i, /range of input length should be/i, /token limit exceeded/i,
+    /\b4(?:00|13)\s*(?:status code)?\s*\(no body\)/i,
   ]],
   [ErrorKind.AUTH, [
     /unauthorized/i, /invalid.{0,4}api.{0,4}key/i, /\b40[13]\b/, /forbidden/i, /\bUNAUTHENTICATED\b/, /\bPERMISSION_DENIED\b/,
@@ -48,6 +57,11 @@ const PATTERNS: ReadonlyArray<readonly [ErrorKind, readonly RegExp[]]> = [
   ]],
 ]
 const PATTERN_MAP = new Map<ErrorKind, readonly RegExp[]>(PATTERNS)
+// pi-ai NON_OVERFLOW_PATTERNS: throttling text such as Bedrock's "Too many tokens, please wait"
+// matches an overflow pattern but must stay a retryable rate limit, never trigger compaction.
+const NON_OVERFLOW: readonly RegExp[] = [
+  /^(?:Throttling error|Service unavailable):/i, /rate.?limit/i, /too many requests/i, /\bThrottlingException\b/,
+]
 const CONNECTION_CODES = new Set([
   'ConnectionRefused', 'ConnectionClosed', 'FailedToOpenSocket', 'ECONNABORTED', 'ECONNREFUSED',
   'ECONNRESET', 'EAI_AGAIN', 'ENETDOWN', 'ENETUNREACH', 'ENOTFOUND', 'EHOSTUNREACH', 'ETIMEDOUT', 'EPIPE',
@@ -72,6 +86,7 @@ export class ErrorClassifier {
     if (d.name === 'LocalProviderRelayError' && d.code === 'grant_unavailable' && isRecord(error) && error.restorable === true) {
       return classified(ErrorKind.TRANSIENT, error, d.message, retryAfter)
     }
+    if (d.code === MODEL_REFUSAL_CODE) return classified(ErrorKind.FATAL, error, d.message)
     if (d.name === 'ConfigurationError') return classified(ErrorKind.FATAL, error, d.message, retryAfter)
     if (d.name === 'ValidationError') return classified(ErrorKind.BAD_REQUEST, error, d.message, retryAfter)
     if (d.name === 'ConnectionError' || (d.code !== undefined && CONNECTION_CODES.has(d.code)) || isRecoverableNetworkError(error)) {
@@ -79,7 +94,7 @@ export class ErrorClassifier {
     }
     const statusKind = kindForStatus(d.status)
     if (statusKind !== undefined) {
-      if (d.status === 400 && matchesPatterns(ErrorKind.CONTEXT_OVERFLOW, d.message)) return classified(ErrorKind.CONTEXT_OVERFLOW, error, d.message, retryAfter)
+      if ((d.status === 400 || d.status === 413) && isContextOverflowMessage(d.message)) return classified(ErrorKind.CONTEXT_OVERFLOW, error, d.message, retryAfter)
       if ((d.status === 400 || d.status === 429) && PLAN_EXHAUSTED.some(p => p.test(d.message))) return classified(ErrorKind.QUOTA_EXCEEDED, error, d.message, retryAfter)
       return classified(statusKind, error, d.message, retryAfter)
     }
@@ -96,6 +111,29 @@ export class ErrorClassifier {
 const defaultClassifier = new ErrorClassifier()
 export const classifyError = (error: unknown): ClassifiedError => defaultClassifier.classify(error)
 export const classify = classifyError
+
+/** True when provider error text reports a context overflow and is not throttling in disguise. */
+export function isContextOverflowMessage(message: string): boolean {
+  return !NON_OVERFLOW.some(p => p.test(message)) && matchesPatterns(ErrorKind.CONTEXT_OVERFLOW, message)
+}
+
+export interface OverflowUsage {
+  readonly inputTokens: number; readonly outputTokens: number
+  readonly cacheReadTokens?: number; readonly cacheCreationTokens?: number
+}
+
+/**
+ * Silent overflow (pi-ai isContextOverflow cases 2 and 3): some providers (z.ai) accept an
+ * oversized prompt and answer anyway, others (Xiaomi MiMo) truncate it to the window and stop
+ * for length with zero output. Neither raises an error, so the caller compares measured usage
+ * with the known context window.
+ */
+export function isSilentContextOverflow(usage: OverflowUsage | undefined, contextWindow: number | undefined, finishReason?: string): boolean {
+  if (usage === undefined || contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) return false
+  const input = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheCreationTokens ?? 0)
+  if (input > contextWindow) return true
+  return finishReason === 'length' && usage.outputTokens === 0 && input >= contextWindow * 0.99
+}
 
 export function reportedContextLimit(message: string): number | undefined {
   for (const p of REPORTED_WINDOW) {

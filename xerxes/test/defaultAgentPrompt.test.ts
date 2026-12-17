@@ -10,26 +10,37 @@ import { buildBootstrapSystemPrompt } from '../src/runtime/bootstrap.js'
 import { VERIFICATION_MANDATE_RULES } from '../src/runtime/verificationMandate.js'
 
 const promptPath = join(import.meta.dir, '..', 'src', 'agents', 'default', 'system.md')
+const fnTool = (name: string) => ({ type: 'function' as const, function: { name, description: '', parameters: { type: 'object', properties: {} } } })
 
 test('default agent prompt uses only current conditional tool names and stays bounded', async () => {
   const prompt = await readFile(promptPath, 'utf8')
-  expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThan(7_300)
+  expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThan(3_500)
   for (const s of [
-    '`run-research`', '`parallel-research`', 'write a plan artifact before non-trivial work', 'never by asking for "go" in prose',
     'Prefer deep modules', 'One job, one path', 'read environment variables only when the user asks', 'Type in proportion',
-    '${ROLE_ADDITIONAL}', 'provider-supplied tool list', '`exec_command`', '`pty_close`', '`FileEditTool`', '`TaskListTool`',
-    '`TaskOutputTool`', '`TaskStopTool`', '`SpawnAgents` for batches of at most 32 agents', 'Spawn registration is concurrency-limited',
-    'Track every cohort without user reminders', 'Do not final-answer while required children are queued or running',
-    '`AwaitAgents` with `wake_on: all`', '`PeekAgent`', 'Do not busy-poll individual agents or retry stale targets',
-    'retrieve every required omitted output before the final answer', '`SkillTool` is supplied',
+    '${ROLE_ADDITIONAL}', '`pty_close`', '`FileEditTool`',
   ]) expect(prompt).toContain(s)
   expect(prompt).not.toContain('write_stdin')
+  expect(prompt).not.toContain('LSPTool')
   for (const stale of ['Shell', 'TaskList', 'TaskOutput', 'TaskStop', 'StrReplaceFile']) expect(prompt).not.toContain('`' + stale + '`')
+  // Tool-gated rules moved to the bootstrap, which renders them only when the tool is supplied.
+  const gated = ['ArtifactTool', 'ExitPlanModeTool', 'SpawnAgents', 'Workflow', 'AwaitAgents', 'SendMessageTool', 'TaskListTool', 'PeekAgent', 'TaskOutputTool', 'TaskStopTool', 'exec_command']
+  const boot = buildBootstrapSystemPrompt({ cwd: '/workspace', skills: '- run-research: plan\n- parallel-research: fan out' }, '', gated.map(fnTool))
+  for (const s of [
+    'run-research', 'parallel-research', 'write a plan artifact before non-trivial work', 'never by asking for "go" in prose',
+    'provider-supplied tool list', 'TaskListTool', 'TaskOutputTool', 'TaskStopTool', 'Spawn at most 32 agents per batch',
+    'Registration is concurrency-limited', 'Track spawned work without waiting for a user reminder',
+    'Do not final-answer while required agents are queued or running', 'AwaitAgents with wake_on: all', 'PeekAgent',
+    'Do not busy-poll individual agents or retry stale targets', 'retrieve every required omitted output before the final answer',
+  ]) expect(boot).toContain(s)
+  const bare = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [fnTool('ReadFile')])
+  for (const s of ['write a plan artifact', 'ExitPlanModeTool', 'run-research', 'TaskListTool']) expect(bare).not.toContain(s)
 })
 
 test('default agent prompt forbids calculator processes and Python package guidance', async () => {
   const prompt = await readFile(promptPath, 'utf8')
-  for (const s of ['simple arithmetic directly without tools', 'Never launch Python, Node, Bun', 'do not add a Python runtime']) expect(prompt).toContain(s)
+  expect(prompt).toContain('do not add a Python runtime')
+  const boot = buildBootstrapSystemPrompt({ cwd: '/workspace' })
+  for (const s of ['Do not use tools for greetings, simple arithmetic', 'Never launch Python, Node, Bun']) expect(boot).toContain(s)
   for (const re of [/\b(?:pip|virtualenv|venv)\b/iu, /Python packages?/iu, /install third-party (?:tools|packages)/iu]) expect(prompt).not.toMatch(re)
 })
 

@@ -2,15 +2,16 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { BedrockRuntimeClient as BedrockRuntimeClientType, ConverseStreamCommand as ConverseStreamCommandType } from '@aws-sdk/client-bedrock-runtime'
+import { screenshotParts } from '../context/screenshotSuperseder.js'
 import { ProviderError } from '../core/errors.js'
 import { asRecord, errorMessage, finiteNumber, optionalString } from '../core/parse.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import { messageText, type ContentPart, type MessageContent } from '../types/messages.js'
-import { isJsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
+import type { ToolCall, ToolDefinition } from '../types/toolCalls.js'
 import { collectLlmCompletion, type CompletionRequest, type LlmClient, type LlmCompletion, type LlmDelta, type ThinkingRequest, type TokenUsage } from './client.js'
 import { wireCapability, type LiveModelCapability } from './modelsDev.js'
 import { assertOutputTokenLimit } from './outputTokenLimit.js'
-import { parseStreamingJson } from './streamingJson.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 const PROVIDER_LABEL = 'amazon-bedrock'
 const EMPTY_TEXT_PLACEHOLDER = '<empty>'
@@ -151,6 +152,25 @@ function imageBlock(part: Extract<ContentPart, { type: 'image_url' }>): BedrockC
 
 const optionalTextBlock = (text: string): BedrockContentBlock | undefined => { const s = sanitizeSurrogates(text); return s.trim().length ? { text: s } : undefined }
 
+/**
+ * A screenshot tool result becomes its summary text plus Converse image blocks (raw bytes, as for
+ * user images above); unsupported image types are noted in the summary, never sent as base64 text.
+ * Every other result is the plain text block, unchanged.
+ */
+function toolResultContent(content: string): BedrockContentBlock[] {
+  const shot = screenshotParts(content)
+  if (!shot) return [optionalTextBlock(content) ?? { text: EMPTY_TEXT_PLACEHOLDER }]
+  const images: BedrockContentBlock[] = [], skipped: string[] = []
+  for (const img of shot.images) {
+    const format = IMAGE_FORMATS[img.mediaType]
+    if (format) images.push({ image: { format, source: { bytes: Uint8Array.from(atob(img.data), c => c.charCodeAt(0)) } } })
+    else skipped.push(img.mediaType)
+  }
+  const note = skipped.length ? `\n(${skipped.length} screenshot image(s) omitted: unsupported type ${[...new Set(skipped)].join(', ')})` : ''
+  const suffix = images.length ? '\n(screenshot attached below as an image)' : ''
+  return [optionalTextBlock(`${shot.text}${suffix}${note}`) ?? { text: EMPTY_TEXT_PLACEHOLDER }, ...images]
+}
+
 function sanitizeBedrockDocument(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sanitizeBedrockDocument)
   if (value !== null && typeof value === 'object') {
@@ -204,7 +224,16 @@ export function buildBedrockMessages(request: CompletionRequest, model: Resolved
         idMap.set(c.id, toolUseId)
         content.push({ toolUse: { toolUseId, name: c.function.name, input: sanitizeBedrockDocument(c.function.arguments) as Record<string, unknown> } })
       }
-      if (m.thinking?.trim()) {
+      if (model.isClaude && m.thinking_blocks?.length) {
+        // Interleaved thinking: one reasoning block per provider block, each with its own signature.
+        for (const b of m.thinking_blocks) {
+          if ('redacted' in b) content.push({ reasoningContent: { redactedContent: new Uint8Array(Buffer.from(b.redacted, 'base64')) } })
+          // Bedrock's own redacted blocks stream as the placeholder text with the base64 payload as signature.
+          else if (b.thinking === REDACTED_THINKING_PLACEHOLDER && b.signature) content.push({ reasoningContent: { redactedContent: new Uint8Array(Buffer.from(b.signature, 'base64')) } })
+          else if (b.signature?.trim()) content.push({ reasoningContent: { reasoningText: { text: sanitizeSurrogates(b.thinking), signature: b.signature } } })
+          else if (b.thinking.trim()) content.push({ text: sanitizeSurrogates(b.thinking) })
+        }
+      } else if (m.thinking?.trim()) {
         content.push(model.isClaude && m.thinking_signature?.trim()
           ? { reasoningContent: { reasoningText: { text: sanitizeSurrogates(m.thinking), signature: m.thinking_signature } } }
           : { text: sanitizeSurrogates(m.thinking) })
@@ -220,7 +249,7 @@ export function buildBedrockMessages(request: CompletionRequest, model: Resolved
         results.push({
           toolResult: {
             toolUseId: idMap.get(tm.tool_call_id) ?? normalizeBedrockToolCallId(tm.tool_call_id),
-            content: [optionalTextBlock(tm.content) ?? { text: EMPTY_TEXT_PLACEHOLDER }],
+            content: toolResultContent(tm.content),
             status: tm.is_error ? 'error' : 'success',
           },
         })
@@ -297,8 +326,8 @@ const bedrockHttpError = (error: unknown): ProviderError => {
 
 function finalizeBedrockToolCall(pending: BedrockPendingToolCall): ToolCall {
   if (!pending.name) throw new ProviderError(PROVIDER_LABEL, 'toolUse block missing a name')
-  const partial = parseStreamingJson(pending.partialJson || '{}'), args = isJsonObject(partial) ? partial : {}
-  return { id: pending.id || deterministicToolCallId(pending.name, args), type: 'function', function: { name: pending.name, arguments: args } }
+  const parse = finalToolArguments(pending.partialJson), args = parse.arguments
+  return { id: pending.id || deterministicToolCallId(pending.name, args), type: 'function', function: { name: pending.name, arguments: args }, ...argumentsErrorField(parse) }
 }
 const flushPendingCalls = (pending: Map<number, BedrockPendingToolCall>): ToolCall[] =>
   [...pending.entries()].sort(([a], [b]) => a - b).map(([, p]) => finalizeBedrockToolCall(p))

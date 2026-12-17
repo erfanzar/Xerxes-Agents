@@ -13,7 +13,8 @@ import { DaemonSubagentEventBus } from '../src/daemon/subagentEvents.js'
 import { createNativeSubagentHost, subagentRetryWirePayload } from '../src/daemon/subagentHost.js'
 import { type SubagentConversationContext, SubagentConversationPersistence } from '../src/daemon/subagentConversations.js'
 import { InMemoryDaemonRuntime, type DaemonEvent, type DaemonSession } from '../src/daemon/runtime.js'
-import { DaemonTranscriptStore, INTERRUPTED_TOOL_RESULT } from '../src/session/daemonTranscript.js'
+import { DaemonTranscriptStore } from '../src/session/daemonTranscript.js'
+import { interruptedToolResult } from '../src/session/resumeRepair.js'
 import { AgentTurnRunner, formatSubagentResults } from '../src/daemon/turnRunner.js'
 import { estimateContextTokens } from '../src/context/windowUsage.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
@@ -359,9 +360,12 @@ test('native subagent generations receive the discovered bounded skill catalog',
       join(secondRoot, 'runtime-audit', 'SKILL.md'), '---\nname: runtime-audit\ndescription: Audit native runtime boundaries\n---\nAudit the runtime.\n', 'utf8'
     )
     await firstSkills.refresh(firstRoot); await secondSkills.refresh(secondRoot)
+    // The skills index is only injected for children that can call SkillTool. The built-in coder preset
+    // excludes SkillTool, so this test uses an unrestricted coder definition that is given one.
+    const skillTool: ToolDefinition = { type: 'function', function: { name: 'SkillTool', description: 'Activate a skill.', parameters: { type: 'object', properties: {} } } }
     const baseOptions = {
-      agentDefinitions: BUILTIN_AGENTS, cwd: root, eventBus: new DaemonSubagentEventBus(), llm: client, model: 'test-model',
-      permissionMode: 'accept-all' as const, toolExecutor: tools, tools: tools.definitions()
+      agentDefinitions: new Map([['coder', agentDefinition('coder')]]), cwd: root, eventBus: new DaemonSubagentEventBus(), llm: client, model: 'test-model',
+      permissionMode: 'accept-all' as const, toolExecutor: tools, tools: [...tools.definitions(), skillTool]
     }
     const host = createNativeSubagentHost({ ...baseOptions, skills: firstSkills.markdownIndex() })
     try {
@@ -1193,7 +1197,7 @@ test('native subagents checkpoint committed tool calls before long-running tools
       role: 'assistant', content: '',
       tool_calls: [{ id: 'checkpoint-call', type: 'function', function: { name: 'CheckpointTool', arguments: { path: 'README.md' } } }]
     })
-    expect(running?.messages).toContainEqual({ role: 'tool', tool_call_id: 'checkpoint-call', content: INTERRUPTED_TOOL_RESULT })
+    expect(running?.messages).toContainEqual({ role: 'tool', tool_call_id: 'checkpoint-call', name: 'CheckpointTool', content: interruptedToolResult('CheckpointTool'), is_error: true })
     expect(running?.pendingResumeReplays).toEqual([{ arguments: JSON.stringify({ path: 'README.md' }), name: 'CheckpointTool', tool_call_id: 'checkpoint-call' }])
     releaseTool.resolve(); const settled = await host.managerPort.wait([spawned.id], 5_000); expect(settled.completed[0]?.status).toBe('completed')
   } finally {
@@ -1716,7 +1720,9 @@ test('a retried child compacts and persists its conversation before the turn sta
     await host.retry(task.id); await host.managerPort.wait([task.id], 5_000); expect(client.compactionCalls).toBe(1)
 
     const atTurnStart = client.transcriptAtTurnStart[1] ?? ''; expect(atTurnStart).toContain('CHILD SUMMARY')
-    expect(atTurnStart).not.toContain('context context context')
+    // The first request is pinned verbatim but clipped; the bulk of the filler was summarized away.
+    expect(atTurnStart).toContain('[pinned request clipped')
+    expect(atTurnStart).not.toContain('context '.repeat(200))
     const persisted = await transcripts.load(historySessionId, { currentProjectDirectory: directory })
     expect(JSON.stringify(persisted?.messages ?? [])).toContain('CHILD SUMMARY')
     expect(persisted?.metadata.compaction_history).toEqual([persisted?.metadata.last_compaction])

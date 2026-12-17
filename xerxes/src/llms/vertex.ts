@@ -4,6 +4,7 @@
 import { createSign } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { screenshotParts } from '../context/screenshotSuperseder.js'
 import { ConfigurationError, ProviderError } from '../core/errors.js'
 import { finiteNumber, isRecord, optionalString } from '../core/parse.js'
 import { messageText, type ChatMessage, type ContentPart } from '../types/messages.js'
@@ -22,6 +23,7 @@ import {
 import { wireCapability } from './modelsDev.js'
 import { assertOutputTokenLimit } from './outputTokenLimit.js'
 import { bareModel } from './providerRegistry.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 const API_VERSION = 'v1'
 const VERTEX_EXPRESS_API_ROOT = 'https://aiplatform.googleapis.com'
@@ -194,8 +196,16 @@ function userParts(content: ContentPart[] | string): VertexPart[] {
 
 export function vertexContentsFromMessages(messages: readonly ChatMessage[], modelId: string): VertexContent[] {
   const contents: VertexContent[] = [], toolNamesById = new Map<string, string>(), needId = requiresToolCallId(modelId)
+  // Screenshot pixels from a run of tool results go after all its functionResponse parts, in the same user turn.
+  let shotParts: VertexPart[] = []
+  const flushShots = (): void => {
+    const last = contents.at(-1)
+    if (shotParts.length && last?.role === 'user') last.parts.push(...shotParts)
+    shotParts = []
+  }
   for (const m of messages) {
     if (m.role === 'system') continue
+    if (m.role !== 'tool') flushShots()
     if (m.role === 'user') { const parts = userParts(m.content); if (parts.length) contents.push({ role: 'user', parts }); continue }
     if (m.role === 'assistant') {
       const parts: VertexPart[] = []
@@ -216,7 +226,9 @@ export function vertexContentsFromMessages(messages: readonly ChatMessage[], mod
       if (parts.length) contents.push({ role: 'model', parts })
       continue
     }
-    const val = sanitizeSurrogates(m.content || '(no tool output)')
+    const shot = screenshotParts(m.content)
+    if (shot) for (const img of shot.images) shotParts.push({ inlineData: { mimeType: img.mediaType, data: img.data } })
+    const val = sanitizeSurrogates(shot ? `${shot.text}\n(screenshot attached below as an image)` : m.content || '(no tool output)')
     const part: VertexPart = {
       functionResponse: {
         ...(needId ? { id: m.tool_call_id } : {}),
@@ -228,6 +240,7 @@ export function vertexContentsFromMessages(messages: readonly ChatMessage[], mod
     if (last?.role === 'user' && last.parts.some(e => e.functionResponse !== undefined)) last.parts.push(part)
     else contents.push({ role: 'user', parts: [part] })
   }
+  flushShots()
   return contents
 }
 
@@ -317,7 +330,8 @@ export class GoogleVertexClient implements LlmClient {
       const sig = isValidThoughtSignature(part.thoughtSignature) ? part.thoughtSignature : undefined
       if (part.functionCall) {
         if (sig) thinkingSignature = sig
-        toolCalls.push({ id: part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? ''), type: 'function', function: { name: part.functionCall.name ?? '', arguments: (part.functionCall.args ?? {}) as JsonObject } })
+        const parse = finalToolArguments(part.functionCall.args)
+        toolCalls.push({ id: part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? ''), type: 'function', function: { name: part.functionCall.name ?? '', arguments: parse.arguments }, ...argumentsErrorField(parse) })
         continue
       }
       if (typeof part.text !== 'string' || !part.text) continue
@@ -349,7 +363,8 @@ export class GoogleVertexClient implements LlmClient {
         const sig = isValidThoughtSignature(part.thoughtSignature) ? part.thoughtSignature : undefined
         if (part.functionCall) {
           const id = part.functionCall.id || synthesizedToolCallId(part.functionCall.name ?? '')
-          pending.set(part.functionCall.id || `seq-${seq++}`, { id, type: 'function', function: { name: part.functionCall.name ?? '', arguments: (part.functionCall.args ?? {}) as JsonObject } })
+          const parse = finalToolArguments(part.functionCall.args)
+          pending.set(part.functionCall.id || `seq-${seq++}`, { id, type: 'function', function: { name: part.functionCall.name ?? '', arguments: parse.arguments }, ...argumentsErrorField(parse) })
           continue
         }
         if (typeof part.text !== 'string' || !part.text) continue

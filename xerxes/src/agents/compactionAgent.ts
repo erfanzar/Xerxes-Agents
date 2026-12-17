@@ -78,10 +78,20 @@ export class CompactionAgent {
     preserveTopics: readonly string[],
     requestBudget: number,
     outputBudget: number = this.summaryMaxTokens,
+    previousSummary?: string,
   ): Promise<CompactionTextResult> {
-    if (!context || context.length < 200) return { ok: true, text: context }
-    const overhead = this.tokenCounter.countTokens(buildCompactionPromptFromText({ context: '', targetLength: this.targetLength, preserveTopics }))
-    const inputBudget = Math.max(512, Math.floor(Math.min(this.maxContextTokens, requestBudget) * 0.8) - overhead)
+    let prev = previousSummary?.trim() || undefined
+    if (prev === undefined && (!context || context.length < 200)) return { ok: true, text: context }
+    const baseOverhead = this.tokenCounter.countTokens(buildCompactionPromptFromText({ context: '', targetLength: this.targetLength, preserveTopics }))
+    const rawInput = Math.floor(Math.min(this.maxContextTokens, requestBudget) * 0.8) - baseOverhead
+    // A previous summary too large to ride along in every request is folded into the context instead,
+    // so the result is still one refreshed summary rather than old text plus an appended new part.
+    if (prev !== undefined && this.tokenCounter.countTokens(prev) > rawInput / 2) {
+      context = `EXISTING SUMMARY TO REFRESH (fold it into the new summary; do not append to it):\n\n${prev}\n\n--- What happened after that ---\n\n${context}`
+      prev = undefined
+    }
+    const promptOptions = (ctx: string) => ({ context: ctx, targetLength: this.targetLength, preserveTopics, ...(prev === undefined ? {} : { previousSummary: prev }) })
+    const inputBudget = Math.max(512, rawInput - (prev === undefined ? 0 : this.tokenCounter.countTokens(buildCompactionPromptFromText(promptOptions(''))) - baseOverhead))
     if (this.tokenCounter.countTokens(context) > inputBudget) {
       const chunks: string[] = []
       let rem = context
@@ -112,12 +122,12 @@ export class CompactionAgent {
       if (this.tokenCounter.countTokens(combined) >= this.tokenCounter.countTokens(context)) {
         throw new Error('Compaction did not reduce chunk summaries; original history retained')
       }
-      return this.summarizeWithBudget(combined, preserveTopics, requestBudget, outputBudget)
+      return this.summarizeWithBudget(combined, preserveTopics, requestBudget, outputBudget, prev)
     }
     let response: CompactionCompletion | string
     try {
       response = await this.completion({
-        prompt: buildCompactionPromptFromText({ context, targetLength: this.targetLength, preserveTopics })
+        prompt: buildCompactionPromptFromText(promptOptions(context))
           + `\nKeep the complete summary within ${outputBudget} output tokens. Prioritize unfinished work, constraints and exact recovery references.`,
         temperature: 0.3,
         maxTokens: outputBudget,
@@ -125,7 +135,7 @@ export class CompactionAgent {
       })
     } catch (error) {
       if (classifyError(error).kind === ErrorKind.TIMEOUT && requestBudget > 4096) {
-        return this.summarizeWithBudget(context, preserveTopics, Math.max(4096, Math.floor(requestBudget / 4)), outputBudget)
+        return this.summarizeWithBudget(context, preserveTopics, Math.max(4096, Math.floor(requestBudget / 4)), outputBudget, prev)
       }
       throw error
     }
@@ -138,28 +148,24 @@ export class CompactionAgent {
     if (original.length < 2) return original
     const currentTokens = Math.max(1, this.tokenCounter.countTokens(original))
     const provisionMax = Math.max(1, this.maxContextTokens)
-    let compactable: readonly ContextMessage[] | undefined
+    let compactable: readonly ContextMessage[] | undefined; let previousSummary: string | undefined
     const provision = new CompactionProvisioner({
       model: this.model,
       maxContextTokens: provisionMax,
       targetTokens: Math.max(1, Math.floor(Math.min(currentTokens, provisionMax) / 2)),
       thresholdTokens: Math.min(provisionMax, Math.max(1, Math.floor(provisionMax * DEFAULT_COMPACTION_THRESHOLD_RATIO))),
       tokenCounter: this.tokenCounter,
-      summaryAgent: candidate => { compactable = candidate; return PLACEHOLDER },
+      // The provisioner hands over the carried summary so it is refreshed, not appended.
+      refreshesPriorSummary: true,
+      summaryAgent: (candidate, prev) => { compactable = candidate; previousSummary = prev; return PLACEHOLDER },
     }).compact(original, { force: true })
     if (!provision.compacted) return original
     if (compactable === undefined || !provision.messages.some(m => JSON.stringify(m.content ?? '').includes(PLACEHOLDER))) return [...provision.messages]
-    const summary = await this.summarizeContext(renderMessagesForSummary(compactable))
+    const result = await this.summarizeWithBudget(renderMessagesForSummary(compactable), [], this.maxRequestTokens, this.summaryMaxTokens, previousSummary)
+    if (!result.ok) throw new CompactionResponseShapeError(result.detail)
+    const summary = stripSummaryPrefixes(result.text)
     if (!summary.trim()) return original
-    let replaced = provision.messages.map(m => replaceSummaryPlaceholder(m, summary))
-    const carried = provision.messages.map(carriedSummaryOf).find((t): t is string => t !== undefined)
-    if (carried !== undefined && this.tokenCounter.countTokens(carried) + this.tokenCounter.countTokens(summary) > this.summaryMaxTokens * 2) {
-      const consolidated = await this.summarizeContext(`Earlier summary of this session:\n\n${carried}\n\n--- What happened after that ---\n\n${summary}`)
-      if (consolidated.trim()) {
-        const merged = provision.messages.map(m => consolidateSummary(m, consolidated))
-        if (this.tokenCounter.countTokens(merged) < this.tokenCounter.countTokens(replaced)) replaced = merged
-      }
-    }
+    const replaced = provision.messages.map(m => replaceSummaryPlaceholder(m, summary))
     return this.tokenCounter.countTokens(replaced) >= currentTokens ? original : replaced
   }
 }
@@ -191,18 +197,6 @@ function stripSummaryPrefixes(text: string): string {
     else if (rest.startsWith(COMPACTION_ARCHIVE_NOTE)) rest = rest.slice(COMPACTION_ARCHIVE_NOTE.length).trimStart()
     else return rest
   }
-}
-
-function carriedSummaryOf(m: ContextMessage): string | undefined {
-  if (typeof m.content !== 'string' || !m.content.includes(PLACEHOLDER)) return undefined
-  return stripSummaryPrefixes(m.content.slice(0, m.content.indexOf(PLACEHOLDER))).replace(/\n*---\s*$/u, '').trim() || undefined
-}
-
-function consolidateSummary(m: ContextMessage, summary: string): ContextMessage {
-  if (typeof m.content !== 'string' || !m.content.includes(PLACEHOLDER)) return m
-  const trailing = m.content.slice(m.content.indexOf(PLACEHOLDER) + PLACEHOLDER.length).trim()
-  const base = `${COMPACTION_SUMMARY_PREFIX}\n\n${stripSummaryPrefixes(summary)}`
-  return { ...m, content: trailing ? `${base}\n\n${trailing}` : base }
 }
 
 function replaceSummaryPlaceholder(m: ContextMessage, summary: string): ContextMessage {

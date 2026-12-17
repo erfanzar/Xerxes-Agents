@@ -37,11 +37,23 @@ export function validateToolArguments(
   }
 
   let repaired: Record<string, unknown> | undefined
+  const requiredSet = new Set(required)
   for (const [key, rawValue] of Object.entries(payload)) {
     const prop = properties[key]
     if (!isRecord(prop)) {
       if (schema.additionalProperties === false) return invalid(name, `unknown parameter '${key}'. ${acceptedParameters(properties)}`)
       continue
+    }
+    // Models often send `null` for an optional parameter they mean to omit.
+    // Treat that as absent unless the schema explicitly accepts null.
+    if (rawValue === null) {
+      // An explicitly nullable field (OpenAPI `nullable`, a null type or enum member) accepts null as written.
+      if (acceptsNull(prop)) continue
+      if (!requiredSet.has(key)) {
+        repaired ??= { ...payload }
+        delete repaired[key]
+        continue
+      }
     }
     const expectedType = typeof prop.type === 'string' ? prop.type : undefined
     const value = expectedType === undefined ? rawValue : coerceDeclared(rawValue, expectedType)
@@ -114,6 +126,17 @@ function acceptedParameters(properties: Record<string, unknown>): string {
   const shown = names.slice(0, MAX_QUOTED_PARAMETERS)
   const rest = names.length - shown.length
   return `Accepted parameters: ${shown.join(', ')}${rest > 0 ? `, and ${rest} more` : ''}.`
+}
+
+function acceptsNull(prop: Record<string, unknown>): boolean {
+  if (prop.type === 'null' || prop.nullable === true) return true
+  if (Array.isArray(prop.type) && prop.type.includes('null')) return true
+  if (Array.isArray(prop.enum) && prop.enum.includes(null)) return true
+  for (const key of ['anyOf', 'oneOf'] as const) {
+    const options = prop[key]
+    if (Array.isArray(options) && options.some(o => isRecord(o) && acceptsNull(o))) return true
+  }
+  return false
 }
 
 function matchesType(v: unknown, expected: string): boolean {

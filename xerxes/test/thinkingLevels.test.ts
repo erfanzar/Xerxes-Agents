@@ -120,7 +120,7 @@ test('Anthropic thinking raises max_tokens past the budget and withholds incompa
   expect(explicit['temperature']).toBe(1)
 
   const plain = await captureAnthropic({ model: 'claude-sonnet-4-5', messages: HI, temperature: 0.6, topP: 0.9 })
-  expect(plain['max_tokens']).toBe(2048)
+  expect(plain['max_tokens']).toBe(32768)
   expect(plain['temperature']).toBe(0.6)
   expect(plain['top_p']).toBe(0.9)
   expect(plain['thinking']).toEqual({ type: 'disabled' })
@@ -133,7 +133,7 @@ test('Anthropic adaptive models take thinking: adaptive plus output_config effor
     const adaptive = await captureAnthropic({ model: 'claude-sonnet-4-6', messages: HI, thinking: { budgetTokens: 20_000, effort: 'high' } })
     expect(adaptive['thinking']).toEqual({ type: 'adaptive', display: 'summarized' })
     expect(adaptive['output_config']).toEqual({ effort: 'high' })
-    expect(adaptive['max_tokens']).toBe(2048)
+    expect(adaptive['max_tokens']).toBe(32768)
 
     const kimiOff = await captureAnthropic({ model: 'k3-256k', messages: HI, thinking: { effort: 'off' } }, 'kimi-code')
     expect(kimiOff['thinking']).toBeUndefined()

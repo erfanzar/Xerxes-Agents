@@ -261,7 +261,7 @@ test('FileEditTool reports actionable line-prefix, indentation, and fresh-read d
 
     let indentationMessage = ''
     try {
-      await editFile({ file_path: 'sample.ts', old_string: '    const doubled = input * 2\n    return doubled + 1', new_string: '    return input * 3' }, paths, context)
+      await editFile({ file_path: 'sample.ts', old_string: '    const doubled = input * 2\n  return doubled + 1', new_string: '    return input * 3' }, paths, context)
     } catch (error) {
       indentationMessage = error instanceof Error ? error.message : String(error)
     }

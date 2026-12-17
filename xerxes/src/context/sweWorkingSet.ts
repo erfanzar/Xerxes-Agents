@@ -8,13 +8,14 @@ const COMPACTION_REF_PREFIX = '[CONTEXT COMPACTION — REFERENCE ONLY]'
 const COMPACTION_MARKER = 'xerxes_compaction_summary'
 export const SWE_WORKING_SET_OPEN_TAG = '<swe-working-set>'
 export const SWE_WORKING_SET_CLOSE_TAG = '</swe-working-set>'
-export const DEFAULT_SWE_WORKING_SET_BUDGET_CHARS = 1_600
+export const DEFAULT_SWE_WORKING_SET_BUDGET_CHARS = 4_000
 export const MAX_ACTIVE_FAILURE_COORDINATES = 5
 const MAX_TRACKED_FILES = 32
 const MAX_TRACKED_VERIFICATIONS = 8
 
 export type SweFileOperation = 'created' | 'edited' | 'patched' | 'moved' | 'deleted'
-export type SweFileTouchStatus = 'applied' | 'failed'
+/** pending: the edit call has no tool result yet, so whether it landed is unknown. */
+export type SweFileTouchStatus = 'applied' | 'failed' | 'pending'
 export type SweVerificationStatus = 'passed' | 'failed'
 export interface SweTouchedFile { readonly path: string; readonly operation: SweFileOperation; readonly status: SweFileTouchStatus; readonly movedFrom?: string; readonly tool?: string }
 export interface SweFailureCoordinate { readonly location: string; readonly summary: string; readonly command: string }
@@ -200,7 +201,7 @@ class LedgerBuilder {
       if (!t) continue
       if (t === 'Files touched:' || t === 'Verification:') { sec = t === 'Files touched:' ? 'files' : 'verif'; curKey = undefined; continue }
       if (sec === 'files' && t.startsWith('- ') && !t.startsWith('- ... (')) {
-        const m = /^(.+?)\s+\((created|edited|patched|moved|deleted),\s*(applied|failed)\)$/u.exec(t.slice(2).trim())
+        const m = /^(.+?)\s+\((created|edited|patched|moved|deleted),\s*(applied|failed|pending)\)$/u.exec(t.slice(2).trim())
         if (!m?.[1] || !m[2] || !m[3]) continue
         const rawPath = m[1].trim()
         const op = m[2] as SweFileOperation
@@ -228,7 +229,8 @@ class LedgerBuilder {
 
   applyInteraction(call: ParsedCall, result: ParsedResult | undefined, procCmds: Map<string, string>): void {
     if (FILE_MUTATING_TOOLS.has(call.name)) {
-      const status: SweFileTouchStatus = result && isFailedExecution(result) ? 'failed' : 'applied'
+      // Only a result that shows success makes an edit applied; no result yet means pending.
+      const status: SweFileTouchStatus = result === undefined ? 'pending' : isFailedExecution(result) ? 'failed' : 'applied'
       for (const t of extractTouches(call, status, result)) this.recordFile(t)
     } else if (COMMAND_TOOLS.has(call.name) && result) {
       this.applyCommand(call.name, extractCommand(call, procCmds), result, procCmds)

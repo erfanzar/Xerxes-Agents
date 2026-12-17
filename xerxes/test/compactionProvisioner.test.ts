@@ -170,7 +170,9 @@ test('an oversized tool round is summarized using full-input tokens, including s
     model: 'gpt-4o', maxContextTokens: fullTokens, tokenCounter: counter,
     summaryAgent: c => { summarized = c; return 'compact record of the screenshot round and the latest request' },
   }).compact(history, { force: true })
-  expect(summarized).toHaveLength(history.length - 1)
+  // The trailing user request stays verbatim in the live tail; everything before it is summarized.
+  expect(summarized).toHaveLength(history.length - 2)
+  expect(res.messages.at(-1)).toEqual(history.at(-1))
   expect(res.compacted).toBe(true)
   expect(res.tokensAfter).toBeLessThan(res.tokensBefore * 0.5)
   expect(res.messages[0]).toEqual(history[0])

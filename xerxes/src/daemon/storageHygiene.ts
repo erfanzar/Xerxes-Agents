@@ -9,14 +9,22 @@ export interface StorageHygieneOptions {
   readonly homeDir: string; readonly sessionsDir?: string; readonly maxSessionsPerPass?: number
   readonly maxPrecompactPerPass?: number; readonly swapKeepCount?: number; readonly logRetentionDays?: number
   readonly orphanToolResultsAgeDays?: number; readonly nowMs?: number
+  /** Sessions currently loaded by the daemon: their tool-result files are never deleted. */
+  readonly loadedSessionIds?: Iterable<string>
+  /** Total size above which stale tool-result directories of unloaded sessions are reclaimed, oldest first. */
+  readonly toolResultsMaxBytes?: number
+  /** Only directories untouched for at least this many days are eligible for size-based reclaiming. */
+  readonly toolResultsMinAgeDays?: number
 }
 export interface StorageHygieneReport {
   readonly transcriptsCompacted: number; readonly precompactCompressed: number; readonly swapFilesPruned: number
-  readonly logsPruned: number; readonly orphanToolResultDirsPruned: number
+  readonly logsPruned: number; readonly orphanToolResultDirsPruned: number; readonly staleToolResultDirsPruned: number
   readonly bytesBefore: number; readonly bytesAfter: number; readonly bytesSaved: number
 }
 
 const MAX_EXITS_LOG_BYTES = 256 * 1024, DAY_MS = 24 * 60 * 60 * 1000
+export const DEFAULT_TOOL_RESULTS_MAX_BYTES = 1024 * 1024 * 1024
+export const DEFAULT_TOOL_RESULTS_MIN_AGE_DAYS = 30
 const statOrNone = (p: string) => stat(p).catch(() => undefined)
 
 async function atomicWriteBytes(path: string, bytes: Uint8Array): Promise<void> {
@@ -57,7 +65,8 @@ export async function runStorageHygiene(options: StorageHygieneOptions): Promise
   const maxSessions = options.maxSessionsPerPass ?? 64, maxPrecompact = options.maxPrecompactPerPass ?? 32
   const swapKeep = options.swapKeepCount ?? 2, logRetentionMs = (options.logRetentionDays ?? 14) * DAY_MS
   const orphanAgeMs = (options.orphanToolResultsAgeDays ?? 7) * DAY_MS
-  let transcriptsCompacted = 0, precompactCompressed = 0, swapFilesPruned = 0, logsPruned = 0, orphanToolResultDirsPruned = 0, bytesBefore = 0, bytesAfter = 0
+  const loaded = new Set(options.loadedSessionIds ?? [])
+  let transcriptsCompacted = 0, precompactCompressed = 0, swapFilesPruned = 0, logsPruned = 0, orphanToolResultDirsPruned = 0, staleToolResultDirsPruned = 0, bytesBefore = 0, bytesAfter = 0
 
   const store = new DaemonTranscriptStore({ directory: sessionsDir, compressSnapshots: true, reclaimCoveredJournal: true })
   const sessionFiles = await readdir(sessionsDir).catch(() => [] as string[]), sessionFileSet = new Set(sessionFiles)
@@ -125,10 +134,27 @@ export async function runStorageHygiene(options: StorageHygieneOptions): Promise
 
   const toolResultsDir = join(options.homeDir, 'tool-results')
   for (const entry of await readdir(toolResultsDir, { withFileTypes: true }).catch(() => [])) {
-    if (!entry.isDirectory() || !looksLikeSessionId(entry.name) || knownSessionIds.has(entry.name)) continue
+    if (!entry.isDirectory() || !looksLikeSessionId(entry.name) || knownSessionIds.has(entry.name) || loaded.has(entry.name)) continue
     const full = join(toolResultsDir, entry.name), info = await statOrNone(full)
     if (!info || nowMs - info.mtimeMs < orphanAgeMs) continue
     bytesBefore += await dirSizeBytes(full); await rm(full, { recursive: true, force: true }).catch(() => undefined); orphanToolResultDirsPruned += 1
   }
-  return { transcriptsCompacted, precompactCompressed, swapFilesPruned, logsPruned, orphanToolResultDirsPruned, bytesBefore, bytesAfter, bytesSaved: Math.max(0, bytesBefore - bytesAfter) }
+
+  // Size cap: reclaim old directories of sessions that are not loaded, oldest first, until under the cap.
+  const maxBytes = options.toolResultsMaxBytes ?? DEFAULT_TOOL_RESULTS_MAX_BYTES
+  const minAgeMs = (options.toolResultsMinAgeDays ?? DEFAULT_TOOL_RESULTS_MIN_AGE_DAYS) * DAY_MS
+  const candidates: { path: string; size: number; mtimeMs: number }[] = []
+  let totalBytes = 0
+  for (const entry of await readdir(toolResultsDir, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue
+    const full = join(toolResultsDir, entry.name), info = await statOrNone(full), size = await dirSizeBytes(full)
+    totalBytes += size
+    if (info && looksLikeSessionId(entry.name) && !loaded.has(entry.name) && nowMs - info.mtimeMs >= minAgeMs) candidates.push({ path: full, size, mtimeMs: info.mtimeMs })
+  }
+  for (const c of candidates.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+    if (totalBytes <= maxBytes) break
+    await rm(c.path, { recursive: true, force: true }).catch(() => undefined)
+    totalBytes -= c.size; bytesBefore += c.size; staleToolResultDirsPruned += 1
+  }
+  return { transcriptsCompacted, precompactCompressed, swapFilesPruned, logsPruned, orphanToolResultDirsPruned, staleToolResultDirsPruned, bytesBefore, bytesAfter, bytesSaved: Math.max(0, bytesBefore - bytesAfter) }
 }

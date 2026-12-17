@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test'
 
 import { BridgeSession, bridgeHistoryReplayRecords, type BridgeSessionStore } from '../src/bridge/session.js'
-import { RESUME_REPLAY_SENTINEL } from '../src/session/resumeRepair.js'
+import { interruptedToolResult } from '../src/session/resumeRepair.js'
 
 class MemoryBridgeSessionStore implements BridgeSessionStore {
   readonly records = new Map<string, unknown>()
@@ -52,7 +52,7 @@ test('bridge session resumes legacy records with descriptors but never automatic
   expect(session.snapshot.messages).toEqual([
     { role: 'user', content: 'read the file' },
     { role: 'assistant', content: 'Checking it.', tool_calls: [{ id: 'call-read', function: { name: 'ReadFile', arguments: '{"path":"README.md"}' } }] },
-    { role: 'tool', tool_call_id: 'call-read', content: RESUME_REPLAY_SENTINEL },
+    { role: 'tool', tool_call_id: 'call-read', name: 'ReadFile', content: interruptedToolResult('ReadFile'), is_error: true },
   ])
   expect(result.history).toEqual([
     { category: 'history', type: 'replay_user', severity: 'info', body: '✨ read the file' },
@@ -87,5 +87,5 @@ test('history projection mirrors bridge text handling and explicit repair remain
   session.appendMessage({ role: 'assistant', content: '', tool_calls: [{ id: 'call-a', name: 'ReadFile', input: {} }] })
   expect(session.snapshot.pendingResumeReplays).toEqual([])
   expect(session.repairInterruptedToolCalls()).toEqual([{ tool_call_id: 'call-a', name: 'ReadFile', arguments: '{}' }])
-  expect(session.snapshot.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'call-a', content: RESUME_REPLAY_SENTINEL })
+  expect(session.snapshot.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'call-a', name: 'ReadFile', content: interruptedToolResult('ReadFile'), is_error: true })
 })

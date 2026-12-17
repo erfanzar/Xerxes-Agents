@@ -152,7 +152,7 @@ function profileDefaults(profile: ProviderProfile): LocalProviderDefaults {
   }
   const budgetTokens = num('thinking_budget', 1, Infinity, true), openAi = isOpenAiOutputTokenProvider(relayProvider(profile, profile.model) ?? '')
   const maxTokens = openAi && s.max_tokens === -1 ? undefined : num('max_tokens', 1, Infinity, true) ?? (openAi ? DEFAULT_MAX_OUTPUT_TOKENS : undefined)
-  const topP = num('top_p', 0, 1), native = nativeSamplingDefaults(profile.model || undefined)
+  const topP = num('top_p', 0, 1), native = nativeSamplingDefaults(profile.model || undefined, { provider: profile.provider, baseUrl: profile.base_url })
   const temperature = num('temperature', 0, 2) ?? native.temperature, topK = num('top_k', 0, Infinity, true) ?? native.top_k
   const thinking = resolveTurnThinking({ prompt: '', ultraMode: false, defaults: {
     ...(typeof s.thinking === 'boolean' ? { enabled: s.thinking } : {}), ...(budgetTokens === undefined ? {} : { budgetTokens }),

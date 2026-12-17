@@ -1,10 +1,10 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { parseStreamingJson } from '../llms/streamingJson.js'
+import { argumentsErrorField, finalToolArguments } from '../llms/streamingJson.js'
 import { ProviderError, StreamTruncatedError } from '../core/errors.js'
 import type { LlmDelta, TokenUsage } from '../llms/client.js'
-import { isJsonObject, parseToolArguments, type ToolCall } from '../types/toolCalls.js'
+import { isJsonObject, type ToolCall } from '../types/toolCalls.js'
 
 export interface ResponsesUsage extends TokenUsage {
   readonly finishReason: string
@@ -182,10 +182,10 @@ export class ResponsesEventTranslator {
     if (!pending.name) return
     if (pending.id) this.completedCallIds.add(pending.id)
     for (const id of aliases) if (id) this.completedCallIds.add(id)
-    const args = pending.customProperty !== undefined
-      ? { [pending.customProperty]: pending.argumentsText }
-      : (() => { const p = parseStreamingJson(pending.argumentsText); return isJsonObject(p) ? p : parseToolArguments(pending.argumentsText) })()
-    this.usage = { ...this.usage, toolCalls: [...this.usage.toolCalls, { id: pending.id, type: 'function', function: { name: pending.name, arguments: args } }] }
+    const parse = pending.customProperty !== undefined
+      ? { arguments: { [pending.customProperty]: pending.argumentsText } }
+      : finalToolArguments(pending.argumentsText)
+    this.usage = { ...this.usage, toolCalls: [...this.usage.toolCalls, { id: pending.id, type: 'function', function: { name: pending.name, arguments: parse.arguments }, ...argumentsErrorField(parse) }] }
   }
 
   private completionDelta(): LlmDelta {

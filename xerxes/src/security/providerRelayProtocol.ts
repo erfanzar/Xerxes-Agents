@@ -5,7 +5,7 @@ import { parseChatCompletionRequest } from '../api-server/protocol.js'
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { isRecord } from '../core/parse.js'
 import { isQuerySource, type CompletionRequest, type LlmDelta } from '../llms/client.js'
-import { isHarnessOrigin } from '../types/messages.js'
+import { isHarnessOrigin, parseThinkingBlocks } from '../types/messages.js'
 import type { ToolDefinition } from '../types/toolCalls.js'
 import { LocalProviderRelayError, type RelayFailureCode } from './localProviderRelay.js'
 
@@ -35,8 +35,8 @@ export function decodeRelayCompletion(value: unknown): CompletionRequest {
     }).completion
     const messages = parsed.messages.map((m, i) => {
       const s = obj((raw.messages as unknown[])[i])
-      keys(s, ['role', 'content', ...(m.role === 'assistant' ? ['thinking', 'thinking_signature', 'tool_calls'] : m.role === 'tool' ? ['name', 'tool_call_id', 'is_error', 'added_tool_names'] : m.role === 'user' ? ['displayText', 'origin', COMPACTION_SUMMARY_MARKER] : [])])
-      if (m.role === 'assistant') return { ...m, ...(s.thinking === undefined ? {} : { thinking: str(s.thinking) }), ...(s.thinking_signature === undefined ? {} : { thinking_signature: str(s.thinking_signature) }) }
+      keys(s, ['role', 'content', ...(m.role === 'assistant' ? ['thinking', 'thinking_signature', 'thinking_blocks', 'tool_calls'] : m.role === 'tool' ? ['name', 'tool_call_id', 'is_error', 'added_tool_names'] : m.role === 'user' ? ['displayText', 'origin', COMPACTION_SUMMARY_MARKER] : [])])
+      if (m.role === 'assistant') return { ...m, ...(s.thinking === undefined ? {} : { thinking: str(s.thinking) }), ...(s.thinking_signature === undefined ? {} : { thinking_signature: str(s.thinking_signature) }), ...(s.thinking_blocks === undefined ? {} : { thinking_blocks: parseThinkingBlocks(s.thinking_blocks) ?? bad() }) }
       if (m.role === 'tool') return { ...m, ...(s.is_error === undefined ? {} : { is_error: bool(s.is_error) }), ...(s.added_tool_names === undefined ? {} : { added_tool_names: arr(s.added_tool_names).map(str) }) }
       if (s[COMPACTION_SUMMARY_MARKER] !== undefined) bool(s[COMPACTION_SUMMARY_MARKER])
       if (s.origin !== undefined && !isHarnessOrigin(s.origin)) bad()

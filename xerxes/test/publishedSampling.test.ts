@@ -39,9 +39,10 @@ test('Bonsai 2 ids map to the profile Prism publishes for their size', () => {
   for (const id of ['qwen3-27b', 'gpt-4o-mini', 'bonsai-90b', 'bonsai-8b']) expect(publishedSamplingProfile(id)).toBeUndefined()
 })
 
-test('native defaults stay for other models and step aside for a published profile', () => {
-  expect(nativeSamplingDefaults('gpt-4o-mini')).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
-  expect(nativeSamplingDefaults(undefined)).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
+test('native defaults apply to local engines only and step aside for a published profile', () => {
+  expect(nativeSamplingDefaults('gpt-4o-mini', { baseUrl: 'http://127.0.0.1:1234/v1' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
+  expect(nativeSamplingDefaults(undefined, { provider: 'ollama' })).toEqual({ temperature: DEFAULT_TEMPERATURE, top_k: DEFAULT_TOP_K })
+  expect(nativeSamplingDefaults('gpt-4o-mini')).toEqual({})
   expect(nativeSamplingDefaults('ternary-bonsai-2-27b-mlx')).toEqual({})
 })
 
@@ -87,7 +88,7 @@ test('the CLI connection leaves Bonsai sampling unset unless someone set it', ()
   expect(bonsai?.temperature).toBeUndefined()
   expect(bonsai?.topK).toBeUndefined()
   expect(runtimeConnection(cfg({ model: 'ternary-bonsai-2-27b-mlx', temperature: 0.8, top_k: 30 }), undefined)).toMatchObject({ temperature: 0.8, topK: 30 })
-  expect(runtimeConnection(cfg({ model: 'gpt-4o-mini' }), undefined)).toMatchObject({ temperature: DEFAULT_TEMPERATURE, topK: DEFAULT_TOP_K })
+  expect(runtimeConnection(cfg({ model: 'gpt-4o-mini', base_url: 'http://127.0.0.1:1234/v1' }), undefined)).toMatchObject({ temperature: DEFAULT_TEMPERATURE, topK: DEFAULT_TOP_K })
 })
 
 test("Bonsai 2 27B gets Prism's output ceiling only when nothing else states one", () => {

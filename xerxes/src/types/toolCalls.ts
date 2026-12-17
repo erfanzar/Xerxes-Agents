@@ -16,7 +16,15 @@ export interface ToolDefinition {
 }
 export type ToolChoice = 'any' | 'auto' | 'none'
 export interface FunctionCall { readonly name: string; readonly arguments: JsonObject }
-export interface ToolCall { readonly id: string; readonly type: 'function'; readonly function: FunctionCall }
+export interface ToolCall {
+  readonly id: string; readonly type: 'function'; readonly function: FunctionCall
+  /**
+   * Set by provider adapters when the final argument text could not be parsed as
+   * a JSON object (reason plus a ≤120-char excerpt). The call must be answered
+   * with this error, never run. Harness-only: wire serializers never emit it.
+   */
+  readonly argumentsError?: string
+}
 export interface OpenAiToolCall { readonly id: string; readonly type: 'function'; readonly function: { readonly name: string; readonly arguments: string } }
 export interface OpenAiCustomToolCall { readonly id: string; readonly type: 'custom'; readonly custom: { readonly name: string; readonly input: string } }
 

@@ -89,11 +89,42 @@ function formatReflectionPrompt(input: ReflectionPromptInput, trajectory: string
 const payload = (raw: Record<string, unknown>, key: string, subKeys: readonly string[]): Record<string, unknown> | undefined =>
   onlyKeys(raw, [...BASE_KEYS, key]) && isRecord(raw[key]) && onlyKeys(raw[key], subKeys) ? raw[key] : undefined
 
+const FENCED_BODY = /^```[a-zA-Z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/u
+
+/**
+ * Recover the one JSON object a model wrapped in a ```json fence or surrounding prose.
+ * Scans string-aware for balanced top-level objects; returns it only when exactly one parses
+ * and none sits inside a list. Anything else is ambiguous and yields undefined.
+ */
+export function embeddedJsonObject(text: string): Record<string, unknown> | undefined {
+  const found: Record<string, unknown>[] = []
+  let depth = 0, start = -1, inString = false, escaped = false, lists = 0, nestedInList = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (depth > 0) {
+      if (inString) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') inString = false; continue }
+      if (ch === '"') inString = true
+      else if (ch === '{') depth += 1
+      else if (ch === '}' && (depth -= 1) === 0) {
+        let value: unknown
+        try { value = JSON.parse(text.slice(start, i + 1)) } catch { value = undefined }
+        if (isRecord(value)) { if (lists > 0) nestedInList = true; found.push(value) }
+      }
+    } else if (ch === '{') { depth = 1; start = i; inString = false; escaped = false }
+    else if (ch === '[') lists += 1
+    else if (ch === ']') lists = Math.max(0, lists - 1)
+  }
+  return found.length === 1 && !nestedInList ? found[0] : undefined
+}
+
 export function parseReflectionProposal(text: string): ReflectionProposalResult {
   if (typeof text !== 'string' || text.length > 128_000) return invalid('Reflection output must be text of at most 128000 characters.')
-  if (text.trim() === 'none') return { type: 'none' }
+  if (text.trim() === 'none' || FENCED_BODY.exec(text.trim())?.[1]?.trim() === 'none') return { type: 'none' }
   let raw: unknown
-  try { raw = JSON.parse(text) } catch { return invalid('Expected one strict JSON proposal or the literal none.') }
+  try { raw = JSON.parse(text) } catch {
+    raw = embeddedJsonObject(text)
+    if (raw === undefined) return invalid('Expected one JSON proposal (bare, in a single ```json block, or once inside prose) or the literal none.')
+  }
   if (isRecord(raw) && raw.kind === 'none' && Object.keys(raw).length === 1) return { type: 'none' }
   if (!isRecord(raw) || typeof raw.kind !== 'string' || !PROPOSAL_KINDS.has(raw.kind)) return invalid('Expected exactly one proposal with a known kind.')
   if (!nonempty(raw.target, 80) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(raw.target)) return invalid('Proposal target must be a safe catalog name, not a path.')

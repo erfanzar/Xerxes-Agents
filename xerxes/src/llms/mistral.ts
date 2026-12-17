@@ -4,11 +4,12 @@
 import { ConfigurationError, ProviderError } from '../core/errors.js'
 import { asRecord, finiteNumber } from '../core/parse.js'
 import { messageText } from '../types/messages.js'
-import { parseToolArguments, type ToolCall } from '../types/toolCalls.js'
+import type { ToolCall } from '../types/toolCalls.js'
 import { internalSseData, type CompletionRequest, type FetchImplementation, type LlmClient, type LlmCompletion, type LlmDelta, type TokenUsage } from './client.js'
 import { credentialFingerprint } from './credentialFingerprint.js'
 import { wireCapability } from './modelsDev.js'
 import { bareModel } from './providerRegistry.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 const MISTRAL_ID_LEN = 9
 const MAX_ERROR_CHARS = 4_000
@@ -199,10 +200,10 @@ export class MistralClient implements LlmClient {
     const choice = body.choices?.[0]
     if (!choice?.message) throw new ProviderError('mistral', 'completion response did not include a choice')
     const norm = createMistralToolCallIdNormalizer()
-    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(c => ({
-      id: norm(c.id ?? ''), type: 'function',
-      function: { name: c.function?.name ?? c.name ?? '', arguments: parseToolArguments(typeof c.function?.arguments === 'string' ? c.function.arguments : '{}') },
-    }))
+    const toolCalls: ToolCall[] = (choice.message.tool_calls ?? []).map(c => {
+      const parse = finalToolArguments(c.function?.arguments)
+      return { id: norm(c.id ?? ''), type: 'function', function: { name: c.function?.name ?? c.name ?? '', arguments: parse.arguments }, ...argumentsErrorField(parse) }
+    })
     const finishReason = mapFinishReason(choice.finish_reason), usage = body.usage ? mistralUsage(body.usage) : undefined
     return { content: typeof choice.message.content === 'string' ? choice.message.content : '', toolCalls, ...(finishReason ? { finishReason } : {}), ...(usage ? { usage } : {}) }
   }
@@ -235,7 +236,12 @@ export class MistralClient implements LlmClient {
         else pending.set(idx, { id: c.id && c.id !== 'null' ? c.id : deriveMistralToolCallId(`toolcall:${idx}`, 0), name: c.function?.name ?? '', arguments: argDelta })
       }
     }
-    if (pending.size) yield { toolCalls: [...pending.values()].map(c => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: parseToolArguments(c.arguments) } })) }
+    if (pending.size) {
+      yield { toolCalls: [...pending.values()].map(c => {
+        const parse = finalToolArguments(c.arguments)
+        return { id: c.id, type: 'function' as const, function: { name: c.name, arguments: parse.arguments }, ...argumentsErrorField(parse) }
+      }) }
+    }
     if (usage) yield { usage }
     if (finishReason) yield { finishReason }
   }

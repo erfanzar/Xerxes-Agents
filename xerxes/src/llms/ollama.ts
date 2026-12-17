@@ -5,9 +5,10 @@ import { ConfigurationError, ProviderError, StreamTruncatedError } from '../core
 import { asRecord, finiteNumber, isRecord } from '../core/parse.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import type { ChatMessage, MessageContent } from '../types/messages.js'
-import { isJsonObject, parseToolArguments, type JsonObject, type ToolCall } from '../types/toolCalls.js'
+import { isJsonObject, type JsonObject, type ToolCall } from '../types/toolCalls.js'
 import type { CompletionRequest, FetchImplementation, LlmClient, LlmCompletion, LlmDelta, TokenUsage } from './client.js'
 import { bareModel } from './providerRegistry.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434'
 export const MAX_OLLAMA_NDJSON_LINE_BYTES = 10 * 1024 * 1024
@@ -138,14 +139,14 @@ function parseToolCalls(value: unknown, occurrences = new Map<string, number>())
     if (!name) throw new ProviderError('ollama', `tool call ${index} is missing a function name`)
     const rawArgs = fn.arguments
     if (rawArgs !== undefined && typeof rawArgs !== 'string' && !isJsonObject(rawArgs)) throw new ProviderError('ollama', `tool call ${index} has invalid function arguments`)
-    const args = parseToolArguments(rawArgs as string | JsonObject | undefined)
+    const parse = finalToolArguments(rawArgs), args = parse.arguments
     let id = strAt(call, 'id')
     if (!id) {
       const gen = deterministicToolCallId(name, args), n = occurrences.get(gen) ?? 0
       occurrences.set(gen, n + 1)
       id = n === 0 ? gen : `${gen}#${n + 1}`
     }
-    return { id, type: 'function' as const, function: { name, arguments: args } }
+    return { id, type: 'function' as const, function: { name, arguments: args }, ...argumentsErrorField(parse) }
   })
 }
 

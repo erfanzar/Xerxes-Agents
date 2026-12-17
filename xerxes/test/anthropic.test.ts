@@ -148,7 +148,7 @@ test('Anthropic streaming throws on in-stream error events with the provider pay
 test('Anthropic streaming maps stop reasons onto the neutral finish vocabulary', async () => {
   for (const [stopReason, finishReason] of [
     ['end_turn', 'stop'], ['stop_sequence', 'stop'], ['max_tokens', 'length'],
-    ['model_context_window_exceeded', 'length'], ['tool_use', 'tool_calls'], ['pause_turn', 'stop'],
+    ['tool_use', 'tool_calls'], ['pause_turn', 'stop'],
   ] as const) {
     const events = await collect(sseClient([{ type: 'message_delta', delta: { stop_reason: stopReason }, usage: { output_tokens: 3 } }, { type: 'message_stop' }]).stream(HI))
     expect(events).toContainEqual({ finishReason, usage: { inputTokens: 0, outputTokens: 3 } })
@@ -197,11 +197,12 @@ test('Anthropic requests omit replayed thinking blocks unless the request enable
   await collect(client.stream({ model: MODEL, messages }))
   await collect(client.stream({ model: MODEL, messages, thinking: { budgetTokens: 2_048 } }))
   const CACHE = { type: 'ephemeral' }
-  expect(payloads[0]?.messages).toEqual([{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'answer', cache_control: CACHE }] }])
-  expect(payloads[1]?.messages).toEqual([{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'thinking', thinking: 'trace', signature: 'sig-1' }, { type: 'text', text: 'answer', cache_control: CACHE }] }])
+  const HI = { role: 'user', content: [{ type: 'text', text: 'hi', cache_control: CACHE }] }
+  expect(payloads[0]?.messages).toEqual([HI, { role: 'assistant', content: [{ type: 'text', text: 'answer', cache_control: CACHE }] }])
+  expect(payloads[1]?.messages).toEqual([HI, { role: 'assistant', content: [{ type: 'thinking', thinking: 'trace', signature: 'sig-1' }, { type: 'text', text: 'answer', cache_control: CACHE }] }])
 })
 
-test('the conversation itself carries exactly one cache breakpoint, on its last block', async () => {
+test('the conversation carries two cache breakpoints: its last block and where the previous request ended', async () => {
   const payloads: { messages: { content: unknown; role: string }[] }[] = []
   const client = mkClient(async (_url, init) => {
     payloads.push(JSON.parse(String(init?.body)) as never)
@@ -210,9 +211,10 @@ test('the conversation itself carries exactly one cache breakpoint, on its last 
   await collect(client.stream({ model: MODEL, messages: [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'second' }, { role: 'user', content: 'third' }] }))
   const messages = payloads[0]?.messages ?? []
   const marked = messages.filter(m => Array.isArray(m.content) && (m.content as { cache_control?: unknown }[]).some(b => b.cache_control !== undefined))
-  expect(marked).toHaveLength(1)
+  expect(marked).toHaveLength(2)
   expect(messages.at(-1)?.content).toEqual([{ type: 'text', text: 'third', cache_control: { type: 'ephemeral' } }])
-  expect(messages[0]?.content).toBe('first')
+  expect(messages[0]?.content).toEqual([{ type: 'text', text: 'first', cache_control: { type: 'ephemeral' } }])
+  expect(messages[1]?.content).toEqual([{ type: 'text', text: 'second' }])
 })
 
 test('Anthropic streamed tool arguments come from input_json_delta partials only', async () => {

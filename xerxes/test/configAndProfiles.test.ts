@@ -97,7 +97,9 @@ test('runtime connection restores every persisted profile sampling value', () =>
 test('runtime connection defaults to accept-all while preserving an explicit mode', () => {
   const base = baseDaemon({ model: 'gpt-4o' })
   expect(runtimeConnection(base, undefined)?.permissionMode).toBe('accept-all')
-  expect(runtimeConnection(base, undefined)).toMatchObject({ temperature: 0.6, topK: 64 })
+  // A hosted model with nothing set leaves sampling to the vendor default.
+  expect(runtimeConnection(base, undefined)?.temperature).toBeUndefined()
+  expect(runtimeConnection(base, undefined)?.topK).toBeUndefined()
   expect(runtimeConnection(baseDaemon({ model: 'gpt-4o', permission_mode: 'manual' }), undefined)?.permissionMode).toBe('manual')
 })
 

@@ -2,16 +2,18 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { createHash } from 'node:crypto'
+import { screenshotParts } from '../context/screenshotSuperseder.js'
 import { ConfigurationError, ProviderError, StreamFrameError } from '../core/errors.js'
 import { asRecord, finiteNumber, optionalString } from '../core/parse.js'
+import { screenshotImageParts } from '../streaming/messages.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import { messageText, type ChatMessage, type MessageContent } from '../types/messages.js'
-import { isJsonObject, parseToolArguments, type JsonObject, type ToolCall } from '../types/toolCalls.js'
+import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 import { internalSseData, type CompletionRequest, type FetchImplementation, type LlmClient, type LlmCompletion, type LlmDelta, type TokenUsage } from './client.js'
 import { credentialFingerprint } from './credentialFingerprint.js'
 import { assertOutputTokenLimit } from './outputTokenLimit.js'
 import { isGradedEffort } from './reasoningLevels.js'
-import { parseStreamingJson } from './streamingJson.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 const PROVIDER_LABEL = 'azure-openai'
 const AZURE_HOST_SUFFIXES = ['.openai.azure.com', '.cognitiveservices.azure.com', '.ai.azure.com']
@@ -72,7 +74,12 @@ function azureMessageContent(content: MessageContent): unknown {
 
 function messagesToResponsesInput(messages: readonly ChatMessage[]): Record<string, unknown>[] {
   const input: Record<string, unknown>[] = []
+  // Screenshot images split out of the text-only function_call_output go into ONE
+  // user item after the tool-output run, before the next user/assistant item.
+  let pendingImages: Record<string, unknown>[] = []
+  const flushImages = (): void => { if (pendingImages.length) { input.push({ role: 'user', content: pendingImages }); pendingImages = [] } }
   for (const m of messages) {
+    if (m.role !== 'tool') flushImages()
     if (m.role === 'assistant') {
       if (m.thinking_signature) {
         try { const item = rec(JSON.parse(m.thinking_signature)); if (item.type === 'reasoning') input.push(item) } catch { /* ignore */ }
@@ -82,9 +89,15 @@ function messagesToResponsesInput(messages: readonly ChatMessage[]): Record<stri
       for (const c of m.tool_calls ?? []) input.push({ type: 'function_call', call_id: c.id, name: c.function.name, arguments: JSON.stringify(c.function.arguments) })
       continue
     }
-    if (m.role === 'tool') { input.push({ type: 'function_call_output', call_id: m.tool_call_id, output: m.content }); continue }
+    if (m.role === 'tool') {
+      const shot = screenshotParts(m.content)
+      input.push({ type: 'function_call_output', call_id: m.tool_call_id, output: shot ? shot.text : m.content })
+      if (shot) pendingImages.push(...azureMessageContent(screenshotImageParts(m.tool_call_id, shot)) as Record<string, unknown>[])
+      continue
+    }
     input.push({ role: m.role, content: azureMessageContent(m.content) })
   }
+  flushImages()
   return input
 }
 
@@ -210,10 +223,9 @@ function parseAzureCompletion(response: Record<string, unknown>): LlmCompletion 
     if (type !== 'function_call' && type !== 'tool_call') continue
     const name = strAt(item, 'name')
     if (!name) throw new ProviderError(PROVIDER_LABEL, `function call ${index} is missing a name`)
-    const rawArgs = item.arguments as string | JsonObject | undefined
-    const partial = typeof rawArgs === 'string' ? parseStreamingJson(rawArgs) : rawArgs
-    const args = isJsonObject(partial) ? partial : parseToolArguments(rawArgs)
-    toolCalls.push({ id: strAt(item, 'call_id') || strAt(item, 'id') || deterministicToolCallId(name, args), type: 'function', function: { name, arguments: args } })
+    const parse = finalToolArguments(item.arguments)
+    const args = parse.arguments
+    toolCalls.push({ id: strAt(item, 'call_id') || strAt(item, 'id') || deterministicToolCallId(name, args), type: 'function', function: { name, arguments: args }, ...argumentsErrorField(parse) })
   }
   const usage = azureUsage(rec(response.usage)), serviceTier = strAt(response, 'service_tier')
   const incompleteReason = strAt(rec(response.incomplete_details), 'reason')

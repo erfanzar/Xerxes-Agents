@@ -1538,9 +1538,11 @@ test("daemon slash config, sampling, agents, and platforms use native backing st
     expect((await client.next(eventFrame("notification"))).params?.payload?.body).toContain("temperature");
     expect((await client.rpc("slash", { command: "/sampling top_k 10" })).result).toMatchObject({ ok: true, sampling: { top_k: 10 } });
     expect((await client.next(eventFrame("notification"))).params?.payload).toMatchObject({ severity: "info", body: expect.stringContaining("top_k") });
-    expect((await client.rpc("slash", { command: "/sampling reset" })).result).toMatchObject({ ok: true, sampling: { temperature: 0.6, top_k: 64 } });
-    expect(rebuiltSettings.at(-1)).toMatchObject({ temperature: 0.6, top_k: 64 });
-    expect((await client.next(eventFrame("notification"))).params?.payload?.body).toContain("temperature 0.6, top_k 64");
+    // A hosted endpoint (native.example) resets to no Xerxes sampling, so the vendor default applies.
+    const reset = (await client.rpc("slash", { command: "/sampling reset" })).result as { ok?: boolean; sampling?: Record<string, unknown> } | undefined;
+    expect(reset?.ok).toBe(true); expect(reset?.sampling?.temperature).toBeUndefined(); expect(reset?.sampling?.top_k).toBeUndefined();
+    expect(rebuiltSettings.at(-1)?.temperature ?? null).toBeNull();
+    expect((await client.next(eventFrame("notification"))).params?.payload?.body).toContain("Restored provider defaults (Xerxes sets no sampling for hosted APIs).");
     const agents = await client.rpc("slash", { command: "/agents" });
     expect(agents.result).toMatchObject({ ok: true, agents: [{ name: "reviewer", source: "project", tools: ["ReadFile"] }] });
     expect(JSON.stringify(agents.result)).not.toContain("private prompt"); await client.next(eventFrame("notification"))

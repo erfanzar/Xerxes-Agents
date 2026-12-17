@@ -55,6 +55,8 @@ test('subagent.inspect pages the child conversation additively, bounded, and onl
       const result = messages.find(message => message.role === 'tool' && message.tool_call_id === 'run-1')!
       expect(String(result.content).length).toBeLessThan(longResult.length); expect(String(result.content)).toContain('more characters not shown')
       expect(JSON.stringify(history)).not.toContain('pending replay')
+      // The repair placeholder for the unanswered run-2 call (new honest wording) is trimmed from history too.
+      expect(JSON.stringify(history)).not.toContain('[interrupted tool call')
       expect(messages.some(message => message.role === 'tool' && message.tool_call_id === 'run-2')).toBe(false)
       expect(JSON.stringify(history)).not.toContain('secret-duplicate')
       expect(history.actions.flatMap(action => action.executions)[0]).toMatchObject({ toolCallId: 'run-1', durationMs: 1200 })

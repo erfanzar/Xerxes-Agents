@@ -38,21 +38,26 @@ export function pruneToolMessages<T extends Record<string, unknown>>(
   messages: readonly T[], options: MessagePruneOptions = {},
 ): { readonly messages: T[]; readonly prunedCount: number } {
   const protectedStart = Math.max(0, messages.length - (options.protectLast ?? 4))
-  const callToolNames = new Map<string, string>()
-  for (const m of messages) {
-    if (!Array.isArray(m.tool_calls)) continue
-    for (const c of m.tool_calls) {
-      if (!isRecord(c) || typeof c.id !== 'string' || !c.id) continue
-      const fn = isRecord(c.function) ? c.function : undefined
-      const name = typeof fn?.name === 'string' ? fn.name : typeof c.name === 'string' ? c.name : ''
-      if (name) callToolNames.set(c.id, name)
-    }
-  }
+  const calls = indexToolCalls(messages)
+  const maxChars = Math.max(1, Math.trunc(options.maxChars ?? DEFAULT_TOOL_RESULT_MAX_CHARS))
   let prunedCount = 0
   const prunedMessages = messages.map((m, i) => {
     if (m.role !== 'tool' || i >= protectedStart) return m
-    const inferred = typeof m.name === 'string' ? m.name : typeof m.tool_call_id === 'string' ? callToolNames.get(m.tool_call_id) : undefined
-    const pruned = pruneToolResult(m.content, options.toolName !== undefined || inferred === undefined ? options : { ...options, toolName: inferred })
+    const call = typeof m.tool_call_id === 'string' ? calls.get(m.tool_call_id) : undefined
+    const inferred = typeof m.name === 'string' ? m.name : call?.name
+    const base = options.toolName !== undefined || inferred === undefined ? options : { ...options, toolName: inferred }
+    // Screenshots collapse to their own omitted marker; only text truncation gets a recovery note.
+    if (typeof m.content === 'string' && m.content.length > maxChars && !m.content.startsWith(SCREENSHOT_RESULT_PREFIX)) {
+      // Reserve room for a recovery note so the pruned text still says where the full output lives.
+      const note = `[pre-pruned; ${toolResultRecoveryHint(m.content, inferred, call?.args)}]`
+      if (note.length < maxChars / 2) {
+        const pruned = pruneToolResult(m.content, { ...base, maxChars: Math.max(1, maxChars - note.length - 1) })
+        if (!pruned.pruned) return m
+        prunedCount += 1
+        return copyTurnOutcome(m, { ...m, content: `${String(pruned.content)}\n${note}` } as T)
+      }
+    }
+    const pruned = pruneToolResult(m.content, base)
     if (!pruned.pruned) return m
     prunedCount += 1
     return copyTurnOutcome(m, { ...m, content: pruned.content } as T)
@@ -96,6 +101,7 @@ export function shedToolResults<T extends Record<string, unknown>>(
   messages: readonly T[], options: ToolResultShedOptions<T>,
 ): { readonly messages: T[]; readonly shedCount: number } {
   const output = [...messages]
+  const calls = indexToolCalls(messages)
   const toolIdx = output.flatMap((m, i) => (m.role === 'tool' ? [i] : []))
   let total = options.count(output)
   let shedCount = 0
@@ -104,10 +110,62 @@ export function shedToolResults<T extends Record<string, unknown>>(
     const m = output[i]!
     const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')
     if (text.startsWith(SHED_PREFIX)) continue
-    const repl = copyTurnOutcome(m, { ...m, content: `${SHED_PREFIX} (${text.length.toLocaleString('en-US')} characters)]` } as T)
+    const call = typeof m.tool_call_id === 'string' ? calls.get(m.tool_call_id) : undefined
+    const name = typeof m.name === 'string' ? m.name : call?.name
+    const hint = toolResultRecoveryHint(m.content, name, call?.args)
+    const repl = copyTurnOutcome(m, { ...m, content: `${SHED_PREFIX} (${text.length.toLocaleString('en-US')} characters); ${hint}]` } as T)
     total -= options.count([m]) - options.count([repl])
     output[i] = repl
     shedCount += 1
   }
   return { messages: output, shedCount }
+}
+
+interface IndexedCall { readonly name: string; readonly args: Record<string, unknown> | undefined }
+
+function indexToolCalls(messages: readonly Record<string, unknown>[]): Map<string, IndexedCall> {
+  const out = new Map<string, IndexedCall>()
+  for (const m of messages) {
+    if (!Array.isArray(m.tool_calls)) continue
+    for (const c of m.tool_calls) {
+      if (!isRecord(c) || typeof c.id !== 'string' || !c.id) continue
+      const fn = isRecord(c.function) ? c.function : undefined
+      const name = typeof fn?.name === 'string' ? fn.name : typeof c.name === 'string' ? c.name : ''
+      if (!name) continue
+      const raw = [fn?.arguments, c.arguments, c.input].find(v => v !== undefined)
+      let args: Record<string, unknown> | undefined
+      if (isRecord(raw)) args = raw
+      else if (typeof raw === 'string') { try { const p: unknown = JSON.parse(raw); if (isRecord(p)) args = p } catch { /* unparsable */ } }
+      out.set(c.id, { name, args })
+    }
+  }
+  return out
+}
+
+const PERSISTED_PATH_RE = /^<persisted-output\b[^>\n]*?\bpath=("(?:[^"\\\n]|\\.)*")/u
+
+/** The on-disk path carried by a `<persisted-output path=…>` envelope, if any. */
+export function persistedOutputPath(content: unknown): string | undefined {
+  if (typeof content !== 'string' || !content.startsWith('<persisted-output')) return undefined
+  const m = PERSISTED_PATH_RE.exec(content)
+  if (!m?.[1]) return undefined
+  try { const p: unknown = JSON.parse(m[1]); return typeof p === 'string' && p ? p : undefined } catch { return undefined }
+}
+
+const RECOVERY_ARG_KEYS = ['file_path', 'path', 'notebook_path', 'cmd', 'command', 'pattern', 'query', 'url'] as const
+
+/** How to get an omitted tool result back: its persisted file when one exists, otherwise a session_search query. */
+export function toolResultRecoveryHint(content: unknown, toolName: string | undefined, args: Readonly<Record<string, unknown>> | undefined): string {
+  const path = persistedOutputPath(content)
+  if (path) return `full output saved at ${path}`
+  let arg = ''
+  for (const k of RECOVERY_ARG_KEYS) {
+    const v = args?.[k]
+    if (typeof v !== 'string' || !v.trim()) continue
+    const extra = k === 'cmd' && Array.isArray(args?.args) ? args.args.filter((a): a is string => typeof a === 'string') : []
+    arg = [v, ...extra].join(' ')
+    break
+  }
+  const query = [toolName, arg].filter(Boolean).join(' ').replace(/\s+/gu, ' ').replace(/"/gu, "'").trim()
+  return query ? `recover it with session_search query "${safeSlicePrefix(query, 120)}"` : 'recover it with session_search'
 }

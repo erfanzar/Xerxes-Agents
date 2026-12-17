@@ -103,7 +103,7 @@ test('parser accepts each concrete proposal kind and an explicit none', () => {
 test('parser refuses garbage, multiple proposals, unknown fields and unknown kinds', () => {
   const json = JSON.stringify(proposal)
   for (const text of [
-    '', 'not JSON', '```json\n' + json + '\n```', `[${json},${json}]`, `${json}\n${json}`,
+    '', 'not JSON', `[${json},${json}]`, `${json}\n${json}`,
     JSON.stringify({ ...proposal, kind: 'shell_execute' }), JSON.stringify({ ...proposal, extra: 'silently ignored' }),
     JSON.stringify({ ...proposal, skill: { ...proposal.skill, command: 'bad' } }), '{"kind":"none","proposal":{}}', '{"kind":{"toString":1}}', '{"kind":null}',
   ]) expect(parseReflectionProposal(text).type).toBe('invalid')

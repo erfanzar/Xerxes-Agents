@@ -4,7 +4,14 @@
 import { stripAssistantToolCallMarkers } from '../streaming/toolMarkers.js'
 import { isJsonObject, type JsonObject, type JsonValue } from '../types/toolCalls.js'
 
+/** Legacy placeholder written by older builds; still recognised when reading saved transcripts. */
 export const RESUME_REPLAY_SENTINEL = '[interrupted: pending replay]'
+export const RESUME_INTERRUPTED_PREFIX = '[interrupted tool call'
+/** Honest placeholder for a call whose result was never recorded: nothing will replay it automatically. */
+export const interruptedToolResult = (name: string): string =>
+  `${RESUME_INTERRUPTED_PREFIX}: ${name || 'unknown tool'}] The session stopped before this call's result was recorded, so its outcome is unknown: it may or may not have run, and it will not be retried automatically. Check the current state (files, processes) before re-running it.`
+export const isInterruptedToolResult = (content: unknown): boolean =>
+  typeof content === 'string' && (content === RESUME_REPLAY_SENTINEL || content.startsWith(`${RESUME_INTERRUPTED_PREFIX}: `))
 export type ResumeMessage = Record<string, unknown>
 
 export interface PendingResumeReplay {
@@ -38,7 +45,7 @@ export function repairResumedTranscript(messages: readonly ResumeMessage[]): Res
 
   const flush = (): void => {
     for (const [toolCallId, replay] of outstanding) {
-      repaired.push({ role: 'tool', tool_call_id: toolCallId, content: RESUME_REPLAY_SENTINEL })
+      repaired.push({ role: 'tool', tool_call_id: toolCallId, ...(replay.name ? { name: replay.name } : {}), content: interruptedToolResult(replay.name), is_error: true })
       pendingReplays.push(replay)
     }
     outstanding.clear()
@@ -96,15 +103,19 @@ export async function replayPendingToolCalls(
   if (executor === undefined) return { messages, pendingReplays, stats: repair.stats }
   const byId = new Map(pendingReplays.map(r => [r.tool_call_id, r]))
   for (const msg of messages) {
-    if (msg.role !== 'tool' || msg.content !== RESUME_REPLAY_SENTINEL || typeof msg.tool_call_id !== 'string') continue
+    if (msg.role !== 'tool' || !isInterruptedToolResult(msg.content) || typeof msg.tool_call_id !== 'string') continue
     const replay = byId.get(msg.tool_call_id)
     if (!replay) continue
     try {
       const args = replayArguments(replay.arguments)
-      try { msg.content = await executor.execute(replay.name, args) ?? '[replay error: empty result]' }
-      catch (e) { msg.content = `[replay error: ${e instanceof Error ? e.message : String(e)}]` }
+      try {
+        const out = await executor.execute(replay.name, args)
+        msg.content = out ?? '[replay error: empty result]'
+        if (out != null) delete msg.is_error
+      } catch (e) { msg.content = `[replay error: ${e instanceof Error ? e.message : String(e)}]`; msg.is_error = true }
     } catch (e) {
       msg.content = `[replay error: invalid arguments — ${e instanceof Error ? e.message : String(e)}]`
+      msg.is_error = true
     }
   }
   return { messages, pendingReplays: [], stats: repair.stats }

@@ -29,10 +29,12 @@ const MAX_OUTPUT_PROP = sInt('Maximum characters returned per output stream.', {
 const READ_ONLY_CAPS = { concurrencySafe: true, defer: false, destructive: false, openWorld: false, readOnly: true } as const
 
 export const MAX_STDIN_CHARS = 1_000_000
+/** Batching contract only; the argv/no-shell facts live in the description. */
+export const EXEC_COMMAND_GUIDANCE = 'Pass a command name and an args array, never a single shell string. Independent read-only commands (git status, ls) may run concurrently in one round; anything that writes runs alone, so do not batch it with calls that must see its effect.'
 
 export const EXEC_COMMAND_DEFINITION: ToolDefinition = toolDef(
   'exec_command',
-  `Run one executable directly from an argv list. There is no shell anywhere in this path: \`cmd\` is rejected if it contains whitespace or any of ;&|\`$<>` + `, so pipes, redirection, &&, ||, globs, quoting, ~ and $VAR expansion do not exist here, and every entry in \`args\` reaches the program literally — "*.ts" arrives as the three characters, unexpanded. Express filtering with the program's own flags rather than piping to head or grep; if a workflow genuinely needs shell semantics, invoke the interpreter as the executable and note that the approval gate then only sees that interpreter. To run a script, pass its text as \`stdin\` to the interpreter (cmd python3 with args ["-"], or sh with ["-s"]) instead of escaping it into args. Without \`stdin\` the program reads an empty standard input, so a command that prompts receives nothing and burns the whole timeout doing nothing — pass the non-interactive flag (--yes, --no-pager, --porcelain, CI mode) up front. A non-zero exitCode is a normal successful call and never an exception: read stderr and decide. The tool itself only fails for shell syntax in \`cmd\`, a workdir that is not an existing directory inside the workspace, or cancellation. A timeout (default ${DEFAULT_TIMEOUT_MS}ms, ceiling 120000) does NOT kill the command when the host supports backgrounding: the process keeps running as a background job and the call returns backgrounded:true with a proc_id you read via check_command — so long builds, servers and training runs are safe to launch without run_in_background, and work is never lost to the ceiling. Where no background host exists the timeout kills instead and returns timedOut:true, so check the flags before trusting empty output. stdout and stderr are capped independently at max_output_chars (default ${DEFAULT_MAX_OUTPUT_CHARS}): a longer stream keeps its start and its end around a "…[N chars omitted]…" marker, with truncated:true set. No cwd, environment variable, or shell state carries into the next invocation. Keeping a live shell open across calls — an SSH session you keep sending commands to, a REPL, an interactive installer — uses the pty_open/pty_write tools, where the host enables them. For work you KNOW will outlast the timeout, pass run_in_background:true to background it immediately; anything that merely outlives the timeout by surprise is backgrounded automatically at the ceiling. Either way, never use \`&\` or nohup: that output goes nowhere you can read and its failure is invisible. When asked to report when background work finishes, set notify_on_completion:true; on supported hosts this schedules one bounded follow-up without polling. When the run has a command sandbox the command runs in it: no network, writes only inside the working folder and temp, and files that were there when the task started cannot be changed; set unsandboxed:true to ask the user to run it outside.`,
+  `Run one executable directly from an argv list. There is no shell: \`cmd\` is rejected if it contains whitespace or any of ;&|\`$<>` + `, and each \`args\` entry reaches the program literally, so pipes, redirection, &&, globs, ~ and $VAR do not exist ("*.ts" arrives unexpanded). Filter with the program's own flags; when shell semantics are truly needed, run the interpreter as cmd (the approval gate then sees only that interpreter). Pass a script as \`stdin\` to its interpreter (python3 with ["-"], sh with ["-s"]). Without \`stdin\` the program reads empty input, so a prompting command waits out the timeout: pass non-interactive flags (--yes, --no-pager, CI mode). A non-zero exitCode is a normal successful call, not an exception: read stderr. The call itself fails only for shell syntax in \`cmd\`, a workdir outside the workspace, or cancellation. timeout_ms (default ${DEFAULT_TIMEOUT_MS}, ceiling 120000) does NOT kill the command where the host supports backgrounding: it keeps running and the call returns backgrounded:true with a proc_id for check_command; where no background host exists it kills and returns timedOut:true. Use run_in_background:true for work you know is long, and never \`&\` or nohup. stdout and stderr are each capped at max_output_chars (default ${DEFAULT_MAX_OUTPUT_CHARS}), keeping start and end around a "…[N chars omitted]…" marker with truncated:true. No cwd, env or shell state carries between calls; for a live session (SSH, REPL) use pty_open/pty_write where enabled. Under a command sandbox there is no network, writes go only to the working folder and temp, and pre-existing files cannot change; unsandboxed:true asks the user to run it outside.`,
   {
     cmd: sStr('Executable name or path, without shell syntax.'),
     args: sArr(sStr(), 'Arguments passed directly to the executable.', { default: [] }),
@@ -121,7 +123,7 @@ export function registerProcessTools(
       return { ...result, completion_watch_error: error instanceof Error ? error.message : 'Completion watch could not be created' }
     }
   }, 'default', { concurrencySafe: false, defer: false, destructive: true, openWorld: true, readOnly: false },
-  'Invoke with a command name and an args array — never a single shell string. Independent read-only commands (git status, ls, cat) may be batched in one round and run concurrently; anything that writes runs alone, so do not batch it with calls that must observe its effect.')
+  EXEC_COMMAND_GUIDANCE)
 
   registry.register(CHECK_COMMAND_DEFINITION, async (inputs, context, signal) => background.checkForOwner(
     requiredOwnerSessionId(context.sessionId), requiredString(inputs, 'proc_id'),
@@ -137,6 +139,19 @@ export function registerProcessTools(
   registry.register(KILL_COMMAND_DEFINITION, async (inputs, context) => background.killForOwner(
     requiredOwnerSessionId(context.sessionId), requiredString(inputs, 'proc_id'), killSignal(optionalString(inputs, 'signal')),
   ), 'default', { concurrencySafe: false, defer: false, destructive: true, openWorld: false, readOnly: false })
+}
+
+const HINT_VALUE_CHARS = 120
+/** Best-effort argv rewrite for a whole command line sent as `cmd`. Only text for the error; never executed. */
+export function argvRewriteHint(command: string): string {
+  const line = command.trim(), split = line.search(/\s/)
+  if (split < 0) return ''
+  const clip = (s: string): string => (s.length > HINT_VALUE_CHARS ? `${s.slice(0, HINT_VALUE_CHARS - 1)}…` : s)
+  const unquote = (s: string): string => (s.length >= 2 && (s[0] === '"' || s[0] === "'") && s.at(-1) === s[0] ? s.slice(1, -1) : s)
+  const exe = line.slice(0, split), rest = line.slice(split).trim()
+  const flag = /^(-\S+)\s+([\s\S]+)$/.exec(rest)
+  const args = flag ? [flag[1]!, unquote(flag[2]!.trim())] : [unquote(rest)]
+  return ` Use {"cmd":${JSON.stringify(clip(exe))},"args":[${args.map(a => JSON.stringify(clip(a))).join(',')}]}, one array entry per argument.`
 }
 
 function requiredOwnerSessionId(sessionId: string | undefined): string {
@@ -156,7 +171,7 @@ export async function executeCommand(
 ): Promise<AutoBackgroundedResult | BackgroundStartResult | ProcessResult> {
   const command = requiredString(inputs, 'cmd')
   if (/\s/.test(command) || /[;&|`$<>]/.test(command)) {
-    throw new ValidationError('cmd', 'must contain one executable only; pass arguments separately and do not use shell syntax', command)
+    throw new ValidationError('cmd', `must contain one executable only; pass arguments separately and do not use shell syntax.${argvRewriteHint(command)}`, command)
   }
   const args = optionalStringArray(inputs, 'args'), stdin = optionalString(inputs, 'stdin')
   if (stdin !== undefined && stdin.length > MAX_STDIN_CHARS) {

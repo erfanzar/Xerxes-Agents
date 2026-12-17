@@ -10,7 +10,7 @@ import { readContextControls, type ContextControls } from '../context/controls.j
 import type { AgentDefinition } from '../agents/definitions.js'
 import type { AuditEmitter } from '../audit/emitter.js'
 import { extractProfileDrafts, profileConflict, profileTextProblem, selectProfileMatches } from '../client/personalizationRecall.js'
-import { compressToolResult } from '../context/headroom.js'
+import { spillToolResultPreview, type SpillPreview } from '../context/headroom.js'
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { assembleContextLayers, assembleTurnContext, layerDigests, recordAssemblyProvenance, renderTurnContext } from '../context/assembly.js'
 import { evaluateBudget, measureLayers } from '../context/promptBudget.js'
@@ -27,7 +27,9 @@ import { gateLlmClient, type OutboundGateContext } from './outboundGate.js'
 import type { TurnRoute } from './turnRouting.js'
 import type { EscalationNotice } from './turnEscalation.js'
 import { DataBoundaryError } from '../security/boundaryTypes.js'
-import { ToolResultStorage } from '../context/toolResultStorage.js'
+import {
+  DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS, TOOL_RESULT_INLINE_BUDGET_CAP_CHARS, ToolResultStorage, toolResultInlineBudgetChars,
+} from '../context/toolResultStorage.js'
 import { isScreenshotToolResult } from '../context/screenshotSuperseder.js'
 import { DELEGATION_MODE_METADATA_KEY, delegationModeOf, delegationModePrompt } from '../agents/delegationMode.js'
 import { CONTEXT_CALIBRATION_METADATA_KEY, contextCalibrationRatio, estimateContextTokens, promptCalibration } from '../context/windowUsage.js'
@@ -40,7 +42,7 @@ import { detectRepeatedCommand, pluginSuggestionMessage } from '../extensions/pl
 import { reflectionTrigger, type ReflectionTrigger } from '../runtime/reflection.js'
 import type { TrajectoryMessage } from '../context/trajectory.js'
 import type { HookRunner } from '../extensions/hooks.js'
-import { renderToolGuidance, type ToolExecutor, type ToolRegistry } from '../executors/toolRegistry.js'
+import { ACTIVE_GOAL_TOOL_NAMES, renderToolGuidance, type ToolExecutor, type ToolRegistry } from '../executors/toolRegistry.js'
 import { renderMemoryChanges, type AgentMemory, type MemorySourceText } from '../memory/agentMemory.js'
 import {
   mergePersistedSubagentSnapshots,
@@ -78,7 +80,7 @@ import { buildSwarmCoordinatorActivationNotice } from '../swarm/prompts.js'
 import { fileStateTracker } from '../tools/fileState.js'
 import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
 import type { BoundaryPermissionPort } from '../security/dataBoundary.js'
-import { isHarnessOrigin, isXerxesActor, messageText, type ChatMessage, type HarnessOrigin, type MessageContent, type XerxesInteractionRecord } from '../types/messages.js'
+import { isHarnessOrigin, isXerxesActor, messageText, thinkingBlocksField, type ChatMessage, type HarnessOrigin, type MessageContent, type XerxesInteractionRecord } from '../types/messages.js'
 import { COLLAB_KEY } from './collaboration.js'
 import { imageUrlContentParts } from './images.js'
 import type { RawMessage, TranscriptMessageJournalAppend } from '../session/daemonTranscript.js'
@@ -203,9 +205,14 @@ export interface BootstrapSystemPromptInput {
 export type BootstrapSystemPromptProvider = (input: BootstrapSystemPromptInput) => Promise<string> | string
 
 const DELEGATING_TOOLS = new Set(['AgentTool', 'SpawnAgents', 'TaskCreateTool', 'Workflow'])
-const TOOL_RESULT_INLINE_LIMIT_CHARS = 16_000
-const TOOL_RESULT_PREVIEW_CHARS = 4_000
+/** Tools that already window their own output (ReadFile caps at 40k and reports how to continue):
+ * a lossy preview of them only forces a re-read, so they stay inline up to the hard cap. */
+const SELF_WINDOWING_TOOLS = new Set(['ReadFile', 'read_file'])
+const MIN_TOOL_RESULT_PREVIEW_CHARS = 4_000
+const MAX_TOOL_RESULT_PREVIEW_CHARS = 16_000
+/** Joined subagent results share one hard 16k total; each shown agent gets at least a floor, the rest get TaskOutputTool pointers. */
 const MAX_SUBAGENT_RESULT_CHARS = 16_000
+const PER_AGENT_SUBAGENT_RESULT_FLOOR_CHARS = 1_500
 const MAX_SINGLE_SUBAGENT_RESULT_CHARS = 16_000
 const MAX_INLINE_SUBAGENT_RESULTS = 64
 const WORKFLOW_RUNS_METADATA_KEY = 'xerxes_workflow_runs_v1'
@@ -279,7 +286,7 @@ export class AgentTurnRunner implements TurnRunner {
     const allowed = new Set(mergeToolDefinitions(effectiveBase ?? [], swarmTools).map(t => t.function.name))
     const loaded = new Set([
       ...(this.options.toolRegistry?.deferredToolLoading
-        ? deferredSurfaceForAgent(this.options.toolRegistry, session.messages.flatMap(messageToChatMessage), agent, mode)
+        ? deferredSurfaceForAgent(this.options.toolRegistry, session.messages.flatMap(messageToChatMessage), agent, mode, sessionLoadedToolNames(session.metadata, session.id))
         : this.options.tools ?? []).map(t => t.function.name),
       ...swarmTools.map(t => t.function.name),
     ])
@@ -370,7 +377,7 @@ export class AgentTurnRunner implements TurnRunner {
     const availableTools = this.options.toolRegistry?.deferredToolLoading
       ? lean
         ? this.options.toolRegistry.definitions()
-        : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent)
+        : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent, sessionLoadedToolNames(session.metadata, session.id))
       : this.options.tools
     const modeTools = toolsForAgent(toolsForAgent(availableTools, agent), modeAgent)
     const resumedSubagent = session.metadata.session_kind === 'subagent'
@@ -551,7 +558,7 @@ export class AgentTurnRunner implements TurnRunner {
     const effectiveAutoAnswerMs = this.options.questionAutoAnswerMs ?? 0
     const baseToolExecutor = interactiveToolExecutor(this.options.toolExecutor, this.options.interactions, session.id, effectiveAutoAnswerMs, questionGuard)
     const editedToolExecutor = baseToolExecutor && editFeedback ? editFeedback.wrap(baseToolExecutor) : baseToolExecutor
-    const toolExecutor: ToolExecutor | undefined = swarmAdapter
+    const routedToolExecutor: ToolExecutor | undefined = swarmAdapter
       ? {
           execute: (call, context, execSignal) => {
             if (isSwarmTool(call.function.name)) {
@@ -563,6 +570,12 @@ export class AgentTurnRunner implements TurnRunner {
           },
         }
       : editedToolExecutor
+    // ToolSearchTool ranks only tools this round cannot call yet, so it needs the live visible set.
+    const toolExecutor: ToolExecutor | undefined = routedToolExecutor && {
+      execute: (call, context, execSignal) => routedToolExecutor.execute(call, call.function.name === 'ToolSearchTool'
+        ? { ...context, visibleToolNames: (roundTools ?? []).map(t => t.function.name) }
+        : context, execSignal),
+    }
 
     const auditContext = { sessionId: session.id, agentId: session.agentId, ...(session.activeTurnId ? { turnId: session.activeTurnId } : {}) }
     this.options.auditEmitter?.emitTurnStart({ ...auditContext, prompt: displayText })
@@ -685,6 +698,7 @@ export class AgentTurnRunner implements TurnRunner {
             ...(controls.actor ? { userActor: controls.actor } : {}),
           }),
           querySource: 'main',
+          ...verifyOnStopRequest(resumedSubagent),
           ...(maxTokens === undefined ? {} : { maxTokens }),
           ...(maxTokensProvider ? { maxTokensProvider } : {}),
           ...(this.options.replyBudgetFor ? { replyBudget: this.options.replyBudgetFor(attemptModel) } : {}),
@@ -755,7 +769,7 @@ export class AgentTurnRunner implements TurnRunner {
                 const registry = this.options.toolRegistry
                 const liveModeAgent = liveModeAgentNow()
                 const registered = registry.deferredToolLoading
-                  ? lean ? registry.definitions() : deferredSurfaceForAgent(registry, state.messages, agent, liveModeAgent)
+                  ? lean ? registry.definitions() : deferredSurfaceForAgent(registry, state.messages, agent, liveModeAgent, sessionLoadedToolNames(session.metadata, session.id))
                   : registry.definitions()
                 // Rebuild on every mode change, including back to the starting mode: `current`
                 // still holds the list of the mode just left.
@@ -816,7 +830,8 @@ export class AgentTurnRunner implements TurnRunner {
             return due > 0 && projected >= due
           },
           roundOutputRoom: () => contextLimit && contextLimit > 0 && projectedPrompt !== undefined ? contextLimit - projectedPrompt : undefined,
-          persistToolResult: this.toolResultPersister(session),
+          ...(contextLimit && contextLimit > 0 ? { contextWindow: contextLimit } : {}),
+          persistToolResult: this.toolResultPersister(session, contextLimit, spillReadToolFor(tools)),
           ...((this.options.toolCapabilities || swarmAdapter?.capabilities) ? {
             capabilities: (toolName: string, agentId?: string, args?: Readonly<Record<string, unknown>>) => {
               if (isSwarmTool(toolName) && swarmAdapter?.capabilities) return swarmAdapter.capabilities(toolName, agentId, args)
@@ -1020,23 +1035,27 @@ export class AgentTurnRunner implements TurnRunner {
     return rendered
   }
 
-  private toolResultPersister(session: DaemonSession): (toolName: string, content: string) => string {
+  private toolResultPersister(session: DaemonSession, contextLimit?: number, readTool: SpillReadTool = 'ReadFile'): (toolName: string, content: string) => string {
     const directory = this.options.toolResultDirectory
     if (!directory) return (_toolName, content) => content
+    const budget = toolResultInlineBudgetChars(contextLimit)
     return (toolName, content) => {
-      if (keepsToolResultInline(content)) return content
+      if (keepsToolResultInline(content, budget, toolName)) return content
+      const spill = spillToolResultPreview(toolName, content, toolResultPreviewChars(budget))
       let store = this.toolResultStores.get(session.id)
       if (!store) {
-        try { store = new ToolResultStorage(directory, { inlineLimit: TOOL_RESULT_INLINE_LIMIT_CHARS, sessionId: session.id }) }
-        catch { return boundedToolResultPreview(toolName, content, undefined) }
+        // The inline decision is made above; the store only writes what reaches it.
+        try { store = new ToolResultStorage(directory, { inlineLimit: 0, sessionId: session.id }) }
+        catch { return boundedToolResultPreview(toolName, content, spill, undefined, readTool) }
         this.toolResultStores.set(session.id, store)
       }
       try {
-        const stored = store.maybeStore(toolName, content)
+        // Persist the line-addressable rendering so the preview's line numbers match the file.
+        const stored = store.maybeStore(toolName, spill.text)
         const ref = typeof stored === 'string' ? ToolResultStorage.parseRef(stored) : undefined
-        return boundedToolResultPreview(toolName, content, ref ? store.pathFor(ref) : undefined)
+        return boundedToolResultPreview(toolName, content, spill, ref ? store.pathFor(ref) : undefined, readTool)
       } catch {
-        return boundedToolResultPreview(toolName, content, undefined)
+        return boundedToolResultPreview(toolName, content, spill, undefined, readTool)
       }
     }
   }
@@ -1172,15 +1191,54 @@ function activeChecklistNoticeFor(saved: unknown, messages: readonly ChatMessage
   return `Active checklist preserved across compaction (call TodoWriteTool to update or complete steps):\n${lines.join('\n')}`
 }
 
-export function keepsToolResultInline(content: string): boolean {
-  return content.length <= TOOL_RESULT_INLINE_LIMIT_CHARS || isScreenshotToolResult(content)
+export function keepsToolResultInline(content: string, budgetChars = DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS, toolName?: string): boolean {
+  const size = content.length
+  if (size <= budgetChars || isScreenshotToolResult(content)) return true
+  return toolName !== undefined && SELF_WINDOWING_TOOLS.has(toolName) && size <= TOOL_RESULT_INLINE_BUDGET_CAP_CHARS
 }
 
-function boundedToolResultPreview(toolName: string, content: string, path: string | undefined): string {
-  const compressed = compressToolResult(toolName, content, { maxChars: TOOL_RESULT_PREVIEW_CHARS })
-  const attrs = [`tool=${JSON.stringify(toolName)}`, `chars=${content.length}`, `shown=${compressed.compressed.length}`, ...(path ? [`path=${JSON.stringify(path)}`] : [])].join(' ')
-  const recovery = path ? 'The full output is on disk at the path above; read it only if the preview is insufficient.' : 'The full output was not retained.'
-  return `<persisted-output ${attrs}>\n${compressed.compressed}\n${recovery}\n</persisted-output>`
+/** Half the inline budget, clamped to [4k, 16k]: the full output stays on disk, and a bigger preview only brings compaction sooner. */
+export function toolResultPreviewChars(budgetChars: number): number {
+  return Math.min(MAX_TOOL_RESULT_PREVIEW_CHARS, Math.max(MIN_TOOL_RESULT_PREVIEW_CHARS, Math.floor(budgetChars / 2)))
+}
+
+export type SpillReadTool = 'ReadFile' | 'read_file'
+
+/** The read tool the paging hint should name: read_file only when the session has it and lacks ReadFile. */
+export function spillReadToolFor(tools: readonly ToolDefinition[] | undefined): SpillReadTool {
+  const names = new Set((tools ?? []).map(t => t.function.name))
+  return !names.has('ReadFile') && names.has('read_file') ? 'read_file' : 'ReadFile'
+}
+
+/** The `<persisted-output>` envelope for a spilled result: preview plus the full-output path and how to page it. */
+export function boundedToolResultPreview(toolName: string, content: string, spill: SpillPreview, path: string | undefined, readTool: SpillReadTool = 'ReadFile'): string {
+  const attrs = [
+    `tool=${JSON.stringify(toolName)}`, `chars=${content.length}`, `lines=${spill.totalLines}`, `shown=${spill.preview.length}`,
+    `kept=${JSON.stringify(spill.mode)}`, ...(path ? [`path=${JSON.stringify(path)}`] : []),
+  ].join(' ')
+  return `<persisted-output ${attrs}>\n${spill.preview}\n${spillRecoveryHint(spill, path, readTool)}\n</persisted-output>`
+}
+
+function spillRecoveryHint(spill: SpillPreview, path: string | undefined, readTool: SpillReadTool): string {
+  if (!path) return 'The full output was not retained.'
+  const kept = spill.mode === 'tail' ? 'the end of a command output' : 'the start of the output'
+  // Keep the "is on disk at the path above" prefix and one line: sweWorkingSet.unwrapPersisted strips it.
+  const where = `The full output is on disk at the path above (${spill.totalLines} lines); the preview keeps ${kept}.`
+  const range = spill.omittedLines
+  const file = `file_path=${JSON.stringify(path)}`
+  let how: string
+  if (range) {
+    const count = Math.min(400, range.last - range.first + 1)
+    const call = readTool === 'read_file'
+      ? `call read_file with ${file} start_line=${range.first} end_line=${range.first + count - 1}`
+      : `call ReadFile with ${file} offset=${range.first - 1} limit=${count}`
+    how = `To see omitted lines ${range.first}-${range.last}, ${call}, or search it with GrepTool.`
+  } else {
+    how = readTool === 'read_file'
+      ? 'Search it with GrepTool, or read it with read_file using start_line/end_line.'
+      : 'Search it with GrepTool, or read it with ReadFile using offset/limit and max_chars.'
+  }
+  return `${where} ${how} Read it only if the preview is insufficient.`
 }
 
 function turnMutatedFiles(state: AgentState, executionsBefore = 0): boolean {
@@ -1203,16 +1261,32 @@ export function formatSubagentResults(snapshots: readonly SpawnedAgentSnapshot[]
       footer: '[/agent result]',
       header: `[agent result id=${JSON.stringify(boundedLabel(snapshot.id))} title=${JSON.stringify(boundedLabel(snapshot.title))} status=${snapshot.status}${metrics ? ` ${metrics}` : ''}]`,
       raw,
+      id: snapshot.id,
+      title: snapshot.title,
     }
   })
   const omission = omitted > 0 ? `[agent results omitted count=${omitted} total=${snapshots.length}] The full cohort remains available through paged TaskListTool plus TaskGetTool or TaskOutputTool.` : ''
   const eventCount = descriptors.length + (omission ? 1 : 0)
-  const fixedChars = descriptors.reduce((t, d) => t + d.header.length + d.footer.length + 2, 0) + omission.length + Math.max(0, eventCount - 1)
+  const separators = Math.max(0, eventCount - 1)
+  const pointers = descriptors.map(d => heldBackSubagentPointer(d.title, d.id))
+  const blockFixed = (d: typeof descriptors[number]) => d.header.length + d.footer.length + 2
+  const floorOf = (d: typeof descriptors[number]) => Math.min(d.raw.length, PER_AGENT_SUBAGENT_RESULT_FLOOR_CHARS)
+  // Largest prefix of agents that each get at least their floor; the rest become one-line TaskOutputTool pointers.
+  let shown = descriptors.length
+  const costWith = (k: number): number => {
+    let total = omission.length + separators
+    for (let i = 0; i < descriptors.length; i += 1) total += i < k ? blockFixed(descriptors[i]!) + floorOf(descriptors[i]!) : pointers[i]!.length
+    return total
+  }
+  while (shown > 0 && costWith(shown) > MAX_SUBAGENT_RESULT_CHARS) shown -= 1
+  let fixedChars = omission.length + separators
+  for (let i = 0; i < descriptors.length; i += 1) fixedChars += i < shown ? blockFixed(descriptors[i]!) : pointers[i]!.length
   let outputBudget = Math.max(0, MAX_SUBAGENT_RESULT_CHARS - fixedChars)
   const results: string[] = []
   for (let i = 0; i < descriptors.length; i += 1) {
     const d = descriptors[i]!
-    const output = boundedSubagentOutput(d.raw, Math.min(MAX_SINGLE_SUBAGENT_RESULT_CHARS, Math.floor(outputBudget / (descriptors.length - i))))
+    if (i >= shown) { results.push(pointers[i]!); continue }
+    const output = boundedSubagentOutput(d.raw, Math.min(MAX_SINGLE_SUBAGENT_RESULT_CHARS, Math.floor(outputBudget / (shown - i))), d.id)
     outputBudget -= output.length
     results.push(`${d.header}\n${output}\n${d.footer}`)
   }
@@ -1220,10 +1294,14 @@ export function formatSubagentResults(snapshots: readonly SpawnedAgentSnapshot[]
   return Object.freeze(results)
 }
 
-function boundedSubagentOutput(output: string, limit: number): string {
+function heldBackSubagentPointer(title: string, id: string): string {
+  return `[${boundedLabel(title)}: result held back to fit the context budget; read it with TaskOutputTool task_id=${boundedLabel(id)}]`
+}
+
+function boundedSubagentOutput(output: string, limit: number, id: string): string {
   if (limit <= 0) return ''
   if (output.length <= limit) return output
-  const marker = `\n… [subagent output truncated by ${output.length - limit} characters] …\n`
+  const marker = `\n… [subagent output truncated by ${output.length - limit} characters; full output via TaskOutputTool ${boundedLabel(id)}] …\n`
   if (marker.length >= limit) return marker.slice(0, limit)
   const available = Math.max(0, limit - marker.length)
   const head = Math.ceil(available * 0.7)
@@ -1461,12 +1539,23 @@ function renderDeferredCatalog(catalog: readonly { readonly name: string; readon
   ].join('\n')
 }
 
+/** Main-agent turns ask the loop to nudge an unverified code edit once before stopping; subagent turns do not. */
+export function verifyOnStopRequest(subagent: boolean): { readonly verifyOnStop?: true } {
+  return subagent ? {} : { verifyOnStop: true }
+}
+
+/** ISO-8601 UTC; a non-finite stamp falls back to the raw number so nothing throws mid-prompt. */
+export function goalDeadlineIso(ms: number): string {
+  const d = new Date(ms)
+  return Number.isFinite(d.getTime()) ? d.toISOString() : `${ms} (Unix ms)`
+}
+
 function renderGoalStatus(goal: GoalView | undefined): string {
   if (!goal) return ''
   const blocked = goal.blockedReason ? ` Blocker: ${goal.blockedReason.message}` : ''
   return `Current goal: ${JSON.stringify(goal.objective)} — phase ${goal.phase}, `
     + `round ${goal.roundsStarted} of ${goal.maxGoalRounds === DEFAULT_MAX_GOAL_ROUNDS ? 'unlimited' : goal.maxGoalRounds}, ${goal.activation}.${blocked}`
-    + (goal.maxDurationMs === undefined ? '' : ` Wall-time deadline (Unix milliseconds): ${goal.createdAt + goal.maxDurationMs} (includes pauses).`)
+    + (goal.maxDurationMs === undefined ? '' : ` Wall-time deadline: ${goalDeadlineIso(goal.createdAt + goal.maxDurationMs)} (includes pauses).`)
     + (goal.criteria?.length ? '\nCompletion criteria: ' + JSON.stringify(goal.criteria.map(c => ({ id: c.id, description: c.description, evidenceToolCallId: c.evidence?.toolCallId ?? null }))) : '\nNo explicit completion criteria declared.')
 }
 
@@ -1475,13 +1564,23 @@ export function deferredSurfaceForAgent(
   messages: Parameters<ToolRegistry['definitionsForTranscript']>[0],
   agent: AgentDefinition | undefined,
   modeAgent: AgentDefinition | null | undefined,
+  alsoLoaded: readonly string[] = [],
 ): readonly ToolDefinition[] {
   const full = registry.definitions()
   // Only discovery's reachability determines whether deferral is safe. The
   // selected surface still passes through the full live filters at the caller.
   const search = full.find(t => t.function.name === 'ToolSearchTool')
   if (!search || !toolsForAgent(toolsForAgent([search], agent), modeAgent ?? undefined)?.length) return full
-  return registry.definitionsForTranscript(messages)
+  const surface = registry.definitionsForTranscript(messages)
+  if (!alsoLoaded.length) return surface
+  const present = new Set(surface.map(t => t.function.name))
+  const extra = full.filter(t => alsoLoaded.includes(t.function.name) && !present.has(t.function.name))
+  return extra.length ? [...surface, ...extra] : surface
+}
+
+/** Tools loaded without a search for this session: get_goal/update_goal while a goal exists. */
+export function sessionLoadedToolNames(metadata: Readonly<Record<string, unknown>>, sessionId: string): readonly string[] {
+  return getGoal(metadata, sessionId) ? ACTIVE_GOAL_TOOL_NAMES : []
 }
 
 function toolsForAgent(available: readonly ToolDefinition[] | undefined, agent: AgentDefinition | undefined): readonly ToolDefinition[] | undefined {
@@ -1653,7 +1752,8 @@ function recordLatestUserDisplayText(state: AgentState, providerText: string, di
   }
 }
 
-function messageToChatMessage(message: DaemonSession['messages'][number]): ChatMessage[] {
+/** Daemon session message → provider chat message(s); exported so resume fidelity can be tested directly. */
+export function messageToChatMessage(message: DaemonSession['messages'][number]): ChatMessage[] {
   const { role, content } = message
   const isContent = typeof content === 'string' || Array.isArray(content)
   let out: ChatMessage[] = []
@@ -1663,6 +1763,7 @@ function messageToChatMessage(message: DaemonSession['messages'][number]): ChatM
       content,
       ...(typeof message.thinking === 'string' ? { thinking: message.thinking } : {}),
       ...(typeof message.thinking_signature === 'string' ? { thinking_signature: message.thinking_signature } : {}),
+      ...thinkingBlocksField(message.thinking_blocks),
       ...(Array.isArray(message.tool_calls) ? { tool_calls: message.tool_calls as readonly ToolCall[] } : {}),
     }]
   } else if (role === 'system' && isContent) {

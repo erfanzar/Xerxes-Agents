@@ -34,7 +34,8 @@ test('a round larger than the window is compacted by shedding its oldest results
   expect(results.map(m => m.tool_call_id)).toEqual(Array.from({ length: 400 }, (_, i) => `call_${i}`))
   expect(outcome.messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(['Review the source and update the README.', 'Continue', 'continue'])
   expect(String(results.at(-1)!.content)).toStartWith('line 399')
-  expect(String(results[0]!.content)).toMatch(/^\[result omitted to fit the context window \([\d,]+ characters\)\]$/)
+  // The shed marker now also says how to recover the result (here a session_search query from tool name + path).
+  expect(String(results[0]!.content)).toMatch(/^\[result omitted to fit the context window \([\d,]+ characters\); recover it with session_search query "ReadFile core\.py"\]$/)
 })
 
 test('shedding stops once the conversation fits and never touches the newest results', () => {

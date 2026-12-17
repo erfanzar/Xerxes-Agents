@@ -18,7 +18,7 @@ test('bootstrap prompt retains guidance only for the supplied terminal, mode, an
     tool('SetInteractionModeTool', { mode: { type: 'string' } }, ['mode']),
   ])
   for (const s of [
-    '- exec_command: Test definition for exec_command. (required: cmd)',
+    '# Tools available this turn\n- exec_command, write_stdin, close_terminal_session, agent_memory_read, SetInteractionModeTool',
     'exec_command uses direct argv: cmd is one executable and each argument belongs in args',
     'Poll or interact with a live terminal session through write_stdin.',
     'Close terminal sessions with close_terminal_session',

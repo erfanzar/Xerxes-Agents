@@ -174,8 +174,8 @@ export const CLAUDE_WORKFLOW_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     query: sStr('Exact tool names and/or capability words, space-separated; each term is matched separately.'),
   }, ['query']),
   SKILL_TOOL_DEFINITION,
-  toolDef('PlanTool', 'Generate and optionally execute a structured multi-agent plan through an attached planner.', {
-    objective: sStr('High-level objective.'), execute: sBool('Run the generated steps through the subagent manager.'),
+  toolDef('PlanTool', 'Generate a structured multi-agent plan through an attached planner. It only plans unless execute=true, which also runs the steps as subagents; a run still in progress after the wait returns status "incomplete" with the pending steps.', {
+    objective: sStr('High-level objective.'), execute: sBool('Also run the generated steps as subagents. Defaults to false: plan only.'),
   }, ['objective']),
 ]
 
@@ -201,6 +201,49 @@ export const CLAUDE_WORKFLOW_TOOL_GUIDANCE: Readonly<Record<string, string>> = O
   PlanTool: 'Use ONLY when the user explicitly asks for a multi-agent plan or decomposition; ordinary work belongs to your own tools. Steps execute as parallel subagents joined before this turn ends, so every step must be self-contained and must not assume another step saw its output unless it declares that dependency.',
   TodoWriteTool: 'Keep the todo list current: mark items in_progress when starting and completed the moment they finish, so the user can audit progress mid-turn. Keep one item in_progress at a time, mark an item completed only after it is verified, and when the final step finishes call TodoWriteTool one last time with every finished step marked completed BEFORE writing your final reply.',
 })
+
+const TOOL_SEARCH_STOPWORDS: ReadonlySet<string> = new Set([
+  'a', 'an', 'and', 'any', 'are', 'as', 'at', 'be', 'by', 'can', 'do', 'for', 'from', 'i', 'in', 'into', 'is', 'it', 'me',
+  'my', 'need', 'of', 'on', 'or', 'some', 'that', 'the', 'this', 'to', 'tool', 'tools', 'use', 'want', 'with', 'you',
+])
+
+interface ToolSearchMatch {
+  readonly definition: ToolDefinition; readonly description: string; readonly name: string; readonly score: number
+  /** False for an exact-name hit on a visible or core tool: reported by name so the caller can say why, never given a load slot. */
+  readonly loadable: boolean
+}
+
+/**
+ * Loadable candidates are tools the request cannot call yet: never ToolSearchTool itself, never a tool already visible
+ * this round and, under deferred loading, never a core tool. Exact names rank first, then token matches (stopwords
+ * dropped). Visible or core tools named exactly are still returned, unloadable, so the result can say they are already
+ * listed or withheld by the current mode.
+ */
+export function rankToolSearch(
+  registry: Pick<ToolRegistry, 'definitions' | 'deferredToolLoading' | 'isDeferred'>, query: string,
+  context: Pick<ToolExecutionContext, 'agentId' | 'visibleToolNames'>,
+): readonly ToolSearchMatch[] {
+  const raw = query.trim().split(/[\s,]+/).filter(Boolean)
+  const exact = new Set(raw.map(t => t.toLowerCase()))
+  const terms = [...exact].filter(t => !TOOL_SEARCH_STOPWORDS.has(t))
+  const visible = new Set(context.visibleToolNames ?? [])
+  const out: ToolSearchMatch[] = []
+  for (const tool of registry.definitions(context.agentId)) {
+    const { name, description } = tool.function
+    if (name === 'ToolSearchTool') continue
+    const lower = name.toLowerCase()
+    const loadable = !visible.has(name) && !(registry.deferredToolLoading && !registry.isDeferred(name, context.agentId))
+    if (!loadable) {
+      if (exact.has(lower)) out.push({ definition: tool, description, name, score: 1_000, loadable: false })
+      continue
+    }
+    const haystack = `${lower} ${description}`.toLowerCase()
+    const tokenScore = terms.reduce((t, term) => t + (lower.includes(term) ? 3 : haystack.includes(term) ? 1 : 0), 0)
+    const score = (exact.has(lower) ? 1_000 : 0) + tokenScore
+    if (score > 0) out.push({ definition: tool, description, name, score, loadable: true })
+  }
+  return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+}
 
 export function registerClaudeWorkflowTools(registry: ToolRegistry, options: ClaudeWorkflowToolsOptions = {}, agentId = 'default'): readonly ToolDefinition[] {
   const adapter = new ClaudeWorkflowTools(options, registry)
@@ -313,15 +356,18 @@ export class ClaudeWorkflowTools {
   }
 
   private searchTools(inputs: JsonObject, context: ToolExecutionContext): readonly Record<string, unknown>[] {
-    const terms = requiredString(inputs, 'query').toLowerCase().trim().split(/\s+/).filter(Boolean)
-    return this.registry.definitions(context.agentId).map(tool => {
-      const { name, description } = tool.function, haystack = `${name} ${description}`.toLowerCase()
-      const score = terms.reduce((t, term) => t + (name.toLowerCase().includes(term) ? 3 : haystack.includes(term) ? 1 : 0), 0)
-      return { definition: tool, description, name, score }
-    }).filter(m => m.score > 0).sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, MAX_TOOL_SEARCH_RESULTS)
-      .map((m, i) => i >= MAX_TOOL_SEARCH_LOADED
-        ? Object.freeze({ description: m.description, loaded: false, name: m.name })
-        : Object.freeze({ description: m.description, loaded: true, [TOOL_SEARCH_LOADED_KEY]: m.name, name: m.name, parameters: m.definition.function.parameters }))
+    let slots = 0
+    return rankToolSearch(this.registry, requiredString(inputs, 'query'), context).slice(0, MAX_TOOL_SEARCH_RESULTS)
+      .map(m => {
+        if (!m.loadable || slots >= MAX_TOOL_SEARCH_LOADED) return Object.freeze({ description: m.description, loaded: false, name: m.name })
+        slots += 1
+        // A loaded tool's usage rules travel with its schema, so they reach the model without touching the cached system prompt.
+        const guidance = this.registry.guidanceForTools([m.name], context.agentId)[0]?.text
+        return Object.freeze({
+          description: m.description, loaded: true, [TOOL_SEARCH_LOADED_KEY]: m.name, name: m.name, parameters: m.definition.function.parameters,
+          ...(guidance ? { usage_guidance: guidance } : {}),
+        })
+      })
   }
 
   private async plan(inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -337,31 +383,42 @@ export class ClaudeWorkflowTools {
       steps: steps.map(s => { const p = hybrid?.placements.get(s.id); return p ? { ...planStepWire(s), placement: p.placement, kind: p.kind } : planStepWire(s) }),
       ...(hybrid ? { hybrid: { notes: [...hybrid.notes], ...(hybrid.refusal ? { refusal: hybrid.refusal } : {}) } } : {}),
     }
-    if (!optionalBoolean(inputs, 'execute', true)) return { ...summary, executed: false }
+    // Planning only unless execution is explicitly requested.
+    if (!optionalBoolean(inputs, 'execute', false)) return { ...summary, executed: false }
     if (hybrid?.refusal) throw new ValidationError('plan', `hybrid plan refused: ${hybrid.refusal}`)
     const manager = this.options.subagentManager
     if (manager === undefined) throw new ClientError('subagents', 'PlanTool execution requires an attached SpawnedAgentManager')
-    return { ...summary, executed: true, results: await this.executePlan(manager, steps, context, objective, signal, hybrid) }
+    const run = await this.executePlan(manager, steps, context, objective, signal, hybrid)
+    return { ...summary, executed: true, ...run }
   }
 
   private async executePlan(
     manager: PlanSubagentManager, steps: readonly WorkflowPlanStep[], context: ToolExecutionContext,
     objective: string, signal?: AbortSignal, hybrid?: WorkflowHybridPlacement,
-  ): Promise<readonly Record<string, unknown>[]> {
+  ): Promise<PlanRunOutcome> {
     const planRunId = `plan_${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}`
     const planLabel = objective.trim().slice(0, 80) || 'Plan'
-    const remaining = new Map(steps.map(s => [s.id, s])), completed = new Map<string, string>(), results: Record<string, unknown>[] = []
+    const remaining = new Map(steps.map(s => [s.id, s])), results: Record<string, unknown>[] = []
+    const completed = new Map<string, { readonly result: string; readonly taskId: string }>()
     while (remaining.size) {
       if (signal?.aborted) throw signal.reason ?? new Error('Plan execution cancelled')
       const ready = [...remaining.values()].filter(s => s.depends.every(d => completed.has(d)))
-      if (!ready.length) return [...results, { status: 'deadlocked', unresolved_steps: [...remaining.keys()] }]
+      if (!ready.length) {
+        return {
+          status: 'deadlocked', results: [...results, { status: 'deadlocked', unresolved_steps: [...remaining.keys()] }],
+          note: `Plan is NOT complete: steps ${[...remaining.keys()].join(', ')} have unmet dependencies and never ran.`,
+        }
+      }
       const spawned = await Promise.all(ready.map(async step => {
         const resolved: SpawnedAgentDescriptor = this.options.agentResolver?.(step.agent) ?? { id: step.agent, name: step.agent }
         const local = hybrid !== undefined && hybrid.placements.get(step.id)?.placement === 'local' ? hybrid.localAgent : undefined
-        const prior = step.depends.map(id => `### Step ${id}\n${completed.get(id)?.slice(0, 1_000) ?? ''}`).join('\n\n')
+        const prior = step.depends.map(id => {
+          const done = completed.get(id)
+          return `### Step ${id}\n${done ? clipPlanResult(done.result, MAX_PRIOR_STEP_RESULT_CHARS, done.taskId) : ''}`
+        }).join('\n\n')
         const snapshot = await manager.spawn({
           agent: local ? { ...resolved, providerProfile: local.providerProfile, model: local.model } : resolved,
-          message: `## Task (Step ${step.id} of plan)\n\n${step.description}${prior ? `\n\n## Results from previous steps\n${prior}` : ''}`,
+          message: planStepMessage(objective, step, prior),
           nickname: `plan-${step.id}-${crypto.randomUUID().replaceAll('-', '').slice(0, 6)}`,
           ...(context.sessionId ? { sourceAgentId: context.sessionId } : {}),
           ...(context.agentId ? { creatorAgentId: context.agentId } : {}),
@@ -373,13 +430,40 @@ export class ClaudeWorkflowTools {
       const snapshots = new Map([...settled.completed, ...settled.pending].map(s => [s.id, s]))
       for (const { step, snapshot: initial } of spawned) {
         const snap = snapshots.get(initial.id) ?? initial, result = snap.lastOutput ?? snap.error ?? ''
-        results.push({ ...planStepWire(step), task_id: snap.id, task_name: snap.name, status: snap.status, error: snap.error ?? null, result: result.slice(0, 2_000) })
-        if (isTerminal(snap)) { completed.set(step.id, result); remaining.delete(step.id) }
+        results.push({ ...planStepWire(step), task_id: snap.id, task_name: snap.name, status: snap.status, error: snap.error ?? null, result: clipPlanResult(result, MAX_PLAN_RESULT_CHARS, snap.id) })
+        if (isTerminal(snap)) { completed.set(step.id, { result, taskId: snap.id }); remaining.delete(step.id) }
       }
-      if (spawned.some(e => !isTerminal(snapshots.get(e.snapshot.id) ?? e.snapshot))) return results
+      const running = spawned.map(e => snapshots.get(e.snapshot.id) ?? e.snapshot).filter(s => !isTerminal(s))
+      if (running.length) {
+        const pendingSteps = spawned.filter(e => running.some(r => r.id === (snapshots.get(e.snapshot.id) ?? e.snapshot).id))
+          .map(e => ({ step: e.step.id, task_id: (snapshots.get(e.snapshot.id) ?? e.snapshot).id }))
+        const notStarted = [...remaining.keys()].filter(id => !pendingSteps.some(p => p.step === id))
+        return {
+          status: 'incomplete', results, pending_steps: pendingSteps, ...(notStarted.length ? { not_started_steps: notStarted } : {}),
+          note: `Plan is NOT complete: ${pendingSteps.length} step(s) were still running after ${DEFAULT_PLAN_TIMEOUT_MS / 1000}s`
+            + `${notStarted.length ? ` and ${notStarted.length} dependent step(s) never started` : ''}. Collect running steps with AwaitAgents or TaskOutputTool using their task_id`
+            + `${notStarted.length ? ', then run the remaining steps yourself' : ''} before reporting the plan as done.`,
+        }
+      }
     }
-    return results
+    return { status: 'complete', results }
   }
+}
+
+type PlanRunOutcome = Readonly<Record<string, unknown>> & { readonly status: 'complete' | 'incomplete' | 'deadlocked'; readonly results: readonly Record<string, unknown>[] }
+
+const MAX_PRIOR_STEP_RESULT_CHARS = 6_000
+const MAX_PLAN_RESULT_CHARS = 4_000
+
+/** Every step's prompt starts with the overall objective, so a step never works without knowing what the plan is for. */
+export function planStepMessage(objective: string, step: Pick<WorkflowPlanStep, 'id' | 'description'>, prior: string): string {
+  return `## Overall objective\n${objective}\n\n## Task (Step ${step.id} of plan)\n\n${step.description}${prior ? `\n\n## Results from previous steps\n${prior}` : ''}`
+}
+
+/** Clip a step result with an explicit marker naming how to fetch the rest. */
+export function clipPlanResult(result: string, limit: number, taskId: string): string {
+  if (result.length <= limit) return result
+  return `${result.slice(0, limit)}\n[truncated ${result.length - limit} chars; full result via TaskOutputTool ${taskId}]`
 }
 
 const skillCommandCwd = (context: ToolExecutionContext, fallback: () => string): string =>

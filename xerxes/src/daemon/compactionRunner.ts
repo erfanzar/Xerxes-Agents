@@ -23,8 +23,9 @@ export const COMPACTION_SUMMARY_BUDGETS = [
   Math.floor(DEFAULT_COMPACTION_SUMMARY_MAX_TOKENS / 4),
 ] as const
 export const MAX_COMPACTION_SUMMARY_TOKENS = 32_768
-export const MIN_OVERFLOW_SUMMARY_TOKENS = 2_048
-export const MAX_OVERFLOW_SUMMARY_TOKENS = 8_192
+/** Mid-turn summaries scale with the window like pre-turn ones, with a lower cap so the overflow path stays fast. */
+export const MIN_OVERFLOW_SUMMARY_TOKENS = 4_096
+export const MAX_OVERFLOW_SUMMARY_TOKENS = 16_384
 
 const FALLBACK_KEEP_RECENT_TOOL_RESULTS = 8
 const FINISHED_REASONS = new Set(['stop', 'completed', 'end_turn'])
@@ -56,14 +57,16 @@ export function compactionSummaryBudgets(
   const floor = midTurn ? MIN_OVERFLOW_SUMMARY_TOKENS : DEFAULT_COMPACTION_SUMMARY_MAX_TOKENS
   const ceiling = midTurn ? MAX_OVERFLOW_SUMMARY_TOKENS : MAX_COMPACTION_SUMMARY_TOKENS
   const known = promptBudget !== undefined && Number.isFinite(promptBudget) && promptBudget > 0
-  let first = known ? Math.min(ceiling, Math.max(floor, Math.floor(promptBudget * (midTurn ? 0.008 : 0.02)))) : floor
+  let first = known ? Math.min(ceiling, Math.max(floor, Math.floor(promptBudget * 0.02))) : floor
   const out = options.maxOutputTokens
   if (out !== undefined && Number.isFinite(out) && out > 0) first = Math.min(first, Math.max(512, Math.floor(out * 0.9)))
   return midTurn ? [first] : [first, Math.max(512, Math.floor(first / 2)), Math.max(512, Math.floor(first / 4))]
 }
 
 export function compactionAttemptIsRetryable(error: unknown): boolean {
-  if (error instanceof CompactionResponseShapeError) return false
+  // A summary cut off by the output limit (even after the port's wider-window regeneration) may be retried;
+  // every other unusable response shape is permanent.
+  if (error instanceof CompactionResponseShapeError) return error.detail.startsWith('summary did not finish (length)')
   const c = classifyError(error)
   return c.kind === ErrorKind.CONTEXT_OVERFLOW || c.retryable
 }
@@ -126,7 +129,10 @@ export async function compactMessagesIfNeeded(request: CompactMessagesRequest): 
   const tokensBefore = count(original)
   if (request.thresholdTokens !== undefined && tokensBefore < request.thresholdTokens) return { compacted: false, reason: 'below-threshold' }
   let lastError: unknown
-  for (const summaryMaxTokens of request.summaryBudgets ?? COMPACTION_SUMMARY_BUDGETS) {
+  const budgets = request.summaryBudgets ?? COMPACTION_SUMMARY_BUDGETS
+  // A single budget (the mid-turn path) still gets exactly one retry on a transient or truncated failure.
+  const attempts = budgets.length === 1 ? [budgets[0]!, budgets[0]!] : budgets
+  for (const summaryMaxTokens of attempts) {
     let compacted: readonly ContextMessage[]
     try {
       compacted = await createCompactionAgent({

@@ -20,7 +20,7 @@ const unavailable = (note: string, id?: string): JsonRpcPayload => ({ history: n
 const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export async function subagentHistoryPayload(request: SubagentHistoryRequest): Promise<JsonRpcPayload> {
-  const [{ DaemonTranscriptStore, looksLikeSessionId }, { RESUME_REPLAY_SENTINEL }, { sessionHistoryPage }] = await Promise.all([
+  const [{ DaemonTranscriptStore, looksLikeSessionId }, { isInterruptedToolResult }, { sessionHistoryPage }] = await Promise.all([
     import('../session/daemonTranscript.js'), import('../session/resumeRepair.js'), import('./historyPage.js'),
   ])
   const id = typeof request.saved.history_session_id === 'string' ? request.saved.history_session_id.trim() : ''
@@ -37,7 +37,7 @@ export async function subagentHistoryPayload(request: SubagentHistoryRequest): P
     return unavailable('The saved conversation does not belong to this agent.', id)
   }
   let end = transcript.messages.length
-  while (end > 0 && transcript.messages[end - 1]!.role === 'tool' && transcript.messages[end - 1]!.content === RESUME_REPLAY_SENTINEL) end -= 1
+  while (end > 0 && transcript.messages[end - 1]!.role === 'tool' && isInterruptedToolResult(transcript.messages[end - 1]!.content)) end -= 1
   const messages = transcript.messages.slice(0, end).flatMap((m): Message[] =>
     typeof m.role !== 'string' ? [] : m.role === 'assistant' && m.checkpoint_partial === true && m.content === PARTIAL_REASONING_PLACEHOLDER
       ? [{ ...m, role: m.role, content: '' }] : [{ ...m, role: m.role }])

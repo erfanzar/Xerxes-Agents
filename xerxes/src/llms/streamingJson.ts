@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import type { JsonObject } from '../types/toolCalls.js'
+
 const VALID_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'])
 const CONTROL_ESCAPES: Readonly<Record<string, string>> = {
   '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t',
@@ -101,6 +103,59 @@ function parsePartialJson(input: string): unknown {
   }
   return parseAny()
 }
+
+/** Final (call-end) tool-argument parse: `error` is present only when the text could not be read as a JSON object. */
+export interface ToolArgumentsParse {
+  /** Best-effort salvaged object (may be partial or `{}`); never run a call whose `error` is set. */
+  readonly arguments: JsonObject
+  /** Why parsing failed, plus an excerpt of what was received (at most 120 chars). */
+  readonly error?: string
+}
+
+const ARGUMENT_EXCERPT_CHARS = 120
+const isPlainObject = (v: unknown): v is JsonObject => typeof v === 'object' && v !== null && !Array.isArray(v)
+const describeJsonValue = (v: unknown): string => v === null ? 'null' : Array.isArray(v) ? 'an array' : `a ${typeof v}`
+
+/** Excerpt of raw argument text for error messages (collapsed whitespace, at most 120 chars). */
+export function toolArgumentsExcerpt(raw: string): string {
+  const flat = raw.replace(/\s+/g, ' ').trim()
+  return flat.length <= ARGUMENT_EXCERPT_CHARS ? flat : `${flat.slice(0, ARGUMENT_EXCERPT_CHARS - 1)}…`
+}
+
+/**
+ * Strict counterpart of `parseStreamingJson` for the FINAL argument text of a
+ * completed tool call. Empty/whitespace text is a valid empty object. Text that
+ * parses (after control-character/escape repair) to an object is accepted. Text
+ * that only the partial-JSON salvager can read, or that decodes to a non-object,
+ * yields `error` so the caller can answer the call instead of running it with
+ * silently dropped arguments.
+ */
+export function parseToolArgumentsStrict(raw: string | undefined): ToolArgumentsParse {
+  if (!raw || !raw.trim()) return { arguments: {} }
+  let parsed: unknown, reason: string
+  try { parsed = parseJsonWithRepair<unknown>(raw) } catch (error) {
+    reason = `invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    const salvaged = parseStreamingJson<unknown>(raw)
+    return { arguments: isPlainObject(salvaged) ? salvaged : {}, error: `${reason}. Received: ${toolArgumentsExcerpt(raw)}` }
+  }
+  if (isPlainObject(parsed)) return { arguments: parsed }
+  reason = `decoded to ${describeJsonValue(parsed)}, not a JSON object`
+  return { arguments: {}, error: `${reason}. Received: ${toolArgumentsExcerpt(raw)}` }
+}
+
+/**
+ * Final tool arguments from either raw text (strict parse) or an already-decoded
+ * value. Non-object decoded values are reported as errors, never thrown.
+ */
+export function finalToolArguments(raw: unknown): ToolArgumentsParse {
+  if (raw === undefined || raw === null || typeof raw === 'string') return parseToolArgumentsStrict(raw ?? undefined)
+  if (isPlainObject(raw)) return { arguments: raw }
+  return { arguments: {}, error: `decoded to ${describeJsonValue(raw)}, not a JSON object. Received: ${toolArgumentsExcerpt(JSON.stringify(raw) ?? String(raw))}` }
+}
+
+/** Spread helper: `{ argumentsError }` only when the parse failed (exactOptionalPropertyTypes-safe). */
+export const argumentsErrorField = (parse: ToolArgumentsParse): { readonly argumentsError?: string } =>
+  parse.error === undefined ? {} : { argumentsError: parse.error }
 
 /** Zero-dependency drop-in replacement for `@earendil-works/pi-ai`'s `parseStreamingJson`. */
 export function parseStreamingJson<T = Record<string, unknown>>(partialJson: string | undefined): T {

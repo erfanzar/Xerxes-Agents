@@ -20,6 +20,7 @@ const HELP_GROUPS: readonly { readonly title: string; readonly commands: readonl
       ['xerxes immortals [<task>|status|channels|kill <name|all>|stop]', 'coordinate a parallel multi-agent Immortals force (alias: swarm)'],
       ['xerxes --agent <name|path> [prompt]', 'run one turn as a named or file-defined agent'],
       ['xerxes --resume <session_id> [prompt]', 'continue an earlier session'],
+      ['xerxes headless [--prompt-file <f>] [--cwd <dir>] [--max-rounds <n>] [--approvals deny|accept-all]', 'run one unattended turn and stream JSONL events (see headless --help)'],
       ['xerxes superagent [message]', 'open the TUI in a full-screen chat with XERXES, the Hub superagent (alias: --superagent)'],
     ],
   },
@@ -162,6 +163,8 @@ if (argument === '--version' || argument === '-v' || argument === '-V') {
     await runDaemon(config, projectDirectory, socketPath, pidPath)
   } else if (argument === 'acp') {
     await (await import('./cli/headless.js')).runAcp(argumentsAfterCommand)
+  } else if (argument === 'headless') {
+    await (await import('./cli/headless.js')).runHeadless(argumentsAfterCommand, cliAgentReference, { noSave: cliNoSave })
   } else if (argument === '-r' || argument === '--resume') {
     const sessionId = argumentsAfterCommand[0]?.trim()
     if (!sessionId || sessionId.startsWith('-')) throw new Error(sessionId ? `The --resume option requires a session ID, not the flag ${sessionId}` : 'The --resume option requires a session ID')

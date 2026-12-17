@@ -4,7 +4,7 @@
 import { resolvedProfileModelCapabilities, type ProviderProfile } from '../bridge/profiles.js'
 import { isRecord } from '../core/parse.js'
 import { modelCard, type ModelCard, type ReplyBudget } from '../llms/modelCards.js'
-import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K, formatSamplingValues } from '../llms/samplingDefaults.js'
+import { DEFAULT_TEMPERATURE, DEFAULT_TOP_K, formatSamplingValues, isLocalSamplingRoute, type SamplingRoute } from '../llms/samplingDefaults.js'
 import { deriveDataTrust } from '../security/dataBoundary.js'
 import { defaultEscalationMode, ESCALATION_ENV, parseEscalationConfig } from './escalationPolicy.js'
 import { parsePromptProfileConfig, PROMPT_PROFILE_ENV } from './leanPrompt.js'
@@ -20,9 +20,11 @@ export interface ModelCardReportInput {
 export interface ModelCardSetting { readonly name: string; readonly card: string; readonly effective: string; readonly from: string }
 export interface ModelCardReport { readonly model: string; readonly card: ModelCard; readonly settings: readonly ModelCardSetting[] }
 
-function samplingSetting(card: ModelCard, set: Readonly<Record<string, unknown>>): ModelCardSetting {
+function samplingSetting(card: ModelCard, set: Readonly<Record<string, unknown>>, local: boolean): ModelCardSetting {
   const chosen = CARD_SAMPLING_KEYS.filter(k => typeof set[k] === 'number').map(k => `${k} ${String(set[k])}`)
   if (!card.sampling) {
+    // Xerxes fills 0.6 / top_k 64 only for local engines; hosted APIs keep the vendor's own default.
+    if (!local) return chosen.length ? { name: 'Sampling', card: '—', effective: chosen.join(', '), from: 'settings' } : { name: 'Sampling', card: '—', effective: 'provider default', from: 'provider' }
     const fromSettings = CARD_SAMPLING_KEYS.some(k => typeof set[k] === 'number' && !(k === 'temperature' && set[k] === DEFAULT_TEMPERATURE) && !(k === 'top_k' && set[k] === DEFAULT_TOP_K))
     return { name: 'Sampling', card: '—', effective: chosen.length ? chosen.join(', ') : `temperature ${DEFAULT_TEMPERATURE}, top_k ${DEFAULT_TOP_K}`, from: fromSettings ? 'settings' : 'Xerxes default' }
   }
@@ -37,6 +39,11 @@ const replyBudgetText = (b: ReplyBudget | null | undefined): string =>
 
 export function modelCardReport(input: ModelCardReportInput): ModelCardReport {
   const card = modelCard(input.model)
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+  const route: SamplingRoute = {
+    provider: str(input.profile?.provider) ?? str(input.runtime.provider),
+    baseUrl: str(input.profile?.base_url) ?? str(input.runtime.base_url),
+  }
   const resolved = resolvedProfileModelCapabilities(input.profile, input.model)
   const outCard = card.maxOutputTokens === undefined ? '—' : `${count(card.maxOutputTokens)} tokens`
   const output: ModelCardSetting = resolved.maxOutputTokens === undefined
@@ -84,7 +91,7 @@ export function modelCardReport(input: ModelCardReportInput): ModelCardReport {
     ...(card.lmstudio ? [`LM Studio ${card.lmstudio.modelKey} (needs ${count(card.lmstudio.minMemoryBytes / 1024 ** 3)} GiB)`] : []),
   ]
   const settings: ModelCardSetting[] = [
-    samplingSetting(card, input.samplingSet ?? {}), output, context, prompt, escalation, replyBudget,
+    samplingSetting(card, input.samplingSet ?? {}, isLocalSamplingRoute(input.model, route)), output, context, prompt, escalation, replyBudget,
     ...(builds.length ? [{ name: 'Local builds', card: builds.join('; '), effective: '—', from: '—' }] : []),
   ]
   return { model: input.model, card, settings }

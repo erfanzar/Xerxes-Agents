@@ -17,6 +17,7 @@ import {
   claudeCodeModel,
   claudeCodeThinkingOff,
   claudeCodeTranscript,
+  claudeCodeTranscriptNonce,
   FunctionCallExtractor,
   isCacheTtlOrderRejection,
   MAX_NATIVE_CALL_RETRIES,
@@ -212,7 +213,7 @@ test('a step streams visible text, returns parsed tool calls and the real usage'
   expect(call.argv[call.argv.indexOf('--permission-mode') + 1]).toBe('dontAsk')
   expect(((await declared) as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name)).toEqual(['read_file'])
   expect(existsSync(mcpFile)).toBe(false)
-  expect(JSON.parse(call.input)).toEqual({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '<user>\nread a.ts\n</user>', cache_control: { type: 'ephemeral', ttl: '1h' } }] } })
+  expect(JSON.parse(call.input)).toEqual({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: `<${`user-${claudeCodeTranscriptNonce([{ role: 'user', content: 'read a.ts' }])}`}>\nread a.ts\n</${`user-${claudeCodeTranscriptNonce([{ role: 'user', content: 'read a.ts' }])}`}>`, cache_control: { type: 'ephemeral', ttl: '1h' } }] } })
   expect(fake.killed()).toBe(1)
 })
 

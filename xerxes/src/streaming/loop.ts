@@ -12,16 +12,17 @@ import type { LlmClient, LlmDelta, QuerySource, ThinkingRequest, TokenUsage } fr
 import { modelCard, type ReplyBudget } from '../llms/modelCards.js'
 import { DENIAL_LOOP_PATTERN, DenialBudget, denialBudgetStopText } from '../runtime/denialBudget.js'
 import { renderContextOverflowStopGuard, renderIntervention, renderOutputLimitResumeDirective } from '../runtime/interventions.js'
-import { classifyError, ErrorKind, isRecoverableNetworkError } from '../runtime/errorClassifier.js'
+import { classifyError, ErrorKind, isRecoverableNetworkError, isSilentContextOverflow } from '../runtime/errorClassifier.js'
 import { defaultMaxNetworkRetries } from '../llms/providerRegistry.js'
 import { isEngineFailure, type RecoverEngine } from '../local/engineRecovery.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
-import { inspectObjectiveResponse, objectiveGuardRetryLimit, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
+import { existsSync } from 'node:fs'
+import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
 import { getGoal } from '../runtime/goalDomain.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
 import type { AutoReviewer } from '../security/autoReview.js'
-import { withoutXerxesAnnotations, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
+import { withoutXerxesAnnotations, type ThinkingBlock, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
 import { isJsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
 import { appendInjection } from './attachments.js'
@@ -72,6 +73,13 @@ export const MAX_OUTPUT_LIMIT_ESCALATIONS = 3
 export const OUTPUT_LIMIT_RESUME_REMINDER = renderOutputLimitResumeDirective()
 export const CONTEXT_OVERFLOW_STOP_TEXT = renderContextOverflowStopGuard()
 export const MAX_CONCURRENT_TOOL_CALLS = 8
+/** With `toolBudgetWrapUp`, warn once this share of a finite tool-round budget is used. */
+export const TOOL_BUDGET_WARNING_FRACTION = 0.8
+/** Budgets smaller than this get no early warning, only the final tool-free summary round. */
+export const MIN_TOOL_BUDGET_FOR_WARNING = 5
+const MAX_TOOL_NAME_SUGGESTIONS = 3
+export const SILENT_OVERFLOW_DISCARD_NOTICE =
+  '\n[harness] The previous partial reply was discarded: the prompt exceeded the context window, so the conversation was compacted and the reply is being regenerated.\n'
 
 const MIN_THROUGHPUT_SAMPLE_MS = 100
 const MAX_THROUGHPUT_TOKENS_PER_SECOND = 100_000
@@ -110,6 +118,80 @@ export function todoCompletionNudge(inProgress: readonly string[]): string {
   return `[harness] Your TodoWriteTool checklist still has an in_progress step (${list}). `
     + 'If that work is finished, call TodoWriteTool now to mark every finished step as completed before writing a brief final confirmation; '
     + 'if you are blocked or waiting on the user, explain the blocker briefly without repeating completed work.'
+}
+
+export function toolBudgetWarning(remaining: number, total: number): string {
+  return `[harness] Tool-round budget: ${remaining} of ${total} tool rounds left in this turn. Prioritize finishing and verifying `
+    + 'the most important remaining change. When the budget runs out, tools are disabled and you get one final reply to summarize.'
+}
+
+const MAX_VERIFY_NUDGE_PATHS = 8
+
+export function verifyOnStopNudge(paths: readonly string[]): string {
+  const shown = paths.slice(0, MAX_VERIFY_NUDGE_PATHS).join(', ')
+  const more = paths.length > MAX_VERIFY_NUDGE_PATHS ? ` and ${paths.length - MAX_VERIFY_NUDGE_PATHS} more` : ''
+  return `[harness] You changed code this turn (${shown}${more}) but no test, build, typecheck or lint command ran after the last edit. `
+    + 'Before finishing, run the narrowest relevant check for those files and report its result, or say plainly why it cannot be run.'
+}
+
+export function toolBudgetExhaustedReminder(total: number): string {
+  return `[harness] The tool-round budget for this turn (${total} rounds) is used up and tools are now disabled. Write your final reply: `
+    + 'what is done and verified, what is unfinished, and the exact next steps to complete it. Do not call tools.'
+}
+
+export function truncatedToolCallResult(name: string): string {
+  return `Tool execution failed: not run. The ${name} call's arguments were cut off by the output limit while still being written, `
+    + 'so they are incomplete; re-issue the call (split large writes across several smaller calls).'
+}
+
+/** Result for a call naming a tool this round does not expose, with nearby names and a ToolSearchTool hint. */
+export function unconfiguredToolResult(name: string, visible: readonly string[]): string {
+  const base = `Tool execution failed: ${name} was not configured for this turn.`
+  const suggestions = closestToolNames(name, visible.filter(n => n !== name))
+  const hints: string[] = []
+  if (suggestions.length) hints.push(`Did you mean ${suggestions.map(s => `"${s}"`).join(' or ')}?`)
+  if (visible.includes('ToolSearchTool')) hints.push('If the tool you need is not in your tool list, call ToolSearchTool to find and load it.')
+  return hints.length ? `${base} ${hints.join(' ')}` : base
+}
+
+/** Providers normalize to 'length'; accept the raw Anthropic spelling too so a cut-off call is never run. */
+function isOutputLimitFinish(reason: string | undefined): boolean {
+  return reason === 'length' || reason === 'max_tokens'
+}
+
+function closestToolNames(requested: string, candidates: readonly string[]): string[] {
+  const norm = (s: string): string => s.replace(/[_\-\s]+/g, '').toLowerCase().replace(/tool$/, '')
+  const key = norm(requested)
+  if (!key) return []
+  const scored: { readonly name: string; readonly score: number }[] = []
+  for (const name of candidates) {
+    const ck = norm(name)
+    if (!ck) continue
+    let score: number
+    if (ck === key) score = 0
+    else if (key.length >= 4 && ck.length >= 4 && (ck.includes(key) || key.includes(ck))) score = 1
+    else {
+      const limit = Math.max(2, Math.floor(Math.min(key.length, ck.length) / 3))
+      if (Math.abs(ck.length - key.length) > limit) continue
+      const distance = editDistance(key, ck)
+      if (distance > limit) continue
+      score = 1 + distance
+    }
+    scored.push({ name, score })
+  }
+  return scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name)).slice(0, MAX_TOOL_NAME_SUGGESTIONS).map(s => s.name)
+}
+
+function editDistance(left: string, right: string): number {
+  let prev = Array.from({ length: right.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= left.length; i += 1) {
+    const cur = [i]
+    for (let j = 1; j <= right.length; j += 1) {
+      cur.push(Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (left[i - 1] === right[j - 1] ? 0 : 1)))
+    }
+    prev = cur
+  }
+  return prev[right.length]!
 }
 
 function initialInProgressTodos(raw: unknown): string[] {
@@ -191,6 +273,7 @@ type ToolDecision =
   | { readonly call: ToolCall; readonly effectiveCall: ToolCall; readonly kind: 'allowed' }
   | { readonly call: ToolCall; readonly kind: 'cancelled' }
   | { readonly call: ToolCall; readonly kind: 'truncated' }
+  | { readonly call: ToolCall; readonly kind: 'bad_arguments'; readonly error: string }
   | {
       readonly call: ToolCall
       readonly detail?: string
@@ -294,6 +377,16 @@ export interface TurnRequest {
   readonly maxConsecutiveDenials?: number
   readonly maxIdenticalFailedToolRounds?: number | null
   readonly maxToolTurns?: number
+  /**
+   * Opt-in for a finite `maxToolTurns`: warn the model in-band near the end of the budget, then grant
+   * one tool-free round for a summary. The turn still ends with reason `tool_budget_exhausted`.
+   */
+  readonly toolBudgetWrapUp?: boolean
+  /**
+   * Opt-in verify-on-stop: when the model tries to end the turn after a successful code edit with no
+   * test/build/typecheck/lint command run since, inject one in-band nudge asking it to verify.
+   */
+  readonly verifyOnStop?: boolean
   readonly maxModelTurns?: number
   readonly maxTokens?: number
   readonly maxTokensProvider?: () => number | undefined
@@ -363,6 +456,8 @@ export interface TurnDependencies {
   readonly runSafety?: RunSafetyPort
   readonly autoReviewer?: AutoReviewer
   readonly reduceContext?: ContextReducer
+  /** Model context window in tokens. Enables silent-overflow detection (measured input above the window) when set. */
+  readonly contextWindow?: number
   /** Projects the next prompt for roundOutputRoom even when proactive reduction is suppressed. */
   readonly contextCompactionDue?: (messages: readonly ChatMessage[], observedPromptTokens?: number) => boolean
   readonly roundOutputRoom?: () => number | undefined
@@ -432,6 +527,7 @@ export async function* runTurn(
   let objectiveGuardRetries = 0
   let emptyReplyNudges = 0
   let todoCompletionNudges = 0
+  let verifyOnStopNudged = false
   let latestInProgressTodos = initialInProgressTodos(state.metadata.xerxes_todos_v1)
   let todoUpdatedThisTurn = false
   const objectiveToolExecutions: ObjectiveToolExecutionEvidence[] = []
@@ -439,6 +535,26 @@ export async function* runTurn(
   let forceToolFreeSummary = false
   let latestToolRoundText: string | undefined
   let turnLimit = maxToolTurns
+  const toolBudgetWrapUp = request.toolBudgetWrapUp === true && maxToolTurns !== Number.POSITIVE_INFINITY
+  const toolBudgetWarnRemaining = maxToolTurns - Math.floor(maxToolTurns * TOOL_BUDGET_WARNING_FRACTION)
+  let toolBudgetWarned = false
+  let toolBudgetGrace = false
+  /** After a round that spent tool budget: warn near the end, or switch to one tool-free summary round. */
+  const beginToolBudgetWrapUp = (toolTurn: number): void => {
+    if (!toolBudgetWrapUp || toolBudgetGrace || signal?.aborted) return
+    const remaining = turnLimit - (toolTurn + 1)
+    if (remaining <= 0) {
+      toolBudgetGrace = true
+      forceToolFreeSummary = true
+      turnLimit = toolTurn + 2
+      state.messages.push({ role: 'user', content: toolBudgetExhaustedReminder(maxToolTurns), origin: 'harness' })
+      return
+    }
+    if (!toolBudgetWarned && maxToolTurns >= MIN_TOOL_BUDGET_FOR_WARNING && remaining <= toolBudgetWarnRemaining) {
+      toolBudgetWarned = true
+      state.messages.push({ role: 'user', content: toolBudgetWarning(remaining, maxToolTurns), origin: 'harness' })
+    }
+  }
   const objectiveGuardLimit = objectiveGuardRetryLimit(
     request.objectiveGuardMaxRetries === undefined ? {} : { objective_guard_max_retries: request.objectiveGuardMaxRetries },
   )
@@ -472,6 +588,7 @@ export async function* runTurn(
   let terminalProviderFailure = false
   let stopReason: TurnStopReason = signal?.aborted ? 'aborted' : 'tool_budget_exhausted'
   let contextReductionAttempted = false
+  let silentOverflowCompacted = false
   let contextReductionFailure: string | undefined
   let observedPromptTokens: number | undefined
   let proactiveCompactCooldownUntil = 0
@@ -499,7 +616,8 @@ export async function* runTurn(
 
   try {
     for (let toolTurn = 0; !signal?.aborted && toolTurn < turnLimit && toolTurn < maxModelTurns; toolTurn += 1) {
-      const injectedAgentEvents = appendAgentEventMessage(state, dependencies.drainAgentEvents?.())
+      // Subagent events are harness-injected: they never reset the loop guards below.
+      appendAgentEventMessage(state, dependencies.drainAgentEvents?.())
       if (dependencies.refreshTools) {
         try { turnTools = dependencies.refreshTools(turnTools) } catch { /* keep previous list */ }
       }
@@ -515,12 +633,16 @@ export async function* runTurn(
         ? previousVisible : candidates?.slice()
       previousVisible = visibleTools
       dependencies.onRoundTools?.(visibleTools)
-      let steeredThisRound = false
+      let humanSteeredThisRound = false
       for (const steer of dependencies.drainSteer?.() ?? []) {
         const message = steerMessage('[steer from user]', steer)
-        if (message) { state.messages.push(message); steeredThisRound = true }
+        if (!message) continue
+        state.messages.push(message)
+        // Only a person's steer is new direction. Agent-authored steers, like subagent events and
+        // harness nudges, must not reset the loop guards, or a stuck model is never stopped.
+        if (message.xerxes_actor?.principal_kind !== 'agent') humanSteeredThisRound = true
       }
-      if (injectedAgentEvents || steeredThisRound) {
+      if (humanSteeredThisRound) {
         lastFailedRoundSignature = undefined
         consecutiveIdenticalFailedRounds = 0
         noProgress.reset()
@@ -587,6 +709,8 @@ export async function* runTurn(
       let textParts: string[] = []
       let thinkingParts: string[] = []
       let thinkingSignature: string | undefined
+      let thinkingBlocks: ThinkingBlock[] = []
+      let openThinkingBlock = ''
       let roundToolCallMap = new Map<string, ToolCall>()
       let roundCallReasoning = new Map<string, string>()
       let lastUsage: TokenUsage | undefined
@@ -621,6 +745,8 @@ export async function* runTurn(
         textParts = []
         thinkingParts = []
         thinkingSignature = undefined
+        thinkingBlocks = []
+        openThinkingBlock = ''
         roundToolCallMap = new Map()
         roundCallReasoning = new Map()
         const unclaimedThinking: string[] = []
@@ -697,6 +823,7 @@ export async function* runTurn(
               }
               if (delta.thinking) {
                 thinkingParts.push(delta.thinking)
+                openThinkingBlock += delta.thinking
                 unclaimedThinking.push(delta.thinking)
                 if (replyBudget !== undefined && !replyActing) replyReasoningChars += delta.thinking.length
                 if (textDeduper.passThrough) {
@@ -753,7 +880,18 @@ export async function* runTurn(
                   roundToolCallMap.set(toolCall.id, toolCall)
                 }
               }
-              if (delta.thinkingSignature) thinkingSignature = delta.thinkingSignature
+              if (delta.thinkingSignature) {
+                thinkingSignature = delta.thinkingSignature
+                // A signature closes the current provider block; keep each block with its own signature.
+                const redacted = redactedThinkingData(delta.thinkingSignature)
+                if (redacted !== undefined) {
+                  if (openThinkingBlock) thinkingBlocks.push({ thinking: openThinkingBlock })
+                  thinkingBlocks.push({ redacted })
+                } else {
+                  thinkingBlocks.push({ thinking: openThinkingBlock, signature: delta.thinkingSignature })
+                }
+                openThinkingBlock = ''
+              }
               if (delta.usage) lastUsage = mergeUsage(lastUsage, delta.usage)
               if (delta.finishReason) finishReason = delta.finishReason
             }
@@ -991,6 +1129,34 @@ export async function* runTurn(
         })
       }
 
+      // Some providers accept an oversized prompt (or truncate it and stop with no output) without
+      // raising an error. Treat that like a reported overflow: compact once and redo the round.
+      if (
+        dependencies.reduceContext !== undefined
+        && !silentOverflowCompacted
+        && !signal?.aborted
+        && isSilentContextOverflow(lastUsage, dependencies.contextWindow, finishReason)
+      ) {
+        silentOverflowCompacted = true
+        persistUnfinishedRound = undefined
+        yield { type: 'compaction', active: true }
+        let reduction: Awaited<ReturnType<typeof reduceContextSafely>>
+        try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal) }
+        finally { yield { type: 'compaction', active: false } }
+        signal?.throwIfAborted()
+        if (reduction.failure === undefined) {
+          // The reply was produced from a truncated or oversized prompt; drop it (nothing was pushed or run yet).
+          state.messages.splice(0, state.messages.length, ...reduction.messages)
+          observedPromptTokens = undefined
+          if (toolTurn + 1 >= turnLimit) turnLimit += 1
+          // Text from the dropped round may already be on screen; say it was discarded.
+          if (textParts.some(part => part.trim()) || thinkingParts.some(part => part.trim())) {
+            yield { type: 'text', text: SILENT_OVERFLOW_DISCARD_NOTICE }
+          }
+          continue
+        }
+      }
+
       const deduplication = textDeduper.finish()
       for (const visible of deduplication.events) yield visible
       const assistantText = deduplication.suppressedPrefix ? rawAssistantText.slice(deduplication.suppressedPrefix) : rawAssistantText
@@ -1000,6 +1166,7 @@ export async function* runTurn(
         content: assistantText,
         ...(thinkingText ? { thinking: thinkingText } : {}),
         ...(thinkingSignature ? { thinking_signature: thinkingSignature } : {}),
+        ...roundThinkingBlocksField(thinkingBlocks, openThinkingBlock),
         ...(providerToolCalls.length ? { tool_calls: providerToolCalls } : {}),
       }
       const hasAssistantContent = assistantText !== '' || thinkingParts.length > 0 || providerToolCalls.length > 0
@@ -1014,15 +1181,18 @@ export async function* runTurn(
       persistUnfinishedRound = undefined
       if (providerToolCalls.length && assistantText) latestToolRoundText = assistantText
 
-      const truncatedCall = finishReason === 'length' ? providerToolCalls.at(-1) : undefined
-      if (finishReason !== 'length') {
+      const outputCut = isOutputLimitFinish(finishReason)
+      const truncatedCall = outputCut ? providerToolCalls.at(-1) : undefined
+      if (!outputCut) {
         outputLimitEscalations = 0
         consecutiveTruncatedCallRounds = 0
+        // A round finished within the window: drop the one-off 64k raise so later rounds use the normal limit.
+        outputTokenOverride = undefined
       } else if (truncatedCall) {
         consecutiveTruncatedCallRounds += 1
       }
       if (truncatedCall && configuredMaxTokens(request) === undefined) outputTokenOverride = OUTPUT_LIMIT_RETRY_MAX_TOKENS
-      if (finishReason === 'length' && providerToolCalls.length === 0) {
+      if (outputCut && providerToolCalls.length === 0) {
         if (toolTurn + 1 >= maxModelTurns) { stopReason = 'tool_budget_exhausted'; break }
         if (outputLimitEscalations >= MAX_OUTPUT_LIMIT_ESCALATIONS) {
           yield { type: 'text', text: renderIntervention({ kind: 'stop-guard', attempts: MAX_OUTPUT_LIMIT_ESCALATIONS, variant: 'output-limit-escalated' }) }
@@ -1043,8 +1213,12 @@ export async function* runTurn(
 
       if (unconfigured.length) {
         toolCallsCount += unconfigured.length
+        const visibleNames = (visibleTools ?? []).map(t => t.function.name)
         for (const call of unconfigured) {
-          yield { type: 'tool_end', result: await recordToolResult(makeToolResult(call, `Tool execution failed: ${call.function.name} was not configured for this turn.`, true), call) }
+          const text = toolBudgetGrace
+            ? `Tool execution failed: not run. Tools are disabled because this turn's tool-round budget is used up; write your final summary instead.`
+            : unconfiguredToolResult(call.function.name, visibleNames)
+          yield { type: 'tool_end', result: await recordToolResult(makeToolResult(call, text, true), call) }
         }
         if (dependencies.onUnconfiguredToolCalls?.(unconfigured) === 'stop' || forceToolFreeSummary) {
           for (const call of pendingRoundToolCalls) {
@@ -1052,7 +1226,7 @@ export async function* runTurn(
             yield { type: 'tool_end', result: await recordToolResult(cancelledToolResult(call), call) }
           }
           pendingRoundToolCalls = []
-          stopReason = 'unconfigured_tools'
+          stopReason = toolBudgetGrace ? 'tool_budget_exhausted' : 'unconfigured_tools'
           break
         }
         if (!roundToolCalls.length) {
@@ -1063,12 +1237,19 @@ export async function* runTurn(
             stopReason = 'unconfigured_tools'
             break
           }
+          beginToolBudgetWrapUp(toolTurn)
           continue
         }
       }
       if (roundToolCalls.length > 0 || unconfigured.length === 0) consecutiveUnconfiguredOnlyRounds = 0
 
       if (!roundToolCalls.length) {
+        if (toolBudgetGrace) {
+          // The tool-free summary round after a finite budget ran out: end as partial.
+          yield* emitFinalSteers()
+          stopReason = 'tool_budget_exhausted'
+          break
+        }
         const steerWakeSignal = dependencies.steerWake?.()
         const agentWaitSignal = steerWakeSignal && signal ? AbortSignal.any([signal, steerWakeSignal]) : steerWakeSignal ?? signal
         const appendedAgentEvents = appendAgentEventMessage(state, await dependencies.awaitAgentEvents?.(agentWaitSignal) ?? [])
@@ -1097,6 +1278,19 @@ export async function* runTurn(
           if (toolTurn + 1 >= turnLimit) turnLimit += 1
           continue
         }
+        if (request.verifyOnStop === true && !verifyOnStopNudged && !forceToolFreeSummary) {
+          const liveMode = request.permissionModeProvider?.() ?? permissionMode
+          const execVisible = Boolean(visibleTools?.some(tool => isShellExecutorTool(tool.function.name)))
+          const unverified = liveMode === 'plan' || normalizeInteractionMode(currentInteractionMode(state, request.interactionMode)) === 'plan' || !execVisible
+            ? []
+            : unverifiedCodeEdits(objectiveToolExecutions, verifyEditOptions(state))
+          if (unverified.length) {
+            verifyOnStopNudged = true
+            state.messages.push({ role: 'user', content: verifyOnStopNudge(unverified), origin: 'harness' })
+            if (toolTurn + 1 >= turnLimit) turnLimit += 1
+            continue
+          }
+        }
         const liveGoal = request.sessionId ? getGoal(state.metadata, request.sessionId) : undefined
         const objectiveDecision = liveGoal
           ? { shouldContinue: false, reason: '', reminder: '' }
@@ -1106,7 +1300,13 @@ export async function* runTurn(
             })
         if (!objectiveDecision.shouldContinue) {
           yield* emitFinalSteers()
-          stopReason = objectiveDecision.reason.trim() ? 'objective_verified' : 'completed'
+          // A final reply with no visible text answered nothing, even if it carried thinking: end the turn
+          // as a failure instead of reporting success. This is reached only after the empty-reply nudge had
+          // its chance (thinking-only or post-tool replies are nudged first; a bare empty first reply is not).
+          // Text already shown by an earlier tool round and replayed here still counts, so this checks the
+          // raw text, not the de-duplicated remainder.
+          stopReason = !rawAssistantText.trim() ? 'turn_failed'
+            : objectiveDecision.reason.trim() ? 'objective_verified' : 'completed'
           break
         }
         objectiveGuardRetries += 1
@@ -1121,6 +1321,8 @@ export async function* runTurn(
         }
         state.messages.push({ role: 'user', content: objectiveDecision.reminder, origin: 'harness' })
         yield { type: 'text', text: `\n[Objective gate: ${objectiveDecision.reason}. Continuing.]` }
+        // This retry spends a round without extending the budget; never let it hard-stop past the summary.
+        beginToolBudgetWrapUp(toolTurn)
         continue
       }
 
@@ -1137,6 +1339,8 @@ export async function* runTurn(
         if (!call) continue
         if (signal?.aborted) { decisions.push({ call, kind: 'cancelled' }); continue }
         if (call === truncatedCall) { decisions.push({ call, kind: 'truncated' }); continue }
+        // The adapter could not parse these arguments; never repair, gate or run the salvaged object.
+        if (call.argumentsError !== undefined) { decisions.push({ call, kind: 'bad_arguments', error: call.argumentsError }); continue }
         if (asking ? !isUserQuestionTool(call.function.name) : reviewing && call.function.name !== 'ExitPlanModeTool') {
           decisions.push({ call, kind: 'deferred' })
           continue
@@ -1258,12 +1462,17 @@ export async function* runTurn(
               result: await recordToolResult(
                 makeToolResult(
                   decision.call,
-                  `Tool execution failed: not run. The output limit cut this ${decision.call.function.name} call off while its arguments were still being written, so they are incomplete. Issue it again; split large content across several smaller calls.`,
+                  truncatedToolCallResult(decision.call.function.name),
                   true,
                 ),
                 decision.call,
               ),
             }
+            continue
+          }
+          if (decision.kind === 'bad_arguments') {
+            const text = `Tool execution failed: not run. Arguments for ${decision.call.function.name} could not be parsed (${decision.error}). Re-issue the call with a valid JSON object.`
+            yield { type: 'tool_end', result: await recordToolResult(makeToolResult(decision.call, text, true), decision.call) }
             continue
           }
           if (decision.kind === 'denied') {
@@ -1374,6 +1583,7 @@ export async function* runTurn(
           turnLimit += 1
         }
       }
+      beginToolBudgetWrapUp(toolTurn)
     }
     loopSettled = true
   } catch (error) {
@@ -1819,6 +2029,30 @@ function appendToolResult(
   }
   state.toolExecutions.push(execution)
   objectiveToolExecutions.push(execution)
+}
+
+/** On-disk check for verify-on-stop: absolute paths always, relative ones against the session's project root when known. */
+function verifyEditOptions(state: AgentState): UnverifiedEditOptions {
+  const root = [state.metadata.project_root, state.metadata.workspaceDir].find((v): v is string => typeof v === 'string' && v.trim() !== '')
+  return { exists: existsSync, ...(root ? { root } : {}) }
+}
+
+/** Anthropic-style redacted reasoning arrives as a JSON signature `{type:'redacted_thinking',data}`. */
+function redactedThinkingData(signature: string): string | undefined {
+  if (!signature.startsWith('{')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(signature)
+    return isJsonObject(parsed) && parsed.type === 'redacted_thinking' && typeof parsed.data === 'string' ? parsed.data : undefined
+  } catch { return undefined }
+}
+
+/**
+ * Keep the ordered per-block reasoning only when a round produced more than one provider block; a single
+ * block is fully described by `thinking`/`thinking_signature`, so legacy messages stay byte-identical.
+ */
+function roundThinkingBlocksField(closed: readonly ThinkingBlock[], open: string): { readonly thinking_blocks?: readonly ThinkingBlock[] } {
+  const blocks = open ? [...closed, { thinking: open }] : closed
+  return blocks.length > 1 ? { thinking_blocks: blocks } : {}
 }
 
 function makeToolResult(call: ToolCall, result: string, permitted: boolean, durationMs = 0): ToolResult {

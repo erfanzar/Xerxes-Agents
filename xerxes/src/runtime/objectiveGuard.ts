@@ -74,6 +74,116 @@ export function inspectObjectiveResponse(
 
 export const isReadOnlyObjectiveTool = (toolName: string): boolean => READ_ONLY_OBJECTIVE_TOOL_NAMES.has(normalizedToolName(toolName))
 
+/** Shell-executor tool names used in this repo (normalized): exec_command plus the bash/shell aliases and PTY tools. */
+const SHELL_EXECUTOR_TOOL_NAMES = new Set(['exec_command', 'bash', 'shell', 'execute_shell', 'run_command', 'pty_open', 'pty_write'])
+/** Shell tools that take a single `command` string, judged like `bash`. */
+const COMMAND_STRING_SHELL_TOOLS = new Set(['bash', 'shell', 'execute_shell', 'run_command'])
+
+/** True for any tool that runs shell commands (exec_command, Bash, ExecuteShell, shell, run_command, pty_open, pty_write). */
+export const isShellExecutorTool = (toolName: string): boolean => SHELL_EXECUTOR_TOOL_NAMES.has(normalizedToolName(toolName))
+
+const CODE_EDIT_TOOL_NAMES = new Set([
+  'append_file', 'apply_patch', 'apply_patch_tool', 'edit', 'edit_file', 'file_edit_tool', 'find_and_replace', 'multi_edit',
+  'notebook_edit_tool', 'str_replace', 'write', 'write_file',
+])
+const EDIT_PATH_KEYS = ['file_path', 'path', 'notebook_path', 'filePath', 'filename'] as const
+const DOC_EXTENSIONS = /\.(?:md|markdown|mdx|txt|text|rst|adoc|asciidoc|org|rtf)$/i
+const PATCH_PATH_LINE = /^(?:\*\*\* (?:Update|Add|Delete) File: |\*\*\* Move to: |\+\+\+ (?:b\/)?)(.+)$/
+
+/**
+ * Verify-on-stop: the code files successfully edited this turn after the last verification command
+ * (test, build, typecheck, lint) ran. Empty when nothing needs checking, including docs-only edits.
+ * Unknown edit targets count as code so a patch whose paths cannot be read still asks for a check.
+ */
+export interface UnverifiedEditOptions {
+  /** Workspace root used to resolve relative edited paths for the on-disk check. */
+  readonly root?: string
+  /** On-disk existence check; an edited file that no longer exists (a deleted scratch file) needs no verification. */
+  readonly exists?: (absolutePath: string) => boolean
+}
+
+export function unverifiedCodeEdits(executions: readonly ObjectiveToolExecutionEvidence[], options: UnverifiedEditOptions = {}): readonly string[] {
+  let edited: string[] = []
+  let unknownEdit = false
+  for (const exec of executions) {
+    if (!exec.permitted) continue
+    const outcome = toolExecutionOutcome(exec)
+    if (CODE_EDIT_TOOL_NAMES.has(normalizedToolName(exec.name))) {
+      if (outcome !== 'success') continue
+      const paths = editedPaths(exec.inputs)
+      if (!paths.length) unknownEdit = true
+      for (const path of paths) if (!edited.includes(path)) edited.push(path)
+      continue
+    }
+    // A verification command that ran (pass or fail) answers every edit before it.
+    if (outcome !== 'pending' && (isVerificationExecution(exec) || isPtyVerification(exec))) { edited = []; unknownEdit = false; continue }
+    // A path the model removed afterwards (rm, git rm, mv source, delete_file, move_file) is not unverified code.
+    if (outcome === 'success') {
+      const removed = new Set(removedPaths(exec).map(normalizeEditPath))
+      if (removed.size) edited = edited.filter(p => !removed.has(normalizeEditPath(p)))
+    }
+  }
+  const remaining = edited.filter(p => stillExists(p, options))
+  const code = remaining.filter(p => !DOC_EXTENSIONS.test(p))
+  if (code.length) return code.concat(remaining.filter(p => DOC_EXTENSIONS.test(p)))
+  return unknownEdit ? ['(unknown path)'] : []
+}
+
+const normalizeEditPath = (p: string): string => p.trim().replace(/^\.\//, '')
+
+function stillExists(path: string, options: UnverifiedEditOptions): boolean {
+  if (!options.exists) return true
+  const p = path.trim()
+  const absolute = p.startsWith('/') ? p : options.root ? `${options.root.replace(/\/+$/, '')}/${normalizeEditPath(p)}` : undefined
+  // Without a root a relative path cannot be checked: keep it, so a real edit is never silently skipped.
+  return absolute === undefined ? true : options.exists(absolute)
+}
+
+function removedPaths(exec: ObjectiveToolExecutionEvidence): string[] {
+  const name = normalizedToolName(exec.name), inputs = exec.inputs
+  if (name === 'delete_file') return [trimmed(inputs.path) || trimmed(inputs.file_path)].filter(Boolean)
+  if (name === 'move_file') return [trimmed(inputs.source)].filter(Boolean)
+  if (name !== 'exec_command') return []
+  const cmd = trimmed(inputs.cmd)
+  const args = Array.isArray(inputs.args) && inputs.args.every((a): a is string => typeof a === 'string') ? inputs.args : []
+  const argv = [...cmd.split(/\s+/).filter(Boolean), ...args]
+  const exe = argv[0]?.split('/').at(-1) ?? ''
+  const operands = (from: number): string[] => argv.slice(from).filter(a => !a.startsWith('-'))
+  if (exe === 'rm' || exe === 'unlink') return operands(1)
+  if (exe === 'git' && argv[1] === 'rm') return operands(2)
+  if (exe === 'mv') return operands(1).slice(0, -1)
+  return []
+}
+
+/**
+ * A check run through another shell tool: `command` on ExecuteShell/shell/run_command, `pty_open` command
+ * or `pty_write` chars. Counted only for verify-on-stop, never as objective evidence.
+ */
+function isPtyVerification(exec: ObjectiveToolExecutionEvidence): boolean {
+  const name = normalizedToolName(exec.name)
+  if (name === 'pty_write') return isVerificationShellCommand(trimmed(exec.inputs.chars))
+  if (name === 'pty_open' || COMMAND_STRING_SHELL_TOOLS.has(name)) return isVerificationShellCommand(trimmed(exec.inputs.command) || trimmed(exec.inputs.cmd))
+  return false
+}
+
+function editedPaths(inputs: Readonly<Record<string, unknown>>): string[] {
+  const out: string[] = []
+  for (const key of EDIT_PATH_KEYS) { const v = trimmed(inputs[key]); if (v) out.push(v) }
+  if (out.length) return out
+  for (const key of ['patch', 'patch_content', 'input', 'diff'] as const) {
+    const text = inputs[key]
+    if (typeof text !== 'string') continue
+    for (const line of text.split('\n')) {
+      const m = PATCH_PATH_LINE.exec(line.trim())
+      const p = m?.[1]?.trim()
+      if (p && p !== '/dev/null' && !out.includes(p)) out.push(p)
+    }
+  }
+  const edits = inputs.edits
+  if (Array.isArray(edits)) for (const e of edits) if (isRecord(e)) { const v = trimmed(e.file_path) || trimmed(e.path); if (v && !out.includes(v)) out.push(v) }
+  return out
+}
+
 function hasCurrentTurnVerification(evidence: ObjectiveGuardEvidence | undefined): boolean {
   if (evidence?.verificationSignals?.some(s => s.trim().length > 0)) return true
   let verified = false

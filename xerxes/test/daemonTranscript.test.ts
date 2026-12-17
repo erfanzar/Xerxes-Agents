@@ -5,7 +5,8 @@ import { expect, test } from 'bun:test'
 import { utimes } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DAEMON_SESSION_FORMAT, INTERRUPTED_TOOL_RESULT, DaemonTranscriptStore, journalContinuation, normalizeDaemonTranscript, repairToolPairs, transcriptHasHistory } from '../src/session/daemonTranscript.js'
+import { DAEMON_SESSION_FORMAT, DaemonTranscriptStore, journalContinuation, normalizeDaemonTranscript, repairToolPairs, transcriptHasHistory } from '../src/session/daemonTranscript.js'
+import { interruptedToolResult } from '../src/session/resumeRepair.js'
 import { transcriptTurnStartedEvent } from '../src/session/transcriptEventLog.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
@@ -32,7 +33,7 @@ test('daemon transcript normalizer repairs only orphaned contiguous tool calls',
   ])).toEqual([
     { role: 'assistant', content: '', tool_calls: [{ id: 'call-a', name: 'ReadFile' }, { id: 'call-b', function: { name: 'GrepTool' } }] },
     { role: 'tool', tool_call_id: 'call-a', name: 'ReadFile', content: 'ok' },
-    { role: 'tool', tool_call_id: 'call-b', content: INTERRUPTED_TOOL_RESULT }, u('continue'),
+    { role: 'tool', tool_call_id: 'call-b', name: 'GrepTool', content: interruptedToolResult('GrepTool'), is_error: true }, u('continue'),
   ])
 })
 

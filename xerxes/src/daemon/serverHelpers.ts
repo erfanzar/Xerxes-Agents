@@ -529,7 +529,7 @@ export function extractImmortalsTaskPrompt(raw: string): string | undefined { co
   const parsed = lazySwarmCommand().parseSwarmCommand(m[1]); return parsed.kind === 'activate' ? parsed.task : undefined; }
 export const wrapImmortalsSteerDirective = (content: string): string => ['[Immortals Coordinator ACTIVE — user invoked /immortals]',
   'You MUST use the `swarm` tool (`swarm{action:"title", title:"..."}` and `swarm{action:"add", name, brief, workspace, ...}`) so workers appear on the Immortals Board.',
-  'Do NOT substitute `AgentTool`, `SpawnAgentsTool`, or plain subagents for `swarm{action:"add"}`.', '', content].join('\n');
+  'Do NOT substitute `AgentTool`, `SpawnAgents`, or plain subagents for `swarm{action:"add"}`.', '', content].join('\n');
 export function explicitBuiltInTransportModel(model: string): string | undefined { const t = model.trim(), l = t.toLowerCase(); if (!t) return undefined;
   if (l.startsWith('claude-code/') || l.startsWith('openai-codex/') || l.startsWith('codex/')) return t; return l.startsWith('cc/') ? `claude-code/${t.slice(3)}` : undefined; }
 export function builtInTransportProvider(model: string): 'claude-code' | 'openai-codex' | undefined { const l = model.trim().toLowerCase();
@@ -633,7 +633,8 @@ export function displayedRuntimeConfig(status: JsonRpcPayload): JsonRpcPayload {
   for (const k of DISPLAYED_RUNTIME_CONFIG_KEYS) { const v = status[k]; if (typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string') out[k] = v; } return out; }
 export function samplingConfig(status: JsonRpcPayload): Record<string, boolean | number | string | undefined> {
   const model = typeof status.model === 'string' && status.model ? status.model : undefined;
-  const defaults: Readonly<Record<string, number | undefined>> = { ...lazySamplingDefaults().nativeSamplingDefaults(model), ...(lazyRuntimeConnection().openAiOutputTokens(model ?? '', status) ? { max_tokens: lazyOutputTokens().DEFAULT_MAX_OUTPUT_TOKENS } : {}) };
+  const route = { provider: typeof status.provider === 'string' ? status.provider : undefined, baseUrl: typeof status.base_url === 'string' ? status.base_url : undefined };
+  const defaults: Readonly<Record<string, number | undefined>> = { ...lazySamplingDefaults().nativeSamplingDefaults(model, route), ...(lazyRuntimeConnection().openAiOutputTokens(model ?? '', status) ? { max_tokens: lazyOutputTokens().DEFAULT_MAX_OUTPUT_TOKENS } : {}) };
   return Object.fromEntries(NATIVE_SAMPLING_KEYS.map(k => { const v = status[k]; return [k, typeof v === 'boolean' || typeof v === 'number' || typeof v === 'string' ? v : defaults[k]]; }));
 }
 export const isNativeSamplingKey = (v: string): v is NativeSamplingKey => (NATIVE_SAMPLING_KEYS as readonly string[]).includes(v);
@@ -656,7 +657,7 @@ export const profileCostBasis = (p: ProviderProfile | undefined): 'subscription'
 export function profileOverrides(profile: ProviderProfile | undefined): JsonRpcPayload { const cleared = Object.fromEntries(NATIVE_SAMPLING_KEYS.map(k => [k, null]));
   const { nativeSamplingDefaults } = lazySamplingDefaults();
   if (!profile) return { ...cleared, ...nativeSamplingDefaults(undefined) };
-  return { ...cleared, ...nativeSamplingDefaults(profile.model || undefined), ...profile.sampling, provider_profile: profile.name, model: profile.model, base_url: profile.base_url, api_key: profile.api_key, provider: profile.provider };
+  return { ...cleared, ...nativeSamplingDefaults(profile.model || undefined, { provider: profile.provider, baseUrl: profile.base_url }), ...profile.sampling, provider_profile: profile.name, model: profile.model, base_url: profile.base_url, api_key: profile.api_key, provider: profile.provider };
 }
 export function localProviderRoutePayload(metadata: Record<string, unknown>): JsonRpcPayload { const m = metadata[LOCAL_PROVIDER_BINDING];
   return isRecord(m) && typeof m.profile === 'string' && typeof m.model === 'string' ? { local_provider_route: { profile: m.profile, model: m.model } } : {}; }

@@ -5,7 +5,7 @@ import { mkdir, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { ValidationError } from '../core/errors.js'
-import { errorMessage } from '../core/parse.js'
+import { errorMessage, isRecord } from '../core/parse.js'
 import { ToolRegistry } from '../executors/toolRegistry.js'
 import { OfficePackageError } from '../skills/powerpoint/errors.js'
 import type { JsonObject, ToolDefinition } from '../types/toolCalls.js'
@@ -122,13 +122,14 @@ export const GREP_TOOL_DEFINITION: ToolDefinition = toolDef(
 
 export const FILE_EDIT_TOOL_DEFINITION: ToolDefinition = toolDef(
   'FileEditTool',
-  'Replace one exact span of text in a workspace file (edit_mode=search_replace) or rewrite the file whole (edit_mode=whole_file). Read the file first: old_string must match what is on disk right now, copied verbatim from ReadFile output — ReadFile adds no line-number prefix, but any prefix or re-indentation you add yourself will stop it matching. old_string must be unique: if it occurs more than once the edit is refused untouched, so extend it with neighbouring lines until it is unique, or set replace_all=true when every occurrence genuinely should change. When nothing matches, one retry folds curly quotes, non-breaking spaces, and CRLF line endings and the file keeps its own typography; any other mismatch (stale content, wrong indentation) needs a fresh read rather than a retry. new_string must differ from old_string and is inserted literally — no regex, no $-group substitution.',
+  'Replace text in a workspace file (edit_mode=search_replace) or rewrite it whole (edit_mode=whole_file). Read the file first; copy old_string verbatim from ReadFile output, which has no line-number prefix. old_string must be unique unless replace_all=true, otherwise the edit is refused untouched. For several changes to one file pass edits=[{old_string,new_string,replace_all?}]: all are matched against the original file, must not overlap, and apply atomically (any failure applies none and names its index). Matching tries exact text, then folds curly quotes, non-breaking spaces and CRLF, then ignores per-line leading/trailing whitespace, applied only to a single unique match (replace_all is ignored there; indentation kept from the file); the result names the strategy. If old_string is absent but a full-line new_string appears exactly once, nothing changes and the result says already applied. new_string is inserted literally.',
   {
     file_path: sStr('Workspace-relative file path.'),
-    old_string: sStr('Exact on-disk text to replace in search_replace mode; must be unique unless replace_all.', { default: '' }),
-    new_string: sStr('Replacement text or complete file contents.', { default: '' }),
-    replace_all: sBool('Replace every occurrence instead of refusing.', { default: false }),
+    old_string: sStr('Exact on-disk text to replace; unique unless replace_all.', { default: '' }),
+    new_string: sStr('Replacement text or whole file.', { default: '' }),
+    replace_all: sBool('Replace every occurrence.', { default: false }),
     edit_mode: sEnum(['search_replace', 'whole_file'], undefined, { default: 'search_replace' }),
+    edits: { description: 'Batch [{old_string,new_string}]' },
   },
   ['file_path'],
 )
@@ -426,10 +427,16 @@ export async function editFile(inputs: JsonObject, paths: WorkspacePathResolver,
   const replaceAll = optionalBoolean(inputs, 'replace_all', false)
   const editMode = optionalString(inputs, 'edit_mode') ?? 'search_replace'
   if (editMode !== 'search_replace' && editMode !== 'whole_file') throw new ValidationError('edit_mode', 'must be search_replace or whole_file', editMode)
-  if (editMode === 'whole_file' && !newString) throw new ValidationError('new_string', 'must not be empty in whole_file mode', newString)
-  if (editMode === 'search_replace') {
-    if (!oldString) throw new ValidationError('old_string', 'must not be empty in search_replace mode', oldString)
-    if (oldString === newString) throw new ValidationError('new_string', 'must differ from old_string', newString)
+  const batch = normalizeEditBatch(inputs.edits)
+  if (batch !== undefined) {
+    if (editMode !== 'search_replace') throw new ValidationError('edits', 'only works with edit_mode=search_replace', editMode)
+    if (oldString || newString) throw new ValidationError('edits', 'pass either edits or old_string/new_string, not both', undefined)
+  } else {
+    if (editMode === 'whole_file' && !newString) throw new ValidationError('new_string', 'must not be empty in whole_file mode', newString)
+    if (editMode === 'search_replace') {
+      if (!oldString) throw new ValidationError('old_string', 'must not be empty in search_replace mode', oldString)
+      if (oldString === newString) throw new ValidationError('new_string', 'must differ from old_string', newString)
+    }
   }
 
   const target = await paths.resolve(filePath)
@@ -444,24 +451,220 @@ export async function editFile(inputs: JsonObject, paths: WorkspacePathResolver,
   }
 
   const priorRead = context?.sessionId ? fileStateTracker.peek(context.sessionId, checked) : undefined
-  let applied: ForgivingReplacement | undefined
+  const specs: readonly EditSpec[] = batch ?? [{ oldString, newString, replaceAll }]
+  let plans: readonly EditPlan[] = []
   const written = await guardedWriteAsync({
     absolutePath: checked, displayPath: filePath, mode: 'targeted', sessionId: context?.sessionId, toolName: 'FileEditTool',
     transform: content => {
-      const occurrences = content.split(oldString).length - 1
-      if (occurrences === 0) {
-        applied = replaceForgivingly(content, oldString, newString, replaceAll, priorRead !== undefined && !priorRead.partialView && priorRead.snapshot === content)
-        return applied.text
-      }
-      if (occurrences > 1 && !replaceAll) throw new ValidationError('old_string', `appears ${occurrences} times; provide more context or set replace_all=true`, oldString)
-      return replaceAll ? content.split(oldString).join(newString) : content.replace(oldString, () => newString)
+      const fresh = priorRead !== undefined && !priorRead.partialView && priorRead.snapshot === content
+      plans = planEdits(content, specs, fresh, batch !== undefined)
+      return applyEditPlans(content, plans)
     },
   })
-  const summary = applied === undefined
-    ? `Applied ${replaceAll ? written.previous.split(oldString).length - 1 : 1} replacement(s) to ${relativePath}.`
-    : `Applied ${applied.replacements} replacement(s) to ${relativePath} after matching on ${applied.matchedOn}; the file keeps its original characters.`
-  const related = discoverRelatedTests(paths.root, [relativePath])
+  const summary = batch === undefined ? describeSingleEdit(plans[0], relativePath) : describeEditBatch(plans, relativePath)
+  const related = written.changed ? discoverRelatedTests(paths.root, [relativePath]) : { hint: undefined }
   return withStaleNotice(written.staleNotice, related.hint ? `${summary}\n${related.hint}` : summary)
+}
+
+interface EditSpec { readonly newString: string; readonly oldString: string; readonly replaceAll: boolean }
+interface EditSpan { readonly end: number; readonly start: number; readonly text: string }
+type EditPlan =
+  | { readonly kind: 'replace'; readonly matchedOn: string | undefined; readonly spans: readonly EditSpan[]; readonly typographyKept: boolean }
+  | { readonly kind: 'already_applied'; readonly line: number }
+interface EditLabel { readonly field: string; readonly prefix: string }
+
+const SINGLE_EDIT_LABEL: EditLabel = { field: 'old_string', prefix: '' }
+const EDIT_SHAPE = 'an array of {old_string, new_string, replace_all?} objects'
+/** A new_string shorter than this must span a full line before it may be reported as "already applied". */
+const MIN_ALREADY_APPLIED_CHARS = 20
+
+/**
+ * 1-based line where new_string already sits, only when that is unambiguous:
+ * it appears exactly once, is not a fragment of old_string, and either spans a
+ * full line or is at least MIN_ALREADY_APPLIED_CHARS long. A false positive tells
+ * the model not to retry a real edit, so anything weaker is a normal not-found.
+ */
+function alreadyAppliedAt(content: string, spec: EditSpec): number | undefined {
+  const trimmed = spec.newString.trim()
+  if (!trimmed || spec.oldString.includes(spec.newString) || spec.oldString.includes(trimmed)) return undefined
+  const found = indicesOf(content, spec.newString)
+  if (found.length !== 1) return undefined
+  // Measure the line span without new_string's own trailing whitespace/newline.
+  const at = found[0]!, end = at + spec.newString.replace(/\s+$/u, '').length
+  const lineStart = content.lastIndexOf('\n', at - 1) + 1
+  const nextNewline = content.indexOf('\n', end)
+  const lineEnd = nextNewline === -1 ? content.length : nextNewline
+  const spansLine = trimmed.includes('\n')
+    || (!content.slice(lineStart, at).trim() && !content.slice(end, lineEnd).trim())
+  if (!spansLine && trimmed.length < MIN_ALREADY_APPLIED_CHARS) return undefined
+  return countNewlines(content.slice(0, at)) + 1
+}
+
+/** Accept `edits` as an array, a single object, or the JSON text of either; `undefined` means "not a batch". */
+function normalizeEditBatch(raw: unknown): EditSpec[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  let value: unknown = raw
+  if (typeof raw === 'string') {
+    try { value = JSON.parse(raw) as unknown } catch {
+      throw new ValidationError('edits', `must be ${EDIT_SHAPE}; the string given is not valid JSON`, raw.slice(0, 200))
+    }
+  }
+  const list = Array.isArray(value) ? value : isRecord(value) ? [value] : undefined
+  if (!list) throw new ValidationError('edits', `must be ${EDIT_SHAPE}, got ${value === null ? 'null' : typeof value}`, raw)
+  if (!list.length) throw new ValidationError('edits', 'must contain at least one edit', raw)
+  return list.map((item: unknown, i): EditSpec => {
+    const at = `edits[${i}]`
+    if (!isRecord(item)) throw new ValidationError(at, 'must be an object with old_string and new_string', item)
+    const o = item.old_string, n = item.new_string, ra = item.replace_all ?? false
+    if (typeof o !== 'string' || !o) throw new ValidationError(`${at}.old_string`, 'must be a non-empty string', o)
+    if (typeof n !== 'string') throw new ValidationError(`${at}.new_string`, 'must be a string (use "" to delete the text)', n)
+    if (o === n) throw new ValidationError(`${at}.new_string`, 'must differ from old_string', n)
+    const replaceAll = ra === 'true' ? true : ra === 'false' ? false : ra
+    if (typeof replaceAll !== 'boolean') throw new ValidationError(`${at}.replace_all`, 'must be a boolean', ra)
+    return { oldString: o, newString: n, replaceAll }
+  })
+}
+
+/** Plan every edit against the ORIGINAL content; a batch fails as a whole on any error or overlap. */
+function planEdits(content: string, specs: readonly EditSpec[], fresh: boolean, batched: boolean): EditPlan[] {
+  const plans = specs.map((spec, i) => planEdit(content, spec, fresh, batched
+    ? { field: `edits[${i}].old_string`, prefix: `edit ${i} of ${specs.length} failed, so no edits were applied — ` }
+    : SINGLE_EDIT_LABEL))
+  if (batched) {
+    const tagged = plans.flatMap((p, i) => p.kind === 'replace' ? p.spans.map(s => ({ ...s, index: i })) : [])
+      .sort((a, b) => a.start - b.start || a.end - b.end)
+    for (let k = 1; k < tagged.length; k += 1) {
+      const prev = tagged[k - 1]!, cur = tagged[k]!
+      if (cur.start < prev.end) {
+        const line = countNewlines(content.slice(0, cur.start)) + 1
+        throw new ValidationError('edits', `edits ${prev.index} and ${cur.index} overlap in the original file (near line ${line}), so no edits were applied; merge them into one edit or make them disjoint`, undefined)
+      }
+    }
+  }
+  return plans
+}
+
+function applyEditPlans(content: string, plans: readonly EditPlan[]): string {
+  const spans = plans.flatMap(p => p.kind === 'replace' ? p.spans : []).sort((a, b) => a.start - b.start)
+  let out = '', cursor = 0
+  for (const s of spans) { out += content.slice(cursor, s.start) + s.text; cursor = s.end }
+  return out + content.slice(cursor)
+}
+
+/** Strategy ladder: exact → folded quotes/spaces/CRLF → line-trimmed whitespace (unique only) → already applied → diagnostic. */
+function planEdit(content: string, spec: EditSpec, fresh: boolean, label: EditLabel): EditPlan {
+  const fail = (message: string): never => { throw new ValidationError(label.field, label.prefix + message, spec.oldString) }
+  const ambiguous = (n: number): never => fail(`appears ${n} times; provide more context or set replace_all=true`)
+
+  const exact = indicesOf(content, spec.oldString)
+  if (exact.length) {
+    if (exact.length > 1 && !spec.replaceAll) ambiguous(exact.length)
+    const chosen = spec.replaceAll ? exact : exact.slice(0, 1)
+    return { kind: 'replace', matchedOn: undefined, typographyKept: false, spans: chosen.map(i => ({ start: i, end: i + spec.oldString.length, text: spec.newString })) }
+  }
+
+  const forgiving = forgivingMatch(content, spec.oldString)
+  if (forgiving) {
+    if (forgiving.indices.length > 1 && !spec.replaceAll) ambiguous(forgiving.indices.length)
+    const chosen = spec.replaceAll ? forgiving.indices : forgiving.indices.slice(0, 1)
+    return {
+      kind: 'replace', matchedOn: forgiving.matchedOn, typographyKept: true,
+      spans: chosen.map(i => ({ start: i, end: i + forgiving.needleLength, text: adaptReplacement(spec.newString, content.slice(i, i + forgiving.needleLength), forgiving.crlf) })),
+    }
+  }
+
+  const loose = whitespaceTolerantMatch(content, spec.oldString, spec.newString)
+  if (loose.kind === 'unique') {
+    const range = loose.first === loose.last ? `line ${loose.first}` : `lines ${loose.first}-${loose.last}`
+    return { kind: 'replace', matchedOn: `line-trimmed whitespace at ${range} (indentation kept from the file)`, typographyKept: false, spans: [loose.span] }
+  }
+
+  const applied = alreadyAppliedAt(content, spec)
+  if (applied !== undefined) return { kind: 'already_applied', line: applied }
+
+  const note = loose.kind === 'ambiguous'
+    ? `\nWhitespace-tolerant matching found ${loose.count} locations, so nothing was applied.`
+    : loose.kind === 'indent_mismatch' ? `\nIt was not applied automatically because old_string's relative indentation differs from the file.` : ''
+  return fail(diagnoseMissingSpan(content, spec.oldString, fresh) + note)
+}
+
+function describeSingleEdit(plan: EditPlan | undefined, relativePath: string): string {
+  if (plan === undefined) return `Applied 0 replacement(s) to ${relativePath}.`
+  if (plan.kind === 'already_applied') {
+    return `No change made to ${relativePath}: old_string was not found, but new_string already appears exactly once (line ${plan.line}), so this edit looks already applied. Do not retry it.`
+  }
+  const n = plan.spans.length
+  if (plan.matchedOn === undefined) return `Applied ${n} replacement(s) to ${relativePath}.`
+  return plan.typographyKept
+    ? `Applied ${n} replacement(s) to ${relativePath} after matching on ${plan.matchedOn}; the file keeps its original characters.`
+    : `Applied ${n} replacement(s) to ${relativePath} after matching on ${plan.matchedOn}.`
+}
+
+function describeEditBatch(plans: readonly EditPlan[], relativePath: string): string {
+  const changed = plans.filter(p => p.kind === 'replace')
+  const parts = plans.map((p, i) => p.kind === 'already_applied'
+    ? `edit ${i} already applied (new_string found at line ${p.line}), no change`
+    : `edit ${i} ${p.matchedOn === undefined ? 'exact' : `matched on ${p.matchedOn}`} (${p.spans.length} replacement(s))`)
+  if (!changed.length) return `No change made to ${relativePath}: every edit looks already applied (${parts.join('; ')}).`
+  const total = changed.reduce((sum, p) => sum + (p.kind === 'replace' ? p.spans.length : 0), 0)
+  return `Applied ${changed.length} of ${plans.length} edit(s) (${total} replacement(s)) to ${relativePath} atomically: ${parts.join('; ')}.`
+}
+
+type WhitespaceMatch =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'ambiguous'; readonly count: number }
+  | { readonly kind: 'indent_mismatch' }
+  | { readonly kind: 'unique'; readonly first: number; readonly last: number; readonly span: EditSpan }
+
+const indentOf = (line: string): string => /^[ \t]*/.exec(line)?.[0] ?? ''
+
+/** Match old_string line by line ignoring leading/trailing whitespace; usable only when exactly one location matches. */
+function whitespaceTolerantMatch(content: string, oldString: string, newString: string): WhitespaceMatch {
+  if (content.length > MAX_EDIT_DIAGNOSTIC_BYTES) return { kind: 'none' }
+  const norm = oldString.replaceAll('\r\n', '\n')
+  const oldLines = norm.split('\n')
+  const trailingNewline = norm.endsWith('\n') && oldLines.length > 1
+  if (trailingNewline) oldLines.pop()
+  const trimmed = oldLines.map(l => l.trim())
+  if (!trimmed.some(Boolean)) return { kind: 'none' }
+  const lines: { readonly start: number; readonly text: string }[] = []
+  let pos = 0
+  for (const raw of content.split('\n')) { lines.push({ start: pos, text: raw.endsWith('\r') ? raw.slice(0, -1) : raw }); pos += raw.length + 1 }
+  const len = trimmed.length, starts: number[] = []
+  for (let s = 0; s <= lines.length - len; s += 1) {
+    let ok = true
+    for (let o = 0; o < len; o += 1) if (lines[s + o]!.text.trim() !== trimmed[o]) { ok = false; break }
+    if (ok) starts.push(s)
+  }
+  if (!starts.length) return { kind: 'none' }
+  if (starts.length > 1) return { kind: 'ambiguous', count: starts.length }
+  const s = starts[0]!, matched = lines.slice(s, s + len)
+  let replacement = reindent(newString.replaceAll('\r\n', '\n'), oldLines, matched.map(l => l.text))
+  if (replacement === undefined) return { kind: 'indent_mismatch' }
+  const last = matched[len - 1]!
+  const start = matched[0]!.start
+  let end = last.start + last.text.length
+  if (trailingNewline) {
+    if (replacement.endsWith('\n')) replacement = replacement.slice(0, -1)
+    else if (end < content.length) end += content[end] === '\r' ? 2 : 1
+  }
+  const crlf = content.includes('\r\n') && !/(^|[^\r])\n/.test(content)
+  if (crlf) replacement = replacement.replaceAll('\n', '\r\n')
+  return { kind: 'unique', first: s + 1, last: s + len, span: { start, end, text: replacement } }
+}
+
+/** Shift new_string's indentation by the old→file delta; `undefined` when old_string's relative indentation is inconsistent with the file. */
+function reindent(newText: string, oldLines: readonly string[], fileLines: readonly string[]): string | undefined {
+  const anchor = oldLines.findIndex(l => l.trim())
+  const oldBase = indentOf(oldLines[anchor] ?? ''), fileBase = indentOf(fileLines[anchor] ?? '')
+  for (let i = 0; i < oldLines.length; i += 1) {
+    const line = oldLines[i]!
+    if (!line.trim()) continue
+    const oi = indentOf(line)
+    if (!oi.startsWith(oldBase) || indentOf(fileLines[i] ?? '') !== fileBase + oi.slice(oldBase.length)) return undefined
+  }
+  if (oldBase === fileBase) return newText
+  return newText.split('\n').map(l => (!l.trim() ? l : l.startsWith(oldBase) ? fileBase + l.slice(oldBase.length) : l)).join('\n')
 }
 
 const INVISIBLE_FOLDS: ReadonlyMap<string, string> = new Map([
@@ -470,9 +673,9 @@ const INVISIBLE_FOLDS: ReadonlyMap<string, string> = new Map([
   ...['\u00a0', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a', '\u202f', '\u205f', '\u3000'].map(c => [c, ' '] as const),
 ])
 
-interface ForgivingReplacement { readonly matchedOn: string; readonly replacements: number; readonly text: string }
+interface ForgivingMatch { readonly crlf: boolean; readonly indices: readonly number[]; readonly matchedOn: string; readonly needleLength: number }
 
-function replaceForgivingly(content: string, oldString: string, newString: string, replaceAll: boolean, hasFreshWholeRead = false): ForgivingReplacement {
+function forgivingMatch(content: string, oldString: string): ForgivingMatch | undefined {
   const crlf = content.includes('\r\n') && !/(^|[^\r])\n/.test(content)
   const crlfNeedle = crlf && oldString.includes('\n') && !oldString.includes('\r\n') ? oldString.replaceAll('\n', '\r\n') : undefined
   const attempts = crlfNeedle === undefined
@@ -484,17 +687,9 @@ function replaceForgivingly(content: string, oldString: string, newString: strin
 
   for (const attempt of attempts) {
     const indices = attempt.exact ? indicesOf(content, attempt.needle) : foldedIndicesOf(content, attempt.needle)
-    if (!indices.length) continue
-    if (indices.length > 1 && !replaceAll) throw new ValidationError('old_string', `appears ${indices.length} times; provide more context or set replace_all=true`, oldString)
-    const chosen = replaceAll ? indices : indices.slice(0, 1)
-    let result = '', cursor = 0
-    for (const idx of chosen) {
-      result += content.slice(cursor, idx) + adaptReplacement(newString, content.slice(idx, idx + attempt.needle.length), crlf)
-      cursor = idx + attempt.needle.length
-    }
-    return { matchedOn: attempt.matchedOn, replacements: chosen.length, text: result + content.slice(cursor) }
+    if (indices.length) return { crlf, indices, matchedOn: attempt.matchedOn, needleLength: attempt.needle.length }
   }
-  throw new ValidationError('old_string', diagnoseMissingSpan(content, oldString, hasFreshWholeRead), oldString)
+  return undefined
 }
 
 function diagnoseMissingSpan(content: string, oldString: string, hasFreshWholeRead: boolean): string {

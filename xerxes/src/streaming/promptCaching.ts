@@ -86,10 +86,20 @@ function cacheTokenAt(usage: unknown, name: string): number {
   return Number.isSafeInteger(parsed) ? parsed : 0
 }
 
+/**
+ * Conversation breakpoints: the last block (rolling mark) plus the last block of the message just
+ * before the newest assistant message, which is where the previous request ended. Anthropic looks
+ * back only 20 blocks from a breakpoint, so a step that adds more blocks than that would otherwise
+ * miss the previous request's cache entry. Two conversation marks plus tools and system stay
+ * within the 4-breakpoint limit.
+ */
 export function markLastMessageForCache(messages: readonly AnthropicCacheableMessage[]): readonly AnthropicCacheableMessage[] {
   if (!messages.length) return messages
+  let lastAssistant = -1
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i]?.role === 'assistant') { lastAssistant = i; break }
+  const previousEnd = lastAssistant > 0 && lastAssistant - 1 < messages.length - 1 ? lastAssistant - 1 : -1
   return messages.map((message, index) => {
-    const isLast = index === messages.length - 1
+    const isLast = index === messages.length - 1 || index === previousEnd
     const content = isLast
       ? markLastBlock(typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content)
       : typeof message.content === 'string'

@@ -215,17 +215,16 @@ describe('Harness runtime logic & lifecycle fixes', () => {
     clearReportedCapabilities()
   })
 
-  test('CompactionAgent preserves <swe-working-set> across iterative summary consolidation', async () => {
+  test('CompactionAgent preserves <swe-working-set> across an iterative summary refresh', async () => {
     const longCarried = 'Previous work summary. '.repeat(45)
-    const longNew = 'New work summary. '.repeat(140)
-    let calls = 0
+    const prompts: string[] = []
     const agent = createCompactionAgent({
       model: 'gpt-4o',
       maxContextTokens: 8192,
       summaryMaxTokens: 120,
-      completion: async () => {
-        calls += 1
-        return calls === 1 ? longNew : 'Consolidated concise summary.'
+      completion: async req => {
+        prompts.push(req.prompt)
+        return 'Consolidated concise summary.'
       },
     })
     const messages = [
@@ -246,8 +245,13 @@ describe('Harness runtime logic & lifecycle fixes', () => {
       })),
     ]
     const result = await agent.summarizeMessages(messages)
+    // One refresh request carries the previous summary; the result is a single summary.
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('EXISTING SUMMARY TO REFRESH')
+    expect(prompts[0]).toContain('Previous work summary.')
     const summaryMsg = result.find(m => typeof m.content === 'string' && m.content.includes('Consolidated concise summary.'))
     expect(summaryMsg).toBeDefined()
+    expect(String(summaryMsg!.content)).not.toContain('Previous work summary.')
     expect(String(summaryMsg!.content)).toContain(SWE_WORKING_SET_OPEN_TAG)
     expect(String(summaryMsg!.content)).toContain('src/app.ts')
   })

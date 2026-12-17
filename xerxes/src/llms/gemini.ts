@@ -8,6 +8,7 @@ import type { ChatMessage, ContentPart, MessageContent } from '../types/messages
 import { isJsonObject, type JsonObject, type JsonSchema, type ToolCall } from '../types/toolCalls.js'
 import { internalSseData, type CompletionRequest, type FetchImplementation, type LlmClient, type LlmCompletion, type LlmDelta, type TokenUsage } from './client.js'
 import { credentialFingerprint } from './credentialFingerprint.js'
+import { screenshotParts } from '../context/screenshotSuperseder.js'
 import { GEMINI_SKIP_SIGNATURE, geminiThinkingLevel, geminiToolChoiceConfig, inlineDataFromDataUrl, parseRetryAfterHeader } from './geminiCore.js'
 import { geminiKeyId, geminiUsageLedger } from './geminiUsage.js'
 import { assertOutputTokenLimit } from './outputTokenLimit.js'
@@ -82,16 +83,21 @@ export function messagesToGemini(messages: readonly ChatMessage[]): GeminiMessag
       appendContent(contents, 'model', parts)
       i += 1; continue
     }
-    const toolParts: GeminiPart[] = []
+    const toolParts: GeminiPart[] = [], shotParts: GeminiPart[] = []
     for (; i < messages.length && messages[i]?.role === 'tool'; i += 1) {
       const tm = messages[i]
       if (tm?.role !== 'tool') break
       const name = tm.name ?? toolNames.get(tm.tool_call_id)
       if (!name) throw new ConfigurationError('messages', `Gemini tool response ${tm.tool_call_id} is missing its function name`)
-      toolParts.push({ functionResponse: { id: tm.tool_call_id, name, response: tm.is_error ? { error: tm.content } : { output: tm.content } } })
+      // A screenshot result carries its summary as the function output; the pixels follow the
+      // function responses in the same user turn as inlineData parts, never as base64 text.
+      const shot = screenshotParts(tm.content)
+      const body = shot ? `${shot.text}\n(screenshot attached below as an image)` : tm.content
+      if (shot) for (const img of shot.images) shotParts.push({ inlineData: { mimeType: img.mediaType, data: img.data } })
+      toolParts.push({ functionResponse: { id: tm.tool_call_id, name, response: tm.is_error ? { error: body } : { output: body } } })
       unresolved.delete(tm.tool_call_id)
     }
-    toolParts.push(...missingFnResponses(unresolved))
+    toolParts.push(...missingFnResponses(unresolved), ...shotParts)
     unresolved.clear()
     appendContent(contents, 'user', toolParts)
   }

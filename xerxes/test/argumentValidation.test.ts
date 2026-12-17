@@ -69,8 +69,8 @@ test('validation coerces declared literals in place and still rejects the near-m
   expect(repaired.coerced).toEqual({ offset: 0, ratio: 1.5, replace_all: true, note: 'untyped stays as written' })
   expect(validateToolArguments('Edit', { level: '2' }, coercionSchema)).toMatchObject({ ok: true, coerced: { level: 2 } })
   expect(validateToolArguments('Edit', { level: '3' }, coercionSchema).error).toContain("parameter 'level'")
-  for (const v of ['', 'yes', 'on', '0', '1', null]) expect(validateToolArguments('Edit', { replace_all: v }, coercionSchema).ok).toBe(false)
-  for (const v of ['', '1.5', '1e3', ' 1', null, true]) expect(validateToolArguments('Edit', { offset: v }, coercionSchema).ok).toBe(false)
+  for (const v of ['', 'yes', 'on', '0', '1']) expect(validateToolArguments('Edit', { replace_all: v }, coercionSchema).ok).toBe(false)
+  for (const v of ['', '1.5', '1e3', ' 1', true]) expect(validateToolArguments('Edit', { offset: v }, coercionSchema).ok).toBe(false)
   expect(validateToolArguments('Edit', { offset: '1.5' }, coercionSchema).error).toContain("parameter 'offset' expected integer, got string")
   const clean: JsonObject = { offset: 3, replace_all: false }
   expect(validateToolArguments('Edit', clean, coercionSchema).coerced).toBe(clean)

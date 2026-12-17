@@ -248,6 +248,71 @@ function selectEdges<T>(items: readonly T[], limit: number): T[] {
   return [...items.slice(0, h), ...items.slice(-Math.max(1, limit - h))]
 }
 
+/** Head-first for file-like output (the answer is usually near the top), tail-first for commands (summaries and failures land last). */
+export type SpillPreviewMode = 'head' | 'tail'
+export interface SpillPreview {
+  /** Line-addressable rendering of the full result: the form written to disk, so preview line numbers match the file. */
+  readonly text: string
+  readonly preview: string
+  readonly mode: SpillPreviewMode
+  readonly totalLines: number
+  /** 1-based inclusive range of `text` lines left out of the preview; absent when the cut is by characters. */
+  readonly omittedLines?: { readonly first: number; readonly last: number }
+  readonly omittedChars: number
+}
+
+const SPILL_PRIMARY_SHARE = 0.85
+const SPILL_MARKER_RESERVE = 120
+
+export const spillPreviewMode = (toolName: string): SpillPreviewMode => (isCommandOrDiagnosticTool(toolName) ? 'tail' : 'head')
+
+/** Command JSON becomes readable stream text and other JSON is pretty-printed, so a spilled file can be paged by line. */
+export function renderSpillText(content: string): string {
+  const s = content.trimStart()
+  if (!s.startsWith('{') && !s.startsWith('[')) return content
+  let value: unknown
+  try { value = JSON.parse(content) } catch { return content }
+  if (isRecord(value) && (typeof value.stdout === 'string' || typeof value.stderr === 'string')) {
+    const meta: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value)) if (k !== 'stdout' && k !== 'stderr') meta[k] = v
+    const parts = [JSON.stringify(meta)]
+    if (typeof value.stdout === 'string' && value.stdout) parts.push('--- stdout ---', value.stdout.trimEnd())
+    if (typeof value.stderr === 'string' && value.stderr) parts.push('--- stderr ---', value.stderr.trimEnd())
+    return parts.join('\n')
+  }
+  try { return JSON.stringify(value, null, 2) ?? content } catch { return content }
+}
+
+/** Whole-line head/tail preview of an oversized result, with exact omitted line numbers for paging the spilled file. */
+export function spillToolResultPreview(toolName: string, content: string, maxChars: number): SpillPreview {
+  const budget = normalizedMaxChars(maxChars)
+  const mode = spillPreviewMode(toolName)
+  const text = renderSpillText(content)
+  const lines = text.split('\n')
+  const totalLines = text ? lines.length : 0
+  if (looksBinary(text)) return { text, preview: '[Binary-like tool result omitted from the preview.]', mode, totalLines, omittedChars: text.length }
+  if (text.length <= budget) return { text, preview: text, mode, totalLines, omittedChars: 0 }
+  const usable = Math.max(2, budget - SPILL_MARKER_RESERVE)
+  const primary = Math.floor(usable * SPILL_PRIMARY_SHARE)
+  const headBudget = mode === 'head' ? primary : usable - primary
+  const tailBudget = usable - headBudget
+  let h = 0
+  for (let used = 0; h < lines.length; h += 1) { const add = lines[h]!.length + 1; if (used + add > headBudget) break; used += add }
+  let t = 0
+  for (let used = 0; lines.length - t - 1 >= h; t += 1) { const add = lines[lines.length - 1 - t]!.length + 1; if (used + add > tailBudget) break; used += add }
+  if ((mode === 'head' ? h : t) > 0 && h + t < lines.length) {
+    const first = h + 1
+    const last = lines.length - t
+    const omittedChars = lines.slice(h, lines.length - t).join('\n').length
+    const marker = `[... lines ${first}-${last} omitted (${fmtInt(omittedChars)} chars) ...]`
+    return { text, preview: [...lines.slice(0, h), marker, ...lines.slice(lines.length - t)].join('\n'), mode, totalLines, omittedLines: { first, last }, omittedChars }
+  }
+  const head = safeSlicePrefix(text, headBudget)
+  const tail = safeSliceSuffix(text, tailBudget)
+  const omittedChars = Math.max(0, text.length - head.length - tail.length)
+  return { text, preview: `${head}\n[... ${fmtInt(omittedChars)} chars omitted ...]\n${tail}`, mode, totalLines, omittedChars }
+}
+
 function normalizedMaxChars(value: number | undefined): number {
   if (value === undefined) return DEFAULT_HEADROOM_PREVIEW_CHARS
   if (!Number.isFinite(value)) throw new RangeError('maxChars must be finite')

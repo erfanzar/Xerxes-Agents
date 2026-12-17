@@ -444,7 +444,7 @@ describe('Daemon v35 Swarm RPCs, /swarm slash commands, and live swarm_event str
       await wait(() => d.client.frames.slice(beforeTurn1).some(f => f.method === 'event' && f.params?.type === 'turn_end'))
       expect(d.client.frames.slice(beforeTurn1).filter(f => f.method === 'event' && f.params?.type === 'notification' && f.params.payload?.level === 'error').map(f => f.params?.payload?.message)).toEqual([])
       expect(seenToolNames[0]).toContain('swarm'); expect(seenUserMessages[0]).toContain('[Immortals Coordinator ACTIVE]')
-      expect(seenUserMessages[0]).toContain('swarm{action:"add"'); expect(seenUserMessages[0]).toContain('Do NOT use `AgentTool`, `SpawnAgentsTool`'); expect(seenUserMessages[0]).toContain('/immortals do it parallel')
+      expect(seenUserMessages[0]).toContain('swarm{action:"add"'); expect(seenUserMessages[0]).toContain('Do NOT use `AgentTool`, `SpawnAgents`,'); expect(seenUserMessages[0]).toContain('/immortals do it parallel')
       const transcript1 = (((await d.client.call('session.status', { session_key: 'immortals-goal-mode' })).session as Record<string, unknown>).transcript ?? []) as Array<{ content: unknown }>
       expect(transcript1[0]?.content).toBe('/immortals do it parallel'); const beforeTurn2 = d.client.frames.length
       await d.client.call('turn.submit', { session_key: 'immortals-goal-mode', text: 'working on round 69', display_text: 'working on round 69' }); await wait(() => turn2Entered)

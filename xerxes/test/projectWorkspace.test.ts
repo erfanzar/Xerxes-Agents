@@ -133,15 +133,15 @@ test('project commands and specialists are listed after normal context, not load
   await write('.xerxes/README.md', 'existing Xerxes notes')
   const ctx = await loadProjectAgentWorkspace(root)
   expect(onDemandLines(ctx.prompt)).toEqual([
-    '- `.agents/commands/team/a-first.md`', '- `.agents/commands/z-last.md`', '- `.agents/agents/build.md`',
+    '- `.agents/commands/team/a-first.md`', '- `.agents/commands/z-last.md`', '- `.agents/agents/build.md`', '- `.agents/references/guide.md`',
   ])
-  expect(ctx.loadedFiles).toHaveLength(5)
+  expect(ctx.loadedFiles).toHaveLength(4)
   expect(ctx.loadedFiles.some(p => /[\\/]\.agents[\\/](commands|agents)[\\/]/.test(p))).toBe(false)
-  for (const body of ['project rules', 'setup guide', 'format rules', 'team reference', 'existing Xerxes notes']) {
+  for (const body of ['project rules', 'setup guide', 'format rules', 'existing Xerxes notes']) {
     expect(ctx.prompt).toContain(body)
-    expect(ctx.prompt.indexOf(body)).toBeLessThan(ctx.prompt.indexOf('## On-demand project commands and specialists'))
+    expect(ctx.prompt.indexOf(body)).toBeLessThan(ctx.prompt.indexOf('## On-demand project files'))
   }
-  expect(ctx.prompt).not.toMatch(/COMMAND BODY|SPECIALIST BODY/)
+  expect(ctx.prompt).not.toMatch(/COMMAND BODY|SPECIALIST BODY|team reference/)
 }))
 
 test('a command-only catalog omits hidden, unsafe, nested-repo and symlink paths', () => inDir(async (root, write) => {

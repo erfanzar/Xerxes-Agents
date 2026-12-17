@@ -55,6 +55,35 @@ export interface UserMessage {
 export interface AssistantMessage {
   readonly role: 'assistant'; readonly content: MessageContent; readonly thinking?: string
   readonly thinking_signature?: string; readonly tool_calls?: readonly ToolCall[]
+  /**
+   * Provider reasoning blocks in stream order, each with its own signature, present only when a round
+   * produced more than one block. `thinking`/`thinking_signature` stay populated for UI and older readers.
+   */
+  readonly thinking_blocks?: readonly ThinkingBlock[]
+}
+
+/** One provider reasoning block: signed (or unsigned) visible thinking, or an opaque redacted block. */
+export type ThinkingBlock = { readonly thinking: string; readonly signature?: string } | { readonly redacted: string }
+
+/** Validate persisted/relayed reasoning blocks; undefined when the value is not a well-formed list. */
+export function parseThinkingBlocks(value: unknown): ThinkingBlock[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: ThinkingBlock[] = []
+  for (const b of value) {
+    if (!isRecord(b)) return undefined
+    const keys = Object.keys(b)
+    if (typeof b.redacted === 'string' && keys.length === 1) { out.push({ redacted: b.redacted }); continue }
+    if (typeof b.thinking !== 'string' || keys.some(k => k !== 'thinking' && k !== 'signature')) return undefined
+    if (b.signature !== undefined && typeof b.signature !== 'string') return undefined
+    out.push({ thinking: b.thinking, ...(typeof b.signature === 'string' ? { signature: b.signature } : {}) })
+  }
+  return out
+}
+
+/** Spread helper for message readers: `{ thinking_blocks }` only when the stored value is valid and non-empty. */
+export function thinkingBlocksField(value: unknown): { readonly thinking_blocks?: readonly ThinkingBlock[] } {
+  const blocks = parseThinkingBlocks(value)
+  return blocks?.length ? { thinking_blocks: blocks } : {}
 }
 export interface ToolMessage {
   readonly added_tool_names?: readonly string[]; readonly role: 'tool'; readonly content: string

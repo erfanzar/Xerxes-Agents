@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { PROVIDER_OMITTED_MESSAGE_FIELDS } from '../types/messages.js'
 import { screenshotParts } from './screenshotSuperseder.js'
 import { isRecord, lruGet, lruSet } from './shared.js'
 
@@ -225,10 +226,20 @@ function isMsgCacheValid(entry: MsgCacheEntry, record = entry.record): boolean {
   return true
 }
 
+/**
+ * Harness-only message fields that no provider converter puts on the wire
+ * (see PROVIDER_OMITTED_MESSAGE_FIELDS and messageToOpenAi). Counting them
+ * inflated the context estimate and pulled compaction forward.
+ */
+export const HARNESS_ONLY_MESSAGE_FIELDS: ReadonlySet<string> = new Set([
+  ...PROVIDER_OMITTED_MESSAGE_FIELDS,
+  'xerxes_compaction_summary', 'displayText', 'origin', 'added_tool_names', 'argumentsError',
+])
+
 function messageToText(m: Readonly<Record<string, unknown>>): string {
   let out = `${typeof m.role === 'string' ? m.role : ''}: ${contentToText(m.content)}`
   for (const key in m) {
-    if (!Object.hasOwn(m, key) || key === 'role' || key === 'content') continue
+    if (!Object.hasOwn(m, key) || key === 'role' || key === 'content' || HARNESS_ONLY_MESSAGE_FIELDS.has(key)) continue
     const v = m[key]
     if (v == null) continue
     const s = contentToText(v)

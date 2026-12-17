@@ -5,12 +5,15 @@ import { isJsonObject, type JsonObject } from '../types/toolCalls.js'
 
 export const ASSISTANT_TOOL_CALLS_MARKER = 'ASSISTANT_TOOL_CALLS'
 
-export interface MarkerToolCall { readonly id: string; readonly input: JsonObject; readonly name: string }
+/** `error` is set when the arguments could not be parsed; such a call must be answered with the error, never run with `input`. */
+export interface MarkerToolCall { readonly id: string; readonly input: JsonObject; readonly name: string; readonly error?: string }
 export interface MarkerExtraction { readonly text: string; readonly toolCalls: readonly MarkerToolCall[] }
 
 const INVOKE_RE = /<invoke\s+name=(["'])(.*?)\1[^>]*>([\s\S]*?)<\/invoke>/gi
 const PARAM_RE = /<parameter\s+name=(["'])(.*?)\1[^>]*>([\s\S]*?)<\/parameter>/gi
-const SYS_REMINDER_TAG_RE = /<(\/?)system-reminder\b([^>]*)>/gi
+// Harness-authority tags a tool result could forge: system reminders and the turn-context envelope.
+const SYS_REMINDER_TAG_RE = /<\s*(\/?)\s*(system-reminder|turn-context)\b([^>]*)>/gi
+const MAX_ARGUMENT_EXCERPT_CHARS = 120
 
 export function extractAssistantToolCallMarkers(text: string, idPrefix = 'call_marker'): MarkerExtraction {
   const calls: MarkerToolCall[] = []
@@ -53,9 +56,9 @@ export function stripAssistantToolCallMarkers(text: string): string {
 }
 
 export function neutralizeSystemReminders(text: string): string {
-  if (!text.includes('system-reminder') && !text.includes('SYSTEM-REMINDER') && !/system-reminder/i.test(text)) return text
-  return text.replace(SYS_REMINDER_TAG_RE, (_m, closing: string, attrs: string) =>
-    `[${closing}untrusted-system-reminder${attrs.replace(/\/\s*$/, '').trimEnd()}]`)
+  if (!/system-reminder|turn-context/i.test(text)) return text
+  return text.replace(SYS_REMINDER_TAG_RE, (_m, closing: string, tag: string, attrs: string) =>
+    `[${closing}untrusted-${tag.toLowerCase()}${attrs.replace(/\/\s*$/, '').trimEnd()}]`)
 }
 
 function normalizeMarkerCall(value: unknown, fallbackId: string): MarkerToolCall | undefined {
@@ -63,13 +66,25 @@ function normalizeMarkerCall(value: unknown, fallbackId: string): MarkerToolCall
   const fn = isJsonObject(value.function) ? value.function : undefined
   const name = str(fn?.name) || str(value.name) || str(value.tool_name)
   if (!name) return undefined
+  const id = str(value.id) || str(value.tool_call_id) || fallbackId
   const raw = fn?.arguments ?? value.input ?? value.arguments
-  let input: JsonObject = {}
-  if (isJsonObject(raw)) input = raw
-  else if (typeof raw === 'string') {
-    try { const parsed: unknown = JSON.parse(raw); if (isJsonObject(parsed)) input = parsed } catch { /* {} */ }
+  if (raw === undefined || raw === null || isJsonObject(raw)) return { id, name, input: raw ?? {} }
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return { id, name, input: {} }
+    let parsed: unknown
+    try { parsed = JSON.parse(raw) } catch (error) {
+      return { id, name, input: {}, error: argumentError(name, error instanceof Error ? error.message : String(error), raw) }
+    }
+    if (isJsonObject(parsed)) return { id, name, input: parsed }
+    return { id, name, input: {}, error: argumentError(name, 'arguments must be a JSON object', raw) }
   }
-  return { id: str(value.id) || str(value.tool_call_id) || fallbackId, name, input }
+  return { id, name, input: {}, error: argumentError(name, 'arguments must be a JSON object', JSON.stringify(raw)) }
+}
+
+function argumentError(name: string, reason: string, raw: string): string {
+  const flat = raw.replace(/\s+/gu, ' ').trim()
+  const excerpt = flat.length > MAX_ARGUMENT_EXCERPT_CHARS ? `${flat.slice(0, MAX_ARGUMENT_EXCERPT_CHARS)}…` : flat
+  return `Arguments for tool ${name} could not be parsed (${reason}). Received: ${excerpt}. The call was not run; re-issue it with the arguments as one valid JSON object.`
 }
 
 function decodeParameterValue(value: string): JsonObject[string] {

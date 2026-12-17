@@ -21,7 +21,8 @@ const READ_ONLY = ['ReadFile', 'GrepTool', 'ListDir', 'check_command', 'agent_me
 const WRITERS = ['exec_command', 'WriteFile', 'ApplyPatchTool', 'SkillTool']
 
 function registry(outputs: (name: string, args: JsonObject, nth: number) => string, deferred = false): ToolRegistry {
-  const tools = new ToolRegistry({ deferredToolLoading: deferred })
+  // Under deferred loading the registry's core set, not each tool's `defer`, decides what is loaded; keep these fixtures loaded.
+  const tools = new ToolRegistry({ deferredToolLoading: deferred, coreToolNames: ['ToolSearchTool', 'TodoWriteTool', ...READ_ONLY.filter(n => !n.startsWith('agent_memory')), ...WRITERS] })
   registerClaudeWorkflowTools(tools)
   let n = 0
   for (const name of [...READ_ONLY, ...WRITERS]) {

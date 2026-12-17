@@ -8,15 +8,17 @@ import { asRecord, finiteNumber, stringValue } from '../core/parse.js'
 import { cacheableSystemPrompt, markLastMessageForCache, wrapSystemSegmentsWithCache, wrapToolsWithCache } from '../streaming/promptCaching.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import { messageText, type ChatMessage, type ContentPart, type MessageContent } from '../types/messages.js'
-import { isJsonObject, parseToolArguments, type JsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
+import { isJsonObject, type JsonObject, type ToolCall, type ToolDefinition } from '../types/toolCalls.js'
 import { internalSseData, type CompletionRequest, type FetchImplementation, type LlmClient, type LlmCompletion, type LlmDelta, type TokenUsage } from './client.js'
 import { credentialFingerprint } from './credentialFingerprint.js'
 import { anthropicSupportsToolReferences, splitDeferredTools, type DeferredToolSplit } from './deferredTools.js'
 import { httpErrorBody } from './httpErrorBody.js'
 import { wireCapability } from './modelsDev.js'
 import { assertOutputTokenLimit } from './outputTokenLimit.js'
+import { DEFAULT_MAX_OUTPUT_TOKENS } from './outputTokens.js'
+import { MODEL_REFUSAL_CODE } from '../runtime/errorClassifier.js'
 import { bareModel, getApiKey } from './providerRegistry.js'
-import { parseStreamingJson } from './streamingJson.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 
 export interface AnthropicClientOptions {
   readonly apiKey?: string
@@ -37,6 +39,7 @@ type AnthropicToolResultContent = string | readonly (
 export type AnthropicContentBlock =
   | { readonly text: string; readonly type: 'text' }
   | { readonly source: { readonly data: string; readonly media_type: string; readonly type: 'base64' }; readonly type: 'image' }
+  | { readonly source: { readonly type: 'url'; readonly url: string }; readonly type: 'image' }
   | { readonly input: JsonObject; readonly id: string; readonly name: string; readonly type: 'tool_use' }
   | { readonly content: AnthropicToolResultContent; readonly is_error?: boolean; readonly tool_use_id: string; readonly type: 'tool_result' }
   | { readonly content: readonly { readonly tool_name: string; readonly type: 'tool_reference' }[]; readonly is_error?: boolean; readonly tool_use_id: string; readonly type: 'tool_result' }
@@ -80,7 +83,9 @@ function anthropicContentPart(part: ContentPart): AnthropicContentBlock[] {
   const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(part.image_url.url)
   return m?.[1] && m[2]
     ? [{ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2].replaceAll(/\s/g, '') } }]
-    : [{ type: 'text', text: `[Image: ${part.image_url.url}]` }]
+    : /^https?:\/\//i.test(part.image_url.url)
+      ? [{ type: 'image', source: { type: 'url', url: part.image_url.url } }]
+      : [{ type: 'text', text: `[Image: ${part.image_url.url}]` }]
 }
 
 function anthropicUserContent(content: MessageContent): AnthropicContent {
@@ -115,9 +120,17 @@ export function messagesToAnthropic(messages: readonly ChatMessage[], options: A
     }
     if (m.role === 'assistant') {
       const blocks: AnthropicContentBlock[] = []
-      const redacted = anthropicRedactedThinking(m.thinking_signature)
-      if (thinkingEnabled && redacted) blocks.push(redacted)
-      else if (thinkingEnabled && m.thinking && m.thinking_signature) blocks.push({ type: 'thinking', thinking: m.thinking, signature: m.thinking_signature })
+      if (thinkingEnabled && m.thinking_blocks?.length) {
+        // Several reasoning blocks: replay each in order with its own signature. Unsigned text cannot be replayed.
+        for (const b of m.thinking_blocks) {
+          if ('redacted' in b) blocks.push({ type: 'redacted_thinking', data: b.redacted })
+          else if (b.signature) blocks.push({ type: 'thinking', thinking: b.thinking, signature: b.signature })
+        }
+      } else {
+        const redacted = anthropicRedactedThinking(m.thinking_signature)
+        if (thinkingEnabled && redacted) blocks.push(redacted)
+        else if (thinkingEnabled && m.thinking && m.thinking_signature) blocks.push({ type: 'thinking', thinking: m.thinking, signature: m.thinking_signature })
+      }
       const text = messageText(m)
       if (text) blocks.push({ type: 'text', text })
       for (const c of m.tool_calls ?? []) { blocks.push({ type: 'tool_use', id: c.id, name: normalize(c.function.name), input: c.function.arguments }); unresolved.add(c.id) }
@@ -157,8 +170,32 @@ function planAnthropicThinking(request: CompletionRequest, provider: string): An
     effort: adaptive && effortRaw && effortRaw !== 'on' && r!.efforts.includes(effortRaw) ? effortRaw : undefined,
     reasoningModel: r?.supported ?? true,
     requested,
-    budgetTokens: request.thinking === undefined ? undefined : request.thinking.budgetTokens ?? 10_000,
+    budgetTokens: request.thinking === undefined ? undefined : request.thinking.budgetTokens ?? effortThinkingBudget(effortRaw),
   }
+}
+
+// Budget-type (non-adaptive) models only take budget_tokens, so graded effort must map to
+// distinct budgets; an explicit budgetTokens always wins.
+const EFFORT_BUDGETS: Readonly<Record<string, number>> = {
+  minimal: 1_024, low: 4_096, on: 10_000, medium: 10_000, high: 20_000, xhigh: 32_000, max: 48_000,
+}
+export const effortThinkingBudget = (effort: string | undefined): number => EFFORT_BUDGETS[effort ?? ''] ?? 10_000
+
+const THINKING_REPLY_HEADROOM = 4_096
+const MIN_THINKING_BUDGET = 1_024
+
+/** Shrink a thinking budget so budget + reply headroom fits the model's known output limit (never below 1024). */
+function fitThinkingBudget(budget: number | undefined, request: CompletionRequest, provider: string): number | undefined {
+  if (budget === undefined) return undefined
+  const limit = wireCapability({ provider, model: request.model }).maxOutputTokens
+  if (limit === undefined || !Number.isSafeInteger(limit) || limit <= 0) return budget
+  return Math.max(MIN_THINKING_BUDGET, Math.min(budget, limit - THINKING_REPLY_HEADROOM))
+}
+
+/** Default reply cap when the caller sets none: the shared 32k default, clamped to the model's known output limit. */
+function defaultAnthropicMaxTokens(request: CompletionRequest, provider: string): number {
+  const limit = wireCapability({ provider, model: request.model }).maxOutputTokens
+  return limit !== undefined && Number.isSafeInteger(limit) && limit > 0 ? Math.min(DEFAULT_MAX_OUTPUT_TOKENS, limit) : DEFAULT_MAX_OUTPUT_TOKENS
 }
 
 const toolToAnthropic = (tool: ToolDefinition, deferLoading: boolean, normalize: (n: string) => string): Record<string, unknown> => ({
@@ -178,10 +215,10 @@ function anthropicRequestPayload(
   provider: string,
 ): Record<string, unknown> {
   const plan = planAnthropicThinking(request, provider)
-  const thinkingBudget = plan.requested && !plan.adaptive ? plan.budgetTokens : undefined
+  const thinkingBudget = plan.requested && !plan.adaptive ? fitThinkingBudget(plan.budgetTokens, request, provider) : undefined
   const payload: Record<string, unknown> = {
     model: bareModel(request.model),
-    max_tokens: thinkingBudget === undefined ? request.maxTokens ?? 2048 : Math.max(request.maxTokens ?? 0, thinkingBudget + 4_096),
+    max_tokens: thinkingBudget === undefined ? request.maxTokens ?? defaultAnthropicMaxTokens(request, provider) : Math.max(request.maxTokens ?? 0, thinkingBudget + THINKING_REPLY_HEADROOM),
     messages: promptCaching ? markLastMessageForCache(converted.messages as never) as never : converted.messages,
     stream,
   }
@@ -390,18 +427,25 @@ function anthropicHttpError(message: string, response: Response): ProviderError 
 
 function anthropicFinishReason(stopReason: string, explanation = ''): string {
   if (stopReason === 'end_turn' || stopReason === 'stop_sequence' || stopReason === 'pause_turn') return 'stop'
-  if (stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded') return 'length'
+  if (stopReason === 'max_tokens') return 'length'
+  // The prompt filled the window: a larger reply cap cannot help, so surface it as an
+  // overflow error (classifier -> CONTEXT_OVERFLOW) and let the loop compact instead.
+  if (stopReason === 'model_context_window_exceeded') {
+    throw new ProviderError('anthropic', 'context window exceeded (model_context_window_exceeded): the prompt left no room for output')
+  }
   if (stopReason === 'tool_use') return 'tool_calls'
-  if (stopReason === 'refusal' || stopReason === 'sensitive') throw new ProviderError('anthropic', explanation || `provider stopped with: ${stopReason}`)
+  if (stopReason === 'refusal' || stopReason === 'sensitive') {
+    // The model chose to stop; the provider is healthy. Classified FATAL (code model_refusal), never retried.
+    throw new ProviderError('anthropic', `the model declined to continue this request (${stopReason})${explanation ? `: ${explanation}` : '.'}`, undefined, { code: MODEL_REFUSAL_CODE })
+  }
   return stopReason
 }
 
 function completeToolCalls(calls: Map<number, PendingToolCall>): ToolCall[] {
   return [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => {
     if (!call.name) throw new ProviderError('anthropic', 'tool_use block missing a name')
-    const partial = parseStreamingJson(call.arguments)
-    const args = isJsonObject(partial) ? partial : parseToolArguments(call.arguments)
-    return { id: call.id ?? deterministicToolCallId(call.name, args), type: 'function', function: { name: call.name, arguments: args } }
+    const parse = finalToolArguments(call.arguments), args = parse.arguments
+    return { id: call.id ?? deterministicToolCallId(call.name, args), type: 'function', function: { name: call.name, arguments: args }, ...argumentsErrorField(parse) }
   })
 }
 

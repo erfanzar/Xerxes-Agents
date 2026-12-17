@@ -52,9 +52,17 @@ async function runOneShot(
 
 test('one-shot CLI exposes native subagents and their catalog to the main model', async () => {
   const requests: Array<Record<string, unknown>> = []
+  let calledCatalog = false
   const { stdout, stderr, exitCode } = await runOneShot('xerxes-bun-cli-oneshot-', 'inspect independent paths', async req => {
-    requests.push(await req.json() as Record<string, unknown>)
-    if (requests.length === 1) return toolCallResponse('catalog', 'list_available_models', { include_usage: false, provider_profile: '', query: '', offset: 0, limit: 1, revision: '' })
+    const body = await req.json() as Record<string, unknown>
+    requests.push(body)
+    const toolNames = (Array.isArray(body.tools) ? body.tools : []).map(t => (t as { function?: { name?: string } }).function?.name)
+    if (!calledCatalog) {
+      // Deferred loading is the default: list_available_models loads through an exact-name ToolSearchTool call first.
+      if (!toolNames.includes('list_available_models')) return toolCallResponse('search', 'ToolSearchTool', { query: 'list_available_models' })
+      calledCatalog = true
+      return toolCallResponse('catalog', 'list_available_models', { include_usage: false, provider_profile: '', query: '', offset: 0, limit: 1, revision: '' })
+    }
     return sseResponse([{ choices: [{ delta: { content: 'one-shot ready' }, finish_reason: 'stop' }] }])
   }, {
     setup: async ({ home, project }) => {
@@ -65,14 +73,14 @@ test('one-shot CLI exposes native subagents and their catalog to the main model'
       await saveTrustedHashes({ [canonical]: await hashSkillFile(canonical) }, { skillsDirectory: join(home, 'skills') })
     },
   })
-  expect(exitCode).toBe(0); expect(stderr).toBe(''); expect(stdout).toBe('one-shot ready\n'); expect(requests).toHaveLength(2)
-  expect(JSON.stringify(requests[1]?.messages)).toContain('configured_profiles')
-  expect(JSON.stringify(requests[1]?.messages)).not.toContain('Model inventory requires a session')
+  expect(exitCode).toBe(0); expect(stderr).toBe(''); expect(stdout).toBe('one-shot ready\n'); expect(calledCatalog).toBeTrue()
+  expect(JSON.stringify(requests.at(-1)?.messages)).toContain('configured_profiles')
+  expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain('Model inventory requires a session')
   const tools = Array.isArray(requests[0]?.tools) ? requests[0].tools : []
   expect(tools).toEqual(expect.arrayContaining(['AgentTool', 'SpawnAgents', 'AwaitAgents', 'SkillTool'].map(name => expect.objectContaining({ function: expect.objectContaining({ name }) }))))
   const messages = Array.isArray(requests[0]?.messages) ? requests[0].messages : []
   const system = messages.find((m): m is { content: string; role: string } => typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'system' && typeof (m as { content?: unknown }).content === 'string')
-  expect(system?.content).toContain('On non-trivial turns, delegate independent work that materially helps without being asked')
+  expect(system?.content).toContain('Delegate on your own initiative; the user does not need to ask for agents.')
   expect(system?.content).toContain('Available subagent types:')
   expect(system?.content).toContain('- reviewer: Independent read-only code review')
   expect(system?.content).toContain('demo-skill: Demonstrate live skill discovery.')

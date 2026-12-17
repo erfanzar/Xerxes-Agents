@@ -1,6 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { screenshotParts, type ScreenshotParts } from '../context/screenshotSuperseder.js'
 import { ValidationError } from '../core/errors.js'
 import type { ChatMessage, ContentPart, MessageContent } from '../types/messages.js'
 import { isJsonObject, toolCallToOpenAi, type JsonObject, type OpenAiToolCall, type ToolCall } from '../types/toolCalls.js'
@@ -72,7 +73,42 @@ export function messagesToOpenAi(messages: readonly NeutralMessage[], system?: s
       result.push({ role: 'tool', content: m.content, tool_call_id: m.tool_call_id, ...(m.name === undefined ? {} : { name: m.name }) })
     }
   }
-  return result
+  return splitScreenshotToolMessages(result)
+}
+
+/** User turn carrying the real image parts split out of screenshot tool results. */
+export interface ScreenshotImageFollowUp { readonly content: ContentPart[]; readonly role: 'user' }
+
+/** Image parts (with a short caption naming the tool call) for one parsed screenshot envelope. */
+export function screenshotImageParts(toolCallId: string, shot: ScreenshotParts): ContentPart[] {
+  return [
+    { type: 'text', text: `Screenshot attached by tool call ${toolCallId}:` },
+    ...shot.images.map((img): ContentPart => ({ type: 'image_url', image_url: { url: `data:${img.mediaType};base64,${img.data}` } })),
+  ]
+}
+
+/**
+ * Chat Completions tool messages are text-only, so a `_multimodal` screenshot
+ * envelope would otherwise reach the model as raw base64 JSON. Each such tool
+ * message keeps only the text summary, and the images follow in ONE user
+ * message placed just before the next user/assistant message (or at the end),
+ * so every assistant tool_call is still answered before any user turn. Other
+ * interleaved messages (e.g. Kimi deferred-tool system entries) stay in place.
+ */
+export function splitScreenshotToolMessages<T extends object>(messages: readonly T[]): (ScreenshotImageFollowUp | T)[] {
+  const out: (ScreenshotImageFollowUp | T)[] = []
+  let pending: ContentPart[] = []
+  const flush = (): void => { if (pending.length) { out.push({ role: 'user', content: pending }); pending = [] } }
+  for (const m of messages) {
+    const fields = m as { readonly content?: unknown; readonly role?: unknown; readonly tool_call_id?: unknown }
+    if (fields.role === 'user' || fields.role === 'assistant') flush()
+    const shot = fields.role === 'tool' ? screenshotParts(fields.content) : undefined
+    if (!shot) { out.push(m); continue }
+    out.push({ ...m, content: shot.text })
+    pending.push(...screenshotImageParts(typeof fields.tool_call_id === 'string' ? fields.tool_call_id : 'unknown', shot))
+  }
+  flush()
+  return out
 }
 
 export function messagesFromOpenAi(messages: readonly OpenAiMessageInput[], options: OpenAiMessageDecodeOptions = {}): ChatMessage[] {

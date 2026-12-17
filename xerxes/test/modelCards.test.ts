@@ -35,7 +35,7 @@ test('each Bonsai id resolves to one card, and every consumer reads that card', 
     expect(card.id).toBe(id)
     expect(seenEverywhere(model)).toEqual({
       card: id, sampling: card.sampling?.source, output: card.maxOutputTokens, prompt: 'lean', escalation: 'on',
-      nativeDefaults: card.sampling ? {} : { temperature: 0.6, top_k: 64 },
+      nativeDefaults: {},
     })
   }
 })
@@ -56,7 +56,7 @@ test('a model without a card is unchanged: no sampling, no output cap, the windo
   for (const model of ['qwen3-27b', 'gpt-4o-mini', 'claude-sonnet-5-5', 'llama-3.1-8b']) {
     expect(modelCard(model)).toBe(DEFAULT_CARD)
     expect(seenEverywhere(model)).toEqual({
-      card: 'default', sampling: undefined, output: undefined, prompt: 'full', escalation: 'off', nativeDefaults: { temperature: 0.6, top_k: 64 },
+      card: 'default', sampling: undefined, output: undefined, prompt: 'full', escalation: 'off', nativeDefaults: {},
     })
     expect(automaticPromptProfile({ model, contextLimit: 16_384 })).toBe('lean')
   }
@@ -111,7 +111,8 @@ test('the card report names what set each value', () => {
 })
 
 test('a model without a card reports Xerxes defaults, not the values the daemon materialized', () => {
-  const report = modelCardReport({ model: 'gpt-4o-mini', runtime: {}, env: {}, samplingSet: { temperature: 0.6, top_k: 64 } })
+  // Xerxes materializes 0.6 / top_k 64 only for a local engine, so the route is local here.
+  const report = modelCardReport({ model: 'gpt-4o-mini', runtime: { provider: 'custom', base_url: 'http://127.0.0.1:1234/v1' }, env: {}, samplingSet: { temperature: 0.6, top_k: 64 } })
   expect(formatModelCardReport(report)).toStartWith("No model card for `gpt-4o-mini`: Xerxes's general defaults apply.")
   expect(report.settings.find(s => s.name === 'Sampling')).toMatchObject({ card: '—', effective: 'temperature 0.6, top_k 64', from: 'Xerxes default' })
   expect(report.settings.some(s => s.name === 'Local builds')).toBe(false)

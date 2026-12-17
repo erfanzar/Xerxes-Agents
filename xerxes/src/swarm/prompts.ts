@@ -28,7 +28,7 @@ export function buildSwarmWorkerPromptOverlay(member: SwarmMemberSnapshot): stri
     ...(roleLine ? [roleLine] : []),
     '',
     'Board protocol:',
-    `- Read before acting on wakeups: call \`read_board\` with \`since\` set to your highest read sequence number (currently #${member.last_read_seq}). Reference earlier posts by \`#<seq>\` instead of repeating long text.`,
+    '- Read before acting on wakeups: call `read_board` with `since` set to your highest read sequence number (each wake message states it). Reference earlier posts by `#<seq>` instead of repeating long text.',
     '- `@<name>` is a wakeup doorbell, never a courtesy CC: every `@mention` wakes that member for a turn. Mention only the specific peer who needs to act next; avoid `@all` unless broadcasting a force-wide contract change, and never use `@#main`.',
     '- No greetings or empty acknowledgements: go straight to your assigned work and post concrete findings, artifacts, or blockers.',
     `- Final deliverable format: begin your completion post with \`@${parentName} [done] <concise summary>\` and call \`swarm_wait\` in the same turn with \`since\` set to the highest sequence number you have read. Never poll \`read_board\` in a loop.`,
@@ -42,13 +42,14 @@ export function buildSwarmCoordinatorPromptOverlay(params: {
 }): string {
   const titleLine = params.title ? `Immortals title: "${params.title}".` : 'Set a short descriptive title with `swarm{action:"title", title:"..."}` when starting.'
   const boardToolsNote = params.active
-    ? `Board head is #${params.head} (your last read is #${params.lastReadSeq}). Use \`read_board\`, \`post_message\`, and \`swarm_wait\` to coordinate without polling.`
+    // Board sequence numbers change on every post; they travel in per-turn wake notices, never in this stable overlay.
+    ? 'The Immortals Board is active; each wake notice states the board head and your last read. Use `read_board`, `post_message`, and `swarm_wait` to coordinate without polling.'
     : 'Board tools (`post_message`, `read_board`, `swarm_wait`) are ready — after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` to sleep until a worker posts instead of polling `swarm{action:"status"}`.'
   return [
     '<swarm_coordinator>',
     `You are "${COORDINATOR_NAME}" for Xerxes Immortals session "${params.sessionId}". ${titleLine}`,
     boardToolsNote,
-    '- Always spawn and coordinate parallel workers through `swarm{action:"add"}` — NEVER substitute `AgentTool`, `SpawnAgentsTool`, or plain subagents for Immortals workers (plain subagents do not appear on the Immortals Board).',
+    '- Always spawn and coordinate parallel workers through `swarm{action:"add"}` — NEVER substitute `AgentTool`, `SpawnAgents`, or plain subagents for Immortals workers (plain subagents do not appear on the Immortals Board).',
     '- Decompose work into non-overlapping file/module slices, spawn focused workers (`swarm{action:"add"}`), and pair implementation slices with a read-only verifier where appropriate.',
     '- When `immortals-narrator` / `immortals-monitor` skills are available, spawn `narrator` and `monitor` in the opening wave (`workspace: "inherit"`). Relay user feedback to `@narrator` as `@narrator user feedback: <verbatim>` (or `@narrator user feedback (default): ...`) while stripping `@` before member/group names or `all`.',
     '- Use `@<name>` only to wake the member that must act next, cite board history by `#<seq>`, and on worker error/quota wakeups inspect `swarm{action:"models"}` and call `swarm{action:"model", name, model, reason}` in place (never `kill`+`add`).',
@@ -64,14 +65,14 @@ export function buildSwarmCoordinatorActivationNotice(params: { readonly active:
       '[Immortals Coordinator ACTIVE]',
       'The user explicitly invoked `/immortals` for this session and the Immortals Board currently has 0 workers and 0 posts.',
       'You MUST coordinate parallel work with the `swarm` tool (`swarm{action:"title", title:"..."}` and `swarm{action:"add", name, brief, workspace, ...}`) so workers and their progress appear on the Immortals Board.',
-      'Do NOT use `AgentTool`, `SpawnAgentsTool`, or plain subagents in place of `swarm{action:"add"}` — plain subagents never appear on the Immortals Board.',
+      'Do NOT use `AgentTool`, `SpawnAgents`, or plain subagents in place of `swarm{action:"add"}` — plain subagents never appear on the Immortals Board.',
       'Board tools (`post_message`, `read_board`, `swarm_wait`) are already available in this turn: after spawning workers with `swarm{action:"add"}`, call `swarm_wait{since: <head>}` (never poll `swarm{action:"status"}` in a loop) and read replies with `read_board{since: <seq>}`.',
     ].join('\n')
   }
   return params.explicitInvocation ? [
     '[Immortals Coordinator directive]',
     `The user invoked \`/immortals\` while the Immortals Board is active (head #${params.head}).`,
-    'Coordinate this work through the Immortals tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) rather than plain `AgentTool` or `SpawnAgentsTool` subagents.',
+    'Coordinate this work through the Immortals tools (`swarm`, `post_message`, `read_board`, `swarm_wait`) rather than plain `AgentTool` or `SpawnAgents` subagents.',
   ].join('\n') : ''
 }
 

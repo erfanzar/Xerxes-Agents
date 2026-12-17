@@ -3,7 +3,8 @@
 
 import { expect, test } from 'bun:test'
 
-import { INTERRUPTED_TOOL_RESULT, daemonTranscriptRecord, normalizeDaemonTranscript } from '../src/session/daemonTranscript.js'
+import { daemonTranscriptRecord, normalizeDaemonTranscript } from '../src/session/daemonTranscript.js'
+import { interruptedToolResult } from '../src/session/resumeRepair.js'
 
 test('transcript normalization preserves complete model history while tail-capping auxiliary buffers', () => {
   const messages = [
@@ -45,7 +46,7 @@ test('resume safety backfills only an interrupted tool call with an explicit sen
       tool_calls: [{ id: 'complete', name: 'ReadFile', input: { path: 'README.md' } }, { id: 'interrupted', name: 'GrepTool', input: { pattern: 'TODO' } }]
     },
     { role: 'tool', tool_call_id: 'complete', name: 'ReadFile', content: 'actual file contents' },
-    { role: 'tool', tool_call_id: 'interrupted', content: INTERRUPTED_TOOL_RESULT },
+    { role: 'tool', tool_call_id: 'interrupted', name: 'GrepTool', content: interruptedToolResult('GrepTool'), is_error: true },
   ])
   expect(normalized.pendingResumeReplays).toEqual([{ tool_call_id: 'interrupted', name: 'GrepTool', arguments: '{"pattern":"TODO"}' }])
 })

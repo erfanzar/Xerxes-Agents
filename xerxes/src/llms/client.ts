@@ -14,13 +14,14 @@ import { isPluginLlmProviderFactory } from '../extensions/plugins.js'
 import type { PluginLlmProviderFactory, PluginLlmProviderOptions, PluginLlmProviderRegistry } from '../extensions/plugins.js'
 import { reportedContextLimit } from '../runtime/errorClassifier.js'
 import { assertNotLocalOnly, localOnlyActive, localOnlyRefusal } from '../runtime/localOnly.js'
+import { screenshotParts } from '../context/screenshotSuperseder.js'
+import { screenshotImageParts, splitScreenshotToolMessages } from '../streaming/messages.js'
 import type { SystemPromptSegment } from '../streaming/promptCaching.js'
 import { SSEParser } from '../streaming/sse.js'
 import { deterministicToolCallId } from '../streaming/toolCallIds.js'
 import type { ChatMessage, MessageContent, OpenAiChatMessage } from '../types/messages.js'
 import { messageText, messagesToOpenAi } from '../types/messages.js'
 import type { JsonObject, ToolCall, ToolChoice, ToolDefinition } from '../types/toolCalls.js'
-import { isJsonObject, parseToolArguments } from '../types/toolCalls.js'
 import { AnthropicMessagesClient } from './anthropic.js'
 import { AzureOpenAiClient } from './azureOpenAi.js'
 import { BedrockConverseClient } from './bedrock.js'
@@ -47,7 +48,7 @@ import {
 import { DEFAULT_RADIUS_GATEWAY } from './radiusGateway.js'
 import { isGradedEffort } from './reasoningLevels.js'
 import { DEFAULT_TEMPERATURE, publishedSampling, publishedSamplingProfile } from './samplingDefaults.js'
-import { parseStreamingJson } from './streamingJson.js'
+import { argumentsErrorField, finalToolArguments } from './streamingJson.js'
 import { GoogleVertexClient } from './vertex.js'
 
 // ── Neutral LLM Contracts ───────────────────────────────────────────────
@@ -1145,7 +1146,12 @@ function messagesToResponsesInput(
   const input: Record<string, unknown>[] = []
   const customCallIds = new Set<string>()
   const loadedToolNames = new Set<string>()
+  // Screenshot images split out of function_call_output (text-only) go into ONE
+  // user message after the tool-output run, before the next user/assistant item.
+  let pendingImages: Record<string, unknown>[] = []
+  const flushImages = (): void => { if (pendingImages.length) { input.push({ role: 'user', content: pendingImages }); pendingImages = [] } }
   for (const m of messages) {
+    if (m.role !== 'tool') flushImages()
     if (m.role === 'assistant') {
       const reasoning = responsesReasoningItem(m.thinking_signature)
       if (reasoning) input.push(reasoning)
@@ -1163,7 +1169,9 @@ function messagesToResponsesInput(
       continue
     }
     if (m.role === 'tool') {
-      input.push({ type: customCallIds.has(m.tool_call_id) ? 'custom_tool_call_output' : 'function_call_output', call_id: m.tool_call_id, output: m.content })
+      const shot = screenshotParts(m.content)
+      input.push({ type: customCallIds.has(m.tool_call_id) ? 'custom_tool_call_output' : 'function_call_output', call_id: m.tool_call_id, output: shot ? shot.text : m.content })
+      if (shot) pendingImages.push(...responsesMessageContent(screenshotImageParts(m.tool_call_id, shot)) as Record<string, unknown>[])
       if (deferredMode !== undefined) {
         const names = (m.added_tool_names ?? []).filter(n => deferredTools.has(n) && !loadedToolNames.has(n))
         if (names.length) {
@@ -1177,6 +1185,7 @@ function messagesToResponsesInput(
     }
     input.push({ role: m.role, content: responsesMessageContent(m.content) })
   }
+  flushImages()
   return input
 }
 
@@ -1243,7 +1252,6 @@ function responsesPayload(request: CompletionRequest, providerName: ProviderName
   }
   addResponsesSampling(payload, request, providerName)
   if (request.serviceTier !== undefined) payload.service_tier = request.serviceTier
-  if (isGradedEffort(request.thinking?.effort) && request.thinking?.effort !== 'none') payload.include = ['reasoning.encrypted_content']
   if (request.tools?.length) {
     const wireTools = deferredMode === undefined ? request.tools : deferredSplit.immediate
     if (wireTools.length) payload.tools = wireTools.map(t => responsesToolDefinition(t, grammarSupport))
@@ -1259,8 +1267,29 @@ function responsesPayload(request: CompletionRequest, providerName: ProviderName
     delete payload.top_p
     payload.store = false
   }
+  applyReasoningReplay(payload, request, providerName)
   assertOutputTokenLimit(request, payload.max_output_tokens)
   return payload
+}
+
+/**
+ * With store:false the server keeps no reasoning items, so a replayed item resolves only through
+ * its encrypted_content. Ask for it whenever reasoning can happen (Codex models reason even with
+ * no effort set), and drop a replayed reasoning item that lacks it, since the API would reject
+ * the whole request. With store:true, stored items replay by id and only graded effort asks.
+ */
+function applyReasoningReplay(payload: Record<string, unknown>, request: CompletionRequest, providerName: ProviderName): void {
+  const effort = request.thinking?.effort?.trim().toLowerCase()
+  const off = effort === 'off' || effort === 'none'
+  const stateless = payload.store === false
+  const canReason = wireCapability({ provider: providerName, model: request.model }).reasoning?.supported !== false
+  if (!off && (isGradedEffort(effort) || (stateless && canReason))) payload.include = ['reasoning.encrypted_content']
+  if (stateless && Array.isArray(payload.input)) {
+    payload.input = (payload.input as unknown[]).filter(item => {
+      const r = asRecord(item)
+      return r.type !== 'reasoning' || (typeof r.encrypted_content === 'string' && r.encrypted_content !== '')
+    })
+  }
 }
 
 function providerCacheKey(sessionId: string): string {
@@ -1331,7 +1360,7 @@ function openAiCompatiblePayload(request: CompletionRequest, providerName: Provi
   const baseMessages = openAiMessagesForProvider(request.messages, providerName, grammarProperties)
   const payload: Record<string, unknown> = {
     model: providerModel(request.model, providerName),
-    messages: kimiDeferred ? withKimiDeferredToolMessages(baseMessages, request.messages, deferredSplit.deferred, grammarSupport) : baseMessages,
+    messages: splitScreenshotToolMessages<object>(kimiDeferred ? withKimiDeferredToolMessages(baseMessages, request.messages, deferredSplit.deferred, grammarSupport) : baseMessages),
     stream,
   }
   if (providerName === 'openrouter' && wireCapability({ provider: providerName, model: request.model }).cost?.cacheWrite !== undefined) {
@@ -1529,10 +1558,11 @@ function mergeToolDeltas(target: Map<number, PendingToolCall>, values: unknown[]
 function completedToolCalls(values: Map<number, PendingToolCall>, grammarProperties: ReadonlyMap<string, string> = new Map()): ToolCall[] {
   return [...values.entries()].sort(([a], [b]) => a - b).map(([, v]) => {
     if (!v.name) throw new ProviderError('openai-compatible', 'provider returned a tool call without a function name')
-    const args = v.customInput !== undefined
-      ? ({ [grammarProperties.get(v.name) ?? 'input']: v.customInput } satisfies JsonObject)
-      : (() => { const p = parseStreamingJson(v.arguments); return isJsonObject(p) ? p : parseToolArguments(v.arguments) })()
-    return { id: v.id ?? deterministicToolCallId(v.name, args), type: 'function' as const, function: { name: v.name, arguments: args } }
+    const parse = v.customInput !== undefined
+      ? { arguments: { [grammarProperties.get(v.name) ?? 'input']: v.customInput } satisfies JsonObject }
+      : finalToolArguments(v.arguments)
+    const args = parse.arguments
+    return { id: v.id ?? deterministicToolCallId(v.name, args), type: 'function' as const, function: { name: v.name, arguments: args }, ...argumentsErrorField(parse) }
   })
 }
 
@@ -1602,11 +1632,10 @@ function parseResponsesCompletion(response: Record<string, unknown>): LlmComplet
     } else if (type === 'function_call' || type === 'tool_call') {
       const name = stringAt(item, 'name')
       if (!name) throw new ProviderError('responses', `function call ${index} is missing a name`)
-      const rawArgs = item.arguments as string | JsonObject | undefined
-      const partial = typeof rawArgs === 'string' ? parseStreamingJson(rawArgs) : rawArgs
-      const args = isJsonObject(partial) ? partial : parseToolArguments(rawArgs)
+      const parse = finalToolArguments(item.arguments)
+      const args = parse.arguments
       const id = stringAt(item, 'call_id') || stringAt(item, 'id') || deterministicToolCallId(name, args)
-      toolCalls.push({ id, type: 'function', function: { name, arguments: args } })
+      toolCalls.push({ id, type: 'function', function: { name, arguments: args }, ...argumentsErrorField(parse) })
     }
   }
   const usage = responsesUsage(asRecord(response.usage))

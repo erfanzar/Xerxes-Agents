@@ -26,8 +26,8 @@ import { DaemonSubagentEventBus } from '../daemon/subagentEvents.js'
 import { createNativeSubagentHost } from '../daemon/subagentHost.js'
 import { DaemonSwarmHost } from '../daemon/swarmHost.js'
 import { createEscalationFactory } from '../daemon/turnEscalation.js'
-import { formatSubagentResults } from '../daemon/turnRunner.js'
-import { ToolRegistry } from '../executors/toolRegistry.js'
+import { deferredSurfaceForAgent, formatSubagentResults } from '../daemon/turnRunner.js'
+import { ToolRegistry, type ToolExecutor } from '../executors/toolRegistry.js'
 import { DeclarativeToolForge } from '../extensions/declarativeForge.js'
 import { defaultSkillDiscoveryRoots, SkillRegistry, trustedHashWorkspaceSkills } from '../extensions/skills.js'
 import { createLlmClient } from '../llms/client.js'
@@ -61,7 +61,7 @@ import { DEFAULT_PERMISSION_MODE, type PermissionBroker, type PermissionMode } f
 import { registerAgentPresetTools } from '../tools/agentPresets.js'
 import { MacOSComputerUseHost } from '../tools/computerUse/host.js'
 import { registerCreatorForgeTool } from '../tools/creatorForge.js'
-import { extraToolOptions, parseExtraTools, registerClaudeAgentTools, registerClaudeSkillTool, registerCoreTools } from '../tools/index.js'
+import { extraToolOptions, parseExtraTools, registerClaudeAgentTools, registerClaudeSkillTool, registerClaudeWorkflowTools, registerCoreTools } from '../tools/index.js'
 import { addLspToolToBuiltinAgents, registerConfiguredLspTool } from '../tools/lspTools.js'
 import { addMcpToolsToBuiltinAgents, registerMcpTools } from '../tools/mcpTools.js'
 import { createMemoryToolContextResolver, type MemoryToolContextResolver } from '../tools/memoryToolContext.js'
@@ -69,6 +69,13 @@ import { addModelInventoryToBuiltinAgents } from '../tools/modelInventoryTools.j
 import { registerSwarmTools } from '../tools/swarmTools.js'
 import type { ToolDefinition } from '../types/toolCalls.js'
 import { reportCommandUsageError, RuntimeConnectionRequiredError, samplingParams, stringSetting } from './ui.js'
+import { HeadlessEventSink, headlessPermissionMode, parseHeadlessArgs, resolveHeadlessCwd, resolveHeadlessPrompt, settleHeadlessError, HEADLESS_HELP, type HeadlessRunHooks } from './headlessRun.js'
+import { compactionThresholdTokens, DEFAULT_AUTO_COMPACT_THRESHOLD } from '../context/compactionThreshold.js'
+import { estimateContextTokens } from '../context/windowUsage.js'
+import { compactMessagesIfNeeded, compactionCompletionPort, compactionSummaryBudgets } from '../daemon/compactionRunner.js'
+import type { LlmClient } from '../llms/client.js'
+import type { TurnDependencies } from '../streaming/loop.js'
+import type { ChatMessage } from '../types/messages.js'
 
 export const applyLocalOnly = (config: DaemonConfig): void => { if (parseLocalOnlyConfig(config.runtime, process.env)) enableLocalOnly() }
 export const mcpHostOptions = (workspace: string) => ({ home: xerxesHome(), workspace, allowWorkspace: /^(1|true|yes|on)$/i.test(process.env.XERXES_ALLOW_WORKSPACE_CONFIG ?? ''), report: (m: string) => console.error(`mcp: ${m}`) })
@@ -123,6 +130,59 @@ function headlessCascadeHooks(input: {
   }
 }
 
+/** ToolSearchTool ranks only tools the round cannot call yet, so it needs the live visible set (same as turnRunner). */
+function withVisibleToolNames(executor: ToolExecutor, visible: () => readonly string[]): ToolExecutor {
+  return {
+    execute: (call, context, signal) => executor.execute(call, call.function.name === 'ToolSearchTool' ? { ...context, visibleToolNames: visible() } : context, signal),
+  }
+}
+
+type HeadlessCompactionDeps = Pick<TurnDependencies, 'reduceContext' | 'contextCompactionDue' | 'contextWindow'>
+
+/**
+ * Mid-turn compaction for one-shot/headless runs, built from the same compactionRunner pieces the daemon uses
+ * (threshold, mid-turn summary budget, compaction completion port). Without a known context window it is a no-op.
+ */
+export function headlessCompactionDependencies(input: {
+  readonly llm: LlmClient; readonly model: string; readonly provider?: string
+  readonly contextLimit: number | undefined; readonly maxOutputTokens: number | undefined
+  readonly tools: readonly ToolDefinition[]; readonly threshold?: number
+}): HeadlessCompactionDeps {
+  const { contextLimit, model } = input
+  if (contextLimit === undefined || !Number.isFinite(contextLimit) || contextLimit <= 0) return {}
+  const toolSchemas = input.tools as unknown as readonly Readonly<Record<string, unknown>>[]
+  const threshold = input.threshold ?? DEFAULT_AUTO_COMPACT_THRESHOLD
+  return {
+    contextWindow: contextLimit,
+    // state.messages already carries the system prompt, so only the tool schemas are added here.
+    contextCompactionDue: messages => {
+      const due = compactionThresholdTokens(contextLimit, threshold)
+      return due > 0 && estimateContextTokens(messages as unknown as Readonly<Record<string, unknown>>[], { model, toolSchemas }) >= due
+    },
+    reduceContext: async (messages, signal) => {
+      const priced = messages as unknown as Readonly<Record<string, unknown>>[]
+      const before = estimateContextTokens(priced, { model })
+      const [summaryTokens = 4096] = compactionSummaryBudgets(contextLimit, { midTurn: true, ...(input.maxOutputTokens === undefined ? {} : { maxOutputTokens: input.maxOutputTokens }) })
+      const toolOverhead = estimateContextTokens([], { model, toolSchemas })
+      const budget = Math.max(4096, Math.floor(contextLimit - summaryTokens - Math.min(toolOverhead, Math.floor(contextLimit * 0.35))))
+      const outcome = await compactMessagesIfNeeded({
+        model, completion: compactionCompletionPort(input.llm, model, undefined, signal, input.provider),
+        summaryBudgets: [summaryTokens], messages: priced, reason: 'mid-turn-auto-compact', maxContextTokens: budget,
+      })
+      if (!outcome.compacted) {
+        if (outcome.reason === 'unchanged' || outcome.reason === 'below-threshold') return { messages, tokensFreed: 0, nothingToCompact: true }
+        throw new Error(`Automatic context compaction failed: ${outcome.error ?? outcome.reason}. Original conversation retained.`)
+      }
+      signal?.throwIfAborted()
+      const reduced = outcome.messages as unknown as ChatMessage[]
+      return {
+        messages: reduced, tokensFreed: Math.max(0, before - estimateContextTokens(outcome.messages, { model })),
+        tokensBefore: outcome.stamp.tokens_before, tokensAfter: outcome.stamp.tokens_after,
+      }
+    },
+  }
+}
+
 const cascadeStepLines = (s: CascadeStep): string[] => [
   ...(s.checkError === undefined ? [] : [`Result checks did not run: ${s.checkError}`]),
   ...(s.escalationError === undefined ? [] : [`Escalation did not run: ${s.escalationError}`]),
@@ -160,18 +220,21 @@ async function oneShotRunSafety(mode: PermissionMode, sessionId: string, workspa
 
 async function createHeadlessWorkspace(input: {
   readonly config: DaemonConfig; readonly workspaceRoot: string; readonly agentReference?: string
-  readonly permissionModeOverride?: PermissionMode; readonly missingConnectionError: () => Error
+  readonly permissionModeOverride?: PermissionMode; readonly permissionModeFor?: (configured: PermissionMode) => PermissionMode
+  /** One-shot/headless follow the daemon's deferred-loading default; ACP keeps the eager registry. */
+  readonly deferredToolLoading?: boolean
+  readonly missingConnectionError: () => Error
 }) {
   const { config, workspaceRoot } = input
   const profileStore = new ProfileStore()
   const connection = runtimeConnection(config, profileStore.active(), { claudeCodeChosen: profileStore.activeIsExplicit() })
   if (!connection) throw input.missingConnectionError()
-  const permissionMode = input.permissionModeOverride ?? connection.permissionMode
+  const permissionMode = input.permissionModeOverride ?? input.permissionModeFor?.(connection.permissionMode) ?? connection.permissionMode
   const mcpManager = new MCPManager(), lspManager = loadConfiguredLsp(xerxesHome()), computerUseHost = new MacOSComputerUseHost()
   const disposeBase = async () => { try { await computerUseHost.dispose() } finally { try { await lspManager.close() } finally { await mcpManager.disconnectAll() } } }
   try {
     await startConfiguredMcpServers(mcpManager, mcpHostOptions(workspaceRoot))
-    const tools = new ToolRegistry(), mcpTools = registerMcpTools(tools, mcpManager)
+    const tools = new ToolRegistry(input.deferredToolLoading === true ? { deferredToolLoading: true } : {}), mcpTools = registerMcpTools(tools, mcpManager)
     registerConfiguredLspTool(tools, lspManager, () => getActiveSession<{ cwd: string }>()?.cwd ?? workspaceRoot)
     const skillRegistry = new SkillRegistry({ workspaceTrust: trustedHashWorkspaceSkills() })
     await skillRegistry.refresh(...defaultSkillDiscoveryRoots({ cwd: workspaceRoot }))
@@ -221,6 +284,11 @@ async function createHeadlessWorkspace(input: {
       intelligence: settingsStore.read().settings ?? parseAgentIntelligenceConfig(config.runtime.agent_intelligence),
       backgroundAgents: subagentHost.turnCoordinator, manager: subagentHost.managerPort, workflowPreflight: workflowPreflightPorts(profileStore, workspaceRoot),
     })
+    // Deferred loading needs ToolSearchTool (registered with the workflow tools, as in the daemon). No plan generator and
+    // no user-prompt port are passed, so PlanTool and AskUserQuestionTool stay out of non-interactive runs.
+    if (input.deferredToolLoading === true) {
+      registerClaudeWorkflowTools(tools, { ...(definitions.size ? { agentDefinitions: [...definitions.values()] } : {}), skillRegistry, subagentManager: subagentHost.managerPort })
+    }
     const activeProfile = config.runtime.provider || config.runtime.base_url || config.runtime.api_key ? undefined : profileStore.active()
     const lean = parsePromptProfileConfig(config.runtime, process.env, activeProfile?.prompt_profile, childPromptRoute(profileStore, model)) === 'lean'
     const resolvedBaseUrl = connection.baseUrl ?? providerConfigFor(resolveProviderName(llmModel, { ...(connection.provider ? { provider: connection.provider } : {}) })).baseUrl
@@ -298,16 +366,41 @@ export async function runOneShotOrUsageError(
   }
 }
 
+/** `xerxes headless`: one in-process, non-interactive turn that writes JSONL records to stdout. */
+export async function runHeadless(argv: readonly string[], agentReference: string | undefined, defaults: { readonly noSave?: boolean } = {}): Promise<void> {
+  const writeLine = (line: string) => { process.stdout.write(line) }
+  let sink: HeadlessEventSink | undefined
+  try {
+    const options = parseHeadlessArgs(argv, defaults)
+    if (options.help) { console.log(HEADLESS_HELP); return }
+    const cwd = resolveHeadlessCwd(options.cwd ?? process.cwd())
+    const prompt = await resolveHeadlessPrompt(options, {
+      readFile: path => Bun.file(path).text(), stdinIsTty: process.stdin.isTTY === true,
+      readStdin: async () => (await new Response(Bun.stdin.stream()).text()),
+    })
+    sink = new HeadlessEventSink(writeLine)
+    await runOneShot(prompt, agentReference, { noSave: options.noSave, headless: { sink, maxRounds: options.maxRounds, approvals: options.approvals, cwd } })
+  } catch (error) {
+    const code = settleHeadlessError(sink, errorMessage(error), { writeLine, logError: line => { process.stderr.write(line) } })
+    if (code !== undefined) process.exitCode = code
+  }
+}
+
 async function runOneShot(
   prompt: string,
   agentReference?: string,
-  options: { readonly outputFormat?: OutputFormat; readonly noSave?: boolean; readonly activateImmortals?: boolean } = {},
+  options: { readonly outputFormat?: OutputFormat; readonly noSave?: boolean; readonly activateImmortals?: boolean; readonly headless?: HeadlessRunHooks } = {},
 ): Promise<void> {
-  const config = loadSystemDaemonConfig()
+  const headless = options.headless
+  const config = loadSystemDaemonConfig(headless?.cwd === undefined ? {} : { projectDirectory: headless.cwd })
   applyLocalOnly(config)
   const saveRun = options.noSave !== true && parseOneShotSaveConfig(config.runtime), workspaceRoot = config.projectDirectory
+  // Same default and opt-out as the daemon (deferred_tool_loading / XERXES_DEFERRED_TOOL_LOADING); loaded lazily to keep the import graph acyclic at load time.
+  const { deferredToolLoadingEnabled } = await import('./daemon.js')
   const ws = await createHeadlessWorkspace({
     config, workspaceRoot, ...(agentReference === undefined ? {} : { agentReference }),
+    deferredToolLoading: deferredToolLoadingEnabled(config.runtime as Readonly<Record<string, unknown>>, process.env),
+    ...(headless ? { permissionModeFor: (configured: PermissionMode) => headlessPermissionMode(configured, headless.approvals) } : {}),
     missingConnectionError: () => new RuntimeConnectionRequiredError('One-shot execution requires a configured runtime connection or active provider profile'),
   })
   let oneShotSwarmHost: DaemonSwarmHost | undefined
@@ -315,16 +408,24 @@ async function runOneShot(
     const sessionId = saveRun ? newOneShotSessionId() : `oneshot-${crypto.randomUUID()}`
     oneShotSwarmHost = new DaemonSwarmHost({
       profileStore: ws.profileStore, fallbackLlm: ws.llm, defaultModel: () => ws.model,
-      permissionMode: () => ws.connection.permissionMode, lspManager: ws.lspManager, mcpManager: ws.mcpManager,
+      permissionMode: () => ws.permissionMode, lspManager: ws.lspManager, mcpManager: ws.mcpManager,
       modelInventoryHost: profileInventoryHost(ws.profileStore, ws.settingsStore), skillRegistryForWorkspace: () => ws.skillRegistry,
     })
     const oneShotSwarmManager = await oneShotSwarmHost.ensureSession({ id: sessionId, cwd: workspaceRoot, model: ws.model })
     const immortalsActivation = options.activateImmortals === true ? await oneShotSwarmHost.activateCoordinator({ id: sessionId, cwd: workspaceRoot, model: ws.model, enabled: true }) : undefined
     const oneShotSwarmRegistration = registerSwarmTools(ws.tools, { swarm: oneShotSwarmManager })
-    const agentTools = agentToolDefinitions(ws.tools.definitions(), ws.agent)
-    const baseSelectedTools = ws.lean ? selectLeanTools(agentTools) : agentTools
-    const selectedTools = [...baseSelectedTools, ...oneShotSwarmRegistration.visibleDefinitions().filter(d => !baseSelectedTools.some(e => e.function.name === d.function.name))]
-    const runSafety = await oneShotRunSafety(ws.connection.permissionMode, 'oneshot', workspaceRoot)
+    const swarmDefinitions = oneShotSwarmRegistration.visibleDefinitions()
+    // Lean keeps its own fixed set, as in turnRunner; otherwise deferred loading sends the core set plus tools ToolSearchTool revealed.
+    const deferredSurface = ws.tools.deferredToolLoading && !ws.lean
+    const surfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]): ToolDefinition[] => {
+      const registered = deferredSurface ? deferredSurfaceForAgent(ws.tools, messages, ws.agent, undefined) : ws.tools.definitions()
+      const agentTools = agentToolDefinitions(registered, ws.agent)
+      const base = ws.lean ? selectLeanTools(agentTools) : agentTools
+      return [...base, ...swarmDefinitions.filter(d => !base.some(e => e.function.name === d.function.name))]
+    }
+    const selectedTools = surfaceFor([])
+    let roundToolNames: readonly string[] = selectedTools.map(t => t.function.name)
+    const runSafety = await oneShotRunSafety(ws.permissionMode, 'oneshot', workspaceRoot)
     const systemPrompt = await ws.buildPrompt(selectedTools, {
       includeAgentMemory: true, includeCustomAgentOnLean: agentReference !== undefined,
       ...(immortalsActivation?.prompt_overlay ? { overlay: immortalsActivation.prompt_overlay } : {}),
@@ -333,9 +434,10 @@ async function runOneShot(
     const feedback = process.env.XERXES_EDIT_DIAGNOSTICS?.trim() === '0' ? undefined : new EditFeedback(workspaceRoot, undefined, ws.lspManager.configured ? ws.lspManager.forWorkspace(workspaceRoot) : undefined)
     const state = createAgentState()
     const recorder = saveRun
-      ? new OneShotSessionRecorder({ store: oneShotTranscriptStore(xerxesHome(), workspaceRoot), sessionId, cwd: workspaceRoot, agentId: ws.agentId, model: ws.model, agentsRoot: join(xerxesHome(), 'agents'), permissionMode: ws.connection.permissionMode, ...(systemPrompt ? { systemPrompt } : {}) })
+      ? new OneShotSessionRecorder({ store: oneShotTranscriptStore(xerxesHome(), workspaceRoot), sessionId, cwd: workspaceRoot, agentId: ws.agentId, model: ws.model, agentsRoot: join(xerxesHome(), 'agents'), permissionMode: ws.permissionMode, ...(systemPrompt ? { systemPrompt } : {}) })
       : undefined
     if (recorder && process.stderr.isTTY) process.stderr.write(`session: ${sessionId}\n`)
+    headless?.sink.start({ sessionId, model: ws.model, cwd: workspaceRoot, permissionMode: ws.permissionMode, approvals: headless.approvals, maxRounds: headless.maxRounds })
     const interrupt = new AbortController()
     const onSigint = () => { if (interrupt.signal.aborted) process.exit(130); interrupt.abort(new DOMException('Interrupted', 'AbortError')) }
     process.on('SIGINT', onSigint)
@@ -350,13 +452,15 @@ async function runOneShot(
         local: () => deriveDataTrust(ws.activeProfile ?? (ws.connection.baseUrl ? { base_url: ws.connection.baseUrl } : undefined)) === 'local',
         tools: ws.tools, advisorRegistered: ws.advisorRegistered, agentId: ws.agentId,
       }),
-      ...(runSafety && ws.connection.permissionMode !== 'accept-all' ? { inputFindings: () => runSafety.inputFindings() } : {}),
+      ...(runSafety && ws.permissionMode !== 'accept-all' ? { inputFindings: () => runSafety.inputFindings() } : {}),
     }
     const cascadeSteps: Record<string, unknown>[] = []
     try {
       for await (const event of runCascadingTurn(
         {
-          model: ws.model, state, userMessage: prompt, permissionMode: ws.connection.permissionMode, sessionId,
+          model: ws.model, state, userMessage: prompt, permissionMode: ws.permissionMode, sessionId,
+          ...(headless && Number.isFinite(headless.maxRounds) ? { maxToolTurns: headless.maxRounds, toolBudgetWrapUp: true } : {}),
+          ...(headless ? { verifyOnStop: true } : {}),
           ...(ws.agent?.name ? { agentId: ws.agent.name } : {}), ...(systemPrompt ? { systemPrompt } : {}),
           ...(ws.effectiveMaxTokens === undefined ? {} : { maxTokens: ws.effectiveMaxTokens }),
           ...samplingParams(ws.connection), tools: selectedTools, replyBudget: resolveReplyBudget(config.runtime, ws.model),
@@ -366,7 +470,18 @@ async function runOneShot(
           acknowledgeAgentEvents: () => { if (pendingSnapshots.length) { ws.subagentHost.turnCoordinator.consume(pendingSnapshots); pendingSnapshots = [] } },
           llm: ws.llm, hookRunner: userHookRunnerForCwd({ home: xerxesHome() })(workspaceRoot), maxNetworkRetries: ws.maxNetworkRetries,
           permissionBroker: oneShotPermissionBroker(), ...(runSafety ? { runSafety } : {}), ...(recoverEngine ? { recoverEngine } : {}),
-          toolExecutor: feedback ? feedback.wrap(ws.tools) : ws.tools,
+          toolExecutor: deferredSurface ? withVisibleToolNames(feedback ? feedback.wrap(ws.tools) : ws.tools, () => roundToolNames) : feedback ? feedback.wrap(ws.tools) : ws.tools,
+          ...(deferredSurface ? {
+            refreshTools: () => surfaceFor(state.messages),
+            onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { roundToolNames = (visible ?? []).map(t => t.function.name) },
+            toolSearchScope: () => ({ callable: new Set(agentToolDefinitions(ws.tools.definitions(), ws.agent).map(t => t.function.name)), mode: 'code' }),
+          } : {}),
+          ...(headless ? headlessCompactionDependencies({
+            llm: ws.llm, model: ws.model, ...(ws.connection.provider ? { provider: ws.connection.provider } : {}),
+            contextLimit: resolvedProfileContextLimit(ws.activeProfile ?? ws.profileStore.active(), ws.model),
+            maxOutputTokens: resolvedProfileMaxOutputTokens(ws.activeProfile ?? ws.profileStore.active(), ws.model),
+            tools: selectedTools,
+          }) : {}),
         },
         {
           hooks: cascadeHooks, projectRoot: workspaceRoot,
@@ -374,14 +489,18 @@ async function runOneShot(
             if (!step.findings.length && !step.escalation && !step.checkError && !step.escalationError) return
             const record = cascadeStepRecord(step)
             cascadeSteps.push(record)
-            if (outputFormat === 'stream-json') writeStreamJson({ type: 'cascade', ...record })
+            if (headless) headless.sink.note({ type: 'cascade', ...record })
+            else if (outputFormat === 'stream-json') writeStreamJson({ type: 'cascade', ...record })
             else for (const line of cascadeStepLines(step)) process.stderr.write(`${line}\n`)
           },
         },
         interrupt.signal,
       )) {
         if (recorder && (event.type === 'tool_end' || event.type === 'turn_done')) recorder.schedule(state)
-        if (event.type === 'text') {
+        if (headless) {
+          headless.sink.event(event)
+          if (event.type === 'provider_retry' && event.final) terminalProviderError = event.error
+        } else if (event.type === 'text') {
           wroteText = true
           if (outputFormat === 'stream-json') writeStreamJson({ text: event.text, type: 'text' })
           else if (outputFormat === 'json') bufferedText += event.text
@@ -391,7 +510,7 @@ async function runOneShot(
         } else if (event.type === 'usage_update') {
           lastUsage = { ...(event as unknown as Record<string, unknown>) }; delete lastUsage.type
         } else if (event.type === 'turn_done') {
-          stopReason = (event as unknown as Record<string, unknown>).stopReason as string | undefined
+          stopReason = event.reason
         } else if (event.type === 'provider_retry' && event.final) {
           terminalProviderError = event.error; console.error(`Provider error: ${event.error}`)
         }
@@ -403,6 +522,12 @@ async function runOneShot(
     }
     if (interrupt.signal.aborted) { if (recorder) process.stderr.write(`interrupted; resume with: xerxes --resume ${sessionId} "<prompt>"\n`); process.exitCode = 130 }
     const diag = await feedback?.report()
+    if (headless) {
+      if (diag) headless.sink.note({ type: 'diagnostics', text: diag })
+      const { exitCode } = headless.sink.finish()
+      if (!interrupt.signal.aborted) process.exitCode = exitCode
+      return
+    }
     if (diag) {
       const text = `\n\n${diag}`
       if (outputFormat === 'json') bufferedText += text

@@ -32,7 +32,7 @@ import {
 } from '../swarm/index.js'
 import { allocateSwarmWorkspace, cleanupSwarmWorkspace, type WorkspaceAllocationLayout } from '../swarm/workspaces.js'
 import type { BackgroundCommandManager } from '../tools/backgroundCommands.js'
-import type { ModelInventoryHost } from '../tools/index.js'
+import type { CoreToolsOptions, ModelInventoryHost } from '../tools/index.js'
 import type { ScheduleToolHost } from '../tools/scheduleTools.js'
 import { createSwarmTools } from '../tools/swarmTools.js'
 import type { ChatMessage, MessageContent } from '../types/messages.js'
@@ -475,8 +475,7 @@ export class DaemonSwarmHost {
           const pty = typeof this.options.ptySessions === 'function' ? this.options.ptySessions() : this.options.ptySessions
 
           const corePaths = registerCoreTools(registry, {
-            workspaceRoot: workspacePath, activeWorkspaceRoot: () => workspacePath, includeCodingTools: true,
-            readOnlyRoots: [join(xerxesHome(), 'tool-results')],
+            ...workerCoreToolOptions(workspacePath),
             backgroundCommands: effectiveBg,
             ...(pty === undefined ? {} : { ptySessions: pty }),
             ...(this.options.terminalRegistry === undefined ? {} : { terminals: this.options.terminalRegistry }),
@@ -506,6 +505,17 @@ export class DaemonSwarmHost {
       })
       return runWithActiveSession({ id: input.sessionId, workerSessionId: `${input.sessionId}:swarm:${input.member.name}`, cwd: input.workspacePath }, () => innerRunner(input))
     }
+  }
+}
+
+/**
+ * The file-tool part of every swarm worker registry. Workers get one file-tool set, the main
+ * agent's ReadFile/WriteFile/FileEditTool/ApplyPatchTool, with the legacy duplicates removed.
+ */
+export function workerCoreToolOptions(workspacePath: string): Pick<CoreToolsOptions, 'workspaceRoot' | 'activeWorkspaceRoot' | 'includeCodingTools' | 'includeLegacyFileTools' | 'readOnlyRoots'> {
+  return {
+    workspaceRoot: workspacePath, activeWorkspaceRoot: () => workspacePath, includeCodingTools: true,
+    includeLegacyFileTools: false, readOnlyRoots: [join(xerxesHome(), 'tool-results')],
   }
 }
 

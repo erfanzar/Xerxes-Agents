@@ -80,9 +80,11 @@ test('summary budgets scale with the prompt budget and respect the output ceilin
   expect(compactionSummaryBudgets(1_000_000)).toEqual([20_000, 10_000, 5_000])
   expect(compactionSummaryBudgets(10_000_000)[0]).toBe(32_768)
   expect(compactionSummaryBudgets(1_000_000, { maxOutputTokens: 8_000 })[0]).toBe(7_200)
-  expect(compactionSummaryBudgets(undefined, { midTurn: true })).toEqual([2_048])
-  expect(compactionSummaryBudgets(1_000_000, { midTurn: true })).toEqual([8_000])
-  expect(compactionSummaryBudgets(128_000, { midTurn: true })).toEqual([2_048])
+  // Mid-turn scales with the window like pre-turn (2%), floor 4,096 and a lower 16,384 cap; still a single budget.
+  expect(compactionSummaryBudgets(undefined, { midTurn: true })).toEqual([4_096])
+  expect(compactionSummaryBudgets(1_000_000, { midTurn: true })).toEqual([16_384])
+  expect(compactionSummaryBudgets(400_000, { midTurn: true })).toEqual([8_000])
+  expect(compactionSummaryBudgets(128_000, { midTurn: true })).toEqual([4_096])
 })
 
 test('the summary points at session_search only when the replaced history was archived', async () => {

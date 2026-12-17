@@ -53,7 +53,7 @@ export interface CoreToolsOptions {
   readonly modelInventory?: ModelInventoryHost; readonly agentMemoryTools?: AgentMemoryToolsOptions; readonly agentMetaTools?: AgentMetaToolsOptions
   readonly aiTools?: AiToolProviders; readonly browserTools?: BrowserToolsOptions; readonly clarifyTool?: ClarifyToolOptions
   readonly computerUseTool?: ComputerUseToolsOptions; readonly claudeCompatibilityTools?: ClaudeCompatibilityToolsOptions
-  readonly includeDataTools?: boolean; readonly includeAiTools?: boolean; readonly includeCodingTools?: boolean; readonly includeMathTools?: boolean
+  readonly includeDataTools?: boolean; readonly includeAiTools?: boolean; readonly includeCodingTools?: boolean; readonly includeLegacyFileTools?: boolean; readonly includeMathTools?: boolean
   readonly includeProcessTools?: boolean; readonly backgroundCommands?: BackgroundCommandManager; readonly completionWatch?: CommandCompletionWatch
   readonly terminals?: TerminalRegistry; readonly includeSystemTools?: boolean; readonly includeWebTools?: boolean
   readonly homeAssistantTools?: HomeAssistantToolsOptions; readonly generateImageTool?: GenerateImageToolOptions; readonly historyTool?: SearchHistoryTool
@@ -62,6 +62,13 @@ export interface CoreToolsOptions {
   readonly workspaceMemoryTools?: WorkspaceMemoryToolsOptions; readonly workspaceRoot?: string
   readonly activeWorkspaceRoot?: () => string | undefined; readonly readOnlyRoots?: readonly string[]
 }
+
+/**
+ * Legacy coding tools that duplicate the main-agent file set (ReadFile, WriteFile, ListDir,
+ * FileEditTool, ApplyPatchTool) with different conventions: 1-based numbered reads, replace-all
+ * edits with .bak backups. `includeLegacyFileTools: false` keeps them out of a coding registry.
+ */
+export const LEGACY_FILE_TOOL_DUPLICATES: readonly string[] = ['read_file', 'write_file', 'list_directory', 'find_and_replace', 'git_apply_patch']
 
 export const EXTRA_TOOL_GROUPS = ['math', 'text', 'system', 'memory'] as const
 export type ExtraToolGroup = (typeof EXTRA_TOOL_GROUPS)[number]
@@ -95,7 +102,10 @@ export function registerCoreTools(registry: ToolRegistry, o: CoreToolsOptions = 
   registerFileTools(registry, paths); registerApplyPatchTool(registry, paths); registerFileOutlineTool(registry, paths); registerProjectSetupTool(registry, paths)
   if (o.includeAiTools ?? false) registerAiTools(registry, o.aiTools ?? {})
   if (o.includeDataTools ?? true) { registerDataTools(registry, paths); registerXlsxTools(registry, { resolvePath: c => paths.resolve(c) }) }
-  if (o.includeCodingTools ?? false) registerCodingTools(registry, paths)
+  if (o.includeCodingTools ?? false) {
+    registerCodingTools(registry, paths)
+    if (o.includeLegacyFileTools === false) for (const name of LEGACY_FILE_TOOL_DUPLICATES) registry.unregister(name)
+  }
   if (o.includeMathTools ?? false) registerMathTools(registry)
   if (o.includeProcessTools ?? true) {
     registerProcessTools(registry, paths, o.backgroundCommands, o.terminals, o.completionWatch)

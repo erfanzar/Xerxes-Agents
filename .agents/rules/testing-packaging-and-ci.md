@@ -9,6 +9,7 @@ Applies across all repository changes, release/packaging edits, `.github/workflo
   - **Runtime, Daemon, ACP, Swarm, Hub, Slack, Desktop & VS Code**: `bun test xerxes/test/<file>.test.{ts,tsx}` (`test:runtime`; `bunfig.toml` preloads `isolatedHome.ts`).
   - **OpenTUI**: `bun run test:ui` (`vitest run --config xerxes/vitest.ui.config.ts`).
   - **Mobile PWA & Shared Client**: `bun run --cwd xerxes test:mobile` (`vitest run --config xerxes/vitest.mobile.config.ts`).
+- Lean-tool or `leanPrompt.ts` changes must also run `bun test xerxes/test/cascadeEntryPoints.test.ts` (13-tool lean cap). Tests that spawn the CLI or `bun` need Bun on `PATH`.
 - Keep unit tests and `examples/` deterministic and offline by default via injected ports (live tests opt-in with external credentials).
 - Never manually edit generated `dist/` output; rebuild via the owning Bun script. Root `bun run build` covers `runtime + ui + mobile` only (run `build:desktop` / `build:vscode` explicitly when needed).
 

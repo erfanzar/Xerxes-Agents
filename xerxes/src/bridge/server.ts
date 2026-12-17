@@ -12,7 +12,7 @@ import { calcCost, resolveProvider } from '../llms/providerRegistry.js'
 import { CostTracker } from '../runtime/costTracker.js'
 import { normalizeInteractionMode } from '../runtime/interactionModes.js'
 import { createAgentState, type AgentState, type StreamEvent } from '../streaming/events.js'
-import type { ChatMessage, ContentPart, MessageContent } from '../types/messages.js'
+import { thinkingBlocksField, type ChatMessage, type ContentPart, type MessageContent } from '../types/messages.js'
 import type { JsonObject, ToolCall } from '../types/toolCalls.js'
 
 type Awaitable<Value> = Value | Promise<Value>
@@ -603,7 +603,7 @@ function chatMessageFromRaw(m: Readonly<Record<string, unknown>>): ChatMessage[]
   if (role === 'system' || role === 'user') return [{ role, content }]
   if (role === 'assistant') {
     const toolCalls = Array.isArray(m.tool_calls) ? m.tool_calls.flatMap(toolCallFromRaw) : []
-    return [{ role, content, ...(typeof m.thinking === 'string' ? { thinking: m.thinking } : {}), ...(typeof m.thinking_signature === 'string' ? { thinking_signature: m.thinking_signature } : {}), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) }]
+    return [{ role, content, ...(typeof m.thinking === 'string' ? { thinking: m.thinking } : {}), ...(typeof m.thinking_signature === 'string' ? { thinking_signature: m.thinking_signature } : {}), ...thinkingBlocksField(m.thinking_blocks), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) }]
   }
   const toolCallId = txt(m.tool_call_id)
   return role === 'tool' && typeof content === 'string' && toolCallId
@@ -643,7 +643,7 @@ function toolExecutionFromRaw(v: unknown): AgentState['toolExecutions'] {
 }
 
 function rawMessage(m: ChatMessage): Record<string, unknown> {
-  if (m.role === 'assistant') return { role: m.role, content: m.content, ...(m.thinking ? { thinking: m.thinking } : {}), ...(m.thinking_signature ? { thinking_signature: m.thinking_signature } : {}), ...(m.tool_calls?.length ? { tool_calls: [...m.tool_calls] } : {}) }
+  if (m.role === 'assistant') return { role: m.role, content: m.content, ...(m.thinking ? { thinking: m.thinking } : {}), ...(m.thinking_signature ? { thinking_signature: m.thinking_signature } : {}), ...(m.thinking_blocks?.length ? { thinking_blocks: [...m.thinking_blocks] } : {}), ...(m.tool_calls?.length ? { tool_calls: [...m.tool_calls] } : {}) }
   if (m.role === 'tool') return { role: m.role, content: m.content, tool_call_id: m.tool_call_id, ...(m.name ? { name: m.name } : {}), ...(m.is_error ? { is_error: true } : {}) }
   return { role: m.role, content: m.content }
 }

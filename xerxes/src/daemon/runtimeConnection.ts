@@ -38,7 +38,7 @@ export function runtimeConnection(
   const openAi = openAiOutputTokens(model, { ...(provider ? { provider } : {}), ...(baseUrl ? { base_url: baseUrl } : {}) })
   const stripSentinel = (v: number | undefined) => (v === -1 && !openAi ? undefined : v)
   const maxTokens = stripSentinel(num(rt.max_tokens)) ?? stripSentinel(num(prof?.sampling.max_tokens))
-  const defaults = nativeSamplingDefaults(model)
+  const defaults = nativeSamplingDefaults(model, { provider, baseUrl })
   const temperature = num(rt.temperature) ?? num(prof?.sampling.temperature) ?? defaults.temperature
   const topK = num(rt.top_k) ?? num(prof?.sampling.top_k) ?? defaults.top_k
   const topP = num(rt.top_p) ?? num(prof?.sampling.top_p)

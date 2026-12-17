@@ -6,7 +6,7 @@ import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import type { DaemonTranscript, DaemonTranscriptStore, RawMessage } from '../session/daemonTranscript.js'
 import { createAgentState, type AgentState } from '../streaming/events.js'
 import type { PermissionMode } from '../streaming/permissions.js'
-import type { ChatMessage, MessageContent } from '../types/messages.js'
+import { thinkingBlocksField, type ChatMessage, type MessageContent } from '../types/messages.js'
 import type { ToolCall } from '../types/toolCalls.js'
 
 export type PersistedSubagentStatus = 'cancelled' | 'completed' | 'error' | 'running'
@@ -141,6 +141,7 @@ function rawMessageToChatMessage(m: RawMessage): ChatMessage[] {
       role, content,
       ...(typeof m.thinking === 'string' ? { thinking: m.thinking } : {}),
       ...(typeof m.thinking_signature === 'string' ? { thinking_signature: m.thinking_signature } : {}),
+      ...thinkingBlocksField(m.thinking_blocks),
       ...(Array.isArray(m.tool_calls) ? { tool_calls: m.tool_calls.filter(isToolCall) } : {}),
     }]
   }

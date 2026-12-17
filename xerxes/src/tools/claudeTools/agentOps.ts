@@ -111,7 +111,7 @@ const INTEL_LONG_S = sEnum(AGENT_INTELLIGENCE_LEVELS, 'Choose light for simple t
 const SUBAGENT_TYPE_S = sStr('Agent definition to run.'), TASK_ID_S = sStr('Subagent id or stable name.')
 
 export const CLAUDE_AGENT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
-  toolDef('AgentTool', 'Delegate one self-contained task whose work would flood your context (broad search, parallel investigation, isolated review). The subagent does NOT see this conversation, so the prompt must stand alone. Do not delegate a single read or edit you can do yourself; for several independent tasks use one SpawnAgents call. status=running after the wait means still working, not failed: collect it with AwaitAgents instead of respawning.', {
+  toolDef('AgentTool', 'Run one subagent on a side task whose reading would flood your context (broad search, isolated review); you keep only its conclusion. For several independent tasks use one SpawnAgents call. status=running after the wait means still working, not failed: collect it with AwaitAgents instead of respawning. resume=<id> continues an existing agent with its saved conversation.', {
     prompt: PROMPT_S, title: titleSchema('Short human-readable title describing this delegated task.'), description: titleSchema('Short task description; accepted as an alternative to title.'),
     resume: sStr('Resume an existing subagent by its returned id, retaining its conversation. Terminal agents may change model, provider_profile or reasoning_effort; omitted selectors retain the saved settings. Running agents cannot be reconfigured.'),
     subagent_type: SUBAGENT_TYPE_S,
@@ -137,7 +137,7 @@ export const CLAUDE_AGENT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     intelligence: sEnum(AGENT_INTELLIGENCE_LEVELS, 'User-configured model capability tier.'), prompt: PROMPT_S,
     title: titleSchema('Short human-readable title describing this background task.'), name: sStr('Stable subagent name.'), subagent_type: SUBAGENT_TYPE_S,
   }, ['prompt', 'title']),
-  toolDef('SpawnAgents', 'Run several independent subagents in one call instead of repeated AgentTool calls. Split by independent slice (per module or question), not by steps of one sequential chain. Agents share no context with you or each other, so each prompt must stand alone. Do not give two agents edits to the same files unless each uses isolation=worktree. Agents still running at the timeout are not failed: collect them with AwaitAgents. For more than 32 agents, or work in stages (find, then verify), use Workflow.', {
+  toolDef('SpawnAgents', 'Run several independent subagents in one call instead of repeated AgentTool calls. Split by independent slice (per module or question), not by steps of one sequential chain; agents share no context with each other. Do not give two agents edits to the same files unless each uses isolation=worktree. Agents still running at the timeout are not failed: collect them with AwaitAgents.', {
     agents: sArr(sObj({
       title: titleSchema('Short human-readable title for this delegated task.'), worktree_source: sEnum(['working-tree'], 'Capture parent uncommitted files; mutually exclusive with worktree_ref.'),
       worktree_ref: sStr('Optional Git revision; requires isolation=worktree. Defaults to HEAD.'), isolation: sEnum(['worktree'], 'Separate Git checkout; requires a configured native worktree adapter.'),
@@ -188,7 +188,7 @@ export function registerClaudeAgentTools(registry: ToolRegistry, options: Claude
   const tiers = AGENT_INTELLIGENCE_LEVELS.filter(l => config[l]).map(l => `${l}=${typeof config[l] === 'string' ? config[l] : JSON.stringify(config[l])}`).join(', ')
   const catalog = options.availableAgents?.length ? '\nAvailable subagent types (choose by description, or use the exact type requested by the user):\n' + options.availableAgents.map(a => `- ${a.name}: ${a.description}`).join('\n') : ''
   const definitions = CLAUDE_AGENT_TOOL_DEFINITIONS.map(tool => ['AgentTool', 'TaskCreateTool', 'SpawnAgents', 'Workflow'].includes(tool.function.name)
-    ? { ...tool, function: { ...tool.function, parameters: configuredIntelligenceSchema(tool.function.parameters, config), description: `${tool.function.description} Intelligence default: ${config.default ?? 'inherit'}. Configured tiers: ${tiers || 'none; omit intelligence and inherit, or specify model'}.${catalog}` } }
+    ? { ...tool, function: { ...tool.function, parameters: configuredIntelligenceSchema(tool.function.parameters, config), description: `${tool.function.description} Intelligence default: ${config.default ?? 'inherit'}. Configured tiers: ${tiers || 'none; omit intelligence and inherit, or specify model'}.${tool.function.name === 'AgentTool' ? catalog : ''}` } }
     : tool)
   for (const tool of definitions) {
     const wf = tool.function.name === 'Workflow'

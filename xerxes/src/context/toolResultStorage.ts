@@ -7,7 +7,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { lruGet, lruSet, nonNegInt, positiveInt } from './shared.js'
 
 export const DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS = 16_000
+export const TOOL_RESULT_INLINE_BUDGET_CAP_CHARS = 100_000
+const TOOL_RESULT_INLINE_WINDOW_SHARE = 0.15
+const TOOL_RESULT_CHARS_PER_TOKEN = 4
 export const DEFAULT_TOOL_RESULT_LRU_SIZE = 32
+/** Suggested cap for callers that opt in to count-based pruning; live session stores never prune by count. */
 export const DEFAULT_TOOL_RESULT_MAX_STORED_RESULTS = 100
 export const TOOL_RESULT_REFERENCE_PREFIX = '[tool-result-ref:'
 export const TOOL_RESULT_REFERENCE_SUFFIX = ']'
@@ -30,7 +34,7 @@ export class ToolResultStorage {
   readonly directory: string; readonly inlineLimit: number
   private readonly cache = new Map<string, unknown>()
   private readonly fileSystem: ToolResultStorageFileSystem
-  private readonly lruSize: number; private readonly maxStoredResults: number
+  private readonly lruSize: number; private readonly maxStoredResults: number | undefined
 
   constructor(baseDirectory: string, options: ToolResultStorageOptions = {}) {
     if (!baseDirectory) throw new TypeError('baseDirectory must be non-empty')
@@ -44,7 +48,10 @@ export class ToolResultStorage {
     }
     this.inlineLimit = nonNegInt(options.inlineLimit ?? DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS, 'inlineLimit', TypeError)
     this.lruSize = positiveInt(options.lruSize ?? DEFAULT_TOOL_RESULT_LRU_SIZE, 'lruSize', TypeError)
-    this.maxStoredResults = positiveInt(options.maxStoredResults ?? DEFAULT_TOOL_RESULT_MAX_STORED_RESULTS, 'maxStoredResults', TypeError)
+    // Count-based pruning is opt-in: a live session's transcript keeps `<persisted-output path=…>` envelopes that
+    // point at these files, so deleting them by count would break later reads. Stale session directories are
+    // reclaimed by age and total size in storageHygiene, only for sessions that are not loaded.
+    this.maxStoredResults = options.maxStoredResults === undefined ? undefined : positiveInt(options.maxStoredResults, 'maxStoredResults', TypeError)
     this.fileSystem = options.fileSystem ?? nodeFileSystem
     this.directory = directory
     this.fileSystem.makeDirectory(this.directory)
@@ -60,7 +67,7 @@ export class ToolResultStorage {
     const id = `${toolName}_${digest}`
     const path = this.pathFor(id)
     if (!this.fileSystem.exists(path)) {
-      this.prune(this.maxStoredResults - 1)
+      if (this.maxStoredResults !== undefined) this.prune(this.maxStoredResults - 1)
       this.fileSystem.write(path, payload)
     }
     lruSet(this.cache, id, content, this.lruSize)
@@ -119,6 +126,14 @@ export class ToolResultStorage {
     }
     return join(this.directory, `${referenceId}.json`)
   }
+}
+
+/** Inline budget for one tool result: about 15% of the model context window in characters,
+ * never below the 16k floor (also used when the window is unknown) and never above the cap. */
+export function toolResultInlineBudgetChars(contextWindowTokens: number | undefined): number {
+  if (contextWindowTokens === undefined || !Number.isFinite(contextWindowTokens) || contextWindowTokens <= 0) return DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS
+  const scaled = Math.floor(contextWindowTokens * TOOL_RESULT_INLINE_WINDOW_SHARE * TOOL_RESULT_CHARS_PER_TOKEN)
+  return Math.min(TOOL_RESULT_INLINE_BUDGET_CAP_CHARS, Math.max(DEFAULT_TOOL_RESULT_INLINE_LIMIT_CHARS, scaled))
 }
 
 export function serializeToolResultPayload(content: unknown): string {

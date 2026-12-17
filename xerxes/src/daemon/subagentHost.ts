@@ -1095,7 +1095,8 @@ async function runNativeSubagent(
             ...(request.config._agentPromptMode === 'replace' ? { baseSystemPrompt: request.systemPrompt } : {}),
             cwd,
             subagents: bootstrapSubagentsForAgent(options.agentDefinitions, request.task.agentDefName),
-            ...(options.skills ? { skills: options.skills } : {}),
+            // The skills index tells the child to use SkillTool, so only children that can call it get it.
+            ...(options.skills && tools.some(t => t.function.name === 'SkillTool') ? { skills: options.skills } : {}),
             model,
             tools,
           })).systemPrompt
