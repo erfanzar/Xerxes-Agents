@@ -3,6 +3,7 @@
 
 import { ToolRegistry } from '../executors/toolRegistry.js'
 import type { LlmClient } from '../llms/client.js'
+import { iterateAsDelegate, withoutGoogleTools } from '../mcp/googleIsolation.js'
 import { createAgentState, type StreamEvent } from '../streaming/events.js'
 import { runTurn, type TurnDependencies, type TurnRequest } from '../streaming/loop.js'
 import type { PermissionMode } from '../streaming/permissions.js'
@@ -78,7 +79,7 @@ export function createRunTurnWorkerRunner(options: CreateRunTurnWorkerRunnerOpti
       const request: TurnRequest = {
         agentId: input.member.name, sessionId: `${input.sessionId}:swarm:${input.member.name}`, model: input.member.model,
         state, systemPrompt: baseSystem ? `${baseSystem.trim()}\n\n${input.systemPromptOverlay}` : input.systemPromptOverlay,
-        systemPromptRequestOnly: true, tools: registry.definitions(input.member.name),
+        systemPromptRequestOnly: true, tools: withoutGoogleTools(registry.definitions(input.member.name)),
         userMessage: input.prompt, userOrigin: 'agent', permissionMode: options.permissionMode ?? 'accept-all',
         ...(options.maxToolTurns === undefined ? {} : { maxToolTurns: options.maxToolTurns }),
       }
@@ -87,7 +88,7 @@ export function createRunTurnWorkerRunner(options: CreateRunTurnWorkerRunnerOpti
         capabilities: (toolName, agentId, args) => registry.capabilities(toolName, agentId, args),
       }
       let finalProviderError: string | undefined, failedStopReason: string | undefined
-      for await (const event of runTurn(request, dependencies, input.signal)) {
+      for await (const event of iterateAsDelegate('swarm-worker', runTurn(request, dependencies, input.signal))) {
         if (event.type === 'provider_retry' && event.final && event.error) finalProviderError = event.error
         else if (event.type === 'turn_done' && (event.reason === 'provider_failed' || event.reason === 'turn_failed' || event.reason === 'context_overflow')) {
           failedStopReason = event.reason

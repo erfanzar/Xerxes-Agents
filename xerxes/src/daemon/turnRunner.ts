@@ -51,6 +51,7 @@ import {
   SUBAGENT_SNAPSHOT_METADATA_KEY,
 } from '../agents/subagentPersistence.js'
 import { SUBAGENT_BLOCKED_TOOLS } from '../agents/subagentManager.js'
+import { isGoogleToolName, iterateAsDelegate } from '../mcp/googleIsolation.js'
 import { isPluginToolName, toolListAdmits, withPluginTools } from '../agents/toolPatterns.js'
 import type { AgentSelfMemory } from '../memory/agentSelfMemory.js'
 import { makeTurnIndexerHook } from '../memory/turnIndexer.js'
@@ -861,7 +862,8 @@ export class AgentTurnRunner implements TurnRunner {
         const preContent: MultiplexedTurnEvent[] = []
         let sawContent = false
         let restartWithFallback = false
-        for await (const item of multiplexTurnEvents(turnEvents, this.options.subagentEvents, session.id)) {
+        const scopedTurnEvents = resumedSubagent ? iterateAsDelegate('resumed-subagent', turnEvents) : turnEvents
+        for await (const item of multiplexTurnEvents(scopedTurnEvents, this.options.subagentEvents, session.id)) {
           if (failoverNotice && item.kind === 'turn' && item.event.type === 'provider_retry' && !item.event.final) {
             yield { type: 'notification', payload: { level: 'info', message: failoverNotice } }
             failoverNotice = undefined
@@ -1513,7 +1515,7 @@ function toolsForResumedSubagent(tools: readonly ToolDefinition[] | undefined, m
   const delegatedSurface = Array.isArray(metadata.toolsets) ? metadataStringSet(metadata.toolsets) : undefined
   return tools.filter(t => {
     const name = t.function.name
-    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name)) return false
+    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isGoogleToolName(name)) return false
     if (whitelist.size && !toolListAdmits(whitelist, name)) return false
     if (delegatedSurface && !delegatedSurface.has(name) && !(isPluginToolName(name) && whitelist.size)) return false
     return !allowed.size || toolListAdmits(allowed, name)

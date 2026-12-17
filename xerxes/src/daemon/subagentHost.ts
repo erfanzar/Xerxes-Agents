@@ -68,6 +68,7 @@ import { recordModelUsage } from '../runtime/modelUsageLedger.js'
 import type { RunSafety } from '../runtime/runSafety.js'
 import type { DataTrust } from '../security/boundaryTypes.js'
 import { subagentBoundaryPort, type DataBoundary } from '../security/dataBoundary.js'
+import { isGoogleToolName, runAsDelegate } from '../mcp/googleIsolation.js'
 
 export type { SubagentRetryOptions } from '../agents/subagentManager.js'
 
@@ -205,8 +206,9 @@ export function createNativeSubagentHost(options: NativeSubagentHostOptions): Na
         title: `${request.task.title || request.task.name || request.prompt} · attempt ${request.task.attempt + 1}`,
       }) : undefined
       try {
-        const output = await runWithActiveSession({ cwd: request.worktree?.path ?? workspace }, () =>
-          runNativeSubagent(request, execConfig, conversations, historySessionIds.get(request.task.id), runningChildDepths))
+        // Every child step (and any tool it reaches, even through a cached registry reference) runs as a delegate.
+        const output = await runAsDelegate('subagent', () => runWithActiveSession({ cwd: request.worktree?.path ?? workspace }, () =>
+          runNativeSubagent(request, execConfig, conversations, historySessionIds.get(request.task.id), runningChildDepths)))
         request.cancelSignal.throwIfAborted()
         if (!output.content.trim()) throw new Error('Subagent completed without a final response')
         if (run) history?.finish(run.ownerSessionId, run.id, 'succeeded', { output: output.content })
@@ -1381,7 +1383,7 @@ function subagentTools(definitions: readonly ToolDefinition[], config: Readonly<
   const excluded = new Set(stringList(config._toolsExcluded))
   return definitions.filter(d => {
     const name = d.function.name
-    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name)) return false
+    if (SUBAGENT_BLOCKED_TOOLS.has(name) || excluded.has(name) || isGoogleToolName(name)) return false
     if (whitelist.length && !toolListAdmits(whitelist, name)) return false
     return !Array.isArray(config._toolsAllowed) || toolListAdmits(allowed, name)
   })

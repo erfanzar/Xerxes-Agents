@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer'
 import { isRecord } from '../core/parse.js'
 import type { ToolRegistry } from '../executors/toolRegistry.js'
 import type { JsonObject, JsonSchema } from '../types/toolCalls.js'
+import { assertGoogleCallerAllowed, GOOGLE_DATA_METADATA_KEY } from './googleIsolation.js'
 
 /** Authenticated, bounded JSON transport. Paths are relative to the signed-in user's service root. */
 export type GoogleRequest = (service: 'gmail' | 'calendar', path: string, init?: RequestInit, sessionId?: string) => Promise<unknown>
@@ -29,12 +30,16 @@ export function registerGoogleTools(registry: ToolRegistry, request: GoogleReque
     registry.register({ type: 'function', function: { name, description, parameters: {
       type: 'object', additionalProperties: false, properties, required,
     } } }, async (args, context, signal) => {
+      // Authorization first: delegated callers are refused before arguments, credentials or the provider are touched.
+      assertGoogleCallerAllowed(context)
       signal?.throwIfAborted()
       if (!isRecord(args) || Object.keys(args).some(key => !Object.hasOwn(properties, key))) throw new Error('Unsupported Google tool arguments')
       for (const key of required) if (!Object.hasOwn(args, key)) throw new Error(`Missing ${key}`)
       const send: GoogleRequest = async (service, path, init) => {
         signal?.throwIfAborted()
         const result = await request(service, path, { ...init, ...(signal === undefined ? {} : { signal }) }, context.sessionId)
+        // Sticky, compaction-proof marker: this history may now hold private Google data.
+        context.metadata[GOOGLE_DATA_METADATA_KEY] = true
         signal?.throwIfAborted()
         return result
       }
