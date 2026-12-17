@@ -186,7 +186,9 @@ describe('Desktop CSS & design system fixes', () => {
   test('busy or focused composers never acquire the waiting effect', () => {
     expect(appCss).not.toContain('.decision-dock')
     expect(vibesCss).toContain('.vq__opts[data-compact]{display:flex;flex-flow:row wrap;')
-    expect(vibesCss).not.toContain('x-aurora')
+    // The moving monochrome ring is back only on the XERXES dock while it works (owner request); ordinary chat stays calm.
+    expect([...vibesCss.matchAll(/([^{}]*)\{[^{}]*animation:x-aurora/g)].map(m => m[1]!.trim()))
+      .toEqual(['& .composer-wrap.supervisor__dock[data-working]:not(:has(>.voice-edge))::after'])
     expect(vibesCss).not.toContain(':has(>.composer-status)::after')
     expect(vibesCss).toContain('.composer-wrap:not(.agent-dock):focus-within::after{opacity:.7}')
     expectMarkupContainsAll(appCss, ['.decision-edge{position:absolute;', '.decision-edge>canvas{display:block;', 'pointer-events:none'])

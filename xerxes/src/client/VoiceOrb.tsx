@@ -3,9 +3,43 @@
 
 import { useEffect, useRef, type ReactElement } from 'react'
 
-import { CANVAS_TO_BALL, displayMeter, easeEnergy, micLevel, ORB_FRAME_MS, orbAnimating, orbGrid, orbLights, orbMotion, smoothMeter, waveBars, type VoiceOrbState } from './voiceOrbMotion.js'
+import { CANVAS_TO_BALL, displayMeter, easeEnergy, micLevel, ORB_FRAME_MS, orbAnimating, orbFlows, orbGrid, orbLights, orbMotion, smoothMeter, waveBars, type VoiceOrbState } from './voiceOrbMotion.js'
+
+// Desktop orb: one sphere with soft light flowing inside it. No dot grid and nothing outside the glass.
+function paintContained(ctx: CanvasRenderingContext2D, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number) {
+  const radius = ctx.canvas.width / (2 * CANVAS_TO_BALL), centre = ctx.canvas.width / 2
+  ctx.setTransform(radius, 0, 0, radius, centre, centre)
+  ctx.clearRect(-CANVAS_TO_BALL, -CANVAS_TO_BALL, 2 * CANVAS_TO_BALL, 2 * CANVAS_TO_BALL)
+  ctx.save()
+  ctx.beginPath(); ctx.arc(0, 0, 1, 0, 2 * Math.PI); ctx.clip()
+  const body = ctx.createLinearGradient(-0.45, -0.65, 0.8, 0.75)
+  body.addColorStop(0, 'rgb(14 14 14)'); body.addColorStop(0.78, 'rgb(7 7 7)'); body.addColorStop(1, 'black')
+  ctx.fillStyle = body; ctx.fillRect(-1, -1, 2, 2)
+  ctx.globalCompositeOperation = 'lighter'
+  for (const flow of orbFlows(time, phase, energy, speaking, rotation)) {
+    const light = ctx.createRadialGradient(flow.x, flow.y, 0, flow.x, flow.y, flow.r)
+    light.addColorStop(0, `rgb(255 255 255 / ${flow.alpha})`); light.addColorStop(0.45, `rgb(255 255 255 / ${flow.alpha * 0.32})`)
+    light.addColorStop(1, 'rgb(255 255 255 / 0)')
+    ctx.fillStyle = light; ctx.fillRect(-1, -1, 2, 2)
+  }
+  ctx.globalCompositeOperation = 'source-over'
+  // Depth: the lower right falls into shadow, like the glass of the original sphere.
+  const depth = ctx.createRadialGradient(-0.3, -0.35, 0.15, 0, 0, 1.05)
+  depth.addColorStop(0, 'rgb(0 0 0 / 0)'); depth.addColorStop(0.62, 'rgb(0 0 0 / 0.25)'); depth.addColorStop(1, 'rgb(0 0 0 / 0.8)')
+  ctx.fillStyle = depth; ctx.fillRect(-1, -1, 2, 2)
+  const rim = ctx.createRadialGradient(0, 0, 0.9, 0, 0, 1)
+  rim.addColorStop(0, 'rgb(48 48 48 / 0)'); rim.addColorStop(0.85, 'rgb(48 48 48 / 0.4)'); rim.addColorStop(1, 'rgb(60 60 60 / 0.75)')
+  ctx.fillStyle = rim; ctx.fillRect(-1, -1, 2, 2)
+  ctx.restore()
+  ctx.save()
+  ctx.translate(-0.34, -0.55); ctx.rotate(-Math.PI / 6); ctx.scale(0.24, 0.135)
+  const glint = ctx.createRadialGradient(0, 0, 0, 0, 0, 1)
+  glint.addColorStop(0, 'rgb(255 255 255 / 0.38)'); glint.addColorStop(0.55, 'rgb(255 255 255 / 0.1)'); glint.addColorStop(1, 'rgb(255 255 255 / 0)')
+  ctx.fillStyle = glint; ctx.beginPath(); ctx.arc(0, 0, 1, 0, 2 * Math.PI); ctx.fill(); ctx.restore()
+}
 
 function paint(ctx: CanvasRenderingContext2D, grid: ReturnType<typeof orbGrid>, phase: VoiceOrbState, time: number, energy: number, speaking: number, rotation: number, level: number, contained: boolean, samples?: Float32Array) {
+  if (contained) { paintContained(ctx, phase, time, energy, speaking, rotation); return }
   const radius = ctx.canvas.width / (2 * CANVAS_TO_BALL), centre = ctx.canvas.width / 2
   ctx.setTransform(radius, 0, 0, radius, centre, centre)
   ctx.clearRect(-CANVAS_TO_BALL, -CANVAS_TO_BALL, 2 * CANVAS_TO_BALL, 2 * CANVAS_TO_BALL)
