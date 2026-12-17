@@ -84,3 +84,28 @@ export function orbLights(t: number, speaking: number, rotation: number) {
     return smooth(light * 1.23)
   }
 }
+
+export interface OrbFlow { readonly x: number; readonly y: number; readonly r: number; readonly alpha: number }
+
+/**
+ * Soft light inside the sphere for the desktop (contained) orb. Every centre stays well inside the
+ * unit disc and the painter clips to it, so nothing is drawn outside the glass. Quiet is dim and still,
+ * listening follows the microphone energy, working draws the light towards the core, speaking pulses it.
+ */
+export function orbFlows(t: number, state: VoiceOrbState, energy: number, speaking: number, rotation: number): OrbFlow[] {
+  const e = clamp(energy), gather = state === 'working' ? 0.5 : 1
+  const base = state === 'idle' ? 0.07 : state === 'error' ? 0.04 : 0.12
+  const flows: OrbFlow[] = []
+  for (let i = 0; i < 3; i++) {
+    const angle = rotation + t * (0.55 + 0.12 * i) + i * 2.094
+    const orbit = (0.34 + 0.1 * Math.sin(t * 0.8 + i * 1.7)) * gather
+    flows.push({
+      x: orbit * Math.cos(angle), y: orbit * Math.sin(angle) * 0.82 - 0.04,
+      r: 0.5 + 0.22 * e + 0.08 * Math.sin(t * 1.1 + i), alpha: Math.min(0.5, base + e * 0.3),
+    })
+  }
+  const beat = 0.6 + 0.4 * Math.sin(t * 5)
+  flows.push({ x: 0, y: 0.04, r: 0.42 + 0.2 * speaking * beat + (state === 'working' ? 0.08 : 0),
+    alpha: Math.min(0.55, (state === 'working' ? 0.16 : 0.04) + 0.24 * speaking * beat + 0.08 * e) })
+  return flows
+}

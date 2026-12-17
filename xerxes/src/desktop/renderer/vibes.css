@@ -1196,7 +1196,8 @@
 }
 :root[data-style='vibes']:not([data-backdrop]):not(#vibes) .atelier .chat__body.chat__body--home{background:radial-gradient(120% 62% at 50% -12%,color-mix(in srgb,var(--x-accent) 17%,transparent),transparent 72%)}
 :root[data-style='vibes'][data-theme='light']:not([data-backdrop]):not(#vibes) .atelier .chat__body.chat__body--home{background:radial-gradient(120% 62% at 50% -12%,color-mix(in srgb,var(--x-accent) 9%,transparent),transparent 72%)}
-:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion){ --m-out:cubic-bezier(.16,1,.3,1); --m-soft:linear(0,.007,.029 2.2%,.118 4.7%,.625 14.4%,.826 19%,.902,.962,1.008 26.1%,1.041 28.7%,1.064 32.1%,1.07 36%,1.061 40.5%,1.015 53.4%,.999 61.6%,.995 71.2%,1); --m-spring:linear(0,.009,.035 2.1%,.141 4.4%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1); --x-accent-grad:linear-gradient(180deg,color-mix(in srgb,var(--x-accent) 80%,#fff),var(--x-accent) 55%,color-mix(in srgb,var(--x-accent) 90%,#000)); --x-accent-glow:color-mix(in srgb,var(--x-accent) 42%,transparent); }
+:root[data-style='vibes']:not([data-host='vscode']):not(#vibes):not(#motion){ --m-out:cubic-bezier(.16,1,.3,1); --m-soft:linear(0,.007,.029 2.2%,.118 4.7%,.625 14.4%,.826 19%,.902,.962,1.008 26.1%,1.041 28.7%,1.064 32.1%,1.07 36%,1.061 40.5%,1.015 53.4%,.999 61.6%,.995 71.2%,1); --m-spring:linear(0,.009,.035 2.1%,.141 4.4%,.723 12.9%,.938 16.7%,1.017,1.077,1.121,1.149 24.3%,1.159,1.163,1.161,1.154 29.9%,1.129 32.8%,1.051 39.6%,1.017 43.1%,.991,.977 51%,.974 53.8%,.975 57.1%,.997 69.8%,1.003 76.9%,1.004 83.8%,1); --x-accent-grad:linear-gradient(180deg,color-mix(in srgb,var(--x-accent) 80%,#fff),var(--x-accent) 55%,color-mix(in srgb,var(--x-accent) 90%,#000)); --x-accent-glow:color-mix(in srgb,var(--x-accent) 42%,transparent); --x-aurora:repeating-linear-gradient(90deg, oklch(from var(--x-title) l 0 0), oklch(from var(--x-title) l 0 0 / 16%), oklch(from var(--x-title) l 0 0 / 46%), oklch(from var(--x-title) l 0 0) 50%); }
+@keyframes x-aurora{to{background-position:100% 0}}
 @keyframes x-ping{0%{scale:1;opacity:.6}80%,100%{scale:2.8;opacity:0}}
 @keyframes x-stop-ring{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--x-stop-bg) 65%,transparent)}100%{box-shadow:0 0 0 10px transparent}}
 @keyframes x-shine{from{background-position:-70% 0}to{background-position:170% 0}}
@@ -1216,6 +1217,7 @@
 
   & .composer-wrap:not(.agent-dock)::after{content:'';grid-row:3 / 7;grid-column:1 / -1;z-index:3;pointer-events:none;border-radius:18px;padding:1.5px;opacity:0;background:var(--x-accent-text);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);transition:opacity .35s ease}
   & .composer-wrap:not(.agent-dock):focus-within::after{opacity:.7}
+  & .composer-wrap.supervisor__dock[data-working]:not(:has(>.voice-edge))::after{opacity:1;background:var(--x-aurora) 0 0 / 200% 100%;animation:x-aurora 5s linear infinite}
   & .composer-wrap:not(.agent-dock):has(>.voice-edge):focus-within::after{opacity:0}
   & .composer-status{transition:opacity .25s ease-out,translate .4s var(--m-soft);@starting-style{opacity:0;translate:0 6px}}
   & .composer-wrap:not(.agent-dock) .composer__send{transition:background-color .16s,color .16s,opacity .16s,scale .3s var(--m-spring),box-shadow .2s,filter .16s}

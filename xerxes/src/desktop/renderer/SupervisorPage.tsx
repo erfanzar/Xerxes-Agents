@@ -403,7 +403,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
         )}
       </div>
       {conversing && showChat && (
-        <form key={recipient} className="supervisor__dock composer-wrap" inert={voice} data-local-media={supportsMedia ? '' : undefined}
+        <form key={recipient} className="supervisor__dock composer-wrap" inert={voice} data-local-media={supportsMedia ? '' : undefined} data-working={thinking ? '' : undefined}
           aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'} onSubmit={e => { e.preventDefault(); void submit() }}
           onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"]')) { e.preventDefault(); inputRef.current?.focus() } }}>
           {extras?.todos && <SuperagentTodos list={extras.todos} working={thinking} />}
