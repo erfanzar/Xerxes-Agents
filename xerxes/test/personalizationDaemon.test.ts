@@ -301,3 +301,25 @@ test('global settings and scans refuse unverified, replayed, relayed, leased and
     expect(scans).toBe(1)
   } finally { await f.close() }
 })
+
+test('autonomous computer control can only be flipped with its own single-use Desktop owner proof', async () => {
+  const f = fixture()
+  try {
+    const owner = f.host()
+    const sign = (binding: string) => (owner as unknown as { personalProof(binding: string): string }).personalProof(binding)
+    const refused = { ok: false, error: 'Turn autonomous computer control on or off from the local Desktop app.' }
+    // This runtime has no native screen session, so a verified request stops at the owner switch itself.
+    const reached = { ok: false, error: 'Screen control is not available in this runtime.' }
+    expect(await f.client.call('superagent.computer_use', { autonomous: true })).toMatchObject(refused)
+    expect(await f.client.call('superagent.computer_use', { autonomous: true, proof: 'forged' })).toMatchObject(refused)
+    // A screen-control proof cannot flip autonomy, and one request cannot change both switches.
+    expect(await f.client.call('superagent.computer_use', { autonomous: true, proof: sign('\0superagent.computer_use') })).toMatchObject(refused)
+    expect(await f.client.call('superagent.computer_use', { autonomous: true, enabled: true, proof: sign('\0superagent.computer_use.autonomous') })).toMatchObject(refused)
+    const proof = sign('\0superagent.computer_use.autonomous')
+    expect(await f.client.call('superagent.computer_use', { autonomous: true, proof })).toMatchObject(reached)
+    expect(await f.client.call('superagent.computer_use', { autonomous: true, proof })).toMatchObject(refused)
+    // Desktop main mints the proof itself; a renderer-supplied proof is dropped.
+    expect(await owner.call('superagent.computer_use', { autonomous: false, proof: 'forged' })).toMatchObject(reached)
+    expect(await f.client.call('superagent.computer_use', {})).toMatchObject({ ok: true, computer_use: { enabled: false, available: false, autonomous: false } })
+  } finally { await f.close() }
+})

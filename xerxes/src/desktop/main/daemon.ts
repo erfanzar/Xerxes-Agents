@@ -98,8 +98,12 @@ export class DaemonRpc extends EventEmitter {
       params = { path: params.path, proof }
     }
     if (method === 'superagent.computer_use') {
-      // Only the boolean switch is forwarded; the owner proof is minted here, never by the renderer.
-      if (typeof params.enabled !== 'boolean') params = {}
+      // Only one boolean switch is forwarded; the owner proof is minted here, never by the renderer.
+      if (typeof params.autonomous === 'boolean') {
+        const proof = this.personalProof('\0superagent.computer_use.autonomous')
+        if (!proof) throw new Error('Autonomous computer control can only be changed from the local Desktop app.')
+        params = { autonomous: params.autonomous, proof }
+      } else if (typeof params.enabled !== 'boolean') params = {}
       else {
         const proof = this.personalProof('\0superagent.computer_use')
         if (!proof) throw new Error('Screen control can only be changed from the local Desktop app.')

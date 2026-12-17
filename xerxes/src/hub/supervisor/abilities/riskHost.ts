@@ -16,6 +16,11 @@ export const RISK_OPERATIONS = [
 export type RiskOperation = (typeof RISK_OPERATIONS)[number]
 /** Operations that only a live private owner message may propose; each binds a typed target namespace. */
 export const LIVE_OWNER_RISK_OPERATIONS: ReadonlySet<string> = new Set(['app.update', 'computer.use'])
+/**
+ * The only operation that may ever run without a fresh per-action owner Confirm, and only while the owner has turned
+ * on Autonomous computer control in Desktop. Every other risky operation always waits for Confirm.
+ */
+export const OWNER_AUTONOMY_RISK_OPERATIONS: ReadonlySet<string> = new Set(['computer.use'])
 export const APP_UPDATE_RISK_TARGET = 'xerxes-app'
 export const COMPUTER_USE_TARGET_PREFIX = 'computer:'
 const typedTargetOp = (target: string): RiskOperation | undefined =>
@@ -31,6 +36,8 @@ export interface TypedRiskTarget {
   /** Refresh the cached revision for `target`; throw RiskActionRefused to refuse a proposal. */
   prepare(target: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<void>
   revision(target: string): string | undefined
+  /** Owner-controlled switch read live: true lets a live private owner step run without a per-action Confirm. */
+  autonomous?(): boolean
   execute: RiskOperationCallback
 }
 export const SERVICE_CONTROL_ACTIONS = ['workspace.reconnect', 'daemon.reload', 'hub.status'] as const
@@ -179,7 +186,13 @@ export function createProductionRiskHost(options: ProductionRiskHostOptions): Om
     'credentials.change': options.credentialsChange, 'permission.change': options.permissionChange,
   }
   const typed = (op: RiskOperation | undefined): TypedRiskTarget | undefined => op === 'app.update' ? options.appUpdate : op === 'computer.use' ? options.computerUse : undefined
+  // Only computer.use with its own typed target, and only while the owner's switch is on right now.
+  const ownerAutonomous = (op: string, target: string): boolean => {
+    const owner = typedTargetOp(target.trim())
+    return owner !== undefined && owner === op && OWNER_AUTONOMY_RISK_OPERATIONS.has(owner) && typed(owner)?.autonomous?.() === true
+  }
   return {
+    autonomous: (_wsId, op, target) => ownerAutonomous(op, target),
     revision: (wsId, target) => {
       const op = typedTargetOp(target.trim())
       if (op !== undefined) return typed(op)?.revision(target.trim())
@@ -197,7 +210,8 @@ export function createProductionRiskHost(options: ProductionRiskHostOptions): Om
     async execute(action: ActionRecord, owner: UserPrincipal, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>> {
       signal?.throwIfAborted()
       if (action.tool !== 'risk.execute') throw new Error(`Risk host only handles 'risk.execute', received '${action.tool}'`)
-      if (action.auto) throw new Error('Risky actions cannot execute via Autopilot; fresh owner confirmation is required')
+      const autoOp = typeof action.args.operation === 'string' ? action.args.operation : '', autoTarget = typeof action.args.target === 'string' ? action.args.target : ''
+      if (action.auto && !ownerAutonomous(autoOp, autoTarget)) throw new Error('Risky actions cannot execute via Autopilot; fresh owner confirmation is required')
       if (typeof action.args.workspace_id === 'string' && action.args.workspace_id !== action.workspaceId) throw new Error('Risk action workspace_id mismatch')
       const op = reqArg(action, 'operation', 64)
       if (!(RISK_OPERATIONS as readonly string[]).includes(op)) throw new Error(`Unsupported risk operation '${op}'`)

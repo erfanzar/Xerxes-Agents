@@ -2,10 +2,10 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ActionService, SupervisorDenied, type ActionTurnInfo } from '../src/hub/supervisor/actions.js'
+import { ActionService, SupervisorDenied, type ActionRecord, type ActionTurnInfo } from '../src/hub/supervisor/actions.js'
 import { createProductionRiskHost } from '../src/hub/supervisor/abilities/riskHost.js'
 import { ComputerUseConsentStore, SuperagentComputerUseTarget, parseComputerUseStep, parseComputerUseTarget } from '../src/daemon/superagentComputerUse.js'
 import { ComputerUseSession, type ComputerUsePort, type UIElement } from '../src/tools/computerUse/backend.js'
@@ -13,6 +13,8 @@ import { disposeAll } from './hubHarness.js'
 import { makeWorld } from './hubSupervisorHarness.js'
 
 const LIVE: ActionTurnInfo = { privateOwnerMessage: true, othersInContext: false }
+/** The owner's own spoken message in their private thread: the runner marks it live and also attaches `voice`. */
+const SPOKEN: ActionTurnInfo = { ...LIVE, voice: { signal: new AbortController().signal } }
 /** A real 1x1 PNG, so the native session accepts the capture and the test proves XERXES drops valid pixels. */
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 const dirs: string[] = []
@@ -31,10 +33,11 @@ function fakePort(state: { app: string; elements: UIElement[]; calls: string[]; 
   }
 }
 
-async function setup(opts: { enabled?: boolean; session?: boolean } = {}) {
+async function setup(opts: { enabled?: boolean; session?: boolean; autonomous?: boolean } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'xerxes-cu-')); dirs.push(dir)
   const consent = new ComputerUseConsentStore(join(dir, 'superagent-computer-use.json'))
   if (opts.enabled !== false) consent.set(true)
+  if (opts.autonomous === true) consent.setAutonomous(true)
   const screen = { app: 'Notes', onCapture: () => {}, elements: [{ index: 1, role: 'AXButton', label: 'New Note', pid: 42 }, { index: 2, role: 'AXTextArea', label: 'Body', pid: 42 }] as UIElement[], calls: [] as string[] }
   const session = new ComputerUseSession({ port: fakePort(screen) })
   const target = new SuperagentComputerUseTarget({ consent, session: () => (opts.session === false ? undefined : session), now: () => 1_000 })
@@ -49,14 +52,22 @@ async function setup(opts: { enabled?: boolean; session?: boolean } = {}) {
     args: { workspace_id: 'w1', operation: 'computer.use', target: `computer:${app}`, details: JSON.stringify(details) },
   })
   const confirm = (id: string) => service.respond(world.identity.context('owner'), { confirmation_id: id, decision: 'confirm' })
-  return { dir, consent, screen, target, world, propose, confirm, service }
+  return { dir, consent, screen, target, world, propose, confirm, service, owner, thread, host }
 }
+
+/** A record that claims it was auto-run, for checking that the hosts refuse it on their own. */
+const autoRecord = (operation: string, target: string): ActionRecord => ({
+  id: 'act-auto', threadId: 'private-owner', tool: 'risk.execute', workspaceId: 'w1',
+  args: { workspace_id: 'w1', operation, target, expected_revision: 'rev', details: '{"action":"observe"}' },
+  argsHash: 'hash', summary: 'auto', targets: [], requestedBy: 'owner', requestedByName: 'OWNER', idempotencyKey: 'key',
+  state: 'confirming', createdAt: 0, expiresAt: 1, updatedAt: 0, auto: true,
+})
 
 describe('XERXES computer use (mocked native port)', () => {
   test('off by default: no card while the owner switch is off, and the consent file is owner-only', async () => {
     const s = await setup({ enabled: false })
     await expect(s.propose({ action: 'observe' })).rejects.toThrow('Screen control for XERXES is off')
-    expect(s.consent.read()).toEqual({ enabled: false, epoch: 0, updatedAt: 0 })
+    expect(s.consent.read()).toEqual({ enabled: false, autonomous: false, epoch: 0, updatedAt: 0 })
     s.consent.set(true)
     expect(((await stat(join(s.dir, 'superagent-computer-use.json'))).mode & 0o777).toString(8)).toBe('600')
     expect(s.screen.calls).toEqual([])
@@ -122,12 +133,14 @@ describe('XERXES computer use (mocked native port)', () => {
     expect(s.consent.read().epoch).toBe(3)
   })
 
-  test('routing: only live private owner text turns; never Autopilot, wakes, voice or shared turns', async () => {
+  test('routing: only live private owner turns, typed or spoken; never Autopilot, wakes or shared turns', async () => {
     const s = await setup()
     for (const turn of [null, { ...LIVE, trigger: 'autopilot' as const }, { ...LIVE, othersInContext: true }, { ...LIVE, privateOwnerMessage: false },
-      { ...LIVE, wake: { origin: 'owner', workspaceId: 'w1' } as never }, { ...LIVE, voice: { signal: new AbortController().signal } as never }]) {
+      { ...LIVE, wake: { origin: 'owner', workspaceId: 'w1' } as never }, { ...SPOKEN, othersInContext: true }, { ...SPOKEN, privateOwnerMessage: false }]) {
       await expect(s.propose({ action: 'observe' }, 'Notes', turn)).rejects.toBeInstanceOf(SupervisorDenied)
     }
+    // The owner's own spoken message counts as a live private message for computer.use: it gets a card, like a typed one.
+    expect(await s.propose({ action: 'observe' }, 'Notes', SPOKEN)).toMatchObject({ state: 'pending', auto: false })
     expect(s.screen.calls).toEqual([])
   })
 
@@ -148,5 +161,127 @@ describe('XERXES computer use (mocked native port)', () => {
       threadId: t.world.threads.privateFor(t.world.user('owner')).id, tool: 'risk.execute', requester: t.world.user('owner'), reader: t.world.reader('owner', t.world.threads.privateFor(t.world.user('owner')).id), turn: LIVE,
       args: { workspace_id: 'w1', operation: 'service.control', target: 'computer:Notes', details: '{"action":"observe"}' },
     })).rejects.toThrow('computer.use')
+  })
+})
+
+describe('Autonomous computer control (owner switch)', () => {
+  test('needs screen control on, is cleared with it, is never restored by it, and every change bumps the epoch', async () => {
+    const s = await setup({ enabled: false })
+    expect(() => s.consent.setAutonomous(true)).toThrow('Turn on screen control first')
+    expect(s.consent.read().autonomous).toBe(false)
+    s.consent.set(true)
+    const on = s.consent.setAutonomous(true)
+    expect(on).toMatchObject({ enabled: true, autonomous: true })
+    expect(await s.target.status()).toEqual({ enabled: true, available: true, autonomous: true })
+    s.consent.set(false)
+    expect(s.consent.read()).toMatchObject({ enabled: false, autonomous: false })
+    s.consent.set(true)
+    expect(s.consent.read()).toMatchObject({ enabled: true, autonomous: false, epoch: on.epoch + 2 })
+    expect(((await stat(join(s.dir, 'superagent-computer-use.json'))).mode & 0o777).toString(8)).toBe('600')
+    // A hand-edited file cannot make autonomy count while screen control is off.
+    await writeFile(join(s.dir, 'superagent-computer-use.json'), JSON.stringify({ enabled: false, autonomous: true, epoch: 9, updatedAt: 1 }))
+    expect(s.consent.read().autonomous).toBe(false)
+    expect(s.target.autonomous()).toBe(false)
+  })
+
+  test('on: a live typed step runs at once with no card, through the full audit trail, and returns screen text', async () => {
+    const s = await setup({ autonomous: true })
+    const done = await s.propose({ action: 'observe' })
+    expect(done).toMatchObject({ state: 'accepted', auto: true, confirmedBy: 'owner' })
+    expect(done.summary).toBe('Use Notes (Autonomous computer control): {"action":"observe"}')
+    expect(s.screen.calls).toEqual(['capture:ax:Notes'])
+    const text = JSON.stringify(done.outcome)
+    expect(text).toContain('New Note'); expect(text).toContain('untrusted'); expect(text).not.toContain('iVBOR')
+    expect(s.service.pendingCount(s.thread.id)).toBe(0)
+    const trail = s.world.identity.audits.filter(a => a.submissionId === done.id)
+    expect(trail.map(a => a.action)).toEqual(['supervisor.intent:risk.execute', 'supervisor.confirm:risk.execute', 'supervisor.dispatch:risk.execute', 'supervisor.outcome:risk.execute'])
+    expect(trail.find(a => a.action === 'supervisor.dispatch:risk.execute')?.actor).toMatchObject({ requested_by: 'owner', confirmed_by: 'owner' })
+    // Input still binds to the last observation and is revalidated exactly as with cards.
+    expect(await s.propose({ action: 'click', element: 1 })).toMatchObject({ state: 'accepted', auto: true })
+    expect(s.screen.calls.at(-1)).toBe('click')
+    await expect(s.propose({ action: 'click', element: 1 })).rejects.toThrow('Observe Notes first')
+  })
+
+  test('on: the owner\'s own spoken message in the private thread runs at once too', async () => {
+    const s = await setup({ autonomous: true })
+    const spoken: string[] = []
+    const done = await s.propose({ action: 'observe' }, 'Notes', { ...LIVE, voice: { signal: new AbortController().signal, onAction: t => { spoken.push(t) } } })
+    expect(done).toMatchObject({ state: 'accepted', auto: true })
+    expect(s.screen.calls).toEqual(['capture:ax:Notes'])
+    expect(spoken).toEqual(['Use Notes on screen'])
+  })
+
+  test('off by default, and never for wakes, Autopilot, watch, shared threads or other people', async () => {
+    const off = await setup()
+    expect(await off.propose({ action: 'observe' })).toMatchObject({ state: 'pending', auto: false })
+    expect(off.screen.calls).toEqual([])
+    const on = await setup({ autonomous: true })
+    for (const turn of [null, { ...LIVE, trigger: 'autopilot' as const }, { ...LIVE, trigger: 'watch' as const }, { ...LIVE, othersInContext: true },
+      { ...LIVE, privateOwnerMessage: false }, { ...LIVE, wake: { origin: 'owner', workspaceId: 'w1' } as never }, { ...SPOKEN, othersInContext: true }]) {
+      await expect(on.propose({ action: 'observe' }, 'Notes', turn)).rejects.toBeInstanceOf(SupervisorDenied)
+    }
+    await expect(on.service.createIntent({
+      threadId: 'shared', tool: 'risk.execute', requester: on.world.user('alice'), reader: on.world.reader('alice', 'shared'), turn: LIVE,
+      args: { workspace_id: 'w1', operation: 'computer.use', target: 'computer:Notes', details: '{"action":"observe"}' },
+    })).rejects.toBeInstanceOf(SupervisorDenied)
+    expect(on.screen.calls).toEqual([])
+  })
+
+  test('turning autonomy off mid-step stops it before dispatch and during the input recheck', async () => {
+    const s = await setup({ autonomous: true })
+    const audit = s.world.identity.audit.bind(s.world.identity)
+    s.world.identity.audit = async record => { if (record.action === 'supervisor.dispatch:risk.execute') s.consent.setAutonomous(false); await audit(record) }
+    expect(await s.propose({ action: 'observe' })).toMatchObject({ state: 'rejected', auto: true })
+    expect(s.screen.calls).toEqual([])
+    s.world.identity.audit = audit
+    s.consent.setAutonomous(true)
+    expect(await s.propose({ action: 'observe' })).toMatchObject({ state: 'accepted' })
+    s.screen.onCapture = () => { s.consent.setAutonomous(false) }
+    expect(await s.propose({ action: 'click', element: 1 })).toMatchObject({ state: 'rejected' })
+    expect(s.screen.calls).not.toContain('click')
+  })
+
+  test('every other risky operation still waits for Confirm, even when its host claims autonomy and Autopilot is on', async () => {
+    const world = makeWorld(), owner = world.user('owner'), thread = world.threads.privateFor(owner), executed: string[] = []
+    const service = new ActionService({
+      ...world, execute: async () => { throw new Error('generic executor must not run') },
+      access: (id, principal) => { world.threads.access(id, principal) }, autopilot: () => ({ owner, wake: false }),
+      // A host that says yes to everything: ActionService honors autonomy only for computer.use.
+      risk: { isOwner: id => id === owner.id, revision: () => 'rev-1', autonomous: () => true, execute: async action => { executed.push(String(action.args.operation)); return { applied: true } } },
+    })
+    const ops: ReadonlyArray<readonly [string, string]> = [['git.push', 'origin/main'], ['publish', 'npm-package'], ['delete', 'build/out.txt'], ['cloud.spend', 'gpu-hours'],
+      ['credentials.change', 'openai-key'], ['permission.change', 'accept-all'], ['goal.complete', 's1'], ['external.write', 'slack-general'], ['service.control', 'daemon.reload'], ['app.update', 'xerxes-app']]
+    const cards: ActionRecord[] = []
+    for (const [operation, target] of ops) {
+      const card = await service.createIntent({ threadId: thread.id, tool: 'risk.execute', requester: owner, reader: world.reader('owner', thread.id), turn: LIVE, args: { workspace_id: 'w1', operation, target, details: `Exact ${operation}` } })
+      expect(card).toMatchObject({ state: 'pending', auto: false })
+      cards.push(card)
+    }
+    expect(executed).toEqual([])
+    expect(service.pendingCount(thread.id)).toBe(ops.length)
+    // The card still works the usual way: only the owner's Confirm runs it.
+    expect(await service.respond(world.identity.context('owner'), { confirmation_id: cards[0]!.id, decision: 'confirm' })).toMatchObject({ state: 'accepted', auto: false })
+    expect(executed).toEqual(['git.push'])
+  })
+
+  test('the production risk host lets only computer.use skip Confirm, and only while the switch is on', async () => {
+    const s = await setup({ autonomous: true })
+    expect(s.host.autonomous?.('w1', 'computer.use', 'computer:Notes')).toBe(true)
+    for (const [op, target] of [['git.push', 'origin/main'], ['service.control', 'computer:Notes'], ['delete', 'computer:Notes'], ['app.update', 'xerxes-app'], ['computer.use', 'xerxes-app']] as const) {
+      expect(s.host.autonomous?.('w1', op, target)).toBe(false)
+    }
+    // A real host-backed risky operation proposed while autonomy is on still gets a card.
+    expect(await s.service.createIntent({
+      threadId: s.thread.id, tool: 'risk.execute', requester: s.owner, reader: s.world.reader('owner', s.thread.id), turn: LIVE,
+      args: { workspace_id: 'w1', operation: 'service.control', target: 'hub.status', details: 'Read status' },
+    })).toMatchObject({ state: 'pending', auto: false })
+    // Both hosts refuse an auto record on their own, whatever the caller claims.
+    await expect(s.host.execute(autoRecord('git.push', 'origin/main'), s.owner)).rejects.toThrow(/Autopilot/)
+    s.consent.setAutonomous(false)
+    expect(s.host.autonomous?.('w1', 'computer.use', 'computer:Notes')).toBe(false)
+    await expect(s.host.execute(autoRecord('computer.use', 'computer:Notes'), s.owner)).rejects.toThrow(/Autopilot/)
+    await expect(s.target.execute({ workspaceId: 'w1', target: 'computer:Notes', details: '{"action":"observe"}', expectedRevision: 'rev', action: autoRecord('computer.use', 'computer:Notes'), owner: s.owner }))
+      .rejects.toThrow('Autonomous computer control is off')
+    expect(s.screen.calls).toEqual([])
   })
 })

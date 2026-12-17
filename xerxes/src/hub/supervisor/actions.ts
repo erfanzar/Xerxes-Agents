@@ -11,6 +11,7 @@ import type { JsonObject } from '../../types/toolCalls.js'
 import type { AuthenticatedContext, HubIdentityPort } from '../identityPort.js'
 import { HubProtocolError, type HubCommandAction, type HubCommandResult } from '../protocol.js'
 import { validateAbilityInput } from './abilities/catalog.js'
+import { COMPUTER_USE_TARGET_PREFIX, OWNER_AUTONOMY_RISK_OPERATIONS } from './abilities/riskHost.js'
 import type { WakeSource } from './abilities/wakes.js'
 import { executeWorkspaceEdit, executeWorkspaceRun, executeWorkspaceWrite } from './abilities/workspaceActuators.js'
 import { SUPERVISOR_DISPLAY_NAME, SUPERVISOR_PRINCIPAL_ID, SupervisorAudit, exactKeys, flatClip, strArg, supervisorActor, supervisorRequestHash } from './audit.js'
@@ -91,9 +92,16 @@ export interface RiskActionHost {
   execute(action: ActionRecord, owner: UserPrincipal, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>>
   /** Optional async refresh of a typed target's live revision; throws to refuse before anything is proposed or run. */
   prepare?(workspaceId: string, target: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<void>
+  /** Owner-controlled switch read live. Honored only for OWNER_AUTONOMY_RISK_OPERATIONS (computer.use); ignored for anything else. */
+  autonomous?(workspaceId: string, operation: string, target: string): boolean
 }
-/** Typed risk operations that only a live private owner text turn may propose (never wakes, voice, Autopilot or shared threads). */
+/** Typed risk operations that only a live private owner turn may propose (never wakes, Autopilot or shared threads). */
 const LIVE_OWNER_OPERATIONS: ReadonlySet<string> = new Set(['app.update', 'computer.use'])
+/** Live-owner operations the owner may also ask for by speaking in their own private thread. app.update stays typed-only. */
+const LIVE_OWNER_VOICE_OPERATIONS: ReadonlySet<string> = new Set(['computer.use'])
+const computerApp = (args: JsonObject): string => flatClip((strArg(args, 'target') ?? '').slice(COMPUTER_USE_TARGET_PREFIX.length), 64)
+/** Server-authored line for an autonomous computer step: the exact app and step JSON, never model prose. */
+const autonomousSummary = (args: JsonObject): string => `Use ${computerApp(args)} (Autonomous computer control): ${flatClip(strArg(args, 'details') ?? '', 240)}`
 
 export interface SwarmActionPort {
   launch(input: { readonly workspaceId: string; readonly name: string; readonly brief: string; readonly workspaceMode?: 'inherit' | 'share' | 'branch'; readonly model?: string }, signal?: AbortSignal): Promise<Readonly<Record<string, unknown>>>
@@ -264,6 +272,7 @@ export class ActionService {
     if (sessionId === undefined && tool !== 'task.start' && tool !== 'risk.execute' && !WORKSPACE_ACTUATOR_TOOLS.has(tool) && !SWARM_ACTION_TOOLS.has(tool)) throw new Error('task_id is required')
 
     let canonicalArgs: JsonObject = args
+    let ownerAuto = false
     if (tool === 'risk.execute') {
       const checked = validateAbilityInput(tool, args); if (!checked.ok) throw new Error(checked.error)
       const host = this.options.risk, thread = this.options.threads.get(input.threadId)
@@ -272,7 +281,10 @@ export class ActionService {
       const operation = strArg(args, 'operation') ?? ''
       if (LIVE_OWNER_OPERATIONS.has(operation)) {
         const t = input.turn
-        if (t === undefined || t.privateOwnerMessage !== true || t.trigger !== undefined || t.wake !== undefined || t.voice !== undefined || t.othersInContext !== false) {
+        // The runner sets privateOwnerMessage only for the owner's own message in their private thread, typed or spoken.
+        // A spoken one also carries `voice`; that counts as live for computer.use, never for app.update.
+        const voiceRefused = t?.voice !== undefined && !LIVE_OWNER_VOICE_OPERATIONS.has(operation)
+        if (t === undefined || t.privateOwnerMessage !== true || t.trigger !== undefined || t.wake !== undefined || voiceRefused || t.othersInContext !== false) {
           throw new SupervisorDenied(`${operation} can only be proposed in reply to your own live private message`)
         }
       }
@@ -283,6 +295,8 @@ export class ActionService {
       const liveRev = target ? host.revision(workspaceId, target) : undefined, expected = strArg(args, 'expected_revision')
       if (!target || liveRev === undefined || (expected !== undefined && expected !== 'current' && expected !== liveRev)) throw new Error('Risky action target revision is stale or unavailable')
       if (expected === undefined || expected === 'current') canonicalArgs = { ...args, expected_revision: liveRev }
+      // Autonomous computer control: the owner's Desktop switch, read live from the typed host. Never any other operation.
+      ownerAuto = LIVE_OWNER_OPERATIONS.has(operation) && OWNER_AUTONOMY_RISK_OPERATIONS.has(operation) && host.autonomous?.(workspaceId, operation, target) === true
     }
 
     const scope = ACTION_SCOPE[tool], accessTarget = { workspaceId, ...(sessionId === undefined ? {} : { sessionId }) }
@@ -300,7 +314,7 @@ export class ActionService {
     const title = sessionId === undefined ? undefined : targets.title(workspaceId, sessionId), inst = targets.instanceId(workspaceId)
     const record: ActionRecord = {
       id: `act-${randomUUID()}`, threadId: input.threadId, tool, workspaceId, ...(sessionId === undefined ? {} : { sessionId }),
-      args: canonicalArgs, argsHash, summary: summarize(tool, canonicalArgs, title),
+      args: canonicalArgs, argsHash, summary: ownerAuto ? autonomousSummary(canonicalArgs) : summarize(tool, canonicalArgs, title),
       targets: [sessionId === undefined ? label : `${label} / ${title ?? sessionId}`],
       ...(inst === undefined ? {} : { instanceId: inst }), ...(sessionId === undefined ? {} : { targetRevision: targets.revision(workspaceId, sessionId)! }),
       requestedBy: requester.id, requestedByName: requester.displayName, idempotencyKey: randomUUID(), state: 'pending',
@@ -344,8 +358,11 @@ export class ActionService {
       if (budget.ok) auto = true
       else if (budget.notify) held = { text: `Autopilot needs you: it reached its limit of ${budget.limit} autonomous actions this hour in ${label}, so actions wait for a person to confirm: ${record.summary}`, push: 'Autopilot needs you.' }
     }
+    if (ownerAuto) auto = true
     this.q.insert.run(record.id, record.threadId, tool, workspaceId, sessionId ?? null, argsJson, argsHash, record.summary, JSON.stringify(record.targets),
       record.instanceId ?? null, record.targetRevision ?? null, requester.id, requester.displayName, record.idempotencyKey, now, record.expiresAt, now, auto ? 1 : 0)
+    // The owner is the confirmer of record: the same audited confirm/dispatch/outcome path, revision recheck and control budget.
+    if (ownerAuto) return await this.confirmAndDispatch(record.id, requester, this.options.identity.grantsFor(requester.id), undefined, true, turn, true)
     if (auto && grant !== undefined) return await this.confirmAndDispatch(record.id, grant.owner, ownerGrants, undefined, true, turn)
     let hint: string | undefined
     if (voice && privateOwner && this.currentHuman(requester).hubOwner && tool !== 'risk.execute' && voiceMode === undefined) {
@@ -415,8 +432,15 @@ export class ActionService {
     return this.confirmAndDispatch(id, human, grants, responseId, false)
   }
 
-  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean, turn?: ActionTurnInfo): Promise<ActionRecord> {
-    const voice = turn?.voice, needsAuto = voice !== undefined || turn?.trigger !== undefined
+  /** Autonomous computer control: only computer.use, only while the owner's switch is on right now. */
+  private ownerAutonomous(a: ActionRecord): boolean {
+    const op = strArg(a.args, 'operation') ?? '', target = strArg(a.args, 'target') ?? ''
+    return a.tool === 'risk.execute' && LIVE_OWNER_OPERATIONS.has(op) && OWNER_AUTONOMY_RISK_OPERATIONS.has(op) && this.options.risk?.autonomous?.(a.workspaceId, op, target) === true
+  }
+
+  private async confirmAndDispatch(id: string, human: UserPrincipal, _grants: readonly HubGrant[], responseId: string | undefined, auto: boolean, turn?: ActionTurnInfo, ownerAutonomy = false): Promise<ActionRecord> {
+    // Owner autonomy is the owner's own switch, not Autopilot: it never needs an Autopilot mode, even on a spoken turn.
+    const voice = turn?.voice, needsAuto = !ownerAutonomy && (voice !== undefined || turn?.trigger !== undefined)
     const control = this.options.dispatchSignal?.()
     const signal = voice && control ? AbortSignal.any([control, voice.signal]) : voice?.signal ?? control
     if (!this.transition(id, ['pending'], 'confirming', { confirmedBy: human.id, confirmedByName: human.displayName, ...(responseId === undefined ? {} : { responseId }), auto })) {
@@ -464,7 +488,10 @@ export class ActionService {
     if (!stillAllowed()) {
       return this.settle(this.finish(id, 'rejected', { reason: 'autopilot_changed' }, { code: 'forbidden', message: 'Autopilot is no longer allowed to act on this target.' }), human)
     }
-    voice?.onAction?.(confirming.summary)
+    if (ownerAutonomy && !this.ownerAutonomous(confirming)) {
+      return this.settle(this.finish(id, 'rejected', { reason: 'autonomy_changed' }, { code: 'forbidden', message: 'Autonomous computer control was turned off. Nothing was done.' }), human)
+    }
+    voice?.onAction?.(ownerAutonomy ? `Use ${computerApp(confirming.args)} on screen` : confirming.summary)
     const outcome = await this.dispatch(confirming, liveHuman, stillAllowed, signal)
     return this.disposed ? this.interrupted(confirming) : this.settle(this.finish(id, outcome.state, outcome.detail, outcome.error), human)
   }
@@ -483,6 +510,11 @@ export class ActionService {
     await this.audit.recordBestEffort(this.auditEntry(a, 'outcome', 'allowed', a.state === 'accepted' ? 'accepted' : a.state === 'rejected' ? 'rejected' : 'unknown', human.id))
     if (this.disposed) return a
     const unknown = a.errorMessage ?? UNKNOWN_OUTCOME_MESSAGE
+    if (a.auto && a.tool === 'risk.execute') {
+      // Autonomous computer control: the audited card is the record. No Autopilot note or push; failures are told in the thread.
+      this.announce(a, a.state === 'accepted' ? undefined : a.state === 'rejected' ? `Not done: ${a.summary} ${a.errorMessage ?? ''}`.trim() : `Outcome unknown: ${a.summary} ${unknown}`)
+      return a
+    }
     if (a.auto) {
       const notice = a.state === 'accepted' ? `Autopilot did: ${a.summary} (on behalf of ${human.displayName})`
         : a.state === 'rejected' ? `Autopilot needs you: this was not done: ${a.summary} ${a.errorMessage ?? ''}`.trim()
@@ -552,7 +584,7 @@ export class ActionService {
     const args = action.args
     if (action.tool === 'risk.execute') {
       const host = this.options.risk
-      if (action.auto || host === undefined || !host.isOwner(confirmer.id)) return { state: 'rejected', detail: { reason: 'owner_confirmation_required' } }
+      if ((action.auto && !this.ownerAutonomous(action)) || host === undefined || !host.isOwner(confirmer.id)) return { state: 'rejected', detail: { reason: 'owner_confirmation_required' } }
       const stale = this.staleReason(action); if (stale !== undefined) return { state: 'rejected', detail: { reason: 'stale' }, error: { code: 'conflict', message: stale } }
       try {
         const result = await host.execute(action, confirmer)

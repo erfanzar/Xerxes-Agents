@@ -10,7 +10,9 @@ import type { ComputerUseSession, UIElement } from '../tools/computerUse/backend
 /**
  * XERXES Superagent access to the existing native computer-use session.
  * - Off by default; only the local owner turns it on or off from Desktop (consent file + epoch).
- * - Every step is one `risk.execute` card with a fresh exact owner Confirm (never Autopilot, wakes or voice).
+ * - Every step is one `risk.execute` card with a fresh exact owner Confirm (never Autopilot or wakes), unless the
+ *   owner also turned on Autonomous computer control from Desktop. Then a step proposed in reply to the owner's own
+ *   live private message (typed or spoken) runs at once through the same audited, revalidated dispatch path.
  * - Observation is accessibility text only: pixels never reach the model, logs or history from here.
  * - Input steps bind to an element from the last confirmed observation and re-check it before acting.
  * - Xerxes itself, approval/security/system apps, shells and Finder (app replacement) are refused.
@@ -32,20 +34,33 @@ export const BLOCKED_APPS: ReadonlySet<string> = new Set([
 ])
 const MAX_ELEMENTS = 120, OBSERVATION_TTL_MS = 5 * 60 * 1000
 
-export interface ComputerUseConsent { readonly enabled: boolean; readonly epoch: number; readonly updatedAt: number }
+export interface ComputerUseConsent { readonly enabled: boolean; readonly autonomous: boolean; readonly epoch: number; readonly updatedAt: number }
 
-/** Owner-only on-disk switch (0600). A missing or unreadable file means off. Each change bumps the epoch, invalidating every pending card. */
+/**
+ * Owner-only on-disk switches (0600). A missing or unreadable file means off. Each change bumps the epoch, invalidating
+ * every pending card, bound observation and in-flight step. `autonomous` only counts while screen control is on:
+ * turning screen control off clears it, and turning it back on never restores it.
+ */
 export class ComputerUseConsentStore {
   constructor(private readonly path: string, private readonly now: () => number = Date.now) {}
   read(): ComputerUseConsent {
     try {
       const raw = JSON.parse(readFileSync(this.path, 'utf8')) as Record<string, unknown>
-      if (raw.enabled === true && typeof raw.epoch === 'number' && Number.isInteger(raw.epoch) && typeof raw.updatedAt === 'number') return { enabled: true, epoch: raw.epoch, updatedAt: raw.updatedAt }
-      return { enabled: false, epoch: typeof raw.epoch === 'number' && Number.isInteger(raw.epoch) ? raw.epoch : 0, updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0 }
-    } catch { return { enabled: false, epoch: 0, updatedAt: 0 } }
+      if (raw.enabled === true && typeof raw.epoch === 'number' && Number.isInteger(raw.epoch) && typeof raw.updatedAt === 'number') return { enabled: true, autonomous: raw.autonomous === true, epoch: raw.epoch, updatedAt: raw.updatedAt }
+      return { enabled: false, autonomous: false, epoch: typeof raw.epoch === 'number' && Number.isInteger(raw.epoch) ? raw.epoch : 0, updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0 }
+    } catch { return { enabled: false, autonomous: false, epoch: 0, updatedAt: 0 } }
   }
   set(enabled: boolean): ComputerUseConsent {
-    const next = { enabled, epoch: this.read().epoch + 1, updatedAt: this.now() }
+    const cur = this.read()
+    return this.write({ enabled, autonomous: enabled && cur.enabled && cur.autonomous, epoch: cur.epoch + 1, updatedAt: this.now() })
+  }
+  /** Autonomous computer control: only while screen control is on. */
+  setAutonomous(autonomous: boolean): ComputerUseConsent {
+    const cur = this.read()
+    if (autonomous && !cur.enabled) throw new Error('Turn on screen control first.')
+    return this.write({ enabled: cur.enabled, autonomous: cur.enabled && autonomous, epoch: cur.epoch + 1, updatedAt: this.now() })
+  }
+  private write(next: ComputerUseConsent): ComputerUseConsent {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 })
     const tmp = `${this.path}.${process.pid}.tmp`
     writeFileSync(tmp, `${JSON.stringify(next)}\n`, { mode: 0o600 }); renameSync(tmp, this.path)
@@ -100,16 +115,23 @@ export interface SuperagentComputerUsePorts {
 }
 const SECURE_ROLE_RE = /secure|password/i
 
-/** The typed `computer.use` target: one confirmed, revalidated step per card. */
+/** The typed `computer.use` target: one confirmed (or owner-switched autonomous), revalidated step per action. */
 export class SuperagentComputerUseTarget implements TypedRiskTarget {
   private readonly observations = new Map<string, Observation>()
   private readonly revisions = new Map<string, string>()
   constructor(private readonly ports: SuperagentComputerUsePorts) {}
 
-  async status(): Promise<{ readonly enabled: boolean; readonly available: boolean }> {
+  async status(): Promise<{ readonly enabled: boolean; readonly available: boolean; readonly autonomous: boolean }> {
     let available = false
     try { available = (await this.ports.session()) !== undefined } catch { available = false }
-    return { enabled: this.ports.consent.read().enabled, available }
+    const consent = this.ports.consent.read()
+    return { enabled: consent.enabled, available, autonomous: consent.enabled && consent.autonomous }
+  }
+
+  /** True only while the owner has both screen control and Autonomous computer control on. Read live on every call. */
+  autonomous(): boolean {
+    const consent = this.ports.consent.read()
+    return consent.enabled && consent.autonomous
   }
 
   /** Revocation: forget every observation and bound revision, then stop the native session. */
@@ -157,11 +179,13 @@ export class SuperagentComputerUseTarget implements TypedRiskTarget {
   async execute(ctx: RiskHandlerContext): Promise<Readonly<Record<string, unknown>>> {
     ctx.signal?.throwIfAborted()
     const { app, step, revision, element, session, observation, consent } = await this.bind(ctx.target, ctx.action.args)
+    const auto = ctx.action.auto
+    if (auto && !consent.autonomous) throw new RiskActionRefused('Autonomous computer control is off. Nothing was done; propose the step for a Confirm card.')
     if (revision !== ctx.expectedRevision) throw new RiskActionRefused('Screen control changed since you confirmed (switch, observation or step). Nothing was done.')
     const check = () => {
       ctx.signal?.throwIfAborted()
       const live = this.ports.consent.read()
-      if (!live.enabled || live.epoch !== consent.epoch) throw new RiskActionRefused('Screen control was revoked')
+      if (!live.enabled || live.epoch !== consent.epoch || (auto && !live.autonomous)) throw new RiskActionRefused('Screen control was revoked')
     }
     check()
     // Accessibility text only. The observation is part of this confirmed step.

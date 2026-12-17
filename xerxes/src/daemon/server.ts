@@ -2487,6 +2487,13 @@ export class DaemonServer {
     if (method === "superagent.list") return agent.list(params);
     if (method === "superagent.computer_use") {
       // Owner switch only: the local Desktop proves the request with a method-bound proof; a model or remote client cannot.
+      // Autonomous computer control has its own proof binding, so a screen-control proof can never flip it.
+      if (typeof params.autonomous === "boolean") {
+        if (typeof params.enabled === "boolean" || !this.personalization?.authenticate(params.proof, "\0superagent.computer_use.autonomous")) {
+          return { ok: false, error: "Turn autonomous computer control on or off from the local Desktop app." };
+        }
+        return agent.setComputerUseAutonomy(params.autonomous);
+      }
       if (typeof params.enabled === "boolean") {
         if (!this.personalization?.authenticate(params.proof, "\0superagent.computer_use")) return { ok: false, error: "Turn screen control on or off from the local Desktop app." };
         return agent.setComputerUse(params.enabled);

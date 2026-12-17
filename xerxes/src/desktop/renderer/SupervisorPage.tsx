@@ -8,7 +8,7 @@ import { HubConnection } from '../../client/hubConnection.js'
 import { createHubController, type AutopilotInput, type HubController, type SupervisorConfigInput, type SupervisorOptionsInput, type WatchInput } from '../../client/hubController.js'
 import { activeAutopilotRows, autopilotPendingCount, autopilotThreadAvailable, createHubStore, isHubOwner, orderTasks, type HubState, type HubStore, type SupervisorConfigState } from '../../client/hubStore.js'
 import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
-import { ScreenControlSetting } from './ScreenControlSetting.js'
+import { AutonomousComputerControlSetting, ScreenControlSetting } from './ScreenControlSetting.js'
 import type { SuperagentControlClient } from '../../client/superagentControl.js'
 import { isOpenCard } from '../../client/supervisorRecords.js'
 import { createSupervisorSlackClient, type SupervisorSlackClient } from '../../client/supervisorSlack.js'
@@ -341,7 +341,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
       {controlsTab !== undefined && (
         <SupervisorControls tab={controlsTab} tabs={controlTabs} onTab={openTab} onClose={closeControls}>
           {controlsTab === 'safety' && props.controlClient !== undefined ? <><SuperagentControlPanel client={props.controlClient} online={live} />{isLocal && props.voiceBridge && !isVscodeHost() && <ScreenControlSetting bridge={props.voiceBridge} />}</>
-            : controlsTab === 'autopilot' ? <AutopilotPanel autopilot={autopilot} live={live} onSave={props.onSaveAutopilot ?? (async () => false)} onRetry={props.onRetryAutopilot ?? (() => undefined)} />
+            : controlsTab === 'autopilot' ? <><AutopilotPanel autopilot={autopilot} live={live} onSave={props.onSaveAutopilot ?? (async () => false)} onRetry={props.onRetryAutopilot ?? (() => undefined)} />{isLocal && props.voiceBridge && !isVscodeHost() && <AutonomousComputerControlSetting bridge={props.voiceBridge} />}</>
               : controlsTab === 'watch' ? <WatchPanel watch={watch} tasks={watchTasks} workspaces={state.workspaces} live={live} onSave={props.onSaveWatch ?? (async () => false)} onRetry={props.onRetryWatch ?? (() => undefined)} />
                 : <ModelChooser machines={state.machines} config={config} onOptions={props.onOptions} onSave={props.onSaveModel} onOpen={props.onChooserShown} onClose={closeControls} embedded />}
         </SupervisorControls>

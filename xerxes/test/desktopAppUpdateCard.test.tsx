@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { parseRiskPreview, type SupervisorConfirmation } from '../src/client/hubParsers.js'
 import { ActionConfirmationCard } from '../src/desktop/renderer/ActionConfirmationCard.js'
-import { ScreenControlView, parseScreenControl } from '../src/desktop/renderer/ScreenControlSetting.js'
+import { AutonomousComputerControlView, ScreenControlView, parseScreenControl } from '../src/desktop/renderer/ScreenControlSetting.js'
 import { packagedBuildId, shouldQuitForUpdate, writeDesktopHealth } from '../src/desktop/main/appUpdateQuit.js'
 import { UPDATE_DRAFT_STASH_KEY, draftKey, readDraft, restoreUpdateDrafts, stashDraftsForUpdate, writeDraft } from '../src/desktop/renderer/drafts.js'
 
@@ -89,14 +89,28 @@ describe('typed risk card previews', () => {
   })
 
   test('screen-control switch is off by default, disabled when unavailable, and never offers a permission change', () => {
-    expect(parseScreenControl({ ok: true, computer_use: { enabled: false, available: true } })).toEqual({ enabled: false, available: true })
+    expect(parseScreenControl({ ok: true, computer_use: { enabled: false, available: true } })).toEqual({ enabled: false, available: true, autonomous: false })
     expect(parseScreenControl({ ok: true, computer_use: { enabled: 'yes' } })).toBeUndefined()
-    const off = renderToStaticMarkup(<ScreenControlView state={{ enabled: false, available: true }} busy={false} onChange={() => undefined} />)
+    const off = renderToStaticMarkup(<ScreenControlView state={{ enabled: false, available: true, autonomous: false }} busy={false} onChange={() => undefined} />)
     expect(off).toContain('>Turn on<'); expect(off).toContain('aria-pressed="false"'); expect(off).toContain('Xerxes never changes them')
-    const none = renderToStaticMarkup(<ScreenControlView state={{ enabled: false, available: false }} busy={false} onChange={() => undefined} />)
+    const none = renderToStaticMarkup(<ScreenControlView state={{ enabled: false, available: false, autonomous: false }} busy={false} onChange={() => undefined} />)
     expect(none).toContain('disabled=""'); expect(none).toContain('not available on this Mac')
-    const on = renderToStaticMarkup(<ScreenControlView state={{ enabled: true, available: true }} busy={false} onChange={() => undefined} />)
+    const on = renderToStaticMarkup(<ScreenControlView state={{ enabled: true, available: true, autonomous: false }} busy={false} onChange={() => undefined} />)
     expect(on).toContain('>Turn off<'); expect(on).toContain('cancel pending steps')
+  })
+
+  test('autonomous computer control switch is off by default, needs screen control, and says what still asks', () => {
+    // Autonomy never counts while screen control is off, even if a payload claims it.
+    expect(parseScreenControl({ ok: true, computer_use: { enabled: false, available: true, autonomous: true } })).toEqual({ enabled: false, available: true, autonomous: false })
+    expect(parseScreenControl({ ok: true, computer_use: { enabled: true, available: true, autonomous: true } })).toEqual({ enabled: true, available: true, autonomous: true })
+    const blocked = renderToStaticMarkup(<AutonomousComputerControlView state={{ enabled: false, available: true, autonomous: false }} busy={false} onChange={() => undefined} />)
+    expect(blocked).toContain('Autonomous computer control'); expect(blocked).toContain('role="switch"'); expect(blocked).toContain('aria-checked="false"')
+    expect(blocked).toContain('disabled=""'); expect(blocked).toContain('Turn on screen control in Safety first')
+    expect(blocked).toContain('Push, publish, delete, spending, credentials, permission changes, goal completion, external writes and app updates still need your Confirm')
+    const off = renderToStaticMarkup(<AutonomousComputerControlView state={{ enabled: true, available: true, autonomous: false }} busy={false} onChange={() => undefined} />)
+    expect(off).not.toContain('disabled=""'); expect(off).toContain('Each step asks for Confirm'); expect(off).toContain('Turn on autonomous computer control')
+    const on = renderToStaticMarkup(<AutonomousComputerControlView state={{ enabled: true, available: true, autonomous: true }} busy={false} onChange={() => undefined} />)
+    expect(on).toContain('aria-checked="true"'); expect(on).toContain('switch is-on'); expect(on).toContain('run without a Confirm card')
   })
 })
 

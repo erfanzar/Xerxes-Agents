@@ -93,8 +93,8 @@ export interface LocalSuperagentHost {
   readonly clock?: () => number; readonly onError?: (error: unknown, context: string) => void
   /** Owner-confirmed local app update (typed risk target `xerxes-app`). Absent: app.update refuses. */
   readonly appUpdate?: AppUpdateTarget
-  /** XERXES screen control (typed risk target `computer:<App>`), off until the owner turns it on in Desktop. */
-  readonly computerUse?: SuperagentComputerUseTarget; readonly computerUseConsent?: Pick<ComputerUseConsentStore, 'read' | 'set'>
+  /** XERXES screen control (typed risk target `computer:<App>`), off until the owner turns it on in Desktop. Autonomous computer control is a second owner switch. */
+  readonly computerUse?: SuperagentComputerUseTarget; readonly computerUseConsent?: Pick<ComputerUseConsentStore, 'read' | 'set' | 'setAutonomous'>
   /** Returns the result text of a finished update transaction once, or undefined. */
   readonly takeUpdateReport?: () => Promise<string | undefined>
 }
@@ -908,16 +908,34 @@ export class LocalSuperagent {
 
   async computerUseStatus(): Promise<JsonRpcPayload> {
     const target = this.host.computerUse
-    return target === undefined ? { ok: true, computer_use: { enabled: false, available: false } } : { ok: true, computer_use: await target.status() }
+    return target === undefined ? { ok: true, computer_use: { enabled: false, available: false, autonomous: false } } : { ok: true, computer_use: await target.status() }
   }
 
   /** Owner switch for XERXES screen control. Turning it off revokes immediately; pending cards then fail at Confirm. */
   async setComputerUse(enabled: boolean): Promise<JsonRpcPayload> {
     const target = this.host.computerUse, consent = this.host.computerUseConsent
     if (target === undefined || consent === undefined) return { ok: false, error: 'Screen control is not available in this runtime.' }
+    const wasAutonomous = consent.read().autonomous
     consent.set(enabled)
     if (!enabled) await target.revoke()
     this.recordAudit('computer_use.consent', enabled ? 'enabled' : 'revoked')
+    // Turning screen control off also clears Autonomous computer control; it is never restored automatically.
+    if (!enabled && wasAutonomous) this.recordAudit('computer_use.autonomy', 'revoked')
+    const status = await target.status()
+    this.emit({ kind: 'computer_use', computer_use: status })
+    return { ok: true, computer_use: status }
+  }
+
+  /**
+   * Owner switch for Autonomous computer control: computer.use steps from the owner's own live private messages run
+   * without a per-step Confirm card. Requires screen control on. Every change bumps the consent epoch, so a step in
+   * flight or a pending card from before the change cannot run. Every other risky operation keeps its Confirm card.
+   */
+  async setComputerUseAutonomy(autonomous: boolean): Promise<JsonRpcPayload> {
+    const target = this.host.computerUse, consent = this.host.computerUseConsent
+    if (target === undefined || consent === undefined) return { ok: false, error: 'Screen control is not available in this runtime.' }
+    try { consent.setAutonomous(autonomous) } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) } }
+    this.recordAudit('computer_use.autonomy', autonomous ? 'enabled' : 'revoked')
     const status = await target.status()
     this.emit({ kind: 'computer_use', computer_use: status })
     return { ok: true, computer_use: status }
