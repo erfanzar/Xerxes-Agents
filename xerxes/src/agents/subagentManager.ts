@@ -6,6 +6,7 @@ import { toolListAdmits, toolPatternMatches } from './toolPatterns.js'
 import { captureModelCallScopes, serializeModelCallScopes, withCapturedModelCallScopes, type ModelCallBinding, type ModelCallScope } from '../llms/callBudget.js'
 import { WorktreeSetupError } from './worktreeOptions.js'
 import { ValidationError } from '../core/errors.js'
+import { isGoogleToolName } from '../mcp/googleIsolation.js'
 import { MAX_AGENT_TITLE_LENGTH, normalizeAgentTitle, SpawnedAgentManager, type SpawnedAgentManagerPort, type SpawnedAgentSnapshot } from '../operators/subagents.js'
 import type { DurableTaskBridge } from '../tasks/durableTaskBridge.js'
 import { inspectPatchTargets } from '../tools/applyPatchTool.js'
@@ -852,6 +853,7 @@ export function filterSubagentTools<T extends Record<string, unknown>>(options: 
   const blockDel = options.isSubagent && c._allowSubagentDelegation !== true
   const denied = (n: string): string => `Error: tool '${n}' is not allowed for this agent.`
   const admits = (n: string): boolean => Boolean(n && n !== '\0') && !(blockDel && SUBAGENT_BLOCKED_TOOLS.has(n))
+    && !(options.isSubagent && isGoogleToolName(n))
     && (!wl.length || toolListAdmits(wl, n)) && (!al.length || toolListAdmits(al, n)) && (!ex.length || !toolListAdmits(ex, n))
   const schemas = options.toolSchemas
   const names = schemas ? new Set(schemas.flatMap(s => typeof s.name === 'string' && s.name ? [s.name] : [])) : undefined

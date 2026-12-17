@@ -6,6 +6,7 @@ import type { ProviderProfile } from "../bridge/profiles.js";
 import { ToolRegistry, type ToolExecutor } from "../executors/toolRegistry.js";
 import type { LlmClient } from "../llms/client.js";
 import type { JsonRpcPayload } from "../protocol/jsonRpc.js";
+import { GOOGLE_SIDE_QUESTION_NOTICE, iterateAsDelegate, transcriptHasGoogleData } from "../mcp/googleIsolation.js";
 import type { TurnStopReason } from "../streaming/events.js";
 import type { TurnDependencies, TurnRequest } from "../streaming/loop.js";
 import { WorkspacePathResolver } from "../tools/pathSafety.js";
@@ -316,7 +317,9 @@ export async function handleSideQuestionRpc(host: DaemonServerHost, connection: 
 
   const rawTranscript = session ? (host.runtime.liveTurnMessages?.(session) ?? session.messages) : [];
   const [{ sanitizeForkedMessages }, { transcriptMessagesToChatMessages }] = await Promise.all([import("../swarm/index.js"), import("./swarmHost.js")]);
-  const forkedMessages: ChatMessage[] = sanitizeForkedMessages(transcriptMessagesToChatMessages(rawTranscript));
+  // A history that may hold private Google data is withheld whole: assistant prose can paraphrase tool results.
+  const googleWithheld = session !== undefined && transcriptHasGoogleData(rawTranscript, session.toolExecutions, session.metadata);
+  const forkedMessages: ChatMessage[] = googleWithheld ? [] : sanitizeForkedMessages(transcriptMessagesToChatMessages(rawTranscript));
   const sideHistory: Array<{ readonly role: "user" | "assistant"; readonly content: string }> = [];
   for (const entry of Array.isArray(params.history) ? params.history : []) {
     if (!isRecord(entry)) continue;
@@ -380,6 +383,7 @@ export async function handleSideQuestionRpc(host: DaemonServerHost, connection: 
   const systemPrompt = [
     "You are answering an ephemeral side question (`/btw`) alongside an active Xerxes session.",
     `Workspace: ${workspaceDir}`, "Rules:",
+    ...(googleWithheld ? [`- ${GOOGLE_SIDE_QUESTION_NOTICE}`] : []),
     "- You have read-only visibility into the session transcript so far and read-only file inspection tools (`ReadFile`, `GlobTool`, `GrepTool`, `FileOutlineTool`, `ListDir`).",
     "- Answer concisely, accurately, and directly in Markdown. Never claim to edit files or alter the main session.",
   ].join("\n");
@@ -396,7 +400,7 @@ export async function handleSideQuestionRpc(host: DaemonServerHost, connection: 
       llm: resolvedLlm.llm, toolExecutor: readOnlyExecutor,
       capabilities: (toolName, agentId, args) => registry.capabilities(toolName, agentId, args),
     };
-    for await (const event of runTurn(request, dependencies)) {
+    for await (const event of iterateAsDelegate("side-question", runTurn(request, dependencies))) {
       if (event.type === "provider_retry" && event.final && event.cause !== "reply_budget") {
         finalProviderError = event.error;
       } else if (event.type === "tool_start") {

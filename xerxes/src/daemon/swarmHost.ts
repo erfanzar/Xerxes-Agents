@@ -16,6 +16,7 @@ import type { LspManager } from '../lsp/manager.js'
 import type { MCPManager } from '../mcp/manager.js'
 import type { PtySessionManager } from '../operators/pty.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
+import { GOOGLE_FORK_REFUSAL, transcriptHasGoogleData } from '../mcp/googleIsolation.js'
 import { modelInventory, type ModelInventoryPort } from '../runtime/modelInventory.js'
 import type { ProcessRegistry } from '../runtime/processRegistry.js'
 import { runWithActiveSession } from '../runtime/sessionContext.js'
@@ -284,7 +285,10 @@ export class DaemonSwarmHost {
       forkMessages: (memberName) => {
         if (memberName === COORDINATOR_NAME) {
           const live = this.options.sessionLookup?.(target.id)
-          return live ? transcriptMessagesToChatMessages(live.messages) : []
+          if (!live) return []
+          // Never copy a history that may hold private Google data into a worker; paraphrases count too.
+          if (transcriptHasGoogleData(live.messages, live.toolExecutions, live.metadata)) throw new Error(GOOGLE_FORK_REFUSAL)
+          return transcriptMessagesToChatMessages(live.messages)
         }
         return managerRef?.getMemberHistory(memberName) ?? []
       },

@@ -78,6 +78,7 @@ import { MCPManager } from '../mcp/manager.js'
 import { McpSettingsStore } from '../mcp/settingsStore.js'
 import { macGoogleAccounts } from '../mcp/googleAccounts.js'
 import { registerGoogleTools, type GoogleRequest } from '../mcp/googleTools.js'
+import { gatedGoogleRequest } from '../mcp/googleIsolation.js'
 import { AgentMemory, projectMemoryDirectoryFor } from '../memory/agentMemory.js'
 import { getAgentSelfMemory } from '../memory/agentSelfMemory.js'
 import { GovernedMemoryStore } from '../memory/governedMemoryStore.js'
@@ -589,12 +590,10 @@ export async function runDaemonProcess(
     const buildId = await daemonBuildIdForEntry(entryDir, entryFile)
     const google = process.platform === 'darwin' && !process.env.XERXES_DAEMON_SOCKET && socketPath === daemonPaths(projectDirectory).socketPath
       ? macGoogleAccounts(home) : undefined
-    const googleRequest: GoogleRequest = (service, path, init, sessionId) => {
-      if (!google || localOnlyActive() || !sessionId || !daemon.isGoogleDesktopTurn(sessionId)) {
-        throw new Error('Google tools require a private, local Xerxes Desktop chat with network access.')
-      }
-      return google.request(service, path, init)
-    }
+    // Delegated callers (subagents, swarm workers, side questions) are refused before the account or Keychain is touched.
+    const googleRequest: GoogleRequest = gatedGoogleRequest({
+      accounts: google, localOnly: localOnlyActive, eligible: sessionId => daemon.isGoogleDesktopTurn(sessionId),
+    })
     const runtime = buildRuntime(config, projectDirectory, profileStore, interactions, browserManager, {
       ...(google ? { googleRequest } : {}),
       ...(buildId ? { buildId } : {}), remoteProviderBindings, learning, reflection: i => daemon.reflectAfterTurn(i),
