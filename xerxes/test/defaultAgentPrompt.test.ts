@@ -16,24 +16,25 @@ test('default agent prompt uses only current conditional tool names and stays bo
   const prompt = await readFile(promptPath, 'utf8')
   expect(Buffer.byteLength(prompt, 'utf8')).toBeLessThan(3_500)
   for (const s of [
-    'Prefer deep modules', 'One job, one path', 'read environment variables only when the user asks', 'Type in proportion',
+    'Avoid speculative abstractions', 'remove superseded paths', 'read environment variables only when the user asks', 'Never silence',
     '${ROLE_ADDITIONAL}', '`pty_close`', '`FileEditTool`',
   ]) expect(prompt).toContain(s)
   expect(prompt).not.toContain('write_stdin')
+  expect(prompt).toContain('requested output format takes precedence over default style and updates')
   expect(prompt).not.toContain('LSPTool')
   for (const stale of ['Shell', 'TaskList', 'TaskOutput', 'TaskStop', 'StrReplaceFile']) expect(prompt).not.toContain('`' + stale + '`')
   // Tool-gated rules moved to the bootstrap, which renders them only when the tool is supplied.
-  const gated = ['ArtifactTool', 'ExitPlanModeTool', 'SpawnAgents', 'Workflow', 'AwaitAgents', 'SendMessageTool', 'TaskListTool', 'PeekAgent', 'TaskOutputTool', 'TaskStopTool', 'exec_command']
+  const gated = ['SkillTool', 'ArtifactTool', 'ExitPlanModeTool', 'SpawnAgents', 'Workflow', 'AwaitAgents', 'SendMessageTool', 'TaskListTool', 'PeekAgent', 'TaskOutputTool', 'TaskStopTool', 'exec_command']
   const boot = buildBootstrapSystemPrompt({ cwd: '/workspace', skills: '- run-research: plan\n- parallel-research: fan out' }, '', gated.map(fnTool))
   for (const s of [
-    'run-research', 'parallel-research', 'write a plan artifact before non-trivial work', 'never by asking for "go" in prose',
+    'run-research', 'parallel-research', 'Answer ordinary questions inline', 'In plan mode', 'never by asking for "go" in prose',
     'provider-supplied tool list', 'TaskListTool', 'TaskOutputTool', 'TaskStopTool', 'Spawn at most 32 agents per batch',
     'Registration is concurrency-limited', 'Track spawned work without waiting for a user reminder',
     'Do not final-answer while required agents are queued or running', 'AwaitAgents with wake_on: all', 'PeekAgent',
     'Do not busy-poll individual agents or retry stale targets', 'retrieve every required omitted output before the final answer',
   ]) expect(boot).toContain(s)
   const bare = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [fnTool('ReadFile')])
-  for (const s of ['write a plan artifact', 'ExitPlanModeTool', 'run-research', 'TaskListTool']) expect(bare).not.toContain(s)
+  for (const s of ['ArtifactTool', 'ExitPlanModeTool', 'run-research', 'TaskListTool']) expect(bare).not.toContain(s)
 })
 
 test('default agent prompt forbids calculator processes and Python package guidance', async () => {
@@ -57,6 +58,8 @@ test('default agent prompt states the parallel-call rule; acting-safely rules ri
     expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool(name)])).toContain('# Acting safely')
   }
   const secrets = 'Never send secrets, credentials, private code or personal data'
+  const search = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ReadFile'), tool('ToolSearchTool')])
+  for (const rule of ['# Acting safely', secrets, 'Never repeat a failed call unchanged', '2–3 distinct attempts']) expect(search).toContain(rule)
   expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ApplyPatchTool')])).not.toContain(secrets)
   for (const name of ['DuckDuckGoSearch', 'WebScraper', 'generate_image', 'AskAdvisor', 'mcp__github__create_issue', 'plugin_uploader']) {
     expect(buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('ApplyPatchTool'), tool(name)])).toContain(secrets)

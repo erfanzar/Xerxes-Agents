@@ -75,6 +75,7 @@ const pickerFields = [
   'sessionKey', 'cwd', 'storageScope', 'acpAgents', 'acpBinding', 'acpConnecting', 'acpError', 'connection', 'currentId', 'daemonWarning', 'delegationMode',
   'model', 'models', 'modelsError', 'modelsLoading', 'permissionMode', 'pickerOpen', 'planMode', 'reasoningDefault',
   'reasoningEffort', 'reasoningLevels', 'reasoningLoading', 'reasoningNote', 'runtimeUpdate', 'savedAcpBinding', 'turnActive',
+  'harnessMode', 'harnessModePending', 'harnessModeError',
 ] as const satisfies readonly (keyof Snapshot)[]
 
 export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = false, defaultOpenExtraConfigId = null }: {
@@ -82,7 +83,9 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 }): ReactElement {
   const [open, setOpen] = useState(defaultOpen || Boolean(snap.pickerOpen)), [search, setSearch] = useState(''), [cursorKey, setCursorKey] = useState('')
   const [effectiveRail, setSelectedRail] = useState('all'), [favorites, setFavorites] = useState<readonly string[]>(() => loadStoredStrings(FAVORITES_KEY))
-  const [favoriteEfforts, setFavoriteEfforts] = useState<readonly string[]>(loadFavoriteThinkingEfforts), [permsOpen, setPermsOpen] = useState(false)
+  const [favoriteEfforts, setFavoriteEfforts] = useState<readonly string[]>(loadFavoriteThinkingEfforts)
+  const [footerPanel, setFooterPanel] = useState<'permissions' | 'harness' | null>(null)
+  const harnessTrigger = useRef<HTMLButtonElement>(null), harnessChoices = useRef<HTMLDivElement>(null), harnessId = useId()
   const [openExtraId, setOpenExtraId] = useState<string | null>(defaultOpenExtraConfigId), [customOpen, setCustomOpen] = useState(false)
   const [customCmd, setCustomCmd] = useState(''), [customArgs, setCustomArgs] = useState(''), [agyOpen, setAgyOpen] = useState(false)
   const prevOpenRef = useRef(Boolean(snap.pickerOpen)), listId = useId()
@@ -93,6 +96,10 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
   const needsReconnect = Boolean(displayExt && !ext), activeRuntimeId = displayExt ? displayExt.agent_id : 'xerxes'
   const activeProvider: AgentBrandProvider = displayExt ? displayExt.provider : 'xerxes'
   const agents = useMemo(() => resolveRuntimeList(snap.acpAgents), [snap.acpAgents]), online = snap.connection === 'online', connecting = Boolean(snap.acpConnecting)
+  const harnessMode = displayExt ? null : snap.harnessMode
+  const harnessEnabled = Boolean(harnessMode && online && snap.currentId && !connecting && !snap.harnessModePending)
+  const permsOpen = footerPanel === 'permissions', harnessOpen = footerPanel === 'harness' && harnessEnabled
+  useEffect(() => { setFooterPanel(null) }, [snap.sessionKey, activeRuntimeId])
   const all = effectiveRail === 'all'
   const codexMismatch = (effectiveRail === 'codex' || (all && activeRuntimeId === 'codex')) && snap.daemonWarning && !snap.daemonWarning.startsWith('The app is older')
   const [catalog, setCatalog] = useState<readonly PickerProfile[]>([])
@@ -130,7 +137,7 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 
   useEffect(() => { if (online && !displayExt) store.loadReasoningLevels({ silent: true }) }, [online, Boolean(displayExt), snap.currentId, snap.model])
   const openPicker = (): void => {
-    setSelectedRail('all'); setSearch(''); setPermsOpen(false); setCustomOpen(false); setOpen(true)
+    setSelectedRail('all'); setSearch(''); setFooterPanel(null); setCustomOpen(false); setOpen(true)
     if (online) {
       void store.refreshAcpAgents({ silent: true, includeModels: true })
       if (!displayExt) store.loadReasoningLevels({ silent: snap.reasoningLevels.length > 0 })
@@ -140,10 +147,10 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     const was = prevOpenRef.current, now = Boolean(snap.pickerOpen); prevOpenRef.current = now
     if (now && !was) {
       openPicker()
-    } else if (!now && was) { setOpen(false); setPermsOpen(false); setCustomOpen(false) }
+    } else if (!now && was) { setOpen(false); setFooterPanel(null); setCustomOpen(false) }
   }, [snap.pickerOpen])
 
-  const close = (): void => { setOpen(false); setPermsOpen(false); setCustomOpen(false); if (snap.pickerOpen || store.getSnapshot().pickerOpen) store.closePicker(); triggerRef.current?.focus() }
+  const close = (): void => { setOpen(false); setFooterPanel(null); setCustomOpen(false); if (snap.pickerOpen || store.getSnapshot().pickerOpen) store.closePicker(); triggerRef.current?.focus() }
   const toggle = (): void => { if (open) close(); else openPicker() }
 
   useFixedPlacement(open, triggerRef, popupRef, (t, p) => {
@@ -151,18 +158,20 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
     const { width: w, height: h } = p.getBoundingClientRect()
     p.style.left = `${Math.max(12, Math.min(r.right - w, window.innerWidth - w - 12))}px`
     p.style.top = `${Math.max(12, Math.min(r.top - h - 10, window.innerHeight - h - 12))}px`
-  }, undefined, [permsOpen, customOpen, effectiveRail])
+  }, undefined, [permsOpen, harnessOpen, snap.harnessModeError, customOpen, effectiveRail])
 
   useEffect(() => {
     if (!open) return
-    if (!customOpen) searchRef.current?.focus()
+    if (harnessOpen) harnessChoices.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus()
+    else if (!customOpen && document.activeElement !== harnessTrigger.current) searchRef.current?.focus()
     const onKey = (e: globalThis.KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.isComposing) return
       e.preventDefault(); e.stopPropagation()
-      if (openExtraId !== null) setOpenExtraId(null); else if (customOpen) setCustomOpen(false); else if (permsOpen) setPermsOpen(false); else close()
+      if (harnessOpen) { setFooterPanel(null); harnessTrigger.current?.focus() }
+      else if (openExtraId !== null) setOpenExtraId(null); else if (customOpen) setCustomOpen(false); else if (permsOpen) setFooterPanel(null); else close()
     }
     window.addEventListener('keydown', onKey, true); return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, openExtraId, customOpen, permsOpen])
+  }, [open, openExtraId, customOpen, permsOpen, harnessOpen])
 
   const nativeEntries = useMemo<UnifiedModelEntry[]>(() => {
     if (!open) return []
@@ -480,16 +489,32 @@ export const T3ModelPicker = memo(function T3ModelPicker({ snap, defaultOpen = f
 
             {permsOpen && (!ext || acpModes.length > 0) && (
               <div className="t3-mpop__perms" role="radiogroup" aria-label={ext ? 'Runtime mode' : 'Permissions'}>
-                {ext && acpModes.length ? acpModes.map(m => <button key={m.id} type="button" role="radio" aria-checked={m.id === ext.current_mode} className={`t3-mpop__perm-pill${m.id === ext.current_mode ? ' is-on' : ''}`} onClick={() => { void store.setAcpMode(m.id); setPermsOpen(false) }}>{m.name}</button>)
-                  : PERMISSION_OPTIONS.map(o => <button key={o.id} type="button" role="radio" aria-checked={snap.permissionMode === o.id} title={o.description} className={`t3-mpop__perm-pill${snap.permissionMode === o.id ? ' is-on' : ''}`} onClick={() => { store.setPermissionMode(o.id); setPermsOpen(false) }}>{o.short}</button>)}
+                {ext && acpModes.length ? acpModes.map(m => <button key={m.id} type="button" role="radio" aria-checked={m.id === ext.current_mode} className={`t3-mpop__perm-pill${m.id === ext.current_mode ? ' is-on' : ''}`} onClick={() => { void store.setAcpMode(m.id); setFooterPanel(null) }}>{m.name}</button>)
+                  : PERMISSION_OPTIONS.map(o => <button key={o.id} type="button" role="radio" aria-checked={snap.permissionMode === o.id} title={o.description} className={`t3-mpop__perm-pill${snap.permissionMode === o.id ? ' is-on' : ''}`} onClick={() => { store.setPermissionMode(o.id); setFooterPanel(null) }}>{o.short}</button>)}
               </div>
             )}
+
+            {harnessMode && snap.harnessModeError && <p className="t3-mpop__error" role="alert">{snap.harnessModeError}</p>}
+            {harnessMode && <div hidden={!harnessOpen} id={harnessId}>
+              <div ref={harnessChoices} className="t3-mpop__perms" role="radiogroup" aria-label="Harness mode">
+                {(['lean', 'full'] as const).map(mode => <button key={mode} type="button" role="radio" aria-checked={mode === harnessMode}
+                  className={`t3-mpop__perm-pill${mode === harnessMode ? ' is-on' : ''}`} disabled={!harnessEnabled}
+                  title={mode === 'lean' ? 'Compact instructions and tool descriptions' : 'Complete instructions and full tool descriptions'}
+                  onClick={() => { setFooterPanel(null); harnessTrigger.current?.focus(); void store.setHarnessMode(mode) }}>{cap(mode)}</button>)}
+              </div>
+            </div>}
 
             <div className="t3-mpop__foot">
               {ext && !acpModes.length
                 ? <span className="t3-mpop__foot-btn" aria-label={`Runtime: ${footerLabel}`}><T3Icon name="shieldCheck" size={13} /><span>{footerLabel}</span></span>
-                : <button type="button" className={`t3-mpop__foot-btn${permsOpen ? ' is-open' : ''}`} aria-expanded={permsOpen} onClick={() => setPermsOpen(v => !v)}><T3Icon name="shieldCheck" size={13} /><span>{footerLabel}</span><T3Icon name={permsOpen ? 'chevronDown' : 'chevronUp'} size={12} /></button>}
+                : <button type="button" className={`t3-mpop__foot-btn${permsOpen ? ' is-open' : ''}`} aria-expanded={permsOpen} onClick={() => setFooterPanel(permsOpen ? null : 'permissions')}><T3Icon name="shieldCheck" size={13} /><span>{footerLabel}</span><T3Icon name={permsOpen ? 'chevronDown' : 'chevronUp'} size={12} /></button>}
               <button type="button" className="t3-mpop__foot-btn" title="Import existing chat history from Antigravity, Claude Code, Codex, or ACP" aria-label="Import chat from runtime" disabled={!online} onClick={() => { const t = effectiveRail !== 'favorites' && effectiveRail !== 'xerxes' ? effectiveRail : activeRuntimeId !== 'xerxes' ? activeRuntimeId : 'all'; close(); openImportChatModal(t) }}><T3Icon name="download" size={13} /><span>Import chat</span></button>
+              {harnessMode && <button ref={harnessTrigger} type="button" className={`t3-mpop__foot-btn${harnessOpen ? ' is-open' : ''}`}
+                aria-controls={harnessId} aria-expanded={harnessOpen} aria-busy={snap.harnessModePending} aria-disabled={!harnessEnabled}
+                title="Choose a harness for this chat starting next turn. Permissions stay unchanged."
+                onClick={() => { if (harnessEnabled) setFooterPanel(harnessOpen ? null : 'harness') }}>
+                <span>{`Harness mode: ${cap(harnessMode)}`}</span><T3Icon name={harnessOpen ? 'chevronDown' : 'chevronUp'} size={12} />
+              </button>}
             </div>
           </div>
         </div>

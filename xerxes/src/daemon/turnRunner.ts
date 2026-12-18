@@ -15,6 +15,8 @@ import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { assembleContextLayers, assembleTurnContext, layerDigests, recordAssemblyProvenance, renderTurnContext } from '../context/assembly.js'
 import { evaluateBudget, measureLayers } from '../context/promptBudget.js'
 import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
+import { leanDirectRead } from '../runtime/leanToolGroups.js'
+import { fullToolCatalog } from '../runtime/fullToolCatalog.js'
 import { renderFindings, type CheckFinding } from '../runtime/resultChecks.js'
 import { cascadeCheck, cascadeNext, latestAssistantContent, MAX_CASCADE_ROUNDS, MUTATING_TOOL_NAMES, type CascadeHooks } from '../runtime/cascade.js'
 import type { RunSafety } from '../runtime/runSafety.js'
@@ -286,7 +288,7 @@ export class AgentTurnRunner implements TurnRunner {
     const allowed = new Set(mergeToolDefinitions(effectiveBase ?? [], swarmTools).map(t => t.function.name))
     const loaded = new Set([
       ...(this.options.toolRegistry?.deferredToolLoading
-        ? deferredSurfaceForAgent(this.options.toolRegistry, session.messages.flatMap(messageToChatMessage), agent, mode, sessionLoadedToolNames(session.metadata, session.id))
+        ? deferredSurfaceForAgent(this.options.toolRegistry, session.messages.flatMap(messageToChatMessage), agent, mode, sessionLoadedToolNames(session.metadata, session.id), session.metadata)
         : this.options.tools ?? []).map(t => t.function.name),
       ...swarmTools.map(t => t.function.name),
     ])
@@ -374,10 +376,16 @@ export class AgentTurnRunner implements TurnRunner {
       ...(contextLimit === undefined ? {} : { contextLimit }),
       ...(route?.ok ? { profile: route.profile } : {}),
     }) === 'lean'
+    // A direct read is visible for this human turn only. Never infer it from history, injected context or tool output.
+    const directRead = !lean && this.options.toolRegistry?.deferredToolLoading && !harnessOrigin(controls) && leanDirectRead(displayText)
+    const fullExtras = () => {
+      const active = sessionLoadedToolNames(session.metadata, session.id)
+      return directRead ? [...active, directRead] : active
+    }
     const availableTools = this.options.toolRegistry?.deferredToolLoading
       ? lean
         ? this.options.toolRegistry.definitions()
-        : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent, sessionLoadedToolNames(session.metadata, session.id))
+        : deferredSurfaceForAgent(this.options.toolRegistry, state.messages, agent, modeAgent, fullExtras(), session.metadata)
       : this.options.tools
     const modeTools = toolsForAgent(toolsForAgent(availableTools, agent), modeAgent)
     const resumedSubagent = session.metadata.session_kind === 'subagent'
@@ -390,7 +398,8 @@ export class AgentTurnRunner implements TurnRunner {
     const surfaceTools = resumedSubagent ? toolsForResumedSubagent(modeTools, session.metadata) : modeTools
     // Lean: the core plus every tool ToolSearchTool loaded in this session (and an active goal's tools), as deferred mode keeps them.
     const leanLoaded = (): readonly string[] => leanLoadedToolNames(state.messages, sessionLoadedToolNames(session.metadata, session.id))
-    const leanSurface = lean && surfaceTools ? leanToolSurface(surfaceTools, leanLoaded()) : undefined
+    const leanOptions = { userRequest: displayText }
+    const leanSurface = lean && surfaceTools ? leanToolSurface(surfaceTools, leanLoaded(), leanOptions) : undefined
     const baseTools = leanSurface ? leanSurface.tools : surfaceTools
     const tools = swarmAdapter?.tools.length ? mergeToolDefinitions(baseTools ?? [], swarmAdapter.tools) : baseTools
 
@@ -416,10 +425,12 @@ export class AgentTurnRunner implements TurnRunner {
     }
 
     const promptAgent = modeAgent ?? agent
-    const deferrable = this.options.toolRegistry?.deferredToolLoading
-      ? new Set(this.options.toolRegistry.deferredCatalog(session.agentId).map(e => e.name))
-      : new Set<string>()
-    const coreTools = tools?.filter(t => !deferrable.has(t.function.name))
+    const registry = !lean && this.options.toolRegistry?.deferredToolLoading ? this.options.toolRegistry : undefined
+    const deferred = registry?.deferredCatalog(session.agentId) ?? []
+    const deferredCatalog = registry ? fullToolCatalog(deferred, permittedSurface(registry.definitions(), agent, modeAgent, session.metadata), swarmAdapter?.tools) : ''
+    const deferrable = new Set(deferred.map(e => e.name))
+    // Without usable discovery the fallback sends every permitted schema. Bootstrap and safety hints must see them too.
+    const coreTools = deferredCatalog ? tools?.filter(t => !deferrable.has(t.function.name)) : tools
     const bootstrapPrompt = lean
       ? buildLeanSystemPrompt({
           cwd: session.cwd,
@@ -525,10 +536,7 @@ export class AgentTurnRunner implements TurnRunner {
             ? [delegationModePrompt(delegationModeOf(session.metadata)), this.options.dataBoundaryForSession?.(session)?.instruction?.() ?? ''].filter(Boolean).join('\n\n')
             : '',
           goalPolicy: goalTools ? goalPolicyPrompt(DEFAULT_BLOCKED_AFTER_CONSECUTIVE_ROUNDS) : '',
-          deferredCatalog: renderDeferredCatalog(
-            this.options.toolRegistry?.deferredToolLoading ? this.options.toolRegistry.deferredCatalog(session.agentId) : [],
-            new Set((coreTools ?? []).map(t => t.function.name)),
-          ),
+          deferredCatalog,
           toolGuidance: this.options.toolRegistry && coreTools?.length
             ? renderToolGuidance(this.options.toolRegistry.guidanceForTools(coreTools.map(t => t.function.name), session.agentId))
             : '',
@@ -686,10 +694,8 @@ export class AgentTurnRunner implements TurnRunner {
           const live = interactionModeAgent(this.options.agentDefinitions, session.interactionMode)
           return live === null ? modeAgent : live
         }
-        const permittedTools = (registered: readonly ToolDefinition[]): readonly ToolDefinition[] => {
-          const permitted = toolsForAgent(toolsForAgent(registered, agent), liveModeAgentNow()) ?? []
-          return resumedSubagent ? toolsForResumedSubagent(permitted, session.metadata) ?? [] : permitted
-        }
+        const permittedTools = (registered: readonly ToolDefinition[]): readonly ToolDefinition[] =>
+          permittedSurface(registered, agent, liveModeAgentNow(), session.metadata)
         let surfaceModeAgent: AgentDefinition | undefined = modeAgent
         const turnEvents = withActiveSession(session, runTurn({
           turnId: session.activeTurnId,
@@ -776,14 +782,14 @@ export class AgentTurnRunner implements TurnRunner {
                 const registry = this.options.toolRegistry
                 const liveModeAgent = liveModeAgentNow()
                 const registered = registry.deferredToolLoading
-                  ? lean ? registry.definitions() : deferredSurfaceForAgent(registry, state.messages, agent, liveModeAgent, sessionLoadedToolNames(session.metadata, session.id))
+                  ? lean ? registry.definitions() : deferredSurfaceForAgent(registry, state.messages, agent, liveModeAgent, fullExtras(), session.metadata)
                   : registry.definitions()
                 // Rebuild on every mode change, including back to the starting mode: `current`
                 // still holds the list of the mode just left.
                 // Lean rebuilds every round so a tool ToolSearchTool just loaded is sent with its full schema.
                 if (lean || liveModeAgent !== surfaceModeAgent || (registry.deferredToolLoading && !lean)) {
                   const scoped = permittedTools(registered)
-                  next = mergeToolDefinitions(lean ? leanToolSurface(scoped, leanLoaded()).tools : scoped, swarmAdapter?.tools ?? [])
+                  next = mergeToolDefinitions(lean ? leanToolSurface(scoped, leanLoaded(), leanOptions).tools : scoped, swarmAdapter?.tools ?? [])
                   // Before this change lean picked up permitted plugin tools on refresh; keep that.
                   if (lean) next = withPluginTools(next, scoped.filter(t => isPluginToolName(t.function.name)))
                   surfaceModeAgent = liveModeAgent
@@ -806,7 +812,7 @@ export class AgentTurnRunner implements TurnRunner {
             toolSearchScope: () => ({
               callable: new Set(permittedTools(this.options.toolRegistry!.definitions()).map(t => t.function.name)),
               mode: normalizeInteractionMode(session.interactionMode),
-              ...(lean ? { loadable: leanToolSurface(permittedTools(this.options.toolRegistry!.definitions())).loadableNames } : {}),
+              ...(lean ? { loadable: leanToolSurface(permittedTools(this.options.toolRegistry!.definitions())).loadableNames } : { fullDeferred: !!registry }),
             }),
           } : {}),
           ...(this.options.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: this.options.maxNetworkRetries }),
@@ -1537,19 +1543,6 @@ function displayBlocksFor(result: ToolResult): readonly Record<string, unknown>[
   return result.name === 'TodoWriteTool' && result.permitted ? [{ type: 'todo', items: parseTodoList(result.result) }] : []
 }
 
-function renderDeferredCatalog(catalog: readonly { readonly name: string; readonly description: string }[], visible: ReadonlySet<string>): string {
-  const hidden = catalog.filter(e => !visible.has(e.name))
-  if (!hidden.length) return ''
-  return [
-    '[Additional tools]',
-    `${hidden.length} more tools can be loaded in this session; a tool's schema is sent only once it is loaded.`,
-    'Load the ones this task needs with ONE ToolSearchTool call listing their exact names space-separated, then call them normally; a loaded tool is already in your tool list.',
-    'Never tell the user a capability is unavailable because it is not in your current tool list — search first.',
-    '',
-    ...hidden.map(e => `- ${e.name}: ${e.description}`),
-  ].join('\n')
-}
-
 /** Main-agent turns ask the loop to nudge an unverified code edit once before stopping; subagent turns do not. */
 export function verifyOnStopRequest(subagent: boolean): { readonly verifyOnStop?: true } {
   return subagent ? {} : { verifyOnStop: true }
@@ -1570,18 +1563,24 @@ function renderGoalStatus(goal: GoalView | undefined): string {
     + (goal.criteria?.length ? '\nCompletion criteria: ' + JSON.stringify(goal.criteria.map(c => ({ id: c.id, description: c.description, evidenceToolCallId: c.evidence?.toolCallId ?? null }))) : '\nNo explicit completion criteria declared.')
 }
 
+function permittedSurface(registered: readonly ToolDefinition[], agent: AgentDefinition | undefined, mode: AgentDefinition | undefined, metadata?: Readonly<Record<string, unknown>>): readonly ToolDefinition[] {
+  const permitted = toolsForAgent(toolsForAgent(registered, agent), mode) ?? []
+  return metadata?.session_kind === 'subagent' ? toolsForResumedSubagent(permitted, metadata) ?? [] : permitted
+}
+
 export function deferredSurfaceForAgent(
-  registry: Pick<ToolRegistry, 'definitions' | 'definitionsForTranscript'>,
+  registry: Pick<ToolRegistry, 'definitions' | 'definitionsForTranscript' | 'isDeferred'>,
   messages: Parameters<ToolRegistry['definitionsForTranscript']>[0],
   agent: AgentDefinition | undefined,
   modeAgent: AgentDefinition | null | undefined,
   alsoLoaded: readonly string[] = [],
+  metadata?: Readonly<Record<string, unknown>>,
 ): readonly ToolDefinition[] {
   const full = registry.definitions()
   // Only discovery's reachability determines whether deferral is safe. The
   // selected surface still passes through the full live filters at the caller.
   const search = full.find(t => t.function.name === 'ToolSearchTool')
-  if (!search || !toolsForAgent(toolsForAgent([search], agent), modeAgent ?? undefined)?.length) return full
+  if (!search || registry.isDeferred('ToolSearchTool') || !permittedSurface([search], agent, modeAgent ?? undefined, metadata).length) return full
   const surface = registry.definitionsForTranscript(messages)
   if (!alsoLoaded.length) return surface
   const present = new Set(surface.map(t => t.function.name))
@@ -1723,7 +1722,7 @@ function sessionMessagesOf(state: AgentState): DaemonSession['messages'] {
   })
 }
 
-const PRESERVED_DEFINED_META_KEYS = ['provider_profile', 'title', 'goal_wake', COLLAB_KEY] as const
+const PRESERVED_DEFINED_META_KEYS = ['provider_profile', 'harness_mode', 'title', 'goal_wake', COLLAB_KEY] as const
 const PRESERVED_EXACT_META_KEYS = [DELEGATION_MODE_METADATA_KEY, GOAL_REARM_AFTER_RESTART_KEY, TURN_RESUME_AFTER_RESTART_KEY, 'title_derived'] as const
 
 function synchronizeSessionState(session: DaemonSession, state: AgentState): void {

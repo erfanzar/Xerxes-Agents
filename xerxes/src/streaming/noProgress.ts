@@ -7,12 +7,12 @@ import { leanSearchExample } from '../runtime/leanToolGroups.js'
 
 /**
  * The failed-call guard never sees a loop of calls that succeed. This one counts
- * two kinds of round that cannot move the work on: searching for tools without
- * loading any, and repeating a lookup whose answer has not changed.
+ * tool searches without new loads and exact lookups with unchanged answers.
  *
  * Only plain workspace lookups count as repeats. Waiting on a command, a board or
- * an agent returns the same text for good reasons, and a new page or pattern is
- * new information. Any successful call that can change something starts over.
+ * an agent returns the same text for good reasons. Different patterns can also
+ * rule out hypotheses even with identical results: suggest a pivot, never count
+ * this weaker signal toward a stop.
  */
 const LOOKUP_TOOLS: ReadonlySet<string> = new Set(['FileOutlineTool', 'GlobTool', 'GrepTool', 'ListDir', 'ReadFile'])
 
@@ -21,15 +21,33 @@ export const NO_PROGRESS_NUDGE_ROUNDS = 3
 export const MAX_REPEATED_LOOKUP_ROUNDS = 6
 export const MAX_FRUITLESS_SEARCH_ROUNDS = 8
 
-export interface NoProgressSignal { readonly action: 'nudge' | 'stop'; readonly kind: 'lookup' | 'search'; readonly rounds: number }
+const READ_PATH_CAP = 16
+export interface NoProgressSignal {
+  readonly action: 'nudge' | 'stop'
+  readonly kind: 'lookup' | 'search'
+  readonly rounds: number
+  /** Present only for a soft no-new-hits cue, including zero when no files were read. */
+  readonly readPaths?: number
+}
+
+// Match only the file tools' empty result shapes, not snippets containing them.
+function emptyResult(name: string, output: string): boolean {
+  return !output || (name === 'GlobTool' ? output === '[]' : /^No matches found\.(?:\n\[GrepTool\] Skipped [^\n]+)?$/.test(output))
+}
 
 export class NoProgressGuard {
   private readonly seen = new Set<string>()
+  private readonly recentHits: string[] = []
+  private readPaths = 0
+  private dryRounds = 0
   private lookups = 0
   private searches = 0
-  private round = { calls: 0, repeated: 0, fruitless: false, progress: false }
+  private round = { calls: 0, repeated: 0, dry: 0, fruitless: false, progress: false }
 
-  reset(): void { this.seen.clear(); this.lookups = 0; this.searches = 0 }
+  reset(): void {
+    this.seen.clear(); this.lookups = 0; this.searches = 0
+    this.recentHits.length = 0; this.dryRounds = 0; this.readPaths = 0
+  }
 
   searched(loadedNew: boolean): void {
     this.round.calls += 1
@@ -44,12 +62,30 @@ export class NoProgressGuard {
       const key = new Bun.CryptoHasher('sha256').update(`${name}\0${canonicalizeToolCallArguments(call.function.arguments)}\0${output}`).digest('hex')
       if (this.seen.has(key)) this.round.repeated += 1
       else this.seen.add(key)
+      // Share the exact-lookup reset boundary, but ignore paging when counting paths.
+      const path = call.function.arguments.file_path
+      if (!result.failed && name === 'ReadFile' && typeof path === 'string' && path && this.readPaths < READ_PATH_CAP) {
+        const pathKey = `read:${new Bun.CryptoHasher('sha256').update(path).digest('hex')}`
+        if (!this.seen.has(pathKey)) { this.seen.add(pathKey); this.readPaths += 1 }
+      }
+      if (!result.failed && (name === 'GrepTool' || name === 'GlobTool')) {
+        if (emptyResult(name, output)) this.round.dry += 1
+        else {
+          const hit = new Bun.CryptoHasher('sha256').update(name).update(output).digest('hex')
+          if (this.recentHits.includes(hit)) this.round.dry += 1
+          else {
+            this.recentHits.push(hit)
+            if (this.recentHits.length > 16) this.recentHits.shift()
+          }
+        }
+      }
     } else if (!result.failed && !result.readOnly) this.round.progress = true
   }
 
   endRound(): NoProgressSignal | undefined {
-    const { calls, repeated, fruitless, progress } = this.round
-    this.round = { calls: 0, repeated: 0, fruitless: false, progress: false }
+    const { calls, repeated, dry, fruitless, progress } = this.round
+    this.round = { calls: 0, repeated: 0, dry: 0, fruitless: false, progress: false }
+    this.dryRounds = calls && dry === calls ? this.dryRounds + 1 : 0
     if (!calls) return undefined
     if (progress) { this.reset(); return undefined }
     this.lookups = repeated === calls ? this.lookups + 1 : 0
@@ -57,12 +93,20 @@ export class NoProgressGuard {
     if (fruitless && this.searches >= MAX_FRUITLESS_SEARCH_ROUNDS) return { action: 'stop', kind: 'search', rounds: this.searches }
     if (this.lookups >= MAX_REPEATED_LOOKUP_ROUNDS) return { action: 'stop', kind: fruitless ? 'search' : 'lookup', rounds: this.lookups }
     if (fruitless && this.searches === NO_PROGRESS_NUDGE_ROUNDS) return { action: 'nudge', kind: 'search', rounds: this.searches }
-    if (this.lookups === NO_PROGRESS_NUDGE_ROUNDS) return { action: 'nudge', kind: fruitless ? 'search' : 'lookup', rounds: this.lookups }
+    if (this.dryRounds === NO_PROGRESS_NUDGE_ROUNDS) return { action: 'nudge', kind: 'lookup', rounds: this.dryRounds, readPaths: this.readPaths }
+    if (this.lookups === NO_PROGRESS_NUDGE_ROUNDS && this.dryRounds < NO_PROGRESS_NUDGE_ROUNDS) return { action: 'nudge', kind: fruitless ? 'search' : 'lookup', rounds: this.lookups }
     return undefined
   }
 }
 
 export function noProgressNudge(signal: NoProgressSignal, visible: readonly string[], loadable?: readonly string[]): string {
+  if (signal.readPaths !== undefined) {
+    const n = signal.readPaths
+    const next = n
+      ? `${n === READ_PATH_CAP ? 'At least ' : ''}${n} distinct file path${n === 1 ? '' : 's'} read. Use what you read to check a specific hypothesis.`
+      : 'Inspect a likely file or directory, or try a different source.'
+    return `[harness] Working state: ${signal.rounds} consecutive search rounds returned no new hits. ${next} If blocked, explain what is missing.`
+  }
   // Lean turns hide loadable tools, so "every tool is already in your list" would be false there.
   if (signal.kind === 'search' && loadable?.length) {
     const example = leanSearchExample(loadable)
@@ -70,7 +114,7 @@ export function noProgressNudge(signal: NoProgressSignal, visible: readonly stri
   }
   return signal.kind === 'search'
     ? `[harness] You searched for tools in ${signal.rounds} steps and nothing new was loaded. Every tool you can use is already in your tool list: ${visible.filter(n => n !== 'ToolSearchTool').join(', ')}. Call the one you need now. If none of them can do the work, say what is missing and stop.`
-    : `[harness] Your last ${signal.rounds} steps repeated lookups you already have the answer to, and nothing changed. Use those results: make the change, run the command, or report the concrete blocker.`
+    : `[harness] Working state: ${signal.rounds} consecutive rounds repeated lookups with unchanged results. Use those results, try another source, or report the concrete blocker.`
 }
 
 export const noProgressStopText = (signal: NoProgressSignal): string => signal.kind === 'search'

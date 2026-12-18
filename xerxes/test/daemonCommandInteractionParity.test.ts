@@ -74,10 +74,13 @@ test('startup loads existing commands, init adds workflows, and shell preprocess
       expect(requests[0]).toContain('create_project_setup'); expect(requests[0]).toContain('focus on tests'); expect(requests[0]).toContain('Do not overwrite existing')
       await waitUntil(() => client.eventsOf('turn_end').length > turnEndBefore && runtime.sessionStatus('setup')?.status === 'idle')
       expect((await client.call('complete', { text: '/repo-test' })).completions).toContainEqual(expect.objectContaining({ value: '/repo-test ' }))
+      // The earlier /existing turn also emitted 'Workflow invoked'; only inspect this turn's output.
       const turnEndBefore2 = client.eventsOf('turn_end').length
+      const textPartsBefore = client.eventsOf('text_part').length
       expect(await client.call('slash', { command: '/repo-test kernels' })).toMatchObject({ ok: true, queued: true })
-      await client.next(f => f.method === 'event' && f.params?.type === 'text_part' && f.params.payload?.text === 'Workflow invoked')
-      expect(requests.at(-1)).toContain('Inspect tests for kernels.'); await waitUntil(() => client.eventsOf('turn_end').length > turnEndBefore2 && runtime.sessionStatus('setup')?.status === 'idle')
+      await waitUntil(() => client.eventsOf('turn_end').length > turnEndBefore2 && runtime.sessionStatus('setup')?.status === 'idle')
+      expect(client.eventsOf('text_part').slice(textPartsBefore)).toContainEqual(expect.objectContaining({ text: 'Workflow invoked' }))
+      expect(requests.at(-1)).toContain('Inspect tests for kernels.')
       await writeFile(join(root, '.xerxes/commands/existing.md'), '---\ndescription: Existing workflow\n---\nReview !`echo shell-expanded`.')
       expect(JSON.stringify(await client.callRaw('slash', { command: '/existing' }))).toContain('/skills trust')
       expect(await client.call('slash', { command: '/skills trust existing' })).toMatchObject({ ok: true, name: 'existing' })

@@ -27,6 +27,8 @@ import { createNativeSubagentHost } from '../daemon/subagentHost.js'
 import { DaemonSwarmHost } from '../daemon/swarmHost.js'
 import { createEscalationFactory } from '../daemon/turnEscalation.js'
 import { deferredSurfaceForAgent, formatSubagentResults } from '../daemon/turnRunner.js'
+import { leanDirectRead } from '../runtime/leanToolGroups.js'
+import { fullToolCatalog } from '../runtime/fullToolCatalog.js'
 import { ToolRegistry, type ToolExecutor } from '../executors/toolRegistry.js'
 import { DeclarativeToolForge } from '../extensions/declarativeForge.js'
 import { defaultSkillDiscoveryRoots, SkillRegistry, trustedHashWorkspaceSkills } from '../extensions/skills.js'
@@ -425,9 +427,10 @@ async function runOneShot(
     // Lean: the shared core-plus-loaded surface, rebuilt each round so searched tools arrive with their full schema.
     const dynamicSurface = deferredSurface || ws.lean
     const swarmNames = new Set(swarmDefinitions.map(d => d.function.name))
-    const leanSurfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]) => leanToolSurface(agentToolDefinitions(ws.tools.definitions(), ws.agent), leanLoadedToolNames(messages))
-    const surfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]): ToolDefinition[] => {
-      const registered = deferredSurface ? deferredSurfaceForAgent(ws.tools, messages, ws.agent, undefined) : ws.tools.definitions()
+    const leanSurfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]) => leanToolSurface(agentToolDefinitions(ws.tools.definitions(), ws.agent), leanLoadedToolNames(messages), { userRequest: prompt })
+    const directRead = deferredSurface && leanDirectRead(prompt)
+    const surfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1], extra = directRead ? [directRead] : []): ToolDefinition[] => {
+      const registered = deferredSurface ? deferredSurfaceForAgent(ws.tools, messages, ws.agent, undefined, extra) : ws.tools.definitions()
       const base = ws.lean ? leanSurfaceFor(messages).tools : agentToolDefinitions(registered, ws.agent)
       return [...base, ...swarmDefinitions.filter(d => !base.some(e => e.function.name === d.function.name))]
     }
@@ -435,12 +438,20 @@ async function runOneShot(
     const leanStart = ws.lean ? leanSurfaceFor([]) : undefined
     let roundToolNames: readonly string[] = selectedTools.map(t => t.function.name)
     const runSafety = await oneShotRunSafety(ws.permissionMode, 'oneshot', workspaceRoot)
-    const systemPrompt = await ws.buildPrompt(selectedTools, {
+    // Full promotes the registered schema in provider tools, never in the stable bootstrap text.
+    const basePrompt = await ws.buildPrompt(directRead ? surfaceFor([], []) : selectedTools, {
       includeAgentMemory: true, includeCustomAgentOnLean: agentReference !== undefined,
       ...(immortalsActivation?.prompt_overlay ? { overlay: immortalsActivation.prompt_overlay } : {}),
       commandSandbox: runSafety?.commandSandbox() !== undefined, localOnly: localOnlyActive(),
       ...(leanStart ? { loadableToolNames: leanStart.loadableNames.filter(n => !swarmNames.has(n)) } : {}),
     })
+    const systemPrompt = joinSystemPrompts(
+      basePrompt,
+      deferredSurface ? fullToolCatalog(ws.tools.deferredCatalog(), agentToolDefinitions(ws.tools.definitions(), ws.agent), swarmDefinitions) : undefined,
+      !ws.lean && headless?.approvals === 'deny'
+        ? 'This run is non-interactive. Calls requiring approval will be denied; use permitted tools and report any facts you cannot verify.'
+        : undefined,
+    )
     const feedback = process.env.XERXES_EDIT_DIAGNOSTICS?.trim() === '0' ? undefined : new EditFeedback(workspaceRoot, undefined, ws.lspManager.configured ? ws.lspManager.forWorkspace(workspaceRoot) : undefined)
     const state = createAgentState()
     const recorder = saveRun
@@ -484,7 +495,7 @@ async function runOneShot(
           ...(dynamicSurface ? {
             refreshTools: () => surfaceFor(state.messages),
             onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { roundToolNames = (visible ?? []).map(t => t.function.name) },
-            toolSearchScope: () => ({ callable: new Set(agentToolDefinitions(ws.tools.definitions(), ws.agent).map(t => t.function.name)), mode: 'code', ...(ws.lean ? { loadable: leanSurfaceFor([]).loadableNames } : {}) }),
+            toolSearchScope: () => ({ callable: new Set(agentToolDefinitions(ws.tools.definitions(), ws.agent).map(t => t.function.name)), mode: 'code', ...(ws.lean ? { loadable: leanSurfaceFor([]).loadableNames } : { fullDeferred: deferredSurface }) }),
           } : {}),
           ...(headless ? headlessCompactionDependencies({
             llm: ws.llm, model: ws.model, ...(ws.connection.provider ? { provider: ws.connection.provider } : {}),

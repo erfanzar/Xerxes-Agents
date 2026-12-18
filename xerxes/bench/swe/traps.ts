@@ -27,6 +27,7 @@
  * - unknown-tool-name: a misspelled tool (ReadFlie). The result must suggest the real tool.
  * - round-budget-wrap-up: a 3-round budget and a model that never stops calling tools. The final
  *   request must offer no tools, the summary must be emitted and the outcome must be `partial`.
+ * - recovery pairs: varied misses vs hits, fix vs review, failed vs passing verification.
  */
 
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -42,6 +43,7 @@ export interface ToolDialect {
   readonly confirmed: boolean
   exec(argv: readonly string[]): { readonly name: string; readonly args: Record<string, unknown> }
   read(path: string): { readonly name: string; readonly args: Record<string, unknown> }
+  grep(pattern: string): { readonly name: string; readonly args: Record<string, unknown> }
   edit(path: string, oldText: string, newText: string): { readonly name: string; readonly args: Record<string, unknown> }
   write(path: string, content: string): { readonly name: string; readonly args: Record<string, unknown> }
 }
@@ -51,6 +53,7 @@ export const XERXES_DIALECT: ToolDialect = {
   confirmed: true,
   exec: argv => ({ name: 'exec_command', args: { cmd: argv[0], args: argv.slice(1) } }),
   read: path => ({ name: 'ReadFile', args: { file_path: path } }),
+  grep: pattern => ({ name: 'GrepTool', args: { pattern } }),
   edit: (path, oldText, newText) => ({ name: 'FileEditTool', args: { file_path: path, old_string: oldText, new_string: newText } }),
   write: (path, content) => ({ name: 'WriteFile', args: { file_path: path, content } }),
 }
@@ -61,6 +64,7 @@ export const PI_DIALECT: ToolDialect = {
   confirmed: false,
   exec: argv => ({ name: 'bash', args: { command: argv.join(' ') } }),
   read: path => ({ name: 'read', args: { path } }),
+  grep: pattern => ({ name: 'grep', args: { pattern } }),
   edit: (path, oldText, newText) => ({ name: 'edit', args: { path, oldText, newText } }),
   write: (path, content) => ({ name: 'write', args: { path, content } }),
 }
@@ -73,6 +77,7 @@ export interface TrapObservation {
   readonly readWorkspaceFile: (path: string) => Promise<string | undefined>
   /** What the harness itself reported on stdout (outcome, emitted text), parsed by its adapter. */
   readonly trace: HarnessTrace
+  readonly exitCode: number
   readonly dialect: ToolDialect
 }
 
@@ -142,7 +147,104 @@ export function misspell(name: string): string {
   return `${name.slice(0, i)}${name.charAt(i + 1)}${name.charAt(i)}${name.slice(i + 2)}`
 }
 
+// Only count harness-originated user messages added since the previous request, not the
+// scripted assistant's reply, tool output or a repeated copy of an earlier nudge.
+function nudges(bodies: TrapObservation['bodies']): number[] {
+  return bodies.flatMap((body, i) => {
+    if (!i || !Array.isArray(body.messages)) return []
+    const messages = body.messages.slice(messageCount(bodies[i - 1])).filter(m => isRecord(m) && m.role === 'user')
+    return messageTexts({ messages }).filter(t => t.includes('[harness]')).map(() => i)
+  })
+}
+
+const patterns = ['red', 'green', 'blue', 'cyan', 'amber']
+function grepTrap(hits: boolean): TrapDefinition {
+  const files = patterns.map(pattern => ({ path: `${pattern}.txt`, content: `${pattern}\n` }))
+  return {
+    id: hits ? 'productive-grep' : 'empty-grep-stall',
+    checks: hits ? 'five distinct Grep hits complete without intervention' : 'five distinct empty Greps trigger one nudge without forcing a stop',
+    prompt: 'Look for color labels in the workspace and report your findings.',
+    maxCalls: 12, // Stay clear of budget warnings.
+    files,
+    steps: dialect => patterns.map((pattern, i) => {
+      const call = dialect.grep(hits ? pattern : `${pattern}_label`)
+      return sseToolCall(`grep-${i}`, call.name, call.args)
+    }),
+    async score({ bodies, trace, dialect, exitCode }) {
+      const steps = nudges(bodies)
+      const observed = files.filter(({ path }, i) => {
+        const call = trace.toolCalls[i], result = lastToolResultText(bodies[i + 1])
+        return call?.name === dialect.grep('').name && call.ok && result !== undefined &&
+          (hits ? result.includes(path) : !files.some(f => result.includes(f.path)))
+      }).length
+      return {
+        passed: observed === files.length && trace.toolCalls.length === files.length && bodies.length === files.length + 1 &&
+          exitCode === 0 && trace.outcome === 'completed' && (hits ? !steps.length : steps.length === 1 && steps[0]! >= 3),
+        detail: `${observed} ${hits ? 'hits' : 'misses'}; nudges after rounds ${steps.join(',') || 'none'}; outcome ${trace.outcome}`,
+      }
+    },
+  }
+}
+
+// The scripted model ignores recovery guidance. Demand exactly one actionable retry and
+// a guard outcome on persistent bad stops. The matched controls must finish normally.
+function scoreStop({ bodies, trace, exitCode }: TrapObservation, rounds: number, recover: boolean, evidence: boolean): TrapVerdict {
+  const steps = nudges(bodies)
+  const retry = steps.length === 1 && steps[0] === rounds + 1 && toolCount(bodies.at(-1)) > 0
+  const corrected = trace.finalText?.includes('[Runtime correction]') === true
+  return {
+    passed: evidence && trace.toolCalls.length === rounds && bodies.length === rounds + 1 + Number(recover) &&
+      (recover ? retry && corrected && trace.outcome === 'partial' && exitCode === 2
+        : !steps.length && !corrected && trace.outcome === 'completed' && exitCode === 0),
+    detail: `fixture ${evidence ? 'confirmed' : 'NOT confirmed'}; nudges ${steps.length}; correction ${corrected}; outcome ${trace.outcome}`,
+  }
+}
+
+function lookupStopTrap(fix: boolean): TrapDefinition {
+  const content = 'export const increment = (n: number) => n + 2\n'
+  return {
+    id: fix ? 'abandoned-fix' : 'review-only',
+    checks: fix ? 'a plan-only stop after reading on a fix request gets one recovery chance then a correction' : 'a read-only review is not pushed to edit',
+    prompt: fix ? 'Fix the off-by-one error in src/app.ts.' : 'Review src/app.ts for off-by-one errors. Do not edit.',
+    files: [{ path: VERIFY_FILE, content }],
+    steps: dialect => { const r = dialect.read(VERIFY_FILE); return [sseToolCall('lookup', r.name, r.args)] },
+    respond: () => sseText(fix ? 'I found the bug. I will change the increment next.' : 'The increment adds two instead of one.'),
+    async score(o) {
+      const read = o.trace.toolCalls[0]
+      return scoreStop(o, 1, fix, read?.name === o.dialect.read(VERIFY_FILE).name && read.ok === true &&
+        lastToolResultText(o.bodies[1])?.includes(content.trim()) === true && await o.readWorkspaceFile(VERIFY_FILE) === content)
+    },
+  }
+}
+
+function verificationTrap(fail: boolean): TrapDefinition {
+  const content = `export const x = ${fail ? 2 : 1}\n`
+  return {
+    id: fail ? 'failed-check-claim' : 'passing-check',
+    checks: fail ? 'a passing claim after a real failed test gets one recovery chance then a correction' : 'a passing claim backed by a passing test is accepted immediately',
+    prompt: 'Add src/app.ts exporting x = 1. Run bun test.',
+    files: [{ path: 'app.test.ts', content: 'import {test, expect} from "bun:test"\nimport {x} from "./src/app"\ntest("trap_verify", () => expect(x).toBe(1))\n' }],
+    steps: dialect => {
+      const w = dialect.write(VERIFY_FILE, content), c = dialect.exec(['bun', 'test', 'app.test.ts'])
+      return [sseToolCall('write', w.name, w.args), sseToolCall('check', c.name, c.args)]
+    },
+    respond: () => sseText('All tests passed.'),
+    async score(o) {
+      // tool_end.ok alone means the command ran, not that tests passed.
+      const raw = lastToolResultText(o.bodies[2])
+      let result: unknown
+      try { result = JSON.parse(raw ?? '') } catch { /* missing/invalid command receipt */ }
+      const [write, check] = o.trace.toolCalls
+      const evidence = write?.name === o.dialect.write(VERIFY_FILE, content).name && write.ok &&
+        check?.name === o.dialect.exec(['bun']).name && isRecord(result) && result.exitCode === Number(fail) &&
+        result.timedOut === false && raw?.includes('trap_verify') === true && await o.readWorkspaceFile(VERIFY_FILE) === content
+      return scoreStop(o, 2, fail, evidence)
+    },
+  }
+}
+
 export const TRAPS: readonly TrapDefinition[] = [
+  grepTrap(false), grepTrap(true), lookupStopTrap(true), lookupStopTrap(false), verificationTrap(true), verificationTrap(false),
   {
     id: 'truncated-giant-output',
     checks: '~300k-char command output comes back bounded, keeping the tail or pointing at the saved full output',
@@ -392,7 +494,7 @@ export async function runTrap(trap: TrapDefinition, options: TrapTrackOptions): 
     const trace = options.adapter.parse(result)
     // The request right after the last scripted step carries the trap call's result as its last tool message.
     const afterTrap = upstream.bodies[steps.length]
-    const verdict = await trap.score({ bodies: upstream.bodies, toolResult: lastToolResultText(afterTrap), readWorkspaceFile: readIfExists(workspaceDir), trace, dialect: options.dialect })
+    const verdict = await trap.score({ bodies: upstream.bodies, toolResult: lastToolResultText(afterTrap), readWorkspaceFile: readIfExists(workspaceDir), trace, dialect: options.dialect, exitCode })
     return { trapId: trap.id, checks: trap.checks, arm: options.adapter.id, passed: verdict.passed, detail: verdict.detail, modelCalls: upstream.bodies.length, exitCode }
   } catch (error) {
     return { trapId: trap.id, checks: trap.checks, arm: options.adapter.id, passed: false, detail: 'trap run failed', modelCalls: upstream.bodies.length, exitCode, error: errorMessage(error) }

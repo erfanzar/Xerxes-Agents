@@ -7,7 +7,16 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
-## 0.10.4 — 2026-12-14
+## 0.10.4 — 2026-12-18
+
+- **Choose a harness per chat.** In the Desktop model picker, choose Lean or Full for the next turn. Your choice survives model changes and reopening the chat. It does not change permissions or the global default.
+- **Tool discovery.** Both modes list the tools a model can load on demand. Full groups them by task, and Lean can put a directly requested tool in the first turn. Noninteractive Full runs tell the model up front when calls that need approval will be denied.
+- **More reliable edits and checks.** An agent can use line anchors from a fresh read to edit repeated text. Stale anchors are rejected. Xerxes also detects repeated empty lookups and checks for evidence before accepting a claim that tests passed.
+- **Clearer instruction boundaries.** Text in tool results and recalled memory cannot turn itself into a trusted harness reminder by copying its markup.
+- **Desktop chat.** Start a new thread from the sidebar, retry the latest reply to a typed message, and reopen long sessions that were missing from history. The browser tab now follows workspace zoom and stays behind menus.
+- **Hands-free voice on Mac.** Opt in to background wake, choose between “Hey Artemis” and “Hey Xerxes”, and mute or end calls by voice. Captions show what Xerxes heard. An explicit request can attach a screen capture when macOS allows it.
+- **Superagent controls.** Review private memory in Settings, track work with a checklist, and confirm Update & Restart. Screen control starts off. Only the local owner can enable autonomous control, and turning screen control off clears that choice.
+- **Developer tools.** The SWE benchmark includes 16 offline tests for tool use, recovery and verification. The macOS app bundles FFmpeg and ffprobe.
 
 - **No more repeated questions.** Within the same piece of work, Xerxes answers a question you already settled from your earlier reply. A new message, schedule or agent-started turn asks you again. It refuses “should I continue?” without showing it. After two questions in a row with no other work between them, further questions wait for the next turn. Permission requests are unchanged.
 - **Tools come back after plan mode.** Leaving plan mode kept the plan-only tool list for the rest of the turn, so the agent could not edit files or run commands and looped instead. The full list now returns at once. With Codex models, searching for a tool no longer hides it.

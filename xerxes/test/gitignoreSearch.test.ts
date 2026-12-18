@@ -140,9 +140,29 @@ test('Bun glob syntax, directory matches, hidden filtering, symlinks, and result
   expect(await grepFiles({ pattern: 'search-needle', max_results: 1 }, paths)).toContain('result limit reached')
 }))
 
+test('literal hidden prefixes do not opt wildcards into hidden descendants or bypass exclusions', () => inWs(async (ws, paths) => withTempDir(async outside => {
+  await Bun.write(join(ws, '.gitignore'), '.ignored/\n.hidden/drop.txt\n')
+  await files(ws, ['.hidden/keep.txt', '.hidden/drop.txt', '.hidden/.private.txt', '.hidden/.nested/file.txt', '.hidden/.git/config', '.ignored/file.txt'])
+  await symlink(outside, join(ws, '.hidden/link'))
+  await symlink(join(ws, '.hidden/.private.txt'), join(ws, '.hidden/alias'))
+  await symlink(join(ws, '.hidden/drop.txt'), join(ws, '.hidden/ignored-alias'))
+  const native = (pattern: string) => [...new Bun.Glob(pattern).scanSync({ cwd: ws, dot: false })]
+  expect(await globFiles({ pattern: '.hidden/**' }, paths)).toEqual(native('.hidden/**').filter(name => name === '.hidden/keep.txt'))
+  expect(await globFiles({ pattern: '.hidden/.nested/*' }, paths)).toEqual(native('.hidden/.nested/*'))
+  expect(await globFiles({ pattern: '.hidden/.git/*', include_hidden: true }, paths)).toEqual([])
+  expect(await globFiles({ pattern: '.ignored/*' }, paths)).toEqual([])
+  expect(await globFiles({ pattern: '*/keep.txt' }, paths)).toEqual([])
+})))
+
 test('the ignore-aware walk retains Bun glob matching when there are no ignore rules', () => inWs(async (ws, paths) => {
   await files(ws, ['src/a.txt', 'src/b.md', 'src/deep/c.txt', 'src/.hidden.txt', 'other/b.txt', '.hidden.txt', '.hidden/deep.txt'])
-  const patterns = ['**/*', '**/*.txt', '**/{a,b}.txt', '{src,other}/**/*.txt', '**/', '*', 'src/', 'src', 'src/*', 'src/**', 'src/**/', './src/*.txt', '.hidden.txt', '.hidden/*', '**/.hidden.txt', 'src/.*', '**/{a,.hidden}.txt', 'src/{a,b}.*', '!src', 'src/[ab].txt']
+  await files(ws, ['.hidden/.private.txt', 'src/.hidden/also.txt', '.hidden/.hidden.txt'])
+  const patterns = [
+    '**/*', '**/*.txt', '**/{a,b}.txt', '{src,other}/**/*.txt', '**/', '*', 'src/', 'src', 'src/*', 'src/**', 'src/**/', './src/*.txt',
+    '.hidden.txt', '.hidden/*', '.hidden/deep.txt', './.hidden/**/*.txt', 'src/.hidden/*', '**/.hidden/*', '**/.hidden.txt', 'src/.*',
+    '*/.hidden.txt', 'src/.hidden.txt', '**/{a,.hidden}.txt',
+    'src/{a,b}.*', '!src', 'src/[ab].txt',
+  ]
   for (const include_hidden of [false, true]) {
     for (const pattern of patterns) {
       expect({ pattern, include_hidden, matches: await globFiles({ pattern, include_hidden }, paths) })

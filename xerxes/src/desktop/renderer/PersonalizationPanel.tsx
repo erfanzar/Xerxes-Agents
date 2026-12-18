@@ -92,18 +92,13 @@ export function ProfileOverview(props: Actions & { cwd: string }): ReactElement 
           <button type="button" className="btn" disabled={busy} onClick={() => open({ kind: 'import' })}>Import notes</button>
           <button type="button" className="btn" disabled={busy || !notes.length} onClick={() => open({ kind: 'export' })}>Export JSON</button>
         </div>
-        {notes.length > 0 && <div>
-          <label>Filter saved notes
-            <input type="search" aria-describedby="profile-filter-help" value={filter} onChange={event => setFilter(event.target.value)} />
-          </label>
-          <p className="profile-meta" id="profile-filter-help">Search by text, category, scope or source</p>
-        </div>}
+        {notes.length > 0 && <input className="profile-filter" type="search" aria-label="Filter saved notes" placeholder="Filter by text, category, scope or source" value={filter} onChange={event => setFilter(event.target.value)} />}
         {!visible.length ? <p className="profile-meta">{notes.length ? 'No matching notes' : 'Add a note or import preferences from Claude Code, Codex, USER.md or ChatGPT.'}</p> :
-          <div className="profile-list">{PROFILE_CATEGORIES.flatMap(category => visible.filter(note => note.category === category)).slice(0, shown).map(note => <article className="profile-entry" key={note.id}>
+          <div className="profile-list">{PROFILE_CATEGORIES.flatMap(category => visible.filter(note => note.category === category)).slice(0, shown).map(note => <article className="profile-entry profile-entry--row" key={note.id}>
             <Note note={note} />
-            <div className="profile-actions">
-              <button type="button" className="btn" disabled={busy} onClick={() => open({ kind: 'edit', original: note })}>Edit</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => open({ kind: 'forget', original: note })}>Forget</button>
+            <div className="profile-actions profile-entry__actions">
+              <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => open({ kind: 'edit', original: note })}>Edit</button>
+              <button type="button" className="btn btn--ghost" disabled={busy} onClick={() => open({ kind: 'forget', original: note })}>Forget</button>
             </div>
           </article>)}</div>}
         {visible.length > shown && <div className="profile-actions"><button type="button" className="btn" onClick={() => setShown(shown + 200)}>Show more · {visible.length - shown} left</button></div>}

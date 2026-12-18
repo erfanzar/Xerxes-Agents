@@ -109,22 +109,40 @@ export function RemoteProviders({ remote, relay, changed, accounts }: { remote?:
         </div>
       )}
       {error && <div className="row__actions"><p className="studio-error" role="alert">{error}</p><button type="button" className="btn" disabled={busy} onClick={() => void act(() => read(true))}>Refresh setup</button></div>}
-      {!review ? <p role="status">{error ? 'Provider setup could not be loaded.' : 'Reading local provider setup…'}</p> : <>
-        <div className="row__actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => void act(() => read())}>Refresh provider status</button>
-          {accounts && <button type="button" className="btn" disabled={busy || review.running || syncAll !== null} title={`Copy every signed-in account and saved key from ${machine} to this SSH host`} onClick={() => void reviewAll()}>Sync all providers to this host</button>}
-        </div>
-        <p><strong>{review.source === 'remote' ? 'Remote credentials' : review.source === 'local' && (review.expiresAt ?? 0) > Date.now() ? 'Local credentials · access enabled' : 'Local credentials · access needs renewal'}</strong><br />Code and tools: {review.destination} · {review.workspace}</p>
-        <p className="studio-muted">{review.source === 'remote' ? `This task uses the remote host’s saved setup (${review.remoteProfile || 'no profile reported'}). Choose and confirm each account you want bound to this host, or choose local access below to keep credentials on ${machine}.` : `Provider requests and authentication run on ${machine}. Access runs until ${review.expiresAt ? new Date(review.expiresAt).toLocaleString() : 'this window disconnects'}, renews while this window stays connected, and resumes when it reconnects. Remote credentials are never used as a fallback.`}</p>
-        {!editing ? (
-          <div className="row__actions">
-            <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => { setConfirmRevoke(false); await read(true); setEditing(true) })}>Review local provider access</button>
-            {review.source === 'local' && (confirmRevoke ? <>
+      {!review && <p role="status">{error ? 'Provider setup could not be loaded.' : 'Reading local provider setup…'}</p>}
+      {(review || remote) && <div className="rowlist settings-group remote-providers__card">
+        {review && <div className="row remote-providers__row">
+          <div className="row__main">
+            <div className="row__t">{review.source === 'remote' ? 'Remote credentials' : review.source === 'local' && (review.expiresAt ?? 0) > Date.now() ? 'Local credentials · access enabled' : 'Local credentials · access needs renewal'}</div>
+            <div className="row__s">Code and tools run on {review.destination} · <bdi>{review.workspace}</bdi></div>
+            <div className="row__s">{review.source === 'remote' ? `Uses the host’s own saved setup (${review.remoteProfile || 'no profile reported'}). Copy accounts to the host below, or review local access to keep credentials on ${machine}.` : `Provider requests and sign-in run on ${machine}. Access runs until ${review.expiresAt ? new Date(review.expiresAt).toLocaleString() : 'this window disconnects'} and renews while this window stays connected. Remote credentials are never used as a fallback.`}</div>
+          </div>
+          <div className="settings-row-actions">
+            {!editing && <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => { setConfirmRevoke(false); await read(true); setEditing(true) })}>Review local provider access</button>}
+            {!editing && review.source === 'local' && (confirmRevoke ? <>
               <button type="button" className="btn btn--danger" disabled={busy} onClick={() => { setConfirmRevoke(false); void act(() => remote!('provider-revoke', { sessionKey: review.sessionKey })) }}>Confirm revoke</button>
               <button type="button" className="btn" disabled={busy} onClick={() => setConfirmRevoke(false)}>Cancel</button>
             </> : <button type="button" className="btn" disabled={busy} onClick={() => setConfirmRevoke(true)}>Revoke local access</button>)}
+            <button type="button" className="btn btn--ghost" disabled={busy} title="Refresh provider status" onClick={() => void act(() => read())}>Refresh</button>
           </div>
-        ) : (
+        </div>}
+        {review && accounts && <div className="row remote-providers__row">
+          <div className="row__main">
+            <div className="row__t">Copy accounts to this host</div>
+            <div className="row__s">Copies every signed-in account and saved key from {machine} to {review.destination}. You review the list before anything is sent.</div>
+          </div>
+          <div className="settings-row-actions"><button type="button" className="btn" disabled={busy || review.running || syncAll !== null} onClick={() => void reviewAll()}>Sync all</button></div>
+        </div>}
+        {remote && <div className="row remote-providers__row">
+          <div className="row__main">
+            <div className="row__t">Antigravity CLI</div>
+            <div className="row__s">Optional and never installed automatically on SSH hosts. Installing is subject to the{' '}<a href={AGY_TERMS_URL} target="_blank" rel="noreferrer">Google Antigravity Terms of Service</a>.</div>
+            {agyInstallNotice && <div role="status" className="row__s">{agyInstallNotice}</div>}
+          </div>
+          <div className="settings-row-actions"><button type="button" className="btn" disabled={busy || agyInstalling} onClick={() => void installRemoteAgy()}>{agyInstalling ? 'Installing Antigravity…' : 'Install Antigravity on SSH host'}</button></div>
+        </div>}
+      </div>}
+      {review && editing && (
           <fieldset disabled={busy}>
             <legend>Share selected local providers with this task and its agents</legend>
             <p>Keys stay on {machine}. Updated saved keys apply to new requests for the same provider and endpoint. Access lasts up to eight hours and is not saved across app restarts.</p>
@@ -145,14 +163,6 @@ export function RemoteProviders({ remote, relay, changed, accounts }: { remote?:
               <button type="button" className="btn" onClick={() => setEditing(false)}>Cancel</button>
             </div>
           </fieldset>
-        )}
-      </>}
-      {remote && (
-        <div className="remote-providers__agy">
-          <div className="row__actions"><button type="button" className="btn" disabled={busy || agyInstalling} onClick={() => void installRemoteAgy()}>{agyInstalling ? 'Installing Antigravity…' : 'Install Antigravity on SSH host'}</button></div>
-          <p className="studio-muted">Google Antigravity CLI (<code>agy</code>) is optional and never installed automatically on SSH hosts. Installing Google Antigravity is subject to the{' '}<a href={AGY_TERMS_URL} target="_blank" rel="noreferrer">Google Antigravity Terms of Service</a>.</p>
-          {agyInstallNotice && <p role="status" className="studio-muted">{agyInstallNotice}</p>}
-        </div>
       )}
       {syncAll && (
         <ActionDialog title={syncAll.phase === 'done' ? 'Providers synced' : `Sync all providers to ${syncAll.destination || 'this SSH host'}`}

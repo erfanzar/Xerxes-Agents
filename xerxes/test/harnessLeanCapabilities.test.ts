@@ -210,7 +210,7 @@ test('a lean subagent loads a searched tool with its full schema and runs it', a
     permissionMode: 'accept-all', toolExecutor: registry, tools: registry.definitions(), promptProfileFor: () => 'lean',
   })
   try {
-    const task = await host.managerPort.spawn({ message: 'List background commands.', promptProfile: 'creator', title: 'Lean child' })
+    const task = await host.managerPort.spawn({ message: 'Explore the tools for managing commands.', promptProfile: 'creator', title: 'Lean child' })
     await host.managerPort.wait([task.id], 5_000)
     expect(requests.length).toBe(3)
     expect(names(requests[0]!.tools)).not.toContain('list_commands')
@@ -251,9 +251,11 @@ for (const deferred of ['1', '0']) {
       await mkdir(join(home, 'daemon'), { recursive: true })
       await writeFile(join(home, 'daemon', 'config.json'), JSON.stringify({ project_directory: root, runtime: {
         model: 'ternary-bonsai-2-27b', provider: 'openai', base_url: `${provider.url}v1`, api_key: 'fixture-key', permission_mode: 'accept-all',
+        // Pin the catalog across platforms; the fixture only searches for and runs list_commands.
+        computer_use_enabled: true,
       } }))
       const child = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--output-format', 'json', '--no-save', 'What time is it in UTC?'], {
-        cwd: root, env: { ...process.env, XERXES_HOME: home, XERXES_DEFERRED_TOOL_LOADING: deferred, XERXES_EDIT_DIAGNOSTICS: '0', XERXES_PROMPT_PROFILE: 'lean' }, stdout: 'pipe', stderr: 'pipe',
+        cwd: root, env: { ...process.env, XERXES_HOME: home, XERXES_COMPUTER_USE: '1', XERXES_DEFERRED_TOOL_LOADING: deferred, XERXES_EDIT_DIAGNOSTICS: '0', XERXES_PROMPT_PROFILE: 'lean' }, stdout: 'pipe', stderr: 'pipe',
       })
       const [, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
       expect({ code, stderr: code === 0 ? '' : stderr }).toEqual({ code: 0, stderr: '' })

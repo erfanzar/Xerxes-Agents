@@ -42,6 +42,7 @@ import { createSignInReadinessProbe } from '../daemon/providerReadiness.js'
 import { RemoteProviderBindings } from '../daemon/remoteProviderBindings.js'
 import { runtimeSettingsFile } from '../daemon/runMode.js'
 import { InMemoryDaemonRuntime, type DaemonSession } from '../daemon/runtime.js'
+import { nativeHarnessMode } from '../daemon/harnessMode.js'
 import { runtimeConnection, runtimePermissionMode } from '../daemon/runtimeConnection.js'
 import { compactionCompletionPort, DaemonServer } from '../daemon/server.js'
 import { BoundaryRegistry, createOutboundGateFactory, createSessionBoundaryFactory } from '../daemon/sessionBoundary.js'
@@ -446,11 +447,9 @@ export function prepareDaemonRuntimeState(
       autoReviewFor: () => parseAutoReviewConfig((mergedRuntime as Record<string, unknown>).auto_review),
       dataBoundaryForSession: createSessionBoundaryFactory<DaemonSession>({ runtime: () => mergedRuntime, trustOf: sessionDataTrust, registry: boundaryRegistry }),
       maxNetworkRetries: daemonMaxNetworkRetries,
-      promptProfileForSession: (s, turn) => {
-        let profile: ReturnType<typeof sessionProvider>
-        try { profile = turn.profile ? profileStore.get(turn.profile) : (s.metadata.provider_profile || !hasGlobalOverride) ? sessionProvider(profileStore, s, s.model || connection.model) : undefined } catch { profile = undefined }
-        return parsePromptProfileConfig(mergedRuntime, process.env, profile?.prompt_profile, { model: turn.model, ...(turn.contextLimit === undefined ? {} : { contextLimit: turn.contextLimit }) })
-      },
+      promptProfileForSession: (s, turn) => nativeHarnessMode(s, {
+        profiles: profileStore, defaultModel: connection.model, hasGlobalOverride, runtime: mergedRuntime, env: process.env, turn,
+      }),
       resultChecksForSession: () => parseChecksConfig(mergedRuntime, process.env),
       outboundGateForSession: createOutboundGateFactory<DaemonSession>({
         runtime: () => mergedRuntime,

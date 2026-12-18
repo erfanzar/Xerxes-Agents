@@ -82,6 +82,8 @@ const COMMAND_STRING_SHELL_TOOLS = new Set(['bash', 'shell', 'execute_shell', 'r
 /** True for any tool that runs shell commands (exec_command, Bash, ExecuteShell, shell, run_command, pty_open, pty_write). */
 export const isShellExecutorTool = (toolName: string): boolean => SHELL_EXECUTOR_TOOL_NAMES.has(normalizedToolName(toolName))
 
+export const isCodeEditTool = (name: string): boolean => CODE_EDIT_TOOL_NAMES.has(normalizedToolName(name))
+
 const CODE_EDIT_TOOL_NAMES = new Set([
   'append_file', 'apply_patch', 'apply_patch_tool', 'edit', 'edit_file', 'file_edit_tool', 'find_and_replace', 'multi_edit',
   'notebook_edit_tool', 'str_replace', 'write', 'write_file',
@@ -116,7 +118,7 @@ export function unverifiedCodeEdits(executions: readonly ObjectiveToolExecutionE
       continue
     }
     // A verification command that ran (pass or fail) answers every edit before it.
-    if (outcome !== 'pending' && (isVerificationExecution(exec) || isPtyVerification(exec))) { edited = []; unknownEdit = false; continue }
+    if (outcome !== 'pending' && isVerificationAttempt(exec)) { edited = []; unknownEdit = false; continue }
     // A path the model removed afterwards (rm, git rm, mv source, delete_file, move_file) is not unverified code.
     if (outcome === 'success') {
       const removed = new Set(removedPaths(exec).map(normalizeEditPath))
@@ -166,7 +168,7 @@ function isPtyVerification(exec: ObjectiveToolExecutionEvidence): boolean {
   return false
 }
 
-function editedPaths(inputs: Readonly<Record<string, unknown>>): string[] {
+export function editedPaths(inputs: Readonly<Record<string, unknown>>): string[] {
   const out: string[] = []
   for (const key of EDIT_PATH_KEYS) { const v = trimmed(inputs[key]); if (v) out.push(v) }
   if (out.length) return out
@@ -195,25 +197,33 @@ function hasCurrentTurnVerification(evidence: ObjectiveGuardEvidence | undefined
   return verified
 }
 
-function toolExecutionOutcome(execution: ObjectiveToolExecutionEvidence): 'failure' | 'pending' | 'success' {
+export function toolExecutionOutcome(execution: ObjectiveToolExecutionEvidence): 'failure' | 'pending' | 'success' {
   if (!execution.permitted) return 'failure'
-  const lowered = execution.result.trim().toLowerCase()
-  if (
-    lowered.startsWith('tool execution failed:') || lowered.startsWith('cancelled before execution') || lowered.startsWith('denied by permission')
-    || /^(?:error|fail(?:ed|ure)?)(?:\b|:)/.test(lowered) || /\b(?:tests?|checks?|verification)\s+fail(?:ed|ure)?\b/.test(lowered)
-  ) return 'failure'
   const structured = parsedRecord(execution.result)
-  if (!structured) return 'success'
-  if (structured.running === true) return 'pending'
+  if (!structured) {
+    const lowered = execution.result.trim().toLowerCase()
+    if (
+      lowered.startsWith('tool execution failed:') || lowered.startsWith('cancelled before execution') || lowered.startsWith('denied by permission') || lowered.startsWith('not run.')
+      || /^(?:error|fail(?:ed|ure)?)(?:\b|:)/.test(lowered) || /\b(?:tests?|checks?|verification)\s+fail(?:ed|ure)?\b/.test(lowered)
+    ) return 'failure'
+    return 'success'
+  }
+  if (structured.running === true || structured.backgrounded === true) return 'pending'
   if (
     structured.timedOut === true || structured.timed_out === true || structured.isError === true || structured.is_error === true
     || structured.ok === false || structured.passed === false || structured.success === false || FAILURE_STATUSES.has(trimmed(structured.status).toLowerCase())
   ) return 'failure'
   const exitCode = structured.exitCode ?? structured.exit_code
-  return typeof exitCode !== 'number' || exitCode === 0 ? 'success' : 'failure'
+  if (structured.exitCode === null || structured.exit_code === null) return 'pending'
+  return exitCode === undefined || exitCode === 0 ? 'success' : 'failure'
 }
 
-function isVerificationExecution(execution: ObjectiveToolExecutionEvidence): boolean {
+/** Attempts include unsuccessful polls and PTY input. Neither by itself proves objective completion. */
+export function isVerificationAttempt(exec: ObjectiveToolExecutionEvidence): boolean {
+  return isVerificationExecution(exec, true) || isPtyVerification(exec)
+}
+
+function isVerificationExecution(execution: ObjectiveToolExecutionEvidence, attempt = false): boolean {
   const name = normalizedToolName(execution.name)
   if (EXPLICIT_VERIFICATION_TOOL_NAMES.has(name)) return true
   if (name === 'exec_command') {
@@ -223,9 +233,9 @@ function isVerificationExecution(execution: ObjectiveToolExecutionEvidence): boo
   if (name === 'bash') return isVerificationShellCommand(trimmed(execution.inputs.command))
   if (name !== 'write_stdin' && name !== 'check_command') return false
   const structured = parsedRecord(execution.result)
-  if (!structured || structured.running === true) return false
+  if (!structured) return false
   const cmd = Array.isArray(structured.command) ? stringArray(structured.command).join(' ') : trimmed(structured.command)
-  return (structured.exitCode ?? structured.exit_code) === 0 && isVerificationShellCommand(cmd)
+  return (attempt || (structured.running !== true && (structured.exitCode ?? structured.exit_code) === 0)) && isVerificationShellCommand(cmd)
 }
 
 function isMutatingExecution(execution: ObjectiveToolExecutionEvidence): boolean {
@@ -255,7 +265,21 @@ function isVerificationShellCommand(command: string): boolean {
   })
 }
 
+/** Strip only a single literal env wrapper. No options, expansion, nested wrappers or shell parsing. */
+export function verificationProgram(argv: readonly string[]): readonly string[] {
+  if (argv[0] !== '/usr/bin/env' && argv[0] !== 'env') return argv
+  let i = 1
+  while (/^[A-Za-z_][A-Za-z0-9_]*=[\w./:+,-]*$/.test(argv[i] ?? '')) i++
+  return argv.slice(i)
+}
+
 function isVerificationArgv(command: string, args: readonly string[]): boolean {
+  if (command === '/usr/bin/env' || command === 'env') {
+    const [program, ...rest] = verificationProgram([command, ...args])
+    if (!program) return false
+    command = program
+    args = rest
+  }
   const exe = command.replaceAll('\\', '/').split('/').at(-1)?.toLowerCase() ?? ''
   if (DIRECT_VERIFICATION_COMMANDS.has(exe)) return true
   const norm = args.map(a => a.trim()).filter(Boolean), first = firstCommandArgument(norm)
@@ -289,7 +313,7 @@ function firstCommandArgument(args: readonly string[]): string {
 }
 
 const unquote = (v: string): string => v.length >= 2 && ((v[0] === '"' && v.at(-1) === '"') || (v[0] === "'" && v.at(-1) === "'")) ? v.slice(1, -1) : v
-function parsedRecord(text: string): Record<string, unknown> | undefined {
+export function parsedRecord(text: string): Record<string, unknown> | undefined {
   try { const v: unknown = JSON.parse(text); return isRecord(v) ? v : undefined } catch { return undefined }
 }
 

@@ -192,7 +192,11 @@ export class Xerxes {
     const permittedNow = () => toolsForAgent(this.toolRegistry.definitions(agentId), agent)
     const leanDependencies = leanSurface ? {
       // Rebuilt each round so a tool ToolSearchTool loaded is sent with its full schema and stays for the session.
-      refreshTools: () => leanToolSurface(permittedNow(), leanLoadedToolNames(engine?.state.messages ?? [])).tools,
+      refreshTools: () => {
+        const messages = engine?.state.messages ?? []
+        const turn = messages.findLast(m => m.role === 'user' && !m.origin && !m.xerxes_compaction_summary)
+        return leanToolSurface(permittedNow(), leanLoadedToolNames(messages), { userRequest: typeof turn?.content === 'string' ? turn.content : '' }).tools
+      },
       onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { roundNames = (visible ?? []).map(t => t.function.name) },
       toolSearchScope: () => ({ callable: new Set(permittedNow().map(t => t.function.name)), mode: 'code', loadable: leanToolSurface(permittedNow()).loadableNames }),
     } : {}

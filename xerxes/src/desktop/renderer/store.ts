@@ -576,6 +576,8 @@ export function providerRelayView(value: unknown): ProviderRelayView | null {
 }
 
 const delegationModeValue = (v: unknown): 'off' | 'auto' | 'eager' => (v === 'off' || v === 'eager' ? v : 'auto')
+type HarnessMode = 'lean' | 'full'
+const harnessModeValue = (v: unknown): HarnessMode | null => v === 'lean' || v === 'full' ? v : null
 const REVEAL_USER_MESSAGE_MAX_PAGES = 20
 const STREAM_FRAME_MS = 50
 const RUNNING_ELSEWHERE = /still running a turn under another connection/i
@@ -658,6 +660,7 @@ export interface Snapshot {
   readonly settingsOpen: boolean; readonly settingsTab: SettingsTab; readonly paletteOpen: boolean; readonly pickerOpen: boolean; readonly modelMenuOpen: boolean
   readonly appUpdate: AppUpdateView | null; readonly providerRelay: ProviderRelayView | null; readonly terminalFocus?: { readonly id: string; readonly revision: number }
   readonly delegationMode: 'off' | 'auto' | 'eager'; readonly delegationMenuOpen: boolean
+  readonly harnessMode: HarnessMode | null; readonly harnessModePending: boolean; readonly harnessModeError: string | null
   readonly contextMenuOpen: boolean; readonly contextBreakdown: ContextBreakdown | null; readonly contextBreakdownLoading: boolean
   readonly reasoningPickerOpen: boolean; readonly reasoningEffort: string; readonly reasoningLevels: readonly ReasoningLevelRow[]; readonly reasoningDefault: string; readonly reasoningNote: string; readonly reasoningLoading: boolean
   readonly wsMenuOpen: boolean; readonly wsMenuIntent?: 'switch' | 'new-thread'
@@ -1068,6 +1071,7 @@ const FIELD_CHANNEL: Readonly<Record<string, number>> = {
   waitingInteractions: SLICE_COMPOSER, approval: SLICE_COMPOSER | SLICE_TRANSCRIPT, question: SLICE_COMPOSER | SLICE_TRANSCRIPT, interactionHidden: SLICE_COMPOSER | SLICE_TRANSCRIPT,
   queue: SLICE_TRANSCRIPT, planMode: SLICE_COMPOSER, stopArmed: SLICE_COMPOSER, model: SLICE_COMPOSER | SLICE_TELEMETRY,
   permissionMode: SLICE_COMPOSER, delegationMode: SLICE_COMPOSER, reasoningEffort: SLICE_COMPOSER,
+  harnessMode: SLICE_COMPOSER, harnessModePending: SLICE_COMPOSER, harnessModeError: SLICE_COMPOSER,
   changes: SLICE_TRANSCRIPT | SLICE_SIDEBAR, changesKept: SLICE_TRANSCRIPT | SLICE_SIDEBAR,
   todos: SLICE_COMPOSER | SLICE_TRANSCRIPT, plan: SLICE_TRANSCRIPT,
 }
@@ -1237,6 +1241,7 @@ export class Store {
       queue: [], changes: [], changesKept: false, plan: null, todos: null, log: EMPTY_LOG, failed: null, stopArmed: false,
       settingsOpen: false, settingsTab: 'general', paletteOpen: false, pickerOpen: false, modelMenuOpen: false,
       delegationMode: 'auto', delegationMenuOpen: false, appUpdate: null, providerRelay: null,
+      harnessMode: null, harnessModePending: false, harnessModeError: null,
       contextMenuOpen: false, contextBreakdown: null, contextBreakdownLoading: false,
       reasoningPickerOpen: false, reasoningEffort: '', reasoningLevels: [], reasoningDefault: '', reasoningNote: '', reasoningLoading: false,
       wsMenuOpen: false, workspaceBusy: false, workspaceError: null, sessionMenu: null, streamThinking: readStreamThinking(), taskModalOpen: false,
@@ -2892,6 +2897,26 @@ export class Store {
   toggleDelegationMenu(): void { this.patch({ delegationMenuOpen: !this.frame.delegationMenuOpen, modelMenuOpen: false, pickerOpen: false, reasoningPickerOpen: false }) }
   closeDelegationMenu(): void { this.patch({ delegationMenuOpen: false }) }
 
+  private harnessRequest = 0
+  async setHarnessMode(mode: HarnessMode): Promise<void> {
+    const { connection, currentId, harnessMode, harnessModePending, acpConnecting, savedAcpBinding } = this.frame
+    if (connection !== 'online' || !currentId || !harnessMode || harnessModePending || acpConnecting ||
+        this.isExternalAcpConnected() || (savedAcpBinding && savedAcpBinding.transport !== 'native')) return
+    // Choosing the effective default explicitly pins it for this chat, even across model changes.
+    const { sessionKey, isCurrent } = this.captureSessionRequest(), request = ++this.harnessRequest
+    this.patch({ harnessModePending: true, harnessModeError: null })
+    try {
+      const result = await this.bridge.call('set_harness_mode', { session_key: sessionKey, harness_mode: mode })
+      if (request !== this.harnessRequest || !isCurrent()) return
+      if (result.ok !== true || result.harness_mode !== mode) throw new Error(str(result.error) || 'The runtime did not confirm the harness mode.')
+      this.patch({ harnessMode: mode })
+    } catch (error) {
+      if (request === this.harnessRequest && isCurrent()) this.patch({ harnessModeError: desktopError(error) })
+    } finally {
+      if (request === this.harnessRequest) this.patch({ harnessModePending: false })
+    }
+  }
+
   async setDelegationMode(mode: 'off' | 'auto' | 'eager'): Promise<void> {
     const previous = this.frame.delegationMode, sessionKey = this.sessionKey
     this.patch({ delegationMode: mode, delegationMenuOpen: false })
@@ -3743,12 +3768,14 @@ export class Store {
       }
       const resolvedTurnStartedAt = daemonInTurn ? (inflightStartedAt ?? this.peek('turnStartedAt') ?? Date.now()) : null
       const resolvedTurnSeconds = resolvedTurnStartedAt !== null ? Math.max(0, Math.floor((Date.now() - resolvedTurnStartedAt) / 1000)) : 0
+      this.harnessRequest++
       this.patch({
         connection: 'online', navigating: null, error: null, currentId: sessionId, currentTitle: str(session.title), sessionKey: this.sessionKey,
         personalizationSupported: result.personalization_supported === true,
         voiceChatSupported: result.voice_chat_supported === true,
         cwd: str(result.cwd ?? session.cwd), model: str(result.model ?? session.model), planMode: (result.plan_mode ?? session.plan_mode) === true,
         delegationMode: delegationModeValue(result.delegation_mode ?? session.delegation_mode),
+        harnessMode: harnessModeValue(result.harness_mode ?? session.harness_mode), harnessModePending: false, harnessModeError: null,
         ...(str(result.reasoning_effort) ? { reasoningEffort: str(result.reasoning_effort) } : {}),
         currentAgentPreset: str(result.agent_name ?? session.agent_id) || this.peek('currentAgentPreset'), branch: str(result.branch),
         daemonWarning: daemonCompatibilityWarning(result), costUsd: costUsdFromPayload(result),
@@ -4362,6 +4389,8 @@ export class Store {
         if ('model' in payload) { patch.costBasis = payload.cost_basis === 'subscription' ? 'subscription' : null; structural = true }
         if (typeof payload.plan_mode === 'boolean') { patch.planMode = payload.plan_mode; structural = true }
         if (payload.delegation_mode === 'off' || payload.delegation_mode === 'auto' || payload.delegation_mode === 'eager') { patch.delegationMode = payload.delegation_mode; structural = true }
+        const harnessMode = harnessModeValue(payload.harness_mode)
+        if (harnessMode) { patch.harnessMode = harnessMode; structural = true }
         if (typeof payload.reasoning_effort === 'string' && payload.reasoning_effort) { patch.reasoningEffort = payload.reasoning_effort; structural = true }
         if (typeof payload.permission_mode === 'string' && payload.permission_mode) { patch.permissionMode = payload.permission_mode; structural = true }
         if (structural) this.patch(patch); else this.patchSoft(patch)

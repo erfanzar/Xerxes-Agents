@@ -10,6 +10,8 @@ export interface ToolSearchScope {
   readonly callable: ReadonlySet<string>; readonly mode: string
   /** Lean turns only: every tool the catalog advertises, so an empty result lists them instead of implying there are none. */
   readonly loadable?: readonly string[]
+  /** Full deferred turns: callable minus the current round's visible tools is the remaining index. */
+  readonly fullDeferred?: boolean
 }
 
 export interface ToolSearchContext {
@@ -31,6 +33,7 @@ export function settleToolSearch(content: string, context: ToolSearchContext): {
   if (!Array.isArray(found)) return { content, loadedNew: true }
   const visible = new Set(context.visible), ready: string[] = [], withheld: string[] = []
   let fresh = 0
+  let example: string | undefined
   const entries = found.map((entry: unknown) => {
     if (!isRecord(entry) || typeof entry.name !== 'string') return entry
     const { name } = entry
@@ -39,16 +42,30 @@ export function settleToolSearch(content: string, context: ToolSearchContext): {
       return { name, loaded: true, already_available: true, ...(context.loadedEarlier.has(name) ? { [TOOL_SEARCH_LOADED_KEY]: name } : {}) }
     }
     if (context.scope && !context.scope.callable.has(name)) { withheld.push(name); return { name, loaded: false, unavailable: true } }
-    if (entry.loaded === true) fresh += 1
+    if (entry.loaded === true) {
+      fresh += 1
+      if (name === 'list_commands') example = 'list_commands {}'
+      else if (!example && name === 'ListDir') example = 'ListDir {}'
+    }
     return entry
   })
   const notes = [
+    ...(fresh && context.scope?.loadable ? [`Loaded, not executed. Call the requested tool next${example ? ` (e.g. ${example})` : ' with its required arguments'}; use its result to answer.`] : []),
     ...(fresh ? [] : ['No new tools were loaded.']),
     ...(ready.length ? [`Already in your tool list, call directly without searching: ${ready.join(', ')}.`] : []),
     ...(withheld.length ? [`Not available in ${context.scope!.mode} mode: ${withheld.join(', ')}.${context.scope!.mode === 'plan' ? ' They return when ExitPlanModeTool is approved.' : ''}`] : []),
     ...(!fresh && !ready.length && !withheld.length
-      ? [context.scope?.loadable ? leanNothingMatchedNote(context.scope.loadable, context.visible) : `Nothing else matches. Your tools are: ${context.visible.join(', ')}.`]
+      ? [nothingMatchedNote(context, visible)]
       : []),
   ]
   return notes.length ? { content: JSON.stringify([{ note: notes.join(' ') }, ...entries]), loadedNew: fresh > 0 } : { content, loadedNew: true }
+}
+
+function nothingMatchedNote({ scope, visible }: ToolSearchContext, shown: ReadonlySet<string>): string {
+  if (scope?.loadable) return leanNothingMatchedNote(scope.loadable, visible)
+  if (scope?.fullDeferred) {
+    const remaining = [...scope.callable].filter(name => !shown.has(name)).sort()
+    if (remaining.length) return `Nothing matched. Call visible tools directly or use ToolSearchTool with exact names from: ${remaining.join(', ')}.`
+  }
+  return `Nothing else matches. Your tools are: ${visible.join(', ')}.`
 }

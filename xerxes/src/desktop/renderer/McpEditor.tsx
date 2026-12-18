@@ -179,7 +179,7 @@ function SecretFields({ local, editing }: { local: boolean; editing: boolean }):
   const label = local ? 'Environment variable' : 'HTTP header'
   return <>
     {rows.map((id, i) => <div key={id} className="mcp-pair">
-      <div className="field"><label htmlFor={`mcp-key-${id}`}>{label} {i + 1}</label><input id={`mcp-key-${id}`} name="key" /><small>Example: {local ? 'API_KEY' : 'Authorization'}</small></div>
+      <div className="field"><label htmlFor={`mcp-key-${id}`}>{label} {i + 1}</label><input id={`mcp-key-${id}`} name="key" placeholder={local ? 'API_KEY' : 'Authorization'} spellCheck={false} /></div>
       <div className="field"><label htmlFor={`mcp-value-${id}`}>Value {i + 1}</label><input id={`mcp-value-${id}`} name="value" type="password" autoComplete="new-password" /></div>
       <button type="button" className="btn btn--ghost" aria-label={`Remove ${label} ${i + 1}`} onClick={() => setRows(rows.filter(r => r !== id))}>Remove</button>
     </div>)}

@@ -27,7 +27,6 @@ const SERVICES = [
 const LOCAL_ONLY = 'Google connections are available only in the local macOS Desktop app. Remote workspaces and VS Code are not supported.'
 // Override shared single-line row subtitles locally, including form labels and scopes.
 const WRAPPED_TEXT: CSSProperties = { whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip', overflowWrap: 'anywhere', display: 'block', maxHeight: 'none', WebkitLineClamp: 'unset' }
-const CLIENT_INPUT: CSSProperties = { display: 'block', width: '100%', minWidth: 0, boxSizing: 'border-box' }
 
 export function googleMcpAllowed(host: { storageScope?: string; connection: string }, mac: boolean, vscode: boolean): boolean {
   return mac && !vscode && host.storageScope === '' && host.connection === 'online'
@@ -105,24 +104,22 @@ export function GoogleMcpCatalogView({ status, busy, error, unavailable, onActio
           </>} />
       })}
     </div>
-    {!unavailable && status && <details key={String(status.configured)} open={!status.configured}>
-      <summary>{status.configured ? 'Google setup guide and client settings' : 'One-time Google setup'}</summary>
-      <form className="rowlist settings-group" onSubmit={event => { event.preventDefault(); if (!disabled && canConfigure) onConfigure(event.currentTarget) }}>
-      <div className="row"><div className="row__main">
-        <h4 className="row__t">{status.configured ? 'Change Google client' : 'One-time Google setup'}</h4>
-        <ol className="row__s" style={WRAPPED_TEXT}>
+    {!unavailable && status && <details className="google-setup" key={String(status.configured)} open={!status.configured}>
+      <summary>{status.configured ? 'Change Google client' : 'One-time Google setup'}</summary>
+      <form className="google-setup__form" onSubmit={event => { event.preventDefault(); if (!disabled && canConfigure) onConfigure(event.currentTarget) }}>
+        <ol>
           <li>In Google Cloud Console, select or create a project and enable the Gmail API and Google Calendar API</li>
           <li>Configure the OAuth consent screen. In Testing mode, add your Google account as a test user</li>
           <li>Create an OAuth client with application type Desktop app and enter its Client ID below</li>
         </ol>
-        <p className="row__s" style={WRAPPED_TEXT}>In Testing mode, authorization expires after 7 days. Sign in again when access expires. The same Desktop client is used for both services.</p>
+        <p className="google-setup__note">In Testing mode, authorization expires after 7 days. The same Desktop client is used for both services.</p>
         {canConfigure && <>
-          <label className="row__s" style={WRAPPED_TEXT}>Client ID<input className="input" style={CLIENT_INPUT} name="client_id" required autoComplete="off" spellCheck={false} disabled={disabled} /></label>
-          <label className="row__s" style={WRAPPED_TEXT}>Client secret (optional)<input className="input" style={CLIENT_INPUT} name="client_secret" type="password" autoComplete="new-password" disabled={disabled} /></label>
-          <button type="submit" className="btn btn--ghost" disabled={disabled}>Save Google client</button>
+          <div className="field"><label htmlFor="google-client-id">Client ID</label><input id="google-client-id" className="input" name="client_id" required autoComplete="off" spellCheck={false} disabled={disabled} /></div>
+          <div className="field"><label htmlFor="google-client-secret">Client secret (optional)</label><input id="google-client-secret" className="input" name="client_secret" type="password" autoComplete="new-password" disabled={disabled} /></div>
+          <div className="settings-actions"><button type="submit" className="btn" disabled={disabled}>Save Google client</button></div>
         </>}
-      </div></div>
-    </form></details>}
+      </form>
+    </details>}
     {status?.configured && <p className="modal__sub">Google Desktop client configured. In Testing mode, authorization expires after 7 days; sign in again to restore access.</p>}
     <div className="settings-actions"><button type="button" className="btn btn--ghost" disabled={busy || !!unavailable} onClick={() => onAction({ action: 'status' })}>Refresh Google connections</button></div>
   </SettingsSection>

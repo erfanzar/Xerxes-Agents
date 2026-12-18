@@ -162,7 +162,8 @@ test('compilation failure, truncated output and wrong CPU stop a normal build', 
     const pkg = await temp(), out = await temp(), home = await temp()
     await fakePackage(pkg)
     await executable(join(home, '.cargo/bin/cargo'))
-    await expect(buildPhononHelper({ packageDir: pkg, outputDirectory: out, targetDir: join(out, 't'), env: { PATH: '' }, home, run: fakeCargo({ build }).run, log: () => {} }))
+    // The fixture targets macOS even when this test runs on a Linux host.
+    await expect(buildPhononHelper({ packageDir: pkg, outputDirectory: out, targetDir: join(out, 't'), platform: 'darwin', env: { PATH: '' }, home, run: fakeCargo({ build }).run, log: () => {} }))
       .rejects.toThrow(message)
   }
 })
@@ -185,7 +186,7 @@ test('success copies a validated helper and notice, records the engine and passe
   await fakePackage(pkg)
   await executable(join(home, '.cargo/bin/cargo'))
   const cargo = fakeCargo()
-  const result = await buildPhononHelper({ packageDir: pkg, outputDirectory: out, targetDir: join(out, 't'), env: { PATH: '/usr/bin' }, home, run: cargo.run, log: () => {} })
+  const result = await buildPhononHelper({ packageDir: pkg, outputDirectory: out, targetDir: join(out, 't'), platform: 'darwin', env: { PATH: '/usr/bin' }, home, run: cargo.run, log: () => {} })
   expect(result).toEqual({ phonon: true, cargo: 'cargo 1.93.0 (abc 2026-01-01)', source: '~/.cargo/bin' })
   const buildCall = cargo.calls.find(c => c.includes('build'))!
   expect(buildCall).toContain('--locked')

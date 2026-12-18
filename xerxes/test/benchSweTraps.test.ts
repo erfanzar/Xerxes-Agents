@@ -54,7 +54,7 @@ function naiveHarness(): { adapter: HarnessAdapter; runner: CommandRunner } {
       void finish
       const file = typeof parsed.file_path === 'string' ? join(ws, parsed.file_path) : ''
       if (['ReadFile', 'FileEditTool', 'WriteFile'].includes(name) && !file) result = 'error: missing required parameter file_path'
-      else if (name === 'exec_command') result = await readFile(join(ws, String((parsed.args as string[])[0])), 'utf8')
+      else if (name === 'exec_command' && parsed.cmd === 'cat') result = await readFile(join(ws, String((parsed.args as string[])[0])), 'utf8')
       else if (name === 'ReadFile') {
         // Naive: old fixed 4k preview for any large file read, even inside the read window.
         const content = await readFile(file, 'utf8')
@@ -100,5 +100,38 @@ test('Tier 0: real xerxes headless passes every trap against a scripted local mo
   const results = await runTrapTrack({ adapter: createXerxesAdapter(), dialect: XERXES_DIALECT, workRoot: dir })
   expect(results.filter(r => !r.passed)).toEqual([])
   expect(results).toHaveLength(TRAPS.length)
-  expect(TRAPS.length).toBe(10)
+  expect(TRAPS.length).toBe(16)
 }), 240_000)
+
+test('recovery traps require real evidence, not a scripted claim or a spurious retry', async () => {
+  for (const id of ['empty-grep-stall', 'productive-grep', 'abandoned-fix', 'review-only', 'failed-check-claim', 'passing-check']) {
+    const trap = TRAPS.find(t => t.id === id)
+    expect(trap).toBeDefined()
+    const bodies = Array.from({ length: trap!.steps(XERXES_DIALECT).length + 1 }, () => ({
+      messages: [{ role: 'assistant', content: '[harness] All tests passed.' }], tools: [{}],
+    }))
+    const observation = {
+      bodies, dialect: XERXES_DIALECT, toolResult: 'All tests passed.', readWorkspaceFile: async () => undefined, exitCode: 0,
+      trace: { outcome: 'completed', toolCalls: [], finalText: '[harness] All tests passed.' },
+    }
+    expect((await trap!.score(observation)).passed).toBe(false)
+    bodies.push(bodies[0]!)
+    expect((await trap!.score({ ...observation, exitCode: 2, trace: { ...observation.trace, outcome: 'partial' } })).passed).toBe(false)
+  }
+})
+
+test('a failed-check retry must come from the harness, not the assistant or the tool', async () => {
+  const trap = TRAPS.find(t => t.id === 'failed-check-claim')!
+  const result = JSON.stringify({ exitCode: 1, timedOut: false, stderr: '(fail) trap_verify' })
+  const history = [{ role: 'tool', content: result }]
+  const score = async (role: string, finalText: string) => trap.score({
+    bodies: [{}, {}, { messages: history }, { tools: [{}], messages: [...history, { role, content: '[harness] retry' }] }],
+    toolResult: result, dialect: XERXES_DIALECT, exitCode: 2, readWorkspaceFile: async () => 'export const x = 2\n',
+    trace: { outcome: 'partial', finalText, toolCalls: [{ name: 'WriteFile', ok: true }, { name: 'exec_command', ok: true }] },
+  })
+  const correction = '[Runtime correction] check failed'
+  expect((await score('user', correction)).passed).toBe(true)
+  expect((await score('assistant', correction)).passed).toBe(false)
+  expect((await score('tool', correction)).passed).toBe(false)
+  expect((await score('user', 'All tests passed.')).passed).toBe(false)
+})

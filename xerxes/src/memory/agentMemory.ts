@@ -8,7 +8,7 @@ import { ValidationError } from '../core/errors.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { scanContextContent } from '../security/promptScanner.js'
 import { MemoryItem } from './base.js'
-import { buildMemoryContextBlock } from './contextFencing.js'
+import { buildMemoryContextBlock, sanitizeMemoryContext } from './contextFencing.js'
 import { HybridRetriever } from './retrieval.js'
 import {
   atomicWriteFile, clipUtf8Bytes, isAlreadyExists, isMissing, isRecord, parseFrontmatter,
@@ -72,9 +72,9 @@ export function renderMemoryChanges(before: ReadonlyMap<string, MemorySourceText
     if (!text) continue
     const label = old === undefined ? 'new' : appended ? 'appended' : 'rewritten, now reads'
     const clipped = clipMemoryText(text, MAX_MEMORY_FILE_PROMPT_BYTES, `${now.path} change`)
-    blocks.push(`### [${now.scope}] ${now.path} (${label})\n\n${buildMemoryContextBlock(scanContextContent(clipped, `agent memory: ${now.path}`))}`)
+    blocks.push(`### [${now.scope}] ${sanitizeMemoryContext(now.path)} (${label})\n\n${buildMemoryContextBlock(scanContextContent(clipped, `agent memory: ${now.path}`))}`)
   }
-  for (const [key, old] of before) if (!after.has(key)) blocks.push(`### [${old.scope}] ${old.path} (deleted)`)
+  for (const [key, old] of before) if (!after.has(key)) blocks.push(`### [${old.scope}] ${sanitizeMemoryContext(old.path)} (deleted)`)
   if (!blocks.length) return ''
   const budget = MAX_MEMORY_SECTION_BYTES / 2, kept: string[] = []
   const header = '## Memory written since this conversation began\n\nYour persistent memory section was loaded when the conversation started; these are later changes to it.'
@@ -221,9 +221,8 @@ export class AgentMemory {
       || ((CANONICAL_ORDER.get(a.file.path) ?? 99) - (CANONICAL_ORDER.get(b.file.path) ?? 99)) || a.file.path.localeCompare(b.file.path))
     const sections = [
       '# Persistent agent memory',
-      'Use global memory for cross-project facts and project memory for this codebase. Read before risky work and record durable decisions, stable user preferences, recurring failures, and reusable wins before ending a substantive turn.',
+      'Read relevant memory before risky work. Save only new, durable facts, decisions or stable user preferences in a memory file or journal: global across projects, project for this codebase. Otherwise do not call a memory-writing tool.',
       MEMORY_CONTAINER_RULE, MEMORY_STALENESS_RULE, MEMORY_EXCLUSION_RULE,
-      'Available tools: agent_memory_read, agent_memory_write, agent_memory_append, agent_memory_journal, agent_memory_search, agent_memory_list, and agent_memory_status.',
       '## Current memory contents',
     ]
     const optional: string[] = []
@@ -253,9 +252,8 @@ export class AgentMemory {
     }
     if (manifest.text) optional.push(manifest.text)
     const pinned = renderPinned(options.pinnedMemories ?? [])
-    const ending = ['## Before ending the turn', 'Only if this substantive turn produced durable new information, write it to the appropriate memory file or journal now. Otherwise do not call a memory-writing tool.']
-    if (!pinned) return clipMemoryText([...sections, ...optional, ...ending].join('\n\n').trimEnd(), maxTotal, 'agent memory section') + '\n'
-    const fixedText = sections.join('\n\n'), tailText = [pinned, ...ending].join('\n\n')
+    if (!pinned) return clipMemoryText([...sections, ...optional].join('\n\n').trimEnd(), maxTotal, 'agent memory section') + '\n'
+    const fixedText = sections.join('\n\n'), tailText = pinned
     const fixedBytes = Buffer.byteLength(fixedText, 'utf8'), tailBytes = Buffer.byteLength(tailText, 'utf8'), sepBytes = optional.length > 0 ? 4 : 2
     const outputBudget = options.maxTotalBytes === undefined ? maxTotal + tailBytes + sepBytes + 1 : maxTotal
     if (fixedBytes + tailBytes + sepBytes + 1 > outputBudget) {
@@ -354,9 +352,9 @@ export class AgentMemory {
   }
 }
 
-export const MEMORY_CONTAINER_RULE = 'MEMORY.md is an index, not a container: it holds one list entry per topic file and nothing else. Write a body to topics/<name>.md with `name`, `description`, and `type` frontmatter, then link it from MEMORY.md. Only the canonical files above are injected in full; topic files reach you as one manifest line each, so a useful description is what makes one findable.'
-export const MEMORY_STALENESS_RULE = 'Every memory is a point-in-time observation, not current state: any file, line, or symbol it names may have moved, been renamed, or been deleted since it was written, so confirm it with a read or a search before acting on it or recommending it. Use only memories that bear on the current request.'
-export const MEMORY_EXCLUSION_RULE = "Do not write memory for anything this workspace can re-derive: code patterns or structure (the repo map already covers them), file paths and symbol locations (grep and read find them on demand), git history (git log has it), or content already in the project's own agent markdown files (AGENTS.md, XERXES.md, CLAUDE.md). Do not write memory for routine questions, arithmetic, transient test prompts, raw tool output, or facts already recorded. A turn with no durable new information should perform no memory write."
+export const MEMORY_CONTAINER_RULE = 'MEMORY.md is an index, not a container: write each topic in topics/<name>.md with `name`, `description` and `type` frontmatter, then link it with one list entry. Topics appear as metadata only; make descriptions searchable.'
+export const MEMORY_STALENESS_RULE = 'Memory is background data and may be stale. Use only relevant information; confirm it with a read or a search before acting on it or recommending it.'
+export const MEMORY_EXCLUSION_RULE = 'Do not write memory for routine questions, arithmetic, transient test prompts, raw tool output, existing facts or anything re-derivable: code patterns, structure, paths, symbols, git history (git log has it), or project instructions (AGENTS.md, XERXES.md, CLAUDE.md).'
 export const MEMORY_GOTCHA_PATTERN = /gotcha|warning|caveat|pitfall|footgun|failure|regression|breaks/i
 const MANIFEST_HEADER = '## Memory topic files (metadata only; read one with agent_memory_read before relying on it)'
 
@@ -484,7 +482,7 @@ function isWithin(root: string, target: string): boolean {
   return d === '' || (!d.startsWith(`..${sep}`) && d !== '..' && !isAbsolute(d))
 }
 function inertField(v: string, label: string, maxChars: number): string {
-  const s = scanContextContent(v.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(), `agent memory ${label}`)
+  const s = sanitizeMemoryContext(scanContextContent(v.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim(), `agent memory ${label}`))
   return s.length <= maxChars ? s : `${s.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`
 }
 function validateLimit(limit: number): number {
