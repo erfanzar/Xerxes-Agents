@@ -17,7 +17,7 @@ import { registerClaudeWorkflowTools } from '../src/tools/claudeTools/workflow.j
 import type { JsonObject } from '../src/types/toolCalls.js'
 
 type Call = readonly [name: string, args?: JsonObject]
-const READ_ONLY = ['ReadFile', 'GrepTool', 'ListDir', 'check_command', 'agent_memory_status', 'agent_memory_list', 'agent_memory_search']
+const READ_ONLY = ['ReadFile', 'GrepTool', 'GlobTool', 'ListDir', 'check_command', 'agent_memory_status', 'agent_memory_list', 'agent_memory_search']
 const WRITERS = ['exec_command', 'WriteFile', 'ApplyPatchTool', 'SkillTool']
 
 function registry(outputs: (name: string, args: JsonObject, nth: number) => string, deferred = false): ToolRegistry {
@@ -42,16 +42,86 @@ const llmFrom = (next: (round: number) => readonly Call[] | undefined, seen: str
 }
 
 /** Runs a script that never stops by itself, up to 60 rounds. */
-async function play(next: (round: number) => readonly Call[] | undefined, outputs: (name: string, args: JsonObject, nth: number) => string = (name, args) => `${name} ${JSON.stringify(args)}`) {
+async function play(next: (round: number) => readonly Call[] | undefined, outputs: (name: string, args: JsonObject, nth: number) => string = (name, args) => `${name} ${JSON.stringify(args)}`, drainSteer?: TurnDependencies['drainSteer']) {
   const tools = registry(outputs), state = createAgentState(), seen: string[][] = [], blocked: Parameters<NonNullable<TurnDependencies['auditToolLoopBlock']>>[0][] = []
   let text = '', reason: string | undefined
   for await (const event of runTurn({ model: 'gpt-4o', state, tools: tools.definitions(), userMessage: 'work', permissionMode: 'accept-all' }, {
-    llm: llmFrom(round => round < 60 ? next(round) : undefined, seen), toolExecutor: tools,
+    llm: llmFrom(round => round < 60 ? next(round) : undefined, seen), toolExecutor: tools, ...(drainSteer ? { drainSteer } : {}),
     capabilities: (name, agent, args) => tools.capabilities(name, agent, args), auditToolLoopBlock: input => { blocked.push(input) },
   })) { if (event.type === 'text') text += event.text; if (event.type === 'turn_done') reason = event.reason }
   return { rounds: seen.length, reason, text, blocked, notes: state.messages.filter(m => m.role === 'user' && m.origin === 'harness').map(m => String(m.content)), results: state.messages.filter(m => m.role === 'tool').map(m => String(m.content)) }
 }
 const search = (query: string): Call => ['ToolSearchTool', { query }]
+
+const lookup = (i: number): Call => [i % 2 ? 'GlobTool' : 'GrepTool', { pattern: `private-pattern-${i}` }]
+const miss = (name: string) => name === 'GlobTool' ? '[]' : 'No matches found.\n[GrepTool] Skipped 1 file exceeding the 8388608-byte (8 MiB) per-file limit.'
+
+test('varied misses count rounds, not calls, and give one compact cue without stopping research', async () => {
+  const script = (n: number) => (i: number) => i < n ? [lookup(i), lookup(i + 100)] : undefined
+  expect((await play(script(2), miss)).notes).toEqual([])
+  const run = await play(script(20), miss)
+  expect(run).toMatchObject({ rounds: 21, reason: 'completed', blocked: [] })
+  expect(run.notes).toHaveLength(1)
+  expect(run.notes[0]).toMatch(/working state:.*3.*no new/i)
+  expect(run.notes[0]).not.toMatch(/private-pattern|8388608|make the change|run the command/i)
+  expect(run.notes[0]!.length).toBeLessThan(320)
+})
+
+test('soft cues count distinct successful read paths, not pages or failed reads, without disclosing data', async () => {
+  const reads: Call[] = ['private.ts', 'private.ts', 'second.ts', 'missing.ts'].map((file_path, offset) => ['ReadFile', { file_path, offset }])
+  const run = await play(i => i < reads.length ? [reads[i]!] : i < reads.length + 3 ? [lookup(i)] : undefined, (name, args) => {
+    if (args.file_path === 'missing.ts') throw new Error('not found')
+    return name === 'ReadFile' ? 'secret-body' : miss(name)
+  })
+  expect(run.notes).toHaveLength(1)
+  expect(run.notes[0]).toMatch(/2 distinct file paths read.*hypothesis/i)
+  expect(run.notes[0]).not.toMatch(/\.ts|secret-body|private-pattern|not found|inspect a likely file/i)
+})
+
+test('failed reads, steering and writes leave no stale evidence in the next cue', async () => {
+  for (const reset of ['failed', 'steer', 'write']) {
+    let round = 0
+    const run = await play(i => i === 0 ? [['ReadFile', { file_path: 'private.ts' }]] : i === 1 && reset === 'write' ? [['WriteFile']] : i < 5 ? [lookup(i)] : undefined, name => {
+      if (name === 'ReadFile' && reset === 'failed') throw new Error('not found')
+      return name === 'ReadFile' ? 'secret-body' : miss(name)
+    }, () => round++ === 1 && reset === 'steer' ? ['change task'] : [])
+    expect(run.notes).toHaveLength(1)
+    expect(run.notes[0]).toMatch(/inspect a likely file/i)
+    expect(run.notes[0]).not.toMatch(/paths? read|hypothesis/i)
+  }
+})
+
+test('different queries returning the same hits are a soft stall only after the first useful result', async () => {
+  const script = (n: number) => (i: number): Call[] | undefined => i < n ? [['GrepTool', { pattern: `symbol${i}` }]] : undefined
+  const same = () => 'private.ts:2:export const a = 1'
+  expect((await play(script(3), same)).notes).toEqual([])
+  const run = await play(script(12), same)
+  expect(run).toMatchObject({ rounds: 13, reason: 'completed', blocked: [] })
+  expect(run.notes).toHaveLength(1)
+  expect(run.notes[0]).not.toContain('private.ts')
+})
+
+test('an exact empty retry loop still stops but does not get a second reminder', async () => {
+  const run = await play(() => [lookup(0)], () => 'No matches found.')
+  expect(run).toMatchObject({ rounds: 1 + MAX_REPEATED_LOOKUP_ROUNDS, reason: 'tool_budget_exhausted' })
+  expect(run.notes).toHaveLength(1)
+})
+
+test('fresh matches, pages, writes and waits break a run of empty lookups even in mixed rounds', async () => {
+  for (const name of ['GrepTool', 'GlobTool', 'ReadFile', 'WriteFile', 'check_command']) {
+    const run = await play(i => i >= 20 ? undefined : i % 3 !== 2 ? [lookup(i)] : [lookup(i), [name, { offset: i }]],
+      (tool, args) => args.pattern ? miss(tool) : tool === 'GrepTool' ? `src.ts:${args.offset}:No matches found.` : tool === 'GlobTool' ? `["file${args.offset}"]` : 'same text')
+    expect([name, run.notes, run.reason]).toEqual([name, [], 'completed'])
+  }
+})
+
+test('a human steer resets missed searches, then fresh evidence permits a later independent cue', async () => {
+  let round = 0
+  const run = await play(i => i < 9 ? [lookup(i)] : undefined, (name, _args, n) => n === 6 ? '["new.ts"]' : miss(name), () => round++ === 2 ? ['try another topic'] : [])
+  expect(run.notes).toHaveLength(2)
+  round = 0
+  expect((await play(i => i < 4 ? [lookup(i)] : undefined, miss, () => round++ === 2 ? ['try another topic'] : [])).notes).toEqual([])
+})
 
 test('phone orb loop: a SkillTool search beside an ever-growing grep pattern is nudged, then stopped', async () => {
   const pattern = "^export const CALL_AUDIO_RESTORING = 'restoring'"

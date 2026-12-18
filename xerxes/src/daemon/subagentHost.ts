@@ -1033,7 +1033,7 @@ async function runNativeSubagent(
   const lean = options.promptProfileFor?.(model) === 'lean'
   const policyTools = subagentTools(options.tools, request.config)
   // Lean children get the shared core-plus-loaded surface; the catalog lists only tools their policy admits.
-  const leanSurface = lean ? leanToolSurface(policyTools) : undefined
+  const leanSurface = lean ? leanToolSurface(policyTools, [], { userRequest: request.prompt }) : undefined
   const tools = leanSurface ? leanSurface.tools : policyTools
   const cwd = request.worktree?.path || options.cwd
   const boundaryRoot = request.task.sourceId ? options.resolveSourceWorkspace?.(request.task.sourceId) ?? options.cwd : options.cwd
@@ -1129,7 +1129,7 @@ async function runNativeSubagent(
           // Rebuilt each round from the child's policy-filtered tools so a searched tool arrives with its full schema.
           refreshTools: (current: readonly ToolDefinition[] | undefined) => {
             const permitted = options.currentTools ? subagentTools(options.currentTools(), request.config) : policyTools
-            return withPluginTools(leanToolSurface(permitted, leanLoadedToolNames(state.messages)).tools, permitted.filter(t => isPluginToolName(t.function.name))) ?? current
+            return withPluginTools(leanToolSurface(permitted, leanLoadedToolNames(state.messages), { userRequest: request.prompt }).tools, permitted.filter(t => isPluginToolName(t.function.name))) ?? current
           },
           onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { leanRoundNames = (visible ?? []).map(t => t.function.name) },
           toolSearchScope: () => {

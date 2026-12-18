@@ -125,6 +125,7 @@ import type { WorkspaceResources } from "./workspaceResources.js";
 import type { LearningServices } from "./xerxesCommand.js";
 
 const lazyMod = <T>(load: () => T): (() => T) => { let mod: T | undefined; return () => (mod ??= load()); };
+const mHarnessMode = lazyMod(() => require("./harnessMode.js") as typeof import("./harnessMode.js"));
 const mAgentsDelegationMode = lazyMod(() => require("../agents/delegationMode.js") as typeof import("../agents/delegationMode.js"));
 const mAgentsSubagentPersistence = lazyMod(() => require("../agents/subagentPersistence.js") as typeof import("../agents/subagentPersistence.js"));
 const mBridgeCommands = lazyMod(() => require("../bridge/commands.js") as typeof import("../bridge/commands.js"));
@@ -2229,6 +2230,7 @@ export class DaemonServer {
     ["set_plan_mode", (s, c, p) => { const en = booleanValue(p.enabled, booleanValue(p.plan_mode, false)); return s.setMode(c, optionalString(p.mode) ?? (en ? "plan" : "code"), en, sessionKey(c, p)); }],
     ["set_mode", (s, c, p) => s.setMode(c, optionalString(p.mode) ?? "code", undefined, sessionKey(c, p))],
     ["set_model", (s, c, p) => { const m = optionalString(p.model); return m ? s.setModel(c, m, sessionKey(c, p), optionalString(p.provider_profile), p.host_credentials === true, p.session_only === true) : { ok: false, error: "model id is required" }; }],
+    ["set_harness_mode", (s, c, p) => s.setHarnessMode(c, p)],
     ["set_reasoning", (s, c, p) => { const e = optionalString(p.reasoning_effort) ?? optionalString(p.effort); return e ? s.setReasoning(c, e, sessionKey(c, p)) : { ok: false, error: "reasoning effort is required" }; }],
     ["permission_response", (s, c, p) => s.permissionResponse(c, p)],
     ["plan_response", (s, c, p) => s.planResponse(c, p)],
@@ -4052,6 +4054,18 @@ export class DaemonServer {
     return profileCostBasis(name ? this.profileStore.get(name) : undefined);
   }
 
+  private harnessPayload(session: DaemonSession): JsonRpcPayload {
+    if (this.isExternalAcpSession(session)) return {};
+    const config = this.modelCardContext?.(), settings = this.runtimeSettings();
+    const base = config?.runtime ?? settings;
+    return { harness_mode: mHarnessMode().nativeHarnessMode(session, {
+      profiles: this.profileStore, defaultModel: stringValue(settings.model),
+      hasGlobalOverride: Boolean(base.provider || base.base_url || base.api_key),
+      runtime: { ...base, ...settings }, env: config?.env ?? process.env,
+      localRelay: Object.hasOwn(session.metadata, LOCAL_PROVIDER_BINDING),
+    }) };
+  }
+
   private sessionWirePayload(
     session: DaemonSession, contextLimit: number, mcpStatus?: Record<string, unknown>,
     requestedHistory?: number, historySession?: DaemonSession,
@@ -4071,7 +4085,7 @@ export class DaemonServer {
     const existingSubagents = Array.isArray(payload.subagent_snapshots) ? (payload.subagent_snapshots as JsonRpcPayload[]) : [];
     const mergedSubagents = agySubagents.length > 0 ? mergeSubagentSnapshotRows(existingSubagents, agySubagents) : existingSubagents;
     return {
-      ...payload,
+      ...payload, ...this.harnessPayload(session),
       ...(liveAcp && acpCost ? { cost: acpCost } : {}),
       ...(mergedSubagents.length > 0 ? { subagent_snapshots: mergedSubagents } : {}),
       ...(basis ? { cost_basis: basis } : {}),
@@ -4400,7 +4414,10 @@ export class DaemonServer {
   private emitInitDone(connection: DaemonTransportConnection, session: DaemonSession): void {
     this.recoverMonitorReactions(session);
     const model = session.model || stringValue(this.runtime.status().model);
-    this.emit(connection, "init_done", initPayload(session, model, this.sessionReasoningEffort(session), runtimePermissionMode(session.permissionMode || this.runtime.status().permission_mode), this.contextLimit(model, session)));
+    this.emit(connection, "init_done", {
+      ...initPayload(session, model, this.sessionReasoningEffort(session), runtimePermissionMode(session.permissionMode || this.runtime.status().permission_mode), this.contextLimit(model, session)),
+      ...this.harnessPayload(session),
+    });
   }
 
   private emitSlash(connection: DaemonTransportConnection, body: string, severity: "error" | "info" | "warning" = "info"): void {
@@ -4475,7 +4492,8 @@ export class DaemonServer {
     );
     const basis = acp?.connected ? undefined : this.sessionCostBasis(session);
     const priced = basis ? { ...payload, cost_basis: basis } : payload;
-    this.emit(connection, "status_update", options.scoped ? { ...priced, session_id: session.id } : priced);
+    const scoped = options.scoped || connection.activeSessionKey !== session.sessionKey;
+    this.emit(connection, "status_update", { ...priced, ...this.harnessPayload(session), ...(scoped ? { session_id: session.id } : {}) });
   }
 
   notifySessionModeChanged(sessionId: string): void { this.notifySessionStateChanged(sessionId); }
@@ -7689,6 +7707,22 @@ export class DaemonServer {
     return { ok: true, mode: session.interactionMode, plan_mode: session.planMode };
   }
 
+  private async setHarnessMode(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const key = optionalString(params.session_key), mode = params.harness_mode;
+    if (!key?.trim()) return { ok: false, error: 'session_key is required' };
+    if (mode !== 'lean' && mode !== 'full') return { ok: false, error: 'harness_mode must be lean or full' };
+    const current = this.runtime.sessionStatus(key);
+    if (!current) return { ok: false, error: 'no active session' };
+    if (this.isExternalAcpSession(current)) return { ok: false, error: 'Harness mode is only available for native chats.' };
+    if (!this.runtime.setSessionHarnessMode) return { ok: false, error: 'this runtime does not support harness mode' };
+    const session = await this.runtime.setSessionHarnessMode(key, mode);
+    if (!session) return { ok: false, error: 'no active session' };
+    this.emitStatus(connection, session, { scoped: true });
+    this.broadcastEvent('status_update', { session_id: session.id, harness_mode: mode },
+      c => c !== connection && c.activeSessionKey === key, [...this.sessionObservers], session.cwd);
+    return { ok: true, harness_mode: mode };
+  }
+
   private async setModel(connection: DaemonTransportConnection, model: string, targetSessionKey = connection.activeSessionKey, providerName?: string, hostCredentials = false, sessionOnly = false): Promise<JsonRpcPayload> {
     const current = this.runtime.sessionStatus(targetSessionKey);
     if (!current) return { ok: false, error: 'no active session' };
@@ -7712,8 +7746,9 @@ export class DaemonServer {
         this.remoteProviderBindings?.client(current, model, selected.profile);
         if (!this.remoteProviderBindings) throw new (mSecurityLocalProviderRelay().LocalProviderRelayError)('grant_unavailable');
         await this.runtime.setSessionModel(targetSessionKey, model, undefined, selected.profile);
-        await this.emitProviderInit(connection);
-        return { ok: true, model, provider_profile: selected.profile };
+        if (targetSessionKey === connection.activeSessionKey) await this.emitProviderInit(connection);
+        else this.emitStatus(connection, current, { scoped: true });
+        return { ok: true, model, provider_profile: selected.profile, ...this.harnessPayload(current) };
       }
       if (providerName && approved.some((r) => r.profile === providerName)) return { ok: false, error: 'This model is not included in the approved local setup. Configure it locally and review SSH setup again, or use /provider to select remote credentials explicitly.' };
     }
@@ -7737,8 +7772,8 @@ export class DaemonServer {
       if (profile) session.metadata.provider_profile = profile.name;
       try { if (!sessionOnly && profile && this.profileStore.active()?.name === profile.name) this.profileStore.updateActiveModel(session.model); } catch { /* best-effort */ }
       if (targetSessionKey === connection.activeSessionKey) await this.emitProviderInit(connection);
-      this.emitStatus(connection, session);
-      return { ok: true, model: session.model, ...(hostCredentials ? { host_credentials: true } : {}) };
+      this.emitStatus(connection, session, { scoped: true });
+      return { ok: true, model: session.model, ...this.harnessPayload(session), ...(hostCredentials ? { host_credentials: true } : {}) };
     } catch (error) { restoreLocal(); throw error; }
   }
 
@@ -7824,6 +7859,7 @@ export class DaemonServer {
     const initSkillDescriptions = Object.fromEntries(externalAcp ? (liveAcp!.discovered_skills ?? []).map((s) => [s.name, s.description ?? ""]) : skills.map((s) => [s.metadata.name, s.metadata.description]));
     const model = session.model || stringValue(this.runtime.status().model), contextLimit = this.contextLimit(model, session), branch = await gitBranch(cwd);
     const initPayload: JsonRpcPayload = {
+      ...this.harnessPayload(session),
       session_id: session.id, model, cwd: session.cwd, branch: branch ?? "", context_limit: contextLimit, agent_name: session.agentId,
       mode: session.interactionMode, plan_mode: session.planMode, ultra_mode: session.ultraMode === true, delegation_mode: mAgentsDelegationMode().delegationModeOf(session.metadata),
       reasoning_effort: this.sessionReasoningEffort(session), permission_mode: runtimePermissionMode(session.permissionMode ?? this.runtime.status().permission_mode),
@@ -7838,7 +7874,7 @@ export class DaemonServer {
     const initBasis = this.sessionCostBasis(session);
     this.emit(connection, "status_update", {
       ...statusUpdatePayload(session, model, contextLimit, this.channelStatusData(), this.sessionReasoningEffort(session), runtimePermissionMode(session.permissionMode ?? this.runtime.status().permission_mode), this.mcpStatusRecord(session), model ? this.sessionCost(session, model) : undefined),
-      ...(initBasis ? { cost_basis: initBasis } : {}),
+      ...this.harnessPayload(session), ...(initBasis ? { cost_basis: initBasis } : {}),
     });
     let precomputedHistory: DaemonSession | undefined;
     if (session.messages.length) {

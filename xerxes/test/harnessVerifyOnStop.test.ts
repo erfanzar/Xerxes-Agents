@@ -133,3 +133,10 @@ describe('verify-on-stop', () => {
     expect(unverifiedCodeEdits([{ name: 'ReadFile', inputs: { file_path: 'a.ts' }, permitted: true, result: 'ok' }])).toEqual([])
   })
 })
+
+test('completed background failure counts as an attempt, not a pass; deferred writes are not edits', () => {
+  const write = { name: 'WriteFile', inputs: { file_path: 'app.ts' }, result: 'ok', permitted: true }
+  const poll = { name: 'check_command', inputs: { proc_id: 'p' }, permitted: true, result: JSON.stringify({ command: ['bun', 'test'], running: false, exitCode: 1 }) }
+  expect(unverifiedCodeEdits([write, poll])).toEqual([])
+  expect(unverifiedCodeEdits([{ ...write, result: 'Not run. This action was proposed before the user decision.' }])).toEqual([])
+})

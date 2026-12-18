@@ -208,7 +208,7 @@ test('temporary default Desktop socket: initialization lease, save, eligible tur
     await new Promise<void>(resolve => listener.close(() => resolve()))
     await f.close()
   }
-})
+}, 15_000) // Importing and rereading the ~7 MB profile over real sockets can exceed Bun's 5 s default on CI.
 
 test('ordinary chat still works without a daemon key or personalization service', async () => {
   const f = fixture(true)

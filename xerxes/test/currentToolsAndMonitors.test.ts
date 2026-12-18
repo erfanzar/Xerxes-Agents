@@ -365,10 +365,20 @@ describe('Core File, Process, Interactive PTY, and Skill Tools End-to-End', () =
         tools, 'pty_open', { command: 'export XERXES_PTY_STATE=persisted_42; exec bash', yield_time_ms: 250 }, ctx
       )
       expect(typeof openedPty.sessionId).toBe('string'); expect(openedPty.sessionId.startsWith('pty_')).toBe(true)
-      const firstWrite = await callTool<{ stdout: string; running: boolean }>(
+      const deadline = Date.now() + 2_000
+      let chunk = await callTool<{ stdout: string; running: boolean }>(
         tools, 'pty_write', { session_id: openedPty.sessionId, chars: 'echo "OUT:$XERXES_PTY_STATE"\n', yield_time_ms: 2_000 }, ctx
       )
-      expect(firstWrite.stdout).toContain('OUT:persisted_42')
+      // The terminal can return the echoed input before Bash runs it. Drain
+      // subsequent chunks without resending the command or resetting the deadline.
+      let output = chunk.stdout
+      while (chunk.running && !output.includes('OUT:persisted_42') && Date.now() < deadline) {
+        chunk = await callTool<{ stdout: string; running: boolean }>(
+          tools, 'pty_write', { session_id: openedPty.sessionId, chars: '', yield_time_ms: Math.max(0, deadline - Date.now()) }, ctx
+        )
+        output += chunk.stdout
+      }
+      expect(output).toContain('OUT:persisted_42')
       const ptyList = await callTool<{ sessions: Array<{ sessionId: string; running: boolean }> }>(tools, 'pty_list', {}, ctx)
       expect(ptyList.sessions.some(s => s.sessionId === openedPty.sessionId)).toBe(true)
       const closedPty = await callTool<{ closed: boolean }>(tools, 'pty_close', { session_id: openedPty.sessionId }, ctx); expect(closedPty.closed).toBe(true)

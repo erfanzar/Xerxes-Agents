@@ -14,12 +14,17 @@ const mkClient = (request: (method: string) => Promise<unknown> = async () => ra
 
 test('desktop Safety is an owner-only entry point wired to the shared control client', () => {
   const client = mkClient(), init = initialHubState()
-  const render = (canEdit: boolean) => renderToStaticMarkup(createElement(SupervisorView, {
-    state: { ...init, autopilot: { ...init.autopilot, canEdit } }, controlClient: client, hubLabel: 'local', now: 0,
+  const render = (canEdit: boolean, withClient = true) => renderToStaticMarkup(createElement(SupervisorView, {
+    state: { ...init, autopilot: { ...init.autopilot, canEdit } }, ...(withClient ? { controlClient: client } : {}), hubLabel: 'local', now: 0,
     onSend: async () => true, onRespond() {}, onReopen() {}, onOpenSettings() {}, chooserOpen: false, onChooserChange() {}, onChooserShown() {}, onOptions() {}, onSaveModel: async () => true,
   }))
-  expect(render(true)).toContain('>Safety</button>')
-  expect(render(false)).not.toContain('>Safety</button>')
+  const safetyButtons = (html: string) => Array.from(html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g))
+    .filter(([, attrs, body]) => (attrs!.match(/aria-label="([^"]*)"/)?.[1] ?? body!.replace(/<[^>]*>/g, '').trim()) === 'Safety')
+  const owner = safetyButtons(render(true))
+  expect(owner).toHaveLength(1)
+  expect(owner[0]![1]).toContain('aria-haspopup="dialog"')
+  expect(safetyButtons(render(false))).toHaveLength(0)
+  expect(safetyButtons(render(true, false))).toHaveLength(0)
 })
 
 test('owner controls show explicit unknown usage, zero caps and human-only mutation buttons', async () => {

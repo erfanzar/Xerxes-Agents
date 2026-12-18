@@ -22,13 +22,16 @@ Seeds and tasks only grow through explicit flags (`--seeds`, `--limit`). Each ru
 ```bash
 bun xerxes/bench/swe/cli.ts traps                 # xerxes arm, exits 0 iff all traps pass
 bun xerxes/bench/swe/cli.ts traps --arm pi        # needs `pi` on PATH; tool dialect UNCONFIRMED
-bun test xerxes/test/benchSweTraps.test.ts        # CI: naive fake harness must FAIL all 10 traps,
+bun test xerxes/test/benchSweTraps.test.ts        # CI: naive fake harness must FAIL all 16 traps,
                                                   #     real `xerxes headless` must PASS every trap
 ```
 
 Traps (`traps.ts`): the scripted model issues the same tool calls to every harness, and the scorer
 inspects the workspace plus the tool result the harness sent back.
 
+- `empty-grep-stall` / `productive-grep`: five distinct Grep patterns either miss every file or each return a different file. Expect one nudge after repeated misses and none on hits. Neither case should stop early.
+- `abandoned-fix` / `review-only`: the model reads the same buggy file without editing. A plan-only reply to an explicit fix request should trigger recovery; a read-only review should finish immediately.
+- `failed-check-claim` / `passing-check`: the model creates `src/app.ts`, runs `bun test app.test.ts` in the fixture, and claims success in both cases. The scorer checks the file and command receipt (including exit code, not just tool success). Only a failed check should trigger recovery.
 - `truncated-giant-output`: `cat` of a ~300k-char log. The result must be at most 120k chars and must either keep the tail sentinel or point at the saved full output.
 - `ambiguous-multi-match-edit`: `old_string` matches twice. The file must stay unchanged and the ambiguity must be reported.
 - `already-applied-patch`: `old_string` is gone and `new_string` is already present. The file must stay unchanged and the result must say "already" applied.
@@ -40,7 +43,9 @@ inspects the workspace plus the tool result the harness sent back.
 - `unknown-tool-name`: the model calls a misspelled tool (`ReadFlie`). The result must suggest the real tool (`ReadFile`).
 - `round-budget-wrap-up`: a 3-round budget (`--max-rounds 3`) with a model that never stops calling tools. The final request must offer no tools, the summary text must be emitted, and the outcome must be `partial`. The trap allows at most budget + 1 grace call.
 
-Every scorer reads the workspace and what the harness sent back (tool results, request bodies, its own stdout outcome), never the model's text alone. `traps` prints a "What each trap checks" list under the table.
+For the two stop-recovery traps the scripted model repeats the bad reply. The harness must offer one retry with tools, then emit a runtime correction and report `partial` (exit 2). The controls require `completed` (exit 0) without a retry. Nudges are counted from new harness messages, not assistant text or tool output. These pairs check Xerxes-specific markers and exit codes, not cross-harness rankings or model recovery rates.
+
+Every scorer reads the workspace or what the harness sent back (tool results, request bodies, its own stdout outcome), never the model's text alone. `traps` prints a "What each trap checks" list under the table.
 
 ### Tier 1: local model ($0)
 

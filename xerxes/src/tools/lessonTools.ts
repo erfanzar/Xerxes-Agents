@@ -41,7 +41,7 @@ export const LESSON_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   ),
   toolDef(
     'lesson_list',
-    'List the active lessons of this workspace (and of other clones of the same repository) as one short row each: id, cue (its title), review status and confidence. Approved lessons come first, then newest. Rejected, expired and superseded lessons are excluded. Scan it before non-trivial work, then lesson_recall the cues that apply.',
+    'List the active lessons of this workspace (and of other clones of the same repository) as one short row each: id, cue (its title), review status and confidence. Approved lessons come first, then newest. Rejected, expired and superseded lessons are excluded.',
     { status: sEnum(LIST_STATUSES, 'Which lessons to list; defaults to all.'), limit: sInt('Maximum rows; defaults to 50.', { minimum: 1, maximum: 200 }), offset: sInt('Rows to skip; pass next_offset from the previous page.', { minimum: 0 }) },
   ),
   toolDef(
@@ -53,9 +53,9 @@ export const LESSON_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 ]
 
 export const LESSON_TOOL_GUIDANCE: Readonly<Record<string, string>> = Object.freeze({
-  lesson_record: 'Record a lesson when you learn something reusable about this workspace that a future session would otherwise rediscover the hard way: a non-obvious root cause you just fixed, a command or flag that works where the obvious one fails, a test or environment quirk, or a correction the user gave you. Call it right after the tool call or test that proved it, so the host can cite that call as evidence. Keep the cue a few searchable words and the lesson general and actionable. Do not record task-specific answers or anything unverified. Lessons stay pending until a person approves them; approved ones are added to future turns automatically.',
-  lesson_recall: 'Before starting non-trivial work in an area where something went wrong before (a flaky test, a build step, a tool, a deployment), call lesson_recall with a few words describing the situation. It also returns lessons still pending review, which are not injected automatically.',
-  lesson_list: 'At the start of non-trivial work, call lesson_list once to see every lesson title for this workspace; it costs one short row per lesson. Then lesson_recall the cues that match what you are about to touch and follow what applies.',
+  lesson_record: 'After verifying a non-obvious fix, flag or test quirk, give a searchable cue and general rule. Use the supporting call or actual test result as evidence; human approval is required for automatic recall.',
+  lesson_recall: 'Use specific cues for a known risk, such as a flaky test or deploy step. Verify pending hints before relying on them.',
+  lesson_list: 'Browse titles when relevant cues are unclear; skip the list when you know what to search for.',
 })
 
 export const MODEL_FACING_LEARNING_TOOLS = ['session_search', 'lesson_record', 'lesson_recall', 'lesson_list'] as const

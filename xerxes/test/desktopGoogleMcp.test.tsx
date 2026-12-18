@@ -43,8 +43,8 @@ describe('Google MCP catalog', () => {
     expect((html.match(/>Sign out</g) ?? []).length).toBe(2)
     expect(html).toContain('Google may also revoke access for the other service')
     expect(html).toContain('Sign out of both Gmail and Google Calendar before changing the Desktop client')
-    expect(html).toContain('<details>')
-    expect(html).not.toContain('<details open=""')
+    expect(html).toContain('<details class="google-setup">')
+    expect(html).not.toMatch(/<details[^>]*open=""/)
   })
 
   test('client configuration can be changed only after both grants are signed out', () => {

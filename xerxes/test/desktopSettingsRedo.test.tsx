@@ -68,7 +68,7 @@ test('Settings search finds live conversation and dictation alongside other cont
   }
 })
 
-test('Settings inputs show examples outside fields and allow only instructional filter hints', async () => {
+test('Settings inputs limit hints to labeled filters, model selection, MCP key names and retained provider fields', async () => {
   for (const panel of ['Overlays', 'VoiceSettings', 'MemoryGuardSetting', 'CompactionSetting', 'PersonalizationPanel', 'PersonalizationImport', 'TerminalsPanel',
     'MacPermissionsPanel', 'RunModeSection', 'RemoteProviders', 'ProviderAccountsCenter', 'AgentIntelligenceCard', 'ChannelsPanel', 'McpEditor', 'GoogleMcpCatalog', 'LspPanel', 'HubPhonePanel']) {
     const source = await Bun.file(new URL(`../src/desktop/renderer/${panel}.tsx`, import.meta.url)).text()
@@ -78,16 +78,37 @@ test('Settings inputs show examples outside fields and allow only instructional 
     const retainedStart = all.indexOf('export function ProviderForm'), retainedEnd = all.indexOf('const PERMISSION_MODES')
     if (panel === 'Overlays') expect(retainedStart > 0 && retainedEnd > retainedStart).toBe(true)
     const settings = panel === 'Overlays' ? all.slice(0, retainedStart) + all.slice(retainedEnd) : panel === 'ProviderAccountsCenter' ? '' : all
-    const hints = placeholders(settings)
-    const unexpected = hints.filter(hint => panel !== 'Overlays' || !['"Filter"', '"Filter discovered models…"'].includes(hint ?? ''))
-    expect({ panel, unexpected }).toEqual({ panel, unexpected: [] })
+    const allowed = SETTINGS_HINTS[panel] ?? []
+    const fields = hintFields(settings)
+    expect({ panel, hints: fields.map(match => match[1]) }).toEqual({ panel, hints: allowed.map(field => field.hint) })
+    for (const [index, { field, label }] of allowed.entries()) {
+      expect(settings).toContain(label)
+      expect(fields[index]?.[0]).toContain(field)
+    }
+    if (panel === 'McpEditor') expect(settings).toContain("const label = local ? 'Environment variable' : 'HTTP header'")
     if (panel === 'Overlays') expect(placeholders(all.slice(retainedStart, retainedEnd))).toEqual(RETAINED_PROVIDER_HINTS)
     if (panel === 'ProviderAccountsCenter') expect(placeholders(all)).toEqual(RETAINED_ACCOUNT_HINTS)
   }
 })
 
-const placeholders = (source: string) =>
-  Array.from(source.matchAll(/<(?:input|textarea|ScrollableCombobox)\b(?:(?!\/>|<)[\s\S])*?\bplaceholder\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/g), match => match[1])
+// Examples belong on the MCP key name only, never on a secret value. Require visible
+// labels or search names independent of the hints, which disappear as users type.
+const SETTINGS_HINTS: Record<string, { field: string; label: string; hint: string }[]> = {
+  Overlays: [{ field: 'aria-label="Filter settings sections"', label: 'type="search" aria-label="Filter settings sections"', hint: '"Filter"' }],
+  PersonalizationPanel: [{ field: 'aria-label="Filter saved notes"', label: 'type="search" aria-label="Filter saved notes"', hint: '"Filter by text, category, scope or source"' }],
+  AgentIntelligenceCard: [{
+    field: '<ScrollableCombobox id={`tier-models-${id}`}', label: '<label htmlFor={`tier-models-${id}`} className="tiercard__label">Model</label>',
+    hint: '"Choose or type a model ID"',
+  }],
+  McpEditor: [{
+    field: '<input id={`mcp-key-${id}`} name="key"', label: '<label htmlFor={`mcp-key-${id}`}>{label} {i + 1}</label>',
+    hint: "{local ? 'API_KEY' : 'Authorization'}",
+  }],
+}
+
+const hintFields = (source: string) =>
+  Array.from(source.matchAll(/<(?:input|textarea|ScrollableCombobox)\b(?:(?!\/>|<)[\s\S])*?\bplaceholder\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/g))
+const placeholders = (source: string) => hintFields(source).map(match => match[1])
 
 /** Exact placeholders of the retained provider form; any change to that UI must be deliberate. */
 const RETAINED_PROVIDER_HINTS = [

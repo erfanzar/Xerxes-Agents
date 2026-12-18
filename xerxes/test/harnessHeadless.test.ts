@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import {
   DEFAULT_HEADLESS_MAX_ROUNDS, HeadlessEventSink, headlessOutcome, headlessPermissionMode, parseHeadlessArgs, resolveHeadlessPrompt, settleHeadlessError, toolResultOk,
 } from '../src/cli/headlessRun.js'
+import { isRecord } from '../src/core/parse.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 test('a cleanup error after the result record keeps the implied exit code and only logs', () => {
@@ -115,6 +116,7 @@ const toolCall = (id: string, name: string, args: unknown) =>
 async function runHeadlessCli(
   prefix: string, args: (project: string) => string[], fetchFn: (req: Request) => Response | Promise<Response>,
   setup?: (ctx: { readonly home: string; readonly project: string; readonly serverUrl: string }) => Promise<void>,
+  profile?: 'full' | 'lean',
 ) {
   return withTempDir(async root => {
     const home = join(root, 'home'), project = join(root, 'project'), elsewhere = join(root, 'elsewhere')
@@ -129,7 +131,8 @@ async function runHeadlessCli(
       await setup?.({ home, project, serverUrl: String(server.url) })
       // cwd is deliberately NOT the project: --cwd must select it.
       const res = await new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve, reject) => {
-        const child = spawn(process.execPath, [CLI, 'headless', ...args(project)], { cwd: elsewhere, env: { ...process.env, XERXES_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] })
+        const env = { ...process.env, XERXES_HOME: home, ...(profile ? { XERXES_PROMPT_PROFILE: profile } : {}) }
+        const child = spawn(process.execPath, [CLI, 'headless', ...args(project)], { cwd: elsewhere, env, stdio: ['ignore', 'pipe', 'pipe'] })
         const out: Buffer[] = [], err: Buffer[] = []
         child.stdout.on('data', (c: Buffer) => out.push(c)); child.stderr.on('data', (c: Buffer) => err.push(c))
         child.on('error', reject)
@@ -139,6 +142,25 @@ async function runHeadlessCli(
     } finally { server.stop(true) }
   }, prefix)
 }
+
+test('only Full headless deny warns the model before its first action', async () => {
+  for (const [profile, approvals, warned] of [
+    ['full', undefined, true], ['full', 'deny', true], ['full', 'accept-all', false], ['lean', 'deny', false],
+  ] as const) {
+    let system = ''
+    const r = await runHeadlessCli('xerxes-headless-notice-', project => [
+      '--cwd', project, '--no-save', ...(approvals ? ['--approvals', approvals] : []), '--prompt', 'hello',
+    ], async req => {
+      const body: unknown = await req.json()
+      if (!isRecord(body) || !Array.isArray(body.messages)) throw new Error('Expected chat messages')
+      system = body.messages.flatMap(m => isRecord(m) && m.role === 'system' && typeof m.content === 'string' ? [m.content] : []).join('\n')
+      return text('Hello.')
+    }, undefined, profile)
+    expect(r.exitCode).toBe(0)
+    expect(system.length).toBeGreaterThan(0)
+    expect(system.split('Calls requiring approval will be denied').length - 1).toBe(warned ? 1 : 0)
+  }
+}, 60_000)
 
 test('headless CLI streams JSONL for a tool round and completes', async () => {
   const bodies: string[] = []

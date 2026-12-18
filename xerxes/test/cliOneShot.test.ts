@@ -80,7 +80,7 @@ test('one-shot CLI exposes native subagents and their catalog to the main model'
   expect(tools).toEqual(expect.arrayContaining(['AgentTool', 'SpawnAgents', 'AwaitAgents', 'SkillTool'].map(name => expect.objectContaining({ function: expect.objectContaining({ name }) }))))
   const messages = Array.isArray(requests[0]?.messages) ? requests[0].messages : []
   const system = messages.find((m): m is { content: string; role: string } => typeof m === 'object' && m !== null && (m as { role?: unknown }).role === 'system' && typeof (m as { content?: unknown }).content === 'string')
-  expect(system?.content).toContain('Delegate on your own initiative; the user does not need to ask for agents.')
+  expect(system?.content).toContain('Without a mode, delegate independent work when it helps')
   expect(system?.content).toContain('Available subagent types:')
   expect(system?.content).toContain('- reviewer: Independent read-only code review')
   expect(system?.content).toContain('demo-skill: Demonstrate live skill discovery.')

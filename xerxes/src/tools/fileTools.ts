@@ -9,6 +9,7 @@ import { errorMessage, isRecord } from '../core/parse.js'
 import { ToolRegistry } from '../executors/toolRegistry.js'
 import { OfficePackageError } from '../skills/powerpoint/errors.js'
 import type { JsonObject, ToolDefinition } from '../types/toolCalls.js'
+import { ANCHOR_HINT, anchoredSpan, anchoredView } from './anchoredEdit.js'
 import type { FileToolContext } from './fileState.js'
 import { fileStateTracker, guardedCreateAsync, guardedWriteAsync, recordedAppendAsync, recordFileRead, withStaleNotice } from './fileState.js'
 import { GitignoreMatcher } from './gitignore.js'
@@ -45,12 +46,13 @@ export function readSizeRefusal(size: number, wholeFile: boolean, names: { reado
 
 export const READ_FILE_DEFINITION: ToolDefinition = toolDef(
   'ReadFile',
-  `Read a window of lines from one UTF-8 text file, or the extracted text of a .docx or .pptx document. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
+  `Read text lines from a workspace file. Supports UTF-8 and extracted .docx or .pptx text. Other binary files are refused with a hint. file_path is workspace-relative; an absolute path inside the workspace also resolves, anything outside it is refused. Default output is the file text verbatim with no line-number prefix, so it can be pasted straight back into FileEditTool old_string. Defaults to ${DEFAULT_READ_LINE_LIMIT} lines from offset 0 and reports the offset to continue from; limit=-1 means a deliberate whole-file read. One call returns at most ${MAX_READ_WINDOW_CHARS} characters; a whole-file read (limit=-1) of a file over ${DEFAULT_MAX_READ_FILE_BYTES} bytes is refused, so read a large file in windows (any size up to ${MAX_WINDOWED_READ_FILE_BYTES} bytes). Both are errors, not truncation. A file with very long lines (minified bundles, single-line JSON, lockfiles) can exceed the character ceiling even at limit=1 because it is one line: locate what you need with GrepTool, or set max_chars to cap the return. A missing file is a normal recoverable outcome — confirm the path with GlobTool instead of retrying the same read. A directory is not readable here; use ListDir.`,
   {
     file_path: sStr('Workspace-relative file path.'),
     offset: sInt('Zero-based line offset.', { default: 0 }),
-    limit: sInt('Line limit; -1 reads the whole file, subject to the same character ceiling.', { default: DEFAULT_READ_LINE_LIMIT }),
-    max_chars: sInt('Optional character cap applied to the window; -1 disables it. Use it to read part of a file whose lines are too long to page through by line count.'),
+    limit: sInt('Lines; -1 for whole file.', { default: DEFAULT_READ_LINE_LIMIT }),
+    max_chars: sInt('Character cap; -1 disables.'),
+    anchors: sBool('Prefix line#hash| for FileEditTool (whole text only).'),
   },
   ['file_path'],
 )
@@ -122,14 +124,15 @@ export const GREP_TOOL_DEFINITION: ToolDefinition = toolDef(
 
 export const FILE_EDIT_TOOL_DEFINITION: ToolDefinition = toolDef(
   'FileEditTool',
-  'Replace text in a workspace file (edit_mode=search_replace) or rewrite it whole (edit_mode=whole_file). Read the file first; copy old_string verbatim from ReadFile output, which has no line-number prefix. old_string must be unique unless replace_all=true, otherwise the edit is refused untouched. For several changes to one file pass edits=[{old_string,new_string,replace_all?}]: all are matched against the original file, must not overlap, and apply atomically (any failure applies none and names its index). Matching tries exact text, then folds curly quotes, non-breaking spaces and CRLF, then ignores per-line leading/trailing whitespace, applied only to a single unique match (replace_all is ignored there; indentation kept from the file); the result names the strategy. If old_string is absent but a full-line new_string appears exactly once, nothing changes and the result says already applied. new_string is inserted literally.',
+  'Edit a previously read workspace file. Use edit_mode=search_replace (default) or whole_file. Copy old_string from default ReadFile output. old_string must be unique unless replace_all=true, otherwise the edit is refused untouched. For several changes to one file pass edits=[{old_string,new_string,replace_all?}]: all are matched against the original file, must not overlap, and apply atomically (any failure applies none and names its index). Matching tries exact text, then folds curly quotes, non-breaking spaces and CRLF, then ignores per-line leading/trailing whitespace, applied only to a single unique match (replace_all is ignored there; indentation kept from the file); the result names the strategy. If old_string is absent but a full-line new_string appears exactly once, nothing changes and the result says already applied. new_string is inserted literally.',
   {
     file_path: sStr('Workspace-relative file path.'),
-    old_string: sStr('Exact on-disk text to replace; unique unless replace_all.', { default: '' }),
+    old_string: sStr('Exact unique text unless replace_all.', { default: '' }),
     new_string: sStr('Replacement text or whole file.', { default: '' }),
     replace_all: sBool('Replace every occurrence.', { default: false }),
     edit_mode: sEnum(['search_replace', 'whole_file'], undefined, { default: 'search_replace' }),
     edits: { description: 'Batch [{old_string,new_string}]' },
+    anchor: sStr('ReadFile tag or tag-tag + new_string only; inclusive lines, "" deletes.'),
   },
   ['file_path'],
 )
@@ -159,6 +162,11 @@ export function registerFileTools(registry: ToolRegistry, paths: WorkspacePathRe
   registry.register(FILE_EDIT_TOOL_DEFINITION, (inputs, ctx) => editFile(inputs, paths, ctx), 'default', FILE_WRITE_CAPABILITIES, FILE_WRITE_GUIDANCE)
 }
 
+function anchorScope(path: string, context?: FileToolContext): string {
+  if (!context?.sessionId) throw new ValidationError('anchor', 'requires a tracked session; use ordinary ReadFile and old_string instead', undefined)
+  return JSON.stringify([context.sessionId, path])
+}
+
 export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver, context?: FileToolContext): Promise<string> {
   const filePath = requiredString(inputs, 'file_path')
   const offset = requireRange(optionalNullableInteger(inputs, 'offset', 0), 'offset', 0, Number.MAX_SAFE_INTEGER)
@@ -169,17 +177,22 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
 
   const target = await paths.resolveReadable(filePath)
   const fileInfo = await requireRegularFileStats(target, filePath)
-  const tooLarge = readSizeRefusal(fileInfo.size, limit === -1, { tool: 'ReadFile', window: 'offset and limit' })
+  const anchors = optionalBoolean(inputs, 'anchors', false)
+  const tooLarge = readSizeRefusal(fileInfo.size, anchors || limit === -1, { tool: 'ReadFile', window: 'offset and limit' })
   if (tooLarge) throw new ValidationError('file_path', tooLarge, filePath)
   const documentKind = officeTextKind(target)
+  if (anchors && (offset !== 0 || documentKind !== undefined || fileInfo.size > 4 * MAX_READ_WINDOW_CHARS)) {
+    throw new ValidationError('anchors', 'requires a complete small UTF-8 text file at offset=0; otherwise use ordinary reads', true)
+  }
   if (documentKind !== undefined) return readOfficeDocument(target, filePath, documentKind, offset, limit, maxChars)
 
   let text: string
   const bunFile = Bun.file(target)
-  if (fileInfo.size <= SINGLE_READ_SNIFF_LIMIT) {
+  if (anchors || fileInfo.size <= SINGLE_READ_SNIFF_LIMIT) {
     const bytes = new Uint8Array(await bunFile.arrayBuffer())
     if (looksBinary(bytes.subarray(0, BINARY_SNIFF_BYTES))) throw new ValidationError('file_path', binaryFileHint(target), filePath)
-    text = UTF8_DECODER.decode(bytes)
+    // guardedWriteAsync reads UTF-8 including a possible BOM. Hash the identical snapshot.
+    text = anchors ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : UTF8_DECODER.decode(bytes)
   } else {
     if (looksBinary(new Uint8Array(await bunFile.slice(0, BINARY_SNIFF_BYTES).arrayBuffer()))) {
       throw new ValidationError('file_path', binaryFileHint(target), filePath)
@@ -188,6 +201,11 @@ export async function readFile(inputs: JsonObject, paths: WorkspacePathResolver,
   }
 
   const effectiveMaxChars = maxChars === -1 ? -1 : Math.min(maxChars, MAX_READ_WINDOW_CHARS)
+  if (anchors) {
+    const view = anchoredView(anchorScope(target, context), text, limit, effectiveMaxChars === -1 ? MAX_READ_WINDOW_CHARS : effectiveMaxChars)
+    recordFileRead(context, target, text, { mtimeMs: fileInfo.mtimeMs, partialView: false, size: fileInfo.size })
+    return view
+  }
   if (limit === -1) {
     const whole = truncateCharacters(text, effectiveMaxChars)
     enforceReadWindowCeiling(whole, { charCap: 'max_chars', filePath, lineParameter: 'limit', toolName: 'ReadFile' })
@@ -427,8 +445,15 @@ export async function editFile(inputs: JsonObject, paths: WorkspacePathResolver,
   const replaceAll = optionalBoolean(inputs, 'replace_all', false)
   const editMode = optionalString(inputs, 'edit_mode') ?? 'search_replace'
   if (editMode !== 'search_replace' && editMode !== 'whole_file') throw new ValidationError('edit_mode', 'must be search_replace or whole_file', editMode)
+  const anchor = optionalString(inputs, 'anchor')
   const batch = normalizeEditBatch(inputs.edits)
-  if (batch !== undefined) {
+  if (anchor !== undefined) {
+    const extra = Object.keys(inputs).some(key => !['file_path', 'anchor', 'new_string', 'edit_mode', 'replace_all'].includes(key))
+    if (extra || editMode !== 'search_replace' || replaceAll) {
+      throw new ValidationError('anchor', 'pass only file_path, anchor and new_string; do not combine edit strategies', anchor)
+    }
+    requiredText(inputs, 'new_string')
+  } else if (batch !== undefined) {
     if (editMode !== 'search_replace') throw new ValidationError('edits', 'only works with edit_mode=search_replace', editMode)
     if (oldString || newString) throw new ValidationError('edits', 'pass either edits or old_string/new_string, not both', undefined)
   } else {
@@ -456,8 +481,19 @@ export async function editFile(inputs: JsonObject, paths: WorkspacePathResolver,
   const written = await guardedWriteAsync({
     absolutePath: checked, displayPath: filePath, mode: 'targeted', sessionId: context?.sessionId, toolName: 'FileEditTool',
     transform: content => {
-      const fresh = priorRead !== undefined && !priorRead.partialView && priorRead.snapshot === content
-      plans = planEdits(content, specs, fresh, batch !== undefined)
+      if (anchor !== undefined) {
+        // Check under the path lock, even when ordinary freshness enforcement is off.
+        const scope = anchorScope(checked, context)
+        const tracked = context?.sessionId ? fileStateTracker.peek(context.sessionId, checked) : undefined
+        if (!tracked || tracked.partialView || tracked.snapshot !== content) {
+          throw new ValidationError('anchor', `missing, partial or stale read. ${ANCHOR_HINT}`, anchor)
+        }
+        const { range, span } = anchoredSpan(scope, content, anchor, newString)
+        plans = [{ kind: 'replace', matchedOn: `anchor at ${range}`, spans: [span], typographyKept: false }]
+      } else {
+        const fresh = priorRead !== undefined && !priorRead.partialView && priorRead.snapshot === content
+        plans = planEdits(content, specs, fresh, batch !== undefined)
+      }
       return applyEditPlans(content, plans)
     },
   })
@@ -515,6 +551,7 @@ function normalizeEditBatch(raw: unknown): EditSpec[] | undefined {
   return list.map((item: unknown, i): EditSpec => {
     const at = `edits[${i}]`
     if (!isRecord(item)) throw new ValidationError(at, 'must be an object with old_string and new_string', item)
+    if ('anchor' in item) throw new ValidationError(at, 'anchor is only supported outside edits', undefined)
     const o = item.old_string, n = item.new_string, ra = item.replace_all ?? false
     if (typeof o !== 'string' || !o) throw new ValidationError(`${at}.old_string`, 'must be a non-empty string', o)
     if (typeof n !== 'string') throw new ValidationError(`${at}.new_string`, 'must be a string (use "" to delete the text)', n)
@@ -553,7 +590,10 @@ function applyEditPlans(content: string, plans: readonly EditPlan[]): string {
 
 /** Strategy ladder: exact → folded quotes/spaces/CRLF → line-trimmed whitespace (unique only) → already applied → diagnostic. */
 function planEdit(content: string, spec: EditSpec, fresh: boolean, label: EditLabel): EditPlan {
-  const fail = (message: string): never => { throw new ValidationError(label.field, label.prefix + message, spec.oldString) }
+  const fail = (message: string): never => {
+    const hint = content.length > 0 && content.length < MAX_READ_WINDOW_CHARS ? `\n${ANCHOR_HINT}` : ''
+    throw new ValidationError(label.field, label.prefix + message + hint, spec.oldString)
+  }
   const ambiguous = (n: number): never => fail(`appears ${n} times; provide more context or set replace_all=true`)
 
   const exact = indicesOf(content, spec.oldString)
@@ -829,23 +869,56 @@ async function* searchMatches(
   const glob = new Bun.Glob(matchPattern), segments = matchPattern.split('/'), recursive = matchPattern.includes('**')
   const literalPrefix: string[] = []
   for (const seg of segments) { if (/[?*{[!\\]/.test(seg)) break; literalPrefix.push(seg) }
-  const literalPattern = literalPrefix.length === segments.length
+  const dotSegments = !includeHidden && segments.some(s => s.startsWith('.'))
+    ? segments.map(s => new Bun.Glob(s)) : undefined
+  const literalLeaf = !recursive && !/[?*{[!\\]/.test(segments.at(-1) ?? '')
 
   const walk = async function* (dir: string, prefix: string): AsyncGenerator<string> {
+    let dotEntries: Set<string> | undefined
     for (const child of await readdir(dir, { withFileTypes: true })) {
-      if (child.name === '.git') continue
+      // Returning a resolved alias could expose a hidden or ignored target under a visible name.
+      if (child.name === '.git' || child.isSymbolicLink()) continue
       const rel = prefix ? `${prefix}/${child.name}` : child.name, parts = rel.split('/')
       if (literalPrefix.some((p, idx) => idx < parts.length && parts[idx] !== p)) continue
-      if (!includeHidden && child.name.startsWith('.') && !literalPattern) continue
+      if (!includeHidden && child.name.startsWith('.') && !dotSegments) continue
+      const positions = dotSegments && parts.some(p => p.startsWith('.'))
+        ? dotGlobPositions(parts, segments, dotSegments) : undefined
+      if (positions?.size === 0) continue
+      if (positions && child.name.startsWith('.') && !(literalLeaf && parts.length === segments.length)) {
+        // Bun versions differ on explicit dots during enumeration (a literal leaf is a direct lookup).
+        // Ask the native scanner only about this directory, never descend into pruned trees.
+        if (!dotEntries) {
+          dotEntries = new Set<string>()
+          for await (const name of new Bun.Glob('.*').scan({ cwd: dir, dot: false, onlyFiles: false, followSymlinks: false })) dotEntries.add(name)
+        }
+        if (!dotEntries.has(child.name)) continue
+      }
       const candidate = join(dir, child.name), isDir = child.isDirectory()
       if (await matcher.isIgnored(candidate, isDir)) continue
       const resolved = await resolveScannedPath(paths, candidate)
       if (!resolved || await isGitMetadata(resolved, paths)) continue
-      if ((!onlyFiles || !isDir) && (!dirsOnly || isDir) && glob.match(rel)) yield resolved
+      if ((!onlyFiles || !isDir) && (!dirsOnly || isDir) && (!positions || positions.has(segments.length)) && glob.match(rel)) yield resolved
       if (isDir && (recursive || normalized.includes('{') || parts.length < segments.length)) yield* walk(resolved, rel)
     }
   }
   yield* walk(target, '')
+}
+
+// Glob.match lacks scan's dot filter. Track possible next segments so ** can
+// skip visible ancestors but cannot absorb a hidden name meant for a different segment.
+function dotGlobPositions(parts: string[], segments: string[], globs: Bun.Glob[]): Set<number> {
+  let positions = new Set([0])
+  for (const part of parts) {
+    const next = new Set<number>(), hidden = part.startsWith('.')
+    for (const i of positions) {
+      if (segments[i] === '**') {
+        positions.add(i + 1) // zero components; Set iteration visits added positions
+        if (!hidden) { next.add(i); next.add(i + 1) }
+      } else if ((!hidden || segments[i]?.startsWith('.')) && globs[i]?.match(part)) next.add(i + 1)
+    }
+    positions = next
+  }
+  return positions
 }
 
 async function isGitMetadata(candidate: string, paths: WorkspacePathResolver): Promise<boolean> {

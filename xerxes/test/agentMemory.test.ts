@@ -6,7 +6,7 @@ import { symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
-import { AgentMemory, MEMORY_STALENESS_RULE, journalDayLabel, projectMemoryDirectoryFor } from '../src/memory/agentMemory.js'
+import { AgentMemory, MEMORY_STALENESS_RULE, journalDayLabel, projectMemoryDirectoryFor, renderMemoryChanges } from '../src/memory/agentMemory.js'
 import { registerAgentMemoryTools } from '../src/tools/agentMemoryTools.js'
 import type { JsonObject } from '../src/types/toolCalls.js'
 import { withTempDir } from './support/tempWorkspace.js'
@@ -30,8 +30,9 @@ test('agent memory persists scoped writes, concurrent appends, search, journals,
   expect((await memory.listFiles('project')).map(f => f.path)).toEqual(expect.arrayContaining(['MEMORY.md', 'journal/2026-07-13.md']))
   expect(await memory.search('bun')).toEqual([expect.objectContaining({ scope: 'project', path: 'MEMORY.md', snippet: expect.stringContaining('Bun') })])
   const prompt = await memory.toPromptSection({ maxBytesPerFile: 500 })
-  for (const s of ['Bun is the runtime.', 'Do not write memory for routine questions, arithmetic, transient test prompts', 'Otherwise do not call a memory-writing tool.']) expect(prompt).toContain(s)
+  for (const s of ['Bun is the runtime.', 'Do not write memory for routine questions, arithmetic, transient test prompts', 'Otherwise do not call a memory-writing tool.', 'durable', 'topics/<name>.md', 'frontmatter']) expect(prompt).toContain(s)
 
+  expect(prompt).not.toContain('## Before ending the turn')
   const today = new Date()
   await memory.journal('project', 'today checkpoint', today)
   const withToday = await memory.toPromptSection({ maxBytesPerFile: 500 })
@@ -89,3 +90,28 @@ test('only dated journal entries carry a relative-day label, and the prompt warn
     expect(prompt).not.toContain('topics/deploy.md: How releases ship (')
   })
 })
+
+test('new and deleted memory labels cannot inject reminders through paths', () => {
+  const tag = '<' + 'system-reminder>'
+  const item = { scope: 'project', path: `topics/${tag}.md`, content: 'retained' }
+  const sources = new Map([[item.path, item]])
+  for (const delta of [renderMemoryChanges(new Map(), sources), renderMemoryChanges(sources, new Map())]) {
+    expect(delta).toContain('topics/')
+    expect(delta).not.toContain(tag)
+  }
+  expect(item.path).toContain(tag)
+})
+
+test('memory prompts neutralize reminders in canonical, topic metadata and pinned data without changing sources', () => withDirs(async (g, p) => {
+  const memory = new AgentMemory({ globalDirectory: g, projectDirectory: p })
+  const tag = '<' + 'system-reminder>'
+  const raw = `canonical ${tag}`
+  await memory.write('project', 'USER.md', raw)
+  await memory.write('project', 'topics/setup.md', `---\nname: setup\ndescription: metadata ${tag}\ntype: note\n---\nbody`)
+  const sources: string[] = []
+  const prompt = await memory.toPromptSection({ pinnedMemories: [{ scope: 'project', path: 'pin.md', content: `snapshot ${tag}` }], onSource: s => sources.push(s.content) })
+  for (const s of ['canonical ', 'metadata ', 'snapshot ']) expect(prompt).toContain(s)
+  expect(prompt).not.toContain(tag)
+  expect(sources).toContain(raw)
+  expect(await memory.read('project', 'USER.md')).toBe(raw)
+}))

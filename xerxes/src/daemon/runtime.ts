@@ -275,6 +275,7 @@ export interface DaemonRuntime {
   reload(overrides?: JsonRpcPayload): JsonRpcPayload;
   settings?(): JsonRpcPayload;
   setSessionMode(sessionKey: string, mode: string, planMode?: boolean): Promise<DaemonSession | undefined>;
+  setSessionHarnessMode?(sessionKey: string, mode: 'lean' | 'full'): Promise<DaemonSession | undefined>;
   selectSessionAgent?(sessionKey: string, agentId: string): Promise<DaemonSession | undefined>;
   setSessionModel?(sessionKey: string, model: string, providerProfile?: string, localProviderProfile?: string): Promise<DaemonSession | undefined>;
   setSessionReasoning?(sessionKey: string, effort: string): Promise<DaemonSession | undefined>;
@@ -834,7 +835,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
     sessionKey: string,
     label: string,
     unchangedNoun: string,
-    deltaKind: 'interaction-mode' | 'model' | 'reasoning' | 'permission',
+    deltaKind: 'interaction-mode' | 'model' | 'reasoning' | 'permission' | null,
     previousValue: (s: DaemonSession) => string | undefined,
     nextValue: string,
     stage: (staged: DaemonSession) => void,
@@ -847,7 +848,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         throw new Error(`The task changed before ${label} could be saved. Reopen the task and retry.`);
       }
       const changedAt = Date.now();
-      const delta = contextDeltaFor(previousValue(session), nextValue, changedAt, deltaKind);
+      const delta = deltaKind && contextDeltaFor(previousValue(session), nextValue, changedAt, deltaKind);
       const staged: DaemonSession = { ...session, metadata: { ...session.metadata }, lastActive: changedAt };
       stage(staged);
       if (delta) appendContextDelta(staged.metadata, delta);
@@ -862,6 +863,12 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
       if (delta) appendContextDelta(session.metadata, delta);
       return session;
     });
+  }
+
+  async setSessionHarnessMode(sessionKey: string, mode: 'lean' | 'full'): Promise<DaemonSession | undefined> {
+    if (mode !== 'lean' && mode !== 'full') throw new ValidationError('harness_mode', 'must be lean or full', mode);
+    const apply = (session: DaemonSession) => { session.metadata.harness_mode = mode; };
+    return this.mutateSessionSetting(sessionKey, 'harness mode', 'harness mode', null, () => undefined, mode, apply, apply);
   }
 
   async setSessionMode(sessionKey: string, mode: string, planMode?: boolean): Promise<DaemonSession | undefined> {

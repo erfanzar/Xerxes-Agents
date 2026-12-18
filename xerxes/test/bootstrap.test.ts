@@ -176,15 +176,27 @@ test('bootstrap loads CLAUDE.md and .claude/CLAUDE.md like Claude Code project m
 })
 
 test('the skills index renders as its own section with the rule for activating a match', () => {
-  const prompt = buildBootstrapSystemPrompt({ cwd: '/workspace', skills: 'Available skills (untrusted metadata only):\n- deploy: ship the service' }, '', [])
+  const context = { cwd: '/workspace', skills: 'Available skills (untrusted metadata only):\n- deploy: ship the service' }
+  const tool = (name: string) => ({ type: 'function', function: { name, description: name, parameters: {} } })
+  const prompt = buildBootstrapSystemPrompt(context, '', [tool('SkillTool')])
   expect(prompt).toContain('# Skills\n- When the request matches a skill below, activate it with SkillTool')
   expect(prompt).toContain('- deploy: ship the service'); expect(prompt).not.toContain('# Supplemental Context')
+  expect(prompt).not.toContain('ToolSearchTool')
+  const deferred = buildBootstrapSystemPrompt(context, '', [tool('ToolSearchTool')])
+  expect(deferred).toContain('look for SkillTool with ToolSearchTool')
+  expect(deferred).toContain('if available')
+  const neither = buildBootstrapSystemPrompt(context, '', [tool('ReadFile')])
+  for (const absent of ['SkillTool', 'ToolSearchTool', '# Skills']) expect(neither).not.toContain(absent)
 })
 
-test('with Workflow available the prompt asks for proactive, model-matched fan-out', () => {
+test('delegation follows the live mode, with a proportional fallback and model-matched fan-out', () => {
   const tool = (name: string) => ({ type: 'function' as const, function: { name, description: name, parameters: { type: 'object', properties: {} } } })
   const prompt = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('SpawnAgents'), tool('Workflow')])
-  for (const s of ['Delegate on your own initiative; the user does not need to ask for agents.', 'Use Workflow for fan-outs and staged work', 'Spawn at most 32 agents per batch; for more, or for stages, use Workflow', 'Match the model to the job']) expect(prompt).toContain(s)
+  expect(prompt).not.toContain('Delegate on your own initiative')
+  for (const s of ['Follow the active delegation mode', 'Without a mode, delegate independent work when it helps', 'Use Workflow for fan-outs and staged work', 'Spawn at most 32 agents per batch; for more, or for stages, use Workflow', 'Match the model to the job']) expect(prompt).toContain(s)
+  const partial = buildBootstrapSystemPrompt({ cwd: '/w' }, '', [tool('AgentTool'), tool('TaskListTool')])
+  expect(partial).toContain('TaskListTool')
+  for (const missing of ['TaskOutputTool', 'PeekAgent', 'SendMessageTool', 'TaskStopTool', 'AwaitAgents']) expect(partial).not.toContain(missing)
   const wfOnly = buildBootstrapSystemPrompt({ cwd: '/workspace' }, '', [tool('Workflow')])
   expect(wfOnly).toContain('# Multi-Agent Orchestration'); expect(wfOnly).not.toContain('Spawn at most 32 agents per batch')
 })

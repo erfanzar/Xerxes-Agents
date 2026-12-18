@@ -158,6 +158,7 @@ export interface PhononBuildOptions {
   readonly run?: Runner
   readonly uid?: number
   readonly arch?: string
+  readonly platform?: string
   readonly log?: (line: string) => void
 }
 
@@ -195,11 +196,11 @@ export async function buildPhononHelper(options: PhononBuildOptions): Promise<Vo
     return fail(`Phonon helper compilation failed (cargo exited ${compiled.exitCode}). See the Cargo output above; a first build needs network access to fetch crates listed in Cargo.lock.`)
   }
   const built = join(options.targetDir, 'release', PHONON_HELPER)
-  const problems = await validatePhononHelper(built, options.arch)
+  const problems = await validatePhononHelper(built, options.arch, options.platform)
   if (problems.length) return fail(problems.join('\n'))
   await cp(built, helper)
   await cp(join(options.packageDir, 'assets/notices', PHONON_NOTICE), notice)
-  const copied = [...await validatePhononHelper(helper, options.arch), ...await validatePhononNotice(notice)]
+  const copied = [...await validatePhononHelper(helper, options.arch, options.platform), ...await validatePhononNotice(notice)]
   if (copied.length) return fail(copied.join('\n'))
   return record({ phonon: true, cargo: lookup.version, source: lookup.source })
 }

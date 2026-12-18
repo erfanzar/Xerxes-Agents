@@ -129,7 +129,7 @@ test('daemon lean turn: a vague search gets the area list, then an exact-name se
       llm, model: 'bonsai-9b', toolRegistry: registry, tools: registry.definitions(), toolExecutor: registry, permissionMode: 'accept-all',
       bootstrapSystemPrompt: () => 'FULL', promptProfileForSession: () => 'lean',
     })
-    for await (const event of runner.run(sessionFor(root, 'lean-search'), 'Which background commands are running?', new AbortController().signal)) void event
+    for await (const event of runner.run(sessionFor(root, 'lean-search'), 'Explore the tools for managing commands.', new AbortController().signal)) void event
     expect(requests.length).toBe(4)
     const tools = requests[3]!.messages.filter(m => m.role === 'tool').map(m => String(m.content))
     expect(tools[0]).toContain('Your tool list is not everything you can use')

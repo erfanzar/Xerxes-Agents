@@ -355,6 +355,7 @@ params fall back to per-connection defaults.
 | Method                 | Params                                          | Result                                        | Notes                                                                                                                   |
 | ---------------------- | ----------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `commands.catalog`     | `{}`                                             | `{ ok, ... }`                                 | Daemon-owned slash commands grouped by category; the TUI merges its local-only commands on top.                          |
+| `set_harness_mode`     | `{ session_key, harness_mode: 'lean' \| 'full' }` | `{ ok: true, harness_mode }` or error          | Native chat only. Emits a `status_update` scoped by `session_id`. |
 | `set_reasoning`        | `{ reasoning_effort \| effort }`                  | `{ ok, ... }`                                 | Missing effort is an explicit error. Re-emits `StatusUpdate`.                                                            |
 | `provider_types`       | `{}`                                             | `{ ok, types }`                               | Adapter registry: names, default endpoints and the environment variable each type falls back to. Keys never cross.       |
 | `skill_suggestions`    | `{ session_key? }`                               | `{ ok, suggestions }`                         | Skills the session observed as relevant but has not loaded.                                                              |
@@ -2540,8 +2541,18 @@ are scrollable with PageUp/PageDown, including at 40 columns. Automatic remote
 model discovery skips locally bound tasks and discards results after the task
 or provider route changes; it cannot inject an unrelated remote-provider warning.
 
-Model and interaction-mode selections use the same per-session write ordering.
-For tasks with history, a successful `set_model` or `set_mode` response means
+Native `initialize`, `init_done`, full `status_update` events, live session
+snapshots and native `set_model` results include the effective `harness_mode`
+(`lean` or `full`). Before a pin, this previews the configured model and
+provider using the normal profile, environment, runtime and automatic defaults;
+a turn routed elsewhere uses its actual route. Reading it never pins it.
+`set_harness_mode` requires the exact chat key and a lowercase value. It
+rejects unknown chats and external ACP bindings. A selection overrides those
+defaults for this chat starting at the next native prompt build, survives
+model changes and resume, and changes neither permissions nor global settings.
+
+Model, interaction-mode and harness selections use the same per-session write ordering.
+For tasks with history, a successful `set_model`, `set_mode` or `set_harness_mode` response means
 the choice is saved. A failed write leaves the previous model/provider pin,
 mode/plan flag and context deltas intact; a later flush cannot persist a rejected
 choice. The host mode callback runs only after the mode has been saved and

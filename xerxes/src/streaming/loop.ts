@@ -18,6 +18,7 @@ import { isEngineFailure, type RecoverEngine } from '../local/engineRecovery.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { existsSync } from 'node:fs'
 import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
+import { inspectStop } from '../runtime/stopRecovery.js'
 import { getGoal } from '../runtime/goalDomain.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
@@ -385,6 +386,7 @@ export interface TurnRequest {
   /**
    * Opt-in verify-on-stop: when the model tries to end the turn after a successful code edit with no
    * test/build/typecheck/lint command run since, inject one in-band nudge asking it to verify.
+   * In code mode the same opportunity can recover a premature stop or unsupported success claim.
    */
   readonly verifyOnStop?: boolean
   readonly maxModelTurns?: number
@@ -528,6 +530,8 @@ export async function* runTurn(
   let emptyReplyNudges = 0
   let todoCompletionNudges = 0
   let verifyOnStopNudged = false
+  let task = request.userOrigin === 'harness' || request.userActor?.principal_kind === 'agent' ? '' : request.userDisplayText
+    ?? (typeof request.userMessage === 'string' ? request.userMessage : request.userMessage.map(p => p.type === 'text' ? p.text : '').join('\n'))
   let latestInProgressTodos = initialInProgressTodos(state.metadata.xerxes_todos_v1)
   let todoUpdatedThisTurn = false
   const objectiveToolExecutions: ObjectiveToolExecutionEvidence[] = []
@@ -640,7 +644,10 @@ export async function* runTurn(
         state.messages.push(message)
         // Only a person's steer is new direction. Agent-authored steers, like subagent events and
         // harness nudges, must not reset the loop guards, or a stuck model is never stopped.
-        if (message.xerxes_actor?.principal_kind !== 'agent') humanSteeredThisRound = true
+        if (message.xerxes_actor?.principal_kind !== 'agent') {
+          humanSteeredThisRound = true
+          task = steerText(steer)
+        }
       }
       if (humanSteeredThisRound) {
         lastFailedRoundSignature = undefined
@@ -1244,8 +1251,22 @@ export async function* runTurn(
       if (roundToolCalls.length > 0 || unconfigured.length === 0) consecutiveUnconfiguredOnlyRounds = 0
 
       if (!roundToolCalls.length) {
+        const recover = () => {
+          if (!request.verifyOnStop || !rawAssistantText.trim() || signal?.aborted) return
+          if (normalizeInteractionMode(currentInteractionMode(state, request.interactionMode)) !== 'code'
+            || (request.permissionModeProvider?.() ?? permissionMode) === 'plan' || (request.sessionId && getGoal(state.metadata, request.sessionId))) return
+          return inspectStop(task, rawAssistantText, objectiveToolExecutions, (turnTools ?? []).map(t => t.function.name))
+        }
+        const correct = function* (text: string): Generator<StreamEvent> {
+          // Earlier deltas are already visible. Append, never retract; replay must show the same correction.
+          if (state.messages.at(-1) === assistant) state.messages[state.messages.length - 1] = { ...assistant, content: assistantText + text }
+          else { state.messages.push({ role: 'assistant', content: text }); state.thinkingContent.push('') }
+          yield { type: 'text', text }
+        }
         if (toolBudgetGrace) {
           // The tool-free summary round after a finite budget ran out: end as partial.
+          const stop = recover()
+          if (stop?.issue) yield* correct(stop.correction)
           yield* emitFinalSteers()
           stopReason = 'tool_budget_exhausted'
           break
@@ -1278,7 +1299,20 @@ export async function* runTurn(
           if (toolTurn + 1 >= turnLimit) turnLimit += 1
           continue
         }
-        if (request.verifyOnStop === true && !verifyOnStopNudged && !forceToolFreeSummary) {
+        const stop = recover()
+        if (stop?.issue) {
+          if (!verifyOnStopNudged && !stop.blocked && !forceToolFreeSummary && toolTurn + 1 < maxModelTurns) {
+            verifyOnStopNudged = true
+            state.messages.push({ role: 'user', content: stop.reminder, origin: 'harness' })
+            if (toolTurn + 1 >= turnLimit) turnLimit += 1
+            continue
+          }
+          yield* correct(stop.correction)
+          yield* emitFinalSteers()
+          stopReason = toolTurn + 1 >= maxModelTurns ? 'tool_budget_exhausted' : 'objective_guard_exhausted'
+          break
+        }
+        if (request.verifyOnStop === true && !verifyOnStopNudged && !forceToolFreeSummary && !stop?.blocked && !stop?.pending) {
           const liveMode = request.permissionModeProvider?.() ?? permissionMode
           const execVisible = Boolean(visibleTools?.some(tool => isShellExecutorTool(tool.function.name)))
           const unverified = liveMode === 'plan' || normalizeInteractionMode(currentInteractionMode(state, request.interactionMode)) === 'plan' || !execVisible

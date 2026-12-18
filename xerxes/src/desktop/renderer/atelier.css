@@ -1398,7 +1398,9 @@ svg.app-icon--spinner{animation:none !important}
   & .macperm-status{margin-left:6px;font:var(--t-caption);color:var(--x-meta)}
   & .agent-menu__dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--x-meta)}
 }
-.atelier .provider-account .provcard__tools{position:static;flex:0 0 auto;align-self:flex-start;gap:6px}
+.atelier .provider-account .provcard__tools{position:static;flex:0 1 auto;align-self:flex-start;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-width:0;max-width:100%}
+.atelier .provider-account .provcard__main{flex-wrap:wrap}
+.atelier .provider-account .provcard__text{flex:1 1 220px}
 .atelier .provider-account__usage{display:flex;flex-direction:column;gap:4px;padding:0 14px 12px;color:var(--x-meta);font:400 12px/1.45 var(--sans);overflow-wrap:anywhere;word-break:break-word}
 @media (max-width:700px){.atelier :is(.provider-accounts__gemini,.provider-accounts__login,.provider-accounts__signin-link){grid-template-columns:1fr}.atelier .provider-account{& .provcard__main{flex-wrap:wrap}& .provcard__tools{flex:1 0 100%;flex-wrap:wrap}}.provider-accounts__signin-link .copybtn{justify-self:start}}
 .modecard:disabled{cursor:default;opacity:.7}
