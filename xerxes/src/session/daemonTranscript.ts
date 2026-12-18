@@ -50,7 +50,9 @@ let atomicWriteSeq = 0
 
 const LISTING_METADATA_KEYS: readonly string[] = [
   'title', 'title_derived', 'project_root', 'last_message_at', 'parent_session_id',
-  'root_session_id', 'subagent_id', 'session_kind', 'model', 'status', 'goal_changes',
+  // Never copy goal_changes here: its history grows without bound and once pushed a zstd header past the
+  // 256 KiB read cap, hiding an intact session as unreadable. Goal-only sessions take the full-load path.
+  'root_session_id', 'subagent_id', 'session_kind', 'model', 'status',
 ]
 const KNOWN_TRANSCRIPT_KEYS = new Set([
   'format', 'schema_version', 'session_id', 'key', 'agent_id', 'cwd', 'project_dir', 'workspace', 'updated_at',
@@ -379,6 +381,8 @@ export class DaemonTranscriptStore {
     if (statSync(zstPath, { throwIfNoEntry: false })?.isFile()) {
       const zst = await readZstdSkippableHeader(zstPath)
       if (zst) return this.headerResult(zst as unknown as Record<string, unknown>, sessionId)
+      // The snapshot may still decode in full (e.g. an oversized header); let the listing load it.
+      return { kind: 'truncated' }
     }
     const head = await readTranscriptHead(this.pathFor(sessionId))
     if (head.kind === 'missing') return this.hasEventLogSync(sessionId) ? { kind: 'truncated' } : { kind: 'unreadable' }

@@ -7,7 +7,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DAEMON_SESSION_FORMAT, DaemonTranscriptStore, journalContinuation, normalizeDaemonTranscript, repairToolPairs, transcriptHasHistory } from '../src/session/daemonTranscript.js'
 import { interruptedToolResult } from '../src/session/resumeRepair.js'
+import { createGoal } from '../src/runtime/goalDomain.js'
 import { transcriptTurnStartedEvent } from '../src/session/transcriptEventLog.js'
+import { encodeZstdTranscript, readZstdSkippableHeader, type ZstdTranscriptHeader } from '../src/session/zstdTranscriptCodec.js'
 import { withTempDir } from './support/tempWorkspace.js'
 
 const mkStore = (directory: string, extra: Partial<ConstructorParameters<typeof DaemonTranscriptStore>[0]> = {}) =>
@@ -333,4 +335,26 @@ test('a first turn that never reached a snapshot reopens from its orphaned journ
   const phantomId = 'abcdef0123456783'; await store.appendMessage(phantomId, u('never answered'), 0)
   expect((await store.list()).map(t => t.sessionId)).toEqual([sid]); expect(await store.remove(phantomId)).toBeTrue()
   expect((await store.loadResult(phantomId)).kind).toBe('missing')
+}))
+
+test('an oversized zstd header still lists the session, and goal history never enters the header', () => withTempDir(async dir => {
+  const store = mkStore(dir, { compressSnapshots: true }), sid = 'aa11bb22cc33'
+  const metadata: Record<string, unknown> = { title: 'goal session' }
+  createGoal(metadata, sid, { objective: 'keep the header small' }, 1_000)
+  expect(Array.isArray(metadata.goal_changes)).toBeTrue()
+  await store.save(mkTranscript(sid, { messages: [u('hi'), a('hello')], metadata }))
+  const written = await readZstdSkippableHeader(store.zstdPathFor(sid))
+  expect(written?.metadata.title).toBe('goal session'); expect(Object.hasOwn(written?.metadata ?? {}, 'goal_changes')).toBeFalse()
+
+  // A header past the 256 KiB read cap once hid an intact session as unreadable.
+  const bigId = 'dd44ee55ff66'
+  const header: ZstdTranscriptHeader = {
+    v: 3, session_id: bigId, key: bigId, agent_id: 'default', cwd: '/project', workspace: '/project', updated_at: '2026-12-17T00:00:00.000Z',
+    generation: 1, event_log_offset: 0, turn_count: 1, message_count: 2, metadata: { title: 'big header', padding: 'x'.repeat(300 * 1024) },
+  }
+  await Bun.write(store.zstdPathFor(bigId), encodeZstdTranscript({ session_id: bigId, key: bigId, cwd: '/project', turn_count: 1, metadata: { title: 'big header' }, messages: [u('still here'), a('yes')] }, header))
+  expect(await readZstdSkippableHeader(store.zstdPathFor(bigId))).toBeUndefined()
+  expect((await store.readHeader(bigId)).kind).toBe('truncated')
+  const listed = await store.loadForListing(bigId)
+  expect(listed?.metadata.title).toBe('big header'); expect(listed?.messages).toHaveLength(2)
 }))
