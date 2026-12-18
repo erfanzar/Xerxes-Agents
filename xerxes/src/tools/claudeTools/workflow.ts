@@ -15,6 +15,7 @@ import { completeLlm, type LlmClient } from '../../llms/client.js'
 import { SpawnedAgentManager, type SpawnedAgentDescriptor, type SpawnedAgentManagerPort, type SpawnedAgentSnapshot } from '../../operators/subagents.js'
 import { UserPromptManager } from '../../operators/userPrompt.js'
 import { resolveInteractionMode, type InteractionMode } from '../../runtime/interactionModes.js'
+import { leanToolAreaLabel } from '../../runtime/leanToolGroups.js'
 import { ARTIFACT_KINDS, ArtifactStore, isArtifactKind, type ArtifactKind } from '../../session/artifacts.js'
 import type { AgentDefinition } from '../../agents/definitions.js'
 import type { JsonObject, JsonSchema, JsonValue, ToolDefinition } from '../../types/toolCalls.js'
@@ -221,24 +222,32 @@ interface ToolSearchMatch {
  */
 export function rankToolSearch(
   registry: Pick<ToolRegistry, 'definitions' | 'deferredToolLoading' | 'isDeferred'>, query: string,
-  context: Pick<ToolExecutionContext, 'agentId' | 'visibleToolNames'>,
+  context: Pick<ToolExecutionContext, 'agentId' | 'visibleToolNames' | 'loadHidden'>,
 ): readonly ToolSearchMatch[] {
   const raw = query.trim().split(/[\s,]+/).filter(Boolean)
   const exact = new Set(raw.map(t => t.toLowerCase()))
   const terms = [...exact].filter(t => !TOOL_SEARCH_STOPWORDS.has(t))
   const visible = new Set(context.visibleToolNames ?? [])
+  // Lean turns also match the catalog area words and singular forms ("background commands" finds list_commands).
+  const lean = context.loadHidden === true
+  const stems = terms.map(t => (lean && t.length > 3 && t.endsWith('s') ? t.slice(0, -1) : t))
   const out: ToolSearchMatch[] = []
   for (const tool of registry.definitions(context.agentId)) {
     const { name, description } = tool.function
     if (name === 'ToolSearchTool') continue
     const lower = name.toLowerCase()
-    const loadable = !visible.has(name) && !(registry.deferredToolLoading && !registry.isDeferred(name, context.agentId))
+    const loadable = !visible.has(name) && (context.loadHidden === true || !(registry.deferredToolLoading && !registry.isDeferred(name, context.agentId)))
     if (!loadable) {
       if (exact.has(lower)) out.push({ definition: tool, description, name, score: 1_000, loadable: false })
       continue
     }
-    const haystack = `${lower} ${description}`.toLowerCase()
-    const tokenScore = terms.reduce((t, term) => t + (lower.includes(term) ? 3 : haystack.includes(term) ? 1 : 0), 0)
+    const haystack = `${lower} ${description}${lean ? ` ${leanToolAreaLabel(name)}` : ''}`.toLowerCase()
+    const tokenScore = terms.reduce((t, term, i) => {
+      const stem = stems[i]!
+      if (lower.includes(term)) return t + 3
+      if (stem !== term && lower.includes(stem)) return t + 2
+      return t + (haystack.includes(term) || haystack.includes(stem) ? 1 : 0)
+    }, 0)
     const score = (exact.has(lower) ? 1_000 : 0) + tokenScore
     if (score > 0) out.push({ definition: tool, description, name, score, loadable: true })
   }
@@ -257,6 +266,15 @@ export function registerClaudeWorkflowTools(registry: ToolRegistry, options: Cla
     registry.replace(tool, (inputs, context, signal) => adapter.execute(name, inputs, context, signal), agentId, CLAUDE_WORKFLOW_TOOL_CAPABILITIES[name], CLAUDE_WORKFLOW_TOOL_GUIDANCE[name])
   }
   return registered
+}
+
+/** Register ToolSearchTool alone (lean SDK engines need search without the rest of the workflow tools). Returns undefined when already registered. */
+export function registerToolSearchTool(registry: ToolRegistry, agentId = 'default'): ToolDefinition | undefined {
+  const definition = CLAUDE_WORKFLOW_TOOL_DEFINITIONS.find(t => t.function.name === 'ToolSearchTool')
+  if (definition === undefined || registry.get('ToolSearchTool', agentId) !== undefined) return undefined
+  const adapter = new ClaudeWorkflowTools({}, registry)
+  registry.replace(definition, (inputs, context, signal) => adapter.execute('ToolSearchTool', inputs, context, signal), agentId, CLAUDE_WORKFLOW_TOOL_CAPABILITIES.ToolSearchTool, CLAUDE_WORKFLOW_TOOL_GUIDANCE.ToolSearchTool)
+  return definition
 }
 
 export function registerClaudeSkillTool(registry: ToolRegistry, skillRegistry: SkillRegistry, agentId = 'default', defaultCwd: () => string = () => process.cwd()): ToolDefinition {

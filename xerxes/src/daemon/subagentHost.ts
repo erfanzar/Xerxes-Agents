@@ -36,7 +36,7 @@ import type {
   SpawnedAgentStatus,
 } from '../operators/subagents.js'
 import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
-import { buildLeanSystemPrompt, localDay, readLeanProjectInstructions, selectLeanTools } from '../runtime/leanPrompt.js'
+import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
 import { skillPromptSection, type SkillRegistry } from '../extensions/skills.js'
 import type { RunHistory } from '../runtime/runHistory.js'
 import { runWithActiveSession } from '../runtime/sessionContext.js'
@@ -1032,7 +1032,9 @@ async function runNativeSubagent(
     : undefined
   const lean = options.promptProfileFor?.(model) === 'lean'
   const policyTools = subagentTools(options.tools, request.config)
-  const tools = lean ? selectLeanTools(policyTools) : policyTools
+  // Lean children get the shared core-plus-loaded surface; the catalog lists only tools their policy admits.
+  const leanSurface = lean ? leanToolSurface(policyTools) : undefined
+  const tools = leanSurface ? leanSurface.tools : policyTools
   const cwd = request.worktree?.path || options.cwd
   const boundaryRoot = request.task.sourceId ? options.resolveSourceWorkspace?.(request.task.sourceId) ?? options.cwd : options.cwd
   const boundary = options.dataBoundaryFor?.(boundaryRoot)
@@ -1090,7 +1092,7 @@ async function runNativeSubagent(
         return skillPromptSection(skill)
       })
       const basePrompt = lean
-        ? [buildLeanSystemPrompt({ cwd, model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
+        ? [buildLeanSystemPrompt({ cwd, model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], projectInstructions: await readLeanProjectInstructions(cwd) }), request.systemPrompt].filter(Boolean).join('\n\n')
         : (await bootstrap({
             ...(request.config._agentPromptMode === 'replace' ? { baseSystemPrompt: request.systemPrompt } : {}),
             cwd,
@@ -1101,6 +1103,7 @@ async function runNativeSubagent(
             tools,
           })).systemPrompt
       const maxTokens = options.maxTokens ?? options.maxOutputTokens?.(model)
+      let leanRoundNames: readonly string[] = tools.map(t => t.function.name)
       const childSystemPrompt = lean
         ? [basePrompt, ...preloadedSkills].filter(Boolean).join('\n\n')
         : [basePrompt, ...(request.config._agentPromptMode === 'replace' ? [] : [request.systemPrompt]), ...preloadedSkills].filter(Boolean).join('\n\n')
@@ -1122,7 +1125,18 @@ async function runNativeSubagent(
       }, {
         drainSteer: () => request.drainSteer(),
         ...childMidTurnCompaction(compactionInput, childSystemPrompt, tools),
-        ...(options.currentTools ? {
+        ...(lean ? {
+          // Rebuilt each round from the child's policy-filtered tools so a searched tool arrives with its full schema.
+          refreshTools: (current: readonly ToolDefinition[] | undefined) => {
+            const permitted = options.currentTools ? subagentTools(options.currentTools(), request.config) : policyTools
+            return withPluginTools(leanToolSurface(permitted, leanLoadedToolNames(state.messages)).tools, permitted.filter(t => isPluginToolName(t.function.name))) ?? current
+          },
+          onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { leanRoundNames = (visible ?? []).map(t => t.function.name) },
+          toolSearchScope: () => {
+            const permitted = subagentTools(options.currentTools?.() ?? options.tools, request.config)
+            return { callable: new Set(permitted.map(t => t.function.name)), mode: 'code', loadable: leanToolSurface(permitted).loadableNames }
+          },
+        } : options.currentTools ? {
           refreshTools: (current: readonly ToolDefinition[] | undefined) => withPluginTools(
             current,
             subagentTools(options.currentTools!().filter(t => isPluginToolName(t.function.name)), request.config),
@@ -1132,7 +1146,10 @@ async function runNativeSubagent(
         ...(permissionBroker === undefined ? {} : { permissionBroker }),
         ...(boundary ? { dataBoundary: subagentBoundaryPort(boundary, childTrust, request.task.id) } : {}),
         ...(runSafety ? { runSafety } : {}),
-        toolExecutor: options.toolExecutor,
+        // Hosts without an executor cannot run any tool call, so there is nothing for loadHidden to widen.
+        toolExecutor: lean && options.toolExecutor ? {
+          execute: (call, context, signal) => options.toolExecutor!.execute(call, call.function.name === 'ToolSearchTool' ? { ...context, visibleToolNames: leanRoundNames, loadHidden: true } : context, signal),
+        } : options.toolExecutor,
       }, request.cancelSignal)
 
       const iterator = events[Symbol.asyncIterator]()

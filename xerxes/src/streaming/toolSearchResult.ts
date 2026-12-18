@@ -3,9 +3,14 @@
 
 import { isRecord } from '../core/parse.js'
 import { TOOL_SEARCH_LOADED_KEY } from '../executors/toolRegistry.js'
+import { leanNothingMatchedNote } from '../runtime/leanToolGroups.js'
 
 /** Tools this agent could call if they were loaded, under the mode it is in now. */
-export interface ToolSearchScope { readonly callable: ReadonlySet<string>; readonly mode: string }
+export interface ToolSearchScope {
+  readonly callable: ReadonlySet<string>; readonly mode: string
+  /** Lean turns only: every tool the catalog advertises, so an empty result lists them instead of implying there are none. */
+  readonly loadable?: readonly string[]
+}
 
 export interface ToolSearchContext {
   readonly visible: readonly string[]
@@ -41,7 +46,9 @@ export function settleToolSearch(content: string, context: ToolSearchContext): {
     ...(fresh ? [] : ['No new tools were loaded.']),
     ...(ready.length ? [`Already in your tool list, call directly without searching: ${ready.join(', ')}.`] : []),
     ...(withheld.length ? [`Not available in ${context.scope!.mode} mode: ${withheld.join(', ')}.${context.scope!.mode === 'plan' ? ' They return when ExitPlanModeTool is approved.' : ''}`] : []),
-    ...(!fresh && !ready.length && !withheld.length ? [`Nothing else matches. Your tools are: ${context.visible.join(', ')}.`] : []),
+    ...(!fresh && !ready.length && !withheld.length
+      ? [context.scope?.loadable ? leanNothingMatchedNote(context.scope.loadable, context.visible) : `Nothing else matches. Your tools are: ${context.visible.join(', ')}.`]
+      : []),
   ]
   return notes.length ? { content: JSON.stringify([{ note: notes.join(' ') }, ...entries]), loadedNew: fresh > 0 } : { content, loadedNew: true }
 }
