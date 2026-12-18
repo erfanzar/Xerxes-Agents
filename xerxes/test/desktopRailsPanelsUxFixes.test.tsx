@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-import { BROWSER_OVERLAY_SELECTOR } from '../src/desktop/renderer/BrowserPanel.js'
+import { BROWSER_OVERLAY_SELECTOR, browserOverlayVisible } from '../src/desktop/renderer/BrowserPanel.js'
 import { DesktopRail, FilesPanel, WorkspacePanel } from '../src/desktop/renderer/DesktopPanels.js'
 import { FileActions } from '../src/desktop/renderer/FilePreview.js'
 import { primaryAction } from '../src/desktop/renderer/GitPanel.js'
@@ -154,6 +154,18 @@ describe('Desktop Right-Rail, Workspace Panels, Git, Files, Browser, Swarm & Sid
   test('9. BrowserPanel tracks editing in a ref and expands BROWSER_OVERLAY_SELECTOR for all floating surfaces', () => {
     expectMarkupContainsAll(BROWSER_OVERLAY_SELECTOR, ['.findbar', '.artifact-toast', '.t3-details-card', '.notice-stack', '.workspace-notice', '.acp-pop', '.combo-pop', '.swarm-model-picker'])
     expectMarkupContainsAll(readR('BrowserPanel.tsx'), ['const editingRef = useRef(false)', 'editingRef.current ? current : displayUrl(next.url)'])
+  })
+
+  test('Views blocks the native browser from the transparent first frame of its fade-in', () => {
+    const style = { display: 'flex', visibility: 'visible', pointerEvents: 'auto', opacity: '0' }
+    const menu = { getAnimations: () => ['opacity', 'scale', 'translate'].map(transitionProperty => ({ transitionProperty, playState: 'running' as const })) }
+    expect(browserOverlayVisible(style, menu)).toBe(true)
+    expect(browserOverlayVisible({ ...style, opacity: '1' }, { getAnimations: () => [] })).toBe(true)
+    for (const hidden of [{ display: 'none' }, { visibility: 'hidden' }, { pointerEvents: 'none' }]) {
+      expect(browserOverlayVisible({ ...style, ...hidden }, menu)).toBe(false)
+    }
+    expect(browserOverlayVisible(style, { getAnimations: () => [] })).toBe(false)
+    expect(browserOverlayVisible(style, { getAnimations: () => [{ transitionProperty: 'scale', playState: 'running' }] })).toBe(false)
   })
 
   test('10. RailSections omits duplicate markdown bar chips, guards dirty edits & empty search; SearchPanel scrolls active row; GoalInspector flattens criteria with .btn controls', () => {

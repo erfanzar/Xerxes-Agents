@@ -26,14 +26,22 @@ export function rectOverlapsAny(target: BrowserBoundsRect, obstacles: readonly B
   return obstacles.some(o => o.width > 0 && o.height > 0 && o.x < tRight && o.x + o.width > target.x && o.y < tBottom && o.y + o.height > target.y)
 }
 
+export function browserOverlayVisible(
+  style: Pick<CSSStyleDeclaration, 'display' | 'visibility' | 'pointerEvents' | 'opacity'>,
+  element: { getAnimations(): readonly { playState: AnimationPlayState; transitionProperty?: string }[] },
+): boolean {
+  if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return false
+  // @starting-style makes an opening menu transparent on the only DOM mutation we see.
+  return style.opacity !== '0' || element.getAnimations().some(a => a.transitionProperty === 'opacity' && a.playState === 'running')
+}
+
 function overlayCoversBox(box: HTMLElement, rect: DOMRect): boolean {
   if (typeof document === 'undefined' || rect.width <= 0 || rect.height <= 0) return false
   const obstacles: BrowserBoundsRect[] = []
   for (const el of document.querySelectorAll(BROWSER_OVERLAY_SELECTOR)) {
     if (el === box || box.contains(el) || el.contains(box) || (el instanceof HTMLElement && el.hidden)) continue
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-      const s = window.getComputedStyle(el)
-      if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0' || s.pointerEvents === 'none') continue
+      if (!browserOverlayVisible(window.getComputedStyle(el), el)) continue
     }
     const r = el.getBoundingClientRect()
     if (r.width > 0 && r.height > 0) obstacles.push({ x: r.left, y: r.top, width: r.width, height: r.height })
@@ -67,23 +75,32 @@ export function BrowserPanel(): ReactElement {
     let occluded = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-occluded'), lastSent = '', raf = 0
     const sync = (force = false) => {
       raf = 0; const r = box.getBoundingClientRect()
-      const payload: BrowserBoundsRect | null = occluded || r.width <= 0 || r.height <= 0 || overlayCoversBox(box, r) ? null : { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }
-      const key = payload ? `${payload.x},${payload.y},${payload.width},${payload.height}` : 'null'
+      const payload: BrowserBoundsRect | null = occluded || r.width <= 0 || r.height <= 0 || overlayCoversBox(box, r)
+        ? null : { x: r.left, y: r.top, width: r.width, height: r.height }
+      // A zoom change can leave the CSS rect unchanged. Use pixel ratio only to invalidate
+      // the cache; main converts the unrounded edges using the workspace's actual zoom.
+      const key = payload ? `${payload.x},${payload.y},${payload.width},${payload.height},${window.devicePixelRatio}` : 'null'
       if (!force && key === lastSent) return
       lastSent = key; void bridge.browser!('bounds', { rect: payload }).catch(() => {})
     }
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => sync(false)) }
+    // A menu can slide across the page edge or fade out without another DOM mutation.
+    const onOverlayTransition = (event: TransitionEvent) => {
+      if (event.target instanceof Element && event.target.matches(BROWSER_OVERLAY_SELECTOR)) schedule()
+    }
     const onWake = () => { if (typeof document === 'undefined' || !document.hidden) sync(true) }
     sync(true); schedule()
     const ro = new ResizeObserver(schedule); ro.observe(box)
     const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
     if (mo && document.body) mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'data-context-full', 'data-review'] })
     window.addEventListener('resize', schedule); window.addEventListener('focus', onWake); document.addEventListener('visibilitychange', onWake)
+    document.addEventListener('transitionend', onOverlayTransition); document.addEventListener('transitioncancel', onOverlayTransition)
     const offOccluded = bridge.onOccluded?.(next => { occluded = next; sync(!next) })
     return () => {
       if (raf) cancelAnimationFrame(raf)
       ro.disconnect(); mo?.disconnect(); offOccluded?.()
       window.removeEventListener('resize', schedule); window.removeEventListener('focus', onWake); document.removeEventListener('visibilitychange', onWake)
+      document.removeEventListener('transitionend', onOverlayTransition); document.removeEventListener('transitioncancel', onOverlayTransition)
       lastSent = 'null'; void bridge.browser!('bounds', { rect: null }).catch(() => {})
     }
   }, [])

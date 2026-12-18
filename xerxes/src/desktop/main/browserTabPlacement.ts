@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import { finiteNumber, isRecord } from '../../core/parse.js'
+
 /** Pure placement/visibility state transitions for BrowserTab's WebContentsView. */
 
 export interface BrowserViewRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
@@ -12,6 +14,18 @@ export interface BrowserPlacementInput {
 export type BrowserPlacementPlan =
   | { readonly action: 'hide' }
   | { readonly action: 'show'; readonly bounds: BrowserViewRect; readonly nudgeBounds?: BrowserViewRect; readonly invalidate: boolean }
+
+export function browserViewBounds(value: unknown, zoomFactor: number): BrowserViewRect | null {
+  if (!isRecord(value) || !Number.isFinite(zoomFactor) || zoomFactor <= 0) return null
+  const x = finiteNumber(value.x), y = finiteNumber(value.y), width = finiteNumber(value.width), height = finiteNumber(value.height)
+  if (x === undefined || y === undefined || width === undefined || height === undefined) return null
+  // The workspace measures in CSS pixels; the native child view uses device-independent
+  // pixels. Scale the edges before rounding so the far edges stay flush at fractional zoom.
+  const left = Math.round(x * zoomFactor), top = Math.round(y * zoomFactor)
+  const right = Math.round((x + width) * zoomFactor), bottom = Math.round((y + height) * zoomFactor)
+  if (![left, top, right, bottom].every(Number.isSafeInteger) || right <= left || bottom <= top) return null
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
 
 export function planBrowserViewPlacement(input: BrowserPlacementInput): BrowserPlacementPlan {
   const { shown, hostHidden, hasError, bounds, wasVisible, lastPaintedSize } = input

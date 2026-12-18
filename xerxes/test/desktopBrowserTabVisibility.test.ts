@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { planBrowserViewPlacement } from '../src/desktop/main/browserTabPlacement.js'
+import { browserViewBounds, planBrowserViewPlacement } from '../src/desktop/main/browserTabPlacement.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const desktopDir = join(import.meta.dir, '../src/desktop')
@@ -13,6 +13,23 @@ const readDesk = (rel: string) => readFileSync(join(desktopDir, rel), 'utf8')
 const rect = { x: 340, y: 92, width: 1080, height: 810 }
 
 describe('BrowserTab visibility, stacking, and macOS repaint recovery', () => {
+  test('fits the native view to the page box at 90% workspace zoom and after zoom reset', () => {
+    const box = { x: 1256, y: 82, width: 956, height: 1268 }
+    expect(browserViewBounds(box, 0.9)).toEqual({ x: 1130, y: 74, width: 861, height: 1141 })
+    expect(browserViewBounds(box, 1)).toEqual(box)
+  })
+
+  test('rounds the scaled edges, not the CSS origin and size, at enlarged zoom', () => {
+    expect(browserViewBounds({ x: 100.4, y: 32.4, width: 400.4, height: 240.4 }, 1.25))
+      .toEqual({ x: 126, y: 41, width: 500, height: 300 })
+  })
+
+  test('keeps hidden, empty and invalid browser bounds off screen', () => {
+    for (const box of [null, { ...rect, width: 0 }, { ...rect, height: -1 }, { ...rect, x: NaN }, { ...rect, y: '92' }]) {
+      expect(browserViewBounds(box, 0.9)).toBeNull()
+    }
+  })
+
   test('nudges height by 1px and invalidates when re-showing a hidden view at the exact same size', () => {
     expect(planBrowserViewPlacement({ shown: true, hostHidden: false, hasError: false, bounds: rect, wasVisible: false, lastPaintedSize: { width: 1080, height: 810 } })).toEqual({
       action: 'show', bounds: rect, nudgeBounds: { x: 340, y: 92, width: 1080, height: 809 }, invalidate: true,

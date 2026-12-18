@@ -790,7 +790,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       if (action === 'state') return tab.state()
       if (action === 'open') return tab.open(args.url)
       if (action === 'back' || action === 'forward' || action === 'reload' || action === 'stop') return tab.navigate(action)
-      if (action === 'bounds') { tab.setBounds(args.rect ?? null); return { ok: true } }
+      if (action === 'bounds') { tab.setBounds(args.rect, contents.getZoomFactor()); return { ok: true } }
       if (action === 'external') { await tab.openExternal(); return { ok: true } }
       if (action === 'reset') { tab.reset(); return { ok: true } }
       if (action === 'ports') return { via: remoteMachine?.alias ?? null, ports: remoteNetwork?.list() ?? [] }

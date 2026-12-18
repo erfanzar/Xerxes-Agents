@@ -3,8 +3,7 @@
 
 import { session as electronSession, shell, WebContentsView, type BrowserWindow, type Session } from 'electron'
 
-import { isRecord } from '../../core/parse.js'
-import { planBrowserViewPlacement, type BrowserViewSize } from './browserTabPlacement.js'
+import { browserViewBounds, planBrowserViewPlacement, type BrowserViewSize } from './browserTabPlacement.js'
 import { resolveSuspendedBrowserUrl } from './perfHygiene.js'
 import { browserLoadError, browserUrl, type RemoteNetwork } from './remoteNetwork.js'
 
@@ -118,11 +117,9 @@ export class BrowserTab {
     this.place()
   }
 
-  setBounds(value: unknown): void {
-    const r = isRecord(value) ? value : null
-    const ok = r && (['x', 'y', 'width', 'height'] as const).every(k => typeof r[k] === 'number' && Number.isFinite(r[k] as number))
-    this.bounds = ok ? { x: Math.round(r.x as number), y: Math.round(r.y as number), width: Math.max(0, Math.round(r.width as number)), height: Math.max(0, Math.round(r.height as number)) } : null
-    this.shown = Boolean(this.bounds && this.bounds.width > 0 && this.bounds.height > 0); this.restoreOrPlace()
+  setBounds(value: unknown, zoomFactor: number): void {
+    this.bounds = browserViewBounds(value, zoomFactor)
+    this.shown = this.bounds !== null; this.restoreOrPlace()
   }
 
   setHostHidden(hidden: boolean): void { this.hostHidden = hidden; this.restoreOrPlace() }
