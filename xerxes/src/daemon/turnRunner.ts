@@ -14,7 +14,7 @@ import { spillToolResultPreview, type SpillPreview } from '../context/headroom.j
 import { COMPACTION_SUMMARY_MARKER } from '../context/compressor.js'
 import { assembleContextLayers, assembleTurnContext, layerDigests, recordAssemblyProvenance, renderTurnContext } from '../context/assembly.js'
 import { evaluateBudget, measureLayers } from '../context/promptBudget.js'
-import { buildLeanSystemPrompt, localDay, readLeanProjectInstructions, selectLeanTools } from '../runtime/leanPrompt.js'
+import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, readLeanProjectInstructions } from '../runtime/leanPrompt.js'
 import { renderFindings, type CheckFinding } from '../runtime/resultChecks.js'
 import { cascadeCheck, cascadeNext, latestAssistantContent, MAX_CASCADE_ROUNDS, MUTATING_TOOL_NAMES, type CascadeHooks } from '../runtime/cascade.js'
 import type { RunSafety } from '../runtime/runSafety.js'
@@ -388,7 +388,10 @@ export class AgentTurnRunner implements TurnRunner {
       return (swarmAdapter.refreshTools ? swarmAdapter.refreshTools() : swarmAdapter.tools).some(t => t.function.name === toolName)
     }
     const surfaceTools = resumedSubagent ? toolsForResumedSubagent(modeTools, session.metadata) : modeTools
-    const baseTools = lean && surfaceTools ? selectLeanTools(surfaceTools) : surfaceTools
+    // Lean: the core plus every tool ToolSearchTool loaded in this session (and an active goal's tools), as deferred mode keeps them.
+    const leanLoaded = (): readonly string[] => leanLoadedToolNames(state.messages, sessionLoadedToolNames(session.metadata, session.id))
+    const leanSurface = lean && surfaceTools ? leanToolSurface(surfaceTools, leanLoaded()) : undefined
+    const baseTools = leanSurface ? leanSurface.tools : surfaceTools
     const tools = swarmAdapter?.tools.length ? mergeToolDefinitions(baseTools ?? [], swarmAdapter.tools) : baseTools
 
     const underlyingSessionPermission = (raw: unknown): PermissionMode | undefined => {
@@ -422,7 +425,11 @@ export class AgentTurnRunner implements TurnRunner {
           cwd: session.cwd,
           model,
           date: localDay(new Date()),
-          toolNames: (tools ?? []).map(t => t.function.name),
+          // Built from the core only, so loading a tool never changes the cached system prompt.
+          toolNames: leanSurface
+            ? [...new Set([...leanSurface.coreNames, ...(swarmAdapter?.tools ?? []).map(t => t.function.name)])]
+            : (tools ?? []).map(t => t.function.name),
+          loadableToolNames: leanSurface?.loadableNames.filter(n => !(swarmAdapter?.tools ?? []).some(t => t.function.name === n)) ?? [],
           commandSandbox: (permissionMode === 'auto' || localOnlyActive()) && runSafety?.commandSandbox() !== undefined,
           localOnly: localOnlyActive(),
           projectInstructions: await readLeanProjectInstructions(session.cwd),
@@ -573,7 +580,7 @@ export class AgentTurnRunner implements TurnRunner {
     // ToolSearchTool ranks only tools this round cannot call yet, so it needs the live visible set.
     const toolExecutor: ToolExecutor | undefined = routedToolExecutor && {
       execute: (call, context, execSignal) => routedToolExecutor.execute(call, call.function.name === 'ToolSearchTool'
-        ? { ...context, visibleToolNames: (roundTools ?? []).map(t => t.function.name) }
+        ? { ...context, visibleToolNames: (roundTools ?? []).map(t => t.function.name), ...(lean ? { loadHidden: true } : {}) }
         : context, execSignal),
     }
 
@@ -773,9 +780,12 @@ export class AgentTurnRunner implements TurnRunner {
                   : registry.definitions()
                 // Rebuild on every mode change, including back to the starting mode: `current`
                 // still holds the list of the mode just left.
-                if (liveModeAgent !== surfaceModeAgent || (registry.deferredToolLoading && !lean)) {
+                // Lean rebuilds every round so a tool ToolSearchTool just loaded is sent with its full schema.
+                if (lean || liveModeAgent !== surfaceModeAgent || (registry.deferredToolLoading && !lean)) {
                   const scoped = permittedTools(registered)
-                  next = mergeToolDefinitions(lean ? selectLeanTools(scoped) : scoped, swarmAdapter?.tools ?? [])
+                  next = mergeToolDefinitions(lean ? leanToolSurface(scoped, leanLoaded()).tools : scoped, swarmAdapter?.tools ?? [])
+                  // Before this change lean picked up permitted plugin tools on refresh; keep that.
+                  if (lean) next = withPluginTools(next, scoped.filter(t => isPluginToolName(t.function.name)))
                   surfaceModeAgent = liveModeAgent
                 } else next = withPluginTools(next, permittedTools(registered.filter(t => isPluginToolName(t.function.name))))
               }
@@ -796,6 +806,7 @@ export class AgentTurnRunner implements TurnRunner {
             toolSearchScope: () => ({
               callable: new Set(permittedTools(this.options.toolRegistry!.definitions()).map(t => t.function.name)),
               mode: normalizeInteractionMode(session.interactionMode),
+              ...(lean ? { loadable: leanToolSurface(permittedTools(this.options.toolRegistry!.definitions())).loadableNames } : {}),
             }),
           } : {}),
           ...(this.options.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: this.options.maxNetworkRetries }),

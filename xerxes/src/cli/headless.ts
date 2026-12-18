@@ -45,7 +45,7 @@ import { runCascadingTurn, type CascadeHooks, type CascadeStep } from '../runtim
 import type { OutputFormat } from '../runtime/commandOptions.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
 import { defaultEscalationMode } from '../runtime/escalationPolicy.js'
-import { buildLeanSystemPrompt, localDay, parsePromptProfileConfig, readLeanProjectInstructions, selectLeanTools, type PromptProfileRoute } from '../runtime/leanPrompt.js'
+import { buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, parsePromptProfileConfig, readLeanProjectInstructions, type PromptProfileRoute } from '../runtime/leanPrompt.js'
 import { enableLocalOnly, localOnlyActive, parseLocalOnlyConfig } from '../runtime/localOnly.js'
 import { newOneShotSessionId, OneShotSessionRecorder, oneShotTranscriptStore, parseOneShotSaveConfig, userHookRunnerForCwd } from '../runtime/oneShotSession.js'
 import type { WorkflowPreflightPorts } from '../runtime/preflight.js'
@@ -131,9 +131,9 @@ function headlessCascadeHooks(input: {
 }
 
 /** ToolSearchTool ranks only tools the round cannot call yet, so it needs the live visible set (same as turnRunner). */
-function withVisibleToolNames(executor: ToolExecutor, visible: () => readonly string[]): ToolExecutor {
+function withVisibleToolNames(executor: ToolExecutor, visible: () => readonly string[], loadHidden = false): ToolExecutor {
   return {
-    execute: (call, context, signal) => executor.execute(call, call.function.name === 'ToolSearchTool' ? { ...context, visibleToolNames: visible() } : context, signal),
+    execute: (call, context, signal) => executor.execute(call, call.function.name === 'ToolSearchTool' ? { ...context, visibleToolNames: visible(), ...(loadHidden ? { loadHidden: true } : {}) } : context, signal),
   }
 }
 
@@ -223,6 +223,8 @@ async function createHeadlessWorkspace(input: {
   readonly permissionModeOverride?: PermissionMode; readonly permissionModeFor?: (configured: PermissionMode) => PermissionMode
   /** One-shot/headless follow the daemon's deferred-loading default; ACP keeps the eager registry. */
   readonly deferredToolLoading?: boolean
+  /** Register ToolSearchTool for lean runs even without deferred loading (one-shot/headless; ACP keeps its eager set). */
+  readonly registerToolSearch?: boolean
   readonly missingConnectionError: () => Error
 }) {
   const { config, workspaceRoot } = input
@@ -286,24 +288,26 @@ async function createHeadlessWorkspace(input: {
     })
     // Deferred loading needs ToolSearchTool (registered with the workflow tools, as in the daemon). No plan generator and
     // no user-prompt port are passed, so PlanTool and AskUserQuestionTool stay out of non-interactive runs.
-    if (input.deferredToolLoading === true) {
-      registerClaudeWorkflowTools(tools, { ...(definitions.size ? { agentDefinitions: [...definitions.values()] } : {}), skillRegistry, subagentManager: subagentHost.managerPort })
-    }
     const activeProfile = config.runtime.provider || config.runtime.base_url || config.runtime.api_key ? undefined : profileStore.active()
     const lean = parsePromptProfileConfig(config.runtime, process.env, activeProfile?.prompt_profile, childPromptRoute(profileStore, model)) === 'lean'
+    // Lean turns load tools on demand too, so they need ToolSearchTool whether or not deferred loading is on.
+    if (input.deferredToolLoading === true || (lean && input.registerToolSearch === true)) {
+      registerClaudeWorkflowTools(tools, { ...(definitions.size ? { agentDefinitions: [...definitions.values()] } : {}), skillRegistry, subagentManager: subagentHost.managerPort })
+    }
     const resolvedBaseUrl = connection.baseUrl ?? providerConfigFor(resolveProviderName(llmModel, { ...(connection.provider ? { provider: connection.provider } : {}) })).baseUrl
     const maxNetworkRetries = providerNetwork.maxNetworkRetries ?? defaultMaxNetworkRetries(resolvedBaseUrl)
     return {
       profileStore, connection, permissionMode, mcpManager, lspManager, tools, skillRegistry, agentMemory, selfMemory,
       advisorRegistered, definitions, agent, agentId, model, effectiveMaxTokens, llm, subagentHost, activeProfile, lean,
       resolvedBaseUrl, maxNetworkRetries, settingsStore,
-      buildPrompt: async (selectedTools: readonly ToolDefinition[], opts: { includeAgentMemory?: boolean; includeCustomAgentOnLean?: boolean; overlay?: string; commandSandbox?: boolean; localOnly?: boolean } = {}) =>
+      buildPrompt: async (selectedTools: readonly ToolDefinition[], opts: { includeAgentMemory?: boolean; includeCustomAgentOnLean?: boolean; overlay?: string; commandSandbox?: boolean; localOnly?: boolean; loadableToolNames?: readonly string[] } = {}) =>
         lean
           ? joinSystemPrompts(
               buildLeanSystemPrompt({
                 cwd: workspaceRoot, model, date: localDay(new Date()), toolNames: selectedTools.map(t => t.function.name),
                 ...(opts.commandSandbox === undefined ? {} : { commandSandbox: opts.commandSandbox }),
                 ...(opts.localOnly === undefined ? {} : { localOnly: opts.localOnly }),
+                ...(opts.loadableToolNames?.length ? { loadableToolNames: opts.loadableToolNames } : {}),
                 projectInstructions: await readLeanProjectInstructions(workspaceRoot),
               }),
               opts.includeCustomAgentOnLean ? agent?.systemPrompt : undefined, opts.overlay,
@@ -330,8 +334,9 @@ export async function runAcp(args: readonly string[]): Promise<void> {
   })
   try {
     const agentTools = agentToolDefinitions(ws.tools.definitions(), ws.agent)
-    const selectedTools = ws.lean ? selectLeanTools(agentTools) : agentTools
-    const systemPrompt = await ws.buildPrompt(selectedTools)
+    const acpSurface = ws.lean ? leanToolSurface(agentTools) : undefined
+    const selectedTools = acpSurface ? acpSurface.tools : agentTools
+    const systemPrompt = await ws.buildPrompt(selectedTools, acpSurface ? { loadableToolNames: acpSurface.loadableNames } : {})
     const acpRunSafety = new RunSafetyRegistry()
     const runner = new AcpAgentRunner({
       runSafetyFor: (sid, cwd) => acpRunSafety.forSession(sid, cwd),
@@ -399,7 +404,7 @@ async function runOneShot(
   const { deferredToolLoadingEnabled } = await import('./daemon.js')
   const ws = await createHeadlessWorkspace({
     config, workspaceRoot, ...(agentReference === undefined ? {} : { agentReference }),
-    deferredToolLoading: deferredToolLoadingEnabled(config.runtime as Readonly<Record<string, unknown>>, process.env),
+    deferredToolLoading: deferredToolLoadingEnabled(config.runtime as Readonly<Record<string, unknown>>, process.env), registerToolSearch: true,
     ...(headless ? { permissionModeFor: (configured: PermissionMode) => headlessPermissionMode(configured, headless.approvals) } : {}),
     missingConnectionError: () => new RuntimeConnectionRequiredError('One-shot execution requires a configured runtime connection or active provider profile'),
   })
@@ -417,19 +422,24 @@ async function runOneShot(
     const swarmDefinitions = oneShotSwarmRegistration.visibleDefinitions()
     // Lean keeps its own fixed set, as in turnRunner; otherwise deferred loading sends the core set plus tools ToolSearchTool revealed.
     const deferredSurface = ws.tools.deferredToolLoading && !ws.lean
+    // Lean: the shared core-plus-loaded surface, rebuilt each round so searched tools arrive with their full schema.
+    const dynamicSurface = deferredSurface || ws.lean
+    const swarmNames = new Set(swarmDefinitions.map(d => d.function.name))
+    const leanSurfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]) => leanToolSurface(agentToolDefinitions(ws.tools.definitions(), ws.agent), leanLoadedToolNames(messages))
     const surfaceFor = (messages: Parameters<typeof deferredSurfaceForAgent>[1]): ToolDefinition[] => {
       const registered = deferredSurface ? deferredSurfaceForAgent(ws.tools, messages, ws.agent, undefined) : ws.tools.definitions()
-      const agentTools = agentToolDefinitions(registered, ws.agent)
-      const base = ws.lean ? selectLeanTools(agentTools) : agentTools
+      const base = ws.lean ? leanSurfaceFor(messages).tools : agentToolDefinitions(registered, ws.agent)
       return [...base, ...swarmDefinitions.filter(d => !base.some(e => e.function.name === d.function.name))]
     }
     const selectedTools = surfaceFor([])
+    const leanStart = ws.lean ? leanSurfaceFor([]) : undefined
     let roundToolNames: readonly string[] = selectedTools.map(t => t.function.name)
     const runSafety = await oneShotRunSafety(ws.permissionMode, 'oneshot', workspaceRoot)
     const systemPrompt = await ws.buildPrompt(selectedTools, {
       includeAgentMemory: true, includeCustomAgentOnLean: agentReference !== undefined,
       ...(immortalsActivation?.prompt_overlay ? { overlay: immortalsActivation.prompt_overlay } : {}),
       commandSandbox: runSafety?.commandSandbox() !== undefined, localOnly: localOnlyActive(),
+      ...(leanStart ? { loadableToolNames: leanStart.loadableNames.filter(n => !swarmNames.has(n)) } : {}),
     })
     const feedback = process.env.XERXES_EDIT_DIAGNOSTICS?.trim() === '0' ? undefined : new EditFeedback(workspaceRoot, undefined, ws.lspManager.configured ? ws.lspManager.forWorkspace(workspaceRoot) : undefined)
     const state = createAgentState()
@@ -470,11 +480,11 @@ async function runOneShot(
           acknowledgeAgentEvents: () => { if (pendingSnapshots.length) { ws.subagentHost.turnCoordinator.consume(pendingSnapshots); pendingSnapshots = [] } },
           llm: ws.llm, hookRunner: userHookRunnerForCwd({ home: xerxesHome() })(workspaceRoot), maxNetworkRetries: ws.maxNetworkRetries,
           permissionBroker: oneShotPermissionBroker(), ...(runSafety ? { runSafety } : {}), ...(recoverEngine ? { recoverEngine } : {}),
-          toolExecutor: deferredSurface ? withVisibleToolNames(feedback ? feedback.wrap(ws.tools) : ws.tools, () => roundToolNames) : feedback ? feedback.wrap(ws.tools) : ws.tools,
-          ...(deferredSurface ? {
+          toolExecutor: dynamicSurface ? withVisibleToolNames(feedback ? feedback.wrap(ws.tools) : ws.tools, () => roundToolNames, ws.lean) : feedback ? feedback.wrap(ws.tools) : ws.tools,
+          ...(dynamicSurface ? {
             refreshTools: () => surfaceFor(state.messages),
             onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { roundToolNames = (visible ?? []).map(t => t.function.name) },
-            toolSearchScope: () => ({ callable: new Set(agentToolDefinitions(ws.tools.definitions(), ws.agent).map(t => t.function.name)), mode: 'code' }),
+            toolSearchScope: () => ({ callable: new Set(agentToolDefinitions(ws.tools.definitions(), ws.agent).map(t => t.function.name)), mode: 'code', ...(ws.lean ? { loadable: leanSurfaceFor([]).loadableNames } : {}) }),
           } : {}),
           ...(headless ? headlessCompactionDependencies({
             llm: ws.llm, model: ws.model, ...(ws.connection.provider ? { provider: ws.connection.provider } : {}),

@@ -3,6 +3,7 @@
 
 import type { ToolCall } from '../types/toolCalls.js'
 import { canonicalizeToolCallArguments } from './toolCallIds.js'
+import { leanSearchExample } from '../runtime/leanToolGroups.js'
 
 /**
  * The failed-call guard never sees a loop of calls that succeed. This one counts
@@ -61,7 +62,12 @@ export class NoProgressGuard {
   }
 }
 
-export function noProgressNudge(signal: NoProgressSignal, visible: readonly string[]): string {
+export function noProgressNudge(signal: NoProgressSignal, visible: readonly string[], loadable?: readonly string[]): string {
+  // Lean turns hide loadable tools, so "every tool is already in your list" would be false there.
+  if (signal.kind === 'search' && loadable?.length) {
+    const example = leanSearchExample(loadable)
+    return `[harness] You searched for tools in ${signal.rounds} steps and nothing new was loaded. Search with one exact tool name from the list in your instructions${example ? ` (e.g. ${example})` : ''}, or call one of your current tools: ${visible.filter(n => n !== 'ToolSearchTool').join(', ')}. If none of them can do the work, say what is missing and stop.`
+  }
   return signal.kind === 'search'
     ? `[harness] You searched for tools in ${signal.rounds} steps and nothing new was loaded. Every tool you can use is already in your tool list: ${visible.filter(n => n !== 'ToolSearchTool').join(', ')}. Call the one you need now. If none of them can do the work, say what is missing and stop.`
     : `[harness] Your last ${signal.rounds} steps repeated lookups you already have the answer to, and nothing changed. Use those results: make the change, run the command, or report the concrete blocker.`

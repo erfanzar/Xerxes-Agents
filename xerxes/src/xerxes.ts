@@ -14,13 +14,14 @@ import { createLlmClient, requireConfiguredModel, type LlmClient } from './llms/
 import { ShortTermMemory, type Memory } from './memory/index.js'
 import type { AdvisorRequest, CascadingTurnOptions, ResultChecksMode } from './runtime/cascade.js'
 import { defaultEscalationMode } from './runtime/escalationPolicy.js'
-import { automaticPromptProfile, buildLeanSystemPrompt, localDay, selectLeanTools, type LeanPromptSetting } from './runtime/leanPrompt.js'
+import { automaticPromptProfile, buildLeanSystemPrompt, leanLoadedToolNames, leanToolSurface, localDay, type LeanPromptSetting } from './runtime/leanPrompt.js'
 import { QueryEngine, type QueryEngineConfig, type TurnResult } from './runtime/queryEngine.js'
 import type { RunSafety } from './runtime/runSafety.js'
 import { SandboxedToolExecutor, SandboxRouter } from './security/sandbox.js'
 import type { StreamEvent } from './streaming/events.js'
 import { DEFAULT_PERMISSION_MODE, type PermissionBroker, type PermissionMode, type ToolPolicy } from './streaming/permissions.js'
 import { ADVISOR_TOOL_NAME } from './tools/advisorTool.js'
+import { registerToolSearchTool } from './tools/claudeTools/workflow.js'
 import { registerCoreTools, type CoreToolsOptions } from './tools/index.js'
 import type { ToolDefinition } from './types/toolCalls.js'
 
@@ -174,17 +175,33 @@ export class Xerxes {
   createQueryEngine(options: XerxesQueryOptions = {}): QueryEngine {
     const agentId = options.agentId ?? this.currentAgentId, agent = this.requireAgent(agentId).definition
     const model = requireConfiguredModel(firstModel(options.model, agent.model, options.config?.model, this.defaultModel))
-    const allowedTools = toolsForAgent(this.toolRegistry.definitions(agentId), agent)
     const lean = (this.promptProfile ?? automaticPromptProfile({ model })) === 'lean'
-    const tools = lean ? selectLeanTools(allowedTools) : allowedTools
+    // Lean engines load tools on demand, so they need ToolSearchTool even though the SDK registers no workflow tools.
+    if (lean && this.toolRegistry.get('ToolSearchTool', agentId) === undefined) registerToolSearchTool(this.toolRegistry)
+    const allowedTools = toolsForAgent(this.toolRegistry.definitions(agentId), agent)
+    const leanSurface = lean ? leanToolSurface(allowedTools) : undefined
+    const tools = leanSurface ? leanSurface.tools : allowedTools
     const rolePrompt = options.systemPrompt ?? (agent.systemPrompt || this.defaultSystemPrompt)
     const systemPrompt = lean
-      ? [buildLeanSystemPrompt({ cwd: this.workspaceRoot ?? process.cwd(), model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), commandSandbox: this.defaultPermissionMode === 'auto' && this.runSafety?.commandSandbox() !== undefined }), rolePrompt].filter(Boolean).join('\n\n')
+      ? [buildLeanSystemPrompt({ cwd: this.workspaceRoot ?? process.cwd(), model, date: localDay(new Date()), toolNames: tools.map(t => t.function.name), loadableToolNames: leanSurface?.loadableNames ?? [], commandSandbox: this.defaultPermissionMode === 'auto' && this.runSafety?.commandSandbox() !== undefined }), rolePrompt].filter(Boolean).join('\n\n')
       : rolePrompt
     const cascade = this.cascadeFor(model, agentId)
-    return new QueryEngine({
+    const baseExecutor = this.sandboxRouter ? new SandboxedToolExecutor(this.toolRegistry, this.sandboxRouter) : this.toolRegistry
+    let engine: QueryEngine | undefined
+    let roundNames: readonly string[] = tools.map(t => t.function.name)
+    const permittedNow = () => toolsForAgent(this.toolRegistry.definitions(agentId), agent)
+    const leanDependencies = leanSurface ? {
+      // Rebuilt each round so a tool ToolSearchTool loaded is sent with its full schema and stays for the session.
+      refreshTools: () => leanToolSurface(permittedNow(), leanLoadedToolNames(engine?.state.messages ?? [])).tools,
+      onRoundTools: (visible: readonly ToolDefinition[] | undefined) => { roundNames = (visible ?? []).map(t => t.function.name) },
+      toolSearchScope: () => ({ callable: new Set(permittedNow().map(t => t.function.name)), mode: 'code', loadable: leanToolSurface(permittedNow()).loadableNames }),
+    } : {}
+    engine = new QueryEngine({
       llm: this.llm,
-      toolExecutor: this.sandboxRouter ? new SandboxedToolExecutor(this.toolRegistry, this.sandboxRouter) : this.toolRegistry,
+      toolExecutor: leanSurface ? {
+        execute: (call, context, signal) => baseExecutor.execute(call, call.function.name === 'ToolSearchTool' ? { ...context, visibleToolNames: roundNames, loadHidden: true } : context, signal),
+      } : baseExecutor,
+      ...leanDependencies,
       ...(this.permissionBroker ? { permissionBroker: this.permissionBroker } : {}),
       ...(this.policy ? { policy: this.policy } : {}),
       ...(this.hookRunner ? { hookRunner: this.hookRunner } : {}),
@@ -194,6 +211,7 @@ export class Xerxes {
       config: { ...options.config, agentId, model, permissionMode: options.permissionMode ?? options.config?.permissionMode ?? this.defaultPermissionMode, ...(systemPrompt ? { systemPrompt } : {}) },
       ...(options.sessionId ? { sessionId: options.sessionId } : {}), tools, ...(cascade ? { cascade } : {}),
     })
+    return engine
   }
 
   private cascadeFor(model: string, agentId: string): Omit<CascadingTurnOptions, 'onStep'> | undefined {

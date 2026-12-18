@@ -1572,7 +1572,7 @@ export async function* runTurn(
           stopReason = 'tool_budget_exhausted'
           break
         }
-        state.messages.push({ role: 'user', content: noProgressNudge(stuck, (visibleTools ?? []).map(t => t.function.name)), origin: 'harness' })
+        state.messages.push({ role: 'user', content: noProgressNudge(stuck, (visibleTools ?? []).map(t => t.function.name), stuck.kind === 'search' ? dependencies.toolSearchScope?.()?.loadable : undefined), origin: 'harness' })
       }
       if (toolTurn + 1 >= turnLimit) {
         const appendedAgentEvents = appendAgentEventMessage(state, await dependencies.awaitAgentEvents?.(signal) ?? [])

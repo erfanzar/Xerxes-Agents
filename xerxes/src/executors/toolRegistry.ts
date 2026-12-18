@@ -17,6 +17,8 @@ export interface ToolExecutionContext {
   readonly wakeSignal?: AbortSignal; readonly commandSandbox?: BoundCommandSandbox
   /** Tool names already in this request; ToolSearchTool never ranks them. */
   readonly visibleToolNames?: readonly string[]
+  /** Lean turns send a smaller core than deferred loading, so every tool outside visibleToolNames is loadable. */
+  readonly loadHidden?: boolean
 }
 
 export interface ToolCapabilities {

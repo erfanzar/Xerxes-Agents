@@ -62,10 +62,11 @@ test('without a prompt profile the request is unchanged: full bootstrap and ever
   }
 })
 
-test('lean profile sends the terse prompt and only core tools with short descriptions', async () => {
+test('lean profile without ToolSearchTool sends the terse prompt and every permitted tool, shrunk, hiding none', async () => {
   const request = await requestFor('lean'); const system = systemText(request); expect(system).not.toContain('FULL BOOTSTRAP PROMPT')
   expect(system).toContain('Never say you checked or validated something you did not run')
-  expect(toolNames(request)).toEqual(['ReadFile', 'WriteFile', 'exec_command'])
+  // Nothing could load a hidden tool later, so lean hides none (as the non-lean path does when search is unreachable).
+  expect(toolNames(request)).toEqual(TOOLS.map(entry => entry.function.name))
   for (const entry of request.tools ?? []) { expect(entry.function.description).not.toContain('second sentence') }
   expect(system.length).toBeLessThan(4_000)
 })
@@ -88,7 +89,7 @@ test("the prompt-profile hook sees the turn's window, so a small window can choo
   }
 })
 
-test('under deferred loading the lean set still reaches its deferrable tools', async () => {
+test('under deferred loading the lean set reaches its deferrable tools and can search for the rest', async () => {
   const root = await mkdtemp(join(tmpdir(), 'xerxes-lean-deferred-'))
   try {
     const registry = new ToolRegistry({ deferredToolLoading: true })
@@ -103,7 +104,9 @@ test('under deferred loading the lean set still reaches its deferrable tools', a
     })
     for await (const event of runner.run(sessionFor(root, 'lean-deferred'), 'List the files.', new AbortController().signal)) void event
     const names = toolNames(requests[0]!); expect(names).toEqual(expect.arrayContaining(['ReadFile', 'exec_command', 'check_command', 'CSVProcessor']))
-    expect(names).not.toContain('AgentTool'); expect(names).not.toContain('ToolSearchTool')
+    // AgentTool stays out of the schemas but is advertised in the catalog; ToolSearchTool loads it on demand.
+    expect(names).not.toContain('AgentTool'); expect(names).toContain('ToolSearchTool')
+    expect(systemText(requests[0]!)).toContain('AgentTool')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

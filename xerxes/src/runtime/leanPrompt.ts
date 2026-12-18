@@ -5,18 +5,23 @@ import { ValidationError } from '../core/errors.js'
 import { isRecord } from '../core/parse.js'
 import { modelCard } from '../llms/modelCards.js'
 import { scanContextContent } from '../security/promptScanner.js'
+import { revealedToolNames } from '../executors/toolRegistry.js'
+import type { ChatMessage } from '../types/messages.js'
 import type { JsonSchema, ToolDefinition } from '../types/toolCalls.js'
 import { findProjectInstructionFiles, type ProjectInstructionFile } from './bootstrap.js'
 import { protectedRunExclusion } from './protectedRun.js'
+import { byCodePoint, leanCatalogNames, leanSearchExample, leanToolAreaLines } from './leanToolGroups.js'
 
 export const PROMPT_PROFILE_ENV = 'XERXES_PROMPT_PROFILE'
 export const LEAN_AUTOMATIC_MAX_CONTEXT = 32_768
 export type LeanPromptSetting = 'lean' | 'full'
 
+export const LEAN_TOOL_SEARCH = 'ToolSearchTool'
+// XlsxReader and XlsxConvert load on demand through ToolSearchTool, which keeps the core at 13 tools.
 export const LEAN_CORE_TOOL_NAMES: readonly string[] = Object.freeze([
   'ReadFile', 'GlobTool', 'GrepTool', 'WriteFile', 'FileEditTool', 'exec_command',
-  'check_command', 'kill_command', 'CSVProcessor', 'XlsxWriter', 'XlsxReader',
-  'XlsxConvert', 'AskUserQuestionTool', 'AskAdvisor',
+  'check_command', 'kill_command', 'CSVProcessor', 'XlsxWriter', LEAN_TOOL_SEARCH,
+  'AskUserQuestionTool', 'AskAdvisor',
 ])
 export const LEAN_SWE_TOOL_NAMES: readonly string[] = Object.freeze(['ApplyPatchTool', 'FileOutlineTool'])
 // An agent that can edit gets FileOutlineTool by default in place of kill_command, keeping the lean set the same size.
@@ -28,6 +33,8 @@ const LEAN_SWE_DESCRIPTIONS: Readonly<Record<string, string>> = Object.freeze({
   FileOutlineTool: 'Outline symbols with 1-based line spans (file, dir or glob).',
 })
 
+// Shrunk lean definitions are cached per source definition, so rebuilding the surface each round keeps identical objects.
+const LEAN_DEFINITIONS = new WeakMap<ToolDefinition, ToolDefinition>()
 const MAX_TOOL_DESCRIPTION_CHARS = 200
 const MAX_SCHEMA_DESCRIPTION_CHARS = 80
 const MAX_PROJECT_INSTRUCTION_CHARS = 1500
@@ -38,6 +45,16 @@ export interface LeanToolOptions { readonly protected?: boolean; readonly includ
 export interface LeanSystemPromptInput {
   readonly cwd: string; readonly model: string; readonly date: string; readonly toolNames: readonly string[]
   readonly projectInstructions?: string | undefined; readonly commandSandbox?: boolean; readonly localOnly?: boolean
+  /** Tools this agent may load with ToolSearchTool; rendered as a grouped catalog when ToolSearchTool is in toolNames. */
+  readonly loadableToolNames?: readonly string[]
+}
+export interface LeanToolSurface {
+  /** Lean core plus loaded tools, the list a lean request sends. */
+  readonly tools: ToolDefinition[]
+  /** The lean core alone; the system prompt is built from these, so loading a tool never changes it. */
+  readonly coreNames: readonly string[]
+  /** Permitted tools outside the core, for the catalog. Independent of what is loaded, so the catalog stays byte-stable. */
+  readonly loadableNames: readonly string[]
 }
 export interface LeanPromptSize { readonly chars: number; readonly estimatedTokens: number }
 
@@ -77,13 +94,18 @@ export function selectLeanTools<T extends ToolDefinition>(definitions: readonly 
     const name = def.function.name
     if (!wanted.has(name) || seen.has(name) || (options.protected === true && protectedRunExclusion(name) !== undefined)) continue
     seen.add(name)
-    const sweDescription = LEAN_SWE_DESCRIPTIONS[name]
-    selected.push({
-      ...def,
-      function: sweDescription !== undefined
-        ? { ...def.function, description: sweDescription, parameters: shrinkSchema(requiredOnly(def.function.parameters)) }
-        : { ...def.function, description: firstSentence(def.function.description, MAX_TOOL_DESCRIPTION_CHARS), parameters: shrinkSchema(def.function.parameters) },
-    })
+    let lean = LEAN_DEFINITIONS.get(def)
+    if (lean === undefined) {
+      const sweDescription = LEAN_SWE_DESCRIPTIONS[name]
+      lean = {
+        ...def,
+        function: sweDescription !== undefined
+          ? { ...def.function, description: sweDescription, parameters: shrinkSchema(requiredOnly(def.function.parameters)) }
+          : { ...def.function, description: firstSentence(def.function.description, MAX_TOOL_DESCRIPTION_CHARS), parameters: shrinkSchema(def.function.parameters) },
+      }
+      LEAN_DEFINITIONS.set(def, lean)
+    }
+    selected.push(lean)
   }
   return selected
 }
@@ -123,18 +145,69 @@ export function buildLeanSystemPrompt(input: LeanSystemPromptInput): string {
       : '- Commands run in a sandbox with no network, and cannot change files that were in the folder when the task started. To run one outside it, set unsandboxed: true; the user is asked first.')
   }
   if (has('check_command')) lines.push('- A command past its timeout keeps running in the background: read it with check_command and its proc_id.')
+  const loadable = new Set(has(LEAN_TOOL_SEARCH) ? input.loadableToolNames ?? [] : [])
+  const convert = has('XlsxConvert') ? 'with XlsxConvert' : loadable.has('XlsxConvert') ? 'with XlsxConvert (load it with ToolSearchTool)' : ''
   if (has('XlsxWriter')) {
-    lines.push(has('XlsxConvert')
-      ? '- Write .xlsx with XlsxWriter (WriteFile stores plain text). Python may lack openpyxl: for a script, convert .xlsx to CSV and back with XlsxConvert.'
+    lines.push(convert
+      ? `- Write .xlsx with XlsxWriter (WriteFile stores plain text). Python may lack openpyxl: for a script, convert .xlsx to CSV and back ${convert}.`
       : '- Write .xlsx files with XlsxWriter. WriteFile would store plain text, not a workbook.')
-  } else if (has('XlsxConvert')) lines.push('- Python may lack openpyxl: for a script, convert .xlsx to CSV and back with XlsxConvert.')
+  } else if (convert) lines.push(`- Python may lack openpyxl: for a script, convert .xlsx to CSV and back ${convert}.`)
+  if (!has('XlsxReader') && loadable.has('XlsxReader')) lines.push('- To read .xlsx rows, load XlsxReader with ToolSearchTool.')
   if (has('FileOutlineTool')) lines.push('- Large files: FileOutlineTool first.')
   if (has('ApplyPatchTool')) lines.push('- Multi-file edits: ApplyPatchTool.')
   if (has('AskUserQuestionTool')) lines.push('- If unclear in a way that changes the result, ask with AskUserQuestionTool.')
   if (has('AskAdvisor')) lines.push('- Only if stuck after a real attempt, call AskAdvisor once with the problem.')
+  const catalog = renderLeanToolCatalog([...loadable])
+  if (catalog) lines.push('', catalog)
   const instructions = input.projectInstructions?.trim()
   if (instructions) lines.push('', 'Project instructions:', clipText(instructions, MAX_PROJECT_INSTRUCTION_CHARS))
   return lines.join('\n')
+}
+
+/** Grouped one-line-per-area list of loadable tools. Deterministic: same names, same bytes, whatever their order. */
+export function renderLeanToolCatalog(names: readonly string[]): string {
+  const unique = leanCatalogNames(names)
+  if (!unique.length) return ''
+  return [
+    `More tools (${unique.length}) you can load, by area:`,
+    ...leanToolAreaLines(unique),
+    `- To use one, call ToolSearchTool with its exact name (several names space-separated), then call it. Example: ${leanSearchExample(unique, true)}. It stays in your tools for the rest of the session.`,
+    '- Never tell the user something cannot be done without searching first.',
+  ].join('\n')
+}
+
+/** Names a search loaded in this transcript, plus names loaded without a search (an active goal's tools). */
+export function leanLoadedToolNames(messages: readonly ChatMessage[], alsoLoaded: readonly string[] = []): readonly string[] {
+  return [...new Set([...revealedToolNames(messages), ...alsoLoaded])].sort(byCodePoint)
+}
+
+/**
+ * The single lean tool computation every lean path uses: the lean core picked from the tools this agent may call,
+ * plus every permitted tool loaded through ToolSearchTool, with its full registered schema.
+ * `permitted` must already be filtered by agent, interaction mode and subagent policy; protected runs filter here.
+ */
+export function leanToolSurface(permitted: readonly ToolDefinition[], loaded: Iterable<string> = [], options: LeanToolOptions = {}): LeanToolSurface {
+  // Without a permitted ToolSearchTool nothing could be loaded later, so hide nothing: send every permitted tool with
+  // a shrunk schema. This matches the non-lean path, where deferral is off whenever search is unreachable.
+  if (!permitted.some(d => d.function.name === LEAN_TOOL_SEARCH)) {
+    const all = selectLeanTools(permitted, { ...options, extra: permitted.map(d => d.function.name) })
+    return { tools: all, coreNames: all.map(t => t.function.name), loadableNames: [] }
+  }
+  const core = selectLeanTools(permitted, options)
+  const coreNames = core.map(t => t.function.name)
+  const inCore = new Set(coreNames), wanted = new Set(loaded), added = new Set<string>()
+  const allowed = (name: string) => !(options.protected === true && protectedRunExclusion(name) !== undefined)
+  const tools: ToolDefinition[] = [...core]
+  for (const def of permitted) {
+    const name = def.function.name
+    if (!wanted.has(name) || inCore.has(name) || added.has(name) || !allowed(name)) continue
+    added.add(name)
+    tools.push(def)
+  }
+  const loadableNames = inCore.has(LEAN_TOOL_SEARCH)
+    ? [...new Set(permitted.map(d => d.function.name).filter(n => !inCore.has(n) && allowed(n)))].sort(byCodePoint)
+    : []
+  return { tools, coreNames, loadableNames }
 }
 
 export function leanProjectInstructions(files: readonly ProjectInstructionFile[]): string | undefined {
