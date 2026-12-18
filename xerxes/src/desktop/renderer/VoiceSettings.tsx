@@ -180,7 +180,7 @@ export function VoiceSettings(): ReactElement {
     </Section>
     <Section name="wake" hint="Say the name on its own, with or without “Hey”. Wake detection stays on this Mac.">
       <div className="rowlist settings-group">
-      <FieldRow id="voice-wake" title="Listen for a wake word" hint={wakeStatus === 'Storage error' ? 'Mute could not be saved. Wake is paused until you quit. Turn it off here before restarting.' : wakeStatus === 'Mic error' ? 'Check microphone access and on-device English Speech.' : 'While Xerxes is in front, unless you enable background wake.'}>
+      <FieldRow id="voice-wake" title="Listen for a wake word" hint={wakeStatus === 'Storage error' ? 'Mute could not be saved. Wake is paused until you quit. Turn it off here before restarting.' : wakeStatus === 'Mic error' ? 'Check microphone access and on-device English Speech.' : wakeStatus === 'Headset only' ? 'Paused so your Bluetooth headphones keep full audio quality. Connect another microphone to resume.' : 'While Xerxes is in front, unless you enable background wake.'}>
         <div className="voice-wake-control"><span role="status">{options && !options.apple ? 'Needs macOS 26' : !prefs.wake ? 'Off' : wakeStatus}</span>
           <Toggle id="voice-wake" on={!!prefs.wake} disabled={!prefs.wake && options?.apple !== true} change={wake => update({ wake })} /></div>
       </FieldRow>
