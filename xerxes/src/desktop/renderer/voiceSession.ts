@@ -5,6 +5,7 @@ import { prepareCallSpeech } from '../../client/callSpeech.js'
 import { voiceIntent } from '../../client/voiceIntent.js'
 import type { VoiceOrbState } from '../../client/voiceOrbMotion.js'
 import type { CallSnapshot, CallStream } from '../../mobile/voice/call/engine.js'
+import type { VoiceCaption } from '../voiceView.js'
 import { parseToolContentBlocks } from './blocks.js'
 import type { LocalSuperagentSession } from './localSuperagentClient.js'
 import type { Snapshot, Store, XerxesLike } from './store.js'
@@ -18,6 +19,20 @@ export function voiceOrbInput(call: CallSnapshot, working: boolean, failed: bool
   if (call.phase === 'speaking' && call.spokenSentence) return { state: 'speaking', level: call.outputLevel ?? 0 }
   if (!working && call.phase === 'hearing') return { state: 'hearing', level }
   return { state: working || call.phase !== 'listening' ? 'working' : 'idle', level }
+}
+
+/** Captions for the floating hands-free panel. A streaming call never fills `heard` or `reply`,
+ * so keep the words last sent and the sentence last spoken. Only a sentence that is playing
+ * becomes the reply, so one left on the snapshot after playback cannot return after a new message. */
+export function createCallCaptions() {
+  let heard = '', reply = ''
+  return {
+    sent(text: string): void { heard = text; reply = '' },
+    caption(call: CallSnapshot, activity: string): VoiceCaption {
+      if (call.phase === 'speaking' && call.spokenSentence) reply = call.spokenSentence
+      return { heard: heard || call.heard, reply: reply || call.reply, activity }
+    },
+  }
 }
 
 type Session = Pick<LocalSuperagentSession, 'getSnapshot' | 'send' | 'cancel' | 'onVoice' | 'subscribe'>

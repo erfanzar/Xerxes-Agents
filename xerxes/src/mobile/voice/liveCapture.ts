@@ -6,12 +6,15 @@ import { classifyMediaError, MicrophoneError } from './capture.js'
 export type CaptureInterruption = 'paused' | 'resumed' | 'lost'
 export interface LiveCapture {
   readonly sampleRate: number
+  /** The opened input's label; empty when the browser hides it. */
+  readonly label?: string
   onFrame(listener: (samples: Float32Array) => void): void
   onInterruption?(listener: (event: CaptureInterruption) => void): void
   resume?(): Promise<boolean>
   close(): void
 }
-export interface LiveCaptureDeps { open(signal: AbortSignal): Promise<LiveCapture> }
+/** `input` opens that exact device; omitted, the system default input. */
+export interface LiveCaptureDeps { open(signal: AbortSignal, input?: string): Promise<LiveCapture> }
 
 export const LIVE_WORKLET_URL = '/voice-worklet.js'
 const PROCESSOR = 'xerxes-pcm-capture'
@@ -21,7 +24,7 @@ export function browserLiveCaptureDeps(workletUrl: string = LIVE_WORKLET_URL): L
   const devices = (navigator as Navigator & { mediaDevices?: MediaDevices }).mediaDevices
   if (devices === undefined || typeof devices.getUserMedia !== 'function') return undefined
   return {
-    async open(signal) {
+    async open(signal, input) {
       let context: AudioContext, resumed: Promise<void>, stream: MediaStream | undefined, closed = false
       try { context = new AudioContext() } catch (e) { throw new MicrophoneError('unavailable', 'Microphone audio could not initialize.', e) }
       try { resumed = context.resume().catch(() => undefined) } catch { resumed = Promise.resolve() }
@@ -32,7 +35,7 @@ export function browserLiveCaptureDeps(workletUrl: string = LIVE_WORKLET_URL): L
         void context.close().catch(() => undefined)
       }
       signal.addEventListener('abort', closeAll, { once: true })
-      try { stream = await devices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }) }
+      try { stream = await devices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(input === undefined ? {} : { deviceId: { exact: input } }) } }) }
       catch (e) { closeAll(); throw classifyMediaError(e) }
       if (signal.aborted || closed) { for (const t of stream.getTracks()) t.stop(); closeAll(); throw new MicrophoneError('cancelled', 'The live session was cancelled.') }
       try {
@@ -66,7 +69,7 @@ export function browserLiveCaptureDeps(workletUrl: string = LIVE_WORKLET_URL): L
         context.addEventListener?.('statechange', onState)
         for (const t of tracks) { t.addEventListener?.('ended', onEnded); t.addEventListener?.('mute', onMute); t.addEventListener?.('unmute', onUnmute) }
         return {
-          sampleRate: context.sampleRate, onFrame: next => { listener = next }, onInterruption: next => { interrupted = next }, resume: tryResume,
+          sampleRate: context.sampleRate, label: tracks[0]?.label ?? '', onFrame: next => { listener = next }, onInterruption: next => { interrupted = next }, resume: tryResume,
           close: () => {
             listener = interrupted = undefined; node.port.onmessage = null
             context.removeEventListener?.('statechange', onState)

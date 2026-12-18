@@ -22,14 +22,15 @@ import { replySpeaker } from '../main/phononManifest.js'
 import { store } from './store.js'
 import { cleanTranscript, preferencesKey, readVoicePreferences, saveVoicePreferences, speechPcm, voiceChange } from './voiceInput.js'
 import { listenForWake } from './wakeWord.js'
-import { connectChatVoice, connectVoice, voiceChatProblem, voiceChatTarget, voiceOrbInput, type VoiceChat } from './voiceSession.js'
+import { HeadsetOnlyError, wakeCapture } from './wakeInput.js'
+import { connectChatVoice, connectVoice, createCallCaptions, voiceChatProblem, voiceChatTarget, voiceOrbInput, type VoiceChat } from './voiceSession.js'
 
 const mb = (n: number) => Math.round(n / 1e6)
 type Wake = { token: number; background: boolean; name: WakeName; heard: WakeWord }
 type Destination = { bridge: LocalDaemonBridge; wake?: Wake } | { chat: VoiceChat | string }
 const StartVoice = createContext<((destination: Destination) => void) | null>(null)
 export const LiveVoiceActive = createContext(false)
-type WakeLabel = 'Listening' | 'Off' | 'Mic error' | 'Storage error' | 'In call'
+type WakeLabel = 'Listening' | 'Off' | 'Mic error' | 'Storage error' | 'In call' | 'Headset only'
 export const WakeStatus = createContext<WakeLabel>('Off')
 const Stage = createContext<{ target: 'supervisor' | 'chat'; mount(node: HTMLDivElement | null): void; requests: ReactNode } | null>(null)
 export const useVoiceTarget = () => useContext(Stage)?.target
@@ -103,11 +104,17 @@ export function LiveVoiceHost({ children, requests }: { children: ReactNode; req
     setWakeStatus('Off')
     if (!wake || active || dictating || isVscodeHost()) return
     const { voice, superagentCall: call, onSuperagentEvent: onEvent } = window.xerxes
-    const capture = browserLiveCaptureDeps(new URL('./voice-worklet.js', location.href).href)
-    if (!voice || !call || !onEvent || !capture) { setWakeStatus('Mic error'); return }
+    const live = browserLiveCaptureDeps(new URL('./voice-worklet.js', location.href).href)
+    if (!voice || !call || !onEvent || !live) { setWakeStatus('Mic error'); return }
+    // Never hold a Bluetooth headset mic open: macOS would drop the headphones to low-quality call audio.
+    const capture = wakeCapture(live, () => navigator.mediaDevices.enumerateDevices(), () => readVoicePreferences().microphone)
     let disposed = false, probing = false, retryAfter = 0, generation = 0, matched = false
     let token: number | undefined
-    const failed = () => { if (!disposed) setWakeStatus('Mic error'); retryAfter = Date.now() + 15000; console.warn('Wake word paused. Check microphone access and on-device English Speech.') }
+    const failed = (error?: unknown) => {
+      retryAfter = Date.now() + 15000
+      if (error instanceof HeadsetOnlyError) { if (!disposed) setWakeStatus('Headset only'); return }
+      if (!disposed) setWakeStatus('Mic error'); console.warn('Wake word paused. Check microphone access and on-device English Speech.')
+    }
     const listener = listenForWake(capture, async clip => {
       const words = await voice('wake-recognize', { token, bytes: speechPcm(clip) })
       return typeof words === 'string' ? words : ''
@@ -227,10 +234,11 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
     // Captions go only to the floating hands-free panel, never to other workspace views.
     const captions = background && readVoicePreferences().overlayCaptions === true
     let looking = false
+    const panelCaptions = createCallCaptions()
     const captionOf = () => {
-      const call = engine!.getSnapshot(), steps = session?.getSnapshot().hub.supervisor.steps ?? []
+      const steps = session?.getSnapshot().hub.supervisor.steps ?? []
       const running = [...steps].reverse().find(step => step.state === 'running' && step.kind === 'tool')
-      return { heard: call.heard, reply: call.reply, activity: looking ? 'Looking at your screen' : running ? running.text || running.tool || 'Working' : '' }
+      return panelCaptions.caption(engine!.getSnapshot(), looking ? 'Looking at your screen' : running ? running.text || running.tool || 'Working' : '')
     }
     const paint = () => {
       if (closed || !entered || !engine) return
@@ -420,7 +428,9 @@ function LiveVoice({ destination, exit, slot, setReady, returnTo }: {
                 return
               }
             }
-            link?.transcript(cleanTranscript(text, readVoicePreferences()))
+            const words = cleanTranscript(text, readVoicePreferences())
+            panelCaptions.sent(words)
+            link?.transcript(words)
           }, interrupted: () => link?.interrupted(), failed: reason => link?.failed(reason),
         },
       })
