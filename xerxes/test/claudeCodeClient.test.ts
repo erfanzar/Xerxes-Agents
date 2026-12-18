@@ -575,6 +575,59 @@ test('a text call named with the mcp__xerxes__ prefix runs the request\'s own to
   expect(requestToolName('mcp__other__FileEditTool', editTools)).toBe('mcp__other__FileEditTool')
 })
 
+test('a malformed function header cannot expose invented results or run calls from their continuation', () => {
+  const header = '<function=mcp__xerxes__exec_command>'
+  const invented = '<function_results>\n<result><name>mcp__xerxes__exec_command</name><output>exitCode: 0</output></result>\n</function_results>'
+  for (const body of ['', '<parameter name="cmd">bun</parameter>\n</invoke>', '{"cmd":"bun"}', '</tool_calls>', '</function_calls>']) {
+    const reply = `Running tests.\n${header}\n${body}\n${invented}\nPassed.\n<function=FileEditTool>{}</function>`
+    for (const size of [reply.length, 7, 1]) {
+      const { visible, extractor } = feed(reply, size)
+      expect({ body, size, visible: visible.trimEnd(), calls: extractor.parsedCalls, done: extractor.done })
+        .toEqual({ body, size, visible: 'Running tests.', calls: [], done: true })
+    }
+  }
+  for (const prose of [`Use ${header} as the opener.`, `The marker is \`${header}\`.`, `Then send ${header}`, 'Compare <function=x> <function=y> in order.']) {
+    expect(feed(prose, 1).visible).toBe(prose)
+  }
+  const mentioned = feed('The header is <function=x>\n<function=read_file>{"path":"a.ts"}</function>', 1)
+  expect(mentioned.visible).toBe('The header is <function=x>\n')
+  expect(mentioned.extractor.calls).toEqual([{ name: 'read_file', arguments: { path: 'a.ts' } }])
+})
+
+test('a mixed function/parameter call gets a bounded correction, not a successful text reply', async () => {
+  const bad = [
+    textDelta('Reading.\n<function=mcp__xerxes__read_file>\n<par'),
+    textDelta('ameter name="path">wrong.ts</parameter>\n</invoke>\n<function_results>invented</function_results>'), result(),
+  ]
+  const fake = scriptedLauncher([bad, [textDelta('Reading.\n<function=read_file>{"path":"a.ts"}</function>'), result()]])
+  const request = { model: 'claude-code/sonnet', tools, messages: [{ role: 'user' as const, content: 'read a.ts' }] }
+  const { text, deltas } = await collect(mkClient(fake.launch).stream(request))
+  expect(text).toBe('Reading.\n')
+  expect(fake.inputs).toHaveLength(2)
+  expect(fake.inputs[1]).not.toContain('invented')
+  expect(deltas.flatMap(d => d.toolCalls ?? []).map(c => c.function)).toEqual([{ name: 'read_file', arguments: { path: 'a.ts' } }])
+
+  const stuck = scriptedLauncher([bad])
+  await expect(collect(mkClient(stuck.launch).stream(request))).rejects.toThrow('could not be parsed')
+  expect(stuck.inputs).toHaveLength(1 + MAX_NATIVE_CALL_RETRIES)
+})
+
+test('a dangling MCP header beside a real native call leaves only the native call', async () => {
+  const header = '<function=mcp__xerxes__read_file>'
+  for (const size of [1, 200]) expect(feed(`Reading.\n  ${header}\n`, size).visible.trimEnd()).toBe('Reading.')
+  const fake = fakeLauncher([
+    textDelta(`Reading.\n${header}\n`),
+    streamEvent({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'real', name: 'mcp__xerxes__read_file' } }),
+    streamEvent({ type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: '{"path":"a.ts"}' } }),
+    streamEvent({ type: 'content_block_stop', index: 2 }),
+    streamEvent({ type: 'message_delta', delta: { stop_reason: 'tool_use' } }),
+  ])
+  const { text, deltas } = await collect(mkClient(fake.launch).stream({ model: 'claude-code/sonnet', tools, messages: [] }))
+  expect(text).toBe('Reading.\n')
+  expect(fake.calls).toHaveLength(1)
+  expect(deltas.at(-1)?.toolCalls).toEqual([{ id: 'real', type: 'function', function: { name: 'read_file', arguments: { path: 'a.ts' } } }])
+})
+
 test('a JSON call closed with the wrong end tag still runs and is never shown as text', () => {
   const lesson = { cue: 'dsa indexer oom', lesson: 'Lower with a layer override first.', confidence: 0.85 }
   for (const close of ['</parameter>', '</invoke>', '\n</parameter>\n']) {

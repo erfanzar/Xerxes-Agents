@@ -242,13 +242,18 @@ const CALL_BLOCK_OPEN = '<tool_calls>'
 const CALL_BLOCK_CLOSE = '</tool_calls>'
 const PRE_CALLS_OPEN = '<pre_tool_calls>'
 const PRE_CALLS_CLOSE = '</pre_tool_calls>'
+const CALL_WRAPPERS = [
+  CALL_BLOCK_OPEN, CALL_BLOCK_CLOSE, PRE_CALLS_OPEN, PRE_CALLS_CLOSE,
+  '<function_calls>', `<${NS}function_calls>`, '</function_calls>', `</${NS}function_calls>`,
+] as const
 const OPENERS = [
-  CALL_BLOCK_OPEN, CALL_BLOCK_CLOSE, PRE_CALLS_OPEN, PRE_CALLS_CLOSE, '<function=', BARE_FUNCTION,
-  '<invoke name="', `<${NS}invoke name="`, '<function_calls>', `<${NS}function_calls>`,
-  '</function_calls>', `</${NS}function_calls>`, REMINDER_OPEN, ...ORPHAN_PARAMETER, ...ORPHAN_CLOSE,
+  ...CALL_WRAPPERS, '<function=', BARE_FUNCTION, '<invoke name="', `<${NS}invoke name="`,
+  REMINDER_OPEN, ...ORPHAN_PARAMETER, ...ORPHAN_CLOSE,
 ] as const
 const INVOKE = /^<(antml:)?invoke name="([^"]+)"\s*>([\s\S]*?)<\/(?:antml:)?invoke>$/
-const HELD = [...OPENERS, '<tool_result', '<function_results', `<${NS}function_results`, '<system>']
+const RESULT_OPENERS = ['<tool_result', `<${NS}tool_result`, '<function_results', `<${NS}function_results`, '<system>']
+const HELD = [...OPENERS, ...RESULT_OPENERS]
+const FUNCTION_BOUNDARIES = [...CALL_WRAPPERS, ...ORPHAN_PARAMETER, '<parameter=', ...ORPHAN_CLOSE, ...RESULT_OPENERS]
 const IMAGINED_RESULT = /<(?:antml:)?(?:tool_result|function_results|system(?=[\s>]))/
 const PARAMETER = /<(?:antml:)?parameter name="([^"]+)"\s*>([\s\S]*?)<\/(?:antml:)?parameter>/g
 const FUNCTION_HEADER = /<function=([^>\s]+)>/y
@@ -399,6 +404,7 @@ export class FunctionCallExtractor {
   private cut = false
   private closeScan: (Omit<BodyScan, 'index'> & { readonly opener: string }) | undefined
   private last = ''
+  private lineStart = true
   private readonly seen = new Set<string>()
   private readonly found: ExtractedCall[] = []
   private readonly tagOpeners: readonly string[]
@@ -465,6 +471,7 @@ export class FunctionCallExtractor {
         return visible
       }
       const cutOff = (): string => { this.cut = true; this.pending = ''; return visible }
+      const endReply = (): string => { this.finished = true; this.pending = ''; return visible }
       const mentioned = () => { visible += this.prose(opener); this.advance(at + opener.length) }
 
       if (opener === PRE_CALLS_OPEN || opener === PRE_CALLS_CLOSE) {
@@ -473,7 +480,7 @@ export class FunctionCallExtractor {
         continue
       }
       if (opener.startsWith('</')) {
-        if (this.found.length) { this.finished = true; this.pending = ''; return visible }
+        if (this.found.length) return endReply()
         this.advance(at + opener.length)
         continue
       }
@@ -490,9 +497,7 @@ export class FunctionCallExtractor {
         const stop = fragmentEnd(this.pending, at)
         if (stop >= 0) { this.advance(stop); continue }
         const closed = PARAMETER_CLOSE.some(c => this.pending.includes(c, at))
-        const lead = this.pending.slice(0, at)
-        const startsLine = /\n[ \t]*$/.test(lead) || (/^[ \t]*$/.test(lead) && (this.last === '' || this.last === '\n'))
-        if (!closed && ((!startsLine && this.callOpenerAfter(at + opener.length) >= 0) || (end && !end.truncated))) { mentioned(); continue }
+        if (!closed && ((!this.startsLine(at) && this.callOpenerAfter(at + opener.length) >= 0) || (end && !end.truncated))) { mentioned(); continue }
         if (!end) return hold()
         this.pending = ''
         return visible
@@ -535,8 +540,15 @@ export class FunctionCallExtractor {
         if (scan.index === -1) {
           if (!end) return hold(scan)
           if (end.truncated || scan.depth > 0 || scan.inString) return cutOff()
+          if (legacy && name.startsWith(CLAUDE_CODE_TOOL_PREFIX) && this.startsLine(at) && !this.pending.slice(bodyStart).trim()) return endReply()
           const call = scan.opened ? asCall(this.pending.slice(bodyStart)) : undefined
           if (call) { this.record(call); this.pending = ''; return visible }
+        } else if (scan.index === NOT_A_CALL && legacy && this.pending[scan.position] === '<') {
+          // A new protocol marker before the function closes (e.g. invoke parameters,
+          // a wrapper close or a result) is not prose. Never scan past it for more calls.
+          const tail = this.pending.slice(scan.position)
+          if (FUNCTION_BOUNDARIES.some(marker => tail.startsWith(marker))) return endReply()
+          if (!end && FUNCTION_BOUNDARIES.some(marker => marker.startsWith(tail))) return hold(scan)
         } else if (scan.index >= 0) {
           const call = asCall(this.pending.slice(bodyStart, scan.index))
           if (call) {
@@ -546,7 +558,7 @@ export class FunctionCallExtractor {
             continue
           }
         }
-        if (this.afterCall && !legacy) { this.finished = true; this.pending = ''; return visible }
+        if (this.afterCall && !legacy) return endReply()
         mentioned()
         continue
       }
@@ -588,7 +600,13 @@ export class FunctionCallExtractor {
     return { name, arguments: parse.arguments, ...argumentsErrorField(parse) }
   }
 
+  private startsLine(at: number): boolean {
+    while (at > 0 && (this.pending[at - 1] === ' ' || this.pending[at - 1] === '\t')) at -= 1
+    return at === 0 ? this.lineStart : this.pending[at - 1] === '\n'
+  }
+
   private advance(to: number): void {
+    this.lineStart = this.startsLine(to)
     if (to > 0) this.last = this.pending[to - 1]!
     this.pending = this.pending.slice(to)
   }
@@ -740,8 +758,8 @@ function usageOf(value: unknown): TokenUsage | undefined {
 
 export class NativeToolsUnavailable extends Error {}
 export const MAX_NATIVE_CALL_RETRIES = 2
-export const NATIVE_CALL_CORRECTION = '[harness] Your previous reply to this turn was rejected before anyone saw it: it '
-  + 'called a tool with native <function_calls>/<invoke> syntax, which cannot run here and fails the whole turn. '
+export const NATIVE_CALL_CORRECTION = '[harness] Your tool call could not be parsed. No tool ran. '
+  + 'Do not mix native <function_calls>/<invoke> syntax with JSON calls or write tool results yourself. '
   + 'Write the reply again. Call tools only as lines of the form <function=TOOL_NAME>{"arg": "value"}</function>, '
   + 'one per call, or answer in plain text.'
 
@@ -1032,6 +1050,9 @@ export class ClaudeCodeClient implements LlmClient {
         function: { name: requestToolName(c.name, tools), arguments: c.arguments },
         ...(c.argumentsError === undefined ? {} : { argumentsError: c.argumentsError }),
       }))]
+      // Stopping at malformed markup with no real call must request a correction, not
+      // complete the turn with just the introductory prose. Never retry a valid batch.
+      if (extractor.done && !toolCalls.length) throw claudeCodeFailure('The model’s tool call could not be parsed. No tool ran.')
       usage ??= streamed
       if (usage) yield { usage }
       yield { ...(toolCalls.length ? { toolCalls } : {}), finishReason: toolCalls.length ? 'tool_calls' : extractor.cutOff || nativeCutOff || stopReason === 'max_tokens' ? 'length' : 'stop' }
