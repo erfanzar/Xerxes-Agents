@@ -63,6 +63,11 @@ async function fixture(preferred?: () => Promise<string | undefined>, options: {
   }
   return {
     dir, profiles, save, seen, events, local, remote, forwarding, remoteRuntime, created, authorize, turn,
+    // The client socket can close before the daemon removes its relay binding.
+    bindingLost: () => {
+      const session = remoteRuntime.listSessions().find(s => s.id === created.session_id)
+      return session !== undefined && bindings.lost(session)
+    },
     hold: () => { hold = true }, release: () => { hold = false }, aborted: () => aborted, fallback: () => fallback,
     async close() { await forwarding.disconnect(); local.dispose(); remote.dispose(); await localServer.stop(); await remoteServer.stop(); await localRuntime.shutdown(); await remoteRuntime.shutdown(); bindings.close(); await rm(dir, { recursive: true, force: true }) },
   }
@@ -256,7 +261,7 @@ test('a brief drop of the link to the host does not end access: the next turn st
     const { sessionKey } = await f.forwarding.inspect()
     await f.turn(); const before = f.seen.length
     const transport = f.remote as unknown as { socket: { destroy(): void } | null }, dropped = transport.socket
-    dropped?.destroy(); await until(() => transport.socket !== dropped)
+    dropped?.destroy(); await until(() => transport.socket !== dropped && f.bindingLost())
     await f.remote.call('initialize', { session_key: sessionKey, resume_session_id: f.created.session_id })
     expect((await f.forwarding.inspect()).source).toBe('local-unavailable')
     expect(await f.forwarding.follow()).toEqual({ status: 'bound' })
@@ -273,7 +278,7 @@ test('a link that drops mid-turn is restored while the turn runs, and the turn f
     f.hold(); await f.remote.call('turn.submit', { text: 'Long answer', submission_id: crypto.randomUUID() })
     await until(() => f.seen.length > 0); f.release()
     const transport = f.remote as unknown as { socket: { destroy(): void } | null }, dropped = transport.socket
-    dropped?.destroy(); await until(() => transport.socket !== dropped)
+    dropped?.destroy(); await until(() => transport.socket !== dropped && f.bindingLost())
     await f.remote.call('initialize', { session_key: sessionKey, resume_session_id: f.created.session_id })
     const session = () => f.remoteRuntime.listSessions().find(s => s.id === f.created.session_id)!
     expect(session().activeTurnId).not.toBe('')
