@@ -27,7 +27,7 @@ const tick = async (n = 16): Promise<void> => { for (let i = 0; i < n; i += 1) a
 
 const agyBinding: AcpSessionBinding = {
   session_id: 'sess-agy-1', agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp',
-  cwd: '/workspace/prismcore', external_session_id: 'eaa65661-2d98-4bac-9995-0588436d16d8', connected: true, command: 'agy acp',
+  cwd: '/workspace/demoapp', external_session_id: 'eaa65661-2d98-4bac-9995-0588436d16d8', connected: true, command: 'agy acp',
   current_model: 'gemini-4-neon-xhigh', current_model_name: 'Gemini 4 Neon',
   models: [
     { id: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon', description: 'Flagship reasoning' },
@@ -43,12 +43,12 @@ const agyBinding: AcpSessionBinding = {
 
 const claudeBinding: AcpSessionBinding = {
   session_id: 'sess-claude-1', agent_id: 'claude-code', name: 'Claude Code', provider: 'claude-code', transport: 'claude-stream-json',
-  cwd: '/workspace/prismcore', connected: true, available_commands: [{ name: 'compact', description: 'Compact context', kind: 'command', source: 'Claude Code' }],
+  cwd: '/workspace/demoapp', connected: true, available_commands: [{ name: 'compact', description: 'Compact context', kind: 'command', source: 'Claude Code' }],
 }
 
 const customSwarmAcpBinding: AcpSessionBinding = {
   session_id: 'sess-custom-1', agent_id: 'custom-acp', name: 'Custom Swarm ACP', provider: 'acp', transport: 'acp',
-  cwd: '/workspace/prismcore', connected: true, available_commands: [{ name: 'swarm', description: 'Start a swarm', kind: 'command', source: 'Custom' }],
+  cwd: '/workspace/demoapp', connected: true, available_commands: [{ name: 'swarm', description: 'Start a swarm', kind: 'command', source: 'Custom' }],
 }
 
 const agyMembers: readonly SwarmMemberSnapshot[] = [
@@ -59,7 +59,7 @@ const agyMembers: readonly SwarmMemberSnapshot[] = [
 ]
 
 const agySwarmStatus: SwarmStatusSnapshot = {
-  active: true, session_id: 'sess-agy-1', title: 'Prismcore Parity Swarm', board: 'local',
+  active: true, session_id: 'sess-agy-1', title: 'DemoApp Parity Swarm', board: 'local',
   open_board: '[Open the Immortals UI](sidecar://immortals/board/?auto_open=false)', head: 9, overview: null,
   channels: [{ name: 'main', topic: 'Shared Immortals board', created_by: 'coordinator', archived: false, subscriber_count: 4 }],
   members: agyMembers,
@@ -71,8 +71,8 @@ function createBridge(overrides: Partial<Record<string, (params: Record<string, 
     if (method === 'initialize') {
       return {
         ok: true, session_id: 'sess-agy-1', session_key: String(params.session_key ?? 'desktop-agy-test'),
-        cwd: '/workspace/prismcore', model: 'claude-opus-4-6', acp_binding: agyBinding,
-        session: { id: 'sess-agy-1', title: 'Antigravity Parity Session', cwd: '/workspace/prismcore', model: 'claude-opus-4-6', messages: [], acp_binding: agyBinding },
+        cwd: '/workspace/demoapp', model: 'claude-opus-4-6', acp_binding: agyBinding,
+        session: { id: 'sess-agy-1', title: 'Antigravity Parity Session', cwd: '/workspace/demoapp', model: 'claude-opus-4-6', messages: [], acp_binding: agyBinding },
       }
     }
     if (method === 'acp.agents') return { ok: true, agents: [], active: agyBinding }
@@ -92,7 +92,7 @@ function createBridge(overrides: Partial<Record<string, (params: Record<string, 
 
 const sampleSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   ...new Store().getSnapshot(),
-  connection: 'online', noWorkspace: false, cwd: '/workspace/prismcore', branch: 'main',
+  connection: 'online', noWorkspace: false, cwd: '/workspace/demoapp', branch: 'main',
   currentId: 'sess-agy-1', currentTitle: 'Antigravity Parity Session', sessionKey: 'desktop-agy-test', model: 'native-xerxes-model',
   models: [{ id: 'native-xerxes-model', provider: 'Xerxes', label: 'Native Xerxes Model' }, { id: 'gpt-6.2-astra', provider: 'OpenAI', label: 'GPT 6.2 Astra' }],
   acpBinding: agyBinding, swarm: agySwarmStatus, ...overrides,
@@ -235,7 +235,7 @@ describe('Track B — Antigravity ACP Swarm, Alt+S, Links, Artifacts & Subagents
     expect(linkTargetOf('conversation://')).toEqual({ kind: 'inert' })
     expect(linkTargetOf('conversation://../../etc/passwd')).toEqual({ kind: 'inert' })
 
-    const snapWithFleet = sampleSnapshot({ fleet: [{ id: 'sub-9999-aaaa', key: 'sub-9999-aaaa', title: 'Security Auditor', status: 'working', age: '1m', current: false, kind: 'subagent', turns: 1, messages: 2, cwd: '/workspace/prismcore', untitled: false }] })
+    const snapWithFleet = sampleSnapshot({ fleet: [{ id: 'sub-9999-aaaa', key: 'sub-9999-aaaa', title: 'Security Auditor', status: 'working', age: '1m', current: false, kind: 'subagent', turns: 1, messages: 2, cwd: '/workspace/demoapp', untitled: false }] })
     expect(resolveConversationTarget('2c8b0f21-8b42-4c7a-9e01-123456789abc', snapWithFleet)).toEqual({ kind: 'swarm_member', memberName: 'tx-config' })
     expect(resolveConversationTarget('sub-9999-aaaa', snapWithFleet)).toEqual({ kind: 'subagent', agentId: 'sub-9999-aaaa' })
     expect(resolveConversationTarget('unknown-conv-id', snapWithFleet)).toEqual({ kind: 'swarm_board' })
@@ -299,7 +299,7 @@ describe('Track B — Antigravity ACP Swarm, Alt+S, Links, Artifacts & Subagents
       input: JSON.stringify({ Path: '/opt/mock/.gemini/antigravity/brain/eaa65661-2d98-4bac-9995-0588436d16d8/dashboard_preview.html', Target: '<h1>Old</h1>', Replacement: '<h1>New</h1>' }),
     }
     expect(artifactOfTool(brainEdit)).toEqual({ id: 'agy:dashboard_preview.html', title: 'Dashboard Preview', version: 1, action: 'updated', kind: 'html' })
-    expect(artifactOfTool({ id: 'wf-2', verb: 'write_file', arg: '', dur: '0.1s', state: 'done', name: 'write_file', input: JSON.stringify({ Path: '/workspace/prismcore/src/index.ts', Content: 'export const x = 1\n' }), output: 'ok' })).toBeNull()
+    expect(artifactOfTool({ id: 'wf-2', verb: 'write_file', arg: '', dur: '0.1s', state: 'done', name: 'write_file', input: JSON.stringify({ Path: '/workspace/demoapp/src/index.ts', Content: 'export const x = 1\n' }), output: 'ok' })).toBeNull()
 
     expect(artifactFromToolResultPayload({ name: 'write_file', artifact_id: 'agy:audit_report.md', return_value: 'Wrote file', permitted: true })).toEqual({ id: 'agy:audit_report.md', title: 'Audit Report', version: 1, action: 'created', kind: 'markdown' })
     expect(artifactFromToolResultPayload({ name: 'ArtifactTool', return_value: 'Created artifact "Architecture Spec" (id art-77, version 2).', permitted: true })).toEqual({ id: 'art-77', title: 'Architecture Spec', version: 2, action: 'created', kind: 'markdown' })

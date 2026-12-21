@@ -170,7 +170,7 @@ const OBSERVABILITY_SPECS = {
   enableTracing: bool(false), enableMetrics: bool(true), enableProfiling: bool(false),
   traceEndpoint: optStr(), metricsEndpoint: optStr(), serviceName: str('xerxes'),
   // Keep in sync with xerxes/package.json "version"; bundled runtime cannot read package.json at load time.
-  serviceVersion: str('0.10.4'), enableRequestLogging: bool(true), enableResponseLogging: bool(false), enableFunctionLogging: bool(true),
+  serviceVersion: str('0.10.5'), enableRequestLogging: bool(true), enableResponseLogging: bool(false), enableFunctionLogging: bool(true),
 }
 export class ObservabilityConfig {
   readonly enableTracing!: boolean; readonly enableMetrics!: boolean; readonly enableProfiling!: boolean

@@ -1006,9 +1006,9 @@ html,body,#root,.app.atelier,:root[data-backdrop] :is(body,#root,.app.atelier),:
   & .output-row__text{display:grid;gap:1px;min-width:0}
   & .delegation-menu__foot code{font-family:var(--mono);font-size:var(--ui-small)}
   & .appbanner__text{min-width:0;flex:1 1 280px}
-  & .provgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:8px;margin:var(--s-2) 0 var(--s-4)}
+  & .provgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:8px;margin:var(--s-2) 0 var(--s-4)}
   & .provcard__text{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 auto}
-  & .provcard__title{display:flex;align-items:center;gap:8px;min-width:0}
+  & .provcard__title{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
   & .provider-accounts__gemini{&>p{grid-column:1/-1;margin:0;color:var(--x-secondary);font:var(--t-caption);line-height:1.5}& .palette__in{box-sizing:border-box;min-width:0;width:100%}}
   & .provider-accounts__signin>p{margin:0;color:var(--x-secondary);font:var(--t-caption);line-height:1.5}
   & .hub-notice__target code{font:var(--t-num)}

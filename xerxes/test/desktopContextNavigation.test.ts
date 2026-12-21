@@ -19,7 +19,7 @@ test('context keys and labels tell two folders on one host apart', () => {
   expect(contextKey(machine)).not.toBe(contextKey({ ...machine, workspacePath: '/other' }))
   expect(contextKey(machine)).toBe(contextKey({ ...machine, alias: 'renamed', workspacePath: '/repo/' }))
   expect(contextKey(null)).toBe('local')
-  expect(contextLabel('v5p-128-dev', '/srv/dev/prismcore/')).toBe('v5p-128-dev · prismcore')
+  expect(contextLabel('v5p-128-dev', '/srv/dev/demoapp/')).toBe('v5p-128-dev · demoapp')
   expect(contextLabel('host', '/')).toBe('host · SSH')
 })
 

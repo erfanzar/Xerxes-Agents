@@ -63,7 +63,10 @@ export async function buildVoiceAssets(outputDirectory: string): Promise<string[
     copyOnnxAssets(outputDirectory),
     ...VOICE_WORKERS.map(([entry, name]) => runBunBuild({
       entrypoints: [join(sourceDirectory, entry)], outdir: outputDirectory, target: 'browser', format: 'esm', minify: true,
-      naming: { entry: name }, define: { 'process.env.NODE_ENV': JSON.stringify('production') }, plugins: [TRANSFORMERS_STUB_PLUGIN],
+      naming: { entry: name },
+      // Browser workers use URLs for assets, not the build machine's module directories.
+      define: { 'process.env.NODE_ENV': JSON.stringify('production'), __dirname: JSON.stringify('.') },
+      plugins: [TRANSFORMERS_STUB_PLUGIN],
     }, `${name} build`)),
   ])
   return ortFiles

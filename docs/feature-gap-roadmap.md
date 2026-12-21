@@ -41,7 +41,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 1. Background shells that feel dependable
 
-**Existing:** [backgroundCommands.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/tools/backgroundCommands.ts), [processTools.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/tools/processTools.ts), and [terminalRegistry.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/runtime/terminalRegistry.ts). Commands can background explicitly or after foreground patience expires; check/kill tools and an F8 panel exist. Buffers are bounded. Subprocess handles are process-local. The current checkout also persists bounded terminal output and outcomes in runHistory.ts and exposes archived output through F8. Remaining work is durable log cursors, retention, stronger process identity and model completion delivery.
+**Existing:** [backgroundCommands.ts](../xerxes/src/tools/backgroundCommands.ts), [processTools.ts](../xerxes/src/tools/processTools.ts), and [terminalRegistry.ts](../xerxes/src/runtime/terminalRegistry.ts). Commands can background explicitly or after foreground patience expires; check/kill tools and an F8 panel exist. Buffers are bounded. Subprocess handles are process-local. The current checkout also persists bounded terminal output and outcomes in runHistory.ts and exposes archived output through F8. Remaining work is durable log cursors, retention, stronger process identity and model completion delivery.
 
 **Desired workflow:** “Run the tests; keep working; tell me when they finish.” The agent receives one completion event and the user can open output or stop the process immediately.
 
@@ -66,7 +66,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 3. One scheduling product, using the existing engines
 
-**Existing:** [cron/scheduler.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/cron/scheduler.ts) executes persisted cron jobs through the daemon. `/cron` supports management and manual runs. [runtime/scheduler.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/runtime/scheduler.ts) and [scheduleCommand.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/runtime/scheduleCommand.ts) separately persist trigger/task events. A complete default automatic runner for that second store was not identified. The remote cron tool also has an injected host-port contract; its existence is not proof of default model exposure.
+**Existing:** [cron/scheduler.ts](../xerxes/src/cron/scheduler.ts) executes persisted cron jobs through the daemon. `/cron` supports management and manual runs. [runtime/scheduler.ts](../xerxes/src/runtime/scheduler.ts) and [scheduleCommand.ts](../xerxes/src/runtime/scheduleCommand.ts) separately persist trigger/task events. A complete default automatic runner for that second store was not identified. The remote cron tool also has an injected host-port contract; its existence is not proof of default model exposure.
 
 **Current reliability foundation:** The checkout now passes AbortSignal to the runner, retains active ownership until the actual promise settles, caps concurrency and shares admission with manual runs. Preserve these changes and verify them through the complete scheduling product. Remaining gaps include reconciling stores, delivery recovery, timezone/misfire policy and discoverable management. Do not reintroduce timeout-based lease release while work remains active.
 
@@ -112,7 +112,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 7. Managed workspaces for parallel agents
 
-**Existing:** Workspace/worktree primitives exist, but [agentOps.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/tools/claudeTools/agentOps.ts) currently rejects requested agent isolation. Manual worktree support is not equivalent to integrated per-agent isolation.
+**Existing:** Workspace/worktree primitives exist, but [agentOps.ts](../xerxes/src/tools/claudeTools/agentOps.ts) currently rejects requested agent isolation. Manual worktree support is not equivalent to integrated per-agent isolation.
 
 **Desired workflow:** Spawn two coding agents without both editing the same checkout, then inspect each result before combining changes.
 
@@ -122,7 +122,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 8. Swarm task ownership and recovery
 
-**Existing:** Subagents, messaging, waits and retry exist. [durableTaskRuntime.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/tasks/durableTaskRuntime.ts) already implements dependency checks and leases. Some pause/resume and saved replay paths are not exposed in the current UI.
+**Existing:** Subagents, messaging, waits and retry exist. [durableTaskRuntime.ts](../xerxes/src/tasks/durableTaskRuntime.ts) already implements dependency checks and leases. Some pause/resume and saved replay paths are not exposed in the current UI.
 
 **Desired workflow:** See each agent's assigned task, dependency, current blocker, result and reviewer—not repeated raw tool output.
 
@@ -132,7 +132,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 9. Agent intelligence and measurable efficiency
 
-**Existing:** [intelligence.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/agents/intelligence.ts) in the current checkout maps tiers to model behavior. Configuration is ahead of discoverable UI controls.
+**Existing:** [intelligence.ts](../xerxes/src/agents/intelligence.ts) in the current checkout maps tiers to model behavior. Configuration is ahead of discoverable UI controls.
 
 **Desired workflow:** Set swarm defaults to economical, balanced or maximum capability, allow per-agent overrides, and see what actually ran.
 
@@ -142,7 +142,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 10. Checkpoint and rewind as a usable workflow
 
-**Existing:** [snapshots.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/session/snapshots.ts) and [snapshotDiff.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/session/snapshotDiff.ts) provide substantial infrastructure. `/snapshot`, `/snapshots` and rollback exist; automatic pre-turn capture is opt-in. A UI rollback-diff path explicitly reports that snapshot diffs are not exposed.
+**Existing:** [snapshots.ts](../xerxes/src/session/snapshots.ts) and [snapshotDiff.ts](../xerxes/src/session/snapshotDiff.ts) provide substantial infrastructure. `/snapshot`, `/snapshots` and rollback exist; automatic pre-turn capture is opt-in. A UI rollback-diff path explicitly reports that snapshot diffs are not exposed.
 
 **Implementation:** Add a turn-linked timeline with changed files and diff preview. Separate restoring files, branching conversation and combined restoration so the user knows the scope. Offer selected-file restore, pre-restore backup and recovery from that backup. Detect concurrent edits since the checkpoint instead of silently replacing another agent's work. Show excluded files and capture failures.
 
@@ -166,7 +166,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 13. Hooks you can inspect and debug
 
-**Existing:** [shellHooks.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/extensions/shellHooks.ts), hook runners and bootstrap loading already exist, including workspace trust handling.
+**Existing:** [shellHooks.ts](../xerxes/src/extensions/shellHooks.ts), hook runners and bootstrap loading already exist, including workspace trust handling.
 
 **Implementation:** Add `/hooks` inventory showing lifecycle event, source configuration, enabled/trusted state and last result. Provide schema validation, a preview/dry-run mode where meaningful, bounded output, timeouts and a recent-failures view. Clearly distinguish observational hooks from hooks that can block an operation. Do not reorder security checks to make hook integration easier.
 
@@ -174,7 +174,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 14. Default semantic navigation and diagnostics
 
-**Existing:** LSP tools accept an injected host adapter; that is not a bundled working language-server connection. [editDiagnostics.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/runtime/editDiagnostics.ts) already provides checker-based diagnostics.
+**Existing:** LSP tools accept an injected host adapter; that is not a bundled working language-server connection. [editDiagnostics.ts](../xerxes/src/runtime/editDiagnostics.ts) already provides checker-based diagnostics.
 
 **Implementation:** Add a Bun-native JSON-RPC stdio language-server host with per-workspace lifecycle, configured server commands and capability discovery. Implement document versions, cancellation, definitions, references, hover and symbols before broader refactoring actions. Feed version-matched diagnostics into the existing edit-diagnostics presentation. Missing server binaries should yield installation/configuration guidance, not a fictional successful fallback.
 
@@ -190,7 +190,7 @@ P0 means reliability prerequisite; P1 means the first usable release; P2 means t
 
 ## 16. Continue the same session remotely
 
-**Existing:** [remote/ssh.ts](/Users/erfan/Documents/Projects/Xerxes-Agents/xerxes/src/remote/ssh.ts), daemon interfaces and channels are useful building blocks. They do not by themselves establish a phone/browser continuation experience for the same live session.
+**Existing at the time of this audit:** `xerxes/src/remote/ssh.ts` (since removed), daemon interfaces and channels are useful building blocks. They do not by themselves establish a phone/browser continuation experience for the same live session.
 
 **Implementation:** Define an authenticated attach protocol with session identity, event cursor, reconnect and a single control owner. Start with a remote terminal client over an explicit connection. Route approvals to an identified active controller and reconcile stale clients. Add a browser/mobile client only after attach semantics work. Public tunneling or cloud hosting is separate infrastructure with explicit setup, not an implied consequence of enabling remote access.
 

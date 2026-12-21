@@ -96,7 +96,7 @@ describe('T3 Code Sidebar V2 inbox logic', () => {
   test('ProjectMonogram shows real discovered project logos and renders nothing (pure text) when absent', async () => {
     expect(monogramForProject('Xerxes-Agents').text).toBe('XA')
     expect(monogramForProject('t3code').text).toBe('T3')
-    expect(render(createElement(ProjectMonogram, { name: 'prismcore', seed: '/workspace/prismcore' }))).toBe('')
+    expect(render(createElement(ProjectMonogram, { name: 'demoapp', seed: '/workspace/demoapp' }))).toBe('')
     setProjectIconCacheForTests({ '/workspace/Xerxes-Agents': 'data:image/png;base64,iVBORw0KGgo=' })
     const logoHtml = render(createElement(ProjectMonogram, { name: 'Xerxes-Agents', seed: '/workspace/Xerxes-Agents', size: 16 }))
     expectMarkupContainsAll(logoHtml, ['data-slot="project-favicon"', 'src="data:image/png;base64,iVBORw0KGgo="'])
@@ -181,9 +181,9 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
         ],
       },
       {
-        kind: 'context' as const, key: 'v5p-128-dev\u0000/srv/prismcore', host: 'v5p-128-dev', folder: 'prismcore', label: 'v5p-128-dev · prismcore', cwd: '/srv/prismcore',
-        context: { id: 9, label: 'v5p-128-dev · prismcore', workspace: '/srv/prismcore', workspacePath: '/srv/prismcore', remote: true, alias: 'v5p-128-dev', sessions: [] } as never,
-        rows: [{ id: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/prismcore' }],
+        kind: 'context' as const, key: 'v5p-128-dev\u0000/srv/demoapp', host: 'v5p-128-dev', folder: 'demoapp', label: 'v5p-128-dev · demoapp', cwd: '/srv/demoapp',
+        context: { id: 9, label: 'v5p-128-dev · demoapp', workspace: '/srv/demoapp', workspacePath: '/srv/demoapp', remote: true, alias: 'v5p-128-dev', sessions: [] } as never,
+        rows: [{ id: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/demoapp' }],
       },
     ]
     const grouped = groupSectionsByMachine(sections)
@@ -197,12 +197,12 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
 
     const html = renderSidebar({ inbox: { ...inbox, settledOpen: true }, sections, allRows: [
       ...sections[0]!.rows.map(row => ({ ...row, key: row.id, age: 'now', current: false, turns: 2 })),
-      { id: 'rem-1', key: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/prismcore', age: '1m', turns: 1, current: false, contextId: 9 },
+      { id: 'rem-1', key: 'rem-1', title: 'Swarm Bug Review', status: 'working', cwd: '/srv/demoapp', age: '1m', turns: 1, current: false, contextId: 9 },
     ] })
     expect(html).toContain('Open This Mac · Xerxes-Agents (/workspace/Xerxes-Agents)')
     expect(html.match(/>Match T3 Code UI</g)).toHaveLength(1)
     expect(html.indexOf('Settled threads')).toBeLessThan(html.indexOf('Match T3 Code UI'))
-    expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/prismcore"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
+    expectMarkupContainsAll(html, ['data-sidebar-view="folders"', 'data-machine-grouped="true"', 'data-machine-group="This Mac"', 'data-machine-group="v5p-128-dev"', 'data-project-folder="/workspace/Xerxes-Agents"', 'data-project-folder="/srv/demoapp"', 'Match T3 Code UI', 'Swarm Bug Review', 'data-brand-provider="xerxes"'])
     expectNoHex(html)
   })
 
@@ -387,22 +387,22 @@ describe('T3 Code Shell, Sidebar V2, Breadcrumb Header & Panels', () => {
     expect(brandProviderOf('xerxes')).toBe('xerxes')
 
     const now = Date.now()
-    recordThreadMetaObservations([{ id: 'pin-offline-agy', title: 'Update EasyDeL TPU Slice Serving (offline)', cwd: '/srv/easydel-src', host: 'prism-v5p-1024_3', provider: 'antigravity', authoritativeProvider: true, status: 'idle', activeAt: now - 15 * 60_000 }], now)
+    recordThreadMetaObservations([{ id: 'pin-offline-agy', title: 'Update EasyDeL TPU Slice Serving (offline)', cwd: '/srv/easydel-src', host: 'demo-v5p-1024_3', provider: 'antigravity', authoritativeProvider: true, status: 'idle', activeAt: now - 15 * 60_000 }], now)
     const snap = makeSnapshot({
-      cwd: '/srv/easydel-src', contextHost: 'prism-v5p-128_dev_1', currentId: 'thr-active-ssh', currentTitle: 'Transforming Qwen Into Loop Transformer',
+      cwd: '/srv/easydel-src', contextHost: 'demo-v5p-128_dev_1', currentId: 'thr-active-ssh', currentTitle: 'Transforming Qwen Into Loop Transformer',
       turnActive: true, turnStartedAt: now - 1871_000, turnSeconds: 1871,
       acpBinding: { session_id: 'thr-active-ssh', agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp', cwd: '/srv/easydel-src', connected: true },
     })
     const html = renderSidebar({
       snap, inbox: parseThreadInboxState({ viewMode: 'inbox', settledOpen: true, pinnedIds: ['thr-active-ssh', 'pin-remote-working', 'pin-offline-agy'] }),
       allRows: [
-        { id: 'thr-active-ssh', key: 'thr-active-ssh', title: 'Transforming Qwen Into Loop Transformer', status: 'working', age: '31m 11s', turnStartedAt: now - 1871_000, current: true, turns: 4, cwd: '/srv/easydel-src', host: 'prism-v5p-128_dev_1', branch: 'main', provider: 'antigravity' },
-        { id: 'pin-remote-working', key: 'pin-remote-working', title: 'Update EasyDeL TPU Slice Serving', status: 'working', age: '', turnStartedAt: now - 125_000, current: false, turns: 0, cwd: '/srv/easydel-src', host: 'prism-v5p-1024_2', provider: 'antigravity', contextId: -2 },
-        { id: 'unpinned-ssh', key: 'unpinned-ssh', title: 'Add Inkling 2 to EasyDeL', status: 'idle', age: '42m', current: false, turns: 2, cwd: '/srv/easydel-src', host: 'prism-v5p-128_dev_1', provider: 'claude-code' },
+        { id: 'thr-active-ssh', key: 'thr-active-ssh', title: 'Transforming Qwen Into Loop Transformer', status: 'working', age: '31m 11s', turnStartedAt: now - 1871_000, current: true, turns: 4, cwd: '/srv/easydel-src', host: 'demo-v5p-128_dev_1', branch: 'main', provider: 'antigravity' },
+        { id: 'pin-remote-working', key: 'pin-remote-working', title: 'Update EasyDeL TPU Slice Serving', status: 'working', age: '', turnStartedAt: now - 125_000, current: false, turns: 0, cwd: '/srv/easydel-src', host: 'demo-v5p-1024_2', provider: 'antigravity', contextId: -2 },
+        { id: 'unpinned-ssh', key: 'unpinned-ssh', title: 'Add Inkling 2 to EasyDeL', status: 'idle', age: '42m', current: false, turns: 2, cwd: '/srv/easydel-src', host: 'demo-v5p-128_dev_1', provider: 'claude-code' },
         { id: 'unpinned-local', key: 'unpinned-local', title: 'Read TPU Setup Script', status: 'idle', age: '1h', current: false, turns: 1, cwd: '/workspace/EasyDeL', host: 'This Mac', provider: 'xerxes', contextId: 1 },
       ],
     })
-    expectMarkupContainsAll(html, ['data-thread-id="thr-active-ssh"', 'data-thread-id="pin-remote-working"', 'data-thread-id="pin-offline-agy"', 'data-thread-status="offline"', 'Update EasyDeL TPU Slice Serving (offline)', 'data-brand-provider="antigravity"', 'data-brand-provider="claude-code"', 'data-brand-provider="xerxes"', '· prism-v5p-128_dev_1', '· prism-v5p-1024_2', '· prism-v5p-1024_3', '· This Mac', 'aria-label="Unpin Update EasyDeL TPU Slice Serving"', 'aria-label="Pin Read TPU Setup Script"'])
+    expectMarkupContainsAll(html, ['data-thread-id="thr-active-ssh"', 'data-thread-id="pin-remote-working"', 'data-thread-id="pin-offline-agy"', 'data-thread-status="offline"', 'Update EasyDeL TPU Slice Serving (offline)', 'data-brand-provider="antigravity"', 'data-brand-provider="claude-code"', 'data-brand-provider="xerxes"', '· demo-v5p-128_dev_1', '· demo-v5p-1024_2', '· demo-v5p-1024_3', '· This Mac', 'aria-label="Unpin Update EasyDeL TPU Slice Serving"', 'aria-label="Pin Read TPU Setup Script"'])
     expect(html).toMatch(/2m [56]s/)
     expectNoHex(html)
 
