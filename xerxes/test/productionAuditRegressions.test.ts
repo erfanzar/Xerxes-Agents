@@ -694,7 +694,7 @@ describe('SSH & remote performance regressions — wire history budget & direct 
       })
 
       await callRpc('session.open', { session_key: 'agy-slot', project_dir: dir }); const agySession = runtime.sessionStatus('agy-slot')!
-      agySession.messages.push({ role: 'user', content: 'Train looped Qwen' }, { role: 'assistant', content: 'Running on prism-v5p-128_dev_1.' })
+      agySession.messages.push({ role: 'user', content: 'Train looped Qwen' }, { role: 'assistant', content: 'Running on demo-remote.' })
       agySession.turnCount = 1
       agySession.metadata.acp_binding = {
         session_id: agySession.id, agent_id: 'antigravity', name: 'Antigravity', provider: 'antigravity', transport: 'acp', cwd: dir,
@@ -837,14 +837,14 @@ describe('SSH & remote performance regressions — wire history budget & direct 
       provider: 'codex', transport: 'acp', available: true, binaryPath: '/opt/bin/codex-acp', args: ['--stdio']
     })
     const withCodexAcpBin = discoverExternalAcpAgents({
-      env: { HOME: '/srv/dev', PATH: '/usr/local/bin' }, homeDir: '/srv/dev', binaryExists: p => p === '/usr/local/bin/codex-acp',
+      env: { HOME: '/home/demo', PATH: '/usr/local/bin' }, homeDir: '/home/demo', binaryExists: p => p === '/usr/local/bin/codex-acp',
       readConfigText: () => undefined
     })
     expect(withCodexAcpBin.find(a => a.id === 'codex')).toMatchObject({
       provider: 'codex', transport: 'acp', available: true, binaryPath: '/usr/local/bin/codex-acp'
     })
     const withCodexCli = discoverExternalAcpAgents({
-      env: { HOME: '/srv/dev', PATH: '/usr/local/bin' }, homeDir: '/srv/dev', binaryExists: p => p === '/usr/local/bin/codex',
+      env: { HOME: '/home/demo', PATH: '/usr/local/bin' }, homeDir: '/home/demo', binaryExists: p => p === '/usr/local/bin/codex',
       readConfigText: () => undefined
     })
     expect(withCodexCli.find(a => a.id === 'codex')).toMatchObject({
@@ -903,7 +903,7 @@ describe('SSH & remote performance regressions — wire history budget & direct 
   })
 
   test('cross-runtime chat importer reads Antigravity, Claude Code, and Codex transcripts read-only and serves daemon RPCs', async () => {
-    const fakeHome = await mkdtemp(join(tmpdir(), 'xerxes-import-home-')); const repoDir = join(fakeHome, 'work', 'easydel-src')
+    const fakeHome = await mkdtemp(join(tmpdir(), 'xerxes-import-home-')); const repoDir = join(fakeHome, 'work', 'demo-project')
     const sessionsDir = join(fakeHome, 'xerxes-sessions'); const socketPath = join(fakeHome, 'daemon.sock'); await mkdir(repoDir, { recursive: true })
 
     const agyId = '11111111-2222-3333-4444-555555555555'; const agyBrain = join(fakeHome, '.gemini', 'antigravity-cli', 'brain', agyId)
@@ -928,7 +928,7 @@ describe('SSH & remote performance regressions — wire history budget & direct 
       ].join('\n') + '\n',
     )
 
-    const claudeId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'; const claudeProj = join(fakeHome, '.claude', 'projects', '-tmp-easydel-src')
+    const claudeId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'; const claudeProj = join(fakeHome, '.claude', 'projects', '-tmp-demo-project')
     await mkdir(claudeProj, { recursive: true })
     await writeFile(
       join(claudeProj, `${claudeId}.jsonl`),
@@ -1049,7 +1049,7 @@ describe('SSH & remote performance regressions — wire history budget & direct 
   })
 
   test('acp.import_session survives a concurrent probe disconnect without empty-shell eviction', async () => {
-    const fakeHome = await mkdtemp(join(tmpdir(), 'xerxes-import-race-')); const repoDir = join(fakeHome, 'easydel-src')
+    const fakeHome = await mkdtemp(join(tmpdir(), 'xerxes-import-race-')); const repoDir = join(fakeHome, 'demo-project')
     const sessionsDir = join(fakeHome, 'sessions'); const socketPath = join(fakeHome, 'daemon.sock'); await mkdir(repoDir, { recursive: true })
     await mkdir(sessionsDir, { recursive: true }); const agyId = '145a43d3-aaaa-bbbb-cccc-dddddddddddd'
     const agyLogs = join(fakeHome, '.gemini', 'antigravity-cli', 'brain', agyId, '.system_generated', 'logs'); await mkdir(agyLogs, { recursive: true })

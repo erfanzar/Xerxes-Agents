@@ -142,6 +142,20 @@ async function bunBinary(target: string, destination: string): Promise<void> {
   await rm(work, { recursive: true, force: true })
 }
 
+export async function buildExtensionHost(): Promise<Bun.BuildArtifact> {
+  // Bun resolves import.meta.url to a source URL when bundling for Node/CommonJS.
+  // Resolve it from the installed extension.js instead, only in the extension host.
+  const result = await runBunBuild({
+    entrypoints: [join(PACKAGE_DIR, 'src/vscode/extension.ts')], target: 'node', format: 'cjs', minify: true, external: ['vscode'],
+    define: { 'import.meta.url': '__xerxesExtensionModuleUrl' },
+    banner: 'const __xerxesExtensionModuleUrl = require("node:url").pathToFileURL(__filename).href;',
+  }, 'extension host build')
+  const [artifact] = result.outputs
+  if (!artifact || result.outputs.length !== 1) throw new Error('Expected exactly one VS Code extension host bundle')
+  if ((await artifact.text()).includes('file:///')) throw new Error('VS Code extension host contains an absolute file URL')
+  return artifact
+}
+
 async function build(target: string): Promise<string> {
   if (!TARGETS[target]) throw new Error(`Unsupported target ${target}. Choose one of: ${Object.keys(TARGETS).join(', ')}`)
   const extensionVersion = await readPackageVersion(PACKAGE_DIR, 'vscode build')
@@ -152,7 +166,7 @@ async function build(target: string): Promise<string> {
   await Promise.all([mkdir(join(out, 'media'), { recursive: true }), mkdir(runtime, { recursive: true })])
 
   await Promise.all([
-    runBunBuild({ entrypoints: [join(PACKAGE_DIR, 'src/vscode/extension.ts')], outdir: out, target: 'node', format: 'cjs', minify: true, external: ['vscode'] }, 'extension host build'),
+    buildExtensionHost().then(artifact => Bun.write(join(out, 'extension.js'), artifact)),
     runBunBuild({ entrypoints: [join(PACKAGE_DIR, 'src/vscode/webview.ts')], outdir: join(out, 'media'), target: 'browser', format: 'iife', minify: true }, 'webview bridge build'),
     runBunBuild({
       entrypoints: [join(PACKAGE_DIR, 'src/vscode/ui/main.tsx')], outdir: join(out, 'media'), naming: 'chat.[ext]', target: 'browser', format: 'iife', minify: true,
@@ -186,7 +200,9 @@ async function build(target: string): Promise<string> {
   return vsix
 }
 
-const args = process.argv.slice(2)
-const named = args.indexOf('--target')
-const targets = args.includes('--all') ? Object.keys(TARGETS) : [named >= 0 && args[named + 1] ? args[named + 1]! : nativeTarget()]
-for (const target of targets) console.log(`VS Code extension ready: ${await build(target)}`)
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  const named = args.indexOf('--target')
+  const targets = args.includes('--all') ? Object.keys(TARGETS) : [named >= 0 && args[named + 1] ? args[named + 1]! : nativeTarget()]
+  for (const target of targets) console.log(`VS Code extension ready: ${await build(target)}`)
+}

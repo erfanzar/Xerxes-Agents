@@ -18,7 +18,7 @@ test('LocalSuperagent federates Desktop SSH remote workspaces, routes remote com
   const localCalls: Array<{ method: string; params: Record<string, unknown> }> = []
   const remoteCalls: Array<{ socketPath: string; method: string; params: Record<string, unknown> }> = []; let modelStep = 0
   const agent = new LocalSuperagent({
-    databasePath: join(root, 'local-superagent.sqlite'), hostname: 'erfans-macbook', profiles: profileStore,
+    databasePath: join(root, 'local-superagent.sqlite'), hostname: 'demo-host', profiles: profileStore,
     listWorkspaces: () => [{ id: 'local', label: 'MacRepo', projectDir: root, sessions: [] }],
     callLocalRpc: async (method, params) => { localCalls.push({ method, params: { ...params } }); return { ok: true } },
     callRemoteRpc: async (socketPath, method, params) => {
@@ -44,7 +44,7 @@ test('LocalSuperagent federates Desktop SSH remote workspaces, routes remote com
           tool_calls: [
             {
               id: 'tc-steer', name: 'task_steer',
-              arguments: JSON.stringify({ workspace_id: 'ssh:prism:abc123', task_id: 'rem-sess-1', text: 'Switch batch size to 64' })
+              arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:abc123', task_id: 'rem-sess-1', text: 'Switch batch size to 64' })
             },
           ]
         }
@@ -56,24 +56,24 @@ test('LocalSuperagent federates Desktop SSH remote workspaces, routes remote com
   try {
     const syncRes = agent.syncRemoteWorkspaces({
       workspaces: [
-        { id: 'ssh:prism:abc123', label: 'EasyDeL (ssh: prism)', host: 'prism', project_dir: '/srv/remote/project', socket_path: '/tmp/xerxes-ssh-prism.sock' },
+        { id: 'ssh:demo-remote:abc123', label: 'DemoProject (ssh: demo-remote)', host: 'demo-remote', project_dir: '/srv/remote/project', socket_path: '/tmp/xerxes-ssh-demo-remote.sock' },
       ],
     })
     expect(syncRes).toEqual({ ok: true, count: 1 }); await agent.refreshRemoteSessions(); const opened = agent.open({})
     const workspaces = opened.workspaces as Array<Record<string, unknown>>; const tasks = opened.tasks as Array<Record<string, unknown>>
-    expect(workspaces.some(w => w.id === 'ssh:prism:abc123' && w.label === 'EasyDeL (ssh: prism)')).toBe(true)
-    expect(tasks.some(t => t.id === 'rem-sess-1' && t.workspace_id === 'ssh:prism:abc123' && t.title === 'Train TPU shader kernel')).toBe(true)
-    await agent.control({ autopilot: { enabled: true, mode: 'auto' } }); await agent.send({ text: 'Tell the remote EasyDeL task to switch batch size to 64.' })
+    expect(workspaces.some(w => w.id === 'ssh:demo-remote:abc123' && w.label === 'DemoProject (ssh: demo-remote)')).toBe(true)
+    expect(tasks.some(t => t.id === 'rem-sess-1' && t.workspace_id === 'ssh:demo-remote:abc123' && t.title === 'Train TPU shader kernel')).toBe(true)
+    await agent.control({ autopilot: { enabled: true, mode: 'auto' } }); await agent.send({ text: 'Tell the remote DemoProject task to switch batch size to 64.' })
 
     const deadline = Date.now() + 5000
     while (Date.now() < deadline && !remoteCalls.some(c => c.method === 'turn.steer')) { await Bun.sleep(20) }
     const steerCall = remoteCalls.find(c => c.method === 'turn.steer'); expect(steerCall).toBeDefined()
-    expect(steerCall?.socketPath).toBe('/tmp/xerxes-ssh-prism.sock')
+    expect(steerCall?.socketPath).toBe('/tmp/xerxes-ssh-demo-remote.sock')
     expect(steerCall?.params).toMatchObject({ project_dir: '/srv/remote/project', session_key: 'rem-key-1', text: 'Switch batch size to 64' })
     expect(localCalls.some(c => c.method === 'turn.steer')).toBe(false)
 
     expect(agent.syncRemoteWorkspaces({ workspaces: [] })).toEqual({ ok: true, count: 0 }); const afterClear = agent.open({})
-    expect((afterClear.workspaces as Array<Record<string, unknown>>).some(w => w.id === 'ssh:prism:abc123')).toBe(false)
+    expect((afterClear.workspaces as Array<Record<string, unknown>>).some(w => w.id === 'ssh:demo-remote:abc123')).toBe(false)
   } finally {
     agent.close(); await rm(root, { recursive: true, force: true })
   }
@@ -146,12 +146,12 @@ test('LocalSuperagent blocks driving open or saved Antigravity sessions on remot
         return {
           ok: true, text: '',
           tool_calls: [
-            { id: 'r1', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', task_id: 'rem-agy-open', text: 'Drive open remote AGY' }) },
-            { id: 'r2', name: 'task_steer', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', task_id: 'rem-agy-open', text: 'Steer open remote AGY' }) },
-            { id: 'r3', name: 'model_set', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', task_id: 'rem-agy-open', provider_profile: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
-            { id: 'r3b', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', task_id: 'rem-agy-saved', text: 'Drive saved remote AGY' }) },
-            { id: 'r4', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', text: 'Spawn new remote AGY', runtime: 'antigravity' }) },
-            { id: 'r5', name: 'task_steer', arguments: JSON.stringify({ workspace_id: 'ssh:prism:agy1', task_id: 'rem-claude-1', text: 'Steer normal remote Claude task' }) },
+            { id: 'r1', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', task_id: 'rem-agy-open', text: 'Drive open remote AGY' }) },
+            { id: 'r2', name: 'task_steer', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', task_id: 'rem-agy-open', text: 'Steer open remote AGY' }) },
+            { id: 'r3', name: 'model_set', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', task_id: 'rem-agy-open', provider_profile: 'openrouter', model: 'anthropic/claude-sonnet-4' }) },
+            { id: 'r3b', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', task_id: 'rem-agy-saved', text: 'Drive saved remote AGY' }) },
+            { id: 'r4', name: 'task_start', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', text: 'Spawn new remote AGY', runtime: 'antigravity' }) },
+            { id: 'r5', name: 'task_steer', arguments: JSON.stringify({ workspace_id: 'ssh:demo-remote:agy1', task_id: 'rem-claude-1', text: 'Steer normal remote Claude task' }) },
           ]
         }
       }
@@ -162,7 +162,7 @@ test('LocalSuperagent blocks driving open or saved Antigravity sessions on remot
   try {
     agent.syncRemoteWorkspaces({
       workspaces: [
-        { id: 'ssh:prism:agy1', label: 'Remote (ssh: prism)', host: 'prism', project_dir: '/srv/repo', socket_path: '/tmp/xerxes-ssh-prism-agy.sock' },
+        { id: 'ssh:demo-remote:agy1', label: 'Remote (ssh: demo-remote)', host: 'demo-remote', project_dir: '/srv/repo', socket_path: '/tmp/xerxes-ssh-demo-remote-agy.sock' },
       ],
     })
     await agent.refreshRemoteSessions(); agent.open({}); await agent.control({ autopilot: { enabled: true, mode: 'auto' } })
@@ -195,15 +195,15 @@ test('LocalSuperagent blocks driving open or saved Antigravity sessions on remot
       knownAntigravitySessions: Set<string>
     }
     const remoteWs = {
-      id: 'ssh:prism:agy1', label: 'Remote (ssh: prism)', projectDir: '/srv/repo', sessions: [], isRemote: true, socketPath: '/tmp/xerxes-ssh-prism-agy.sock'
+      id: 'ssh:demo-remote:agy1', label: 'Remote (ssh: demo-remote)', projectDir: '/srv/repo', sessions: [], isRemote: true, socketPath: '/tmp/xerxes-ssh-demo-remote-agy.sock'
     }
     for (const method of ['turn.submit', 'turn.steer', 'acp.reconnect', 'set_model', 'set_mode']) {
       const res = await internal.callWorkspaceRpc(remoteWs, method, { session_key: 'rem-agy-key' }); expect(res).toMatchObject({ ok: false, code: 'forbidden' })
     }
     expect(remoteCalls.some(c => c.method === 'acp.reconnect' || c.method === 'set_mode')).toBe(false)
 
-    expect([...internal.knownAntigravitySessions].some(k => k.startsWith('ssh:prism:agy1\0'))).toBe(true); agent.syncRemoteWorkspaces({ workspaces: [] })
-    expect([...internal.knownAntigravitySessions].some(k => k.startsWith('ssh:prism:agy1\0'))).toBe(false)
+    expect([...internal.knownAntigravitySessions].some(k => k.startsWith('ssh:demo-remote:agy1\0'))).toBe(true); agent.syncRemoteWorkspaces({ workspaces: [] })
+    expect([...internal.knownAntigravitySessions].some(k => k.startsWith('ssh:demo-remote:agy1\0'))).toBe(false)
   } finally {
     agent.close(); await rm(root, { recursive: true, force: true })
   }

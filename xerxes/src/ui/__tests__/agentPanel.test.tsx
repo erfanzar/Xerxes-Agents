@@ -282,7 +282,7 @@ it('sanitizes raw JSON/table summaries and formats inspector tool calls & Markdo
   const started = Date.now() - 5_000
   const polished = auditAgent({
     agentType: 'coder', goal: 'Repo: /workspace/xerxes (Bun-only strict TypeScript)', model: 'gpt-6.2-astra',
-    providerProfile: 'codex-Omid', reasoningEffort: 'medium',
+    providerProfile: 'codex-Work', reasoningEffort: 'medium',
     summary: '## Summary\nRechecked `apply_diff` and **verified** `headroom.ts`.', title: 'Audit Compaction Tool',
     toolCalls: [
       { endedAt: started + 2, id: 'c1', name: 'GrepTool', ok: true, preview: 'path=xerxes/src/tools/codingTools.ts, pattern=reg', startedAt: started },
@@ -294,7 +294,7 @@ it('sanitizes raw JSON/table summaries and formats inspector tool calls & Markdo
     const frame = await waitForFrame(screen, f => f.includes('Grep') && !f.includes('## Summary'))
     expectFrame(frame, [
       'Grep', 'codingTools.ts', 'Apply Patch', 'headroom.ts', 'Check Command', 'waiting 60s',
-      'coder · gpt-6.2-astra', 'profile codex-Omid · effort medium'
+      'coder · gpt-6.2-astra', 'profile codex-Work · effort medium'
     ], ['╭', 'GrepTool', 'ApplyPatchTool', 'proc_id=', '## Summary', '`apply_diff`'])
   }, { width: 160, height: 38 })
 })

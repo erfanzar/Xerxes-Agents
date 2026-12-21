@@ -21,10 +21,10 @@ import {
 
 const { liveView, jobsReply: JOBS_REPLY } = makeSuperagentOverlayFixtures()
 const BASE_CONTROL = { revision: 1, paused: false, killed: false, limits: {}, usage: { actions: 0, wakes: 0, modelCalls: 0, tokens: null, usd: null } }
-const BASE_WS = { id: 'ws-local', label: 'Xerxes-Agents', health: 'online', project_dir: '/repo', session_count: 1 }
+const BASE_WS = { id: 'ws-local', label: 'Demo Workspace', health: 'online', project_dir: '/repo', session_count: 1 }
 
 const openReply = (over: Record<string, unknown> = {}) => ({
-  ok: true, hostname: 'Erfans-MacBook-Pro.local',
+  ok: true, hostname: 'demo-host-Pro.local',
   config: { profile: 'claude-code', model: 'claude-code/opus', effort: 'high' },
   messages: [], confirmations: [], working: false, steps: [], workspaces: [],
   autopilot: { enabled: false, mode: 'auto' }, control: BASE_CONTROL, ...over
@@ -203,10 +203,10 @@ it('shows visible Machine strip with (this machine), jumps to local Mac on broke
   makeHubOpener((m, p) => {
     if (m === 'supervisor.thread.open') return { thread_id: 'sup', messages: [{ id: 'err-1', role: 'system', text: 'XERXES could not reach its model: Not logged in', at: '2026-12-07T10:00:00Z', source: 'system' }], confirmations: [], working: false }
     if (m === 'hub.machines.list') return { machines: [
-      { id: 'tpu-pod', label: 'prism-v5p-128_dev_1', health: 'online', read_only: false, models_supported: true, workspace_ids: [] },
+      { id: 'tpu-pod', label: 'demo-remote', health: 'online', read_only: false, models_supported: true, workspace_ids: [] },
       { id: 'local', label: 'Local Mac', health: 'online', read_only: false, models_supported: true, workspace_ids: [] }
     ] }
-    if (m === 'supervisor.config.get') return { status: 'configured', can_edit: true, config: { machine_id: 'tpu-pod', machine_label: 'prism-v5p-128_dev_1', profile: 'remote-tpu-prof', model: 'remote-broken', effort: 'high' } }
+    if (m === 'supervisor.config.get') return { status: 'configured', can_edit: true, config: { machine_id: 'tpu-pod', machine_label: 'demo-remote', profile: 'remote-tpu-prof', model: 'remote-broken', effort: 'high' } }
     if (m === 'supervisor.config.options') {
       optionRequests.push(p)
       if (p.machine_id === 'local') return {
@@ -219,9 +219,9 @@ it('shows visible Machine strip with (this machine), jumps to local Mac on broke
   })
   patchOverlayState({ superagent: true })
   await withScreen(<SuperagentOverlay t={DARK_THEME} />, async ({ screen }) => {
-    expectFrame(await waitForFrame(screen, '@prism-v5p-128_dev_1 (remote)'), ['@prism-v5p-128_dev_1 (remote)'])
+    expectFrame(await waitForFrame(screen, '@demo-remote (remote)'), ['@demo-remote (remote)'])
     await pressKeys(screen, [{ type: '/model' }, 'RETURN'])
-    expectFrame(await waitForFrame(screen, 'K3 Local'), ['Machine:', 'Local Mac (this machine)', 'prism-v5p-128_dev_1 (remote)', 'Mac Kimi', 'K3 Local'])
+    expectFrame(await waitForFrame(screen, 'K3 Local'), ['Machine:', 'Local Mac (this machine)', 'demo-remote (remote)', 'Mac Kimi', 'K3 Local'])
     expect(optionRequests.some(r => r.machine_id === 'local' && r.profile === 'remote-tpu-prof')).toBe(false)
     await pressKey(screen, 'TAB')
     expectFrame(await waitForFrame(screen, 'TPU Profile'), ['TPU Profile'])
@@ -233,7 +233,7 @@ it('runs local-first by default and mounts the exact CLI ModelPicker with local 
   const savedConfigs: Array<Record<string, unknown>> = []
   const { run } = openLocal('sess-local', (m, p) => {
     if (m === 'superagent.open') return openReply({
-      hostname: 'Erfans-MacBook', config: { profile: 'openrouter', model: 'anthropic/claude-opus-4-6', effort: 'high' },
+      hostname: 'demo-host', config: { profile: 'openrouter', model: 'anthropic/claude-opus-4-6', effort: 'high' },
       messages: [{ id: 'm1', role: 'xerxes', text: 'Local MacBook Superagent online.', created_at: 1700000000000 }], workspaces: [BASE_WS]
     })
     if (m === 'superagent.config') {
@@ -251,7 +251,7 @@ it('runs local-first by default and mounts the exact CLI ModelPicker with local 
     return undefined
   }, { width: 120, height: 32 })
   await run(async ({ screen }) => {
-    expectFrame(await waitForFrame(screen, 'Local MacBook Superagent online.'), ['Superagent · Erfans-MacBook', 'openrouter/anthropic/claude-opus-4-6 · high', 'Local MacBook Superagent online.'])
+    expectFrame(await waitForFrame(screen, 'Local MacBook Superagent online.'), ['Superagent · demo-host', 'openrouter/anthropic/claude-opus-4-6 · high', 'Local MacBook Superagent online.'])
     await pressKeys(screen, [{ type: '/model' }, 'RETURN'])
     expectFrame(await waitForFrame(screen, 'anthropic/claude-sonnet-4-6'), ['XERXES Model (Local)', 'OpenRouter', 'QwenPlan', 'anthropic/claude-sonnet-4-6', '(superagent)', 'Ctrl+E'], ['Claude-ACP', '(session)'])
     await pressKeys(screen, [{ arrow: 'right' }, { arrow: 'down' }, 'RETURN'])
@@ -266,16 +266,16 @@ it('runs local-first by default and mounts the exact CLI ModelPicker with local 
 it('dedupes profile/model prefixes, strips .local from hostname, trims leading whitespace, and renders crisp header/tab/composer hierarchy', async () => {
   expect(formatSuperagentModelLabel('claude-code', 'claude-code/opus')).toBe('claude-code/opus')
   expect(formatSuperagentModelLabel('openrouter', 'anthropic/claude-opus-4-6')).toBe('openrouter/anthropic/claude-opus-4-6')
-  expect(cleanLocalHostname('Erfans-MacBook-Pro.local')).toBe('Erfans-MacBook-Pro')
+  expect(cleanLocalHostname('demo-host-Pro.local')).toBe('demo-host-Pro')
   const { run } = openLocal('sess-clean', m => m === 'superagent.open' ? openReply({
     messages: [{ id: 'u1', role: 'user', text: '  hey', created_at: 1700000000000 }, { id: 'x1', role: 'xerxes', text: '\n  Hey! Ready to help.', created_at: 1700000001000 }],
     workspaces: [BASE_WS]
   }) : undefined, { width: 120, height: 28 })
   await run(async ({ screen }) => {
     expectFrame(await waitForFrame(screen, 'Hey! Ready to help.'), [
-      'Superagent · Erfans-MacBook-Pro', 'claude-code/opus · high', '● Chat', '2 Satraps', '3 Jobs',
+      'Superagent · demo-host-Pro', 'claude-code/opus · high', '● Chat', '2 Satraps', '3 Jobs',
       '4 Memory & Watches', '5 Inbox', '6 Fleet (1)', '> hey', 'Hey! Ready to help.', '> Ask anything, or / for commands', 'local · claude-code/opus · high'
-    ], ['✦ XERXES', 'Erfans-MacBook-Pro.local', 'claude-code/claude-code/opus', /^\s*You\s*$/m])
+    ], ['✦ XERXES', 'demo-host-Pro.local', 'claude-code/claude-code/opus', /^\s*You\s*$/m])
   })
 })
 
@@ -368,13 +368,13 @@ it('progressively sheds header/footer metadata at 84x26 with zero middle-ellipsi
     workspaces: [BASE_WS], autopilot: { enabled: true, mode: 'observe' }
   }) : undefined, { width: 84, height: 26 })
   await run(async ({ screen }) => {
-    expectFrame(await waitForFrame(screen, 'All checks are green'), ['Superagent · Erfans-MacBook-Pro', '● ready', 'claude-code/opus', 'Enter send', 'Esc close'], ['...'])
+    expectFrame(await waitForFrame(screen, 'All checks are green'), ['Superagent · demo-host-Pro', '● ready', 'claude-code/opus', 'Enter send', 'Esc close'], ['...'])
   })
 })
 
 it('renders live SuperagentSessionRoster on Chat (working shimmer, waiting, done, failed, overflow) and hides cleanly when empty, including 84x26', async () => {
   const taskRow = (id: string, title: string, status: 'working' | 'waiting' | 'failed' | 'idle', relation: 'started' | 'steered' | 'job', idx: number, extra: Record<string, unknown> = {}) => ({
-    id, workspace_id: 'ws-local', workspace_label: 'Xerxes-Agents', title, status, model: 'claude-code/opus',
+    id, workspace_id: 'ws-local', workspace_label: 'Demo Workspace', title, status, model: 'claude-code/opus',
     active_subagents: 0, total_subagents: 0, pending_count: 0, updated_at: `2026-12-08T01:4${idx}:00Z`,
     relation, touched_at: 1700000000000 + idx * 10000, ...extra
   })
@@ -421,21 +421,21 @@ it('renders a quiet · update separator between consecutive xerxes replies but n
 })
 
 it('collapses consecutive tool calls into Used N tools, merges running->error by id without duplicates, and renders clean say narration', async () => {
-  const { run } = openLocal('sess-compact-tools', m => m === 'superagent.open' ? openReply({ messages: [{ id: 'u1', role: 'user', text: 'Audit EasyDeL releases', created_at: 1700000000000 }], working: true }) : undefined)
+  const { run } = openLocal('sess-compact-tools', m => m === 'superagent.open' ? openReply({ messages: [{ id: 'u1', role: 'user', text: 'Audit DemoProject releases', created_at: 1700000000000 }], working: true }) : undefined)
   await run(async ({ screen }) => {
     await waitForFrame(screen, 'Thinking…')
     act(() => {
-      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'gh-err', kind: 'tool', tool: 'github_read', text: 'GitHub erfanzar/EasyDeL (issues)', state: 'running', at: 1700000001000 } })
-      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'gh-err', kind: 'tool', tool: 'github_read', text: 'GitHub erfanzar/EasyDeL (issues)', state: 'error', at: 1700000001500 } })
+      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'gh-err', kind: 'tool', tool: 'github_read', text: 'GitHub demo-account/DemoProject (issues)', state: 'running', at: 1700000001000 } })
+      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'gh-err', kind: 'tool', tool: 'github_read', text: 'GitHub demo-account/DemoProject (issues)', state: 'error', at: 1700000001500 } })
       handleLocalSuperagentEvent({ kind: 'step', step: { id: 'say-mid', kind: 'say', text: 'Gathering web references instead.', state: 'done', at: 1700000002000 } })
       for (let i = 1; i <= 5; i++) handleLocalSuperagentEvent({ kind: 'step', step: { id: `wf-${i}`, kind: 'tool', tool: 'web_fetch', text: `Fetching page ${i}`, state: 'done', at: 1700000002000 + i * 100 } })
       for (let i = 1; i <= 2; i++) handleLocalSuperagentEvent({ kind: 'step', step: { id: `ws-${i}`, kind: 'tool', tool: 'web_search', text: `Searching web: "q${i}"`, state: 'done', at: 1700000003000 + i * 100 } })
-      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'live-1', kind: 'tool', tool: 'web_fetch', text: 'Fetching github.com/erfanzar/EasyDeL', state: 'running', at: 1700000004000 } })
+      handleLocalSuperagentEvent({ kind: 'step', step: { id: 'live-1', kind: 'tool', tool: 'web_fetch', text: 'Fetching github.com/demo-account/DemoProject', state: 'running', at: 1700000004000 } })
     })
     const frame = await waitForFrame(screen, 'Used 7 tools (fetch ×5 · search ×2)')
-    expect(frame.split('GitHub erfanzar/EasyDeL (issues)').length - 1).toBe(1)
-    expectFrame(frame, ['● GitHub erfanzar/EasyDeL (issues) (failed)', 'Gathering web references instead.', '● Used 7 tools (fetch ×5 · search ×2)', /[⣿⣷⣯⣟⡿⢿⣻⣽]\s+Fetching github\.com\/erfanzar\/EasyDeL/], ['● Gathering web references instead.', 'Fetching page 1'])
-    act(() => handleLocalSuperagentEvent({ kind: 'step', step: { id: 'live-1', kind: 'tool', tool: 'web_fetch', text: 'Fetching github.com/erfanzar/EasyDeL', state: 'done', at: 1700000005000 } }))
+    expect(frame.split('GitHub demo-account/DemoProject (issues)').length - 1).toBe(1)
+    expectFrame(frame, ['● GitHub demo-account/DemoProject (issues) (failed)', 'Gathering web references instead.', '● Used 7 tools (fetch ×5 · search ×2)', /[⣿⣷⣯⣟⡿⢿⣻⣽]\s+Fetching github\.com\/demo-account\/DemoProject/], ['● Gathering web references instead.', 'Fetching page 1'])
+    act(() => handleLocalSuperagentEvent({ kind: 'step', step: { id: 'live-1', kind: 'tool', tool: 'web_fetch', text: 'Fetching github.com/demo-account/DemoProject', state: 'done', at: 1700000005000 } }))
     expectFrame(await waitForFrame(screen, 'Used 8 tools (fetch ×6 · search ×2)'), ['● Used 8 tools (fetch ×6 · search ×2)', 'Thinking…'])
   })
 })
@@ -443,17 +443,17 @@ it('collapses consecutive tool calls into Used N tools, merges running->error by
 it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unread badge, /agent switching, and 84x26 zero-truncation', async () => {
   const controlCalls: Array<Record<string, unknown>> = [], openCalls: Array<Record<string, unknown>> = []
   const dotWire = {
-    id: 'dot-ed', name: 'easydel-watcher', charter: 'Monitor erfanzar/EasyDeL releases and summarize breaking changes', status: 'active' as const,
+    id: 'dot-ed', name: 'demo-project-watcher', charter: 'Monitor demo-account/DemoProject releases and summarize breaking changes', status: 'active' as const,
     workspace_id: 'ws-local', cadence_cron: '0 9 * * *', timezone: 'UTC', next_wake_at: 1700010000000, last_wake_at: 1700000000000,
     last_outcome: 'silent_noop' as const, last_summary: 'No new release since v0.1.5', silent_ticks: 4, wake_count: 6, depth: 1, memory_count: 3
   }
-  let inboxItems = [{ id: 'in-1', dot_id: 'dot-ed', dot_name: 'easydel-watcher', kind: 'briefing' as const, title: 'Morning EasyDeL digest', body: 'Zero regressions across 12 TPU benchmark suites.', read: false, created_at: 1700000005000 }]
+  let inboxItems = [{ id: 'in-1', dot_id: 'dot-ed', dot_name: 'demo-project-watcher', kind: 'briefing' as const, title: 'Morning DemoProject digest', body: 'Zero regressions across 12 TPU benchmark suites.', read: false, created_at: 1700000005000 }]
   const { request, run } = openLocal('sess-cockpit', (m, p) => {
     if (m === 'superagent.open') {
       openCalls.push(p)
       const isDot = p.dot_id === 'dot-ed'
       return openReply({
-        messages: [{ id: isDot ? 'dot-m1' : 'main-m1', role: 'xerxes', text: isDot ? 'EasyDeL watcher online.' : 'Main Superagent online.', created_at: 1700000000000 }],
+        messages: [{ id: isDot ? 'dot-m1' : 'main-m1', role: 'xerxes', text: isDot ? 'DemoProject watcher online.' : 'Main Superagent online.', created_at: 1700000000000 }],
         workspaces: [BASE_WS], dots: [dotWire], active_dot: isDot ? dotWire : null, inbox_unread: inboxItems.filter(i => !i.read).length
       })
     }
@@ -461,7 +461,7 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
       if (p.kind === 'dots') return { ok: true, dots: [dotWire] }
       if (p.kind === 'memory') return { ok: true, entries: [] }
       if (p.kind === 'schedules') return { ok: true, schedules: [] }
-      if (p.kind === 'watches') return { ok: true, watches: [{ id: 'w-gh-1', dot_id: 'dot-ed', name: 'EasyDeL Releases', kind: 'github', target: 'erfanzar/EasyDeL', view: 'releases', interval_seconds: 900, enabled: true, last_checked_at: 1700000000000, last_changed_at: 1700000000000, change_count: 2, last_preview: 'v0.1.5 published', last_error: null }] }
+      if (p.kind === 'watches') return { ok: true, watches: [{ id: 'w-gh-1', dot_id: 'dot-ed', name: 'DemoProject Releases', kind: 'github', target: 'demo-account/DemoProject', view: 'releases', interval_seconds: 900, enabled: true, last_checked_at: 1700000000000, last_changed_at: 1700000000000, change_count: 2, last_preview: 'v0.1.5 published', last_error: null }] }
       if (p.kind === 'inbox') return { ok: true, items: inboxItems, unread_count: inboxItems.filter(i => !i.read).length }
     }
     if (m === 'superagent.control') {
@@ -473,15 +473,15 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
   await run(async ({ screen }) => {
     expectFrame(await waitForFrame(screen, 'Main Superagent online.'), ['2 Satraps (1)', '5 Inbox (1)'])
     await pressKeys(screen, ['TAB', '2'])
-    expectFrame(await waitForFrame(screen, 'easydel-watcher'), ['Satraps (Persistent Agents)', 'easydel-watcher', '4 quiet · 6 wakes', '[Chat]', '[Pause]', '[Wake]'])
+    expectFrame(await waitForFrame(screen, 'demo-project-watcher'), ['Satraps (Persistent Agents)', 'demo-project-watcher', '4 quiet · 6 wakes', '[Chat]', '[Pause]', '[Wake]'])
     await pressKeys(screen, [{ arrow: 'down' }, 'RETURN'])
-    expectFrame(await waitForFrame(screen, 'EasyDeL watcher online.'), ['Superagent › easydel-watcher (/agent main)'])
+    expectFrame(await waitForFrame(screen, 'DemoProject watcher online.'), ['Superagent › demo-project-watcher (/agent main)'])
     expect(openCalls.some(p => p.dot_id === 'dot-ed')).toBe(true)
     await pressKeys(screen, ['TAB', '4'])
-    expectFrame(await waitForFrame(screen, 'World Watchers'), ['github · erfanzar/EasyDeL (releases)', '2 changes', '[Check]'])
+    expectFrame(await waitForFrame(screen, 'World Watchers'), ['github · demo-account/DemoProject (releases)', '2 changes', '[Check]'])
     await pressKey(screen, '5')
-    expectFrame(await waitForFrame(screen, 'Morning EasyDeL digest'), ['[briefing]', '[Mark all read]', '[Mark read]'])
-    act(() => handleLocalSuperagentEvent({ kind: 'inbox', item: { id: 'in-2', dot_id: 'dot-ed', dot_name: 'easydel-watcher', kind: 'alert', title: 'v0.1.6 tag detected', body: 'New release tag pushed', read: false, created_at: 1700000010000 }, unread_count: 2 }))
+    expectFrame(await waitForFrame(screen, 'Morning DemoProject digest'), ['[briefing]', '[Mark all read]', '[Mark read]'])
+    act(() => handleLocalSuperagentEvent({ kind: 'inbox', item: { id: 'in-2', dot_id: 'dot-ed', dot_name: 'demo-project-watcher', kind: 'alert', title: 'v0.1.6 tag detected', body: 'New release tag pushed', read: false, created_at: 1700000010000 }, unread_count: 2 }))
     expectFrame(await waitForFrame(screen, 'v0.1.6 tag detected'), ['● Inbox (2)', '[alert]'])
     await pressKey(screen, 'm')
     expectFrame(await waitForFrame(screen, '0 unread'), [], ['[Mark all read]'])
@@ -496,6 +496,6 @@ it('renders Multi-Dot Agents tab, World Watchers, Proactive Inbox with live unre
   })
   act(() => $superagent.set({ ...$superagent.get(), pane: 'chat' }))
   await withGateway(<SuperagentOverlay t={DARK_THEME} />, async ({ screen }) => {
-    expectFrame(await waitForFrame(screen, 'Superagent › easydel-watcher'), ['● Chat', '2 Satraps', '5 Inbox', '6 Fleet', 'Esc close'], ['...'])
+    expectFrame(await waitForFrame(screen, 'Superagent › demo-project-watcher'), ['● Chat', '2 Satraps', '5 Inbox', '6 Fleet', 'Esc close'], ['...'])
   }, { request, width: 84, height: 26 })
 })

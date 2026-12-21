@@ -181,6 +181,33 @@ test('incomplete sources or a bad notice stop the build before Cargo runs', asyn
   expect(cargo.calls).toEqual([])
 })
 
+test.each([
+  { name: 'plain flags', flags: { RUSTFLAGS: ' -C\topt-level=2  --cfg=test_flag ' }, args: ['-C', 'opt-level=2', '--cfg=test_flag'] },
+  { name: 'encoded flags', flags: { CARGO_ENCODED_RUSTFLAGS: '-C\x1flink-arg=/demo path/value\x1f--remap-path-prefix=/Users/demo=/caller', RUSTFLAGS: '--cfg=ignored' }, args: ['-C', 'link-arg=/demo path/value', '--remap-path-prefix=/Users/demo=/caller'] },
+  { name: 'empty encoded flags', flags: { CARGO_ENCODED_RUSTFLAGS: '', RUSTFLAGS: '--cfg=ignored' }, args: [] },
+  { name: 'build flags', flags: { CARGO_BUILD_RUSTFLAGS: '--cfg=build_flag' }, args: ['--cfg=build_flag'] },
+])('compile remaps build paths and preserves $name', async ({ flags, args }) => {
+  const root = await temp(), pkg = join(root, 'demo project'), out = join(root, 'out')
+  const cargoPath = join(root, 'bin/cargo')
+  const home = '/Users/demo', cargoHome = '/demo cargo/cache', targetDir = join(pkg, 'demo target')
+  await fakePackage(pkg)
+  await executable(cargoPath)
+  const cargo = fakeCargo()
+  await buildPhononHelper({ packageDir: pkg, outputDirectory: out, targetDir, platform: 'darwin', env: { HOME: home, CARGO_HOME: cargoHome, CARGO: cargoPath, PATH: '', ...flags }, run: cargo.run, log: () => {} })
+  expect(cargo.calls).toEqual([[cargoPath, '--version'], [cargoPath, 'build', '--locked', '--release', '--manifest-path', join(pkg, 'native/phonon/Cargo.toml'), '--target-dir', targetDir]])
+  expect(cargo.envs[0]!.CARGO_ENCODED_RUSTFLAGS).toBe(flags.CARGO_ENCODED_RUSTFLAGS)
+  const encoded = cargo.envs[1]!.CARGO_ENCODED_RUSTFLAGS!.split('\x1f')
+  const remaps = encoded.slice(0, encoded.length - args.length)
+  const workspace = `--remap-path-prefix=${pkg}=/build/workspace`
+  const target = `--remap-path-prefix=${targetDir}=/build/target`
+  expect(remaps).toContain(`--remap-path-prefix=${home}=/build/home`)
+  expect(remaps).toContain(`--remap-path-prefix=${cargoHome}=/build/cargo`)
+  expect(remaps).toContain(workspace)
+  expect(remaps).toContain(target)
+  expect(remaps.indexOf(workspace)).toBeLessThan(remaps.indexOf(target))
+  expect(encoded.slice(remaps.length)).toEqual([...args])
+})
+
 test('success copies a validated helper and notice, records the engine and passes packaging validation', async () => {
   const pkg = await temp(), out = await temp(), home = await temp()
   await fakePackage(pkg)

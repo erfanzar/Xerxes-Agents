@@ -4,7 +4,7 @@ A Bun/TypeScript-only harness benchmark: same tasks, same model, different agent
 (xerxes, pi, hermes). There is zero Python in this repo; SWE-bench Verified tasks run their own Python
 only inside the official per-instance Docker image.
 
-All commands run from the repository root. `bun` is `/Users/erfan/.bun/bin/bun` on this machine.
+All commands run from the repository root. Ensure `bun` is on your `PATH`.
 
 ## Cost tiers (cheapest first)
 

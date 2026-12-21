@@ -20,27 +20,27 @@ import { expectMarkupContainsAll } from './support/desktopHarness.js'
 
 const noop = (): void => {}
 const plain = (html: string): string => html.replaceAll('<!-- -->', '')
-const DOT_WIRE = { id: 'dot-1', name: 'easydel-watcher', role: 'Monitor EasyDeL releases', status: 'active', depth: 1, cadence_cron: '0 */2 * * *', silent_ticks: 3, wake_count: 5, memory_count: 2, created_at: '2026-12-08T20:00:00.000Z' }
+const DOT_WIRE = { id: 'dot-1', name: 'demo-project-watcher', role: 'Monitor DemoProject releases', status: 'active', depth: 1, cadence_cron: '0 */2 * * *', silent_ticks: 3, wake_count: 5, memory_count: 2, created_at: '2026-12-08T20:00:00.000Z' }
 
 function makeFakeBridge() {
   const calls: Array<{ method: string; params: Record<string, unknown> | undefined }> = []
   const listeners = new Set<(event: { type: string; payload: Record<string, unknown> }) => void>()
   const listByKind: Record<string, Record<string, unknown>> = {
     run_preview: { ok: true, kind: 'script', preview: 'echo first\\necho last', cwd: 'assets' },
-    inbox: { ok: true, unread_count: 1, items: [{ id: 'inb-1', source_kind: 'dot', source_name: 'easydel-watcher', kind: 'briefing', priority: 'normal', title: 'EasyDeL v0.3.0 released', body: 'New tag detected.', read: false, created_at: '2026-12-08T21:10:00.000Z' }] },
-    watches: { ok: true, watches: [{ id: 'w-1', name: 'EasyDeL Releases', kind: 'github', target: 'erfanzar/EasyDeL#releases', cadence_seconds: 600, enabled: true, check_count: 4, change_count: 1 }] },
+    inbox: { ok: true, unread_count: 1, items: [{ id: 'inb-1', source_kind: 'dot', source_name: 'demo-project-watcher', kind: 'briefing', priority: 'normal', title: 'DemoProject v0.3.0 released', body: 'New tag detected.', read: false, created_at: '2026-12-08T21:10:00.000Z' }] },
+    watches: { ok: true, watches: [{ id: 'w-1', name: 'DemoProject Releases', kind: 'github', target: 'demo-account/DemoProject#releases', cadence_seconds: 600, enabled: true, check_count: 4, change_count: 1 }] },
     memory: { ok: true, entries: [{ key: 'runtime', value: 'Bun only', scope: 'global' }] },
     schedules: { ok: true, schedules: [{ id: 'sc-1', cron: '0 9 * * *', prompt: 'Morning briefing', enabled: true }] },
-    jobs: { ok: true, jobs: [{ id: 'job-1', title: 'Ship v0.8.73', status: 'running', workspace_label: 'Xerxes-Agents' }] },
+    jobs: { ok: true, jobs: [{ id: 'job-1', title: 'Ship v0.8.73', status: 'running', workspace_label: 'Demo Workspace' }] },
     dots: { ok: true, dots: [] },
   }
   const bridge: LocalDaemonBridge = {
     async call(method, params) {
       calls.push({ method, params })
       if (method === 'superagent.open') return {
-        ok: true, hostname: 'erfans-macbook', config: { profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' },
+        ok: true, hostname: 'demo-host', config: { profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' },
         messages: [{ id: 'm1', role: 'xerxes', text: 'Ready locally.', at: '2026-12-08T21:00:00.000Z', source: 'text' }],
-        confirmations: [], working: false, steps: [], workspaces: [{ id: 'ws1', label: 'Xerxes-Agents', session_count: 2 }],
+        confirmations: [], working: false, steps: [], workspaces: [{ id: 'ws1', label: 'Demo Workspace', session_count: 2 }],
         dots: [DOT_WIRE], inbox_unread: 2, active_dot: params?.dot_id === 'dot-1' ? DOT_WIRE : null,
         autopilot: { enabled: true, mode: 'auto' }, control: { revision: 1, paused: false, killed: false, usage: { actions: 2, wakes: 1, model_calls: 4, tokens: 1200, usd: null } },
       }
@@ -258,7 +258,7 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
   const session = createLocalSuperagentSession(bridge)
   await session.open()
   const snap = session.getSnapshot()
-  expect(snap.hostname).toBe('erfans-macbook')
+  expect(snap.hostname).toBe('demo-host')
   expect(snap.hub.supervisor.phase).toBe('ready')
   expect(snap.hub.supervisor.messages).toHaveLength(1)
   expect(snap.hub.supervisorConfig.status).toBe('configured')
@@ -278,7 +278,7 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
   expect(session.getSnapshot().hub.supervisor.working).toBe(false)
   expect(session.getSnapshot().hub.supervisor.workingSince).toBeNull()
   await session.selectDot('dot-1')
-  expect(session.getSnapshot().activeDot?.name).toBe('easydel-watcher')
+  expect(session.getSnapshot().activeDot?.name).toBe('demo-project-watcher')
   await session.send('Check releases')
   expect(calls.at(-1)).toEqual({ method: 'superagent.send', params: { text: 'Check releases', dot_id: 'dot-1' } })
 
@@ -304,7 +304,7 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
 })
 
 test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and active Dot context bar', () => {
-  const dot: DesktopDotEntry = { id: 'dot-1', name: 'easydel-watcher', role: 'Tracks EasyDeL releases and CI regressions', status: 'active', depth: 1, cadenceCron: '0 */2 * * *', silentTicks: 4, wakeCount: 6, memoryCount: 3, createdAt: '2026-12-08T20:00:00.000Z' }
+  const dot: DesktopDotEntry = { id: 'dot-1', name: 'demo-project-watcher', role: 'Tracks DemoProject releases and CI regressions', status: 'active', depth: 1, cadenceCron: '0 */2 * * *', silentTicks: 4, wakeCount: 6, memoryCount: 3, createdAt: '2026-12-08T20:00:00.000Z' }
   const superagent: SuperagentExtras = {
     dots: [dot], activeDotId: dot.id, activeDot: dot, onSelectDot: noop, onControlDot: noop, onRefreshDots: noop,
     inbox: [], inboxUnread: 3, onMarkInboxRead: noop, onGenerateBriefing: noop, onRefreshInbox: noop,
@@ -313,28 +313,28 @@ test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and a
   const state: HubState = {
     ...initialHubState(), connection: { state: 'live' },
     supervisor: { phase: 'ready', busy: false, messages: [{ id: 'm1', role: 'xerxes', text: 'All green.', at: '2026-12-08T21:00:00.000Z', source: 'text' }], confirmations: [] },
-    supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'configured', canEdit: true, config: { machineId: 'local', machineLabel: 'erfans-macbook', profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' } },
+    supervisorConfig: { ...initialSupervisorConfig(), phase: 'ready', status: 'configured', canEdit: true, config: { machineId: 'local', machineLabel: 'demo-host', profile: 'anthropic', model: 'claude-sonnet-4-6', effort: 'high' } },
   }
   const html = plain(renderToStaticMarkup(createElement(SupervisorView, {
-    state, superagent, onSwitchHost: noop, hubLabel: 'erfans-macbook', now: Date.parse('2026-12-08T21:30:00.000Z'),
+    state, superagent, onSwitchHost: noop, hubLabel: 'demo-host', now: Date.parse('2026-12-08T21:30:00.000Z'),
     onSend: async () => true, onRespond: noop, onReopen: noop, onOpenSettings: noop, chooserOpen: false, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true,
   })))
-  expectMarkupContainsAll(html, ['>Satraps<span class="supervisor__count">1</span>', '>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>', '>Watches<', '>Jobs<', 'aria-label="Superagent host"', '← Main XERXES', 'placeholder="Message easydel-watcher…"', '<span class="xmsg__who">easydel-watcher</span>'])
+  expectMarkupContainsAll(html, ['>Satraps<span class="supervisor__count">1</span>', '>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>', '>Watches<', '>Jobs<', 'aria-label="Superagent host"', '← Main XERXES', 'placeholder="Message demo-project-watcher…"', '<span class="xmsg__who">demo-project-watcher</span>'])
 })
 
 test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly', () => {
   const now = Date.parse('2026-12-08T22:00:00.000Z')
   const dot: DesktopDotEntry = { id: 'd1', name: 'ci-guard', role: 'Watch CI', status: 'active', depth: 1, cadenceCron: '*/30 * * * *', silentTicks: 2, wakeCount: 3, memoryCount: 1, createdAt: '2026-12-08T20:00:00.000Z' }
   const inboxItem: DesktopInboxEntry = { id: 'i1', sourceKind: 'dot', sourceName: 'ci-guard', kind: 'alert', priority: 'high', title: 'Build green', body: 'All checks passed.', read: false, createdAt: '2026-12-08T21:55:00.000Z' }
-  const watch: DesktopWatchEntry = { id: 'w1', name: 'Repo', kind: 'github', target: 'erfanzar/EasyDeL', cadenceSeconds: 600, enabled: true, checkCount: 5, changeCount: 1 }
+  const watch: DesktopWatchEntry = { id: 'w1', name: 'Repo', kind: 'github', target: 'demo-account/DemoProject', cadenceSeconds: 600, enabled: true, checkCount: 5, changeCount: 1 }
   const memory: DesktopMemoryEntry = { key: 'pref:bun', value: 'Always use Bun', scope: 'global' }
-  const job: DesktopJobEntry = { id: 'j1', title: 'Release v0.8.73', status: 'running', workspaceLabel: 'Xerxes-Agents' }
+  const job: DesktopJobEntry = { id: 'j1', title: 'Release v0.8.73', status: 'running', workspaceLabel: 'Demo Workspace' }
 
   expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentAgentsPanel, { dots: [dot], activeDotId: null, loading: false, now, onSelectDot: noop, onControlDot: noop, onRefresh: noop, onAskSpawn: noop }))), ['ci-guard', '3 wakes (2 quiet)', '>Wake<'])
   const inboxHtml = plain(renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [inboxItem], unreadCount: 1, loading: false, now, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop })))
   expectMarkupContainsAll(inboxHtml, ['Build green', 'aria-label="Needs review"', 'Mark all read', 'Generate briefing in chat'])
   expect(inboxHtml).not.toContain('aria-label="Already read"')
-  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop }))), ['erfanzar/EasyDeL', 'Check now', 'Always use Bun'])
+  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop }))), ['demo-account/DemoProject', 'Check now', 'Always use Bun'])
   expect(plain(renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs: [job], loading: false, now, onRefresh: noop })))).toContain('Release v0.8.73')
 })
 

@@ -18,10 +18,10 @@ test('usage profiles group by family in a fixed order, empty groups dropped', ()
   expect(usageGroupOf('gemini')).toBe('gemini')
   expect(usageGroupOf('kimi-code')).toBe('other')
   const groups = groupUsageProfiles([
-    row('kimi', 'kimi-code', []), row('codex-Omid', 'openai-codex', [4]), row('claude-Prism', 'claude-code', [100, 11]),
-    row('claude-Personal', 'claude-code', [15, 44]), row('Claude Code', 'claude-code', [], true),
+    row('kimi', 'kimi-code', []), row('codex-Work', 'openai-codex', [4]), row('claude-TeamB', 'claude-code', [100, 11]),
+    row('claude-ExampleA', 'claude-code', [15, 44]), row('Claude Code', 'claude-code', [], true),
   ])
   expect(groups.map(group => group.kind)).toEqual(['claude', 'codex', 'other'])
   // Active first, then the most headroom (lowest peak window), unknown usage last.
-  expect(groups[0]!.profiles.map(profile => profile.profile)).toEqual(['Claude Code', 'claude-Personal', 'claude-Prism'])
+  expect(groups[0]!.profiles.map(profile => profile.profile)).toEqual(['Claude Code', 'claude-ExampleA', 'claude-TeamB'])
 })
