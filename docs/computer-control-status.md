@@ -47,6 +47,12 @@ bun run check
 # repo:check and typecheck passed
 ```
 
+## Live check for 0.10.7
+
+The offline fakes above returned plain objects where macOS returns opaque CoreFoundation references. As a result, 0.10.6 shipped with a built-in backend that refused every `som` and `vision` capture and found no window for named `ax` reads. 0.10.7 casts those references, and the fakes now return them the way macOS does.
+
+Checked on one Mac without CuaDriver, using the built-in backend: the window check, real `som` and `vision` screenshots, and a named `ax` read of Calculator (22 named controls). No input was sent. An app with no open window, or one that is still launching, is refused with "no accessible AX window".
+
 ## Remaining live checks
 
 On an owner-controlled Mac, verify the installed CuaDriver's actual Discord fields, foreground/background and multiple windows, localized names, Electron AX availability, native JXA bridging and OS permission failures. Verify Confirm timing, cancellation and takeover with disposable local controls, including keyboard focus and scroll delivery. Offline tests do not establish that an OS input reached its intended recipient. No real apps were driven, no messages sent, no settings changed and no running app or daemon replaced. Unsupported paths above are not silently upgraded to global input.

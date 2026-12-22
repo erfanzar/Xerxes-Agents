@@ -8,6 +8,7 @@ import { MacOSComputerUseHost } from '../src/tools/computerUse/host.js'
 import { inputActivityStamp } from '../src/tools/computerUse/inputSafety.js'
 import { MacOSComputerUsePort, createMacOSComputerUseToolOptions, type MacOSCommandRunner, type MacOSComputerUsePortOptions } from '../src/tools/computerUse/macosPort.js'
 import { JXA_CURSOR_POSITION, JXA_FOCUS_APP, JXA_LIST_APPS, JXA_SCREEN_INFO } from '../src/tools/computerUse/macosScripts.js'
+import { formatCaptureResult } from '../src/tools/computerUse/tool.js'
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
 const PNG_B64 = 'iVBORw=='
@@ -93,10 +94,16 @@ test('fallback refuses to silently substitute desktop pixels for one app', async
   expect(fake.calls).toEqual([])
 })
 
-test('capture mode ax performs no screenshot work', async () => {
+test('capture mode ax without an app says what to pass instead of returning an empty 0x0 result', async () => {
   const fake = fakeRunner()
-  expect(await makePort(fake).capture({ mode: 'ax' })).toEqual({ backend: 'macos', elements: [], height: 0, mode: 'ax', width: 0 })
+  await expect(makePort(fake).capture({ mode: 'ax' })).rejects.toThrow('needs app')
   expect(fake.calls).toEqual([])
+})
+
+test('a screenshot result does not claim that it looked for elements', async () => {
+  const result = formatCaptureResult(await makePort(fakeRunner()).capture({ mode: 'som' }))
+  expect(JSON.stringify(result)).toContain('Screenshot only')
+  expect(JSON.stringify(result)).not.toContain('No interactable elements')
 })
 
 test('clicks map captured-image pixels back to logical points with button and count', async () => {

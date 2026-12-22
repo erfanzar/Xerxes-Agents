@@ -50,13 +50,14 @@ export const JXA_NAMED_AX = String.raw`function run(argv) {
     var owner = Ref();
     return $.AXUIElementGetPid(node, owner) === 0 && Number(owner[0]) === pid;
   }
+  // AX out-parameters are opaque CF refs in JXA: cast before unwrapping or indexing.
   function attr(node, key) {
     var out = Ref();
-    return $.AXUIElementCopyAttributeValue(node, $(key), out) === 0 ? text(out[0]) : '';
+    return $.AXUIElementCopyAttributeValue(node, $(key), out) === 0 ? text(ObjC.castRefToObject(out[0])) : '';
   }
   function list(node, key, limit) {
     var out = Ref();
-    return $.AXUIElementCopyAttributeValues(node, $(key), 0, limit, out) === 0 ? out[0] : null;
+    return $.AXUIElementCopyAttributeValues(node, $(key), 0, limit, out) === 0 ? ObjC.castRefToObject(out[0]) : null;
   }
   var windows = list(root, 'AXWindows', 2);
   if (!windows || Number(windows.count) === 0) return 'missing-window';
@@ -69,7 +70,8 @@ export const JXA_NAMED_AX = String.raw`function run(argv) {
     if (!owned(node)) continue;
     var role = attr(node, 'AXRole');
     if (controls.indexOf(role) >= 0) {
-      var label = attr(node, 'AXTitle').replace(/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
+      // Icon buttons usually have no title and are named by their description.
+      var label = (attr(node, 'AXTitle').trim() || attr(node, 'AXDescription')).replace(/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
       if (label && !${AX_SENSITIVE_LABEL}.test(label))
         rows.push({role: role, label: label.slice(0, 96)});
       continue;

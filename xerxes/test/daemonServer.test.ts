@@ -1329,7 +1329,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.6", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.7", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))

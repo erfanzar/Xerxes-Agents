@@ -104,7 +104,8 @@ export class MacOSComputerUsePort implements ComputerUsePort {
     const script = `function run(){
       ObjC.import('AppKit');ObjC.import('CoreGraphics');
       var pid=Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
-      var windows=ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1,0));
+      // A CF return value is an opaque ref in JXA until it is cast; unwrapping it directly yields a function.
+      var windows=ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1,0)));
       if(!pid||!windows||!windows.length) throw Error('Missing native window state');
       return JSON.stringify([pid,windows.map(function(w){var b=w.kCGWindowBounds;
         return [w.kCGWindowOwnerPID,w.kCGWindowNumber,b.X,b.Y,b.Width,b.Height];})]);
@@ -119,8 +120,8 @@ export class MacOSComputerUsePort implements ComputerUsePort {
       this.namedObservation = true
       return this.observeApp(request.app.trim(), signal)
     }
-    if (request.mode === 'ax') return { backend: 'macos', elements: [], height: 0, mode: 'ax', width: 0 }
-    if (request.app !== undefined) throw new ComputerUseUnavailableError('The macOS fallback cannot isolate an app; refusing full-screen capture')
+    if (request.mode === 'ax') throw new ComputerUseUnavailableError('mode="ax" needs app on the built-in macOS backend: pass a running app name from list_apps, or use mode="vision" for a full-screen screenshot')
+    if (request.app !== undefined) throw new ComputerUseUnavailableError('The macOS fallback cannot isolate an app; refusing full-screen capture. Omit app to capture the whole screen, or use mode="ax" with app to read its control labels')
     const path = join(this.cfg.tmpDir, `xerxes-cua-${this.cfg.uniqueId()}.png`)
     const jpegPath = join(this.cfg.tmpDir, `xerxes-cua-${this.cfg.uniqueId()}.jpg`)
     try {
