@@ -118,6 +118,8 @@ describe('Desktop CSS & design system fixes', () => {
       'grid-template-columns:var(--scm-list-width) 1px minmax(0,1fr)', '@container scm-layout (max-width:640px){',
       '.scm.scm--reading>.panel-divider,', '.scm.scm--reading>.scm__side{display:none}', '.scm__commit textarea{min-height:56px;height:auto;',
       '[data-wrap=true] .diff-code{white-space:pre-wrap;overflow-wrap:anywhere}',
+      // One line per file: the folder gives way before the name does.
+      '.scm-file__name{flex:0 1 auto;', '.scm-file__dir{flex:1 1000 0;', '& :is(.code-editor__row,.diff-code){& :is(.hljs-keyword',
     ])
     expectNone(vibesCss, ['--t3-grain', 'feTurbulence'])
     for (const m of vibesCss.matchAll(/\.t3-details-card\{([^}]*)\}/g)) expect(m[1]).not.toContain('backdrop-filter')
@@ -252,13 +254,13 @@ test('desktop MCP pair fields opt out of Settings field spacing so Remove aligns
 })
 
 test('compact panels let names wrap and keep keyboard actions visible', () => {
-  expectMarkupContainsAll(vibesCss, ['.rsec__row--artifact>.rsec__open){height:auto;min-height:32px', '.rsec__row:focus-within .rsec__pin{opacity:1}', ".rsec__kind-pill:is([data-kind='html'],[data-kind='code']){color:var(--x-secondary)", '.swarm-board:not([data-split]) .swarm-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))', '.scm-file__open{flex-direction:column;align-items:stretch;gap:2px}', '.scm-file__open,.seg button):focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px}'])
+  expectMarkupContainsAll(vibesCss, ['.rsec__row--artifact>.rsec__open){height:auto;min-height:32px', '.rsec__row:focus-within .rsec__pin{opacity:1}', ".rsec__kind-pill:is([data-kind='html'],[data-kind='code']){color:var(--x-secondary)", '.swarm-board:not([data-split]) .swarm-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))', '.scm-file__open,.seg button):focus-visible{outline:2px solid var(--x-focus);outline-offset:-2px}'])
   expect(vibesCss).toMatch(/\.rsec__row \.rsec__name\{[^}]*-webkit-line-clamp:2;white-space:normal;[^}]*overflow-wrap:anywhere/)
   expectMarkupContainsAll(readCss('GitPanel.tsx'), ['aria-description={file.path}', "aria-current={isSelected ? 'true' : undefined}"])
 })
 
 test('compact metadata remains readable when the title needs its own line', () => {
-  expectMarkupContainsAll(vibesCss, [".terminal-row:has([aria-expanded='true']) .terminal-row__command{white-space:pre-wrap;overflow-wrap:anywhere}", '.scm-file__dir{flex:none;max-width:100%;line-height:1.3}', '.swarm-channel__name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}', '.swarm-board button.swarm-channel.is-archived{opacity:1}'])
+  expectMarkupContainsAll(vibesCss, [".terminal-row:has([aria-expanded='true']) .terminal-row__command{white-space:pre-wrap;overflow-wrap:anywhere}", '.swarm-channel__name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}', '.swarm-board button.swarm-channel.is-archived{opacity:1}'])
   expect(vibesCss).toMatch(/@container artifact \(max-width:330px\)[^@]*\.rsec__row--artifact \.rsec__name\{flex:1 0 calc\(100% - 28px\)\}/)
 })
 

@@ -23,6 +23,10 @@ const MAX_RENDERED_ROW_CHARS = 512, TRUNCATED_ROW_SUFFIX = ' … [line truncated
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const GIT_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 }
 
+// The Desktop window parses diffs too, and it has no Buffer.
+const utf8 = new TextEncoder()
+const byteLength = (value: string): number => utf8.encode(value).length
+
 export function isValidRepoRelativePath(path: unknown): path is string {
   return typeof path === 'string' && path.length > 0 && path.length <= 4096
     && !path.startsWith('/') && !path.startsWith('\\') && !/^[A-Za-z]:/.test(path)
@@ -69,7 +73,7 @@ function sliceSafeUtf16(value: string, maxChars: number): string {
 function unquoteGitPath(quoted: string): string {
   const bytes: number[] = []
   for (let i = 0; i < quoted.length; i += 1) {
-    if (quoted.charCodeAt(i) !== 0x5c || i + 1 >= quoted.length) { bytes.push(...Buffer.from(quoted[i]!, 'utf8')); continue }
+    if (quoted.charCodeAt(i) !== 0x5c || i + 1 >= quoted.length) { bytes.push(...utf8.encode(quoted[i]!)); continue }
     const next = quoted[i + 1]!
     if (next >= '0' && next <= '7') {
       let octal = next, step = 1
@@ -78,7 +82,7 @@ function unquoteGitPath(quoted: string): string {
     }
     i += 1; bytes.push(GIT_ESCAPES[next] ?? next.charCodeAt(0))
   }
-  return Buffer.from(bytes).toString('utf8')
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(bytes))
 }
 
 function parseDiffGitHeader(raw: string): string {
@@ -109,7 +113,7 @@ export function parseUnifiedDiff(
       rendered = sliceSafeUtf16(rendered, MAX_RENDERED_ROW_CHARS - TRUNCATED_ROW_SUFFIX.length) + TRUNCATED_ROW_SUFFIX
       truncated = true
     }
-    const rowBytes = Buffer.byteLength(rendered, 'utf8') + 1
+    const rowBytes = byteLength(rendered) + 1
     if (rowBytes > maxBytes - bytes) { truncated = true; return true }
     lines.push({ kind, text: rendered, ...numbers }); bytes += rowBytes; return true
   }
@@ -155,7 +159,7 @@ export async function collectGitDiff(options: CollectGitDiffOptions): Promise<Gi
   const maxLines = options.maxLines ?? DEFAULT_MAX_LINES, maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const parsed = parseUnifiedDiff(diff.stdout, { maxBytes, maxLines })
   if (options.includeUntracked) {
-    let usedBytes = parsed.lines.reduce((n, l, i) => n + Buffer.byteLength(l.text, 'utf8') + (i > 0 ? 1 : 0), 0)
+    let usedBytes = parsed.lines.reduce((n, l, i) => n + byteLength(l.text) + (i > 0 ? 1 : 0), 0)
     for (const file of untracked) {
       const remLines = maxLines - parsed.lines.length, remBytes = maxBytes - usedBytes
       if (remLines <= 1 || remBytes <= 0) { parsed.truncated = true; break }
@@ -169,7 +173,7 @@ export async function collectGitDiff(options: CollectGitDiffOptions): Promise<Gi
       }
       for (const l of extra.lines) {
         const line = l.kind === 'file' ? { ...l, text: file } : l
-        usedBytes += Buffer.byteLength(line.text, 'utf8') + (parsed.lines.length > 0 ? 1 : 0)
+        usedBytes += byteLength(line.text) + (parsed.lines.length > 0 ? 1 : 0)
         parsed.lines.push(line)
       }
       parsed.files += Math.max(1, extra.files); parsed.insertions += extra.insertions; parsed.truncated ||= extra.truncated

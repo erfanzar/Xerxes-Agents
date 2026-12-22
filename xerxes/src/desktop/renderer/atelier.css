@@ -478,7 +478,6 @@ html,body,#root,.app.atelier,:root[data-backdrop] :is(body,#root,.app.atelier),:
 .diff-gutter+.diff-gutter{left:var(--diff-gutter-w)}
 .studio-diff-add>.diff-gutter{background-image:linear-gradient(var(--x-diff-add),var(--x-diff-add))}
 .studio-diff-del>.diff-gutter{background-image:linear-gradient(var(--x-diff-del),var(--x-diff-del))}
-.studio-diff-hunk>.diff-gutter{background-image:linear-gradient(var(--x-diff-hunk),var(--x-diff-hunk))}
 :root[data-backdrop] .atelier .change-review__source{--diff-gutter-bg:var(--x-dialog)}
 .diff-code{padding:0 12px;line-height:20px}
 .file-browser__selection{display:flex;align-items:center;flex-wrap:wrap;gap:8px;border-top:1px solid var(--x-hairline);padding:10px 0;overflow-wrap:anywhere;font-size:var(--ui-font);& p{flex:1 1 180px;min-width:0;margin:0}& button{flex:none;border:1px solid var(--x-hairline)}}

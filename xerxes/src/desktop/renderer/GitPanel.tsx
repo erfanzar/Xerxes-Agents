@@ -9,6 +9,7 @@ import { desktopCall, text, type RpcRecord } from './desktopRpc.js'
 import { highlightLines } from './codeHighlight.js'
 import { grammarFor } from './syntax.js'
 import { CopyButton } from './CopyButton.js'
+import { CodeCell, DiffLines } from './DiffLines.js'
 import { Icon } from './Icon.js'
 import { PanelDivider } from './layout.js'
 import { pageIsInactive } from './pageVisibility.js'
@@ -235,7 +236,7 @@ function ScmFileRow({ file, isSelected, onOpen, actions, badgeClass, badgeTitle,
       <Icon name="file" size={16} />
       <button type="button" className="scm-file__open" aria-current={isSelected ? 'true' : undefined} title={file.origPath ? `${file.origPath} → ${file.path}` : file.path} onClick={onOpen}><span className="scm-file__name">{basename(file.path)}</span>{dir && <span className="scm-file__dir">{dir}</span>}</button>
       {actions}
-      <span className={`scm-badge scm-badge--${badgeClass}`} title={badgeTitle}>{badgeText}</span>
+      <span className={`scm-badge scm-badge--${badgeClass}`} role="img" aria-label={badgeTitle} title={badgeTitle}>{badgeText}</span>
     </li>
   )
 }
@@ -259,7 +260,7 @@ function ScmGroup({ title, count, query, files, group, selected, busy, onSelect,
       {open && <ul className="scm-files">{shown.map(file => {
         const rowGroup: ScmGroupKey = file.status === '?' ? 'untracked' : group, discardLbl = file.status === '?' ? 'Delete untracked file' : 'Discard changes', stageLbl = group === 'conflicts' ? 'Mark resolved (stage)' : 'Stage'
         return <ScmFileRow key={`${rowGroup}:${file.path}`} file={file} isSelected={selected?.path === file.path && selected.group === rowGroup} onOpen={() => onSelect({ path: file.path, group: rowGroup })}
-          badgeClass={statusLetter(file, rowGroup) === '!' ? 'conflict' : file.status === '?' ? 'untracked' : file.status} badgeTitle={statusLabel(file, rowGroup)} badgeText={file.status === '?' ? 'New' : statusLabel(file, rowGroup)}
+          badgeClass={statusLetter(file, rowGroup) === '!' ? 'conflict' : file.status === '?' ? 'untracked' : file.status} badgeTitle={statusLabel(file, rowGroup)} badgeText={statusLetter(file, rowGroup)}
           actions={<span className="scm-file__actions">
             {!staged && group !== 'conflicts' && <button type="button" className="scm-tool" aria-description={file.path} aria-label={discardLbl} title={discardLbl} disabled={busy} onClick={() => onDiscard([file])}><Icon name="trash" size={12} /></button>}
             {staged ? <button type="button" className="scm-tool" aria-description={file.path} aria-label="Unstage" title="Unstage" disabled={busy} onClick={() => onUnstage([file.path])}><Icon name="close" size={11} /></button>
@@ -279,7 +280,7 @@ export function describePatch(lines: readonly DiffLine[], truncated: boolean) {
 }
 export function FileSource({ path, rows }: { path: string; rows: readonly string[] }): ReactElement {
   const highlighted = useMemo(() => highlightLines(rows.join('\n'), grammarFor(path)), [rows, path])
-  return <>{rows.map((row, i) => <span key={i} className="scm-source-line"><span className="diff-gutter" aria-hidden="true">{i + 1}</span><span className="diff-code">{highlighted?.[i]?.map((t, j) => t.className ? <span key={j} className={t.className}>{t.text}</span> : t.text) ?? row}</span></span>)}</>
+  return <>{rows.map((row, i) => <span key={i} className="scm-source-line"><span className="diff-gutter" aria-hidden="true">{i + 1}</span><CodeCell text={row} spans={highlighted?.[i]} /></span>)}</>
 }
 export function FileDiff({ scm, selection, repo, onClose }: { scm: Pick<ReturnType<typeof useScm>, 'call'>; selection: ScmSelection; repo: Pick<ScmStatus, 'staged' | 'unstaged' | 'counts'>; onClose: () => void }): ReactElement {
   const [result, setResult] = useState<{ key: string; diff: ReturnType<typeof describePatch>; error?: string } | null>(null), [wrap, setWrap] = useState(true), [raw, setRaw] = useState(false), sourceRef = useRef<HTMLPreElement>(null)
@@ -305,11 +306,11 @@ export function FileDiff({ scm, selection, repo, onClose }: { scm: Pick<ReturnTy
         <button type="button" className="scm-tool scm-close" aria-label="Close file preview" title="Close file preview (Esc)" aria-keyshortcuts="Escape" onClick={onClose}><Icon name="close" size={16} /></button>
       </header>
       {diff?.truncated && <div className="change-review__notice" role="status">Partial diff. Counts cover only the lines shown.</div>}
-      <pre ref={sourceRef} className={`change-review__source${source ? ' scm-source md__code' : ''}`} data-wrap={wrap} tabIndex={0} role="region" aria-label={source ? 'File contents' : 'Diff contents'}>
+      <pre ref={sourceRef} className={`change-review__source${source ? ' scm-source' : ''}`} data-wrap={wrap} tabIndex={0} role="region" aria-label={source ? 'File contents' : 'Diff contents'}>
         {!diff && <span className="change-review__state studio-muted" role="status">Loading…</span>}
         {currentResult?.error && <span className="change-review__state studio-error" role="alert">{currentResult.error}</span>}
         {diff && !currentResult?.error && !diff.patch.length && <span className="change-review__state studio-muted">No text changes to display.</span>}
-        {source ? <FileSource path={selection.path} rows={source} /> : diff?.patch.map((line, i) => <span key={i} className={`studio-diff-${line.kind}`}><span className="diff-gutter" aria-hidden="true">{line.oldLine}</span><span className="diff-gutter" aria-hidden="true">{line.newLine}</span><span className="diff-code">{line.text}</span></span>)}
+        {source ? <FileSource path={selection.path} rows={source} /> : diff && <DiffLines lines={diff.patch} path={selection.path} />}
       </pre>
     </section>
   )
@@ -418,7 +419,7 @@ export function History({ scm, head, selected, onSelect, onToggleCommit }: { scm
             {detail && detail.files.length > 0 && <ul className="scm-files">{detail.files.map(file => (
               <ScmFileRow key={file.path} file={file} isSelected={selected?.group === 'commit' && selected.commit?.hash === c.hash && selected.path === file.path}
                 onOpen={() => onSelect({ path: file.path, group: 'commit', commit: { hash: c.hash, short: c.short, ...(file.origPath ? { origPath: file.origPath } : {}) } })}
-                badgeClass={file.status} badgeTitle={STATUS_LABEL[file.status] ?? 'Changed'} badgeText={STATUS_LABEL[file.status] ?? file.status} />
+                badgeClass={file.status} badgeTitle={STATUS_LABEL[file.status] ?? 'Changed'} badgeText={file.status} />
             ))}</ul>}
           </div>}
         </li>

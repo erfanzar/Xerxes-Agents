@@ -15,6 +15,8 @@ describe the earlier implementation and are not current setup instructions.
 - **Ask Artemis.** Open a small command bar from **File → Ask Artemis…** or with a shortcut you choose in **Settings → Voice**. Check what is running, waiting or failed, open a task, find a setting or send a request to Superagent.
 - **Screenshots you review first.** When you ask Artemis to look at your screen, choose a window, region or display and review the screenshot before it is shared with the model.
 - **Thread details.** The details card shows pull requests, changes against the base branch, related threads, context use, and CPU, memory and disk use on the machine running the thread. Pull requests need a signed-in GitHub CLI.
+- **Changes view.** Diffs show syntax colors, highlight the words that changed, keep the indent of wrapped lines and replace raw Git headers with a count of unchanged lines. Files take one line each with a status letter, so more fit on screen.
+- **Snapshot and worktree diffs.** Fixed diff previews on Desktop that failed with "Buffer is not defined".
 - **Learn from a task.** On Desktop, turn the last completed task in a private chat into a draft skill. Drafts use placeholders instead of your inputs and results, and nothing becomes active until you approve it. You can also use `/xerxes learn <skill-name>`.
 - **Stricter screen control.** Native screen control follows the same off-by-default switch as Superagent. Each action asks for a fresh approval that shows its exact arguments, unless you turned on autonomous control. Xerxes also checks that it has the right app and window before it acts.
 
