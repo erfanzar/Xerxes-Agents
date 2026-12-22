@@ -41,9 +41,10 @@ export function ScreenControlView({ state, busy, error, onChange }: {
   readonly state: ScreenControlState | undefined; readonly busy: boolean; readonly error?: string | undefined; readonly onChange: (enabled: boolean) => void
 }): ReactElement {
   const on = state?.enabled === true
-  return <section className="screen-control" aria-label="XERXES screen control">
+  return <section className="screen-control" aria-label="Superagent screen control">
     <h3>Screen control</h3>
-    <p>You confirm every step unless you turn on Autonomous computer control in Autopilot. XERXES can read accessibility text, which stays in chat. Click, type and scroll are limited to verified controls in Notes and TextEdit. Global keys and shortcuts are disabled</p>
+    <p>Screen control also applies to native agents and subagents. Where allowed, their tools can take screenshots, target apps and send keyboard and mouse input. Confirm each step unless Autonomous computer control is on</p>
+    <p>In your private chat, Superagent reads accessibility labels only. Click, type and scroll are limited to verified controls in Notes and TextEdit. Global keys and shortcuts are disabled there</p>
     <p>macOS Screen Recording and Accessibility are granted only by you in System Settings. Xerxes never changes them</p>
     <div className="screen-control__row">
       <span role="status">{state === undefined ? 'Unavailable in this runtime' : on ? 'On. Turn off to stop and cancel pending steps' : state.available ? 'Off' : 'Off. Native computer use is not available on this Mac'}</span>
@@ -53,7 +54,7 @@ export function ScreenControlView({ state, busy, error, onChange }: {
   </section>
 }
 
-export const AUTONOMOUS_COMPUTER_CONTROL_NOTE = 'When on, XERXES observes, clicks, types and scrolls without a Confirm card for each step, only for your own typed or spoken requests in your private XERXES chat. Every step is still audited, rechecked and limited to the same apps and controls'
+export const AUTONOMOUS_COMPUTER_CONTROL_NOTE = 'When on, eligible local native agents can capture the screen and send input without asking each time. Stricter permission rules still apply. Superagent can skip Confirm only for your own typed or spoken requests in your private chat'
 export const AUTONOMOUS_COMPUTER_CONTROL_STILL_ASKS = 'Push, publish, delete, spending, credentials, permission changes, goal completion, external writes and app updates still need your Confirm'
 
 /** Owner switch for Autonomous computer control. Only usable while screen control is on. */

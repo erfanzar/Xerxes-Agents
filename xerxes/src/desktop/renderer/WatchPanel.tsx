@@ -55,7 +55,7 @@ export function WatchEditor({ row, live, saving, onSave, onDone }: { readonly ro
       if (await onSave({ workspaceId: row.workspaceId, taskId: row.taskId, enabled: true, ...(mins === row.reviewIntervalMinutes ? {} : { reviewIntervalMinutes: mins }), ...(exp === undefined ? {} : { expiresAt: exp }) })) onDone()
     }}>
       <div className="xap__grid">
-        <span className="xap__label">XERXES reviews</span><ChipChoice label={`Review interval for ${row.title}`} value={review} options={reviewChoices(row.reviewIntervalMinutes)} disabled={!live || saving} onChange={setReview} />
+        <span className="xap__label">Superagent reviews</span><ChipChoice label={`Review interval for ${row.title}`} value={review} options={reviewChoices(row.reviewIntervalMinutes)} disabled={!live || saving} onChange={setReview} />
         <span className="xap__label">Stop watching</span><ChipChoice label={`When to stop watching ${row.title}`} value={choice} options={autopilotExpiryOptions(row, nowMs)} disabled={!live || saving} onChange={setExpiry} />
       </div>
       {isExpiryLapsed(row.expiresAt, nowMs) && <p role="status" className="xap__meta">{AUTOPILOT_EXPIRY_LAPSED_NOTE}</p>}
@@ -86,7 +86,7 @@ function StartWatch({ candidates, workspaces, live, saving, onSave }: { readonly
     <form className="xwatch__start" aria-label="Watch another task" onSubmit={async e => { e.preventDefault(); if (task && await onSave({ workspaceId: task.workspaceId, taskId: task.id, enabled: true, reviewIntervalMinutes: reviewMinutesOf(review) })) setPicked('') }}>
       <ListChoice label="Task to watch" value={picked} disabled={!live || saving} onChange={setPicked} options={candidates.map(c => ({ value: watchKey(c.workspaceId, c.id), label: c.title, hint: workspaces[c.workspaceId]?.label ?? c.workspaceId }))} />
       <div className="xwatch__startbar">
-        <span className="xap__label">XERXES reviews</span><ChipChoice label="Review interval for the new watch" value={review} options={reviewChoices(null)} disabled={!live || saving} onChange={setReview} />
+        <span className="xap__label">Superagent reviews</span><ChipChoice label="Review interval for the new watch" value={review} options={reviewChoices(null)} disabled={!live || saving} onChange={setReview} />
         <span className="xap__flex" /><button type="submit" className="btn btn--solid" title={task === undefined ? 'Choose a task above first' : undefined} disabled={!live || saving || task === undefined}>{saving ? 'Saving…' : 'Start watching'}</button>
       </div>
     </form>

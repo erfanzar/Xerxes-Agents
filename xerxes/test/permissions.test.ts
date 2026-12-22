@@ -191,10 +191,9 @@ test('always-approval tools prompt in every mode including the accept-all YOLO d
     }
   }
 
-  // Baseline surfaces still follow the mode: writes allow under accept-all,
-  // and computer_use is not pulled into the always-approval tier.
+  // Ordinary writes follow the mode. Desktop actions always reach the consent broker.
   expect(permissionDisposition(call('WriteFile', { file_path: 'a.txt' }), 'accept-all')).toBe('allow')
-  expect(permissionDisposition(call('computer_use', { action: 'capture' }), 'accept-all')).toBe('allow')
+  expect(permissionDisposition(call('computer_use', { action: 'capture' }), 'accept-all')).toBe('prompt')
   expect(permissionDisposition(call('computer_use', { action: 'capture' }), 'auto')).toBe('prompt')
 })
 

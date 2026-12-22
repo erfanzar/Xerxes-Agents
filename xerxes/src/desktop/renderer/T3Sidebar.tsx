@@ -310,7 +310,7 @@ export function T3Sidebar({
 
   const shownSettled = partitioned.settled.slice(0, settledLimit), hiddenSettled = Math.max(0, partitioned.settled.length - shownSettled.length)
   const footerNav: ReadonlyArray<{ readonly id: DesktopPageName; readonly label: string; readonly title: string; readonly icon: 'sparkles' | 'bot' | 'workflow' | 'alarmClock'; readonly needsOnline?: boolean; readonly extra?: ReactNode }> = [
-    { id: 'xerxes', label: 'Superagent', title: 'XERXES Superagent', icon: 'sparkles' },
+    { id: 'xerxes', label: 'Superagent', title: 'Superagent', icon: 'sparkles' },
     { id: 'agents', label: 'Agents', title: 'Agents', icon: 'bot' },
     { id: 'extensions', label: 'Skills', title: 'Skills & tools', icon: 'workflow', needsOnline: true, extra: <LearnedBadge snap={snap} /> },
     { id: 'schedules', label: 'Schedules', title: 'Scheduled jobs', icon: 'alarmClock', needsOnline: true },

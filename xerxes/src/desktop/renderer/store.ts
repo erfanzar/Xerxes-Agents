@@ -51,6 +51,7 @@ import { desktopCall, desktopError, text } from './desktopRpc.js'
 import { isVscodeHost } from './host.js'
 import { legacyMcpConfig, parseLegacyMcpStatus, parseMcpConfigSnapshot, type McpConfigSnapshot } from './mcpStatus.js'
 import { learningCounts, readLearningList, type LearningAction, type LearningCounts, type LearningList, type LearningResult, type LearningTarget } from './learning.js'
+import { validWorkflowDraft, validWorkflowName, workflowProposal, type WorkflowDraft } from '../../runtime/workflowLearning.js'
 import {
   applySwarmStatusDelta,
   mergeSwarmMessages,
@@ -413,6 +414,7 @@ export function showsImmortalsForSession(snap: Pick<Snapshot, 'acpBinding' | 'sw
 export function shouldForwardSlashToAcp(text: string, binding: AcpSessionBinding | null | undefined): boolean {
   if (!binding?.connected || binding.transport === 'native') return false
   const trimmed = text.trim()
+  if (/^\/xerxes\s+learn(?:\s|$)/iu.test(trimmed)) return false
   if (!trimmed.startsWith('/')) return false
   const bare = (trimmed.split(/\s+/)[0] ?? '').replace(/^\/+/, '').toLowerCase()
   if (!bare || bare === 'acp' || bare === 'immortals') return false
@@ -824,11 +826,12 @@ const wireRow = (row: Record<string, unknown>, currentId: string): SessionRow | 
   const status = (num(row.pending_interaction_count) ?? 0) > 0 || row.status === 'waiting' ? 'waiting' : row.active_turn_id || str(row.status) === 'working' || str(row.status) === 'acting' ? 'working' : str(row.status) || ''
   const activeAt = epochMsOf(row.updated_at ?? row.last_active)
   const turnStartedAt = status === 'working' ? (inflightStartedAtMs(row.inflight) ?? epochMsOf(row.turn_started_at)) : undefined
-  const provider = wireProviderOf(row), branch = str(row.branch) || undefined
+  const provider = wireProviderOf(row), branch = str(row.branch) || undefined, parentId = str(row.parent_session_id)
   return {
     id, key: str(row.key) || id, title: str(row.title) || `#${id.slice(0, 6)}`, status, age: ageOf(row.updated_at ?? row.last_active),
     ...(activeAt === undefined ? {} : { activeAt }), ...(turnStartedAt === undefined || turnStartedAt === null ? {} : { turnStartedAt }),
     ...(provider === undefined ? {} : { provider }), ...(branch === undefined ? {} : { branch }),
+    ...(parentId ? { parentId } : {}),
     current: id === currentId, kind: str(row.kind ?? row.session_kind) === 'subagent' ? 'subagent' : 'main',
     turns: num(row.turn_count) ?? 0, messages: num(row.message_count) ?? num(row.messages) ?? 0, cwd: str(row.cwd), untitled: !str(row.title),
   } satisfies SessionRow
@@ -1698,6 +1701,32 @@ export class Store {
     finally { if (current()) this.patch({ learningLoading: false }) }
   }
 
+  private async workflowRequest(name: string, options: string): Promise<Record<string, unknown>> {
+    if (!validWorkflowName(name)) throw new Error('Use a lowercase skill name with single hyphens between words.')
+    if (this.frame.turnActive || this.frame.connection !== 'online' || !this.frame.personalizationSupported || this.frame.storageScope?.startsWith('ssh:')
+      || this.isExternalAcpConnected() || (this.frame.savedAcpBinding && this.frame.savedAcpBinding.transport !== 'native')) throw new Error('Finish a task in a private local Desktop chat first.')
+    const { sessionKey, isCurrent } = this.captureSessionRequest()
+    const result = await this.bridge.call('slash', { session_key: sessionKey, command: `/xerxes learn ${name} ${options}` })
+    if (!isCurrent()) throw new Error('The active chat changed. Reopen the task to continue.')
+    if (result.ok !== true) throw new Error(text(result.error) || 'The runtime could not learn this task.')
+    return result
+  }
+
+  async previewWorkflow(name: string): Promise<WorkflowDraft> {
+    const result = await this.workflowRequest(name, '--preview')
+    if (!validWorkflowDraft(result)) throw new Error('Invalid workflow preview. Refresh and retry.')
+    return { source: result.source, steps: result.steps }
+  }
+
+  async proposeWorkflow(name: string, draft: WorkflowDraft, modes: string): Promise<void> {
+    if (!validWorkflowDraft(draft)) throw new Error('Preview the task again.')
+    workflowProposal(name, draft.steps, modes)
+    const result = await this.workflowRequest(name, `--source ${draft.source} --modes ${modes}`)
+    const record = recOf(result.proposal)
+    if (record?.status !== 'pending' || record.trigger !== 'user_workflow' || typeof record.id !== 'string' || recOf(record.proposal)?.target !== name) throw new Error('Refresh learned items to check whether the proposal was saved.')
+    this.openLearning(record.id)
+  }
+
   async reviewLearning(target: LearningTarget, id: string, action: LearningAction, reason = ''): Promise<void> {
     if (this.learningReviewToken) return
     const resultKey = `${target}:${id}`, show = (result: LearningResult) => this.patch({ learningResults: { ...this.frame.learningResults, [resultKey]: result } })
@@ -1720,7 +1749,7 @@ export class Store {
 
   async reviewAllLearning(target: LearningTarget): Promise<{ approved: number; failed: number }> {
     if (this.learningReviewToken || this.frame.learningLoading || this.frame.connection !== 'online') return { approved: 0, failed: 0 }
-    const pending = target === 'lesson' ? (this.frame.learning?.lessons.filter(l => l.reviewStatus === 'pending') ?? []) : (this.frame.learning?.proposals.filter(p => p.status === 'pending') ?? [])
+    const pending = target === 'lesson' ? (this.frame.learning?.lessons.filter(l => l.reviewStatus === 'pending') ?? []) : (this.frame.learning?.proposals.filter(p => p.status === 'pending' && p.trigger !== 'user_workflow') ?? [])
     if (!pending.length) return { approved: 0, failed: 0 }
     const token = {}, key = this.sessionKey, revision = this.frame.sessionOpenRevision
     this.learningReviewToken = token
@@ -1920,6 +1949,11 @@ export class Store {
     try {
       const result = await this.bridge.call('slash', { command: trimmed })
       if (this.sessionKey !== sessionKey) return result.ok === true
+      if (result.ok === true && /^\/xerxes\s+learn(?:\s|$)/iu.test(trimmed)) {
+        const proposal = recOf(result.proposal)
+        if (proposal?.trigger === 'user_workflow' && typeof proposal.id === 'string') this.openLearning(proposal.id)
+        else if (typeof result.report === 'string') this.builder.push('notification', { severity: 'info', message: result.report })
+      }
       const message = str(result.output) || str(result.error) || (result.ok === true ? 'ok' : 'command failed')
       const emitted = this.slashResult !== previousResult && this.slashResult?.sessionKey === sessionKey
       if (!alreadyReported(message) && !(result.ok === true && !result.output && emitted)) this.builder.push('notification', { severity: result.ok === true ? 'info' : 'error', message })

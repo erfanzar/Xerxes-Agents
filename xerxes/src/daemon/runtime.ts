@@ -19,6 +19,7 @@ import { disarmGoal } from '../runtime/goalDomain.js';
 import { GOAL_WAKE_KEY, readGoalWake } from '../runtime/goalWake.js';
 import { normalizeInteractionMode } from '../runtime/interactionModes.js';
 import { triggerSoftGc } from '../runtime/memoryGuard.js';
+import type { WorkflowEvidence } from '../runtime/workflowLearning.js';
 import { latestTodosFromExecutions, parseTodoList } from '../runtime/todoSnapshot.js';
 import { appendContextDelta, contextDeltaFor } from '../runtime/contextDeltas.js';
 import {
@@ -206,6 +207,8 @@ export interface PersonalTurn {
 }
 
 export interface TurnRunControls {
+  readonly localOwnerTurn?: true;
+  readonly workflowEvidence?: WorkflowEvidence;
   readonly suppressWorkflowCapture?: true;
   readonly personalization?: PersonalTurn;
   readonly afterTurn?: (start: () => void) => void;
@@ -220,6 +223,7 @@ export interface TurnRunControls {
 }
 
 export interface SubmitTurnOptions {
+  readonly workflowEvidence?: WorkflowEvidence;
   readonly suppressWorkflowCapture?: true;
   readonly personalization?: PersonalTurn;
   readonly origin?: TurnOrigin;
@@ -1125,11 +1129,15 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         ...(processed.mentionedFiles.length ? { mentioned_files: processed.mentionedFiles } : {}),
       },
     });
-    const releaseInteractions = this.options.interactions?.bind(session.id, emitSessionEvent);
+    const localOwnerTurn = options.userAuthored === true && !options.actor && !options.origin && !options.localSuperagentDelegated
+      && options.goalRound === undefined;
+    const releaseInteractions = this.options.interactions?.bind(session.id, emitSessionEvent, localOwnerTurn);
     const afterTurn: Array<() => void> = [];
     this.inFlightTurnRunners.set(session.id, turnRunner);
     try {
       for await (const event of turnRunner.run(session, providerText, controller.signal, {
+        ...(localOwnerTurn ? { localOwnerTurn: true } : {}),
+        ...(options.workflowEvidence ? { workflowEvidence: options.workflowEvidence } : {}),
         ...(options.suppressWorkflowCapture ? { suppressWorkflowCapture: true } : {}),
         ...(options.personalization && options.userAuthored === true && !options.actor && !options.origin && !options.localSuperagentDelegated
           && options.goalRound === undefined && options.personalization.context.sessionId === session.id

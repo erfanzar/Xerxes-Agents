@@ -78,6 +78,7 @@ export type SourceProviderClient = Pick<
 > & { readonly route: string; readonly profile?: string }
 
 export interface NativeSubagentHostOptions {
+  readonly childComputerBroker?: (parent: string, child: string) => PermissionBroker
   readonly restoreModelCallScopes?: (snapshot: SpawnedAgentSnapshot) => readonly ModelCallScope[]
   readonly agentDefinitions: ReadonlyMap<string, AgentDefinition>
   readonly autoCompactThreshold?: number
@@ -1027,8 +1028,13 @@ async function runNativeSubagent(
 
   const usageProfile = sourceClient?.profile ?? (providerProfile || undefined)
   const permissionMode = permissionModeConfig(request.config.permissionMode, options.permissionMode)
-  const permissionBroker: PermissionBroker | undefined = permissionMode === 'auto'
-    ? { request: async req => DELEGATED_PROJECT_MEMORY_WRITES.has(req.toolCall.function.name) && req.inputs.scope === 'project' ? 'approve' : 'reject' }
+  const screen = request.task.sourceId && permissionMode !== 'plan'
+    ? options.childComputerBroker?.(request.task.sourceId, persistedHistorySessionId ?? request.task.id) : undefined
+  const permissionBroker: PermissionBroker | undefined = permissionMode === 'auto' || screen
+    ? { request: async (req, signal) => {
+        if (screen && req.toolCall.function.name === 'computer_use') return screen.request(req, signal)
+        return permissionMode === 'auto' && DELEGATED_PROJECT_MEMORY_WRITES.has(req.toolCall.function.name) && req.inputs.scope === 'project' ? 'approve' : 'reject'
+      } }
     : undefined
   const lean = options.promptProfileFor?.(model) === 'lean'
   const policyTools = subagentTools(options.tools, request.config)

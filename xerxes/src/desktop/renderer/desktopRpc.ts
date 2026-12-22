@@ -19,6 +19,12 @@ export function cronInEnglish(expression: string): string {
   if (parts.length !== 5) return expression
   const [minute, hour, dom, month, dow] = parts as [string, string, string, string, string]
   const h = Number(hour), m = Number(minute)
+  if (dom === '*' && month === '*' && dow === '*') {
+    const minutes = hour === '*' ? /^\*\/([1-9]\d?)$/.exec(minute)?.[1] : undefined, hours = /^\*\/([1-9]\d?)$/.exec(hour)?.[1]
+    if (minutes) return minutes === '1' ? 'Every minute' : `Every ${minutes} minutes`
+    if (minute === '0' && (hour === '*' || hours === '1')) return 'Every hour'
+    if (minute === '0' && hours) return `Every ${hours} hours`
+  }
   if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return expression
   const time = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
   if (dom === '*' && month === '*' && dow === '*') return `Every day at ${time}`

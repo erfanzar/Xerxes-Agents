@@ -33,6 +33,7 @@ import { compactMessagesIfNeeded, compactionSummaryBudgets, precompactArchivePat
 import { daemonConfigPath, type DaemonConfig } from '../daemon/config.js'
 import { createHybridPlacement } from '../daemon/hybridPlanTool.js'
 import type { DaemonInteractionBoard } from '../daemon/interactions.js'
+import { ComputerUseConsentStore } from '../daemon/superagentComputerUse.js'
 import { assertLegacyDaemonReleased } from '../daemon/legacyDaemon.js'
 import { daemonMonitorWebhookHub } from '../daemon/monitorWebhooks.js'
 import { outboundApprovalPort } from '../daemon/outboundGate.js'
@@ -122,7 +123,7 @@ import { nativeWebSocketMonitorSource } from '../runtime/websocketMonitorSource.
 import { parseAutoReviewConfig } from '../security/autoReview.js'
 import { deriveDataTrust, parseDataBoundaryConfig } from '../security/dataBoundary.js'
 import { DaemonTranscriptStore } from '../session/daemonTranscript.js'
-import { DEFAULT_PERMISSION_MODE } from '../streaming/permissions.js'
+import { ComputerUseGate, DEFAULT_PERMISSION_MODE } from '../streaming/permissions.js'
 import { bridgeDurableTaskLifecycle } from '../tasks/durableTaskBridge.js'
 import { DurableTaskRuntime } from '../tasks/durableTaskRuntime.js'
 import { addLearningToolsToBuiltinAgents, registerSessionSearchTool, registerSkillCatalogTools, SkillBundleStore } from '../tools/agentMetaTools.js'
@@ -281,6 +282,8 @@ export function prepareDaemonRuntimeState(
   }
   const subagentHosts = new Map<string, ReturnType<typeof createNativeSubagentHost>>(), boundaryRegistry = new BoundaryRegistry()
   const promptSnapshots = new SessionPromptSnapshots(), computerUseHost = new MacOSComputerUseHost()
+  const screenConsent = new ComputerUseConsentStore(join(home, 'superagent-computer-use.json'))
+  const computerUseGate = new ComputerUseGate(() => screenConsent.read())
   runtimeComputerUseHost = computerUseHost
   let activeToolCount = 0
   const findSession = (id: string | undefined) => (id ? hooks.getRuntime()?.listSessions().find(s => s.id === id) : undefined)
@@ -319,7 +322,7 @@ export function prepareDaemonRuntimeState(
       backgroundCommands, ptySessions, ...(localOnlyActive() ? { includeWebTools: false } : { generateImageTool: generateImageToolOptions(wsRoot) }),
       ...(host.terminals === undefined ? {} : { terminals: host.terminals }),
       ...(host.monitors ? { completionWatch: (o: string, tid: string) => host.monitors!.start(o, { terminalId: tid, trigger: 'completion', durationMs: 86_400_000, maxEvents: 1, reaction: { maxReactions: 1 } }) } : {}),
-      ...(computerUseTool === undefined ? {} : { computerUseTool }),
+      ...(computerUseTool === undefined ? {} : { computerUseTool: { ...computerUseTool, gate: computerUseGate } }),
       agentMemoryTools: {
         resolveMemory: ctx => memoryForProject(typeof ctx.metadata.project_root === 'string' ? ctx.metadata.project_root : wsRoot),
         resolveSelfMemory: ctx => getAgentSelfMemory(ctx.agentId ?? 'default', typeof ctx.metadata.project_root === 'string' ? ctx.metadata.project_root : wsRoot),
@@ -372,6 +375,7 @@ export function prepareDaemonRuntimeState(
     const sessionDataTrust = (s: DaemonSession) => deriveDataTrust(((s.metadata.provider_profile || !hasGlobalOverride) ? sessionProvider(profileStore, s, s.model || connection.model) : undefined) ?? (connection.baseUrl ? { base_url: connection.baseUrl } : undefined))
     const requireSource = (id: string) => { const s = findSession(id); if (!s) throw new Error('Subagent source session is unavailable; reopen the parent chat'); return s }
     const subagentOptions: NativeSubagentHostOptions = {
+      ...(computerUseTool && interactions ? { childComputerBroker: (parent, child) => interactions.childComputerBroker(parent, child, computerUseGate) } : {}),
       autoCompactThreshold: optionalCompactionThreshold(settings.auto_compact_threshold) ?? DEFAULT_AUTO_COMPACT_THRESHOLD,
       ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}), ...(resources.skillRegistry ? { skillRegistry: resources.skillRegistry } : {}),
       ...(host.remoteProviderBindings ? { resolveSourceClient: (id, m, p) => host.remoteProviderBindings!.sourceClient(requireSource(id), m, p) } : {}),
@@ -499,6 +503,7 @@ export function prepareDaemonRuntimeState(
         return { messages: reduced, tokensFreed: Math.max(0, before - estimateContextTokens(reduced as unknown as Readonly<Record<string, unknown>>[], { model })), tokensBefore: outcome.stamp.tokens_before, tokensAfter: outcome.stamp.tokens_after }
       },
       ...(interactions ? { interactions } : {}),
+      ...(computerUseTool === undefined ? {} : { computerUseGate }),
     })
   }
   const runnerFactory = (settings: Readonly<Record<string, unknown>>) => host.workspaces

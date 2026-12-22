@@ -12,6 +12,7 @@ import {
   type ActionResult, type CaptureRequest, type CaptureResult, type ClickRequest, type ComputerUseBackend,
   type DragRequest, type KeyRequest, type MouseMoveRequest, type ScrollRequest, type SetValueRequest, type TextRequest, type UIElement,
 } from './backend.js'
+import { appKey, InputRefused, protectedField, targetRefusal, type InputTarget } from './inputSafety.js'
 
 export { MCPClientCuaDriverPort, type MCPClientCuaDriverPortOptions } from './cuaDriverPort.js'
 
@@ -23,7 +24,8 @@ export interface CuaDriverMcpPort {
 }
 export interface CuaBackendOptions { readonly maxDimension?: number; readonly maxElements?: number; readonly ownsDriver?: boolean }
 
-interface TargetWindow { readonly pid: number; readonly window_id: number }
+interface TargetWindow { readonly pid: number; readonly window_id: number; readonly fingerprint: string; readonly name: string; readonly bundle: string }
+const windowArgs = (target: TargetWindow) => ({ pid: target.pid, window_id: target.window_id })
 interface ElementHandle { readonly driverIndex: number; readonly token?: string; readonly bounds?: readonly [number, number, number, number] }
 interface Snapshot {
   readonly target?: TargetWindow; readonly request: CaptureRequest; readonly snapshotId?: string
@@ -75,8 +77,28 @@ export class CuaBackend implements ComputerUseBackend {
   async capture(request: CaptureRequest, signal?: AbortSignal): Promise<CaptureResult> {
     this.snapshot = undefined; this.elementsValid = false
     const target = await this.resolveWindow(request.app, signal)
-    if (!target && request.app !== undefined) throw new ClientError('computer_use', `CuaDriver: no usable window for ${request.app}; focus_app explicitly to open it`)
+    if (!target && request.app !== undefined) throw targetRefusal(request.app, 'no usable window for that app')
+    if (!target && request.mode === 'ax') throw new InputRefused('No window available for AX-only capture')
     return this.captureTarget(request, target, signal)
+  }
+
+  async preflight(request: InputTarget, signal?: AbortSignal): Promise<CaptureResult | undefined> {
+    const saved = this.snapshot
+    if (!saved?.target) throw new InputRefused('No window-bound capture')
+    const current = await this.resolveWindow(saved.request.app, signal)
+    if (!current || current.fingerprint !== saved.target.fingerprint) throw new InputRefused('Window changed')
+    if (request.element === undefined && request.startElement === undefined && request.endElement === undefined) return undefined
+    if (saved.request.mode === 'vision') throw new InputRefused('No authorized AX state')
+    const live = await this.captureTarget({ mode: 'ax' }, current, signal)
+    // Keep pixel scaling and the explicitly requested capture_after mode, but
+    // use only handles freshly minted for this exact window.
+    const elements = new Map<number, ElementHandle>()
+    for (const [index, handle] of this.requireSnapshot().elements) {
+      const bounds = saved.elements.get(index)?.bounds
+      elements.set(index, { ...handle, ...(bounds ? { bounds } : {}) })
+    }
+    this.snapshot = { ...this.requireSnapshot(), request: saved.request, width: saved.width, height: saved.height, screenshotScale: saved.screenshotScale, elements }
+    return live
   }
 
   click(req: ClickRequest, signal?: AbortSignal): Promise<ActionResult> { return this.clickLike('click', req, req.button, req.clickCount, signal) }
@@ -127,7 +149,7 @@ export class CuaBackend implements ComputerUseBackend {
 
   async mouseMove(req: MouseMoveRequest, signal?: AbortSignal): Promise<ActionResult> {
     const snap = this.requireSnapshot()
-    const target: JsonObject = snap.target ? { kind: 'window', ...snap.target } : { kind: 'desktop', display_id: 'primary' }
+    const target: JsonObject = snap.target ? { kind: 'window', ...windowArgs(snap.target) } : { kind: 'desktop', display_id: 'primary' }
     return this.act('mouse_move', 'move_cursor', { target, scope: snap.target ? 'window' : 'desktop', ...this.point(req.x, req.y) }, req.captureAfter, signal)
   }
 
@@ -157,11 +179,25 @@ export class CuaBackend implements ComputerUseBackend {
   private async captureTarget(request: CaptureRequest, target: TargetWindow | undefined, signal?: AbortSignal): Promise<CaptureResult> {
     this.snapshot = undefined; this.elementsValid = false
     const result = await this.call(target ? 'get_window_state' : 'get_desktop_state', target ? {
-      ...target, include_screenshot: request.mode !== 'ax', include_accessibility_tree: request.mode !== 'vision',
+      ...windowArgs(target), include_screenshot: request.mode !== 'ax', include_accessibility_tree: request.mode !== 'vision',
       max_dimension: this.options.maxDimension ?? 1568, max_elements: this.options.maxElements ?? 300,
     } : {}, signal)
     requireSuccess(result)
-    const state = structured(result), image = state.screenshot_frame_valid === false ? undefined : result.content.find(c => c.type === 'image')
+    const state = structured(result), image = request.mode === 'ax' || state.screenshot_frame_valid === false ? undefined : result.content.find(c => c.type === 'image')
+    let app = typeof state.app_name === 'string' ? state.app_name.trim() : ''
+    if (target) {
+      const requested = request.app ?? (target.name || `pid ${target.pid}`)
+      if ((state.pid !== undefined && state.pid !== target.pid) || (state.window_id !== undefined && state.window_id !== target.window_id)) {
+        throw targetRefusal(requested, 'Driver window changed (process or window ID mismatch)')
+      }
+      // Only a matching pair echoed by the driver can disambiguate a missing
+      // display name or a bundle ID. Never synthesize identity from the prompt.
+      if (target.name && (app || request.app !== undefined || state.pid === target.pid && state.window_id === target.window_id) && appKey(app) !== appKey(target.name)) {
+        const bound = state.pid === target.pid && state.window_id === target.window_id
+        if (!bound || (app && appKey(app) !== appKey(target.bundle))) throw targetRefusal(requested, app || 'no verified app identity')
+        app = target.name
+      }
+    }
     const dims = image?.mimeType === 'image/png' ? pngDimensions(image.data) : { width: 0, height: 0 }
     const width = image ? (positive(state.screenshot_width) ? state.screenshot_width : 0) || dims.width : 0
     const height = image ? (positive(state.screenshot_height) ? state.screenshot_height : 0) || dims.height : 0
@@ -175,9 +211,21 @@ export class CuaBackend implements ComputerUseBackend {
         : undefined
       const token = typeof row.element_token === 'string' && row.element_token ? row.element_token : undefined
       handles.set(index, { driverIndex: row.element_index, ...(token ? { token } : {}), ...(bounds ? { bounds } : {}) })
-      const val = typeof row.value === 'string' ? row.value : typeof row.value === 'number' || typeof row.value === 'boolean' ? String(row.value) : ''
-      const label = [typeof row.label === 'string' ? row.label : '', val ? `value: ${val.slice(0, 160)}` : ''].filter(Boolean).join(' — ').slice(0, 500)
-      elements.push({ index, role: row.role, ...(label ? { label } : {}), ...(bounds ? { bounds } : {}), ...(target ? { pid: target.pid, windowId: target.window_id } : {}) })
+      const rawLabel = typeof row.label === 'string' ? row.label : ''
+      const hidden = row.secure === true || row.is_secure === true || row.protected === true || protectedField({
+        index, role: `${row.role} ${row.subrole ?? row.sub_role ?? ''}`, label: rawLabel, attributes: row,
+      })
+      const val = hidden ? '' : typeof row.value === 'string' ? row.value : typeof row.value === 'number' || typeof row.value === 'boolean' ? String(row.value) : ''
+      const label = hidden ? '' : [rawLabel, val ? `value: ${val.slice(0, 160)}` : ''].filter(Boolean).join(' — ').slice(0, 500)
+      const attributes: JsonObject = {
+        driverIndex: row.element_index, ...(hidden ? { protected: true } : { axLabel: rawLabel }),
+        reportedWindow: !!target && state.pid === target.pid && state.window_id === target.window_id,
+      }
+      if (!hidden && typeof row.identifier === 'string') attributes.identifier = row.identifier
+      if (!hidden && (typeof row.value === 'boolean' || typeof row.value === 'number' || (typeof row.value === 'string' && row.value.length <= 160))) attributes.value = row.value
+      if (typeof f.x === 'number' && typeof f.y === 'number' && typeof f.w === 'number' && typeof f.h === 'number'
+        && [f.x, f.y, f.w, f.h].every(Number.isFinite) && f.w > 0 && f.h > 0) attributes.frame = [f.x, f.y, f.w, f.h]
+      elements.push({ index, role: row.role, attributes, ...(label ? { label } : {}), ...(bounds ? { bounds } : {}), ...(target ? { pid: target.pid, windowId: target.window_id } : {}) })
     }
     this.snapshot = { request, ...(target ? { target } : {}), ...(typeof state.snapshot_id === 'string' ? { snapshotId: state.snapshot_id } : {}), screenshotScale: finite(state.screenshot_scale) || 1, width, height, elements: handles }
     this.elementsValid = true
@@ -188,7 +236,8 @@ export class CuaBackend implements ComputerUseBackend {
     ].filter(Boolean)
     return {
       mode: request.mode, width, height, elements, backend: 'cua',
-      ...(typeof state.app_name === 'string' ? { app: state.app_name } : {}), ...(typeof state.window_title === 'string' ? { windowTitle: state.window_title } : {}),
+      ...(target && request.app !== undefined ? { resolvedAlias: request.app === String(target.pid) ? String(target.pid) : target.bundle } : {}),
+      ...(app ? { app } : {}), ...(typeof state.window_title === 'string' ? { windowTitle: state.window_title } : {}),
       ...(image ? { pngB64: image.data, mediaType: image.mimeType, pngBytesLength: Buffer.byteLength(image.data, 'base64') } : {}),
       ...(warnings.length ? { warning: warnings.join(' ') } : {}),
     }
@@ -208,16 +257,20 @@ export class CuaBackend implements ComputerUseBackend {
         || Number(b.is_on_screen === true) - Number(a.is_on_screen === true)
         || Number(typeof b.title === 'string' && b.title.trim().length > 0) - Number(typeof a.title === 'string' && a.title.trim().length > 0)
         || finite(a.z_index) - finite(b.z_index))[0]
-    return win && positive(win.pid) && positive(win.window_id) ? { pid: win.pid, window_id: win.window_id } : undefined
+    if (!win || !positive(win.pid) || !positive(win.window_id)) return undefined
+    const b = rec(win.bounds)
+    const name = typeof match?.name === 'string' ? match.name.trim() : ''
+    const bundle = typeof match?.bundle_id === 'string' ? match.bundle_id.trim() : ''
+    return { pid: win.pid, window_id: win.window_id, name, bundle, fingerprint: JSON.stringify([name, bundle, win.pid, win.window_id, win.title, b.x, b.y, b.width, b.height, win.is_on_screen, win.on_current_space]) }
   }
 
   private requireSnapshot(): Snapshot { if (!this.snapshot) throw recapture('no target snapshot'); return this.snapshot }
-  private targetArgs(): JsonObject { const s = this.requireSnapshot(); return s.target ? { ...s.target, scope: 'window' } : { scope: 'desktop' } }
+  private targetArgs(): JsonObject { const s = this.requireSnapshot(); return s.target ? { ...windowArgs(s.target), scope: 'window' } : { scope: 'desktop' } }
   private elementArgs(index: number): JsonObject {
     const s = this.requireSnapshot(), h = s.elements.get(index)
     if (!s.target || !this.elementsValid || !h) throw recapture(`missing, unknown, or stale element index ${index}`)
-    if (h.token) return { ...s.target, element_token: h.token }
-    if (s.snapshotId) return { ...s.target, element_index: h.driverIndex, snapshot_id: s.snapshotId }
+    if (h.token) return { ...windowArgs(s.target), element_token: h.token }
+    if (s.snapshotId) return { ...windowArgs(s.target), element_index: h.driverIndex, snapshot_id: s.snapshotId }
     throw recapture(`driver returned no snapshot-bound handle for element ${index}`)
   }
 
@@ -262,7 +315,8 @@ export class CuaBackend implements ComputerUseBackend {
   private actionResult(action: string, result: MCPToolCallResult): ActionResult {
     const text = textFromResult(result) || JSON.stringify(structured(result)), stale = result.isError === true && STALE_TOKEN_RE.test(text)
     if (stale) this.elementsValid = false
-    return { action, ok: result.isError !== true, message: `CuaDriver: ${text}${stale ? '; capture again before using an element' : ''}` }
+    const data = structured(result)
+    return { action, ok: result.isError !== true && data.success !== false && data.ok !== false, message: `CuaDriver: ${text}${stale ? '; capture again before using an element' : ''}` }
   }
 
   private async call(name: string, args: JsonObject, signal?: AbortSignal): Promise<MCPToolCallResult> {
@@ -287,7 +341,12 @@ const rec = (v: unknown): JsonObject => (isRecord(v) ? v as JsonObject : {})
 const recs = (v: unknown): JsonObject[] => (Array.isArray(v) ? v.filter(isRecord) as JsonObject[] : [])
 const finite = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-const findApp = (apps: readonly JsonObject[], app: string): JsonObject | undefined => { const n = app.trim().toLowerCase(); return apps.find(r => [r.name, r.bundle_id, String(r.pid)].some(v => typeof v === 'string' && v.toLowerCase() === n)) }
+function findApp(apps: readonly JsonObject[], app: string): JsonObject | undefined {
+  const key = appKey(app)
+  const matches = apps.filter(r => positive(r.pid) && r.running !== false && [r.name, r.bundle_id, String(r.pid)].some(v => typeof v === 'string' && appKey(v) === key))
+  if (matches.length > 1) throw targetRefusal(app, 'multiple matching processes')
+  return matches[0]
+}
 const textFromResult = (r: MCPToolCallResult): string => r.content.filter(c => c.type === 'text').map(c => c.text).join('\n')
 const recapture = (reason: string): ClientError => new ClientError('computer_use', `CuaDriver: ${reason}; capture again before addressing elements or pixels`)
 const throwIfAborted = (signal?: AbortSignal): void => { if (signal?.aborted) throw new ClientError('computer_use', 'computer-use action was cancelled before the driver call') }

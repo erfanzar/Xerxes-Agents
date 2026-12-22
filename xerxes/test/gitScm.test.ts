@@ -211,6 +211,35 @@ test('generate and commit cover every change — unstaged and new files too — 
   expect((await git(dir, 'ls-files')).split('\n').filter(Boolean).sort()).toEqual(['.gitignore', 'new.md', 'tracked.ts'])
 })
 
+test('the base comparison counts branch commits and uncommitted edits, not later work on the remote default branch', async () => {
+  const dir = await repo(), remote = await makeTempDir('xr-scm-base-')
+  dirs.push(remote)
+  const scm = (await GitScm.open(dir))!
+  expect(await scm.baseDiff()).toBeNull()
+  await git(remote, 'init', '-q', '--bare', '-b', 'main')
+  await writeFile(join(dir, 'a.ts'), 'one\ntwo\n')
+  await git(dir, 'add', '.')
+  await git(dir, 'commit', '-q', '-m', 'root')
+  expect(await scm.baseDiff()).toBeNull()
+  await git(dir, 'remote', 'add', 'origin', remote)
+  await git(dir, 'push', '-q', '-u', 'origin', 'main')
+  await scm.switchBranch('feature', { create: true })
+  expect(await scm.baseDiff()).toEqual({ base: 'origin/main', added: 0, removed: 0 })
+  await writeFile(join(dir, 'a.ts'), 'one\n2\nthree\n')
+  await git(dir, 'commit', '-qam', 'edit')
+  await writeFile(join(dir, 'a.ts'), 'one\n2\nthree\nfour\n')
+  expect(await scm.baseDiff()).toEqual({ base: 'origin/main', added: 3, removed: 1 })
+
+  await git(dir, 'stash', '-q')
+  await scm.switchBranch('main')
+  await writeFile(join(dir, 'later.ts'), 'x\ny\n')
+  await git(dir, 'add', '.')
+  await git(dir, 'commit', '-q', '-m', 'later')
+  await git(dir, 'push', '-q')
+  await scm.switchBranch('feature')
+  expect(await scm.baseDiff()).toEqual({ base: 'origin/main', added: 2, removed: 1 })
+})
+
 test('status totals the lines changed against HEAD, staged and unstaged, and none before a first commit', async () => {
   const dir = await repo()
   await writeFile(join(dir, 'a.ts'), 'one\ntwo\nthree\n')

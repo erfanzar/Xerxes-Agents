@@ -156,7 +156,7 @@ test('bridge modes reach the native runtime, plan mode wins, and init emits the 
   if (!init || init.method !== 'event') throw new Error('Expected a wire InitDone event')
   expect(init.params.payload).toMatchObject({
     agent_name: 'default', context_limit: expect.any(Number), cwd: '/native-bridge-project', git_branch: '', head_hash: '', mode: 'researcher',
-    model: 'gpt-4.1', session_id: 'feedface', skill_descriptions: {}, skills: [], version: '0.10.5'
+    model: 'gpt-4.1', session_id: 'feedface', skill_descriptions: {}, skills: [], version: '0.10.6'
   })
   await submitAndWait(server, 'research'); expect(runtime.turnInputs.at(-1)?.config).toMatchObject({ mode: 'researcher', plan_mode: false })
   expect(await server.dispatch({ method: 'set_plan_mode', params: { enabled: true, mode: 'code' } })).toEqual({ accepted: true })

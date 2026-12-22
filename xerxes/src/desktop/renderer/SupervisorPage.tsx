@@ -10,9 +10,8 @@ import { activeAutopilotRows, autopilotPendingCount, autopilotThreadAvailable, c
 import { SuperagentControlPanel } from '../../client/SuperagentControlPanel.js'
 import { AutonomousComputerControlSetting, ScreenControlSetting } from './ScreenControlSetting.js'
 import type { SuperagentControlClient } from '../../client/superagentControl.js'
-import { isOpenCard } from '../../client/supervisorRecords.js'
 import { createSupervisorSlackClient, type SupervisorSlackClient } from '../../client/supervisorSlack.js'
-import { estimatedTurnStart, liveSteps } from '../../client/supervisorSteps.js'
+import { estimatedTurnStart, liveSteps, stepPhrase } from '../../client/supervisorSteps.js'
 import { watchChipText } from '../../client/watch.js'
 import { ATTACHMENT_ONLY_TEXT } from '../../client/hubParsers.js'
 import { LOCAL_ONLY } from '../superagentDrop.js'
@@ -38,7 +37,11 @@ import { panelAttachments, panelDraft, usePanelAttachments, usePanelDraft } from
 import { supervisorTurnLinks, TurnNavigator } from './TurnNavigator.js'
 import { insertSpeech } from './promptSpeech.js'
 import { store } from './store.js'
+import { SuperagentHome } from './SuperagentHome.js'
+import { Lane } from './SuperagentLedger.js'
+import { cronInEnglish } from './desktopRpc.js'
 import { SuperagentAgentsPanel, SuperagentInboxPanel, SuperagentJobsPanel, SuperagentWatchesPanel } from './SuperagentPanels.js'
+import { needsDecision } from './supervisorAction.js'
 import { SupervisorControls, type ControlsTab, type ControlsTabEntry } from './SupervisorControls.js'
 import { SupervisorSlack } from './SupervisorSlack.js'
 import { SuperagentTodos, type SuperagentTodoList } from './SuperagentTodos.js'
@@ -48,10 +51,14 @@ import { useTranscriptScroll } from './transcriptScroll.js'
 import { WatchPanel, WatchStrip } from './WatchPanel.js'
 
 export const CONNECT_HUB_TITLE = 'Connect a Hub'
-export const SUPERVISOR_OLD_HUB = 'This Hub is too old to run XERXES. Update the Hub, then reopen this tab.'
+export const SUPERVISOR_OLD_HUB = 'This Hub is too old to run Superagent. Update the Hub, then reopen this tab.'
 const DEFAULT_COMPOSER_HINT = 'Private voice requests and background work need Auto to run without Confirm. Open Autopilot to choose a workspace.'
 const SUGGESTIONS: readonly string[] = ['What needs me right now?', 'What is every task doing?', 'Did anything fail today?']
+const DOT_SUGGESTIONS: readonly string[] = ['What did you find last time?', 'What do you remember about this task?', 'Check now and tell me what changed']
 const ConversationMessages = memo(ThreadMessages)
+type Pane = 'home' | 'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'
+/** The page unmounts when you visit a thread. Coming back returns to the view you left. */
+let lastPane: Pane = 'home'
 
 const connectionNote = (s: ConnectionStatus): string | undefined =>
   s.state === 'live' ? undefined : s.state === 'connecting' ? 'Connecting to the Hub…' : s.state === 'replaying' ? 'Catching up…'
@@ -66,7 +73,6 @@ const ControlPill = ({ name, value, tone, expanded, disabled = false, title, onC
   </button>
 )
 
-const modelTone = (c: SupervisorConfigState): PillTone => (c.status === 'configured' ? 'on' : c.status === 'unknown' && c.phase !== 'error' ? 'off' : 'warn')
 export function modelChipText(config: SupervisorConfigState): string {
   const c = config.config, label = c === undefined ? undefined : c.effort === null ? c.model : `${c.model} · ${c.effort}`
   if (config.status === 'configured') return label ?? 'Model chosen'
@@ -75,16 +81,37 @@ export function modelChipText(config: SupervisorConfigState): string {
   return config.status === 'invalid' || config.phase === 'error' ? 'Model unavailable' : 'Model…'
 }
 
+export function ConnectionPanel({ isLocal, live, label, note, onSwitchHost, onOpenSettings }: {
+  readonly isLocal: boolean; readonly live: boolean; readonly label: string; readonly note: string | undefined; readonly onSwitchHost: (() => void) | undefined; readonly onOpenSettings: () => void
+}): ReactElement {
+  return (
+    <section className="xconnect" aria-label="Connection">
+      <p className="modal__sub">Choose where Superagent runs. Local works on this computer. A Hub also reaches your other machines and your phone.</p>
+      <div className="xconnect__row">
+        <span className={`supervisor__dot${live ? ' is-live' : ''}`} aria-hidden="true" />
+        <span className="xconnect__name">{label}<small>{live ? 'Connected' : note ?? 'Not connected'}</small></span>
+        {onSwitchHost && (
+          <div className="xseg xmode" role="group" aria-label="Superagent host">
+            <button type="button" aria-pressed={isLocal} onClick={isLocal ? undefined : onSwitchHost}>Local</button>
+            <button type="button" aria-pressed={!isLocal} onClick={isLocal ? onSwitchHost : undefined}>Hub</button>
+          </div>
+        )}
+      </div>
+      <button type="button" className="btn" onClick={onOpenSettings}>Hub &amp; phone settings</button>
+    </section>
+  )
+}
+
 export function ConnectHub({ unavailable = false, onOpenSettings, onUseLocal }: { readonly unavailable?: boolean; readonly onOpenSettings: () => void; readonly onUseLocal?: () => void }): ReactElement {
   return (
     <section className="supervisor supervisor--connect" aria-labelledby="supervisor-connect-title">
       <span className="xempty__mark" aria-hidden="true"><XerxesLogoMark size={52} className="xempty__logo" decorative /></span>
       <h2 id="supervisor-connect-title">{unavailable ? 'Open Xerxes Desktop' : CONNECT_HUB_TITLE}</h2>
-      {unavailable ? <p className="studio-muted">Open the desktop app and choose XERXES in the sidebar.</p> : <>
+      {unavailable ? <p className="studio-muted">Open the desktop app and choose Superagent in the sidebar.</p> : <>
         <p className="studio-muted">Connect a Hub in Settings under Hub &amp; phone.{onUseLocal ? ' You can also continue with Local without a Hub.' : ''}</p>
         <div className="hubphone__row">
           <button type="button" className="btn btn--solid" onClick={onOpenSettings}>Open Hub &amp; phone settings</button>
-          {onUseLocal && <button type="button" className="btn" onClick={onUseLocal}>Use Local XERXES</button>}
+          {onUseLocal && <button type="button" className="btn" onClick={onUseLocal}>Use Local Superagent</button>}
         </div>
       </>}
     </section>
@@ -102,7 +129,7 @@ export function SignInFailed({ message, denied, onRetry, onSignInAgain, onOpenSe
       <div className="hubphone__row">
         <button type="button" className="btn btn--solid" onClick={denied ? onSignInAgain : onRetry}>{denied ? 'Pair this desktop again' : 'Try again'}</button>
         <button type="button" className="btn" onClick={onOpenSettings}>Hub &amp; phone settings</button>
-        {onUseLocal && <button type="button" className="btn" onClick={onUseLocal}>Use Local XERXES</button>}
+        {onUseLocal && <button type="button" className="btn" onClick={onUseLocal}>Use Local Superagent</button>}
       </div>
     </section>
   )
@@ -161,14 +188,17 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const recipient = JSON.stringify([...scope, props.superagent?.activeDotId ?? null])
   const { text, write: setText, restore } = usePanelDraft(recipient)
 
-  const [safetyOpen, setSafetyOpen] = useState(false), [slackOpen, setSlackOpen] = useState(false)
-  const [pane, setPane] = useState<'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'>('chat')
+  const [ownTab, setOwnTab] = useState<'safety' | 'connection' | null>(null), [slackOpen, setSlackOpen] = useState(false)
+  const [pane, showPane] = useState<Pane>(() => lastPane), [openItem, setOpenItem] = useState<string | null>(null)
+  const setPane = (next: Pane): void => { lastPane = next; showPane(next) }
   const extras = props.superagent, isLocal = extras !== undefined
   const slack = isHubOwner(state) && supervisor.phase !== 'unsupported' ? props.slack : undefined, showSlack = slackOpen && slack !== undefined
   useEffect(() => { if (slack === undefined) setSlackOpen(false) }, [slack])
-  const showExtrasPane = extras !== undefined && !showThread && !showSlack && pane !== 'chat'
-  const showChat = !showThread && !showSlack && !showExtrasPane, activeDot = extras?.activeDot ?? null
-  const voice = useVoiceTarget() === 'supervisor' && isLocal && showChat && !extras.activeDotId
+  const voiceHere = useVoiceTarget() === 'supervisor' && extras !== undefined && !extras.activeDotId
+  const showHome = extras !== undefined && !showThread && !showSlack && pane === 'home' && !extras.activeDotId && !voiceHere && supervisor.phase !== 'error' && supervisor.phase !== 'unsupported'
+  const showExtrasPane = extras !== undefined && !showThread && !showSlack && pane !== 'home' && pane !== 'chat'
+  const showChat = !showThread && !showSlack && !showExtrasPane && !showHome, activeDot = extras?.activeDot ?? null
+  const voice = voiceHere && showChat
   useEffect(() => {
     if (!extras) return
     const show = () => {
@@ -179,25 +209,33 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     return () => window.removeEventListener(SHOW_VOICE_CHAT, show)
   }, [extras, showThread, props.onAutopilotThreadChange])
 
-  const openExtrasPane = (next: 'chat' | 'agents' | 'inbox' | 'watches' | 'jobs'): void => {
-    setSlackOpen(false); if (showThread) props.onAutopilotThreadChange?.(false); setPane(next)
-    if (next === 'agents') extras?.onRefreshDots(); else if (next === 'inbox') extras?.onRefreshInbox()
-    else if (next === 'watches') extras?.onRefreshWatches(); else if (next === 'jobs') extras?.onRefreshJobs()
+  const refreshPane = (next: Pane): void => {
+    const all = next === 'home'
+    if (all || next === 'agents') extras?.onRefreshDots()
+    if (all || next === 'inbox') extras?.onRefreshInbox()
+    if (all || next === 'watches') extras?.onRefreshWatches()
+    if (all || next === 'jobs') extras?.onRefreshJobs()
+  }
+  const openPane = (next: Pane, item: string | null = null): void => {
+    setSlackOpen(false); if (showThread) props.onAutopilotThreadChange?.(false)
+    if (next === 'home' && extras?.activeDotId) extras.onSelectDot(null)
+    setOpenItem(item); setPane(next); refreshPane(next)
   }
 
   const safetyAvailable = props.controlClient !== undefined && isHubOwner(state), unconfigured = config.status === 'unconfigured'
-  const controlsTab: ControlsTab | undefined = safetyOpen && safetyAvailable ? 'safety' : showAutopilot ? 'autopilot' : showWatch ? 'watch'
+  const controlsTab: ControlsTab | undefined = ownTab === 'connection' ? 'connection' : ownTab === 'safety' && safetyAvailable ? 'safety' : showAutopilot ? 'autopilot' : showWatch ? 'watch'
     : props.chooserOpen && supervisor.phase !== 'unsupported' ? 'model' : undefined
   const controlTabs: ControlsTabEntry[] = [
     ...(autopilotAvailable ? [{ id: 'autopilot' as const, label: 'Autopilot', hint: autopilotChip ?? 'Off' }] : []),
     ...(watchAvailable ? [{ id: 'watch' as const, label: 'Watch', hint: watchChip ?? 'Nothing watched' }] : []),
-    { id: 'model', label: 'Model', hint: modelChipText(config) },
-    ...(safetyAvailable ? [{ id: 'safety' as const, label: 'Safety', hint: 'Owner controls' }] : []),
+    ...(supervisor.phase === 'unsupported' ? [] : [{ id: 'model' as const, label: 'Model', hint: modelChipText(config) }]),
+    ...(safetyAvailable ? [{ id: 'safety' as const, label: 'Safety', hint: 'Pause and limits' }] : []),
+    { id: 'connection', label: 'Connection', hint: hubLabel },
   ]
-  const closeControls = (): void => { setSafetyOpen(false); if (props.autopilotOpen) props.onAutopilotChange?.(false); if (props.watchOpen) props.onWatchChange?.(false); if (props.chooserOpen) props.onChooserChange(false) }
+  const closeControls = (): void => { setOwnTab(null); if (props.autopilotOpen) props.onAutopilotChange?.(false); if (props.watchOpen) props.onWatchChange?.(false); if (props.chooserOpen) props.onChooserChange(false) }
   const openTab = (tab: ControlsTab): void => {
     if (tab === 'model' && supervisor.phase === 'unsupported') return
-    setSafetyOpen(tab === 'safety')
+    setOwnTab(tab === 'safety' || tab === 'connection' ? tab : null)
     if (tab !== 'autopilot' && props.autopilotOpen) props.onAutopilotChange?.(false)
     if (tab !== 'watch' && props.watchOpen) props.onWatchChange?.(false)
     if (tab !== 'model' && props.chooserOpen) props.onChooserChange(false)
@@ -210,6 +248,13 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   const [sending, setPending] = useState<{ readonly recipient: string; readonly text: string; readonly at: string } | null>(null)
   const pending = sending?.recipient === recipient ? sending : null
   const thinking = supervisor.busy || supervisor.working === true || pending !== null
+  const homeErrors = Object.values(extras?.panelErrors ?? {})
+  const homeLoading = !ready || Boolean(extras?.dotsLoading || extras?.inboxLoading || extras?.jobsLoading || extras?.watchesLoading)
+  // Home says "Checking" only until every list has been read once, so later refreshes don't make the headline flicker.
+  const [homeChecked, setHomeChecked] = useState(false)
+  useEffect(() => { if (homeErrors.length) setHomeChecked(false); else if (!homeLoading) setHomeChecked(true) }, [homeErrors.length, homeLoading])
+  // The inbox and Satraps push their changes. Jobs and schedules have to be read again.
+  useEffect(() => { if (showHome && ready && !homeErrors.length) { extras?.onRefreshJobs(); extras?.onRefreshWatches() } }, [showHome, ready, thinking, now])
   const runningSteps = useMemo(() => liveSteps(supervisor.steps, supervisor.messages), [supervisor.steps, supervisor.messages])
   const media = usePanelAttachments(recipient)
   const picker = useRef<HTMLInputElement>(null)
@@ -244,12 +289,12 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     setText(input.value)
     return previous
   }
-  const scrollKey = showSlack ? 'slack' : showThread ? 'autopilot' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'shared'
+  const scrollKey = showHome ? 'home' : showSlack ? 'slack' : showThread ? 'autopilot' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'shared'
   const scroll = useTranscriptScroll(scrollKey, { more: false, automatic: false, load: async () => undefined })
   const turns = useMemo(() => supervisorTurnLinks(supervisor.messages), [supervisor.messages])
-  const openCards = useMemo(() => supervisor.confirmations.filter(isOpenCard), [supervisor.confirmations])
-  const cards = openCards.length > 0 && <ul className="supervisor__cards" aria-label="Actions XERXES proposes">{openCards.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} /></li>)}</ul>
-  const records = useMemo(() => supervisor.confirmations.filter(c => !isOpenCard(c)), [supervisor.confirmations])
+  const openCards = useMemo(() => supervisor.confirmations.filter(needsDecision), [supervisor.confirmations])
+  const cards = openCards.length > 0 && <ul className="supervisor__cards" aria-label="Actions Superagent proposes">{openCards.map(i => <li key={i.id}><ActionConfirmationCard item={i} canAct={live} onRespond={d => onRespond(i.id, d)} /></li>)}</ul>
+  const records = useMemo(() => supervisor.confirmations.filter(c => !needsDecision(c)), [supervisor.confirmations])
 
   const reviewInChat = (prompt: string, accepted?: () => void, append = false): void => {
     const key = JSON.stringify([...scope, null]), main = panelDraft(key)
@@ -275,6 +320,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
     if (!busy) setPending({ recipient, text: msg || ATTACHMENT_ONLY_TEXT, at: new Date().toISOString() })
     const input = inputRef.current
     if (input) input.value = ''
+    if (showHome) setPane('chat')
     scroll.scrollToLatest(); setText('')
     let sent = false
     try {
@@ -287,7 +333,7 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
   }
 
   return (
-    <section className="supervisor" aria-label="XERXES">
+    <section className="supervisor" aria-label="Superagent">
       {proposed && (
         <ActionDialog title="Add to your existing draft?" confirmLabel="Append to draft" onCancel={() => setProposed(null)} onConfirm={proposed.accept}>
           <p>Your main chat has an unsent message. Add this request below it for review?</p><p className="super-prose">{proposed.prompt}</p>
@@ -295,10 +341,11 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
       )}
       <header className="supervisor__bar">
         {(extras !== undefined || threadAvailable || slack !== undefined) && (
-          <div className="xseg supervisor__views" role="group" aria-label="XERXES view">
-            <button type="button" aria-pressed={showChat} onClick={() => openExtrasPane('chat')}>Chat</button>
+          <div className="xseg supervisor__views" role="group" aria-label="Superagent view">
+            {extras !== undefined && <button type="button" aria-pressed={showHome} onClick={() => openPane('home')}>Home</button>}
+            <button type="button" aria-pressed={showChat} onClick={() => openPane('chat')}>Chat</button>
             {extras !== undefined && (['agents', 'inbox', 'watches', 'jobs'] as const).map(id => (
-              <button key={id} type="button" aria-pressed={!showThread && !showSlack && pane === id} onClick={() => openExtrasPane(id)}>
+              <button key={id} type="button" aria-pressed={!showThread && !showSlack && pane === id} onClick={() => openPane(id)}>
                 {id === 'agents' ? <>Satraps{extras.dots.length > 0 && <span className="supervisor__count">{extras.dots.length}</span>}</>
                   : id === 'inbox' ? <>Inbox{extras.inboxUnread > 0 && <span className="supervisor__badge" aria-label={`${extras.inboxUnread} unread`}>{extras.inboxUnread}</span>}</>
                     : id === 'watches' ? 'Watches' : 'Jobs'}
@@ -308,39 +355,27 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
             {slack !== undefined && <button type="button" aria-pressed={showSlack} onClick={() => { closeControls(); setPane('chat'); setSlackOpen(true) }}>Slack</button>}
           </div>
         )}
-        <div className="xpills" role="group" aria-label="XERXES status">
-          {autopilotAvailable && <ControlPill name="Autopilot" value={autopilotChip === undefined ? (autopilot.canEdit && autopilot.rows.length > 1 ? 'Off · Choose workspace' : 'Off') : autopilotChip} tone={autopilotChip === undefined ? 'off' : 'on'} expanded={controlsTab === 'autopilot'} onClick={() => openTab('autopilot')} />}
-          {autopilotAvailable && autopilot.canEdit && quickRow && props.onSaveAutopilot && !showAutopilot && (
-            <div className="xap__quick" title={`${quickRow.label} · ${autopilotStatusLabel(autopilotStatus(quickRow))}`}>
-              <span>{quickRow.label}</span>{autopilotStatusLabel(autopilotStatus(quickRow))}
-              <AutopilotToggle row={quickRow} label={quickRow.label} disabled={!live || autopilot.phase !== 'ready' || !!autopilot.savingId} onSave={async input => {
+        <div className="xpills" role="group" aria-label="Superagent status">
+          {autopilotAvailable && <div className="xauto">
+            <ControlPill name="Autopilot" value={autopilotChip ?? 'Off'} tone={autopilotChip === undefined ? 'off' : 'on'} expanded={controlsTab === 'autopilot'} onClick={() => openTab('autopilot')} />
+            {autopilot.canEdit && quickRow && props.onSaveAutopilot && !showAutopilot && (
+              <span className="xauto__switch" title={`${quickRow.label} · ${autopilotStatusLabel(autopilotStatus(quickRow))}`}><AutopilotToggle row={quickRow} label={quickRow.label} disabled={!live || autopilot.phase !== 'ready' || !!autopilot.savingId} onSave={async input => {
                 const saved = await props.onSaveAutopilot!(input)
                 if (!saved) openTab('autopilot')
                 return saved
-              }} />
-            </div>
-          )}
+              }} /></span>
+            )}
+          </div>}
           {watchAvailable && <ControlPill name="Watch" value={watchChip === undefined ? 'Off' : watchChip.replace(/^Watching · /, '')} tone={watchChip === undefined ? 'off' : watch.rows.some(r => r.active && (r.stats?.anomalies.length ?? 0) > 0) ? 'warn' : 'on'} expanded={controlsTab === 'watch'} onClick={() => openTab('watch')} />}
-          <ControlPill name="Model" value={modelChipText(config)} tone={modelTone(config)} expanded={controlsTab === 'model'} disabled={supervisor.phase === 'unsupported'} title={unconfigured ? 'Choose a model for XERXES' : `Model: ${modelChipText(config)}`} onClick={() => openTab('model')} />
           {props.voiceBridge && !activeDot && !isVscodeHost() && <LiveVoiceButton bridge={props.voiceBridge} disabled={voicePhase !== 'idle'} />}
-          {safetyAvailable && <button type="button" className="xpill" aria-haspopup="dialog" aria-expanded={controlsTab === 'safety'} onClick={() => openTab('safety')}><span className="xpill__name">Safety</span></button>}
-        </div>
-        <div className="supervisor__connection" role="group" aria-label="Connection">
-          {props.onSwitchHost && (
-            <div className="xseg xmode" role="group" aria-label="Superagent host">
-              <button type="button" aria-pressed={isLocal} onClick={isLocal ? undefined : props.onSwitchHost}>Local</button>
-              <button type="button" aria-pressed={!isLocal} onClick={isLocal ? props.onSwitchHost : undefined}>Hub</button>
-            </div>
-          )}
-          <span className="supervisor__hub" title={`${isLocal ? 'Local' : 'Hub'}: ${hubLabel}${live ? '' : ' (not connected)'}`}>
-            <span className={`supervisor__dot${live ? ' is-live' : ''}`} aria-hidden="true" /><span className="supervisor__hubname">{hubLabel}</span>
-          </span>
-          <button type="button" className="xicon" aria-label="Hub settings" title="Hub settings" onClick={onOpenSettings}><T3Icon name="settingsGear" size={15} /></button>
+          <button type="button" className="xpill" aria-haspopup="dialog" aria-expanded={controlsTab !== undefined && controlsTab !== 'autopilot' && controlsTab !== 'watch'} title="Model, safety and connection" onClick={() => openTab(supervisor.phase === 'unsupported' ? 'connection' : 'model')}><T3Icon name="sliders" size={15} /><span className="xpill__name">Controls</span></button>
         </div>
       </header>
       {controlsTab !== undefined && (
         <SupervisorControls tab={controlsTab} tabs={controlTabs} onTab={openTab} onClose={closeControls}>
-          {controlsTab === 'safety' && props.controlClient !== undefined ? <><SuperagentControlPanel client={props.controlClient} online={live} />{isLocal && props.voiceBridge && !isVscodeHost() && <ScreenControlSetting bridge={props.voiceBridge} />}</>
+          {controlsTab === 'connection' ? (
+            <ConnectionPanel isLocal={isLocal} live={live} label={hubLabel} note={note} onSwitchHost={props.onSwitchHost} onOpenSettings={() => { closeControls(); onOpenSettings() }} />
+          ) : controlsTab === 'safety' && props.controlClient !== undefined ? <><SuperagentControlPanel client={props.controlClient} online={live} />{isLocal && props.voiceBridge && !isVscodeHost() && <ScreenControlSetting bridge={props.voiceBridge} />}</>
             : controlsTab === 'autopilot' ? <><AutopilotPanel autopilot={autopilot} live={live} onSave={props.onSaveAutopilot ?? (async () => false)} onRetry={props.onRetryAutopilot ?? (() => undefined)} />{isLocal && props.voiceBridge && !isVscodeHost() && <AutonomousComputerControlSetting bridge={props.voiceBridge} />}</>
               : controlsTab === 'watch' ? <WatchPanel watch={watch} tasks={watchTasks} workspaces={state.workspaces} live={live} onSave={props.onSaveWatch ?? (async () => false)} onRetry={props.onRetryWatch ?? (() => undefined)} />
                 : <ModelChooser machines={state.machines} config={config} onOptions={props.onOptions} onSave={props.onSaveModel} onOpen={props.onChooserShown} onClose={closeControls} embedded />}
@@ -354,41 +389,46 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
       )}
       {showChat && activeDot !== null && extras !== undefined && (
         <div className="xdotbar" role="region" aria-label={`Active agent ${activeDot.name}`}>
-          <button type="button" className="btn xdotbar__back" onClick={() => extras.onSelectDot(null)}>← Main XERXES</button>
-          <span className="xdotbar__name">{activeDot.name}</span><span className="xdotbar__role">{activeDot.role}</span>
-          {activeDot.cadenceCron && <span className="xdotbar__cron">{activeDot.cadenceCron}</span>}
+          <button type="button" className="btn xdotbar__back" onClick={() => extras.onSelectDot(null)}><T3Icon name="arrowLeft" size={14} />Main chat</button>
+          <span className="xdotbar__name">{activeDot.name}</span><span className="xdotbar__role" title={activeDot.role}>{supervisor.messages.length > 0 && activeDot.role}</span>
+          {activeDot.cadenceCron && <span className="xdotbar__cron">{cronInEnglish(activeDot.cadenceCron)}</span>}
         </div>
       )}
       <div className="supervisor__conversation" data-voice-stage={voice || undefined}>
       <div className="supervisor__stage" inert={voice}>
         <div className="t3-topbar-fade" aria-hidden="true" />
-        <div key={showSlack ? 'slack' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'thread'} className="supervisor__stream" tabIndex={-1} data-workspace={showExtrasPane || undefined} ref={showSlack || showExtrasPane ? undefined : scroll.ref}>
+        <div key={showHome ? 'home' : showSlack ? 'slack' : showExtrasPane ? pane : activeDot ? `dot:${activeDot.id}` : 'thread'} className="supervisor__stream" tabIndex={-1} data-workspace={showExtrasPane || undefined} ref={showHome || showSlack || showExtrasPane ? undefined : scroll.ref}>
           <div className="supervisor__col" onClickCapture={e => {
             // Let readers expand earlier activity without auto-follow jumping past it.
             if (e.target instanceof Element && e.target.closest('.xevents details:not([open]) > summary')) scroll.unpin()
           }}>
             {showSlack ? (live ? <SupervisorSlack key={state.selfUserId} client={slack.client} openOAuth={slack.openOAuth} /> : <p role="status" className="notice">{note ?? 'Reconnect to the Hub to open Slack.'}</p>)
               : showThread ? <AutopilotThreadView thread={state.autopilotThread} live={live} now={now} onRespond={props.onRespondAutopilot ?? (() => undefined)} />
+                : showHome && extras !== undefined ? <SuperagentHome inbox={extras.inbox} jobs={extras.jobs} dots={extras.dots} schedules={extras.schedules} now={now}
+                  loading={homeLoading && !homeChecked} errors={homeErrors}
+                  activity={thinking ? stepPhrase(runningSteps, lastUser?.at ?? '') ?? 'Thinking…' : null} approvals={openCards.length} cards={<>{cards}{supervisor.error !== undefined && ready && !unconfigured && <p role="alert" className="xevent" data-tone="error"><Icon name="error" size={13} /><span className="xevent__text">{supervisor.error}</span></p>}</>} needsModel={ready && unconfigured}
+                  onChooseModel={() => openTab('model')} onOpen={openPane} onRefresh={() => refreshPane('home')} />
                 : showExtrasPane && extras !== undefined ? (
-                  pane === 'agents' ? <SuperagentAgentsPanel error={extras.panelErrors?.dots ?? null} dots={extras.dots} activeDotId={extras.activeDotId} loading={extras.dotsLoading === true} now={now} onSelectDot={id => { extras.onSelectDot(id); setPane('chat') }} onControlDot={extras.onControlDot} onRefresh={extras.onRefreshDots} onAskSpawn={reviewInChat} />
-                    : pane === 'inbox' ? <SuperagentInboxPanel error={extras.panelErrors?.inbox ?? null} items={extras.inbox} unreadCount={extras.inboxUnread} loading={extras.inboxLoading === true} now={now} onMarkRead={extras.onMarkInboxRead} onGenerateBriefing={() => { extras.onGenerateBriefing(); setPane('chat') }} onRefresh={extras.onRefreshInbox} />
-                      : pane === 'watches' ? <SuperagentWatchesPanel error={extras.panelErrors?.watches ?? null} watches={extras.watches} memory={extras.memory} schedules={extras.schedules} loading={extras.watchesLoading === true} now={now} onControlWatch={extras.onControlWatch} onRefresh={extras.onRefreshWatches} onDraft={reviewInChat} />
-                        : <SuperagentJobsPanel error={extras.panelErrors?.jobs ?? null} jobs={extras.jobs} loading={extras.jobsLoading === true} now={now} onRefresh={extras.onRefreshJobs} onDraft={reviewInChat} />
+                  pane === 'agents' ? <SuperagentAgentsPanel error={extras.panelErrors?.dots ?? null} dots={extras.dots} openId={openItem} activeDotId={extras.activeDotId} loading={extras.dotsLoading === true} now={now} onSelectDot={id => { extras.onSelectDot(id); setPane('chat') }} onControlDot={extras.onControlDot} onRefresh={extras.onRefreshDots} onAskSpawn={reviewInChat} />
+                    : pane === 'inbox' ? <SuperagentInboxPanel error={extras.panelErrors?.inbox ?? null} items={extras.inbox} openId={openItem} unreadCount={extras.inboxUnread} loading={extras.inboxLoading === true} now={now} onDraft={reviewInChat} onMarkRead={extras.onMarkInboxRead} onGenerateBriefing={() => { extras.onGenerateBriefing(); setPane('chat') }} onRefresh={extras.onRefreshInbox} />
+                      : pane === 'watches' ? <SuperagentWatchesPanel error={extras.panelErrors?.watches ?? null} watches={extras.watches} openId={openItem} memory={extras.memory} schedules={extras.schedules} loading={extras.watchesLoading === true} now={now} onControlWatch={extras.onControlWatch} onRefresh={extras.onRefreshWatches} onDraft={reviewInChat} />
+                        : <SuperagentJobsPanel error={extras.panelErrors?.jobs ?? null} jobs={extras.jobs} openId={openItem} loading={extras.jobsLoading === true} now={now} onRefresh={extras.onRefreshJobs} onDraft={reviewInChat} />
                 ) : supervisor.phase === 'unsupported' ? <p role="status" className="notice">{SUPERVISOR_OLD_HUB}</p>
-                  : supervisor.phase === 'error' ? <div role="alert" className="notice is-error"><p>Could not open XERXES: {supervisor.error ?? 'unknown error'}</p><button type="button" className="btn" onClick={onReopen}>Try again</button></div>
+                  : supervisor.phase === 'error' ? <div role="alert" className="notice is-error"><p>Could not open Superagent: {supervisor.error ?? 'unknown error'}</p><button type="button" className="btn" onClick={onReopen}>Try again</button></div>
                     : <>
-                      {!ready && <p className="xempty xempty--wait" role="status" aria-busy="true"><AgentOrb size={36} state="connecting" live /><span>{live ? 'Opening XERXES…' : 'Waiting for the Hub…'}</span></p>}
+                      {!ready && <p className="xempty xempty--wait" role="status" aria-busy="true"><AgentOrb size={36} state="connecting" live /><span>{live ? 'Opening Superagent…' : 'Waiting for the Hub…'}</span></p>}
                       {ready && !supervisor.messages.length && !supervisor.steps?.length && !supervisor.confirmations.length && !thinking && (
-                        <div className="xempty">
-                          <span className="xempty__mark" aria-hidden="true"><XerxesLogoMark size={52} className="xempty__logo" decorative /></span>
-                          <h2>{unconfigured ? 'Choose a model for XERXES' : 'Ask XERXES about your work'}</h2>
-                          <p>{unconfigured ? 'XERXES has no model yet. Pick a machine, provider profile, and model to start chatting.' : 'It sees every task on your Hub. It can start, steer and stop them and answer their questions for you.'}</p>
-                          {unconfigured
-                            ? <div className="xempty__try"><button type="button" className="xsuggest xsuggest--primary" onClick={() => openTab('model')}><span>Choose model</span></button></div>
-                            : <div className="xempty__try" role="group" aria-label="Try asking">{SUGGESTIONS.map(s => <button key={s} type="button" className="xsuggest" disabled={!canType} onClick={() => { setText(s); inputRef.current?.focus() }}><span>{s}</span></button>)}</div>}
+                        <div className="xhome">
+                          <header className="xhome__lead">
+                          <XerxesLogoMark size={44} className="xempty__logo" decorative />
+                          <div><h2>{unconfigured ? 'Choose a model to start' : activeDot ? activeDot.name : 'Ask about your work'}</h2>
+                          <p>{unconfigured ? 'Superagent has no model yet. Pick a provider and model to start chatting.' : activeDot ? activeDot.role : `Superagent sees every task ${isLocal ? 'on this computer' : 'on your Hub'}. It can start, steer and stop them, and answer their questions for you.`}</p></div>
+                          {unconfigured && <button type="button" className="btn btn--solid" onClick={() => openTab('model')}>Choose model</button>}
+                          </header>
+                          {!unconfigured && <Lane title="Try asking">{(activeDot ? DOT_SUGGESTIONS : SUGGESTIONS).map(s => <button key={s} type="button" className="xrow" disabled={!canType} onClick={() => { setText(s); inputRef.current?.focus() }}><span className="xrow__title">{s}</span></button>)}</Lane>}
                         </div>
                       )}
-                      <ConversationMessages messages={supervisor.messages} {...(showPending && pending ? { pending } : {})} now={now} label="Conversation" assistantLabel={activeDot?.name ?? 'XERXES'} records={records} {...(supervisor.steps ? { steps: supervisor.steps } : {})} />
+                      <ConversationMessages messages={supervisor.messages} {...(showPending && pending ? { pending } : {})} now={now} label="Conversation" assistantLabel={activeDot?.name ?? 'Superagent'} records={records} {...(supervisor.steps ? { steps: supervisor.steps } : {})} />
                       {!voice && cards}
                       {(thinking || runningSteps.length > 0) && <WorkingSteps key={recipient} steps={runningSteps} after={lastUser?.at ?? ''} startedAt={startedAt} />}
                       {supervisor.error !== undefined && ready && !unconfigured && <p role="alert" className="xevent" data-tone="error"><Icon name="error" size={13} /><span className="xevent__text">{supervisor.error}</span></p>}
@@ -396,19 +436,19 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
           </div>
         </div>
         {showChat && ready && <TurnNavigator scope={recipient} turns={turns} stream={scroll.ref} unpin={scroll.unpin} />}
-        {!showSlack && !showExtrasPane && scroll.showJumpLatest && (
+        {!showHome && !showSlack && !showExtrasPane && scroll.showJumpLatest && (
           <div className="jump-latest-dock" data-scroll-ignore="true">
             <button type="button" className="jump-latest" data-working={thinking ? '' : undefined} aria-label="Jump to latest" title="Jump to latest" onClick={scroll.scrollToLatest}><Icon name="arrowDown" size={14} /><span className="jump-latest__label">Jump to latest</span></button>
           </div>
         )}
       </div>
-      {conversing && showChat && (
+      {conversing && (showChat || showHome) && (
         <form key={recipient} className="supervisor__dock composer-wrap" inert={voice} data-local-media={supportsMedia ? '' : undefined} data-working={thinking ? '' : undefined}
-          aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'} onSubmit={e => { e.preventDefault(); void submit() }}
+          aria-label={activeDot ? `Message to ${activeDot.name}` : 'Message to Superagent'} onSubmit={e => { e.preventDefault(); void submit() }}
           onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,a,input,textarea,select,[role="menu"],[role="dialog"]')) { e.preventDefault(); inputRef.current?.focus() } }}>
-          {extras?.todos && <SuperagentTodos list={extras.todos} working={thinking} />}
+          {extras?.todos && !showHome && <SuperagentTodos list={extras.todos} working={thinking} />}
           <div className="composer-dock"><div className="composer">
-            <label className="visually-hidden" htmlFor="supervisor-input">{activeDot ? `Message to ${activeDot.name}` : 'Message to XERXES'}</label>
+            <label className="visually-hidden" htmlFor="supervisor-input">{activeDot ? `Message to ${activeDot.name}` : 'Message to Superagent'}</label>
             {(media.files.length > 0 || media.preparing || mediaError) && <div className="composer__images" aria-label="Attachments">
               {mediaError && <span role="alert">{mediaError}</span>}
               {media.preparing && <span role="status">Preparing media…</span>}
@@ -416,10 +456,10 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                 remove={() => { media.remove(file.id); setMediaError('') }} />)}
             </div>}
             <textarea id="supervisor-input" ref={inputRef} className="composer__input" rows={1} defaultValue={text} disabled={!canType} onChange={e => { dictation.current?.edited(); setText(e.currentTarget.value) }}
-              placeholder={voiceHint(voicePhase) || (unconfigured ? 'Choose a model first' : thinking ? `Queue a message, or steer ${activeDot?.name ?? 'XERXES'}…` : activeDot ? `Message ${activeDot.name}…` : 'Ask XERXES…')}
+              placeholder={voiceHint(voicePhase) || (unconfigured ? 'Choose a model first' : thinking ? `Queue a message, or steer ${activeDot?.name ?? 'Superagent'}…` : activeDot ? `Message ${activeDot.name}…` : 'Ask Superagent…')}
               onKeyDown={e => { if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return; e.preventDefault(); void submit(e.metaKey || e.ctrlKey ? 'steer' : 'queue') }} />
             <ComposerSend vibes={vibes} active={thinking} ready={live && canType && !media.preparing} hasContent={hasContent || media.preparing} voice={voicePhase}
-              sendLabel="Send to XERXES" stopLabel="Stop XERXES" stopHint="Stop this turn" onSend={() => void submit()}
+              sendLabel="Send to Superagent" stopLabel="Stop Superagent" stopHint="Stop this turn" onSend={() => void submit()}
               {...(props.onCancel ? { onStop: () => void props.onCancel?.() } : {})} />
           </div></div>
           <div className={vibes ? 'composer__toolbar t3-composer-toolbar' : 'composer__toolbar'}>
@@ -432,10 +472,10 @@ export function SupervisorView(props: SupervisorViewProps): ReactElement {
                   else picker.current?.click()
                 }}><T3Icon name="paperclip" size={16} /></button>
             </>}
-            <span className="supervisor__hint" title={autopilotChip === undefined ? DEFAULT_COMPOSER_HINT : AUTOPILOT_COMPOSER_HINT}>{autopilotChip === undefined ? 'Asks first when others are in the thread' : 'Autopilot on · check workspace mode'}</span>
+            <span className="supervisor__hint" title={autopilotChip === undefined ? DEFAULT_COMPOSER_HINT : AUTOPILOT_COMPOSER_HINT}>{autopilotChip !== undefined ? 'Autopilot is on' : isLocal ? 'Voice and background work ask first' : 'Asks first when others are in the thread'}</span>
             <span className="composer__flex" />
             {thinking && canSend && props.onCancel !== undefined && <button type="button" className="cchip composer__text composer__steer" disabled={voicePhase === 'starting' || voicePhase === 'transcribing'} title="Stop the running turn and answer this message now (⌘⏎)" onClick={() => { void submit('steer') }}>Steer now</button>}
-            <button type="button" className={`cchip composer__text supervisor__model-btn${unconfigured ? ' is-custom' : ''}`} title={unconfigured ? 'Choose a model for XERXES' : "Change XERXES's model"} onClick={() => openTab('model')}><span>{modelChipText(config)}</span><Icon name="caretDown" size={10} /></button>
+            <button type="button" className={`cchip composer__text supervisor__model-btn${unconfigured ? ' is-custom' : ''}`} title={unconfigured ? 'Choose a model for Superagent' : `Model: ${modelChipText(config)}`} onClick={() => openTab('model')}><span>{modelChipText(config)}</span><Icon name="caretDown" size={10} /></button>
             {canType && !isVscodeHost() && <Dictation compact control={dictation} input={inputRef} onPhase={setVoicePhase} onText={onSpeech} onSettings={() => store.openSettings('voice')} />}
             {canType && !isVscodeHost() && isLocal && !activeDot && !store.getSnapshot().storageScope?.startsWith('ssh:') && config.config && text.trim() && !pending && voicePhase === 'idle' &&
               <RefineDraft key={JSON.stringify([recipient, config.config.profile, config.config.model])} target={config.config} input={inputRef} write={setText} />}
@@ -462,7 +502,7 @@ const openSlackOAuth = async (url: string): Promise<boolean> => (await window.xe
 function LocalConnected({ bridge, onOpenSettings, onSwitchToHub }: { readonly bridge: LocalDaemonBridge; readonly onOpenSettings: () => void; readonly onSwitchToHub?: () => void }): ReactElement {
   const s = useMemo(() => createLocalSuperagentSession(bridge), [bridge]), snap = useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot)
   const now = useActiveClock(30_000), [chooserOpen, setChooserOpen] = useState(false), [autopilotOpen, setAutopilotOpen] = useState(false)
-  useEffect(() => { void s.open(); return () => { s.dispose() } }, [s])
+  useEffect(() => { void s.open(); void s.loadInbox(); void s.loadWatches(); void s.loadJobs(); return () => { s.dispose() } }, [s])
   const extras: SuperagentExtras = {
     panelErrors: snap.panelErrors,
     dots: snap.dots, dotsLoading: snap.dotsLoading, activeDotId: snap.activeDotId, activeDot: snap.activeDot, onSelectDot: id => { void s.selectDot(id) }, onControlDot: (id, a) => { void s.controlDot(id, a) }, onRefreshDots: () => { void s.loadDots() },
@@ -524,7 +564,7 @@ export function SupervisorPage(): ReactElement {
   if (gate.phase === 'reading' || gate.phase === 'signing_in') return (
     <section className="supervisor supervisor--connect">
       <p className="xempty xempty--wait" role="status" aria-busy="true"><AgentOrb size={36} state="connecting" live /><span>{gate.phase === 'reading' ? 'Reading the saved Hub…' : 'Signing in to the Hub…'}</span></p>
-      {localBridge !== undefined && <button type="button" className="btn" onClick={() => setHostMode('local')}>Use Local XERXES</button>}
+      {localBridge !== undefined && <button type="button" className="btn" onClick={() => setHostMode('local')}>Use Local Superagent</button>}
     </section>
   )
   if (gate.phase === 'no_hub') return <ConnectHub onOpenSettings={openSettings} {...toLocal} />

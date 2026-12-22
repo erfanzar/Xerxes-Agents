@@ -1329,7 +1329,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.5", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.6", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))
@@ -4671,6 +4671,8 @@ test('git.* methods drive source control in the daemon project and report non-re
     expect(committed).toMatchObject({ ok: true, commit: { subject: 'Add a' }, status: { hasHead: true, counts: { staged: 0 } } });
     expect((await call('git.log')).commits.map((c: { subject: string }) => c.subject)).toEqual(['Add a']);
     expect((await call('git.branches')).branches).toEqual([expect.objectContaining({ name: 'main', current: true })]);
+    expect(await call('git.base')).toEqual({ ok: true, comparison: null });
+    expect(await call('machine.stats')).toMatchObject({ ok: true, memory: { used: expect.any(Number), total: expect.any(Number) }, disk: { used: expect.any(Number), total: expect.any(Number) } });
     expect(await call('git.bogus')).toMatchObject({ ok: false, code: 'git-unknown-method' });
   } finally { client.close(); await server.stop(); await rm(directory, { recursive: true, force: true }) }
   const bare = new DaemonServer({ socketPath: join(plain, 'rpc.sock'), projectDirectory: plain, runtime: new InMemoryDaemonRuntime() }); await bare.start()

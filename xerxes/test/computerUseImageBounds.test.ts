@@ -138,7 +138,11 @@ test('streaming loop collapses superseded screenshots so only the latest capture
   }
   const toolExecutor: ToolExecutor = { async execute() { return screenshotPayload(1568, 1018, 'C'.repeat(800)) } }
   const COMPUTER_USE: ToolDefinition = { type: 'function', function: { name: 'computer_use', description: 'Desktop control.', parameters: { type: 'object', properties: { action: { type: 'string' } } } } }
-  for await (const _ of runTurn({ model: 'gpt-4o', permissionMode: 'accept-all', state, tools: [COMPUTER_USE], userMessage: 'watch the screen twice' }, { llm, toolExecutor })) { /* drain */ }
+  let confirmations = 0
+  for await (const _ of runTurn({ model: 'gpt-4o', permissionMode: 'accept-all', state, tools: [COMPUTER_USE], userMessage: 'watch the screen twice' }, {
+    llm, toolExecutor, permissionBroker: { request: async () => { confirmations++; return 'approve' } },
+  })) { /* drain */ }
+  expect(confirmations).toBe(2)
 
   const toolMsgs = state.messages.filter(m => m.role === 'tool')
   expect(toolMsgs).toHaveLength(2)

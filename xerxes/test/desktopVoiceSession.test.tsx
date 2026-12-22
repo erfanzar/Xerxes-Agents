@@ -620,6 +620,79 @@ test('a long turn ending in quiet skips a silence-only tail and never submits a 
   } finally { f.engine.hangup() }
 })
 
+test('Artemis voice executes local commands before a screen lookup or model send, including on failure', async () => {
+  const calls: string[] = [], spoken: string[] = []
+  const session = createLocalSuperagentSession({
+    async call(method) {
+      if (method === 'superagent.open') return { ok: true, live_voice: true, messages: [], confirmations: [] }
+      calls.push(method); return { ok: true, accepted: true }
+    },
+    onEvent() { return () => {} },
+  })
+  await session.open()
+  const link = connectVoice(session, { speak: t => spoken.push(t), working() {}, error: t => spoken.push(t) }, false,
+    async () => { calls.push('capture'); return undefined }, {
+      async local(text) { calls.push(text); if (text.startsWith('Open')) throw new Error('Task changed'); return 'Two need your attention.' },
+      interrupt() { calls.push('interrupt') }, async discard() {},
+    })
+  try {
+    link.transcript('What needs my attention?'); await Bun.sleep(0)
+    link.transcript('Open the first one'); await Bun.sleep(0)
+    expect(calls).toEqual(['What needs my attention?', 'Open the first one'])
+    expect(spoken[0]).toBe('Two need your attention.')
+    expect(spoken[1]).toContain('Xerxes')
+  } finally { link.close(); session.dispose() }
+})
+
+test('declining screen sharing never falls back to a model send; stop invalidates an outstanding selection', async () => {
+  const calls: string[] = [], spoken: string[] = []
+  const session = createLocalSuperagentSession({
+    async call(method) {
+      if (method === 'superagent.open') return { ok: true, live_voice: true, messages: [], confirmations: [] }
+      calls.push(method); return { ok: true, cancelled: true }
+    },
+    onEvent() { return () => {} },
+  })
+  await session.open()
+  const choice = Promise.withResolvers<{ id: string }>()
+  const link = connectVoice(session, { speak: t => spoken.push(t), working() {}, error: t => spoken.push(t) }, false,
+    async text => text === 'Describe my screen' ? { error: 'Sharing cancelled' } : choice.promise)
+  try {
+    link.transcript('Describe my screen'); await Bun.sleep(0)
+    expect(calls).toEqual([]); expect(spoken).toEqual(['Sharing cancelled'])
+    link.transcript('Describe the window'); link.transcript('Stop')
+    choice.resolve({ id: 'later' }); await Bun.sleep(0)
+    expect(calls).toEqual(['superagent.cancel'])
+  } finally { link.close(); session.dispose() }
+})
+
+test('a slow review does not expire the reply watchdog and Stop binds to the screenshot submission', async () => {
+  const choice = Promise.withResolvers<{ id: string }>(), spoken: string[] = [], calls: { method: string; id: unknown }[] = []
+  const session = createLocalSuperagentSession({
+    async call(method, params) {
+      if (method === 'superagent.open') return { ok: true, live_voice: true, messages: [], confirmations: [] }
+      calls.push({ method, id: params?.message_id })
+      return { ok: true, accepted: true, message_id: params?.message_id, cancelled: true }
+    },
+    onEvent() { return () => {} },
+  })
+  await session.open()
+  jest.useFakeTimers()
+  const link = connectVoice(session, { speak: t => spoken.push(t), working() {}, error: t => spoken.push(t) }, false, () => choice.promise)
+  try {
+    link.transcript('Describe my window')
+    jest.advanceTimersByTime(121_000)
+    expect(spoken).toEqual([])
+    choice.resolve({ id: 'preview' }); await drainAudioJobs()
+    expect(calls[0]?.method).toBe('superagent.send')
+    expect(typeof calls[0]?.id).toBe('string')
+    link.transcript('Stop')
+    expect(calls[1]).toEqual({ method: 'superagent.cancel', id: calls[0]?.id })
+    jest.advanceTimersByTime(121_000)
+    expect(spoken.join(' ')).not.toContain('lost')
+  } finally { link.close(); session.dispose(); jest.useRealTimers() }
+})
+
 test('interrupted requests retain their final result and voice cannot approve a card', async () => {
   let event: Parameters<LocalDaemonBridge['onEvent']>[0] = () => {}
   const sent: string[] = [], spoken: string[] = []

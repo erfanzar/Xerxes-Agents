@@ -570,14 +570,20 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
   const submit: HubSupervisor['submit'] = (principal, input) => {
     control.assertActive()
     const thread = threads.access(input.threadId, principal)
+    // Attachment previews are keyed before append. Never alias them to a
+    // previous message (or silently skip enqueue and leak the new media).
+    if (input.media && db.query('SELECT 1 FROM hub_supervisor_messages WHERE id = ?').get(input.clientMessageId)) {
+      throw new HubProtocolError('invalid_request', 'Attachment message ID already used')
+    }
     const { message, duplicate } = threads.append({
       threadId: thread.id, role: 'user', text: input.text, source: input.source, clientMessageId: input.clientMessageId,
       author: { id: principal.id, name: principal.displayName, ...(principal.deviceId === '' ? {} : { deviceId: principal.deviceId }) },
     })
+    if (duplicate && input.media) throw new HubProtocolError('invalid_request', 'Attachment message ID already used')
     if (!duplicate) {
       threads.emit(thread.id, 'supervisor.thread_event', { message: messageToWire(message) })
       abilities.recall.capture(threads, thread, principal, message)
-      runner.enqueue({ threadId: thread.id, requester: principal, causalMessageId: message.id,
+      runner.enqueue({ threadId: thread.id, requester: principal, causalMessageId: message.id, clientMessageId: input.clientMessageId,
         ...(input.media ? { media: input.media } : {}),
         ...(input.media && input.screenVoice && input.source === 'voice' ? { screenVoice: true as const } : {}),
         ...(input.source === 'voice' ? { voiceText: input.text } : {}) }).catch(e => report(e, 'supervisor turn'))
@@ -587,7 +593,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
 
   const handlers = createSupervisorHandlers({
     threads, actions, modelId: () => options.model.id, usage: () => runner.usageSnapshot(), submit,
-    cancel: tid => runner.cancel(tid), ...(options.configStatus === undefined ? {} : { configStatus: options.configStatus }),
+    cancel: tid => runner.cancelActive(tid), ...(options.configStatus === undefined ? {} : { configStatus: options.configStatus }),
   })
 
   const checkOwner = (ctx: Parameters<HubMethodHandler>[0], verb: string, allowed: readonly string[] | null, params: Readonly<Record<string, unknown>>): string => {
@@ -693,7 +699,7 @@ export function createHubSupervisor(options: HubSupervisorOptions): HubSuperviso
     async status(tid): Promise<SupervisorThreadStatus> {
       return { busy: threads.isWorking(tid) || runner.busy(tid), summary: `${actions.pendingCount(tid)} action(s) waiting for confirmation; ${attention.list().length} item(s) need attention.` }
     },
-    async cancel(tid, actor) { const p = principalOf(actor); if (!p) return { cancelled: false }; try { threads.access(tid, p) } catch { return { cancelled: false } }; return { cancelled: runner.cancel(tid) } },
+    async cancel(tid, actor) { const p = principalOf(actor); if (!p) return { cancelled: false }; try { threads.access(tid, p) } catch { return { cancelled: false } }; return { cancelled: runner.cancelActive(tid) } },
     onReply: (tid, listener) => threads.onReply(tid, listener),
   }
 

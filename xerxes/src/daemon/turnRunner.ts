@@ -80,10 +80,10 @@ import { runTurn, type ContextReducer, type PrivateTurnContext } from '../stream
 import { projectToolSearchHistory } from '../streaming/toolSearchHistory.js'
 import { buildSwarmCoordinatorActivationNotice } from '../swarm/prompts.js'
 import { fileStateTracker } from '../tools/fileState.js'
-import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
+import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, type ComputerUseGate, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
 import type { BoundaryPermissionPort } from '../security/dataBoundary.js'
 import { isHarnessOrigin, isXerxesActor, messageText, thinkingBlocksField, type ChatMessage, type HarnessOrigin, type MessageContent, type XerxesInteractionRecord } from '../types/messages.js'
-import { COLLAB_KEY } from './collaboration.js'
+import { COLLAB_KEY, isSharedSession } from './collaboration.js'
 import { imageUrlContentParts } from './images.js'
 import type { RawMessage, TranscriptMessageJournalAppend } from '../session/daemonTranscript.js'
 import type { ToolCall, ToolDefinition } from '../types/toolCalls.js'
@@ -155,6 +155,7 @@ export interface AgentTurnRunnerOptions {
   readonly maxOutputTokens?: (model: string) => number | undefined
   readonly model: string
   readonly permissionBroker?: PermissionBroker
+  readonly computerUseGate?: ComputerUseGate
   readonly providerOverrides?: ProviderOverrides
   readonly permissionMode?: PermissionMode
   readonly policy?: ToolPolicy
@@ -552,7 +553,7 @@ export class AgentTurnRunner implements TurnRunner {
     recordAssemblyProvenance(session.metadata, provenance)
     recordAssemblyProvenance(state.metadata, provenance)
     const systemPrompt = systemSegments.map(s => s.text).join('\n\n')
-    const permissionBroker = this.options.interactions?.permissionBroker(session.id) ?? this.options.permissionBroker
+    const board = this.options.interactions?.permissionBroker(session.id)
     const scaffold = {
       capturedAt: Date.now(),
       memorySources: memoryState.sources,
@@ -688,6 +689,16 @@ export class AgentTurnRunner implements TurnRunner {
         let failoverNotice: string | undefined
         const autoReview = this.options.autoReviewFor?.(session)
         const boundaryPort = this.options.dataBoundaryForSession?.(session)
+        const permissionBroker = board && this.options.computerUseGate
+          ? this.options.computerUseGate.broker(board, session.id, call => {
+              if (!controls.localOwnerTurn || resumedSubagent || isSharedSession(session.metadata)
+                || controls.personalization?.eligible() === false || session.inflightSteers?.length) return 'deny'
+              const mode = permissionModeProvider()
+              const boundary = boundaryPort?.toolDisposition(call, session.agentId)
+              if (mode === 'plan' || boundary === 'deny') return 'deny'
+              return mode === 'manual' || boundary === 'prompt' ? 'prompt' : 'allow'
+            })
+          : board ?? this.options.permissionBroker
 
         // Code mode has no agent of its own; null means the mode's agent is missing, so keep the current limits.
         const liveModeAgentNow = (): AgentDefinition | undefined => {
@@ -817,6 +828,7 @@ export class AgentTurnRunner implements TurnRunner {
           } : {}),
           ...(this.options.maxNetworkRetries === undefined ? {} : { maxNetworkRetries: this.options.maxNetworkRetries }),
           ...(toolExecutor ? { toolExecutor } : {}),
+          ...(controls.workflowEvidence ? { workflowEvidence: controls.workflowEvidence } : {}),
           ...(this.options.reduceContext ? {
             reduceContext: async (messages, reduceSignal) => {
               try { return await this.options.reduceContext!(messages, reduceSignal, session) }

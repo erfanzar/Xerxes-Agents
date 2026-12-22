@@ -64,6 +64,8 @@ export class MCPClientCuaDriverPort implements CuaDriverMcpPort {
     if (ended === undefined || name === 'start_session' || name === 'end_session') return result
     if ((await call('start_session', { session: ended })).isError) return result
     this.check(signal)
+    // A revived session has no authority to replay a pending input.
+    if (!['list_apps', 'list_windows', 'get_window_state', 'get_desktop_state', 'get_cursor_position', 'check_permissions'].includes(name)) return result
     return call(name, arguments_)
   }
 

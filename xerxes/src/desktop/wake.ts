@@ -1,6 +1,8 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
+import type { LookScope } from './screenLookShared.js'
+
 export type WakeName = 'Artemis' | 'Xerxes' | 'both'
 /** One spoken name. 'both' is a listening preference, never what was heard. */
 export type WakeWord = Exclude<WakeName, 'both'>
@@ -58,9 +60,20 @@ export function handsFreeCommand(words: string): 'end' | 'mute' | 'ignore' | 'se
   return !phrase || control === 'unmute' || wakeMatches(phrase, 'both') ? 'ignore' : 'send'
 }
 
-/** A spoken request that explicitly asks Artemis to look at the screen. Only these ever trigger a capture. */
-export function screenRequest(words: string): boolean {
-  const phrase = words.trim().toLowerCase().replace(/[.!?…,]+/gu, ' ').replace(/\s+/gu, ' ')
-  return /\b(?:see|look at|check|read|explain|describe|what(?:'s| is)(?: on)?|tell me (?:about|what(?:'s| is) on)) (?:my|the|this) (?:screen|display|window|page)\b/u.test(phrase)
-    || /\b(?:can you see|are you seeing|look at this|what is this|what's this|explain this|what am i looking at)\b/u.test(phrase)
+export function commandPhrase(words: string): string {
+  return words.trim().toLowerCase().replace(/’/gu, "'").replace(/\s+/gu, ' ')
+    .replace(/[.!?…]+$/u, '').replace(/^(?:hey )?(?:artemis|xerxes)[, ]+/u, '')
+    .replace(/^(?:(?:please|can you|could you|would you)[, ]+)+/u, '').replace(/,? please$/u, '')
 }
+
+/** A whole phrase may open a picker, never grant capture. Prefer a window for vague references. */
+export function screenScope(words: string): LookScope | undefined {
+  const phrase = commandPhrase(words)
+  if (/^(?:look at this|what(?:'s| is) this|explain this|what am i looking at|explain (?:the|this) error on (?:my|the) screen)$/u.test(phrase)) return 'window'
+  const match = /^(?:see|look at|check|read|explain|describe|what(?:'s| is)(?: on)?|tell me (?:about|what(?:'s| is) on)) (?:my|the|this|a) (screen|display|window|page|(?:selected )?(?:region|area))$/u.exec(phrase)
+  if (!match) return undefined
+  if (match[1] === 'display' || match[1] === 'screen') return 'display'
+  return match[1] === 'window' || match[1] === 'page' ? 'window' : 'region'
+}
+
+export const screenRequest = (words: string): boolean => screenScope(words) !== undefined

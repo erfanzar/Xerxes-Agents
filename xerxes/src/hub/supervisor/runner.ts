@@ -220,6 +220,8 @@ interface TurnInput {
   /** Prepared by the local owner before enqueue. Never deserialized from a Hub request. */
   readonly media?: MediaTurn
   readonly threadId: string; readonly requester: UserPrincipal; readonly trigger?: SupervisorTurnTrigger
+  /** Original submission key, not the possibly remapped transcript ID. */
+  readonly clientMessageId?: string
   readonly causalMessageId?: string; readonly systemAddendum?: string; readonly voiceText?: string
   /** Set in process by the local daemon for one host-captured screenshot. Never read from a Hub request. */
   readonly screenVoice?: true
@@ -230,8 +232,8 @@ export class SupervisorRunner {
   private readonly clock: () => number
   private readonly tails = new Map<string, Promise<unknown>>()
   private readonly active = new Map<string, AbortController>()
+  private readonly pending = new Map<AbortController, TurnInput>()
   private readonly questions = new Map<string, Promise<unknown>>()
-  private readonly readers = new Set<AbortController>()
   private usage = { windowStart: 0, tokens: 0, costUsd: 0, calls: 0 }
   private closed = false
 
@@ -256,8 +258,23 @@ export class SupervisorRunner {
     return { tokens: this.usage.tokens, costUsd: this.usage.costUsd, calls: this.usage.calls, windowStart: new Date(this.usage.windowStart).toISOString() }
   }
   busy(threadId: string): boolean { return this.tails.has(threadId) }
-  shutdown(): void { this.closed = true; for (const c of [...this.active.values(), ...this.readers]) c.abort(new Error('cancelled')) }
-  cancel(threadId: string): boolean { const c = this.active.get(threadId); if (!c) return false; c.abort(new Error('cancelled')); return true }
+  shutdown(): void { this.closed = true; for (const c of [...this.pending.keys()]) c.abort(new Error('cancelled')) }
+  /** Existing Hub v1 permission: stop the current writer, not other users' queued messages. */
+  cancelActive(threadId: string): boolean {
+    const writer = this.active.get(threadId)
+    if (!writer || writer.signal.aborted) return false
+    writer.abort(new Error('cancelled'))
+    return true
+  }
+  cancel(threadId: string, clientMessageId?: string): boolean {
+    let cancelled = false
+    for (const [controller, input] of [...this.pending]) {
+      if (controller.signal.aborted || input.threadId !== threadId || (clientMessageId !== undefined && input.clientMessageId !== clientMessageId)) continue
+      cancelled = true
+      controller.abort(new Error('cancelled'))
+    }
+    return cancelled
+  }
 
   enqueue(input: TurnInput): Promise<SupervisorTurnResult> {
     // Only questions use the snapshot lane. Explicit requests join the
@@ -265,15 +282,35 @@ export class SupervisorRunner {
     const voice = input.voiceText && input.causalMessageId ? this.options.localVoice?.(input.causalMessageId, input.requester, input.voiceText) : undefined
     const busy = this.busy(input.threadId)
     const question = !!voice && !voice.work && (busy || this.questions.has(input.threadId))
-    if (busy && voice?.work && voice.isOwner()) voice.onQueued()
     const queue = question ? this.questions : this.tails
     const prev = queue.get(input.threadId) ?? Promise.resolve()
-    const start = (): Promise<SupervisorTurnResult> => this.closed
-      ? Promise.resolve({ stop: 'cancelled', toolCalls: 0, modelCalls: 0 }) : this.run(input, question, voice)
-    const next = prev.then(start, start)
-    const tail = next.then(() => undefined, () => undefined)
+    // Register before the first microtask. A cancelled slot settles immediately
+    // but remains a FIFO barrier until its predecessor has actually exited.
+    const controller = new AbortController(), result = Promise.withResolvers<SupervisorTurnResult>()
+    this.pending.set(controller, input)
+    let started = false
+    const revoke = () => {
+      this.pending.delete(controller)
+      input.media?.close()
+      if (!started) result.resolve({ stop: 'cancelled', toolCalls: 0, modelCalls: 0 })
+    }
+    controller.signal.addEventListener('abort', revoke, { once: true })
+    const start = async () => {
+      if (controller.signal.aborted) return
+      started = true
+      try { result.resolve(await this.run(input, controller, question, voice)) }
+      catch (error) { result.reject(error) }
+      finally {
+        controller.signal.removeEventListener('abort', revoke)
+        if (this.pending.delete(controller)) input.media?.close()
+      }
+    }
+    const tail = prev.then(start, start)
     queue.set(input.threadId, tail)
     void tail.then(() => { if (queue.get(input.threadId) === tail) queue.delete(input.threadId) })
+    if (this.closed) controller.abort(new Error('cancelled'))
+    else if (busy && voice?.work && voice.isOwner()) voice.onQueued()
+    const next = result.promise
     return voice ? next.then(result => { voice.onEnd(result.stop); return result }, error => {
       voice.onEnd('model_error'); throw error
     }) : next
@@ -303,7 +340,7 @@ export class SupervisorRunner {
     return { stop, ...counts, ...(detail === undefined ? {} : { detail }) }
   }
 
-  private async run(input: TurnInput, question: boolean, voice?: SupervisorVoiceTurn): Promise<SupervisorTurnResult> {
+  private async run(input: TurnInput, controller: AbortController, question: boolean, voice?: SupervisorVoiceTurn): Promise<SupervisorTurnResult> {
     const { threads, registry, model } = this.options, { threadId, requester } = input, counts = { toolCalls: 0, modelCalls: 0 }
     let causal = input.causalMessageId
     const finish = (stop: SupervisorStop, detail?: string) => this.finishWith(threadId, requester, stop, counts, detail, causal)
@@ -314,15 +351,12 @@ export class SupervisorRunner {
     const answerTool = planReview ? 'answer_plan' : 'answer_question'
     const reviewed = (): SupervisorTurnResult => ({ stop: 'completed', silentNoop: true, ...counts })
     if (review && !review.isCurrent()) return reviewed()
-    const controller = new AbortController()
     const aborted = () => controller.signal.reason instanceof IdleTimeoutError
       ? finish('timeout', `${controller.signal.reason.message}; the turn was idle, not just long`) : finish('cancelled')
     const expire = () => controller.abort()
     review?.signal.addEventListener('abort', expire, { once: true })
-    if (question) this.readers.add(controller)
-    else this.active.set(threadId, controller)
     const watchdog = startIdleWatchdog(controller, this.quotas.turnIdleMs)
-    if (!question) threads.setWorking(threadId, true)
+    if (!question) { this.active.set(threadId, controller); threads.setWorking(threadId, true) }
     let captureSink: CaptureTurnSink | undefined
     let media = input.media
     const captureRoute = model.captures
@@ -360,6 +394,7 @@ export class SupervisorRunner {
       captureSink = answerOnly ? undefined : captureRoute?.createSink({ threadId, requester })
       const current = input.trigger === undefined ? stored.find(m => m.id === input.causalMessageId && m.role === 'user') : undefined
       const recall = await this.options.recall?.prepare(thread, requester, stored, current)
+      if (controller.signal.aborted) return aborted()
       const state: SupervisorTurnState = {
         ...(recall?.readNotes ? { readNotes: true } : {}),
         ...(recall?.turn ? { memoryTurn: recall.turn } : {}),
@@ -520,6 +555,7 @@ export class SupervisorRunner {
           return review || planTarget ? reviewed() : finish('denied', 'Read the waiting plan before deciding it in a separate step.')
         }
         for (const call of response.toolCalls) {
+          if (controller.signal.aborted) return aborted()
           if (planTarget && (!tools.some(t => t.function.name === call.function.name) || call.function.arguments.workspace_id !== planTarget.workspaceId ||
               call.function.arguments.task_id !== planTarget.sessionId || (call.function.name === 'answer_plan' && call.function.arguments.request_id !== planTarget.planRequestId))) return reviewed()
           if (review) {
@@ -561,9 +597,10 @@ export class SupervisorRunner {
       }
     } finally {
       review?.signal.removeEventListener('abort', expire)
-      media?.close(); captureSink?.close(); watchdog.stop()
-      if (question) this.readers.delete(controller)
-      else { this.active.delete(threadId); if (!this.closed) threads.setWorking(threadId, false) }
+      // Prepared attachments belong to the queue slot, including pre-start cancellation.
+      if (!input.media) media?.close()
+      captureSink?.close(); watchdog.stop()
+      if (!question) { this.active.delete(threadId); if (!this.closed) threads.setWorking(threadId, false) }
     }
   }
 

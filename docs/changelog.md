@@ -7,6 +7,19 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.6 — 2026-12-22
+
+- **Superagent Home.** Superagent opens on a new Home view that lists what needs you, what is running, what is new and what runs next. The page now says Superagent instead of XERXES.
+- **Satraps, Inbox, Watches and Jobs.** Items are cards grouped side by side, with a short preview. Open one in place for its details and actions. You can retire a Satrap or remove a watch after confirming, and empty pages offer templates to start from.
+- **Quieter Superagent chat.** Steps fold into a plain line. Actions Autopilot runs by itself appear as one line in the thread and no longer count as waiting for you. Model, safety and connection settings share one **Controls** button.
+- **Ask Artemis.** Open a small command bar from **File → Ask Artemis…** or with a shortcut you choose in **Settings → Voice**. Check what is running, waiting or failed, open a task, find a setting or send a request to Superagent.
+- **Screenshots you review first.** When you ask Artemis to look at your screen, choose a window, region or display and review the screenshot before it is shared with the model.
+- **Thread details.** The details card shows pull requests, changes against the base branch, related threads, context use, and CPU, memory and disk use on the machine running the thread. Pull requests need a signed-in GitHub CLI.
+- **Changes view.** Diffs show syntax colors, highlight the words that changed, keep the indent of wrapped lines and replace raw Git headers with a count of unchanged lines. Files take one line each with a status letter, so more fit on screen.
+- **Snapshot and worktree diffs.** Fixed diff previews on Desktop that failed with "Buffer is not defined".
+- **Learn from a task.** On Desktop, turn the last completed task in a private chat into a draft skill. Drafts use placeholders instead of your inputs and results, and nothing becomes active until you approve it. You can also use `/xerxes learn <skill-name>`.
+- **Stricter screen control.** Native screen control follows the same off-by-default switch as Superagent. Each action asks for a fresh approval that shows its exact arguments, unless you turned on autonomous control. Xerxes also checks that it has the right app and window before it acts.
+
 ## 0.10.5 — 2026-12-21
 
 - **Desktop provider settings.** Provider cards now fit narrow settings panes. Account badges and SSH actions wrap onto additional lines so you can reach every button without scrolling sideways.

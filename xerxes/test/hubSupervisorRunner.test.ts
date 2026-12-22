@@ -47,6 +47,51 @@ describe('supervisor tool ceiling', () => {
 })
 
 describe('queued supervisor requests', () => {
+  test('targeted Stop revokes active media before a slow model returns, using the original client key', async () => {
+    const world = makeWorld(), requester = world.user('owner'), threadId = world.threads.privateFor(requester).id
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    let closed = 0
+    const runner = makeRunner(world, { id: 'm', reportsCost: false, async complete() {
+      started.resolve(); await release.promise; return calls(1)
+    } })
+    const { message } = world.threads.append({ threadId, role: 'user', text: 'Review the screenshot', author: { id: requester.id, name: 'Owner' } })
+    const pending = runner.enqueue({ threadId, requester, causalMessageId: message.id, clientMessageId: 'original',
+      media: { close() { closed++ }, drain: () => [], authorizeImages: () => !closed, async view() {} } })
+    try {
+      await started.promise
+      expect(runner.cancel(threadId, message.id)).toBe(false)
+      expect(runner.cancel(threadId, 'original')).toBe(true)
+      expect(closed).toBe(1)
+      release.resolve()
+      expect(await pending).toMatchObject({ stop: 'cancelled', modelCalls: 1, toolCalls: 0 })
+      expect(closed).toBe(1)
+    } finally { release.resolve(); runner.shutdown(); await pending }
+  })
+
+  test('Stop and shutdown release queued media immediately, once, without starting it or advancing the FIFO', async () => {
+    const world = makeWorld(), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    const runner = makeRunner(world, { id: 'm', reportsCost: false, async complete() {
+      started.resolve(); await release.promise; return reply('Done')
+    } })
+    let closed = 0, drained = 0
+    const media = { close() { closed++ }, drain() { drained++; return [] }, authorizeImages: () => false, async view() {} }
+    say(world)
+    const first = runner.enqueue(turn(world))
+    try {
+      await started.promise
+      const queued = runner.enqueue({ ...turn(world), media, clientMessageId: 'target' })
+      expect(runner.cancel('shared', 'target')).toBe(true)
+      expect(closed).toBe(1)
+      expect(await queued).toEqual({ stop: 'cancelled', modelCalls: 0, toolCalls: 0 })
+      const other = runner.enqueue({ ...turn(world), media: { ...media } })
+      runner.shutdown()
+      expect(closed).toBe(2)
+      expect((await other).stop).toBe('cancelled')
+      release.resolve(); await first
+      expect(drained).toBe(0); expect(closed).toBe(2)
+    } finally { release.resolve(); runner.shutdown(); await first }
+  })
+
   function voiceRunner(world: World, model: SupervisorModelPort, onQueued = () => {}) {
     return new SupervisorRunner({
       threads: world.threads, registry: world.registry, model, persona: 'XERXES',

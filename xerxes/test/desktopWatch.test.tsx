@@ -149,9 +149,9 @@ test('a Hub without Watch has no Watch control, strip or chip', () => {
 test('the owner gets the Autopilot thread switch when only a watch is active', () => {
   const onlyWatch = hub({ rows: [watchRow()] })
   expect(autopilotThreadAvailable(onlyWatch)).toBe(true)
-  expect(view(onlyWatch)).toContain('aria-label="XERXES view"')
+  expect(view(onlyWatch)).toContain('aria-label="Superagent view"')
   for (const s of [hub({ rows: [watchRow({ active: false })] }), hub({ canEdit: false, rows: [watchRow()] })]) {
     expect(autopilotThreadAvailable(s)).toBe(false)
-    expect(view(s)).not.toContain('aria-label="XERXES view"')
+    expect(view(s)).not.toContain('aria-label="Superagent view"')
   }
 })

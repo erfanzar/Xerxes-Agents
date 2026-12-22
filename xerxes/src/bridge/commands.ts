@@ -93,7 +93,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = Object.freeze([
   cmd('tools', 'Inspect registered tools and session exposure', 'tools'),
   cmd('toolsets', 'List configured toolsets', 'tools'),
   cmd('skills', 'List, inspect or trust skills and project commands', 'skills', { argsHint: '[list|inspect <name>|diagnostics|lint|trust <name>]' }),
-  cmd('xerxes', 'Review what Xerxes learned: reflection proposals and lessons', 'skills', { argsHint: '[help|proposals|show <id> [--json]|approve <id> [reason]|reject <id> <reason>|lessons [cue|share|sync|approve <id> [reason]|reject <id> <reason>|rollback <id> <reason>]|improve …]' }),
+  cmd('xerxes', 'Learn from this task on Desktop or review reflection proposals and lessons', 'skills', { argsHint: '[help|learn <skill-name>|proposals|show <id> [--json]|approve <id> [reason]|reject <id> <reason>|lessons [cue|share|sync|approve <id> [reason]|reject <id> <reason>|rollback <id> <reason>]|improve …]' }),
   cmd('xerxes-sync', 'Sync lessons, project memory and skills through the project .xerxes/ folder', 'skills', { argsHint: '[lessons|memory|skills] [skill <name>] [--dry-run]' }),
   cmd('skill', 'Invoke a skill by name', 'skills', { argsHint: '<name>' }),
   cmd('skill-create', 'Scaffold a new skill directory', 'skills', { argsHint: '<name>' }),

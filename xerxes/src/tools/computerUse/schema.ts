@@ -6,7 +6,7 @@ import type { ToolDefinition } from '../../types/toolCalls.js'
 /** Compact model-agnostic schema for privileged desktop control. */
 export const COMPUTER_USE_SCHEMA = {
   name: 'computer_use',
-  description: 'Drive a configured privileged desktop backend: capture accessibility-aware screenshots, click, type, scroll, drag, and focus apps. Prefer action="capture" with mode="som", then address an element by its 1-based element index rather than pixel coordinates. Capture again after an action before reusing an element index. type accepts an optional element target. This tool is unavailable unless the host explicitly configures a real ComputerUsePort; it never substitutes browser automation or cursor simulation.',
+  description: 'Drive a configured privileged desktop backend: capture accessibility-aware screenshots, click, type, scroll, drag, and focus apps. Before each input use action="capture" with mode="som" or "ax"; prefer a 1-based element index over pixels. Native input consumes the capture. Element checks use AX before and after input, without extra pixels. Dispatch alone is not success: if outcome is unknown, observe before deciding; never blindly repeat input. If activity changed, yield to the user. Requires an explicitly configured real ComputerUsePort; no browser automation or cursor simulation.',
   parameters: {
     type: 'object',
     additionalProperties: false,

@@ -5,12 +5,11 @@ import type { ReactElement } from 'react'
 import { DecisionEdge } from './DecisionEdge.js'
 import { Icon } from './Icon.js'
 import { supervisorAction } from './supervisorAction.js'
-import { autoCardNote } from '../../client/autopilot.js'
 import type { ConfirmationState, RiskPreview, SupervisorConfirmation } from '../../client/hubParsers.js'
 
 const SETTLED: Readonly<Record<ConfirmationState, string | undefined>> = {
   pending: undefined, confirming: undefined, confirmed: 'Confirmed and sent.',
-  cancelled: 'Cancelled. Nothing ran.', expired: 'Expired. Ask XERXES again if you still want this.', failed: undefined,
+  cancelled: 'Cancelled. Nothing ran.', expired: 'Expired. Ask again if you still want this.', failed: undefined,
 }
 
 export interface ActionConfirmationCardProps {
@@ -51,20 +50,9 @@ export function ActionConfirmationCard({ item, canAct, onRespond }: ActionConfir
   const settled = SETTLED[item.state], titleId = `action-card-${item.id}`
   const preview = item.runPreview, pending = item.state === 'pending'
   const risk = item.riskPreview, update = risk?.kind === 'app_update', screen = risk?.kind === 'computer_use'
-  const heading = update ? 'Update & Restart Xerxes Agents' : screen ? `Let XERXES use ${risk.app}` : title
+  const heading = update ? 'Update & Restart Xerxes Agents' : screen ? `Let Superagent use ${risk.app}` : title
   const cancelLabel = update ? 'Later' : 'Cancel', confirmLabel = update ? 'Update & Restart' : screen ? 'Allow once' : run ? script ? 'Run script' : 'Run command' : 'Confirm'
   const targets = item.targets.length === 0 ? null : <ul className="action-card__targets" aria-label="Affects">{item.targets.map(t => <li key={t}>{t}</li>)}</ul>
-  if (item.auto === true) {
-    return (
-      <article className="action-card action-card--auto" aria-labelledby={titleId} data-state={item.state} data-auto="true">
-        <h3 id={titleId} className="action-card__title">XERXES did: {item.tool}</h3>
-        <p className="action-card__summary">{item.summary}</p>{targets}
-        {item.state === 'failed'
-          ? <p role="alert" className="action-card__error">{item.message ?? 'Autopilot tried this and it did not go through.'}</p>
-          : <p role="status" className="action-card__result">{autoCardNote(item.confirmedBy)}</p>}
-      </article>
-    )
-  }
   return (
     <article className="action-card" data-action={run ? 'run' : risk?.kind ?? item.tool} aria-labelledby={titleId} data-state={item.state}>
       {pending && canAct && <DecisionEdge />}
@@ -84,7 +72,7 @@ export function ActionConfirmationCard({ item, canAct, onRespond }: ActionConfir
       {pending && <div className="action-card__footer">
         <div className="action-card__meta">
           <span>{!canAct ? 'Reconnect to confirm or cancel.' : update ? 'Nothing changes until you choose Update & Restart. It waits if work is running.' : 'Nothing runs until you confirm.'}</span>
-          {item.requestedBy && <span>Requested by {item.requestedBy}</span>}
+          {item.requestedBy && <span>Requested by {/^xerxes$/i.test(item.requestedBy) ? 'Superagent' : item.requestedBy}</span>}
           {item.expiresAt && Number.isFinite(Date.parse(item.expiresAt)) && <span>Expires <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</time></span>}
         </div>
         <div className="action-card__actions" role="group" aria-label="Confirm or cancel this action">

@@ -22,6 +22,67 @@ export const JXA_LIST_APPS = `function run(argv){ObjC.import('AppKit');var apps=
 
 export const JXA_FOCUS_APP = `function run(argv){ObjC.import('AppKit');var t=(''+argv[0]).toLowerCase(),apps=$.NSWorkspace.sharedWorkspace.runningApplications;for(var i=0;i<apps.count;i++){var app=apps.objectAtIndex(i),n=app.localizedName?(''+ObjC.unwrap(app.localizedName)).toLowerCase():'',b=app.bundleIdentifier?(''+ObjC.unwrap(app.bundleIdentifier)).toLowerCase():'';if(n===t||b===t){app.activateWithOptions(2);return 'ok';}}return 'not found';}`
 
+// Only native AX reads: no System Events, activation, prompt, or display APIs.
+export const AX_CONTROL_ROLES = ['AXButton', 'AXCheckBox', 'AXRadioButton', 'AXDisclosureTriangle'] as const
+export const AX_SENSITIVE_LABEL = /password|passcode|secret|token|api[ _-]?key|credential|one.time.code|\d{6}|@|:\/\/|[a-z0-9_-]{32,}/i
+export const JXA_NAMED_AX = String.raw`function run(argv) {
+  ObjC.import('AppKit'); ObjC.import('ApplicationServices');
+  var target = JSON.parse(argv[0]).toLowerCase(), apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+  var selected = null, controls = ${JSON.stringify(AX_CONTROL_ROLES)};
+  function text(value) {
+    var s = value && ObjC.unwrap(value);
+    return typeof s === 'string' ? s : '';
+  }
+  for (var i = 0; i < apps.count; i++) {
+    var app = apps.objectAtIndex(i);
+    if (Number(app.activationPolicy) !== 0) continue;
+    if (text(app.localizedName).toLowerCase() !== target && text(app.bundleIdentifier).toLowerCase() !== target) continue;
+    if (selected) return 'ambiguous-app';
+    selected = app;
+  }
+  if (!selected || selected.isTerminated) return 'missing-app';
+  var localizedName = text(selected.localizedName).trim();
+  if (!localizedName) return 'missing-app';
+  var pid = Number(selected.processIdentifier);
+  if (!(pid > 0) || !$.AXIsProcessTrusted()) return 'unavailable';
+  var root = $.AXUIElementCreateApplication(pid);
+  function owned(node) {
+    var owner = Ref();
+    return $.AXUIElementGetPid(node, owner) === 0 && Number(owner[0]) === pid;
+  }
+  function attr(node, key) {
+    var out = Ref();
+    return $.AXUIElementCopyAttributeValue(node, $(key), out) === 0 ? text(out[0]) : '';
+  }
+  function list(node, key, limit) {
+    var out = Ref();
+    return $.AXUIElementCopyAttributeValues(node, $(key), 0, limit, out) === 0 ? out[0] : null;
+  }
+  var windows = list(root, 'AXWindows', 2);
+  if (!windows || Number(windows.count) === 0) return 'missing-window';
+  if (Number(windows.count) !== 1) return 'ambiguous-window';
+  var win = windows.objectAtIndex(0);
+  if (!owned(win) || attr(win, 'AXRole') !== 'AXWindow') return 'missing-window';
+  var queue = [win], rows = [];
+  for (var j = 0; j < queue.length && rows.length < 100; j++) {
+    var node = queue[j];
+    if (!owned(node)) continue;
+    var role = attr(node, 'AXRole');
+    if (controls.indexOf(role) >= 0) {
+      var label = attr(node, 'AXTitle').replace(/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim();
+      if (label && !${AX_SENSITIVE_LABEL}.test(label))
+        rows.push({role: role, label: label.slice(0, 96)});
+      continue;
+    }
+    // Never descend into editors, secure fields, documents, web content or other windows.
+    if (j && ['AXGroup','AXToolbar','AXSplitGroup','AXScrollArea','AXTabGroup','AXSheet'].indexOf(role) < 0) continue;
+    if (queue.length >= 256) continue;
+    var children = list(node, 'AXChildren', 256 - queue.length);
+    if (children) for (var k = 0; k < children.count && queue.length < 256; k++) queue.push(children.objectAtIndex(k));
+  }
+  return selected.isTerminated ? 'missing-app' : JSON.stringify({localizedName: localizedName, bundle: text(selected.bundleIdentifier), rows: rows});
+}`
+
 export const MODIFIER_ALIASES: Readonly<Record<string, 'alt' | 'cmd' | 'ctrl' | 'shift'>> = Object.freeze({
   alt: 'alt', opt: 'alt', option: 'alt', cmd: 'cmd', command: 'cmd', meta: 'cmd', super: 'cmd',
   control: 'ctrl', ctrl: 'ctrl', shift: 'shift',

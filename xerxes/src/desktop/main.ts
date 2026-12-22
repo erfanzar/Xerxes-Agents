@@ -1,7 +1,7 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { app, protocol, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, systemPreferences, webContents, type IpcMainInvokeEvent } from 'electron'
+import { app, protocol, BrowserWindow, WebContentsView, clipboard, dialog, ipcMain, nativeImage, Notification, powerMonitor, safeStorage, session as electronSession, shell, Menu, screen, systemPreferences, webContents, type IpcMainInvokeEvent } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -12,6 +12,13 @@ import { fileURLToPath } from 'node:url'
 import { errorMessage, isRecord } from '../core/parse.js'
 import { ATTACH_CHANNEL, type AttachmentResult } from './superagentDrop.js'
 import { registerSelection } from './main/superagentSelection.js'
+import { artemisIntent, isLookScope } from './artemis.js'
+import { collectActivity, type ActivityEndpoint } from './main/artemis.js'
+import { installArtemisPanel } from './main/artemisPanel.js'
+import { READ_LOOK } from './main/artemisLook.js'
+import { createArtemisSession, createVoiceHandoff, type ArtemisPorts } from './main/artemisSession.js'
+import { chooseScreenLook } from './main/screenLook.js'
+import type { LookScope } from './screenLookShared.js'
 import { ProviderAccountRegistry } from '../auth/providerAccountRegistry.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
@@ -99,6 +106,8 @@ applyChromiumPerformanceSwitches(app.commandLine)
 interface SuperagentRemoteEntry { readonly id: string; readonly label: string; readonly host: string; readonly project_dir: string; readonly socket_path: string }
 interface WorkspaceSurface {
   readonly host: BrowserWindow; readonly view: WebContentsView | null; lastActiveAt: number; hasActiveTurn: boolean
+  readonly voiceHandoff: ReturnType<typeof createVoiceHandoff>
+  readonly remoteActivity: () => ActivityEndpoint | undefined
   readonly isBusy: () => boolean; readonly onHostHidden: (hidden: boolean) => void; readonly suspendBrowser: () => void
 }
 
@@ -109,6 +118,8 @@ let saveTimer: ReturnType<typeof setTimeout> | undefined, cachedAppIcon: ReturnT
 const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>(), goalPhases = new Map<string, string>()
 // Reserve the microphone across all desktop windows, including model setup.
 let voiceCall: { host: BrowserWindow; owner: number; orb: VoiceView; background: boolean; stop(): void } | undefined
+let artemis: ReturnType<typeof installArtemisPanel> | undefined
+let activeLook: AbortController | undefined
 let wakeBlockedUntil = 0
 let wakeStorageFailed = false
 const previewing = new Set<number>()
@@ -461,6 +472,90 @@ function openRemoteView(host: BrowserWindow, machine: RemoteTarget, sessionId?: 
 const isValidDir = (v: unknown): v is string => typeof v === 'string' && isAbsolute(v) && !/[\x00-\x1f]/.test(v)
 const isValidSession = (v: unknown): boolean => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 256 && !/[\x00-\x1f]/.test(v))
 
+const launcherBlocked = () => quitting || systemSuspendedOrLocked || powerMonitor.getSystemIdleState(1) === 'locked'
+const liveSessions = async (rpc: DaemonRpc) => (await rpc.call('session.active_list', { history_limit: 0 })).sessions
+const discardLook = async (id: string) => { await getLocalSuperagentDaemon().call('superagent.discard', { id }) }
+
+async function captureLook(scope: LookScope, signal: AbortSignal): Promise<string> {
+  if (activeLook || launcherBlocked()) throw new Error('Screen sharing is unavailable. Close any open preview first.')
+  if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+    throw new Error('Allow Screen Recording in macOS settings, then relaunch Xerxes.')
+  }
+  const controller = activeLook = new AbortController(), abort = () => controller.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  const check = () => { signal.throwIfAborted(); controller.signal.throwIfAborted(); if (launcherBlocked()) throw new Error('Screen sharing stopped') }
+  try {
+    check()
+    const daemon = getLocalSuperagentDaemon()
+    const { config, screen_ticket } = await daemon.call('superagent.open', { summary_only: true, screen_preview: true })
+    if (!isRecord(config) || typeof config.profile !== 'string' || typeof config.model !== 'string' || typeof screen_ticket !== 'string') {
+      throw new Error('Choose a model in Superagent before sharing a screenshot. Use a matching Desktop and daemon.')
+    }
+    check()
+    const bytes = await chooseScreenLook({ scope, signal: controller.signal, destination: `Superagent · ${config.model} on ${config.profile}`,
+      preload: join(here, 'screenLookPreload.js'), html: join(here, 'renderer', 'screenLook.html') })
+    check()
+    const result = await registerSelection(xerxesHome(), bytes, 'png', path => {
+      check()
+      return daemon.call<AttachmentResult>('superagent.attach', { path, screen: true, screen_ticket })
+    })
+    if (!result.ok) throw new Error(result.error)
+    try { check(); return result.attachment.id }
+    catch (error) { await discardLook(result.attachment.id); throw error }
+  } finally { signal.removeEventListener('abort', abort); if (activeLook === controller) activeLook = undefined }
+}
+
+function artemisPorts(dismiss: () => void, voiceOwner?: number): ArtemisPorts {
+  // Pin to one surface on invocation. A later focus change must not retarget Stop.
+  const owner = voiceOwner ?? windowStates.mostRecent([...activeSurfaces.values()])
+  const surface = owner === undefined ? undefined : workspaceSurfaces.get(owner)
+  const host = surface?.host
+  function reveal() {
+    if (launcherBlocked() || !host || host.isDestroyed() || owner === undefined || workspaceSurfaces.get(owner) !== surface) throw new Error('Open a Xerxes window and try again')
+    dismiss()
+    if (host.isMinimized()) host.restore()
+    host.show(); host.focus(); activateSurface(owner)
+    return host
+  }
+  const workspace: ArtemisPorts['workspace'] = command => {
+    const window = reveal(), target = surface?.view?.webContents ?? window.webContents
+    target.send('desktop:artemis', command)
+  }
+  return {
+    activity() {
+      const endpoints: ActivityEndpoint[] = [{ scope: 'local', label: 'Local', read: () => liveSessions(localContextDaemon ??= new DaemonRpc({ projectDir: homedir() })) }]
+      for (const s of workspaceSurfaces.values()) { const endpoint = s.remoteActivity(); if (endpoint) endpoints.push(endpoint) }
+      return collectActivity(endpoints, () => getLocalSuperagentDaemon().call('superagent.open', { summary_only: true }))
+    },
+    currentTask: () => owner !== undefined && host && !host.isDestroyed() && activeSurfaces.get(host.id) === owner ? surfaceSessions.get(owner)?.current ?? null : null,
+    workspace,
+    async startVoice(signal) {
+      if (!surface || !host || host.isDestroyed() || launcherBlocked()) throw new Error('Open a Xerxes window and try again')
+      if (voiceCall) throw new Error('End the other voice call first')
+      const target = surface.view?.webContents ?? host.webContents
+      await surface.voiceHandoff.request(signal, requestId => target.send('desktop:artemis', { kind: 'voice', requestId }))
+      reveal()
+    },
+    open(task) {
+      if (task.scope === 'superagent') { workspace({ kind: 'navigate', page: 'superagent' }); return }
+      if (task.scope === 'local') { openWorkspaceView(reveal(), task.cwd, task.id); return }
+      const remote = openContextRemotes().find(machine => contextScope(machine) === task.scope)
+      if (!remote) throw new Error('SSH connection changed. Refresh the task list.')
+      openRemoteView(reveal(), { ...remote, workspacePath: task.cwd }, task.id)
+    },
+    capture: captureLook, discard: discardLook,
+    async send(text, shot, messageId) {
+      if (launcherBlocked() || !host || host.isDestroyed()) throw new Error('Open Xerxes before sending a request')
+      const result = await getLocalSuperagentDaemon().call('superagent.send', { text, message_id: messageId, ...(shot ? { attachment_ids: [shot] } : {}) })
+      if (result.accepted !== true) throw new Error(typeof result.error === 'string' ? result.error : 'Check Superagent before trying again')
+    },
+    async stop(messageId) {
+      if (!messageId) activeLook?.abort()
+      return (await getLocalSuperagentDaemon().call('superagent.cancel', messageId ? { message_id: messageId } : {})).cancelled === true
+    },
+  }
+}
+
 function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: SavedWindow, initialSessionId?: string, host?: BrowserWindow, fresh?: { preset: string | undefined; draft: FreshDraft | null }): BrowserWindow {
   let daemon: DaemonRpc | null = null, remote: RemoteConnection | null = null, remoteMachine: RemoteTarget | null = null
   let settingsDaemon: DaemonRpc | undefined
@@ -545,7 +640,9 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   let voiceEpoch = 0
   let backgroundCheck: ReturnType<typeof setInterval> | undefined
   let renderingSpeech = false
+  let voiceCommands: ReturnType<typeof createArtemisSession> | undefined, voiceLook: AbortController | undefined
   const closeVoice = () => {
+    voiceLook?.abort(); voiceCommands?.close(); voiceCommands = undefined
     clearInterval(backgroundCheck); wakeGate.release(id)
     voiceEpoch++; callModels.cancel(id); phonon.close(); preview?.close(); switching?.close()
     if (voiceCall?.owner === id) {
@@ -556,11 +653,22 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
       else syncWindowVisibility(window)
     }
   }
-  contents.on('did-start-loading', closeVoice)
-  contents.on('render-process-gone', (_e, d) => { closeVoice(); liveSpeech.cancel(); voiceRequest?.abort(); if (d.reason !== 'clean-exit') void recover(`Renderer exited: ${d.reason} (code ${d.exitCode}).`) })
+  const voiceHandoff = createVoiceHandoff()
+  contents.on('did-start-loading', () => { voiceHandoff.reset(); closeVoice() })
+  contents.on('render-process-gone', (_e, d) => { voiceHandoff.reset(); closeVoice(); liveSpeech.cancel(); voiceRequest?.abort(); if (d.reason !== 'clean-exit') void recover(`Renderer exited: ${d.reason} (code ${d.exitCode}).`) })
   contents.on('did-fail-load', (_e, code, desc, _u, mainFrame) => { if (mainFrame && code !== -3) void recover(`Page load failed: ${desc} (${code}).`) })
   const surfaceRecord: WorkspaceSurface = {
-    host: window, view, lastActiveAt: Date.now(), hasActiveTurn: false,
+    host: window, view, voiceHandoff, lastActiveAt: Date.now(), hasActiveTurn: false,
+    remoteActivity: () => {
+      const machine = remoteMachine ?? (selectedWorkspace ? null : saved?.remote), rpc = daemon
+      if (!machine) return undefined
+      return { scope: contextScope(machine), label: machine.alias, async read() {
+        if (!rpc?.online || !remote || remoteMachine !== machine) throw new Error('SSH workspace offline')
+        const rows = await liveSessions(rpc)
+        if (daemon !== rpc || remoteMachine !== machine) throw new Error('SSH workspace changed')
+        return rows
+      } }
+    },
     isBusy: () => Boolean(voiceCall?.owner === id || remoteAttempt || voiceRequest || liveSpeech.busy || providerForwarding?.hasActiveGrants()),
     onHostHidden: hidden => { browserTab?.setHostHidden(hidden) }, suspendBrowser: () => { browserTab?.suspend() },
   }
@@ -819,23 +927,30 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         return wakeGate.recognize(id, value.token, signal => desktopDictation('transcribe',
           { engine: 'apple', language: 'en-US', mediaType: 'audio/pcm', bytes: value.bytes }, signal, {}, speechHelper, runSpeech))
       }
+      if (action === 'artemis-ready') { voiceHandoff.ready(); return true }
+      if (action === 'artemis-voice' && isRecord(value)) {
+        return voiceHandoff.answer(value.requestId, value.accept === true && !launcherBlocked() && !voiceCall && !voiceRequest && !liveSpeech.busy && activeSurfaces.get(window.id) === id)
+      }
+      if (action === 'artemis-shortcut') {
+        if (!artemis || !isRecord(value)) throw new Error('Artemis is unavailable')
+        if (!Object.hasOwn(value, 'key')) return artemis.shortcut.state()
+        if (launcherBlocked() || !window.isFocused() || activeSurfaces.get(window.id) !== id) throw new Error('Focus Xerxes to change the shortcut')
+        return artemis.shortcut.change(value.key)
+      }
+      if (action === 'artemis-interrupt' && voiceCall?.owner === id) { voiceLook?.abort(); voiceCommands?.interrupt(); return true }
+      if (action === 'artemis-local') {
+        if (voiceCall?.owner !== id || !voiceCommands || launcherBlocked()) throw new Error('Voice call is unavailable')
+        const intent = isRecord(value) && typeof value.text === 'string' && artemisIntent(value.text)
+        if (!intent) throw new Error('Not a local command')
+        try { return (await voiceCommands.local(intent)).message }
+        catch (error) { return errorMessage(error) }
+      }
       if (action === 'screen-look') {
-        // Only the renderer that owns the live call may ask, and only the host captures and registers the pixels.
-        if (voiceCall?.owner !== id) return { ok: false, error: 'Start live voice before asking me to look at the screen.' }
-        if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
-          return { ok: false, error: 'I need Screen Recording permission. Turn it on in Settings, macOS permissions, then relaunch Xerxes.' }
-        }
-        try {
-          const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-          const scale = Math.min(1, 1600 / Math.max(display.size.width, display.size.height))
-          const thumbnailSize = { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) }
-          const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize, fetchWindowIcons: false })
-          const source = sources.find(s => s.display_id === String(display.id)) ?? sources[0]
-          if (!source || source.thumbnail.isEmpty()) return { ok: false, error: 'I could not capture the screen.' }
-          const result = await registerSelection(xerxesHome(), new Uint8Array(source.thumbnail.toPNG()), 'png',
-            path => getLocalSuperagentDaemon().call<AttachmentResult>('superagent.attach', { path, screen: true }))
-          return result.ok ? { ok: true, id: result.attachment.id } : { ok: false, error: result.error }
-        } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'I could not capture the screen.' } }
+        if (voiceCall?.owner !== id || voiceLook || !isRecord(value) || !isLookScope(value.scope)) return { ok: false, error: 'Start live voice and choose a sharing scope.' }
+        const controller = voiceLook = new AbortController()
+        try { return { ok: true, id: await captureLook(value.scope, controller.signal) } }
+        catch (error) { return { ok: false, error: errorMessage(error) } }
+        finally { if (voiceLook === controller) voiceLook = undefined }
       }
       if (action === 'call-view' && isRecord(value)) {
         const call = voiceCall?.host === window ? voiceCall : undefined
@@ -868,6 +983,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
         const stop = () => { if (!contents.isDestroyed()) contents.send('desktop:voice-view', 'end'); closeVoice() }
         const reservation = { host: window, owner: id, orb, background, stop }
         voiceCall = reservation
+        voiceCommands = createArtemisSession(artemisPorts(() => {}, id))
         if (!background) { syncWindowVisibility(window); return true }
         notifyHandsFree(id, true)
         backgroundCheck = setInterval(() => {
@@ -1120,7 +1236,12 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
 
   const onHostHide = () => { hiddenWindows.add(window); wakeGate.recheck(); syncWindowVisibility(window) }
   const onHostShow = () => { hiddenWindows.delete(window); syncWindowVisibility(window) }
-  const onHostFocus = () => { if (hiddenWindows.delete(window)) syncWindowVisibility(window); syncCacheTrimState() }
+  const onHostFocus = () => {
+    const selected = activeSurfaces.get(window.id)
+    if (selected !== undefined) windowStates.used(selected)
+    if (hiddenWindows.delete(window)) syncWindowVisibility(window)
+    syncCacheTrimState()
+  }
   const onHostBlur = () => { wakeGate.recheck(); syncCacheTrimState() }
   const hostListeners: ReadonlyArray<readonly [string, () => void]> = [
     ...(['move', 'resize', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const).map(ev => [ev, scheduleWindowSave] as const),
@@ -1130,7 +1251,7 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
-    closeVoice()
+    voiceHandoff.reset(); closeVoice()
     occludedSurfaces.delete(id); contextReaders.delete(id); surfaceSessions.delete(id); viewClosers.delete(id); workspaceSurfaces.delete(id)
     if (activeSurfaces.get(window.id) === id) activeSurfaces.delete(window.id)
     if (view && !window.isDestroyed()) window.contentView.removeChildView(view)
@@ -1185,6 +1306,15 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
 }
 
 void app.whenReady().then(async () => {
+  artemis = installArtemisPanel(here, xerxesHome(), launcherBlocked, dismiss => {
+    if (!workspaceSurfaces.size) createWorkspaceWindow(loadWorkspace())
+    return artemisPorts(dismiss)
+  }, () => {
+    const owner = windowStates.mostRecent([...activeSurfaces.values()])
+    const surface = owner === undefined ? undefined : workspaceSurfaces.get(owner)
+    if (!surface || surface.host.isDestroyed()) return undefined
+    return (surface.view?.webContents ?? surface.host.webContents).executeJavaScript(READ_LOOK)
+  })
   protocol.handle('xerxes-voice', callModels.serve)
   app.once('before-quit', () => { void callModels.close() })
   app.setAboutPanelOptions({ applicationName: APP_NAME })
@@ -1214,7 +1344,7 @@ void app.whenReady().then(async () => {
   let asleep = false, locked = false
   const updatePower = () => {
     systemSuspendedOrLocked = asleep || locked
-    if (systemSuspendedOrLocked) { pauseWake(); for (const s of workspaceSurfaces.values()) s.suspendBrowser(); cacheTrimmer.triggerNow() }
+    if (systemSuspendedOrLocked) { artemis?.dismiss(); activeLook?.abort(); pauseWake(); for (const s of workspaceSurfaces.values()) s.suspendBrowser(); cacheTrimmer.triggerNow() }
     syncAllWindowVisibility()
   }
   const onSystemPause = () => { asleep = true; updatePower() }, onSystemResume = () => { asleep = false; updatePower() }
@@ -1241,6 +1371,7 @@ void app.whenReady().then(async () => {
       { role: 'hide' as const }, { role: 'hideOthers' as const }, { role: 'unhide' as const }, sep, { role: 'quit' as const },
     ] }] : []),
     { label: 'File', submenu: [
+      { label: 'Ask Artemis…', click: () => artemis?.toggle() }, sep,
       { label: 'New Task', accelerator: 'CmdOrCtrl+N', click: toFocused('new-task') },
       { label: 'New Task from Template…', accelerator: 'CmdOrCtrl+Alt+N', click: toFocused('new-task-wizard') }, sep,
       { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => { createWorkspaceWindow() } },
@@ -1285,5 +1416,5 @@ void app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWorkspaceWindow(loadWorkspace()) })
 })
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
-app.on('before-quit', () => { persistWindows(); quitting = true; pauseWake() })
+app.on('before-quit', () => { persistWindows(); quitting = true; artemis?.dispose(); artemis = undefined; activeLook?.abort(); pauseWake() })
 app.on('will-quit', () => { for (const cleanup of [...cleanupWindows]) cleanup() })

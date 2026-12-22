@@ -6,6 +6,7 @@ import { voiceIntent } from '../../client/voiceIntent.js'
 import type { VoiceOrbState } from '../../client/voiceOrbMotion.js'
 import type { CallSnapshot, CallStream } from '../../mobile/voice/call/engine.js'
 import type { VoiceCaption } from '../voiceView.js'
+import { artemisIntent } from '../artemis.js'
 import { parseToolContentBlocks } from './blocks.js'
 import type { LocalSuperagentSession } from './localSuperagentClient.js'
 import type { Snapshot, Store, XerxesLike } from './store.js'
@@ -232,13 +233,21 @@ export function connectChatVoice(
  * The voice transport deliberately has no confirmation or steering port. */
 /** `look` captures the screen for an explicit spoken request and returns one host attachment id, or a reason it could not. */
 export type ScreenLook = (text: string) => Promise<{ readonly id: string } | { readonly error: string } | undefined>
-export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = false, look?: ScreenLook): CallStream & { close(): void; approval(id: string | undefined): void } {
-  const pending = new Map<string, ReturnType<typeof setTimeout>>()
+interface VoiceCommands {
+  local(text: string): Promise<string>
+  interrupt(): void
+  discard(id: string): Promise<void>
+}
+export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = false, look?: ScreenLook, commands?: VoiceCommands): CallStream & { close(): void; approval(id: string | undefined): void } {
+  // An unset timer means the owner is still reviewing a local preview. The
+  // reply deadline begins only once the request is handed to Superagent.
+  const pending = new Map<string, ReturnType<typeof setTimeout> | undefined>()
   const notices = new Set<string>()
   let previous = session.getSnapshot().hub.supervisor
   const seen = new Set(previous.messages.map(m => m.id))
   const outcomes = new Set<string>()
   let desktopCard: string | undefined
+  let stopRevision = 0
   let closed = false, approvalAnnounced = false
   const speakResult = (text: string) => {
     if (!desktopCard && !cards().length) approvalAnnounced = false
@@ -298,10 +307,21 @@ export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = f
     interrupted() { /* Keep the pending result, never restart progress narration. */ },
     transcript(text) {
       if (closed || !text.trim()) return
-      const intent = voiceIntent(text)
-      if (intent === 'stop') {
-        void session.cancel().then(cancelled => {
-          if (!closed) sink.speak(cancelled ? 'I requested a stop for the current turn.' : 'There is no active turn I can stop. Check the task on screen.')
+      const intent = voiceIntent(text), command = commands && artemisIntent(text)
+      if (commands && command && command.kind !== 'stop') {
+        const before = stopRevision
+        void commands.local(text).then(message => {
+          if (!closed && before === stopRevision) sink.speak(message)
+        }, () => { if (!closed && before === stopRevision) sink.error('Could not run that command. Check Xerxes.') })
+        return
+      }
+      if (intent === 'stop' || command?.kind === 'stop') {
+        stopRevision++; commands?.interrupt()
+        const ids = [...pending.keys()], reviewing = ids.some(id => pending.get(id) === undefined)
+        for (const id of ids) finish(id)
+        const stops = ids.length ? ids.map(id => session.cancel(id)) : [session.cancel()]
+        void Promise.all(stops).then(cancelled => {
+          if (!closed) sink.speak(cancelled.some(Boolean) ? 'I requested a stop for the current turn.' : reviewing ? 'Sharing cancelled.' : 'There is no active turn I can stop. Check the task on screen.')
         }, () => { if (!closed) sink.error('I could not stop the current turn.') })
         return
       }
@@ -318,13 +338,22 @@ export function connectVoice(session: Session, sink: SpeechSink, repliesOnly = f
         if (!previous.working) { fail(); return }
         pending.set(id, setTimeout(check, 120_000))
       }
-      pending.set(id, setTimeout(check, 120_000))
+      pending.set(id, undefined)
       refresh()
       const send = async () => {
+        const before = stopRevision
         const shot = look ? await look(text) : undefined
-        if (closed) return false
-        if (shot && 'error' in shot) sink.speak(shot.error)
-        return session.send(text, id, shot && 'id' in shot ? [shot.id] : undefined)
+        let accepted = false
+        try {
+          if (closed || !pending.has(id)) return false
+          if (before !== stopRevision) { finish(id); return false }
+          if (shot && 'error' in shot) { finish(id); sink.speak(shot.error); return false }
+          pending.set(id, setTimeout(check, 120_000))
+          accepted = await session.send(text, id, shot ? [shot.id] : undefined)
+          return accepted
+        } finally {
+          if (shot && 'id' in shot && !accepted) await commands?.discard(shot.id)
+        }
       }
       void send().then(accepted => { if (!accepted) fail() }, fail)
     },

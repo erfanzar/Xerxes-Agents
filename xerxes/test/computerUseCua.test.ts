@@ -50,7 +50,8 @@ class FakeDriver implements CuaDriverMcpPort {
 const fixture = async () => { const driver = new FakeDriver(), session = new ComputerUseSession({ port: new CuaBackend(driver) }); await session.start(); return { driver, session } }
 const fakeHost = (binaryExists = true) => {
   const driver = new FakeDriver(), macos: ComputerUsePort = new CuaBackend(driver), paths: string[] = []
-  return { host: new MacOSComputerUseHost({ platform: 'darwin', hostAvailable: () => true, fileExists: () => binaryExists, createDriver: p => { paths.push(p); return driver }, createMacOSPort: () => macos }), driver, macos, paths }
+  let activity = 0
+  return { host: new MacOSComputerUseHost({ inputActivity: () => String(activity), platform: 'darwin', hostAvailable: () => true, fileExists: () => binaryExists, createDriver: p => { paths.push(p); return driver }, createMacOSPort: () => macos }), driver, macos, paths, takeover: () => { activity++ } }
 }
 class FakeClient {
   connects = 0; disconnects = 0; signals: AbortSignal[] = []; hangConnect = false; hangCall = false
@@ -78,6 +79,18 @@ test('0.28 capture returns an image and our 1-based elements with value, from th
   expect(driver.last()).toEqual({ name: 'get_window_state', args: { pid: 42, window_id: 100, include_screenshot: true, include_accessibility_tree: true, max_dimension: 1568, max_elements: 300 } })
   expect(driver.calls[0]).toEqual({ name: 'check_permissions', args: { prompt: false, probe_direct_capture: false } })
   await session.stop(); expect(driver.stops).toBe(1)
+})
+
+test('secure Cua fields never expose values or labels, even if the protection is only in the subrole', async () => {
+  const { driver, session } = await fixture()
+  driver.state.elements = [
+    { element_index: 0, role: 'AXTextField', subrole: 'AXSecureTextField', label: 'private label', value: 'private contents' },
+    { element_index: 1, role: 'AXTextField', label: 'Password', value: 'private contents' },
+  ]
+  const capture = await session.capture({ mode: 'ax' })
+  expect(capture.elements).toHaveLength(2)
+  expect(JSON.stringify(capture.elements)).not.toContain('private')
+  await session.stop()
 })
 
 test('element click sends the right opaque token, and missing/unknown/stale indices never send input', async () => {
@@ -279,6 +292,70 @@ test('other driver errors are never retried', async () => {
   const client = new EndingClient(); client.ended = false
   client.callTool = (name, args) => { client.calls.push({ name, args }); return Promise.resolve(failed('element token is stale')) }
   expect((await new MCPClientCuaDriverPort(client).callTool('click', {})).isError).toBe(true); expect(client.calls).toHaveLength(1)
+})
+
+test('reviving the transport never replays input', async () => {
+  const client = new EndingClient()
+  expect((await new MCPClientCuaDriverPort(client).callTool('click', {})).isError).toBe(true)
+  expect(client.calls.filter(c => c.name === 'click')).toHaveLength(1)
+})
+
+test('native host consumes the decision on takeover, including pending keyboard input', async () => {
+  const { host, driver, takeover } = fakeHost(), session = host.toolOptions({}, {})!.session!
+  await session.capture({ mode: 'ax' }); takeover()
+  await expect(session.key({ key: 'Enter', captureAfter: false })).rejects.toThrow(/activity/)
+  await expect(session.type({ text: 'not sent', captureAfter: false })).rejects.toThrow(/capture again/)
+  expect(driver.calls.some(c => ['press_key', 'type_text'].includes(c.name))).toBe(false)
+  await host.dispose()
+})
+
+test('native AX-only revalidation detects moved elements without pixels', async () => {
+  const { host, driver } = fakeHost(), session = host.toolOptions({}, {})!.session!
+  await session.capture({ mode: 'ax' })
+  driver.state.elements = [{ element_index: 0, role: 'AXWindow' }, { element_index: 7, role: 'AXTextField', label: 'Search', value: 'hello', frame: { x: 101, y: 139, w: 100, h: 40 } }]
+  await expect(session.click({ ...click, element: 2 })).rejects.toThrow(/changed/)
+  expect(driver.calls.some(c => c.name === 'click' || c.args.include_screenshot === true)).toBe(false)
+  await host.dispose()
+})
+
+test('AX post-check does not disclose state or fetch pixels without capture_after', async () => {
+  const { host, driver } = fakeHost(), session = host.toolOptions({}, {})!.session!
+  await session.capture({ mode: 'ax' })
+  const result = await session.click({ ...click, element: 2 })
+  expect(result).toMatchObject({ dispatch: 'acknowledged', outcome: 'unknown', ok: false })
+  expect(result.capture).toBeUndefined()
+  expect(driver.last()).toMatchObject({ name: 'get_window_state', args: { include_screenshot: false } })
+  await expect(session.click({ ...click, element: 2 })).rejects.toThrow(/capture again/)
+  await host.dispose()
+})
+
+test('only an exact changed text value with reported window identity verifies', async () => {
+  for (const variant of ['same', 'wrong-window', 'missing-window', 'wrong-value', 'changed'] as const) {
+    const { host, driver } = fakeHost(), session = host.toolOptions({}, {})!.session!
+    const row = { element_index: 0, element_token: 'ax:0', role: 'AXTextArea', label: 'Doc', frame: { x: 10, y: 80, w: 300, h: 200 } }
+    driver.state = { ...driver.state, pid: 42, window_id: 100, elements: [{ ...row, value: 'start' }] }
+    await session.capture({ mode: 'ax' })
+    const original = driver.callTool.bind(driver)
+    driver.callTool = (name, args) => {
+      if (name === 'type_text') {
+        if (variant === 'wrong-window') driver.state.window_id = 101
+        if (variant === 'missing-window') delete driver.state.window_id
+        driver.state.elements = [{ ...row, value: variant === 'same' ? 'start' : variant === 'wrong-value' ? 'other' : 'start!' }]
+      }
+      return original(name, args)
+    }
+    const result = await session.type({ element: 1, captureAfter: true, text: '!' })
+    expect(result).toMatchObject({ dispatch: 'acknowledged', outcome: variant === 'changed' ? 'verified' : 'unknown', ok: variant === 'changed' })
+    expect(driver.calls.filter(c => c.name === 'type_text')).toHaveLength(1)
+    expect(driver.calls.some(c => c.args.include_screenshot === true)).toBe(false)
+    await host.dispose()
+  }
+})
+
+test('an AX-only capture never falls back to desktop pixels', async () => {
+  const { driver, session } = await fixture(); driver.windows = []
+  await expect(session.capture({ mode: 'ax' })).rejects.toThrow('AX-only')
+  expect(driver.calls.some(c => c.name === 'get_desktop_state')).toBe(false)
 })
 
 test('stdio adapter propagates cancellation to MCP, closes, and never retries input', async () => {
