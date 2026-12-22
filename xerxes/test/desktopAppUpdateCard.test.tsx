@@ -83,7 +83,7 @@ describe('typed risk card previews', () => {
   test('screen-control card names the app and the one step; generic risk cards are unchanged', () => {
     const preview = parseRiskPreview({ ok: true, kind: 'computer_use', computer_use: { app: 'Notes', step: { action: 'observe' } } })!
     const html = renderToStaticMarkup(<ActionConfirmationCard item={card({ riskPreview: preview })} canAct onRespond={() => undefined} />)
-    expect(html).toContain('Let XERXES use Notes?'); expect(html).toContain('no screenshot'); expect(html).toContain('untrusted'); expect(html).toContain('>Allow once<')
+    expect(html).toContain('Let Superagent use Notes?'); expect(html).toContain('no screenshot'); expect(html).toContain('untrusted'); expect(html).toContain('>Allow once<')
     const generic = renderToStaticMarkup(<ActionConfirmationCard item={card()} canAct onRespond={() => undefined} />)
     expect(generic).toContain('Allow this high-risk action?'); expect(generic).toContain('>Confirm<'); expect(generic).toContain('>Cancel<')
   })
@@ -97,6 +97,8 @@ describe('typed risk card previews', () => {
     expect(none).toContain('disabled=""'); expect(none).toContain('not available on this Mac')
     const on = renderToStaticMarkup(<ScreenControlView state={{ enabled: true, available: true, autonomous: false }} busy={false} onChange={() => undefined} />)
     expect(on).toContain('>Turn off<'); expect(on).toContain('cancel pending steps')
+    expect(on).toContain('native agents and subagents')
+    expect(on).toContain('screenshots')
   })
 
   test('autonomous computer control switch is off by default, needs screen control, and says what still asks', () => {
@@ -111,6 +113,7 @@ describe('typed risk card previews', () => {
     expect(off).not.toContain('disabled=""'); expect(off).toContain('Each step asks for Confirm'); expect(off).toContain('Turn on autonomous computer control')
     const on = renderToStaticMarkup(<AutonomousComputerControlView state={{ enabled: true, available: true, autonomous: true }} busy={false} onChange={() => undefined} />)
     expect(on).toContain('aria-checked="true"'); expect(on).toContain('switch is-on'); expect(on).toContain('run without a Confirm card')
+    expect(on).toContain('native agents')
   })
 })
 

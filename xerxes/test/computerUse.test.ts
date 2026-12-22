@@ -77,6 +77,15 @@ class FakeCuaDriver implements CuaDriverMcpPort {
   }
 }
 
+test.each(['Mail', 'Discord Helper', ''])('modular named capture refuses unverified identity %s before returning pixels or arming input', async app => {
+  const port = new FakeComputerPort()
+  port.captureResult = { ...sampleCapture(), ...(app ? { app } : {}) }
+  const session = new ComputerUseSession({ port, inputActivity: () => 'idle' })
+  await expect(session.capture({ mode: 'som', app: 'Discord' })).rejects.toThrow(/Discord.*found.*again/)
+  await expect(session.key({ key: 'Enter', captureAfter: false })).rejects.toThrow('No current decision')
+  expect(port.events).not.toContain('key:Enter')
+})
+
 test('computer_use delegates every privileged action only through the injected port', async () => {
   const port = new FakeComputerPort(); const reg = new ToolRegistry()
   registerComputerUseTool(reg, { session: new ComputerUseSession({ port }) })

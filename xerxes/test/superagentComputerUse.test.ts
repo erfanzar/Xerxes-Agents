@@ -5,10 +5,13 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ActionService, SupervisorDenied, type ActionRecord, type ActionTurnInfo } from '../src/hub/supervisor/actions.js'
+import { ActionService, actionToWire, SupervisorDenied, type ActionRecord, type ActionTurnInfo } from '../src/hub/supervisor/actions.js'
 import { createProductionRiskHost } from '../src/hub/supervisor/abilities/riskHost.js'
 import { ComputerUseConsentStore, SuperagentComputerUseTarget, parseComputerUseStep, parseComputerUseTarget } from '../src/daemon/superagentComputerUse.js'
 import { ComputerUseSession, type ComputerUsePort, type UIElement } from '../src/tools/computerUse/backend.js'
+import { inputActivityStamp } from '../src/tools/computerUse/inputSafety.js'
+import { CuaBackend } from '../src/tools/computerUse/cuaBackend.js'
+import type { JsonObject } from '../src/types/toolCalls.js'
 import { disposeAll } from './hubHarness.js'
 import { makeWorld } from './hubSupervisorHarness.js'
 
@@ -21,8 +24,8 @@ const dirs: string[] = []
 afterEach(async () => { disposeAll(); for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true }) })
 
 /** Fake native port: records calls, never touches the real screen. Captures always carry a PNG to prove it is dropped. */
-function fakePort(state: { app: string; elements: UIElement[]; calls: string[]; onCapture?: () => void }): ComputerUsePort {
-  const ok = (action: string) => { state.calls.push(action); return { ok: true, action } }
+function fakePort(state: { app: string; elements: UIElement[]; calls: string[]; onCapture?: () => void; onInput: () => void }): ComputerUsePort {
+  const ok = (action: string) => { state.calls.push(action); state.onInput(); return { ok: true, action } }
   return {
     isAvailable: () => true,
     capture: req => { state.calls.push(`capture:${req.mode}:${req.app}`); state.onCapture?.(); return { app: state.app, mode: req.mode, width: 10, height: 10, elements: state.elements, pngB64: PNG_1PX, windowTitle: 'Doc' } },
@@ -33,26 +36,38 @@ function fakePort(state: { app: string; elements: UIElement[]; calls: string[]; 
   }
 }
 
-async function setup(opts: { enabled?: boolean; session?: boolean; autonomous?: boolean } = {}) {
+const newNote: UIElement = { index: 1, role: 'AXButton', label: 'New Note', pid: 42, windowId: 7, bounds: [1, 2, 3, 4] }
+const body: UIElement = { index: 2, role: 'AXTextArea', label: 'Body', pid: 42, windowId: 7, bounds: [2, 3, 4, 5] }
+async function setup(opts: { enabled?: boolean; session?: boolean; autonomous?: boolean; wrapSignal?: boolean; port?: ComputerUsePort } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'xerxes-cu-')); dirs.push(dir)
   const consent = new ComputerUseConsentStore(join(dir, 'superagent-computer-use.json'))
   if (opts.enabled !== false) consent.set(true)
   if (opts.autonomous === true) consent.setAutonomous(true)
-  const screen = { app: 'Notes', onCapture: () => {}, elements: [{ index: 1, role: 'AXButton', label: 'New Note', pid: 42 }, { index: 2, role: 'AXTextArea', label: 'Body', pid: 42 }] as UIElement[], calls: [] as string[] }
-  const session = new ComputerUseSession({ port: fakePort(screen) })
+  const screen = { app: 'Notes', onCapture: () => {}, onInput: () => {}, elements: [newNote, body], calls: [] as string[] }
+  const counts = new Map([[10, 1]]), times = new Map<number, number>()
+  const event = (type: number, age = 0) => { counts.set(type, (counts.get(type) ?? 0) + 1); times.set(type, performance.now() - age) }
+  const session = new ComputerUseSession({ port: opts.port ?? fakePort(screen), inputActivity: () => inputActivityStamp((_source, type) => counts.get(type) ?? 0),
+    lastHidEventAt: type => times.get(type) ?? NaN })
+  const control = new AbortController()
   const target = new SuperagentComputerUseTarget({ consent, session: () => (opts.session === false ? undefined : session), now: () => 1_000 })
   const world = makeWorld(), owner = world.user('owner'), thread = world.threads.privateFor(owner)
   const host = createProductionRiskHost({ resolveWorkspaceRoot: () => undefined, computerUse: target })
+  let isOwner = true
   const service = new ActionService({
-    ...world, execute: async () => { throw new Error('generic executor must not run') },
-    access: (id, principal) => { world.threads.access(id, principal) }, risk: { isOwner: id => id === owner.id, ...host },
+    ...world, dispatchSignal: () => control.signal, execute: async () => { throw new Error('generic executor must not run') },
+    access: (id, principal) => { world.threads.access(id, principal) }, risk: {
+      ...host, isOwner: id => isOwner && id === owner.id,
+      execute: (action, user, signal) => host.execute(action, user, opts.wrapSignal ? control.signal : signal),
+    },
   })
   const propose = (details: Record<string, unknown>, app = 'Notes', turn: ActionTurnInfo | null = LIVE) => service.createIntent({
     threadId: thread.id, tool: 'risk.execute', requester: owner, reader: world.reader('owner', thread.id), ...(turn ? { turn } : {}),
     args: { workspace_id: 'w1', operation: 'computer.use', target: `computer:${app}`, details: JSON.stringify(details) },
   })
   const confirm = (id: string) => service.respond(world.identity.context('owner'), { confirmation_id: id, decision: 'confirm' })
-  return { dir, consent, screen, target, world, propose, confirm, service, owner, thread, host }
+  const local = { ...world.identity.context('owner'), principal: { ...owner, deviceId: 'local-daemon' }, origin: 'local', browserSessionId: 'local-daemon' }
+  const localConfirm = (id: string) => service.respond(local, { confirmation_id: id, decision: 'confirm' })
+  return { dir, consent, screen, target, world, propose, confirm, service, owner, thread, host, takeover: () => event(10), control, event, localConfirm, loseOwner: () => { isOwner = false } }
 }
 
 /** A record that claims it was auto-run, for checking that the hosts refuse it on their own. */
@@ -64,6 +79,42 @@ const autoRecord = (operation: string, target: string): ActionRecord => ({
 })
 
 describe('XERXES computer use (mocked native port)', () => {
+  test.each(['missing name', 'bundle', 'helper', 'other app', 'no proof', 'wrong window', 'duplicate', 'renamed'] as const)('computer:Discord observe via Cua: %s', async variant => {
+    const calls: string[] = []
+    const discord = { name: variant === 'renamed' ? 'Discord Canary' : 'Discord', bundle_id: 'com.hnc.Discord', pid: 7, active: false }
+    const window = { pid: 7, window_id: 91, bounds: { width: 900, height: 600 }, is_on_screen: true }
+    const state: JsonObject = { elements: [{ role: 'AXButton', label: 'Inbox', element_index: 0 }] }
+    if (variant !== 'no proof') Object.assign(state, { pid: 7, window_id: variant === 'wrong window' ? 99 : 91 })
+    if (variant === 'bundle') state.app_name = discord.bundle_id
+    if (variant === 'helper') state.app_name = 'Discord Helper'
+    if (variant === 'other app') state.app_name = 'Mail'
+    const port = new CuaBackend({ isAvailable: () => true, callTool(name, args) {
+      calls.push(name)
+      const structuredContent: JsonObject = name === 'check_permissions' ? { accessibility: true, screen_recording: true }
+        : name === 'list_apps' ? { apps: [{ name: 'Mail', active: true, pid: 4 }, discord, ...(variant === 'duplicate' ? [{ ...discord, pid: 8 }] : [])] }
+        : name === 'list_windows' ? { windows: [{ ...window, window_id: 90, is_on_screen: false }, window] } : state
+      if (name === 'get_window_state') expect(args).toMatchObject({ pid: 7, window_id: 91, include_screenshot: false })
+      return { content: [], structuredContent }
+    } })
+    const s = await setup({ port, autonomous: true })
+    const done = await s.propose({ action: 'observe' }, 'Discord')
+    const success = variant === 'missing name' || variant === 'bundle'
+    expect(done.state, done.errorMessage).toBe(success ? 'accepted' : 'rejected')
+    expect(JSON.stringify(done.outcome).includes('Inbox')).toBe(success)
+    if (!success) expect(done.errorMessage).toContain('Discord')
+    if (variant === 'duplicate' || variant === 'renamed') expect(calls).not.toContain('get_window_state')
+    expect(calls.every(name => ['check_permissions', 'list_apps', 'list_windows', 'get_window_state'].includes(name))).toBe(true)
+  })
+
+  test('a wrong app from a modular port gives a safe recovery message, not its contents', async () => {
+    const s = await setup()
+    s.screen.app = 'Mail'
+    const done = await s.confirm((await s.propose({ action: 'observe' }, 'Discord')).id)
+    expect(done.state).toBe('rejected')
+    expect(done.errorMessage).toMatch(/Discord.*Mail.*again/)
+    expect(JSON.stringify(done.outcome)).not.toContain('New Note')
+  })
+
   test('off by default: no card while the owner switch is off, and the consent file is owner-only', async () => {
     const s = await setup({ enabled: false })
     await expect(s.propose({ action: 'observe' })).rejects.toThrow('Screen control for XERXES is off')
@@ -89,28 +140,128 @@ describe('XERXES computer use (mocked native port)', () => {
     expect(text.toLowerCase()).not.toContain('png')
   })
 
+  test('observe returns plain labels, never private AX values or protected field contents', async () => {
+    const s = await setup()
+    s.screen.elements = [newNote, { ...body, label: 'Body — value: private memo', attributes: { axLabel: 'Body', value: 'private memo' } },
+      { ...body, index: 3, role: 'AXSecureTextField', label: 'private login' },
+      { ...body, index: 4, label: 'Password — value: private passphrase' }]
+    const result = await s.confirm((await s.propose({ action: 'observe' })).id)
+    expect(result.state).toBe('accepted')
+    const text = JSON.stringify(result.outcome)
+    expect(text).toContain('Body'); expect(text).not.toMatch(/private|value:|Password/)
+    await expect(s.propose({ action: 'type', element: 4, text: 'hello' })).rejects.toThrow()
+  })
+
   test('input binds to the observed element and is refused when the element or frontmost app drifts', async () => {
     const s = await setup()
     await s.confirm((await s.propose({ action: 'observe' })).id)
     const click = await s.propose({ action: 'click', element: 1 })
-    expect((await s.confirm(click.id)).state).toBe('accepted')
-    expect(s.screen.calls.at(-1)).toBe('click')
+    const dispatched = await s.confirm(click.id)
+    expect(dispatched.state).toBe('unknown')
+    expect(dispatched.outcome).toMatchObject({ result: { ok: false, dispatch: 'acknowledged', outcome: 'unknown' } })
+    expect(actionToWire(dispatched)).toMatchObject({ state: 'failed' })
+    expect((await s.confirm(click.id)).state).toBe('unknown')
+    expect(s.screen.calls.slice(-3)).toEqual(['capture:ax:Notes', 'click', 'capture:ax:Notes'])
     // The observation is consumed by an input step: the next input needs a new observe.
     await expect(s.propose({ action: 'click', element: 1 })).rejects.toThrow('Observe Notes first')
     // Element drift between proposal and Confirm.
     await s.confirm((await s.propose({ action: 'observe' })).id)
     const typeCard = await s.propose({ action: 'type', element: 2, text: 'hello' })
-    s.screen.elements = [{ index: 1, role: 'AXButton', label: 'New Note', pid: 42 }, { index: 2, role: 'AXButton', label: 'Delete All', pid: 42 }]
+    s.screen.elements = [newNote, { ...body, role: 'AXButton', label: 'Delete All' }]
     const drift = await s.confirm(typeCard.id)
     expect(drift.state).toBe('rejected')
     expect(s.screen.calls).not.toContain('type')
     // Frontmost app drift.
-    s.screen.elements = [{ index: 1, role: 'AXButton', label: 'New Note', pid: 42 }]
+    s.screen.elements = [newNote]
     await s.confirm((await s.propose({ action: 'observe' })).id)
     const k = await s.propose({ action: 'click', element: 1 })
     s.screen.app = 'Mail'
     expect((await s.confirm(k.id)).state).toBe('rejected')
     expect(s.screen.calls.filter(c => c === 'click')).toHaveLength(1)
+  })
+
+  test.each(['exact', 'ignored', 'drift', 'missing', 'revoked', 'changed-before', 'read-error', 'post-activity'] as const)('checks the exact AX text effect privately: %s', async variant => {
+    const s = await setup()
+    const text = (value: string, windowId = 7) => ({ ...body, windowId, attributes: { reportedWindow: true, value } })
+    s.screen.elements = [newNote, text('private')]
+    await s.confirm((await s.propose({ action: 'observe' })).id)
+    const card = await s.propose({ action: 'type', element: 2, text: '!' })
+    if (variant === 'changed-before') s.screen.elements = [newNote, text('private!')]
+    s.screen.onInput = () => {
+      s.screen.elements = [newNote, variant === 'missing' ? body : text(variant === 'ignored' ? 'private' : 'private!', variant === 'drift' ? 8 : 7)]
+      if (variant === 'revoked') s.consent.set(false)
+      if (variant === 'read-error') s.screen.onCapture = () => { throw new Error('unavailable') }
+      if (variant === 'post-activity') s.screen.onCapture = s.takeover
+    }
+    const done = await s.confirm(card.id)
+    expect(done.state).toBe(variant === 'changed-before' ? 'rejected' : variant === 'exact' ? 'accepted' : 'unknown')
+    if (variant !== 'changed-before') expect(done.outcome).toMatchObject({ result: { dispatch: 'acknowledged', outcome: variant === 'exact' ? 'verified' : 'unknown' } })
+    expect(s.screen.calls.filter(c => c === 'type')).toHaveLength(variant === 'changed-before' ? 0 : 1)
+    expect(s.screen.calls.filter(c => c === 'capture:ax:Notes')).toHaveLength(['changed-before', 'revoked'].includes(variant) ? 2 : 3)
+    expect(JSON.stringify(done.outcome)).not.toContain('private')
+    expect(JSON.stringify(done.outcome)).not.toContain('iVBOR')
+  })
+
+  test.each(['local', 'remote', 'extra', 'old', 'key', 'movement-after', 'during-recheck', 'moved-target'] as const)('local confirmation exception is single-use and narrow: %s', async variant => {
+    const s = await setup()
+    await s.confirm((await s.propose({ action: 'observe' })).id)
+    const card = await s.propose({ action: 'click', element: 1 })
+    s.event(5, 2000)
+    if (variant === 'extra') { s.event(1, 1500); s.event(2, 1400) }
+    if (variant === 'key') s.takeover()
+    s.event(1, variant === 'old' ? 1200 : 80); s.event(2, variant === 'old' ? 1000 : 30)
+    if (variant === 'movement-after') s.event(5)
+    if (variant === 'during-recheck') s.screen.onCapture = () => s.event(5)
+    if (variant === 'moved-target') s.screen.elements = [{ ...newNote, bounds: [20, 2, 3, 4] }, body]
+    const done = await (variant === 'remote' ? s.confirm : s.localConfirm)(card.id)
+    expect(done.state).toBe(variant === 'local' ? 'unknown' : 'rejected')
+    expect(s.screen.calls.filter(c => c === 'click')).toHaveLength(variant === 'local' ? 1 : 0)
+  })
+
+  test('dispatch signal reaches pending AX input and abort after delivery never reports definite refusal', async () => {
+    for (const late of [false, true]) {
+      const s = await setup()
+      await s.confirm((await s.propose({ action: 'observe' })).id)
+      const card = await s.propose({ action: 'click', element: 1 })
+      if (late) s.screen.onInput = () => s.control.abort()
+      else s.screen.onCapture = () => s.control.abort()
+      expect((await s.confirm(card.id)).state).toBe(late ? 'unknown' : 'rejected')
+      expect(s.screen.calls.filter(c => c === 'click')).toHaveLength(late ? 1 : 0)
+    }
+  })
+
+  test('voice cancellation survives a host control signal override; ownership stays live through preflight', async () => {
+    for (const voice of [true, false]) {
+      const s = await setup({ autonomous: true, wrapSignal: true }), cancel = new AbortController()
+      await s.propose({ action: 'observe' })
+      s.screen.onCapture = voice ? () => cancel.abort() : s.loseOwner
+      const done = await s.propose({ action: 'click', element: 1 }, 'Notes', { ...LIVE, voice: { signal: cancel.signal } })
+      expect(done.state).toBe('rejected')
+      expect(s.screen.calls).not.toContain('click')
+    }
+  })
+
+  test('takeover during Confirm cannot be erased by the fresh input recheck', async () => {
+    const s = await setup()
+    await s.confirm((await s.propose({ action: 'observe' })).id)
+    const card = await s.propose({ action: 'click', element: 1 })
+    s.takeover()
+    expect((await s.confirm(card.id)).state).toBe('rejected')
+    expect(s.screen.calls).not.toContain('click')
+    await expect(s.propose({ action: 'click', element: 1 })).rejects.toThrow('Observe Notes first')
+  })
+
+  test('takeover during the final AX recheck and an ambiguous observation both fail closed', async () => {
+    const s = await setup()
+    await s.confirm((await s.propose({ action: 'observe' })).id)
+    const click = await s.propose({ action: 'click', element: 1 })
+    s.screen.onCapture = s.takeover
+    expect((await s.confirm(click.id)).state).toBe('rejected')
+    s.screen.onCapture = () => {}
+    s.screen.elements = [newNote, { ...newNote, index: 2 }]
+    await s.confirm((await s.propose({ action: 'observe' })).id)
+    await expect(s.propose({ action: 'click', element: 1 })).rejects.toThrow('ambiguous')
+    expect(s.screen.calls).not.toContain('click')
   })
 
   test('revoking during the input recheck prevents dispatch even if immediately re-enabled', async () => {
@@ -197,8 +348,8 @@ describe('Autonomous computer control (owner switch)', () => {
     expect(trail.map(a => a.action)).toEqual(['supervisor.intent:risk.execute', 'supervisor.confirm:risk.execute', 'supervisor.dispatch:risk.execute', 'supervisor.outcome:risk.execute'])
     expect(trail.find(a => a.action === 'supervisor.dispatch:risk.execute')?.actor).toMatchObject({ requested_by: 'owner', confirmed_by: 'owner' })
     // Input still binds to the last observation and is revalidated exactly as with cards.
-    expect(await s.propose({ action: 'click', element: 1 })).toMatchObject({ state: 'accepted', auto: true })
-    expect(s.screen.calls.at(-1)).toBe('click')
+    expect(await s.propose({ action: 'click', element: 1 })).toMatchObject({ state: 'unknown', auto: true })
+    expect(s.screen.calls.slice(-2)).toEqual(['click', 'capture:ax:Notes'])
     await expect(s.propose({ action: 'click', element: 1 })).rejects.toThrow('Observe Notes first')
   })
 

@@ -17,11 +17,12 @@ import { defaultMaxNetworkRetries } from '../llms/providerRegistry.js'
 import { isEngineFailure, type RecoverEngine } from '../local/engineRecovery.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { existsSync } from 'node:fs'
-import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
+import { inspectObjectiveResponse, isShellExecutorTool, normalizeInteractionMode, objectiveGuardRetryLimit, toolExecutionOutcome, unverifiedCodeEdits, type UnverifiedEditOptions, type ObjectiveToolExecutionEvidence } from '../runtime/objectiveGuard.js'
 import { inspectStop } from '../runtime/stopRecovery.js'
 import { getGoal } from '../runtime/goalDomain.js'
 import { parseTodoList } from '../runtime/todoSnapshot.js'
 import type { RunSafetyPort } from '../runtime/runSafety.js'
+import type { WorkflowEvidence } from '../runtime/workflowLearning.js'
 import type { AutoReviewer } from '../security/autoReview.js'
 import { withoutXerxesAnnotations, type ThinkingBlock, type ChatMessage, type MessageContent, type HarnessOrigin, type UserMessage, type XerxesActor } from '../types/messages.js'
 import { setTurnOutcome } from '../types/turnOutcome.js'
@@ -425,6 +426,7 @@ export interface PrivateTurnContext {
 }
 
 export interface TurnDependencies {
+  readonly workflowEvidence?: WorkflowEvidence
   readonly privateContext?: PrivateTurnContext
   readonly auditToolLoopBlock?: (input: ToolLoopBlockAuditInput) => void
   readonly awaitAgentEvents?: (signal?: AbortSignal) => Promise<readonly string[]>
@@ -575,6 +577,7 @@ export async function* runTurn(
           toolCallId: result.toolCallId,
         }), result.result)
     const hooked = typeof mutated === 'string' && mutated !== result.result ? { ...result, result: mutated } : result
+    if (hooked !== result) dependencies.workflowEvidence?.invalidate()
     // Single normalization point AFTER tool_result_persist hooks.
     const normalized = normalizeToolOutput(hooked.name, hooked.result)
     const recorded = normalized === hooked.result ? hooked : { ...hooked, result: normalized }
@@ -1529,6 +1532,14 @@ export async function* runTurn(
             continue
           }
           if (dependencies.toolExecutor) denialBudget.reset()
+          // A permitted tool_end can also describe a failed or synthetic call.
+          // Only actual successful executor returns can provide host evidence.
+          if (dependencies.workflowEvidence && dependencies.toolExecutor && typeof outcome.output === 'string' && !signal?.aborted) {
+            const { name, arguments: inputs } = effectiveCall.function
+            if (toolExecutionOutcome({ name, inputs, result: outcome.output, permitted: true }) === 'success') {
+              dependencies.workflowEvidence.executed(effectiveCall.id, name, outcome.output)
+            } else dependencies.workflowEvidence.invalidate()
+          }
           let result: ToolResult = {
             name: effectiveCall.function.name,
             result: isEffectivelyEmpty(outcome.output ?? '') ? emptyToolResult(effectiveCall.function.name) : outcome.output ?? '',
@@ -1545,7 +1556,10 @@ export async function* runTurn(
               toolCallId: effectiveCall.id,
             })
             const mutatedOutput = hookMutation(afterResult, result.result)
-            if (typeof mutatedOutput === 'string' && mutatedOutput !== result.result) result = { ...result, result: mutatedOutput }
+            if (typeof mutatedOutput === 'string' && mutatedOutput !== result.result) {
+              dependencies.workflowEvidence?.invalidate()
+              result = { ...result, result: mutatedOutput }
+            }
           }
           if (effectiveCall.function.name === 'ToolSearchTool') {
             const settled = settleToolSearch(result.result, {

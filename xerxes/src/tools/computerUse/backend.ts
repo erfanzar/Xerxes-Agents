@@ -7,6 +7,7 @@ import { ClientError, ConfigurationError } from '../../core/errors.js'
 import { sniffImageMediaType } from '../../core/multimodal.js'
 import { isRecord } from '../../core/parse.js'
 import type { JsonObject, JsonValue } from '../../types/toolCalls.js'
+import { appKey, assertLiveElements, InputRefused, inputOutcome, matchesLocalConfirm, targetRefusal, type InputBinding, type InputTarget } from './inputSafety.js'
 
 const MAX_CAPTURE_DIMENSION = 100_000, MAX_CAPTURE_ELEMENTS = 10_000, MAX_PNG_BASE64_CHARACTERS = 32 * 1024 * 1024
 const SUPPORTED_MEDIA = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp'])
@@ -19,11 +20,16 @@ export interface UIElement {
   readonly index: number; readonly label?: string; readonly pid?: number; readonly role: string; readonly windowId?: number
 }
 export interface CaptureResult {
+  /** Port-only alias resolved from the running process, not copied into the observation. */
+  readonly resolvedAlias?: string
   readonly app?: string; readonly backend?: string; readonly elements?: readonly UIElement[]; readonly height: number
   readonly mediaType?: string; readonly mode: ComputerCaptureMode; readonly pngB64?: string; readonly pngBytesLength?: number
   readonly warning?: string; readonly width: number; readonly windowTitle?: string
 }
-export interface ActionResult { readonly action: string; readonly capture?: CaptureResult; readonly message?: string; readonly meta?: JsonObject; readonly ok: boolean }
+export interface ActionResult {
+  readonly action: string; readonly capture?: CaptureResult; readonly message?: string; readonly meta?: JsonObject; readonly ok: boolean
+  readonly dispatch?: 'acknowledged' | 'unknown'; readonly outcome?: 'verified' | 'unknown'
+}
 export interface CaptureRequest { readonly app?: string; readonly mode: ComputerCaptureMode }
 export interface ClickRequest { readonly button: ComputerMouseButton; readonly captureAfter: boolean; readonly clickCount: number; readonly element?: number; readonly x?: number; readonly y?: number }
 export interface DragRequest { readonly captureAfter: boolean; readonly endElement?: number; readonly endX?: number; readonly endY?: number; readonly startElement?: number; readonly startX?: number; readonly startY?: number }
@@ -32,10 +38,13 @@ export interface TextRequest { readonly captureAfter: boolean; readonly element?
 export interface KeyRequest { readonly captureAfter: boolean; readonly key: string }
 export interface SetValueRequest { readonly captureAfter: boolean; readonly element?: number; readonly value: string }
 export interface MouseMoveRequest { readonly captureAfter: boolean; readonly x: number; readonly y: number }
-export interface ComputerUseSessionOptions { readonly port?: ComputerUsePort }
+export interface ComputerUseSessionOptions { readonly port?: ComputerUsePort; readonly inputActivity?: () => string; readonly lastHidEventAt?: (type: number) => number }
 type SecondaryClick = Omit<ClickRequest, 'button' | 'clickCount'>
 
 export interface ComputerUsePort {
+  /** Refresh only previously requested AX handles, or check the window without capturing pixels. */
+  preflight?(request: InputTarget, signal?: AbortSignal): Promise<CaptureResult | undefined>
+  windowStamp?(signal?: AbortSignal): Promise<string>
   capture(request: CaptureRequest, signal?: AbortSignal): CaptureResult | Promise<CaptureResult>
   click(request: ClickRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   cursorPosition?(signal?: AbortSignal): ActionResult | Promise<ActionResult>
@@ -68,7 +77,14 @@ export class ComputerUseSession {
   private port: ComputerUsePort | undefined
   private started = false
 
-  constructor(options: ComputerUseSessionOptions = {}) { this.port = options.port }
+  private readonly activity: (() => string) | undefined
+  private readonly lastHidEventAt: ComputerUseSessionOptions['lastHidEventAt']
+  private decision: { capture: CaptureResult; activity: string; window: string | undefined } | undefined
+  private lifetime = new AbortController()
+
+  constructor(options: ComputerUseSessionOptions = {}) {
+    this.port = options.port; this.activity = options.inputActivity; this.lastHidEventAt = options.lastHidEventAt
+  }
 
   setPort(port: ComputerUsePort | undefined): void {
     if (this.started) throw new ConfigurationError('computerUse.port', 'cannot replace a started ComputerUsePort; stop it first')
@@ -78,24 +94,127 @@ export class ComputerUseSession {
   async isAvailable(signal?: AbortSignal): Promise<boolean> { return this.port !== undefined && Boolean(await this.port.isAvailable(signal)) }
   async start(signal?: AbortSignal): Promise<void> { await this.exclusive(async () => { await this.requireStartedPort(signal) }) }
   async stop(signal?: AbortSignal): Promise<void> {
+    this.lifetime.abort(); this.decision = undefined
+    this.lifetime = new AbortController()
     await this.exclusive(async () => { if (!this.started || this.port === undefined) return; try { await this.port.stop?.(signal) } finally { this.started = false } })
   }
-  capture(request: CaptureRequest, signal?: AbortSignal): Promise<CaptureResult> { return this.exclusive(async () => normalizeCaptureResult(await (await this.requireStartedPort(signal)).capture(request, signal))) }
-  click(request: ClickRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('click', signal, p => p.click(request, signal)) }
-  doubleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.action('double_click', signal, p => p.doubleClick(request, signal)) }
-  rightClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.action('right_click', signal, p => p.rightClick(request, signal)) }
-  middleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.action('middle_click', signal, p => p.middleClick(request, signal)) }
-  tripleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.optAction('triple_click', signal, p => p.tripleClick?.(request, signal)) }
-  mouseMove(request: MouseMoveRequest, signal?: AbortSignal): Promise<ActionResult> { return this.optAction('mouse_move', signal, p => p.mouseMove?.(request, signal)) }
+  capture(request: CaptureRequest, signal?: AbortSignal): Promise<CaptureResult> {
+    const active = this.activeSignal(signal)
+    return this.exclusive(async () => {
+      this.decision = undefined
+      active.throwIfAborted()
+      const port = await this.requireStartedPort(active), activity = this.sampleActivity()
+      const window = this.activity && request.mode !== 'ax' ? await port.windowStamp?.(active) : undefined
+      active.throwIfAborted()
+      const raw = await port.capture(request, active)
+      const capture = normalizeCaptureResult(raw)
+      active.throwIfAborted()
+      if (request.mode !== capture.mode) throw err('Unexpected capture mode')
+      if (request.app !== undefined && (!capture.app?.trim() || ![capture.app, raw.resolvedAlias].some(name =>
+        typeof name === 'string' && appKey(name) === appKey(request.app ?? '')))) {
+        throw targetRefusal(request.app, capture.app || 'no verified app identity')
+      }
+      const { pngB64, ...state } = capture
+      const snapshot = Object.freeze(state)
+      if (this.activity || request.mode === 'ax') this.decision = { capture: snapshot, activity, window }
+      return request.mode === 'ax' ? snapshot : capture
+    })
+  }
+  click(request: ClickRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('click', request, signal, (p, s) => p.click(request, s), binding) }
+  doubleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('double_click', request, signal, (p, s) => p.doubleClick(request, s)) }
+  rightClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('right_click', request, signal, (p, s) => p.rightClick(request, s)) }
+  middleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('middle_click', request, signal, (p, s) => p.middleClick(request, s)) }
+  tripleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('triple_click', request, signal, (p, s) => p.tripleClick?.(request, s)) }
+  mouseMove(request: MouseMoveRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('mouse_move', request, signal, (p, s) => p.mouseMove?.(request, s)) }
   cursorPosition(signal?: AbortSignal): Promise<ActionResult> { return this.optAction('cursor_position', signal, p => p.cursorPosition?.(signal)) }
-  drag(request: DragRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('drag', signal, p => p.drag(request, signal)) }
-  scroll(request: ScrollRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('scroll', signal, p => p.scroll(request, signal)) }
-  type(request: TextRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('type', signal, p => p.type(request, signal)) }
-  key(request: KeyRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('key', signal, p => p.key(request, signal)) }
-  setValue(request: SetValueRequest, signal?: AbortSignal): Promise<ActionResult> { return this.action('set_value', signal, p => p.setValue(request, signal)) }
+  drag(request: DragRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('drag', request, signal, (p, s) => p.drag(request, s)) }
+  scroll(request: ScrollRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('scroll', request, signal, (p, s) => p.scroll(request, s), binding) }
+  type(request: TextRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('type', request, signal, (p, s) => p.type(request, s), binding) }
+  key(request: KeyRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('key', request, signal, (p, s) => p.key(request, s)) }
+  setValue(request: SetValueRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('set_value', request, signal, (p, s) => p.setValue(request, s)) }
   wait(ms: number, signal?: AbortSignal): Promise<ActionResult> { return this.action('wait', signal, p => p.wait(ms, signal)) }
   listApps(signal?: AbortSignal): Promise<ActionResult> { return this.action('list_apps', signal, p => p.listApps(signal)) }
-  focusApp(app: string, signal?: AbortSignal): Promise<ActionResult> { return this.action('focus_app', signal, p => p.focusApp(app, signal)) }
+  focusApp(app: string, signal?: AbortSignal): Promise<ActionResult> { return this.input('focus_app', {}, signal, (p, s) => p.focusApp(app, s)) }
+
+  private activeSignal(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal
+  }
+
+  /** Local approval may explain a single click only for a revalidated element, never global input. */
+  confirmedElement(localConfirmAt: number, check: () => void): InputBinding {
+    const capture = this.decision?.capture
+    if (!capture?.app) throw new InputRefused('No app-bound observation')
+    return { capture, localConfirmAt, check }
+  }
+
+  private sampleActivity(): string {
+    if (!this.activity) return ''
+    const stamp = this.activity()
+    if (!stamp) throw new InputRefused('Native input activity unavailable')
+    return stamp
+  }
+
+  private input(action: string, request: InputTarget, signal: AbortSignal | undefined,
+    invoke: (p: ComputerUsePort, s: AbortSignal) => ActionResult | Promise<ActionResult> | undefined, binding?: InputBinding): Promise<ActionResult> {
+    const active = this.activeSignal(signal), prior = this.decision
+    return this.exclusive(async () => {
+      const guarded = this.activity !== undefined || binding !== undefined
+      if (guarded && (!prior || prior !== this.decision || (binding && binding.capture !== prior.capture))) throw new InputRefused('No current decision')
+      this.decision = undefined // consume before any await, including failed or cancelled checks
+      active.throwIfAborted()
+      const port = await this.requireStartedPort(active)
+      const readTarget = async () => {
+        const live = port.preflight ? await port.preflight(request, active)
+          : binding && prior?.capture.app ? await port.capture({ mode: 'ax', app: prior.capture.app }, active) : undefined
+        if (live && live.mode !== 'ax') throw new InputRefused('Unexpected target check mode')
+        return live ? normalizeCaptureResult(live) : undefined
+      }
+      if (guarded && prior) {
+        try {
+          active.throwIfAborted(); binding?.check()
+          const activity = this.sampleActivity()
+          if (activity !== prior.activity && !(binding?.localConfirmAt !== undefined && this.lastHidEventAt
+            && matchesLocalConfirm(prior.activity, activity, binding.localConfirmAt, this.lastHidEventAt))) {
+            throw new InputRefused('Native mouse or keyboard activity changed')
+          }
+          if (port.windowStamp && (!prior.window || prior.window !== await port.windowStamp(active))) throw new InputRefused('Window changed')
+          const live = await readTarget()
+          if (live) assertLiveElements(prior.capture, live, request)
+          else if (request.element !== undefined || request.startElement !== undefined || request.endElement !== undefined) throw new InputRefused('No live AX target')
+          active.throwIfAborted(); binding?.check()
+          if (this.sampleActivity() !== activity) throw new InputRefused('Native mouse or keyboard activity changed')
+        } catch (error) {
+          if (binding && active.aborted) throw new InputRefused('Cancelled during preflight')
+          throw error
+        }
+      }
+      active.throwIfAborted()
+      const pending = invoke(port, active)
+      if (pending === undefined) throw new ComputerUseUnavailableError(`configured ComputerUsePort does not support ${action}`)
+      const result = normalizeActionResult(await pending, action)
+      active.throwIfAborted()
+      if (!guarded || !prior) return result
+      let after = request.captureAfter ? result.capture : undefined
+      if (result.ok && !request.captureAfter && request.element !== undefined && prior.capture.mode !== 'vision') {
+        // One private, same-window AX check only. Never return it as an
+        // observation, arm a second input, or fall back to a pixel capture.
+        try {
+          binding?.check()
+          // Start a new baseline only after the driver has returned; never
+          // infer takeover from a counter delta across our own dispatch.
+          const activity = this.sampleActivity()
+          after = await readTarget()
+          binding?.check()
+          if (activity !== this.sampleActivity()) after = undefined
+        } catch {
+          // A missing/stale target or lost consent *after* dispatch is not a refusal.
+          after = undefined
+        }
+        active.throwIfAborted()
+      }
+      return inputOutcome(result, prior.capture, request, after)
+    })
+  }
 
   private action(expected: string, signal: AbortSignal | undefined, invoke: (p: ComputerUsePort) => ActionResult | Promise<ActionResult>): Promise<ActionResult> {
     return this.exclusive(async () => normalizeActionResult(await invoke(await this.requireStartedPort(signal)), expected))

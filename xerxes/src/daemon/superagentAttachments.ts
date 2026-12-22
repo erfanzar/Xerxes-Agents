@@ -27,6 +27,7 @@ export class SuperagentAttachments {
   private readonly drafts = new Map<string, Draft>()
   private readonly sweep: ReturnType<typeof setInterval>
   private reserved = 0
+  private closed = false
 
   constructor(private readonly db: Database, private readonly directory: string, private readonly now = Date.now) {
     db.exec(`CREATE TABLE IF NOT EXISTS local_attachments (id TEXT PRIMARY KEY, message TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT);
@@ -39,7 +40,7 @@ export class SuperagentAttachments {
     this.sweep.unref?.()
   }
 
-  close(): void { clearInterval(this.sweep); this.drafts.clear() }
+  close(): void { this.closed = true; clearInterval(this.sweep); this.drafts.clear() }
 
   private checkDirectory(): void {
     const stat = lstatSync(this.directory)
@@ -69,7 +70,8 @@ export class SuperagentAttachments {
     if (this.drafts.size + this.reserved >= MAX_DRAFTS) throw new Error('Too many pending attachments. Remove some or wait for queued messages.')
     this.reserved++
     try {
-      const selected = await turn.prepare({ path, workspace, kind })
+      const selected = await turn.prepare({ path, workspace, kind }, screen)
+      if (this.closed) throw new Error('Attachment store closed')
       const item = { id: crypto.randomUUID().replaceAll('-', ''), kind, name: basename(path) } as const
       this.drafts.set(item.id, { ...item, selected, expires: this.now() + HOUR, ...(screen ? { screen: true as const } : {}) })
       return { ...item, ...(kind === 'image' ? { preview: selected.frames[0]!.image.imageUrl } : {}) }
@@ -104,7 +106,7 @@ export class SuperagentAttachments {
     } catch { return null } // Expired, removed or replaced. Keep the name in history.
   }
 
-  async submit(ids: unknown, turn: Turn, enqueue: (message: string, media: MediaTurn) => void, messageId?: string): Promise<string> {
+  async submit(ids: unknown, turn: Turn, enqueue: (message: string, media: MediaTurn) => void, messageId?: string, signal?: AbortSignal): Promise<string> {
     if (!Array.isArray(ids) || !ids.length || ids.length > MEDIA_FRAMES || new Set(ids).size !== ids.length) {
       throw new Error('Choose 1 to 4 distinct attachments per message.')
     }
@@ -119,10 +121,13 @@ export class SuperagentAttachments {
     try {
       let extra = MEDIA_FRAMES - items.length, videos = items.filter(i => i.kind === 'video').length
       for (const { selected, kind } of items) {
+        signal?.throwIfAborted()
         const { frames } = selected
         const count = kind === 'image' ? 1 : Math.min(frames.length, 1 + Math.ceil(extra / videos--))
         extra -= count - 1
-        await turn.attach({ ...selected, frames: Array.from({ length: count }, (_, i) => frames[Math.floor(i * frames.length / count)]!) })
+        await turn.attach({ ...selected, frames: Array.from({ length: count }, (_, i) => frames[Math.floor(i * frames.length / count)]!) }, signal)
+        signal?.throwIfAborted()
+        if (this.closed) throw new Error('Attachment store closed')
       }
       const images = items.filter(i => i.kind === 'image')
       if (images.length) {
@@ -145,9 +150,14 @@ export class SuperagentAttachments {
       return message
     } catch (error) {
       this.reserved -= items.length
-      for (const item of items) this.drafts.set(item.id, item)
+      // Ordinary failures allow retry. A revoked submission must never
+      // resurrect a single-use screenshot after its owner discarded it.
+      if (!signal?.aborted && !this.closed) for (const item of items) this.drafts.set(item.id, item)
       for (const path of created) unlinkSync(path)
-      this.db.query('DELETE FROM local_attachments WHERE message = ?').run(message)
+      if (!this.closed) {
+        const remove = this.db.query('DELETE FROM local_attachments WHERE id = ? AND message = ?')
+        for (const item of items) remove.run(item.id, message)
+      }
       throw error
     }
   }

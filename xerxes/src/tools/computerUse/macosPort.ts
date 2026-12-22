@@ -8,14 +8,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ConfigurationError, ValidationError } from '../../core/errors.js'
-import { errorMessage } from '../../core/parse.js'
+import { errorMessage, isRecord } from '../../core/parse.js'
 import {
   ComputerUseUnavailableError,
   type ActionResult, type CaptureRequest, type CaptureResult, type ClickRequest, type ComputerUsePort,
   type DragRequest, type KeyRequest, type MouseMoveRequest, type ScrollRequest, type SetValueRequest, type TextRequest,
 } from './backend.js'
+import { targetRefusal } from './inputSafety.js'
 import {
-  JXA_CLICK, JXA_CURSOR_POSITION, JXA_DRAG, JXA_FOCUS_APP, JXA_KEY_CHORD,
+  AX_CONTROL_ROLES, AX_SENSITIVE_LABEL, JXA_NAMED_AX, JXA_CLICK, JXA_CURSOR_POSITION, JXA_DRAG, JXA_FOCUS_APP, JXA_KEY_CHORD,
   JXA_LIST_APPS, JXA_MOUSE_MOVE, JXA_SCREEN_INFO, JXA_SCROLL, JXA_TYPE, KEY_CODES, MODIFIER_ALIASES,
 } from './macosScripts.js'
 
@@ -41,6 +42,7 @@ export interface MacOSComputerUsePortOptions {
 interface ScreenInfo { readonly backingScale: number; readonly logicalHeight: number; readonly logicalWidth: number }
 
 async function defaultRunner(argv: readonly string[], signal?: AbortSignal): Promise<MacOSCommandResult> {
+  signal?.throwIfAborted()
   const [command, ...args] = argv
   if (command === undefined) throw new Error('macOS command runner requires an executable')
   const proc = Bun.spawn([command, ...args], { stderr: 'pipe', stdout: 'pipe' })
@@ -63,6 +65,7 @@ async function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /** Zero-install macOS desktop backend using screencapture, sips, and argv-only JXA. */
 export class MacOSComputerUsePort implements ComputerUsePort {
+  private namedObservation = false
   private coordinateScale = 1
   private screenInfoCache: ScreenInfo | undefined
   private readonly cfg: {
@@ -95,8 +98,29 @@ export class MacOSComputerUsePort implements ComputerUsePort {
     return c.platform === 'darwin' && c.fileExists(c.screencapture) && c.fileExists(c.sips) && c.fileExists(c.osascript)
   }
 
+  /** No titles, content or pixels. Global JXA input must not cross a focus,
+   * stacking order or window geometry change during the decision interval. */
+  async windowStamp(signal?: AbortSignal): Promise<string> {
+    const script = `function run(){
+      ObjC.import('AppKit');ObjC.import('CoreGraphics');
+      var pid=Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+      var windows=ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1,0));
+      if(!pid||!windows||!windows.length) throw Error('Missing native window state');
+      return JSON.stringify([pid,windows.map(function(w){var b=w.kCGWindowBounds;
+        return [w.kCGWindowOwnerPID,w.kCGWindowNumber,b.X,b.Y,b.Width,b.Height];})]);
+    }`
+    const stamp = await this.runJxa(script, [], signal)
+    if (!stamp.ok || !stamp.message.trim()) throw new ComputerUseUnavailableError('Cannot establish native window state')
+    return stamp.message.trim()
+  }
+
   async capture(request: CaptureRequest, signal?: AbortSignal): Promise<CaptureResult> {
+    if (request.mode === 'ax' && request.app !== undefined) {
+      this.namedObservation = true
+      return this.observeApp(request.app.trim(), signal)
+    }
     if (request.mode === 'ax') return { backend: 'macos', elements: [], height: 0, mode: 'ax', width: 0 }
+    if (request.app !== undefined) throw new ComputerUseUnavailableError('The macOS fallback cannot isolate an app; refusing full-screen capture')
     const path = join(this.cfg.tmpDir, `xerxes-cua-${this.cfg.uniqueId()}.png`)
     const jpegPath = join(this.cfg.tmpDir, `xerxes-cua-${this.cfg.uniqueId()}.jpg`)
     try {
@@ -118,6 +142,7 @@ export class MacOSComputerUsePort implements ComputerUsePort {
       const shownWidth = mediaType === 'image/jpeg' ? targetWidth : pixels.width
       const shownHeight = mediaType === 'image/jpeg' ? targetHeight : pixels.height
       this.coordinateScale = shownWidth / logicalWidth
+      this.namedObservation = false
       return {
         backend: 'macos', elements: [], height: shownHeight, mediaType, mode: request.mode,
         pngB64: Buffer.from(bytes).toString('base64'), pngBytesLength: bytes.length, width: shownWidth,
@@ -195,7 +220,40 @@ export class MacOSComputerUsePort implements ComputerUsePort {
 
   private logicalPoint(x: number, y: number): { readonly x: number; readonly y: number } { const s = this.coordinateScale || 1; return { x: Math.round(x / s), y: Math.round(y / s) } }
 
+  private async observeApp(app: string, signal?: AbortSignal): Promise<CaptureResult> {
+    if (!app || app.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(app)) throw new ComputerUseUnavailableError('Provide an exact running app name or bundle ID')
+    const timeout = AbortSignal.timeout(5_000)
+    const result = await this.runJxa(JXA_NAMED_AX, [JSON.stringify(app)], signal ? AbortSignal.any([signal, timeout]) : timeout)
+    signal?.throwIfAborted()
+    if (timeout.aborted) throw targetRefusal(app, 'AX observation timed out')
+    const unavailable = new ComputerUseUnavailableError('Named AX observation unavailable; check Accessibility access')
+    if (!result.ok || result.message.length > 65_536) throw unavailable
+    const raw = result.message.trim()
+    switch (raw) {
+      case 'missing-app': throw targetRefusal(app, 'no matching running app')
+      case 'ambiguous-app': throw targetRefusal(app, 'ambiguous running app; use a unique bundle ID')
+      case 'missing-window': throw targetRefusal(app, 'no accessible AX window')
+      case 'ambiguous-window': throw targetRefusal(app, 'ambiguous AX target with multiple windows')
+    }
+    let payload: unknown
+    try { payload = JSON.parse(raw) } catch { throw unavailable }
+    if (!isRecord(payload)) throw unavailable
+    const { localizedName, rows } = payload
+    if (typeof localizedName !== 'string' || !localizedName.trim() || localizedName.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(localizedName)) throw unavailable
+    if (!Array.isArray(rows) || rows.length > 100) throw unavailable
+    const elements = rows.map((row: unknown, i) => {
+      if (!isRecord(row) || typeof row.role !== 'string' || !AX_CONTROL_ROLES.some(role => role === row.role)
+        || typeof row.label !== 'string' || !row.label || row.label.length > 96 || AX_SENSITIVE_LABEL.test(row.label)
+        || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(row.label)) throw unavailable
+      return { index: i + 1, role: row.role, label: row.label }
+    })
+    return { app: localizedName.trim(), ...(typeof payload.bundle === 'string' ? { resolvedAlias: payload.bundle } : {}),
+      backend: 'macos', elements, height: 0, mode: 'ax', width: 0,
+      warning: 'Limited read-only AX control labels; these indices cannot be used for input' }
+  }
+
   private async runJxaAction(action: string, script: string, args: readonly string[], captureAfter: boolean, signal?: AbortSignal): Promise<ActionResult> {
+    if (this.namedObservation) return { action, message: 'Named AX observation is read-only; refusing global input', ok: false }
     const r = await this.runJxa(script, args, signal)
     if (!r.ok) return { action, message: r.message, ok: false }
     if (!captureAfter) return { action, message: 'ok', ok: true }
@@ -204,6 +262,7 @@ export class MacOSComputerUsePort implements ComputerUsePort {
   }
 
   private async runJxa(script: string, args: readonly string[], signal?: AbortSignal): Promise<{ readonly message: string; readonly ok: boolean }> {
+    signal?.throwIfAborted()
     try {
       const r = await this.cfg.runner([this.cfg.osascript, '-l', 'JavaScript', '-e', script, ...args], signal)
       return r.code === 0 ? { message: r.stdout, ok: true } : { message: permissionHint(r.stderr.trim() || `osascript exited ${r.code}`), ok: false }

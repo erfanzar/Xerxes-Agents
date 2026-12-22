@@ -9,14 +9,16 @@ import { MCPClient } from '../../mcp/client.js'
 import { ComputerUseSession, type ComputerUsePort } from './backend.js'
 import { CuaBackend, type CuaDriverMcpPort } from './cuaBackend.js'
 import { MCPClientCuaDriverPort } from './cuaDriverPort.js'
+import { macInputActivity, macLastHidEventAt } from './inputSafety.js'
 import { MacOSComputerUsePort, resolveComputerUseCaptureBounds, type ComputerUseCaptureBounds } from './macosPort.js'
-import type { ComputerUseToolsOptions } from './tool.js'
+import { checkActiveScreenConsent, type ComputerUseToolsOptions } from './tool.js'
 
 export const DEFAULT_CUA_DRIVER = '/Applications/CuaDriver.app/Contents/MacOS/cua-driver'
 /** 32 MiB image bound in backend.ts plus room for the accessibility tree and JSON framing. */
 export const CUA_DRIVER_MAX_LINE_CHARS = 40 * 1024 * 1024
 
 export interface MacOSComputerUseHostOptions {
+  readonly inputActivity?: () => string
   readonly platform?: string
   readonly fileExists?: (path: string) => boolean
   readonly hostAvailable?: () => boolean
@@ -72,12 +74,25 @@ export class MacOSComputerUseHost {
         const port = selected === 'cua' && this.driver
           ? new CuaBackend(this.driver.port, { maxDimension: bounds.maxCaptureEdge, maxElements: 300, ownsDriver: false })
           : this.options.createMacOSPort?.(bounds) ?? new MacOSComputerUsePort(bounds)
-        session = new ComputerUseSession({ port })
+        const activity = this.options.inputActivity ?? macInputActivity
+        const native = new ComputerUseSession({
+          port,
+          inputActivity: () => {
+            checkActiveScreenConsent(native)
+            const stamp = activity()
+            // Native HID sampling can block while the owner revokes access.
+            checkActiveScreenConsent(native)
+            return stamp
+          },
+          ...(this.options.inputActivity ? {} : { lastHidEventAt: macLastHidEventAt }),
+        })
+        session = native
         this.sessions.set(key, session)
       }
       return session
     }
     return {
+      requireOwner: true,
       session: resolve(JSON.stringify(['default', 'default'])),
       resolveSession: context => resolve(JSON.stringify([context.sessionId ?? 'default', context.agentId ?? 'default'])),
     }

@@ -123,6 +123,8 @@ import type { TurnReflectionInput } from "./turnRunner.js";
 import type { DaemonWebSocketGatewayOptions, DaemonWebSocketGateway } from "./websocketGateway.js";
 import type { WorkspaceResources } from "./workspaceResources.js";
 import type { LearningServices } from "./xerxesCommand.js";
+import { WorkflowTrace, type WorkflowDraft } from "../runtime/workflowLearning.js";
+import { readTurnOutcome } from "../types/turnOutcome.js";
 
 const lazyMod = <T>(load: () => T): (() => T) => { let mod: T | undefined; return () => (mod ??= load()); };
 const mHarnessMode = lazyMod(() => require("./harnessMode.js") as typeof import("./harnessMode.js"));
@@ -197,7 +199,7 @@ const ALWAYS_ACCEPT = (): boolean => true;
 /** Referenced by PROTOCOL.md contract; emitted by lazy-loaded serverSwarmSide. */
 const _SIDE_QUESTION_WIRE_EVENT = "btw_event";
 void _SIDE_QUESTION_WIRE_EVENT;
-type DaemonRpcHandler = (s: DaemonServer, c: DaemonTransportConnection, p: JsonRpcPayload, m: string) => Promise<JsonRpcPayload> | JsonRpcPayload;
+type DaemonRpcHandler = (s: DaemonServer, c: DaemonTransportConnection, p: JsonRpcPayload, m: string, onAdmission?: () => void) => Promise<JsonRpcPayload> | JsonRpcPayload;
 
 export const MIGRATED_ERROR = "Old daemon task API was removed; use session.open, turn.submit, turn.cancel, session.list, and runtime.status.";
 export const MAX_ACCEPTED_SUBMISSION_IDS = 4_096;
@@ -235,6 +237,7 @@ export const CONCURRENT_DISPATCH_METHODS: ReadonlySet<string> = new Set([
   "agent.settings.options", "creator_trace", "git.commitMessage", "usage.report", "usage.acp", "outputs.list",
   "artifacts.list", "artifacts.read", "artifacts.pin", "artifacts.update", "git.branch", "git.branches",
   "git.diff", "git.fetch", "git.log", "git.pull", "git.push", "git.show", "git.status", "workspace.diff",
+  "git.base", "git.pulls", "machine.stats",
   "workspace.filePreview", "session.list", "fetch_models", "forge.inspect", "forge.list", "provider_models",
   "provider.relay.next", "hub.models.catalog", "hub.models.options", "hub.model.complete",
   "lessons.shared.list", "lessons.shared.apply",
@@ -435,11 +438,13 @@ interface Connection extends DaemonTransportConnection {
   outputQueueHead: number;
   outputBlocked: boolean;
   queue: Promise<void>;
+  mediaAdmissions?: Map<string, Promise<void>>;
   readonly socket: Socket;
 }
 
 export class DaemonServer {
   private readonly learning: LearningServices | undefined;
+  private readonly learnedTurns = new WeakMap<DaemonSession, { turnId: string; draft: WorkflowDraft }>();
   private readonly learningSubscriptions: readonly (() => void)[];
   private readonly reflectionLifetime = new AbortController();
   private readonly customAgentDefinitionLoader: DaemonServerOptions["agentDefinitionLoader"];
@@ -688,7 +693,7 @@ export class DaemonServer {
     const posInt = (v: number | undefined): number | undefined => typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.trunc(v) : undefined;
     this.learning = options.learning;
     this.learningSubscriptions = this.learning ? [
-      this.learning.store.subscribe(w => this.learningChanged(w)),
+      this.learning.store.subscribe((w, workflow) => this.learningChanged(w, workflow)),
       this.learning.lessons.subscribe(w => this.learningChanged(w)),
     ] : [];
     this.machineSettingsPath = options.machineSettingsPath ?? join(mD_paths().xerxesHome(), 'machines.json');
@@ -1617,20 +1622,26 @@ export class DaemonServer {
         connection.pendingRequestCount += 1;
         connection.pendingRequestBytes += pendingBytes;
         let preParsed: JsonRpcRequest | undefined;
-        let readySnapshot = false;
-        if (this.runtime.sessionStatus(connection.activeSessionKey)) {
-          try {
-            preParsed = parseJsonRpcRequest(line);
-            readySnapshot = QUEUE_BYPASS_METHODS.has(preParsed.method);
-          } catch { /* Normal dispatch reports malformed frames. */ }
-        }
+        try { preParsed = parseJsonRpcRequest(line); } catch { /* Normal dispatch reports malformed frames. */ }
+        const readySnapshot = preParsed && QUEUE_BYPASS_METHODS.has(preParsed.method) && this.runtime.sessionStatus(connection.activeSessionKey);
+        // A Desktop socket need not have an active chat. Only Stop for this exact
+        // media submission can pass the FIFO, and only after send has installed
+        // its controller. Keep ordinary sends, configuration and session RPCs ordered.
+        const p = preParsed?.params;
+        const key = p && typeof p.message_id === 'string' && !Object.hasOwn(p, 'hub_auth') && p.dot_id === undefined
+          && /^[a-zA-Z0-9-]{1,80}$/u.test(p.message_id) ? p.message_id : undefined;
+        const stopAfter = key && preParsed?.method === 'superagent.cancel' ? connection.mediaAdmissions?.get(key) : undefined;
+        const admission = key && preParsed?.method === 'superagent.send' && p?.attachment_ids !== undefined && !connection.mediaAdmissions?.has(key)
+          ? Promise.withResolvers<void>() : undefined;
+        if (admission && key) (connection.mediaAdmissions ??= new Map()).set(key, admission.promise);
         let releaseQueue!: () => void;
         const queueHandback = new Promise<void>((resolve) => { releaseQueue = resolve; });
         const handle = async (): Promise<void> => {
           const settled = (async () => {
             try {
-              if (!connection.socket.destroyed) await this.handleLine(connection, line, releaseQueue, preParsed);
+              if (!connection.socket.destroyed) await this.handleLine(connection, line, releaseQueue, preParsed, admission?.resolve);
             } finally {
+              if (admission && key) { connection.mediaAdmissions?.delete(key); admission.resolve(); }
               releaseQueue();
               connection.pendingRequestCount -= 1;
               connection.pendingRequestBytes -= pendingBytes;
@@ -1639,7 +1650,8 @@ export class DaemonServer {
           void settled.catch(() => undefined);
           await queueHandback;
         };
-        if (readySnapshot) void handle();
+        if (stopAfter) void stopAfter.then(handle);
+        else if (readySnapshot) void handle();
         else connection.queue = connection.queue.then(handle, handle);
       }
       newline = buf.indexOf("\n", pos);
@@ -1864,6 +1876,7 @@ export class DaemonServer {
     line: string,
     releaseQueue: () => void = () => undefined,
     preParsed?: JsonRpcRequest,
+    onAdmission?: () => void,
   ): Promise<void> {
     this.lastActivityAt = Date.now();
     const responseConnection = connection;
@@ -1957,7 +1970,7 @@ export class DaemonServer {
       if (request.method === 'superagent.observe') dispatchRequest = { ...dispatchRequest, params: { ...dispatchRequest.params, project_dir: cwd } };
       const dispatchOnce = (): Promise<JsonRpcPayload> => hub
         ? this.hubContexts.run(hub, () => this.dispatch(dispatchConnection, dispatchRequest))
-        : this.dispatch(dispatchConnection, dispatchRequest);
+        : this.dispatch(dispatchConnection, dispatchRequest, onAdmission);
       let result = resources
         ? await this.workspaceContext.run(resources, dispatchOnce)
         : await dispatchOnce();
@@ -2050,7 +2063,7 @@ export class DaemonServer {
     ["superagent.attach", (s, c, p, m) => s.connections.has(c as Connection) ? s.rpcSuperagent(m, p) : { ok: false, error: "Local Desktop required" }],
     ["superagent.preview", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.discard", (s, _c, p, m) => s.rpcSuperagent(m, p)],
-    ["superagent.send", (s, c, p, m) => s.rpcSuperagent(m, p, c)],
+    ["superagent.send", (s, c, p, m, onAdmission) => s.rpcSuperagent(m, p, c, onAdmission)],
     ["superagent.cancel", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.respond", (s, _c, p, m) => s.rpcSuperagent(m, p)],
     ["superagent.config", (s, _c, p, m) => s.rpcSuperagent(m, p)],
@@ -2204,6 +2217,7 @@ export class DaemonServer {
     ["channel.disable", (s, _c, p) => s.disableChannel(p)],
     ["memory_guard.get", (s, _c, p, m) => s.rpcMemoryGuard(m, p)],
     ["memory_guard.save", (s, _c, p, m) => s.rpcMemoryGuard(m, p)],
+    ["machine.stats", (s, c, p) => s.rpcMachineStats(c, p)],
     ["compaction.settings.get", (s, _c, p, m) => s.rpcCompactionSettings(m, p)],
     ["compaction.settings.save", (s, _c, p, m) => s.rpcCompactionSettings(m, p)],
     ["agent.settings.options", (s, _c, p) => s.rpcAgentSettingsOptions(p)],
@@ -2258,11 +2272,11 @@ export class DaemonServer {
     ["daemon.wipe_history", (s, c) => s.wipeHistory(c)],
   ]);
 
-  private async dispatch(connection: DaemonTransportConnection, request: JsonRpcRequest): Promise<JsonRpcPayload> {
+  private async dispatch(connection: DaemonTransportConnection, request: JsonRpcRequest, onAdmission?: () => void): Promise<JsonRpcPayload> {
     const { method, params } = request;
     if (this.desktopRestartPending) return { ok: false, error: "Runtime is restarting. Reconnect to continue." };
     const handler = DaemonServer.RPC_HANDLERS.get(method);
-    if (handler) return handler(this, connection, params, method);
+    if (handler) return handler(this, connection, params, method, onAdmission);
     if (method.startsWith("task.")) return { ok: false, error: MIGRATED_ERROR };
     if (method.startsWith("provider.remote.")) return this.rpcProviderRemote(connection, method, params);
     if (method.startsWith("provider.relay.")) return this.rpcProviderRelay(connection, method, params);
@@ -2437,16 +2451,17 @@ export class DaemonServer {
     return { ok: true, observation: await (await this.ensureObservations()).read(connection, root, params) };
   }
 
-  private async rpcSuperagent(method: string, params: JsonRpcPayload, connection?: DaemonTransportConnection): Promise<JsonRpcPayload> {
+  private async rpcSuperagent(method: string, params: JsonRpcPayload, connection?: DaemonTransportConnection, onAdmission?: () => void): Promise<JsonRpcPayload> {
     if (this.hubContexts.getStore()) return { ok: false, error: "local superagent is only available to local clients" };
     const agent = await this.ensureLocalSuperagent();
     if (method === "superagent.open") return agent.open(params);
     if (method === "superagent.attach") {
       const screen = params.screen === true;
-      if (typeof params.path !== "string" || !this.personalization?.authenticate(params.proof, (screen ? "superagent.attach.screen\0" : "superagent.attach\0") + params.path)) {
+      if (screen && (typeof params.screen_ticket !== "string" || !/^[a-f0-9-]{36}$/u.test(params.screen_ticket))) return { ok: false, error: "Review the screenshot in Desktop before sharing it." };
+      if (typeof params.path !== "string" || !this.personalization?.authenticate(params.proof, (screen ? `superagent.attach.screen\0${params.screen_ticket}\0` : "superagent.attach\0") + params.path)) {
         return { ok: false, error: "Select a file in local Desktop to attach it." };
       }
-      return agent.attach(params.path, screen);
+      return agent.attach(params.path, screen, params.screen_ticket);
     }
     if (method === "superagent.preview") return agent.preview(params.id);
     if (method === "superagent.discard") return agent.discard(params.id);
@@ -2483,7 +2498,7 @@ export class DaemonServer {
       const target = JSON.stringify({ workspace_id: this.localSuperagentWorkspaceId(session.cwd), task_id: session.id, request_id: requestId });
       return agent.send({ session_key: session.sessionKey, text: `Answer just this waiting question on my behalf. Use pending_interactions and answer_question for this exact request ${target}. If it has gone away, stop. Leave permissions and unclear or irreversible decisions to me. Do not start or steer any work.` });
     }
-    if (method === "superagent.send") return agent.send(params);
+    if (method === "superagent.send") return agent.send(params, onAdmission);
     if (method === "superagent.cancel") return agent.cancel(params);
     if (method === "superagent.respond") return agent.respond(params);
     if (method === "superagent.config") return agent.config(params);
@@ -2899,7 +2914,19 @@ export class DaemonServer {
     if (params.session_key !== undefined && !session) return { ok: false, report: "Session was not found.", error: "Session was not found." };
     const workspace = session?.cwd ?? this.projectDirectory ?? process.cwd();
     const { listLearning, reviewLearning } = await import("./xerxesCommand.js");
-    return method === "learning.list" ? listLearning(workspace, this.learning) : reviewLearning(params, workspace, this.learning, session, { principalKind: this.hubContexts.getStore()?.principal_kind ?? "user" });
+    const authorizeWorkflow = () => !!session && this.personalEligible(connection, session);
+    return method === "learning.list" ? listLearning(workspace, this.learning, authorizeWorkflow) : reviewLearning(params, workspace, this.learning, session, {
+      principalKind: this.hubContexts.getStore()?.principal_kind ?? "user",
+      authorizeWorkflow,
+    });
+  }
+
+  private currentWorkflow(session: DaemonSession): WorkflowDraft | undefined {
+    if (this.sessionBusy(session.sessionKey, session) || session.status !== 'idle' || session.cancelRequested || this.sessionOperations.has(session.sessionKey)) return;
+    const saved = this.learnedTurns.get(session);
+    const last = session.messages.at(-1);
+    if (!saved || last?.role !== 'assistant' || readTurnOutcome(last.turn_outcome)?.turn_id !== saved.turnId) return;
+    return saved.draft;
   }
 
   private async rpcContextInspect(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -3122,6 +3149,12 @@ export class DaemonServer {
       const page = this.terminalRegistry.readOutput(this.terminalOwnerSessionId(connection, params), id, mRuntimeTerminalOutput().parseTerminalOutputCursor(params.cursor), limit);
       return { ok: true, page: { ...page, cursor: { ...page.cursor } } };
     } catch (e) { return { ok: false, error: errorMessage(e) }; }
+  }
+
+  private async rpcMachineStats(connection: DaemonTransportConnection, params: JsonRpcPayload): Promise<JsonRpcPayload> {
+    const { machineStats } = await import("../runtime/machineStats.js");
+    const cwd = this.runtime.sessionStatus(sessionKey(connection, params))?.cwd || this.projectDirectory || process.cwd();
+    return { ok: true, ...(await machineStats(cwd)) } as unknown as JsonRpcPayload;
   }
 
   private async rpcMemoryGuard(method: string, params: JsonRpcPayload): Promise<JsonRpcPayload> {
@@ -3804,7 +3837,8 @@ export class DaemonServer {
     }
     const proposalId = /^\/xerxes\s+(show|approve|reject)\s+(\S*)$/.exec(text);
     if (proposalId && this.learning) {
-      const proposals = await this.learning.store.list(active()?.cwd ?? this.projectDirectory ?? process.cwd());
+      const session = active();
+      const proposals = await this.learning.store.list(session?.cwd ?? this.projectDirectory ?? process.cwd(), () => !!session && this.personalEligible(connection, session));
       return slash(proposals.filter(r => r.id.startsWith(proposalId[2] ?? '') && (proposalId[1] === 'show' || r.status === 'pending'))
         .map(r => ({ value: `/xerxes ${proposalId[1]} ${r.id} `, label: r.id, meta: `${r.status}: ${r.proposal.kind} ${r.proposal.target}` })));
     }
@@ -4326,14 +4360,36 @@ export class DaemonServer {
     return client;
   }
 
-  private async learningChanged(workspace: string): Promise<void> {
-    const { listLearning } = await import("./xerxesCommand.js");
-    const result = await listLearning(workspace, this.learning);
-    if (result.ok !== true) { console.error('Learning change counts unavailable:', result.error); return; }
-    this.broadcastEvent('learning_changed', { workspace, counts: result.counts }, c => {
-      const a = this.runtime.sessionStatus(c.activeSessionKey);
-      return Boolean(a && resolve(a.cwd) === resolve(workspace));
-    }, [...this.sessionObservers], workspace);
+  private async learningChanged(workspace: string, workflowOnly = false): Promise<void> {
+    if (!this.learning) return;
+    const active = (c: DaemonTransportConnection) => {
+      const session = this.runtime.sessionStatus(c.activeSessionKey);
+      return session && resolve(session.cwd) === resolve(workspace) ? session : undefined;
+    };
+    const owners = new Map<DaemonTransportConnection, DaemonSession>();
+    for (const raw of this.connections) {
+      const c = this.connectionLeases.owner(raw), session = active(c);
+      if (session && this.personalEligible(c, session)) owners.set(c, session);
+    }
+    if (workflowOnly && !owners.size) return;
+    const [proposals, lessons] = await Promise.all([
+      this.learning.store.list(workspace, () => [...owners].some(([c, s]) => this.personalEligible(c, s))),
+      this.learning.lessons.list(workspace),
+    ]);
+    const pending = proposals.filter(p => p.status === 'pending');
+    const pending_lessons = lessons.filter(l => l.reviewStatus === 'pending').length;
+    // broadcastEvent persists even filtered broadcasts in the shared event journal.
+    // Only public counts can use it; never replay owner counts across a lease.
+    if (!workflowOnly) {
+      const counts = { pending_lessons, pending_proposals: pending.filter(p => p.trigger !== 'user_workflow').length };
+      this.broadcastEvent('learning_changed', { workspace, counts }, c => !owners.has(c) && !!active(c), [...this.sessionObservers], workspace);
+    }
+    if (owners.size) this.eventJournal.deliverPrivate(() => {
+      const counts = { pending_lessons, pending_proposals: pending.length };
+      for (const [c, session] of owners) if (this.personalEligible(c, session)) {
+        this.connectionLeases.sendPrivate(c, this.makeEventFrame('learning_changed', { workspace, counts }));
+      }
+    });
   }
 
   reflectAfterTurn(input: TurnReflectionInput): Promise<{ id: string; summary: string } | undefined> {
@@ -4519,6 +4575,12 @@ export class DaemonServer {
       const all = params.all === true;
       switch (method) {
         case "git.status": return { ok: true, repository: await scm.status() } as unknown as JsonRpcPayload;
+        case "git.base": return { ok: true, comparison: await scm.baseDiff() } as unknown as JsonRpcPayload;
+        case "git.pulls": {
+          const { listPullRequests } = await import("../workspace/pullRequests.js");
+          const found = await listPullRequests(scm.root, (await gitBranch(cwd)) || null);
+          return { ok: true, available: found !== null, pulls: found?.pulls ?? [], has_more: found?.has_more ?? false } as unknown as JsonRpcPayload;
+        }
         case "git.diff": return { ok: true, ...(typeof params.commit === "string"
           ? await scm.commitDiff(params.commit, assertScmPath(params.path), typeof params.orig_path === "string" ? params.orig_path : undefined)
           : await scm.diff(assertScmPath(params.path), { staged: params.staged === true, untracked: params.untracked === true })) } as unknown as JsonRpcPayload;
@@ -4986,6 +5048,10 @@ export class DaemonServer {
     const key = explicitSessionKey?.trim() || connection.activeSessionKey;
     const session = this.runtime.sessionStatus(key);
 
+    const learn = name === 'xerxes' && /^learn(?:\s|$)/u.test(args);
+    if (learn && (!session || !this.personalEligible(connection, session))) {
+      return { ok: false, error: 'Learn from a task in the active private local Desktop workspace.' };
+    }
     if (name === 'reload-mcp' && (this.isExternalAcpSession(session) || (!session && explicitSessionKey !== undefined))) {
       return { ok: false, error: 'Select an active native workspace session to reload MCP servers.' };
     }
@@ -5074,8 +5140,22 @@ export class DaemonServer {
         return emitReport(await calibrationCommand(args, { runtime: this.runtimeSettings(), store: new CalibrationStore(), hardwareKey: async () => hardwareKey(await probeHardware(systemHardwarePorts())) }));
       }
       case "xerxes": {
-        const res = await (await import("./xerxesCommand.js")).xerxesCommand(args, cwd, this.learning, session);
-        this.emitSlash(connection, String(res.report ?? res.error ?? ""), res.ok === true ? "info" : "error");
+        if (learn) await this.refreshSkills(session);
+        const res = await (await import("./xerxesCommand.js")).xerxesCommand(args, cwd, this.learning, session, session ? {
+          authorize: () => this.personalEligible(connection, session),
+          current: () => this.currentWorkflow(session),
+          exists: target => this.skillRegistry.all().some(s => s.metadata.name === target) || daemonSlashCommands().some(c => c.name === target || c.aliases.includes(target)),
+        } : undefined);
+        if (!learn || (!args.endsWith(' --preview') && !args.includes(' --source '))) {
+          const body = String(res.report ?? res.error ?? ""), severity = res.ok === true ? "info" : "error";
+          const privateReport = learn || (isRecord(res.proposal) && res.proposal.trigger === 'user_workflow')
+            || (Array.isArray(res.proposals) && res.proposals.some(p => isRecord(p) && p.trigger === 'user_workflow'));
+          if (!privateReport) this.emitSlash(connection, body, severity);
+          else this.eventJournal.deliverPrivate(() => {
+            if (session && this.personalEligible(connection, session)) this.connectionLeases.sendPrivate(connection,
+              this.makeEventFrame('notification', { id: newConnectionKey(), category: 'slash', type: 'result', severity, title: '', body, payload: {} }));
+          });
+        }
         return res;
       }
       case "xerxes-sync": {
@@ -7255,6 +7335,7 @@ export class DaemonServer {
     const requestId = optionalString(params.request_id) ?? "", owner = this.approvalOwners.get(requestId);
     if (owner && !this.canAnswerInteraction(owner, connection, this.pendingInteractionFrames.get(requestId)?.sessionId)) return { ok: false, error: "approval owned by another connection" };
     const hub = this.hubContexts.getStore(), info = this.interactions.pendingPermissionInfo(requestId);
+    if (info?.toolName === 'computer_use' && (hub || owner !== connection)) return { ok: false, error: 'Confirm screen control on the originating local connection.' };
     if (hub && info) {
       const mismatch = this.interactionSessionMismatch(hub, info.sessionId);
       if (mismatch) return mismatch;
@@ -8269,6 +8350,12 @@ export class DaemonServer {
       return Promise.reject(refusal);
     }
     const activeForOwner = this.runtime.sessionStatus(sessionKey);
+    // Invalidate even on an unsupported, remote, aborted or synthetic next turn.
+    // Only the authenticated direct composer carries a private turn grant.
+    if (activeForOwner) this.learnedTurns.delete(activeForOwner);
+    const personal = options.personalization;
+    const workflow = this.learning && personal?.eligible() && options.userAuthored === true && !options.actor && !options.origin && options.goalRound === undefined
+      ? new WorkflowTrace() : undefined;
     // Keep synthesized Desktop prompts and follow-up steer continuations out
     // of legacy workflow capture. This carries no permission to read notes.
     const privateDesktop = owner && (this.privateTurnOwners.has(owner) || (activeForOwner && this.personalEligible(owner, activeForOwner)));
@@ -8363,6 +8450,7 @@ export class DaemonServer {
       else {
         if (activeSession?.model) activeSession.modelPinned = true;
         await this.runtime.submitTurn(sessionKey, text, event => {
+          workflow?.observe(event);
           const id = event.type === 'approval_request' && event.payload.tool_name === 'ExitPlanModeTool' ? optionalString(event.payload.request_id) : undefined;
           if (!activeSession || !id || !this.nativePlan(activeSession, id)) return forward(event);
           // The broker is already waiting. Never resurrect a cancelled request after the artifact read.
@@ -8372,7 +8460,11 @@ export class DaemonServer {
             if (this.interactions.pendingPermissionInfo(id)?.sessionId !== activeSession.id) return;
             forward(snapshot && this.nativePlan(activeSession, id) ? { type: event.type, payload: { ...event.payload, ...snapshot, session_id: activeSession.id } } : event);
           });
-        }, { ...options, pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
+        }, { ...options, ...(workflow ? { workflowEvidence: workflow } : {}), pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
+        if (workflow && activeSession && activeSession === activeForOwner && !options.signal?.aborted && personal?.eligible()) {
+          const draft = workflow.finish(), turnId = readTurnOutcome(activeSession.messages.at(-1)?.turn_outcome)?.turn_id;
+          if (draft && turnId) this.learnedTurns.set(activeSession, { turnId, draft });
+        }
       }
       if (options.goalRound !== undefined) {
         if (round_.error === undefined && round_.productive) this.goalTransientFailures.delete(sessionKey);

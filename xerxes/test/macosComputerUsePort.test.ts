@@ -4,6 +4,8 @@
 import { expect, test } from 'bun:test'
 
 import { ComputerUseUnavailableError } from '../src/tools/computerUse/backend.js'
+import { MacOSComputerUseHost } from '../src/tools/computerUse/host.js'
+import { inputActivityStamp } from '../src/tools/computerUse/inputSafety.js'
 import { MacOSComputerUsePort, createMacOSComputerUseToolOptions, type MacOSCommandRunner, type MacOSComputerUsePortOptions } from '../src/tools/computerUse/macosPort.js'
 import { JXA_CURSOR_POSITION, JXA_FOCUS_APP, JXA_LIST_APPS, JXA_SCREEN_INFO } from '../src/tools/computerUse/macosScripts.js'
 
@@ -31,6 +33,37 @@ const makePort = (fake: ReturnType<typeof fakeRunner>, extra: MacOSComputerUsePo
   runner: fake.runner, tmpDir: '/tmp', uniqueId: () => 'test', ...extra,
 })
 
+test('only native HID event counts enter the decision stamp, not synthetic session events', () => {
+  const hid = new Map<number, number>([[1, 1]]); let sessionCount = 0
+  const stamp = () => inputActivityStamp((source, type) => source === 1 ? hid.get(type) ?? 0 : sessionCount)
+  const before = stamp(); sessionCount++
+  expect(stamp()).toBe(before)
+  for (const type of [1, 5, 10, 12, 22]) {
+    const previous = stamp(); hid.set(type, (hid.get(type) ?? 0) + 1)
+    expect(stamp()).not.toBe(previous)
+  }
+  expect(() => inputActivityStamp(() => 0)).toThrow('unavailable')
+})
+
+test('the fallback host checks native activity and window identity, with no extra screenshot', async () => {
+  const fake = fakeRunner(); let window = 3, activity = 1
+  const port = makePort(fake, { readFile: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    runner: argv => argv[4]?.includes('CGWindowListCopyWindowInfo') ? Promise.resolve({ code: 0, stdout: `window=${window}`, stderr: '' }) : fake.runner(argv) })
+  const host = new MacOSComputerUseHost({ platform: 'darwin', hostAvailable: () => true, fileExists: () => true,
+    createMacOSPort: () => port, inputActivity: () => String(activity) })
+  const session = host.toolOptions({ computer_use_backend: 'macos' }, {})!.session!
+  const key = () => session.key({ key: 'Enter', captureAfter: false })
+  await session.capture({ mode: 'vision' }); activity++
+  await expect(key()).rejects.toThrow('activity')
+  await session.capture({ mode: 'vision' }); window++
+  await expect(key()).rejects.toThrow('Window changed')
+  await session.capture({ mode: 'vision' })
+  expect(await key()).toMatchObject({ dispatch: 'acknowledged', outcome: 'unknown', ok: false })
+  expect(fake.calls.filter(c => c[0]?.endsWith('screencapture'))).toHaveLength(3)
+  expect(fake.calls.filter(c => c[4]?.includes('CGEventPost'))).toHaveLength(1)
+  await host.dispose()
+})
+
 test('output-producing JXA scripts use explicit return (bare expressions print nothing)', () => {
   for (const script of [JXA_CURSOR_POSITION, JXA_SCREEN_INFO, JXA_LIST_APPS, JXA_FOCUS_APP]) expect(script).toContain('return')
   expect(JXA_LIST_APPS).toContain('Number(app.activationPolicy)')
@@ -52,6 +85,12 @@ test('capture downscales to logical points capped at the max edge, re-encodes as
   expect(shot?.[0]).toBe('/usr/sbin/screencapture'); expect(shot).toContain('/tmp/xerxes-cua-test.png'); expect(dims?.[0]).toBe('/usr/bin/sips')
   expect(convert).toEqual(['/usr/bin/sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '70', '-z', '1018', '1568', '/tmp/xerxes-cua-test.png', '--out', '/tmp/xerxes-cua-test.jpg'])
   expect(removed).toEqual(['/tmp/xerxes-cua-test.png', '/tmp/xerxes-cua-test.jpg'])
+})
+
+test('fallback refuses to silently substitute desktop pixels for one app', async () => {
+  const fake = fakeRunner()
+  await expect(makePort(fake).capture({ app: 'Notes', mode: 'som' })).rejects.toThrow('cannot isolate')
+  expect(fake.calls).toEqual([])
 })
 
 test('capture mode ax performs no screenshot work', async () => {

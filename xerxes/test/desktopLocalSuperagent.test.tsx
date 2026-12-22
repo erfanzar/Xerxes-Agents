@@ -303,7 +303,7 @@ test('createLocalSuperagentSession hydrates state, handles live superagent_event
   session.dispose()
 })
 
-test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and active Dot context bar', () => {
+test('SupervisorView renders Home, Satraps, the Inbox unread badge, and the active Satrap context bar', () => {
   const dot: DesktopDotEntry = { id: 'dot-1', name: 'demo-project-watcher', role: 'Tracks DemoProject releases and CI regressions', status: 'active', depth: 1, cadenceCron: '0 */2 * * *', silentTicks: 4, wakeCount: 6, memoryCount: 3, createdAt: '2026-12-08T20:00:00.000Z' }
   const superagent: SuperagentExtras = {
     dots: [dot], activeDotId: dot.id, activeDot: dot, onSelectDot: noop, onControlDot: noop, onRefreshDots: noop,
@@ -319,7 +319,7 @@ test('SupervisorView renders Agents, Inbox unread badge, Local/Hub toggle, and a
     state, superagent, onSwitchHost: noop, hubLabel: 'demo-host', now: Date.parse('2026-12-08T21:30:00.000Z'),
     onSend: async () => true, onRespond: noop, onReopen: noop, onOpenSettings: noop, chooserOpen: false, onChooserChange: noop, onChooserShown: noop, onOptions: noop, onSaveModel: async () => true,
   })))
-  expectMarkupContainsAll(html, ['>Satraps<span class="supervisor__count">1</span>', '>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>', '>Watches<', '>Jobs<', 'aria-label="Superagent host"', '← Main XERXES', 'placeholder="Message demo-project-watcher…"', '<span class="xmsg__who">demo-project-watcher</span>'])
+  expectMarkupContainsAll(html, ['>Satraps<span class="supervisor__count">1</span>', '>Inbox<span class="supervisor__badge" aria-label="3 unread">3</span>', '>Home<', '>Watches<', '>Jobs<', 'Main chat</button>', 'placeholder="Message demo-project-watcher…"', '<span class="xmsg__who">demo-project-watcher</span>'])
 })
 
 test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly', () => {
@@ -330,11 +330,11 @@ test('Superagent panels render Agents, Inbox, Watches/Memory, and Jobs cleanly',
   const memory: DesktopMemoryEntry = { key: 'pref:bun', value: 'Always use Bun', scope: 'global' }
   const job: DesktopJobEntry = { id: 'j1', title: 'Release v0.8.73', status: 'running', workspaceLabel: 'Demo Workspace' }
 
-  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentAgentsPanel, { dots: [dot], activeDotId: null, loading: false, now, onSelectDot: noop, onControlDot: noop, onRefresh: noop, onAskSpawn: noop }))), ['ci-guard', '3 wakes (2 quiet)', '>Wake<'])
+  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentAgentsPanel, { dots: [dot], openId: 'd1', activeDotId: null, loading: false, now, onSelectDot: noop, onControlDot: noop, onRefresh: noop, onAskSpawn: noop }))), ['ci-guard', 'Every 30 minutes', '3 (2 with nothing new)', '>Check now<', '>Pause<'])
   const inboxHtml = plain(renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [inboxItem], unreadCount: 1, loading: false, now, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop })))
   expectMarkupContainsAll(inboxHtml, ['Build green', 'aria-label="Needs review"', 'Mark all read', 'Generate briefing in chat'])
   expect(inboxHtml).not.toContain('aria-label="Already read"')
-  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop }))), ['demo-account/DemoProject', 'Check now', 'Always use Bun'])
+  expectMarkupContainsAll(plain(renderToStaticMarkup(createElement(SuperagentWatchesPanel, { watches: [watch], openId: 'w1', memory: [memory], schedules: [], loading: false, now, onControlWatch: noop, onRefresh: noop }))), ['demo-account/DemoProject', 'Check now', 'Always use Bun'])
   expect(plain(renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs: [job], loading: false, now, onRefresh: noop })))).toContain('Release v0.8.73')
 })
 
@@ -393,18 +393,20 @@ test('Supervisor reads real memory, schedule, watch interval and job evidence fr
     expect(jobs[0]?.criteria).toEqual(['Tests pass'])
     expect(jobs[0]?.evidence?.[0]?.summary).toBe('One check pending')
     expect(jobs[0]?.summary).toBeUndefined()
-    const html = renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs, loading: false, now: 0, onRefresh: noop, onDraft: noop }))
-    expect(html.split(objective)).toHaveLength(2)
-    expectMarkupContainsAll(html, ['New job', 'Attempt 1 of 3'])
+    const html = renderToStaticMarkup(createElement(SuperagentJobsPanel, { jobs, openId: 'j1', loading: false, now: 0, onRefresh: noop, onDraft: noop }))
+    expect(html.split(`>${objective}<`)).toHaveLength(2)
+    expectMarkupContainsAll(html, ['New job', '<dt>Attempt</dt><dd>1 of 3</dd>', 'Tests pass', 'One check pending'])
   } finally { session.dispose() }
 })
 
-test('a single read report starts collapsed and remains searchable, with its own reader action', () => {
+test('a read report starts collapsed and opens in place; search appears once the list is long', () => {
   const item: DesktopInboxEntry = { id: 'r', title: 'Weekly review', body: '**Report** ' + 'Lots of detail. '.repeat(60) + 'Last line.', sourceKind: 'main', sourceName: 'Xerxes', priority: 'normal', kind: 'finding', read: true, createdAt: '2026-12-01T10:00:00Z' }
-  const html = renderToStaticMarkup(createElement(SuperagentInboxPanel, { items: [item], unreadCount: 0, loading: false, now: 0, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop }))
-  expectMarkupContainsAll(html, ['Search inbox', 'Open Weekly review', 'aria-haspopup="dialog"'])
-  expect(html).not.toContain('Last line.')
-  expect(html).not.toContain('Mark all read')
+  const inbox = (items: readonly DesktopInboxEntry[], openId: string | null = null) => renderToStaticMarkup(createElement(SuperagentInboxPanel, { items, openId, unreadCount: 0, loading: false, now: 0, onMarkRead: noop, onGenerateBriefing: noop, onRefresh: noop }))
+  const html = inbox([item])
+  expectMarkupContainsAll(html, ['Weekly review', 'aria-expanded="false"'])
+  for (const s of ['Last line.', 'Mark all read', 'Search inbox']) expect(html).not.toContain(s)
+  expectMarkupContainsAll(inbox([item], 'r'), ['aria-expanded="true"', '<strong>Report</strong>', 'Last line.'])
+  expect(inbox(Array.from({ length: 6 }, (_, i) => ({ ...item, id: 'r' + i })))).toContain('Search inbox')
 })
 
 test('blank Satraps and Watches start with editable drafts rather than creating anything', () => {

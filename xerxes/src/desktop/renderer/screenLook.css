@@ -1,0 +1,34 @@
+/* Generated theme.css supplies both system appearances. */
+:root { color-scheme: light dark; background: var(--x-screen); color: var(--x-title); font: 14px/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body, h1, p, fieldset { margin: 0; }
+main { height: 100vh; display: grid; grid-template-rows: auto auto minmax(110px, 1fr) auto; gap: 16px; padding: 22px; }
+h1 { font-size: 19px; font-weight: 400; margin-bottom: 4px; }
+p, legend { color: var(--x-secondary); overflow-wrap: anywhere; }
+bdi { font-weight: 500; color: var(--x-title); }
+.source, footer, fieldset { display: flex; align-items: center; gap: 10px; }
+.source { font-weight: 500; min-width: 0; }
+select, input, button { height: 32px; padding: 0 10px; font: inherit; color: var(--x-title); background: var(--x-card); border: 1px solid var(--x-divider); border-radius: 8px; }
+select { flex: 1; min-width: 0; font-weight: 400; }
+button { cursor: pointer; border-radius: 999px; padding: 0 14px; font-weight: 500; }
+button.primary { color: var(--x-screen); background: var(--x-strong); border-color: transparent; }
+button:not(:disabled):hover { background: var(--x-selected); }
+button.primary:not(:disabled):hover { background: var(--x-title); }
+:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid var(--x-title); outline-offset: 2px; }
+.stage { min-width: 0; container-type: size; display: grid; place-items: center; background: var(--x-sunken); border-radius: 12px; overflow: hidden; }
+.stage p { padding: 16px; }
+.image { position: relative; user-select: none; }
+.editing { cursor: crosshair; touch-action: none; }
+img { display: block; max-width: 100cqw; max-height: 100cqh; }
+svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+path { fill: color-mix(in srgb, var(--x-sunken) 75%, transparent); }
+rect { fill: none; stroke: var(--x-strong); stroke-width: 2; }
+fieldset { padding: 0; border: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 6px; }
+fieldset label { flex: 1; min-width: 0; display: grid; gap: 4px; }
+input { width: 100%; min-width: 0; }
+footer p { margin-right: auto; }
+footer p, input { font-variant-numeric: tabular-nums; }
+@media (max-height: 560px) { main { padding: 14px; gap: 10px; } }
+@media (forced-colors: active) { rect { stroke: Highlight; } button { border-color: ButtonText; } }

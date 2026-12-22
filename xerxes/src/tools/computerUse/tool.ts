@@ -4,6 +4,7 @@
 import { ValidationError } from '../../core/errors.js'
 import { isRecord } from '../../core/parse.js'
 import { ToolRegistry, type ToolExecutionContext } from '../../executors/toolRegistry.js'
+import type { ComputerUseGate } from '../../streaming/permissions.js'
 import type { JsonObject } from '../../types/toolCalls.js'
 import { optionalBoolean, optionalInteger } from '../inputs.js'
 import { ComputerUseSession, ComputerUseUnavailableError, type ActionResult, type CaptureResult } from './backend.js'
@@ -29,12 +30,22 @@ const ACTION_FIELDS = {
 } as const
 
 type ComputerUseAction = keyof typeof ACTION_FIELDS
+const capturedEpoch = new WeakMap<ComputerUseSession, number>()
+const activeChecks = new WeakMap<ComputerUseSession, () => boolean>()
+
+/** Host activity sampling runs again after the asynchronous target check, immediately before input. */
+export function checkActiveScreenConsent(session: ComputerUseSession): void {
+  if (activeChecks.get(session)?.() === false) throw new ComputerUseUnavailableError('Screen control consent changed before dispatch')
+}
 const ACTIONS = Object.keys(ACTION_FIELDS) as ComputerUseAction[]
 const ACTION_FIELD_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ACTIONS.map(action => [action, new Set<string>(ACTION_FIELDS[action])]),
 )
 
 export interface ComputerUseToolsOptions {
+  /** Production hosts require an owner broker even when the backend is explicitly enabled. */
+  readonly requireOwner?: true
+  readonly gate?: ComputerUseGate
   readonly session?: ComputerUseSession
   readonly resolveSession?: (context: ToolExecutionContext) => ComputerUseSession | undefined | Promise<ComputerUseSession | undefined>
 }
@@ -62,8 +73,32 @@ export async function computerUse(
   for (const field of Object.keys(inputs)) {
     if (!allowed.has(field)) throw new ValidationError(`computer_use.${field}`, `is not valid for action=${action}`, inputs[field])
   }
-  const session = (options.resolveSession ? await options.resolveSession(context) : undefined) ?? options.session
+  if (options.requireOwner && !options.gate) throw new ComputerUseUnavailableError('Screen control requires a local owner broker')
+  const grant = options.gate?.consume(inputs, context.sessionId)
+  const session = options.resolveSession ? await options.resolveSession(context) : options.session
   if (session === undefined) throw new ComputerUseUnavailableError('computer_use is unavailable because no ComputerUseSession is configured for this session')
+  signal?.throwIfAborted()
+  if (grant && !grant.current()) throw new ComputerUseUnavailableError('Screen control consent changed before dispatch')
+  if (!grant) return dispatch(action, session, inputs, context, signal)
+  if (activeChecks.has(session)) throw new ComputerUseUnavailableError('Screen control already has a pending action')
+  if (action === 'capture') capturedEpoch.delete(session)
+  else if (action !== 'list_apps' && action !== 'cursor_position' && action !== 'wait') {
+    const epoch = capturedEpoch.get(session)
+    capturedEpoch.delete(session)
+    if (epoch !== grant.epoch) throw new ComputerUseUnavailableError('Screen control requires a current observation; capture again')
+  }
+  activeChecks.set(session, grant.current)
+  try {
+    const binding = grant.localConfirmAt !== undefined && typeof inputs.element === 'number' && ['click', 'type', 'scroll'].includes(action)
+      ? session.confirmedElement(grant.localConfirmAt, () => checkActiveScreenConsent(session)) : undefined
+    const result = await dispatch(action, session, inputs, context, signal, binding)
+    if (!grant.current()) throw new ComputerUseUnavailableError('Screen control consent changed; result withheld, outcome unknown. Do not retry.')
+    if (action === 'capture') capturedEpoch.set(session, grant.epoch)
+    return result
+  } finally { activeChecks.delete(session) }
+}
+
+async function dispatch(action: ComputerUseAction, session: ComputerUseSession, inputs: JsonObject, context: ToolExecutionContext, signal?: AbortSignal, binding?: ReturnType<ComputerUseSession['confirmedElement']>): Promise<ComputerUseResult> {
   const after = optionalBoolean(inputs, 'capture_after', false)
 
   switch (action) {
@@ -74,7 +109,7 @@ export async function computerUse(
       if (mode !== 'som' && mode !== 'vision' && mode !== 'ax') throw new ValidationError('mode', 'must be som, vision, or ax', mode)
       return formatCaptureResult(await session.capture({ mode, ...(app === undefined ? {} : { app }) }, signal), maxElements)
     }
-    case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
+    case 'click': return formatActionResult(await session.click({ button: 'left', clickCount: 1, captureAfter: after, ...targetReq(inputs, '', true) }, signal, binding), after)
     case 'double_click': return formatActionResult(await session.doubleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
     case 'triple_click': return formatActionResult(await session.tripleClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
     case 'right_click': return formatActionResult(await session.rightClick({ captureAfter: after, ...targetReq(inputs, '', true) }, signal), after)
@@ -98,8 +133,8 @@ export async function computerUse(
       dx: boundedInt(inputs, 'dx', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
       dy: boundedInt(inputs, 'dy', 0, -MAX_SCROLL_DELTA, MAX_SCROLL_DELTA),
       ...targetReq(inputs, '', false),
-    }, signal), after)
-    case 'type': return formatActionResult(await session.type({ text: reqStr(inputs, 'text'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
+    }, signal, binding), after)
+    case 'type': return formatActionResult(await session.type({ text: reqStr(inputs, 'text'), captureAfter: after, ...optEl(inputs, 'element') }, signal, binding), after)
     case 'key': return formatActionResult(await session.key({ key: reqNonBlank(inputs, 'key'), captureAfter: after }, signal), after)
     case 'set_value': return formatActionResult(await session.setValue({ value: reqStr(inputs, 'value'), captureAfter: after, ...optEl(inputs, 'element') }, signal), after)
     case 'wait': return formatActionResult(await wakeableWait(session, boundedInt(inputs, 'ms', DEFAULT_WAIT_MS, 0, MAX_WAIT_MS), signal, context.wakeSignal))
@@ -140,14 +175,17 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
 
 /** Serialize an action result, preserving a post-action capture when present. */
 export function formatActionResult(result: ActionResult, captureAfter = false): ComputerUseResult {
+  const status = result.dispatch ? { dispatch: result.dispatch, outcome: result.outcome ?? 'unknown' } : {}
   if (captureAfter && result.capture !== undefined) {
     const capture = formatCaptureResult(result.capture)
     if (isRecord(capture) && capture._multimodal === true) {
       const mm = capture as unknown as MultimodalComputerUseResult
-      return { ...mm, content: [{ type: 'text', text: `Action: ${result.action}\n${result.message ?? ''}\n\n${mm.text_summary}` }, mm.content[1]] }
+      const text = `Action: ${result.action}\n${result.message ?? ''}\n\n${mm.text_summary}`
+      return { ...mm, ...status, text_summary: text, content: [{ type: 'text', text }, mm.content[1]] }
     }
+    if ('result' in capture) return { ...status, ok: result.ok, action: result.action, message: result.message ?? '', result: capture.result }
   }
-  return { ok: result.ok, action: result.action, message: result.message ?? '', meta: result.meta ?? {} }
+  return { ...status, ok: result.ok, action: result.action, message: result.message ?? '', meta: result.meta ?? {} }
 }
 
 async function wakeableWait(session: ComputerUseSession, ms: number, signal: AbortSignal | undefined, wake: AbortSignal | undefined): Promise<ActionResult> {

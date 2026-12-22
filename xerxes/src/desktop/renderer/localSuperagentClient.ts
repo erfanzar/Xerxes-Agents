@@ -75,7 +75,7 @@ export interface LocalSuperagentSession {
   selectDot(dotId: string | null): Promise<void>
   send(text: string, voiceId?: string, attachmentIds?: readonly string[]): Promise<boolean>
   onVoice(listener: (event: VoiceEvent) => void): () => void
-  cancel(): Promise<boolean>
+  cancel(messageId?: string): Promise<boolean>
   respond(confirmationId: string, decision: 'confirm' | 'cancel'): Promise<void>
   loadModelOptions(input: SupervisorOptionsInput): Promise<void>
   saveModel(input: SupervisorConfigInput): Promise<boolean>
@@ -205,7 +205,7 @@ function parseJob(raw: unknown): DesktopJobEntry | undefined {
       criteria: criteria.length ? criteria : undefined, blockedBy: blockedBy.length ? blockedBy : undefined,
       evidence: evidence.length ? evidence : undefined,
       workspaceLabel: trimStr(raw.workspace_label ?? raw.workspaceLabel ?? raw.workspace_id),
-      updatedAt: trimStr(raw.updated_at ?? raw.updatedAt), summary: summary && summary !== title ? summary : undefined,
+      updatedAt: isoTime(raw.updated_at ?? raw.updatedAt), summary: summary && summary !== title ? summary : undefined,
     }),
   }
 }
@@ -582,13 +582,15 @@ export function createLocalSuperagentSession(bridge: LocalDaemonBridge): LocalSu
     selectDot: dotId => open(dotId),
     send,
     onVoice(listener) { voiceListeners.add(listener); return () => { voiceListeners.delete(listener) } },
-    async cancel() {
+    async cancel(messageId) {
       const request = openRevision
       try {
+        if (messageId !== undefined && snapshot.activeDotId) return false
         if (snapshot.activeDotId && !snapshot.dots.some(d => d.id === snapshot.activeDotId))
           throw new Error('This Satrap is unavailable. Refresh to check its status.')
-        const r = await bridge.call('superagent.cancel', snapshot.activeDotId ? { dot_id: snapshot.activeDotId } : {})
+        const r = await bridge.call('superagent.cancel', messageId !== undefined ? { message_id: messageId } : snapshot.activeDotId ? { dot_id: snapshot.activeDotId } : {})
         if (isPlainObject(r) && r.cancelled === true) return true
+        if (messageId !== undefined) return false
         throw new Error('Could not stop this turn. Check its status and try again.')
       } catch (e) {
         if (request === openRevision) patchSup(s => ({ ...s, error: errText(e, 'Could not stop this turn.') }))

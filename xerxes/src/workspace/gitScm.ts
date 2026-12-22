@@ -21,6 +21,7 @@ export interface ScmStatus {
   readonly counts: { readonly staged: number; readonly unstaged: number; readonly untracked: number; readonly conflicts: number }
   readonly lines?: { readonly added: number; readonly removed: number }
 }
+export interface ScmComparison { readonly base: string; readonly added: number; readonly removed: number }
 export interface ScmBranch { readonly name: string; readonly current: boolean; readonly upstream: string | null; readonly updated: string }
 export interface ScmCommit { readonly hash: string; readonly short: string; readonly subject: string; readonly author: string; readonly when: string }
 export interface ScmCommitDetail extends ScmCommit { readonly body: string; readonly date: string; readonly parents: number }
@@ -170,6 +171,19 @@ export class GitScm {
     if (!status.hasHead) return status
     const numstat = await this.git(['--no-optional-locks', 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', 'HEAD', '--'], 'git diff --numstat failed')
     return { ...status, lines: parseNumstat(numstat) }
+  }
+
+  /** Tracked changes since this branch left the remote's default branch, committed or not. Null without a remote base. */
+  async baseDiff(): Promise<ScmComparison | null> {
+    if (!(await this.hasHead())) return null
+    const head = await this.run(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], this.root)
+    for (const base of [...(head.code === 0 ? [head.stdout.trim()] : []), 'origin/main', 'origin/master']) {
+      const fork = await this.run(['merge-base', `refs/remotes/${base}`, 'HEAD'], this.root)
+      if (fork.code !== 0) continue
+      const numstat = await this.git(['--no-optional-locks', 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', fork.stdout.trim(), '--'], 'git diff --numstat failed')
+      return { base, ...parseNumstat(numstat) }
+    }
+    return null
   }
 
   async diff(path: string, options: { staged?: boolean; untracked?: boolean } = {}): Promise<{ lines: readonly DiffLine[]; truncated: boolean }> {

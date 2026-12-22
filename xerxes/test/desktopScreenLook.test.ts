@@ -20,6 +20,9 @@ test('only an explicit request to look triggers a screen capture', () => {
   for (const words of ['run the tests', 'what is the weather', 'screen the candidates', 'open my notes', 'explain recursion', '']) {
     expect(screenRequest(words)).toBe(false)
   }
+  for (const words of ['do not describe my screen', '“describe the window”', 'What is this function doing?', 'Explain this code', 'can you see the issue in my test?', 'Describe the window and then share my screen']) {
+    expect(screenRequest(words)).toBe(false)
+  }
 })
 
 test('captions are plain, capped text and widen the floating panel', () => {

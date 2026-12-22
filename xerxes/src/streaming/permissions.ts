@@ -13,9 +13,9 @@ export type PermissionDisposition = 'allow' | 'deny' | 'prompt'
 export type DenialSource = 'user' | 'policy' | 'hook' | 'reviewer'
 
 export const DEFAULT_PERMISSION_MODE: PermissionMode = 'accept-all'
-/** These external writes require a fresh human decision, never a bypass or remembered grant. */
+/** These calls must reach their broker, never a generic bypass, reviewer or remembered grant. */
 export const PER_INVOCATION_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
-  'gmail_draft', 'gmail_send', 'calendar_create', 'calendar_update', 'calendar_delete',
+  'computer_use', 'gmail_draft', 'gmail_send', 'calendar_create', 'calendar_update', 'calendar_delete',
 ])
 export const ALWAYS_APPROVAL_TOOLS = new Set(['send_message', 'RemoteTriggerTool', 'ScheduleCronTool'])
 
@@ -32,6 +32,49 @@ export interface PermissionBroker {
   request(request: PermissionRequest, signal?: AbortSignal, onPlanRevision?: (feedback: string) => void): Promise<PermissionDecision>
   /** Brokers registering synchronously can suppress prompts for already resolved grants. */
   isPending?(requestId: string): boolean
+}
+
+interface ScreenConsent { readonly enabled: boolean; readonly autonomous: boolean; readonly epoch: number }
+
+/** Bind the board decision to the exact effective arguments, never a model-supplied call ID. */
+export class ComputerUseGate {
+  private readonly grants = new WeakMap<JsonObject, { sessionId: string; epoch: number; current: () => boolean; localConfirmAt?: number }>()
+  constructor(private readonly read: () => ScreenConsent) {}
+
+  broker(board: PermissionBroker, sessionId: string, disposition: (call: ToolCall) => PermissionDisposition): PermissionBroker {
+    return {
+      ...(board.isPending ? { isPending: (id: string) => board.isPending?.(id) === true } : {}),
+      request: async (request, signal, revise) => {
+        const call = request.toolCall
+        if (call.function.name !== 'computer_use') return board.request(request, signal, revise)
+        const inputs = call.function.arguments
+        this.grants.delete(inputs)
+        const { enabled, epoch, autonomous } = this.read()
+        if (!enabled || signal?.aborted || !Number.isSafeInteger(epoch)) return 'reject'
+        const exact = JSON.stringify(inputs)
+        const policy = disposition(call)
+        if (policy === 'deny') return 'reject'
+        const automatic = autonomous && policy === 'allow'
+        const current = () => {
+          const live = this.read()
+          const now = disposition(call)
+          return !signal?.aborted && live.enabled && live.epoch === epoch && live.autonomous === autonomous
+            && JSON.stringify(inputs) === exact && now !== 'deny' && (!automatic || now === 'allow')
+        }
+        if (!automatic && await board.request(request, signal, revise) !== 'approve') return 'reject'
+        if (!current()) return 'reject'
+        this.grants.set(inputs, { sessionId, epoch, current, ...(automatic ? {} : { localConfirmAt: performance.now() }) })
+        return 'approve'
+      },
+    }
+  }
+
+  consume(inputs: JsonObject, sessionId: string | undefined) {
+    const grant = this.grants.get(inputs)
+    this.grants.delete(inputs)
+    if (!grant || grant.sessionId !== sessionId || !grant.current()) throw new Error('Screen control needs current consent and a fresh approval')
+    return grant
+  }
 }
 
 export const SAFE_TOOLS = new Set([
@@ -167,12 +210,6 @@ export function permissionDescription(call: Pick<ToolCall, 'function'>): string 
       return `Install plugin ${stringInput(inputs, 'path')} ${scope}.${tests} It runs in its own process with your user privileges (not a sandbox); its declared permissions are shown after install.`
     }
     return `Plugin ${action}: ${stringInput(inputs, 'plugin')}`
-  }
-  if (name === 'computer_use') {
-    const action = stringInput(inputs, 'action') || 'action'
-    const app = stringInput(inputs, 'app').trim()
-    const at = typeof inputs.x === 'number' && typeof inputs.y === 'number' ? ` at (${inputs.x}, ${inputs.y})` : ''
-    return `Desktop: ${action}${app ? ` (${app})` : at}`
   }
   return `${name}(${String(Object.values(inputs)[0] ?? '').slice(0, 60)})`
 }

@@ -27,7 +27,9 @@ import { ImmortalsUpdates, immortalsUpdate } from './SwarmToolCard.js'
 import { WidgetOpenArtifactContext, WidgetSessionContext } from './WidgetFrame.js'
 import { CodeRunContext } from './codeRun.js'
 import { DecisionEdge } from './DecisionEdge.js'
-import { LiveVoiceButton, LiveVoiceHost, useVoiceTarget, VoiceSurface } from './LiveVoice.js'
+import { LiveVoiceButton, LiveVoiceHost, SHOW_VOICE_CHAT, useVoiceTarget, VoiceSurface } from './LiveVoice.js'
+import { dismissArtemisGuide, guideNeedsNotice, showArtemisGuide } from './artemisGuide.js'
+import { voiceChatTarget } from './voiceSession.js'
 import { Dictation, voiceHint, type DictationControl, type VoicePhase } from './Dictation.js'
 import { RefineDraft } from './RefineDraft.js'
 import { ComposerAttachment, ComposerSend } from './ComposerSend.js'
@@ -246,7 +248,36 @@ export function NotificationToastStack({ toasts, onActivate, onDismiss, onPause,
 }
 
 function DesktopNotifications(): ReactElement | null {
+  const navigate = useDesktopNavigation()
   const [toasts, setToasts] = useState<NotificationToastItem[]>([])
+  useEffect(() => {
+    if (isVscodeHost()) return
+    const notice = (body: string) => setToasts(current => [{ id: 'artemis', title: 'Artemis', body, kind: 'attention' as const }, ...current.filter(t => t.id !== 'artemis')].slice(0, 3))
+    return window.xerxes.onArtemis?.(command => {
+      dismissArtemisGuide()
+      if (command.kind === 'guide') {
+        void showArtemisGuide(command.target).then(message => { if (guideNeedsNotice(message)) notice(message) }, () => notice('Could not locate that control in this window.'))
+        return
+      }
+      if (command.kind === 'stop-task') {
+        const snapshot = store.getSnapshot(), target = voiceChatTarget(snapshot)
+        if (typeof target === 'string' || target.id !== command.sessionId || !snapshot.turnActive) {
+          notice('No matching active task. Check the conversation and use its Stop button.'); return
+        }
+        // Use the daemon's session-checked voice address; never cancel a newly selected task.
+        void window.xerxes.call('turn.cancel', { session_key: target.key, voice_chat: { session_id: target.id, runtime: target.runtime } })
+          .then(result => { if (result.ok !== true) notice('Stop was not confirmed. Check the conversation.') }, () => notice('Could not stop the task. Check the conversation.'))
+        return
+      }
+      if (command.kind === 'voice') return // LiveVoiceHost acknowledges before opening.
+      if (command.page === 'voice' || command.page === 'settings') { store.openSettings(command.page === 'voice' ? 'voice' : undefined); return }
+      store.closeSettings()
+      if (command.page === 'superagent') { navigate('xerxes'); window.dispatchEvent(new Event(SHOW_VOICE_CHAT)) }
+      else if (command.page === 'learned') store.openLearning()
+      else { navigate(null); store.newChat() }
+    })
+  }, [navigate])
+  useEffect(() => dismissArtemisGuide, [])
   const [paused, setPaused] = useState(false)
   const [focused, setFocused] = useState(() => typeof document !== 'undefined' && Boolean(document.hasFocus?.()))
   useEffect(() => {
@@ -2442,7 +2473,7 @@ function Composer({ snap }: { snap: Snapshot }): ReactElement {
           <AcpRuntimePicker snap={snap} compact={vscode} />
           {externalAcp ? <><AcpModelPicker snap={snap} compact={vscode} /><AcpThinkingPicker snap={snap} compact={vscode} /><AcpModePicker snap={snap} compact={vscode} /><AcpExtraConfigPickers snap={snap} compact={vscode} /></> : <>
             <div className="chipanchor composer__model">
-              <button type="button" className={`cchip composer__text${snap.model ? '' : ' is-custom'}`} title="Choose model" onClick={() => store.toggleModelMenu()}>{snap.model ? bareModelName(snap.model) : 'Choose model'}</button>
+              <button type="button" data-artemis-guide="model" className={`cchip composer__text${snap.model ? '' : ' is-custom'}`} title="Choose model" onClick={() => store.toggleModelMenu()}>{snap.model ? bareModelName(snap.model) : 'Choose model'}</button>
               <PickerLayer>{snap.modelMenuOpen && <ModelMenu snap={snap} onClose={() => store.closeModelMenu()} />}{snap.pickerOpen && <ModelPicker snap={snap} onClose={() => store.closePicker()} />}{snap.reasoningPickerOpen && <ReasoningPicker snap={snap} onClose={() => store.closeReasoningPicker()} />}</PickerLayer>
             </div>
             {snap.reasoningLevels.length > 0 && <button className="cchip composer__text composer__effort" title="Reasoning effort (click to change)" onClick={() => store.toggleReasoningPicker()}>{capitalizeWord(snap.reasoningEffort || 'default')}</button>}

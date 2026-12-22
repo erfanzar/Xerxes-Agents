@@ -211,7 +211,7 @@ describe('Desktop CSS & design system fixes', () => {
     expectMarkupContainsAll(vibesCss, [
       '.modal.xcontrols .modal__side .mtab.xcontrols__tab{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;width:100%;height:auto;min-height:48px;',
       '.modal.xcontrols>.modal__main:not(:has(>.settings-topbar)){padding:24px 32px 40px}',
-      '.atelier .super-page .super-options{', '.atelier .super-page .super-open{',
+      '.atelier .super-page .super-options{', '& .xrow{display:flex;', '& .xlane{display:grid;',
       '.atelier .supervisor__badge{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;border:1px solid var(--x-needs-border);background:var(--x-needs-bg);color:var(--x-needs-text);',
       '.atelier .superagent-controls fieldset{margin:0;padding:16px 18px;border:1px solid var(--x-hairline);border-radius:var(--r-md,12px);background:var(--x-card);',
       '.atelier .superagent-controls fieldset>legend{float:left;width:100%;',

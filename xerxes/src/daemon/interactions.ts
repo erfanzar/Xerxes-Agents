@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import type { PermissionRequest } from '../streaming/events.js'
-import type { PermissionBroker, PermissionDecision } from '../streaming/permissions.js'
+import type { ComputerUseGate, PermissionBroker, PermissionDecision } from '../streaming/permissions.js'
 import { PER_INVOCATION_APPROVAL_TOOLS } from '../streaming/permissions.js'
 import { ApprovalRecord, ApprovalScope, ApprovalStore, approvalArgumentsHash } from '../security/approvals.js'
 import type { DaemonEvent } from './runtime.js'
@@ -33,7 +33,7 @@ interface PendingQuestion {
 export class DaemonInteractionBoard {
   private readonly approvalStore: ApprovalStore | undefined
   private readonly approvedTools = new Map<string, Set<string>>()
-  private readonly bindings = new Map<string, { readonly emit: (event: DaemonEvent) => void }>()
+  private readonly bindings = new Map<string, { readonly emit: (event: DaemonEvent) => void; readonly localOwner: boolean }>()
   private readonly onApprovalStoreError: (error: unknown) => void
   private readonly permissions = new Map<string, PendingPermission>()
   private readonly questions = new Map<string, PendingQuestion>()
@@ -53,8 +53,25 @@ export class DaemonInteractionBoard {
   permissionBroker(sessionId: string): PermissionBroker { return { request: (req, signal, onRevision) => this.requestPermission(sessionId, req, signal, onRevision), isPending: id => this.permissions.get(id)?.sessionId === sessionId } }
   async ask(sessionId: string, request: DaemonQuestion, signal?: AbortSignal): Promise<string> { return (await this.askDetailed(sessionId, request, signal)).answer }
 
-  bind(sessionId: string, emit: (event: DaemonEvent) => void): () => void {
-    const binding = { emit }
+  /** A child cannot approve itself or inherit unattended access. The parent
+   * displays the exact call; the one-shot grant belongs to the child only. */
+  childComputerBroker(parent: string, child: string, gate: ComputerUseGate): PermissionBroker {
+    const binding = this.bindings.get(parent)
+    const board = this.permissionBroker(parent)
+    return gate.broker({ request: (request, signal) => {
+      if (!binding || request.toolCall.function.name !== 'computer_use') return Promise.resolve('reject')
+      const answer = board.request(request, signal)
+      const id = request.requestId
+      if (board.isPending?.(id)) binding.emit({ type: 'approval_request', payload: {
+        id, request_id: id, name: 'computer_use', action: 'computer_use', tool_name: 'computer_use', allow_permanent: false,
+        description: `Subagent ${child}: ${request.description}`, inputs: request.inputs,
+      } })
+      return answer
+    } }, child, () => binding?.localOwner && this.bindings.get(parent) === binding && !this.isShared(parent) ? 'prompt' : 'deny')
+  }
+
+  bind(sessionId: string, emit: (event: DaemonEvent) => void, localOwner = false): () => void {
+    const binding = { emit, localOwner }
     this.bindings.set(sessionId, binding)
     return () => { if (this.bindings.get(sessionId) === binding) { this.bindings.delete(sessionId); this.endTurn(sessionId) } }
   }

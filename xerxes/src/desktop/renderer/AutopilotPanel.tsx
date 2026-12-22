@@ -58,8 +58,8 @@ export function AutopilotPanel({ autopilot, live, onSave, onRetry }: AutopilotPa
   const hasTarget = saveTarget !== undefined && (all?.workspaceId === saveTarget || autopilot.rows.some(r => r.workspaceId === saveTarget))
   return (
     <section className="xap" aria-label="Autopilot">
-      <p className="modal__sub">{AUTOPILOT_EXPLANATION}</p>
-      <p className="modal__sub">{AUTOPILOT_STILL_ASKS}</p>
+      <p className="modal__sub">Auto runs ordinary actions for you. Watch only suggests them. Risky actions still ask first in both.</p>
+      <details className="xap__more"><summary>What Auto can do, and what still asks</summary><p>{AUTOPILOT_EXPLANATION}</p><p>{AUTOPILOT_STILL_ASKS}</p></details>
       {!hasTarget && <ActionFeedback error={autopilot.saveError} />}
       {autopilot.phase === 'loading' && !autopilot.rows.length && <p role="status" aria-busy="true" className="xap__meta">Reading Autopilot settings…</p>}
       {autopilot.phase === 'error' && <div role="alert" className="notice is-error"><p>Could not read Autopilot: {autopilot.error ?? 'unknown error'}</p><button type="button" className="btn" onClick={onRetry}>Try again</button></div>}

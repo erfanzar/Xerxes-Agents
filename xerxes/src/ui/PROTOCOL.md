@@ -288,8 +288,8 @@ params fall back to per-connection defaults.
 | `session.status`                     | `{ session_key? }`                             | `{ ok, session: { ..., profile_name } \| null }`                | `profile_name` is the exact matching stored profile or `null` for an overridden/unmatched runtime. |
 | `runtime.status`                     | `{}`                                           | `{ ok, runtime_ready, pid, daemon_protocol, daemon_build_id, active_subagents?, channels, ... }` | Liveness probe; `runtime_ready` reports configured-provider readiness and `active_subagents` protects live child work during upgrades. |
 | `runtime.reload`                     | `{ reflection?: "goals" \| "all" \| "off", ... }` | `{ ok, reflection, ... }`                                      | Reload runtime config; re-emits status. `reflection` defaults to `goals`; `all` also enables long-turn background review and `off` disables it. `runtime.status` reports the same policy. `/xerxes` and the additive learning methods below share review behavior. |
-| `learning.list`                      | `{ session_key?: string }`                     | `{ ok: true, workspace: string, proposals: StoredReflectionProposal[], lessons: Lesson[], counts: { pending_proposals: number, pending_lessons: number } }` or `{ ok: false, error }` | Read-only and concurrency-safe. Workspace is the named/active session's cwd. Every proposal status, newest first; lessons are pending/approved only (no rejected, expired or superseded records), approved first then newest. Unconfigured services refuse explicitly. |
-| `learning.review`                    | `{ session_key?: string, target: 'proposal' \| 'lesson', id: string, action: 'approve' \| 'reject' \| 'rollback', reason?: string }` | `{ ok: boolean, report: string, proposal?: StoredReflectionProposal, lesson?: Lesson, error?: string }` | Human authority, shared with typed `/xerxes` review. Reason is required for reject/rollback; rollback is lessons-only and expires the lesson while returning its prior record. Proposal approve invokes the shared applier in the active session. Validation, not-found/not-pending and failed applies return ok false, not exceptions. |
+| `learning.list`                      | `{ session_key?: string }`                     | `{ ok: true, workspace: string, proposals: StoredReflectionProposal[], lessons: Lesson[], counts: { pending_proposals: number, pending_lessons: number } }` or `{ ok: false, error }` | Read-only and concurrency-safe. Workspace is the named/active session's cwd. All visible proposals, newest first; private `user_workflow` records and counts require the authenticated private Desktop owner. Lessons are pending/approved only (no rejected, expired or superseded records), approved first then newest. Unconfigured services refuse explicitly. |
+| `learning.review`                    | `{ session_key?: string, target: 'proposal' \| 'lesson', id: string, action: 'approve' \| 'reject' \| 'rollback', reason?: string }` | `{ ok: boolean, report: string, proposal?: StoredReflectionProposal, lesson?: Lesson, error?: string }` | Human authority, shared with typed `/xerxes` review. Reason is required for reject/rollback; rollback is lessons-only and expires the lesson while returning its prior record. Proposal approve invokes the shared applier in the active session. Unauthorized private workflow IDs appear not found. Validation, not-found/not-pending and failed applies return ok false, not exceptions. |
 | `lessons.shared.list`                | `{ project_dir: string, after_id?: string }` | `{ ok: true, repo: string \| null, lessons: SharedLessonWire[], next_after_id: string \| null }` | Session-less, concurrent; local unsigned or Hub-signed `session.read`. IDs ascending; exclusive cursor. At most 1000 lessons and 1 MiB per page. Follow `next_after_id` until null (complete). Explicit project enrollment uses `project_dir`, never the active session. |
 | `lessons.shared.apply`               | `{ project_dir: string, repo: string, lessons: SharedLessonWire[] }` | `{ ok: true, applied: number, retired: number, skipped: { id, reason }[] }` or `{ ok: false, code: 'repo_mismatch' \| 'invalid_request' \| 'disabled', error }` | Session-less, concurrent; local unsigned or Hub-signed `lessons.sync` (agent-allowed, not human-only). At most 200 lessons / 1 MiB per call. Same IDs, auto-approved imports, immutable content, retirement absorbs active. |
 | `browser.manage`                     | `{ action?, cdp_url? }`                        | `{ ok, status?, pages?, error? }`                              | `connect` attaches to an explicitly supplied, already-running Chromium CDP endpoint; `disconnect` only detaches. |
@@ -344,6 +344,9 @@ params fall back to per-connection defaults.
 | `git.fetch` / `git.pull` / `git.push` | `{ session_key? }` | `{ ok, status }` | Client-initiated only. Pull is `--ff-only`; the first push of a branch sets its upstream. Never prompts for credentials. Dispatched concurrently. |
 | `git.branches` / `git.switch` | `{ session_key? } / { branch, create? }` | `{ ok, branches } / { ok, status }` | Local branches, newest first; switch or create-and-switch. |
 | `git.log` | `{ session_key?, limit? }` | `{ ok, commits }` | Recent commits (default 20, max 200). |
+| `git.base` | `{ session_key? }` | `{ ok, comparison: { base, added, removed } \| null }` | Tracked line changes since the branch left the remote's default branch (`origin/HEAD`, then `origin/main`, `origin/master`), committed or not. Uses local refs only; never fetches. Null without such a ref. Dispatched concurrently. |
+| `git.pulls` | `{ session_key? }` | `{ ok, available, pulls, has_more }` | Pull requests read through the host's signed-in `gh`: the current branch's own first (`current: true`, any state), then up to 30 open ones. Rows are `{ number, title, url, state, checks, current }`; `state` is `open`, `draft`, `merged` or `closed`, `checks` is `passed`, `failed`, `pending` or `none`. `available: false` without `gh` or a Git remote; other `gh` failures and local-only mode are errors. Cached for 60s. Dispatched concurrently. |
+| `machine.stats` | `{ session_key? }` | `{ ok, cpu_percent, memory: { used, total }, disk }` | Usage of the machine running this daemon, in bytes. `cpu_percent` covers the time since the previous call (null when unknown); `disk` is the filesystem holding the session cwd, `{ used, total }` or null. Read-only, dispatched concurrently. |
 | `git.commitMessage` | `{ session_key? }` | `{ ok, message, staged, truncated }` | Drafts a message from the staged diff (or all changes when nothing is staged) with the session model, matching recent commit subjects. Dispatched concurrently. |
 | `terminal.open` | `{ session_key?, cols?, rows? }` | `{ ok, terminal_id }` | Opens a login shell PTY in the session folder, owned by the session (listed by `terminal.list` with `kind: "pty"`, empty `command`). Input and kill use `terminal.control`. |
 | `terminal.run` | `{ session_key?, command, cols?, rows? }` | `{ ok, terminal_id, opened }` | A person's "Run" on a code block: types `command` (≤16 KiB, no NUL) plus Enter into one of the session's user shells that waits at its prompt, or opens a new user shell (`opened: true`). Never writes into an agent PTY or a busy shell. Not accepted from the Hub (`hub_auth`). |
@@ -471,7 +474,7 @@ losing turn output.
 | `session_attention`  | observer broadcast | `session_id, session_title?, cwd, event_type, payload` — delivered to connected `sessionObservers` currently viewing a different session when another session finishes/stops/fails (`turn_end`), needs user input (`approval_request`, `question_request`), saves an artifact (`tool_result`), or hits a terminal/blocked goal phase (`status_update`). |
 | `channel_status`     | broadcast  | Channel roster after an enable/disable. |
 | `background_changed` | broadcast  | `{}` — invalidation ping; re-read `background.activity` / `session.active_list` rather than trusting a cached count. |
-| `learning_changed` | workspace broadcast | `{ workspace: string, counts: { pending_proposals: number, pending_lessons: number } }` — emitted after a proposal is stored or reviewed and after lesson record/review/rollback/correction, including shared-store tool calls. Only clients whose active session is in that workspace receive it. Refresh `learning.list` for records. |
+| `learning_changed` | workspace broadcast | `{ workspace: string, counts: { pending_proposals: number, pending_lessons: number } }` — emitted after a proposal is stored or reviewed and after lesson record/review/rollback/correction, including shared-store tool calls. Only clients whose active session is in that workspace receive it. Private workflow changes and counts go only to authenticated private Desktop owners, never through the shared journal or lease replay. Refresh `learning.list` for visible records. |
 | `cron_run`           | broadcast  | `job_id, session_key` — a scheduled job started a turn. |
 | `cron_event`         | broadcast  | `job_id, event_type, payload` — one nested turn event from a job that is not streaming to a caller. |
 | `cron_complete`      | broadcast  | `job_id, deliver, recipient, archive_path`. |
@@ -493,7 +496,7 @@ losing turn output.
 }
 ```
 
-`rationale` is the first line, not the full proposal text. `session_id` routes the in-chat card to the originating session; this notice does not apply anything. The workspace `learning_changed` event independently updates review counts on every active client in that workspace. `StoredReflectionProposal` and `Lesson` retain their native JSON fields (camelCase within records), including full proposal content/evidence and lesson cue/text/evidence/confidence/reviewStatus.
+`rationale` is the first line, not the full proposal text. `session_id` routes the in-chat card to the originating session; this notice does not apply anything. The workspace `learning_changed` event independently updates each active client's visible review counts. `StoredReflectionProposal` and `Lesson` retain their native JSON fields (camelCase within records), including full proposal content/evidence and lesson cue/text/evidence/confidence/reviewStatus.
 
 **Client-side controls are the client's job.** For those five commands the daemon
 emits `ui_command`, calls a host `DaemonUiControlPort` if one is installed, and
@@ -1112,6 +1115,31 @@ Live `reaction_health.usage` includes absolute checkpoints from the active claim
 
 `slash.exec` supports `hooks failures [event]`, returning `{ok:true,failures:{event,retainedExecutions,failed,denied,results}}`. Event aliases normalize through the hook configuration resolver; absent filters return `event:null`. Results are newest-first failed/denied entries from the existing bounded in-memory history. Inspection never runs hooks. The notification includes retention/reset semantics and configuration errors; TUI help and native command forwarding expose the command.
 
+### Learn from this task
+
+`slash` with `{ session_key, command: "/xerxes learn <skill-name>" }` creates a pending
+`skill_create` proposal (`trigger: "user_workflow"`) and returns `{ ok, report, proposal }`.
+It requires the active private native Desktop session and its authenticated local
+socket grant, both for the original direct composer turn and for this command.
+The named skill must be new and lower-kebab-case. Only the last live turn in this
+chat qualifies, not resumed history. A new turn invalidates the previous candidate.
+Cancelled, failed, steered, delegated, remote, external ACP, unsupported or
+unpaired operations, ambiguous completion and sequences over 32 calls are refused.
+Each step requires successful native execution verified by the host before result
+hooks. Neither a permission grant nor a transcript or wire result is evidence.
+
+Append `--preview` for a non-persisting draft `{ ok: true, source, steps, report }`.
+`source` is an opaque ephemeral UUID; `steps` contains only semantic operation names.
+Desktop can submit `--source <uuid> --modes <digits>` instead, one digit per step
+(`0` standard, `1` confirm first, `2` verify afterwards). Stale previews and invalid
+edits fail closed. Only the daemon's fixed instructional templates, placeholders
+and user-selected generic name enter the proposal, not tool arguments or output.
+No additional model call, replay or activation occurs. The private Desktop owner
+can inspect proposals via `learning.list` or `/xerxes show` and decide via
+`learning.review` or `/xerxes approve|reject` in the workspace. Other clients and
+agent reflection tools cannot see private IDs, records, suggestions or counts.
+Failures return `{ ok: false, error }`.
+
 ### Retained workspaces slash inspection
 
 `slash.exec` forwards `workspaces [list|after <cursor>|inspect <id>]` for the
@@ -1320,7 +1348,18 @@ methods refuse signed `hub_auth` callers (local clients only) and stream live up
 `supervisor.thread_event` messages here, including a review outcome or a question
 that still needs the owner. Only `superagent_event` is sent over the daemon connection.
 
-`superagent.open` and `status` events include `working_since` (Unix milliseconds
+`superagent.open` with `summary_only: true` reads the main local Superagent's
+status, even if `dot_id` is supplied. It returns only
+`{ok:true, working:boolean, pending_count:number, config:{profile,model,effort} | null}`.
+It returns no transcript, selects no model, makes no model request, refreshes no
+remote sessions and dispatches no action. The option is ignored unless its value
+is the boolean `true`; the default open behavior is unchanged. Only a summary with
+`screen_preview:true` also returns `screen_ticket` (an opaque identifier for this
+daemon's current model and provider profile, or `null` if unconfigured). A ticket
+is not authorization. Desktop displays the destination before confirmation. The
+daemon rechecks the route when registering and again when sending the draft.
+
+Full `superagent.open` responses and `status` events include `working_since` (Unix milliseconds
 for this thread's active turn, or `null` when idle). The start survives reopening
 the view and queueing a follow-up. Older daemons may omit the field.
 Messages retain an optional `causal_message_id` linking a reply to the request
@@ -1330,7 +1369,7 @@ tool finishes, so an update to an existing step stays before later messages.
 
 The owner can set `autopilot: {workspace_id?, enabled, mode?, instruction?, expires_at?}`
 with `superagent.control`. Omitting the workspace selects `*` (all workspaces).
-Mode is `auto` or `observe`. Expiry is an ISO timestamp or null. Open, list
+Mode is `auto` or `observe`. Expiry is an ISO timestamp or null. Full open, list
 and control responses retain the aggregate `autopilot` summary. Use
 `autopilot_settings: {can_edit, all, workspaces}` for switches. Each row has
 `workspace_id, label, enabled, active, mode, instruction, expires_at, enabled_by, updated_at`
@@ -1348,12 +1387,12 @@ Task permissions always require a person.
 
 | Method | Params | Result |
 | --- | --- | --- |
-| `superagent.open` | `{session_key?,dot_id?}` | `{ok:true,hostname,live_voice,config,messages,confirmations,working,working_since,steps,workspaces,tasks,todos,dots,inbox_unread,active_dot,autopilot,autopilot_settings,control}` — `todos` is the opened thread's live checklist `{revision,items}`; lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. `live_voice` advertises local voice support for the main thread. |
-| `superagent.attach` | `{path,proof,screen?}` | Desktop host only, over the owner socket. A single-use path-bound proof registers a trusted selection. With `screen:true` the proof is bound to the separate `superagent.attach.screen` namespace and the image is marked as a host-captured screenshot (screen look); videos are refused. Returns `{ok:true,attachment:{id,name,kind,preview?}}` or `{ok:false,error}`. Unsent IDs expire after an hour. |
+| `superagent.open` | `{session_key?,dot_id?,summary_only?,screen_preview?}` | With `summary_only: true`, only the main-thread status described above. Otherwise `{ok:true,hostname,live_voice,config,messages,confirmations,working,working_since,steps,workspaces,tasks,todos,dots,inbox_unread,active_dot,autopilot,autopilot_settings,control}` — `todos` is the opened thread's live checklist `{revision,items}`; lazily initializes the local Superagent, returns live/interacted session `tasks`, active child `dots`, `inbox_unread`, `active_dot` (switching transcript to `dot:<id>` when `dot_id` is supplied), and upserted structured `steps` (`{id?,kind?,tool?,text,state?,at}`), and auto-selects a local `(profile, model)` if none is saved. `live_voice` advertises local voice support for the main thread. |
+| `superagent.attach` | `{path,proof,screen?,screen_ticket?}` | Desktop host only, over the owner socket. A single-use path-bound proof registers a trusted selection. With `screen:true`, a current `screen_ticket` is required and bound into the separate `superagent.attach.screen` proof namespace along with the path, and the image is marked as a host-captured screenshot (screen look); videos are refused. Returns `{ok:true,attachment:{id,name,kind,preview?}}` or `{ok:false,error}`. Unsent IDs expire after an hour. |
 | `superagent.discard` | `{id}` | `{ok:true,discarded}` for an unsent local attachment. |
 | `superagent.preview` | `{id}` | `{ok:true,preview}` with the cached, verified JPEG data URL for a sent image or null. Owner messages in open and message events carry only `attachments?: [{id,name,kind}]`. |
-| `superagent.send` | `{text,session_key?,dot_id?}` or `{text?,attachment_ids}` for 1–4 single-use IDs in the private local owner thread (4 frames and 512 KiB total) or `{text,source:"voice",message_id,attachment_ids?}` for a local owner utterance (`attachment_ids` only as exactly one unexpired host-captured screenshot registered with `superagent.attach` `screen:true`; every other voice attachment is refused) or `{question_request_id,session_id,session_key}` for a single live native question. The last form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?,approval_pending?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct typed owner prompts. Only final owner utterances are submitted. Eligible actions in the private owner thread can run with active Auto for that workspace. Voice never confirms cards or grants permissions. A standalone answer such as “yes” returns `accepted:false,approval_pending:true` while a confirmation or permission is pending. Otherwise it is an ordinary message. An explicit request such as “go ahead and run the tests” always follows normal action admission. Risky actions always need owner confirmation. During work, spoken requests and standalone answers join the writer queue and get a spoken acknowledgment. Questions use an ordered, tool-free snapshot reply. The existing `superagent.cancel` stops the active turn on an explicit stop command. |
-| `superagent.cancel` | `{dot_id?}` | `{ok:true,cancelled}` — omitting `dot_id` targets the main conversation. An unknown Dot returns `cancelled:false` and leaves the main turn running. |
+| `superagent.send` | `{text,session_key?,dot_id?,message_id?}` or `{text?,attachment_ids,message_id?}` for 1–4 single-use IDs in the private local owner thread (4 frames and 512 KiB total) or `{text,source:"voice",message_id,attachment_ids?}` for a local owner utterance (`attachment_ids` only as exactly one unexpired host-captured screenshot registered with `superagent.attach` `screen:true`; every other voice attachment is refused) or `{question_request_id,session_id,session_key}` for a single live native question. The last form asks local Superagent to answer that request and leaves it pending until a valid reply wins. Permissions, provider setup, Antigravity and other external agent sessions are excluded. | `{ok:true,accepted,message_id?,dot_id?,error?,approval_pending?}` — submits a user message to the local Superagent turn runner (or to a child Dot thread when `dot_id` is supplied) and runs best-effort post-turn memory distillation on direct typed owner prompts. Only final owner utterances are submitted. Eligible actions in the private owner thread can run with active Auto for that workspace. Voice never confirms cards or grants permissions. A standalone answer such as “yes” returns `accepted:false,approval_pending:true` while a confirmation or permission is pending. Otherwise it is an ordinary message. An explicit request such as “go ahead and run the tests” always follows normal action admission. Risky actions always need owner confirmation. During work, spoken requests and standalone answers join the writer queue and get a spoken acknowledgment. Questions use an ordered, tool-free snapshot reply. Main-thread senders can specify a unique `message_id` (1–80 ASCII letters, digits or hyphens) for targeted cancellation. |
+| `superagent.cancel` | `{}` or `{dot_id}` or `{message_id}` | `{ok:true,cancelled}` — stop active and queued work in the local main conversation or the named Dot. A `message_id` instead targets only the matching main-thread submission, including pending media admission on the same socket, queued work and active snapshot replies. Invalid or unknown targets return `cancelled:false` without falling back to a general stop. Hub writer cancellation is unchanged. |
 | `superagent.respond` | `{confirmation_id,decision}` | `{ok:true,state}` — confirms (`confirm`) or cancels (`cancel`) a pending local confirmation card. |
 | `superagent.config` | `{profile?,model?,effort?,session_key?}` | `{ok:true,config}` — reads or validates and persists the local Superagent `(profile, model, effort)` against `profileStore` and broadcasts a `config` `superagent_event`. |
 | `superagent.list` | `{kind:'run_preview',confirmation_id}` | Local owner only. A pending, unexpired `workspace.run` returns `{ok:true,kind:'script'\|'argv',preview,cwd?}` with the original script or JSON argument vector. Otherwise `{ok:false}`. Full previews are never broadcast. |
@@ -1542,6 +1581,9 @@ Poll `status` while `pending` names a service. Replies expose `ok`, `configured`
 Browser consent, loopback and refresh stay in the daemon. Native Google tools are for private local Desktop turns,
 not external ACP sessions. No Google grant is serialized into MCP server configuration.
 Google mutations emit `approval_request` with `allow_permanent: false`; every invocation requires a new decision.
+
+Native `computer_use` confirmations also set `allow_permanent: false`. Only the originating local connection may answer;
+eligible children present their exact inputs on the active parent turn. No approval is persisted or shared with another call.
 
 `mcp.settings.get({session_key?, edit_name?})` reads the explicitly injected user MCP settings file. It returns
 `ok`, `source`, `revision`, and `servers` containing `name`, `enabled`, `transport`,
@@ -2196,6 +2238,9 @@ the start of long active ACP turns even when the compact live tail has moved on.
 `session.status` and `session.active_list` also accept `history_limit: 0` to omit
 transcripts, executions and thinking. Counts, active-turn state, telemetry, goals,
 todos, agent state and a bounded first-user-message `preview` remain available.
+When the final message has a validated turn outcome, `last_stop_reason` carries
+its canonical reason without the message contents. An idle `provider_failed` or
+`turn_failed` is a failure; a waiting interaction or new live turn takes precedence.
 Metadata reads do not change a connection's session selection. Explicit export
 requests may still retrieve the full transcript.
 

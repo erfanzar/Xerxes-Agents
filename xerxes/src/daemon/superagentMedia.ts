@@ -68,11 +68,12 @@ function visionRefusal(status: Exclude<MediaVisionStatus, 'supported'>, profile:
 export interface SelectedMedia {
   readonly input: MediaInput
   readonly frames: readonly MediaFrame[]
+  readonly screenDestination?: string
 }
 
 interface LocalMediaTurn extends MediaTurn {
-  prepare(input: MediaInput): Promise<SelectedMedia>
-  attach(selection: SelectedMedia): Promise<unknown>
+  prepare(input: MediaInput, screen?: boolean): Promise<SelectedMedia>
+  attach(selection: SelectedMedia, signal?: AbortSignal): Promise<unknown>
 }
 
 /** No daemon RPC carries this object. Only this turn's disclosed bytes may reach this model. */
@@ -118,6 +119,7 @@ export function createLocalMediaTurn(options: MediaOptions): LocalMediaTurn {
     busy = true
     try {
       const { path, current, gates, trust, policyRevision, profile } = await access(input, !!selection, signal)
+      signal?.throwIfAborted()
       const remaining = MEDIA_TURN_BYTES - admitted.reduce((n, f) => n + f.image.byteLength, 0)
       const { frames, metadata } = selection ? { frames: selection.frames, metadata: {} }
         : await readLocalMedia(input, path, MEDIA_FRAMES - admitted.length, remaining, signal)
@@ -144,14 +146,19 @@ export function createLocalMediaTurn(options: MediaOptions): LocalMediaTurn {
 
   return {
     view: (input, signal) => admit(input, undefined, signal),
-    async prepare(input) {
+    async prepare(input, screen = false) {
       // Pin the normalized pixels. Reserve one share per frame so mixed batches always fit.
       const { path, current } = await access(input, true)
       const { frames } = await readLocalMedia(input, path, MEDIA_FRAMES, MEDIA_TURN_BYTES, undefined, MEDIA_TURN_BYTES / MEDIA_FRAMES)
       if (!current()) throw new Error('Media disclosure authority changed')
-      return { input, frames }
+      return { input, frames, ...(screen ? { screenDestination: JSON.stringify(destination) } : {}) }
     },
-    attach: selection => admit(selection.input, selection),
+    async attach(selection, signal) {
+      if (selection.screenDestination !== undefined && selection.screenDestination !== JSON.stringify(destination)) {
+        throw new Error('Screen sharing destination changed. Review the image again.')
+      }
+      return admit(selection.input, selection, signal)
+    },
     drain() {
       const pending = admitted.slice(drained)
       drained = admitted.length

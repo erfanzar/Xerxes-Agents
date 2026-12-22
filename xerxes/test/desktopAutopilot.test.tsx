@@ -9,7 +9,6 @@ import { AUTOPILOT_COMPOSER_HINT, AUTOPILOT_EXPLANATION, AUTOPILOT_READ_ONLY_NOT
 import { parseAutopilotRow } from '../src/client/hubParsers.js'
 import { initialHubState, initialSupervisorConfig, type AutopilotState, type HubState } from '../src/client/hubStore.js'
 import type { AutopilotRow } from '../src/client/hubTypes.js'
-import { ActionConfirmationCard } from '../src/desktop/renderer/ActionConfirmationCard.js'
 import { AutopilotEditor } from '../src/desktop/renderer/AutopilotPanel.js'
 import { SupervisorView, type SupervisorViewProps } from '../src/desktop/renderer/SupervisorPage.js'
 import { expectMarkupContainsAll } from './support/desktopHarness.js'
@@ -34,10 +33,10 @@ const view = (hub: HubState, extra: Partial<SupervisorViewProps> = {}) => render
   autopilotOpen: false, onAutopilotChange: noop, onSaveAutopilot: async () => true, onRetryAutopilot: noop, ...extra,
 }))
 
-test('the header has an Autopilot button beside Model, and no chip while nothing is active', () => {
+test('the header has an Autopilot button beside Controls, and no chip while nothing is active', () => {
   const html = view(state({ rows: [row({ active: false })] }))
   expect(html).toMatch(/<button[^>]*class="xpill"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*title="Autopilot: Off"/)
-  expectMarkupContainsAll(html, ['<span class="xpill__name">Autopilot</span>', '>Model<', 'Private voice requests and background work need Auto to run without Confirm. Open Autopilot to choose a workspace.'])
+  expectMarkupContainsAll(html, ['<span class="xpill__name">Autopilot</span>', '>Controls<', 'Private voice requests and background work need Auto to run without Confirm. Open Autopilot to choose a workspace.'])
   notContainsAll(html, ['Auto · ', AUTOPILOT_COMPOSER_HINT])
 })
 
@@ -48,7 +47,7 @@ test('the page exposes the workspace switch directly and never guesses a workspa
   expect(view(state({ rows: [off], canEdit: false }))).not.toContain('role="switch"')
   const multi = view(state({ rows: [off, row({ workspace_id: 'two', active: false, enabled: false })] }))
   expect(multi).not.toContain('role="switch"')
-  expect(multi).toContain('Off · Choose workspace')
+  expect(multi).toContain('title="Autopilot: Off"')
   expect(view(state({ rows: [off], savingId: 'w1' }))).toMatch(/role="switch"[^>]*disabled/)
 })
 
@@ -66,7 +65,7 @@ test('while Autopilot is on the composer hint says XERXES acts at once, except w
 
 test('the owner gets a toggle, a 2000-character instruction box and the expiry choices per workspace', () => {
   const html = view(state({ rows: [row(), row({ workspace_id: 'w2', label: 'Two · api', enabled: false, active: false, instruction: '', expires_at: null, enabled_by: null, updated_at: null })] }), { autopilotOpen: true })
-  expectMarkupContainsAll(html, ['aria-label="Autopilot"', AUTOPILOT_EXPLANATION, 'Only people can decide permission requests', 'World Watcher, Satrap, retried and unverified wakes also ask.', 'run commands', 'role="dialog"', 'aria-label="XERXES controls"', '<span>Model</span>', 'aria-label="Turn off Autopilot for One · app"', 'aria-label="Turn on Autopilot for Two · api"', 'One · app', 'Two · api', 'aria-expanded="true"'])
+  expectMarkupContainsAll(html, ['aria-label="Autopilot"', AUTOPILOT_EXPLANATION, 'Only people can decide permission requests', 'World Watcher, Satrap, retried and unverified wakes also ask.', 'run commands', 'role="dialog"', 'aria-label="Superagent controls"', '<span>Model</span>', 'aria-label="Turn off Autopilot for One · app"', 'aria-label="Turn on Autopilot for Two · api"', 'One · app', 'Two · api', 'aria-expanded="true"'])
   expect(html).toMatch(/class="mtab xcontrols__tab is-on"[^>]*aria-current="page"><span>Autopilot</)
   notContainsAll(html, ['<span>Watch</span>', AUTOPILOT_READ_ONLY_NOTE])
   expect(html.match(/role="switch"/g)).toHaveLength(2)
@@ -78,7 +77,7 @@ test('the owner gets a toggle, a 2000-character instruction box and the expiry c
 })
 
 test('closed, the controls dialog is not rendered and the conversation is untouched', () => {
-  notContainsAll(view(state({ rows: [row()] })), ['role="dialog"', 'aria-label="XERXES controls"'])
+  notContainsAll(view(state({ rows: [row()] })), ['role="dialog"', 'aria-label="Superagent controls"'])
 })
 
 test('a non-owner sees the rows and the reason, with no inputs and no Save', () => {
@@ -107,7 +106,7 @@ test('Autopilot that was never turned on reads Off everywhere, although the save
   expect(panel).toContain('<span class="xap__meta">Off</span>')
   const header = view(off)
   expect(header).toContain('title="Autopilot: Off"')
-  expect(header).toContain('<span>One · app</span>Off<button')
+  expect(header).toContain('title="One · app · Off"')
   expect(header).not.toMatch(/>Auto</)
 })
 
@@ -160,18 +159,23 @@ test('a Hub without Autopilot has no Autopilot control at all', () => {
   notContainsAll(view(state({ unsupported: true }), { autopilotOpen: true }), ['>Autopilot<', 'aria-label="Autopilot"'])
 })
 
-test('an auto card is a record: done on behalf of the owner, no Confirm or Cancel', () => {
-  const item = { id: 'a1', tool: 'task.steer', summary: 'Steer the task: focus on tests', targets: ['One / First task'], state: 'confirmed' as const, auto: true, confirmedBy: 'Ann' }
-  const html = renderToStaticMarkup(createElement(ActionConfirmationCard, { item, canAct: true, onRespond: noop }))
-  expectMarkupContainsAll(html, ['XERXES did: task.steer', 'Done automatically on behalf of Ann.', 'data-auto="true"'])
-  notContainsAll(html, ['>Confirm<', '>Cancel<', 'Nothing runs until you confirm'])
-  expect(renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { ...item, confirmedBy: undefined } as never, canAct: true, onRespond: noop }))).toContain('Done automatically by Autopilot.')
+const autoAction = (patch: Partial<HubState['supervisor']['confirmations'][number]>) => view(state({ rows: [row()] }, { supervisor: { phase: 'ready', busy: true, messages: [], confirmations: [
+  { id: 'a1', tool: 'workspace.run', summary: 'Run workspace script: date -u', targets: ['EasyDeL'], state: 'confirming', auto: true, confirmedBy: 'You', ...patch },
+] } })).replaceAll('<!-- -->', '')
+
+test('an action Autopilot runs itself is one line in the thread, never an approval card, even while it runs', () => {
+  for (const [actionState, label] of [['confirming', 'Script in progress'], ['confirmed', 'Script sent automatically']] as const) {
+    const html = autoAction({ state: actionState })
+    expectMarkupContainsAll(html, [label, 'EasyDeL', '<code>date -u</code>', 'Autopilot for you'])
+    expect(html.split(label)).toHaveLength(2)
+    notContainsAll(html, ['<article class="action-card', '>Confirm<', '>Cancel<', 'workspace.run'])
+  }
 })
 
-test('an auto card that failed shows the error, not "done"', () => {
-  const html = renderToStaticMarkup(createElement(ActionConfirmationCard, { item: { id: 'a2', tool: 'task.stop', summary: 'Stop it', targets: [], state: 'failed' as const, auto: true, confirmedBy: 'Ann', message: 'The task was already gone.' }, canAct: true, onRespond: noop }))
-  expectMarkupContainsAll(html, ['role="alert"', 'The task was already gone.'])
-  expect(html).not.toContain('Done automatically')
+test('an automatic action that failed shows the error, not a finished state', () => {
+  const html = autoAction({ state: 'failed', message: 'The task was already gone.' })
+  expectMarkupContainsAll(html, ['Script failed', 'The task was already gone.', 'data-tone="error"'])
+  expect(html).not.toContain('sent automatically')
 })
 
 test('an ordinary pending card still asks for Confirm, even while Autopilot is on', () => {

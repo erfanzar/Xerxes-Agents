@@ -5,7 +5,6 @@
   & .supervisor>header.supervisor__bar{height:auto;min-height:44px;padding-block:6px;flex-wrap:wrap;overflow:visible}
   & .supervisor__bar{& .supervisor__views{max-width:100%;overflow-x:auto;min-width:0}&>.xpills{margin-inline-start:auto;max-width:100%;flex-wrap:wrap}}
   & .supervisor__views>button,& .rsec__open>svg,& .rsec>:is(.rsec__bar,.rsec__meta),& .desktop-rail>header>nav>button{flex:none}
-  & .supervisor__connection{display:inline-flex;align-items:center;gap:6px;min-width:0}
   & .top,& .desktop-rail .railcard:last-child,& .result-fields>div:last-child{border-bottom:0}
   & .chat,& .desktop-rail{margin:0;border:0;overflow:hidden}
   & .chat__head{height:44px;min-height:44px;border-bottom:0;gap:8px;min-width:0;& .chat__title{flex:0 1 auto;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
@@ -217,7 +216,7 @@
   & .tool-timeline__think>summary>.frow__icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;height:14px}
   & .tool-timeline__body .thinkrow__body{margin:4px 0 4px 20px;padding:0}
 }
-@container (max-width:640px){:root:not(#layout) .atelier .supervisor__bar>.supervisor__views{flex-basis:100%}:root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:0}:root:not(#layout) .atelier .supervisor__connection{margin-inline-start:auto}}
+@container (max-width:640px){:root:not(#layout) .atelier .supervisor__bar>.supervisor__views{flex-basis:100%}:root:not(#layout) .atelier .supervisor__bar>.xpills{margin-inline-start:0}}
 :root:not([data-host='vscode']):not(#layout){--x-popover:var(--x-dialog)}
 :root:not([data-host='vscode']):not(#layout){--sh-composer:var(--x-card);--sh-card-edge:var(--x-hairline);--sh-switch-off:var(--x-separator);--sh-input:var(--x-separator);--sh-shadow-lg:var(--mac-shadow)}
 :root:not(#layout){

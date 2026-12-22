@@ -4,10 +4,10 @@
 import type { ReactElement } from 'react'
 import { AUTOPILOT_THREAD_NOTE } from '../../client/autopilot.js'
 import type { AutopilotThreadState } from '../../client/hubStore.js'
-import { isOpenCard } from '../../client/supervisorRecords.js'
 import { liveSteps } from '../../client/supervisorSteps.js'
 import { ActionConfirmationCard } from './ActionConfirmationCard.js'
 import { Icon } from './Icon.js'
+import { needsDecision } from './supervisorAction.js'
 import { LiveSteps, ThreadMessages } from './SupervisorThread.js'
 
 export interface AutopilotThreadViewProps {
@@ -18,7 +18,7 @@ export interface AutopilotThreadViewProps {
 export function AutopilotThreadView({ thread, live, now, onRespond }: AutopilotThreadViewProps): ReactElement {
   const running = liveSteps(thread.steps, thread.messages), working = thread.working === true || running.length > 0
   const empty = !working && thread.phase === 'ready' && thread.messages.length === 0 && thread.confirmations.length === 0
-  const openCards = thread.confirmations.filter(isOpenCard), records = thread.confirmations.filter(c => !isOpenCard(c))
+  const openCards = thread.confirmations.filter(needsDecision), records = thread.confirmations.filter(c => !needsDecision(c))
   return (
     <section className="autopilot-thread" aria-label="Autopilot activity">
       <p className="xthread-note"><Icon name="eye" size={13} />{AUTOPILOT_THREAD_NOTE}</p>
