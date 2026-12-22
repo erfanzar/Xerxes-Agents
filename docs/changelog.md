@@ -7,6 +7,13 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.7 — 2026-12-22
+
+- **Screen control on macOS.** Fixed screenshots that failed in 0.10.6 with "Cannot establish native window state" when CuaDriver is not installed.
+- **Reading an app's controls.** The built-in macOS backend finds app windows again and names icon buttons by their description. These labels are read-only.
+- **Clearer capture results.** Screenshots from the built-in backend no longer claim that no elements were detected. Accessibility captures without an app now say to pass one instead of returning an empty 0x0 result.
+- **Images with Ollama.** Attached images and screenshots now reach models on the native Ollama API as images instead of text.
+
 ## 0.10.6 — 2026-12-22
 
 - **Superagent Home.** Superagent opens on a new Home view that lists what needs you, what is running, what is new and what runs next. The page now says Superagent instead of XERXES.

@@ -50,6 +50,20 @@ test('Ollama message conversion preserves text, thinking, and prior tool calls',
   ])
 })
 
+test('Ollama receives attached images and tool screenshots as images, not base64 text', () => {
+  const shot = JSON.stringify({ _multimodal: true, content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJDRA==' } }], text_summary: 'Screen capture: 10x10' })
+  expect(messagesToOllama([
+    { role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } }] },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'computer_use', arguments: { action: 'capture' } } }] },
+    { role: 'tool', tool_call_id: 'c1', name: 'computer_use', content: shot },
+  ])).toEqual([
+    { role: 'user', content: 'Look', images: ['QUJD'] },
+    { role: 'assistant', content: '', tool_calls: [{ function: { name: 'computer_use', arguments: { action: 'capture' } } }] },
+    { role: 'tool', content: 'Screen capture: 10x10' },
+    { role: 'user', content: 'Screenshot attached by tool call c1:', images: ['QUJDRA=='] },
+  ])
+})
+
 test('Ollama client posts direct chat NDJSON and normalizes content, tool, and final deltas', async () => {
   let endpoint: URL | undefined
   let payload: Record<string, unknown> | undefined

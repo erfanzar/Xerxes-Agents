@@ -158,7 +158,10 @@ export function formatCaptureResult(capture: CaptureResult, maxElements = DEFAUL
     for (const el of shown) lines.push(`  [${el.index}] ${el.role}${el.label ? ` "${el.label}"` : ''}`)
     if (truncated) lines.push(`  ... (${all.length - shown.length} more elements)`)
   } else {
-    lines.push('', 'No interactable elements detected.')
+    // The built-in backend never looks for elements in a screenshot, so an empty list is not a finding.
+    lines.push('', capture.backend === 'macos' && capture.pngB64 !== undefined
+      ? 'Screenshot only: this backend does not list elements here. Use x/y from the image, or mode="ax" with app for read-only control labels.'
+      : 'No interactable elements detected.')
   }
   if (capture.warning) lines.push('', `Warning: ${capture.warning}`)
   const summary = lines.join('\n')

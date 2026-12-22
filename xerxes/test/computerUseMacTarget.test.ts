@@ -5,35 +5,43 @@ import { expect, test } from 'bun:test'
 import { MacOSComputerUsePort } from '../src/tools/computerUse/macosPort.js'
 import { ComputerUseSession } from '../src/tools/computerUse/backend.js'
 
-interface Node { pid: number; AXRole: string; AXTitle?: string; AXChildren?: Node[]; AXWindows?: Node[] }
+interface Node { pid: number; AXRole: string; AXTitle?: string; AXDescription?: string; AXChildren?: Node[]; AXWindows?: Node[] }
 const button: Node = { pid: 7, AXRole: 'AXButton', AXTitle: 'Save' }
 const windowNode: Node = { pid: 7, AXRole: 'AXWindow', AXTitle: 'private', AXChildren: [button] }
 const app = { activationPolicy: 0, localizedName: 'Notes', bundleIdentifier: 'com.example.notes', processIdentifier: 7 }
 const array = (rows: readonly unknown[]) => ({ count: rows.length, objectAtIndex: (i: number) => rows[i] })
 
+// Like real JXA: a CF result is an opaque function until ObjC.castRefToObject.
+const cfRef = (value: unknown) => () => value
+
 // Exercise the actual static script with an in-memory ObjC bridge, never osascript.
 function fake(apps = [app], windows = [windowNode]) {
   const calls: string[][] = [], reads: string[] = []
   const bridge = Object.assign((s: string) => s, {
-    NSWorkspace: { sharedWorkspace: { runningApplications: array(apps) } },
+    NSWorkspace: { sharedWorkspace: { runningApplications: array(apps), frontmostApplication: app } },
+    CGWindowListCopyWindowInfo: () => cfRef([{ kCGWindowOwnerPID: 7, kCGWindowNumber: 3, kCGWindowBounds: { X: 1, Y: 2, Width: 30, Height: 40 } }]),
     AXIsProcessTrusted: () => true,
     AXUIElementCreateApplication: (pid: number) => ({ pid, AXWindows: windows }),
     AXUIElementGetPid(node: Node, out: number[]) { out[0] = node.pid; return 0 },
     AXUIElementCopyAttributeValue(node: Node, key: keyof Node, out: unknown[]) {
-      reads.push(`${node.pid}:${node.AXRole}:${key}`); out[0] = node[key]; return out[0] === undefined ? -1 : 0
+      reads.push(`${node.pid}:${node.AXRole}:${key}`); out[0] = cfRef(node[key]); return node[key] === undefined ? -1 : 0
     },
     AXUIElementCopyAttributeValues(node: Node, key: 'AXWindows' | 'AXChildren', start: number, count: number, out: unknown[]) {
-      out[0] = array((node[key] ?? []).slice(start, start + count)); return 0
+      out[0] = cfRef(array((node[key] ?? []).slice(start, start + count))); return 0
     },
   })
   const port = new MacOSComputerUsePort({ platform: 'darwin', fileExists: () => true, runner: async argv => {
     calls.push([...argv])
     const run = new Function('$', 'ObjC', 'Ref', 'argv', `${argv[4]}\nreturn run(argv)`)
-    const stdout: string = run(bridge, { import() {}, unwrap: (s: string) => s }, () => [], argv.slice(5))
+    const stdout: string = run(bridge, { import() {}, unwrap: (s: unknown) => s, deepUnwrap: (v: unknown) => v, castRefToObject: (ref: () => unknown) => ref() }, () => [], argv.slice(5))
     return { code: 0, stderr: '', stdout }
   } })
   return { port, calls, reads }
 }
+
+test('the window check before a screenshot casts the native window list', async () => {
+  expect(await fake().port.windowStamp()).toBe('[7,[[7,3,1,2,30,40]]]')
+})
 
 test('named AX through the shared session accepts a verified bundle and reports the real app name', async () => {
   const session = new ComputerUseSession({ port: fake().port })
@@ -51,6 +59,14 @@ test('named AX reads only control labels in one process/window; no focus, pixels
   expect((await port.key({ key: 'Enter', captureAfter: true })).ok).toBe(false)
   expect(calls).toHaveLength(1); expect(calls[0]?.[0]).toBe('/usr/bin/osascript')
   expect(calls[0]?.[4]).not.toMatch(/activateWithOptions|CGEventPost|COM.EXAMPLE.NOTES/)
+})
+
+test('an untitled control is named by its description, with the same sensitive-label filter', async () => {
+  const icon = (AXDescription: string): Node => ({ pid: 7, AXRole: 'AXButton', AXTitle: '', AXDescription })
+  const { port } = fake([app], [{ ...windowNode, AXChildren: [icon('Search'), icon('Copy password'), { ...button, AXDescription: 'ignored' }] }])
+  expect((await port.capture({ app: 'Notes', mode: 'ax' })).elements).toEqual([
+    { index: 1, role: 'AXButton', label: 'Search' }, { index: 2, role: 'AXButton', label: 'Save' },
+  ])
 })
 
 test('Discord bundle alias reports the actual localized name for blocked-app checks', async () => {
