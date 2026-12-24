@@ -203,7 +203,6 @@ function profileClientsFor(d: typeof import('./cli/daemon.js')): ProfileClientBu
     fallback: (profile, model, resp) => createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(resp ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
     route: (profile, model, resp) => createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(resp ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
     planner: (profile, model, resp) => createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(resp ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
-    compaction: (profile, model, resp) => createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url, ...(resp ? { responses_api: true } : {}) }, profileSessionOptions(profile)),
     swarmWorker: (profile, model) => createLlmClient(model, { provider: profile.provider, api_key: profile.api_key, base_url: profile.base_url }, profileSessionOptions(profile)),
   }
 }

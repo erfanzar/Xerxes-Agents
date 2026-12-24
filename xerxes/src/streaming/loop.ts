@@ -317,7 +317,9 @@ export interface ContextReduction {
 
 export type ContextReducer = (
   messages: readonly ChatMessage[],
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  // Use the actual client, including any accepted credential switch, not a new session lookup.
+  llm: LlmClient,
 ) => Promise<ContextReduction>
 
 /** Rough size of a request in tokens (chars / 4) with WeakMap caching over messages and tools. */
@@ -690,7 +692,7 @@ export async function* runTurn(
       if (reduce && project && due) {
         yield { type: 'compaction', active: true }
         let reduced: Awaited<ReturnType<ContextReducer>> | undefined
-        try { reduced = await reduce(state.messages, signal) }
+        try { reduced = await reduce(state.messages, signal, llm) }
         finally {
           const didCompact = Boolean(reduced && reduced.tokensFreed > 0)
           yield {
@@ -985,7 +987,7 @@ export async function* runTurn(
             contextReductionAttempted = true
             yield { type: 'compaction', active: true }
             let reduction: Awaited<ReturnType<typeof reduceContextSafely>>
-            try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal) }
+            try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal, llm) }
             finally { yield { type: 'compaction', active: false } }
             contextReductionFailure = reduction.failure
             if (reduction.failure === undefined) {
@@ -1151,7 +1153,7 @@ export async function* runTurn(
         persistUnfinishedRound = undefined
         yield { type: 'compaction', active: true }
         let reduction: Awaited<ReturnType<typeof reduceContextSafely>>
-        try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal) }
+        try { reduction = await reduceContextSafely(dependencies.reduceContext, state.messages, signal, llm) }
         finally { yield { type: 'compaction', active: false } }
         signal?.throwIfAborted()
         if (reduction.failure === undefined) {
@@ -1996,9 +1998,10 @@ async function reduceContextSafely(
   reduce: ContextReducer,
   messages: readonly ChatMessage[],
   signal: AbortSignal | undefined,
+  llm: LlmClient,
 ): Promise<{ readonly messages: ChatMessage[]; readonly failure?: undefined } | { readonly failure: string }> {
   let reduction: ContextReduction
-  try { reduction = await reduce(messages, signal) } catch (error) { return { failure: errorMessage(error) } }
+  try { reduction = await reduce(messages, signal, llm) } catch (error) { return { failure: errorMessage(error) } }
   if (reduction.tokensFreed <= 0) return { failure: 'it freed no space' }
   return { messages: [...reduction.messages] }
 }

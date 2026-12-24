@@ -99,6 +99,7 @@ describe('typed risk card previews', () => {
     expect(on).toContain('>Turn off<'); expect(on).toContain('cancel pending steps')
     expect(on).toContain('native agents and subagents')
     expect(on).toContain('screenshots')
+    expect(on).toMatch(/background.*foreground/)
   })
 
   test('autonomous computer control switch is off by default, needs screen control, and says what still asks', () => {
@@ -114,6 +115,7 @@ describe('typed risk card previews', () => {
     const on = renderToStaticMarkup(<AutonomousComputerControlView state={{ enabled: true, available: true, autonomous: true }} busy={false} onChange={() => undefined} />)
     expect(on).toContain('aria-checked="true"'); expect(on).toContain('switch is-on'); expect(on).toContain('run without a Confirm card')
     expect(on).toContain('native agents')
+    expect(on).toContain('foreground')
   })
 })
 

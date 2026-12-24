@@ -350,7 +350,7 @@ test('schema-aware repairToolCall normalizes aliases, scalar literals, and fence
 
   expect(requests).toHaveLength(2); expect(requests[0]?.description).toContain('WITHOUT TESTS (skip_tests requested).')
   // The approval shows the exact repaired arguments: numbers, not the strings the model sent.
-  expect(requests[1]?.description).toBe(`Approve this invocation only: computer_use\n${JSON.stringify({ action: 'click', x: 120, y: 340 }, null, 2)}`)
+  expect(requests[1]?.description).toBe(`Approve this invocation only: computer_use\nMay bring the target window to the foreground if needed.\n${JSON.stringify({ action: 'click', x: 120, y: 340 }, null, 2)}`)
 })
 
 test('identical failing tool-call loop guard nudges on repeat and stops runaway loops while preserving recovery', async () => {

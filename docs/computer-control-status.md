@@ -1,4 +1,33 @@
-# Computer control status — 2026-12-22
+# Computer control status — 2026-12-24
+
+## 0.10.8: CuaDriver only
+
+CuaDriver is now the only backend, and Xerxes installs version 0.84.1 itself (`src/runtime/cuaDriverInstall.ts`). The built-in macOS script backend described below, with its files `macosPort.ts` and `macosScripts.ts` and their tests, has been removed. The sections below are kept as the record of the earlier work; their line numbers refer to that code.
+
+- The adapter follows the 0.84.1 reference: structured elements are requested explicitly, elements are addressed by token only, and the frontmost window is the one with the highest `z_index`.
+- `ok` now means the input was sent. `outcome` is `verified` when Xerxes or the driver confirmed the effect. Earlier, every unconfirmed input was reported as a failure.
+- A capture returned by `capture_after` serves the next input. An invalid follow-up image no longer hides an acknowledged input. An empty observation cannot authorize input. Only `focus_app` may launch an app.
+- Named captures can recheck a stale window ID and retry a transient accessibility failure. If the current Space contains only a hidden, unresolved surface, a single identifiable sibling in the same process can be shown with a warning. Input stays bound to that window and is never redirected or replayed.
+- Xerxes defaults to `delivery_mode: "background"` for clicks, drags, scrolls, text and keys. Window hover uses the agent cursor; `set_value` uses an accessibility token. Neither accepts a window delivery flag. Desktop captures are for inspection only.
+- When a route is known to require foreground control before dispatch, or CuaDriver specifically reports that it sent nothing, the same native approval can cover one foreground attempt. Xerxes checks consent, activity, the exact window and the relevant controls or pixels again. Acknowledgements, ambiguous errors, partial input and user takeover do not trigger replay. A rejected drag or compound scroll is not retried automatically.
+- A single local Confirm click can put Xerxes back in front. Xerxes rechecks the intended window and its element, keyboard target or pixels before continuing. Additional clicks, keystrokes or later pointer movement still stop foreground delivery. Autonomous actions have no confirmation-click allowance.
+- `focus_app` can ask CuaDriver to open an app even when the process is already running but has no usable window. It waits briefly for a matching window and targets it by process and window ID. A new named capture must confirm the same frontmost window before the next input can use the explicit focus request. Later inputs prefer the background again.
+- Native input no longer requires an idle Mac for supported actions in a separately verified background app. The process and window must match the named capture. Ambiguous window order, foreground takeover and changes to a targeted control stop dispatch. Process-directed background input requires one eligible window, even for typing with a token. Shared shortcuts and Superagent keep their stricter activity checks.
+- Acknowledged scrolls and Page Up/Down are compared with subsequent observations. Two stationary attempts block another matching input, and an A–B–A–B cycle blocks the next return. History belongs to the session and uses fingerprints, not saved images. Named AX/SOM captures can show up to 4,096 UTF-16 units of one unprotected static text label at a time.
+- At startup the runtime checks CuaDriver's two macOS permissions and offers setup if one is off: the Desktop app's own window when available (`src/desktop/main/permissionSetup.ts`), otherwise CuaDriver's guide. Requests are scoped to the selected driver (`src/runtime/permissionSetupInbox.ts`). Closing setup cancels pending work. The sheet was measured in 48 browser fixtures, not with real System Settings.
+- macOS grants do not enable Screen control. Native approvals belong to the initiating socket or its lease, not every observer. Turning Screen control off cancels pending approvals and withdraws pending setup requests from agents. The runtime checks consent again during provisioning and before each driver call, including retries.
+- The permissions are read before CuaDriver's server is started for an agent, because starting it without them opens its own window.
+
+Offline tests cover this with a fake driver. It was also checked live on one Mac (macOS 27.3, Apple silicon) with the real CuaDriver 0.84.1:
+
+- `xerxes install --cua-driver` installed the driver, and a runtime started with a temporary home opened the permission guide.
+- In a throwaway TextEdit file, a `som` capture returned an image and 15 controls. An element click, typing into an element and `command+s` were reported as `verified`, and the typed text was in the saved file. A pixel click and `command+w` were sent, with outcome `unknown`. The front app did not change.
+- A separate Calculator run through the installed runtime confirmed the displayed number after clicks and after clearing it. That runtime predates the latest safety changes.
+- Read-only Safari check with the updated adapter: the first hidden surface twice returned no AX controls. A second window returned 235 elements. A fresh read of that same window matched 107 of 107 candidate controls. Neither read requested pixels. Finder had no usable window; that is distinct from a disconnected driver.
+
+The installed driver's public action schemas and active-app metadata were checked without sending input. In a separate background test, CuaDriver reported a running TextEdit process but no windows. No input was sent in that test. The new window recovery, foreground delivery, concurrent-use and scroll cases ran against simulated windows. Live focus behavior and simultaneous owner and agent input on the updated build, the automatic download at startup, the CuaDriver step in `scripts/install.sh`, a real missing-grant Desktop setup and a full model → owner Confirm → app interaction remain unverified. The checks below describe earlier versions, not the current adapter.
+
+## Historical checks before the CuaDriver-only change
 
 Offline verification on `release/v0.10.5`, including the existing uncommitted changes. This is not a live macOS certification. Source references below are relative to `xerxes/`.
 

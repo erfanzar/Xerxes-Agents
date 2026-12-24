@@ -4,13 +4,13 @@
 import { expect, test } from 'bun:test'
 
 import { isScreenshotToolResult, omittedScreenshotMarker, supersedeScreenshotToolResults } from '../src/context/screenshotSuperseder.js'
-import { ClientError, ConfigurationError, ValidationError } from '../src/core/errors.js'
+import { ClientError, ConfigurationError } from '../src/core/errors.js'
 import type { ToolExecutor } from '../src/executors/toolRegistry.js'
 import type { CompletionRequest, LlmClient, LlmDelta } from '../src/llms/client.js'
 import { createAgentState } from '../src/streaming/events.js'
 import { runTurn } from '../src/streaming/loop.js'
 import { normalizeCaptureResult, type CaptureResult } from '../src/tools/computerUse/backend.js'
-import { MacOSComputerUsePort, resolveComputerUseCaptureBounds, type MacOSCommandRunner, type MacOSComputerUsePortOptions } from '../src/tools/computerUse/macosPort.js'
+import { resolveComputerUseMaxEdge } from '../src/tools/computerUse/host.js'
 import { formatCaptureResult } from '../src/tools/computerUse/tool.js'
 import type { ChatMessage } from '../src/types/messages.js'
 import type { ToolDefinition } from '../src/types/toolCalls.js'
@@ -19,65 +19,16 @@ import { toolCall } from './support/mockProvider.js'
 const PNG_HEADER_B64 = 'iVBORw0KGgo='
 const JPEG_HEADER_B64 = '/9j/4AAQSkZJRg=='
 
-function fakeRunner(failConvert = false): { readonly calls: string[][]; readonly runner: MacOSCommandRunner } {
-  const calls: string[][] = []
-  const runner: MacOSCommandRunner = async argv => {
-    calls.push([...argv])
-    const exe = argv[0] ?? ''; const script = argv[4] ?? ''
-    if (exe.endsWith('osascript') && script.includes('NSScreen')) return { code: 0, stderr: '', stdout: '1800,1169,2\n' }
-    if (exe.endsWith('sips') && argv.includes('-g')) return { code: 0, stderr: '', stdout: '/tmp/xerxes-cua-test.png\n  pixelWidth: 3600\n  pixelHeight: 2338\n' }
-    if (failConvert && exe.endsWith('sips') && argv.includes('--out')) return { code: 1, stderr: 'no writable codec', stdout: '' }
-    return { code: 0, stderr: '', stdout: '' }
-  }
-  return { calls, runner }
-}
-
-const makePort = (fake: ReturnType<typeof fakeRunner>, extra: MacOSComputerUsePortOptions = {}) => new MacOSComputerUsePort({
-  fileExists: () => true, platform: 'darwin', readFile: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
-  removeFile: async () => undefined, runner: fake.runner, tmpDir: '/tmp', uniqueId: () => 'test', ...extra,
-})
-
 const screenshotPayload = (w: number, h: number, b64: string) => JSON.stringify({
   _multimodal: true, text_summary: `Screen capture: ${w}x${h}`,
   content: [{ type: 'text', text: `Screen capture: ${w}x${h}` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${b64}` } }],
 })
 
-test('capture bounds honor maxCaptureEdge and jpegQuality options in the sips pipeline', async () => {
-  const fake = fakeRunner()
-  const cap = await makePort(fake, { jpegQuality: 50, maxCaptureEdge: 800 }).capture({ mode: 'vision' })
-  expect(cap.width).toBe(800); expect(cap.height).toBe(520); expect(cap.mediaType).toBe('image/jpeg')
-  const conv = fake.calls.at(-1)
-  expect(conv?.[0]).toBe('/usr/bin/sips'); expect(conv).toContain('formatOptions')
-  expect(conv?.[conv.indexOf('formatOptions') + 1]).toBe('50'); expect(conv).toContain('520'); expect(conv).toContain('800')
-})
-
-test('port rejects out-of-range capture bounds instead of silently clamping', () => {
-  expect(() => makePort(fakeRunner(), { maxCaptureEdge: 10 })).toThrow(ValidationError)
-  expect(() => makePort(fakeRunner(), { jpegQuality: 0 })).toThrow(ValidationError)
-  expect(() => makePort(fakeRunner(), { jpegQuality: 101 })).toThrow(ValidationError)
-})
-
-test('capture falls back honestly: original PNG kept with a size warning when re-encode fails', async () => {
-  const fake = fakeRunner(true)
-  const cap = await makePort(fake).capture({ mode: 'vision' })
-  expect(cap.mediaType).toBe('image/png'); expect(cap.width).toBe(3600); expect(cap.height).toBe(2338)
-  expect(cap.warning).toContain('could not be downscaled'); expect(cap.warning).toContain('3600x2338')
-  await makePort(fake).capture({ mode: 'vision' })
-})
-
-test('resolveComputerUseCaptureBounds wires env and settings with env precedence', () => {
-  expect(resolveComputerUseCaptureBounds({}, {})).toEqual({ jpegQuality: 70, maxCaptureEdge: 1568 })
-  expect(resolveComputerUseCaptureBounds({ computer_use_max_edge: 1024 }, {})).toEqual({ jpegQuality: 70, maxCaptureEdge: 1024 })
-  expect(resolveComputerUseCaptureBounds({}, { XERXES_COMPUTER_USE_MAX_EDGE: '800' })).toEqual({ jpegQuality: 70, maxCaptureEdge: 800 })
-  expect(resolveComputerUseCaptureBounds({}, { XERXES_COMPUTER_USE_JPEG_QUALITY: '55' })).toEqual({ jpegQuality: 55, maxCaptureEdge: 1568 })
-  expect(resolveComputerUseCaptureBounds({ computer_use_max_edge: 1024 }, { XERXES_COMPUTER_USE_MAX_EDGE: '800' }).maxCaptureEdge).toBe(800)
-})
-
-test('resolveComputerUseCaptureBounds fails typed on invalid values', () => {
-  expect(() => resolveComputerUseCaptureBounds({}, { XERXES_COMPUTER_USE_MAX_EDGE: 'abc' })).toThrow(ConfigurationError)
-  expect(() => resolveComputerUseCaptureBounds({}, { XERXES_COMPUTER_USE_MAX_EDGE: '100' })).toThrow(ConfigurationError)
-  expect(() => resolveComputerUseCaptureBounds({}, { XERXES_COMPUTER_USE_JPEG_QUALITY: '0' })).toThrow(ConfigurationError)
-  expect(() => resolveComputerUseCaptureBounds({ computer_use_jpeg_quality: 'high' }, {})).toThrow(ConfigurationError)
+test('the capture size limit reads env before settings and fails typed on invalid values', () => {
+  expect(resolveComputerUseMaxEdge({}, {})).toBe(1568)
+  expect(resolveComputerUseMaxEdge({ computer_use_max_edge: 1024 }, {})).toBe(1024)
+  expect(resolveComputerUseMaxEdge({ computer_use_max_edge: 1024 }, { XERXES_COMPUTER_USE_MAX_EDGE: '800' })).toBe(800)
+  for (const bad of ['abc', '100', '9000']) expect(() => resolveComputerUseMaxEdge({}, { XERXES_COMPUTER_USE_MAX_EDGE: bad })).toThrow(ConfigurationError)
 })
 
 test('normalizeCaptureResult rejects oversized base64 with a typed error, never truncation', () => {

@@ -235,6 +235,8 @@ export interface SubmitTurnOptions {
   readonly goalRound?: number;
   readonly announceSuppressedTurn?: boolean;
   readonly userAuthored?: boolean;
+  /** Server-side transport check for interactive confirmation, not unattended authority. */
+  readonly nativeSocketTurn?: true;
   readonly localSuperagentDelegated?: boolean;
 }
 
@@ -1129,7 +1131,7 @@ export class InMemoryDaemonRuntime implements DaemonRuntime {
         ...(processed.mentionedFiles.length ? { mentioned_files: processed.mentionedFiles } : {}),
       },
     });
-    const localOwnerTurn = options.userAuthored === true && !options.actor && !options.origin && !options.localSuperagentDelegated
+    const localOwnerTurn = options.nativeSocketTurn === true && options.userAuthored === true && !options.actor && !options.origin && !options.localSuperagentDelegated
       && options.goalRound === undefined;
     const releaseInteractions = this.options.interactions?.bind(session.id, emitSessionEvent, localOwnerTurn);
     const afterTurn: Array<() => void> = [];

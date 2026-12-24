@@ -69,7 +69,6 @@ import { AgentsCard } from './AgentsCard.js'
 import { SectionsMenu } from './SectionsMenu.js'
 import { parseGoal } from './goalText.js'
 import { AppUpdatePrompt } from './AppUpdatePrompt.js'
-import { MacPermissionsNotice } from './MacPermissionsPanel.js'
 import { HubHealthNotice } from './HubHealthNotice.js'
 export { SessionDiagnostics } from './SessionDiagnostics.js'
 import { ErrorBoundary } from './ErrorBoundary.js'
@@ -564,7 +563,7 @@ export function Shell({ snap }: { snap: Snapshot }): ReactElement {
       <DesktopNotifications />
       <FindBar /><Shortcuts /><Announcer snap={snap} /><SettingsModal snap={snap} /><AppUpdatePrompt update={snap.appUpdate} />
       </LiveVoiceHost>
-      <div className="notice-stack"><HubHealthNotice /><MacPermissionsNotice wanted={snap.computerUseWanted} /></div>
+      <div className="notice-stack"><HubHealthNotice /></div>
       {snap.taskModalOpen && <TaskModal snap={snap} />}
       {snap.paletteOpen && <CommandPalette snap={snap} />}
       {snap.searchOpen && <SessionSearch snap={snap} />}

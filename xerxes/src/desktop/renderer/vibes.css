@@ -1080,7 +1080,7 @@
     & .terminal-row__command{display:block;font:500 var(--ui-font)/1.4 var(--mono);color:var(--x-title);background:transparent;border:0;padding:0;white-space:pre-wrap;overflow-wrap:anywhere}
     & :is(.terminal-row__actions .chipbtn,.pcard__actions .chipbtn,.tiercard__clear,.settings-model){display:inline-flex;align-items:center;justify-content:center;gap:6px;height:28px;min-height:28px;padding:0 12px;border:1px solid var(--x-hairline);border-radius:999px;background:var(--x-chip);color:var(--x-title);font:500 var(--ui-small)/1 var(--sans);transition:background-color var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out)}
     & .pcard.pcard--add{width:100%;padding:14px 16px;border:1px dashed var(--x-separator);border-radius:var(--r-md);background:transparent;text-align:left;cursor:pointer;transition:background-color var(--dur-fast) var(--ease-out),border-color var(--dur-fast) var(--ease-out);&:hover:not(:disabled){background:var(--x-selected);border-color:var(--x-accent)}}
-    & .macperm-status{display:inline-flex;align-items:center;height:auto;margin-left:8px;padding:0;border-radius:0;font:500 var(--ui-small)/1 var(--sans);background:transparent;color:var(--x-meta);border:0}
+    & .macperm-status{display:inline-flex;align-items:center;height:auto;margin:0 6px 0 0;padding:0;border-radius:0;white-space:nowrap;font:400 var(--ui-small)/1 var(--sans);background:transparent;color:var(--x-meta);border:0}
     & :is(input[type='text'],input[type='password'],input[type='search'],input[type='number'],input:not([type]),.palette__in,.combo-field__input):hover:not(:disabled,:focus),& select:hover:not(:disabled),& .select-field__trigger:hover:not(:disabled),& .select-field.is-open .select-field__trigger,& .modecard:hover{border-color:var(--x-separator)}
     & .select-field__trigger{height:36px;min-height:36px;padding:0 10px 0 12px;border:1px solid var(--x-hairline);border-radius:var(--r-sm,8px);background:var(--x-sunken);color:var(--x-title);font:400 var(--ui-font)/1.3 var(--sans);box-shadow:none}
     & .seg button{height:28px;padding:0 11px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--x-secondary);font:400 var(--ui-font)/1 var(--sans);white-space:nowrap;transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out);&.is-on{background:var(--x-selected);border:0;color:var(--x-title);font-weight:500;box-shadow:none}}
@@ -1099,7 +1099,7 @@
   @media (max-width:700px){
     & .modal[data-active-tab] .modal__side :is(.settings-search__kbd,.mtab__icon){display:none}
   }
-  & .settings-topbar__sep{color:var(--x-meta);opacity:.5}
+  & .settings-topbar__sep{color:var(--x-meta)}
   & .settings-topbar__current{color:var(--x-title);font-weight:400}
   & .settings-topbar__close{display:inline-grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--r-sm);background:transparent;color:var(--x-meta);cursor:pointer;transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out)}
   & .modal__main :is(.settings-group--padded>.field,.hubphone__title-row>.modal__title),& .shortcuts__group dt{margin:0}
@@ -1152,8 +1152,7 @@
   & .modal__main{
     & .macperm-status--granted{background:transparent;border:0;color:var(--x-done)}
     & .macperm-status--denied{background:transparent;border:0;color:var(--x-failed-text)}
-    & .macperm-remind{display:inline-flex;align-items:center;gap:8px;font:400 var(--ui-font)/1.4 var(--sans);color:var(--x-secondary);cursor:pointer}
-    & .macperm-note{margin:10px 0 0;font:400 var(--ui-small)/1.5 var(--sans);color:var(--x-meta)}
+    & .macperm-note{margin:0 0 0 auto;font-variant-numeric:tabular-nums;font:400 var(--ui-small)/1.5 var(--sans);color:var(--x-meta)}
     & .hubphone__status-badge{display:inline-flex;align-items:center;gap:7px;height:auto;padding:0;border-radius:0;border:0;background:transparent;font:500 var(--ui-small)/1 var(--sans);color:var(--x-secondary);flex:none}
     & .hubphone__status-badge--live{border:0;background:transparent;color:var(--x-title)}
     & .hubphone__health--online{color:var(--x-done);font-weight:500}

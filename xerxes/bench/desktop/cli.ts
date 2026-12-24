@@ -93,7 +93,7 @@ export async function exercise(scenario: Scenario): Promise<Receipt> {
   const host = new MacOSComputerUseHost({ platform: 'darwin', hostAvailable: () => true, fileExists: () => true,
     inputActivity: () => String(activity), createDriver: () => driver })
   try {
-    const session = host.toolOptions({ computer_use_backend: 'cua' }, {})?.session
+    const session = host.toolOptions({}, {})?.session
     if (!session) throw Error('No fake session')
     // Exercise the injected receiver directly, not the daemon owner broker.
     const options = { session }
@@ -106,7 +106,7 @@ export async function exercise(scenario: Scenario): Promise<Receipt> {
     try {
       const out = executeCard ? await executeCard() : await computerUse({ action: 'click', element: 1, capture_after: true }, { metadata: {} }, options, controller.signal)
       acknowledged = 'dispatch' in out && out.dispatch === 'acknowledged'
-      if (!('outcome' in out) || (out.outcome !== 'unknown' && out.outcome !== 'verified') || !('ok' in out) || out.ok !== (out.outcome === 'verified')) throw Error('Inconsistent action report')
+      if (!('outcome' in out) || (out.outcome !== 'unknown' && out.outcome !== 'verified') || !('ok' in out) || typeof out.ok !== 'boolean' || (out.outcome === 'verified' && !out.ok)) throw Error('Inconsistent action report')
       status = out.outcome
     } catch (error) {
       if (controller.signal.aborted && error === controller.signal.reason) status = 'cancelled'

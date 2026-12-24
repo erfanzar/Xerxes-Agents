@@ -7,6 +7,7 @@ import { join } from 'node:path'
 
 import { BUILTIN_AGENTS, type AgentDefinition } from '../src/agents/definitions.js'
 import { estimateContextTokens } from '../src/context/windowUsage.js'
+import { compactionCompletionPort } from '../src/daemon/compactionRunner.js'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { InMemoryDaemonRuntime, type DaemonEvent, type DaemonSession } from '../src/daemon/runtime.js'
 import { AgentTurnRunner, SessionPromptSnapshots, deferredSurfaceForAgent } from '../src/daemon/turnRunner.js'
@@ -136,6 +137,67 @@ test("compaction is handed the turn's own session, so it reaches the provider th
   await rt.submitTurn(mine.sessionKey, 'continue', () => {})
   expect(seen).toEqual([`${mine.id}:openrouter`])
 }))
+
+test('mid-turn compaction uses the active local route and its outbound gate, not the cloud session default', async () => {
+  const cloud = capturingLlm(), local = capturingLlm('summary')
+  const checked: string[] = []
+  const summaries: string[] = []
+  const session = mkSession('private-route', { model: 'cloud-model', metadata: { provider_profile: 'cloud' } })
+  session.messages = [{ role: 'user', content: 'private history '.repeat(50_000) }]
+  const runner = new AgentTurnRunner({
+    model: 'cloud-model', llm: cloud.client,
+    routeForSession: () => ({ ok: true, model: 'local-model', profile: 'private', trust: 'local', routeId: 'offline', reason: 'private',
+      provider: { llm: local.client, contextLimit: () => 100_000, maxOutputTokens: () => 8192 } }),
+    outboundGateForSession: () => ({ provider: 'cloud', trust: 'cloud', purpose: 'turn', gate: { async check(request) {
+      checked.push(`${request.purpose}:${request.trust}:${request.provider}:${request.model}`)
+      return { allow: true, decision: 'sent' }
+    } } }),
+    reduceContext: async (messages, signal, _owner, target) => {
+      summaries.push(`${target?.model}:${target?.contextLimit}:${target?.maxOutputTokens}`)
+      const summarize = compactionCompletionPort(target.llm, target.model, undefined, signal, target.provider)
+      await summarize({ prompt: 'private history', maxTokens: 512, temperature: 0, stream: false })
+      return { messages: messages.slice(-1), tokensFreed: 150_000 }
+    },
+  })
+  await drainRun(runner, session, 'continue')
+  expect(summaries).toEqual(['local-model:100000:8192'])
+  expect(checked).toEqual(['compaction:local:private:local-model', 'turn:local:private:local-model'])
+  expect(local.requests.map(r => r.model)).toEqual(['local-model', 'local-model'])
+  expect(cloud.requests).toHaveLength(0)
+  expect(session.model).toBe('cloud-model')
+})
+
+test('a pinned Opus turn never borrows the workspace window before or after Claude reports its own', async () => {
+  const model = 'claude-code/opus'
+  const usage = { inputTokens: 2_500, cacheReadTokens: 80_000, outputTokens: 100 }
+  for (const reported of [undefined, 1_000_000, 120_000]) {
+    let window: number | undefined
+    let reductions = 0
+    let calls = 0
+    const llm: LlmClient = { async *stream() {
+      if (++calls === 1) {
+        window = reported
+        yield { toolCalls: [toolCall('ReadFile', { file_path: 'test.txt' })], usage }
+      } else yield { content: 'done' }
+    } }
+    const runner = new AgentTurnRunner({
+      model: 'workspace-default', llm: textLlm(), contextLimit: 131_072, autoCompactThreshold: () => 0.6,
+      resolveSessionProvider: () => ({ llm, contextLimit: () => window }),
+      permissionMode: 'accept-all', tools: [readTool], toolExecutor: { execute: async () => 'ok' },
+      reduceContext: async messages => { reductions++; return { messages, tokensFreed: 0, nothingToCompact: true } },
+    })
+    const session = mkSession('pinned-opus', { model, metadata: { provider_profile: 'claude-code' } })
+    // Keep the first request below 60% of the workspace window; the second is calibrated
+    // against Claude's measured 82.5k input, including cached tokens.
+    session.messages = [{ role: 'user', content: 'previous conversation '.repeat(8_000) }]
+    const events = await drainRun(runner, session, 'continue')
+    expect(calls).toBe(2)
+    expect(reductions).toBe(reported === 120_000 ? 1 : 0)
+    const status = events.find(e => e.type === 'status_update' && e.payload.context_tokens === 82_600)
+    expect(status).toBeDefined()
+    expect(status?.payload.max_context).toBe(reported)
+  }
+})
 
 test('a model whose output ceiling is half its window is not compacted at 40% full, and its reply is fitted to the room left', async () => {
   const win = 524_288

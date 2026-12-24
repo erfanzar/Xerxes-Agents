@@ -58,7 +58,7 @@ async function buildDesktop(): Promise<void> {
 
   await Promise.all([
     runBunBuild({
-      entrypoints: ['main', 'orb', 'artemis', 'screenLook'].map(name => join(PACKAGE_DIR, `src/desktop/renderer/${name}.tsx`)),
+      entrypoints: ['main', 'orb', 'artemis', 'screenLook', 'permissionSetup'].map(name => join(PACKAGE_DIR, `src/desktop/renderer/${name}.tsx`)),
       outdir: rendererOutput, target: 'browser', format: 'esm', splitting: true, minify: true,
       define: {
         'process.env.NODE_ENV': JSON.stringify('production'),
@@ -75,7 +75,7 @@ async function buildDesktop(): Promise<void> {
     }, 'desktop main-process build'),
     // Sandboxed preload must be CJS: package.json sets "type": "module".
     runBunBuild({
-      entrypoints: ['preload', 'orbPreload', 'artemisPreload', 'screenLookPreload'].map(name => join(PACKAGE_DIR, `src/desktop/${name}.ts`)),
+      entrypoints: ['preload', 'orbPreload', 'artemisPreload', 'screenLookPreload', 'permissionSetupPreload'].map(name => join(PACKAGE_DIR, `src/desktop/${name}.ts`)),
       outdir: outputDirectory, target: 'node', format: 'cjs', minify: true, external: ['electron'],
     }, 'desktop preload build'),
   ])
@@ -86,7 +86,7 @@ async function buildDesktop(): Promise<void> {
       name: 'xerxes-agents-desktop', productName: 'Xerxes Agents', version: desktopVersion, private: true, type: 'module', main: 'main.js',
     }, null, 2)}\n`, 'utf8'),
     writeFile(join(rendererOutput, 'theme.css'), themeStylesheet(), 'utf8'),
-    ...['orb.html', 'orb.css', 'artemis.html', 'artemis.css', 'screenLook.html', 'screenLook.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
+    ...['orb.html', 'orb.css', 'artemis.html', 'artemis.css', 'screenLook.html', 'screenLook.css', 'permissionSetup.html', 'permissionSetup.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
     ...['index.html', 'app.css', 'atelier.css', 'layout.css', 'vibes.css', 'neo.css'].map(a => cp(join(rendererSrc, a), join(rendererOutput, a))),
     cp(join(rendererSrc, 'backgrounds'), join(rendererOutput, 'backgrounds'), { recursive: true }),
     cp(join(PACKAGE_DIR, 'node_modules/@xterm/xterm/css/xterm.css'), join(rendererOutput, 'xterm.css')),

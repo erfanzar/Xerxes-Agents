@@ -322,6 +322,27 @@ test("a session pinned to one profile keeps its window when the active profile s
   }
 });
 
+test("a pinned model with an unknown window cannot borrow another profile's compaction budget", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "xerxes-bun-unknown-window-"));
+  const profileStore = new ProfileStore(join(directory, "profiles.json"));
+  const model = "shared-custom-model";
+  profileStore.save({ apiKey: "", baseUrl: "https://first.example/v1", model, name: "first", provider: "openai" });
+  profileStore.save({ apiKey: "", baseUrl: "https://second.example/v1", model, name: "second", provider: "openai" });
+  profileStore.updateModelCapabilities("second", model, { contextLimit: 131_072 });
+  const runtime = new InMemoryDaemonRuntime(undefined, { currentProjectDirectory: directory, model, sessionDirectory: join(directory, "sessions") });
+  const server = new DaemonServer({ skillDirectories: [], profileStore, runtime, socketPath: join(directory, "daemon.sock") });
+  const client = SocketTestClient.inMemory(server);
+  try {
+    const session = await runtime.openSession("unknown-window");
+    session.metadata.provider_profile = "first";
+    const params = { session_key: session.sessionKey };
+    expect((await client.rpc("session.status", params)).result?.session).toMatchObject({ model, context_limit: 0, max_context: 0 });
+    expect((await client.rpc("slash", { ...params, command: "/budget" })).result).toMatchObject({ context_limit: 0, prompt_budget: 0 });
+  } finally {
+    client.close(); await server.stop(); await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("session model remains selected after a session reasoning change", async () => {
   const directory = await mkdtemp(join(tmpdir(), "xerxes-bun-session-config-")); const socketPath = join(directory, "daemon.sock")
   const profileStore = new ProfileStore(join(directory, "profiles.json"));
@@ -1329,7 +1350,7 @@ test("daemon resumes only initialize resume IDs and lists saved sessions separat
     await client.next(eventFrame("status_update"));
     const resumed = await client.rpc("initialize", { resume_session_id: firstSessionId, session_key: "ignored-slot", project_dir: directory, });
     expect(resumed.result).toMatchObject({
-      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.7", provider_account_isolation_v1_supported: true,
+      ok: true, daemon_protocol: 35, daemon_build_id: expect.any(String), daemon_version: "0.10.8", provider_account_isolation_v1_supported: true,
       session: { id: firstSessionId, key: firstSessionId, messages: 2 }
     });
     await client.next(eventFrame("init_done")); await client.next(eventFrame("status_update"))

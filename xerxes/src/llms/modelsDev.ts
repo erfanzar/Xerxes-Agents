@@ -200,9 +200,33 @@ export function reportModelCapability(provider: string, model: string, capabilit
   const k = reportKey(provider, model); reported.set(k, { ...reported.get(k), ...capability })
 }
 export const reportedModelCapability = (provider: string, model: string): LiveModelCapability | undefined => reported.get(reportKey(provider, model))
-export const clearReportedCapabilities = (): void => { reported.clear() }
+export const clearReportedCapabilities = (): void => { reported.clear(); endpointImageInput.clear() }
+
+// Image support belongs to the server, not only the model: one server can run a vision model text-only.
+const endpointImageInput = new Map<string, boolean>()
+const imageKey = (baseUrl: string | undefined, model: string): string | undefined => {
+  const ep = endpointKey(baseUrl)
+  return ep === undefined ? undefined : `${ep}\u0000${model.trim()}`
+}
+/** Record what a server's model list states; undefined forgets an earlier statement. */
+export function reportImageInput(baseUrl: string | undefined, model: string, imageInput: boolean | undefined): void {
+  const k = imageKey(baseUrl, model)
+  if (k === undefined) return
+  if (imageInput === undefined) endpointImageInput.delete(k)
+  else endpointImageInput.set(k, imageInput)
+}
+export function reportedImageInput(baseUrl: string | undefined, model: string): boolean | undefined {
+  const k = imageKey(baseUrl, model)
+  return k === undefined ? undefined : endpointImageInput.get(k)
+}
 
 export function wireCapability(query: ModelsDevQuery & { readonly provider: string }): LiveModelCapability {
+  const known = providerCapability(query), bare = reportKey(query.provider, query.model).split('\u0000')[1] ?? query.model
+  const imageInput = reportedImageInput(query.baseUrl, query.model) ?? reportedImageInput(query.baseUrl, bare)
+  return imageInput === undefined ? known : { ...known, imageInput }
+}
+
+function providerCapability(query: ModelsDevQuery & { readonly provider: string }): LiveModelCapability {
   const own = reported.get(reportKey(query.provider, query.model)), catalog = modelsDev.find(query)
   if (!own) return catalog ?? {}
   if (!catalog) return own

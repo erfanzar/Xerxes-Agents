@@ -461,6 +461,7 @@ export class DaemonServer {
   private readonly sessionOwnedClients = new WeakSet<DaemonTransportConnection>();
   private readonly questionReviewClients = new WeakSet<DaemonTransportConnection>();
   private readonly sessionTurnOwners = new WeakSet<DaemonTransportConnection>();
+  private readonly sessionTurnOrigins = new WeakMap<DaemonTransportConnection, DaemonTransportConnection>();
   private readonly privateTurnOwners = new WeakSet<DaemonTransportConnection>();
   private readonly sessionObservers = new Set<DaemonTransportConnection>();
   private readonly eventJournal: TransportEventJournal;
@@ -801,6 +802,8 @@ export class DaemonServer {
       for (const model of Object.keys(profile.model_capabilities ?? {})) {
         const reasoning = mBridgeProfiles().reportedModelReasoning(profile, model), cost = mBridgeProfiles().reportedModelCost(profile, model);
         if (reasoning || cost) mLlmsModelsDev().reportModelCapability(profile.provider, model, { ...(reasoning ? { reasoning } : {}), ...(cost ? { cost } : {}) });
+        const imageInput = profile.model_capabilities?.[model]?.image_input;
+        if (imageInput !== undefined) mLlmsModelsDev().reportImageInput(profile.base_url, model, imageInput);
       }
     }
     this.providerModelDiscovery = options.providerModelDiscovery ?? {
@@ -4970,8 +4973,10 @@ export class DaemonServer {
     for (const m of models) {
       if (m.contextLimit !== undefined) this.discoveredContextLimits.set(discoveredContextKey(profile, m.id), m.contextLimit);
       mLlmsModelsDev().reportModelCapability(profile.provider, m.id, { ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(m.cost ? { cost: m.cost } : {}), ...(m.dynamicTools === undefined ? {} : { dynamicTools: m.dynamicTools }) });
+      mLlmsModelsDev().reportImageInput(profile.base_url, m.id, m.imageInput);
       capabilities[m.id] = {
         ...(m.contextLimit === undefined ? {} : { context_limit: m.contextLimit }),
+        ...(m.imageInput === undefined ? {} : { image_input: m.imageInput }),
         ...(m.maxOutputTokens === undefined ? {} : { max_output_tokens: m.maxOutputTokens }),
         ...(m.displayName ? { display_name: m.displayName } : {}),
         ...(m.reasoning ? { reasoning: { supported: m.reasoning.supported, can_disable: m.reasoning.canDisable, efforts: m.reasoning.efforts, ...(m.reasoning.defaultEffort ? { default_effort: m.reasoning.defaultEffort } : {}) } } : {}),
@@ -4990,7 +4995,7 @@ export class DaemonServer {
     if (session && this.acpBridgeHost.hasActiveBridge(session.id)) return acpContextSize(session) ?? 0;
     if (session && Object.hasOwn(session.metadata, LOCAL_PROVIDER_BINDING)) return 0;
     const pinned = this.pinnedProfileName(session);
-    if (pinned) { const own = this.contextLimitForProfile(pinned, model); if (own > 0) return own; }
+    if (pinned) return this.contextLimitForProfile(pinned, model);
     const activeName = this.activeRuntimeProfileName();
     const direct = this.contextLimitForProfile(activeName, model);
     if (direct > 0) return direct;
@@ -7330,12 +7335,22 @@ export class DaemonServer {
     return { ok: true };
   }
 
+  private hasNativeSocket(owner: DaemonTransportConnection): boolean {
+    return this.rawConnectionsCache.some(raw => !raw.socket.destroyed && this.connectionLeases.owner(raw) === owner);
+  }
+
   private permissionResponse(connection: DaemonTransportConnection, params: JsonRpcPayload): JsonRpcPayload {
     if (this.localSuperagentConnections.has(connection)) return { ok: false, error: "Tool permissions require a human decision." };
     const requestId = optionalString(params.request_id) ?? "", owner = this.approvalOwners.get(requestId);
     if (owner && !this.canAnswerInteraction(owner, connection, this.pendingInteractionFrames.get(requestId)?.sessionId)) return { ok: false, error: "approval owned by another connection" };
     const hub = this.hubContexts.getStore(), info = this.interactions.pendingPermissionInfo(requestId);
-    if (info?.toolName === 'computer_use' && (hub || owner !== connection)) return { ok: false, error: 'Confirm screen control on the originating local connection.' };
+    if (info?.toolName === 'computer_use') {
+      // Session fan-out is an audience, not authority. Resolve only the initiating socket or its lease.
+      const origin = owner && (this.sessionTurnOrigins.get(owner) ?? owner);
+      if (hub || !origin || this.connectionLeases.owner(origin) !== connection || !this.hasNativeSocket(connection)) {
+        return { ok: false, error: 'Confirm screen control on the originating local connection.' };
+      }
+    }
     if (hub && info) {
       const mismatch = this.interactionSessionMismatch(hub, info.sessionId);
       if (mismatch) return mismatch;
@@ -8361,6 +8376,7 @@ export class DaemonServer {
     const privateDesktop = owner && (this.privateTurnOwners.has(owner) || (activeForOwner && this.personalEligible(owner, activeForOwner)));
     if (privateDesktop && !options.personalization) options = { ...options, suppressWorkflowCapture: true };
     const reviewQuestions = options.localSuperagentDelegated === true || Boolean(owner && this.questionReviewClients.has(owner));
+    const nativeOrigin = owner && options.userAuthored === true && !this.hubContexts.getStore() && this.hasNativeSocket(owner) ? owner : undefined;
     if (owner && (this.sessionOwnedClients.has(owner) || Boolean(activeForOwner && this.acpBridgeHost.hasActiveBridge(activeForOwner.id)))) {
       const original = owner, parentKey = original.activeSessionKey, background = parentKey !== sessionKey, taskId = activeForOwner?.id ?? sessionKey;
       const sessionOwner: DaemonTransportConnection = {
@@ -8448,6 +8464,7 @@ export class DaemonServer {
       }
       if (activeSession && acpBinding?.connected) await this.runExternalAcpTurn(activeSession, text, forward, options);
       else {
+        if (nativeOrigin && owner && owner !== nativeOrigin) this.sessionTurnOrigins.set(owner, nativeOrigin);
         if (activeSession?.model) activeSession.modelPinned = true;
         await this.runtime.submitTurn(sessionKey, text, event => {
           workflow?.observe(event);
@@ -8460,7 +8477,7 @@ export class DaemonServer {
             if (this.interactions.pendingPermissionInfo(id)?.sessionId !== activeSession.id) return;
             forward(snapshot && this.nativePlan(activeSession, id) ? { type: event.type, payload: { ...event.payload, ...snapshot, session_id: activeSession.id } } : event);
           });
-        }, { ...options, ...(workflow ? { workflowEvidence: workflow } : {}), pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
+        }, { ...options, ...(nativeOrigin ? { nativeSocketTurn: true } : {}), ...(workflow ? { workflowEvidence: workflow } : {}), pullQueuedSteers: () => this.pullQueuedSteers(sessionKey) });
         if (workflow && activeSession && activeSession === activeForOwner && !options.signal?.aborted && personal?.eligible()) {
           const draft = workflow.finish(), turnId = readTurnOutcome(activeSession.messages.at(-1)?.turn_outcome)?.turn_id;
           if (draft && turnId) this.learnedTurns.set(activeSession, { turnId, draft });

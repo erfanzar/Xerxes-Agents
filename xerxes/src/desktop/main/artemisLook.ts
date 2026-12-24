@@ -5,8 +5,8 @@ import { isRecord } from '../../core/parse.js'
 
 const LOOK_TOKENS = [
   '--x-popover', '--x-title', '--x-secondary', '--x-meta', '--x-separator', '--x-divider',
-  '--x-accent', '--x-on-accent', '--x-focus', '--x-working', '--x-needs-text', '--x-failed-text',
-  '--x-dot-working', '--x-dot-needs', '--x-dot-failed',
+  '--x-accent', '--x-on-accent', '--x-focus', '--x-working', '--x-needs-text', '--x-failed-text', '--x-done',
+  '--x-dot-working', '--x-dot-needs', '--x-dot-failed', '--x-dot-done',
 ] as const
 
 /** Runs in a workspace page. Reads resolved colours only, never the stored preferences or backdrop image. */
@@ -34,7 +34,7 @@ export function createLookReader(read: () => Promise<unknown> | undefined, timeo
     try {
       const raw = await Promise.race([read(), new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs) })])
       last = lookStylesheet(raw) || last
-    } catch (error) { console.error('Could not read the workspace appearance for Artemis:', error) }
+    } catch (error) { console.error('Could not read the workspace appearance:', error) }
     finally { clearTimeout(timer) }
     return last
   }

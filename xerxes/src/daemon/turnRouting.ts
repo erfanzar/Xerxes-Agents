@@ -13,7 +13,9 @@ import { deriveDataTrust } from '../security/dataBoundary.js'
 
 export interface RoutedProvider {
   readonly llm: LlmClient; readonly createLlmForModel?: (model: string) => LlmClient
-  readonly providerOverrides?: ProviderOverrides; readonly contextLimit?: number | undefined
+  readonly providerOverrides?: ProviderOverrides
+  /** A fixed window belongs only to the selected model. Some providers report it on the first reply. */
+  readonly contextLimit?: number | ((model: string) => number | undefined)
   readonly maxOutputTokens?: (model: string) => number | undefined
 }
 export type TurnRoute =

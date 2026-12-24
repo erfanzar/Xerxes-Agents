@@ -11,6 +11,7 @@ import { ComputerUseConsentStore, SuperagentComputerUseTarget, parseComputerUseS
 import { ComputerUseSession, type ComputerUsePort, type UIElement } from '../src/tools/computerUse/backend.js'
 import { inputActivityStamp } from '../src/tools/computerUse/inputSafety.js'
 import { CuaBackend } from '../src/tools/computerUse/cuaBackend.js'
+import { MacOSComputerUseHost } from '../src/tools/computerUse/host.js'
 import type { JsonObject } from '../src/types/toolCalls.js'
 import { disposeAll } from './hubHarness.js'
 import { makeWorld } from './hubSupervisorHarness.js'
@@ -38,7 +39,7 @@ function fakePort(state: { app: string; elements: UIElement[]; calls: string[]; 
 
 const newNote: UIElement = { index: 1, role: 'AXButton', label: 'New Note', pid: 42, windowId: 7, bounds: [1, 2, 3, 4] }
 const body: UIElement = { index: 2, role: 'AXTextArea', label: 'Body', pid: 42, windowId: 7, bounds: [2, 3, 4, 5] }
-async function setup(opts: { enabled?: boolean; session?: boolean; autonomous?: boolean; wrapSignal?: boolean; port?: ComputerUsePort } = {}) {
+async function setup(opts: { enabled?: boolean; session?: false | ComputerUseSession; autonomous?: boolean; wrapSignal?: boolean; port?: ComputerUsePort } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'xerxes-cu-')); dirs.push(dir)
   const consent = new ComputerUseConsentStore(join(dir, 'superagent-computer-use.json'))
   if (opts.enabled !== false) consent.set(true)
@@ -49,7 +50,7 @@ async function setup(opts: { enabled?: boolean; session?: boolean; autonomous?: 
   const session = new ComputerUseSession({ port: opts.port ?? fakePort(screen), inputActivity: () => inputActivityStamp((_source, type) => counts.get(type) ?? 0),
     lastHidEventAt: type => times.get(type) ?? NaN })
   const control = new AbortController()
-  const target = new SuperagentComputerUseTarget({ consent, session: () => (opts.session === false ? undefined : session), now: () => 1_000 })
+  const target = new SuperagentComputerUseTarget({ consent, session: () => (opts.session === false ? undefined : opts.session ?? session), now: () => 1_000 })
   const world = makeWorld(), owner = world.user('owner'), thread = world.threads.privateFor(owner)
   const host = createProductionRiskHost({ resolveWorkspaceRoot: () => undefined, computerUse: target })
   let isOwner = true
@@ -106,6 +107,45 @@ describe('XERXES computer use (mocked native port)', () => {
     expect(calls.every(name => ['check_permissions', 'list_apps', 'list_windows', 'get_window_state'].includes(name))).toBe(true)
   })
 
+  test.each(['observe', 'between axes', 'after dispatch', 'unchanged'] as const)('Superagent checks the production driver boundary: %s', async variant => {
+    const calls: string[] = []
+    let revoke: () => void
+    const host = new MacOSComputerUseHost({ platform: 'darwin', inputActivity: () => 'stable', createDriver: () => ({
+      isAvailable: () => true,
+      async callTool(name, args) {
+        calls.push(name === 'scroll' ? `scroll:${args.direction}` : name)
+        if (name === 'list_apps' && variant === 'observe') revoke()
+        if (name === 'scroll' && variant !== 'unchanged') revoke()
+        const structuredContent: JsonObject = name === 'check_permissions' ? { accessibility: true, screen_recording: true }
+          : name === 'list_apps' ? { apps: [{ name: 'Notes', pid: 7, active: true }] }
+          : name === 'list_windows' ? { windows: [{ pid: 7, window_id: 91, bounds: { width: 900, height: 600 }, is_on_screen: true }] }
+          : name === 'get_window_state' ? { app_name: 'Notes', window_title: 'Doc', pid: 7, window_id: 91, elements: [
+            { role: 'AXScrollArea', element_index: 0, element_token: 'snapshot:0', frame: { x: 1, y: 1, w: 200, h: 400 } },
+          ] } : { success: true, effect: 'confirmed' }
+        return { content: [], structuredContent }
+      },
+    }) })
+    try {
+      const session = host.toolOptions({}, {})?.session
+      if (!session) throw new Error('Missing native session')
+      const s = await setup({ session, autonomous: true })
+      revoke = () => { s.consent.set(false); s.consent.set(true) }
+      const observed = await s.propose({ action: 'observe' })
+      if (variant === 'observe') {
+        expect(observed.state).toBe('rejected')
+        expect(calls).toEqual(['check_permissions', 'list_apps'])
+        return
+      }
+      expect(observed.state, observed.errorMessage).toBe('accepted')
+      calls.length = 0
+      const result = await s.propose({ action: 'scroll', element: 1, dy: 10, dx: variant === 'between axes' ? 10 : 0 })
+      const before = ['list_apps', 'list_windows', 'get_window_state', 'scroll:down']
+      expect(calls).toEqual(variant === 'unchanged' ? [...before, 'list_apps', 'list_windows', 'get_window_state'] : before)
+      expect(result.state).toBe(variant === 'unchanged' ? 'accepted' : 'unknown')
+      if (variant === 'after dispatch') expect(result.outcome).toMatchObject({ result: { dispatch: 'acknowledged', outcome: 'unknown', ok: false } })
+    } finally { await host.dispose() }
+  })
+
   test('a wrong app from a modular port gives a safe recovery message, not its contents', async () => {
     const s = await setup()
     s.screen.app = 'Mail'
@@ -117,7 +157,7 @@ describe('XERXES computer use (mocked native port)', () => {
 
   test('off by default: no card while the owner switch is off, and the consent file is owner-only', async () => {
     const s = await setup({ enabled: false })
-    await expect(s.propose({ action: 'observe' })).rejects.toThrow('Screen control for XERXES is off')
+    await expect(s.propose({ action: 'observe' })).rejects.toThrow(/Screen control for XERXES is off.*Superagent.*Controls.*Safety/)
     expect(s.consent.read()).toEqual({ enabled: false, autonomous: false, epoch: 0, updatedAt: 0 })
     s.consent.set(true)
     expect(((await stat(join(s.dir, 'superagent-computer-use.json'))).mode & 0o777).toString(8)).toBe('600')

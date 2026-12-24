@@ -75,6 +75,9 @@ test('profile capabilities persist provider metadata, migrate old documents, and
   expect(store.get('zai')?.model_overrides).toEqual({ 'glm-5.3-flash': { context_limit: 1_000_000, max_output_tokens: 131_072 } })
   expect(resolvedProfileContextLimit(store.get('zai'), 'glm-5.3-flash')).toBe(1_000_000)
 
+  store.replaceModelCapabilities('zai', { 'glm-5.3-flash': { image_input: false } })
+  expect(new ProfileStore(path).get('zai')?.model_capabilities).toEqual({ 'glm-5.3-flash': { image_input: false } })
+
   store.save({ name: 'zai', baseUrl: 'https://api.z.ai/api/coding/paas/v4', apiKey: 'new-secret', model: 'glm-5.3-flash', provider: 'zhipu' })
   expect(profileContextLimit(store.get('zai'), 'glm-5.3-flash')).toBe(1_000_000)
   store.save({ name: 'zai', baseUrl: 'https://other.example/v1', apiKey: 'new-secret', model: 'glm-5.3-flash', provider: 'custom' })

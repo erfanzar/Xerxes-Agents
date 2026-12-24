@@ -643,7 +643,7 @@ export interface Snapshot {
   readonly runtimeUpdate?: 'checking' | 'waiting' | 'restarting' | 'failed'; readonly runtimeUpdateMessage?: string; readonly runtimeBlockers?: readonly string[]
   readonly costUsd: number | null; readonly costBasis: 'subscription' | null; readonly mcpStatus: Readonly<Record<string, McpServerStatus>>
   readonly mcpConfig?: McpConfigSnapshot | null | undefined
-  readonly models: readonly ModelChoice[]; readonly contextTokens: number | null; readonly computerUseWanted: boolean; readonly contextMax: number | null
+  readonly models: readonly ModelChoice[]; readonly contextTokens: number | null; readonly contextMax: number | null
   readonly ttftMs: number | null; readonly tokensPerSecond: number | null; readonly llmDurationMs: number; readonly llmSteps: number
   readonly toolDurationMs: number; readonly toolSteps: number; readonly inputTokens: number; readonly outputTokens: number
   readonly metricPhase: 'llm' | 'tool' | null; readonly metricPhaseStartedAt: number | null
@@ -1234,7 +1234,7 @@ export class Store {
       connection: 'connecting', noWorkspace: false, cwd: '', model: '', currentAgentPreset: 'default', agentPresets: [], agentPresetsError: null,
       channels: [], channelsAvailable: false, channelsConfigured: false, terminals: [], terminalsLoading: false, terminalsError: null,
       searchOpen: false, searchResults: [], searchStats: null, searchSearching: false, searchError: null,
-      branch: '', daemonWarning: null, costUsd: null, costBasis: null, mcpStatus: {}, models: [], contextTokens: null, computerUseWanted: false, contextMax: null,
+      branch: '', daemonWarning: null, costUsd: null, costBasis: null, mcpStatus: {}, models: [], contextTokens: null, contextMax: null,
       ttftMs: null, tokensPerSecond: null, llmDurationMs: 0, llmSteps: 0, toolDurationMs: 0, toolSteps: 0, inputTokens: 0, outputTokens: 0,
       metricPhase: null, metricPhaseStartedAt: null, cacheHitRate: null, cacheReadTokens: null, cacheWriteTokens: null,
       sessions: [], live: [], fleet: [], skillSuggestions: [], creatorTrace: [], backgroundJobs: [],
@@ -4321,7 +4321,6 @@ export class Store {
         this.setMetricPhase('tool', true); this.builder.push('tool_update', payload); this.notify(SLICE_TRANSCRIPT); return
       }
       case 'tool_call': {
-        if (payload.name === 'computer_use' && !this.frame.computerUseWanted) this.patch({ computerUseWanted: true })
         const meta = this.builder.push('tool_call', payload), tid = meta?.id || str(payload.tool_call_id) || str(payload.id)
         this.foldToolPushChanges(tid, payload, meta, true)
         if (tid) this.activeMetricTools.add(tid)
