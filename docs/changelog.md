@@ -7,6 +7,21 @@ describe the earlier implementation and are not current setup instructions.
 
 ---
 
+## 0.10.8 — 2026-12-24
+
+- **CuaDriver installs automatically.** On macOS, Xerxes now installs CuaDriver when its runtime starts, from the terminal, Desktop or VS Code. It checks the download's checksum and signature, and turns off usage reporting and update checks. Run `xerxes install --cua-driver` to retry, or set `XERXES_AUTO_INSTALL_CUA_DRIVER=0` to stop it.
+- **One way to control the screen.** Agents use only CuaDriver. The built-in screenshot backend and the `computer_use_backend` and `computer_use_jpeg_quality` settings are gone. If CuaDriver is not ready, agents say why.
+- **Permissions belong to CuaDriver.** Turn on Accessibility and Screen Recording for CuaDriver once, and they apply in every Xerxes app. Xerxes checks them every time it starts and opens a guide until both are on. Settings → macOS permissions shows CuaDriver's status.
+- **A clearer permission setup in Desktop.** A small Xerxes window now walks you through the two switches and ticks each one off as you turn it on. It replaces CuaDriver's own window while the app is running. Settings → macOS permissions is regrouped, with one status and one button per row.
+- **Safer screen control.** Setup leaves agent access off by default. The Desktop connection that started a turn can now confirm its actions, and turning off Screen control cancels pending confirmations. Xerxes rechecks consent before each driver call.
+- **More reliable app captures.** Xerxes recovers from an idle driver disconnect and certain unresolved Safari windows. It checks the selected window again before sending input and refuses empty captures.
+- **Background first, foreground when needed.** Xerxes tries to work in the background. If an action needs focus, Xerxes can bring the intended window forward. It checks the target again and never repeats input that might already have landed.
+- **Less repeated scrolling.** Xerxes detects unchanged views and back-and-forth scrolling. Agents can read long accessibility text in pages without moving the document.
+- **Clearer results for clicks and typing.** Input that was sent is no longer reported as a failure when its effect can't be confirmed. The capture returned after an action can be used for the next one.
+- **Text-only model servers.** When an OpenAI-compatible server says its model can't read images, Xerxes sends a note in place of each image on both Chat Completions and Responses requests.
+- **Context limits for pinned models.** The context meter and automatic compaction now use the selected model's own window, even when the provider reports it only after the first reply. This avoids compacting long chats early because the workspace default has a smaller window.
+- **Private routing during compaction.** Mid-turn summaries use the same provider and outbound checks as the active request. A turn routed to a local model no longer falls back to the session's cloud provider for its summary.
+
 ## 0.10.7 — 2026-12-22
 
 - **Screen control on macOS.** Fixed screenshots that failed in 0.10.6 with "Cannot establish native window state" when CuaDriver is not installed.

@@ -3,7 +3,8 @@
 
 /** Shared macOS privacy permission allow-lists, types, and boundary validators. */
 
-export const MAC_PERMISSION_IDS = ['accessibility', 'screen', 'automation', 'app_management', 'microphone', 'full_disk'] as const
+/** `accessibility` and `screen` belong to CuaDriver, which agents use to control apps; the rest belong to this app. */
+export const MAC_PERMISSION_IDS = ['accessibility', 'screen', 'app_screen', 'automation', 'app_management', 'microphone', 'full_disk'] as const
 export type MacPermissionId = typeof MAC_PERMISSION_IDS[number]
 export const MAC_PERMISSION_STATUSES = ['granted', 'denied', 'not_determined', 'unknown', 'not_applicable'] as const
 export type MacPermissionStatus = typeof MAC_PERMISSION_STATUSES[number]
@@ -13,12 +14,13 @@ export type MacPermissionAction = typeof MAC_PERMISSION_ACTIONS[number]
 export const MAC_PERMISSION_SETTINGS_URLS: Readonly<Record<MacPermissionId, string>> = {
   accessibility: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
   screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+  app_screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
   automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
   app_management: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles',
   microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
   full_disk: 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
 }
-export const MAC_REQUESTABLE_PERMISSIONS: readonly MacPermissionId[] = ['accessibility', 'screen', 'microphone']
+export const MAC_REQUESTABLE_PERMISSIONS: readonly MacPermissionId[] = ['accessibility', 'screen', 'app_screen', 'microphone']
 export const MAC_NOTICE_PERMISSIONS: readonly MacPermissionId[] = ['accessibility', 'screen']
 export const MAC_PERMISSIONS_CHANNEL_PREFIX = 'permissions:'
 export const MAC_PERMISSIONS_STATE_EVENT = 'permissions:state'

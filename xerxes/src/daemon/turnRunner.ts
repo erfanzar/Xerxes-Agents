@@ -26,7 +26,7 @@ import type { RecoverEngine } from '../local/engineRecovery.js'
 import type { ReplyBudget } from '../runtime/replyBudget.js'
 import { localOnlyActive } from '../runtime/localOnly.js'
 import { gateLlmClient, type OutboundGateContext } from './outboundGate.js'
-import type { TurnRoute } from './turnRouting.js'
+import type { RoutedProvider, TurnRoute } from './turnRouting.js'
 import type { EscalationNotice } from './turnEscalation.js'
 import { DataBoundaryError } from '../security/boundaryTypes.js'
 import {
@@ -80,7 +80,7 @@ import { runTurn, type ContextReducer, type PrivateTurnContext } from '../stream
 import { projectToolSearchHistory } from '../streaming/toolSearchHistory.js'
 import { buildSwarmCoordinatorActivationNotice } from '../swarm/prompts.js'
 import { fileStateTracker } from '../tools/fileState.js'
-import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, type ComputerUseGate, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
+import { DEFAULT_PERMISSION_MODE, PER_INVOCATION_APPROVAL_TOOLS, screenDeliveryNotice, type ComputerUseGate, type PermissionBroker, type PermissionMode, type ToolPolicy } from '../streaming/permissions.js'
 import type { BoundaryPermissionPort } from '../security/dataBoundary.js'
 import { isHarnessOrigin, isXerxesActor, messageText, thinkingBlocksField, type ChatMessage, type HarnessOrigin, type MessageContent, type XerxesInteractionRecord } from '../types/messages.js'
 import { COLLAB_KEY, isSharedSession } from './collaboration.js'
@@ -121,6 +121,14 @@ export interface SessionSwarmTurnAdapter {
   readonly onTurnEnd?: () => void
 }
 
+interface CompactionTarget {
+  readonly llm: LlmClient
+  readonly model: string
+  readonly provider: string | undefined
+  readonly contextLimit: number | undefined
+  readonly maxOutputTokens: number | undefined
+}
+
 export interface AgentTurnRunnerOptions {
   readonly questionAutoAnswerMs?: number
   readonly lessonsForTurn?: (session: DaemonSession, userText: string, signal: AbortSignal) => Promise<string>
@@ -140,13 +148,7 @@ export interface AgentTurnRunnerOptions {
   readonly interactions?: DaemonInteractionBoard
   readonly memory?: Memory
   readonly memoryMinChars?: number
-  readonly resolveSessionProvider?: (session: DaemonSession, model: string) => {
-    llm: LlmClient
-    createLlmForModel?: (model: string) => LlmClient
-    providerOverrides?: ProviderOverrides
-    contextLimit?: number | undefined
-    maxOutputTokens?: (model: string) => number | undefined
-  }
+  readonly resolveSessionProvider?: (session: DaemonSession, model: string) => RoutedProvider
   readonly accountFailover?: (session: DaemonSession, model: string, reason: 'preflight' | 'quota') => Promise<{ readonly from: string; readonly to: string; readonly reason: string } | undefined>
   readonly llm: LlmClient
   readonly contextLimit?: number
@@ -171,7 +173,7 @@ export interface AgentTurnRunnerOptions {
   readonly routeForSession?: (session: DaemonSession, model: string, text: string) => TurnRoute | undefined
   readonly escalationForSession?: (session: DaemonSession, findings: readonly CheckFinding[]) => EscalationNotice | undefined
   readonly consultAdvisor?: (session: DaemonSession, request: { readonly question: string; readonly context: string }, signal: AbortSignal) => Promise<string>
-  readonly reduceContext?: (messages: Parameters<ContextReducer>[0], signal: Parameters<ContextReducer>[1], session: DaemonSession) => ReturnType<ContextReducer>
+  readonly reduceContext?: (messages: Parameters<ContextReducer>[0], signal: Parameters<ContextReducer>[1], session: DaemonSession, target: CompactionTarget) => ReturnType<ContextReducer>
   readonly autoCompactThreshold?: () => number
   readonly promptSnapshots?: SessionPromptSnapshots
   readonly toolRegistry?: ToolRegistry
@@ -336,9 +338,17 @@ export class AgentTurnRunner implements TurnRunner {
     const selectedModel = route?.ok ? route.model : configuredModel
     const localClient = this.options.remoteProviderBindings?.client(session, selectedModel)
     if (requiresLocal && !localClient) throw new LocalProviderRelayError('grant_unavailable')
-    const routedProvider = route?.ok ? route.provider : localClient ? { llm: localClient } : this.options.resolveSessionProvider?.(session, selectedModel)
+    let routedProvider: RoutedProvider | undefined = route?.ok ? route.provider : localClient ? { llm: localClient } : this.options.resolveSessionProvider?.(session, selectedModel)
     const providerDefaults = requiresLocal ? undefined : this.options
-    const contextLimit = requiresLocal ? undefined : routedProvider?.contextLimit ?? this.options.contextLimit
+    // Unknown on a route does not mean the workspace default. Claude Code can teach
+    // us the real window mid-turn; subsequent rounds must see it without rerouting.
+    const contextLimitFor = (candidate: string): number | undefined => {
+      if (requiresLocal) return undefined
+      if (!routedProvider) return this.options.contextLimit
+      const limit = routedProvider.contextLimit
+      return typeof limit === 'function' ? limit(candidate) : candidate === selectedModel ? limit : undefined
+    }
+    const contextLimit = contextLimitFor(selectedModel)
     const sessionEffort = requiresLocal && !session.reasoningPinned ? undefined : session.reasoningEffort
     const defaultEffort = sessionEffort ?? providerDefaults?.reasoningEffort
     const displayText = controls.displayText?.trim() || text
@@ -685,7 +695,7 @@ export class AgentTurnRunner implements TurnRunner {
           ? { ...(thinking.budgetTokens === undefined ? {} : { budgetTokens: thinking.budgetTokens }), effort: thinking.effort }
           : explicitOffEffort ? { effort: 'none' } : undefined
         let calibration = promptCalibration(contextCalibrationRatio(session.metadata, attemptModel))
-        let projectedPrompt: number | undefined
+        let outputRoom: number | undefined
         let failoverNotice: string | undefined
         const autoReview = this.options.autoReviewFor?.(session)
         const boundaryPort = this.options.dataBoundaryForSession?.(session)
@@ -696,7 +706,9 @@ export class AgentTurnRunner implements TurnRunner {
               const mode = permissionModeProvider()
               const boundary = boundaryPort?.toolDisposition(call, session.agentId)
               if (mode === 'plan' || boundary === 'deny') return 'deny'
-              return mode === 'manual' || boundary === 'prompt' ? 'prompt' : 'allow'
+              // TUI and SSH-forwarded sockets look alike. Only a live, authenticated
+              // private Desktop composer grant can qualify for opt-in autonomy.
+              return !controls.personalization || mode === 'manual' || boundary === 'prompt' ? 'prompt' : 'allow'
             })
           : board ?? this.options.permissionBroker
 
@@ -779,8 +791,10 @@ export class AgentTurnRunner implements TurnRunner {
                     .then(sw => { if (sw) failoverNotice = `Switched to ${sw.to}: ${sw.reason}.` })
                     .catch(() => undefined)
                 }
-                const refreshed = this.options.resolveSessionProvider?.(session, attemptModel)?.llm
-                return refreshed ? gateLlmClient(refreshed, gateFor(attemptModel)) : undefined
+                const refreshed = this.options.resolveSessionProvider?.(session, attemptModel)
+                if (!refreshed) return undefined
+                routedProvider = refreshed
+                return gateLlmClient(refreshed.llm, gateFor(attemptModel))
               }
             })(),
           } : {}),
@@ -830,9 +844,15 @@ export class AgentTurnRunner implements TurnRunner {
           ...(toolExecutor ? { toolExecutor } : {}),
           ...(controls.workflowEvidence ? { workflowEvidence: controls.workflowEvidence } : {}),
           ...(this.options.reduceContext ? {
-            reduceContext: async (messages, reduceSignal) => {
-              try { return await this.options.reduceContext!(messages, reduceSignal, session) }
-              finally {
+            reduceContext: async (messages, reduceSignal, llm) => {
+              try {
+                const provider = requiresLocal ? undefined : (routedProvider?.providerOverrides ?? this.options.providerOverrides)?.provider
+                return await this.options.reduceContext!(messages, reduceSignal, session, {
+                  llm, model: attemptModel, provider: typeof provider === 'string' ? provider : undefined,
+                  contextLimit: contextLimitFor(attemptModel),
+                  maxOutputTokens: requiresLocal ? undefined : (routedProvider?.maxOutputTokens ?? this.options.maxOutputTokens)?.(attemptModel),
+                })
+              } finally {
                 for (const key of ['compaction_history', 'last_compaction', 'last_compaction_failure', 'file_reads']) {
                   if (session.metadata[key] !== undefined) state.metadata[key] = session.metadata[key]
                 }
@@ -844,22 +864,25 @@ export class AgentTurnRunner implements TurnRunner {
             },
           } : {}),
           contextCompactionDue: (messages, observedPromptTokens) => {
-            if (!contextLimit || contextLimit <= 0) return false
-            const due = compactionThresholdTokens(contextLimit, this.options.autoCompactThreshold?.() ?? DEFAULT_AUTO_COMPACT_THRESHOLD)
+            // Remember the sent estimate even on a cold first request. Its measured
+            // input can arrive together with the window that makes round two due.
             const projected = calibration.project(estimateContextTokens(messages as unknown as Record<string, unknown>[], {
               model: attemptModel,
               ...(previous ? { previousMessages: previous.messages } : {}),
               ...(systemPrompt ? { systemPrompt } : {}),
               ...(session.requestScaffold?.toolSchemas ? { toolSchemas: session.requestScaffold.toolSchemas } : {}),
             }), observedPromptTokens)
+            const limit = contextLimitFor(attemptModel)
+            if (!limit || limit <= 0) { outputRoom = undefined; return false }
             if (observedPromptTokens !== undefined) {
               state.metadata[CONTEXT_CALIBRATION_METADATA_KEY] = { model: attemptModel, ratio: Math.round(calibration.ratio * 1000) / 1000 }
             }
-            projectedPrompt = projected
+            outputRoom = limit - projected
+            const due = compactionThresholdTokens(limit, this.options.autoCompactThreshold?.() ?? DEFAULT_AUTO_COMPACT_THRESHOLD)
             return due > 0 && projected >= due
           },
-          roundOutputRoom: () => contextLimit && contextLimit > 0 && projectedPrompt !== undefined ? contextLimit - projectedPrompt : undefined,
-          ...(contextLimit && contextLimit > 0 ? { contextWindow: contextLimit } : {}),
+          roundOutputRoom: () => outputRoom,
+          get contextWindow() { return contextLimitFor(attemptModel) ?? 0 },
           persistToolResult: this.toolResultPersister(session, contextLimit, spillReadToolFor(tools)),
           ...((this.options.toolCapabilities || swarmAdapter?.capabilities) ? {
             capabilities: (toolName: string, agentId?: string, args?: Readonly<Record<string, unknown>>) => {
@@ -900,7 +923,8 @@ export class AgentTurnRunner implements TurnRunner {
           turnErrored ||= (event.type === 'provider_retry' && event.final)
             || (event.type === 'turn_done' && (event.reason === 'provider_failed' || event.reason === 'turn_failed'))
           turnFinished ||= event.type === 'turn_done'
-          return daemonEventFromStream(event, state, session, roundTools, contextLimit)
+          const window = event.type === 'usage_update' || event.type === 'turn_done' ? contextLimitFor(event.model) : undefined
+          return daemonEventFromStream(event, state, session, roundTools, window)
         }
 
         const preContent: MultiplexedTurnEvent[] = []
@@ -1913,7 +1937,8 @@ function daemonEventFromStream(event: StreamEvent, state: AgentState, session: D
           ...(event.reasoning ? { reasoning: event.reasoning } : {}),
         },
       }
-    case 'permission_request':
+    case 'permission_request': {
+      const reason = screenDeliveryNotice(event.request.toolCall)
       return {
         type: 'approval_request',
         payload: {
@@ -1923,11 +1948,13 @@ function daemonEventFromStream(event: StreamEvent, state: AgentState, session: D
           action: event.request.toolCall.function.name,
           tool_name: event.request.toolCall.function.name,
           ...(PER_INVOCATION_APPROVAL_TOOLS.has(event.request.toolCall.function.name) ? { allow_permanent: false } : {}),
+          ...(reason ? { reason } : {}),
           description: event.request.description,
           inputs: event.request.inputs,
           permission_mode: state.metadata.permission_mode,
         },
       }
+    }
     case 'tool_end':
       return {
         type: 'tool_result',

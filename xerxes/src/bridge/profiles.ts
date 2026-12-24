@@ -25,6 +25,8 @@ export const SAMPLING_PARAMS = new Set([
 
 export interface ProviderModelCapabilities {
   readonly context_limit?: number; readonly max_output_tokens?: number; readonly display_name?: string
+  /** What the server's model list states; absent means unknown. */
+  readonly image_input?: boolean
   readonly reasoning?: { readonly supported: boolean; readonly can_disable: boolean; readonly efforts: readonly string[]; readonly default_effort?: string }
   readonly cost?: { readonly input?: number; readonly output?: number; readonly cache_read?: number; readonly cache_write?: number }
 }
@@ -267,11 +269,13 @@ function parseCapabilitiesMap(rawMap: Readonly<Record<string, unknown>>, rejectA
     const cl = positiveInteger(raw.context_limit), mo = positiveInteger(raw.max_output_tokens)
     const dn = typeof raw.display_name === 'string' && raw.display_name.trim() ? raw.display_name.trim() : undefined
     const reasoning = storedReasoning(raw.reasoning), cost = storedCost(raw.cost)
+    const image = typeof raw.image_input === 'boolean' ? raw.image_input : undefined
     const invalidOnly = rejectAnyNonEmptyInvalid ? Object.keys(raw).length > 0 : raw.context_limit !== undefined || raw.max_output_tokens !== undefined
-    if (invalidOnly && cl === undefined && mo === undefined && !dn && !reasoning && !cost) continue
+    if (invalidOnly && cl === undefined && mo === undefined && !dn && !reasoning && !cost && image === undefined) continue
     result[id] = {
       ...(cl === undefined ? {} : { context_limit: cl }), ...(mo === undefined ? {} : { max_output_tokens: mo }),
       ...(dn ? { display_name: dn } : {}), ...(reasoning ? { reasoning } : {}), ...(cost ? { cost } : {}),
+      ...(image === undefined ? {} : { image_input: image }),
     }
   }
   return result

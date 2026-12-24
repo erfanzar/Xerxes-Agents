@@ -24,7 +24,8 @@ export const outboundText = (request: CompletionRequest): string =>
 export function outboundSummary(request: CompletionRequest, context: OutboundGateContext): OutboundRequestSummary {
   const text = outboundText(request)
   return {
-    provider: context.provider, model: request.model, trust: context.trust, purpose: context.purpose ?? 'turn',
+    provider: context.provider, model: request.model, trust: context.trust,
+    purpose: request.querySource === 'compaction' ? 'compaction' : context.purpose ?? 'turn',
     ...(context.sessionId === undefined ? {} : { sessionId: context.sessionId }),
     ...(context.agentId === undefined ? {} : { agentId: context.agentId }),
     text, bytes: Buffer.byteLength(text, 'utf8'),

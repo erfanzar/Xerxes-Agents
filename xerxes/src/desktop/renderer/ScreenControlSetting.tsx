@@ -43,7 +43,8 @@ export function ScreenControlView({ state, busy, error, onChange }: {
   const on = state?.enabled === true
   return <section className="screen-control" aria-label="Superagent screen control">
     <h3>Screen control</h3>
-    <p>Screen control also applies to native agents and subagents. Where allowed, their tools can take screenshots, target apps and send keyboard and mouse input. Confirm each step unless Autonomous computer control is on</p>
+    <p>Screen control lets native agents and subagents take screenshots, click and type. They work in the background when possible and can bring the target window to the foreground when needed</p>
+    <p>Confirm each step unless Autonomous computer control is on</p>
     <p>In your private chat, Superagent reads accessibility labels only. Click, type and scroll are limited to verified controls in Notes and TextEdit. Global keys and shortcuts are disabled there</p>
     <p>macOS Screen Recording and Accessibility are granted only by you in System Settings. Xerxes never changes them</p>
     <div className="screen-control__row">
@@ -54,7 +55,7 @@ export function ScreenControlView({ state, busy, error, onChange }: {
   </section>
 }
 
-export const AUTONOMOUS_COMPUTER_CONTROL_NOTE = 'When on, eligible local native agents can capture the screen and send input without asking each time. Stricter permission rules still apply. Superagent can skip Confirm only for your own typed or spoken requests in your private chat'
+export const AUTONOMOUS_COMPUTER_CONTROL_NOTE = 'Eligible local native agents can capture the screen, send input and bring a window to the foreground without asking each time. Stricter permission rules still apply. Superagent can skip Confirm only for your own typed or spoken requests in your private chat'
 export const AUTONOMOUS_COMPUTER_CONTROL_STILL_ASKS = 'Push, publish, delete, spending, credentials, permission changes, goal completion, external writes and app updates still need your Confirm'
 
 /** Owner switch for Autonomous computer control. Only usable while screen control is on. */

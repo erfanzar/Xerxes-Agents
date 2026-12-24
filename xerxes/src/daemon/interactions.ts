@@ -3,7 +3,7 @@
 
 import type { PermissionRequest } from '../streaming/events.js'
 import type { ComputerUseGate, PermissionBroker, PermissionDecision } from '../streaming/permissions.js'
-import { PER_INVOCATION_APPROVAL_TOOLS } from '../streaming/permissions.js'
+import { PER_INVOCATION_APPROVAL_TOOLS, screenDeliveryNotice } from '../streaming/permissions.js'
 import { ApprovalRecord, ApprovalScope, ApprovalStore, approvalArgumentsHash } from '../security/approvals.js'
 import type { DaemonEvent } from './runtime.js'
 
@@ -61,9 +61,10 @@ export class DaemonInteractionBoard {
     return gate.broker({ request: (request, signal) => {
       if (!binding || request.toolCall.function.name !== 'computer_use') return Promise.resolve('reject')
       const answer = board.request(request, signal)
-      const id = request.requestId
+      const id = request.requestId, reason = screenDeliveryNotice(request.toolCall)
       if (board.isPending?.(id)) binding.emit({ type: 'approval_request', payload: {
         id, request_id: id, name: 'computer_use', action: 'computer_use', tool_name: 'computer_use', allow_permanent: false,
+        ...(reason ? { reason: `Subagent ${child}: ${reason}` } : {}),
         description: `Subagent ${child}: ${request.description}`, inputs: request.inputs,
       } })
       return answer

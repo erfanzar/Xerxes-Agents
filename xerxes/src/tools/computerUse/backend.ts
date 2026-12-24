@@ -7,7 +7,8 @@ import { ClientError, ConfigurationError } from '../../core/errors.js'
 import { sniffImageMediaType } from '../../core/multimodal.js'
 import { isRecord } from '../../core/parse.js'
 import type { JsonObject, JsonValue } from '../../types/toolCalls.js'
-import { appKey, assertLiveElements, InputRefused, inputOutcome, matchesLocalConfirm, targetRefusal, type InputBinding, type InputTarget } from './inputSafety.js'
+import { appKey, assertLiveElements, ForegroundRequired, InputRefused, inputOutcome, matchesLocalConfirm, targetRefusal, type InputBinding, type InputTarget } from './inputSafety.js'
+import { ScrollProgress, scrollStep } from './scrollProgress.js'
 
 const MAX_CAPTURE_DIMENSION = 100_000, MAX_CAPTURE_ELEMENTS = 10_000, MAX_PNG_BASE64_CHARACTERS = 32 * 1024 * 1024
 const SUPPORTED_MEDIA = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp'])
@@ -22,6 +23,8 @@ export interface UIElement {
 export interface CaptureResult {
   /** Port-only alias resolved from the running process, not copied into the observation. */
   readonly resolvedAlias?: string
+  /** Only a process/window pair echoed by the driver, never inferred from the request. */
+  readonly pid?: number; readonly windowId?: number
   readonly app?: string; readonly backend?: string; readonly elements?: readonly UIElement[]; readonly height: number
   readonly mediaType?: string; readonly mode: ComputerCaptureMode; readonly pngB64?: string; readonly pngBytesLength?: number
   readonly warning?: string; readonly width: number; readonly windowTitle?: string
@@ -29,6 +32,8 @@ export interface CaptureResult {
 export interface ActionResult {
   readonly action: string; readonly capture?: CaptureResult; readonly message?: string; readonly meta?: JsonObject; readonly ok: boolean
   readonly dispatch?: 'acknowledged' | 'unknown'; readonly outcome?: 'verified' | 'unknown'
+  /** The driver's own report: confirmed, unverifiable, suspected_noop, partial or refused. */
+  readonly effect?: string
 }
 export interface CaptureRequest { readonly app?: string; readonly mode: ComputerCaptureMode }
 export interface ClickRequest { readonly button: ComputerMouseButton; readonly captureAfter: boolean; readonly clickCount: number; readonly element?: number; readonly x?: number; readonly y?: number }
@@ -44,13 +49,17 @@ type SecondaryClick = Omit<ClickRequest, 'button' | 'clickCount'>
 export interface ComputerUsePort {
   /** Refresh only previously requested AX handles, or check the window without capturing pixels. */
   preflight?(request: InputTarget, signal?: AbortSignal): Promise<CaptureResult | undefined>
+  /** Recheck the exact recipient after a local Confirm or before a foreground attempt. */
+  prepareDelivery?(action: string, request: InputTarget, reason: 'confirm' | 'foreground', signal?: AbortSignal): Promise<CaptureResult>
+  /** Checked against the original observation AND the preflighted target, never a tool argument. */
+  allowsConcurrentInput?(action: string, request: InputTarget): boolean
   windowStamp?(signal?: AbortSignal): Promise<string>
-  capture(request: CaptureRequest, signal?: AbortSignal): CaptureResult | Promise<CaptureResult>
+  capture(request: CaptureRequest, signal?: AbortSignal, consentEpoch?: number): CaptureResult | Promise<CaptureResult>
   click(request: ClickRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   cursorPosition?(signal?: AbortSignal): ActionResult | Promise<ActionResult>
   doubleClick(request: SecondaryClick, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   drag(request: DragRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
-  focusApp(app: string, signal?: AbortSignal): ActionResult | Promise<ActionResult>
+  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number): ActionResult | Promise<ActionResult>
   isAvailable(signal?: AbortSignal): boolean | Promise<boolean>
   key(request: KeyRequest, signal?: AbortSignal): ActionResult | Promise<ActionResult>
   listApps(signal?: AbortSignal): ActionResult | Promise<ActionResult>
@@ -73,6 +82,7 @@ export class ComputerUseUnavailableError extends ClientError {
 
 /** Serialized lifecycle and validation boundary around a configured desktop port. */
 export class ComputerUseSession {
+  private readonly progress = new ScrollProgress()
   private operationTail: Promise<void> = Promise.resolve()
   private port: ComputerUsePort | undefined
   private started = false
@@ -94,11 +104,11 @@ export class ComputerUseSession {
   async isAvailable(signal?: AbortSignal): Promise<boolean> { return this.port !== undefined && Boolean(await this.port.isAvailable(signal)) }
   async start(signal?: AbortSignal): Promise<void> { await this.exclusive(async () => { await this.requireStartedPort(signal) }) }
   async stop(signal?: AbortSignal): Promise<void> {
-    this.lifetime.abort(); this.decision = undefined
+    this.lifetime.abort(); this.decision = undefined; this.progress.reset()
     this.lifetime = new AbortController()
     await this.exclusive(async () => { if (!this.started || this.port === undefined) return; try { await this.port.stop?.(signal) } finally { this.started = false } })
   }
-  capture(request: CaptureRequest, signal?: AbortSignal): Promise<CaptureResult> {
+  capture(request: CaptureRequest, signal?: AbortSignal, consentEpoch?: number): Promise<CaptureResult> {
     const active = this.activeSignal(signal)
     return this.exclusive(async () => {
       this.decision = undefined
@@ -106,7 +116,7 @@ export class ComputerUseSession {
       const port = await this.requireStartedPort(active), activity = this.sampleActivity()
       const window = this.activity && request.mode !== 'ax' ? await port.windowStamp?.(active) : undefined
       active.throwIfAborted()
-      const raw = await port.capture(request, active)
+      const raw = await port.capture(request, active, consentEpoch)
       const capture = normalizeCaptureResult(raw)
       active.throwIfAborted()
       if (request.mode !== capture.mode) throw err('Unexpected capture mode')
@@ -114,37 +124,58 @@ export class ComputerUseSession {
         typeof name === 'string' && appKey(name) === appKey(request.app ?? '')))) {
         throw targetRefusal(request.app, capture.app || 'no verified app identity')
       }
-      const { pngB64, ...state } = capture
+      const observation = this.trackView(capture)
+      const { pngB64, ...state } = observation
       const snapshot = Object.freeze(state)
       if (this.activity || request.mode === 'ax') this.decision = { capture: snapshot, activity, window }
-      return request.mode === 'ax' ? snapshot : capture
+      return request.mode === 'ax' ? snapshot : observation
     })
   }
   click(request: ClickRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('click', request, signal, (p, s) => p.click(request, s), binding) }
-  doubleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('double_click', request, signal, (p, s) => p.doubleClick(request, s)) }
-  rightClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('right_click', request, signal, (p, s) => p.rightClick(request, s)) }
-  middleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('middle_click', request, signal, (p, s) => p.middleClick(request, s)) }
-  tripleClick(request: SecondaryClick, signal?: AbortSignal): Promise<ActionResult> { return this.input('triple_click', request, signal, (p, s) => p.tripleClick?.(request, s)) }
-  mouseMove(request: MouseMoveRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('mouse_move', request, signal, (p, s) => p.mouseMove?.(request, s)) }
+  doubleClick(request: SecondaryClick, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('double_click', request, signal, (p, s) => p.doubleClick(request, s), binding) }
+  rightClick(request: SecondaryClick, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('right_click', request, signal, (p, s) => p.rightClick(request, s), binding) }
+  middleClick(request: SecondaryClick, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('middle_click', request, signal, (p, s) => p.middleClick(request, s), binding) }
+  tripleClick(request: SecondaryClick, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('triple_click', { ...request, clickCount: 3 }, signal, (p, s) => p.tripleClick?.(request, s), binding) }
+  mouseMove(request: MouseMoveRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('mouse_move', request, signal, (p, s) => p.mouseMove?.(request, s), binding) }
   cursorPosition(signal?: AbortSignal): Promise<ActionResult> { return this.optAction('cursor_position', signal, p => p.cursorPosition?.(signal)) }
-  drag(request: DragRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('drag', request, signal, (p, s) => p.drag(request, s)) }
+  drag(request: DragRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('drag', request, signal, (p, s) => p.drag(request, s), binding) }
   scroll(request: ScrollRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('scroll', request, signal, (p, s) => p.scroll(request, s), binding) }
   type(request: TextRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('type', request, signal, (p, s) => p.type(request, s), binding) }
-  key(request: KeyRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('key', request, signal, (p, s) => p.key(request, s)) }
-  setValue(request: SetValueRequest, signal?: AbortSignal): Promise<ActionResult> { return this.input('set_value', request, signal, (p, s) => p.setValue(request, s)) }
+  key(request: KeyRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('key', request, signal, (p, s) => p.key(request, s), binding) }
+  setValue(request: SetValueRequest, signal?: AbortSignal, binding?: InputBinding): Promise<ActionResult> { return this.input('set_value', request, signal, (p, s) => p.setValue(request, s), binding) }
   wait(ms: number, signal?: AbortSignal): Promise<ActionResult> { return this.action('wait', signal, p => p.wait(ms, signal)) }
   listApps(signal?: AbortSignal): Promise<ActionResult> { return this.action('list_apps', signal, p => p.listApps(signal)) }
-  focusApp(app: string, signal?: AbortSignal): Promise<ActionResult> { return this.input('focus_app', {}, signal, (p, s) => p.focusApp(app, s)) }
+  /** Bringing an app forward addresses no element or pixel, so it needs no prior observation. It does end the current one. */
+  focusApp(app: string, signal?: AbortSignal, consentEpoch?: number): Promise<ActionResult> {
+    const active = this.activeSignal(signal)
+    return this.exclusive(async () => {
+      this.decision = undefined
+      this.progress.reset()
+      active.throwIfAborted()
+      const port = await this.requireStartedPort(active)
+      active.throwIfAborted()
+      return normalizeActionResult(await port.focusApp(app, active, consentEpoch), 'focus_app')
+    })
+  }
+
+  /** True while an observation is available for the next input. */
+  get observed(): boolean { return this.decision !== undefined }
+
+  /** Compare user-visible observations only, before stripping the image. Never count private preflight reads. */
+  private trackView(capture: CaptureResult): CaptureResult {
+    const hint = this.progress.observe(capture)
+    return hint ? Object.freeze({ ...capture, warning: [hint, capture.warning].filter(Boolean).join(' ') }) : capture
+  }
 
   private activeSignal(signal?: AbortSignal): AbortSignal {
     return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal
   }
 
-  /** Local approval may explain a single click only for a revalidated element, never global input. */
-  confirmedElement(localConfirmAt: number, check: () => void): InputBinding {
+  /** Bind a local approval to the observation. Preflight decides whether its click can be accounted for. */
+  confirmedTarget(localConfirmAt: number, check: () => void): InputBinding {
     const capture = this.decision?.capture
     if (!capture?.app) throw new InputRefused('No app-bound observation')
-    return { capture, localConfirmAt, check }
+    return { capture, localConfirmAt, check, source: 'native-confirmation' }
   }
 
   private sampleActivity(): string {
@@ -162,6 +193,8 @@ export class ComputerUseSession {
       if (guarded && (!prior || prior !== this.decision || (binding && binding.capture !== prior.capture))) throw new InputRefused('No current decision')
       this.decision = undefined // consume before any await, including failed or cancelled checks
       active.throwIfAborted()
+      const scroll = scrollStep(action, request)
+      if (scroll) this.progress.before(scroll)
       const port = await this.requireStartedPort(active)
       const readTarget = async () => {
         const live = port.preflight ? await port.preflight(request, active)
@@ -169,31 +202,67 @@ export class ComputerUseSession {
         if (live && live.mode !== 'ax') throw new InputRefused('Unexpected target check mode')
         return live ? normalizeCaptureResult(live) : undefined
       }
-      if (guarded && prior) {
+      const preflight = async (foreground: boolean) => {
+        if (!guarded || !prior) return
         try {
           active.throwIfAborted(); binding?.check()
           const activity = this.sampleActivity()
-          if (activity !== prior.activity && !(binding?.localConfirmAt !== undefined && this.lastHidEventAt
-            && matchesLocalConfirm(prior.activity, activity, binding.localConfirmAt, this.lastHidEventAt))) {
+          const native = !binding || binding.source === 'native-confirmation'
+          const concurrent = !foreground && native && !!port.preflight
+            && port.allowsConcurrentInput?.(action, request) === true
+          // A single Confirm click is not permission for concurrent input. With no AX handle,
+          // the port must recheck the original recipient even if delivery stays in the background.
+          const changed = !concurrent && activity !== prior.activity
+          const recheck = foreground || (changed && native && !!port.prepareDelivery)
+          if (changed && ((!recheck && request.element === undefined) || binding?.localConfirmAt === undefined || !this.lastHidEventAt
+            || !matchesLocalConfirm(prior.activity, activity, binding.localConfirmAt, this.lastHidEventAt))) {
             throw new InputRefused('Native mouse or keyboard activity changed')
           }
           if (port.windowStamp && (!prior.window || prior.window !== await port.windowStamp(active))) throw new InputRefused('Window changed')
-          const live = await readTarget()
+          const live = recheck && port.prepareDelivery
+            ? normalizeCaptureResult(await port.prepareDelivery(action, request, foreground ? 'foreground' : 'confirm', active)) : await readTarget()
+          if (recheck && (!live || !prior.capture.pid || !prior.capture.windowId || prior.capture.app !== live.app
+            || prior.capture.pid !== live.pid || prior.capture.windowId !== live.windowId || prior.capture.windowTitle !== live.windowTitle)) {
+            throw new InputRefused('Target window changed')
+          }
           if (live) assertLiveElements(prior.capture, live, request)
           else if (request.element !== undefined || request.startElement !== undefined || request.endElement !== undefined) throw new InputRefused('No live AX target')
           active.throwIfAborted(); binding?.check()
-          if (this.sampleActivity() !== activity) throw new InputRefused('Native mouse or keyboard activity changed')
+          // Always sample: a failed read or revoked authority must still stop background delivery.
+          const latest = this.sampleActivity()
+          if (concurrent) {
+            if (!port.allowsConcurrentInput?.(action, request)) throw new InputRefused('Background target changed')
+          } else if (latest !== activity) throw new InputRefused('Native mouse or keyboard activity changed')
         } catch (error) {
           if (binding && active.aborted) throw new InputRefused('Cancelled during preflight')
           throw error
         }
       }
+      const send = async (foreground: boolean) => {
+        await preflight(foreground)
+        active.throwIfAborted()
+        const pending = invoke(port, active)
+        if (pending === undefined) throw new ComputerUseUnavailableError(`configured ComputerUsePort does not support ${action}`)
+        return normalizeActionResult(await pending, action)
+      }
+      let dispatched: ActionResult, foreground = false
+      try { dispatched = await send(false) }
+      catch (error) {
+        // Never replay a possibly delivered action. Superagent's narrower binding does not authorize focus changes.
+        if (!(error instanceof ForegroundRequired) || !port.prepareDelivery || !this.activity || !prior
+          || (binding && binding.source !== 'native-confirmation')) throw error
+        foreground = true
+        dispatched = await send(true)
+      }
       active.throwIfAborted()
-      const pending = invoke(port, active)
-      if (pending === undefined) throw new ComputerUseUnavailableError(`configured ComputerUsePort does not support ${action}`)
-      const result = normalizeActionResult(await pending, action)
-      active.throwIfAborted()
+      if (dispatched.ok) {
+        if (scroll) this.progress.sent(scroll)
+        else this.progress.reset()
+      }
+      const result = request.captureAfter && dispatched.capture
+        ? { ...dispatched, capture: this.trackView(dispatched.capture) } : dispatched
       if (!guarded || !prior) return result
+      if (request.captureAfter && result.capture) await this.observeAfter(port, result.capture, active)
       let after = request.captureAfter ? result.capture : undefined
       if (result.ok && !request.captureAfter && request.element !== undefined && prior.capture.mode !== 'vision') {
         // One private, same-window AX check only. Never return it as an
@@ -212,8 +281,26 @@ export class ComputerUseSession {
         }
         active.throwIfAborted()
       }
-      return inputOutcome(result, prior.capture, request, after)
+      const outcome = inputOutcome(result, prior.capture, request, after)
+      return foreground ? { ...outcome, message: `Foreground delivery requested. ${outcome.message}` } : outcome
     })
+  }
+
+  /**
+   * A returned capture_after is the observation for the next input. The baseline starts only after the driver
+   * returned, never across our own dispatch, and the next input still revalidates its window and element.
+   */
+  private async observeAfter(port: ComputerUsePort, capture: CaptureResult, signal: AbortSignal): Promise<void> {
+    try {
+      const { pngB64, ...state } = capture
+      const activity = this.sampleActivity()
+      const window = this.activity && capture.mode !== 'ax' ? await port.windowStamp?.(signal) : undefined
+      signal.throwIfAborted()
+      this.decision = { capture: Object.freeze(state), activity, window }
+    } catch {
+      // Input was already sent: report its result and require a fresh capture instead of failing it.
+      this.decision = undefined
+    }
   }
 
   private action(expected: string, signal: AbortSignal | undefined, invoke: (p: ComputerUsePort) => ActionResult | Promise<ActionResult>): Promise<ActionResult> {
@@ -264,6 +351,7 @@ export function normalizeCaptureResult(source: CaptureResult): CaptureResult {
   const warning = source.warning === undefined ? undefined : portStr(source.warning, 'capture warning')
   return Object.freeze({
     mode: source.mode, width: captureDim(source.width, 'capture width'), height: captureDim(source.height, 'capture height'),
+    ...(source.pid === undefined || source.windowId === undefined ? {} : { pid: nonNegInt(source.pid, 'capture pid'), windowId: nonNegInt(source.windowId, 'capture window id') }),
     ...(pngB64 === undefined ? {} : { pngB64 }), ...(pngBytesLength === undefined ? {} : { pngBytesLength }), ...(mediaType === undefined ? {} : { mediaType }),
     elements: Object.freeze(source.elements === undefined ? [] : normalizeElements(source.elements)),
     ...(app === undefined ? {} : { app }), ...(backend === undefined ? {} : { backend }),
@@ -275,10 +363,19 @@ export function normalizeActionResult(source: ActionResult, expectedAction?: str
   if (!isRecord(source) || typeof source.ok !== 'boolean') throw err('ComputerUsePort returned an invalid action result')
   const action = portNonBlank(source.action, 'action name')
   if (expectedAction !== undefined && action !== expectedAction) throw err(`ComputerUsePort reported action ${action} while ${expectedAction} was requested`)
-  const capture = source.capture === undefined ? undefined : normalizeCaptureResult(source.capture)
+  let capture: CaptureResult | undefined
+  if (source.capture !== undefined) {
+    try { capture = normalizeCaptureResult(source.capture) }
+    catch (error) {
+      // An acknowledged input is not a failed dispatch just because its follow-up frame is unusable.
+      if (!source.ok || !(error instanceof ClientError)) throw error
+    }
+  }
   return Object.freeze({
-    ok: source.ok, action, message: source.message === undefined ? '' : portStr(source.message, 'action message'),
+    ok: source.ok, action, message: source.capture !== undefined && !capture ? 'Input was sent; capture_after failed. Capture again before deciding.'
+      : source.message === undefined ? '' : portStr(source.message, 'action message'),
     meta: source.meta === undefined ? {} : jsonObj(source.meta, 'action metadata'), ...(capture === undefined ? {} : { capture }),
+    ...(source.effect === undefined ? {} : { effect: portStr(source.effect, 'action effect') }),
   })
 }
 

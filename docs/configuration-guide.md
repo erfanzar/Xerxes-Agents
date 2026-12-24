@@ -2,24 +2,55 @@
 
 ## macOS computer use
 
-`computer_use` defaults to `runtime.computer_use_backend: auto` on macOS. If
-`/Applications/CuaDriver.app/Contents/MacOS/cua-driver` exists, Xerxes lazily opens
-one `cua-driver mcp` stdio connection per runtime and uses the CuaDriver 0.28
-accessibility backend. Otherwise it uses the existing macOS screenshot/pixel
-backend. Set `runtime.computer_use_backend` to `cua` to require CuaDriver (missing
-or unavailable drivers fail explicitly), or `macos` to keep the pixel backend.
-`runtime.computer_use_enabled: false` or `XERXES_COMPUTER_USE=off` always wins.
+Agents see and control apps through CuaDriver only. Xerxes lazily opens one
+`cua-driver mcp` stdio connection per runtime. There is no other backend: the old
+`runtime.computer_use_backend` and `computer_use_jpeg_quality` settings are ignored.
+`runtime.computer_use_enabled: false` or `XERXES_COMPUTER_USE=off` turns the tool off.
+
+Xerxes installs CuaDriver 0.84.1 in `/Applications` when its runtime starts, whether
+you use the terminal, Desktop or VS Code. `scripts/install.sh` installs it too. The
+download comes from CuaDriver's GitHub release and is placed only if its pinned
+checksum and its publisher's code signature match. A new install has usage reporting
+and update checks turned off. An older copy signed by the same publisher is updated
+and keeps its own settings; a newer copy is left alone. If the driver is still
+installing, the first screen-control call waits for it or reports why it failed. Run
+`xerxes install --cua-driver` to retry. Set `XERXES_AUTO_INSTALL_CUA_DRIVER=0` to stop
+automatic installs. Fully local mode never downloads it. The installer skips the
+managed driver if computer use is disabled or a custom driver is configured.
 
 Override the binary with an absolute `runtime.computer_use_cua_driver` path or
-`XERXES_CUA_DRIVER` (environment wins). No PATH entry is required. Xerxes does not
-install the driver or modify its configuration, telemetry, autostart, or grants.
-CuaDriver owns its own Accessibility and Screen Recording permissions
-(`com.trycua.driver`); Xerxes checks them without prompting on first use. If they
-are missing, run `cua-driver permissions grant` yourself, using the full binary
-path if needed. `auto` does **not** silently switch backends after a driver
-startup failure or a possibly executed action. Calls are bounded to 30 seconds,
-cancellable, and never replayed automatically; runtime shutdown closes its MCP
-connection. Doctor only detects the executable; it does not verify permissions.
+`XERXES_CUA_DRIVER` (environment wins). Xerxes does not install or update a driver at
+a custom path. No PATH entry is required. CuaDriver owns its own Accessibility and
+Screen Recording permissions (`com.trycua.driver`), and only you can turn them on.
+Xerxes checks them each time its runtime starts, after an install, and before an agent
+first uses the tool. While one is off, it opens a window that walks you through both
+switches: Xerxes' own setup window when the Desktop app is running, otherwise CuaDriver's
+guide. Fully local mode and `XERXES_AUTO_INSTALL_CUA_DRIVER=0` both suppress this automatic startup window.
+To open it again, run `xerxes install --cua-driver` or use Settings › macOS permissions
+in Desktop. If the status is unreadable, use **Re-check**; an unknown status is not a grant.
+Driver calls time out after 30 seconds and can be cancelled. Xerxes can reconnect
+and retry a rejected read, but it never replays input after a disconnect. Runtime
+shutdown closes the MCP connection. Doctor checks for an executable file, not grants.
+
+**macOS permissions do not enable agent access.** Screen control starts off. The local
+owner can enable it in **Superagent › Controls › Safety**. Confirm individual actions
+on the connection that started the turn. Opt-in autonomy for native agents requires
+a verified private Desktop turn; a terminal or forwarded socket does not inherit it.
+Turning off Screen control cancels pending confirmations and withdraws pending setup
+requests from agents. It cannot undo an input already sent to an app.
+
+**Working alongside an agent.** Name the app the agent should use. You can keep
+working in a different app. Xerxes prefers background delivery. If an approved
+action can't be sent in the background, Xerxes can briefly bring the verified
+window to the foreground. An approval covers that possibility for the same action.
+It won't repeat input that may already have reached the app. A change of target,
+user takeover or loss of consent stops the action.
+
+A named capture never opens or raises an app. If the window is missing or needs
+focus, the agent can use `focus_app` to open or raise it, then capture again to
+check the document or tab. Two windows of the same app aren't separate workspaces:
+background typing, keys and untargeted scrolling require a single eligible window.
+For a specific scroll pane, use an element or window-local coordinates.
 
 Capture with `mode: som` (image + AX elements), `ax` (AX only), or `vision`
 (image only), optionally targeting an app name or bundle ID. Window captures use
@@ -28,17 +59,26 @@ Capture with `mode: som` (image + AX elements), `ax` (AX only), or `vision`
 Element indices are Xerxes' 1-based references to opaque driver snapshot tokens,
 not the driver's zero-based indices. `click`, `type`, `set_value`, and `scroll`
 can target an element; capture again after an action before reusing indices.
-`capture_after: true` obtains a fresh snapshot after successful input.
+`capture_after: true` obtains a fresh snapshot after successful input, which also
+serves as the capture for the next input. In a result, `ok` means the input was sent;
+`outcome` is `verified` only when its effect was confirmed.
+
+For long documents, a named `ax` or `som` capture can show a page of unprotected
+static text. Follow the returned index and offset, for example
+`{"action":"capture","app":"Safari","mode":"ax","element":7,"text_offset":4096}`.
+Each page reads a fresh snapshot. Check the window and element again. A driver
+may truncate the text. If scrolling shows the same view or alternates between two
+views, switch to paging, Find, or a different pane rather than repeating the input.
 
 Coordinates are **pixels in the last returned image**, not macOS logical points.
-CuaDriver reverses Retina and `max_dimension` scaling itself, so Xerxes passes
+CuaDriver reverses Retina and image-size scaling itself, so Xerxes passes
 window-local image coordinates unchanged. Element-based drags use AX frame
 centers converted from screen points into that image's window-local pixels.
-Without an app or usable window, captures use the full desktop in native pixels
-and subsequent pixel input has explicit desktop scope; the result warns that the
-driver cannot bound a desktop capture with `max_dimension`. The legacy `macos`
-backend has no AX element addressing and uses `computer_use_jpeg_quality` /
-`XERXES_COMPUTER_USE_JPEG_QUALITY` (default 70) for its bounded JPEG pipeline.
+A named capture never launches an app or falls back to another app. If it reports
+no usable window, open the intended window first. Only `focus_app` may launch the
+app. Without an app target or a usable window, `som` and `vision` can return a
+full-desktop image in native pixels for inspection. The native input guard still
+requires a window it can revalidate. `ax` never falls back to a screenshot.
 
 ## Hub
 

@@ -16,6 +16,21 @@ for (const name of ['default', 'creator', 'plugin-creator', 'objective', 'coder'
   })
 }
 
+test('a delegated foreground action shows its scope alongside the exact inputs', async () => {
+  const board = new DaemonInteractionBoard()
+  const gate = new ComputerUseGate(() => ({ enabled: true, autonomous: true, epoch: 1 }))
+  const call = toolCall('computer_use', { action: 'focus_app', app: 'Notes' })
+  const release = board.bind('parent', event => {
+    expect(event.payload).toMatchObject({ allow_permanent: false, inputs: call.function.arguments })
+    expect(event.payload.reason).toMatch(/^Subagent child: .*foreground/)
+    expect(event.payload.description).toContain(`Subagent child: ${permissionDescription(call)}`)
+    board.respondPermission('request', 'reject')
+  }, true)
+  const broker = board.childComputerBroker('parent', 'child', gate)
+  expect(await broker.request({ requestId: 'request', toolCall: call, inputs: call.function.arguments, description: permissionDescription(call) })).toBe('reject')
+  release()
+})
+
 test.each(['confirm', 'unbound', 'shared', 'remote', 'cancel', 'rebind'] as const)('delegated screen approval is bound to the active parent and child: %s', async variant => {
   const board = new DaemonInteractionBoard(), events: string[] = []
   const gate = new ComputerUseGate(() => ({ enabled: true, autonomous: true, epoch: 1 }))

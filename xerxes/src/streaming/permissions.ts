@@ -36,10 +36,31 @@ export interface PermissionBroker {
 
 interface ScreenConsent { readonly enabled: boolean; readonly autonomous: boolean; readonly epoch: number }
 
+function watchScreenConsent(poll: () => void): () => void {
+  const timer = setInterval(poll, 250)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
 /** Bind the board decision to the exact effective arguments, never a model-supplied call ID. */
 export class ComputerUseGate {
   private readonly grants = new WeakMap<JsonObject, { sessionId: string; epoch: number; current: () => boolean; localConfirmAt?: number }>()
-  constructor(private readonly read: () => ScreenConsent) {}
+  private readonly pending = new Map<AbortController, (live: ScreenConsent) => boolean>()
+  private stopWatching: (() => void) | undefined
+  constructor(private readonly read: () => ScreenConsent, private readonly watch = watchScreenConsent) {}
+
+  /** One disk read per tick across all pending cards, including child requests. */
+  private poll(): void {
+    let live: ScreenConsent
+    try { live = this.read() } catch (error) {
+      for (const controller of this.pending.keys()) controller.abort(error)
+      return
+    }
+    for (const [controller, current] of this.pending) {
+      try { if (!current(live)) controller.abort() }
+      catch (error) { controller.abort(error) }
+    }
+  }
 
   broker(board: PermissionBroker, sessionId: string, disposition: (call: ToolCall) => PermissionDisposition): PermissionBroker {
     return {
@@ -55,13 +76,29 @@ export class ComputerUseGate {
         const policy = disposition(call)
         if (policy === 'deny') return 'reject'
         const automatic = autonomous && policy === 'allow'
-        const current = () => {
-          const live = this.read()
+        const current = (live = this.read()) => {
           const now = disposition(call)
           return !signal?.aborted && live.enabled && live.epoch === epoch && live.autonomous === autonomous
             && JSON.stringify(inputs) === exact && now !== 'deny' && (!automatic || now === 'allow')
         }
-        if (!automatic && await board.request(request, signal, revise) !== 'approve') return 'reject'
+        if (!automatic) {
+          // Abort only this board entry, not its parent turn. Keep registration
+          // synchronous so the stream can check isPending before emitting a card.
+          const revoked = new AbortController()
+          const pendingSignal = signal ? AbortSignal.any([signal, revoked.signal]) : revoked.signal
+          this.pending.set(revoked, current)
+          try {
+            this.stopWatching ??= this.watch(() => this.poll())
+            if (await board.request(request, pendingSignal, revise) !== 'approve' || pendingSignal.aborted) return 'reject'
+          } catch (error) {
+            // A child card can fail to emit after the board has registered it.
+            revoked.abort(error)
+            throw error
+          } finally {
+            this.pending.delete(revoked)
+            if (!this.pending.size) { this.stopWatching?.(); this.stopWatching = undefined }
+          }
+        }
         if (!current()) return 'reject'
         this.grants.set(inputs, { sessionId, epoch, current, ...(automatic ? {} : { localConfirmAt: performance.now() }) })
         return 'approve'
@@ -173,10 +210,24 @@ export function checkPermission(
   return permissionDisposition(call, mode, policy, agentId, options) === 'allow'
 }
 
+/** The TUI shows the description; clients with structured argument fields show the reason. */
+export function screenDeliveryNotice(call: Pick<ToolCall, 'function'>): string | undefined {
+  if (call.function.name !== 'computer_use') return undefined
+  const action = stringInput(call.function.arguments, 'action')
+  if (action === 'focus_app') return 'Open or bring the requested app to the foreground.'
+  if (['click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key'].includes(action)) {
+    return 'May bring the target window to the foreground if needed.'
+  }
+  return undefined
+}
+
 export function permissionDescription(call: Pick<ToolCall, 'function'>): string {
   const name = call.function.name
   const inputs = call.function.arguments
-  if (PER_INVOCATION_APPROVAL_TOOLS.has(name)) return `Approve this invocation only: ${name}\n${JSON.stringify(inputs, null, 2)}`
+  if (PER_INVOCATION_APPROVAL_TOOLS.has(name)) {
+    const notice = screenDeliveryNotice(call)
+    return `Approve this invocation only: ${name}\n${notice ? `${notice}\n` : ''}${JSON.stringify(inputs, null, 2)}`
+  }
   const command = commandInput(name, inputs)
   if (command) {
     const run = `Run: ${command.kind === 'argv' ? formatDirectCommand(command.value) : command.value}`

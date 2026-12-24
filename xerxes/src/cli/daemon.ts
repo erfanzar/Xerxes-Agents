@@ -94,6 +94,8 @@ import { PtySessionManager } from '../operators/pty.js'
 import { parseFailoverSettings } from '../runtime/accountFailover.js'
 import { bootstrap, bootstrapSubagentsForAgent } from '../runtime/bootstrap.js'
 import { ensureDaemonCompanionClis } from '../runtime/companionInstall.js'
+import { autoSetupCuaDriver } from '../runtime/cuaDriverConfig.js'
+import { CUA_DRIVER_AUTO_INSTALL_ENV, setUpCuaDriver } from '../runtime/cuaDriverInstall.js'
 import { EditFeedback } from '../runtime/editFeedback.js'
 import { defaultEscalationMode } from '../runtime/escalationPolicy.js'
 import { nativeFileMonitorSource } from '../runtime/fileMonitorSource.js'
@@ -161,7 +163,6 @@ export interface ProfileClientBuilders {
   readonly fallback: (profile: ProviderProfile, model: string, resp: boolean) => ReturnType<typeof createLlmClient>
   readonly route: (profile: ProviderProfile, model: string, resp: boolean) => ReturnType<typeof createLlmClient>
   readonly planner: (profile: ProviderProfile, model: string, resp: boolean) => ReturnType<typeof createLlmClient>
-  readonly compaction: (profile: ProviderProfile, model: string, resp: boolean) => ReturnType<typeof createLlmClient>
   readonly swarmWorker: (profile: ProviderProfile, model: string) => ReturnType<typeof createLlmClient>
 }
 
@@ -291,7 +292,8 @@ export function prepareDaemonRuntimeState(
   const createWorkspaceRunner = (settings: Readonly<Record<string, unknown>>, wsRoot: string, resources: WorkspaceResources) => {
     let subagentHost = subagentHosts.get(wsRoot)
     const mergedRuntime = { ...config.runtime, ...settings }
-    const nativeConnection = runtimeConnection({ ...config, runtime: mergedRuntime }, profileStore.active(), { claudeCodeChosen: profileStore.activeIsExplicit() })
+    const activeProfile = profileStore.active()
+    const nativeConnection = runtimeConnection({ ...config, runtime: mergedRuntime }, activeProfile, { claudeCodeChosen: profileStore.activeIsExplicit() })
     if (!nativeConnection && !host.remoteProviderBindings) { subagentHost?.invalidateAll(); activeToolCount = 0; return undefined }
     const connection = nativeConnection ?? { model: '', permissionMode: runtimePermissionMode(mergedRuntime.permission_mode) ?? DEFAULT_PERMISSION_MODE }
     const globalResponsesApi = parseBoolOpt(settings.responses_api) ?? parseBoolOpt(config.runtime.responses_api) ?? false
@@ -300,7 +302,7 @@ export function prepareDaemonRuntimeState(
       llm: hooks.profileClients[kind](profile, model, globalResponsesApi),
       createLlmForModel: (c: string) => hooks.profileClients.fallback(profile, c, globalResponsesApi),
       providerOverrides: { provider: profile.provider, base_url: profile.base_url },
-      contextLimit: resolvedProfileContextLimit(profile, model), maxOutputTokens: (c: string) => resolvedProfileMaxOutputTokens(profile, c),
+      contextLimit: (c: string) => resolvedProfileContextLimit(profile, c), maxOutputTokens: (c: string) => resolvedProfileMaxOutputTokens(profile, c),
     })
     const activeWorkspace = () => getActiveSession<{ cwd: string }>()?.cwd ?? wsRoot
     const tools = hooks.createToolRegistry(deferredEnabled(mergedRuntime))
@@ -426,7 +428,7 @@ export function prepareDaemonRuntimeState(
       subagentManager: subagentHost.managerPort,
     })
     activeToolCount = tools.definitionsForTranscript([]).length
-    const contextLimit = resolvedProfileContextLimit(profileStore.active(), connection.model)
+    const defaultProfile = activeProfile?.provider === connection.provider && activeProfile?.base_url === connection.baseUrl ? activeProfile : undefined
     const projectRootFor = (s: DaemonSession) => (s.metadata.session_kind === 'subagent' && typeof s.metadata.project_root === 'string' && s.metadata.project_root.trim() ? s.metadata.project_root : s.cwd)
     return new AgentTurnRunner({
       lessonsForTurn: async (s, userText, sig) => {
@@ -441,8 +443,10 @@ export function prepareDaemonRuntimeState(
       promptSnapshots, ...(host.managedPlugins ? { beforeTurn: s => host.managedPlugins!.project.whenReady(s.cwd || wsRoot) } : {}),
       ...(host.remoteProviderBindings ? { remoteProviderBindings: host.remoteProviderBindings } : {}),
       accountFailover: createAccountFailover({ profiles: profileStore, settings: () => parseFailoverSettings(mergedRuntime) }),
-      resolveSessionProvider: (s, m) => { const p = !s.metadata.provider_profile && hasGlobalOverride ? undefined : sessionProvider(profileStore, s, m); return p ? providerRouteFor(p, m, 'turn') : { llm } },
-      ...(contextLimit === undefined ? {} : { contextLimit }),
+      resolveSessionProvider: (s, m) => {
+        const p = !s.metadata.provider_profile && hasGlobalOverride ? undefined : sessionProvider(profileStore, s, m)
+        return p ? providerRouteFor(p, m, 'turn') : { llm, contextLimit: candidate => resolvedProfileContextLimit(defaultProfile, candidate) }
+      },
       providerOverrides: { ...(connection.provider ? { provider: connection.provider } : {}), ...(connection.baseUrl ? { base_url: connection.baseUrl } : {}) },
       agentDefinitions, agentMemory: s => memoryForProject(projectRootFor(s)), agentSelfMemory: s => getAgentSelfMemory(s.agentId, projectRootFor(s)),
       bootstrapSystemPrompt: ({ agentId, session, model, tools: rt }) => bootstrap({ cwd: session.cwd, ...(resources.skillRegistry?.markdownIndex() ? { skills: resources.skillRegistry.markdownIndex() } : {}), model, subagents: bootstrapSubagentsForAgent(agentDefinitions, agentId), ...(rt === undefined ? {} : { tools: rt }) }).then(r => r.systemPrompt),
@@ -474,20 +478,17 @@ export function prepareDaemonRuntimeState(
       tools: tools.definitions(), toolExecutor: tools, toolRegistry: tools, toolCapabilities: (n, a, args) => tools.capabilities(n, a, args), toolResultDirectory: join(home, 'tool-results'),
       editDiagnostics: process.env.XERXES_EDIT_DIAGNOSTICS?.trim() !== '0', createEditFeedback: cwd => new EditFeedback(cwd, undefined, lspManager.configured ? lspManager.forWorkspace(cwd) : undefined),
       ...(auditEmitter ? { auditEmitter } : {}), autoCompactThreshold: () => optionalCompactionThreshold(hooks.getRuntime()?.status().auto_compact_threshold) ?? DEFAULT_AUTO_COMPACT_THRESHOLD,
-      reduceContext: async (messages, signal, session) => {
-        const model = session?.model || connection.model, localClient = session ? host.remoteProviderBindings?.client(session, model) : undefined
-        const profile = !localClient && session && (session.metadata.provider_profile || !hasGlobalOverride) ? sessionProvider(profileStore, session, model) : undefined
-        const compactionLlm = localClient ?? (profile ? hooks.profileClients.compaction(profile, model, globalResponsesApi) : llm)
+      reduceContext: async (messages, signal, session, target) => {
+        // A routed turn or fallback may deliberately differ from the session's saved provider.
+        const { model, contextLimit: ctxWin, maxOutputTokens: overflowOut } = target
         const hookRunner = hooksForWorkspace(session.cwd || wsRoot)
         if (hookRunner.hasHooks('on_compact')) await hookRunner.run('on_compact', { message_count: messages.length, model, trigger: 'context_overflow' })
         const priced = messages as unknown as Readonly<Record<string, unknown>>[], before = estimateContextTokens(priced, { model })
-        const ctxWin = localClient ? undefined : resolvedProfileContextLimit(profile ?? profileStore.active(), model)
-        const overflowOut = localClient ? undefined : resolvedProfileMaxOutputTokens(profile ?? profileStore.active(), model)
         const [overflowTokens = OVERFLOW_SUMMARY_MAX_TOKENS] = compactionSummaryBudgets(ctxWin, { midTurn: true, ...(overflowOut === undefined ? {} : { maxOutputTokens: overflowOut }) })
         const toolOverhead = ctxWin ? estimateContextTokens([], { model, toolSchemas: tools.definitions() as unknown as readonly Readonly<Record<string, unknown>>[] }) : 0
         const midTurnBudget = ctxWin ? Math.max(4096, Math.floor((ctxWin - overflowTokens - Math.min(toolOverhead, Math.floor(ctxWin * 0.35))) / (session ? contextCalibrationRatio(session.metadata, model) : 1))) : undefined
         const outcome = await compactMessagesIfNeeded({
-          model, completion: compactionCompletionPort(compactionLlm, model, undefined, signal, localClient ? undefined : profile?.provider),
+          model, completion: compactionCompletionPort(target.llm, model, undefined, signal, target.provider),
           summaryBudgets: [overflowTokens], messages: priced, reason: 'mid-turn-auto-compact', deterministicFallback: true,
           ...(midTurnBudget ? { maxContextTokens: midTurnBudget } : {}), ...(session ? { archivePath: precompactArchivePath(transcriptStore.pathFor(session.id)) } : {}),
         })
@@ -714,6 +715,21 @@ export async function runDaemonProcess(
           else if (o.status === 'failed') console.error(`Companion CLI auto-install failed (${name}): ${o.error}`)
         }
       })
+      // Every surface (terminal, Desktop, VS Code) shares this daemon, so the screen-control driver is set up here:
+      // installed if needed, then its permission setup opens at every start until the user has turned both switches on.
+      // A running Desktop app shows it in its own window; otherwise CuaDriver's guide opens.
+      if (process.platform === 'darwin' && autoSetupCuaDriver(config.runtime, process.env)) {
+        void setUpCuaDriver({ environment: process.env, signal: bgController.signal }).then(outcome => {
+          if (outcome.warning) console.error(`CuaDriver: ${outcome.warning}`)
+          if (bgController.signal.aborted) return
+          if (outcome.status !== 'present') console.error(`CuaDriver ${outcome.status}: ${outcome.path}`)
+          if (outcome.permissions === 'unknown') console.error('CuaDriver did not report its permissions; the guide opens on first use if one is missing')
+          if (outcome.permissions === 'guide') daemon.broadcast('notification', { level: 'warning', message: 'Finish setting up screen control: turn on Accessibility and Screen Recording in the CuaDriver window.' })
+        }).catch(error => {
+          const message = errorMessage(error)
+          if (!bgController.signal.aborted && !message.includes(CUA_DRIVER_AUTO_INSTALL_ENV)) console.error(`CuaDriver setup failed: ${message}`)
+        })
+      }
       void maintainClaudeCode({ inUse: profileStore.list().some(p => p.provider === 'claude-code'), signal: bgController.signal }).then(o => {
         if (bgController.signal.aborted) return
         if (o.action === 'failed') console.error(`Claude Code update failed: ${o.error}`)

@@ -7,8 +7,8 @@ import type { ActionResult, CaptureResult, UIElement } from './backend.js'
 
 // CoreGraphics CGEventTypes: mouse buttons, motion & drags, keys, modifiers, scroll.
 // Query the HID system state (1), NOT combined session state (0), cursor position,
-// keystroke contents, or an event tap. Counter changes are a conservative veto,
-// not proof of who generated an event. Never compare across our own dispatch.
+// keystroke contents, or an event tap. Counters cannot identify the app that
+// received an event. Never compare across our own dispatch.
 const EVENTS = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27]
 function openCounters() {
   return dlopen('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics', {
@@ -36,6 +36,11 @@ export class InputRefused extends ClientError {
   constructor(reason: string) { super('computer_use', `${reason}; no input sent, capture again before deciding`) }
 }
 
+/** Only for a known pre-dispatch limitation, never an uncertain native outcome. */
+export class ForegroundRequired extends InputRefused {
+  constructor(reason: string) { super(`${reason}. This action needs the intended window in the foreground`) }
+}
+
 export const appKey = (name: string): string => name.trim().normalize('NFC').toLowerCase()
 
 /** Only bounded identity metadata, never a window title, AX text or raw driver error. */
@@ -47,13 +52,15 @@ export function targetRefusal(requested: string, found: string): InputRefused {
 export interface InputBinding {
   readonly capture: CaptureResult
   readonly localConfirmAt?: number
+  /** Other bindings (including Superagent) require the strict activity check. */
+  readonly source?: 'native-confirmation'
   check(): void
 }
 
 /** Only an authenticated local Confirm may account for one completed left click
  * and its approach. No keystroke, drag, scroll, second click or later movement.
  * HID counters cannot prove which UI received a click: timing is corroboration,
- * not authority. Always revalidate the exact AX target and check activity again. */
+ * not authority. Revalidate the AX target, keyboard recipient or exact pixels and check activity again. */
 export function matchesLocalConfirm(before: string, current: string, received: number, lastAt: (type: number) => number): boolean {
   const a = before.split(':').map(Number), b = current.split(':').map(Number)
   if (a.length !== EVENTS.length || b.length !== EVENTS.length || ![...a, ...b].every(n => Number.isSafeInteger(n) && n >= 0)) return false
@@ -67,6 +74,9 @@ export function matchesLocalConfirm(before: string, current: string, received: n
 export interface InputTarget {
   readonly element?: number; readonly startElement?: number; readonly endElement?: number
   readonly value?: string; readonly text?: string; readonly captureAfter?: boolean
+  readonly key?: string; readonly button?: string; readonly clickCount?: number
+  readonly x?: number; readonly y?: number; readonly dx?: number; readonly dy?: number
+  readonly startX?: number; readonly endX?: number
 }
 
 const label = (e: UIElement) => e.attributes?.axLabel ?? e.label ?? ''
@@ -111,15 +121,24 @@ export function inputOutcome(result: ActionResult, before: CaptureResult, reques
       if (result.action === 'click' && a?.role === 'AXCheckBox') {
         verified = (old === true && next === false) || (old === false && next === true)
           || (old === 1 && next === 0) || (old === 0 && next === 1)
-      } else if (a?.role === 'AXTextArea' || a?.role === 'AXTextField') {
+      } else if (result.effect === undefined && (a?.role === 'AXTextArea' || a?.role === 'AXTextField')) {
+        // Web views can echo an edit through AX without accepting it. Never upgrade the driver's verdict.
         verified = (result.action === 'set_value' && next === request.value)
           || (result.action === 'type' && typeof old === 'string' && !!request.text && next === old + request.text)
       }
     }
   }
+  // `ok` means the input was delivered; `outcome` says whether its effect was confirmed.
+  // The driver checks its own target, so its explicit confirmation counts as evidence.
+  const confirmed = result.ok && result.effect === 'confirmed', noop = result.effect === 'suspected_noop'
+  const next = after && request.captureAfter ? 'Check the attached capture' : 'Take a fresh capture'
+  const missingCapture = result.ok && request.captureAfter && !after ? ' capture_after failed; no observation is available.' : ''
   return {
-    ...result, ok: verified, dispatch: result.ok ? 'acknowledged' : 'unknown', outcome: verified ? 'verified' : 'unknown',
-    message: verified ? 'Verified the expected AX state change on the same target.'
-      : `${result.ok ? 'Driver acknowledged input.' : result.message ?? 'Dispatch uncertain.'} Outcome unknown. Observe before deciding; do not retry blindly.`,
+    ...result, ok: result.ok && (verified || !noop), dispatch: result.ok ? 'acknowledged' : 'unknown', outcome: verified || confirmed ? 'verified' : 'unknown',
+    message: (verified ? 'Verified the expected AX state change on the same target.'
+      : confirmed ? 'The driver confirmed that the input took effect.'
+      : !result.ok ? `${result.message ?? 'Dispatch uncertain.'} Outcome unknown. Observe before deciding; do not retry blindly.`
+      : noop ? `Input was sent, but the driver saw no effect. ${next}, then try another way.`
+      : `Input was sent; its effect is not confirmed. ${next} before repeating it.`) + missingCapture,
   }
 }

@@ -20,6 +20,7 @@ import { createArtemisSession, createVoiceHandoff, type ArtemisPorts } from './m
 import { chooseScreenLook } from './main/screenLook.js'
 import type { LookScope } from './screenLookShared.js'
 import { ProviderAccountRegistry } from '../auth/providerAccountRegistry.js'
+import { loadSystemDaemonConfig } from '../daemon/config.js'
 import { xerxesHome } from '../daemon/paths.js'
 import { isSshTarget, sshDestination } from '../daemon/sshTarget.js'
 import { sshFailure } from '../security/sshDiagnostics.js'
@@ -52,7 +53,10 @@ import { AGY_TERMS_URL, ensureLocalProviderClis, installLocalAgyCli } from './ma
 import { desktopMachineCommand } from './main/machines.js'
 import { macNotificationDelivered, readMacOsNotificationStatus } from './main/macosNotifyStatus.js'
 import { createMacPermissions, registerMacPermissionsIpc } from './main/macPermissions.js'
-import { electronMacPermissionsPort } from './main/macPermissionsPort.js'
+import { electronMacPermissionsPort, startCuaDriverSetup } from './main/macPermissionsPort.js'
+import { installPermissionSetup } from './main/permissionSetupWindow.js'
+import { autoInstallDisabled } from '../runtime/companionInstall.js'
+import { autoSetupCuaDriver, CUA_DRIVER_AUTO_INSTALL_ENV, resolveCuaDriverPath } from '../runtime/cuaDriverConfig.js'
 import { notificationDedupKey, shouldNotify, unwrapAttentionEvent, type NotifyDecision, type NotifyTarget } from './main/notify.js'
 import { applyChromiumPerformanceSwitches, createIdleCacheTrimmer, pickEvictableBackgroundViews, planStartupSurfaces, setBoundedMapEntry } from './main/perfHygiene.js'
 import { localActiveProfile } from './main/profileSync.js'
@@ -119,6 +123,7 @@ const superagentRemotesBySurface = new Map<number, SuperagentRemoteEntry>(), goa
 // Reserve the microphone across all desktop windows, including model setup.
 let voiceCall: { host: BrowserWindow; owner: number; orb: VoiceView; background: boolean; stop(): void } | undefined
 let artemis: ReturnType<typeof installArtemisPanel> | undefined
+let permissionSetup: ReturnType<typeof installPermissionSetup> | undefined
 let activeLook: AbortController | undefined
 let wakeBlockedUntil = 0
 let wakeStorageFailed = false
@@ -1306,15 +1311,16 @@ function createWorkspaceWindow(initialWorkspace: string | null = null, saved?: S
 }
 
 void app.whenReady().then(async () => {
-  artemis = installArtemisPanel(here, xerxesHome(), launcherBlocked, dismiss => {
-    if (!workspaceSurfaces.size) createWorkspaceWindow(loadWorkspace())
-    return artemisPorts(dismiss)
-  }, () => {
+  const readLook = (): Promise<unknown> | undefined => {
     const owner = windowStates.mostRecent([...activeSurfaces.values()])
     const surface = owner === undefined ? undefined : workspaceSurfaces.get(owner)
     if (!surface || surface.host.isDestroyed()) return undefined
     return (surface.view?.webContents ?? surface.host.webContents).executeJavaScript(READ_LOOK)
-  })
+  }
+  artemis = installArtemisPanel(here, xerxesHome(), launcherBlocked, dismiss => {
+    if (!workspaceSurfaces.size) createWorkspaceWindow(loadWorkspace())
+    return artemisPorts(dismiss)
+  }, readLook)
   protocol.handle('xerxes-voice', callModels.serve)
   app.once('before-quit', () => { void callModels.close() })
   app.setAboutPanelOptions({ applicationName: APP_NAME })
@@ -1332,10 +1338,25 @@ void app.whenReady().then(async () => {
     log: m => console.warn(m), onHubConfigured: () => { for (const r of [...activeHubShares]) r() },
   })
   registerHubCockpitIpc(ipcMain, hubCockpit, { onDestroyed: (senderId, cb) => { const c = webContents.fromId(senderId); if (c) c.once('destroyed', cb); else cb() } })
-  const macPermissions = createMacPermissions(electronMacPermissionsPort({ settingsDirectory: xerxesHome(), appName: APP_NAME }))
+  const driverSettings = process.platform === 'darwin' ? loadSystemDaemonConfig().runtime : {}
+  const macPermissions = createMacPermissions(electronMacPermissionsPort({
+    settingsDirectory: xerxesHome(), appName: APP_NAME, driverSettings,
+    openDriverSetup: async () => {
+      if (!permissionSetup) throw new Error('Screen-control setup is unavailable. Check your CuaDriver configuration.')
+      await permissionSetup.request('user')
+    },
+  }))
   registerMacPermissionsIpc(ipcMain, macPermissions)
   macPermissions.onChange(state => { for (const c of workspaceWebContents()) c.send(MAC_PERMISSIONS_STATE_EVENT, state) })
-  if (process.platform === 'darwin') { macPermissions.check(); app.on('browser-window-focus', () => { if (!systemSuspendedOrLocked) macPermissions.recheckOnFocus() }) }
+  if (process.platform === 'darwin') {
+    macPermissions.check()
+    app.on('browser-window-focus', () => { if (!systemSuspendedOrLocked) macPermissions.recheckOnFocus() })
+    // Before the first workspace starts the runtime, which would otherwise open CuaDriver's own window.
+    try {
+      permissionSetup = installPermissionSetup({ directory: here, home: xerxesHome(), permissions: macPermissions,
+        driver: resolveCuaDriverPath(driverSettings, process.env), startDriver: signal => startCuaDriverSetup(driverSettings, signal), readLook })
+    } catch (error) { console.error('Could not prepare screen-control setup:', error) }
+  }
   const hubHealth = createHubHealth(createNodeHubHealthPort({ home: xerxesHome() }))
   registerHubHealthIpc(ipcMain, hubHealth)
   hubHealth.onChange(state => { for (const c of workspaceWebContents()) c.send(HUB_HEALTH_STATE_EVENT, state) })
@@ -1397,6 +1418,12 @@ void app.whenReady().then(async () => {
     }
     if (plans.length > 0 && plans.every(({ primary }) => Boolean(primary.remote))) void savedLocalContexts.refresh()
   } else createWorkspaceWindow(loadWorkspace())
+  // A runtime that was already running does not ask again, so the app checks at launch too.
+  try {
+    if (permissionSetup && autoSetupCuaDriver(driverSettings, process.env) && !autoInstallDisabled(process.env, CUA_DRIVER_AUTO_INSTALL_ENV)) {
+      void permissionSetup.request('startup').catch(error => console.error('Could not open screen-control setup:', error))
+    }
+  } catch (error) { console.error('Could not check the automatic screen-control setup settings:', error) }
   void savedHostContexts.refresh(openContextRemotes())
   const savedHostTimer = setInterval(() => { if (hasFocusedWindow()) void savedHostContexts.refresh(openContextRemotes()) }, 120_000)
   const idleViewTimer = setInterval(() => { if (!systemSuspendedOrLocked) evictBackgroundViews() }, 120_000)
@@ -1413,8 +1440,8 @@ void app.whenReady().then(async () => {
     screen.removeListener('display-metrics-changed', overlay.position); screen.removeListener('display-removed', overlay.position)
     savedHostContexts.dispose(); savedLocalContexts.dispose(); void remoteTunnelPool.closeAll()
   })
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWorkspaceWindow(loadWorkspace()) })
+  app.on('activate', () => { if (!workspaceSurfaces.size) createWorkspaceWindow(loadWorkspace()) })
 })
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit() })
-app.on('before-quit', () => { persistWindows(); quitting = true; artemis?.dispose(); artemis = undefined; activeLook?.abort(); pauseWake() })
+app.on('before-quit', () => { persistWindows(); quitting = true; artemis?.dispose(); artemis = undefined; permissionSetup?.dispose(); permissionSetup = undefined; activeLook?.abort(); pauseWake() })
 app.on('will-quit', () => { for (const cleanup of [...cleanupWindows]) cleanup() })

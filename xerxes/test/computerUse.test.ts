@@ -23,6 +23,7 @@ import {
   type TextRequest,
 } from '../src/tools/computerUse/backend.js'
 import { CuaBackend, type CuaDriverMcpPort, parseCuaElements, parseCuaWindows } from '../src/tools/computerUse/cuaBackend.js'
+import { COMPUTER_USE_SCHEMA } from '../src/tools/computerUse/schema.js'
 import { registerComputerUseTool } from '../src/tools/computerUse/tool.js'
 import type { JsonObject } from '../src/types/toolCalls.js'
 import { toolCall } from './support/mockProvider.js'
@@ -86,6 +87,12 @@ test.each(['Mail', 'Discord Helper', ''])('modular named capture refuses unverif
   expect(port.events).not.toContain('key:Enter')
 })
 
+test('computer_use tells agents to recover an unreachable window without defaulting to foreground', () => {
+  expect(COMPUTER_USE_SCHEMA.description).toMatch(/background.*foreground/i)
+  expect(COMPUTER_USE_SCHEMA.description).toMatch(/focus_app.*capture/i)
+  expect(COMPUTER_USE_SCHEMA.parameters.properties.app.description).not.toContain('never to work around')
+})
+
 test('computer_use delegates every privileged action only through the injected port', async () => {
   const port = new FakeComputerPort(); const reg = new ToolRegistry()
   registerComputerUseTool(reg, { session: new ComputerUseSession({ port }) })
@@ -119,6 +126,7 @@ test('computer_use rejects malformed action targets and never treats a browser a
   const reg = new ToolRegistry(); registerComputerUseTool(reg, { session: new ComputerUseSession({ port: new FakeComputerPort() }) })
   for (const [args, msg] of [
     [{ action: 'click', x: 2 }, 'must provide both x and y coordinates'],
+    [{ action: 'click', x: 2, y: 3, delivery_mode: 'foreground' }, "unknown parameter 'delivery_mode'"],
     [{ action: 'drag', start_element: 1, end_x: 2, end_y: 3, app: 'Safari' }, 'is not valid for action=drag'],
     [{ action: 'capture', mode: 'bad' }, 'must be som, vision, or ax'],
     [{ action: 'scroll', dx: 100_001 }, 'must be an integer between -100000 and 100000'],
@@ -146,8 +154,8 @@ test('CuaBackend maps an injected MCP transport without launching or installing 
   expect(await exec(reg, { action: 'right_click', x: 12, y: 8 })).toEqual({ ok: true, action: 'right_click', message: 'CuaDriver: clicked', meta: {} })
   expect(driver.events).toEqual([
     'available', 'available', 'start', 'check_permissions:{"prompt":false,"probe_direct_capture":false}', 'list_apps:{}', 'list_windows:{"pid":123}',
-    'get_window_state:{"pid":123,"window_id":456,"include_screenshot":true,"include_accessibility_tree":true,"max_dimension":1568,"max_elements":300}',
-    'available', 'click:{"pid":123,"window_id":456,"scope":"window","x":12,"y":8,"button":"right","count":1}',
+    'get_window_state:{"pid":123,"window_id":456,"include_screenshot":true,"include_accessibility_tree":true,"max_image_dimension":1568,"max_elements":300,"tree_format":"elements"}',
+    'available', 'click:{"pid":123,"window_id":456,"scope":"window","x":12,"y":8,"button":"right","count":1,"delivery_mode":"background"}',
   ])
   expect(parseCuaWindows('- Safari (pid 123) "Docs" [window_id: 456]')).toEqual([{ app: 'Safari', pid: 123, window_id: 456 }])
   expect(parseCuaElements('- [7] AXButton "Save"\n[8] AXTextField (2) id=Search')).toEqual([{ index: 7, role: 'AXButton', label: 'Save' }, { index: 8, role: 'AXTextField', label: 'Search' }])

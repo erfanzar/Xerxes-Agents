@@ -1582,8 +1582,19 @@ Browser consent, loopback and refresh stay in the daemon. Native Google tools ar
 not external ACP sessions. No Google grant is serialized into MCP server configuration.
 Google mutations emit `approval_request` with `allow_permanent: false`; every invocation requires a new decision.
 
-Native `computer_use` confirmations also set `allow_permanent: false`. Only the originating local connection may answer;
-eligible children present their exact inputs on the active parent turn. No approval is persisted or shared with another call.
+Native `computer_use` confirmations also set `allow_permanent: false`. Only the originating native socket or its
+resumed lease on a native socket may answer, even for `session_owned_turns`; session observers cannot answer.
+Eligible children present their exact inputs on the active parent turn. No approval is persisted or shared with
+another call. Native sockets without a verified private Desktop composer grant (including TUI and SSH forwards)
+require an explicit decision even with autonomous control enabled. Hub and WebSocket turns cannot authorize
+native control. Revocation cancels pending confirmations and blocks subsequent driver calls within the action.
+
+For `computer_use` actions that may raise a window, `approval_request.description` includes a foreground
+notice. The same notice is in `reason` for clients that render `inputs` instead of `description`. Show it
+alongside the exact arguments. Approval covers one action, not one transport attempt. If background delivery
+is known to be unavailable **before dispatch**, the runtime may revalidate the named window and use foreground
+delivery once. It does not replay an acknowledged, partial or uncertain input. `focus_app` is a separate action
+that can open or raise an app; it must be followed by a fresh observation before input.
 
 `mcp.settings.get({session_key?, edit_name?})` reads the explicitly injected user MCP settings file. It returns
 `ok`, `source`, `revision`, and `servers` containing `name`, `enabled`, `transport`,

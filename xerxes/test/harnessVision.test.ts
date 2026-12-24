@@ -1,13 +1,16 @@
 // Copyright 2026 The Xerxes-Agents Author @erfanzar (Erfan Zare Chavoshi).
 // Licensed under the Apache License, Version 2.0.
 
-import { expect, test } from 'bun:test'
+import { afterEach, expect, test } from 'bun:test'
 
 import { AzureOpenAiClient } from '../src/llms/azureOpenAi.js'
-import { OpenAiCompatibleClient, ResponsesApiClient } from '../src/llms/client.js'
+import { OpenAiCompatibleClient, ResponsesApiClient, TEXT_ONLY_IMAGE_NOTE } from '../src/llms/client.js'
+import { clearReportedCapabilities, reportImageInput, wireCapability } from '../src/llms/modelsDev.js'
 import { messagesToOpenAi, splitScreenshotToolMessages } from '../src/streaming/messages.js'
 import type { ChatMessage } from '../src/types/messages.js'
 import type { JsonObject, ToolCall } from '../src/types/toolCalls.js'
+
+afterEach(() => clearReportedCapabilities())
 
 const B64 = 'iVBORw0KGgoAAAANSUhEUg=='
 const URL = `data:image/png;base64,${B64}`
@@ -55,6 +58,52 @@ test('Chat Completions splits a screenshot tool result into summary text plus a 
     { type: 'image_url', image_url: { url: URL } },
   ])
   noBase64InToolOutputs(msgs)
+})
+
+test('a server that reports text-only input gets a note instead of pixels; other servers still get the image', async () => {
+  reportImageInput('http://127.0.0.1:8085/v1/', 'vlm', false)
+  const send = async (baseUrl: string): Promise<string> => {
+    let body = ''
+    const client = new OpenAiCompatibleClient({
+      providerName: 'openai', apiKey: 'k', baseUrl,
+      fetchImplementation: async (_u, init) => {
+        body = String(init?.body)
+        return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })
+      },
+    })
+    await client.complete({ model: 'openai/vlm', messages: HISTORY })
+    return body
+  }
+  const textOnly = await send('http://127.0.0.1:8085/v1')
+  expect(textOnly).not.toContain(B64)
+  expect(textOnly).toContain(JSON.stringify(TEXT_ONLY_IMAGE_NOTE))
+  expect(textOnly).toContain('Screen capture: 800 x 600')
+  expect(await send('http://127.0.0.1:1234/v1')).toContain(B64)
+  expect(wireCapability({ provider: 'openai', model: 'openai/vlm', baseUrl: 'http://127.0.0.1:8085/v1' }).imageInput).toBe(false)
+  reportImageInput('http://127.0.0.1:8085/v1', 'vlm', undefined)
+  expect(await send('http://127.0.0.1:8085/v1')).toContain(B64)
+})
+
+test.each([false, true])('Responses API respects text-only input for screenshots and attachments (stream=%s)', async stream => {
+  const baseUrl = 'http://127.0.0.1:8085/v1'
+  reportImageInput(baseUrl, 'vlm', false)
+  let body = ''
+  const client = new ResponsesApiClient({
+    providerName: 'openai', apiKey: 'k', baseUrl,
+    fetchImplementation: async (_u, init) => {
+      body = String(init?.body)
+      const response = { status: 'completed', output: [] }
+      return stream ? new Response(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }) : Response.json(response)
+    },
+  })
+  const messages: ChatMessage[] = [...HISTORY, { role: 'user', content: [{ type: 'image_url', image_url: { url: URL } }] }]
+  const request = { model: 'openai/vlm', messages }
+  if (stream) { for await (const _ of client.stream(request)) { /* drain */ } }
+  else await client.complete(request)
+  expect(body).toContain('Screen capture: 800 x 600')
+  expect(body).not.toContain(B64)
+  expect(body.split(JSON.stringify(TEXT_ONLY_IMAGE_NOTE))).toHaveLength(3)
+  expect(JSON.stringify(messages)).toContain(B64)
 })
 
 test('Responses API sends the summary as function_call_output and the image as an input_image user item', async () => {
