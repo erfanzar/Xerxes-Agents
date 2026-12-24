@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 import { expect, test } from 'bun:test'
-import { once } from 'node:events'
 import { DaemonInteractionBoard } from '../src/daemon/interactions.js'
 import { AgentTurnRunner } from '../src/daemon/turnRunner.js'
 import { ToolRegistry } from '../src/executors/toolRegistry.js'
@@ -80,13 +79,23 @@ test('a pending TUI confirmation follows its lease only to another native socket
   const { token } = await client.call('connection.lease')
   await client.call('turn.submit', { session_key, text: submit.text })
   const { request_id } = await client.nextEvent('approval_request')
-  const closed = once(client.socket, 'close')
-  client.socket.end()
-  await closed
   const remote = new InMemoryDaemonClient(server)
   const answer = { request_id, response: 'approve' }
   try {
-    expect(await remote.call('connection.lease', { token, project_dir: dir })).toMatchObject({ ok: true })
+    const reclaim = () => remote.callRaw('connection.lease', { token, project_dir: dir })
+    const attached = 'Connection lease is already attached to another transport.'
+    expect((await reclaim()).error).toMatchObject({ code: -32000, message: attached })
+    client.socket.end()
+    // The local close event can precede the daemon's close handler. Wait only for
+    // that specific lease conflict to clear; never retry the approval itself.
+    const deadline = performance.now() + 2_000
+    let lease = await reclaim()
+    while (lease.error?.code === -32000 && lease.error.message === attached && performance.now() < deadline) {
+      await Bun.sleep(5)
+      lease = await reclaim()
+    }
+    expect(lease.error).toBeUndefined()
+    expect(lease.result).toMatchObject({ ok: true })
     expect(await remote.call('permission_response', answer)).toMatchObject({ ok: false })
     expect(calls).toEqual([])
   } finally { remote.close() }
